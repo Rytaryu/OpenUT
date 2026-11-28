@@ -26,7 +26,7 @@ const path = require("path");
     const add = (what, need, have) => rows.push({ what, need: Math.ceil(need), have });
     const widest = (w, px, list) => Math.max(...list.map((t) => m(w, px, t)));
     const cardWords = ["未接続", "同期中", "接続済み", "USB接続", "異常"];
-    add("名前（★ 14 ＋ 4 ＋ 16 Bold「トラッカー16」）", 14 + 4 + m(700, 16, "トラッカー16"), whoText(MIN_W));
+    add(`名前（★ 14 ＋ 4 ＋ 16 Bold「${X.rowName(99)}」）`, 14 + 4 + m(700, 16, X.rowName(99)), whoText(MIN_W));
     add("シリアル番号（13。13 文字、末尾 5 文字が Bold）", m(400, 13, "00XX0000") + m(700, 13, "A0001"), whoText(MIN_W));
     add("状態（印 12 ＋ 8 ＋ 14 Bold。最も広い語。列 128）", 12 + 8 + widest(700, 14, cardWords), 128 - 16);
     add("バッテリー（電池 26 ＋ 6 ＋ 14「100%」＋ 8 ＋ USB 16。列 120）", 26 + 6 + m(400, 14, "100%") + 8 + 16, 120 - 16);
