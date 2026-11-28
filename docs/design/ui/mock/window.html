@@ -108,6 +108,8 @@
 (() => {
   const I = window.OpenUTIcons, X = window.OpenUTText, W = X.words, M = window.OpenUTWrap.measure;
   const key = new URLSearchParams(location.search).get("s") || "a";
+  // ?menu=0: the row's menu is not shown, as while unpairing is not in the default build (screens.md 3.5).
+  const noMenu = new URLSearchParams(location.search).get("menu") === "0";
   const sc = window.OpenUTScenes[key];
   const [ww, wh] = sc.size || [1120, 640];
   const col = { ok: "var(--ok)", wait: "var(--wait)", fault: "var(--fault)" };
@@ -181,7 +183,7 @@
     const powerBtn = busy ? `<span class="ib dis" title="${W.powerOff}">${I.busy("var(--ink-2)")}</span>`
       : `<span class="ib${off ? " dis" : ""}" title="${W.powerOff}">${I.power()}</span>`;
     const actCell = `<div class="act">${powerBtn}` +
-      `<span class="ib${open ? " open" : ""}" title="${W.menuLabel}">${I.more()}</span></div>`;
+      (noMenu ? "" : `<span class="ib${open ? " open" : ""}" title="${W.menuLabel}">${I.more()}</span>`) + `</div>`;
     return `<div class="tr row${off && !st ? " off" : ""}">` +
       `<div class="who">${I.tracker(look, K)}<div><div class="name">${name}</div><div class="ser">${ser}</div></div></div>` +
       stCell + batCell + fwCell + actCell + popup + `</div>`;

@@ -42,6 +42,7 @@ const path = require("path");
     W.pair.steps.forEach((s, i) => add(`ペアリングの手順 ${i + 1}（印 16 ＋ 12 ＋ 番号 14 ＋ 8 ＋ 14）`, 16 + 12 + 14 + 8 + m(400, 14, s), PIN));
     add(`ペアリングの空きがない 1 行目（14 Bold）`, m(700, 14, W.pair.full[0]), PIN);
     add(`ペアリングの空きがない 2 行目（14）`, m(400, 14, W.pair.full[1]), PIN);
+    add(`ペアリングの空きがない 2 行目、解除の入口がないとき（14）`, m(400, 14, W.pair.fullNoRemove[1]), PIN);
     add("ペアリングの枠 5 つ（120 × 5 ＋ 12 × 4）", 120 * 5 + 12 * 4, PIN);
     add(`ペアリングの完了のボタン（14 Bold）`, btn(W.pair.done), PIN);
     // A serial number in a slot (4.2): 120 - 16 wide, cut into lines from the end like the table (m1.md 2.5).
