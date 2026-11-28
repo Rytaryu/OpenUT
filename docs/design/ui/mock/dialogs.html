@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=unpair, hub, dongle, pa, pb, pc.
+  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=unpair, hub, dongle, pa, pb, pc, pd, pe.
      The main window (window.html) is drawn behind, dimmed; the dialog sits in the middle of its client area. */
   body { padding: 24px; }
   #shot { position: relative; display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
@@ -106,28 +106,30 @@
   }
 
   // Pairing (4.2). slots: five entries: a device, "wait" (the next free slot while the dongle waits), or null (free).
-  function slotHtml(s) {
+  // o.dim: draw the light of the waiting slot at the darkest point of its blink (4.4). o.noRemove: no remove button (3.5).
+  const DIM = 0.65;
+  function slotHtml(s, o) {
     if (s === null)
       return `<div class="slot free"><svg class="edge" width="120" height="112" aria-hidden="true">` +
         `<rect x="0.75" y="0.75" width="118.5" height="110.5" rx="7.25" fill="none" stroke="var(--idle)" stroke-width="1.5" stroke-dasharray="6 4"/></svg></div>`;
     if (s === "wait")
       return `<div class="slot wait"><svg class="edge" width="120" height="100%" aria-hidden="true">` +
         `<rect x="1" y="1" width="118" height="110" rx="7" fill="none" stroke="var(--wait)" stroke-width="2" stroke-dasharray="6 4"/></svg>` +
-        I.led("blink", 24, "var(--wait)") + `</div>`;
+        `<span style="display:grid;opacity:${o.dim ? DIM : 1}">${I.led("blink", 24, "var(--wait)")}</span></div>`;
     const d = s.d, on = d.link !== "none";
     return `<div class="slot filled${s.isNew ? " new" : ""}">` +
-      `<span class="rm" title="${W.pair.remove}">${I.close()}</span>` +
+      (o.noRemove ? "" : `<span class="rm" title="${W.pair.remove}">${I.close()}</span>`) +
       `<div class="pw">${I.tracker(on ? "on" : "off", 1)}` +
         (on ? `<span class="dot">${I.state("ok", 12, "var(--ok)")}</span>` : "") + `</div>` +
       `<div class="ser">${serialHtml(d.serial, d.tail, 104)}</div></div>`;
   }
-  function pairDlg(slots, full) {
-    const P = W.pair;
+  function pairDlg(slots, full, o = {}) {
+    const P = W.pair, F = o.noRemove ? P.fullNoRemove : P.full;
     const steps = full
-      ? `<div class="step full"><b>${P.full[0]}</b></div><div class="step full"><span>${P.full[1]}</span></div>`
+      ? `<div class="step full"><b>${F[0]}</b></div><div class="step full"><span>${F[1]}</span></div>`
       : P.steps.map((t, i) => `<div class="step">${I.led(i ? "blink" : "steady", 16, "var(--wait)")}<span class="n">${i + 1}</span><span>${t}</span></div>`).join("");
     return `<div class="dlg pair"><h2>${P.title}</h2><span class="ib x" title="${W.set.close}">${I.close()}</span>` +
-      `<div class="steps">${steps}</div><div class="slots">${slots.map(slotHtml).join("")}</div>` +
+      `<div class="steps">${steps}</div><div class="slots">${slots.map((s) => slotHtml(s, o)).join("")}</div>` +
       `<div class="foot" style="margin-top:28px"><span class="btn fill">${P.done}</span></div></div>`;
   }
 
@@ -139,13 +141,15 @@
     pa: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null]) },
     pb: { bg: "p", html: pairDlg([{ d: p[1] }, { d: p[0] }, { d: p[2] }, { d: p[3], isNew: true }, "wait"]) },
     pc: { bg: "c", html: pairDlg([c[1], c[0], c[2], c[3], c[4]].map((d) => ({ d })), true) },
+    pd: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null], false, { dim: true }) },
+    pe: { bg: "c", bgQuery: "&menu=0", html: pairDlg([c[1], c[0], c[2], c[3], c[4]].map((d) => ({ d })), true, { noRemove: true }) },
   };
   const sc = scenes[key];
   const [ww, wh] = S[sc.bg].size || [1120, 640];
   const shot = document.getElementById("shot");
   shot.style.width = ww + "px";
   shot.style.height = wh + 32 + "px";
-  shot.innerHTML = `<iframe src="window.html?s=${sc.bg}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
+  shot.innerHTML = `<iframe src="window.html?s=${sc.bg}${sc.bgQuery || ""}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
     `<div class="scrim">${sc.html}</div>`;
   // The dashed edge of the waiting slot follows the height of the row of slots.
   document.querySelectorAll(".slot svg.edge").forEach((svg) => {

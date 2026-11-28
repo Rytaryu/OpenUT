@@ -119,6 +119,8 @@
       title: "トラッカーのペアリング",
       steps: ["電源ボタンを押して、電源を入れてください", "電源ボタンを2秒長押ししてください"],
       full: ["空きがありません", "使わないトラッカーのペアリングを解除してください"],
+      // While unpairing is not in the default build (3.5, provisional): the slots have no remove button.
+      fullNoRemove: ["空きがありません", "VIVE Hubで、使わないトラッカーのペアリングを解除してください"],
       remove: "ペアリングを解除",
       done: "これで完了です",
     },
