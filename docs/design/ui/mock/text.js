@@ -125,9 +125,74 @@
 
     // A power-off that did not take (screens.md 3.3, provisional): shown in the list of notices of the main window.
     powerFail: (t) => ({ headline: `${t}の|電源を|切れませんでした`, action: "トラッカーの|電源ボタンで|切ってください" }),
+
+    // Setup, the making of the tracker map (setup.md). VIVE Hub calls the operation "セットアップ" and the map
+    // "トラッカーマップ" (PRD W-10, m1.md 10.1-8). One line says what to do now; the step row says where the user is.
+    setup: {
+      title: "トラッカーのセットアップ",
+      confirm: { title: "セットアップを始めますか", body: "始めると、|いまの|トラッカーマップは|消えます。\n取り消しても|戻りません", cancel: "キャンセル", ok: "セットアップを始める" },
+      noTracker: { title: "トラッカーが接続されていません", body: "トラッカーの|電源を|入れてから、|やり直してください", ok: "閉じる" },
+      steps: ["トラッカーを選ぶ", "プレイエリアを歩く", "完了を待つ"],
+      say: {
+        pick: "使うトラッカーを|1台持って、|電源ボタンを|押してください",
+        start: "もう一度|電源ボタンを押して、|歩き始めてください",
+        walk: "トラッカーを|持ったまま、|プレイエリアを|ゆっくり|歩いてください",
+        refine: "そのまま|待ってください",
+        done: "セットアップが|完了しました",
+        fail: "セットアップを|完了できませんでした",
+      },
+      next: { done: "SteamVRで|キャリブレーションを|やり直してください", fail: "もう一度|セットアップしてください" },
+      cancel: "取り消す",
+      close: "閉じる",
+      retry: "やり直す",
+      cancelConfirm: { title: "セットアップを取り消しますか", body: "取り消しても、|前の|トラッカーマップは|戻りません", cancel: "続ける", ok: "取り消す" },
+    },
+
+    // Calibration on the SteamVR dashboard (notify.md, chapter 3). The states and reasons are those of PR #96
+    // (CalibrationStatus, CalibrationFailure, RotationProgress). Headline: the state. Line: what to do now.
+    calib: {
+      tab: "OpenUT",
+      hold: "トラッカー1台と|コントローラーを、|片手で|重ねて|持ってください",
+      start: "キャリブレーションを始める",
+      again: "やり直す",
+      stop: "やめる",
+      left: (s) => `残り${s}秒`,
+      needed: "キャリブレーションが|必要です",
+      recal: "キャリブレーションの|やり直しが|必要です",
+      calibrated: { headline: "キャリブレーション済みです", action: "位置が|ずれたら、|やり直してください" },
+      collecting: {
+        headline: "キャリブレーション中です",
+        None: "ゆっくり|8の字を|描きながら、|手首を|回してください",
+        OneAxis: "別の|向きにも、|手首を|回してください",
+        Ready: "そのまま|動かし続けてください",
+      },
+      completed: { headline: "キャリブレーションが|完了しました", action: "ダッシュボードを|閉じて、|トラッカーの|位置を|確かめてください" },
+      failed: "キャリブレーション|できませんでした",
+      reason: {
+        MoreRotation: "手首を|もっと|いろいろな|向きに|回してください",
+        TimedOut: "手首を|もっと|いろいろな|向きに|回してください",
+        Uncorrelated: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
+        ScaleOutOfRange: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
+        GripSlipped: "トラッカーと|コントローラーが|ずれないように|持ってください",
+        AxisMismatch: "もう一度|やり直してください",
+        SpaceChanged: "プレイエリアを|変えずに、|もう一度|やり直してください",
+        SpaceUnavailable: "SteamVRを|起動し直してください",
+      },
+      saveFailed: "結果を|保存できませんでした",
+      saveAction: (prev) => (prev ? "前の|キャリブレーションを|使っています。\n" : "") + "OpenUTを|起動し直してください",
+    },
+
+    // A notice for the main window's list when calibration is needed (notify.md 1.2, provisional: the design decides).
+    calibNotice: { headline: "キャリブレーションが|必要です", action: "SteamVRの|ダッシュボードで、|OpenUTを|開いてください" },
   };
+
+  // The low-battery notice (notify.md 1.1, new; D-50). p: the remaining percent, as the table shows it.
+  function battery(T, p) {
+    T = (T || "").replace("（", "|（");
+    return { headline: `${T}の|バッテリーが|残り${p}%です`, action: "充電してください" };
+  }
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, span, notice, hubLine, health, cardWord, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, health, cardWord, tracking, words, plain };
 })();

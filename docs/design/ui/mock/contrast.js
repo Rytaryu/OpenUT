@@ -70,6 +70,31 @@ add('ペアリング: 枠の × / 枠', '図形', t.ink2, t.panel2, 3);
 add('表: 電源を切っている印 / 表', '図形', t.ink2, t.panel, 3);
 add('表: 押せない電源のボタン / 表', '図形', t.idle, t.panel, 3);
 add('押せない「すべてオフにする」の文字 / 背景', '文字', t.muted, t.bg, 4.5);
+// Setup page (setup.md, chapter 3)
+add('セットアップ: いますること・名前 / パネル', '文字', t.ink, t.panel, 4.5);
+add('セットアップ: 次にすること・済んだ手順の名前 / パネル', '文字', t.ink2, t.panel, 4.5);
+add('セットアップ: いまの手順の番号 / 青の丸', '文字', t.onState, t.wait, 4.5);
+add('セットアップ: 済んだ手順の印 / 緑の丸', '図形', t.onState, t.ok, 3);
+add('セットアップ: 失敗した手順の番号 / 赤の丸', '文字', t.onState, t.fault, 4.5);
+add('セットアップ: いまの手順の丸（青）/ パネル', '図形', t.wait, t.panel, 3);
+add('セットアップ: 済んだ手順の丸（緑）/ パネル', '図形', t.ok, t.panel, 3);
+add('セットアップ: これからの手順の輪 / パネル', '図形', t.idle, t.panel, 3);
+add('セットアップ: バーの進んだ部分（青）/ バーの地', '図形', t.wait, t.line, 3);
+add('セットアップ: バーの進んだ部分（緑）/ バーの地', '図形', t.ok, t.line, 3);
+add('セットアップ: バーの進んだ部分（青）/ パネル', '図形', t.wait, t.panel, 3);
+// Calibration on the SteamVR dashboard (notify.md, chapter 3). The page is opaque, on bg.
+add('ダッシュボード: 見出し / 背景', '文字', t.ink, t.bg, 4.5);
+add('ダッシュボード: すること・残りの秒数 / 背景・枠', '文字', t.ink2, t.bg, 4.5);
+add('ダッシュボード: 残りの秒数 / 枠', '文字', t.ink, t.panel, 4.5);
+add('ダッシュボード: 状態の印（待機中）/ 背景', '図形', t.wait, t.bg, 3);
+add('ダッシュボード: 状態の印（正常）/ 背景', '図形', t.ok, t.bg, 3);
+add('ダッシュボード: 状態の印（異常）/ 背景', '図形', t.fault, t.bg, 3);
+add('ダッシュボード: 8の字の線 / 枠', '図形', t.ink2, t.panel, 3);
+add('ダッシュボード: 8の字の手の位置（青）/ 枠', '図形', t.wait, t.panel, 3);
+add('ダッシュボード: 進んだ区切り（青）/ 区切りの地', '図形', t.wait, t.line, 3);
+add('ダッシュボード: 塗ったボタンの文字 / ボタン', '文字', t.onInk, t.ink, 4.5);
+add('ダッシュボード: 枠線のボタンの枠 / 背景', '図形', t.idle, t.bg, 3);
+add('ダッシュボード: 枠線のボタンの文字 / 背景', '文字', t.ink, t.bg, 4.5);
 // VR notice overlay: rgba(30,34,40,.94) over the worst cases (white and black scenes)
 for (const [scene, bg] of [['白い景色', [255, 255, 255]], ['黒い景色', [0, 0, 0]]]) {
   const panel = over(hex('#1E2228'), 0.94, bg);
@@ -77,6 +102,7 @@ for (const [scene, bg] of [['白い景色', [255, 255, 255]], ['黒い景色', [
   add(`VR（${scene}）: すること / オーバーレイ`, '文字', '#C3CEDC', panel, 4.5);
   add(`VR（${scene}）: 異常の印 / オーバーレイ`, '図形', t.fault, panel, 3);
   add(`VR（${scene}）: 正常の印 / オーバーレイ`, '図形', t.ok, panel, 3);
+  add(`VR（${scene}）: 電池の輪郭 / オーバーレイ`, '図形', '#F3F6FA', panel, 3);
 }
 // Windows surfaces (taskbar, toast notification): one colour for light and dark
 for (const [bar, bg] of [['明るいタスクバー', '#F3F3F3'], ['暗いタスクバー', '#1C1C1C'], ['トースト通知（明るい）', '#F9F9F9'], ['トースト通知（暗い）', '#2C2C2C']]) {

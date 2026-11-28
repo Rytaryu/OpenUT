@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUT ダッシュボードのオーバーレイ</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="glyph.js"></script>
+<script src="wrap.js"></script>
+<script src="icons.js"></script>
+<script src="text.js"></script>
+<style>
+  /* Values: docs/design/ui/notify.md, chapter 3. The calibration page on the SteamVR dashboard, laid out in texture
+     pixels (1280 x 720). zoom 0.5 = one texture pixel per device pixel in a deviceScaleFactor 2 screenshot.
+     Open with ?s=needed, collect0, collect1, collect2, done, calibrated, recal, grip, save; the default shows all. */
+  body { padding: 24px; background: #5E6672; }
+  #shot { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 16px; padding: 16px; background: #3A4048; }
+  .dash { zoom: 0.5; width: 1280px; height: 720px; position: relative; background: var(--bg); padding: 56px 64px;
+          font-family: var(--font); overflow: hidden; }
+  .top { display: grid; grid-template-columns: 44px 1fr; column-gap: 20px; }
+  .top .mk { margin-top: 6px; }
+  .h { margin: 0; font-size: 44px; line-height: 56px; font-weight: 700; color: var(--ink); }
+  .a { margin: 12px 0 0; font-size: 30px; line-height: 42px; color: var(--ink-2); }
+  .mid { position: absolute; left: 64px; right: 64px; top: 288px; height: 232px; border-radius: 16px; background: var(--panel);
+         display: flex; align-items: center; justify-content: center; gap: 72px; }
+  .prog { display: grid; gap: 20px; }
+  .segs { display: flex; gap: 12px; }
+  .segs i { width: 200px; height: 16px; border-radius: 8px; background: var(--line); }
+  .segs i.on { background: var(--wait); }
+  .left { font-size: 30px; line-height: 42px; font-weight: 700; color: var(--ink); }
+  .btn { position: absolute; left: 64px; bottom: 56px; height: 80px; padding: 0 40px; border-radius: 12px; display: flex;
+         align-items: center; font-size: 32px; font-weight: 700; color: var(--ink); box-shadow: inset 0 0 0 2px var(--idle); white-space: nowrap; }
+  .btn.fill { background: var(--ink); color: var(--on-ink); box-shadow: none; }
+  .btn.hover { box-shadow: inset 0 0 0 2px var(--ink); background: var(--panel-2); }
+  .btn.fill.hover { box-shadow: 0 0 0 4px rgba(236, 239, 244, 0.35); }
+  .cap { font-size: 12px; color: #E6E9EE; margin: 0 0 6px 2px; }
+  .thumb { width: 64px; height: 64px; border-radius: 8px; background: #2A2F38; display: grid; place-items: center; }
+</style>
+</head>
+<body>
+<div id="shot" data-shot></div>
+<script>
+(() => {
+  const I = window.OpenUTIcons, X = window.OpenUTText, C = X.words.calib, M = window.OpenUTWrap;
+  const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
+  const esc = (s) => s.replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
+  const wrapH = (s, font, w) => M.wrap(s, font, w).map(esc).join("<br>");
+  const TW = 1280 - 64 - 64 - 44 - 20;
+
+  // view: the shape of PR #96's CalibrationView. status: Needed, Calibrated, Collecting, Completed, Failed, NeedsRecalibration.
+  function content(v) {
+    const S = v.status;
+    if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold, eight: true, btn: [C.start, true] };
+    if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold, eight: true, btn: [C.start, true] };
+    if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
+    if (S === "Completed") return { mark: "ok", h: C.completed.headline, a: C.completed.action, btn: [C.again, false] };
+    if (S === "Collecting") return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.motion], eight: true, prog: v, btn: [C.stop, false] };
+    // Failed: a reason of the fit (the motion), or of SteamVR or the file.
+    if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
+    const motion = !["SpaceChanged", "SpaceUnavailable"].includes(v.reason);
+    return { mark: "fault", h: C.failed, a: C.reason[v.reason], eight: motion, btn: [C.start, true] };
+  }
+
+  function dash(v) {
+    const c = content(v);
+    const segs = c.prog ? [1, 2].map((i) => `<i class="${({ None: 0, OneAxis: 1, Ready: 2 })[c.prog.motion] >= i ? "on" : ""}"></i>`).join("") : "";
+    const mid = c.eight || c.prog
+      ? `<div class="mid">${c.eight ? I.eight(360, 150, "var(--ink-2)", 6, "var(--wait)") : ""}` +
+        (c.prog ? `<div class="prog"><div class="segs">${segs}</div><div class="left">${C.left(c.prog.left)}</div></div>` : "") + `</div>`
+      : "";
+    return `<div class="dash"><div class="top"><span class="mk">${I.state(c.mark, 44, `var(--${c.mark})`)}</span><div>` +
+      `<p class="h">${wrapH(c.h, `700 44px ${fam}`, TW)}</p><p class="a">${wrapH(c.a, `400 30px ${fam}`, TW)}</p></div></div>` +
+      mid + `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span></div>`;
+  }
+
+  const scenes = {
+    needed: { status: "Needed", hover: true },
+    collect0: { status: "Collecting", motion: "None", left: 18 },
+    collect1: { status: "Collecting", motion: "OneAxis", left: 11 },
+    collect2: { status: "Collecting", motion: "Ready", left: 6 },
+    done: { status: "Completed" },
+    calibrated: { status: "Calibrated" },
+    recal: { status: "NeedsRecalibration" },
+    grip: { status: "Failed", reason: "GripSlipped" },
+    save: { status: "Failed", reason: "SaveFailed", has: true },
+  };
+  const key = new URLSearchParams(location.search).get("s");
+  const shot = document.getElementById("shot");
+  if (key === "thumb") {
+    shot.style.gridTemplateColumns = "auto";
+    shot.innerHTML = `<div class="thumb"><canvas data-glyph="ok" data-size="128" data-dpr="4" data-color="--ink"></canvas></div>`;
+  } else if (key) {
+    shot.style.gridTemplateColumns = "auto";
+    shot.innerHTML = dash(scenes[key]);
+  } else {
+    shot.innerHTML = Object.entries(scenes).map(([k, v]) => `<div><p class="cap">${k}</p>${dash(v)}</div>`).join("");
+  }
+})();
+</script>
+</body>
+</html>

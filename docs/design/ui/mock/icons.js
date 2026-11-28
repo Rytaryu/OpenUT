@@ -150,5 +150,45 @@
     return svg(s, s, `<circle cx="${c}" cy="${c}" r="${(s * 0.2).toFixed(2)}" fill="${color}"/>` + arcs, "g");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc };
+  // Check, in a box of s (setup.md 1.3): a polyline (0.28, 0.52) - (0.44, 0.68) - (0.74, 0.36) of the box, line 0.1 s,
+  // round ends and joins. Marks a step that is done, cut out of a filled disc.
+  function check(s, color) {
+    const p = (x, y) => `${(x * s).toFixed(2)} ${(y * s).toFixed(2)}`;
+    return svg(s, s, `<path d="M${p(0.28, 0.52)}L${p(0.44, 0.68)}L${p(0.74, 0.36)}" fill="none" stroke="${color}" ` +
+      `stroke-width="${(s * 0.1).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`, "g");
+  }
+
+  // Figure eight (notify.md 3.3): the lemniscate x = a cos t / (1 + sin^2 t), y = a sin t cos t / (1 + sin^2 t),
+  // a = w / 2 - 2 x line, drawn as a polyline of 96 points in a box of w x h, in `color`. The stretch from t = 0.35 pi
+  // to t = 0.85 pi is drawn again in `mark`, and a disc of radius 2.5 x line in `mark` sits at its end (t = 0.85 pi):
+  // where the hand is, and the way it came, so the drawing reads as a movement along the eight.
+  function eight(w, h, color, line, mark) {
+    const a = w / 2 - line * 2, cx = w / 2, cy = h / 2;
+    const at = (t) => { const d = 1 + Math.sin(t) ** 2; return [cx + (a * Math.cos(t)) / d, cy + (a * Math.sin(t) * Math.cos(t)) / d]; };
+    const path = (t0, t1, n) => {
+      const pts = [];
+      for (let i = 0; i <= n; i++) pts.push(at(t0 + ((t1 - t0) * i) / n).map((v) => v.toFixed(1)).join(" "));
+      return `M${pts.join("L")}`;
+    };
+    const [hx, hy] = at(0.85 * Math.PI);
+    return svg(w, h,
+      `<path d="${path(0, 2 * Math.PI, 96)}" fill="none" stroke="${color}" stroke-width="${line}" stroke-linejoin="round"/>` +
+      `<path d="${path(0.35 * Math.PI, 0.85 * Math.PI, 24)}" fill="none" stroke="${mark}" stroke-width="${line}" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="${line * 2.5}" fill="${mark}"/>`, "g");
+  }
+
+  // Battery for the low-battery notice, in a box of s (notify.md 2.2): body 0.84 s x 0.50 s at (0.04 s, 0.25 s),
+  // corners 0.10 s, outline 0.08 s in `edge`; terminal 0.08 s x 0.22 s at (0.89 s, 0.39 s); inside (0.05 s from the
+  // outline), the remaining part filled in `fill`, at least 0.12 s wide, so the low level reads at a glance.
+  function batteryLow(s, pct, edge, fill) {
+    const bx = 0.04 * s, by = 0.25 * s, bw = 0.84 * s, bh = 0.5 * s, sw = 0.08 * s, pad = 0.05 * s;
+    const iw = bw - 2 * sw - 2 * pad, fw = Math.max(0.12 * s, (iw * pct) / 100);
+    const f = (v) => v.toFixed(2);
+    return svg(s, s,
+      `<rect x="${f(bx + sw / 2)}" y="${f(by + sw / 2)}" width="${f(bw - sw)}" height="${f(bh - sw)}" rx="${f(0.1 * s)}" fill="none" stroke="${edge}" stroke-width="${f(sw)}"/>` +
+      `<rect x="${f(0.89 * s)}" y="${f(0.39 * s)}" width="${f(0.08 * s)}" height="${f(0.22 * s)}" rx="${f(0.03 * s)}" fill="${edge}"/>` +
+      `<rect x="${f(bx + sw + pad)}" y="${f(by + sw + pad)}" width="${f(fw)}" height="${f(bh - 2 * sw - 2 * pad)}" rx="${f(0.03 * s)}" fill="${fill}"/>`, "g");
+  }
+
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc, check, eight, batteryLow };
 })();

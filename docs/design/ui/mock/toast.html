@@ -3,15 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenUT トースト通知（仮）</title>
+<title>OpenUT トースト通知</title>
 <link rel="stylesheet" href="tokens.css">
 <script src="glyph.js"></script>
+<script src="wrap.js"></script>
+<script src="text.js"></script>
 <style>
-  /* Windows draws the toast notification. Only the content (logo, title, text lines) is ours.
-     The frame below approximates Windows 11 so the wording can be judged in place. */
+  /* Values: docs/design/ui/notify.md, chapter 4. Windows draws the toast notification; only the content (logo, title,
+     text lines) is ours. The frame below approximates Windows 11 so the wording can be judged in place. */
   body { padding: 24px; }
   #toast { display: inline-grid; grid-template-columns: 364px 364px 364px; gap: 24px; padding: 24px;
            background: #AEB9C4; align-items: start; }
+  .cap { font-size: 12px; color: #26303C; margin: 0 0 6px 2px; }
   .toast { border-radius: 8px; background: #F9F9F9; color: #1B1B1B; padding: 12px 16px 16px;
            box-shadow: 0 0 0 1px rgba(0,0,0,.08), 0 10px 30px rgba(0,0,0,.22); }
   .toast.dark { background: #2C2C2C; color: #FFFFFF; box-shadow: 0 0 0 1px rgba(255,255,255,.08), 0 10px 30px rgba(0,0,0,.4); }
@@ -25,33 +28,32 @@
 </style>
 </head>
 <body>
-<div id="toast">
-  <div class="toast">
-    <div class="head"><span class="sender"></span>Windows PowerShell<span class="x">✕</span></div>
-    <div class="content">
-      <canvas data-glyph="fault" data-size="96" data-dpr="2" data-color="--icon-fault"></canvas>
-      <div><p class="t">トラッキングが始まりません</p>
-        <p class="b">トラッカー2（…0001）の電源だけを入れ直してください。<br>ほかのトラッカーとドングルは、そのままにしてください</p>
-        <p class="by">OpenUT</p></div>
-    </div>
-  </div>
-  <div class="toast">
-    <div class="head"><span class="sender"></span>Windows PowerShell<span class="x">✕</span></div>
-    <div class="content">
-      <canvas data-glyph="ok" data-size="96" data-dpr="2" data-color="--icon-ok"></canvas>
-      <div><p class="t">トラッキングが始まらない問題が直りました</p>
-        <p class="by">OpenUT</p></div>
-    </div>
-  </div>
-  <div class="toast dark">
-    <div class="head"><span class="sender"></span>Windows PowerShell<span class="x">✕</span></div>
-    <div class="content">
-      <canvas data-glyph="fault" data-size="96" data-dpr="2" data-color="--icon-fault"></canvas>
-      <div><p class="t">トラッカー1（…0002）の準備に時間がかかっています（ほ&#x2060;か&#x2060;1&#x2060;件）</p>
-        <p class="b">トラッカー2（…0001）の近くに置いて、待ってください</p>
-        <p class="by">OpenUT</p></div>
-    </div>
-  </div>
-</div>
+<div id="toast"></div>
+<script>
+(() => {
+  const X = window.OpenUTText, L = (hub, tail, host) => X.label({ hub, tail, host });
+  const plain = (s) => (s || "").replace(/\|/g, "");
+  // "（ほか{n}件）" with a WORD JOINER between its characters, so Windows does not break inside it (4.1).
+  const join = (s) => s.replace(/（ほか(\d+)件）/, (m) => Array.from(m).join("⁠"));
+  const H = L(2, "0001"), T1 = L(1, "0002"), T3 = L(3, "0003");
+  // [caption, logo variant, notice, dark]
+  const items = [
+    ["R1（デスクトップ）", "fault", X.notice("R1", "Raised", "", H)],
+    ["R1が直った（デスクトップ）", "ok", X.notice("R1", "Resolved", "", "")],
+    ["R2、まとめた案内（暗い設定）", "fault", X.notice("R2", "Raised", T1, H, { more: 1 }), true],
+    ["R3（デスクトップ）", "fault", X.notice("R3", "Raised", T1, "")],
+    ["R4（SteamVRが動いていないとき）", "fault", X.notice("R4", "Raised", L(null, "0003"), "")],
+    ["バッテリー（SteamVRが動いていないとき。暗い設定）", "battery", X.battery(T3, 12), true],
+  ];
+  const color = { ok: "--icon-ok", fault: "--icon-fault", battery: "--icon-fault" };
+  document.getElementById("toast").innerHTML = items.map(([cap, logo, n, dark]) =>
+    `<div><p class="cap">${cap}</p><div class="toast${dark ? " dark" : ""}">` +
+    `<div class="head"><span class="sender"></span>Windows PowerShell<span class="x">✕</span></div>` +
+    `<div class="content"><canvas data-glyph="${logo}" data-size="96" data-dpr="2" data-color="${color[logo]}"></canvas>` +
+    `<div><p class="t">${join(plain(n.headline))}</p>` +
+    (n.action ? `<p class="b">${plain(n.action).replace(/\n/g, "<br>")}</p>` : "") +
+    `<p class="by">OpenUT</p></div></div></div></div>`).join("");
+})();
+</script>
 </body>
 </html>
