@@ -6,6 +6,8 @@ use std::path::PathBuf;
 mod calibration;
 #[cfg(any(windows, test))]
 mod capture;
+#[cfg(any(windows, test))]
+mod hub_status;
 pub mod pipeline;
 
 pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
@@ -44,13 +46,11 @@ mod windows {
 
     use super::calibration::CalibrationRuntime;
     use super::capture::{CaptureItem, capture};
+    use super::hub_status::HubStatus;
     use super::pipeline::Pipeline;
     use crate::bridge_out::BridgeOut;
     use crate::config::RunConfig;
 
-    const SERVER_RUNNING: &str =
-        "VIVE Hub のトラッカー用サーバーを終了してから OpenUT を起動してください。";
-    const GUARD_INTERVAL: Duration = Duration::from_secs(2);
     const IDLE_POLL: Duration = Duration::from_millis(100);
     const CONSOLE_INTERVAL_US: u64 = 1_000_000;
     const LOG_INTERVAL_US: u64 = 10_000_000;
@@ -77,9 +77,8 @@ mod windows {
         let guard = ServerGuard::default();
         let mut processes =
             ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
-        if processes.server_running(&guard) {
-            return Err(SERVER_RUNNING.to_owned());
-        }
+        let mut hub = HubStatus::new(processes.server_running(&guard), Instant::now());
+        report_hub_status(hub.message(), &mut io::stdout().lock(), log)?;
         let mut bridge = BridgeOut::bind(config.port)
             .map_err(|error| format!("SteamVR への送信を準備できません（{}）。", error.kind()))?;
         let devices = DeviceList::new().map_err(|error| error.to_string())?;
@@ -88,89 +87,89 @@ mod windows {
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        // Check after enumerating the HID devices and before opening the handle.
-        if processes.server_running(&guard) {
-            return Err(SERVER_RUNNING.to_owned());
-        }
         let source = devices.open_dongle().map_err(|error| error.to_string())?;
         let runtime_clock = RuntimeClock(Instant::now());
 
-        capture(
-            source,
-            runtime_clock,
-            &stop,
-            GUARD_INTERVAL,
-            move || processes.server_running(&guard),
-            |stream, dropped| {
-                log.write(format_args!(
-                    "VIVE Hub のトラッカー用サーバーの停止を確認しました。"
-                ));
-                let mut pipeline =
-                    Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation);
-                let mut calibration = CalibrationRuntime::start(runtime_clock.0, config, log);
-                calibration.apply_to(&mut pipeline);
-                let mut progress = Progress::default();
-                let mut console = io::stdout().lock();
-                loop {
+        capture(source, runtime_clock, &stop, |stream, dropped| {
+            let mut pipeline =
+                Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation);
+            let mut calibration = CalibrationRuntime::start(runtime_clock.0, config, log);
+            calibration.apply_to(&mut pipeline);
+            let mut progress = Progress::default();
+            let mut console = io::stdout().lock();
+            loop {
+                if stop.load(Ordering::Relaxed) {
+                    break Ok(());
+                }
+                if let Some(message) = hub.poll(Instant::now(), || processes.server_running(&guard))
+                {
+                    report_hub_status(message, &mut console, log)?;
+                }
+                calibration
+                    .poll(&mut pipeline, &mut console, log)
+                    .map_err(|_| "状態をコンソールに書き込めませんでした。".to_owned())?;
+                let item = match stream.recv_timeout(IDLE_POLL) {
+                    Ok(item) => item,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break Ok(()),
+                };
+                if stop.load(Ordering::Relaxed) {
+                    break Ok(());
+                }
+                let (at, packets) = match item {
+                    CaptureItem::Report(report) => {
+                        let (packets, sample) =
+                            pipeline.report_with_sample(&report, runtime_clock.mono_us());
+                        if let Some((tracker, sample)) = sample {
+                            calibration.add_tracker(tracker, sample);
+                        }
+                        (report.mono_us, packets)
+                    }
+                    CaptureItem::Idle(at) => (at.mono_us, pipeline.advance_to(at.mono_us)),
+                };
+                for mut packet in packets {
                     if stop.load(Ordering::Relaxed) {
-                        break Ok(());
+                        break;
                     }
-                    calibration
-                        .poll(&mut pipeline, &mut console, log)
-                        .map_err(|_| "状態をコンソールに書き込めませんでした。".to_owned())?;
-                    let item = match stream.recv_timeout(IDLE_POLL) {
-                        Ok(item) => item,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        Err(RecvTimeoutError::Disconnected) => break Ok(()),
-                    };
-                    if stop.load(Ordering::Relaxed) {
-                        break Ok(());
-                    }
-                    let (at, packets) = match item {
-                        CaptureItem::Report(report) => {
-                            let (packets, sample) =
-                                pipeline.report_with_sample(&report, runtime_clock.mono_us());
-                            if let Some((tracker, sample)) = sample {
-                                calibration.add_tracker(tracker, sample);
-                            }
-                            (report.mono_us, packets)
-                        }
-                        CaptureItem::Idle(at) => (at.mono_us, pipeline.advance_to(at.mono_us)),
-                    };
-                    for mut packet in packets {
-                        if stop.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        match &mut packet.payload {
-                            Payload::DeviceList(devices) => progress.announce_devices(devices, log),
-                            Payload::Pose(pose) => {
-                                let age = runtime_clock.mono_us().saturating_sub(at);
-                                pose.age_us = u32::try_from(age).unwrap_or(u32::MAX);
-                            }
-                        }
-                        if !stop.load(Ordering::Relaxed) {
-                            bridge.send(&packet);
+                    match &mut packet.payload {
+                        Payload::DeviceList(devices) => progress.announce_devices(devices, log),
+                        Payload::Pose(pose) => {
+                            let age = runtime_clock.mono_us().saturating_sub(at);
+                            pose.age_us = u32::try_from(age).unwrap_or(u32::MAX);
                         }
                     }
-                    if stop.load(Ordering::Relaxed) {
-                        break Ok(());
-                    }
-                    if progress
-                        .update(
-                            at,
-                            &pipeline,
-                            &bridge,
-                            dropped.load(Ordering::Relaxed),
-                            &mut console,
-                            log,
-                        )
-                        .is_err()
-                    {
-                        break Err("状態をコンソールに書き込めませんでした。".to_owned());
+                    if !stop.load(Ordering::Relaxed) {
+                        bridge.send(&packet);
                     }
                 }
-            },
-        )
+                if stop.load(Ordering::Relaxed) {
+                    break Ok(());
+                }
+                if progress
+                    .update(
+                        at,
+                        &pipeline,
+                        &bridge,
+                        dropped.load(Ordering::Relaxed),
+                        &mut console,
+                        log,
+                    )
+                    .is_err()
+                {
+                    break Err("状態をコンソールに書き込めませんでした。".to_owned());
+                }
+            }
+        })
+    }
+
+    fn report_hub_status(
+        message: &str,
+        console: &mut impl Write,
+        log: &mut AppLog,
+    ) -> Result<(), String> {
+        log.write(format_args!("{message}"));
+        writeln!(console, "{message}")
+            .map_err(|_| "状態をコンソールに書き込めませんでした。".to_owned())
     }
 
     fn install_console_stop(stop: &Arc<AtomicBool>) -> Result<(), String> {
