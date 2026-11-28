@@ -13,6 +13,10 @@
     return (d.hub ? `トラッカー${d.hub}` : "トラッカー") + `（…${d.tail}）`;
   }
 
+  // Name in the first column of the table (3.3): the model name, as VIVE Hub writes it, and the number of VIVE Hub
+  // when it is known ("VIVE Ultimate Tracker 2"). The tail is not in the name: it is the bold end of the serial.
+  const rowName = (hub) => (hub ? `VIVE Ultimate Tracker ${hub}` : "VIVE Ultimate Tracker");
+
   // R5: the wait in seconds, written without rounding (3.3).
   function span(s) {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
@@ -68,7 +72,6 @@
     overall: { ok: "正常", wait: "待機中", fault: "異常" },
     dongle: { on: "接続済み", off: "未接続", unknown: "—" },
     unknown: "—",
-    tracker: "トラッカー",
     dongleName: "ドングル",
     // The two operations (2.4), in the words of VIVE Hub: the row's name and its button.
     ops: {
@@ -89,5 +92,5 @@
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, span, notice, hubLine, health, cardWord, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, hubLine, health, cardWord, tracking, words, plain };
 })();

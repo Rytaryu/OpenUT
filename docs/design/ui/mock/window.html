@@ -159,7 +159,7 @@
     const st = d.state;
     const look = off ? "off" : grey ? "grey" : "on";
     const name = (d.host ? I.star(14, grey ? "var(--muted)" : "var(--ink)") : "") +
-      `<span>${d.hub ? `${W.tracker}${d.hub}` : W.tracker}</span>`;
+      `<span>${esc(X.rowName(d.hub))}</span>`;
     const ser = d.serial ? serialHtml(d.serial, d.tail, whoText) : `<span class="unk">${W.unknown}</span>`;
     // One word for the connection and the state (2.5): 未接続, 同期中, 接続済み, USB接続, 異常.
     const word = X.cardWord(d);
