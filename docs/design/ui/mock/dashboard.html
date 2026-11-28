@@ -12,7 +12,7 @@
 <style>
   /* Values: docs/design/ui/notify.md, chapter 3. The calibration page on the SteamVR dashboard, laid out in texture
      pixels (1280 x 720). zoom 0.5 = one texture pixel per device pixel in a deviceScaleFactor 2 screenshot.
-     Open with ?s=needed, collect0, collect1, collect2, done, calibrated, recal, grip, save; the default shows all. */
+     Open with ?s=needed, collect0, collect1, collect2, saving, done, calibrated, recal, grip, save; the default shows all. */
   body { padding: 24px; background: #5E6672; }
   #shot { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 16px; padding: 16px; background: #3A4048; }
   .dash { zoom: 0.5; width: 1280px; height: 720px; position: relative; background: var(--bg); padding: 56px 64px;
@@ -47,7 +47,9 @@
   const wrapH = (s, font, w) => M.wrap(s, font, w).map(esc).join("<br>");
   const TW = 1280 - 64 - 64 - 44 - 20;
 
-  // view: the shape of PR #96's CalibrationView. status: Needed, Calibrated, Collecting, Completed, Failed, NeedsRecalibration.
+  // view: the shape of PR #96's CalibrationView, with the two changes of notify.md 3.7: Collecting carries the whole
+  // seconds left (left), and the save after collection is its own status (Saving) instead of Collecting(Ready).
+  // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
   function content(v) {
     const S = v.status;
     if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold, eight: true, btn: [C.start, true] };
@@ -55,6 +57,8 @@
     if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
     if (S === "Completed") return { mark: "ok", h: C.completed.headline, a: C.completed.action, btn: [C.again, false] };
     if (S === "Collecting") return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.motion], eight: true, prog: v, btn: [C.stop, false] };
+    // Saving: both parts done, no seconds, no 8, and no button (the save cannot be stopped).
+    if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { motion: "Ready", left: null }, btn: null };
     // Failed: a reason of the fit (the motion), or of SteamVR or the file.
     if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
     const motion = !["SpaceChanged", "SpaceUnavailable"].includes(v.reason);
@@ -66,11 +70,11 @@
     const segs = c.prog ? [1, 2].map((i) => `<i class="${({ None: 0, OneAxis: 1, Ready: 2 })[c.prog.motion] >= i ? "on" : ""}"></i>`).join("") : "";
     const mid = c.eight || c.prog
       ? `<div class="mid">${c.eight ? I.eight(360, 150, "var(--ink-2)", 6, "var(--wait)") : ""}` +
-        (c.prog ? `<div class="prog"><div class="segs">${segs}</div><div class="left">${C.left(c.prog.left)}</div></div>` : "") + `</div>`
+        (c.prog ? `<div class="prog"><div class="segs">${segs}</div>` + (c.prog.left == null ? "" : `<div class="left">${C.left(c.prog.left)}</div>`) + `</div>` : "") + `</div>`
       : "";
     return `<div class="dash"><div class="top"><span class="mk">${I.state(c.mark, 44, `var(--${c.mark})`)}</span><div>` +
       `<p class="h">${wrapH(c.h, `700 44px ${fam}`, TW)}</p><p class="a">${wrapH(c.a, `400 30px ${fam}`, TW)}</p></div></div>` +
-      mid + `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span></div>`;
+      mid + (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") + `</div>`;
   }
 
   const scenes = {
@@ -78,6 +82,7 @@
     collect0: { status: "Collecting", motion: "None", left: 18 },
     collect1: { status: "Collecting", motion: "OneAxis", left: 11 },
     collect2: { status: "Collecting", motion: "Ready", left: 6 },
+    saving: { status: "Saving" },
     done: { status: "Completed" },
     calibrated: { status: "Calibrated" },
     recal: { status: "NeedsRecalibration" },

@@ -134,10 +134,11 @@
       title: "トラッカーのセットアップ",
       confirm: { title: "セットアップを始めますか", body: "始めると、|いまの|トラッカーマップは|消えます。\n取り消しても|戻りません", cancel: "キャンセル", ok: "セットアップを始める" },
       noTracker: { title: "トラッカーが接続されていません", body: "トラッカーの|電源を|入れてから、|やり直してください", ok: "閉じる" },
-      steps: ["トラッカーを選ぶ", "プレイエリアを歩く", "完了を待つ"],
+      steps: ["トラッカーを選ぶ", "中心を決める", "プレイエリアを歩く", "完了を待つ"],
       say: {
         pick: "使うトラッカーを|1台持って、|電源ボタンを|押してください",
-        start: "もう一度|電源ボタンを押して、|歩き始めてください",
+        // The second press sets the centre of the play area (VIVE's procedure for Windows; setup.md 2.1, 7-1).
+        center: "プレイエリアの|中心で、|トラッカーの|カメラを|PCの画面に向けて、|もう一度|電源ボタンを|押してください",
         walk: "トラッカーを|持ったまま、|プレイエリアを|ゆっくり|歩いてください",
         refine: "そのまま|待ってください",
         done: "セットアップが|完了しました",
@@ -168,6 +169,8 @@
         OneAxis: "別の|向きにも、|手首を|回してください",
         Ready: "そのまま|動かし続けてください",
       },
+      // Collection is over and the result is being saved (notify.md 3.1): nothing to move, no button.
+      saving: "そのまま|待ってください",
       completed: { headline: "キャリブレーションが|完了しました", action: "ダッシュボードを|閉じて、|トラッカーの|位置を|確かめてください" },
       failed: "キャリブレーション|できませんでした",
       reason: {

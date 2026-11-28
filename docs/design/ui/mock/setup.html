@@ -11,7 +11,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/setup.md. Open with ?s=confirm, notracker, pick, start, walk, refine, done, fail, cancel, min.
+  /* Values: docs/design/ui/setup.md. Open with ?s=confirm, notracker, pick, center, walk, refine, done, fail, cancel, min.
      The setup page replaces the content of the main window, like the settings page (screens.md 2.1). The two dialogs
      before it (confirm, notracker) sit over the main window (window.html), like the dialogs of screens.md 1.4. */
   body { padding: 24px; }
@@ -26,11 +26,11 @@
   .head { height: 40px; display: flex; align-items: center; flex: none; }
   .head h1 { margin: 0; font-size: 22px; line-height: 30px; font-weight: 700; }
 
-  /* The page (setup.md 2.2): one panel under the head, filling the rest of the window. */
+  /* The page (setup.md 3.2): one panel under the head, filling the rest of the window. */
   .page { margin-top: 12px; flex: 1; min-height: 0; background: var(--panel); border-radius: 8px; padding: 28px 32px;
           display: flex; flex-direction: column; }
 
-  /* Steps (2.3): three in a row, joined by a line. */
+  /* Steps (3.3): four in a row, joined by a line. */
   .steps { display: flex; align-items: center; height: 32px; flex: none; }
   .step { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; color: var(--ink-2); white-space: nowrap; }
   .step .dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; }
@@ -42,7 +42,7 @@
   .step.bad { color: var(--ink); font-weight: 700; }
   .join { flex: 1; height: 1px; background: var(--line); margin: 0 16px; min-width: 24px; }
 
-  /* What to do now (2.4): the one bold thing of the page, readable from across the room. */
+  /* What to do now (3.4): the one bold thing of the page, readable from across the room. */
   .mid { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; padding: 24px 0; }
   .say { display: flex; align-items: flex-start; gap: 14px; flex: none; }
   .say .mk { flex: none; margin-top: 6px; }
@@ -53,7 +53,7 @@
   .bar i { display: block; height: 100%; border-radius: 8px; background: var(--wait); }
   .bar.ok i { background: var(--ok); }
 
-  /* Bottom of the page (2.2): the tracker in hand on the left, the buttons on the right. */
+  /* Bottom of the page (3.5): the tracker in hand on the left, the buttons on the right. */
   .foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex: none; }
   .target { background: var(--bg); border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 14px; }
   .target .name { display: flex; align-items: center; gap: 4px; font-size: 16px; line-height: 22px; font-weight: 700; white-space: nowrap; }
@@ -87,18 +87,18 @@
   const esc = (s) => s.replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
   const wrapH = (s, font, w) => M.wrap(s, font, w).map(esc).join("<br>");
 
-  // Scenes. step: 0..2 the step in progress, 3 all done. say/next: keys of words.setup. bar: 0..1 or null (no bar).
+  // Scenes. step: 0..3 the step in progress, 4 all done. say/next: keys of words.setup. bar: 0..1 or null (no bar).
   // pick: the tracker in hand (the one whose button was pressed; it becomes the host, so it has the star).
   const host = Object.assign({}, window.OpenUTScenes.a.devices[0]);
   const scenes = {
     pick: { step: 0, say: "pick", bar: null },
-    start: { step: 1, say: "start", bar: 0, pick: host },
-    walk: { step: 1, say: "walk", bar: 0.42, pick: host },
-    refine: { step: 2, say: "refine", bar: 0.93, pick: host },
-    done: { step: 3, say: "done", next: "done", bar: 1, pick: host, mark: "ok" },
-    fail: { step: 1, say: "fail", next: "fail", bar: null, pick: host, mark: "fault" },
-    cancel: { step: 1, say: "walk", bar: 0.42, pick: host, dialog: U.cancelConfirm },
-    min: { step: 1, say: "walk", bar: 0.42, pick: host, size: [1000, 600], focus: true },
+    center: { step: 1, say: "center", bar: 0, pick: host },
+    walk: { step: 2, say: "walk", bar: 0.42, pick: host },
+    refine: { step: 3, say: "refine", bar: 0.93, pick: host },
+    done: { step: 4, say: "done", next: "done", bar: 1, pick: host, mark: "ok" },
+    fail: { step: 2, say: "fail", next: "fail", bar: null, pick: host, mark: "fault" },
+    cancel: { step: 2, say: "walk", bar: 0.42, pick: host, dialog: U.cancelConfirm },
+    min: { step: 2, say: "walk", bar: 0.42, pick: host, size: [1000, 600], focus: true },
   };
 
   function serialHtml(serial, tail) {

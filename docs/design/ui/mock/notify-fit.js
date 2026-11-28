@@ -21,8 +21,8 @@ const path = require("path");
 
     // Setup page (setup.md 2.2): content 960 at the minimum width; the panel has 32 inside on each side.
     const IN = { min: 1000 - 40 - 64, first: 1120 - 40 - 64 };
-    const stepW = U.steps.reduce((s, name) => s + 24 + 8 + m(700, 14, name), 0) + 2 * (16 + 24 + 16);
-    add("セットアップの手順の並び（丸 24 ＋ 8 ＋ 名前 14 Bold が 3 つと、線 24 以上と左右 16 が 2 つ）", stepW, IN.min);
+    const stepW = U.steps.reduce((s, name) => s + 24 + 8 + m(700, 14, name), 0) + (U.steps.length - 1) * (16 + 24 + 16);
+    add(`セットアップの手順の並び（丸 24 ＋ 8 ＋ 名前 14 Bold が ${U.steps.length} つと、線 24 以上と左右 16 が ${U.steps.length - 1} つ）`, stepW, IN.min);
     for (const [k, s] of Object.entries(U.say)) {
       const marked = k === "done" || k === "fail";
       for (const [size, w] of Object.entries(IN)) {
@@ -86,7 +86,7 @@ const path = require("path");
       ["Needed", C.needed, C.hold], ["NeedsRecalibration", C.recal, C.hold],
       ["Calibrated", C.calibrated.headline, C.calibrated.action], ["Completed", C.completed.headline, C.completed.action],
       ["Collecting None", C.collecting.headline, C.collecting.None], ["Collecting OneAxis", C.collecting.headline, C.collecting.OneAxis],
-      ["Collecting Ready", C.collecting.headline, C.collecting.Ready],
+      ["Collecting Ready", C.collecting.headline, C.collecting.Ready], ["Saving", C.collecting.headline, C.saving],
       ...Object.entries(C.reason).map(([k, a]) => [`Failed ${k}`, C.failed, a]),
       ["Failed SaveFailed（前の結果あり）", C.saveFailed, C.saveAction(true)], ["Failed SaveFailed（前の結果なし）", C.saveFailed, C.saveAction(false)],
     ];
