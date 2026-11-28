@@ -97,7 +97,7 @@ replay_cases! {
     synthetic_r4_power_off => "synthetic-r4-power-off", 40, 28, check_power_off_detections;
     synthetic_midnight => "synthetic-midnight", 27, 15, check_midnight;
     synthetic_midnight_no_prev => "synthetic-midnight-no-prev", 6, 1, check_midnight;
-    hub_2026_11_23_28 => "hub-2026-11-23-28", 91_356, 317;
+    hub_2026_11_23_28 => "hub-2026-11-23-28", 91_356, 317, check_replay;
 }
 
 #[test]
@@ -199,16 +199,17 @@ fn r1_fixture_has_two_host_commands_and_550_ms_warning_intervals() {
 
 fn check_replay(case: &SavedCase) -> ReplayResult {
     let result = case.run_replay(&case.inputs());
+    assert_eq!(result.detections.len(), result.detection_offsets.len());
     let raised: Vec<_> = result
         .detections
         .iter()
-        .filter(|detection| detection.step == Step::Raised)
-        .map(|detection| RaisedDetection {
+        .zip(&result.detection_offsets)
+        .filter(|(detection, _)| detection.step == Step::Raised)
+        .map(|(detection, &offset)| RaisedDetection {
             rule: detection.rule.as_str(),
             tracker: detection.tracker.map(|tracker| tracker.0),
             at: detection.at,
-            // Each synthetic fixture uses a consistent +09:00 throughout.
-            offset: UtcOffset(9 * 60),
+            offset,
         })
         .collect();
     let summaries: ObservedSummaries = result
