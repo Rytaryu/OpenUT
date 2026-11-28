@@ -43,6 +43,33 @@ add('未接続のトラッカーの中の枠と点 / 胴', '図形', t.idle, t.d
 add('★ / 表', '図形', t.ink, t.panel, 3);
 add('電源・メニュー・歯車のボタン、USB の印 / 表・パネル', '図形', t.ink2, t.panel, 3);
 add('メニューのボタン（開いているとき）/ その背景', '図形', t.ink, t.panel2, 3);
+// Settings, dialogs, pairing (screens.md, chapter 5)
+add('設定: サイドバーの選んだ項目・印 / その背景', '文字', t.ink, t.panel, 4.5);
+add('設定: サイドバーのほかの項目 / 背景', '文字', t.ink2, t.bg, 4.5);
+add('設定: 「オン」「オフ」・バージョン / 行', '文字', t.ink2, t.panel, 4.5);
+add('設定: スイッチ（オン）の地 / 行', '図形', t.ink, t.panel, 3);
+add('設定: スイッチ（オン）のつまみ / 地', '図形', t.panel, t.ink, 3);
+add('設定: スイッチ（オフ）の輪郭とつまみ / 行', '図形', t.idle, t.panel, 3);
+add('設定: 2 択の選んだ側の文字 / その地', '文字', t.onInk, t.ink, 4.5);
+add('設定: 2 択の枠 / 行', '図形', t.idle, t.panel, 3);
+add('ダイアログ: 題 / ダイアログ', '文字', t.ink, t.panel, 4.5);
+add('ダイアログ: 1 行 / ダイアログ', '文字', t.ink2, t.panel, 4.5);
+add('ダイアログ: 台の名前・末尾 / 台の枠', '文字', t.ink, t.bg, 4.5);
+add('ダイアログ: シリアル番号の前の部分 / 台の枠', '文字', t.ink2, t.bg, 4.5);
+add('ペアリング: 手順の番号 / ダイアログ', '文字', t.ink2, t.panel, 4.5);
+add('ペアリング: ライトの印（青）/ ダイアログ', '図形', t.wait, t.panel, 3);
+add('ペアリング: 待っている枠の破線とライトの印 / 枠の地', '図形', t.wait, t.bg, 3);
+add('ペアリング: 空いた枠の破線 / ダイアログ', '図形', t.idle, t.panel, 3);
+add('ペアリング: 埋まった枠のシリアル番号の前の部分 / 枠', '文字', t.ink2, t.panel2, 4.5);
+add('ペアリング: 埋まった枠の末尾 / 枠', '文字', t.ink, t.panel2, 4.5);
+add('ペアリング: つながったトラッカーの胴 / 枠', '図形', t.ink, t.panel2, 3);
+add('ペアリング: つながっていないトラッカーの輪郭 / 枠', '図形', t.idle, t.panel2, 3);
+add('ペアリング: 正常の印 / 枠', '図形', t.ok, t.panel2, 3);
+add('ペアリング: 新しい台の縁 / 枠', '図形', t.ok, t.panel2, 3);
+add('ペアリング: 枠の × / 枠', '図形', t.ink2, t.panel2, 3);
+add('表: 電源を切っている印 / 表', '図形', t.ink2, t.panel, 3);
+add('表: 押せない電源のボタン / 表', '図形', t.idle, t.panel, 3);
+add('押せない「すべてオフにする」の文字 / 背景', '文字', t.muted, t.bg, 4.5);
 // VR notice overlay: rgba(30,34,40,.94) over the worst cases (white and black scenes)
 for (const [scene, bg] of [['白い景色', [255, 255, 255]], ['黒い景色', [0, 0, 0]]]) {
   const panel = over(hex('#1E2228'), 0.94, bg);

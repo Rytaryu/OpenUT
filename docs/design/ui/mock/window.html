@@ -89,6 +89,8 @@
   .act { display: flex; gap: 4px; }
   .ib { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
   .ib.open { background: var(--panel-2); color: var(--ink); }
+  .ib.dis { color: var(--idle); }
+  .btn.dis { color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
   .row.off .name { color: var(--ink-2); }
   .grey .row .name, .grey .row .ser .tail, .grey .row .fw, .grey .row .bat { color: var(--ink-2); }
   .row.ghost > *:not(.who) { visibility: hidden; }
@@ -174,7 +176,11 @@
     const fwCell = `<div class="fw">${d.fw ? fwHtml(d.fw, fwText) : `<span class="unk">${W.unknown}</span>`}</div>`;
     const open = sc.menuOpen === i;
     const popup = open ? `<div class="popup"><div class="hl">${W.menu.unpair}</div></div>` : "";
-    const actCell = `<div class="act"><span class="ib" title="${W.powerOff}">${I.power()}</span>` +
+    // Power (screens.md 3.1): not pressable on a row that is not connected; a busy mark while the tracker goes off.
+    const busy = (sc.pending || []).includes(i);
+    const powerBtn = busy ? `<span class="ib dis" title="${W.powerOff}">${I.busy("var(--ink-2)")}</span>`
+      : `<span class="ib${off ? " dis" : ""}" title="${W.powerOff}">${I.power()}</span>`;
+    const actCell = `<div class="act">${powerBtn}` +
       `<span class="ib${open ? " open" : ""}" title="${W.menuLabel}">${I.more()}</span></div>`;
     return `<div class="tr row${off && !st ? " off" : ""}">` +
       `<div class="who">${I.tracker(look, K)}<div><div class="name">${name}</div><div class="ser">${ser}</div></div></div>` +
@@ -238,7 +244,7 @@
       `<div class="ops">` +
         ["pair", "setup"].map((k) => `<div class="op"><span>${W.ops[k].name}</span><span class="btn">${W.ops[k].button}</span></div>`).join("") +
         `<div class="gearbtn" title="${W.settings}">${I.gear()}</div></div>` +
-      `<div class="listhead">${countHtml}<span class="btn small">${W.allOff}</span></div>` +
+      `<div class="listhead">${countHtml}<span class="btn small${sc.allOffBusy ? " dis" : ""}">${W.allOff}</span></div>` +
       `<div class="table"><div class="tr th"><span>${W.cols.tracker}</span><span>${W.cols.state}</span><span>${W.cols.battery}</span>` +
         `<span>${W.cols.firmware}</span><span>${W.cols.actions}</span></div>${rows}</div>` +
     `</div></div>`;

@@ -88,6 +88,43 @@
     pickFolder: "フォルダーを選ぶ",
     trayOpen: "OpenUTを開く",
     trayQuit: "終了",
+
+    // Settings (screens.md, chapter 2).
+    set: {
+      title: "設定",
+      close: "閉じる",
+      nav: { general: "全般", report: "問題の報告", about: "バージョン情報" },
+      autostart: "Windowsの起動時にOpenUTを起動する",
+      notifyVr: "VRの中に通知を表示する",
+      notifyDesktop: "デスクトップに通知を表示する",
+      freq: "電源周波数",
+      freqs: ["50Hz", "60Hz"],
+      on: "オン",
+      off: "オフ",
+      report: { name: "問題を報告する", button: "報告する" },
+      app: "OpenUT",
+      docs: { name: "使い方", button: "GitHubで開く" },
+      license: { name: "ライセンス", button: "表示する" },
+    },
+
+    // Dialogs over the main window (screens.md, chapter 3). One line to say what will happen or what to do, as everywhere.
+    dlg: {
+      unpair: { title: "ペアリングを解除しますか", body: "解除すると、ペアリングし直すまで使えません", cancel: "キャンセル", ok: "ペアリングを解除" },
+      hub: { title: "VIVE Hubが起動しています", body: "VIVE Hubを終了してから、やり直してください", ok: "閉じる" },
+      dongle: { title: "ドングルが接続されていません", body: "ドングルをPCに接続してから、やり直してください", ok: "閉じる" },
+    },
+
+    // Pairing (screens.md, chapter 4). Two steps on the tracker; the screen shows the result in the slots.
+    pair: {
+      title: "トラッカーのペアリング",
+      steps: ["電源ボタンを押して、電源を入れてください", "電源ボタンを2秒長押ししてください"],
+      full: ["空きがありません", "使わないトラッカーのペアリングを解除してください"],
+      remove: "ペアリングを解除",
+      done: "これで完了です",
+    },
+
+    // A power-off that did not take (screens.md 3.3, provisional): shown in the list of notices of the main window.
+    powerFail: (t) => ({ headline: `${t}の|電源を|切れませんでした`, action: "トラッカーの|電源ボタンで|切ってください" }),
   };
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");

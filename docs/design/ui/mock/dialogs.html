@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUT ダイアログ</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="wrap.js"></script>
+<script src="icons.js"></script>
+<script src="text.js"></script>
+<script src="scenarios.js"></script>
+<style>
+  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=unpair, hub, dongle, pa, pb, pc.
+     The main window (window.html) is drawn behind, dimmed; the dialog sits in the middle of its client area. */
+  body { padding: 24px; }
+  #shot { position: relative; display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
+  #shot iframe { position: absolute; left: -24px; top: -24px; border: 0; }
+  .scrim { position: absolute; left: 0; right: 0; bottom: 0; top: 32px; background: rgba(8, 10, 14, 0.62);
+           display: grid; place-items: center; }
+
+  .dlg { background: var(--panel); border-radius: 10px; padding: 24px;
+         box-shadow: 0 0 0 1px var(--line), 0 12px 32px rgba(0, 0, 0, 0.45); }
+  .dlg h2 { margin: 0; font-size: 16px; line-height: 22px; font-weight: 700; }
+  .dlg .body { margin-top: 6px; font-size: 14px; line-height: 20px; color: var(--ink-2); }
+  .foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+  .btn { display: inline-flex; align-items: center; height: 34px; padding: 0 16px; border-radius: 6px;
+         box-shadow: inset 0 0 0 1px var(--idle); color: var(--ink); font-size: 14px; font-weight: 700; white-space: nowrap; }
+  .btn.fill { box-shadow: none; background: var(--ink); color: var(--on-ink); }
+  .focus { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .ib { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
+
+  /* The tracker the operation is for (3.2): the same pictogram, name and serial as its row. */
+  .target { margin-top: 16px; background: var(--bg); border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 14px; }
+  .target .name { display: flex; align-items: center; gap: 4px; font-size: 16px; line-height: 22px; font-weight: 700; white-space: nowrap; }
+  .ser { font-size: 13px; line-height: 18px; white-space: nowrap; }
+  .ser .pre { color: var(--ink-2); }
+  .ser .tail { font-weight: 700; }
+
+  /* Pairing (4.2). */
+  .pair { width: 720px; padding: 24px 36px 28px; position: relative; }
+  .pair .x { position: absolute; right: 16px; top: 16px; }
+  .steps { margin-top: 20px; }
+  .step { height: 28px; display: flex; align-items: center; font-size: 14px; white-space: nowrap; }
+  .step .n { width: 14px; margin: 0 8px 0 12px; font-weight: 700; color: var(--ink-2); }
+  .step.full b { font-weight: 700; }
+  .step.full span { color: var(--ink-2); }
+  .slots { display: grid; grid-template-columns: repeat(5, 120px); gap: 12px; margin-top: 24px; }
+  .slot { position: relative; min-height: 112px; border-radius: 8px; background: var(--bg);
+          display: flex; flex-direction: column; align-items: center; padding: 16px 8px 14px; }
+  .slot.filled { background: var(--panel-2); }
+  .slot.new { box-shadow: inset 0 0 0 2px var(--ok); }
+  .slot .pw { position: relative; width: 60px; height: 48px; }
+  .slot .dot { position: absolute; right: -2px; bottom: -2px; width: 16px; height: 16px; border-radius: 50%;
+               background: var(--panel-2); display: grid; place-items: center; }
+  .slot .ser { margin-top: 10px; text-align: center; }
+  .slot .rm { position: absolute; right: 4px; top: 4px; width: 24px; height: 24px; border-radius: 4px; display: grid;
+              place-items: center; color: var(--ink-2); }
+  .slot .rm svg { width: 14px; height: 14px; }
+  .slot.wait { justify-content: center; }
+  .slot svg.edge { position: absolute; inset: 0; }
+</style>
+</head>
+<body>
+<div id="shot" data-shot></div>
+<script>
+(() => {
+  const I = window.OpenUTIcons, X = window.OpenUTText, W = X.words, M = window.OpenUTWrap.measure;
+  const key = new URLSearchParams(location.search).get("s") || "unpair";
+  const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
+  const esc = (s) => s.replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
+
+  // Serial, whole, the tail in Bold; cut into lines from the end when it does not fit (the same rule as the table, m1.md 2.5).
+  function serialHtml(serial, tail, w) {
+    const R = `400 13px ${fam}`, B = `700 13px ${fam}`;
+    const chars = Array.from(serial), t0 = chars.length - Array.from(tail).length;
+    const wid = (i) => M(i >= t0 ? B : R, chars[i]);
+    const lines = [];
+    let end = chars.length;
+    while (end > 0) {
+      let start = end - 1, sum = wid(start);
+      while (start > 0 && sum + wid(start - 1) <= w) sum += wid(--start);
+      lines.unshift([start, end]);
+      end = start;
+    }
+    const part = (a, b) => {
+      const p = chars.slice(a, Math.min(b, Math.max(a, t0))).join(""), q = chars.slice(Math.max(a, t0), b).join("");
+      return (p ? `<span class="pre">${esc(p)}</span>` : "") + (q ? `<span class="tail">${esc(q)}</span>` : "");
+    };
+    return lines.map(([a, b]) => part(a, b)).join("<br>");
+  }
+
+  const S = window.OpenUTScenes;
+  const target = (d) => `<div class="target">${I.tracker(d.link === "none" ? "off" : "on", 0.75)}<div>` +
+    `<div class="name">${d.host ? I.star(14, "var(--ink)") : ""}<span>${esc(X.rowName(d.hub))}</span></div>` +
+    `<div class="ser">${serialHtml(d.serial, d.tail, 440 - 48 - 32 - 45 - 14)}</div></div></div>`;
+
+  // Confirmation (3.2) and the reason an operation cannot start (3.4).
+  function confirmDlg(d) {
+    const t = W.dlg.unpair;
+    return `<div class="dlg" style="width:440px"><h2>${t.title}</h2><div class="body">${t.body}</div>${target(d)}` +
+      `<div class="foot"><span class="btn focus">${t.cancel}</span><span class="btn fill">${t.ok}</span></div></div>`;
+  }
+  function blockedDlg(t) {
+    return `<div class="dlg" style="width:440px"><h2>${t.title}</h2><div class="body">${t.body}</div>` +
+      `<div class="foot"><span class="btn fill focus">${t.ok}</span></div></div>`;
+  }
+
+  // Pairing (4.2). slots: five entries: a device, "wait" (the next free slot while the dongle waits), or null (free).
+  function slotHtml(s) {
+    if (s === null)
+      return `<div class="slot free"><svg class="edge" width="120" height="112" aria-hidden="true">` +
+        `<rect x="0.75" y="0.75" width="118.5" height="110.5" rx="7.25" fill="none" stroke="var(--idle)" stroke-width="1.5" stroke-dasharray="6 4"/></svg></div>`;
+    if (s === "wait")
+      return `<div class="slot wait"><svg class="edge" width="120" height="100%" aria-hidden="true">` +
+        `<rect x="1" y="1" width="118" height="110" rx="7" fill="none" stroke="var(--wait)" stroke-width="2" stroke-dasharray="6 4"/></svg>` +
+        I.led("blink", 24, "var(--wait)") + `</div>`;
+    const d = s.d, on = d.link !== "none";
+    return `<div class="slot filled${s.isNew ? " new" : ""}">` +
+      `<span class="rm" title="${W.pair.remove}">${I.close()}</span>` +
+      `<div class="pw">${I.tracker(on ? "on" : "off", 1)}` +
+        (on ? `<span class="dot">${I.state("ok", 12, "var(--ok)")}</span>` : "") + `</div>` +
+      `<div class="ser">${serialHtml(d.serial, d.tail, 104)}</div></div>`;
+  }
+  function pairDlg(slots, full) {
+    const P = W.pair;
+    const steps = full
+      ? `<div class="step full"><b>${P.full[0]}</b></div><div class="step full"><span>${P.full[1]}</span></div>`
+      : P.steps.map((t, i) => `<div class="step">${I.led(i ? "blink" : "steady", 16, "var(--wait)")}<span class="n">${i + 1}</span><span>${t}</span></div>`).join("");
+    return `<div class="dlg pair"><h2>${P.title}</h2><span class="ib x" title="${W.set.close}">${I.close()}</span>` +
+      `<div class="steps">${steps}</div><div class="slots">${slots.map(slotHtml).join("")}</div>` +
+      `<div class="foot" style="margin-top:28px"><span class="btn fill">${P.done}</span></div></div>`;
+  }
+
+  const a = S.a.devices, c = S.c.devices, p = S.p.devices;
+  const scenes = {
+    unpair: { bg: "a", html: confirmDlg(a[0]) },
+    hub: { bg: "a", html: blockedDlg(W.dlg.hub) },
+    dongle: { bg: "a", html: blockedDlg(W.dlg.dongle) },
+    pa: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null]) },
+    pb: { bg: "p", html: pairDlg([{ d: p[1] }, { d: p[0] }, { d: p[2] }, { d: p[3], isNew: true }, "wait"]) },
+    pc: { bg: "c", html: pairDlg([c[1], c[0], c[2], c[3], c[4]].map((d) => ({ d })), true) },
+  };
+  const sc = scenes[key];
+  const [ww, wh] = S[sc.bg].size || [1120, 640];
+  const shot = document.getElementById("shot");
+  shot.style.width = ww + "px";
+  shot.style.height = wh + 32 + "px";
+  shot.innerHTML = `<iframe src="window.html?s=${sc.bg}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
+    `<div class="scrim">${sc.html}</div>`;
+  // The dashed edge of the waiting slot follows the height of the row of slots.
+  document.querySelectorAll(".slot svg.edge").forEach((svg) => {
+    const h = svg.parentElement.offsetHeight, r = svg.querySelector("rect");
+    svg.setAttribute("height", h);
+    r.setAttribute("height", h - 2 * parseFloat(r.getAttribute("y")));
+  });
+  document.title = "OpenUT ダイアログ " + key;
+})();
+</script>
+</body>
+</html>

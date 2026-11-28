@@ -83,7 +83,7 @@
   }
 
   scenes.h = {
-    title: "行のメニュー（仮。中身は #76）",
+    title: "行のメニュー（screens.md 3.2）",
     overall: "ok", line: null, faults: [], dongle: "on",
     devices: scenes.c.devices, menuOpen: 2,
   };
@@ -136,6 +136,26 @@
       devices: [a, c, b], size: [1000, 600],
     };
   }
+
+  // Power (screens.md 3.1): the third row is going off (busy), the row that is not connected cannot be pressed.
+  scenes.l = {
+    title: "電源を切っているところ（1 台）",
+    overall: "ok", line: null, faults: [], dongle: "on",
+    devices: [
+      dev({ serial: S(1), tail: "0001", hub: 2, battery: 82, state: "ok", host: true }),
+      dev({ serial: S(2), tail: "0002", hub: 1, battery: 64, state: "ok" }),
+      dev({ serial: S(3), tail: "0003", hub: 3, battery: 23, state: "ok" }),
+      dev({ serial: S(4), tail: "0004", link: "none" }),
+    ],
+    pending: [2],
+  };
+
+  // Behind the pairing dialog right after a fourth tracker paired (screens.md 4.3): its row is added, still syncing.
+  scenes.p = {
+    title: "ペアリングの直後（4 台目）",
+    overall: "wait", line: null, faults: [], dongle: "on",
+    devices: [t1, t2, t3, dev({ serial: S(4), tail: "0004", hub: 3, battery: 90, state: "wait" })],
+  };
 
   window.OpenUTScenes = scenes;
   // The two made-up serials of scene j, for vr.html and fit.js.
