@@ -1,2 +1,8 @@
 # Third-party skills for the agents (see .claude/skills/README.md); keep them out of the language statistics.
 .claude/skills/** linguist-vendored
+
+# License texts are shipped in the Windows artifact as they are. Without this,
+# Git on the Windows runner checks them out with CRLF line endings and the
+# shipped copies differ from the originals by those bytes.
+licenses/** -text
+crates/openut-driver/LICENSE-openvr -text
