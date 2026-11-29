@@ -78,7 +78,7 @@ mod windows {
     use openut_dongle::source_windows::DeviceList;
 
     use super::calibration::CalibrationRuntime;
-    use super::capture::{CaptureItem, capture};
+    use super::capture::{CaptureItem, capture, drain_after_stop};
     use super::display::{TrackingDisplay, input::TrackerEvents};
     use super::hub_status::HubStatus;
     use super::k4::K4Transport;
@@ -219,9 +219,10 @@ mod windows {
                 let mut console = io::stdout().lock();
                 let mut events = tracking.start(0);
                 let mut resume_shadow = false;
+                let mut pending_capture = None;
                 #[cfg(feature = "unverified-commands")]
                 let mut observed_stop = false;
-                let run = (|| loop {
+                let run: Result<(), String> = (|| loop {
                     if stop_requested(&stop, &console_stop) {
                         break Ok(());
                     }
@@ -240,7 +241,7 @@ mod windows {
                         } else {
                             IDLE_POLL
                         };
-                    let item = match stream.recv_timeout(timeout) {
+                    pending_capture = match stream.recv_timeout(timeout) {
                         Ok(item) => Some(item),
                         Err(RecvTimeoutError::Timeout) => None,
                         Err(RecvTimeoutError::Disconnected) => break Ok(()),
@@ -248,24 +249,7 @@ mod windows {
                     if stop_requested(&stop, &console_stop) {
                         break Ok(());
                     }
-                    #[cfg(feature = "unverified-commands")]
-                    if !observed_stop
-                        && let Some(notice) = safety.as_ref().and_then(|state| state.notice())
-                    {
-                        observed_stop = true;
-                        transport.stop_after_notice(
-                            runtime_clock.mono_us() / 1_000,
-                            &mut tracking,
-                            notice,
-                        );
-                        log_transport(&mut transport, log);
-                        resume_shadow = true;
-                        if notice.reason == SafetyReason::HubAppeared {
-                            hub = HubStatus::new(true, Instant::now());
-                        }
-                        report_hub_status(safety_stop_message(notice.reason), &mut console, log)?;
-                    }
-                    match &item {
+                    match &pending_capture {
                         Some(CaptureItem::Report(report)) => events.extend(tracking.report(report)),
                         Some(CaptureItem::Idle(at)) => {
                             events.extend(tracking.advance_to(at.mono_us / 1_000))
@@ -282,19 +266,32 @@ mod windows {
                     let unix_s = u64::try_from(now.wall_ms).unwrap_or(0) / 1_000;
                     let outputs =
                         transport.step(now_ms, unix_s, &mut tracking, std::mem::take(&mut events));
-                    if was_active && !transport.active() {
-                        resume_shadow = true;
-                        report_hub_status(
-                            "K4 の送り口を停止しました。読み取りを続けます。",
-                            &mut console,
-                            log,
-                        )?;
-                    }
+                    let stop_message = (was_active && !transport.active())
+                        .then_some("K4 の送り口を停止しました。読み取りを続けます。");
+                    #[cfg(feature = "unverified-commands")]
+                    let stop_message = if !observed_stop
+                        && let Some(notice) = safety.as_ref().and_then(|state| state.notice())
+                    {
+                        // Keep the device transport until its exact stop is recorded.
+                        observed_stop = true;
+                        transport.stop_after_notice(now_ms, &mut tracking, notice);
+                        if notice.reason == SafetyReason::HubAppeared {
+                            hub = HubStatus::new(true, Instant::now());
+                        }
+                        Some(safety_stop_message(notice.reason))
+                    } else {
+                        stop_message
+                    };
                     log_transport(&mut transport, log);
+                    if let Some(message) = stop_message {
+                        resume_shadow = true;
+                        report_hub_status(message, &mut console, log)?;
+                    }
                     if resume_shadow && !transport.needs_tick() {
                         transport = K4Transport::shadow(config.k4.send_gap_ms, tracking.current());
                         resume_shadow = false;
                     }
+                    let item = pending_capture.take();
                     if let Some(item) = &item {
                         record_item(
                             &mut recording,
@@ -351,15 +348,28 @@ mod windows {
                         .map_err(console_error)?;
                 })();
                 let stopped_at = runtime_clock.mono_us() / 1_000;
+                transport.stop(stopped_at, &mut tracking);
+                stop.store(true, Ordering::Relaxed);
                 #[cfg(feature = "unverified-commands")]
                 if !observed_stop
                     && let Some(notice) = safety.as_ref().and_then(|state| state.notice())
                 {
-                    transport.stop_after_notice(stopped_at, &mut tracking, notice);
+                    transport.record_stop_notice(notice);
                 }
-                transport.stop(stopped_at, &mut tracking);
                 log_transport(&mut transport, log);
-                run
+                run?;
+                if recording.is_some() {
+                    drain_after_stop(&stop, &stream, pending_capture, |item| {
+                        record_item(
+                            &mut recording,
+                            item,
+                            recorded_dropped.load(Ordering::Relaxed),
+                            &mut console,
+                            log,
+                        )
+                    })?;
+                }
+                Ok(())
             },
         );
         if let Some(writer) = &mut recording {

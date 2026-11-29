@@ -39,6 +39,7 @@ impl SendSafety {
                 .gate
                 .latch_stop()
                 .ok()
+                .filter(|applied| !applied.was_stopped)
                 .and_then(|applied| applied.started);
             *notice = Some(StopNotice {
                 at_ms,

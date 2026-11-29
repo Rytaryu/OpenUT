@@ -725,6 +725,25 @@ mod device {
     }
 
     #[test]
+    fn latched_gate_retires_a_queued_command_without_building_a_report() {
+        let mut queue = SendQueue::new(10, Mode::Device);
+        let facts = current();
+        let gate = SendGate::new(facts);
+        let send = intent(1, SendKind::Atw);
+        queue.enqueue(send, 0);
+        gate.latch_stop().unwrap();
+
+        assert_eq!(
+            finished(queue.poll(&gate, facts, 1, no_reports)),
+            [SendResult {
+                send,
+                outcome: SendOutcome::Dropped(DropReason::Stopped),
+            }]
+        );
+        assert!(queue.is_stopped());
+    }
+
+    #[test]
     fn an_untracked_started_report_blocks_the_next_handoff_and_stops_the_gate() {
         let mut queue = SendQueue::new(10, Mode::Device);
         let facts = current();

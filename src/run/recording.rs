@@ -522,6 +522,137 @@ mod tests {
     }
 
     #[test]
+    fn stopping_persists_received_reports_and_ticks_before_the_footer() {
+        use std::collections::VecDeque;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use openut_dongle::run::{Clock, ReadOutcome, ReportSource};
+
+        use super::super::capture::{CaptureItem, capture, drain_after_stop};
+
+        const TIMEOUT: Duration = Duration::from_secs(5);
+        const FIRST: u64 = 10_000;
+        const SECOND: u64 = 400_000;
+        const TICK: u64 = 1_100_000;
+        const THIRD: u64 = 1_300_000;
+        const AFTER_STOP: u64 = 1_400_000;
+
+        struct Burst {
+            input: VecDeque<ReadOutcome>,
+            buffered: mpsc::SyncSender<()>,
+            release: mpsc::Receiver<()>,
+        }
+
+        impl ReportSource for Burst {
+            fn read_timeout(&mut self, _: Duration) -> ReadOutcome {
+                if let Some(read) = self.input.pop_front() {
+                    return read;
+                }
+                self.buffered.send(()).unwrap();
+                self.release.recv_timeout(TIMEOUT).unwrap();
+                ReadOutcome::Report(text(AFTER_STOP, "NAZZ").bytes)
+            }
+        }
+
+        struct ScriptClock(std::array::IntoIter<Stamp, 5>);
+
+        impl Clock for ScriptClock {
+            fn now(&mut self) -> Stamp {
+                self.0.next().expect("one stamp for each synthetic read")
+            }
+        }
+
+        for has_pending in [false, true] {
+            let directory = TestDirectory::new().unwrap();
+            let mut recording = Recording::open(&directory.0, START, DEVICE, false).unwrap();
+            let (buffered, wait_for_burst) = mpsc::sync_channel(0);
+            let (release, released) = mpsc::channel();
+            let mut release = Some(release);
+            let stop = AtomicBool::new(false);
+            let source = Burst {
+                input: VecDeque::from([
+                    ReadOutcome::Report(text(FIRST, "NAZZ").bytes),
+                    ReadOutcome::Report(text(SECOND, "NAZZ").bytes),
+                    ReadOutcome::Idle,
+                    ReadOutcome::Report(text(THIRD, "NAZZ").bytes),
+                ]),
+                buffered,
+                release: released,
+            };
+            let clock = ScriptClock(
+                [FIRST, SECOND, TICK, THIRD, AFTER_STOP]
+                    .map(stamp)
+                    .into_iter(),
+            );
+            capture(
+                source,
+                clock,
+                &stop,
+                |_| panic!("the synthetic queue never fills"),
+                |stream, dropped| {
+                    wait_for_burst.recv_timeout(TIMEOUT).unwrap();
+                    let CaptureItem::Report(first) = stream.try_recv().unwrap() else {
+                        panic!("the first captured item should be a report");
+                    };
+                    recording.report(&first).unwrap();
+                    let pending = has_pending.then(|| stream.try_recv().unwrap());
+
+                    drain_after_stop(&stop, &stream, pending, |item| {
+                        assert!(stop.load(Ordering::Relaxed));
+                        if let Some(release) = release.take() {
+                            release.send(()).unwrap();
+                        }
+                        match item {
+                            CaptureItem::Report(report) => recording.report(report),
+                            CaptureItem::Idle(at) => recording.tick(*at),
+                        }
+                        .map_err(|error| error.to_string())
+                    })?;
+                    recording.set_dropped_reports(dropped.load(Ordering::Relaxed));
+                    Ok(())
+                },
+            )
+            .unwrap();
+
+            let destination = recording
+                .finish(stamp(AFTER_STOP), EndReason::Complete)
+                .unwrap();
+            let raw = contents(&directory.0, &destination);
+            let mut reader = RecordReader::new(Cursor::new(raw)).unwrap();
+            let recorded_report = |mono_us| {
+                Record::Input(RawReport {
+                    mono_us,
+                    ..text(mono_us, "NAZZ")
+                })
+            };
+            for expected in [
+                recorded_report(FIRST),
+                recorded_report(SECOND),
+                Record::Tick {
+                    mono_us: TICK,
+                    wall_ms: stamp(TICK).wall_ms,
+                },
+                recorded_report(THIRD),
+                Record::Footer {
+                    mono_us: AFTER_STOP,
+                    wall_ms: Some(stamp(AFTER_STOP).wall_ms),
+                    reports: 3,
+                    malformed: 0,
+                    estimated_lost: None,
+                    dropped_reports: Some(0),
+                    reason: EndReason::Complete,
+                    time_reversed: 0,
+                },
+            ] {
+                assert_eq!(reader.read_record().unwrap(), Some(expected));
+            }
+            assert_eq!(reader.read_record().unwrap(), None);
+        }
+    }
+
+    #[test]
     fn recording_errors_do_not_include_a_private_path_or_payload() {
         let error = sanitized(io::Error::new(
             io::ErrorKind::PermissionDenied,

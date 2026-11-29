@@ -340,8 +340,14 @@ fn stopping_drains_the_accepted_receipt_without_waiting_or_submitting_the_tail()
 
 #[cfg(feature = "unverified-commands")]
 #[test]
-fn delayed_notice_keeps_the_already_finished_started_boundary() {
+fn delayed_notice_keeps_the_started_boundary_after_the_receipt_is_reaped() {
     check_saved_stop_boundary(StopPhase::AfterCall);
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn earlier_safety_stop_owns_the_boundary_when_the_foreground_disconnects() {
+    check_saved_stop_boundary(StopPhase::BeforeInvalidation);
 }
 
 #[cfg(feature = "unverified-commands")]
@@ -354,6 +360,7 @@ fn saved_stop_does_not_repeat_a_previously_logged_invalidation() {
 enum StopPhase {
     DuringCall,
     AfterCall,
+    BeforeInvalidation,
     AfterInvalidation,
 }
 
@@ -362,7 +369,7 @@ fn check_saved_stop_boundary(phase: StopPhase) {
     use std::sync::mpsc::{self, Receiver, Sender};
 
     use openut_command::Report;
-    use openut_runtime::DropReason;
+    use openut_runtime::{Config, DropReason};
 
     use super::super::send_safety::{SafetyReason, SendSafety};
     use crate::dongle_send::FeatureSink;
@@ -388,7 +395,10 @@ fn check_saved_stop_boundary(phase: StopPhase) {
         }
     }
 
-    let mut tracker = TrackerEvents::trial();
+    let mut tracker = TrackerEvents::trial_with_config(Config {
+        host_pick_ms: 100,
+        ..Config::default()
+    });
     let gate = Arc::new(SendGate::new(tracker.current()));
     let (entered, did_enter) = mpsc::channel();
     let (release, resume) = mpsc::channel();
@@ -409,65 +419,79 @@ fn check_saved_stop_boundary(phase: StopPhase) {
         let output = tracker.report(&report);
         transport.step(report.mono_us / 1000, 1234, &mut tracker, output);
     }
-    let start_host = tracker.advance_to(1041);
-    transport.step(1041, 1234, &mut tracker, start_host);
+    let start_host = tracker.advance_to(141);
+    transport.step(141, 1234, &mut tracker, start_host);
     did_enter.recv_timeout(LIMIT).unwrap();
 
-    let (boundary_at, boundary_reason) = if matches!(phase, StopPhase::AfterInvalidation) {
+    let disconnect = |at_ms, tracker: &mut TrackerEvents, transport: &mut K4Transport| {
         let mut leave = fixture().remove(0);
-        leave.mono_us = 1_042_000;
+        leave.mono_us = 1000 * at_ms;
         leave.bytes[5] = 1;
         let disconnected = tracker.report(&leave);
-        transport.step(1042, 1234, &mut tracker, disconnected);
-        (1042, DropReason::Disconnected)
-    } else {
-        (1043, DropReason::Stopped)
+        transport.step(at_ms, 1234, tracker, disconnected);
     };
     let safety = SendSafety::new(Arc::clone(&gate));
-    safety.trip(1043, SafetyReason::HubAppeared);
+    assert!(safety.notice().is_none());
+    let (stop_at, boundary_reason) = if matches!(phase, StopPhase::AfterInvalidation) {
+        disconnect(250, &mut tracker, &mut transport);
+        (251, DropReason::Disconnected)
+    } else {
+        (250, DropReason::Stopped)
+    };
+    safety.trip(stop_at, SafetyReason::HubAppeared);
+    if matches!(phase, StopPhase::BeforeInvalidation) {
+        disconnect(251, &mut tracker, &mut transport);
+        assert!(!transport.active());
+    }
     let notice = safety.notice().unwrap();
     let started = notice.started.unwrap();
     let notice_after_hid = matches!(phase, StopPhase::AfterCall);
     if notice_after_hid {
         release.send(()).unwrap();
         let deadline = Instant::now() + LIMIT;
-        while gate
-            .publish(tracker.current(), true)
-            .unwrap()
-            .started
-            .is_some()
-        {
-            assert!(
-                Instant::now() < deadline,
-                "worker did not clear accepted report"
-            );
+        while transport.needs_tick() {
+            assert!(Instant::now() < deadline, "accepted receipt did not arrive");
             thread::yield_now();
+            transport.step(251, 1234, &mut tracker, Vec::new());
         }
     }
 
-    transport.stop_after_notice(1044, &mut tracker, notice);
-    transport.stop_after_notice(1045, &mut tracker, notice);
+    transport.stop(252, &mut tracker);
+    transport.record_stop_notice(notice);
+    transport.stop_after_notice(253, &mut tracker, notice);
     assert!(!transport.active());
-    assert!(transport.needs_tick());
-    assert_eq!(did_close.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(transport.needs_tick(), !notice_after_hid);
+    if !notice_after_hid {
+        assert_eq!(did_close.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
     let logs = transport.take_logs();
     let boundary: Vec<_> = logs
         .iter()
         .filter_map(|entry| match entry.action {
             LogAction::StartedBeforeChange(reason) => {
-                Some((entry.at_ms, entry.id, entry.target, reason))
+                Some((entry.at_ms, entry.id, entry.target, entry.reason, reason))
             }
             _ => None,
         })
         .collect();
     assert_eq!(
         boundary,
-        [(boundary_at, started.id, started.target, boundary_reason)]
+        [(
+            250,
+            started.id,
+            started.target,
+            Some(started.reason),
+            boundary_reason
+        )]
     );
-    assert!(!logs.iter().any(|entry| entry.action == LogAction::Sent));
+    let sent_before_notice: Vec<_> = logs
+        .iter()
+        .filter(|entry| entry.action == LogAction::Sent)
+        .map(|entry| entry.id)
+        .collect();
 
     if !notice_after_hid {
-        transport.step(1046, 1234, &mut tracker, Vec::new());
+        transport.step(254, 1234, &mut tracker, Vec::new());
         assert!(transport.needs_tick());
         assert!(transport.take_logs().is_empty());
         release.send(()).unwrap();
@@ -476,17 +500,21 @@ fn check_saved_stop_boundary(phase: StopPhase) {
     while transport.needs_tick() {
         assert!(Instant::now() < deadline, "accepted receipt did not arrive");
         thread::yield_now();
-        transport.step(1047, 1234, &mut tracker, Vec::new());
+        transport.step(255, 1234, &mut tracker, Vec::new());
     }
     did_close.recv_timeout(LIMIT).unwrap();
     assert_eq!(
         did_enter.recv_timeout(LIMIT),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
-    assert_eq!(
-        commands(&transport.take_logs(), Mode::Device),
-        [CommandId::Tc05]
-    );
-    transport.step(1048, 1234, &mut tracker, Vec::new());
+    let sent_after_notice = commands(&transport.take_logs(), Mode::Device);
+    if notice_after_hid {
+        assert_eq!(sent_before_notice, [CommandId::Tc05]);
+        assert!(sent_after_notice.is_empty());
+    } else {
+        assert!(sent_before_notice.is_empty());
+        assert_eq!(sent_after_notice, [CommandId::Tc05]);
+    }
+    transport.step(256, 1234, &mut tracker, Vec::new());
     assert!(transport.take_logs().is_empty());
 }

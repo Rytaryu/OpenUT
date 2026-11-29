@@ -170,11 +170,16 @@ impl K4Transport {
         tracker: &mut TrackerEvents,
         notice: StopNotice,
     ) {
+        self.record_stop_notice(notice);
+        self.stop(now_ms, tracker);
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn record_stop_notice(&mut self, notice: StopNotice) {
         if let Some(started) = notice.started {
             self.queue
                 .record_started_before_change(started, DropReason::Stopped, notice.at_ms);
         }
-        self.stop(now_ms, tracker);
     }
 
     pub(super) fn take_logs(&mut self) -> Vec<SendLog> {

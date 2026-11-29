@@ -14,6 +14,20 @@ pub(super) enum CaptureItem {
     Idle(Stamp),
 }
 
+/// Stop accepting new reads and consume the queued items in reader order.
+pub(super) fn drain_after_stop(
+    stop: &AtomicBool,
+    stream: &Receiver<CaptureItem>,
+    pending: Option<CaptureItem>,
+    mut record: impl FnMut(&CaptureItem) -> Result<(), String>,
+) -> Result<(), String> {
+    stop.store(true, Ordering::Relaxed);
+    for item in pending.into_iter().chain(stream) {
+        record(&item)?;
+    }
+    Ok(())
+}
+
 /// The reader reports dropped reports to the overflow hook before updating the count.
 pub(super) fn capture(
     source: impl ReportSource + Send,
