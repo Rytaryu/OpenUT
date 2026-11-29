@@ -135,42 +135,6 @@
     // A power-off that did not take (screens.md 3.3, provisional): shown in the list of notices of the main window.
     powerFail: (t) => ({ headline: `${t}の|電源を|切れませんでした`, action: "トラッカーの|電源ボタンで|切ってください" }),
 
-    // Calibration on the SteamVR dashboard (notify.md, chapter 3). The states and reasons are those of PR #96
-    // (CalibrationStatus, CalibrationFailure, RotationProgress). Headline: the state. Line: what to do now.
-    calib: {
-      tab: "OpenUT",
-      hold: "トラッカー1台と|コントローラーを、|片手で|重ねて|持ってください",
-      start: "キャリブレーションを始める",
-      again: "やり直す",
-      stop: "やめる",
-      left: (s) => `残り${s}秒`,
-      needed: "キャリブレーションが|必要です",
-      recal: "キャリブレーションの|やり直しが|必要です",
-      calibrated: { headline: "キャリブレーション済みです", action: "位置が|ずれたら、|やり直してください" },
-      collecting: {
-        headline: "キャリブレーション中です",
-        None: "ゆっくり|8の字を|描きながら、|手首を|回してください",
-        OneAxis: "別の|向きにも、|手首を|回してください",
-        Ready: "そのまま|動かし続けてください",
-      },
-      // Collection is over and the result is being saved (notify.md 3.1): nothing to move, no button.
-      saving: "そのまま|待ってください",
-      completed: { headline: "キャリブレーションが|完了しました", action: "ダッシュボードを|閉じて、|トラッカーの|位置を|確かめてください" },
-      failed: "キャリブレーション|できませんでした",
-      reason: {
-        MoreRotation: "手首を|もっと|いろいろな|向きに|回してください",
-        TimedOut: "手首を|もっと|いろいろな|向きに|回してください",
-        Uncorrelated: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
-        ScaleOutOfRange: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
-        GripSlipped: "トラッカーと|コントローラーが|ずれないように|持ってください",
-        AxisMismatch: "もう一度|やり直してください",
-        SpaceChanged: "プレイエリアを|変えずに、|もう一度|やり直してください",
-        SpaceUnavailable: "SteamVRを|起動し直してください",
-      },
-      saveFailed: "結果を|保存できませんでした",
-      saveAction: (prev) => (prev ? "前の|キャリブレーションを|使っています。\n" : "") + "OpenUTを|起動し直してください",
-    },
-
     // A notice for the main window's list when calibration is needed (notify.md 1.2, provisional: the design decides).
     calibNotice: { headline: "キャリブレーションが|必要です", action: "SteamVRの|ダッシュボードで、|OpenUTを|開いてください" },
   };

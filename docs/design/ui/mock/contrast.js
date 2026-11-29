@@ -72,19 +72,6 @@ add('ペアリング: 枠の × / 枠', '図形', t.ink2, t.panel2, 3);
 add('表: 電源を切っている印 / 表', '図形', t.ink2, t.panel, 3);
 add('表: 押せない電源のボタン / 表', '図形', t.idle, t.panel, 3);
 add('押せない「すべてオフにする」の文字 / 背景', '文字', t.muted, t.bg, 4.5);
-// Calibration on the SteamVR dashboard (notify.md, chapter 3). The page is opaque, on bg.
-add('ダッシュボード: 見出し / 背景', '文字', t.ink, t.bg, 4.5);
-add('ダッシュボード: すること・残りの秒数 / 背景・枠', '文字', t.ink2, t.bg, 4.5);
-add('ダッシュボード: 残りの秒数 / 枠', '文字', t.ink, t.panel, 4.5);
-add('ダッシュボード: 状態の印（待機中）/ 背景', '図形', t.wait, t.bg, 3);
-add('ダッシュボード: 状態の印（正常）/ 背景', '図形', t.ok, t.bg, 3);
-add('ダッシュボード: 状態の印（異常）/ 背景', '図形', t.fault, t.bg, 3);
-add('ダッシュボード: 8の字の線 / 枠', '図形', t.ink2, t.panel, 3);
-add('ダッシュボード: 8の字の手の位置（青）/ 枠', '図形', t.wait, t.panel, 3);
-add('ダッシュボード: 進んだ区切り（青）/ 区切りの地', '図形', t.wait, t.line, 3);
-add('ダッシュボード: 塗ったボタンの文字 / ボタン', '文字', t.onInk, t.ink, 4.5);
-add('ダッシュボード: 枠線のボタンの枠 / 背景', '図形', t.idle, t.bg, 3);
-add('ダッシュボード: 枠線のボタンの文字 / 背景', '文字', t.ink, t.bg, 4.5);
 // VR notice overlay: rgba(30,34,40,.94) over the worst cases (white and black scenes)
 for (const [scene, bg] of [['白い景色', [255, 255, 255]], ['黒い景色', [0, 0, 0]]]) {
   const panel = over(hex('#1E2228'), 0.94, bg);

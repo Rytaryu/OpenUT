@@ -150,25 +150,6 @@
     return svg(s, s, `<circle cx="${c}" cy="${c}" r="${(s * 0.2).toFixed(2)}" fill="${color}"/>` + arcs, "g");
   }
 
-  // Figure eight (notify.md 3.3): the lemniscate x = a cos t / (1 + sin^2 t), y = a sin t cos t / (1 + sin^2 t),
-  // a = w / 2 - 2 x line, drawn as a polyline of 96 points in a box of w x h, in `color`. The stretch from t = 0.35 pi
-  // to t = 0.85 pi is drawn again in `mark`, and a disc of radius 2.5 x line in `mark` sits at its end (t = 0.85 pi):
-  // where the hand is, and the way it came, so the drawing reads as a movement along the eight.
-  function eight(w, h, color, line, mark) {
-    const a = w / 2 - line * 2, cx = w / 2, cy = h / 2;
-    const at = (t) => { const d = 1 + Math.sin(t) ** 2; return [cx + (a * Math.cos(t)) / d, cy + (a * Math.sin(t) * Math.cos(t)) / d]; };
-    const path = (t0, t1, n) => {
-      const pts = [];
-      for (let i = 0; i <= n; i++) pts.push(at(t0 + ((t1 - t0) * i) / n).map((v) => v.toFixed(1)).join(" "));
-      return `M${pts.join("L")}`;
-    };
-    const [hx, hy] = at(0.85 * Math.PI);
-    return svg(w, h,
-      `<path d="${path(0, 2 * Math.PI, 96)}" fill="none" stroke="${color}" stroke-width="${line}" stroke-linejoin="round"/>` +
-      `<path d="${path(0.35 * Math.PI, 0.85 * Math.PI, 24)}" fill="none" stroke="${mark}" stroke-width="${line}" stroke-linecap="round" stroke-linejoin="round"/>` +
-      `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="${line * 2.5}" fill="${mark}"/>`, "g");
-  }
-
   // Battery for the low-battery notice, in a box of s (notify.md 2.2): body 0.84 s x 0.50 s at (0.04 s, 0.25 s),
   // corners 0.10 s, outline 0.08 s in `edge`; terminal 0.08 s x 0.22 s at (0.89 s, 0.39 s); inside (0.05 s from the
   // outline), the remaining part filled in `fill`, at least 0.12 s wide, so the low level reads at a glance.
@@ -182,5 +163,5 @@
       `<rect x="${f(bx + sw + pad)}" y="${f(by + sw + pad)}" width="${f(fw)}" height="${f(bh - 2 * sw - 2 * pad)}" rx="${f(0.03 * s)}" fill="${fill}"/>`, "g");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc, eight, batteryLow };
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc, batteryLow };
 })();
