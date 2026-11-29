@@ -13,7 +13,7 @@
   /* Values: docs/design/ui/calib.md. The calibration page on the SteamVR dashboard, laid out in texture pixels
      (1280 x 720). zoom 0.5 = one texture pixel per device pixel in a deviceScaleFactor 2 screenshot.
      ?s=<scene> one state (the keys of `scenes` below); no ?s shows them all.
-     ?s=flow     the storyboard (calib.md 4.1): eight frames of a run, each with what set it off.
+     ?s=flow     the storyboard (calib.md 4.1): ten frames of a run, each with what set it off.
      ?s=play&t=  the frame of the scripted run at t seconds, with the hand's timeline under it (calib.md 4.2; the GIF).
      ?s=view     the page as seen inside the headset (calib.md 1.5), framed like vr.html's vr-view. */
   body { padding: 24px; background: #5E6672; }
@@ -24,17 +24,42 @@
   .top .mk { margin-top: 6px; }
   .h { margin: 0; font-size: 44px; line-height: 56px; font-weight: 700; color: var(--ink); }
   .a { margin: 12px 0 0; font-size: 30px; line-height: 42px; color: var(--ink-2); }
+
+  /* The devices row (calib.md 1.6): both controllers, then every paired tracker, left-aligned, 36 between the
+     groups. Each chip has its pictogram (and the motion arcs) at the top and its mark and name under it. */
+  .strip { position: absolute; left: 64px; top: 190px; display: flex; gap: 12px; }
+  .chip { position: relative; width: 160px; height: 100px; border-radius: 12px; background: var(--panel); }
+  .chip.c { width: 128px; }
+  .chip.t1 { margin-left: 24px; }
+  .chip > svg { position: absolute; left: 0; top: 0; }
+  .chip .lbl { position: absolute; left: 0; right: 0; top: 64px; height: 28px; display: flex; justify-content: center;
+               align-items: center; gap: 6px; }
+  .chip .lbl .g { display: block; }
+  .chip .nmt { display: flex; align-items: baseline; gap: 6px; }
+  .chip .nm { font-size: 28px; line-height: 28px; font-weight: 700; color: var(--ink); }
+  .chip .tl { font-size: 24px; line-height: 28px; color: var(--ink-2); }
+  /* The pair in use (calib.md 1.6): panel_2 with a 3 px wait outline inside. The other chips are dimmed. */
+  .chip.pair { background: var(--panel-2); box-shadow: inset 0 0 0 3px var(--wait); }
+  .chip.dim .nm { color: var(--ink-2); }
+
   /* The middle panel (calib.md 1.2). Everything in it sits at fixed places, so a changing number never moves the
      eight or the bar. */
-  .mid { position: absolute; left: 64px; top: 288px; width: 1152px; height: 232px; border-radius: 16px; background: var(--panel); }
-  .mid svg { position: absolute; top: 32px; left: 108px; }
-  .mid svg.centre { left: 376px; }
-  .prog { position: absolute; left: 604px; top: 66px; width: 440px; }
+  .mid { position: absolute; left: 64px; top: 314px; width: 1152px; height: 214px; border-radius: 16px; background: var(--panel); }
+  .mid > svg.e8 { position: absolute; top: 23px; left: 108px; }
+  .prog { position: absolute; left: 604px; top: 57px; width: 440px; }
   .prog .row { display: flex; align-items: baseline; justify-content: space-between; height: 68px; }
   .prog .pct { font-size: 56px; line-height: 68px; font-weight: 700; color: var(--ink); }
   .prog .left { font-size: 30px; line-height: 42px; color: var(--ink-2); }
   .bar { margin-top: 16px; height: 16px; border-radius: 8px; background: var(--line); overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 8px; background: var(--wait); }
+  /* The steps before the start (calib.md 1.7): three columns of 384, a pictogram in a 96 high box and its words
+     under it; a chevron on each column boundary. */
+  .steps { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(3, 384px); }
+  .step { display: grid; justify-items: center; align-content: start; padding-top: 26px; }
+  .step .pic { height: 96px; display: grid; place-items: center; }
+  .step p { margin: 18px 0 0; font-size: 28px; line-height: 40px; color: var(--ink); white-space: nowrap; }
+  .steps .chev { position: absolute; top: 60px; }
+
   .btn { position: absolute; left: 64px; bottom: 56px; height: 80px; padding: 0 40px; border-radius: 12px; display: flex;
          align-items: center; font-size: 32px; font-weight: 700; color: var(--ink); box-shadow: inset 0 0 0 2px var(--idle); white-space: nowrap; }
   .btn.fill { background: var(--ink); color: var(--on-ink); box-shadow: none; }
@@ -48,7 +73,7 @@
   /* Storyboard (?s=flow) and the GIF frame (?s=play): a light sheet, so the captions read as notes about the page and
      not as part of it. */
   #shot.sheet { background: #E8EBEF; padding: 28px 32px 32px; gap: 28px 32px; color: #1B2230; }
-  .cell { display: grid; gap: 10px; width: 640px; }
+  .cell { display: grid; gap: 10px; width: 640px; align-content: start; }
   .cell .note { display: grid; grid-template-columns: 30px 1fr; column-gap: 10px; align-items: start; }
   .cell .no { width: 30px; height: 30px; border-radius: 15px; background: #1B2230; color: #F4F6F9; font: 700 15px/30px var(--font);
               text-align: center; }
@@ -56,19 +81,22 @@
   .cell .why { margin: 0; font: 700 15px/22px var(--font); }
   .cell .then { margin: 2px 0 0; font: 400 14px/21px var(--font); color: #444E5E; }
   .cell .dash { box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08); }
-  /* The hand's timeline under the GIF frame (calib.md 4.2). */
-  .lane { position: relative; width: 640px; height: 74px; }
-  .lane .lbl { position: absolute; top: 0; font: 400 12px/16px var(--font); color: #444E5E; white-space: nowrap; transform: translateX(-50%); }
+  /* The hand's timeline under the GIF frame (calib.md 4.2). Labels sit on three rows by turns, so short phases do not
+     overlap. */
+  .lane { position: relative; width: 640px; height: 108px; }
+  .lane .lbl { position: absolute; font: 400 12px/16px var(--font); color: #444E5E; white-space: nowrap; transform: translateX(-50%); }
+  .lane .lbl.r0 { top: 0; }
+  .lane .lbl.r1 { top: 16px; }
+  .lane .lbl.r2 { top: 32px; }
   .lane .lbl.on { color: #1B2230; font-weight: 700; }
-  .lane .seg { position: absolute; top: 22px; height: 14px; }
-  .lane .seg.idle { background: #C9CFD8; }
-  .lane .seg.hold { background: #A7B0BE; }
+  .lane .seg { position: absolute; top: 54px; height: 14px; }
+  .lane .seg.idle, .lane .seg.ready, .lane .seg.done, .lane .seg.all { background: #C9CFD8; }
+  .lane .seg.wave, .lane .seg.hold, .lane .seg.raise { background: #A7B0BE; }
   .lane .seg.count { background: #2F7FD8; }
   .lane .seg.same { background: repeating-linear-gradient(135deg, #A7B0BE 0 4px, #DCE1E8 4px 8px); }
   .lane .seg.save { background: #2F7FD8; opacity: .55; }
-  .lane .seg.done { background: #2E9A68; }
-  .lane .head { position: absolute; top: 16px; width: 2px; height: 26px; background: #1B2230; transform: translateX(-1px); }
-  .lane .key { position: absolute; left: 0; right: 0; top: 50px; display: flex; gap: 20px; font: 400 12px/16px var(--font); color: #444E5E; }
+  .lane .head { position: absolute; top: 48px; width: 2px; height: 26px; background: #1B2230; transform: translateX(-1px); }
+  .lane .key { position: absolute; left: 0; right: 0; top: 84px; display: flex; gap: 20px; font: 400 12px/16px var(--font); color: #444E5E; }
   .lane .key i { display: inline-block; width: 22px; height: 10px; margin-right: 6px; vertical-align: -1px; }
 
   /* Inside the headset (calib.md 1.5). The frame is 100 degrees across, as vr.html's vr-view: focal length
@@ -102,44 +130,98 @@
   const wrapH = (s, font, w) => M.wrap(s, font, w).map(esc).join("<br>");
   const TW = 1280 - 64 - 64 - 44 - 20;
 
-  // The eight (calib.md 1.3): 400 x 168, line 6. guide: before the start and after a failure, the shape to follow,
-  // drawn in ink_2 with the dot standing still; also the dot of the interim drawing (calib.md 3.2), which cannot tell
-  // whether the motion counts. counting: the dot and its trail in wait. paused: a ring, no trail. The dot's place
-  // comes from the counted time (countedMs), not from the progress.
+  // The eight (calib.md 1.3): 400 x 168, line 6. guide: the shape to follow, drawn in ink_2 with the dot standing
+  // still (the steps, and the interim drawing of calib.md 3.2, which cannot tell whether the motion counts).
+  // counting: the dot and its trail in wait. paused: a ring, no trail. The dot's place comes from the counted time
+  // (countedMs), not from the progress.
   const EW = 400, EH = 168, LINE = 6, TRAIL = 0.12, GUIDE_AT = 0.16;
   function eight(kind, countedMs) {
-    if (kind === "guide") return K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL });
-    const f = K.dotAt(countedMs);
-    if (kind === "counting") return K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--wait)", f, trail: Math.min(TRAIL, f || TRAIL) });
-    return K.eight(EW, EH, LINE, { track: "var(--idle)", f, hollow: true, ring: "var(--ink-2)", hole: "var(--panel)" });
+    let svg;
+    if (kind === "guide") svg = K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL });
+    else {
+      const f = K.dotAt(countedMs);
+      svg = kind === "counting"
+        ? K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--wait)", f, trail: Math.min(TRAIL, f || TRAIL) })
+        : K.eight(EW, EH, LINE, { track: "var(--idle)", f, hollow: true, ring: "var(--ink-2)", hole: "var(--panel)" });
+    }
+    return svg.replace("<svg ", '<svg class="e8" ');
+  }
+
+  // The steps before the start (calib.md 1.7). start: "press" (the tracker's button starts the run) or "laser" (only
+  // the page's button does). The small eight: 220 x 92, line 4.5, the guide's dot.
+  function steps(start) {
+    const cells = [
+      [K.holdPict(1.6), C.steps.hold],
+      [start === "laser" ? K.laserPict(1.6) : K.pressPict(1.6), start === "laser" ? C.steps.laser : C.steps.press],
+      [K.eight(220, 92, 4.5, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL }), C.steps.eight],
+    ];
+    const chev = (x) => `<svg class="chev" style="left:${x - 9}px" width="18" height="32" viewBox="0 0 18 32" aria-hidden="true">` +
+      `<path d="M4 4L14 16L4 28" fill="none" stroke="var(--idle)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    return `<div class="steps">${cells.map(([pic, w]) => `<div class="step"><div class="pic">${pic}</div><p>${esc(w)}</p></div>`).join("")}` +
+      chev(384) + chev(768) + `</div>`;
+  }
+
+  // One chip of the devices row (calib.md 1.6). d: { kind: L | R | T, hub, tail, state: ok | wait | fault | none,
+  // move: 0 | 1 | 2 }. role: "pair" (in the pair in use), "dim" (a pair is in use and this is not in it), or "".
+  function chip(d, role, first) {
+    const w = d.kind === "T" ? 160 : 128, cx = w / 2, cy = 10 + 24;
+    const look = d.state === "none" ? "off" : role === "dim" ? "grey" : "on";
+    const placed = (d.kind === "T" ? K.trackerShape : K.wandShape)(look, cx - 30, 10);
+    const arcs = K.shake(cx, cy, d.move, role === "dim" ? "var(--ink-2)" : "var(--ink)");
+    const markKind = d.state === "none" ? "none" : d.state;
+    const markColor = d.state === "none" ? "var(--idle)" : `var(--${d.state})`;
+    const tailPx = d.kind === "T" ? K.tailSize(d, (f, t) => M.measure(`${f} ${fam}`, t)) : 24;
+    const name = d.kind === "T" ? (d.hub ? `<span class="nm">${d.hub}</span>` : "") +
+        `<span class="tl" style="font-size:${tailPx}px">…${esc(d.tail)}</span>`
+      : `<span class="nm">${C.hand[d.kind]}</span>`;
+    return `<div class="chip ${d.kind === "T" ? "t" : "c"}${first ? " t1" : ""}${role ? " " + role : ""}">` +
+      `<svg width="${w}" height="100" viewBox="0 0 ${w} 100" aria-hidden="true">${placed}${arcs}</svg>` +
+      `<div class="lbl">${I.state(markKind, 20, markColor)}<span class="nmt">${name}</span></div></div>`;
+  }
+  function strip(devices, pair) {
+    let firstT = true;
+    return `<div class="strip">${devices.map((d) => {
+      const inPair = pair && (d.kind === "T" ? d.hub === pair.t : d.kind === pair.c);
+      const role = pair ? (inPair ? "pair" : "dim") : "";
+      const first = d.kind === "T" && firstT;
+      if (d.kind === "T") firstT = false;
+      return chip(d, role, first);
+    }).join("")}</div>`;
   }
 
   // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..99), left
-  // (whole seconds), counting, countedMs and hint; the save after the fit is its own status (Saving). interim: the
-  // drawing of calib.md 3.2 (only RotationProgress is known), with the dot as the guide and no counting.
+  // (whole seconds), counting, countedMs, hint and pair; the save after the fit is its own status (Saving). Every
+  // status carries the devices row and, before the start, how the run starts (start). interim: the drawing of
+  // calib.md 3.2 (only RotationProgress is known), with the dot as the guide, no counting and no pair.
   // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
   function content(v) {
-    const S = v.status;
-    if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold, mid: "guide", btn: [C.start, true] };
-    if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold, mid: "guide", btn: [C.start, true] };
+    const S = v.status, start = v.start || "press", startBtn = [C.start, start === "laser"];
+    if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold[start], mid: "steps", start, btn: startBtn };
+    if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold[start], mid: "steps", start, btn: startBtn };
     if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
-    if (S === "Completed") return { mark: "ok", h: C.completed.headline, a: C.completed.action, btn: [C.again, false] };
+    if (S === "Completed") {
+      const waiting = v.devices.filter((d) => d.kind === "T" && d.state === "wait");
+      if (!waiting.length) return { mark: "ok", h: C.completed.ready, a: C.completed.readyAction, btn: [C.again, false] };
+      // The names must keep the line on one line (calib.md 1.8); if they do not, "待機中のトラッカー".
+      let a = C.completed.waitAction(K.waitNames(waiting));
+      if (M.wrap(a, `400 30px ${fam}`, TW).length > 1) a = C.completed.waitAction(C.completed.waitAll);
+      return { mark: "wait", h: C.completed.headline, a, btn: [C.again, false] };
+    }
     if (S === "Collecting") return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.hint || "move"],
-      mid: v.interim ? "guide" : v.counting ? "counting" : "paused", prog: v, btn: [C.stop, false] };
+      mid: v.interim ? "guide" : v.counting ? "counting" : "paused", prog: v, pair: v.pair, btn: [C.stop, false] };
     // Saving: 100%, no eight, no seconds and no button (the save cannot be stopped).
-    if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null }, btn: null };
+    if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null }, pair: v.pair, btn: null };
     if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
-    const motion = !["SpaceChanged", "SpaceUnavailable"].includes(v.reason);
-    return { mark: "fault", h: C.failed, a: C.reason[v.reason], mid: motion ? "guide" : null, btn: [C.start, true] };
+    const retry = v.reason !== "SpaceUnavailable";
+    return { mark: "fault", h: C.failed, a: C.reason[v.reason], mid: retry ? "steps" : null, start, btn: [C.start, start === "laser"] };
   }
 
   function dash(v) {
     const c = content(v);
     let mid = "";
-    if (c.mid || c.prog) {
-      // The guide sits in the middle when there is no progress beside it (before the start, after a failure).
-      const e = c.mid === "guide" ? (c.prog ? eight("guide") : eight("guide").replace("<svg ", '<svg class="centre" '))
-        : c.mid ? eight(c.mid, c.prog.countedMs) : "";
+    if (c.mid === "steps") mid = `<div class="mid">${steps(c.start)}</div>`;
+    else if (c.mid || c.prog) {
+      const e = c.mid ? eight(c.mid, c.prog && c.prog.countedMs) : "";
       const p = c.prog ? `<div class="prog"><div class="row"><span class="pct">${C.pct(c.prog.progress)}</span>` +
         (c.prog.left == null ? "" : `<span class="left">${C.left(c.prog.left)}</span>`) + `</div>` +
         `<div class="bar"><i style="width:${c.prog.progress}%"></i></div></div>` : "";
@@ -147,41 +229,64 @@
     }
     return `<div class="dash"><div class="top"><span class="mk">${I.state(c.mark, 44, `var(--${c.mark})`)}</span><div>` +
       `<p class="h">${wrapH(c.h, `700 44px ${fam}`, TW)}</p><p class="a">${wrapH(c.a, `400 30px ${fam}`, TW)}</p></div></div>` +
-      mid + (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") + `</div>`;
+      strip(v.devices, c.pair) + mid +
+      (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") + `</div>`;
   }
 
+  // Devices for the still scenes: both controllers and three trackers, all tracking, none moving; with() changes some.
+  const base = K.DEVICES.map((d) => ({ ...d, state: "ok", move: 0 }));
+  const withDev = (ch) => base.map((d) => ({ ...d, ...(ch[d.kind === "T" ? d.hub : d.kind] || {}) }));
+  const five = [
+    { kind: "L", state: "ok", move: 0 }, { kind: "R", state: "ok", move: 2 },
+    { kind: "T", hub: 1, tail: "0001", state: "ok", move: 0 }, { kind: "T", hub: 2, tail: "0002", state: "ok", move: 0 },
+    { kind: "T", hub: 3, tail: "0003", state: "wait", move: 0 }, { kind: "T", hub: 4, tail: "0004", state: "ok", move: 1 },
+    { kind: "T", tail: "0005", state: "none", move: 0 },
+  ];
+  const pair = { c: "R", t: 2 };
   const scenes = {
-    needed: { status: "Needed", hover: true },
-    start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null },
-    count: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null },
-    same: { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "SameAxis" },
-    apart: { status: "Collecting", progress: 62, left: 9, counting: false, countedMs: 6700, hint: "Apart" },
+    needed: { status: "Needed", start: "press", hover: true, devices: base },
+    // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4). Left controller off.
+    laser: { status: "Needed", start: "laser", devices: withDev({ L: { state: "none" } }) },
+    // Five trackers: tracker 3 not tracking, tracker 5 not connected (no number), the right controller and tracker 4 moving.
+    five: { status: "Needed", start: "press", devices: five },
+    start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null, devices: base },
+    count: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair,
+             devices: withDev({ R: { move: 2 }, 2: { move: 2 } }) },
+    same: { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "SameAxis", pair,
+            devices: withDev({ R: { move: 2 }, 2: { move: 2 } }) },
+    // Only the controller moves: the tracker's chip shows no arcs (calib.md 1.6).
+    apart: { status: "Collecting", progress: 62, left: 9, counting: false, countedMs: 6700, hint: "Apart", pair,
+             devices: withDev({ R: { move: 2 } }) },
     // 99% until the fit succeeds; the motion still counts, so the dot keeps going (calib.md 3.1).
-    full: { status: "Collecting", progress: 99, left: 7, counting: true, countedMs: 10700, hint: null },
-    // The interim drawing (calib.md 3.2): RotationProgress OneAxis as 40%, the dot as the guide.
-    interim: { status: "Collecting", progress: 40, left: 14, interim: true, hint: null },
-    saving: { status: "Saving" },
-    done: { status: "Completed" },
-    calibrated: { status: "Calibrated" },
-    recal: { status: "NeedsRecalibration" },
-    timeout: { status: "Failed", reason: "TimedOut" },
-    grip: { status: "Failed", reason: "GripSlipped" },
-    save: { status: "Failed", reason: "SaveFailed", has: true },
+    full: { status: "Collecting", progress: 99, left: 7, counting: true, countedMs: 10700, hint: null, pair,
+            devices: withDev({ R: { move: 2 }, 2: { move: 2 } }) },
+    // The interim drawing (calib.md 3.2): RotationProgress OneAxis as 40%, the dot as the guide, no pair.
+    interim: { status: "Collecting", progress: 40, left: 14, interim: true, hint: null, devices: withDev({ R: { move: 2 }, 2: { move: 2 } }) },
+    saving: { status: "Saving", pair, devices: base },
+    done: { status: "Completed", devices: withDev({ 3: { state: "wait" } }) },
+    ready: { status: "Completed", devices: base },
+    calibrated: { status: "Calibrated", devices: base },
+    recal: { status: "NeedsRecalibration", start: "press", devices: base },
+    timeout: { status: "Failed", reason: "TimedOut", start: "press", devices: base },
+    grip: { status: "Failed", reason: "GripSlipped", start: "press", devices: base },
+    save: { status: "Failed", reason: "SaveFailed", has: true, devices: base },
   };
 
-  // The storyboard (calib.md 4.1): [view, what set it off, what changed]. Frames 2 to 7 are times of the scripted
-  // run (calib.js), so the storyboard and the GIF agree; frame 8 is a run whose fit did not succeed by the deadline,
+  // The storyboard (calib.md 4.1): [view, what set it off, what changed]. Frames 1 to 9 are times of the scripted
+  // run (calib.js), so the storyboard and the GIF agree; frame 10 is a run whose fit did not succeed by the deadline,
   // so the flow handed over Failed(TimedOut).
   const at = (t) => K.viewAt(t);
   const flow = [
-    [scenes.needed, "ダッシュボードでOpenUTを開く", "8の字は、どう動かすかの見本"],
-    [at(1.5), "「キャリブレーションを始める」を押す", "0%、残り20秒。点は輪になって止まっている（まだ数えていない）"],
-    [at(5.0), "重ねて持って、8の字を描く", "数に入る動きのあいだだけ、点が8の字を進み、%と棒が増える"],
-    [at(8.2), "同じ向きにだけ回す（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
-    [at(14.9), "別の向きにも回す", "点がまた進み、1行は元に戻る。%は計算が成り立つまで99で止まる"],
-    [at(15.5), "計算が成り立つ", "100%、保存中。8の字、残りの秒数、ボタンが消える"],
-    [at(16.5), "保存が終わる", "完了"],
-    [scenes.timeout, "失敗の例: 20秒の期限までに計算が成り立たない", "時間切れで失敗する。8の字の見本に戻り、始めるボタンが出る"],
+    [at(0.5), "ダッシュボードでOpenUTを開く", "つながっているコントローラーとトラッカーが並ぶ。トラッカー3は待機中"],
+    [at(2.4), "右コントローラーを振る", "振った機器の絵の両側に、揺れの線が出る"],
+    [at(4.5), "重ねて持ち、トラッカー2のボタンを押す", "0%、残り20秒。点は輪になって止まっている（まだ数えていない）"],
+    [at(7.0), "8の字を描く", "使っている組（右とトラッカー2）が青い枠になる。点が進み、%と棒が増える"],
+    [at(10.8), "同じ向きにだけ回す（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
+    [at(17.7), "別の向きにも回す", "点がまた進み、1行は元に戻る。%は計算が成り立つまで99で止まる"],
+    [at(18.4), "計算が成り立つ", "100%、保存中。8の字、残りの秒数、ボタンが消える"],
+    [at(19.5), "保存が終わる", "トラッキングしていないトラッカー3を、することの1行で示す"],
+    [at(23.5), "トラッカー3のトラッキングが始まる", "全部のトラッカーが緑になり、「準備ができました」に替わる"],
+    [scenes.timeout, "失敗の例: 20秒の期限までに計算が成り立たない", "時間切れで失敗する。手順に戻り、トラッカーのボタンで始め直せる"],
   ];
 
   const key = new URLSearchParams(location.search).get("s");
@@ -206,15 +311,17 @@
   function lane(t) {
     const end = K.run[K.run.length - 1][0], x = (s) => 8 + (s / end) * 624;
     let from = 0, html = "";
-    for (const [until, label, kind] of K.run) {
+    K.run.forEach(([until, label, kind], i) => {
       const on = t >= from && t < until;
       html += `<span class="seg ${kind}" style="left:${x(from)}px;width:${x(until) - x(from)}px"></span>` +
-        `<span class="lbl${on ? " on" : ""}" style="left:${(x(from) + x(until)) / 2}px">${label}</span>`;
+        `<span class="lbl r${i % 3}${on ? " on" : ""}" style="left:${(x(from) + x(until)) / 2}px">${label}</span>`;
       from = until;
-    }
+    });
     return `<div class="lane">${html}<span class="head" style="left:${x(Math.min(t, end))}px"></span>` +
       `<div class="key"><span><i style="background:#2F7FD8"></i>数に入る動き</span>` +
       `<span><i style="background:repeating-linear-gradient(135deg,#A7B0BE 0 4px,#DCE1E8 4px 8px)"></i>数に入らない動き</span>` +
+      `<span><i style="background:#A7B0BE"></i>そのほかの動き</span>` +
+      `<span><i style="background:#C9CFD8"></i>動かしていない</span>` +
       `<span style="margin-left:auto">${t.toFixed(1)}秒</span></div></div>`;
   }
 
@@ -232,7 +339,7 @@
   } else if (key === "flow") {
     shot.className = "sheet";
     shot.innerHTML = flow.map(([v, why, then], i) =>
-      `<div class="cell"><div class="note"><span class="no${i === 7 ? " fail" : ""}">${i + 1}</span>` +
+      `<div class="cell"><div class="note"><span class="no${i === flow.length - 1 ? " fail" : ""}">${i + 1}</span>` +
       `<div><p class="why">${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v)}</div>`).join("");
   } else if (key === "play") {
     const t = Number(new URLSearchParams(location.search).get("t") || 0);

@@ -1,6 +1,6 @@
 // Usage: node docs/design/ui/mock/calib-check.js   (prints the tables in calib.md 5 and 6). Needs Playwright.
 // The calibration page on the SteamVR dashboard: contrast ratios (WCAG 2; text 4.5, marks and outlines 3), and, in the
-// font of the mockups, whether its words fit (calib.md 1.2). Ends with "all OK" and "all fit".
+// font of the mockups, whether its words fit (calib.md 1.2, 1.6, 1.7). Ends with "all OK" and "all fit".
 const { chromium } = require("playwright");
 const path = require("path");
 
@@ -9,8 +9,8 @@ const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0
 const L = (rgb) => 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
 const ratio = (a, b) => { const x = L(hex(a)), y = L(hex(b)); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
 // m1.md 7.1 (the same values as contrast.js).
-const t = { bg: "#141821", panel: "#1C212B", line: "#2F3644", ink: "#ECEFF4", ink2: "#A2ABBA", idle: "#6B7588", onInk: "#10131A",
-  ok: "#45C486", wait: "#4BA3FF", fault: "#FF7266" };
+const t = { bg: "#141821", panel: "#1C212B", panel2: "#262C38", line: "#2F3644", ink: "#ECEFF4", ink2: "#A2ABBA",
+  muted: "#8B94A4", idle: "#6B7588", onInk: "#10131A", ok: "#45C486", wait: "#4BA3FF", fault: "#FF7266" };
 
 const rows = [];
 const add = (what, kind, fg, bg, need) => { const r = ratio(fg, bg); rows.push([what, kind, fg, bg, r.toFixed(1), need, r >= need ? "OK" : "NG"]); };
@@ -29,6 +29,26 @@ add("進み具合の棒（青）/ 棒の地", "図形", t.wait, t.line, 3);
 add("塗ったボタンの文字 / ボタン", "文字", t.onInk, t.ink, 4.5);
 add("枠線のボタンの枠 / 背景", "図形", t.idle, t.bg, 3);
 add("枠線のボタンの文字 / 背景", "文字", t.ink, t.bg, 4.5);
+// The devices row (calib.md 1.6).
+add("機器の列: 番号・左右 / カード", "文字", t.ink, t.panel, 4.5);
+add("機器の列: 末尾 / カード", "文字", t.ink2, t.panel, 4.5);
+add("機器の列: 絵と揺れの線 / カード", "図形", t.ink, t.panel, 3);
+add("機器の列: 状態の印（正常）/ カード", "図形", t.ok, t.panel, 3);
+add("機器の列: 状態の印（待機中）/ カード", "図形", t.wait, t.panel, 3);
+add("機器の列: 状態の印（異常）/ カード", "図形", t.fault, t.panel, 3);
+add("機器の列: つながっていない印と絵の縁 / カード", "図形", t.idle, t.panel, 3);
+add("機器の列: 組のカードの番号・左右 / 組のカード", "文字", t.ink, t.panel2, 4.5);
+add("機器の列: 組のカードの末尾 / 組のカード", "文字", t.ink2, t.panel2, 4.5);
+add("機器の列: 組のカードの青い枠 / 組のカード", "図形", t.wait, t.panel2, 3);
+add("機器の列: 組のカードの青い枠 / 背景", "図形", t.wait, t.bg, 3);
+add("機器の列: 組のカードの状態の印（正常）/ 組のカード", "図形", t.ok, t.panel2, 3);
+add("機器の列: 組でないカードの番号・左右と揺れの線 / カード", "文字", t.ink2, t.panel, 4.5);
+add("機器の列: 組でないカードの絵 / カード", "図形", t.muted, t.panel, 3);
+// The steps before the start (calib.md 1.7).
+add("手順の文字 / 枠", "文字", t.ink, t.panel, 4.5);
+add("手順の絵 / 枠", "図形", t.ink, t.panel, 3);
+add("手順の絵の青（ボタン、レーザー）/ 枠", "図形", t.wait, t.panel, 3);
+add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
 
 (async () => {
   console.log("| 組み合わせ | 種類 | 前 | 後ろ | 比 | 基準 | 結果 |");
@@ -43,14 +63,23 @@ add("枠線のボタンの文字 / 背景", "文字", t.ink, t.bg, 4.5);
   await page.evaluate(() => document.fonts.ready);
   const out = await page.evaluate(() => {
     const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
-    const { wrap, measure } = window.OpenUTWrap, C = window.OpenUTCalib.words;
+    const { wrap, measure } = window.OpenUTWrap, K = window.OpenUTCalib, C = K.words;
     const m = (w, px, s) => Math.ceil(measure(`${w} ${px}px ${fam}`, s.replace(/\|/g, "")));
-    const fit = [], words = [];
-    // Words 1088 wide (1280 - 64 - 44 - 20 - 64); the headline and the line must end 24 above the middle panel (288).
+    const fit = [], words = [], tails = [];
+    // Words 1088 wide (1280 - 64 - 44 - 20 - 64); the headline and the line must end 24 above the devices row (190).
     const TW = 1280 - 64 - 64 - 44 - 20;
+    const T = (hub, tail) => ({ hub, tail });
+    const done = C.completed;
     const pages = [
-      ["Needed", C.needed, C.hold], ["NeedsRecalibration", C.recal, C.hold],
-      ["Calibrated", C.calibrated.headline, C.calibrated.action], ["Completed", C.completed.headline, C.completed.action],
+      ["Needed（トラッカーのボタンで始める）", C.needed, C.hold.press], ["Needed（ボタンを読めない）", C.needed, C.hold.laser],
+      ["NeedsRecalibration", C.recal, C.hold.press],
+      ["Calibrated", C.calibrated.headline, C.calibrated.action],
+      ["Completed（準備ができた）", done.ready, done.readyAction],
+      ["Completed（1台が待機中）", done.headline, done.waitAction(K.waitNames([T(3, "0003")]))],
+      ["Completed（3台が待機中）", done.headline, done.waitAction(K.waitNames([T(2, "0002"), T(3, "0003"), T(5, "0005")]))],
+      ["Completed（5台が待機中）", done.headline, done.waitAction(K.waitNames([1, 2, 3, 4, 5].map((n) => T(n, `000${n}`))))],
+      ["Completed（番号のない1台が待機中）", done.headline, done.waitAction(K.waitNames([T(null, "0003")]))],
+      ["Completed（入らないときの形）", done.headline, done.waitAction(done.waitAll)],
       ["Collecting（動かしている）", C.collecting.headline, C.collecting.move],
       ["Collecting（同じ向きだけ）", C.collecting.headline, C.collecting.SameAxis],
       ["Collecting（重ねていない）", C.collecting.headline, C.collecting.Apart],
@@ -62,19 +91,39 @@ add("枠線のボタンの文字 / 背景", "文字", t.ink, t.bg, 4.5);
       const hl = wrap(h, `700 44px ${fam}`, TW), al = wrap(a, `400 30px ${fam}`, TW);
       words.push({ k, h: hl.length, a: al.length, bottom: 56 + 56 * hl.length + 12 + 42 * al.length });
     }
+    // Two-digit numbers break the line, so the page falls back to "待機中のトラッカー" (calib.md 1.8); shown, not judged.
+    const two = done.waitAction(K.waitNames([11, 12, 13, 14, 15].map((n) => T(n, `00${n}`))));
+    const twoLines = wrap(two, `400 30px ${fam}`, TW).length;
     // The row over the bar (1.2): the widest % and the widest seconds, with at least 24 between them, in 440.
     fit.push(["% と残りの秒数の行（100% ＋ 24 ＋ 残り20秒）", m(700, 56, C.pct(100)) + 24 + m(400, 30, C.left(20)), 440]);
     for (const b of [C.start, C.again, C.stop]) fit.push([`ボタン「${b}」（40 ＋ 32 Bold ＋ 40）`, 40 + m(700, 32, b) + 40, 1280 - 128]);
-    return { words, fit };
+    // The devices row (1.6): two controller chips, five tracker chips, 12 between, 36 between the groups, in 1152.
+    fit.push(["機器の列（128 × 2 ＋ 160 × 5 ＋ 12 × 5 ＋ 36）", 128 * 2 + 160 * 5 + 12 * 5 + 36, 1152]);
+    for (const h of Object.values(C.hand)) fit.push([`コントローラーのカード「${h}」（印 20 ＋ 6 ＋ 28 Bold）`, 20 + 6 + m(700, 28, h), 128 - 16]);
+    // Tracker chips: the size the tail gets (24 down to 16), for one- and two-digit numbers and narrow and wide tails.
+    for (const [hub, tail] of [[1, "0001"], [9, "A7K3"], [99, "0001"], [1, "WWWW"], [99, "WWWW"], [1, "00001"], [9, "WWWWW"], [null, "WWWWWW"]]) {
+      const d = { hub, tail }, px = K.tailSize(d, (f, s) => measure(`${f} ${fam}`, s));
+      const need = 20 + 6 + (hub ? m(700, 28, String(hub)) + 6 : 0) + m(400, px, "…" + tail);
+      tails.push([hub ? String(hub) : "（なし）", tail, px, need, K.CHIP_IN]);
+    }
+    // The steps (1.7): each words in its 384 column, 12 clear on each side.
+    for (const s of Object.values(C.steps)) fit.push([`手順「${s}」（28）`, m(400, 28, s), 384 - 24]);
+    return { words, fit, tails, two, twoLines };
   });
   await browser.close();
   console.log("\n| 確かめたこと | 要る幅 | ある幅 | 結果 |");
   console.log("|---|---|---|---|");
   for (const [w, need, have] of out.fit) console.log(`| ${w} | ${need} | ${have} | ${need <= have ? "OK" : "NG"} |`);
-  console.log("\n| 状態 | 見出しの行数 | することの行数 | 文字の下の端（264 まで） |");
+  console.log("\n| トラッカーのカードの番号 | 末尾 | 末尾の字の大きさ | 要る幅 | ある幅 | 結果 |");
+  console.log("|---|---|---|---|---|---|");
+  for (const [hub, tail, px, need, have] of out.tails) console.log(`| ${hub} | ${tail} | ${px} | ${need} | ${have} | ${need <= have ? "OK" : "NG"} |`);
+  console.log("\n| 状態 | 見出しの行数 | することの行数 | 文字の下の端（166 まで） |");
   console.log("|---|---|---|---|");
   for (const d of out.words) console.log(`| ${d.k} | ${d.h} | ${d.a} | ${d.bottom} |`);
+  console.log(`\n2 桁の番号の 5 台（${out.twoLines} 行になるので「待機中のトラッカー」にする）: ${out.two.replace(/\|/g, "")}`);
+  // The two widest tails at 16 with a number (two digits and four wide letters; one digit and five wide letters) must fit.
   const bad = out.fit.filter(([, need, have]) => need > have).map(([w]) => w)
-    .concat(out.words.filter((d) => d.bottom > 288 - 24).map((d) => d.k));
+    .concat(out.tails.filter(([, , , need, have]) => need > have).map(([h, tl]) => `カード ${h} ${tl}`))
+    .concat(out.words.filter((d) => d.bottom > 190 - 24).map((d) => d.k));
   console.error(bad.length ? "NG: " + bad.join(", ") : "all fit");
 })();
