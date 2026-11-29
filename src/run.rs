@@ -7,6 +7,8 @@ mod calibration;
 #[cfg(any(windows, test))]
 mod capture;
 #[cfg(any(windows, test))]
+mod display;
+#[cfg(any(windows, test))]
 mod hub_status;
 pub mod pipeline;
 
@@ -46,6 +48,7 @@ mod windows {
 
     use super::calibration::CalibrationRuntime;
     use super::capture::{CaptureItem, capture};
+    use super::display::{TrackingDisplay, input::TrackerEvents};
     use super::hub_status::HubStatus;
     use super::pipeline::Pipeline;
     use crate::bridge_out::BridgeOut;
@@ -95,7 +98,9 @@ mod windows {
                 Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation);
             let mut calibration = CalibrationRuntime::start(runtime_clock.0, config, log);
             calibration.apply_to(&mut pipeline);
-            let mut progress = Progress::default();
+            let mut tracking = TrackerEvents::new();
+            let mut progress = Progress::new();
+            let _ = progress.display.apply(0, tracking.start(0));
             let mut console = io::stdout().lock();
             loop {
                 if stop.load(Ordering::Relaxed) {
@@ -116,16 +121,20 @@ mod windows {
                 if stop.load(Ordering::Relaxed) {
                     break Ok(());
                 }
-                let (at, packets) = match item {
+                let (at, packets, events) = match item {
                     CaptureItem::Report(report) => {
                         let (packets, sample) =
                             pipeline.report_with_sample(&report, runtime_clock.mono_us());
                         if let Some((tracker, sample)) = sample {
                             calibration.add_tracker(tracker, sample);
                         }
-                        (report.mono_us, packets)
+                        (report.mono_us, packets, tracking.report(&report))
                     }
-                    CaptureItem::Idle(at) => (at.mono_us, pipeline.advance_to(at.mono_us)),
+                    CaptureItem::Idle(at) => (
+                        at.mono_us,
+                        pipeline.advance_to(at.mono_us),
+                        tracking.advance_to(at.mono_us / 1_000),
+                    ),
                 };
                 for mut packet in packets {
                     if stop.load(Ordering::Relaxed) {
@@ -144,6 +153,10 @@ mod windows {
                 }
                 if stop.load(Ordering::Relaxed) {
                     break Ok(());
+                }
+                for notice in progress.display.apply(at / 1_000, events) {
+                    writeln!(console, "{notice}")
+                        .map_err(|_| "状態をコンソールに書き込めませんでした。".to_owned())?;
                 }
                 if progress
                     .update(
@@ -247,14 +260,23 @@ mod windows {
         }
     }
 
-    #[derive(Default)]
     struct Progress {
+        display: TrackingDisplay,
         devices: usize,
         console_at: u64,
         log_at: u64,
     }
 
     impl Progress {
+        fn new() -> Self {
+            Self {
+                display: TrackingDisplay::new(),
+                devices: 0,
+                console_at: 0,
+                log_at: 0,
+            }
+        }
+
         fn announce_devices(&mut self, devices: &[DeviceEntry], log: &mut AppLog) {
             for device in devices.iter().skip(self.devices) {
                 log.write(format_args!(
@@ -289,8 +311,12 @@ mod windows {
             );
             if at >= self.console_at {
                 self.console_at = at.saturating_add(CONSOLE_INTERVAL_US);
+                for line in self.display.lines() {
+                    writeln!(console, "{line}")?;
+                }
+                // Keep receive diagnostics, which can show silence before any disconnect report.
                 for tracker in pipeline.status() {
-                    writeln!(console, "{tracker}")?;
+                    writeln!(console, "受信状況　{tracker}")?;
                 }
                 writeln!(console, "{counts}")?;
             }

@@ -30,26 +30,31 @@ impl<W: Write> NoticeSink for Console<W> {
         if !notice.push {
             return Ok(());
         }
-        let Some(NoticeText {
-            mut headline,
-            action,
-        }) = notice_text(notice, self.tracking_wait_s)
-        else {
+        let Some(line) = notice_line(notice, self.tracking_wait_s) else {
             return Ok(());
         };
-        if notice.repetitions > 1 {
-            headline.push_str(&format!("（{}回）", notice.repetitions));
-        }
-        if notice.other_count > 0 {
-            headline.push_str(&format!("（ほか{}件）", notice.other_count));
-        }
-        if let Some(action) = action {
-            writeln!(self.out, "{headline}。{action}。")?;
-        } else {
-            writeln!(self.out, "{headline}。")?;
-        }
+        writeln!(self.out, "{line}")?;
         self.out.flush()
     }
+}
+
+pub(crate) fn notice_line(notice: &Notice, tracking_wait_s: u64) -> Option<String> {
+    let NoticeText {
+        mut headline,
+        action,
+    } = notice_text(notice, tracking_wait_s)?;
+    if notice.repetitions > 1 {
+        headline.push_str(&format!("（{}回）", notice.repetitions));
+    }
+    if notice.other_count > 0 {
+        headline.push_str(&format!("（ほか{}件）", notice.other_count));
+    }
+    headline.push('。');
+    if let Some(action) = action {
+        headline.push_str(&action);
+        headline.push('。');
+    }
+    Some(headline)
 }
 
 #[cfg(test)]
