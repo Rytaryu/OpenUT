@@ -106,7 +106,7 @@ fn pose_event(raw: Pose) -> DongleEvent {
     DongleEvent::Pose {
         tracker: TrackerLabel('A'),
         sample: PoseSample {
-            slot: 1,
+            sequence: u8::MAX,
             tracking_status: 2,
             position_m: [raw.position.x, raw.position.y, raw.position.z].map(|v| v as f32),
             rotation_wxyz: [

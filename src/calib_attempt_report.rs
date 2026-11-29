@@ -8,7 +8,7 @@ use openut_space::calib::{CalibrationError, CalibrationStage};
 use crate::calib_attempt::AttemptEnd;
 use crate::calib_flow::{CalibrationAttempt, CalibrationFailure};
 
-/// Writes only the attempt outcome, slot/device indices, and numeric diagnostics.
+/// Writes only the attempt outcome, device indices, and numeric diagnostics.
 pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::Result<()> {
     let stage = attempt
         .fit
@@ -32,7 +32,7 @@ pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::R
     for tracker in &attempt.collection.trackers {
         writeln!(
             out,
-            "トラッカー枠 {}　サンプル {} 件　上限を超えた間隔 {} 件　OneAxis {}　Ready {}",
+            "トラッカー番号 {}　サンプル {} 件　上限を超えた間隔 {} 件　OneAxis {}　Ready {}",
             tracker.device,
             tracker.sample_count,
             tracker.excessive_gaps,
@@ -64,7 +64,7 @@ pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::R
         };
         writeln!(
             out,
-            "トラッカー枠 {} とコントローラー {}　最高相関 {correlation}　時刻差 {offset}　組にしたサンプル {} 件　組の回転 {motion}",
+            "トラッカー番号 {} とコントローラー {}　最高相関 {correlation}　時刻差 {offset}　組にしたサンプル {} 件　組の回転 {motion}",
             pair.tracker, pair.controller, pair.sample_count,
         )?;
     }
@@ -233,7 +233,7 @@ mod tests {
                     "キャリブレーションの試行　終了 完了　開始から 20.000 秒　最後の判定 {expected}"
                 )
             );
-            assert!(report.contains("トラッカー枠 1　サンプル 39 件　上限を超えた間隔 2 件　OneAxis 0.800 秒　Ready 1.400 秒"));
+            assert!(report.contains("トラッカー番号 1　サンプル 39 件　上限を超えた間隔 2 件　OneAxis 0.800 秒　Ready 1.400 秒"));
             assert!(report.contains("コントローラー 2　サンプル 33 件　上限を超えた間隔 1 件"));
             assert!(report.contains(
                 "最高相関 0.950000　時刻差 -15 ms　組にしたサンプル 30 件　組の回転 十分"

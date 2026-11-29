@@ -27,7 +27,7 @@ fn append_half(payload: &mut Vec<u8>, bits: [u16; 4]) {
 
 #[test]
 fn reads_pose_fields_and_reorders_rotation() {
-    let mut payload = vec![3, 0xa9];
+    let mut payload = vec![255, 0xa9];
     payload.extend([1.25_f32, -2.5, 4.0].into_iter().flat_map(f32::to_le_bytes));
     // w, z, y, x on the wire, with distinct values to catch ordering errors.
     append_half(&mut payload, [0x3c00, 0xc000, 0x4200, 0x4400]);
@@ -46,7 +46,7 @@ fn reads_pose_fields_and_reorders_rotation() {
         panic!("expected a pose, got {event:?}");
     };
     assert_eq!(tracker, TrackerLabel('A'));
-    assert_eq!(sample.slot, 3);
+    assert_eq!(sample.sequence, 255);
     assert_eq!(sample.buttons_raw, 0xa9);
     assert_eq!(sample.position_m, [1.25, -2.5, 4.0]);
     assert_eq!(sample.rotation_wxyz, [1.0, 4.0, 3.0, -2.0]);
@@ -55,6 +55,31 @@ fn reads_pose_fields_and_reorders_rotation() {
     assert_eq!(sample.tracking_status, -1);
     assert_eq!(sample.extra, [0xa3, 0xd4]);
     assert!(!format!("{sample:?}").contains("[163, 212]"));
+}
+
+#[test]
+fn pose_sequence_wraps_without_changing_the_address_identity() {
+    let mut decoder = Decoder::default();
+    let mut payload = [0; 37];
+    payload[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
+    payload[36] = 2;
+    for sequence in [254, 255, 0, 1] {
+        payload[0] = sequence;
+        let event = decoder.decode(&tracker_report(ADDRESS, 0x0110, &payload));
+        let DongleEvent::Pose {
+            tracker,
+            ref sample,
+        } = event
+        else {
+            panic!("expected a pose, got {event:?}");
+        };
+        assert_eq!(tracker, TrackerLabel('A'));
+        assert_eq!(sample.sequence, sequence);
+        assert_eq!(decoder.slot_hint(tracker), Some(2));
+        let view = openut_dongle::view::event_json(0, None, &event);
+        assert_eq!(view["sequence"], sequence);
+        assert!(view.get("slot").is_none());
+    }
 }
 
 #[test]

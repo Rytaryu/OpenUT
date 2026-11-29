@@ -28,9 +28,19 @@ pub struct AttemptTrace {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AttemptEvent {
-    Tracker { device: u32, sample: TimedSample },
-    Controller { device: u32, sample: TimedSample },
-    Tick { at: Duration },
+    /// `device` is the zero-based slot allocated by OpenUT for this run.
+    Tracker {
+        device: u32,
+        sample: TimedSample,
+    },
+    /// `device` is the index reported by SteamVR for this controller.
+    Controller {
+        device: u32,
+        sample: TimedSample,
+    },
+    Tick {
+        at: Duration,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
