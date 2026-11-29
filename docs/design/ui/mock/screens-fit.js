@@ -28,14 +28,13 @@ const path = require("path");
     add(`設定の行「${T.app}」（版は「10.10.100」で測る）`, 20 + m(400, 14, T.app) + 24 + m(400, 14, "10.10.100") + 16, PAGE);
     add(`設定の行「${T.docs.name}」`, 20 + m(400, 14, T.docs.name) + 24 + btn(T.docs.button) + 16, PAGE);
     add(`設定の行「${T.license.name}」`, 20 + m(400, 14, T.license.name) + 24 + btn(T.license.button) + 16, PAGE);
-    // Dialogs (3.2, 3.4): 440 wide, 24 inside, so 392 for the words.
+    // Dialogs (3.4): 440 wide, 24 inside, so 392 for the words.
     const IN = 440 - 48;
     for (const [k, t] of Object.entries(W.dlg)) {
       add(`ダイアログ ${k} の題（16 Bold）`, m(700, 16, t.title), IN);
       add(`ダイアログ ${k} の 1 行（14）`, m(400, 14, t.body), IN);
       add(`ダイアログ ${k} のボタン（あいだ 8）`, (t.cancel ? btn(t.cancel) + 8 : 0) + btn(t.ok), IN);
     }
-    add(`ダイアログの台（16 ＋ 絵 45 ＋ 14 ＋ ★ 14 ＋ 4 ＋ 16 Bold「${X.rowName(99)}」＋ 16）`, 16 + 45 + 14 + 14 + 4 + m(700, 16, X.rowName(99)) + 16, IN);
     // Pairing (4.2): 720 wide, 36 inside, so 648.
     const PIN = 720 - 72;
     add(`ペアリングの題（16 Bold）と閉じるボタン`, m(700, 16, W.pair.title) + 24 + 32, PIN);
@@ -54,8 +53,6 @@ const path = require("path");
     E("枠のシリアル番号 13 文字（13。末尾 4 文字が Bold。Bold で測る）", "00XX0000A0001", 4);
     E("枠のシリアル番号 32 文字（13 Bold。見本 j）", S32, 32);
     E("枠のシリアル番号 32 文字（13 Bold。W だけ）", "W".repeat(32), 32);
-    const tgt = wrapFromEnd("W".repeat(32), `700 13px ${fam}`, IN - 32 - 45 - 14);
-    lines.push({ what: "ダイアログの台のシリアル番号 32 文字（13 Bold。W だけ。幅 301）", n: tgt.length, text: tgt.join(" / ") });
     return { rows, lines };
   });
   console.log("| 確かめたこと | 要る幅 | ある幅 | 結果 |");

@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=unpair, hub, dongle, pa, pb, pc, pd, pe.
+  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, pa, pb, pc, pd, pe.
      The main window (window.html) is drawn behind, dimmed; the dialog sits in the middle of its client area. */
   body { padding: 24px; }
   #shot { position: relative; display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
@@ -29,9 +29,6 @@
   .focus { outline: 2px solid var(--ink); outline-offset: 2px; }
   .ib { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
 
-  /* The tracker the operation is for (3.2): the same pictogram, name and serial as its row. */
-  .target { margin-top: 16px; background: var(--bg); border-radius: 8px; padding: 12px 16px; display: flex; align-items: center; gap: 14px; }
-  .target .name { display: flex; align-items: center; gap: 4px; font-size: 16px; line-height: 22px; font-weight: 700; white-space: nowrap; }
   .ser { font-size: 13px; line-height: 18px; white-space: nowrap; }
   .ser .pre { color: var(--ink-2); }
   .ser .tail { font-weight: 700; }
@@ -65,7 +62,7 @@
 <script>
 (() => {
   const I = window.OpenUTIcons, X = window.OpenUTText, W = X.words, M = window.OpenUTWrap.measure;
-  const key = new URLSearchParams(location.search).get("s") || "unpair";
+  const key = new URLSearchParams(location.search).get("s") || "hub";
   const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
   const esc = (s) => s.replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
 
@@ -90,16 +87,8 @@
   }
 
   const S = window.OpenUTScenes;
-  const target = (d) => `<div class="target">${I.tracker(d.link === "none" ? "off" : "on", 0.75)}<div>` +
-    `<div class="name">${d.host ? I.star(14, "var(--ink)") : ""}<span>${esc(X.rowName(d.hub))}</span></div>` +
-    `<div class="ser">${serialHtml(d.serial, d.tail, 440 - 48 - 32 - 45 - 14)}</div></div></div>`;
 
-  // Confirmation (3.2) and the reason an operation cannot start (3.4).
-  function confirmDlg(d) {
-    const t = W.dlg.unpair;
-    return `<div class="dlg" style="width:440px"><h2>${t.title}</h2><div class="body">${t.body}</div>${target(d)}` +
-      `<div class="foot"><span class="btn focus">${t.cancel}</span><span class="btn fill">${t.ok}</span></div></div>`;
-  }
+  // The reason an operation did not start (3.4). Unpairing has no confirmation (3.2).
   function blockedDlg(t) {
     return `<div class="dlg" style="width:440px"><h2>${t.title}</h2><div class="body">${t.body}</div>` +
       `<div class="foot"><span class="btn fill focus">${t.ok}</span></div></div>`;
@@ -135,7 +124,6 @@
 
   const a = S.a.devices, c = S.c.devices, p = S.p.devices;
   const scenes = {
-    unpair: { bg: "a", html: confirmDlg(a[0]) },
     hub: { bg: "a", html: blockedDlg(W.dlg.hub) },
     dongle: { bg: "a", html: blockedDlg(W.dlg.dongle) },
     pa: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null]) },

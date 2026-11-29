@@ -73,6 +73,13 @@
     dongle: { on: "接続済み", off: "未接続", unknown: "—" },
     unknown: "—",
     dongleName: "ドングル",
+    // The tracker map and the space calibration (m1.md 2.3, owner's reply on #106), under the dongle in the status panel, as
+    // VIVE Hub shows them in its overview panel. The words for "ready" are VIVE Hub's (準備完了, 校正完了); the others are
+    // provisional (m1.md 8.1, 10.4). Keyed by the mark: ok, wait (in progress), fault (the user has to do it).
+    space: {
+      map: { name: "トラッカーマップ", ok: "準備完了", wait: "作成中", fault: "未作成" },
+      calib: { name: "キャリブレーション", ok: "校正完了", wait: "校正中", fault: "必要" },
+    },
     // The two operations (2.4), in the words of VIVE Hub: the row's name and its button.
     ops: {
       pair: { name: "トラッカーのペアリング", button: "新規ペアリング" },
@@ -107,9 +114,9 @@
       license: { name: "ライセンス", button: "表示する" },
     },
 
-    // Dialogs over the main window (screens.md, chapter 3). One line to say what will happen or what to do, as everywhere.
+    // Dialogs over the main window (screens.md 3.4): why an operation did not start. One line to say what to do, as everywhere.
+    // Unpairing has no confirmation (owner's reply on #106): it starts when the entry is pressed (screens.md 3.2).
     dlg: {
-      unpair: { title: "ペアリングを解除しますか", body: "解除すると、ペアリングし直すまで使えません", cancel: "キャンセル", ok: "ペアリングを解除" },
       hub: { title: "VIVE Hubが起動しています", body: "VIVE Hubを終了してから、やり直してください", ok: "閉じる" },
       dongle: { title: "ドングルが接続されていません", body: "ドングルをPCに接続してから、やり直してください", ok: "閉じる" },
     },

@@ -11,7 +11,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/m1.md, chapter 2 (6th version). Open with ?s=a .. ?s=k (scenes in scenarios.js). */
+  /* Values: docs/design/ui/m1.md, chapter 2 (7th version). Open with ?s=a .. ?s=n, ?s=p (scenes in scenarios.js). */
   body { padding: 24px; }
   #win { display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
 
@@ -30,9 +30,9 @@
                 background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
   .vbar { position: absolute; right: 6px; top: 16px; width: 4px; border-radius: 2px; background: var(--idle); }
 
-  /* 1. Status panel: the whole, the one line, the dongle (2.3). Fixed height. */
+  /* 1. Status panel: the whole, the one line, the dongle with the tracker map and the calibration (2.3). Fixed height. */
   .status { height: 96px; background: var(--panel); border-radius: 8px; display: grid;
-            grid-template-columns: 168px 1fr auto 184px; align-items: center; }
+            grid-template-columns: 168px 1fr auto 296px; align-items: center; }
   .status.tall { height: auto; min-height: 96px; }
   .overall { display: flex; align-items: center; gap: 10px; padding-left: 20px; height: 100%;
              font-size: 22px; font-weight: 700; line-height: 30px; border-right: 1px solid var(--line); }
@@ -41,9 +41,11 @@
   .line .head { font-size: 16px; line-height: 22px; font-weight: 700; }
   .line .act { font-size: 14px; line-height: 20px; margin-top: 4px; }
   .status .btn.fill { margin-right: 20px; }
+  /* The dongle's pictogram, then three rows of a name and a value: dongle, tracker map, calibration. VIVE Hub's overview
+     panel has the dongle at its left and "トラッカーマップ: ● 準備完了" and the calibrator's state at its right. */
   .dongle { display: flex; align-items: center; gap: 12px; padding: 0 20px; height: 100%; border-left: 1px solid var(--line); }
-  .dongle .t { display: flex; flex-direction: column; }
-  .dongle .k { font-size: 12px; line-height: 16px; color: var(--ink-2); }
+  .dongle .kv { display: grid; grid-template-columns: 112px auto; column-gap: 12px; row-gap: 4px; align-items: center; }
+  .dongle .k { font-size: 12px; line-height: 20px; color: var(--ink-2); white-space: nowrap; }
   .dongle .v { display: flex; align-items: center; gap: 6px; font-size: 14px; line-height: 20px; font-weight: 700; white-space: nowrap; }
 
   /* Other live notices, only when there are any (2.3). */
@@ -190,7 +192,7 @@
   }
 
   // Status panel line (2.3): a notice (headline + action), a problem on the side of the app, or VIVE Hub (G1).
-  const lineW = ww - 40 - 168 - 184 - 2 - 40 - (sc.pickFolder ? 128 + 20 : 0);
+  const lineW = ww - 40 - 168 - 296 - 2 - 40 - (sc.pickFolder ? 128 + 20 : 0);
   const wrapHtml = (s, font, width) => window.OpenUTWrap.wrap(s, font, width).map(esc).join("<br>");
   function lineHtml() {
     const l = sc.line;
@@ -215,14 +217,19 @@
         noticeText(f) + `</div>`).join("")}</div>`
     : "";
 
-  // Dongle (2.3): pictogram lit when connected, the word with the same marks as the rows.
+  // Dongle, tracker map, calibration (2.3): the dongle's pictogram lit when it is connected, then one row each with
+  // the same marks as the rows of the table. The word is ink; not connected and not known are ink_2. Greyed: muted marks.
   const dk = sc.dongle;
-  const dongleWord = dk === "on"
-    ? `${I.state("ok", 10, grey ? "var(--muted)" : "var(--ok)")}<span style="color:${grey ? "var(--ink-2)" : "var(--ink)"}">${W.dongle.on}</span>`
-    : dk === "off" ? `${I.state("none", 10, "var(--idle)")}<span style="color:var(--ink-2)">${W.dongle.off}</span>`
+  const word = (mark, w) => `${mark}<span style="color:${grey ? "var(--ink-2)" : "var(--ink)"}">${w}</span>`;
+  const dongleWord = dk === "on" ? word(I.state("ok", 12, c("ok")), W.dongle.on)
+    : dk === "off" ? `${I.state("none", 12, "var(--idle)")}<span style="color:var(--ink-2)">${W.dongle.off}</span>`
     : `<span style="color:var(--ink-2)">${W.dongle.unknown}</span>`;
-  const dongleHtml = `<div class="dongle">${I.dongle(dk === "on" ? (grey ? "grey" : "on") : dk, K)}` +
-    `<div class="t"><span class="k">${W.dongleName}</span><span class="v">${dongleWord}</span></div></div>`;
+  const spaceWord = (kind, v) => (v === "unknown" ? `<span style="color:var(--ink-2)">${W.unknown}</span>`
+    : word(I.state(v, 12, c(v)), W.space[kind][v]));
+  const kv = (k, v) => `<span class="k">${k}</span><span class="v">${v}</span>`;
+  const dongleHtml = `<div class="dongle">${I.dongle(dk === "on" ? (grey ? "grey" : "on") : dk, K)}<div class="kv">` +
+    kv(W.dongleName, dongleWord) + kv(W.space.map.name, spaceWord("map", sc.map || "ok")) +
+    kv(W.space.calib.name, spaceWord("calib", sc.calib || "ok")) + `</div></div>`;
 
   // Count over the rows (2.5): shown when the values are current (not greyed, VIVE Hub running).
   const showCount = !grey && !(sc.line && sc.line.hub);
