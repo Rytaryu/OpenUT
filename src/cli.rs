@@ -18,6 +18,8 @@ const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
 const RUN_USAGE: &str = "openut run [--config FILE]";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister";
+#[cfg(feature = "ui-probe")]
+const UI_PROBE_USAGE: &str = "openut ui-probe";
 
 pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
@@ -25,6 +27,15 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
         Some("watch") => watcher::watch(args),
         Some("replay") => watcher::replay(args),
         Some("summarize") => watcher::summarize(args),
+        #[cfg(feature = "ui-probe")]
+        Some("ui-probe") => match args.next().as_deref() {
+            None => crate::ui::run_probe(),
+            Some(flag) if (flag == "--help" || flag == "-h") && args.next().is_none() => {
+                println!("{UI_PROBE_USAGE}");
+                Ok(())
+            }
+            _ => Err(UI_PROBE_USAGE.to_owned()),
+        },
         Some("run") => match args.next().as_deref() {
             None => run::run(None),
             Some(flag) if (flag == "--help" || flag == "-h") && args.next().is_none() => {
@@ -67,12 +78,15 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
         }
         Some("--help" | "-h") | None => {
             println!(
-                "OpenUT {}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\nopenut --version",
+                "OpenUT {}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}",
                 openut::VERSION,
                 watcher::WATCH_USAGE,
                 watcher::REPLAY_USAGE,
                 watcher::SUMMARIZE_USAGE,
             );
+            #[cfg(feature = "ui-probe")]
+            println!("{UI_PROBE_USAGE}");
+            println!("openut --version");
             Ok(())
         }
         _ => {
