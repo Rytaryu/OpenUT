@@ -334,27 +334,44 @@ fn disconnected_report_fills_usb_path_without_ending_the_connection() {
 }
 
 #[test]
-fn pose_ok_and_oet_relocation_both_set_tracking_once() {
-    for first in [pose(2, PoseStatus::Ok), oet(2, OetKind::RelocBack)] {
-        let (mut state, _) = with_phase(Phase::Relocalizing);
-        assert_idle(&apply(&mut state, 30, first));
-        assert_idle(&apply(&mut state, 40, pose(2, PoseStatus::Ok)));
-        assert_idle(&apply(&mut state, 50, oet(2, OetKind::RelocBack)));
-        let snapshot = state.snapshot(LogTime(50));
+fn oet_relocation_does_not_set_a_relocalizing_host_to_tracking() {
+    let (mut state, since) = with_phase(Phase::Relocalizing);
+    assert_idle(&apply(&mut state, 30, assign_host(2)));
+    assert_idle(&apply(&mut state, 40, oet(2, OetKind::RelocBack)));
+    let snapshot = state.snapshot(LogTime(40));
+    let host = tracker(&snapshot, 2);
+    assert_eq!(host.role, Role::Host);
+    assert_eq!((host.phase, host.since), (Phase::Relocalizing, since));
+    assert!(!host.tracked_since_connect);
+
+    assert_idle(&apply(&mut state, 50, pose(2, PoseStatus::Ok)));
+    assert_idle(&apply(&mut state, 60, pose(2, PoseStatus::Ok)));
+    let snapshot = state.snapshot(LogTime(60));
+    let host = tracker(&snapshot, 2);
+    assert_eq!((host.phase, host.since), (Phase::Tracking, LogTime(50)));
+    assert!(host.tracked_since_connect);
+}
+
+#[test]
+fn oet_tracking_reports_neither_infer_trackers_nor_count_as_out_of_order() {
+    for kind in [OetKind::LostTracking, OetKind::RelocBack] {
+        let mut state = State::default();
+        assert_idle(&apply(&mut state, 10, oet(3, kind)));
+        assert!(state.snapshot(LogTime(10)).trackers.is_empty());
+
+        let (mut state, since) = with_phase(Phase::Disconnected);
+        assert_idle(&apply(&mut state, 30, oet(2, kind)));
+        let snapshot = state.snapshot(LogTime(30));
         let view = tracker(&snapshot, 2);
-        assert_eq!((view.phase, view.since), (Phase::Tracking, LogTime(30)));
-        assert!(view.tracked_since_connect);
+        assert_eq!((view.phase, view.since), (Phase::Disconnected, since));
+        assert_eq!(state.out_of_order(), 0);
     }
 }
 
 #[test]
 fn loss_moves_tracking_or_map_sync_into_relocalization() {
     for phase in [Phase::Tracking, Phase::MapSyncing] {
-        for loss in [
-            pose(2, PoseStatus::Lost),
-            pose(2, PoseStatus::RecentlyLost),
-            oet(2, OetKind::LostTracking),
-        ] {
+        for loss in [pose(2, PoseStatus::Lost), pose(2, PoseStatus::RecentlyLost)] {
             let (mut state, _) = with_phase(phase);
             assert_idle(&apply(&mut state, 30, loss));
             let snapshot = state.snapshot(LogTime(30));
@@ -398,7 +415,6 @@ fn early_pose_reports_are_ignored_but_later_diagnostics_are_counted() {
 fn unseen_tracker_phases_are_inferred_from_the_first_position_or_link_report() {
     for (event, phase, connection) in [
         (pose(2, PoseStatus::Ok), Phase::Tracking, Link::Unknown),
-        (oet(2, OetKind::RelocBack), Phase::Tracking, Link::Unknown),
         (
             pose(2, PoseStatus::Lost),
             Phase::Relocalizing,
@@ -406,11 +422,6 @@ fn unseen_tracker_phases_are_inferred_from_the_first_position_or_link_report() {
         ),
         (
             pose(2, PoseStatus::RecentlyLost),
-            Phase::Relocalizing,
-            Link::Unknown,
-        ),
-        (
-            oet(2, OetKind::LostTracking),
             Phase::Relocalizing,
             Link::Unknown,
         ),
