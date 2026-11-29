@@ -62,21 +62,33 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install
       - name: Build and check the UI probe
         shell: bash
         run: |
-          cargo build --release --locked --features ui-probe --bin openut
-          help="$(./target/release/openut.exe ui-probe --help)"
+          mkdir -p target
+          cargo build --release --locked --target x86_64-pc-windows-msvc \
+            --features ui-probe --bin openut --message-format=json-render-diagnostics > target/ui-probe.jsonl
+          help="$(./target/x86_64-pc-windows-msvc/release/openut.exe ui-probe --help)"
           test "${help%$'\r'}" = 'openut ui-probe'
-      - name: Collect the executable
+      - name: Collect the executable and licenses
         shell: bash
         run: |
           mkdir -p dist/licenses
-          cp target/release/openut.exe LICENSE dist/
+          cp target/x86_64-pc-windows-msvc/release/openut.exe LICENSE dist/
           cp licenses/OpenVR-SDK.txt licenses/openvr_sys.txt dist/licenses/
+          sysroot="$(rustc --print sysroot)"
+          rust_docs="$(cygpath -u "${sysroot%$'\r'}")/share/doc/rust"
+          mkdir -p dist/licenses/rust
+          cp "$rust_docs/COPYRIGHT-library.html" "$rust_docs/licenses/Apache-2.0.txt" \
+            "$rust_docs/licenses/MIT.txt" dist/licenses/rust/
+          node .github/scripts/package-ui-probe-licenses.mjs target/ui-probe.jsonl \
+            target/x86_64-pc-windows-msvc/release dist/licenses/third-party
           git rev-parse HEAD > dist/COMMIT.txt
       - uses: actions/upload-artifact@v7
         with:
