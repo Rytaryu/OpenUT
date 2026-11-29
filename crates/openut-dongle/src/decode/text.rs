@@ -38,6 +38,28 @@ impl fmt::Display for Redactable {
     }
 }
 
+/// Host Wi-Fi data retained only by the private decoder.
+pub struct WifiSecret(Box<str>);
+
+impl WifiSecret {
+    /// Borrows the original fields in wire order for in-memory processing.
+    pub fn fields(&self) -> impl Iterator<Item = &str> {
+        self.0.split(',')
+    }
+}
+
+impl fmt::Debug for WifiSecret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, formatter)
+    }
+}
+
+impl fmt::Display for WifiSecret {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[redacted]")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TrackerMessage {
     DeviceInfo {
@@ -74,9 +96,7 @@ pub enum TrackerMessage {
     },
 }
 
-pub(super) fn decode(bytes: &[u8]) -> Result<TrackerMessage, &'static str> {
-    use TrackerMessage::*;
-
+fn wire_text(bytes: &[u8]) -> Result<&str, &'static str> {
     if !bytes.iter().all(|byte| (b' '..=b'~').contains(byte)) {
         return Err("tracker text is not printable ASCII");
     }
@@ -89,7 +109,43 @@ pub(super) fn decode(bytes: &[u8]) -> Result<TrackerMessage, &'static str> {
     if text.is_empty() {
         return Err("tracker text is empty");
     }
+    Ok(text)
+}
 
+fn wifi_body(bytes: &[u8]) -> Option<&str> {
+    wire_text(bytes).ok()?.strip_prefix("WH")
+}
+
+pub(super) fn wifi_secret(bytes: &[u8]) -> Option<WifiSecret> {
+    let body = wifi_body(bytes)?;
+    (!body.is_empty()).then(|| WifiSecret(body.into()))
+}
+
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct WifiFieldShape {
+    pub(crate) digits_only: bool,
+    pub(crate) len: usize,
+}
+
+pub(super) fn wifi_field_shapes(bytes: &[u8]) -> Option<Vec<WifiFieldShape>> {
+    let body = wifi_body(bytes)?;
+    if body.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(
+        body.split(',')
+            .map(|field| WifiFieldShape {
+                digits_only: !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit()),
+                len: field.len(),
+            })
+            .collect(),
+    )
+}
+
+pub(super) fn decode(bytes: &[u8]) -> Result<TrackerMessage, &'static str> {
+    use TrackerMessage::*;
+
+    let text = wire_text(bytes)?;
     let marker = match text {
         "NAZZ" => Some(Nazz),
         "WS" => Some(WifiInfoRequest),
@@ -185,4 +241,40 @@ fn number<T: FromStr>(text: &str) -> Result<T, &'static str> {
 fn number_pair<A: FromStr, B: FromStr>(text: &str) -> Result<(A, B), &'static str> {
     let (first, second) = text.split_once(',').ok_or("missing tracker text number")?;
     Ok((number(first)?, number(second)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TrackerMessage, decode, wifi_secret};
+
+    #[test]
+    fn private_wifi_fields_keep_wire_order_and_empty_positions() {
+        let bytes = b"2WHsynthetic-network,,047,synthetic-key,";
+        let secret = wifi_secret(bytes).expect("synthetic Wi-Fi data");
+        assert_eq!(
+            secret.fields().collect::<Vec<_>>(),
+            ["synthetic-network", "", "047", "synthetic-key", ""]
+        );
+        assert_eq!(format!("{secret:?}"), "[redacted]");
+        assert_eq!(secret.to_string(), "[redacted]");
+        assert_eq!(decode(bytes), Ok(TrackerMessage::WifiHostInfo));
+    }
+
+    #[test]
+    fn private_wifi_decoder_matches_text_framing() {
+        assert!(wifi_secret(b"WHa,b").is_some());
+        for bytes in [
+            &b"WH"[..],
+            b"3WH",
+            b"NAZZ",
+            b"33WHa,b",
+            b"WHa,b\x00",
+            b"WHa,\xff",
+            b"Wsnot-a-host-notice",
+        ] {
+            assert!(wifi_secret(bytes).is_none());
+        }
+        assert_eq!(decode(b"3WH"), Ok(TrackerMessage::WifiHostInfo));
+        assert_eq!(decode(b"3NAZZ"), Ok(TrackerMessage::Nazz));
+    }
 }
