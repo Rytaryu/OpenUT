@@ -1,6 +1,10 @@
 //! SteamVR client thread, raw tracking samples, and dashboard overlay access.
 
+#[cfg(any(windows, test))]
+pub mod board;
 pub mod client;
+#[cfg(any(windows, test))]
+pub(crate) mod font;
 
 #[cfg(windows)]
 mod ffi;
@@ -9,6 +13,12 @@ mod ffi;
 #[cfg(windows)]
 pub fn start(origin: std::time::Instant) -> std::io::Result<client::Client> {
     client::Client::start(origin, ffi::OpenVrBackend::default)
+}
+
+/// Connects the log watcher only to an already running SteamVR instance.
+#[cfg(windows)]
+pub(crate) fn start_watcher(origin: std::time::Instant) -> std::io::Result<client::Client> {
+    client::Client::start(origin, ffi::OpenVrBackend::running_only)
 }
 
 #[cfg(all(windows, test))]

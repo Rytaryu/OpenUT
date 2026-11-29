@@ -50,6 +50,7 @@ pub enum SteamVrEvent {
     Quit,
     SpaceChanged,
     Mouse(MouseEvent),
+    OverlayImageFailed { handle: u64 },
     Other,
 }
 
@@ -75,11 +76,23 @@ pub struct OverlayHandles {
     pub thumbnail: u64,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CreatedOverlay {
+    Dashboard(OverlayHandles),
+    Notice(u64),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum OverlayCommand {
     CreateDashboard {
         key: String,
         name: String,
+    },
+    CreateNotice {
+        key: String,
+        name: String,
+        width_m: f32,
+        transform: [[f32; 4]; 3],
     },
     SetImage {
         handle: u64,
@@ -96,12 +109,18 @@ pub enum OverlayCommand {
         width: f32,
         height: f32,
     },
+    Show {
+        handle: u64,
+    },
+    Hide {
+        handle: u64,
+    },
     Destroy {
         handle: u64,
     },
 }
 
-pub type OverlayResult = Result<Option<OverlayHandles>, String>;
+pub type OverlayResult = Result<Option<CreatedOverlay>, String>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClientEvent {
@@ -111,6 +130,10 @@ pub enum ClientEvent {
     /// Read after connecting, when first available, or after a space-change event.
     Fingerprint(Option<SpaceFingerprint>),
     Mouse(MouseEvent),
+    OverlayImageFailed {
+        handle: u64,
+        connection_epoch: u64,
+    },
 }
 
 /// Current runtime state, retained even if the notification queue is full.
@@ -255,9 +278,17 @@ impl Client {
         &self,
         command: OverlayCommand,
     ) -> Result<Receiver<OverlayResult>, OverlayCommand> {
+        self.overlay_for_epoch(self.state().connection_epoch, command)
+    }
+
+    pub(crate) fn overlay_for_epoch(
+        &self,
+        connection_epoch: u64,
+        command: OverlayCommand,
+    ) -> Result<Receiver<OverlayResult>, OverlayCommand> {
         let (reply, response) = mpsc::sync_channel(1);
         let request = OverlayRequest {
-            connection_epoch: self.state().connection_epoch,
+            connection_epoch,
             command,
             reply,
         };
@@ -404,6 +435,13 @@ impl<B: Backend> Worker<B> {
                     }
                     Some(SteamVrEvent::Mouse(event)) => {
                         let _ = outbox.events.try_send(ClientEvent::Mouse(event));
+                    }
+                    Some(SteamVrEvent::OverlayImageFailed { handle }) => {
+                        let connection_epoch = control.state().connection_epoch;
+                        let _ = outbox.events.try_send(ClientEvent::OverlayImageFailed {
+                            handle,
+                            connection_epoch,
+                        });
                     }
                     Some(SteamVrEvent::Other) => {}
                 }

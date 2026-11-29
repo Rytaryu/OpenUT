@@ -23,6 +23,8 @@ struct MockBackend {
     poses: Vec<TrackedPose>,
     scripted_poses: Option<Box<PoseScript>>,
     fingerprint: Option<SpaceFingerprint>,
+    dashboard_created: bool,
+    notice_created: bool,
 }
 
 impl Backend for MockBackend {
@@ -56,11 +58,35 @@ impl Backend for MockBackend {
     }
 
     fn overlay(&mut self, command: OverlayCommand) -> OverlayResult {
-        assert!(matches!(command, OverlayCommand::CreateDashboard { .. }));
-        Ok(Some(OverlayHandles {
-            dashboard: 1,
-            thumbnail: 2,
-        }))
+        match command {
+            OverlayCommand::CreateDashboard { .. } => {
+                self.dashboard_created = true;
+                Ok(Some(CreatedOverlay::Dashboard(OverlayHandles {
+                    dashboard: 1,
+                    thumbnail: 2,
+                })))
+            }
+            OverlayCommand::CreateNotice { .. } => {
+                self.notice_created = true;
+                Ok(Some(CreatedOverlay::Notice(3)))
+            }
+            OverlayCommand::SetImage { handle: 1 | 2, .. } if self.dashboard_created => Ok(None),
+            OverlayCommand::SetImage { handle: 3, .. } if self.notice_created => {
+                self.pending
+                    .push_back(SteamVrEvent::OverlayImageFailed { handle: 3 });
+                Ok(None)
+            }
+            OverlayCommand::Show { handle: 3 } | OverlayCommand::Hide { handle: 3 }
+                if self.notice_created =>
+            {
+                Ok(None)
+            }
+            OverlayCommand::Destroy { handle: 3 } if self.notice_created => {
+                self.notice_created = false;
+                Ok(None)
+            }
+            _ => Err("unexpected overlay request".to_owned()),
+        }
     }
 }
 
@@ -527,25 +553,71 @@ fn shutdown_cancels_queued_commands_and_drops_connection_on_owning_thread() {
 }
 
 #[test]
-fn overlay_requests_wake_a_connected_worker_and_return_the_result() {
+fn dashboard_and_notice_commands_share_one_connected_worker() {
     let mut client = Client::start(Instant::now(), MockBackend::default).unwrap();
     assert_eq!(
         client.events.recv_timeout(TEST_TIMEOUT),
         Ok(ClientEvent::Connected)
     );
     assert!(client.state().connected);
-    let response = client
-        .overlay(OverlayCommand::CreateDashboard {
+    let epoch = client.state().connection_epoch;
+    let request = |command| {
+        client
+            .overlay_for_epoch(epoch, command)
+            .unwrap()
+            .recv_timeout(TEST_TIMEOUT)
+            .unwrap()
+    };
+    assert_eq!(
+        request(OverlayCommand::CreateDashboard {
             key: "openut.test".to_owned(),
             name: "OpenUT test".to_owned(),
-        })
-        .unwrap();
-    assert_eq!(
-        response.recv_timeout(TEST_TIMEOUT),
-        Ok(Ok(Some(OverlayHandles {
+        }),
+        Ok(Some(CreatedOverlay::Dashboard(OverlayHandles {
             dashboard: 1,
-            thumbnail: 2
+            thumbnail: 2,
         })))
+    );
+    assert_eq!(
+        request(OverlayCommand::CreateNotice {
+            key: "openut.test.notice".to_owned(),
+            name: "OpenUT test notice".to_owned(),
+            width_m: 0.64,
+            transform: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.98303, 0.18344, -0.28],
+                [0.0, -0.18344, 0.98303, -1.5],
+            ],
+        }),
+        Ok(Some(CreatedOverlay::Notice(3)))
+    );
+    let upload = |handle| OverlayCommand::SetImage {
+        handle,
+        width: 1,
+        height: 1,
+        rgba: vec![0, 0, 0, 255],
+    };
+    for command in [
+        upload(2),
+        upload(3),
+        OverlayCommand::Show { handle: 3 },
+        upload(1),
+        OverlayCommand::Hide { handle: 3 },
+        OverlayCommand::Destroy { handle: 3 },
+        upload(1),
+    ] {
+        assert_eq!(request(command), Ok(None));
+    }
+    assert_eq!(
+        client.events.recv_timeout(TEST_TIMEOUT),
+        Ok(ClientEvent::Fingerprint(None))
+    );
+    assert_eq!(
+        client.events.recv_timeout(TEST_TIMEOUT),
+        Ok(ClientEvent::OverlayImageFailed {
+            handle: 3,
+            connection_epoch: epoch,
+        })
     );
     client.shutdown();
     assert!(!client.state().connected);
