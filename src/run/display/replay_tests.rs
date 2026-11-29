@@ -100,7 +100,7 @@ fn recorded_trackers_move_from_waiting_to_syncing_and_connected() {
     assert!(waiting.contains("トラッカーの電源を入れ直し"));
     assert!(!waiting.contains("新規ペアリング"));
 
-    for report in recording() {
+    for mut report in recording() {
         let at_ms = report.mono_us / 1000;
         match at_ms {
             40 => {
@@ -120,6 +120,9 @@ fn recorded_trackers_move_from_waiting_to_syncing_and_connected() {
             1600 => {
                 replay.advance_to(1599);
                 replay.assert_row("1002", "同期中", false);
+                assert_eq!(report.bytes[9], 0x10);
+                // This pose comes from the client independently of its payload counter.
+                report.bytes[12] = 255;
             }
             _ => {}
         }

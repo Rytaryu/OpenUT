@@ -141,8 +141,7 @@ fn valid_pose(sample: &PoseSample) -> bool {
     };
     let position = norm_squared(&sample.position_m);
     let rotation = norm_squared(&sample.rotation_wxyz);
-    sample.slot <= 4
-        && (-1..=4).contains(&sample.tracking_status)
+    (-1..=4).contains(&sample.tracking_status)
         && position <= 100.0_f64.powi(2)
         && ((0.9_f64.powi(2)..=1.1_f64.powi(2)).contains(&rotation)
             || (position == 0.0 && rotation == 0.0))
@@ -298,7 +297,7 @@ mod tests {
 
     fn synthetic_pose() -> [u8; 50] {
         let mut pose = [0; 50];
-        pose[0] = 3;
+        pose[0] = 255;
         pose[1] = 17;
         pose[2..6].copy_from_slice(&10.0_f32.to_le_bytes());
         pose[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
@@ -349,7 +348,6 @@ mod tests {
             Err(OmittedReason::CheckFailed)
         );
         for (offset, bytes) in [
-            (0, &[5_u8][..]),
             (2, &f32::INFINITY.to_le_bytes()[..]),
             (2, &101.0_f32.to_le_bytes()[..]),
             (14, &[0, 0][..]),

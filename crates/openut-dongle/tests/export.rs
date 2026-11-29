@@ -6,7 +6,8 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use openut_dongle::anonymize::anonymize_recording;
-use openut_dongle::record::{RawReport, Record, RecordReader};
+use openut_dongle::decode::DongleEvent;
+use openut_dongle::record::{RawReport, Record, RecordReader, TrackerLabel};
 use openut_dongle::replay::Replay;
 use openut_dongle::{summary, tracker::Transition};
 use serde_json::{Value, json};
@@ -31,6 +32,43 @@ fn transitions(record: &[u8]) -> Vec<Transition> {
         changes.extend(step.transitions);
     }
     changes
+}
+
+#[test]
+fn anonymized_replay_keeps_every_pose_across_sequence_wraparound() {
+    let mut input = rows(RECORD);
+    input.truncate(1);
+    let sequences = [254_u8, 255, 0, 1, 5];
+    for (index, sequence) in sequences.into_iter().enumerate() {
+        let mono_us = 8_000 * u64::try_from(index).unwrap();
+        let mut bytes = vec![0x28, 0, 0, 0, 3, 0, 0, 0, 1, 0x10, 0x01, 37];
+        let mut payload = [0; 37];
+        payload[0] = sequence;
+        payload[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        payload[36] = 2;
+        bytes.extend_from_slice(&payload);
+        input.push(
+            serde_json::to_value(Record::Input(RawReport {
+                mono_us,
+                wall_ms: 1_764_288_000_000 + i64::try_from(mono_us / 1_000).unwrap(),
+                bytes,
+            }))
+            .unwrap(),
+        );
+    }
+
+    let export = anonymize_recording(Cursor::new(jsonl(&input)), None).expect("verified export");
+    let mut replay = Replay::new(Cursor::new(export.as_bytes())).unwrap();
+    assert!(replay.header().anonymized);
+    let mut decoded = Vec::new();
+    while let Some(step) = replay.read_step().unwrap() {
+        if let Some(DongleEvent::Pose { tracker, sample }) = step.event {
+            assert_eq!(tracker, TrackerLabel('A'));
+            decoded.push(sample.sequence);
+        }
+    }
+    assert_eq!(decoded, sequences);
+    assert_eq!(replay.stats().omitted_reports, 0);
 }
 
 #[test]

@@ -28,6 +28,7 @@ pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
 mod windows {
     use std::collections::hash_map::RandomState;
     use std::env;
+    use std::fmt::Write as _;
     use std::fs::{self, File, OpenOptions};
     use std::hash::BuildHasher;
     use std::io::{self, IsTerminal, Write};
@@ -303,26 +304,37 @@ mod windows {
             let pipeline_stats = pipeline.stats();
             let rejected = pipeline_stats
                 .malformed_reports
-                .saturating_add(pipeline_stats.unknown_slot_poses)
-                .saturating_add(pipeline_stats.conflicting_slot_poses);
+                .saturating_add(pipeline_stats.routing_capacity_poses);
             let counts = format!(
-                "送信 {} 件 / 送信の破棄 {} 件 / 読み取りの破棄 {} 件 / 変換前に除外 {} 件",
-                stats.sent, stats.dropped, reader_dropped, rejected,
+                "送信 {} 件 / 送信の破棄 {} 件 / 読み取りの破棄 {} 件 / 変換前に除外 {} 件（形式不正の報告 {} 件、デバイス上限 {} 件） / 無効な姿勢のサンプル {} 件 / SteamVR に渡すデバイス {} 個",
+                stats.sent,
+                stats.dropped,
+                reader_dropped,
+                rejected,
+                pipeline_stats.malformed_reports,
+                pipeline_stats.routing_capacity_poses,
+                pipeline_stats.invalid_pose_samples,
+                pipeline.device_count(),
             );
+            let trackers = pipeline.status();
             if at >= self.console_at {
                 self.console_at = at.saturating_add(CONSOLE_INTERVAL_US);
                 for line in self.display.lines() {
                     writeln!(console, "{line}")?;
                 }
                 // Keep receive diagnostics, which can show silence before any disconnect report.
-                for tracker in pipeline.status() {
+                for tracker in &trackers {
                     writeln!(console, "受信状況　{tracker}")?;
                 }
                 writeln!(console, "{counts}")?;
             }
             if at >= self.log_at {
                 self.log_at = at.saturating_add(LOG_INTERVAL_US);
-                log.write(format_args!("{counts}"));
+                let mut line = counts;
+                for tracker in trackers {
+                    let _ = write!(line, " / 受信状況　{tracker}");
+                }
+                log.write(format_args!("{line}"));
             }
             Ok(())
         }

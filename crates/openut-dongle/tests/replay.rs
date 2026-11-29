@@ -25,10 +25,10 @@ fn fake_wall_ms(mono_us: u64) -> i64 {
     1_000 + i64::try_from(mono_us / 1_000).expect("test time fits in an i64")
 }
 
-fn pose_report(tracker: u8, status: u8) -> Vec<u8> {
+fn pose_report(tracker: u8, sequence: u8, status: u8) -> Vec<u8> {
     let mut bytes = vec![0x28, 0, 0, 0, tracker, 0, 0, 0, 0, 0x10, 0x01, 37];
     let mut pose = [0; 37];
-    pose[0] = tracker;
+    pose[0] = sequence;
     pose[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
     pose[36] = status;
     bytes.extend_from_slice(&pose);
@@ -39,7 +39,7 @@ fn pose(mono_us: u64, tracker: u8, status: u8) -> Record {
     Record::Input(RawReport {
         mono_us,
         wall_ms: fake_wall_ms(mono_us),
-        bytes: pose_report(tracker, status),
+        bytes: pose_report(tracker, (mono_us / 8_000).to_le_bytes()[0], status),
     })
 }
 
@@ -145,7 +145,7 @@ fn replays_three_trackers_with_stable_labels_and_tracking_statuses() {
 fn uses_only_the_times_supplied_to_the_table() {
     let mut table = TrackerTable::default();
     let mut decoder = Decoder::default();
-    let event = decoder.decode(&pose_report(1, 2));
+    let event = decoder.decode(&pose_report(1, 255, 2));
     assert_eq!(
         table.apply(10_000_000, &event),
         [transition(10_000_000, A, Link::NotSeen, Link::Receiving)]
@@ -272,7 +272,7 @@ fn clamps_backwards_row_time_and_counts_it_once() {
 #[test]
 fn keeps_the_labels_of_retained_and_omitted_reports_aligned() {
     let canonical_pose = |mono_us, slot, label| {
-        let mut bytes = pose_report(slot, 2);
+        let mut bytes = pose_report(slot, 255, 2);
         bytes[3..9].copy_from_slice(&[0, 0xa0 | slot, 0, 0, 0, label]);
         Record::Input(RawReport {
             mono_us,
@@ -316,7 +316,7 @@ fn keeps_the_labels_of_retained_and_omitted_reports_aligned() {
 
 #[test]
 fn a_conflicting_export_label_does_not_merge_two_trackers() {
-    let mut canonical = pose_report(2, 3);
+    let mut canonical = pose_report(2, 255, 3);
     canonical[3..9].copy_from_slice(&[0, 0xa2, 0, 0, 0, 1]);
     let mut replay = recording_with_header(
         [

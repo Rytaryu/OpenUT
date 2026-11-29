@@ -1,4 +1,4 @@
-use std::{io::Cursor, num::NonZeroU32};
+use std::{collections::BTreeSet, io::Cursor, num::NonZeroU32, time::Duration};
 
 use openut::run::pipeline::Pipeline;
 use openut_bridge::{DeviceEntry, Packet, Payload, Pose, TrackingState};
@@ -20,13 +20,13 @@ fn pipeline() -> Pipeline {
     )
 }
 
-fn entries(slots: &[u8]) -> Vec<DeviceEntry> {
-    slots
+fn entries(trackers: &[char]) -> Vec<DeviceEntry> {
+    trackers
         .iter()
         .enumerate()
-        .map(|(index, slot)| DeviceEntry {
+        .map(|(index, tracker)| DeviceEntry {
             device: index as u8,
-            name: format!("OpenUT-slot{slot}"),
+            name: format!("OpenUT-tracker-{tracker}"),
         })
         .collect()
 }
@@ -68,10 +68,10 @@ fn recorded_report_stream_produces_the_expected_lists_poses_and_space() {
     assert_eq!(
         lists,
         [
-            (200_000, entries(&[1]).as_slice()),
-            (300_000, entries(&[1, 2]).as_slice()),
-            (500_000, entries(&[1, 2, 3]).as_slice()),
-            (1_000_000, entries(&[1, 2, 3]).as_slice()),
+            (200_000, entries(&['A']).as_slice()),
+            (300_000, entries(&['A', 'B']).as_slice()),
+            (500_000, entries(&['A', 'B', 'C']).as_slice()),
+            (1_000_000, entries(&['A', 'B', 'C']).as_slice()),
         ]
     );
 
@@ -108,7 +108,7 @@ fn recorded_report_stream_produces_the_expected_lists_poses_and_space() {
     let repeated = pipeline.advance_to(2_000_000);
     assert_eq!(
         repeated[0].payload,
-        Payload::DeviceList(entries(&[1, 2, 3]))
+        Payload::DeviceList(entries(&['A', 'B', 'C']))
     );
     assert!(pipeline.advance_to(2_000_000).is_empty());
     for (seq, packet) in output
@@ -155,11 +155,17 @@ fn redacted_replay_advances_time_without_inventing_a_tracker_slot() {
     assert_eq!(status[0].link, Link::Receiving);
 }
 
-fn pose(tracker: char, slot: u8, state: i8, position: [f32; 3], rotation: [f32; 4]) -> DongleEvent {
+fn pose(
+    tracker: char,
+    sequence: u8,
+    state: i8,
+    position: [f32; 3],
+    rotation: [f32; 4],
+) -> DongleEvent {
     DongleEvent::Pose {
         tracker: TrackerLabel(tracker),
         sample: PoseSample {
-            slot,
+            sequence,
             tracking_status: state,
             position_m: position,
             rotation_wxyz: rotation,
@@ -178,11 +184,137 @@ fn last_pose(packets: &[Packet]) -> &Pose {
     pose
 }
 
+fn tracker_report(at_us: u64, endpoint: u8, sequence: u8, position: [f32; 3]) -> RawReport {
+    let mut pose = [0; 37];
+    pose[0] = sequence;
+    for (component, value) in pose[2..14].as_chunks_mut::<4>().0.iter_mut().zip(position) {
+        component.copy_from_slice(&value.to_le_bytes());
+    }
+    pose[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes()); // Unit quaternion in f16.
+    pose[36] = 2;
+
+    // All synthetic endpoints share both possible low-nibble slot hints.
+    // Only the opaque endpoint changes between sources.
+    let mut bytes = vec![0x28, 0xa0, 0, 0, 0xa0, 0, 0, 0, endpoint, 0x10, 1, 37];
+    bytes.extend(pose);
+    RawReport {
+        mono_us: at_us,
+        wall_ms: 0,
+        bytes,
+    }
+}
+
+#[test]
+fn replays_all_poses_at_125_hz_for_three_independent_trackers() {
+    const FRAMES: u64 = 375;
+    const INTERVAL_US: u64 = 8_000;
+    let mut pipeline = pipeline();
+    let mut devices = [None; 3];
+    let mut last_sample_at = [None::<Duration>; 3];
+    let mut wrapped = [false; 3];
+    let mut last_list = None;
+    let mut next_packet = 0;
+
+    for frame in 0..FRAMES {
+        for (index, (endpoint, phase)) in [(1_u8, 0_u8), (2, 87), (3, 211)].into_iter().enumerate()
+        {
+            let at_us = 1_000 + frame * INTERVAL_US + index as u64 * 2_000;
+            let sequence = phase.wrapping_add(frame as u8);
+            wrapped[index] |= frame != 0 && sequence == 0;
+            let position = [f32::from(endpoint) * 10.0, frame as f32 / 128.0, 0.0];
+            let report = tracker_report(at_us, endpoint, sequence, position);
+            let (packets, sample) = pipeline.report_with_sample(&report, at_us);
+
+            assert_eq!(
+                packets
+                    .iter()
+                    .filter(|packet| matches!(packet.payload, Payload::Pose(_)))
+                    .count(),
+                1
+            );
+            let pose = last_pose(&packets);
+            assert_eq!(pose.state, TrackingState::Tracked);
+            assert_eq!(pose.position, position);
+            let (calibration_device, sample) = sample.expect("each pose is usable for calibration");
+            assert_eq!(calibration_device, u32::from(pose.device));
+            assert_eq!(
+                sample.pose.position,
+                Vec3::new(f64::from(position[0]), f64::from(position[1]), 0.0)
+            );
+            assert_eq!(sample.at, Duration::from_micros(at_us));
+            if let Some(last) = last_sample_at[index].replace(sample.at) {
+                assert_eq!(sample.at - last, Duration::from_millis(8));
+            }
+            assert_eq!(*devices[index].get_or_insert(pose.device), pose.device);
+
+            for packet in packets {
+                assert_eq!(packet.seq, next_packet);
+                next_packet += 1;
+                assert_eq!(
+                    openut_bridge::decode(&openut_bridge::encode(&packet).unwrap()).unwrap(),
+                    packet
+                );
+                if let Payload::DeviceList(list) = packet.payload {
+                    assert!(list.len() <= 3);
+                    last_list = Some(list);
+                }
+            }
+        }
+    }
+
+    assert_eq!(wrapped, [true; 3]);
+    assert_eq!(
+        devices
+            .map(Option::unwrap)
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .len(),
+        3
+    );
+    assert_eq!(last_list.unwrap(), entries(&['A', 'B', 'C']));
+    let stats = pipeline.stats();
+    assert_eq!(stats.poses, FRAMES * 3);
+    assert_eq!(stats.malformed_reports, 0);
+    assert_eq!(stats.invalid_pose_samples, 0);
+    assert_eq!(stats.routing_capacity_poses, 0);
+}
+
+#[test]
+fn five_endpoints_keep_their_device_count_and_identity_after_reconnect() {
+    let mut pipeline = pipeline();
+    let device_ids = [1_u8, 2, 3, 4, 5].map(|endpoint| {
+        let at_us = u64::from(endpoint) * 8_000;
+        let report = tracker_report(at_us, endpoint, 255, [f32::from(endpoint); 3]);
+        last_pose(&pipeline.report(&report, at_us)).device
+    });
+    assert_eq!(device_ids.into_iter().collect::<BTreeSet<_>>().len(), 5);
+    let expected = Payload::DeviceList(entries(&['A', 'B', 'C', 'D', 'E']));
+    assert_eq!(pipeline.advance_to(1_000_000)[0].payload, expected);
+
+    for (offset, unpaired) in [(1, true), (2, false)] {
+        let at_us = 1_000_000 + offset;
+        let report = RawReport {
+            mono_us: at_us,
+            wall_ms: 0,
+            bytes: vec![0x18, 12, 0, 0, 0, u8::from(unpaired), 0, 0xa0, 0, 0, 0, 3],
+        };
+        assert!(pipeline.report(&report, at_us).is_empty());
+    }
+    let at_us = 1_008_000;
+    let report = tracker_report(at_us, 3, 0, [33.0; 3]);
+    let packets = pipeline.report(&report, at_us);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(last_pose(&packets).device, device_ids[2]);
+    assert_eq!(last_pose(&packets).position, [33.0; 3]);
+    assert_eq!(pipeline.advance_to(2_000_000)[0].payload, expected);
+    assert_eq!(pipeline.stats().routing_capacity_poses, 0);
+}
+
 #[test]
 fn recalibration_reprojects_held_raw_positions_without_collecting_rotation_only() {
     let mut pipeline = pipeline();
     let orientation = [1.0, 0.0, 0.0, 0.0];
-    let tracker = pose('A', 1, 2, [1.0, 2.0, 3.0], orientation);
+    let tracker = pose('A', 255, 2, [1.0, 2.0, 3.0], orientation);
     let (packets, sample) = pipeline.apply_event_with_sample(1, 1, &tracker);
     assert_eq!(sample.unwrap().1.pose.position, Vec3::new(1.0, 2.0, 3.0));
     assert_eq!(last_pose(&packets).position, [1.0, 2.0, 3.0]);
@@ -191,7 +323,7 @@ fn recalibration_reprojects_held_raw_positions_without_collecting_rotation_only(
         "+x+z-y".parse().unwrap(),
         Calibration::new(0.0, Vec3::new(2.0, 3.0, 4.0), 1.0),
     );
-    let loss = pose('A', 1, 3, [f32::NAN; 3], orientation);
+    let loss = pose('A', 0, 3, [f32::NAN; 3], orientation);
     let (packets, sample) = pipeline.apply_event_with_sample(2, 2, &loss);
     assert!(sample.is_none());
     assert_eq!(last_pose(&packets).state, TrackingState::RotationOnly);
@@ -204,42 +336,29 @@ fn recalibration_reprojects_held_raw_positions_without_collecting_rotation_only(
 }
 
 #[test]
-fn pose_hold_uses_only_that_tracker_and_a_valid_slot_and_clears_on_unpair() {
+fn pose_hold_uses_only_that_tracker_and_clears_on_unpair() {
     let mut pipeline = pipeline();
     let unit = [1.0, 0.0, 0.0, 0.0];
     let rotated = [0.0, 1.0, 0.0, 0.0];
-    assert!(
-        pipeline
-            .apply_event(1, 1, &pose('A', 255, 2, [1.0; 3], unit))
-            .is_empty()
-    );
-    assert_eq!(pipeline.stats().unknown_slot_poses, 1);
-
-    let first = pipeline.apply_event(10, 10, &pose('A', 3, 3, [1.0; 3], rotated));
-    assert_eq!(first[0].payload, Payload::DeviceList(entries(&[3])));
+    let first = pipeline.apply_event(10, 10, &pose('A', 255, 3, [1.0; 3], rotated));
+    assert_eq!(first[0].payload, Payload::DeviceList(entries(&['A'])));
     assert_eq!(last_pose(&first).state, TrackingState::Invalid);
-    let tracked = pipeline.apply_event(20, 25, &pose('A', 3, 2, [2.0; 3], unit));
+    let tracked = pipeline.apply_event(20, 25, &pose('A', 0, 2, [2.0; 3], unit));
     assert_eq!(last_pose(&tracked).state, TrackingState::Tracked);
     assert_eq!(last_pose(&tracked).age_us, 5);
-    let second = pipeline.apply_event(21, 20, &pose('B', 1, 2, [9.0; 3], unit));
-    assert_eq!(second[0].payload, Payload::DeviceList(entries(&[3, 1])));
+    let second = pipeline.apply_event(21, 20, &pose('B', 0, 2, [9.0; 3], unit));
+    assert_eq!(second[0].payload, Payload::DeviceList(entries(&['A', 'B'])));
     assert_eq!(last_pose(&second).age_us, 0);
-    let loss = pipeline.apply_event(30, u64::MAX, &pose('A', 3, 4, [f32::NAN; 3], rotated));
+    let loss = pipeline.apply_event(30, u64::MAX, &pose('A', 1, 4, [f32::NAN; 3], rotated));
     assert_eq!(last_pose(&loss).device, 0);
     assert_eq!(last_pose(&loss).state, TrackingState::RotationOnly);
     assert_eq!(last_pose(&loss).position, [2.0; 3]);
     assert_eq!(last_pose(&loss).rotation, rotated);
     assert_eq!(last_pose(&loss).age_us, u32::MAX);
-    let corrupt = pipeline.apply_event(40, 40, &pose('A', 3, 2, [f32::NAN; 3], [0.0; 4]));
+    let corrupt = pipeline.apply_event(40, 40, &pose('A', 2, 2, [f32::NAN; 3], [0.0; 4]));
     assert_eq!(last_pose(&corrupt).state, TrackingState::Invalid);
     assert!(openut_bridge::encode(&corrupt[0]).is_ok());
     assert_eq!(pipeline.stats().invalid_pose_samples, 1);
-    assert!(
-        pipeline
-            .apply_event(45, 45, &pose('C', 3, 2, [8.0; 3], unit))
-            .is_empty()
-    );
-    assert_eq!(pipeline.stats().conflicting_slot_poses, 1);
     assert!(
         pipeline
             .apply_event(
@@ -252,10 +371,10 @@ fn pose_hold_uses_only_that_tracker_and_a_valid_slot_and_clears_on_unpair() {
             )
             .is_empty()
     );
-    let reassigned = pipeline.apply_event(51, 51, &pose('C', 3, 4, [8.0; 3], rotated));
-    assert_eq!(reassigned.len(), 1);
-    assert_eq!(last_pose(&reassigned).device, 0);
-    assert_eq!(last_pose(&reassigned).state, TrackingState::Invalid);
+    let reconnected = pipeline.apply_event(51, 51, &pose('A', 3, 4, [8.0; 3], rotated));
+    assert_eq!(reconnected.len(), 1);
+    assert_eq!(last_pose(&reconnected).device, 0);
+    assert_eq!(last_pose(&reconnected).state, TrackingState::Invalid);
 }
 
 #[test]
@@ -300,5 +419,5 @@ fn console_status_displays_only_the_safe_tracker_label_and_fields() {
     for private in ["MOCK-SERIAL-86301", "MOCK-WIFI-SECRET", "01aabbccdd"] {
         assert!(!status.contains(private));
     }
-    assert!(!status.contains("枠"));
+    assert!(status.contains("推定枠 1"));
 }

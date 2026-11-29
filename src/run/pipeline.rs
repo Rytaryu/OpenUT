@@ -2,7 +2,7 @@
 
 use std::{fmt, num::NonZeroU32, time::Duration};
 
-use openut_bridge::{DeviceEntry, Packet, Payload, Pose as BridgePose, TrackingState};
+use openut_bridge::{DeviceEntry, MAX_DEVICES, Packet, Payload, Pose as BridgePose, TrackingState};
 use openut_dongle::decode::{Decoder, DongleEvent, PoseSample};
 use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_dongle::tracker::{Link, TrackerTable, Transition};
@@ -10,15 +10,15 @@ use openut_space::calib::TimedSample;
 use openut_space::{AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3};
 
 const DEVICE_LIST_INTERVAL_US: u64 = 1_000_000;
-const DONGLE_SLOTS: u8 = 5;
+const DONGLE_SLOT_COUNT: u8 = 5;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PipelineStats {
     pub device_lists: u64,
     pub poses: u64,
     pub malformed_reports: u64,
-    pub unknown_slot_poses: u64,
-    pub conflicting_slot_poses: u64,
+    /// Decoded poses for endpoints outside the bridge's registered roster capacity.
+    pub routing_capacity_poses: u64,
     pub invalid_pose_samples: u64,
 }
 
@@ -28,6 +28,7 @@ pub struct TrackerStatus {
     pub label: TrackerLabel,
     pub link: Link,
     pub receiving_data: bool,
+    /// Estimated from the endpoint when a raw report supplied it.
     pub slot: Option<u8>,
     pub tracking_status: Option<i8>,
     pub pose_rate_hz: f32,
@@ -49,7 +50,7 @@ impl fmt::Display for TrackerStatus {
         };
         write!(f, "トラッカー {label}　")?;
         if let Some(slot) = self.slot {
-            write!(f, "枠 {slot}　")?;
+            write!(f, "推定枠 {slot}　")?;
         }
         let tracking = match self.tracking_status {
             Some(2) => "追跡中",
@@ -66,7 +67,6 @@ impl fmt::Display for TrackerStatus {
 }
 
 struct Device {
-    slot: u8,
     tracker: TrackerLabel,
     hold: PoseHold,
 }
@@ -135,7 +135,7 @@ impl Pipeline {
             .0
     }
 
-    /// Returns a sample only for a valid tracked pose accepted for a known slot.
+    /// Returns a sample only for a valid tracked pose routed to a bridge device.
     pub fn apply_event_with_sample(
         &mut self,
         received_us: u64,
@@ -150,9 +150,9 @@ impl Pipeline {
                 let (pose, raw) = self
                     .pose(*tracker, sample, sending_us.saturating_sub(received_us))
                     .unzip();
-                let sample = raw.flatten().map(|pose| {
+                let sample = pose.as_ref().zip(raw.flatten()).map(|(bridge_pose, pose)| {
                     (
-                        u32::from(tracker.0),
+                        u32::from(bridge_pose.device),
                         TimedSample {
                             at: Duration::from_micros(received_us),
                             pose,
@@ -188,6 +188,17 @@ impl Pipeline {
         self.stats
     }
 
+    pub fn device_count(&self) -> usize {
+        self.devices.len()
+    }
+
+    /// Returns an endpoint-derived slot estimate for a tracker decoded by this pipeline.
+    pub fn tracker_slot_hint(&self, tracker: TrackerLabel) -> Option<u8> {
+        self.decoder
+            .slot_hint(tracker)
+            .filter(|&slot| slot < DONGLE_SLOT_COUNT)
+    }
+
     pub fn status(&self) -> Vec<TrackerStatus> {
         self.table
             .views()
@@ -195,11 +206,7 @@ impl Pipeline {
                 label: view.label,
                 link: view.link,
                 receiving_data: view.receiving_data,
-                slot: view
-                    .last_pose
-                    .as_ref()
-                    .map(|sample| sample.slot)
-                    .filter(|slot| *slot < DONGLE_SLOTS),
+                slot: self.tracker_slot_hint(view.label),
                 tracking_status: view.tracking_status,
                 pose_rate_hz: view.pose_rate_hz,
             })
@@ -208,10 +215,10 @@ impl Pipeline {
 
     fn reset_unpaired(&mut self, changes: &[Transition]) {
         for change in changes.iter().filter(|change| change.to == Link::Unpaired) {
-            for device in self
+            if let Some(device) = self
                 .devices
                 .iter_mut()
-                .filter(|device| device.tracker == change.tracker)
+                .find(|device| device.tracker == change.tracker)
             {
                 device.hold = PoseHold::default();
             }
@@ -224,11 +231,7 @@ impl Pipeline {
         sample: &PoseSample,
         age_us: u64,
     ) -> Option<(BridgePose, Option<Pose>)> {
-        if sample.slot >= DONGLE_SLOTS {
-            self.stats.unknown_slot_poses = self.stats.unknown_slot_poses.saturating_add(1);
-            return None;
-        }
-        let device = self.device(tracker, sample.slot)?;
+        let device = self.device(tracker)?;
         let mut pose = BridgePose {
             device,
             state: TrackingState::Invalid,
@@ -285,35 +288,22 @@ impl Pipeline {
         Some((pose, calibration_sample))
     }
 
-    fn device(&mut self, tracker: TrackerLabel, slot: u8) -> Option<u8> {
-        if let Some((index, device)) = self
+    fn device(&mut self, tracker: TrackerLabel) -> Option<u8> {
+        if let Some(index) = self
             .devices
-            .iter_mut()
-            .enumerate()
-            .find(|(_, device)| device.slot == slot)
+            .iter()
+            .position(|device| device.tracker == tracker)
         {
-            if device.tracker != tracker {
-                let slot_in_use = self.table.view(device.tracker).is_some_and(|view| {
-                    view.link == Link::Receiving
-                        && view
-                            .last_pose
-                            .as_ref()
-                            .is_some_and(|pose| pose.slot == slot)
-                });
-                if slot_in_use {
-                    self.stats.conflicting_slot_poses =
-                        self.stats.conflicting_slot_poses.saturating_add(1);
-                    return None;
-                }
-                device.tracker = tracker;
-                device.hold = PoseHold::default();
-            }
             return Some(index as u8);
         }
 
+        // Keep announced indices assigned to the same endpoint across reconnects.
+        if self.devices.len() == MAX_DEVICES {
+            self.stats.routing_capacity_poses = self.stats.routing_capacity_poses.saturating_add(1);
+            return None;
+        }
         let index = self.devices.len() as u8;
         self.devices.push(Device {
-            slot,
             tracker,
             hold: PoseHold::default(),
         });
@@ -334,9 +324,17 @@ impl Pipeline {
             .devices
             .iter()
             .enumerate()
-            .map(|(id, device)| DeviceEntry {
-                device: id as u8,
-                name: format!("OpenUT-slot{}", device.slot),
+            .map(|(id, device)| {
+                let label = device.tracker.0;
+                let name = if label.is_ascii_uppercase() {
+                    format!("OpenUT-tracker-{label}")
+                } else {
+                    format!("OpenUT-tracker-{id}")
+                };
+                DeviceEntry {
+                    device: id as u8,
+                    name,
+                }
             })
             .collect();
         Some(self.packet(Payload::DeviceList(entries)))

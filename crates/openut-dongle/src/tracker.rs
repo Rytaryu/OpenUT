@@ -325,7 +325,7 @@ mod tests {
     fn ages_the_pose_count_at_the_one_second_boundary() {
         let mut table = TrackerTable::default();
         let sample = PoseSample {
-            slot: 0,
+            sequence: 173,
             buttons_raw: 0,
             position_m: [0.0; 3],
             rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
