@@ -2,7 +2,7 @@
 
 通知（VR 内のオーバーレイ、トースト通知、トレイ）と、SteamVR のダッシュボードに出すキャリブレーションのオーバーレイの見た目と文言を決める。Issue #76 の 5 を扱う。`m1.md` の 4〜6 章に仮に残していた第 4 版の形を、案内の種類ごとに出し先を分ける前提（PRD の W-5、D-50）で作り直した。最終更新: 2026-11-29（第 1 版）。
 
-この文書は PR #105（`screens.md`）の上に積んだ。セットアップの画面（#76 の 4）は `setup.md` に書いた。
+この文書は PR #105（`screens.md`）の上に積んだ。セットアップの画面（#76 の 4）はオーナーの返事（#117）をうけて、手順を VIVE Hub と同じ形にして作り直す。K6 の設計のあとで、別の PR で足す。
 
 - 根拠: `docs/product/PRD.md` の W-5、W-10〜W-12、R-4、`docs/project/DECISIONS.md` の D-46、D-50、`docs/design/m1-watcher.md` の 7.1〜7.3、`docs/design/walkthrough.md` の 4.3〜4.5、5.4、PR #96（ダッシュボードのキャリブレーション。状態と失敗の理由の種類）、Issue #76、#83。
 - **出し先は D-50（PM の仮の決定）に従った。** 設計の `m1-watcher.md` の 7.1〜7.3 は、まだ「SteamVR の中とデスクトップの両方に出す」のまま（#83）。設計に入れてほしいことを 9 章に並べた。
@@ -421,7 +421,7 @@ Windows が枠を描く。OpenUT が決めるのは中身だけ。出す種類�
 3. **設定のスイッチ**: `screens.md` の 8 章の 7 と同じ。
 4. **バッテリーの知らせ**（1.2）: しきい値（何 % を下回ったら出すか）、同じ台に何度出すか、充電中（USB）の台は出さないか、表示の写し（`DisplayModel`）と配信の決まり（`openut_core::notice`）のどこに足すか。VIVE Hub のしきい値が分かれば合わせる（10 章の 1）。
 5. **間隔とまとめ**（2.4）: push の間隔（`notice.min_gap_s`）と `（ほか{n}件）` のまとめを、出し先ごとに数えるか、全体で数えるか。
-6. **キャリブレーションが要るとき**（1.1、1.2）: メインウィンドウの案内の一覧に出すか。出すなら 1.2 の文言を使う。セットアップの完了のあと（`setup.md` の 7 章の 8）も同じ。
+6. **キャリブレーションが要るとき**（1.1、1.2）: メインウィンドウの案内の一覧に出すか。出すなら 1.2 の文言を使う。セットアップ（トラッカーマップの作成）を終えたあとも同じ。
 7. **ダッシュボードの状態**（3.1）: `SaveFailed` のときの `キャリブレーションを始める` を残すか（保存できない原因が続いていれば、また失敗する）。
 8. **トレイ**（5.3）: 仕組みの側の不具合を、ふだんの待機中と同じマークで示すことになる。通知しない（D-50）ので、気づきにくい。マークを分けるかは設計と PM で決めてほしい。
 9. **保存にかかる時間**（3.7）: 保存中に時間の上限を置くか（過ぎたら `SaveFailed` にするか）。上限がなければ、保存が終わらないときに、ボタンのない保存中の画面のままになる。
@@ -445,7 +445,7 @@ Windows が枠を描く。OpenUT が決めるのは中身だけ。出す種類�
 | `mock/export.js` | `icons/` の書き出し（`toast-battery-96.png` を足した）。Playwright が要る |
 | `mock/icons.js` | アイコン（`eight`、`batteryLow` を足した） |
 | `mock/text.js` | 文言（`words.calib`、`words.calibNotice`、`battery` を足した。保存中は `words.calib.saving`） |
-| `mock/notify-fit.js` | 収まるかと行数の計算（7 章と `setup.md` の 6 章）。Playwright が要る |
+| `mock/notify-fit.js` | 収まるかと行数の計算（7 章）。Playwright が要る |
 | `mock/contrast.js` | コントラストの計算（6 章の組を足した） |
 
 スクリーンショットの撮り方の例: `node docs/design/ui/mock/shot.js docs/design/ui/mock/vr.html docs/design/ui/shots 2 vr-notice`、`node docs/design/ui/mock/shot.js docs/design/ui/mock/dashboard.html docs/design/ui/shots 2 dash-c=s=collect1`。

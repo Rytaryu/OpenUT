@@ -150,14 +150,6 @@
     return svg(s, s, `<circle cx="${c}" cy="${c}" r="${(s * 0.2).toFixed(2)}" fill="${color}"/>` + arcs, "g");
   }
 
-  // Check, in a box of s (setup.md 1.3): a polyline (0.28, 0.52) - (0.44, 0.68) - (0.74, 0.36) of the box, line 0.1 s,
-  // round ends and joins. Marks a step that is done, cut out of a filled disc.
-  function check(s, color) {
-    const p = (x, y) => `${(x * s).toFixed(2)} ${(y * s).toFixed(2)}`;
-    return svg(s, s, `<path d="M${p(0.28, 0.52)}L${p(0.44, 0.68)}L${p(0.74, 0.36)}" fill="none" stroke="${color}" ` +
-      `stroke-width="${(s * 0.1).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`, "g");
-  }
-
   // Figure eight (notify.md 3.3): the lemniscate x = a cos t / (1 + sin^2 t), y = a sin t cos t / (1 + sin^2 t),
   // a = w / 2 - 2 x line, drawn as a polyline of 96 points in a box of w x h, in `color`. The stretch from t = 0.35 pi
   // to t = 0.85 pi is drawn again in `mark`, and a disc of radius 2.5 x line in `mark` sits at its end (t = 0.85 pi):
@@ -190,5 +182,5 @@
       `<rect x="${f(bx + sw + pad)}" y="${f(by + sw + pad)}" width="${f(fw)}" height="${f(bh - 2 * sw - 2 * pad)}" rx="${f(0.03 * s)}" fill="${fill}"/>`, "g");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc, check, eight, batteryLow };
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc, eight, batteryLow };
 })();

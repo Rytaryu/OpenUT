@@ -73,18 +73,6 @@ add('ペアリング: 枠の × / 枠', '図形', t.ink2, t.panel2, 3);
 add('表: 電源を切っている印 / 表', '図形', t.ink2, t.panel, 3);
 add('表: 押せない電源のボタン / 表', '図形', t.idle, t.panel, 3);
 add('押せない「すべてオフにする」の文字 / 背景', '文字', t.muted, t.bg, 4.5);
-// Setup page (setup.md, chapter 3)
-add('セットアップ: いますること・名前 / パネル', '文字', t.ink, t.panel, 4.5);
-add('セットアップ: 次にすること・済んだ手順の名前 / パネル', '文字', t.ink2, t.panel, 4.5);
-add('セットアップ: いまの手順の番号 / 青の丸', '文字', t.onState, t.wait, 4.5);
-add('セットアップ: 済んだ手順の印 / 緑の丸', '図形', t.onState, t.ok, 3);
-add('セットアップ: 失敗した手順の番号 / 赤の丸', '文字', t.onState, t.fault, 4.5);
-add('セットアップ: いまの手順の丸（青）/ パネル', '図形', t.wait, t.panel, 3);
-add('セットアップ: 済んだ手順の丸（緑）/ パネル', '図形', t.ok, t.panel, 3);
-add('セットアップ: これからの手順の輪 / パネル', '図形', t.idle, t.panel, 3);
-add('セットアップ: バーの進んだ部分（青）/ バーの地', '図形', t.wait, t.line, 3);
-add('セットアップ: バーの進んだ部分（緑）/ バーの地', '図形', t.ok, t.line, 3);
-add('セットアップ: バーの進んだ部分（青）/ パネル', '図形', t.wait, t.panel, 3);
 // Calibration on the SteamVR dashboard (notify.md, chapter 3). The page is opaque, on bg.
 add('ダッシュボード: 見出し / 背景', '文字', t.ink, t.bg, 4.5);
 add('ダッシュボード: すること・残りの秒数 / 背景・枠', '文字', t.ink2, t.bg, 4.5);

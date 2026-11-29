@@ -128,29 +128,6 @@
     // A power-off that did not take (screens.md 3.3, provisional): shown in the list of notices of the main window.
     powerFail: (t) => ({ headline: `${t}の|電源を|切れませんでした`, action: "トラッカーの|電源ボタンで|切ってください" }),
 
-    // Setup, the making of the tracker map (setup.md). VIVE Hub calls the operation "セットアップ" and the map
-    // "トラッカーマップ" (PRD W-10, m1.md 10.1-8). One line says what to do now; the step row says where the user is.
-    setup: {
-      title: "トラッカーのセットアップ",
-      confirm: { title: "セットアップを始めますか", body: "始めると、|いまの|トラッカーマップは|消えます。\n取り消しても|戻りません", cancel: "キャンセル", ok: "セットアップを始める" },
-      noTracker: { title: "トラッカーが接続されていません", body: "トラッカーの|電源を|入れてから、|やり直してください", ok: "閉じる" },
-      steps: ["トラッカーを選ぶ", "中心を決める", "プレイエリアを歩く", "完了を待つ"],
-      say: {
-        pick: "使うトラッカーを|1台持って、|電源ボタンを|押してください",
-        // The second press sets the centre of the play area (VIVE's procedure for Windows; setup.md 2.1, 7-1).
-        center: "プレイエリアの|中心で、|トラッカーの|カメラを|PCの画面に向けて、|もう一度|電源ボタンを|押してください",
-        walk: "トラッカーを|持ったまま、|プレイエリアを|ゆっくり|歩いてください",
-        refine: "そのまま|待ってください",
-        done: "セットアップが|完了しました",
-        fail: "セットアップを|完了できませんでした",
-      },
-      next: { done: "SteamVRで|キャリブレーションを|やり直してください", fail: "もう一度|セットアップしてください" },
-      cancel: "取り消す",
-      close: "閉じる",
-      retry: "やり直す",
-      cancelConfirm: { title: "セットアップを取り消しますか", body: "取り消しても、|前の|トラッカーマップは|戻りません", cancel: "続ける", ok: "取り消す" },
-    },
-
     // Calibration on the SteamVR dashboard (notify.md, chapter 3). The states and reasons are those of PR #96
     // (CalibrationStatus, CalibrationFailure, RotationProgress). Headline: the state. Line: what to do now.
     calib: {
