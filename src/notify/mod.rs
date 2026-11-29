@@ -12,6 +12,8 @@ use std::io;
 use openut_core::notice::Notice;
 
 pub use console::Console;
+#[cfg(any(windows, test))]
+pub(crate) use console::notice_line;
 #[cfg(windows)]
 pub(crate) use steamvr::SteamVrNotice;
 #[cfg(windows)]

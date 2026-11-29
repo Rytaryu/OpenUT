@@ -1,0 +1,655 @@
+//! Adapts received dongle reports for the tracking display's read-only runtime.
+
+use openut_core::event::{Event, PoseStatus};
+use openut_core::tracker::Serial;
+use openut_dongle::decode::{Decoder, DeviceInfoField, DongleEvent, TrackerMessage};
+use openut_dongle::record::{RawReport, TrackerLabel};
+use openut_runtime::{Config, Input, Output, Runtime, Slot, Target};
+
+struct SlotObservation {
+    label: TrackerLabel,
+    early_wifi: bool,
+    has_tracked: bool,
+}
+
+pub(crate) struct TrackerEvents {
+    decoder: Decoder,
+    // Decoder labels distinguish identities. Slot hints only address Runtime slots.
+    slots: [Option<SlotObservation>; Slot::COUNT],
+    runtime: Runtime<()>,
+}
+
+impl TrackerEvents {
+    pub(crate) fn new() -> Self {
+        Self {
+            decoder: Decoder::default(),
+            slots: std::array::from_fn(|_| None),
+            runtime: Runtime::new(Config::default()),
+        }
+    }
+
+    pub(crate) fn start(&mut self, at_ms: u64) -> Vec<Output> {
+        let mut output = self.runtime.start(at_ms);
+        if !output.is_empty() {
+            self.decoder = Decoder::default();
+            self.slots.fill_with(|| None);
+            output.extend(self.runtime.apply(at_ms, Input::DongleAdded));
+        }
+        output
+    }
+
+    pub(crate) fn report(&mut self, raw: &RawReport) -> Vec<Output> {
+        let at_ms = raw.mono_us / 1_000;
+        let mut output = self.advance_to(at_ms);
+        // The public decoder reports WH presence without producing its private values.
+        let event = self.decoder.decode(&raw.bytes);
+        let previous_host = self.runtime.snapshot().host;
+        let mut report_output = self.apply_report(at_ms, event);
+        if previous_host.is_some() && self.runtime.snapshot().host != previous_host {
+            // A new host must track in its new role. Poses from the previous
+            // host's session cannot establish that its startup succeeded.
+            for observation in self.slots.iter_mut().flatten() {
+                observation.has_tracked = false;
+            }
+        }
+        self.observe_output(at_ms, &mut report_output);
+        self.suppress_passive_wifi_timeout(&mut report_output);
+        output.extend(report_output);
+        output
+    }
+
+    pub(crate) fn advance_to(&mut self, at_ms: u64) -> Vec<Output> {
+        let mut output = Vec::new();
+        // While a WH is cached, see the assignment before running the new host's
+        // Wi-Fi timeout. Deadline equality still leaves room for an input.
+        while self.slots.iter().flatten().any(|slot| slot.early_wifi)
+            && let Some(deadline) = self.runtime.next_deadline_ms()
+            && deadline < at_ms
+        {
+            self.advance_runtime(deadline + 1, &mut output);
+        }
+        self.advance_runtime(at_ms, &mut output);
+        output
+    }
+
+    fn advance_runtime(&mut self, at_ms: u64, output: &mut Vec<Output>) {
+        let mut batch = self.runtime.advance_to(at_ms);
+        self.observe_output(at_ms, &mut batch);
+        self.suppress_passive_wifi_timeout(&mut batch);
+        output.extend(batch);
+    }
+
+    fn apply_report(&mut self, at_ms: u64, event: DongleEvent) -> Vec<Output> {
+        let tracker = match &event {
+            DongleEvent::Pair { tracker, .. }
+            | DongleEvent::Text { tracker, .. }
+            | DongleEvent::Pose { tracker, .. }
+            | DongleEvent::OtherTrackerData { tracker, .. } => *tracker,
+            _ => return Vec::new(),
+        };
+        let Some(slot) = self.decoder.slot_hint(tracker).and_then(Slot::new) else {
+            return Vec::new();
+        };
+        if matches!(&event, DongleEvent::Pose { sample, .. } if sample.slot != slot.number()) {
+            return Vec::new();
+        }
+        let target = Target {
+            slot,
+            label: tracker,
+        };
+        let bound = self.slots[slot.index()]
+            .as_ref()
+            .map(|observation| observation.label);
+        if let DongleEvent::Pair { unpaired, .. } = event {
+            return if !unpaired {
+                self.connect(at_ms, target)
+            } else if bound == Some(tracker) {
+                self.slots[slot.index()] = None;
+                self.runtime.apply(at_ms, Input::Disconnected(slot))
+            } else {
+                Vec::new()
+            };
+        }
+
+        // Opening a read-only stream can miss its original pairing notification.
+        // Only fill an empty slot from data; a pairing notice is needed to replace its occupant.
+        let mut output = match bound {
+            Some(label) if label == tracker => Vec::new(),
+            None if !matches!(
+                event,
+                DongleEvent::Text {
+                    message: TrackerMessage::PowerOff | TrackerMessage::Reset,
+                    ..
+                }
+            ) =>
+            {
+                self.connect(at_ms, target)
+            }
+            _ => return Vec::new(),
+        };
+
+        let input = match event {
+            DongleEvent::Text {
+                message: TrackerMessage::WifiHostInfo,
+                ..
+            } => {
+                if self.runtime.snapshot().host.is_none() {
+                    if let Some(observation) = &mut self.slots[slot.index()] {
+                        observation.early_wifi = true;
+                    }
+                    Some(Input::HostClaim { slot, host: true })
+                } else {
+                    Some(Input::HostWifi(slot, ()))
+                }
+            }
+            DongleEvent::Text { message, .. } => text_input(slot, message),
+            DongleEvent::Pose { sample, .. } => {
+                let status = match sample.tracking_status {
+                    2 => PoseStatus::Ok,
+                    3 => PoseStatus::Lost,
+                    4 => PoseStatus::RecentlyLost,
+                    value => PoseStatus::Other(i64::from(value)),
+                };
+                if status == PoseStatus::Ok
+                    && let Some(observation) = &mut self.slots[slot.index()]
+                {
+                    observation.has_tracked = true;
+                }
+                Some(Input::Pose { slot, status })
+            }
+            _ => None,
+        };
+        if let Some(input) = input {
+            output.extend(self.runtime.apply(at_ms, input));
+        }
+        output
+    }
+
+    fn connect(&mut self, at_ms: u64, target: Target) -> Vec<Output> {
+        let index = target.slot.index();
+        if self.slots[index]
+            .as_ref()
+            .is_none_or(|observation| observation.label != target.label)
+        {
+            self.slots[index] = Some(SlotObservation {
+                label: target.label,
+                early_wifi: false,
+                has_tracked: false,
+            });
+        }
+        self.runtime.apply(at_ms, Input::Connected(target))
+    }
+
+    fn observe_output(&mut self, at_ms: u64, output: &mut Vec<Output>) {
+        if output
+            .iter()
+            .any(|item| matches!(item, Output::Event(Event::HostAssigned { .. })))
+        {
+            if let Some(host) = self.runtime.snapshot().host
+                && self.slots[host.index()]
+                    .as_ref()
+                    .is_some_and(|observation| observation.early_wifi)
+            {
+                output.extend(self.runtime.apply(at_ms, Input::HostWifi(host, ())));
+            }
+            for observation in self.slots.iter_mut().flatten() {
+                observation.early_wifi = false;
+            }
+        }
+    }
+
+    fn suppress_passive_wifi_timeout(&self, output: &mut Vec<Output>) {
+        // Keep positive tracking evidence through temporary loss within the
+        // same host session, including frames before the first host selection.
+        output.retain(|item| {
+            let Output::Event(Event::HostWifiTimedOut { host }) = item else {
+                return true;
+            };
+            let started_tracking = u8::try_from(host.0)
+                .ok()
+                .and_then(Slot::new)
+                .and_then(|slot| self.slots[slot.index()].as_ref())
+                .is_some_and(|observation| observation.has_tracked);
+            !started_tracking
+        });
+    }
+}
+
+fn text_input(slot: Slot, message: TrackerMessage) -> Option<Input> {
+    match message {
+        TrackerMessage::DeviceInfo {
+            field: DeviceInfoField::Nads,
+            value,
+        } if !value.expose().is_empty() => Some(Input::Serial {
+            slot,
+            serial: Serial(value.expose().to_owned()),
+        }),
+        TrackerMessage::DeviceInfo {
+            field: DeviceInfoField::Nav1,
+            value,
+        } => {
+            let version = value.expose();
+            (version.len() <= 32
+                && version.bytes().any(|byte| byte.is_ascii_digit())
+                && version
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.'))
+            .then(|| Input::Firmware {
+                slot,
+                firmware: version.to_owned(),
+            })
+        }
+        TrackerMessage::Nazz => Some(Input::IdentityComplete(slot)),
+        // The documented MS value 6 is successful map reuse. The equivalent raw
+        // P61 mapping and other ways to finish map sync are still being measured.
+        TrackerMessage::MapStatus { b: 6, .. } => Some(Input::MapReady { slot, ready: true }),
+        TrackerMessage::WifiInfoRequest => Some(Input::WifiRequest(slot)),
+        TrackerMessage::WifiConnected { ok } => Some(Input::WifiConnected {
+            slot,
+            connected: ok,
+        }),
+        TrackerMessage::PowerOff => Some(Input::PowerOff(slot)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openut_core::tracker::TrackerKey;
+
+    use super::super::TrackingDisplay;
+    use super::*;
+
+    fn fixture_report(at_ms: u64, bytes: Vec<u8>) -> RawReport {
+        RawReport {
+            mono_us: 1_000 * at_ms,
+            wall_ms: 0,
+            bytes,
+        }
+    }
+
+    fn pair(at_ms: u64, slot: u8, identity: u8, unpaired: bool) -> RawReport {
+        fixture_report(
+            at_ms,
+            vec![
+                0x18,
+                12,
+                0,
+                0,
+                0,
+                u8::from(unpaired),
+                0,
+                0xa0 | slot,
+                0,
+                0,
+                0,
+                identity,
+            ],
+        )
+    }
+
+    fn data(at_ms: u64, slot: u8, identity: u8, kind: u8, payload: &[u8]) -> RawReport {
+        let len = u8::try_from(payload.len()).expect("short synthetic payload");
+        let mut bytes = vec![
+            0x28,
+            0,
+            0,
+            0,
+            0xa0 | slot,
+            0,
+            0,
+            0,
+            identity,
+            kind,
+            0x01,
+            len,
+        ];
+        bytes.extend_from_slice(payload);
+        fixture_report(at_ms, bytes)
+    }
+
+    fn text(at_ms: u64, slot: u8, identity: u8, payload: &[u8]) -> RawReport {
+        data(at_ms, slot, identity, 0x01, payload)
+    }
+
+    fn pose(at_ms: u64, slot: u8, identity: u8, status: u8) -> RawReport {
+        let mut payload = [0; 37];
+        payload[0] = slot;
+        payload[36] = status;
+        data(at_ms, slot, identity, 0x10, &payload)
+    }
+
+    fn events(outputs: &[Output]) -> Vec<&Event> {
+        outputs
+            .iter()
+            .filter_map(|output| match output {
+                Output::Event(event) => Some(event),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn read_only_start_adds_a_tracker_midstream_and_rejects_stale_slot_messages() {
+        let mut adapter = TrackerEvents::new();
+        assert_eq!(
+            events(&adapter.start(0)),
+            [&Event::ServerStarted, &Event::DongleAdded]
+        );
+        let mut mismatched_pose = [0; 37];
+        mismatched_pose[0] = 3;
+        mismatched_pose[36] = 2;
+        assert!(events(&adapter.report(&data(99, 2, 1, 0x10, &mismatched_pose))).is_empty());
+        let tracker = TrackerKey(2);
+        let first = adapter.report(&text(100, 2, 1, b"NADSfixture-serial"));
+        assert_eq!(
+            events(&first),
+            [
+                &Event::TrackerAdded {
+                    tracker,
+                    usb: false
+                },
+                &Event::SerialKnown {
+                    tracker,
+                    serial: Serial("fixture-serial".to_owned()),
+                    hub_number: None,
+                    firmware: None
+                },
+            ]
+        );
+        assert!(events(&adapter.report(&text(101, 5, 2, b"NADSunused"))).is_empty());
+        assert!(events(&adapter.report(&text(102, 2, 2, b"NADSbound-elsewhere"))).is_empty());
+        assert!(events(&adapter.report(&pair(103, 2, 2, true))).is_empty());
+
+        let firmware = adapter.report(&text(104, 2, 1, b"NAV11.2.3"));
+        assert!(
+            matches!(events(&firmware).as_slice(), [Event::SerialKnown { firmware: Some(version), .. }] if version == "1.2.3")
+        );
+        assert!(events(&adapter.report(&text(105, 2, 1, b"NAV1fixture-invalid"))).is_empty());
+
+        let replacement = adapter.report(&pair(106, 2, 2, false));
+        assert_eq!(
+            events(&replacement),
+            [
+                &Event::TrackerRemoved {
+                    tracker,
+                    usb: false
+                },
+                &Event::TrackerAdded {
+                    tracker,
+                    usb: false
+                }
+            ]
+        );
+        assert!(events(&adapter.report(&pair(107, 2, 1, true))).is_empty());
+        assert!(events(&adapter.report(&text(108, 2, 1, b"APF"))).is_empty());
+        assert_eq!(
+            events(&adapter.report(&text(109, 2, 2, b"APF"))),
+            [&Event::PowerOffNotice { tracker }]
+        );
+        assert_eq!(
+            events(&adapter.report(&pair(110, 2, 2, true))),
+            [&Event::TrackerRemoved {
+                tracker,
+                usb: false
+            }]
+        );
+    }
+
+    fn before_wifi_host_selection() -> TrackerEvents {
+        let mut adapter = TrackerEvents::new();
+        adapter.start(0);
+        adapter.report(&pair(10, 1, 1, false));
+        adapter.report(&text(20, 1, 1, b"NAZZ"));
+        adapter.report(&pair(30, 2, 2, false));
+        adapter.report(&text(40, 2, 2, b"NAZZ"));
+        let early = adapter.report(&text(900, 2, 2, b"WHfixture-wifi,fixture-password,12"));
+        assert!(early.is_empty());
+        adapter
+    }
+
+    #[test]
+    fn coarse_clock_and_raw_input_apply_early_wifi_before_the_host_timeout() {
+        let coarse = before_wifi_host_selection().advance_to(7_100);
+        let mut fine = before_wifi_host_selection();
+        let precise: Vec<_> = (1_000..=7_100)
+            .step_by(100)
+            .flat_map(|at_ms| fine.advance_to(at_ms))
+            .collect();
+        let next_report = before_wifi_host_selection().report(&fixture_report(7_100, vec![0xff]));
+        assert_eq!(coarse, precise);
+        assert_eq!(coarse, next_report);
+        assert_eq!(
+            events(&coarse),
+            [
+                &Event::HostAssigned {
+                    tracker: TrackerKey(2)
+                },
+                &Event::HostWifiObtained {
+                    host: Some(TrackerKey(2))
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn cached_wifi_respects_disconnect_at_the_inclusive_host_selection_deadline() {
+        let mut at_deadline = before_wifi_host_selection();
+        at_deadline.report(&pair(1_020, 2, 2, true));
+        let selected = at_deadline.advance_to(1_021);
+        assert_eq!(
+            events(&selected),
+            [&Event::HostAssigned {
+                tracker: TrackerKey(1)
+            }]
+        );
+
+        let mut after_deadline = before_wifi_host_selection();
+        let detached = after_deadline.report(&pair(1_021, 2, 2, true));
+        assert_eq!(
+            events(&detached),
+            [
+                &Event::HostAssigned {
+                    tracker: TrackerKey(2)
+                },
+                &Event::HostWifiObtained {
+                    host: Some(TrackerKey(2))
+                },
+                &Event::TrackerRemoved {
+                    tracker: TrackerKey(2),
+                    usb: false
+                },
+                &Event::HostAssigned {
+                    tracker: TrackerKey(1)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn wifi_seen_before_host_selection_confirms_only_the_selected_connection() {
+        let mut adapter = before_wifi_host_selection();
+        assert!(adapter.advance_to(1_020).is_empty());
+
+        let assigned = adapter.advance_to(1_021);
+        assert_eq!(
+            events(&assigned),
+            [
+                &Event::HostAssigned {
+                    tracker: TrackerKey(2)
+                },
+                &Event::HostWifiObtained {
+                    host: Some(TrackerKey(2))
+                },
+            ]
+        );
+        assert!(adapter.advance_to(8_000).is_empty());
+
+        adapter.report(&text(8_001, 1, 1, b"WS"));
+        assert_eq!(
+            events(&adapter.report(&text(8_002, 1, 1, b"WC1"))),
+            [&Event::ClientLink {
+                tracker: TrackerKey(1),
+                connected: true
+            },]
+        );
+        let mut pose = [0; 37];
+        pose[0] = 1;
+        for (value, status) in [
+            (2, PoseStatus::Ok),
+            (3, PoseStatus::Lost),
+            (4, PoseStatus::RecentlyLost),
+        ] {
+            pose[36] = value;
+            assert_eq!(
+                events(&adapter.report(&data(8_003, 1, 1, 0x10, &pose))),
+                [&Event::Pose {
+                    tracker: TrackerKey(1),
+                    status
+                },]
+            );
+        }
+    }
+
+    #[test]
+    fn brief_tracking_loss_during_passive_attach_does_not_raise_r1() {
+        let mut adapter = TrackerEvents::new();
+        let mut display = TrackingDisplay::new();
+        display.apply(0, adapter.start(0));
+        assert!(
+            display
+                .apply(0, adapter.report(&pose(0, 1, 1, 2)))
+                .is_empty()
+        );
+        assert_eq!(display.lines(), ["VIVE Ultimate Tracker 接続済み"]);
+
+        // The final Wi-Fi deadline is 9,000 ms for a connection inferred
+        // from pose data without an identity-completion report.
+        for at_ms in [3_001, 6_001] {
+            assert!(display.apply(at_ms, adapter.advance_to(at_ms)).is_empty());
+        }
+        for (at_ms, status, expected) in [
+            (8_900, 2, "★ VIVE Ultimate Tracker 接続済み"),
+            (9_000, 3, "★ VIVE Ultimate Tracker 同期中"),
+            (9_100, 4, "★ VIVE Ultimate Tracker 同期中"),
+            (9_200, 3, "★ VIVE Ultimate Tracker 同期中"),
+            (9_300, 2, "★ VIVE Ultimate Tracker 接続済み"),
+        ] {
+            let output = adapter.report(&pose(at_ms, 1, 1, status));
+            assert!(
+                !events(&output)
+                    .iter()
+                    .any(|event| matches!(event, Event::HostWifiTimedOut { .. }))
+            );
+            assert!(display.apply(at_ms, output).is_empty());
+            assert_eq!(display.lines(), [expected]);
+        }
+    }
+
+    #[test]
+    fn only_positive_tracking_by_the_host_connection_masks_a_timeout() {
+        for (pose_slot, status, expect_timeout) in [(1, 2, false), (1, 3, true), (2, 2, true)] {
+            let mut adapter = TrackerEvents::new();
+            adapter.start(0);
+            adapter.report(&pair(100, 1, 1, false));
+            adapter.report(&text(200, 1, 1, b"NAZZ"));
+            adapter.advance_to(1_201);
+            adapter.report(&pose(2_000, pose_slot, pose_slot, status));
+
+            let timeout = Event::HostWifiTimedOut {
+                host: TrackerKey(1),
+            };
+            assert_eq!(
+                events(&adapter.advance_to(7_201)).contains(&&timeout),
+                expect_timeout
+            );
+        }
+    }
+
+    #[test]
+    fn disconnect_and_slot_replacement_clear_tracking_evidence() {
+        let timeout = Event::HostWifiTimedOut {
+            host: TrackerKey(1),
+        };
+        for reconnect_same_identity in [false, true] {
+            let mut adapter = TrackerEvents::new();
+            adapter.start(0);
+            adapter.report(&pose(0, 1, 1, 2));
+            let identity = if reconnect_same_identity {
+                let outputs = adapter.report(&pair(9_001, 1, 1, true));
+                assert!(!events(&outputs).contains(&&timeout));
+                1
+            } else {
+                2
+            };
+            let outputs = adapter.report(&pair(9_002, 1, identity, false));
+            assert!(!events(&outputs).contains(&&timeout));
+            adapter.report(&text(9_020, 1, identity, b"NAZZ"));
+
+            assert!(!events(&adapter.advance_to(16_020)).contains(&&timeout));
+            assert!(events(&adapter.advance_to(16_021)).contains(&&timeout));
+        }
+    }
+
+    #[test]
+    fn promoted_host_needs_its_own_tracking_evidence_to_suppress_r1() {
+        for tracks_as_host in [false, true] {
+            let mut adapter = TrackerEvents::new();
+            let mut display = TrackingDisplay::new();
+            display.apply(0, adapter.start(0));
+            for raw in [
+                pair(10, 1, 1, false),
+                text(20, 1, 1, b"NAZZ"),
+                text(1_050, 1, 1, b"WHfixture-wifi,fixture-password,12"),
+                pair(1_070, 2, 2, false),
+                text(1_075, 2, 2, b"NADSsynthetic-client-1002"),
+                text(1_080, 2, 2, b"NAZZ"),
+                text(1_100, 2, 2, b"WS"),
+                text(1_200, 2, 2, b"WC1"),
+                pose(1_250, 2, 2, 2),
+            ] {
+                assert!(
+                    display
+                        .apply(raw.mono_us / 1_000, adapter.report(&raw))
+                        .is_empty()
+                );
+            }
+            assert!(
+                display
+                    .lines()
+                    .iter()
+                    .any(|row| row == "VIVE Ultimate Tracker（…1002） 接続済み")
+            );
+
+            let promoted = adapter.report(&pair(2_000, 1, 1, true));
+            let new_host = TrackerKey(2);
+            assert!(events(&promoted).contains(&&Event::HostAssigned { tracker: new_host }));
+            assert!(display.apply(2_000, promoted).is_empty());
+            assert!(display.apply(5_001, adapter.advance_to(5_001)).is_empty());
+            if tracks_as_host {
+                let tracked = adapter.report(&pose(7_900, 2, 2, 2));
+                assert!(display.apply(7_900, tracked).is_empty());
+            }
+            assert!(display.apply(8_000, adapter.advance_to(8_000)).is_empty());
+
+            let final_wait = adapter.advance_to(8_001);
+            let notices = display.apply(8_001, final_wait);
+            if tracks_as_host {
+                assert!(notices.is_empty());
+                assert_eq!(
+                    display.lines(),
+                    ["★ VIVE Ultimate Tracker（…1002） 接続済み"]
+                );
+            } else {
+                assert_eq!(
+                    notices,
+                    [
+                        "トラッキングが始まりません。トラッカー（…1002）の電源だけを入れ直してください。ほかのトラッカーとドングルは、そのままにしてください。"
+                    ],
+                );
+                assert_eq!(display.lines(), ["★ VIVE Ultimate Tracker（…1002） 異常"]);
+            }
+            assert!(display.apply(8_002, adapter.advance_to(8_002)).is_empty());
+        }
+    }
+}
