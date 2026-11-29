@@ -2,9 +2,14 @@
 
 use std::time::Duration;
 
-use openut_space::calib::{CalibrationConfig, CalibrationError, Collector, TimedSample};
+use openut_space::calib::{
+    CalibrationConfig, CalibrationError, CalibrationStage, CollectionDiagnostics, Collector,
+    FitDiagnostics, PairDiagnostic, TimedSample,
+};
 use openut_space::fingerprint::{SpaceChange, SpaceFingerprint};
-use openut_space::{AxisMap, Calibration};
+use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
+
+use crate::calib_attempt::{AttemptEnd, AttemptEvent, AttemptTrace};
 
 pub use openut_space::calib::RotationProgress;
 
@@ -25,9 +30,25 @@ pub struct CalibrationRecord {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CalibrationFailure {
     Fit(CalibrationError),
+    MissingControllerSamples,
+    InsufficientTrackerMotion,
+    InsufficientPairedMotion,
+    AxisSolveFailed,
     SpaceUnavailable,
     SpaceChanged,
     SaveFailed,
+}
+
+impl CalibrationFailure {
+    fn from_fit(error: CalibrationError, stage: CalibrationStage) -> Self {
+        match stage {
+            CalibrationStage::MissingControllerSamples => Self::MissingControllerSamples,
+            CalibrationStage::InsufficientTrackerMotion => Self::InsufficientTrackerMotion,
+            CalibrationStage::InsufficientPairedMotion => Self::InsufficientPairedMotion,
+            CalibrationStage::AxisSolveFailed => Self::AxisSolveFailed,
+            _ => Self::Fit(error),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,6 +57,7 @@ pub enum CalibrationStatus {
     Calibrated,
     Collecting {
         motion: RotationProgress,
+        remaining_seconds: u64,
     },
     Completed {
         position_rms_m: f64,
@@ -55,9 +77,57 @@ pub struct CalibrationView {
 struct Attempt {
     collector: Collector,
     fingerprint: SpaceFingerprint,
+    started_at: Duration,
+    started_at_unix_ms: u64,
     deadline: Duration,
     next_fit: Duration,
+    last_tick: Duration,
     motion: RotationProgress,
+    events: Vec<AttemptEvent>,
+    last_fit: Option<FitDiagnostics>,
+}
+
+/// An attempt's private-data-free input trace and the diagnostics produced by its fit.
+pub struct CalibrationAttempt {
+    pub trace: AttemptTrace,
+    pub collection: CollectionDiagnostics,
+    pub fit: Option<FitDiagnostics>,
+    pub unfit_pairs: Vec<PairDiagnostic>,
+}
+
+impl CalibrationAttempt {
+    pub fn pairs(&self) -> &[PairDiagnostic] {
+        self.fit
+            .as_ref()
+            .map_or(&self.unfit_pairs, |fit| &fit.pairs)
+    }
+}
+
+impl Attempt {
+    fn finish(
+        self,
+        now: Duration,
+        config: &CalibrationConfig,
+        end: AttemptEnd,
+    ) -> CalibrationAttempt {
+        let unfit_pairs = if self.last_fit.is_none() {
+            self.collector.pair_diagnostics(now, config)
+        } else {
+            Vec::new()
+        };
+        CalibrationAttempt {
+            trace: AttemptTrace {
+                started_at_unix_ms: self.started_at_unix_ms,
+                config: config.clone(),
+                elapsed: now.saturating_sub(self.started_at),
+                events: self.events,
+                end,
+            },
+            collection: self.collector.collection_diagnostics(now, config),
+            fit: self.last_fit,
+            unfit_pairs,
+        }
+    }
 }
 
 enum State {
@@ -75,6 +145,8 @@ pub struct CalibrationFlow {
     fingerprint: Option<SpaceFingerprint>,
     needs_recalibration: bool,
     state: State,
+    pending_attempt: Option<CalibrationAttempt>,
+    finished_attempts: Vec<CalibrationAttempt>,
 }
 
 impl CalibrationFlow {
@@ -90,6 +162,8 @@ impl CalibrationFlow {
             fingerprint: None,
             needs_recalibration: false,
             state: State::Idle,
+            pending_attempt: None,
+            finished_attempts: Vec::new(),
         }
     }
 
@@ -107,32 +181,69 @@ impl CalibrationFlow {
 
     /// Starts collecting without replacing an active calibration.
     pub fn start(&mut self, now: Duration) -> bool {
+        self.start_at(now, 0)
+    }
+
+    /// Starts collecting and associates the attempt with its wall-clock start.
+    pub fn start_at(&mut self, now: Duration, started_at_unix_ms: u64) -> bool {
         if matches!(self.state, State::Collecting(_) | State::Saving(_)) {
             return false;
         }
         let Some(fingerprint) = self.fingerprint else {
-            self.state = State::Failed(CalibrationFailure::SpaceUnavailable);
+            let failure = CalibrationFailure::SpaceUnavailable;
+            self.state = State::Failed(failure);
+            self.finished_attempts.push(CalibrationAttempt {
+                trace: AttemptTrace {
+                    started_at_unix_ms,
+                    config: self.config.clone(),
+                    elapsed: Duration::ZERO,
+                    events: Vec::new(),
+                    end: AttemptEnd::Failed(failure),
+                },
+                collection: Collector::new(now).collection_diagnostics(now, &self.config),
+                fit: None,
+                unfit_pairs: Vec::new(),
+            });
             return false;
         };
         self.state = State::Collecting(Attempt {
             collector: Collector::new(now),
             fingerprint,
+            started_at: now,
+            started_at_unix_ms,
             deadline: now.saturating_add(self.config.timeout),
             next_fit: now,
+            last_tick: now,
             motion: RotationProgress::None,
+            events: Vec::new(),
+            last_fit: None,
         });
         true
     }
 
     pub fn cancel(&mut self) {
+        if let State::Collecting(attempt) = &self.state {
+            self.cancel_at(attempt.last_tick);
+        }
+    }
+
+    pub fn cancel_at(&mut self, now: Duration) {
         if self.is_collecting() {
-            self.state = State::Idle;
+            self.complete_attempt(now, AttemptEnd::Cancelled, State::Idle);
         }
     }
 
     /// Supplies current space evidence. Pass `None` on disconnect or when the
     /// SteamVR connection changes to avoid carrying samples between sessions.
     pub fn set_fingerprint(&mut self, fingerprint: Option<SpaceFingerprint>) {
+        let now = match &self.state {
+            State::Collecting(attempt) => attempt.last_tick,
+            _ => Duration::ZERO,
+        };
+        self.set_fingerprint_at(fingerprint, now);
+    }
+
+    pub fn set_fingerprint_at(&mut self, fingerprint: Option<SpaceFingerprint>, now: Duration) {
         self.fingerprint = fingerprint;
         if let Some(current) = fingerprint {
             self.needs_recalibration = self
@@ -140,12 +251,15 @@ impl CalibrationFlow {
                 .is_some_and(|record| record.fingerprint.compare(&current) == SpaceChange::Changed);
         }
         if let State::Collecting(attempt) = &self.state {
-            match fingerprint {
-                None => self.state = State::Failed(CalibrationFailure::SpaceUnavailable),
+            let failure = match fingerprint {
+                None => Some(CalibrationFailure::SpaceUnavailable),
                 Some(current) if attempt.fingerprint.compare(&current) == SpaceChange::Changed => {
-                    self.state = State::Failed(CalibrationFailure::SpaceChanged);
+                    Some(CalibrationFailure::SpaceChanged)
                 }
-                Some(_) => {}
+                Some(_) => None,
+            };
+            if let Some(failure) = failure {
+                self.fail_attempt(now, failure);
             }
         }
     }
@@ -153,16 +267,24 @@ impl CalibrationFlow {
     pub fn add_tracker(&mut self, device: u32, sample: TimedSample) {
         if let State::Collecting(attempt) = &mut self.state
             && sample.at <= attempt.deadline
+            && attempt.collector.add_tracker(device, sample)
         {
-            attempt.collector.add_tracker(device, sample);
+            attempt.events.push(AttemptEvent::Tracker {
+                device,
+                sample: relative_sample(sample, attempt.started_at),
+            });
         }
     }
 
     pub fn add_controller(&mut self, device: u32, sample: TimedSample) {
         if let State::Collecting(attempt) = &mut self.state
             && sample.at <= attempt.deadline
+            && attempt.collector.add_controller(device, sample)
         {
-            attempt.collector.add_controller(device, sample);
+            attempt.events.push(AttemptEvent::Controller {
+                device,
+                sample: relative_sample(sample, attempt.started_at),
+            });
         }
     }
 
@@ -171,13 +293,22 @@ impl CalibrationFlow {
         let State::Collecting(attempt) = &mut self.state else {
             return None;
         };
+        attempt.last_tick = now;
+        attempt.events.push(AttemptEvent::Tick {
+            at: now.saturating_sub(attempt.started_at),
+        });
         let expired = now >= attempt.deadline;
         attempt.motion = attempt.collector.rotation_progress(now, &self.config);
-        if attempt.motion != RotationProgress::Ready
-            || !attempt.collector.has_controller_samples(now, &self.config)
-        {
+        let controller_ready = (expired || attempt.motion == RotationProgress::Ready)
+            && attempt.collector.has_controller_samples(now, &self.config);
+        if attempt.motion != RotationProgress::Ready || !controller_ready {
             if expired {
-                self.state = State::Failed(CalibrationFailure::Fit(CalibrationError::TimedOut));
+                let failure = if controller_ready {
+                    CalibrationFailure::InsufficientTrackerMotion
+                } else {
+                    CalibrationFailure::MissingControllerSamples
+                };
+                self.fail_attempt(now, failure);
             }
             return None;
         }
@@ -185,16 +316,19 @@ impl CalibrationFlow {
             return None;
         }
         attempt.next_fit = now.saturating_add(FIT_RETRY_INTERVAL);
-        let fit = match attempt.collector.calibrate(now, &self.config) {
+        let (result, diagnostics) = attempt.collector.calibrate_detailed(now, &self.config);
+        let stage = diagnostics.stage;
+        attempt.last_fit = Some(diagnostics);
+        let fit = match result {
             Ok(fit) => fit,
             Err(CalibrationError::MoreRotation) if !expired => return None,
             Err(error) => {
-                self.state = State::Failed(CalibrationFailure::Fit(error));
+                self.fail_attempt(now, CalibrationFailure::from_fit(error, stage));
                 return None;
             }
         };
         let Some(fingerprint) = self.fingerprint else {
-            self.state = State::Failed(CalibrationFailure::SpaceUnavailable);
+            self.fail_attempt(now, CalibrationFailure::SpaceUnavailable);
             return None;
         };
         let record = CalibrationRecord {
@@ -206,7 +340,11 @@ impl CalibrationFlow {
             created_at_unix_s: unix_s,
             fingerprint,
         };
-        self.state = State::Saving(record);
+        if let State::Collecting(attempt) =
+            std::mem::replace(&mut self.state, State::Saving(record))
+        {
+            self.pending_attempt = Some(attempt.finish(now, &self.config, AttemptEnd::Completed));
+        }
         Some(record)
     }
 
@@ -224,15 +362,39 @@ impl CalibrationFlow {
         } else {
             self.state = State::Failed(CalibrationFailure::SaveFailed);
         }
+        if let Some(mut attempt) = self.pending_attempt.take() {
+            if !succeeded {
+                attempt.trace.end = AttemptEnd::Failed(CalibrationFailure::SaveFailed);
+            }
+            self.finished_attempts.push(attempt);
+        }
+    }
+
+    /// Completed attempts are delivered once, including cancelled attempts.
+    pub fn take_attempts(&mut self) -> Vec<CalibrationAttempt> {
+        std::mem::take(&mut self.finished_attempts)
+    }
+
+    fn fail_attempt(&mut self, now: Duration, failure: CalibrationFailure) {
+        self.complete_attempt(now, AttemptEnd::Failed(failure), State::Failed(failure));
+    }
+
+    fn complete_attempt(&mut self, now: Duration, end: AttemptEnd, state: State) {
+        if let State::Collecting(attempt) = std::mem::replace(&mut self.state, state) {
+            self.finished_attempts
+                .push(attempt.finish(now, &self.config, end));
+        }
     }
 
     pub fn view(&self) -> CalibrationView {
         let status = match (&self.state, self.record) {
             (State::Collecting(attempt), _) => CalibrationStatus::Collecting {
                 motion: attempt.motion,
+                remaining_seconds: remaining_seconds(attempt.deadline, attempt.last_tick),
             },
             (State::Saving(_), _) => CalibrationStatus::Collecting {
                 motion: RotationProgress::Ready,
+                remaining_seconds: 0,
             },
             (State::Failed(failure), _) => CalibrationStatus::Failed(*failure),
             (_, _) if self.needs_recalibration => CalibrationStatus::NeedsRecalibration,
@@ -249,6 +411,67 @@ impl CalibrationFlow {
             needs_recalibration: self.needs_recalibration,
         }
     }
+}
+
+fn relative_sample(sample: TimedSample, origin: Duration) -> TimedSample {
+    TimedSample {
+        at: sample.at.saturating_sub(origin),
+        ..sample
+    }
+}
+
+fn remaining_seconds(deadline: Duration, now: Duration) -> u64 {
+    let remaining = deadline.saturating_sub(now);
+    remaining
+        .as_secs()
+        .saturating_add(u64::from(remaining.subsec_nanos() != 0))
+}
+
+/// Replays the accepted inputs and poll boundaries without a SteamVR connection.
+/// The saved ending supplies only external events such as cancellation or save failure.
+pub fn replay_attempt(
+    trace: &AttemptTrace,
+    config: CalibrationConfig,
+) -> Option<CalibrationAttempt> {
+    const REPLAY_ORIGIN: Pose = Pose {
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+    };
+    let mut flow = CalibrationFlow::new(config, AxisMap::IDENTITY, None);
+    flow.set_fingerprint(SpaceFingerprint::new(1, REPLAY_ORIGIN, None));
+    flow.start_at(Duration::ZERO, trace.started_at_unix_ms);
+    for event in &trace.events {
+        match *event {
+            AttemptEvent::Tracker { device, sample } => flow.add_tracker(device, sample),
+            AttemptEvent::Controller { device, sample } => flow.add_controller(device, sample),
+            AttemptEvent::Tick { at } => {
+                if flow.tick(at, trace.started_at_unix_ms / 1_000).is_some() {
+                    flow.finish_save(
+                        trace.end != AttemptEnd::Failed(CalibrationFailure::SaveFailed),
+                    );
+                }
+            }
+        }
+        if !flow.is_collecting() {
+            break;
+        }
+    }
+    if flow.is_collecting() {
+        match trace.end {
+            AttemptEnd::Cancelled => flow.cancel_at(trace.elapsed),
+            AttemptEnd::Failed(CalibrationFailure::SpaceUnavailable) => {
+                flow.set_fingerprint_at(None, trace.elapsed);
+            }
+            AttemptEnd::Failed(CalibrationFailure::SpaceChanged) => {
+                flow.set_fingerprint_at(
+                    SpaceFingerprint::new(2, REPLAY_ORIGIN, None),
+                    trace.elapsed,
+                );
+            }
+            _ => flow.complete_attempt(trace.elapsed, AttemptEnd::Incomplete, State::Idle),
+        }
+    }
+    flow.take_attempts().pop()
 }
 
 #[cfg(test)]
@@ -307,7 +530,8 @@ mod tests {
         assert_eq!(
             flow.view().status,
             CalibrationStatus::Collecting {
-                motion: RotationProgress::OneAxis
+                motion: RotationProgress::OneAxis,
+                remaining_seconds: 1,
             }
         );
 
@@ -316,13 +540,14 @@ mod tests {
         assert_eq!(
             flow.view().status,
             CalibrationStatus::Collecting {
-                motion: RotationProgress::Ready
+                motion: RotationProgress::Ready,
+                remaining_seconds: 1,
             }
         );
         assert!(flow.tick(Duration::from_secs(21), 0).is_none());
         assert_eq!(
             flow.view().status,
-            CalibrationStatus::Failed(CalibrationFailure::Fit(CalibrationError::TimedOut))
+            CalibrationStatus::Failed(CalibrationFailure::MissingControllerSamples)
         );
         assert_eq!(flow.active(), (AxisMap::IDENTITY, Calibration::IDENTITY));
         assert!(!flow.view().has_calibration);
@@ -396,7 +621,8 @@ mod tests {
             assert_eq!(
                 flow.view().status,
                 CalibrationStatus::Collecting {
-                    motion: RotationProgress::Ready
+                    motion: RotationProgress::Ready,
+                    remaining_seconds: 0,
                 }
             );
             assert!(flow.tick(Duration::ZERO, 0).is_none());

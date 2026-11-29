@@ -102,7 +102,7 @@ mod windows {
             let mut progress = Progress::new();
             let _ = progress.display.apply(0, tracking.start(0));
             let mut console = io::stdout().lock();
-            loop {
+            let result = (|| loop {
                 if stop.load(Ordering::Relaxed) {
                     break Ok(());
                 }
@@ -171,7 +171,9 @@ mod windows {
                 {
                     break Err("状態をコンソールに書き込めませんでした。".to_owned());
                 }
-            }
+            })();
+            calibration.finish(log);
+            result
         })
     }
 

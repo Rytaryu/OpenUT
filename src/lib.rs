@@ -2,6 +2,8 @@
 //! Windows + SteamVR.
 
 pub mod bridge_out;
+pub mod calib_attempt;
+pub mod calib_attempt_report;
 pub mod calib_file;
 pub mod calib_flow;
 pub mod config;

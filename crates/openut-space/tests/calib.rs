@@ -3,7 +3,8 @@ use std::f64::consts::{PI, TAU};
 use std::time::Duration;
 
 use openut_space::calib::{
-    CalibrationConfig, CalibrationError, CalibrationResult, Collector, TimedSample,
+    CalibrationConfig, CalibrationError, CalibrationResult, CalibrationStage, Collector,
+    TimedSample,
 };
 use openut_space::{AxisMap, Mat3, Pose, Quat, Vec3};
 
@@ -75,6 +76,7 @@ enum Motion {
     WristTurns,
     TranslationOnly,
     OneAxis,
+    RotationOnly,
     Independent,
     GripSlip,
 }
@@ -91,11 +93,15 @@ fn roll(angle: f64) -> Quat {
 
 fn tracker_pose(t: f64, motion: Motion) -> Pose {
     let figure_eight = t * TAU / 3.2;
-    let position = Vec3::new(
-        0.42 * figure_eight.sin(),
-        1.05 + 0.16 * (1.2 * t + 0.3).sin(),
-        0.35 * (2.0 * figure_eight).sin(),
-    );
+    let position = if matches!(motion, Motion::RotationOnly) {
+        Vec3::ZERO
+    } else {
+        Vec3::new(
+            0.42 * figure_eight.sin(),
+            1.05 + 0.16 * (1.2 * t + 0.3).sin(),
+            0.35 * (2.0 * figure_eight).sin(),
+        )
+    };
     let yaw = Quat::yaw(0.66 * (1.2 * t).sin() + 0.24 * (4.3 * t).sin());
     let rotation = match motion {
         Motion::TranslationOnly => Quat::IDENTITY,
@@ -314,12 +320,32 @@ fn finds_the_correct_group_among_all_twelve_representatives() {
 #[test]
 fn selects_the_one_rigid_pair_among_three_trackers_and_two_controllers() {
     let rig = Rig::new("+z+x+y".parse().unwrap());
-    let result = collect(rig, Motion::WristTurns, Some(SEED), true)
-        .calibrate(NOW, &CalibrationConfig::default())
-        .unwrap();
+    let collector = collect(rig, Motion::WristTurns, Some(SEED), true);
+    let config = CalibrationConfig::default();
+    let (result, diagnostics) = collector.calibrate_detailed(NOW, &config);
+    assert_eq!(result, collector.calibrate(NOW, &config));
+    let result = result.unwrap();
     assert_eq!((result.tracker, result.controller), (TRACKER, CONTROLLER));
     assert!(result.correlation >= 0.8);
     assert_recovers_rig(&result, rig);
+    assert_eq!(diagnostics.stage, CalibrationStage::Success);
+    assert_eq!(diagnostics.pairs.len(), 6);
+    let selected = diagnostics
+        .pairs
+        .iter()
+        .find(|pair| (pair.tracker, pair.controller) == (TRACKER, CONTROLLER))
+        .unwrap();
+    assert_eq!(selected.correlation, Some(result.correlation));
+    assert_eq!(selected.offset_ms, Some(result.offset_ms));
+    assert_eq!(selected.sample_count, result.sample_count);
+    assert!(selected.sufficient_motion);
+    let fit = diagnostics.fit.unwrap();
+    assert_eq!(fit.axis_map, result.axis_map);
+    assert_eq!(fit.position_rms_m, result.position_rms_m);
+    assert_eq!(fit.orientation_spread_rad, result.orientation_spread_rad);
+    assert_eq!(fit.vertical_axis_error, result.vertical_axis_error);
+    assert_eq!(fit.scale, result.calibration.scale);
+    assert_eq!(fit.axis_residual_ratio, result.axis_residual_ratio);
 }
 
 #[test]
@@ -372,29 +398,195 @@ fn rejects_translation_without_rotation_and_rotation_about_one_axis() {
                 .unwrap_err(),
             CalibrationError::MoreRotation
         );
+        let (_, diagnostics) = collector.calibrate_detailed(NOW, &CalibrationConfig::default());
+        assert_eq!(
+            diagnostics.stage,
+            CalibrationStage::InsufficientTrackerMotion
+        );
+        assert!(diagnostics.fit.is_none());
+        let pairs = collector.pair_diagnostics(NOW, &CalibrationConfig::default());
+        let [pair] = pairs.as_slice() else {
+            panic!("expected one tracker–controller pair");
+        };
+        assert_eq!((pair.tracker, pair.controller), (TRACKER, CONTROLLER));
+        assert!(!pair.sufficient_motion);
+        if matches!(motion, Motion::OneAxis) {
+            assert!(pair.correlation.is_some());
+            assert!(pair.offset_ms.is_some());
+            assert!(pair.sample_count > 0);
+        }
     }
 }
 
 #[test]
 fn distinguishes_independent_motion_grip_slip_and_out_of_range_scale() {
     let rig = Rig::new(AxisMap::IDENTITY);
-    for (settings, motion, expected) in [
-        (rig, Motion::Independent, CalibrationError::Uncorrelated),
-        (rig, Motion::GripSlip, CalibrationError::GripSlipped),
+    for (settings, motion, expected, stage) in [
+        (
+            rig,
+            Motion::Independent,
+            CalibrationError::Uncorrelated,
+            CalibrationStage::Uncorrelated,
+        ),
+        (
+            rig,
+            Motion::GripSlip,
+            CalibrationError::GripSlipped,
+            CalibrationStage::GripSlipped,
+        ),
         (
             Rig { scale: 1.2, ..rig },
             Motion::WristTurns,
             CalibrationError::ScaleOutOfRange,
+            CalibrationStage::ScaleOutOfRange,
         ),
     ] {
         let collector = collect(settings, motion, None, false);
-        assert_eq!(
-            collector
-                .calibrate(NOW, &CalibrationConfig::default())
-                .unwrap_err(),
-            expected
-        );
+        let config = CalibrationConfig::default();
+        let (result, diagnostics) = collector.calibrate_detailed(NOW, &config);
+        assert_eq!(result, Err(expected));
+        assert_eq!(diagnostics.stage, stage);
+        let [pair] = diagnostics.pairs.as_slice() else {
+            panic!("expected one tracker–controller pair");
+        };
+        assert_eq!((pair.tracker, pair.controller), (TRACKER, CONTROLLER));
+        assert!(pair.sample_count > 0);
+        assert!(pair.offset_ms.is_some());
+        if stage == CalibrationStage::Uncorrelated {
+            assert!(
+                pair.correlation
+                    .is_some_and(|score| score < config.min_correlation)
+            );
+            assert!(diagnostics.fit.is_none());
+        } else {
+            let fit = diagnostics.fit.unwrap();
+            assert!(pair.sufficient_motion);
+            if stage == CalibrationStage::GripSlipped {
+                assert!(
+                    fit.position_rms_m > config.max_position_rms_m
+                        || fit.orientation_spread_rad > config.max_orientation_spread_rad
+                );
+            } else {
+                assert!(fit.scale > config.max_scale);
+            }
+        }
     }
+}
+
+#[test]
+fn distinguishes_an_unsolved_fit_from_a_rejected_axis() {
+    let rig = Rig::new(AxisMap::IDENTITY);
+    // If the tracker never translates, the free-scale fit has a zero scale column.
+    let collector = collect(rig, Motion::RotationOnly, None, false);
+    let (result, diagnostics) = collector.calibrate_detailed(NOW, &CalibrationConfig::default());
+    assert_eq!(result, Err(CalibrationError::MoreRotation));
+    assert_eq!(diagnostics.stage, CalibrationStage::AxisSolveFailed);
+    assert!(diagnostics.pairs[0].sufficient_motion);
+    assert!(diagnostics.fit.is_none());
+
+    let rejected = CalibrationConfig {
+        min_axis_residual_ratio: f64::MAX,
+        ..CalibrationConfig::default()
+    };
+    let collector = collect(rig, Motion::WristTurns, Some(SEED), false);
+    let (result, diagnostics) = collector.calibrate_detailed(NOW, &rejected);
+    assert_eq!(result, Err(CalibrationError::AxisMismatch));
+    assert_eq!(diagnostics.stage, CalibrationStage::AxisMismatch);
+    assert!(diagnostics.pairs[0].sufficient_motion);
+    assert!(
+        diagnostics
+            .fit
+            .unwrap()
+            .axis_residual_ratio
+            .is_some_and(|ratio| ratio < rejected.min_axis_residual_ratio)
+    );
+}
+
+#[test]
+fn reports_a_correlated_overlap_that_does_not_cover_both_axes() {
+    let mut collector = Collector::new(START);
+    for (millis, rotation) in [
+        (0, Quat::IDENTITY),
+        (20, Quat::yaw(0.05)),
+        (40, Quat::yaw(0.2)),
+        (60, Quat::yaw(0.5)),
+        (80, Quat::yaw(0.8)),
+        (100, pitch(0.8)),
+    ] {
+        let sample = TimedSample {
+            at: START + Duration::from_millis(millis),
+            pose: Pose {
+                position: Vec3::ZERO,
+                rotation,
+            },
+        };
+        collector.add_tracker(TRACKER, sample);
+        if millis <= 60 {
+            collector.add_controller(CONTROLLER, sample);
+        }
+    }
+    let config = CalibrationConfig {
+        max_offset_ms: 0,
+        ..CalibrationConfig::default()
+    };
+    let (result, diagnostics) = collector.calibrate_detailed(NOW, &config);
+    assert_eq!(result, Err(CalibrationError::MoreRotation));
+    assert_eq!(
+        diagnostics.stage,
+        CalibrationStage::InsufficientPairedMotion
+    );
+    let [pair] = diagnostics.pairs.as_slice() else {
+        panic!("expected one tracker–controller pair");
+    };
+    assert!(pair.correlation.is_some_and(|score| score > 0.99));
+    assert_eq!(pair.offset_ms, Some(0));
+    assert_eq!(pair.sample_count, 4);
+    assert!(!pair.sufficient_motion);
+    assert!(diagnostics.fit.is_none());
+}
+
+#[test]
+fn reports_collection_counts_gaps_and_first_motion_milestones_at_the_cutoff() {
+    let mut collector = Collector::new(START);
+    let sample = |millis, rotation| TimedSample {
+        at: START + Duration::from_millis(millis),
+        pose: Pose {
+            position: Vec3::ZERO,
+            rotation,
+        },
+    };
+    for (millis, rotation) in [
+        (1, Quat::IDENTITY),
+        (34, Quat::yaw(0.8)),
+        (85, pitch(0.8)),
+        (145, roll(0.8)),
+    ] {
+        collector.add_tracker(TRACKER, sample(millis, rotation));
+    }
+    for millis in [10, 60, 111, 127, 163] {
+        collector.add_controller(CONTROLLER, sample(millis, Quat::IDENTITY));
+    }
+
+    let config = CalibrationConfig::default();
+    let cutoff = START + Duration::from_millis(120);
+    let diagnostics = collector.collection_diagnostics(cutoff, &config);
+    let [tracker] = diagnostics.trackers.as_slice() else {
+        panic!("expected one tracker stream");
+    };
+    assert_eq!(tracker.device, TRACKER);
+    assert_eq!((tracker.sample_count, tracker.excessive_gaps), (3, 1));
+    assert_eq!(tracker.one_axis_at, Some(Duration::from_millis(34)));
+    assert_eq!(tracker.ready_at, Some(Duration::from_millis(85)));
+    let [controller] = diagnostics.controllers.as_slice() else {
+        panic!("expected one controller stream");
+    };
+    assert_eq!(controller.device, CONTROLLER);
+    assert_eq!((controller.sample_count, controller.excessive_gaps), (3, 1));
+    let (_, diagnostics) = collector.calibrate_detailed(cutoff, &config);
+    assert_eq!(
+        diagnostics.stage,
+        CalibrationStage::MissingControllerSamples
+    );
 }
 
 #[test]

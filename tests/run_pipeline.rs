@@ -184,7 +184,9 @@ fn recalibration_reprojects_held_raw_positions_without_collecting_rotation_only(
     let orientation = [1.0, 0.0, 0.0, 0.0];
     let tracker = pose('A', 1, 2, [1.0, 2.0, 3.0], orientation);
     let (packets, sample) = pipeline.apply_event_with_sample(1, 1, &tracker);
-    assert_eq!(sample.unwrap().1.pose.position, Vec3::new(1.0, 2.0, 3.0));
+    let (slot, sample) = sample.unwrap();
+    assert_eq!(slot, 1);
+    assert_eq!(sample.pose.position, Vec3::new(1.0, 2.0, 3.0));
     assert_eq!(last_pose(&packets).position, [1.0, 2.0, 3.0]);
 
     pipeline.set_calibration(

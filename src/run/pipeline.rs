@@ -150,16 +150,16 @@ impl Pipeline {
                 let (pose, raw) = self
                     .pose(*tracker, sample, sending_us.saturating_sub(received_us))
                     .unzip();
-                let sample = raw.flatten().map(|pose| {
+                let calibration_sample = raw.flatten().map(|pose| {
                     (
-                        u32::from(tracker.0),
+                        u32::from(sample.slot),
                         TimedSample {
                             at: Duration::from_micros(received_us),
                             pose,
                         },
                     )
                 });
-                (pose, sample)
+                (pose, calibration_sample)
             }
             DongleEvent::Malformed { .. } => {
                 self.stats.malformed_reports = self.stats.malformed_reports.saturating_add(1);
