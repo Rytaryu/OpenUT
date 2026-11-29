@@ -13,10 +13,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use openut_core::display::{DisplayModel, Line, WatchHealth};
 use openut_core::engine::Output;
+use openut_core::notice::{Channel, Notice};
 use openut_core::summary::Summary;
 use openut_core::time::{LogDate, LogTime, UtcOffset};
 
-use crate::config::WatchConfig;
+use crate::config::{NotifyConfig, WatchConfig};
 use crate::discover;
 use crate::hub_process::HubProcess;
 use crate::notify::{Console, NoticeSink};
@@ -24,14 +25,12 @@ use crate::notify::{Console, NoticeSink};
 use crate::notify::{DesktopToast, SteamVrNotice};
 use crate::paths::AppPaths;
 use crate::source_fs::FsLogSource;
+use crate::steamvr::client::Client;
 #[cfg(windows)]
-use crate::steamvr::{
-    self,
-    client::{Client, ClientEvent},
-};
+use crate::steamvr::{self, client::ClientEvent};
 use crate::summary_io::SummaryWriter;
 
-use super::{ProcessCheck, SummaryWrite, WatchRound, Watcher};
+use super::{ProcessCheck, SummarySink, SummaryWrite, WatchRound, Watcher};
 
 pub fn watch(
     log_dir: Option<PathBuf>,
@@ -78,6 +77,7 @@ pub fn watch(
     let mut vr = VrNotices::start(&config, wall_time(), &mut log);
     let mut previous_line = None;
     let configured = config.log_dir.clone();
+    let notify = config.notify;
     let mut watcher = Watcher::new(config);
     let stop = console_stop()?;
     let result = drive(poll, wall_time, thread::sleep, |now, poll_logs| {
@@ -87,7 +87,6 @@ pub fn watch(
         #[cfg(windows)]
         if let Some(vr) = &mut vr {
             vr.service(now, &mut log);
-            watcher.set_steamvr_running(vr.client.state().connected);
         }
         let more_logs = if poll_logs {
             if !source.has_root()
@@ -101,7 +100,32 @@ pub fn watch(
             } else {
                 None
             };
-            let round = watcher.poll_with_rebuild_sink(
+            #[cfg(windows)]
+            let (client, overlay) = match &mut vr {
+                Some(vr) => (
+                    Some(&vr.client),
+                    vr.sink.as_mut().map(|sink| sink as &mut dyn NoticeSink),
+                ),
+                None => (None, None),
+            };
+            let mut notices = NoticeOutlets {
+                config: notify,
+                console: &mut console,
+                #[cfg(windows)]
+                client,
+                #[cfg(not(windows))]
+                client: None,
+                #[cfg(windows)]
+                desktop: toast.as_mut().map(|sink| sink as &mut dyn NoticeSink),
+                #[cfg(not(windows))]
+                desktop: None,
+                #[cfg(windows)]
+                overlay,
+                #[cfg(not(windows))]
+                overlay: None,
+            };
+            let round = notices.poll(
+                &mut watcher,
                 &source,
                 now,
                 process,
@@ -112,15 +136,6 @@ pub fn watch(
                 }),
             );
             let more = round.more;
-            let mut notices = [
-                Some(&mut console as &mut dyn NoticeSink),
-                #[cfg(windows)]
-                toast.as_mut().map(|sink| sink as &mut dyn NoticeSink),
-                #[cfg(windows)]
-                vr.as_mut()
-                    .and_then(|vr| vr.sink.as_mut())
-                    .map(|sink| sink as &mut dyn NoticeSink),
-            ];
             report(
                 round,
                 now,
@@ -155,6 +170,44 @@ pub fn watch(
         summaries.finish(&watcher, wall_time(), &mut log);
     }
     Ok(())
+}
+
+struct NoticeOutlets<'a> {
+    config: NotifyConfig,
+    client: Option<&'a Client>,
+    console: &'a mut dyn NoticeSink,
+    desktop: Option<&'a mut dyn NoticeSink>,
+    overlay: Option<&'a mut dyn NoticeSink>,
+}
+
+impl NoticeOutlets<'_> {
+    fn poll(
+        &self,
+        watcher: &mut Watcher,
+        source: &FsLogSource,
+        now: LogTime,
+        process: Option<&mut ProcessCheck<'_>>,
+        before_rebuild: Option<&mut SummarySink<'_>>,
+    ) -> WatchRound {
+        watcher.set_steamvr_running(self.client.is_some_and(|client| client.state().connected));
+        watcher.poll_with_rebuild_sink(source, now, process, before_rebuild)
+    }
+
+    fn push(&mut self, notice: &Notice, mut on_error: impl FnMut(io::Error)) {
+        if let Err(error) = self.console.push(notice) {
+            on_error(error);
+        }
+        let outlet = match notice.channel {
+            Some(Channel::Vr) if self.config.steamvr => &mut self.overlay,
+            Some(Channel::Desktop) if self.config.desktop => &mut self.desktop,
+            _ => return,
+        };
+        if let Some(sink) = outlet
+            && let Err(error) = sink.push(notice)
+        {
+            on_error(error);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -280,7 +333,7 @@ fn report(
     round: WatchRound,
     now: LogTime,
     summaries: Option<&mut SummaryPersistence>,
-    notices: &mut [Option<&mut dyn NoticeSink>],
+    notices: &mut NoticeOutlets<'_>,
     previous_line: &mut Option<&'static str>,
     log: &mut AppLog,
 ) {
@@ -291,11 +344,9 @@ fn report(
         if let Output::Notice(notice) = output
             && notice.push
         {
-            for sink in notices.iter_mut().flatten() {
-                if let Err(error) = sink.push(notice) {
-                    log.write(now, &format!("通知を出力できません（{}）。", error.kind()));
-                }
-            }
+            notices.push(notice, |error| {
+                log.write(now, &format!("通知を出力できません（{}）。", error.kind()));
+            });
         }
     }
     let line = status_text(&round.display);
@@ -497,6 +548,9 @@ fn log_day(name: &str) -> Option<i64> {
 }
 
 #[cfg(test)]
+mod notice_outlets_tests;
+
+#[cfg(test)]
 mod tests {
     use openut_core::notice::{Channel, Notice};
     use openut_core::rules::{RuleId, Step};
@@ -606,11 +660,18 @@ mod tests {
         ];
         let mut console = RecordSink(Vec::new(), true);
         let mut toast = RecordSink(Vec::new(), false);
+        let mut notices = NoticeOutlets {
+            config: NotifyConfig::default(),
+            client: None,
+            console: &mut console,
+            desktop: Some(&mut toast),
+            overlay: None,
+        };
         report(
             round,
             now,
             None,
-            &mut [Some(&mut console), Some(&mut toast)],
+            &mut notices,
             &mut previous_line,
             &mut AppLog::new(None, now),
         );
@@ -654,6 +715,13 @@ mod tests {
             let mut watcher = Watcher::new(WatchConfig::default());
             let mut summaries = SummaryPersistence::new(output.clone());
             let mut console = Console::new(Vec::new());
+            let mut notices = NoticeOutlets {
+                config: NotifyConfig::default(),
+                client: None,
+                console: &mut console,
+                desktop: None,
+                overlay: None,
+            };
             let mut previous_line = None;
             let start = LogTime(MIDNIGHT + 1_000);
             let cutoff = LogTime(MIDNIGHT + 601_000);
@@ -666,7 +734,7 @@ mod tests {
                     round,
                     start,
                     Some(&mut summaries),
-                    &mut [Some(&mut console)],
+                    &mut notices,
                     &mut previous_line,
                     &mut log,
                 );
@@ -687,7 +755,7 @@ mod tests {
                 round,
                 cutoff,
                 Some(&mut summaries),
-                &mut [Some(&mut console)],
+                &mut notices,
                 &mut previous_line,
                 &mut log,
             );
@@ -707,7 +775,7 @@ mod tests {
                         round,
                         now,
                         Some(&mut summaries),
-                        &mut [Some(&mut console)],
+                        &mut notices,
                         &mut previous_line,
                         &mut log,
                     );

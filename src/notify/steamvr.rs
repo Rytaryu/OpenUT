@@ -1,5 +1,6 @@
 //! Head-locked battery notices on the existing SteamVR connection.
 
+use std::collections::VecDeque;
 use std::io;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -100,12 +101,17 @@ struct NoticeOverlay {
     show_for: Duration,
     epoch: Option<u64>,
     handle: Option<u64>,
-    next: Option<BatteryText>,
+    queued: VecDeque<QueuedNotice>,
     visible: Option<VisibleNotice>,
     action: Action,
     response: Option<Receiver<OverlayResult>>,
     unqueued: Option<OverlayCommand>,
     image_failed: bool,
+}
+
+struct QueuedNotice {
+    text: BatteryText,
+    wait_for_previous: bool,
 }
 
 struct VisibleNotice {
@@ -134,19 +140,39 @@ impl NoticeOverlay {
 
     fn push(&mut self, notice: &Notice) {
         if let Some(text) = BatteryText::from_notice(notice) {
-            self.next = Some(text);
+            // Pushes that arrive before their predecessor is visible keep its
+            // display time. A later push can still replace a visible notice.
+            let wait_for_previous = !self.queued.is_empty()
+                || matches!(self.action, Action::Upload(_) | Action::Show(_));
+            self.queued.push_back(QueuedNotice {
+                text,
+                wait_for_previous,
+            });
         }
     }
 
     #[cfg(windows)]
     fn next_service_in(&self, now: Instant) -> Option<Duration> {
-        if !matches!(self.action, Action::Idle) || self.next.is_some() {
+        if !matches!(self.action, Action::Idle) || self.ready_for_next(now) {
             return Some(Duration::from_millis(25));
         }
+        self.remaining_display_time(now)
+            .map(|remaining| remaining.min(Duration::from_millis(200)))
+    }
+
+    fn remaining_display_time(&self, now: Instant) -> Option<Duration> {
         self.visible.as_ref().map(|visible| {
             self.show_for
                 .saturating_sub(now.saturating_duration_since(visible.shown_at))
-                .min(Duration::from_millis(200))
+        })
+    }
+
+    fn ready_for_next(&self, now: Instant) -> bool {
+        self.queued.front().is_some_and(|next| {
+            !next.wait_for_previous
+                || self
+                    .remaining_display_time(now)
+                    .is_none_or(|remaining| remaining.is_zero())
         })
     }
 
@@ -159,19 +185,19 @@ impl NoticeOverlay {
         let state = client.state();
         let epoch = state.connected.then_some(state.connection_epoch);
         if self.epoch != epoch {
-            let next = if self.epoch.is_none() && epoch.is_some() {
-                self.next.take()
+            let queued = if self.epoch.is_none() && epoch.is_some() {
+                std::mem::take(&mut self.queued)
             } else {
-                None
+                VecDeque::new()
             };
             *self = Self {
                 epoch,
-                next,
+                queued,
                 ..Self::new(self.show_for)
             };
         }
         let Some(epoch) = epoch else {
-            self.next = None;
+            self.queued.clear();
             return Ok(());
         };
 
@@ -213,13 +239,15 @@ impl NoticeOverlay {
 
     fn select_action(&mut self, now: Instant) -> io::Result<()> {
         let image_failed = std::mem::take(&mut self.image_failed);
-        if self.next.is_some() && self.handle.is_none() {
-            self.action = Action::Create;
-        } else if let Some(text) = self.next.take() {
-            self.action = Action::Upload(NoticeImage {
-                text,
-                half_size: false,
-            });
+        if self.ready_for_next(now) {
+            if self.handle.is_none() {
+                self.action = Action::Create;
+            } else if let Some(next) = self.queued.pop_front() {
+                self.action = Action::Upload(NoticeImage {
+                    text: next.text,
+                    half_size: false,
+                });
+            }
         } else if let Some(visible) = &self.visible {
             if now.saturating_duration_since(visible.shown_at) >= self.show_for {
                 self.action = Action::Hide;
@@ -268,7 +296,7 @@ impl NoticeOverlay {
             Action::Create => match result {
                 Ok(Some(CreatedOverlay::Notice(handle))) => self.handle = Some(handle),
                 _ => {
-                    self.next = None;
+                    self.queued.pop_front();
                     return Err(overlay_error(
                         "VR 通知のオーバーレイを作成できませんでした。",
                         result,
@@ -276,9 +304,6 @@ impl NoticeOverlay {
                 }
             },
             Action::Upload(image) => {
-                if self.next.is_some() {
-                    return Ok(());
-                }
                 if result.is_err() || image_failed {
                     return self.retry_image(image);
                 }

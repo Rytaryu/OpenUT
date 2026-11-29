@@ -11,9 +11,10 @@ $ErrorActionPreference = 'Stop'
 Write-Host 'Expect the tracking startup notice on the desktop and no notification for the disconnect.'
 switch ($Case) {
     'SteamVR' {
-        Write-Host 'Keep SteamVR running. Put on the headset before the battery reaches 19%.'
+        Write-Host 'Start SteamVR first. Put on the headset before the first tracker reaches 19%.'
         Write-Host 'Look just below the center of view for the 19% battery notice. It should hide after about 10 seconds.'
-        Write-Host 'The battery notice should not appear in the Windows notification center.'
+        Write-Host 'Expect 19% in VR only. After it hides, exit SteamVR while OpenUT keeps running.'
+        Write-Host 'Expect a 19% battery notice for the second tracker on the desktop only, then press Enter.'
     }
     'Desktop' {
         Write-Host 'Run with SteamVR closed, or exit SteamVR when the startup notice appears.'
