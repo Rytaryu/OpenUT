@@ -152,7 +152,7 @@
   function steps(start) {
     const cells = [
       [K.holdPict(1.6), C.steps.hold],
-      [start === "laser" ? K.laserPict(1.6) : K.pressPict(1.6), start === "laser" ? C.steps.laser : C.steps.press],
+      [start === "press" ? K.pressPict(1.6) : K.laserPict(1.6), start === "press" ? C.steps.press : C.steps.laser],
       [K.eight(220, 92, 4.5, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL }), C.steps.eight],
     ];
     const chev = (x) => `<svg class="chev" style="left:${x - 9}px" width="18" height="32" viewBox="0 0 18 32" aria-hidden="true">` +
@@ -178,7 +178,9 @@
       `<svg width="${w}" height="100" viewBox="0 0 ${w} 100" aria-hidden="true">${placed}${arcs}</svg>` +
       `<div class="lbl">${I.state(markKind, 20, markColor)}<span class="nmt">${name}</span></div></div>`;
   }
+  // devices not known yet (calib.md 3.2): the row's place is kept empty.
   function strip(devices, pair) {
+    if (!Array.isArray(devices)) return `<div class="strip"></div>`;
     let firstT = true;
     return `<div class="strip">${devices.map((d) => {
       const inPair = pair && (d.kind === "T" ? d.hub === pair.t : d.kind === pair.c);
@@ -191,21 +193,26 @@
 
   // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..99), left
   // (whole seconds), counting, countedMs, hint and pair; the save after the fit is its own status (Saving). Every
-  // status carries the devices row and, before the start, how the run starts (start). interim: the drawing of
-  // calib.md 3.2 (only RotationProgress is known), with the dot as the guide, no counting and no pair.
+  // status carries the devices row and, before the start, how the run starts (start: ByButton or LaserOnly). interim:
+  // the drawing of calib.md 3.2 (only RotationProgress is known), with the dot as the guide, no counting and no pair.
+  // Values not known yet are drawn as calib.md 3.2 says: no start is LaserOnly (the tracker's button is offered only
+  // once it is known to be readable), no devices keeps the row's place empty, no pair draws no frame.
   // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
   function content(v) {
-    const S = v.status, start = v.start || "press", startBtn = [C.start, start === "laser"];
+    const S = v.status, start = v.start === "ByButton" ? "press" : "laser", startBtn = [C.start, start === "laser"];
     if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold[start], mid: "steps", start, btn: startBtn };
     if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold[start], mid: "steps", start, btn: startBtn };
     if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
     if (S === "Completed") {
-      const waiting = v.devices.filter((d) => d.kind === "T" && d.state === "wait");
-      if (!waiting.length) return { mark: "ok", h: C.completed.ready, a: C.completed.readyAction, btn: [C.again, false] };
-      // The names must keep the line on one line (calib.md 1.8); if they do not, "待機中のトラッカー".
-      let a = C.completed.waitAction(K.waitNames(waiting));
-      if (M.wrap(a, `400 30px ${fam}`, TW).length > 1) a = C.completed.waitAction(C.completed.waitAll);
-      return { mark: "wait", h: C.completed.headline, a, btn: [C.again, false] };
+      // Ready only when every connected tracker is tracking (calib.md 1.8, K.afterSave). The names must keep the line on
+      // one line; if they do not, "待機中のトラッカー" or "異常のトラッカー".
+      const D = C.completed, r = K.afterSave(v.devices), again = [C.again, false];
+      if (r.kind === "ready") return { mark: "ok", h: D.ready, a: D.readyAction, btn: again };
+      if (r.kind === "unknown") return { mark: "wait", h: D.headline, a: D.readyAction, btn: again };
+      const [say, all] = r.kind === "wait" ? [D.waitAction, D.waitAll] : [D.faultAction, D.faultAll];
+      let a = say(K.waitNames(r.names));
+      if (M.wrap(a, `400 30px ${fam}`, TW).length > 1) a = say(all);
+      return { mark: "wait", h: D.headline, a, btn: again };
     }
     if (S === "Collecting") return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.hint || "move"],
       mid: v.interim ? "guide" : v.counting ? "counting" : "paused", prog: v, pair: v.pair, btn: [C.stop, false] };
@@ -244,11 +251,13 @@
   ];
   const pair = { c: "R", t: 2 };
   const scenes = {
-    needed: { status: "Needed", start: "press", hover: true, devices: base },
+    needed: { status: "Needed", start: "ByButton", hover: true, devices: base },
     // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4). Left controller off.
-    laser: { status: "Needed", start: "laser", devices: withDev({ L: { state: "none" } }) },
+    laser: { status: "Needed", start: "LaserOnly", devices: withDev({ L: { state: "none" } }) },
     // Five trackers: tracker 3 not tracking, tracker 5 not connected (no number), the right controller and tracker 4 moving.
-    five: { status: "Needed", start: "press", devices: five },
+    five: { status: "Needed", start: "ByButton", devices: five },
+    // Before start and devices are known (calib.md 3.2): LaserOnly, and the row's place left empty.
+    bare: { status: "Needed" },
     start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null, devices: base },
     count: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair,
              devices: withDev({ R: { move: 2 }, 2: { move: 2 } }) },
@@ -265,10 +274,14 @@
     saving: { status: "Saving", pair, devices: base },
     done: { status: "Completed", devices: withDev({ 3: { state: "wait" } }) },
     ready: { status: "Completed", devices: base },
+    // A faulty tracker is not ready: its chip keeps the fault mark, and the line sends the user to the main window.
+    donefault: { status: "Completed", devices: withDev({ 3: { state: "fault" } }) },
+    // The devices are not known: only that the calibration is done (calib.md 1.8, 3.2).
+    donebare: { status: "Completed" },
     calibrated: { status: "Calibrated", devices: base },
-    recal: { status: "NeedsRecalibration", start: "press", devices: base },
-    timeout: { status: "Failed", reason: "TimedOut", start: "press", devices: base },
-    grip: { status: "Failed", reason: "GripSlipped", start: "press", devices: base },
+    recal: { status: "NeedsRecalibration", start: "ByButton", devices: base },
+    timeout: { status: "Failed", reason: "TimedOut", start: "ByButton", devices: base },
+    grip: { status: "Failed", reason: "GripSlipped", start: "ByButton", devices: base },
     save: { status: "Failed", reason: "SaveFailed", has: true, devices: base },
   };
 
@@ -280,14 +293,17 @@
     [at(0.5), "ダッシュボードでOpenUTを開く", "つながっているコントローラーとトラッカーが並ぶ。トラッカー3は待機中"],
     [at(2.4), "右コントローラーを振る", "振った機器の絵の両側に、揺れの線が出る"],
     [at(4.5), "重ねて持ち、トラッカー2のボタンを押す", "0%、残り20秒。点は輪になって止まっている（まだ数えていない）"],
-    [at(7.0), "8の字を描く", "使っている組（右とトラッカー2）が青い枠になる。点が進み、%と棒が増える"],
+    [at(7.0), "八の字を描く", "使っている組（右とトラッカー2）が青い枠になる。点が進み、%と棒が増える"],
     [at(10.8), "同じ向きにだけ回す（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
     [at(17.7), "別の向きにも回す", "点がまた進み、1行は元に戻る。%は計算が成り立つまで99で止まる"],
-    [at(18.4), "計算が成り立つ", "100%、保存中。8の字、残りの秒数、ボタンが消える"],
+    [at(18.4), "計算が成り立つ", "100%、保存中。八の字、残りの秒数、ボタンが消える"],
     [at(19.5), "保存が終わる", "トラッキングしていないトラッカー3を、することの1行で示す"],
     [at(23.5), "トラッカー3のトラッキングが始まる", "全部のトラッカーが緑になり、「準備ができました」に替わる"],
     [scenes.timeout, "失敗の例: 20秒の期限までに計算が成り立たない", "時間切れで失敗する。手順に戻り、トラッカーのボタンで始め直せる"],
   ];
+
+  // For calib-check.js: what a view puts on the page, and the page itself, for views made up by the check.
+  window.OpenUTDash = { content, dash };
 
   const key = new URLSearchParams(location.search).get("s");
   const shot = document.getElementById("shot");

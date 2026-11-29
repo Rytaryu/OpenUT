@@ -6,14 +6,15 @@
   // Words (calib.md 1.1). Headline: the state. Line: what to do now. "|" marks where a line may break (m1.md 1.3).
   const words = {
     tab: "OpenUT",
-    // Before the start. press: the tracker's button starts the run (the first choice, calib.md 2.4); laser: only the
-    // button on the page does (the tracker's button cannot be read).
+    // Before the start. press: the tracker's button starts the run (start ByButton, the first choice, calib.md 2.4);
+    // laser: only the button on the page does (LaserOnly: the tracker's button cannot be read, or start is not known
+    // yet, calib.md 3.2).
     hold: {
       press: "コントローラーに|重ねて|持った|トラッカーの|ボタンを|押してください",
       laser: "トラッカー1台と|コントローラーを、|片手で|重ねて|持ってください",
     },
     // The three steps under the line (calib.md 1.7), in the order the user does them.
-    steps: { hold: "片手で重ねて持つ", press: "トラッカーのボタンを押す", laser: "下のボタンを押す", eight: "8の字を描く" },
+    steps: { hold: "片手で重ねて持つ", press: "トラッカーのボタンを押す", laser: "下のボタンを押す", eight: "八の字を描く" },
     // The names in the devices row (calib.md 1.6): the controller's hand; a tracker's VIVE Hub number and the tail of
     // its serial (m1.md 3.3).
     hand: { L: "左", R: "右" },
@@ -28,22 +29,25 @@
     collecting: {
       headline: "キャリブレーション中です",
       // While the motion counts, and while it has not counted for less than 1.5 s or for no known reason (calib.md 2.2).
-      move: "ゆっくり|8の字を|描きながら、|手首を|回してください",
+      move: "ゆっくり|八の字を|描きながら、|手首を|回してください",
       // After 1.5 s without counting, when the reason is known (the hint of calib.md 3.1).
       SameAxis: "別の|向きにも、|手首を|回してください",
       Apart: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
     },
     // The fit has succeeded and the result is being saved: nothing to move, no button.
     saving: "そのまま|待ってください",
-    // After the save (calib.md 1.8). Every connected tracker is tracking: ready. Some are not yet: the calibration is
-    // done, and the line names the ones to hold up (the words of R3, m1.md 3.4).
+    // After the save (calib.md 1.8). Every connected tracker is tracking: ready. Otherwise the calibration is done,
+    // and the line says what to do: hold up the waiting ones (the words of R3, m1.md 3.4), look at the main window for
+    // the faulty ones, or, when the devices are not known, check the trackers (the line of ready).
     completed: {
       ready: "準備が|できました",
       readyAction: "ダッシュボードを|閉じて、|トラッカーの|位置を|確かめてください",
       headline: "キャリブレーションが|完了しました",
       waitAction: (names) => `${names}を、|カメラを|外向きにして、|胸の前に|持ってください`,
+      faultAction: (names) => `${names}の|案内を|メインウィンドウで|確かめてください`,
       // When the names would break the line (two-digit numbers, trackers without a number).
       waitAll: "待機中の|トラッカー",
+      faultAll: "異常の|トラッカー",
     },
     failed: "キャリブレーション|できませんでした",
     reason: {
@@ -61,7 +65,7 @@
     saveAction: (prev) => (prev ? "前の|キャリブレーションを|使っています。|" : "") + "OpenUTを|起動し直してください",
   };
 
-  // The trackers to hold up after the save (calib.md 1.8), in the order of the row. With their numbers: "トラッカー3",
+  // The trackers to name after the save (calib.md 1.8), in the order of the row. With their numbers: "トラッカー3",
   // "トラッカー3と5", "トラッカー2、3と5" (the row beside the line shows each tail). If one has no number, every tracker
   // is called by its label of m1.md 3.3 ("トラッカー（…0003）").
   function waitNames(ts) {
@@ -70,6 +74,21 @@
     const parts = numbered ? ts.map((t, i) => (i ? `${t.hub}` : `トラッカー${t.hub}`)) : ts.map((t) => `トラッカー（…${t.tail}）`);
     if (parts.length === 1) return parts[0];
     return parts.slice(0, -1).join("、") + "と" + parts[parts.length - 1];
+  }
+
+  // After the save (calib.md 1.8): what the page says, from the devices row alone (no value is added for it).
+  // devices: the row of calib.md 3.1, or undefined while it is not known. Ready only when the row is known, at least one
+  // tracker is connected (its mark is not the empty ring) and every connected tracker is tracking. Otherwise:
+  // "wait" (some connected trackers are waiting: name them), "fault" (none is waiting but some are faulty: name them),
+  // "unknown" (no row, or no connected tracker: the line of ready, under the headline of the done calibration).
+  function afterSave(devices) {
+    const ts = Array.isArray(devices) ? devices.filter((d) => d && d.kind === "T" && d.state && d.state !== "none") : [];
+    const of = (s) => ts.filter((d) => d.state === s);
+    if (!ts.length) return { kind: "unknown", names: [] };
+    if (of("wait").length) return { kind: "wait", names: of("wait") };
+    if (of("fault").length) return { kind: "fault", names: of("fault") };
+    if (ts.every((d) => d.state === "ok")) return { kind: "ready", names: [] };
+    return { kind: "unknown", names: [] };
   }
 
   // The size of a tracker chip's tail (calib.md 1.6): 24, or the largest size down to 16 at which the mark (20), the
@@ -219,7 +238,7 @@
     [3.0, "右を振る", "wave", { R: 2 }],
     [4.0, "重ねて持つ", "hold", { R: 1, 2: 1 }],
     [5.0, "ボタンを押す", "ready", {}],
-    [9.0, "8の字を描く", "count", { R: 2, 2: 2 }],
+    [9.0, "八の字を描く", "count", { R: 2, 2: 2 }],
     [11.5, "同じ向きだけ", "same", { R: 2, 2: 2 }],
     [18.0, "別の向きも回す", "count", { R: 2, 2: 2 }],
     [18.8, "保存", "save", {}],
@@ -253,7 +272,7 @@
       if (t < until) { kind = k; moving = mv; break; }
       from = until;
     }
-    const devices = devicesAt(t, moving), start = "press";
+    const devices = devicesAt(t, moving), start = "ByButton";
     if (["idle", "wave", "hold"].includes(kind)) return { status: "Needed", devices, start };
     const pair = last !== null || t >= 5.0 ? { c: "R", t: 2 } : null;
     if (kind === "save") return { status: "Saving", devices, pair };
@@ -268,7 +287,7 @@
   }
 
   window.OpenUTCalib = {
-    words, waitNames, tailSize, CHIP_IN, eight, curve, dotAt, LOOP_MS, run, viewAt, START, DEVICES,
+    words, waitNames, afterSave, tailSize, CHIP_IN, eight, curve, dotAt, LOOP_MS, run, viewAt, START, DEVICES,
     wand, wandShape, trackerShape, holdPict, pressPict, laserPict, shake,
   };
 })();
