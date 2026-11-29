@@ -16,6 +16,7 @@ pub enum RuleId {
     R3,
     R4,
     R5,
+    B1,
 }
 
 impl RuleId {
@@ -26,6 +27,7 @@ impl RuleId {
             Self::R3 => "R3",
             Self::R4 => "R4",
             Self::R5 => "R5",
+            Self::B1 => "B1",
         }
     }
 }
@@ -201,6 +203,10 @@ pub(crate) struct Rules {
 type Timer = (LogTime, RuleId, Option<TrackerKey>);
 
 impl Rules {
+    pub(crate) fn allocate_episode(&mut self) -> u64 {
+        new_episode(&mut self.next_episode)
+    }
+
     pub(crate) fn apply(
         &mut self,
         ev: &Timed,
@@ -268,6 +274,7 @@ impl Rules {
                     self.tracking
                         .fire(at, state, output, &mut self.next_episode);
                 }
+                RuleId::B1 => unreachable!("battery notices do not use fault rule timers"),
             }
         }
         power_offs

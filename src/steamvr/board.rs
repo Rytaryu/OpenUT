@@ -8,7 +8,8 @@ use fontdue::Font;
 use crate::calib_flow::{CalibrationStatus, CalibrationView};
 
 use super::client::{
-    Client, ClientState, MouseEvent, MouseEventKind, OverlayCommand, OverlayHandles, OverlayResult,
+    Client, ClientState, CreatedOverlay, MouseEvent, MouseEventKind, OverlayCommand,
+    OverlayHandles, OverlayResult,
 };
 
 mod pixels;
@@ -205,9 +206,12 @@ impl BoardOverlay {
         let response = result.map_err(BoardError::Overlay)?;
         self.stage = match self.stage {
             Stage::Create => {
-                self.handles = Some(response.ok_or_else(|| {
-                    BoardError::Overlay("板のハンドルを受け取れませんでした。".into())
-                })?);
+                let Some(CreatedOverlay::Dashboard(handles)) = response else {
+                    return Err(BoardError::Overlay(
+                        "板のハンドルを受け取れませんでした。".into(),
+                    ));
+                };
+                self.handles = Some(handles);
                 Stage::Width
             }
             Stage::Width => Stage::Mouse,

@@ -3,12 +3,15 @@
 use std::collections::BTreeMap;
 
 use crate::event::{Event, Timed};
+use crate::notice::battery::BatteryNotices;
 use crate::notice::{Notice, NoticeConfig, NoticeScheduler};
 use crate::rules::{Detection, Rules, RulesConfig};
 use crate::state::{DEFAULT_DUP_MS, Snapshot, State};
 use crate::summary::{Summaries, Summary, SummaryConfig, SummarySource};
 use crate::time::{LogDate, LogTime, UtcOffset};
 
+#[cfg(test)]
+mod battery_tests;
 #[cfg(test)]
 mod notices_tests;
 #[cfg(test)]
@@ -122,6 +125,7 @@ pub struct Engine {
     detections: Vec<Detection>,
     detection_offsets: Vec<UtcOffset>,
     notices: NoticeScheduler,
+    battery_notices: BatteryNotices,
     summaries: Summaries,
     closed_days: Vec<Summary>,
     stats: EngineStats,
@@ -140,6 +144,7 @@ impl Engine {
         Self {
             state: State::new(cfg.state.dup_ms),
             notices: NoticeScheduler::new(cfg.notice.clone()),
+            battery_notices: BatteryNotices::new(cfg.notice.battery_low_percent),
             cfg,
             rules: Rules::default(),
             now: None,
@@ -233,6 +238,8 @@ impl Engine {
             &mut self.detections,
         );
         self.record_detections(first);
+        self.battery_notices
+            .observe(&after, &mut self.notices, &mut self.rules);
     }
 
     pub fn note_line(&mut self, file: FileKind, at: Option<LogTime>, quality: LineQuality) {
@@ -304,13 +311,22 @@ impl Engine {
     }
 
     pub fn set_catching_up(&mut self, on: bool) {
-        self.notices
-            .set_catching_up(on, self.now.unwrap_or(LogTime(0)));
+        let snapshot = self.snapshot();
+        self.battery_notices
+            .set_catching_up(on, &snapshot, &mut self.notices, &mut self.rules);
+        self.notices.set_catching_up(on, snapshot.at);
     }
 
     /// Suppresses delivery while the app considers Hub stopped or starting.
     pub fn set_hub_down(&mut self, on: bool) {
+        self.battery_notices.set_hub_down(on);
         self.notices.set_hub_down(on);
+    }
+
+    /// Selects the current destination for notices intended for VR.
+    pub fn set_steamvr_running(&mut self, on: bool) {
+        self.notices
+            .set_steamvr_running(on, self.now.unwrap_or(LogTime(0)));
     }
 
     pub fn rebuild(&mut self) {
@@ -324,6 +340,7 @@ impl Engine {
         self.detections.clear();
         self.detection_offsets.clear();
         self.notices.rebuild();
+        self.battery_notices.rebuild();
         self.stats = EngineStats {
             pushes: self.stats.pushes,
             ..EngineStats::default()
@@ -332,7 +349,9 @@ impl Engine {
 
     pub fn drain(&mut self) -> Vec<Output> {
         self.detection_offsets.clear();
-        let notices = self.notices.drain();
+        let notices = self
+            .notices
+            .drain_with(|episode| self.battery_notices.mark_delivered(episode));
         let pushes = notices.iter().filter(|notice| notice.push).count() as u64;
         self.stats.pushes = self.stats.pushes.saturating_add(pushes);
         let run_pushes = self.stats.pushes;

@@ -139,6 +139,7 @@ impl DetectionCounts {
             RuleId::R3 => &mut self.r3,
             RuleId::R4 => &mut self.r4,
             RuleId::R5 => &mut self.r5,
+            RuleId::B1 => return,
         };
         *count = count.saturating_add(1);
     }

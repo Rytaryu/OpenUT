@@ -1,5 +1,6 @@
 use super::*;
 use crate::event::{Event, Timed};
+use crate::notice::Channel;
 use crate::state::{ConnId, State};
 use crate::time::{LogTime, UtcOffset};
 use crate::tracker::{HubNumber, TrackerKey};
@@ -71,15 +72,18 @@ fn notice(
         at: LogTime(i64::from(time)),
         target,
         host: None,
+        channel: matches!(rule, RuleId::R1 | RuleId::R2 | RuleId::R3).then_some(Channel::Desktop),
+        battery_percent: None,
         repetitions: 1,
         other_count: 0,
-        push: true,
+        push: matches!(rule, RuleId::R1 | RuleId::R2 | RuleId::R3),
         priority: match rule {
             RuleId::R1 => 5,
             RuleId::R2 => 4,
             RuleId::R3 => 3,
             RuleId::R4 => 2,
             RuleId::R5 => 1,
+            RuleId::B1 => 0,
         },
     }
 }

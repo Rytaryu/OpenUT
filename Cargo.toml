@@ -48,6 +48,7 @@ eframe = { version = "=0.37.0", optional = true, default-features = false, featu
 fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
 openvr_sys = "=2.1.4"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+tauri-winrt-notification = "=0.8.1"
 tray-icon = { version = "=0.27.0", optional = true, default-features = false }
 ttf-parser = { version = "=0.25.1", optional = true, default-features = false, features = ["std"] }
 
