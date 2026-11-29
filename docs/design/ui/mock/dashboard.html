@@ -103,17 +103,20 @@
   const TW = 1280 - 64 - 64 - 44 - 20;
 
   // The eight (calib.md 1.3): 400 x 168, line 6. guide: before the start and after a failure, the shape to follow,
-  // drawn in ink_2 with the dot standing still. counting: the dot and its trail in wait. paused: a ring, no trail.
+  // drawn in ink_2 with the dot standing still; also the dot of the interim drawing (calib.md 3.2), which cannot tell
+  // whether the motion counts. counting: the dot and its trail in wait. paused: a ring, no trail. The dot's place
+  // comes from the counted time (countedMs), not from the progress.
   const EW = 400, EH = 168, LINE = 6, TRAIL = 0.12, GUIDE_AT = 0.16;
-  function eight(kind, p) {
+  function eight(kind, countedMs) {
     if (kind === "guide") return K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL });
-    const f = K.dotAt(p);
+    const f = K.dotAt(countedMs);
     if (kind === "counting") return K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--wait)", f, trail: Math.min(TRAIL, f || TRAIL) });
     return K.eight(EW, EH, LINE, { track: "var(--idle)", f, hollow: true, ring: "var(--ink-2)", hole: "var(--panel)" });
   }
 
-  // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..100),
-  // left (whole seconds), counting and hint; the save after the fit is its own status (Saving).
+  // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..99), left
+  // (whole seconds), counting, countedMs and hint; the save after the fit is its own status (Saving). interim: the
+  // drawing of calib.md 3.2 (only RotationProgress is known), with the dot as the guide and no counting.
   // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
   function content(v) {
     const S = v.status;
@@ -122,7 +125,7 @@
     if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
     if (S === "Completed") return { mark: "ok", h: C.completed.headline, a: C.completed.action, btn: [C.again, false] };
     if (S === "Collecting") return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.hint || "move"],
-      mid: v.counting ? "counting" : "paused", prog: v, btn: [C.stop, false] };
+      mid: v.interim ? "guide" : v.counting ? "counting" : "paused", prog: v, btn: [C.stop, false] };
     // Saving: 100%, no eight, no seconds and no button (the save cannot be stopped).
     if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null }, btn: null };
     if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
@@ -134,7 +137,9 @@
     const c = content(v);
     let mid = "";
     if (c.mid || c.prog) {
-      const e = c.mid === "guide" ? eight("guide").replace("<svg ", '<svg class="centre" ') : c.mid ? eight(c.mid, c.prog.progress) : "";
+      // The guide sits in the middle when there is no progress beside it (before the start, after a failure).
+      const e = c.mid === "guide" ? (c.prog ? eight("guide") : eight("guide").replace("<svg ", '<svg class="centre" '))
+        : c.mid ? eight(c.mid, c.prog.countedMs) : "";
       const p = c.prog ? `<div class="prog"><div class="row"><span class="pct">${C.pct(c.prog.progress)}</span>` +
         (c.prog.left == null ? "" : `<span class="left">${C.left(c.prog.left)}</span>`) + `</div>` +
         `<div class="bar"><i style="width:${c.prog.progress}%"></i></div></div>` : "";
@@ -147,10 +152,14 @@
 
   const scenes = {
     needed: { status: "Needed", hover: true },
-    start: { status: "Collecting", progress: 0, left: 20, counting: false, hint: null },
-    count: { status: "Collecting", progress: 35, left: 15, counting: true, hint: null },
-    same: { status: "Collecting", progress: 40, left: 13, counting: false, hint: "SameAxis" },
-    apart: { status: "Collecting", progress: 62, left: 9, counting: false, hint: "Apart" },
+    start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null },
+    count: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null },
+    same: { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "SameAxis" },
+    apart: { status: "Collecting", progress: 62, left: 9, counting: false, countedMs: 6700, hint: "Apart" },
+    // 99% until the fit succeeds; the motion still counts, so the dot keeps going (calib.md 3.1).
+    full: { status: "Collecting", progress: 99, left: 7, counting: true, countedMs: 10700, hint: null },
+    // The interim drawing (calib.md 3.2): RotationProgress OneAxis as 40%, the dot as the guide.
+    interim: { status: "Collecting", progress: 40, left: 14, interim: true, hint: null },
     saving: { status: "Saving" },
     done: { status: "Completed" },
     calibrated: { status: "Calibrated" },
@@ -161,17 +170,18 @@
   };
 
   // The storyboard (calib.md 4.1): [view, what set it off, what changed]. Frames 2 to 7 are times of the scripted
-  // run (calib.js), so the storyboard and the GIF agree; frame 8 is a run that did not reach 100% in 20 s.
+  // run (calib.js), so the storyboard and the GIF agree; frame 8 is a run whose fit did not succeed by the deadline,
+  // so the flow handed over Failed(TimedOut).
   const at = (t) => K.viewAt(t);
   const flow = [
     [scenes.needed, "ダッシュボードでOpenUTを開く", "8の字は、どう動かすかの見本"],
     [at(1.5), "「キャリブレーションを始める」を押す", "0%、残り20秒。点は輪になって止まっている（まだ数えていない）"],
     [at(5.0), "重ねて持って、8の字を描く", "数に入る動きのあいだだけ、点が8の字を進み、%と棒が増える"],
     [at(8.2), "同じ向きにだけ回す（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
-    [at(12.0), "別の向きにも回す", "点がまた進む。1行は元に戻る"],
-    [at(15.0), "100%になる", "保存中。8の字、残りの秒数、ボタンが消える"],
-    [at(16.0), "保存が終わる", "完了"],
-    [scenes.timeout, "失敗の例: 100%になる前に20秒たつ", "できませんでした。8の字の見本に戻り、始めるボタンが出る"],
+    [at(14.9), "別の向きにも回す", "点がまた進み、1行は元に戻る。%は計算が成り立つまで99で止まる"],
+    [at(15.5), "計算が成り立つ", "100%、保存中。8の字、残りの秒数、ボタンが消える"],
+    [at(16.5), "保存が終わる", "完了"],
+    [scenes.timeout, "失敗の例: 20秒の期限までに計算が成り立たない", "時間切れで失敗する。8の字の見本に戻り、始めるボタンが出る"],
   ];
 
   const key = new URLSearchParams(location.search).get("s");

@@ -83,12 +83,15 @@
       `<path d="${d(c.pts)}" fill="none" stroke="${o.track}" stroke-width="${line}" stroke-linejoin="round"/>${trail}${dot}</svg>`;
   }
 
-  // One loop of the eight is a quarter of the progress (calib.md 1.3): the dot goes round 4 times from 0% to 100%.
-  const LOOPS = 4;
-  const dotAt = (p) => (p / 100) * LOOPS;
+  // The dot goes round once for every 2.5 s that the motion counts (calib.md 1.3): about 4 times in the ~10 s VIVE Hub
+  // takes to reach 100% (#123). Its place comes from the counted time (countedMs), not from the progress, so it keeps
+  // moving while the progress waits at 99% or while a rounded % does not change.
+  const LOOP_MS = 2500;
+  const dotAt = (countedMs) => countedMs / LOOP_MS;
 
   // A scripted run (calib.md 4): what the hand does, second by second, and the view the flow would hand to the
-  // dashboard. Progress grows 10% a second while the motion counts (VIVE Hub reaches 100% in about 10 s; #123).
+  // dashboard. Progress grows 10% a second while the motion counts (VIVE Hub reaches 100% in about 10 s; #123) and
+  // waits at 99% until the fit succeeds and the flow hands over Saving.
   // Each phase: [until (s), what the hand does, kind]. kind: idle (before the start), hold, count, same (only one
   // axis), save, done.
   const run = [
@@ -96,31 +99,38 @@
     [2.2, "持つ", "hold"],
     [6.2, "8の字を描く", "count"],
     [8.7, "同じ向きだけ", "same"],
-    [14.7, "別の向きも回す", "count"],
-    [15.5, "保存", "save"],
+    [15.2, "別の向きも回す", "count"],
+    [16.0, "保存", "save"],
     [18.0, "完了", "done"],
   ];
-  const START = 1.2, RATE = 10, HINT_AFTER = 1.5, COUNT_HOLD = 0.5;
-  // The view at time t (s): { status, progress, left, counting, hint, hover }. counting stays true for 0.5 s after the
-  // last gain, and the hint comes 1.5 s after it (calib.md 3.1), as the flow would hand them over.
+  const START = 1.2, RATE = 10, CAP = 99, HINT_AFTER = 1.5, COUNT_HOLD = 0.5, EPS = 1e-6;
+  // The view at time t (s): { status, progress, left, counting, countedMs, hint, hover }, as the flow would hand it
+  // over (calib.md 3.1). last is when the flow last counted the motion. counting is true for less than 0.5 s after it
+  // (false from 0.5 s on, and false until the motion first counts); the hint comes from 1.5 s after it (after the start
+  // until the motion first counts). Neither is read from the progress. countedMs adds up the time counting was true.
   function viewAt(t) {
     if (t < START) return { status: "Needed", hover: true };
-    let p = 0, from = 0, kind = null, lastGain = null;
+    let p = 0, from = 0, kind = null, last = null, counted = 0;
     for (const [until, , k] of run) {
       const to = Math.min(until, t);
-      if (k === "count" && to > from) { p += (to - from) * RATE; lastGain = to; }
+      if (k === "count" && to > from) {
+        p += (to - from) * RATE;
+        last = to;
+        counted += to - from + (t > until ? Math.min(COUNT_HOLD, t - until) : 0);
+      }
       if (t < until) { kind = k; break; }
       from = until;
     }
-    if (kind === "save") return { status: "Saving", progress: 100 };
+    if (kind === "save") return { status: "Saving" };
     if (kind === "done" || kind === null) return { status: "Completed" };
-    const counting = kind === "count" || (lastGain !== null && t - lastGain <= COUNT_HOLD);
-    const hint = !counting && lastGain !== null && t - lastGain >= HINT_AFTER && kind === "same" ? "SameAxis" : null;
+    const since = t - (last ?? START);
+    const counting = last !== null && since < COUNT_HOLD - EPS;
+    const hint = !counting && since >= HINT_AFTER - EPS && kind === "same" ? "SameAxis" : null;
     return {
-      status: "Collecting", progress: Math.min(100, Math.floor(p + 1e-6)),
-      left: Math.max(0, Math.ceil(20 - (t - START) - 1e-6)), counting, hint,
+      status: "Collecting", progress: Math.min(CAP, Math.floor(p + EPS)),
+      left: Math.max(0, Math.ceil(20 - (t - START) - EPS)), counting, countedMs: Math.round(counted * 1000), hint,
     };
   }
 
-  window.OpenUTCalib = { words, eight, curve, dotAt, LOOPS, run, viewAt, START };
+  window.OpenUTCalib = { words, eight, curve, dotAt, LOOP_MS, run, viewAt, START };
 })();
