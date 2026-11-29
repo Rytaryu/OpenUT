@@ -1,7 +1,6 @@
 //! Format desktop notices and deliver them through the Windows notification center.
 
 use openut_core::notice::{Channel, Notice};
-use openut_core::rules::{RuleId, Step};
 
 use super::message::notice_text;
 
@@ -17,10 +16,7 @@ struct ToastText {
 }
 
 fn toast_text(notice: &Notice, tracking_wait_s: u64, use_powershell_id: bool) -> Option<ToastText> {
-    if !notice.push
-        || notice.channel != Channel::Desktop
-        || (notice.rule == RuleId::R4 && notice.step == Step::Resolved)
-    {
+    if !notice.push || notice.channel != Some(Channel::Desktop) {
         return None;
     }
     let message = notice_text(notice, tracking_wait_s)?;
@@ -45,6 +41,8 @@ fn toast_text(notice: &Notice, tracking_wait_s: u64, use_powershell_id: bool) ->
 
 #[cfg(test)]
 mod tests {
+    use openut_core::rules::{RuleId, Step};
+
     use super::super::message::tests::notice;
     use super::*;
 
@@ -70,26 +68,23 @@ mod tests {
 
     #[test]
     fn keeps_the_grouped_count_together_and_filters_other_notices() {
-        let mut notice = notice(RuleId::R4);
+        let mut notice = notice(RuleId::B1);
         notice.other_count = 12;
         let toast = toast_text(&notice, 30, true).unwrap();
         assert_eq!(
             toast.title,
-            "トラッカー2（…0001）の接続が切れました（\u{2060}ほ\u{2060}か\u{2060}1\u{2060}2\u{2060}件\u{2060}）"
+            "トラッカー2（…0001）の電池が少なくなっています（残り19%）（\u{2060}ほ\u{2060}か\u{2060}1\u{2060}2\u{2060}件\u{2060}）"
         );
-        assert_eq!(
-            toast.body.as_deref(),
-            Some("電源が入っているか確かめてください。\n")
-        );
+        assert_eq!(toast.body.as_deref(), Some("充電してください。\n"));
         assert_eq!(toast.attribution, Some("OpenUT"));
 
-        notice.channel = Channel::Vr;
+        notice.channel = Some(Channel::Vr);
         assert!(toast_text(&notice, 30, false).is_none());
-        notice.channel = Channel::Desktop;
+        notice.channel = Some(Channel::Desktop);
         notice.push = false;
         assert!(toast_text(&notice, 30, false).is_none());
         notice.push = true;
-        notice.step = Step::Resolved;
+        notice.channel = None;
         assert!(toast_text(&notice, 30, false).is_none());
     }
 }

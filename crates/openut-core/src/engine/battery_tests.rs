@@ -93,7 +93,7 @@ fn assert_push(engine: &mut Engine, seconds: i64, percent: u8, channel: Channel)
     assert_eq!(notice.step, Step::Raised);
     assert_eq!(notice.at, LogTime(seconds * 1_000));
     assert_eq!(notice.battery_percent, Some(percent));
-    assert_eq!(notice.channel, channel);
+    assert_eq!(notice.channel, Some(channel));
 }
 
 #[test]

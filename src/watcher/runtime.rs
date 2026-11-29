@@ -462,7 +462,7 @@ mod tests {
             other_count: 0,
             push: true,
             priority: 1,
-            channel: Channel::Desktop,
+            channel: Some(Channel::Desktop),
             battery_percent: None,
         };
         round.outputs = vec![

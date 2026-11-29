@@ -63,8 +63,7 @@ mod tests {
     #[test]
     fn writes_one_japanese_line_with_the_grouped_frozen_label() {
         let mut output = Vec::new();
-        let mut notice = notice(RuleId::R4);
-        notice.repetitions = 2;
+        let mut notice = notice(RuleId::B1);
         notice.other_count = 3;
         let mut console = Console::new(&mut output);
         console.push(&notice).unwrap();
@@ -72,25 +71,27 @@ mod tests {
         console.push(&notice).unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "トラッカー2（…0001）の接続が切れました（2回）（ほか3件）。電源が入っているか確かめてください。\n"
+            "トラッカー2（…0001）の電池が少なくなっています（残り19%）（ほか3件）。充電してください。\n"
         );
     }
 
     #[test]
-    fn describes_the_configured_tracking_wait() {
+    fn skips_display_only_notices() {
         let mut output = Vec::new();
-        Console::new(&mut output)
-            .with_tracking_wait_s(45)
-            .push(&notice(RuleId::R5))
-            .unwrap();
-        assert!(String::from_utf8(output).unwrap().contains("45秒以上"));
+        let mut console = Console::new(&mut output);
+        for rule in [RuleId::R4, RuleId::R5] {
+            let mut display_only = notice(rule);
+            display_only.push = false;
+            console.push(&display_only).unwrap();
+        }
+        assert!(output.is_empty());
     }
 
     #[test]
     fn writes_pushes_even_when_their_channel_is_vr() {
         let mut output = Vec::new();
-        let mut notice = notice(RuleId::R4);
-        notice.channel = Channel::Vr;
+        let mut notice = notice(RuleId::B1);
+        notice.channel = Some(Channel::Vr);
         Console::new(&mut output).push(&notice).unwrap();
         assert!(!output.is_empty());
     }

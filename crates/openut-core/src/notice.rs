@@ -31,11 +31,12 @@ impl Channel {
     }
 }
 
-/// Selects the single destination for a push at the current SteamVR state.
-pub const fn route(rule: RuleId, steamvr_running: bool) -> Channel {
+/// Selects the push destination at the current SteamVR state.
+pub const fn route(rule: RuleId, steamvr_running: bool) -> Option<Channel> {
     match rule {
-        RuleId::R4 | RuleId::R5 | RuleId::B1 if steamvr_running => Channel::Vr,
-        _ => Channel::Desktop,
+        RuleId::R4 | RuleId::R5 => None,
+        RuleId::B1 if steamvr_running => Some(Channel::Vr),
+        RuleId::R1 | RuleId::R2 | RuleId::R3 | RuleId::B1 => Some(Channel::Desktop),
     }
 }
 
@@ -73,8 +74,8 @@ pub struct Notice {
     pub other_count: usize,
     pub push: bool,
     pub priority: u8,
-    /// Delivery destination. Only meaningful when `push` is true.
-    pub channel: Channel,
+    /// The destination of a push. Display-only records have no destination.
+    pub channel: Option<Channel>,
     pub battery_percent: Option<u8>,
 }
 
@@ -95,7 +96,7 @@ impl Notice {
             other_count: 0,
             push: false,
             priority: priority(detection.rule),
-            channel: Channel::default(),
+            channel: None,
             battery_percent: None,
         }
     }
@@ -142,11 +143,10 @@ struct CooldownEnd {
     undrained_episode: Option<u64>,
 }
 
-struct DisconnectPush {
+struct DisconnectSeries {
     subject: Subject,
     at: LogTime,
     repeats: u64,
-    last_repeat: Option<LogTime>,
 }
 
 enum Outgoing {
@@ -175,7 +175,7 @@ pub(crate) struct NoticeScheduler {
     outbox: Vec<Outgoing>,
     last_delivered: [Option<LogTime>; CHANNELS.len()],
     cooldown_ends: Vec<CooldownEnd>,
-    disconnect_pushes: Vec<DisconnectPush>,
+    disconnects: Vec<DisconnectSeries>,
     rebuilding: Vec<Delivered>,
 }
 
@@ -192,7 +192,7 @@ impl NoticeScheduler {
             outbox: Vec::new(),
             last_delivered: [None; CHANNELS.len()],
             cooldown_ends: Vec::new(),
-            disconnect_pushes: Vec::new(),
+            disconnects: Vec::new(),
             rebuilding: Vec::new(),
         }
     }
@@ -204,17 +204,21 @@ impl NoticeScheduler {
             self.rebuilding.clear();
         }
         let mut notice = Notice::from_detection(detection, snapshot);
-        let allowed = !self.catching_up && !self.hub_down;
+        let channel = route(notice.rule, self.steamvr_running);
+        let allowed = channel.is_some() && !self.catching_up && !self.hub_down;
         let previous = self.active.remove(&notice.episode);
         let mut push = false;
         match notice.step {
             Step::Raised | Step::Escalated => {
+                if notice.rule == RuleId::R4 && notice.step == Step::Raised {
+                    self.count_disconnect(&mut notice);
+                }
                 let muted = self.hub_down || previous.as_ref().is_some_and(|active| active.muted);
                 let delivered = previous.and_then(|active| active.delivered);
                 push = allowed
                     && !muted
                     && !already_delivered(delivered.as_ref(), notice.step)
-                    && self.eligible(&mut notice, false);
+                    && self.eligible(&notice);
                 self.active.insert(
                     notice.episode,
                     Active {
@@ -248,7 +252,7 @@ impl NoticeScheduler {
                 }
             }
         }
-        self.emit(notice, push);
+        self.emit(notice, channel.filter(|_| push));
     }
 
     pub(crate) fn battery_low(&mut self, detection: &Detection, snapshot: &Snapshot, percent: u8) {
@@ -257,10 +261,13 @@ impl NoticeScheduler {
         }
         let mut notice = Notice::from_detection(detection, snapshot);
         notice.battery_percent = Some(percent);
+        let channel = route(RuleId::B1, self.steamvr_running);
         if self.catching_up {
-            self.enqueue(notice);
+            if let Some(channel) = channel {
+                self.enqueue(notice, channel);
+            }
         } else {
-            self.emit(notice, true);
+            self.emit(notice, channel);
         }
     }
 
@@ -269,36 +276,39 @@ impl NoticeScheduler {
         self.cancel_prepared(episode);
     }
 
-    fn eligible(&mut self, notice: &mut Notice, releasing_catch_up: bool) -> bool {
+    fn count_disconnect(&mut self, notice: &mut Notice) {
+        // The display groups repeated disconnects by event time, independently
+        // of which notifications are delivered.
+        if let Some(previous) = self.disconnects.iter_mut().rev().find(|previous| {
+            within_cooldown(previous.at, notice.at, self.cfg.cooldown_s)
+                && previous.subject.matches(notice)
+        }) {
+            previous.repeats = previous.repeats.saturating_add(1);
+            notice.repetitions = previous.repeats;
+        } else {
+            self.disconnects.push(DisconnectSeries {
+                subject: Subject::of(notice),
+                at: notice.at,
+                repeats: 1,
+            });
+        }
+    }
+
+    fn eligible(&self, notice: &Notice) -> bool {
         if notice.step != Step::Raised {
             return notice.rule == RuleId::R1 && notice.step == Step::Escalated;
         }
-        let cooldown = self.cfg.cooldown_s;
-        if notice.rule == RuleId::R4 {
-            if let Some(previous) = self.disconnect_pushes.iter_mut().rev().find(|previous| {
-                within_cooldown(previous.at, notice.at, cooldown)
-                    && previous.subject.matches(notice)
-            }) {
-                // Rebuilding can reproduce a disconnect already counted earlier.
-                if !releasing_catch_up || previous.last_repeat.is_none_or(|at| at < notice.at) {
-                    previous.repeats = previous.repeats.saturating_add(1);
-                    previous.last_repeat = Some(notice.at);
-                }
-                notice.repetitions = previous.repeats;
-                return false;
-            }
-        } else if cooldown_after_end(notice.rule) {
+        if cooldown_after_end(notice.rule) {
             return !self.cooldown_ends.iter().any(|previous| {
-                within_cooldown(previous.at, notice.at, cooldown)
+                within_cooldown(previous.at, notice.at, self.cfg.cooldown_s)
                     && previous.subject.matches(notice)
             });
         }
         true
     }
 
-    fn emit(&mut self, notice: Notice, push: bool) {
-        if push {
-            let channel = route(notice.rule, self.steamvr_running);
+    fn emit(&mut self, notice: Notice, destination: Option<Channel>) {
+        if let Some(channel) = destination {
             let gap_elapsed = self
                 .last_push(channel)
                 .is_none_or(|last| after(last, self.cfg.min_gap_s) <= notice.at);
@@ -307,16 +317,16 @@ impl NoticeScheduler {
                 self.prepare(vec![notice], channel, at);
                 return;
             }
-            self.enqueue(notice.clone());
+            self.enqueue(notice.clone(), channel);
         }
         self.outbox.push(Outgoing::Notice(notice));
     }
 
-    fn enqueue(&mut self, notice: Notice) {
+    fn enqueue(&mut self, notice: Notice, channel: Channel) {
         self.waiting.insert(
             notice.episode,
             Waiting {
-                channel: route(notice.rule, self.steamvr_running),
+                channel,
                 since: notice.at,
                 notice,
             },
@@ -369,11 +379,11 @@ impl NoticeScheduler {
     pub(crate) fn advance_to(&mut self, to: LogTime) {
         self.prepare_before(to);
         self.reconnected.retain(|_, (until, _)| *until > to);
+        let cooldown = self.cfg.cooldown_s;
+        self.disconnects
+            .retain(|previous| after(previous.at, cooldown) >= to);
         if !self.catching_up && self.rebuilding.is_empty() {
-            let cooldown = self.cfg.cooldown_s;
             self.cooldown_ends
-                .retain(|previous| after(previous.at, cooldown) >= to);
-            self.disconnect_pushes
                 .retain(|previous| after(previous.at, cooldown) >= to);
         }
     }
@@ -449,13 +459,16 @@ impl NoticeScheduler {
             return;
         }
         self.steamvr_running = on;
-        for entry in self.waiting.values_mut() {
-            let channel = route(entry.notice.rule, on);
+        self.waiting.retain(|_, entry| {
+            let Some(channel) = route(entry.notice.rule, on) else {
+                return false;
+            };
             if entry.channel != channel {
                 entry.channel = channel;
                 entry.since = entry.since.max(now);
             }
-        }
+            true
+        });
 
         // A staged candidate has not left the engine until drain. Keep its old
         // slot only if its destination still matches the current SteamVR state.
@@ -470,7 +483,9 @@ impl NoticeScheduler {
                 return true;
             };
             candidates.retain(|notice| {
-                let destination = route(notice.rule, on);
+                let Some(destination) = route(notice.rule, on) else {
+                    return false;
+                };
                 if destination == *channel {
                     return true;
                 }
@@ -504,6 +519,9 @@ impl NoticeScheduler {
         let mut previous = std::mem::take(&mut self.rebuilding);
         let mut active = std::mem::take(&mut self.active);
         for entry in active.values_mut() {
+            let Some(channel) = route(entry.notice.rule, self.steamvr_running) else {
+                continue;
+            };
             if let Some((index, _)) = previous
                 .iter()
                 .enumerate()
@@ -517,11 +535,11 @@ impl NoticeScheduler {
             entry.muted |= self.hub_down;
             if !entry.muted
                 && !already_delivered(entry.delivered.as_ref(), entry.notice.step)
-                && self.eligible(&mut entry.notice, true)
+                && self.eligible(&entry.notice)
             {
                 let mut notice = entry.notice.clone();
                 notice.at = now;
-                self.enqueue(notice);
+                self.enqueue(notice, channel);
             }
         }
         self.active = active;
@@ -581,6 +599,7 @@ impl NoticeScheduler {
                 .filter_map(|active| active.delivered),
         );
         self.reconnected.clear();
+        self.disconnects.clear();
         self.outbox.clear();
     }
 
@@ -592,26 +611,17 @@ impl NoticeScheduler {
 
     pub(crate) fn drain_with(&mut self, mut battery_delivered: impl FnMut(u64)) -> Vec<Notice> {
         let mut output = Vec::new();
-        let mut delivered_disconnect = false;
         for outgoing in std::mem::take(&mut self.outbox) {
             match outgoing {
                 Outgoing::Notice(notice) => output.push(notice),
                 Outgoing::Prepared {
                     channel,
                     at,
-                    mut candidates,
+                    candidates,
                 } => {
-                    if delivered_disconnect {
-                        candidates
-                            .retain_mut(|notice| !self.suppress_disconnect(notice, &mut output));
-                    }
-                    if candidates.is_empty() {
-                        continue;
-                    }
                     self.last_delivered[channel.index()] = Some(at);
                     for candidate in &candidates {
-                        delivered_disconnect |= candidate.rule == RuleId::R4;
-                        self.mark_delivered(candidate, at);
+                        self.mark_delivered(candidate);
                         if candidate.rule == RuleId::B1 {
                             battery_delivered(candidate.episode);
                         }
@@ -621,16 +631,11 @@ impl NoticeScheduler {
                         winner.at = at;
                         winner.other_count = other_count;
                         winner.push = true;
-                        winner.channel = channel;
+                        winner.channel = Some(channel);
                         output.push(winner);
                     }
                 }
             }
-        }
-        if delivered_disconnect {
-            let mut waiting = std::mem::take(&mut self.waiting);
-            waiting.retain(|_, entry| !self.suppress_disconnect(&mut entry.notice, &mut output));
-            self.waiting = waiting;
         }
         for end in &mut self.cooldown_ends {
             end.undrained_episode = None;
@@ -638,40 +643,13 @@ impl NoticeScheduler {
         output
     }
 
-    fn mark_delivered(&mut self, notice: &Notice, at: LogTime) {
+    fn mark_delivered(&mut self, notice: &Notice) {
         if let Some(active) = self.active.get_mut(&notice.episode) {
             active.delivered = Some(Delivered {
                 subject: Subject::of(notice),
                 step: notice.step,
             });
         }
-        if notice.rule == RuleId::R4 {
-            self.disconnect_pushes.push(DisconnectPush {
-                subject: Subject::of(notice),
-                at,
-                repeats: 1,
-                last_repeat: None,
-            });
-        }
-    }
-
-    fn suppress_disconnect(&mut self, notice: &mut Notice, output: &mut Vec<Notice>) -> bool {
-        if notice.rule != RuleId::R4 || self.eligible(notice, false) {
-            return false;
-        }
-        if let Some(active) = self.active.get_mut(&notice.episode) {
-            active.notice.repetitions = notice.repetitions;
-        }
-        if let Some(original) = output
-            .iter_mut()
-            .rev()
-            .find(|item| item.episode == notice.episode && item.step == notice.step && !item.push)
-        {
-            original.repetitions = notice.repetitions;
-        } else {
-            output.push(notice.clone());
-        }
-        true
     }
 }
 
@@ -684,7 +662,7 @@ fn within_cooldown(previous: LogTime, current: LogTime, seconds: u64) -> bool {
 }
 
 fn cooldown_after_end(rule: RuleId) -> bool {
-    matches!(rule, RuleId::R2 | RuleId::R3 | RuleId::R5)
+    matches!(rule, RuleId::R2 | RuleId::R3)
 }
 
 fn priority(rule: RuleId) -> u8 {
