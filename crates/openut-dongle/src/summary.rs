@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Write};
 
 use openut_core::time::{LogTime, UtcOffset};
 
-use crate::decode::{DongleEvent, TrackerMessage};
+use crate::decode::{DongleEvent, TrackerMessage, tracker_text_payload};
 use crate::record::{ReadError, TrackerLabel};
 use crate::replay::{Replay, ReplayStats, ReplayStep};
 use crate::tracker::{Link, TrackerTable, Transition};
@@ -49,7 +49,16 @@ pub fn write_summary(
         },
         trackers: BTreeMap::new(),
     };
-    while let Some(step) = replay.read_step().map_err(ReadError::Io)? {
+    // Export aliases can change whether a field consists of digits.
+    let inspect_wifi_fields = !replay.header().anonymized;
+    while let Some(step) = replay
+        .read_step_with_report(|bytes, event| {
+            if inspect_wifi_fields {
+                summary.observe_wifi_fields(bytes, event);
+            }
+        })
+        .map_err(ReadError::Io)?
+    {
         summary.observe(&step);
     }
 
@@ -100,6 +109,21 @@ struct Summary {
 }
 
 impl Summary {
+    fn observe_wifi_fields(&mut self, bytes: &[u8], event: &DongleEvent) {
+        let DongleEvent::Text {
+            tracker,
+            message: TrackerMessage::WifiHostInfo,
+        } = event
+        else {
+            return;
+        };
+        if let Some(fields) = wifi_field_shapes(bytes) {
+            let tracker = self.trackers.entry(tracker.0).or_default();
+            let count = tracker.wifi_fields.entry(fields).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
+
     fn observe(&mut self, step: &ReplayStep) {
         let now = Stamp {
             wall: step
@@ -218,6 +242,7 @@ struct TrackerSummary {
     completed: Vec<(Interval, Stamp)>,
     pose_status: TrackingStats,
     slam_status: TrackingStats,
+    wifi_fields: BTreeMap<Vec<WifiFieldShape>, u64>,
 }
 
 impl TrackerSummary {
@@ -264,8 +289,56 @@ impl TrackerSummary {
             interval.write(out, recording_end, offset, "（記録終了時も受信中）")?;
         }
         self.pose_status.write(out, "姿勢", offset)?;
-        self.slam_status.write(out, "P61:6", offset)
+        self.slam_status.write(out, "P61:6", offset)?;
+        for (fields, count) in &self.wifi_fields {
+            let details: Vec<_> = fields
+                .iter()
+                .map(|field| {
+                    let kind = if field.digits_only {
+                        "数字"
+                    } else {
+                        "文字"
+                    };
+                    format!("{kind} {}", field.len)
+                })
+                .collect();
+            if details.is_empty() {
+                writeln!(out, "  WH 0 欄（{count} 件）")?;
+            } else {
+                writeln!(
+                    out,
+                    "  WH {} 欄: {}（{count} 件）",
+                    fields.len(),
+                    details.join("、")
+                )?;
+            }
+        }
+        Ok(())
     }
+}
+
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct WifiFieldShape {
+    digits_only: bool,
+    len: usize,
+}
+
+fn wifi_field_shapes(bytes: &[u8]) -> Option<Vec<WifiFieldShape>> {
+    let payload = tracker_text_payload(bytes)?;
+    let slot_len = usize::from(payload.first().is_some_and(u8::is_ascii_digit));
+    let fields = payload[slot_len..].strip_prefix(b"WH")?;
+    if fields.is_empty() {
+        return Some(Vec::new());
+    }
+    Some(
+        fields
+            .split(|byte| *byte == b',')
+            .map(|field| WifiFieldShape {
+                digits_only: !field.is_empty() && field.iter().all(u8::is_ascii_digit),
+                len: field.len(),
+            })
+            .collect(),
+    )
 }
 
 struct Interval {
@@ -334,6 +407,28 @@ impl TrackingStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text_report(text: &[u8]) -> Vec<u8> {
+        let length = u8::try_from(text.len()).expect("synthetic report fits the length field");
+        let mut report = vec![0, 0x28, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0x01, length];
+        report.extend_from_slice(text);
+        report.push(0xff);
+        report
+    }
+
+    #[test]
+    fn wifi_shape_uses_declared_text_ignores_slot_and_preserves_empty_fields() {
+        let shape = wifi_field_shapes(&text_report(b"3WHdemo,,42,-2,")).expect("synthetic WH");
+        assert_eq!(
+            shape
+                .iter()
+                .map(|field| (field.digits_only, field.len))
+                .collect::<Vec<_>>(),
+            [(false, 4), (false, 0), (true, 2), (false, 2), (false, 0)]
+        );
+        assert_eq!(wifi_field_shapes(&text_report(b"WH")), Some(Vec::new()));
+        assert_eq!(wifi_field_shapes(&text_report(b"WC1")), None);
+    }
 
     #[test]
     fn reads_signed_hour_and_minute_offsets() {
