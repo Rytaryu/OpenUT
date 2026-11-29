@@ -317,6 +317,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "openut-runtime"
+version = "0.0.0"
+dependencies = [
+ "openut-command",
+ "openut-core",
+ "openut-dongle",
+]
+
+[[package]]
 name = "openut-space"
 version = "0.0.0"
 

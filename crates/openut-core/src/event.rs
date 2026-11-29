@@ -45,6 +45,10 @@ pub enum Event {
     HostWifiObtained {
         host: Option<TrackerKey>,
     },
+    /// The host's final wait for Wi-Fi information expired after a retry.
+    HostWifiTimedOut {
+        host: TrackerKey,
+    },
     WifiRequestUnanswered {
         tracker: Option<TrackerKey>,
     },

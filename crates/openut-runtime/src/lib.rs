@@ -1,0 +1,379 @@
+//! Deterministic tracking coordination. The caller supplies time and handles the outputs.
+
+mod events;
+mod host;
+mod slot;
+mod validity;
+
+pub use events::{
+    Input, LogKind, Output, RuntimeLog, Send, SendKind, SendOutcome, SendReason, SendSeq,
+};
+pub use slot::SlotPhase;
+pub use validity::{ConnId, Current, DropReason, HostGen, Slot, Target, Validity, WifiGen};
+
+use openut_core::event::{Event, PoseStatus};
+
+use host::Host;
+use slot::SlotState;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Config {
+    pub identify_wait_ms: u64,
+    pub host_pick_ms: u64,
+    pub host_wifi_wait_ms: u64,
+    pub restart_wait_ms: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            identify_wait_ms: 2_000,
+            host_pick_ms: 1_000,
+            host_wifi_wait_ms: 3_000,
+            restart_wait_ms: 3_000,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeView {
+    pub slots: [SlotPhase; 5],
+    pub host: Option<Slot>,
+    pub host_wifi_available: bool,
+    pub waiting: bool,
+}
+
+pub struct Runtime<W = ()> {
+    config: Config,
+    now_ms: u64,
+    running: bool,
+    slots: [Option<SlotState>; 5],
+    next_connection: ConnId,
+    next_send: SendSeq,
+    host: Option<Host>,
+    host_wifi: Option<W>,
+    host_generation: HostGen,
+    wifi_generation: WifiGen,
+    pick_until_ms: Option<u64>,
+}
+
+enum Timer {
+    Identify(Slot),
+    PickHost,
+    HostWifi,
+}
+
+impl<W> Runtime<W> {
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            now_ms: 0,
+            running: false,
+            slots: std::array::from_fn(|_| None),
+            next_connection: ConnId(0),
+            next_send: SendSeq(0),
+            host: None,
+            host_wifi: None,
+            host_generation: HostGen(0),
+            wifi_generation: WifiGen(0),
+            pick_until_ms: None,
+        }
+    }
+
+    pub fn start(&mut self, at_ms: u64) -> Vec<Output> {
+        if self.running {
+            return Vec::new();
+        }
+        self.now_ms = self.now_ms.max(at_ms);
+        self.running = true;
+        vec![Output::Event(Event::ServerStarted)]
+    }
+
+    pub fn apply(&mut self, at_ms: u64, input: Input<W>) -> Vec<Output> {
+        if !self.running {
+            return Vec::new();
+        }
+        let at_ms = at_ms.max(self.now_ms);
+
+        // Shutdown and dongle removal supersede any timer that could request a send.
+        match input {
+            Input::Stopped => {
+                self.now_ms = at_ms;
+                self.running = false;
+                self.clear_connections();
+                return vec![Output::Event(Event::ServerStopped)];
+            }
+            Input::DongleRemoved => {
+                self.now_ms = at_ms;
+                self.clear_connections();
+                return vec![Output::Event(Event::DongleRemoved)];
+            }
+            _ => {}
+        }
+
+        // Keep intents from earlier deadlines in the trace. Handling the
+        // disconnect invalidates the connection before the caller can send them.
+        let mut output = self.advance_to(at_ms);
+        self.handle_input(input, at_ms, &mut output);
+        output
+    }
+
+    pub fn advance_to(&mut self, at_ms: u64) -> Vec<Output> {
+        let mut output = Vec::new();
+        if !self.running {
+            return output;
+        }
+        let at_ms = at_ms.max(self.now_ms);
+
+        // A frame at the deadline is still in time. Each timer is stamped with
+        // its deadline so the output is independent of the cadence of ticks.
+        while let Some((deadline, timer)) = self.next_timer() {
+            if deadline >= at_ms {
+                break;
+            }
+            match timer {
+                Timer::Identify(slot) => {
+                    let target = self.slots[slot.index()].as_ref().map(|state| state.target);
+                    Self::log(&mut output, deadline, target, LogKind::IdentifyTimedOut);
+                    self.identify_complete(slot, deadline, &mut output);
+                }
+                Timer::PickHost => self.finish_host_pick(deadline, &mut output),
+                Timer::HostWifi => self.host_wifi_deadline(deadline, &mut output),
+            }
+        }
+        self.now_ms = at_ms;
+        output
+    }
+
+    pub fn current(&self) -> Current {
+        Current {
+            connections: self
+                .slots
+                .each_ref()
+                .map(|slot| slot.as_ref().map(|s| s.connection)),
+            host: self.host_generation,
+            wifi: self.wifi_generation,
+        }
+    }
+
+    pub fn is_current(&self, send: &Send) -> bool {
+        send.valid.holds(send.target, &self.current())
+    }
+
+    /// Reports one outcome for the logical command after its physical reports finish.
+    /// Use the result time on the same clock as input events when forwarding output events.
+    pub fn outcome(&mut self, at_ms: u64, send: &Send, outcome: SendOutcome) -> Vec<Output> {
+        let mut output = Vec::new();
+        let at_ms = at_ms.max(self.now_ms);
+        match outcome {
+            SendOutcome::Sent if send.kind == SendKind::ShareWifi && self.is_current(send) => {
+                output.push(Output::Event(Event::WifiAssigned {
+                    tracker: send.target.slot.tracker_key(),
+                }));
+            }
+            SendOutcome::Failed if self.is_current(send) => {
+                Self::log(&mut output, at_ms, Some(send.target), LogKind::SendFailed);
+            }
+            SendOutcome::Dropped(DropReason::HostChanged) => {
+                self.revalidate_role(send, at_ms, &mut output);
+            }
+            _ => {}
+        }
+        output
+    }
+
+    /// Borrows the current private Wi-Fi information for the sender.
+    ///
+    /// First validate the queued command against `current()`.
+    pub fn host_wifi(&self) -> Option<&W> {
+        self.host_wifi.as_ref()
+    }
+
+    pub fn snapshot(&self) -> RuntimeView {
+        RuntimeView {
+            slots: self
+                .slots
+                .each_ref()
+                .map(|slot| slot.as_ref().map_or(SlotPhase::Empty, |state| state.phase)),
+            host: self.host.map(|host| host.slot),
+            host_wifi_available: self.host_wifi.is_some(),
+            waiting: self.running && self.slots.iter().all(Option::is_none),
+        }
+    }
+
+    fn next_timer(&self) -> Option<(u64, Timer)> {
+        // Identity completions at the end of a host-selection window count as
+        // candidates, including an identification timeout at that same instant.
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|state| state.phase == SlotPhase::Identifying)
+            .map(|state| (state.identify_until_ms, Timer::Identify(state.target.slot)))
+            .chain(
+                self.pick_until_ms
+                    .map(|deadline| (deadline, Timer::PickHost)),
+            )
+            .chain(self.host.and_then(|host| {
+                host.wifi
+                    .deadline()
+                    .map(|deadline| (deadline, Timer::HostWifi))
+            }))
+            .min_by_key(|(deadline, _)| *deadline)
+    }
+
+    fn handle_input(&mut self, input: Input<W>, at_ms: u64, output: &mut Vec<Output>) {
+        match input {
+            Input::DongleAdded => output.push(Output::Event(Event::DongleAdded)),
+            Input::DongleRemoved | Input::Stopped => {}
+            Input::Connected(target) => self.connect(target, at_ms, output),
+            Input::Disconnected(slot) => self.disconnect(slot, at_ms, output),
+            Input::IdentityComplete(slot) => self.identify_complete(slot, at_ms, output),
+            Input::Serial { slot, serial } => {
+                if let Some(state) = &mut self.slots[slot.index()]
+                    && state.serial.as_ref() != Some(&serial)
+                {
+                    state.serial = Some(serial);
+                    output.extend(state.serial_known().map(Output::Event));
+                }
+            }
+            Input::Firmware { slot, firmware } => {
+                if let Some(state) = &mut self.slots[slot.index()]
+                    && state.firmware.as_ref() != Some(&firmware)
+                {
+                    state.firmware = Some(firmware);
+                    output.extend(state.serial_known().map(Output::Event));
+                }
+            }
+            Input::HostClaim { slot, host } => {
+                if let Some(state) = &mut self.slots[slot.index()] {
+                    state.claims_host = host;
+                }
+            }
+            Input::MapReady { slot, ready } => {
+                if let Some(state) = &mut self.slots[slot.index()] {
+                    state.map_ready = ready;
+                    output.push(Output::Event(Event::Status {
+                        tracker: slot.tracker_key(),
+                        connected: true,
+                        host: self.host.is_some_and(|host| host.slot == slot),
+                        map_ready: ready,
+                        usb: Some(false),
+                        battery: None,
+                    }));
+                }
+            }
+            Input::HostWifi(slot, info) => self.receive_host_wifi(slot, info, at_ms, output),
+            Input::WifiRequest(slot) => self.request_host_wifi(slot, at_ms, output),
+            Input::WifiConnected { slot, connected } => {
+                self.wifi_connected(slot, connected, output);
+            }
+            Input::Pose { slot, status } => self.pose(slot, status, output),
+            Input::PowerOff(slot) => {
+                if self.slots[slot.index()].is_some() {
+                    output.push(Output::Event(Event::PowerOffNotice {
+                        tracker: slot.tracker_key(),
+                    }));
+                }
+            }
+        }
+    }
+
+    fn connect(&mut self, target: Target, at_ms: u64, output: &mut Vec<Output>) {
+        let slot = target.slot;
+        if self.slots[slot.index()]
+            .as_ref()
+            .is_some_and(|state| state.target == target)
+        {
+            return;
+        }
+        self.disconnect(slot, at_ms, output);
+        let Some(next) = self.next_connection.0.checked_add(1) else {
+            return;
+        };
+        self.next_connection = ConnId(next);
+        self.slots[slot.index()] = Some(SlotState::new(
+            target,
+            self.next_connection,
+            at_ms.saturating_add(self.config.identify_wait_ms),
+        ));
+        output.push(Output::Event(Event::TrackerAdded {
+            tracker: slot.tracker_key(),
+            usb: false,
+        }));
+    }
+
+    fn disconnect(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
+        if self.slots[slot.index()].take().is_none() {
+            return;
+        }
+        output.push(Output::Event(Event::TrackerRemoved {
+            tracker: slot.tracker_key(),
+            usb: false,
+        }));
+        if self.host.is_some_and(|host| host.slot == slot) {
+            self.clear_host();
+            self.replace_host(at_ms, output);
+        } else if !self
+            .slots
+            .iter()
+            .flatten()
+            .any(|s| s.phase == SlotPhase::ChoosingHost)
+        {
+            self.pick_until_ms = None;
+        }
+    }
+
+    fn clear_connections(&mut self) {
+        self.slots.fill_with(|| None);
+        self.clear_host();
+        self.pick_until_ms = None;
+    }
+
+    fn wifi_connected(&mut self, slot: Slot, connected: bool, output: &mut Vec<Output>) {
+        let Some(state) = &mut self.slots[slot.index()] else {
+            return;
+        };
+        if connected {
+            state.wifi_requested = false;
+            if matches!(
+                state.phase,
+                SlotPhase::StartingClient | SlotPhase::WaitingForWifi
+            ) {
+                state.phase = SlotPhase::WaitingForMap;
+            }
+        }
+        output.push(Output::Event(Event::ClientLink {
+            tracker: slot.tracker_key(),
+            connected,
+        }));
+    }
+
+    fn pose(&mut self, slot: Slot, status: PoseStatus, output: &mut Vec<Output>) {
+        let Some(state) = &mut self.slots[slot.index()] else {
+            return;
+        };
+        if status == PoseStatus::Ok
+            && matches!(state.phase, SlotPhase::Host | SlotPhase::WaitingForMap)
+        {
+            state.phase = SlotPhase::Tracking;
+        }
+        output.push(Output::Event(Event::Pose {
+            tracker: slot.tracker_key(),
+            status,
+        }));
+    }
+
+    fn log(output: &mut Vec<Output>, at_ms: u64, target: Option<Target>, kind: LogKind) {
+        output.push(Output::Log(RuntimeLog {
+            at_ms,
+            target,
+            kind,
+        }));
+    }
+}
+
+impl Slot {
+    fn tracker_key(self) -> openut_core::tracker::TrackerKey {
+        openut_core::tracker::TrackerKey(u16::from(self.number()))
+    }
+}
