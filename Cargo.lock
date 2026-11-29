@@ -253,6 +253,7 @@ dependencies = [
  "fontdue",
  "openut-anonymize",
  "openut-bridge",
+ "openut-command",
  "openut-core",
  "openut-dongle",
  "openut-hublog",
@@ -274,6 +275,10 @@ dependencies = [
 
 [[package]]
 name = "openut-bridge"
+version = "0.0.0"
+
+[[package]]
+name = "openut-command"
 version = "0.0.0"
 
 [[package]]

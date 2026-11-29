@@ -29,9 +29,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+unverified-commands = ["openut-command/unverified-commands"]
+
 [dependencies]
 openut-anonymize = { path = "crates/openut-anonymize" }
 openut-bridge = { path = "crates/openut-bridge" }
+openut-command = { path = "crates/openut-command" }
 openut-core = { path = "crates/openut-core", features = ["serde"] }
 openut-dongle = { path = "crates/openut-dongle" }
 openut-hublog = { path = "crates/openut-hublog" }
