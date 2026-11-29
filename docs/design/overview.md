@@ -41,6 +41,7 @@ OpenUT は、VIVE Hub の代わりに、VIVE Ultimate Tracker を SteamVR（Wind
 | ログの匿名化（L-1） | 作る | 使う | 使う | 使う | 使う | 使う | `openut-anonymize`（実装計画の 1 章） |
 | 通知（SteamVR の中、デスクトップ）、トレイ、状態の窓 | | 作る | | 使う | 使う | 使う | `openut`（アプリ） |
 | トラッカー内のログの収集（L-3） | | 後続の依頼で設計 | | | | | 未定 |
+| 束（トラッカー内のログ）の読み取り、喪失の種類分け、夜ごとの数字（#122。`loss-kinds.md`） | | 作る（機器に送らない。取り出した束を読むだけ） | | 使う（R-6・R-7 の条件の材料） | | | `openut-bundle`、`openut`（`openut bundle`） |
 | ドングル層（HID。読むだけ） | | | 作る | 使う・送信を足す | 使う | 使う | 未定（Issue #6 の設計） |
 | 記録（姿勢と状態を時刻つきで保存。DG-4） | | | 作る | 使う（再生テストの入力） | | | 未定（Issue #6） |
 | 調停役（ホストの選択、Wi-Fi 情報の保持と配布、地図同期の監視、立て直し） | | | | 作る | 使う | 使う | 未定 |
@@ -75,7 +76,7 @@ Cargo のワークスペースにする。レポジトリの直下の `Cargo.tom
 | `openut-anonymize` | `crates/openut-anonymize/` | ログの匿名化（L-1。Issue #8） | 持たない |
 
 - 判定ロジック（ログの読み取り、状態の遷移、検出の規則）は、入出力から分ける（AGENTS.md）。そのため、判定を持つクレートは、ファイル・時計・OS の API を使わない。時刻は引数で受け取る。
-- 通し版で足すクレート（`openut-dongle`、`openut-bridge`、`openut-driver`、`openut-space`、`openut-command`、`openut-runtime`）は、`walkthrough.md` の 1.7。`openut-driver` だけは、SteamVR に読み込ませる DLL（`cdylib`）で、`unsafe` を口の層のモジュールに閉じる（`walkthrough.md` の 1.3.3）。
+- 通し版で足すクレート（`openut-dongle`、`openut-bridge`、`openut-driver`、`openut-space`、`openut-command`、`openut-runtime`）は、`walkthrough.md` の 1.7。束を読む判定のクレート `openut-bundle`（入出力を持たない）は、`loss-kinds.md` と実装計画の LK（#122）。`openut-driver` だけは、SteamVR に読み込ませる DLL（`cdylib`）で、`unsafe` を口の層のモジュールに閉じる（`walkthrough.md` の 1.3.3）。
 
 ## 5. 全段階の決まり
 
