@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUT ダッシュボードのキャリブレーション</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="glyph.js"></script>
+<script src="wrap.js"></script>
+<script src="icons.js"></script>
+<script src="calib.js"></script>
+<style>
+  /* Values: docs/design/ui/calib.md. The calibration page on the SteamVR dashboard, laid out in texture pixels
+     (1280 x 720). zoom 0.5 = one texture pixel per device pixel in a deviceScaleFactor 2 screenshot.
+     ?s=<scene> one state (the keys of `scenes` below); no ?s shows them all.
+     ?s=flow     the storyboard (calib.md 4.1): eight frames of a run, each with what set it off.
+     ?s=play&t=  the frame of the scripted run at t seconds, with the hand's timeline under it (calib.md 4.2; the GIF).
+     ?s=view     the page as seen inside the headset (calib.md 1.5), framed like vr.html's vr-view. */
+  body { padding: 24px; background: #5E6672; }
+  #shot { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 16px; padding: 16px; background: #3A4048; }
+  .dash { zoom: 0.5; width: 1280px; height: 720px; position: relative; background: var(--bg); padding: 56px 64px;
+          font-family: var(--font); overflow: hidden; }
+  .top { display: grid; grid-template-columns: 44px 1fr; column-gap: 20px; }
+  .top .mk { margin-top: 6px; }
+  .h { margin: 0; font-size: 44px; line-height: 56px; font-weight: 700; color: var(--ink); }
+  .a { margin: 12px 0 0; font-size: 30px; line-height: 42px; color: var(--ink-2); }
+  /* The middle panel (calib.md 1.2). Everything in it sits at fixed places, so a changing number never moves the
+     eight or the bar. */
+  .mid { position: absolute; left: 64px; top: 288px; width: 1152px; height: 232px; border-radius: 16px; background: var(--panel); }
+  .mid svg { position: absolute; top: 32px; left: 108px; }
+  .mid svg.centre { left: 376px; }
+  .prog { position: absolute; left: 604px; top: 66px; width: 440px; }
+  .prog .row { display: flex; align-items: baseline; justify-content: space-between; height: 68px; }
+  .prog .pct { font-size: 56px; line-height: 68px; font-weight: 700; color: var(--ink); }
+  .prog .left { font-size: 30px; line-height: 42px; color: var(--ink-2); }
+  .bar { margin-top: 16px; height: 16px; border-radius: 8px; background: var(--line); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 8px; background: var(--wait); }
+  .btn { position: absolute; left: 64px; bottom: 56px; height: 80px; padding: 0 40px; border-radius: 12px; display: flex;
+         align-items: center; font-size: 32px; font-weight: 700; color: var(--ink); box-shadow: inset 0 0 0 2px var(--idle); white-space: nowrap; }
+  .btn.fill { background: var(--ink); color: var(--on-ink); box-shadow: none; }
+  /* Laser on a button: the outlined button gets panel_2 and an ink outline; the filled one keeps its ink fill and
+     gets a 4 px ring outside. (:not(.fill) keeps the outlined rule off the filled button.) */
+  .btn.hover:not(.fill) { box-shadow: inset 0 0 0 2px var(--ink); background: var(--panel-2); }
+  .btn.fill.hover { box-shadow: 0 0 0 4px rgba(236, 239, 244, 0.35); }
+  .cap { font-size: 12px; color: #E6E9EE; margin: 0 0 6px 2px; }
+  .thumb { width: 64px; height: 64px; border-radius: 8px; background: #2A2F38; display: grid; place-items: center; }
+
+  /* Storyboard (?s=flow) and the GIF frame (?s=play): a light sheet, so the captions read as notes about the page and
+     not as part of it. */
+  #shot.sheet { background: #E8EBEF; padding: 28px 32px 32px; gap: 28px 32px; color: #1B2230; }
+  .cell { display: grid; gap: 10px; width: 640px; }
+  .cell .note { display: grid; grid-template-columns: 30px 1fr; column-gap: 10px; align-items: start; }
+  .cell .no { width: 30px; height: 30px; border-radius: 15px; background: #1B2230; color: #F4F6F9; font: 700 15px/30px var(--font);
+              text-align: center; }
+  .cell .no.fail { background: #B23A2E; }
+  .cell .why { margin: 0; font: 700 15px/22px var(--font); }
+  .cell .then { margin: 2px 0 0; font: 400 14px/21px var(--font); color: #444E5E; }
+  .cell .dash { box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08); }
+  /* The hand's timeline under the GIF frame (calib.md 4.2). */
+  .lane { position: relative; width: 640px; height: 74px; }
+  .lane .lbl { position: absolute; top: 0; font: 400 12px/16px var(--font); color: #444E5E; white-space: nowrap; transform: translateX(-50%); }
+  .lane .lbl.on { color: #1B2230; font-weight: 700; }
+  .lane .seg { position: absolute; top: 22px; height: 14px; }
+  .lane .seg.idle { background: #C9CFD8; }
+  .lane .seg.hold { background: #A7B0BE; }
+  .lane .seg.count { background: #2F7FD8; }
+  .lane .seg.same { background: repeating-linear-gradient(135deg, #A7B0BE 0 4px, #DCE1E8 4px 8px); }
+  .lane .seg.save { background: #2F7FD8; opacity: .55; }
+  .lane .seg.done { background: #2E9A68; }
+  .lane .head { position: absolute; top: 16px; width: 2px; height: 26px; background: #1B2230; transform: translateX(-1px); }
+  .lane .key { position: absolute; left: 0; right: 0; top: 50px; display: flex; gap: 20px; font: 400 12px/16px var(--font); color: #444E5E; }
+  .lane .key i { display: inline-block; width: 22px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+
+  /* Inside the headset (calib.md 1.5). The frame is 100 degrees across, as vr.html's vr-view: focal length
+     600 / tan 50° = 503.5 px. Assumed placement (SteamVR decides it): the 1.15 m page 1.5 m away, its centre 5° below
+     the line of sight, so it is 386 px wide (zoom 386 / 1280) and its centre 44 px below the middle of the frame. */
+  #shot.in-hmd { padding: 16px; background: #E3E7EC; }
+  .hmd { position: relative; width: 1200px; height: 675px; overflow: hidden; border-radius: 6px;
+         background: linear-gradient(to bottom, #3B3F47 0%, #565A60 52%, #2C2A28 52%, #46403A 100%); }
+  .hmd::before { content: ""; position: absolute; inset: 52% 0 0; background:
+      repeating-linear-gradient(90deg, rgba(255,255,255,.05) 0 2px, transparent 2px 120px); }
+  .hmd::after { content: ""; position: absolute; left: 150px; top: 96px; width: 300px; height: 210px;
+      background: #D9C99A; opacity: .5; border-radius: 4px; box-shadow: 600px 40px 0 -30px #8FA4B8; }
+  .hmd .board { position: absolute; left: 50%; top: calc(50% + 44px); transform: translate(-50%, -50%); z-index: 1;
+                display: grid; justify-items: center; gap: 13px; }
+  .hmd .board .dash { zoom: 0.3016; box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5); }
+  /* The dashboard's row of overlays under the page (a generic row; SteamVR draws it). OpenUT's tab is the
+     thumbnail of 1.4, selected. */
+  .hmd .dock { display: flex; gap: 8px; padding: 6px; border-radius: 12px; background: rgba(16, 19, 26, 0.8); }
+  .hmd .dock i { width: 30px; height: 30px; border-radius: 8px; background: rgba(236, 239, 244, 0.1); display: grid; place-items: center; }
+  .hmd .dock i.on { background: rgba(236, 239, 244, 0.24); box-shadow: inset 0 0 0 1.5px rgba(236, 239, 244, 0.75); }
+  .hmd > svg.laser { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="shot" data-shot></div>
+<script>
+(() => {
+  const I = window.OpenUTIcons, K = window.OpenUTCalib, C = K.words, M = window.OpenUTWrap;
+  const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
+  const esc = (s) => s.replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
+  const wrapH = (s, font, w) => M.wrap(s, font, w).map(esc).join("<br>");
+  const TW = 1280 - 64 - 64 - 44 - 20;
+
+  // The eight (calib.md 1.3): 400 x 168, line 6. guide: before the start and after a failure, the shape to follow,
+  // drawn in ink_2 with the dot standing still. counting: the dot and its trail in wait. paused: a ring, no trail.
+  const EW = 400, EH = 168, LINE = 6, TRAIL = 0.12, GUIDE_AT = 0.16;
+  function eight(kind, p) {
+    if (kind === "guide") return K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL });
+    const f = K.dotAt(p);
+    if (kind === "counting") return K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--wait)", f, trail: Math.min(TRAIL, f || TRAIL) });
+    return K.eight(EW, EH, LINE, { track: "var(--idle)", f, hollow: true, ring: "var(--ink-2)", hole: "var(--panel)" });
+  }
+
+  // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..100),
+  // left (whole seconds), counting and hint; the save after the fit is its own status (Saving).
+  // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
+  function content(v) {
+    const S = v.status;
+    if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold, mid: "guide", btn: [C.start, true] };
+    if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold, mid: "guide", btn: [C.start, true] };
+    if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
+    if (S === "Completed") return { mark: "ok", h: C.completed.headline, a: C.completed.action, btn: [C.again, false] };
+    if (S === "Collecting") return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.hint || "move"],
+      mid: v.counting ? "counting" : "paused", prog: v, btn: [C.stop, false] };
+    // Saving: 100%, no eight, no seconds and no button (the save cannot be stopped).
+    if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null }, btn: null };
+    if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
+    const motion = !["SpaceChanged", "SpaceUnavailable"].includes(v.reason);
+    return { mark: "fault", h: C.failed, a: C.reason[v.reason], mid: motion ? "guide" : null, btn: [C.start, true] };
+  }
+
+  function dash(v) {
+    const c = content(v);
+    let mid = "";
+    if (c.mid || c.prog) {
+      const e = c.mid === "guide" ? eight("guide").replace("<svg ", '<svg class="centre" ') : c.mid ? eight(c.mid, c.prog.progress) : "";
+      const p = c.prog ? `<div class="prog"><div class="row"><span class="pct">${C.pct(c.prog.progress)}</span>` +
+        (c.prog.left == null ? "" : `<span class="left">${C.left(c.prog.left)}</span>`) + `</div>` +
+        `<div class="bar"><i style="width:${c.prog.progress}%"></i></div></div>` : "";
+      mid = `<div class="mid">${e}${p}</div>`;
+    }
+    return `<div class="dash"><div class="top"><span class="mk">${I.state(c.mark, 44, `var(--${c.mark})`)}</span><div>` +
+      `<p class="h">${wrapH(c.h, `700 44px ${fam}`, TW)}</p><p class="a">${wrapH(c.a, `400 30px ${fam}`, TW)}</p></div></div>` +
+      mid + (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") + `</div>`;
+  }
+
+  const scenes = {
+    needed: { status: "Needed", hover: true },
+    start: { status: "Collecting", progress: 0, left: 20, counting: false, hint: null },
+    count: { status: "Collecting", progress: 35, left: 15, counting: true, hint: null },
+    same: { status: "Collecting", progress: 40, left: 13, counting: false, hint: "SameAxis" },
+    apart: { status: "Collecting", progress: 62, left: 9, counting: false, hint: "Apart" },
+    saving: { status: "Saving" },
+    done: { status: "Completed" },
+    calibrated: { status: "Calibrated" },
+    recal: { status: "NeedsRecalibration" },
+    timeout: { status: "Failed", reason: "TimedOut" },
+    grip: { status: "Failed", reason: "GripSlipped" },
+    save: { status: "Failed", reason: "SaveFailed", has: true },
+  };
+
+  // The storyboard (calib.md 4.1): [view, what set it off, what changed]. Frames 2 to 7 are times of the scripted
+  // run (calib.js), so the storyboard and the GIF agree; frame 8 is a run that did not reach 100% in 20 s.
+  const at = (t) => K.viewAt(t);
+  const flow = [
+    [scenes.needed, "ダッシュボードでOpenUTを開く", "8の字は、どう動かすかの見本"],
+    [at(1.5), "「キャリブレーションを始める」を押す", "0%、残り20秒。点は輪になって止まっている（まだ数えていない）"],
+    [at(5.0), "重ねて持って、8の字を描く", "数に入る動きのあいだだけ、点が8の字を進み、%と棒が増える"],
+    [at(8.2), "同じ向きにだけ回す（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
+    [at(12.0), "別の向きにも回す", "点がまた進む。1行は元に戻る"],
+    [at(15.0), "100%になる", "保存中。8の字、残りの秒数、ボタンが消える"],
+    [at(16.0), "保存が終わる", "完了"],
+    [scenes.timeout, "失敗の例: 100%になる前に20秒たつ", "できませんでした。8の字の見本に戻り、始めるボタンが出る"],
+  ];
+
+  const key = new URLSearchParams(location.search).get("s");
+  const shot = document.getElementById("shot");
+
+  // The controller's laser on the start button (dash-a's hover): the page is used with the controller, not with the
+  // mouse. The controller is a generic wand, drawn pointing at the button.
+  function laser(hmd) {
+    const f = hmd.getBoundingClientRect(), b = hmd.querySelector(".btn").getBoundingClientRect();
+    const hx = b.right - f.left - b.width * 0.04, hy = b.top - f.top + b.height * 0.5;
+    const cx = 250, cy = 640, a = Math.atan2(hy - cy, hx - cx), deg = (a * 180) / Math.PI;
+    const tx = cx + Math.cos(a) * 64, ty = cy + Math.sin(a) * 64;
+    hmd.querySelector("svg.laser").innerHTML =
+      `<line x1="${tx}" y1="${ty}" x2="${hx}" y2="${hy}" stroke="#ECEFF4" stroke-opacity=".8" stroke-width="2"/>` +
+      `<circle cx="${hx}" cy="${hy}" r="5" fill="#ECEFF4" fill-opacity=".3"/><circle cx="${hx}" cy="${hy}" r="2.5" fill="#ECEFF4"/>` +
+      `<g transform="translate(${cx} ${cy}) rotate(${deg})">` +
+      `<rect x="-120" y="-17" width="150" height="34" rx="17" fill="#2A2F38" stroke="#4A5260" stroke-width="2"/>` +
+      `<rect x="18" y="-22" width="46" height="44" rx="16" fill="#343B47" stroke="#4A5260" stroke-width="2"/></g>`;
+  }
+
+  // The hand's timeline under the GIF frame: what the hand does in each phase of the scripted run, and where t is.
+  function lane(t) {
+    const end = K.run[K.run.length - 1][0], x = (s) => 8 + (s / end) * 624;
+    let from = 0, html = "";
+    for (const [until, label, kind] of K.run) {
+      const on = t >= from && t < until;
+      html += `<span class="seg ${kind}" style="left:${x(from)}px;width:${x(until) - x(from)}px"></span>` +
+        `<span class="lbl${on ? " on" : ""}" style="left:${(x(from) + x(until)) / 2}px">${label}</span>`;
+      from = until;
+    }
+    return `<div class="lane">${html}<span class="head" style="left:${x(Math.min(t, end))}px"></span>` +
+      `<div class="key"><span><i style="background:#2F7FD8"></i>数に入る動き</span>` +
+      `<span><i style="background:repeating-linear-gradient(135deg,#A7B0BE 0 4px,#DCE1E8 4px 8px)"></i>数に入らない動き</span>` +
+      `<span style="margin-left:auto">${t.toFixed(1)}秒</span></div></div>`;
+  }
+
+  if (key === "view") {
+    shot.className = "in-hmd";
+    shot.style.gridTemplateColumns = "auto";
+    const tabs = [0, 1, 2, 3, 4].map((i) => i === 3
+      ? `<i class="on"><canvas data-glyph="ok" data-size="44" data-dpr="2" data-color="--ink"></canvas></i>` : `<i></i>`).join("");
+    shot.innerHTML = `<div class="hmd"><div class="board">${dash(scenes.needed)}` +
+      `<div class="dock">${tabs}</div></div><svg class="laser" viewBox="0 0 1200 675" width="1200" height="675"></svg></div>`;
+    requestAnimationFrame(() => laser(shot.querySelector(".hmd")));
+  } else if (key === "thumb") {
+    shot.style.gridTemplateColumns = "auto";
+    shot.innerHTML = `<div class="thumb"><canvas data-glyph="ok" data-size="128" data-dpr="4" data-color="--ink"></canvas></div>`;
+  } else if (key === "flow") {
+    shot.className = "sheet";
+    shot.innerHTML = flow.map(([v, why, then], i) =>
+      `<div class="cell"><div class="note"><span class="no${i === 7 ? " fail" : ""}">${i + 1}</span>` +
+      `<div><p class="why">${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v)}</div>`).join("");
+  } else if (key === "play") {
+    const t = Number(new URLSearchParams(location.search).get("t") || 0);
+    shot.className = "sheet";
+    shot.style.gridTemplateColumns = "auto";
+    shot.style.gap = "14px";
+    shot.innerHTML = `<div class="cell">${dash(at(t))}${lane(t)}</div>`;
+  } else if (key) {
+    shot.style.gridTemplateColumns = "auto";
+    shot.innerHTML = dash(scenes[key]);
+  } else {
+    shot.innerHTML = Object.entries(scenes).map(([k, v]) => `<div><p class="cap">${k}</p>${dash(v)}</div>`).join("");
+  }
+})();
+</script>
+</body>
+</html>

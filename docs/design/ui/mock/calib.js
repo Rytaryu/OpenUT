@@ -1,0 +1,126 @@
+// The calibration page on the SteamVR dashboard (calib.md): its words, the figure eight with the moving dot, and a
+// scripted run (the timeline the storyboard and the GIF are drawn from). Loaded by dashboard.html and calib-check.js.
+// Kept apart from text.js and icons.js so this PR does not touch the files of PR #116.
+(() => {
+  // Words (calib.md 2). Headline: the state. Line: what to do now. "|" marks where a line may break (m1.md 1.3).
+  const words = {
+    tab: "OpenUT",
+    hold: "トラッカー1台と|コントローラーを、|片手で|重ねて|持ってください",
+    start: "キャリブレーションを始める",
+    again: "やり直す",
+    stop: "やめる",
+    left: (s) => `残り${s}秒`,
+    pct: (p) => `${p}%`,
+    needed: "キャリブレーションが|必要です",
+    recal: "キャリブレーションの|やり直しが|必要です",
+    calibrated: { headline: "キャリブレーション済みです", action: "位置が|ずれたら、|やり直してください" },
+    collecting: {
+      headline: "キャリブレーション中です",
+      // While the motion counts, and while it has not counted for less than 1.5 s or for no known reason (calib.md 2.2).
+      move: "ゆっくり|8の字を|描きながら、|手首を|回してください",
+      // After 1.5 s without counting, when the reason is known (the hint of calib.md 3.1).
+      SameAxis: "別の|向きにも、|手首を|回してください",
+      Apart: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
+    },
+    // The fit has succeeded and the result is being saved: nothing to move, no button.
+    saving: "そのまま|待ってください",
+    completed: { headline: "キャリブレーションが|完了しました", action: "ダッシュボードを|閉じて、|トラッカーの|位置を|確かめてください" },
+    failed: "キャリブレーション|できませんでした",
+    reason: {
+      MoreRotation: "手首を|もっと|いろいろな|向きに|回してください",
+      TimedOut: "手首を|もっと|いろいろな|向きに|回してください",
+      Uncorrelated: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
+      ScaleOutOfRange: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
+      GripSlipped: "トラッカーと|コントローラーが|ずれないように|持ってください",
+      AxisMismatch: "もう一度|やり直してください",
+      SpaceChanged: "プレイエリアを|変えずに、|もう一度|やり直してください",
+      SpaceUnavailable: "SteamVRを|起動し直してください",
+    },
+    saveFailed: "結果を|保存できませんでした",
+    saveAction: (prev) => (prev ? "前の|キャリブレーションを|使っています。\n" : "") + "OpenUTを|起動し直してください",
+  };
+
+  // Figure eight (calib.md 1.3). The lemniscate x = a cos t / (1 + sin^2 t), y = a sin t cos t / (1 + sin^2 t),
+  // a = w / 2 - 2.5 x line (room for the dot), centred in a w x h box. Positions along it are fractions of its length
+  // (not of t), measured from the crossing, heading up and to the left (t = pi / 2 upwards), so the dot moves at an
+  // even speed. 480 straight pieces; the app may use any count that looks smooth at 400 px.
+  const N = 480;
+  function curve(w, h, line) {
+    const a = w / 2 - line * 2.5, cx = w / 2, cy = h / 2, pts = [], len = [0];
+    for (let i = 0; i <= N; i++) {
+      const t = Math.PI / 2 + (2 * Math.PI * i) / N, d = 1 + Math.sin(t) ** 2;
+      pts.push([cx + (a * Math.cos(t)) / d, cy + (a * Math.sin(t) * Math.cos(t)) / d]);
+      if (i) len.push(len[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    }
+    const total = len[N];
+    // The point at fraction f (0..1) of the length.
+    const at = (f) => {
+      const L = (((f % 1) + 1) % 1) * total;
+      let i = 1;
+      while (i < N && len[i] < L) i++;
+      const k = (L - len[i - 1]) / (len[i] - len[i - 1] || 1);
+      return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k];
+    };
+    // Points from fraction f0 to f1 (f1 may pass 1: the stretch wraps through the crossing).
+    const span = (f0, f1) => {
+      const out = [], n = Math.max(2, Math.ceil(((f1 - f0) * N) / 1));
+      for (let i = 0; i <= n; i++) out.push(at(f0 + ((f1 - f0) * i) / n));
+      return out;
+    };
+    return { pts, at, span, total };
+  }
+  const d = (pts) => "M" + pts.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join("L");
+
+  // o: { track, mark, f (where the dot is), trail (length of the coloured stretch behind the dot, as a fraction),
+  //      hollow (the dot as a ring: the motion is not counting), ring (the ring's colour), hole (the ring's inside) }.
+  function eight(w, h, line, o) {
+    const c = curve(w, h, line), [x, y] = c.at(o.f), r = line * 2.5;
+    const trail = o.trail ? `<path d="${d(c.span(o.f - o.trail, o.f))}" fill="none" stroke="${o.mark}" stroke-width="${line}" stroke-linecap="round" stroke-linejoin="round"/>` : "";
+    const dot = o.hollow
+      ? `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(r - line * 0.4).toFixed(1)}" fill="${o.hole}" stroke="${o.ring}" stroke-width="${(line * 0.8).toFixed(1)}"/>`
+      : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${o.mark}"/>`;
+    return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">` +
+      `<path d="${d(c.pts)}" fill="none" stroke="${o.track}" stroke-width="${line}" stroke-linejoin="round"/>${trail}${dot}</svg>`;
+  }
+
+  // One loop of the eight is a quarter of the progress (calib.md 1.3): the dot goes round 4 times from 0% to 100%.
+  const LOOPS = 4;
+  const dotAt = (p) => (p / 100) * LOOPS;
+
+  // A scripted run (calib.md 4): what the hand does, second by second, and the view the flow would hand to the
+  // dashboard. Progress grows 10% a second while the motion counts (VIVE Hub reaches 100% in about 10 s; #123).
+  // Each phase: [until (s), what the hand does, kind]. kind: idle (before the start), hold, count, same (only one
+  // axis), save, done.
+  const run = [
+    [1.2, "押す前", "idle"],
+    [2.2, "持つ", "hold"],
+    [6.2, "8の字を描く", "count"],
+    [8.7, "同じ向きだけ", "same"],
+    [14.7, "別の向きも回す", "count"],
+    [15.5, "保存", "save"],
+    [18.0, "完了", "done"],
+  ];
+  const START = 1.2, RATE = 10, HINT_AFTER = 1.5, COUNT_HOLD = 0.5;
+  // The view at time t (s): { status, progress, left, counting, hint, hover }. counting stays true for 0.5 s after the
+  // last gain, and the hint comes 1.5 s after it (calib.md 3.1), as the flow would hand them over.
+  function viewAt(t) {
+    if (t < START) return { status: "Needed", hover: true };
+    let p = 0, from = 0, kind = null, lastGain = null;
+    for (const [until, , k] of run) {
+      const to = Math.min(until, t);
+      if (k === "count" && to > from) { p += (to - from) * RATE; lastGain = to; }
+      if (t < until) { kind = k; break; }
+      from = until;
+    }
+    if (kind === "save") return { status: "Saving", progress: 100 };
+    if (kind === "done" || kind === null) return { status: "Completed" };
+    const counting = kind === "count" || (lastGain !== null && t - lastGain <= COUNT_HOLD);
+    const hint = !counting && lastGain !== null && t - lastGain >= HINT_AFTER && kind === "same" ? "SameAxis" : null;
+    return {
+      status: "Collecting", progress: Math.min(100, Math.floor(p + 1e-6)),
+      left: Math.max(0, Math.ceil(20 - (t - START) - 1e-6)), counting, hint,
+    };
+  }
+
+  window.OpenUTCalib = { words, eight, curve, dotAt, LOOPS, run, viewAt, START };
+})();
