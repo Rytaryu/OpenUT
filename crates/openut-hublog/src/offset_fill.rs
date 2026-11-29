@@ -1,4 +1,4 @@
-//! Shared time basis for parsed server and driver records (watcher design §4.3).
+//! Shared time basis and stream order for parsed log records (watcher design §4.3 and §4.6).
 
 use std::collections::VecDeque;
 
@@ -22,6 +22,8 @@ pub struct FilledEntry<'a> {
     pub entry: Entry<'a>,
     /// Whether the offset was unreadable or had to be discarded.
     pub bad_offset: bool,
+    /// Latest normalized timestamp read so far in this stream, including this entry.
+    pub order_at: LogTime,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -34,6 +36,7 @@ enum Basis {
 struct Stream {
     previous_offset: Option<UtcOffset>,
     bad_offset: usize,
+    order_at: Option<LogTime>,
 }
 
 /// Interprets both streams against the basis from the first server entry.
@@ -136,10 +139,15 @@ impl Stream {
         entry.at = LogTime(entry.at.0.saturating_add(adjustment));
         entry.offset = offset;
         self.bad_offset += usize::from(bad_offset);
+        let order_at = self
+            .order_at
+            .map_or(entry.at, |previous| previous.max(entry.at));
+        self.order_at = Some(order_at);
         FilledEntry {
             file,
             entry,
             bad_offset,
+            order_at,
         }
     }
 }
@@ -298,6 +306,30 @@ mod tests {
         });
         assert_eq!(rebuilt.bad_offset(Driver), 1);
         assert_eq!(rebuilt.bad_offset(Server), 0);
+    }
+
+    #[test]
+    fn orders_normalized_times_independently_for_each_stream() {
+        let mut fill = OffsetFill::new();
+        for (file, second, offset, expected_order) in [
+            (Server, 40, "+9", "05:00:40"),
+            (Driver, 47, "+9", "05:00:47"),
+            (Driver, 49, "+10", "05:00:47"),
+            (Server, 46, "+9", "05:00:46"),
+            (Driver, 47, "+9", "05:00:47"),
+            (Driver, 48, "+9", "05:00:48"),
+        ] {
+            let line = record(second, offset, "line");
+            let entry = parse_entry(&line);
+            let content_at = entry.at;
+            fill.push(file, entry, |filled| {
+                assert_eq!(filled.entry.at, content_at);
+                assert_eq!(
+                    filled.order_at.to_string(),
+                    format!("2026-11-27 {expected_order}.000")
+                );
+            });
+        }
     }
 
     #[test]

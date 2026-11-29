@@ -344,20 +344,21 @@ impl State {
             Event::Pose { tracker, status } => {
                 let motion = match status {
                     PoseStatus::Ok => Motion::Tracked,
-                    PoseStatus::Lost | PoseStatus::RecentlyLost => Motion::Lost { pose: true },
+                    PoseStatus::Lost | PoseStatus::RecentlyLost => Motion::Lost,
                     PoseStatus::Other(_) => Motion::Tally(StateTally::OtherPose),
                 };
                 self.motion(tracker, motion, at, update)
             }
-            Event::Oet { tracker, kind } => {
-                let motion = match kind {
-                    OetKind::RelocBack => Motion::Tracked,
-                    OetKind::LostTracking => Motion::Lost { pose: false },
-                    OetKind::Overspeed => Motion::Tally(StateTally::Overspeed),
-                };
-                self.motion(tracker, motion, at, update)
+            Event::Oet {
+                tracker,
+                kind: OetKind::Overspeed,
+            } => self.motion(tracker, Motion::Tally(StateTally::Overspeed), at, update),
+            // These tracking notices carry the host index. Pose reports drive tracker state.
+            Event::Oet {
+                kind: OetKind::LostTracking | OetKind::RelocBack,
+                ..
             }
-            Event::DongleAdded
+            | Event::DongleAdded
             | Event::DongleReport { .. }
             | Event::HostWifiObtained { .. }
             | Event::PowerOffNotice { .. }
@@ -570,7 +571,7 @@ impl State {
     ) -> bool {
         let inferred_phase = match motion {
             Motion::Tracked => Phase::Tracking,
-            Motion::Lost { .. } => Phase::Relocalizing,
+            Motion::Lost => Phase::Relocalizing,
             Motion::Tally(_) => Phase::Connected,
         };
         self.infer_if_missing(key, inferred_phase, at, update);
@@ -583,7 +584,7 @@ impl State {
         let early = matches!(view.phase, Phase::Connected | Phase::WaitingWifi);
         match motion {
             Motion::Tracked => view.set_phase(Phase::Tracking, at),
-            Motion::Lost { .. }
+            Motion::Lost
                 if matches!(
                     view.phase,
                     Phase::Tracking | Phase::MapSyncing | Phase::Relocalizing
@@ -591,8 +592,8 @@ impl State {
             {
                 view.set_phase(Phase::Relocalizing, at)
             }
-            Motion::Lost { pose: true } if early => {}
-            Motion::Lost { .. } => return true,
+            Motion::Lost if early => {}
+            Motion::Lost => return true,
             Motion::Tally(StateTally::OtherPose) if early => {}
             Motion::Tally(tally) => update.tally = Some(tally),
         }
@@ -610,6 +611,6 @@ struct StatusReport {
 #[derive(Clone, Copy)]
 enum Motion {
     Tracked,
-    Lost { pose: bool },
+    Lost,
     Tally(StateTally),
 }

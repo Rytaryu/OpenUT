@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::event::{Event, Timed};
+use crate::event::{Event, OetKind, Timed};
 use crate::state::{ConnId, Phase, Role, State, TrackerView};
 use crate::time::LogTime;
 use crate::tracker::TrackerKey;
@@ -70,7 +70,10 @@ impl Tracking {
             }
             Event::Status { tracker, .. }
             | Event::Pose { tracker, .. }
-            | Event::Oet { tracker, .. } => {
+            | Event::Oet {
+                tracker,
+                kind: OetKind::Overspeed,
+            } => {
                 let Some(view) = state
                     .tracker(tracker)
                     .filter(|view| view.phase == Phase::Relocalizing && view.since == ev.at)
@@ -348,6 +351,14 @@ mod tests {
             apply(&mut engine, 3_000, host_assigned(1));
             apply(&mut engine, 3_500, host_assigned(1));
             apply(&mut engine, 4_000, serial_known(1));
+            apply(
+                &mut engine,
+                4_500,
+                Event::Oet {
+                    tracker: TrackerKey(1),
+                    kind: OetKind::RelocBack,
+                },
+            );
             engine.advance_to(LogTime(5_000));
             assert!(detections(&mut engine).is_empty());
 
@@ -432,6 +443,14 @@ mod tests {
             apply(&mut engine, 1_000, pose(1, PoseStatus::Lost));
             apply(&mut engine, 1_500, pose(1, PoseStatus::RecentlyLost));
             apply(&mut engine, 2_000, serial_known(1));
+            apply(
+                &mut engine,
+                2_500,
+                Event::Oet {
+                    tracker: TrackerKey(1),
+                    kind: OetKind::RelocBack,
+                },
+            );
             engine.advance_to(LogTime(3_000));
             assert!(detections(&mut engine).is_empty());
 

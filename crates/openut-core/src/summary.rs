@@ -94,6 +94,7 @@ pub struct DriverSource {
     pub long_lines: u64,
     pub late: u64,
     pub late_writes: u64,
+    pub time_regressions: u64,
 }
 
 impl DriverSource {
@@ -107,6 +108,7 @@ impl DriverSource {
         self.long_lines = self.long_lines.saturating_add(other.long_lines);
         self.late = self.late.saturating_add(other.late);
         self.late_writes = self.late_writes.saturating_add(other.late_writes);
+        self.time_regressions = self.time_regressions.saturating_add(other.time_regressions);
     }
 }
 

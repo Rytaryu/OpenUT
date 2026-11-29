@@ -1,6 +1,6 @@
 //! Unexpected tracker disconnections (watcher design §6.2, R4).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::event::{Event, Timed};
 use crate::state::{ConnectionChange, ConnectionChangeKind, DisconnectReason};
@@ -16,7 +16,8 @@ pub(super) struct R4 {
     commands: BTreeMap<Option<TrackerKey>, LogTime>,
     removals: BTreeMap<TrackerKey, LogTime>,
     disrupted_at: Option<LogTime>,
-    notices: BTreeMap<TrackerKey, BTreeSet<LogTime>>,
+    // Content time -> earliest order time among copies of the same notice.
+    notices: BTreeMap<TrackerKey, BTreeMap<LogTime, LogTime>>,
     pending: BTreeMap<TimerKey, Pending>,
     raised: BTreeMap<TimerKey, Raised>,
     next_timer_order: u64,
@@ -71,12 +72,6 @@ impl R4 {
     ) {
         let at = ev.at;
         match &ev.event {
-            Event::PowerOffNotice { tracker } => {
-                if cfg.exclude_power_off {
-                    self.notices.entry(*tracker).or_default().insert(at);
-                }
-                return;
-            }
             Event::PcCommand { tracker, .. } => self.command(*tracker, at),
             Event::HostAssigned { tracker } | Event::WifiAssigned { tracker } => {
                 self.command(Some(*tracker), at);
@@ -125,6 +120,23 @@ impl R4 {
             self.recover(Recovery::SerialKnown(serial), at, output);
         }
         self.prune_notices(at, cfg);
+    }
+
+    pub(super) fn remember_notice(
+        &mut self,
+        tracker: TrackerKey,
+        at: LogTime,
+        order_at: LogTime,
+        cfg: &R4Config,
+    ) {
+        if cfg.exclude_power_off {
+            self.notices
+                .entry(tracker)
+                .or_default()
+                .entry(at)
+                .and_modify(|earliest| *earliest = (*earliest).min(order_at))
+                .or_insert(order_at);
+        }
     }
 
     fn command(&mut self, key: Option<TrackerKey>, at: LogTime) {
@@ -210,7 +222,10 @@ impl R4 {
             .unwrap_or(now);
         let oldest_notice = before(oldest_cut, cfg.notice_before_s);
         self.notices.retain(|_, times| {
-            while times.first().is_some_and(|&time| time < oldest_notice) {
+            while times
+                .first_key_value()
+                .is_some_and(|(&time, _)| time < oldest_notice)
+            {
                 times.pop_first();
             }
             !times.is_empty()
@@ -282,7 +297,7 @@ impl R4 {
         }
 
         let (_, cut) = self.pending.pop_first()?;
-        if cfg.exclude_power_off && self.has_notice(tracker, &cut, cfg) {
+        if cfg.exclude_power_off && self.has_notice(tracker, &cut, deadline, cfg) {
             return Some(PowerOffCut {
                 at: cut.cut_at,
                 offset: cut.cut_offset,
@@ -317,13 +332,20 @@ impl R4 {
         None
     }
 
-    fn has_notice(&self, tracker: TrackerKey, cut: &Pending, cfg: &R4Config) -> bool {
+    fn has_notice(
+        &self,
+        tracker: TrackerKey,
+        cut: &Pending,
+        deadline: LogTime,
+        cfg: &R4Config,
+    ) -> bool {
         let first = before(cut.cut_at, cfg.notice_before_s).max(cut.start.at);
         let last = after(cut.cut_at, cfg.notice_after_s);
         self.notices.get(&tracker).is_some_and(|times| {
-            times.range(first..=last).any(|&time| {
+            times.range(first..=last).any(|(&time, &order_at)| {
                 // At a shared boundary the notice belongs to the connection ending there.
-                !(cut.start.shares_end_at && time == cut.start.at)
+                order_at <= deadline
+                    && !(cut.start.shares_end_at && time == cut.start.at)
                     && (time <= cut.cut_at || cut.next_start.is_none_or(|next| time < next))
             })
         })
@@ -377,12 +399,8 @@ mod tests {
                 offset: UtcOffset(0),
                 event,
             };
-            let changes = if matches!(ev.event, Event::PowerOffNotice { .. }) {
-                Vec::new()
-            } else {
-                self.advance(at);
-                self.state.apply(&ev).connections
-            };
+            self.advance(at);
+            let changes = self.state.apply(&ev).connections;
             self.rule.apply(&ev, &changes, &self.cfg, &mut self.output);
         }
 
@@ -407,7 +425,12 @@ mod tests {
         }
 
         fn notice(&mut self, at: i64, tracker: TrackerKey) {
-            self.event(at, Event::PowerOffNotice { tracker });
+            self.notice_ordered(at, at, tracker);
+        }
+
+        fn notice_ordered(&mut self, at: i64, order_at: i64, tracker: TrackerKey) {
+            self.rule
+                .remember_notice(tracker, LogTime(at), LogTime(order_at), &self.cfg);
         }
 
         fn serial(&mut self, at: i64, tracker: TrackerKey, serial: &Serial) {
@@ -570,6 +593,27 @@ mod tests {
                     .collect::<Vec<_>>(),
             );
             assert_eq!(case.rule.decision_deadline(), None);
+        }
+    }
+
+    #[test]
+    fn power_off_notices_must_be_ordered_by_the_decision_deadline() {
+        for (orders, raised) in [
+            (&[DECISION + 2_000][..], true),
+            (&[DECISION][..], false),
+            (&[DECISION, DECISION + 2_000][..], false),
+        ] {
+            let mut case = Scenario::default();
+            case.add(0, A);
+            case.cut(CUT, A);
+            for &order_at in orders {
+                case.notice_ordered(CUT, order_at, A);
+            }
+            case.advance(DECISION);
+            assert!(case.output.is_empty());
+            case.advance(DECISION + 1);
+            assert_eq!(case.output.len(), usize::from(raised));
+            assert_eq!(case.power_offs.len(), usize::from(!raised));
         }
     }
 
