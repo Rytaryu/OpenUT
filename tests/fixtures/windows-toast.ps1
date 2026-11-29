@@ -1,6 +1,8 @@
 param(
     [string]$OpenUT = '.\openut.exe',
-    [switch]$DesktopDisabled
+    [switch]$DesktopDisabled,
+    [ValidateSet('Desktop', 'SteamVR', 'Disabled')]
+    [string]$BatteryDelivery = 'Desktop'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +13,8 @@ $outputDir = Join-Path $root 'output'
 $config = Join-Path $root 'config.toml'
 $start = [DateTime]::UtcNow.AddMinutes(-1)
 $log = Join-Path $inputDir ('ViveTrackerServer_{0:yyyyMMdd}.txt' -f $start)
-$enabled = if ($DesktopDisabled) { 'false' } else { 'true' }
+$desktopEnabled = if ($DesktopDisabled) { 'false' } else { 'true' }
+$steamVrEnabled = if ($BatteryDelivery -eq 'Disabled') { 'false' } else { 'true' }
 $battery = '[{0:yyyy-MM-dd HH:mm:ss.fff} +0 0x1 INFO OETServer::DeviceStatusToVHServer] [1] display index: 1, device index: 2, connected: 1, charging: 0, percentage: {1}, map status: 6, map state: 2, is host: 0, bIsConnectedOnUSB: 0'
 
 New-Item -ItemType Directory -Path $inputDir | Out-Null
@@ -22,7 +25,8 @@ poll_ms = 100
 lateness_ms = 0
 
 [notify]
-desktop = $enabled
+desktop = $desktopEnabled
+steamvr = $steamVrEnabled
 "@ | Set-Content -LiteralPath $config -Encoding Ascii
 
 @(
@@ -45,10 +49,14 @@ $job = Start-Job -ArgumentList $log, $outputDir, $battery -ScriptBlock {
         Start-Sleep -Milliseconds 200
     }
 
-    $at = [DateTime]::UtcNow
-    @(-16, -8, 0) | ForEach-Object {
-        '[{0:yyyy-MM-dd HH:mm:ss.fff} +0 0x1 WARN OETServer::ProcessDeviceMsg] [1] Wifi info is not yet available.' -f $at.AddSeconds($_)
-    } | Add-Content -LiteralPath $log -Encoding Ascii
+    # Append at real intervals so the watcher clock cannot collapse old timestamps.
+    for ($n = 0; $n -lt 3; $n++) {
+        if ($n -gt 0) {
+            Start-Sleep -Seconds 8
+        }
+        '[{0:yyyy-MM-dd HH:mm:ss.fff} +0 0x1 WARN OETServer::ProcessDeviceMsg] [1] Wifi info is not yet available.' -f [DateTime]::UtcNow |
+            Add-Content -LiteralPath $log -Encoding Ascii
+    }
 
     # Leave time for R1, the disconnect deadline, and a separate battery push.
     Start-Sleep -Seconds 12
@@ -59,9 +67,13 @@ $job = Start-Job -ArgumentList $log, $outputDir, $battery -ScriptBlock {
 }
 
 try {
-    Write-Host 'Expect two pushes: tracking startup, then low battery (19%).'
-    Write-Host 'A disconnect should be recorded in the summary without a push.'
-    Write-Host "Desktop notifications enabled: $enabled. Wait 25 seconds before pressing Enter."
+    if ($BatteryDelivery -eq 'Desktop') {
+        Write-Host 'SteamVR must be closed by the time the battery reaches 19%.'
+    }
+    Write-Host 'The console should show tracking startup and low battery (19%).'
+    Write-Host 'A disconnect should be recorded in the summary without a notification.'
+    Write-Host "Desktop notifications: $desktopEnabled. SteamVR notifications: $steamVrEnabled."
+    Write-Host 'Wait for the 19% console notice (about 40 seconds). Give the overlay 10 more seconds to hide before pressing Enter.'
     & $exe watch --log-dir $inputDir --config $config --data-dir $outputDir
     if ($LASTEXITCODE -ne 0) {
         throw "OpenUT exited with status $LASTEXITCODE."
@@ -78,7 +90,7 @@ try {
     if ($r1 -ne 1 -or $r4 -ne 1 -or $pushes -ne 2) {
         throw "Expected R1=1, R4=1, and pushes=2. Actual: R1=$r1, R4=$r4, pushes=$pushes."
     }
-    Write-Host 'Verified one recorded disconnect and two pushes.'
+    Write-Host 'Summary verified: one startup fault, one disconnect, and two notices routed by OpenUT.'
 }
 finally {
     Stop-Job -Job $job

@@ -180,6 +180,57 @@ fn pushed(round: &WatchRound) -> Vec<RuleId> {
 }
 
 #[test]
+fn live_battery_drop_routes_to_vr_then_desktop_on_disconnect() {
+    use openut_core::notice::Channel;
+
+    let config = WatchConfig {
+        lateness_ms: 0,
+        ..WatchConfig::default()
+    };
+    let mut watcher = Watcher::new(config);
+    let source = Source::default();
+    let battery_status = |at, percent| {
+        line(
+            at,
+            &format!(
+                "display index: 1, device index: 2, connected: 1, charging: 0, percentage: {percent}, map status: 6, map state: 2, is host: 0, bIsConnectedOnUSB: 0"
+            ),
+        )
+    };
+    source.append(
+        SERVER,
+        &(line(0, "Tracker Server Starts.") + &add(1_000, 2) + &battery_status(2_000, 42)),
+    );
+    watcher.set_steamvr_running(true);
+    let initial = watcher.poll(&source, time(3_000), None);
+    assert!(!initial.catching_up);
+    assert!(pushed(&initial).is_empty());
+
+    for (at, steamvr_running, expected) in [
+        (4_000, true, Channel::Vr),
+        (16_000, false, Channel::Desktop),
+    ] {
+        watcher.set_steamvr_running(steamvr_running);
+        source.append(SERVER, &battery_status(at, 19));
+        let round = watcher.poll(&source, time(at), None);
+        let pushes: Vec<_> = round
+            .outputs
+            .iter()
+            .filter_map(|output| match output {
+                Output::Notice(notice) if notice.push => {
+                    Some((notice.rule, notice.channel, notice.battery_percent))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pushes, [(RuleId::B1, Some(expected), Some(19))]);
+
+        source.append(SERVER, &battery_status(at + 1_000, 42));
+        assert!(pushed(&watcher.poll(&source, time(at + 1_000), None)).is_empty());
+    }
+}
+
+#[test]
 fn live_driver_notice_counts_only_before_the_inclusive_wait_can_advance() {
     #[derive(Clone, Copy, PartialEq)]
     enum Arrival {
