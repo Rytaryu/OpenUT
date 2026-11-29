@@ -3,6 +3,8 @@
 mod console;
 mod message;
 #[cfg(any(windows, test))]
+mod steamvr;
+#[cfg(any(windows, test))]
 mod toast;
 
 use std::io;
@@ -10,6 +12,8 @@ use std::io;
 use openut_core::notice::Notice;
 
 pub use console::Console;
+#[cfg(windows)]
+pub(crate) use steamvr::SteamVrNotice;
 #[cfg(windows)]
 pub use toast::DesktopToast;
 

@@ -1,14 +1,13 @@
 //! Rasterize the provisional board with fonts installed on the local system.
 
-use std::env;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use fontdue::Font;
 use fontdue::layout::{CoordinateSystem, Layout, LayoutSettings, TextStyle};
-use fontdue::{Font, FontSettings};
 use openut_space::calib::CalibrationError;
 
 use crate::calib_flow::{CalibrationFailure, CalibrationStatus, CalibrationView, RotationProgress};
+use crate::steamvr::font;
 
 use super::BoardAction;
 
@@ -22,6 +21,7 @@ const TEXT: [u8; 3] = [244, 248, 252];
 const SECONDARY: [u8; 3] = [187, 204, 223];
 const HIGHLIGHT: [u8; 3] = [117, 231, 210];
 const INK: [u8; 3] = [14, 35, 43];
+const REQUIRED: &str = "キャリブレーション動位置回設定重ね手首済終";
 
 #[derive(Clone, Copy)]
 struct Rect {
@@ -44,62 +44,16 @@ pub(super) fn button_contains(x: f32, y: f32) -> bool {
 }
 
 pub(super) fn system_font() -> Option<Font> {
-    let windows = env::var_os("WINDIR")
-        .filter(|path| !path.is_empty())
-        .or_else(|| env::var_os("SystemRoot").filter(|path| !path.is_empty()))?;
-    let path = PathBuf::from(windows).join("Fonts");
-    font_in(&path)
+    font_in(&font::system_fonts_dir()?)
 }
 
 pub(super) fn font_in(path: &Path) -> Option<Font> {
-    // The medium Yu Gothic collection includes the regular UI face. Prefer its
-    // reported name so the ordering does not depend on the collection version.
-    for (file, family) in [
-        ("yugothm.ttc", "Yu Gothic UI"),
-        ("meiryo.ttc", "Meiryo"),
-        ("msgothic.ttc", "MS Gothic"),
-    ] {
-        if let Ok(bytes) = fs::read(path.join(file))
-            && let Some(font) = load_font(&bytes, family)
-        {
-            return Some(font);
-        }
-    }
-    None
+    font::read_font(path, REQUIRED)
 }
 
+#[cfg(test)]
 pub(super) fn load_font(bytes: &[u8], family: &str) -> Option<Font> {
-    let count = if let [b't', b't', b'c', b'f', _, _, _, _, a, b, c, d, ..] = bytes {
-        u32::from_be_bytes([*a, *b, *c, *d]).min(32)
-    } else {
-        1
-    };
-    let mut fallback = None;
-    for collection_index in 0..count {
-        let settings = FontSettings {
-            collection_index,
-            load_substitutions: false,
-            ..FontSettings::default()
-        };
-        let Ok(font) = Font::from_bytes(bytes, settings) else {
-            continue;
-        };
-        if !"キャリブレーション動位置回設定重ね手首済終"
-            .chars()
-            .all(|character| font.has_glyph(character))
-        {
-            continue;
-        }
-        if font.name().is_some_and(|name| {
-            name.strip_suffix(" Regular")
-                .unwrap_or(name)
-                .eq_ignore_ascii_case(family)
-        }) {
-            return Some(font);
-        }
-        fallback.get_or_insert(font);
-    }
-    fallback
+    font::load_font(bytes, family, REQUIRED)
 }
 
 pub(super) fn board(font: &Font, view: CalibrationView) -> Vec<u8> {

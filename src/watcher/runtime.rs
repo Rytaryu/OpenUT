@@ -7,24 +7,30 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+#[cfg(windows)]
+use std::time::Instant;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use openut_core::display::{DisplayModel, Line, WatchHealth};
 use openut_core::engine::Output;
+use openut_core::notice::{Channel, Notice};
 use openut_core::summary::Summary;
 use openut_core::time::{LogDate, LogTime, UtcOffset};
 
-use crate::config::WatchConfig;
+use crate::config::{NotifyConfig, WatchConfig};
 use crate::discover;
 use crate::hub_process::HubProcess;
-#[cfg(windows)]
-use crate::notify::DesktopToast;
 use crate::notify::{Console, NoticeSink};
+#[cfg(windows)]
+use crate::notify::{DesktopToast, SteamVrNotice};
 use crate::paths::AppPaths;
 use crate::source_fs::FsLogSource;
+use crate::steamvr::client::Client;
+#[cfg(windows)]
+use crate::steamvr::{self, client::ClientEvent};
 use crate::summary_io::SummaryWriter;
 
-use super::{ProcessCheck, SummaryWrite, WatchRound, Watcher};
+use super::{ProcessCheck, SummarySink, SummaryWrite, WatchRound, Watcher};
 
 pub fn watch(
     log_dir: Option<PathBuf>,
@@ -67,66 +73,224 @@ pub fn watch(
         .notify
         .desktop
         .then(|| DesktopToast::new(config.engine.rules.r5.wait_s, toast_icons.as_deref()));
-    let mut notices: Vec<&mut dyn NoticeSink> = vec![&mut console];
     #[cfg(windows)]
-    if let Some(toast) = &mut toast {
-        notices.push(toast);
-    }
+    let mut vr = VrNotices::start(&config, wall_time(), &mut log);
     let mut previous_line = None;
     let configured = config.log_dir.clone();
+    let notify = config.notify;
     let mut watcher = Watcher::new(config);
     let stop = console_stop()?;
-    drive(poll, wall_time, thread::sleep, |now| {
+    let result = drive(poll, wall_time, thread::sleep, |now, poll_logs| {
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        if !source.has_root()
-            && let Some(input) = discover::log_dir(log_dir.as_deref(), configured.as_deref())
-        {
-            check_output_paths(&paths, toast_icons.as_deref(), &input)?;
-            source = FsLogSource::new(input);
+        #[cfg(windows)]
+        if let Some(vr) = &mut vr {
+            vr.service(now, &mut log);
         }
-        let process = if cfg!(windows) {
-            Some(&mut check as &mut ProcessCheck<'_>)
+        let more_logs = if poll_logs {
+            if !source.has_root()
+                && let Some(input) = discover::log_dir(log_dir.as_deref(), configured.as_deref())
+            {
+                check_output_paths(&paths, toast_icons.as_deref(), &input)?;
+                source = FsLogSource::new(input);
+            }
+            let process = if cfg!(windows) {
+                Some(&mut check as &mut ProcessCheck<'_>)
+            } else {
+                None
+            };
+            #[cfg(windows)]
+            let (client, overlay) = match &mut vr {
+                Some(vr) => (
+                    Some(&vr.client),
+                    vr.sink.as_mut().map(|sink| sink as &mut dyn NoticeSink),
+                ),
+                None => (None, None),
+            };
+            let mut notices = NoticeOutlets {
+                config: notify,
+                console: &mut console,
+                #[cfg(windows)]
+                client,
+                #[cfg(not(windows))]
+                client: None,
+                #[cfg(windows)]
+                desktop: toast.as_mut().map(|sink| sink as &mut dyn NoticeSink),
+                #[cfg(not(windows))]
+                desktop: None,
+                #[cfg(windows)]
+                overlay,
+                #[cfg(not(windows))]
+                overlay: None,
+            };
+            let round = notices.poll(
+                &mut watcher,
+                &source,
+                now,
+                process,
+                Some(&mut |action| {
+                    if let Some(summaries) = &mut summaries {
+                        summaries.write(action, now, &mut log);
+                    }
+                }),
+            );
+            let more = round.more;
+            report(
+                round,
+                now,
+                summaries.as_mut(),
+                &mut notices,
+                &mut previous_line,
+                &mut log,
+            );
+            more
         } else {
-            None
+            false
         };
-        let round = watcher.poll_with_rebuild_sink(
-            &source,
-            now,
-            process,
-            Some(&mut |action| {
-                if let Some(summaries) = &mut summaries {
-                    summaries.write(action, now, &mut log);
-                }
-            }),
-        );
-        let more = round.more;
-        report(
-            round,
-            now,
-            summaries.as_mut(),
-            &mut notices,
-            &mut previous_line,
-            &mut log,
-        );
-        Ok(Some(more))
-    })?;
+        #[cfg(windows)]
+        let notice_wait = vr.as_ref().and_then(VrNotices::next_service_in);
+        #[cfg(not(windows))]
+        let notice_wait = None;
+        Ok(Some(NextWake {
+            more_logs,
+            notice_wait,
+        }))
+    });
+    #[cfg(windows)]
+    if let Some(VrNotices {
+        client,
+        sink: Some(sink),
+    }) = &mut vr
+    {
+        sink.shutdown(client);
+    }
+    result?;
     if let Some(summaries) = &mut summaries {
         summaries.finish(&watcher, wall_time(), &mut log);
     }
     Ok(())
 }
 
+struct NoticeOutlets<'a> {
+    config: NotifyConfig,
+    client: Option<&'a Client>,
+    console: &'a mut dyn NoticeSink,
+    desktop: Option<&'a mut dyn NoticeSink>,
+    overlay: Option<&'a mut dyn NoticeSink>,
+}
+
+impl NoticeOutlets<'_> {
+    fn poll(
+        &self,
+        watcher: &mut Watcher,
+        source: &FsLogSource,
+        now: LogTime,
+        process: Option<&mut ProcessCheck<'_>>,
+        before_rebuild: Option<&mut SummarySink<'_>>,
+    ) -> WatchRound {
+        watcher.set_steamvr_running(self.client.is_some_and(|client| client.state().connected));
+        watcher.poll_with_rebuild_sink(source, now, process, before_rebuild)
+    }
+
+    fn push(&mut self, notice: &Notice, mut on_error: impl FnMut(io::Error)) {
+        if let Err(error) = self.console.push(notice) {
+            on_error(error);
+        }
+        let outlet = match notice.channel {
+            Some(Channel::Vr) if self.config.steamvr => &mut self.overlay,
+            Some(Channel::Desktop) if self.config.desktop => &mut self.desktop,
+            _ => return,
+        };
+        if let Some(sink) = outlet
+            && let Err(error) = sink.push(notice)
+        {
+            on_error(error);
+        }
+    }
+}
+
+#[cfg(windows)]
+struct VrNotices {
+    client: Client,
+    sink: Option<SteamVrNotice>,
+}
+
+#[cfg(windows)]
+impl VrNotices {
+    fn start(config: &WatchConfig, now: LogTime, log: &mut AppLog) -> Option<Self> {
+        let sink = if config.notify.steamvr {
+            match SteamVrNotice::from_system_fonts(Duration::from_secs(config.steamvr_show_s)) {
+                Some(sink) => Some(sink),
+                None => {
+                    log.write(now, "VR 内の通知に使う日本語フォントが見つかりません。");
+                    return None;
+                }
+            }
+        } else {
+            // A connected client still routes battery notices to the disabled outlet.
+            None
+        };
+        match steamvr::start_watcher(Instant::now()) {
+            Ok(client) => Some(Self { client, sink }),
+            Err(error) => {
+                log.write(
+                    now,
+                    &format!("SteamVR の接続を監視できません（{}）。", error.kind()),
+                );
+                None
+            }
+        }
+    }
+
+    fn service(&mut self, now: LogTime, log: &mut AppLog) {
+        for event in self.client.events() {
+            if let ClientEvent::OverlayImageFailed {
+                handle,
+                connection_epoch,
+            } = event
+                && let Some(sink) = &mut self.sink
+            {
+                sink.image_failed(connection_epoch, handle);
+            }
+        }
+        if let Some(sink) = &mut self.sink
+            && let Err(error) = sink.update(&self.client, Instant::now())
+        {
+            log.write(
+                now,
+                &format!("VR 内に通知を表示できません（{}）。", error.kind()),
+            );
+        }
+    }
+
+    fn next_service_in(&self) -> Option<Duration> {
+        self.sink.as_ref()?.next_service_in(Instant::now())
+    }
+}
+
+struct NextWake {
+    more_logs: bool,
+    notice_wait: Option<Duration>,
+}
+
 fn drive(
     poll: Duration,
     mut clock: impl FnMut() -> LogTime,
     mut sleep: impl FnMut(Duration),
-    mut cycle: impl FnMut(LogTime) -> Result<Option<bool>, String>,
+    mut cycle: impl FnMut(LogTime, bool) -> Result<Option<NextWake>, String>,
 ) -> Result<(), String> {
-    while let Some(more) = cycle(clock())? {
-        if !more {
-            sleep(poll);
+    let mut until_log_poll = Duration::ZERO;
+    while let Some(next) = cycle(clock(), until_log_poll.is_zero())? {
+        if until_log_poll.is_zero() && !next.more_logs {
+            until_log_poll = poll;
+        }
+        let delay = next
+            .notice_wait
+            .map_or(until_log_poll, |wait| until_log_poll.min(wait));
+        if !delay.is_zero() {
+            sleep(delay);
+            until_log_poll -= delay;
         }
     }
     Ok(())
@@ -169,7 +333,7 @@ fn report(
     round: WatchRound,
     now: LogTime,
     summaries: Option<&mut SummaryPersistence>,
-    notices: &mut [&mut dyn NoticeSink],
+    notices: &mut NoticeOutlets<'_>,
     previous_line: &mut Option<&'static str>,
     log: &mut AppLog,
 ) {
@@ -180,11 +344,9 @@ fn report(
         if let Output::Notice(notice) = output
             && notice.push
         {
-            for sink in &mut *notices {
-                if let Err(error) = sink.push(notice) {
-                    log.write(now, &format!("通知を出力できません（{}）。", error.kind()));
-                }
-            }
+            notices.push(notice, |error| {
+                log.write(now, &format!("通知を出力できません（{}）。", error.kind()));
+            });
         }
     }
     let line = status_text(&round.display);
@@ -386,6 +548,9 @@ fn log_day(name: &str) -> Option<i64> {
 }
 
 #[cfg(test)]
+mod notice_outlets_tests;
+
+#[cfg(test)]
 mod tests {
     use openut_core::notice::{Channel, Notice};
     use openut_core::rules::{RuleId, Step};
@@ -406,18 +571,39 @@ mod tests {
                 LogTime(now)
             },
             |delay| sleeps.push(delay),
-            |at| {
-                observed.push(at);
+            |at, poll_logs| {
+                observed.push((at, poll_logs));
                 Ok(match at.0 {
-                    1 => Some(true),
-                    2 => Some(false),
+                    1 => Some(NextWake {
+                        more_logs: true,
+                        notice_wait: None,
+                    }),
+                    2 => Some(NextWake {
+                        more_logs: false,
+                        notice_wait: Some(Duration::from_millis(80)),
+                    }),
+                    3 => Some(NextWake {
+                        more_logs: false,
+                        notice_wait: None,
+                    }),
                     _ => None,
                 })
             },
         )
         .unwrap();
-        assert_eq!(observed, [LogTime(1), LogTime(2), LogTime(3)]);
-        assert_eq!(sleeps, [Duration::from_millis(500)]);
+        assert_eq!(
+            observed,
+            [
+                (LogTime(1), true),
+                (LogTime(2), true),
+                (LogTime(3), false),
+                (LogTime(4), true)
+            ]
+        );
+        assert_eq!(
+            sleeps,
+            [Duration::from_millis(80), Duration::from_millis(420)]
+        );
     }
 
     #[test]
@@ -474,11 +660,18 @@ mod tests {
         ];
         let mut console = RecordSink(Vec::new(), true);
         let mut toast = RecordSink(Vec::new(), false);
+        let mut notices = NoticeOutlets {
+            config: NotifyConfig::default(),
+            client: None,
+            console: &mut console,
+            desktop: Some(&mut toast),
+            overlay: None,
+        };
         report(
             round,
             now,
             None,
-            &mut [&mut console, &mut toast],
+            &mut notices,
             &mut previous_line,
             &mut AppLog::new(None, now),
         );
@@ -522,6 +715,13 @@ mod tests {
             let mut watcher = Watcher::new(WatchConfig::default());
             let mut summaries = SummaryPersistence::new(output.clone());
             let mut console = Console::new(Vec::new());
+            let mut notices = NoticeOutlets {
+                config: NotifyConfig::default(),
+                client: None,
+                console: &mut console,
+                desktop: None,
+                overlay: None,
+            };
             let mut previous_line = None;
             let start = LogTime(MIDNIGHT + 1_000);
             let cutoff = LogTime(MIDNIGHT + 601_000);
@@ -534,7 +734,7 @@ mod tests {
                     round,
                     start,
                     Some(&mut summaries),
-                    &mut [&mut console],
+                    &mut notices,
                     &mut previous_line,
                     &mut log,
                 );
@@ -555,7 +755,7 @@ mod tests {
                 round,
                 cutoff,
                 Some(&mut summaries),
-                &mut [&mut console],
+                &mut notices,
                 &mut previous_line,
                 &mut log,
             );
@@ -575,7 +775,7 @@ mod tests {
                         round,
                         now,
                         Some(&mut summaries),
-                        &mut [&mut console],
+                        &mut notices,
                         &mut previous_line,
                         &mut log,
                     );
