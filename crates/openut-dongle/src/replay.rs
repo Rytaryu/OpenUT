@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead};
 
-use crate::decode::{Decoder, DongleEvent};
+use crate::decode::{Decoder, DongleEvent, TrackerMessage, WifiFieldShape, wifi_field_shapes};
 use crate::record::{Header, ReadError, ReadStats, Record, RecordReader, TrackerLabel};
 use crate::tracker::{TrackerTable, Transition};
 
@@ -71,6 +71,33 @@ impl<R: BufRead> Replay<R> {
 
     /// EOF does not advance time beyond the last available row.
     pub fn read_step(&mut self) -> io::Result<Option<ReplayStep>> {
+        self.read_step_observing(|_, _| {})
+    }
+
+    /// Reports only the shape of each valid Wi-Fi host notice, without its values.
+    pub(crate) fn read_step_with_wifi_fields(
+        &mut self,
+        observe: impl FnOnce(TrackerLabel, Vec<WifiFieldShape>),
+    ) -> io::Result<Option<ReplayStep>> {
+        // Export aliases can change whether a field consists of digits.
+        let inspect_wifi_fields = !self.header().anonymized;
+        self.read_step_observing(|bytes, event| {
+            if inspect_wifi_fields
+                && let DongleEvent::Text {
+                    tracker,
+                    message: TrackerMessage::WifiHostInfo,
+                } = event
+                && let Some(fields) = wifi_field_shapes(bytes)
+            {
+                observe(*tracker, fields);
+            }
+        })
+    }
+
+    fn read_step_observing(
+        &mut self,
+        observe_report: impl FnOnce(&[u8], &DongleEvent),
+    ) -> io::Result<Option<ReplayStep>> {
         let Some(record) = self.reader.read_record()? else {
             return Ok(None);
         };
@@ -79,6 +106,7 @@ impl<R: BufRead> Replay<R> {
         let (wall_ms, event, omitted_tracker, transitions) = match record {
             Record::Input(report) => {
                 let event = self.decoder.decode(&report.bytes);
+                observe_report(&report.bytes, &event);
                 self.stats.reports += 1;
                 match event {
                     DongleEvent::Malformed { .. } => {

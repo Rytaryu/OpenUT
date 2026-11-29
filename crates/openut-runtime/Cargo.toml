@@ -1,0 +1,17 @@
+[package]
+name = "openut-runtime"
+description = "Pure tracker coordination and command validity for OpenUT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+openut-command = { path = "../openut-command" }
+openut-core = { path = "../openut-core" }
+openut-dongle = { path = "../openut-dongle" }

@@ -194,6 +194,25 @@ pub struct RunResult {
     pub table: TrackerTable,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RecordPolicy {
+    #[default]
+    RequireStoppedHub,
+    WithHub,
+}
+
+impl RecordPolicy {
+    pub fn blocked_by_hub(self, server_running: impl FnOnce() -> bool) -> bool {
+        self == Self::RequireStoppedHub && server_running()
+    }
+}
+
+pub struct RecordOptions {
+    pub start: Stamp,
+    pub duration: Duration,
+    pub policy: RecordPolicy,
+}
+
 pub enum Notice<'a> {
     Tick {
         at: Stamp,
@@ -217,14 +236,13 @@ pub enum Notice<'a> {
     ProbeOpenFailed(i32),
 }
 
-/// Records a stream after the caller has confirmed the VIVE Hub server is absent.
+/// Records a read-only stream after the caller has checked the startup policy.
 pub fn run_record<S: ReportSource + Send, C: Clock + Send, W: Write>(
     source: S,
     clock: C,
     writer: &mut RecordWriter<W>,
-    start: Stamp,
-    duration: Duration,
-    server_running: impl FnMut() -> bool,
+    options: RecordOptions,
+    mut server_running: impl FnMut() -> bool,
     display: impl FnMut(Notice<'_>) -> io::Result<()>,
 ) -> io::Result<RunResult> {
     capture(
@@ -232,11 +250,11 @@ pub fn run_record<S: ReportSource + Send, C: Clock + Send, W: Write>(
         clock,
         writer,
         RunOptions {
-            start,
-            duration,
+            start: options.start,
+            duration: options.duration,
             mode: Mode::Record,
         },
-        server_running,
+        || options.policy.blocked_by_hub(&mut server_running),
         display,
     )
 }

@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Write};
 
 use openut_core::time::{LogTime, UtcOffset};
 
-use crate::decode::{DongleEvent, TrackerMessage};
+use crate::decode::{DongleEvent, TrackerMessage, WifiFieldShape};
 use crate::record::{ReadError, TrackerLabel};
 use crate::replay::{Replay, ReplayStats, ReplayStep};
 use crate::tracker::{Link, TrackerTable, Transition};
@@ -49,7 +49,10 @@ pub fn write_summary(
         },
         trackers: BTreeMap::new(),
     };
-    while let Some(step) = replay.read_step().map_err(ReadError::Io)? {
+    while let Some(step) = replay
+        .read_step_with_wifi_fields(|tracker, fields| summary.observe_wifi_fields(tracker, fields))
+        .map_err(ReadError::Io)?
+    {
         summary.observe(&step);
     }
 
@@ -100,6 +103,12 @@ struct Summary {
 }
 
 impl Summary {
+    fn observe_wifi_fields(&mut self, tracker: TrackerLabel, fields: Vec<WifiFieldShape>) {
+        let tracker = self.trackers.entry(tracker.0).or_default();
+        let count = tracker.wifi_fields.entry(fields).or_default();
+        *count = count.saturating_add(1);
+    }
+
     fn observe(&mut self, step: &ReplayStep) {
         let now = Stamp {
             wall: step
@@ -218,6 +227,7 @@ struct TrackerSummary {
     completed: Vec<(Interval, Stamp)>,
     pose_status: TrackingStats,
     slam_status: TrackingStats,
+    wifi_fields: BTreeMap<Vec<WifiFieldShape>, u64>,
 }
 
 impl TrackerSummary {
@@ -264,7 +274,31 @@ impl TrackerSummary {
             interval.write(out, recording_end, offset, "（記録終了時も受信中）")?;
         }
         self.pose_status.write(out, "姿勢", offset)?;
-        self.slam_status.write(out, "P61:6", offset)
+        self.slam_status.write(out, "P61:6", offset)?;
+        for (fields, count) in &self.wifi_fields {
+            let details: Vec<_> = fields
+                .iter()
+                .map(|field| {
+                    let kind = if field.digits_only {
+                        "数字"
+                    } else {
+                        "文字"
+                    };
+                    format!("{kind} {}", field.len)
+                })
+                .collect();
+            if details.is_empty() {
+                writeln!(out, "  WH 0 欄（{count} 件）")?;
+            } else {
+                writeln!(
+                    out,
+                    "  WH {} 欄: {}（{count} 件）",
+                    fields.len(),
+                    details.join("、")
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 

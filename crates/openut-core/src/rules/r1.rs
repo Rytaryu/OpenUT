@@ -1,8 +1,9 @@
-//! R1: consecutive unanswered Wi-Fi requests and host recovery.
+//! R1: host Wi-Fi timeouts, consecutive unanswered requests, and recovery.
 
 use crate::event::{Event, Timed};
 use crate::state::{HostWifi, Phase, State, TrackerView};
 use crate::time::LogTime;
+use crate::tracker::TrackerKey;
 
 use super::{Detection, R1Config, RuleId, Step, Target, after, new_episode};
 
@@ -55,6 +56,13 @@ impl R1 {
                 self.finish(ev.at, Step::Ended, output);
             }
             Event::HostAssigned { .. } => self.series = None,
+            Event::HostWifiTimedOut { host }
+                if matches!(state.host_wifi(), HostWifi::Missing { .. }) =>
+            {
+                if let Some(view) = current_host(state, host) {
+                    self.raise(ev.at, target_for(view), state, cfg, output, next_episode);
+                }
+            }
             Event::WifiRequestUnanswered { .. } => {
                 self.request(ev.at, state, cfg, output, next_episode);
             }
@@ -119,10 +127,24 @@ impl R1 {
         if series.count < cfg.count || at < after(series.first, cfg.span_s) {
             return;
         }
+        self.raise(at, host_target(state), state, cfg, output, next_episode);
+    }
 
+    fn raise(
+        &mut self,
+        at: LogTime,
+        target: Target,
+        state: &State,
+        cfg: &R1Config,
+        output: &mut Vec<Detection>,
+        next_episode: &mut u64,
+    ) {
+        if self.episode.is_some() {
+            return;
+        }
         let episode = Episode {
             id: new_episode(next_episode),
-            target: host_target(state),
+            target,
             quiet_at: after(at, cfg.quiet_s),
             escalate_at: Some(after(at, cfg.escalate_s)),
             renewed: false,
@@ -149,14 +171,18 @@ fn connected(tracker: &TrackerView) -> bool {
     tracker.phase != Phase::Disconnected
 }
 
+fn current_host(state: &State, key: TrackerKey) -> Option<&TrackerView> {
+    let host = state.host().filter(|host| host.key == key)?;
+    state
+        .tracker(key)
+        .filter(|view| connected(view) && view.conn == host.conn)
+}
+
 fn host_target(state: &State) -> Target {
     let Some(host) = state.host() else {
         return Target::default();
     };
-    if let Some(view) = state.tracker(host.key)
-        && connected(view)
-        && view.conn == host.conn
-    {
+    if let Some(view) = current_host(state, host.key) {
         return target_for(view);
     }
     let Some(serial) = host.serial.as_ref() else {
@@ -279,6 +305,38 @@ mod tests {
                 .map(|detection| (detection.step, detection.at))
                 .collect()
         }
+    }
+
+    #[test]
+    fn host_wifi_timeout_only_raises_for_the_live_host_without_wifi() {
+        let mut fixture = Fixture::default();
+        fixture.add(0, HOST);
+        fixture.add(0, OTHER);
+        fixture.assign_host(1, HOST);
+        fixture.apply(2, Event::HostWifiTimedOut { host: OTHER });
+        fixture.remove(3, HOST);
+        fixture.add(4, HOST);
+        fixture.apply(5, Event::HostWifiTimedOut { host: HOST });
+        fixture.assign_host(6, HOST);
+        fixture.apply(7, Event::HostWifiObtained { host: Some(HOST) });
+        fixture.apply(8, Event::HostWifiTimedOut { host: HOST });
+        assert!(fixture.output.is_empty());
+    }
+
+    #[test]
+    fn repeated_host_wifi_timeout_does_not_raise_during_the_same_episode() {
+        let mut fixture = Fixture::default();
+        fixture.add(0, HOST);
+        fixture.assign_host(1, HOST);
+        fixture.apply(2, Event::HostWifiQueried { host: HOST });
+        fixture.apply(3, Event::HostWifiTimedOut { host: HOST });
+        fixture.apply(4, Event::HostWifiTimedOut { host: HOST });
+        fixture.apply(5, Event::HostWifiObtained { host: Some(HOST) });
+        assert_eq!(
+            fixture.stages(),
+            [(Step::Raised, LogTime(3)), (Step::Resolved, LogTime(5))]
+        );
+        assert_eq!(fixture.output[0].episode, fixture.output[1].episode);
     }
 
     #[test]
