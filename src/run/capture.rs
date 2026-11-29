@@ -3,13 +3,11 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TrySendError};
 use std::thread;
-use std::time::{Duration, Instant};
 
 use openut_dongle::record::RawReport;
 use openut_dongle::run::{Clock, ReportSource, SourceItem, Stamp, reader_loop};
 
 const BUFFERED_ITEMS: usize = 64;
-const SERVER_STARTED: &str = "VIVE Hub が起動したため、ドングルの読み取りを停止しました。";
 
 pub(super) enum CaptureItem {
     Report(RawReport),
@@ -20,8 +18,6 @@ pub(super) fn capture(
     source: impl ReportSource + Send,
     clock: impl Clock + Send,
     stop: &AtomicBool,
-    guard_interval: Duration,
-    mut server_running: impl FnMut() -> bool + Send,
     consume: impl FnOnce(Receiver<CaptureItem>, &AtomicU64) -> Result<(), String>,
 ) -> Result<(), String> {
     let dropped = AtomicU64::new(0);
@@ -30,30 +26,11 @@ pub(super) fn capture(
         let (sender, stream) = mpsc::sync_channel(BUFFERED_ITEMS);
         let reader = thread::Builder::new()
             .spawn_scoped(scope, move || {
-                if stop.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                if server_running() {
-                    stop.store(true, Ordering::Relaxed);
-                    return Err(SERVER_STARTED.to_owned());
-                }
-
-                let mut checked = Instant::now();
                 let mut result = Ok(());
                 reader_loop(
                     source,
                     clock,
                     |item| {
-                        // HID reads time out regularly, even without reports.
-                        if checked.elapsed() >= guard_interval {
-                            checked = Instant::now();
-                            if server_running() {
-                                result = Err(SERVER_STARTED.to_owned());
-                                stop.store(true, Ordering::Relaxed);
-                                return false;
-                            }
-                        }
-
                         // A terminal outcome is returned by the worker after
                         // the handle closes, even when the queue is full.
                         let item = match item {
@@ -108,6 +85,7 @@ mod tests {
     use std::io::{self, Write};
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
 
     use openut_dongle::run::{ReadOutcome, SystemClock};
 
@@ -153,20 +131,15 @@ mod tests {
     struct StalledWriter {
         entered: mpsc::Sender<()>,
         release: Receiver<()>,
-        reject: bool,
     }
 
     impl Write for StalledWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
             self.entered.send(()).map_err(io::Error::other)?;
             self.release
                 .recv_timeout(TIMEOUT)
                 .map_err(io::Error::other)?;
-            if self.reject {
-                Err(io::Error::other("blocked output closed"))
-            } else {
-                Ok(bytes.len())
-            }
+            Err(io::Error::other("blocked output closed"))
         }
 
         fn flush(&mut self) -> io::Result<()> {
@@ -181,8 +154,7 @@ mod tests {
             let (release, released) = mpsc::channel();
             let (burst, writer_blocked) = mpsc::channel();
             let (closed, handle_closed) = mpsc::channel();
-            let server_running = Arc::new(AtomicBool::new(false));
-            let checks = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
             let reads = Arc::new(AtomicUsize::new(0));
             let source = FakeSource {
                 fail_after,
@@ -190,41 +162,29 @@ mod tests {
                 reads: Arc::clone(&reads),
                 closed,
             };
-            let probe = Arc::clone(&server_running);
-            let probe_checks = Arc::clone(&checks);
+            let reader_stop = Arc::clone(&stop);
             let runner = thread::spawn(move || {
-                capture(
-                    source,
-                    SystemClock::new(),
-                    &AtomicBool::new(false),
-                    Duration::from_millis(20),
-                    move || {
-                        probe_checks.fetch_add(1, Ordering::Relaxed);
-                        probe.load(Ordering::Relaxed)
-                    },
-                    |stream, _| {
-                        let received = stream.recv_timeout(TIMEOUT).expect("first update");
-                        let at = match (fail_after, received) {
-                            (Some(_), CaptureItem::Report(report)) => report.mono_us,
-                            (None, CaptureItem::Idle(at)) => at.mono_us,
-                            _ => panic!("unexpected first update"),
-                        };
-                        StalledWriter {
-                            entered,
-                            release: released,
-                            reject: fail_after.is_none(),
-                        }
-                        .write_all(format!("progress at {at}").as_bytes())
-                        .map_err(|error| error.to_string())
-                    },
-                )
+                capture(source, SystemClock::new(), &reader_stop, |stream, _| {
+                    let received = stream.recv_timeout(TIMEOUT).expect("first update");
+                    let at = match (fail_after, received) {
+                        (Some(_), CaptureItem::Report(report)) => report.mono_us,
+                        (None, CaptureItem::Idle(at)) => at.mono_us,
+                        _ => panic!("unexpected first update"),
+                    };
+                    StalledWriter {
+                        entered,
+                        release: released,
+                    }
+                    .write_all(format!("progress at {at}").as_bytes())
+                    .map_err(|error| error.to_string())
+                })
             });
 
             writing
                 .recv_timeout(TIMEOUT)
                 .expect("writer reached the blocked call");
             if fail_after.is_none() {
-                server_running.store(true, Ordering::Relaxed);
+                stop.store(true, Ordering::Relaxed);
             } else {
                 burst.send(()).unwrap();
             }
@@ -234,14 +194,12 @@ mod tests {
             assert!(!runner.is_finished());
             if let Some(expected) = fail_after {
                 assert_eq!(reads.load(Ordering::Relaxed), expected);
-            } else {
-                assert!(checks.load(Ordering::Relaxed) >= 2);
             }
             release.send(()).unwrap();
             let error = runner.join().unwrap().unwrap_err();
             match fail_after {
                 Some(_) => assert!(error.contains("42")),
-                None => assert_eq!(error, SERVER_STARTED),
+                None => assert_eq!(error, "blocked output closed"),
             }
         }
     }
