@@ -21,7 +21,7 @@ const path = require("path");
     // Columns: PCトラッカー (what is left), 状態 128, バッテリー 120, ファームウェア 168, アクション 96 (2.5).
     const MIN_W = 1000, DEF_W = 1120;
     const whoText = (w) => w - 40 - 32 - 128 - 120 - 168 - 96 - 45 - 14;
-    const lineW = (w, pick) => w - 40 - 168 - 184 - 2 - 40 - (pick ? 128 + 20 : 0);
+    const lineW = (w, pick) => w - 40 - 168 - 296 - 2 - 40 - (pick ? 128 + 20 : 0);
     const rows = [];
     const add = (what, need, have) => rows.push({ what, need: Math.ceil(need), have });
     const widest = (w, px, list) => Math.max(...list.map((t) => m(w, px, t)));
@@ -36,7 +36,11 @@ const path = require("path");
       add(`列の見出し「${W.cols[k === "状態" ? "state" : k === "バッテリー" ? "battery" : k === "ファームウェア" ? "firmware" : "actions"]}」（13）`,
         m(400, 13, k === "状態" ? W.cols.state : k === "バッテリー" ? W.cols.battery : k === "ファームウェア" ? W.cols.firmware : W.cols.actions), w - 16);
     add("全体（左 20 ＋ 印 22 ＋ 10 ＋ 22 Bold「待機中」。列 168）", 20 + 22 + 10 + m(700, 22, "待機中"), 168 - 12);
-    add("ドングル（20 ＋ 絵 45 ＋ 12 ＋ 印 10 ＋ 6 ＋ 14 Bold「接続済み」＋ 20。列 184）", 20 + 45 + 12 + 10 + 6 + m(700, 14, "接続済み") + 20, 184);
+    // Dongle, tracker map, calibration (2.3): 20 + pictogram 45 + 12 + names 112 + 12 + mark 12 + 6 + the widest word + 20.
+    const SPW = [W.dongle.on, W.dongle.off, ...["map", "calib"].flatMap((k) => ["ok", "wait", "fault"].map((v) => W.space[k][v]))];
+    add("ドングルの列の名前（12。最も広い名前。幅 112）", widest(400, 12, [W.dongleName, W.space.map.name, W.space.calib.name]), 112);
+    add("ドングルの列（20 ＋ 絵 45 ＋ 12 ＋ 名前 112 ＋ 12 ＋ 印 12 ＋ 6 ＋ 14 Bold の最も広い語 ＋ 20。列 296）",
+      20 + 45 + 12 + 112 + 12 + 12 + 6 + widest(700, 14, SPW) + 20, 296);
     const opW = (k) => 20 + m(400, 14, W.ops[k].name) + 24 + (16 + m(700, 14, W.ops[k].button) + 16) + 9;
     add("ペアリングの行（20 ＋ 名前 14 ＋ 24 以上 ＋ ボタン ＋ 9。幅は (960 − 52 − 24) ÷ 2）", Math.max(opW("pair"), opW("setup")), Math.floor((MIN_W - 40 - 52 - 24) / 2));
     add("台数とすべてオフにする（14 ＋ 40 以上 ＋ ボタン 13 Bold）", m(400, 14, X.tracking(16, 16)) + 40 + 14 + m(700, 13, W.allOff) + 14, MIN_W - 40);

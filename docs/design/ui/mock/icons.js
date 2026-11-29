@@ -127,5 +127,28 @@
     return svg(20, 20, [4, 10, 16].map((y) => `<circle cx="10" cy="${y}" r="1.8" fill="${c}"/>`).join(""), "ic");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, arc };
+  // Close, 20 x 20: two lines from (5, 5) to (15, 15) and from (15, 5) to (5, 15). Line 1.7, round ends (screens.md 1.3).
+  function close(color) {
+    const c = color || "currentColor";
+    return svg(20, 20, `<path d="M5 5L15 15M15 5L5 15" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>`, "ic");
+  }
+
+  // Busy, 20 x 20: an arc of 270 degrees, radius 6.5 around (10, 10), line 1.7 (screens.md 1.3). egui's Spinner turns it;
+  // the mockup shows it still.
+  function busy(color) {
+    const c = color || "currentColor";
+    return svg(20, 20, `<path d="${arc(10, 10, 6.5, -90, 180)}" fill="none" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>`, "ic");
+  }
+
+  // The tracker's light (screens.md 1.3), in a box of s: "steady" is a disc of radius 0.3 s; "blink" is a smaller disc
+  // (0.2 s) inside a ring of radius 0.42 s cut in four (four arcs of 50 degrees), like a light that goes on and off.
+  function led(kind, s, color) {
+    const c = s / 2;
+    if (kind === "steady") return svg(s, s, `<circle cx="${c}" cy="${c}" r="${(s * 0.3).toFixed(2)}" fill="${color}"/>`, "g");
+    const r = s * 0.42, w = Math.max(1.4, s * 0.09);
+    const arcs = [0, 90, 180, 270].map((a) => `<path d="${arc(c, c, r, a - 25 + 45, a + 25 + 45)}" fill="none" stroke="${color}" stroke-width="${w.toFixed(2)}" stroke-linecap="round"/>`).join("");
+    return svg(s, s, `<circle cx="${c}" cy="${c}" r="${(s * 0.2).toFixed(2)}" fill="${color}"/>` + arcs, "g");
+  }
+
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc };
 })();
