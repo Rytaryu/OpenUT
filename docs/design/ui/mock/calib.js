@@ -183,13 +183,24 @@
       `<circle cx="46" cy="40" r="5" fill="var(--wait)"/></svg>`;
   }
 
-  // Motion (calib.md 1.6, D-69 3): a device that moves rocks its own pictogram, and nothing is drawn outside it. The
-  // angle follows a fixed beat, not the hand: ROCK degrees x cos(2 pi t / 0.4 s), t the time of the redraw, so the
-  // redraws every 100 ms give +12, 0, -12, 0 and redraws every 200 ms give +12, -12 (2.5 rockings a second either
-  // way). A still picture shows the +12 pose. Turned about the centre of the pictogram's grid (30, 24); at 12 degrees
+  // Motion (calib.md 1.6, 2.3, D-69 3): a device that moves rocks its own pictogram, and nothing is drawn outside it.
+  // The pose follows the dashboard's own beat, not the hand and not the time of a redraw. While some device moves, a
+  // clock ticks every BEATS[0] ms (BEATS[1] if 10 redraws a second are too heavy, calib.md 7.3); each tick counts the
+  // beat k up by one and redraws the row. k alone picks the pose: every 100 ms +12, 0, -12, 0, every 200 ms +12 and
+  // -12 by turns (2.5 rockings a second either way), so the swing shows whenever the first tick falls. The clock starts
+  // at k = 0 (+12) when a device starts moving while none did, and stops when none moves. Every moving device takes
+  // the pose of the same k, so the two of a pair rock together; a redraw between two ticks keeps the pose of k. A
+  // still picture (no k) shows the +12 pose. Turned about the centre of the pictogram's grid (30, 24); at 12 degrees
   // the tracker's body still ends above the state mark.
-  const ROCK = 12, ROCK_S = 0.4;
-  const rockAngle = (t) => (t == null ? ROCK : Math.round(ROCK * Math.cos((2 * Math.PI * t) / ROCK_S) * 1e6) / 1e6);
+  const ROCK = 12, BEATS = [100, 200];
+  const POSES = { 100: [ROCK, 0, -ROCK, 0], 200: [ROCK, -ROCK] };
+  const rockAngle = (k, beat) => {
+    const p = POSES[beat] || POSES[BEATS[0]];
+    return k == null ? ROCK : p[((Math.floor(k) % p.length) + p.length) % p.length];
+  };
+  // The beat at time t (s) of a clock that started at from (s) and ticks every beat ms: 0 from its start, one more at
+  // each tick.
+  const beatAt = (t, from, beat) => Math.floor(((t - from) * 1000) / (beat || BEATS[0]) + 1e-6);
 
   // The dot goes round once for every 2.5 s that the motion counts (calib.md 1.3): about 4 times in the ~10 s VIVE Hub
   // takes to reach 100% (#123). Its place comes from the counted time (countedMs), not from the progress, so it keeps
@@ -262,8 +273,21 @@
     };
   }
 
+  // The beat of the scripted run at time t (calib.md 2.3, 4.2): the clock starts when a phase with moving devices
+  // follows one without (1.5 s, 5.0 s and 21.0 s) and runs while some device moves. null while none moves.
+  function runBeat(t, beat) {
+    let from = 0, since = null;
+    for (const [until, , , mv] of run) {
+      if (!Object.keys(mv).length) since = null;
+      else if (since === null) since = from;
+      if (t < until) return since === null ? null : beatAt(t, since, beat);
+      from = until;
+    }
+    return null;
+  }
+
   window.OpenUTCalib = {
-    words, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, START, DEVICES,
-    controllerShape, trackerShape, holdPict, pressPict, laserPict, rockAngle, ROCK, ROCK_S,
+    words, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES,
+    controllerShape, trackerShape, holdPict, pressPict, laserPict, rockAngle, beatAt, ROCK, BEATS,
   };
 })();

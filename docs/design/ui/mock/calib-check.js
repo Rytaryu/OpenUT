@@ -1,8 +1,9 @@
 // Usage: node docs/design/ui/mock/calib-check.js   (prints the tables in calib.md 5 and 6). Needs Playwright.
 // The calibration page on the SteamVR dashboard: contrast ratios (WCAG 2; text 4.5, marks and outlines 3), in the font
 // of the mockups whether its words fit (calib.md 1.2, 1.7), whether the devices row fits and a rocking pictogram stays
-// in its chip (calib.md 1.6), and what the page says and frames for views that lack values or carry waiting or faulty
-// trackers (calib.md 1.8, 3.2). Ends with "all OK", "all fit" and "all pass".
+// in its chip (calib.md 1.6), what the page says and frames for views that lack values or carry waiting or faulty
+// trackers (calib.md 1.8, 3.2), and whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the
+// clock starts (calib.md 1.6, 2.3). Ends with "all OK", "all fit" and "all pass".
 const { chromium } = require("playwright");
 const path = require("path");
 
@@ -66,7 +67,7 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
     const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
     const { wrap, measure } = window.OpenUTWrap, K = window.OpenUTCalib, C = K.words;
     const m = (w, px, s) => Math.ceil(measure(`${w} ${px}px ${fam}`, s.replace(/\|/g, "")));
-    const fit = [], words = [], rock = [];
+    const fit = [], words = [], rock = [], beats = [];
     // Words 1088 wide (1280 - 64 - 44 - 20 - 64); the headline and the line must end 24 above the devices row (190).
     const TW = 1280 - 64 - 64 - 44 - 20;
     const done = C.completed;
@@ -102,8 +103,9 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
     host.style.cssText = "position:absolute;left:0;top:0";
     document.body.appendChild(host);
     const kinds = [["左コントローラー", "L"], ["右コントローラー", "R"], ["トラッカー", "T"]];
-    for (const [label, kind] of kinds) for (const state of ["ok", "none"]) for (const t of [0, 0.2]) {
-      host.innerHTML = window.OpenUTDash.dash({ status: "Calibrated", devices: [{ kind, id: 1, state, move: 1 }] }, t);
+    // Beats 0 and 2 of 100 ms: the +12 and -12 poses.
+    for (const [label, kind] of kinds) for (const state of ["ok", "none"]) for (const k of [0, 2]) {
+      host.innerHTML = window.OpenUTDash.dash({ status: "Calibrated", devices: [{ kind, id: 1, state, move: 1 }] }, { k, ms: 100 });
       const dashEl = host.querySelector(".dash");
       dashEl.style.zoom = "1";
       const svg = dashEl.querySelector(".chip svg"), box = svg.getBoundingClientRect();
@@ -112,8 +114,25 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
         const q = el.getBoundingClientRect(), sw = (parseFloat(el.getAttribute("stroke-width")) || 0) * 1.25 / 2;
         l = Math.min(l, q.left - sw); r = Math.max(r, q.right + sw); tp = Math.min(tp, q.top - sw); b = Math.max(b, q.bottom + sw);
       }
-      rock.push([label, state === "ok" ? "つながっている" : "つながっていない", t ? `−${K.ROCK}°` : `＋${K.ROCK}°`,
+      rock.push([label, state === "ok" ? "つながっている" : "つながっていない", k ? `−${K.ROCK}°` : `＋${K.ROCK}°`,
         Math.round(l - box.left), Math.round(r - box.left), Math.round(tp - box.top), Math.round(b - box.top)]);
+    }
+    // The beat (1.6, 2.3): after the save, the framed waiting tracker is picked up and moved. The clock starts at from
+    // (s) and ticks every ms; the page is drawn at each of the first 4 ticks and once halfway between two ticks (a value
+    // changed), and the angle is read from the drawn chip. The poses must be +12, 0, -12, 0 (100 ms) or +12, -12, +12,
+    // -12 (200 ms), the same for every from, and a redraw between ticks keeps the pose of the tick before it.
+    const moved = { status: "Completed", devices: [{ kind: "L", state: "ok", move: 0 }, { kind: "R", state: "ok", move: 0 },
+      { kind: "T", id: 1, state: "ok", move: 0 }, { kind: "T", id: 2, state: "ok", move: 0 }, { kind: "T", id: 3, state: "wait", move: 1 }] };
+    const drawn = (t, from, ms) => {
+      host.innerHTML = window.OpenUTDash.dash(moved, { k: K.beatAt(t, from, ms), ms });
+      const g = host.querySelector(".chip.pair svg g"), m = /rotate\(([-\d.]+)\)/.exec(g.getAttribute("transform") || "");
+      return m ? Number(m[1]) : 0;
+    };
+    for (const ms of K.BEATS) for (const from of [0, 0.05, 0.1, 0.13]) {
+      const ticks = [0, 1, 2, 3].map((i) => from + (i * ms) / 1000);
+      const at = ticks.map((t) => drawn(t, from, ms)), half = ticks.map((t) => drawn(t + ms / 2000, from, ms));
+      const want = [0, 1, 2, 3].map((i) => K.rockAngle(i, ms));
+      beats.push([ms, from, ticks, at, half, want]);
     }
     host.remove();
     // The steps (1.7): each words in its 384 column, 12 clear on each side.
@@ -165,7 +184,7 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
       } catch (e) { got = "例外: " + e.message; }
       return [k, what, want, got];
     });
-    return { words, fit, rock, judged };
+    return { words, fit, rock, judged, beats };
   });
   await browser.close();
   console.log("\n| 確かめたこと | 要る幅 | ある幅 | 結果 |");
@@ -179,6 +198,15 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
   console.log("\n| 状態 | 見出しの行数 | することの行数 | 文字の下の端（166 まで） |");
   console.log("|---|---|---|---|");
   for (const d of out.words) console.log(`| ${d.k} | ${d.h} | ${d.a} | ${d.bottom} |`);
+  const deg = (a) => (a > 0 ? `＋${a}°` : a < 0 ? `−${-a}°` : "0°");
+  const beatOK = ([, , , at, half, want]) => want.every((w, i) => at[i] === w && half[i] === w);
+  console.log("\n| コマの間隔 | タイマーが動きはじめた時刻 | コマの時刻 | コマで描いた角度 | コマのあいだに描き直した角度 | 結果 |");
+  console.log("|---|---|---|---|---|---|");
+  for (const row of out.beats) {
+    const [ms, from, ticks, at, half] = row;
+    console.log(`| ${ms} ms | ${from.toFixed(2)} 秒 | ${ticks.map((t) => t.toFixed(2)).join("、")} | ${at.map(deg).join("、")} | ` +
+      `${half.map(deg).join("、")} | ${beatOK(row) ? "OK" : "NG"} |`);
+  }
   const what = { h: "見出し", a: "すること", btn: "ボタン", chips: "機器の列のカードの数", step: "手順の 2 つめ", framed: "枠のカード" };
   console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
   console.log("|---|---|---|---|---|");
@@ -187,6 +215,7 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
     .concat(out.rock.filter((row) => !rockOK(row)).map(([k, s, a]) => `揺れる絵 ${k} ${s} ${a}`))
     .concat(out.words.filter((d) => d.bottom > 190 - 24).map((d) => d.k));
   console.error(bad.length ? "NG: " + bad.join(", ") : "all fit");
-  const failed = out.judged.filter(([, , want, got]) => want !== got).map(([k, w]) => `${k}（${what[w]}）`);
+  const failed = out.judged.filter(([, , want, got]) => want !== got).map(([k, w]) => `${k}（${what[w]}）`)
+    .concat(out.beats.filter((row) => !beatOK(row)).map(([ms, from]) => `揺れのコマ ${ms} ms、${from} 秒から`));
   console.error(failed.length ? "NG: " + failed.join(", ") : "all pass");
 })();

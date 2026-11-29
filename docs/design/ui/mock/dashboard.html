@@ -15,6 +15,7 @@
      ?s=<scene> one state (the keys of `scenes` below); no ?s shows them all.
      ?s=flow     the storyboard (calib.md 4.1): ten frames of a run, each with what set it off.
      ?s=play&t=  the frame of the scripted run at t seconds, with the hand's timeline under it (calib.md 4.2; the GIF).
+                 &beat=200 rocks on the beat of 200 ms (calib.md 2.3) instead of 100 ms.
      ?s=view     the page as seen inside the headset (calib.md 1.5), framed like vr.html's vr-view. */
   body { padding: 24px; background: #5E6672; }
   #shot { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 16px; padding: 16px; background: #3A4048; }
@@ -157,13 +158,13 @@
 
   // One chip of the devices row (calib.md 1.6), 96 x 100. d: { kind: L | R | T, id, state: ok | wait | fault | none,
   // move: 0 | 1 }. role: "pair" (framed), "dim" (some chips are framed and this is not), or "". The pictogram is the
-  // 60 x 48 grid at 1.25 (75 x 60), its centre at (48, 36); a moving device rocks it (calib.js rockAngle; t: the time
-  // of the redraw, none for a still picture). The state mark, 24, sits under it at (36, 70).
+  // 60 x 48 grid at 1.25 (75 x 60), its centre at (48, 36); a moving device rocks it (calib.js rockAngle; beat: the
+  // dashboard's beat { k, ms } at the redraw, none for a still picture). The state mark, 24, sits under it at (36, 70).
   const PK = 1.25, PCX = 48, PCY = 36;
-  function chip(d, role, first, t) {
+  function chip(d, role, first, beat) {
     const look = d.state === "none" ? "off" : role === "dim" ? "grey" : "on";
     const shape = d.kind === "T" ? K.trackerShape(look, 0, 0) : K.controllerShape(d.kind, look, 0, 0);
-    const a = d.move ? K.rockAngle(t) : 0;
+    const a = d.move ? K.rockAngle(beat ? beat.k : null, beat && beat.ms) : 0;
     const placed = `<g transform="translate(${PCX} ${PCY})${a ? ` rotate(${a})` : ""} scale(${PK}) translate(-30 -24)">${shape}</g>`;
     const markKind = d.state === "none" ? "none" : d.state;
     const markColor = d.state === "none" ? "var(--idle)" : `var(--${d.state})`;
@@ -173,14 +174,14 @@
   }
   // framed: which devices get the frame (a function of the device), or null when none does; then no chip is dimmed.
   // devices not known yet (calib.md 3.2): the row's place is kept empty.
-  function strip(devices, framed, t) {
+  function strip(devices, framed, beat) {
     if (!Array.isArray(devices)) return `<div class="strip"></div>`;
     let firstT = true;
     return `<div class="strip">${devices.map((d) => {
       const role = framed ? (framed(d) ? "pair" : "dim") : "";
       const first = d.kind === "T" && firstT;
       if (d.kind === "T") firstT = false;
-      return chip(d, role, first, t);
+      return chip(d, role, first, beat);
     }).join("")}</div>`;
   }
   // The pair in use (calib.md 3.1 pair: the controller's hand and the tracker) as a test on a device.
@@ -217,8 +218,9 @@
     return { mark: "fault", h: C.failed, a: C.reason[v.reason], mid: retry ? "steps" : null, start, btn: [C.start, start === "laser"] };
   }
 
-  // t: the time of the redraw in seconds (it sets the rocking of moving devices); none for a still picture.
-  function dash(v, t) {
+  // beat: the dashboard's beat { k, ms } at the redraw (it sets the pose of moving devices, calib.md 2.3); none for a
+  // still picture.
+  function dash(v, beat) {
     const c = content(v);
     let mid = "";
     if (c.mid === "steps") mid = `<div class="mid">${steps(c.start)}</div>`;
@@ -231,7 +233,7 @@
     }
     return `<div class="dash"><div class="top"><span class="mk">${I.state(c.mark, 44, `var(--${c.mark})`)}</span><div>` +
       `<p class="h">${wrapH(c.h, `700 44px ${fam}`, TW)}</p><p class="a">${wrapH(c.a, `400 30px ${fam}`, TW)}</p></div></div>` +
-      strip(v.devices, c.framed, t) + mid +
+      strip(v.devices, c.framed, beat) + mid +
       (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") + `</div>`;
   }
 
@@ -354,11 +356,12 @@
       `<div class="cell"><div class="note"><span class="no${i === flow.length - 1 ? " fail" : ""}">${i + 1}</span>` +
       `<div><p class="why">${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v)}</div>`).join("");
   } else if (key === "play") {
-    const t = Number(new URLSearchParams(location.search).get("t") || 0);
+    const q = new URLSearchParams(location.search), t = Number(q.get("t") || 0);
+    const ms = Number(q.get("beat")) === 200 ? 200 : 100, k = K.runBeat(t, ms);
     shot.className = "sheet";
     shot.style.gridTemplateColumns = "auto";
     shot.style.gap = "14px";
-    shot.innerHTML = `<div class="cell">${dash(at(t), t)}${lane(t)}</div>`;
+    shot.innerHTML = `<div class="cell">${dash(at(t), k == null ? null : { k, ms })}${lane(t)}</div>`;
   } else if (key) {
     shot.style.gridTemplateColumns = "auto";
     shot.innerHTML = dash(scenes[key]);
