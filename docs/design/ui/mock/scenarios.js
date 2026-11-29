@@ -1,4 +1,6 @@
 // Scenes of the main window, written in the shape of the display model (design 7.4, DisplayModel).
+// map, calib: the tracker map and the space calibration under the dongle (m1.md 2.3): "ok", "wait", "fault" or "unknown".
+// A scene that does not say has both "ok" (window.html).
 // No guide (PRD W-10, D-46): `guide` is not used, and the line of the status panel is a notice,
 // a problem on the side of the app, or "VIVE Hubを起動してください" (m1.md 2.3).
 // The serial numbers are made-up examples in the shape of the design's examples (00XX0000A0001):
@@ -51,13 +53,13 @@
 
   scenes.d = {
     title: "VIVE Hub が止まっている",
-    overall: "wait", line: { hub: true }, faults: [], dongle: "unknown",
+    overall: "wait", line: { hub: true }, faults: [], dongle: "unknown", map: "unknown", calib: "unknown",
     devices: [1, 2, 3].map((n) => dev({ serial: S(n), tail: `000${n}`, link: "none" })),
   };
 
   scenes.e = {
     title: "VIVE Hub のログが見つからない（フォルダーを選ぶ）",
-    overall: "wait", line: { hub: true }, faults: [], dongle: "unknown",
+    overall: "wait", line: { hub: true }, faults: [], dongle: "unknown", map: "unknown", calib: "unknown",
     devices: [], pickFolder: true,
   };
 
@@ -148,6 +150,25 @@
       dev({ serial: S(4), tail: "0004", link: "none" }),
     ],
     pending: [2],
+  };
+
+  // No tracker map yet (m1.md 2.3, provisional): the trackers are connected but none tracks, and the calibration has to
+  // be done after the setup. What the whole state is then is for the design to decide (m1.md 10.4); here it is "wait".
+  scenes.m = {
+    title: "トラッカーマップがない（セットアップの前）",
+    overall: "wait", line: null, faults: [], dongle: "on", map: "fault", calib: "fault",
+    devices: [
+      dev({ serial: S(1), tail: "0001", hub: 2, battery: 82, state: "wait", host: true }),
+      dev({ serial: S(2), tail: "0002", hub: 1, battery: 64, state: "wait" }),
+      dev({ serial: S(3), tail: "0003", hub: 3, battery: 71, state: "wait" }),
+    ],
+  };
+
+  // Calibrating in SteamVR (m1.md 2.3, provisional): the map is ready, the calibration is in progress.
+  scenes.n = {
+    title: "キャリブレーションをしているところ",
+    overall: "ok", line: null, faults: [], dongle: "on", map: "ok", calib: "wait",
+    devices: scenes.c.devices.slice(0, 3),
   };
 
   // Behind the pairing dialog right after a fourth tracker paired (screens.md 4.3): its row is added, still syncing.
