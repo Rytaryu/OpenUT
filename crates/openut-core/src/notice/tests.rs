@@ -1,7 +1,8 @@
 use crate::state::State;
 
 use super::*;
-use RuleId::{R1, R2, R3, R4, R5};
+use Channel::{Desktop, Vr};
+use RuleId::{B1, R1, R2, R3, R4, R5};
 use Step::{Ended, Escalated, Raised, Resolved};
 
 fn scheduler(min_gap_s: u64) -> NoticeScheduler {
@@ -184,13 +185,13 @@ fn a_disconnect_prepared_at_52_seconds_is_withdrawn_before_drain() {
         assert_eq!(take_pushes(&mut scheduler)[0].rule, R1);
         apply(&mut scheduler, R4, 2, Raised, 45_000);
         scheduler.advance_to(LogTime(52_001));
-        assert_eq!(scheduler.last_push(), Some(LogTime(52_000)));
+        assert_eq!(scheduler.last_push(Desktop), Some(LogTime(52_000)));
 
         apply(&mut scheduler, R4, 2, terminal, 52_001);
         let notices = scheduler.drain();
         assert!(notices.iter().all(|notice| !notice.push));
         assert!(notices.iter().any(|notice| notice.step == terminal));
-        assert_eq!(scheduler.last_push(), Some(LogTime(42_000)));
+        assert_eq!(scheduler.last_push(Desktop), Some(LogTime(42_000)));
 
         // The withdrawn disconnect starts neither the cadence nor the R4 cooldown.
         apply(&mut scheduler, R4, 3, Raised, 53_000);
@@ -411,4 +412,360 @@ fn a_hub_restart_during_catch_up_only_releases_new_active_notices() {
         .expect("one fresh push");
     assert_eq!(notice.rule, R2);
     assert_eq!(scheduler.live().len(), 2);
+}
+
+#[test]
+fn destinations_match_the_rule_table() {
+    for rule in [R1, R2, R3] {
+        assert_eq!(route(rule, true), Desktop);
+        assert_eq!(route(rule, false), Desktop);
+    }
+    for rule in [R4, R5, B1] {
+        assert_eq!(route(rule, true), Vr);
+        assert_eq!(route(rule, false), Desktop);
+    }
+    let mut scheduler = scheduler(0);
+    scheduler.set_steamvr_running(true, LogTime(0));
+    for (step, at) in [(Raised, 0), (Escalated, 180_000), (Resolved, 181_000)] {
+        apply(&mut scheduler, R1, 1, step, at);
+        let [notice] = take_pushes(&mut scheduler).try_into().expect("one R1 push");
+        assert_eq!((notice.step, notice.channel), (step, Desktop));
+    }
+}
+
+fn push_keys(notices: Vec<Notice>) -> Vec<(Channel, LogTime, RuleId, TrackerKey, usize)> {
+    notices
+        .into_iter()
+        .filter(|notice| notice.push)
+        .map(|notice| {
+            (
+                notice.channel,
+                notice.at,
+                notice.rule,
+                notice.tracker.unwrap(),
+                notice.other_count,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn each_destination_tracks_its_own_gap_and_groups_only_its_waiting_notices() {
+    for battery_warning in [false, true] {
+        let mut scheduler = scheduler(10);
+        scheduler.set_steamvr_running(true, LogTime(0));
+        apply_to(&mut scheduler, R4, 1, Raised, 0, (Some(1), None));
+        let mut out = scheduler.drain();
+        apply_to(&mut scheduler, R1, 2, Raised, 3_000, (Some(3), None));
+        apply_to(&mut scheduler, R4, 3, Raised, 3_000, (Some(2), None));
+        out.extend(scheduler.drain());
+        if battery_warning {
+            scheduler.advance_to(LogTime(5_000));
+            scheduler.battery_low(
+                &Detection {
+                    rule: B1,
+                    tracker: Some(TrackerKey(3)),
+                    episode: 4,
+                    serial: None,
+                    conn: Some(ConnId(4)),
+                    host_wifi_queried: None,
+                    step: Raised,
+                    at: LogTime(5_000),
+                },
+                &snapshot(5_000),
+                19,
+            );
+        }
+        scheduler.advance_to(LogTime(10_001));
+        let mut delivered_batteries = Vec::new();
+        out.extend(scheduler.drain_with(|episode| delivered_batteries.push(episode)));
+        assert_eq!(
+            delivered_batteries,
+            if battery_warning { vec![4] } else { Vec::new() }
+        );
+        assert_eq!(
+            push_keys(out),
+            [
+                (Vr, LogTime(0), R4, TrackerKey(1), 0),
+                (Desktop, LogTime(3_000), R1, TrackerKey(3), 0),
+                (
+                    Vr,
+                    LogTime(10_000),
+                    R4,
+                    TrackerKey(2),
+                    usize::from(battery_warning)
+                ),
+            ]
+        );
+    }
+}
+
+#[test]
+fn fallback_combines_vr_and_desktop_notices_without_changing_live_state() {
+    let mut views = Vec::new();
+    for steamvr in [false, true] {
+        let mut scheduler = scheduler(10);
+        scheduler.set_steamvr_running(steamvr, LogTime(0));
+        let mut out = Vec::new();
+        for (rule, episode, time, key) in [(R4, 1, 0, 1), (R3, 2, 3_000, 3), (R4, 3, 6_000, 2)] {
+            apply_to(
+                &mut scheduler,
+                rule,
+                episode,
+                Raised,
+                time,
+                (Some(key), None),
+            );
+            out.extend(scheduler.drain());
+        }
+        scheduler.advance_to(LogTime(10_001));
+        out.extend(scheduler.drain());
+        let mut expected = vec![(route(R4, steamvr), LogTime(0), R4, TrackerKey(1), 0)];
+        if steamvr {
+            expected.push((Desktop, LogTime(3_000), R3, TrackerKey(3), 0));
+        }
+        expected.push((
+            route(R4, steamvr),
+            LogTime(10_000),
+            R4,
+            TrackerKey(2),
+            usize::from(!steamvr),
+        ));
+        assert_eq!(push_keys(out), expected);
+        views.push(scheduler.live());
+    }
+    assert_eq!(views[0], views[1]);
+}
+
+#[test]
+fn waiting_disconnect_is_discarded_when_resolved_or_hub_stops() {
+    for hub_stops in [false, true] {
+        for steamvr in [false, true] {
+            let mut scheduler = scheduler(10);
+            scheduler.set_steamvr_running(steamvr, LogTime(0));
+            apply_to(&mut scheduler, R3, 1, Raised, 0, (Some(3), None));
+            let mut out = scheduler.drain();
+            apply_to(&mut scheduler, R4, 2, Raised, 3_000, (Some(2), None));
+            out.extend(scheduler.drain());
+            if hub_stops {
+                scheduler.advance_to(LogTime(6_000));
+                scheduler.set_hub_down(true);
+            } else {
+                apply_to(&mut scheduler, R4, 2, Resolved, 6_000, (Some(2), None));
+            }
+            scheduler.advance_to(LogTime(10_001));
+            out.extend(scheduler.drain());
+            let mut expected = vec![(Desktop, LogTime(0), R3, TrackerKey(3), 0)];
+            if steamvr {
+                expected.push((Vr, LogTime(3_000), R4, TrackerKey(2), 0));
+            }
+            assert_eq!(push_keys(out), expected);
+        }
+    }
+}
+
+#[test]
+fn r4_cooldown_uses_the_delivery_time_after_waiting_for_its_channel() {
+    for steamvr in [false, true] {
+        let mut scheduler = scheduler(10);
+        scheduler.set_steamvr_running(steamvr, LogTime(0));
+        apply_to(&mut scheduler, R3, 1, Raised, 0, (Some(3), None));
+        let mut out = scheduler.drain();
+        apply_to(
+            &mut scheduler,
+            R4,
+            2,
+            Raised,
+            3_000,
+            (Some(1), Some("TEST-A")),
+        );
+        out.extend(scheduler.drain());
+        // Drain before the recovery so the waiting message has left the engine.
+        scheduler.advance_to(LogTime(10_001));
+        out.extend(scheduler.drain());
+        apply_to(
+            &mut scheduler,
+            R4,
+            2,
+            Resolved,
+            20_000,
+            (Some(1), Some("TEST-A")),
+        );
+        out.extend(scheduler.drain());
+        apply_to(
+            &mut scheduler,
+            R4,
+            3,
+            Raised,
+            305_000,
+            (Some(1), Some("TEST-A")),
+        );
+        out.extend(scheduler.drain());
+        let mut expected = vec![(Desktop, LogTime(0), R3, TrackerKey(3), 0)];
+        if steamvr {
+            expected.extend([
+                (Vr, LogTime(3_000), R4, TrackerKey(1), 0),
+                (Vr, LogTime(305_000), R4, TrackerKey(1), 0),
+            ]);
+        } else {
+            expected.push((Desktop, LogTime(10_000), R4, TrackerKey(1), 0));
+            assert_eq!(
+                scheduler
+                    .live()
+                    .into_iter()
+                    .find(|notice| notice.episode == 3)
+                    .unwrap()
+                    .repetitions,
+                2
+            );
+        }
+        assert_eq!(push_keys(out), expected);
+    }
+}
+
+#[test]
+fn rerouting_applies_the_new_destination_gap_to_waiting_and_staged_notices() {
+    for at in [6_000, 10_001] {
+        let mut scheduler = scheduler(10);
+        scheduler.set_steamvr_running(true, LogTime(0));
+        apply_to(&mut scheduler, R4, 1, Raised, 0, (Some(1), None));
+        assert_eq!(take_pushes(&mut scheduler)[0].channel, Vr);
+        apply_to(&mut scheduler, R1, 2, Raised, 3_000, (Some(3), None));
+        assert_eq!(take_pushes(&mut scheduler)[0].channel, Desktop);
+        apply_to(&mut scheduler, R4, 3, Raised, 4_000, (Some(2), None));
+        scheduler.advance_to(LogTime(at));
+        scheduler.set_steamvr_running(false, LogTime(at));
+        assert_eq!(scheduler.next_deadline(), Some(LogTime(13_000)));
+        scheduler.advance_to(LogTime(13_000));
+        assert!(take_pushes(&mut scheduler).is_empty());
+        scheduler.advance_to(LogTime(13_001));
+        assert_eq!(
+            push_keys(scheduler.drain()),
+            [(Desktop, LogTime(13_000), R4, TrackerKey(2), 0)]
+        );
+    }
+}
+
+#[test]
+fn replayed_routing_scenarios_change_delivery_counts_without_changing_detections() {
+    use crate::engine::{Engine, EngineConfig, Output};
+    use crate::event::{Event, Timed};
+    use crate::time::UtcOffset;
+
+    let add = |key| Event::TrackerAdded {
+        tracker: TrackerKey(key),
+        usb: false,
+    };
+    let remove = |key| Event::TrackerRemoved {
+        tracker: TrackerKey(key),
+        usb: false,
+    };
+    let host = Event::HostAssigned {
+        tracker: TrackerKey(3),
+    };
+    let examples = [
+        // A disconnect at 0 s, slow tracking at 3 s, and B disconnect at 6 s.
+        (
+            vec![
+                (59_000, Some(remove(1))),
+                (60_001, None),
+                (62_000, Some(host.clone())),
+                (63_001, None),
+                (65_000, Some(remove(2))),
+                (66_001, None),
+                (70_001, None),
+            ],
+            [2, 3],
+        ),
+        // Slow tracking at 0 s and B disconnect at 3 s, resolved after 3 s.
+        (
+            vec![
+                (59_000, Some(host.clone())),
+                (60_001, None),
+                (62_000, Some(remove(2))),
+                (63_001, None),
+                (66_000, Some(add(2))),
+                (70_001, None),
+            ],
+            [1, 2],
+        ),
+        (
+            vec![
+                (59_000, Some(host.clone())),
+                (60_001, None),
+                (62_000, Some(remove(2))),
+                (63_001, None),
+                (66_000, Some(Event::ServerStopped)),
+                (70_001, None),
+            ],
+            [1, 2],
+        ),
+        // A disconnects again at 305 s, after the VR cooldown only.
+        (
+            vec![
+                (59_000, Some(host)),
+                (60_001, None),
+                (62_000, Some(remove(1))),
+                (63_001, None),
+                (70_001, None),
+                (80_000, Some(add(1))),
+                (364_000, Some(remove(1))),
+                (365_001, None),
+            ],
+            [2, 3],
+        ),
+    ];
+    for (events, counts) in examples {
+        let mut outcomes = Vec::new();
+        for (running, count) in [false, true].into_iter().zip(counts) {
+            let mut config = EngineConfig::default();
+            config.rules.r3.wait_s = 1;
+            config.rules.r4.min_connected_s = 0;
+            config.rules.r4.burst_s = 0;
+            config.rules.r4.server_s = 0;
+            config.rules.r4.notice_after_s = 1;
+            let mut engine = Engine::new(config);
+            engine.set_steamvr_running(running);
+            for key in [1, 2, 3] {
+                engine.apply(Timed {
+                    at: LogTime(20_000),
+                    offset: UtcOffset(0),
+                    event: add(key),
+                });
+            }
+            let mut detections = Vec::new();
+            let mut pushes = 0;
+            for (at, event) in events.iter().cloned() {
+                if let Some(event) = event {
+                    let stopped = event == Event::ServerStopped;
+                    engine.apply(Timed {
+                        at: LogTime(at),
+                        offset: UtcOffset(0),
+                        event,
+                    });
+                    if stopped {
+                        engine.set_hub_down(true);
+                    }
+                } else {
+                    engine.advance_to(LogTime(at));
+                }
+                for output in engine.drain() {
+                    match output {
+                        Output::Detection(detection) => detections.push(detection),
+                        Output::Notice(notice) => pushes += u64::from(notice.push),
+                        Output::DayClosed(_) => panic!("short replay cannot close a day"),
+                    }
+                }
+            }
+            assert_eq!(pushes, count);
+            let mut stats = engine.stats().clone();
+            let mut summaries = engine.open_summaries();
+            assert_eq!(stats.pushes, pushes);
+            assert_eq!(summaries[0].pushes, pushes);
+            stats.pushes = 0;
+            summaries[0].pushes = 0;
+            outcomes.push((detections, engine.snapshot(), stats, summaries));
+        }
+        assert_eq!(outcomes[0], outcomes[1]);
+    }
 }

@@ -384,6 +384,13 @@ pub fn set_engine_value(
         "state.dup_ms" => engine.state.dup_ms = integer()?,
         "notice.cooldown_s" => engine.notice.cooldown_s = number()?,
         "notice.min_gap_s" => engine.notice.min_gap_s = number()?,
+        "notice.battery_low_percent" => {
+            engine.notice.battery_low_percent = integer()?
+                .try_into()
+                .ok()
+                .filter(|percent| *percent <= 100)
+                .ok_or(ConfigWarning::EngineValue)?;
+        }
         "summary.gap_s" => engine.summary.gap_s = number()?,
         "summary.finalize_delay_s" => engine.summary.finalize_delay_s = number()?,
         _ => return Err(ConfigWarning::UnknownEngineOption),
@@ -433,12 +440,12 @@ mod tests {
     fn watch_reads_documented_options_and_ignores_old_tracker_names() {
         let (config, warning) = WatchConfig::parse(
             "log_dir = 'synthetic-logs'\n\
-             [notify]\nsteamvr = false\n\
+             [notify]\nsteamvr = false\ndesktop = false\n\
              [watch]\nhub_process_names = ['SyntheticHub.exe', 'VIVETRACKERSERVER.EXE']\n\
              process_check_s = 11\nstart_wait_s = 61\npoll_ms = 400\nlateness_ms = 9000\n\
              [rules]\nr1.count = 4\nr3.clients = true\n\
              [summary]\ngap_s = 500\nfinalize_delay_s = 45\n\
-             [notice]\ncooldown_s = 25\n\
+             [notice]\ncooldown_s = 25\nbattery_low_percent = 17\n\
              [trackers.'synthetic-tracker']\nname = 'unused'\n",
         )
         .unwrap();
@@ -448,7 +455,7 @@ mod tests {
             config.notify,
             NotifyConfig {
                 steamvr: false,
-                desktop: true
+                desktop: false
             }
         );
         assert_eq!(
@@ -460,6 +467,7 @@ mod tests {
         assert_eq!(config.engine.rules.r1.count, 4);
         assert!(config.engine.rules.r3.clients);
         assert_eq!(config.engine.notice.cooldown_s, 25);
+        assert_eq!(config.engine.notice.battery_low_percent, 17);
         assert_eq!(config.engine.summary.gap_s, 500);
         assert_eq!(config.engine.summary.finalize_delay_s, 45);
     }
@@ -485,6 +493,14 @@ mod tests {
             ),
             ("[rules.r1]\ncount = 0", ConfigWarning::EngineValue),
             ("[rules.r3]\nclients = 'bad'", ConfigWarning::EngineValue),
+            (
+                "[notice]\nbattery_low_percent = -1",
+                ConfigWarning::EngineValue,
+            ),
+            (
+                "[notice]\nbattery_low_percent = 101",
+                ConfigWarning::EngineValue,
+            ),
         ] {
             fs::write(&path, text)?;
             assert_eq!(

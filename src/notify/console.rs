@@ -1,10 +1,10 @@
 use std::io::{self, Write};
 
 use openut_core::notice::Notice;
-use openut_core::rules::{R5Config, RuleId, Step};
-use openut_core::tracker::{HubNumber, TrackerLabel};
+use openut_core::rules::R5Config;
 
 use super::NoticeSink;
+use super::message::{NoticeText, notice_text};
 
 pub struct Console<W> {
     out: W,
@@ -30,59 +30,21 @@ impl<W: Write> NoticeSink for Console<W> {
         if !notice.push {
             return Ok(());
         }
-        let target = tracker_label(&notice.target);
-        let (mut headline, action) = match (notice.rule, notice.step) {
-            (RuleId::R1, step @ (Step::Raised | Step::Escalated)) => (
-                if step == Step::Raised {
-                    "トラッカーの追跡が始まりません".into()
-                } else {
-                    "まだ追跡が始まりません".into()
-                },
-                Some(format!(
-                    "{target}の電源だけを入れ直してください。ほかのトラッカーとドングルはそのままにしてください。"
-                )),
-            ),
-            (RuleId::R1, Step::Resolved) => ("追跡が始まりました".into(), None),
-            (RuleId::R2, Step::Raised) => {
-                let host = notice
-                    .host
-                    .as_ref()
-                    .map_or_else(|| "ホストのトラッカー".into(), tracker_label);
-                (
-                    format!("{target}の準備に時間がかかっています"),
-                    Some(format!("{target}を{host}の近くに置いて待ってください。")),
-                )
-            }
-            (RuleId::R3, Step::Raised) => (
-                format!("{target}の追跡が始まりません"),
-                Some(format!(
-                    "{target}を手に持ち、部屋の中をゆっくり見せてください。"
-                )),
-            ),
-            (RuleId::R4, Step::Raised) => (
-                format!("{target}の接続が切れました"),
-                Some(format!("{target}の電源が入っているか確認してください。")),
-            ),
-            (RuleId::R4, Step::Resolved) => (format!("{target}がつながりました"), None),
-            (RuleId::R5, Step::Raised) => (
-                format!(
-                    "{target}の追跡が{}以上止まっています",
-                    duration(self.tracking_wait_s)
-                ),
-                Some(format!(
-                    "{target}のカメラの前をあけ、明るい方へ向けてください。"
-                )),
-            ),
-            _ => return Ok(()),
+        let Some(NoticeText {
+            mut headline,
+            action,
+        }) = notice_text(notice, self.tracking_wait_s)
+        else {
+            return Ok(());
         };
         if notice.repetitions > 1 {
-            headline.push_str(&format!("（{} 回）", notice.repetitions));
+            headline.push_str(&format!("（{}回）", notice.repetitions));
         }
         if notice.other_count > 0 {
-            headline.push_str(&format!("（ほか {} 件）", notice.other_count));
+            headline.push_str(&format!("（ほか{}件）", notice.other_count));
         }
         if let Some(action) = action {
-            writeln!(self.out, "{headline}。{action}")?;
+            writeln!(self.out, "{headline}。{action}。")?;
         } else {
             writeln!(self.out, "{headline}。")?;
         }
@@ -90,50 +52,13 @@ impl<W: Write> NoticeSink for Console<W> {
     }
 }
 
-fn tracker_label(label: &TrackerLabel) -> String {
-    match (&label.serial_tail, label.hub_number) {
-        (Some(tail), Some(HubNumber(number))) => format!("トラッカー {number}（…{tail}）"),
-        (Some(tail), None) => format!("トラッカー（…{tail}）"),
-        (None, _) if label.host => "ホストのトラッカー".into(),
-        (None, _) => "トラッカー".into(),
-    }
-}
-
-fn duration(seconds: u64) -> String {
-    if seconds >= 60 && seconds.is_multiple_of(60) {
-        format!("{} 分", seconds / 60)
-    } else {
-        format!("{seconds} 秒")
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use openut_core::{time::LogTime, tracker::Serial};
+    use openut_core::notice::Channel;
+    use openut_core::rules::RuleId;
 
     use super::*;
-
-    fn notice(rule: RuleId) -> Notice {
-        Notice {
-            rule,
-            tracker: None,
-            episode: 1,
-            serial: Some(Serial("SYNTHETIC-0001".into())),
-            conn: None,
-            step: Step::Raised,
-            at: LogTime(0),
-            target: TrackerLabel {
-                hub_number: Some(HubNumber(2)),
-                serial_tail: Some("0001".into()),
-                host: false,
-            },
-            host: None,
-            repetitions: 1,
-            other_count: 0,
-            push: true,
-            priority: 1,
-        }
-    }
+    use crate::notify::message::tests::notice;
 
     #[test]
     fn writes_one_japanese_line_with_the_grouped_frozen_label() {
@@ -147,7 +72,7 @@ mod tests {
         console.push(&notice).unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
-            "トラッカー 2（…0001）の接続が切れました（2 回）（ほか 3 件）。トラッカー 2（…0001）の電源が入っているか確認してください。\n"
+            "トラッカー2（…0001）の接続が切れました（2回）（ほか3件）。電源が入っているか確かめてください。\n"
         );
     }
 
@@ -158,6 +83,15 @@ mod tests {
             .with_tracking_wait_s(45)
             .push(&notice(RuleId::R5))
             .unwrap();
-        assert!(String::from_utf8(output).unwrap().contains("45 秒以上"));
+        assert!(String::from_utf8(output).unwrap().contains("45秒以上"));
+    }
+
+    #[test]
+    fn writes_pushes_even_when_their_channel_is_vr() {
+        let mut output = Vec::new();
+        let mut notice = notice(RuleId::R4);
+        notice.channel = Channel::Vr;
+        Console::new(&mut output).push(&notice).unwrap();
+        assert!(!output.is_empty());
     }
 }
