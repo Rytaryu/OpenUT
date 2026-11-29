@@ -61,6 +61,7 @@ pub struct LogFollower {
     driver_needs_read: bool,
     previous_driver_time: Option<LogTime>,
     last_server_time: Option<LogTime>,
+    last_driver_time: Option<LogTime>,
     server_grew: bool,
 }
 
@@ -87,6 +88,7 @@ impl LogFollower {
             driver_needs_read: false,
             previous_driver_time: None,
             last_server_time: None,
+            last_driver_time: None,
             server_grew: false,
         }
     }
@@ -242,7 +244,7 @@ impl LogFollower {
     pub fn last_log_time(&self, file: FileKind) -> Option<LogTime> {
         match file {
             FileKind::Server => self.last_server_time,
-            FileKind::Driver => self.clock.driver_logged_time(),
+            FileKind::Driver => self.last_driver_time,
         }
     }
 
@@ -290,7 +292,9 @@ impl LogFollower {
 
     fn server_head_after(&self, deadline: LogTime) -> bool {
         match self.server_queue.front().map(|item| &item.event) {
-            Some(FollowEvent::Record { record, .. }) => record.at().is_some_and(|at| at > deadline),
+            Some(FollowEvent::Record { record, .. }) => {
+                record.order_at().is_some_and(|at| at > deadline)
+            }
             _ => false,
         }
     }
@@ -307,6 +311,7 @@ impl LogFollower {
         self.driver_needs_read = false;
         self.previous_driver_time = None;
         self.last_server_time = None;
+        self.last_driver_time = None;
     }
 
     fn ingest(&mut self, file: FileKind, events: Vec<FileEvent>, now: LogTime) {
@@ -325,7 +330,7 @@ impl LogFollower {
                 event => {
                     if file == FileKind::Driver && matches!(event, FileEvent::Missing) {
                         self.decoder.clear_driver_file();
-                        self.clock.clear_driver();
+                        self.last_driver_time = None;
                     }
                     self.enqueue(file, FollowEvent::File { file, event });
                     continue;
@@ -333,14 +338,15 @@ impl LogFollower {
             };
             for records::PositionedRecord { record, position } in records {
                 let mut late = false;
-                if let Some(at) = record.at() {
+                if let RecordData::Entry(entry) = &record.data {
                     match record.file {
-                        FileKind::Server => last_server = Some(at),
+                        FileKind::Server => last_server = Some(entry.at),
                         FileKind::Driver => {
                             late = self
                                 .previous_driver_time
-                                .is_some_and(|previous| at < previous);
-                            last_driver = Some(at);
+                                .is_some_and(|previous| entry.order_at < previous);
+                            self.last_driver_time = Some(entry.at);
+                            last_driver = Some(entry.order_at);
                         }
                     }
                 }

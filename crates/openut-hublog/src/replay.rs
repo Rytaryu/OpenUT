@@ -98,20 +98,22 @@ pub fn replay_with_options(
         match record {
             ReplayRecord::Event {
                 event,
+                order_at,
                 bad_offset,
                 decode,
             } => {
                 let time = (event.at, event.offset);
-                engine.apply(event);
+                engine.apply_ordered(event, order_at);
                 record_timed_source(&mut engine, source, time, bad_offset, decode);
             }
             ReplayRecord::Line {
                 at,
+                order_at,
                 quality,
                 bad_offset,
                 decode,
             } => {
-                engine.note_line_at(source, Some(at), quality);
+                engine.note_line_in_file_ordered(source, None, Some(at), Some(order_at), quality);
                 record_timed_source(&mut engine, source, at, bad_offset, decode);
             }
             ReplayRecord::NoHeader(date) => {
@@ -326,13 +328,15 @@ impl ReplayInput {
         let driver_first = self.driver.front().is_some_and(|driver| {
             self.server.front().is_none_or(|server| match server {
                 ReplayRecord::Rebuild(date) => {
-                    driver.date().is_none_or(|row_date| row_date < *date)
+                    driver.order_date().is_none_or(|row_date| row_date < *date)
                 }
-                _ if driver.time().is_none() => match (driver.date(), server.date()) {
-                    (Some(driver), Some(server)) => driver <= server,
-                    _ => true,
-                },
-                _ => driver.time().map(|(at, _)| at) < server.time().map(|(at, _)| at),
+                _ if driver.order_at().is_none() => {
+                    match (driver.order_date(), server.order_date()) {
+                        (Some(driver), Some(server)) => driver <= server,
+                        _ => true,
+                    }
+                }
+                _ => driver.order_at() < server.order_at(),
             })
         });
         if driver_first {
@@ -350,11 +354,13 @@ impl ReplayInput {
 enum ReplayRecord {
     Event {
         event: Timed,
+        order_at: LogTime,
         bad_offset: bool,
         decode: DecodeStats,
     },
     Line {
         at: (LogTime, UtcOffset),
+        order_at: LogTime,
         quality: LineQuality,
         bad_offset: bool,
         decode: DecodeStats,
@@ -369,18 +375,25 @@ enum ReplayRecord {
 }
 
 impl ReplayRecord {
-    fn time(&self) -> Option<(LogTime, UtcOffset)> {
+    fn order_at(&self) -> Option<LogTime> {
         match self {
-            Self::Event { event, .. } => Some((event.at, event.offset)),
-            Self::Line { at, .. } => Some(*at),
+            Self::Event { order_at, .. } | Self::Line { order_at, .. } => Some(*order_at),
             Self::NoHeader(_) | Self::FileSource { .. } | Self::Rebuild(_) => None,
         }
     }
 
-    fn date(&self) -> Option<LogDate> {
+    fn order_date(&self) -> Option<LogDate> {
         match self {
+            Self::Event {
+                order_at, event, ..
+            } => Some(order_at.to_local(event.offset).0),
+            Self::Line {
+                order_at,
+                at: (_, offset),
+                ..
+            } => Some(order_at.to_local(*offset).0),
             Self::NoHeader(date) | Self::FileSource { date, .. } => Some(*date),
-            _ => self.time().map(|(at, offset)| at.to_local(offset).0),
+            Self::Rebuild(_) => None,
         }
     }
 
@@ -389,6 +402,7 @@ impl ReplayRecord {
         if let Some(event) = map_entry(&filled.entry, filled.file, &mut counts) {
             return Self::Event {
                 event,
+                order_at: filled.order_at,
                 bad_offset: filled.bad_offset,
                 decode,
             };
@@ -400,6 +414,7 @@ impl ReplayRecord {
         };
         Self::Line {
             at: (filled.entry.at, filled.entry.offset),
+            order_at: filled.order_at,
             quality,
             bad_offset: filled.bad_offset,
             decode,

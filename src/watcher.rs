@@ -453,17 +453,18 @@ impl Watcher {
             );
         }
         if let Some(timed) = timed {
-            self.engine.apply(timed);
+            self.engine.apply_ordered(timed, entry.order_at);
         } else {
             let quality = if counts.server.unparsed > 0 || counts.driver.unparsed > 0 {
                 LineQuality::Unparsed
             } else {
                 LineQuality::Other
             };
-            self.engine.note_line_in_file(
+            self.engine.note_line_in_file_ordered(
                 engine_source,
                 file_date,
                 Some((entry.at, entry.offset)),
+                Some(entry.order_at),
                 quality,
             );
         }
