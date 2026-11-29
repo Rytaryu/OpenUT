@@ -9,7 +9,8 @@
 <script src="wrap.js"></script>
 <script src="text.js"></script>
 <style>
-  /* Values: docs/design/ui/notify.md, chapter 4. Windows draws the toast notification; only the content (logo, title,
+  /* Values: docs/design/ui/notify.md, chapter 4. R4 and R5 are not notified (D-62), so they have no toast.
+     Windows draws the toast notification; only the content (logo, title,
      text lines) is ours. The frame below approximates Windows 11 so the wording can be judged in place. */
   body { padding: 24px; }
   #toast { display: inline-grid; grid-template-columns: 364px 364px 364px; gap: 24px; padding: 24px;
@@ -42,7 +43,6 @@
     ["R1が直った（デスクトップ）", "ok", X.notice("R1", "Resolved", "", "")],
     ["R2、まとめた案内（暗い設定）", "fault", X.notice("R2", "Raised", T1, H, { more: 1 }), true],
     ["R3（デスクトップ）", "fault", X.notice("R3", "Raised", T1, "")],
-    ["R4（SteamVRが動いていないとき）", "fault", X.notice("R4", "Raised", L(null, "0003"), "")],
     ["バッテリー（SteamVRが動いていないとき。暗い設定）", "battery", X.battery(T3, 12), true],
   ];
   const color = { ok: "--icon-ok", fault: "--icon-fault", battery: "--icon-fault" };

@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/notify.md, chapter 2. Only the notices that go into VR (1.1): R4, R5, the low battery.
+  /* Values: docs/design/ui/notify.md, chapter 2. Only the notice that goes into VR (1.1; D-62): the low battery.
      Laid out in texture pixels (1120 wide). zoom 0.5 = one texture pixel per device pixel in a deviceScaleFactor 2 screenshot.
      Text broken with wrap.js (m1.md 5.4), no limit on the number of lines. */
   body { padding: 24px; background: #6F7A86; }
@@ -44,9 +44,9 @@
 </style>
 </head>
 <body>
-<p class="cap">VR内に出す通知（テクスチャーの画素のまま。幅1120）</p>
+<p class="cap">VR内に出す通知はバッテリーだけ（テクスチャーの画素のまま。幅1120）</p>
 <div id="vr-notice"></div>
-<p class="cap" style="margin-top:28px">長い呼び名、まとめた案内、長いしきい値</p>
+<p class="cap" style="margin-top:28px">長い呼び名、まとめた案内</p>
 <div id="vr-long"></div>
 <p class="cap" style="margin-top:28px">視野の中（横100°。オーバーレイは幅21°、中心は10.6°下）</p>
 <div id="vr-view"></div>
@@ -58,28 +58,26 @@
   const wrapH = (s, font, w) => window.OpenUTWrap.wrap(s, font, w).map(esc).join("<br>");
   const L = (hub, tail, host) => X.label({ hub, tail, host });
 
-  // One notice: icon 64 (the fault mark, or the battery with its level), headline 52 Bold, action 44 Regular, width 932 (2.1).
+  // One notice: icon 64 (the battery with its level), headline 52 Bold, action 44 Regular, width 932 (2.1).
   function panel(n, pct) {
-    const g = pct == null ? I.state("fault", 64, "var(--fault)") : I.batteryLow(64, pct, "var(--vr-ink)", "var(--fault)");
+    const g = I.batteryLow(64, pct, "var(--vr-ink)", "var(--fault)");
     return `<div class="panel"><span class="g">${g}</span><div><p class="h">${wrapH(n.headline, `700 52px ${fam}`, 932)}</p>` +
       (n.action ? `<p class="a">${wrapH(n.action, `400 44px ${fam}`, 932)}</p>` : "") + `</div></div>`;
   }
   const T3 = L(3, "0003"), T1 = L(1, "0002");
   document.getElementById("vr-notice").innerHTML =
-    panel(X.notice("R4", "Raised", L(null, "0003"), "")) +
-    panel(X.notice("R5", "Raised", T1, "", { wait: 60 })) +
-    panel(X.battery(T3, 12), 12);
+    panel(X.battery(T3, 18), 18) +
+    panel(X.battery(L(null, "0004"), 5), 5);
 
-  // Long: a tail of the whole serial (13 characters), 99 merged notices, r5.wait_s = 86399, and a tail of 32 characters.
+  // Long: a tail of the whole serial (13 characters) with 99 merged notices, and a tail of 32 characters.
   const longT = L(5, "00XX0000A0001"), [SA] = window.OpenUTLong32;
   document.getElementById("vr-long").innerHTML =
-    panel(X.notice("R4", "Raised", longT, "", { more: 99 })) +
-    panel(X.notice("R5", "Raised", longT, "", { wait: 86399, more: 99 })) +
+    panel(X.battery(longT, 12, 99), 12) +
     panel(X.battery(L(1, SA), 5), 5);
 
   const v = (cls, n, pct) => `<div class="view ${cls}"><span class="cross"></span><div class="anchor">${panel(n, pct)}</div></div>`;
   document.getElementById("vr-view").innerHTML =
-    v("room", X.notice("R4", "Raised", L(null, "0003"), "")) + v("day", X.battery(T3, 12), 12);
+    v("room", X.battery(T1, 18), 18) + v("day", X.battery(T3, 5), 5);
 })();
 </script>
 </body>

@@ -175,10 +175,11 @@
     calibNotice: { headline: "キャリブレーションが|必要です", action: "SteamVRの|ダッシュボードで、|OpenUTを|開いてください" },
   };
 
-  // The low-battery notice (notify.md 1.1, new; D-50). p: the remaining percent, as the table shows it.
-  function battery(T, p) {
+  // The low-battery notice (notify.md 1.1; D-50, D-62: the only notice shown in VR). p: the remaining percent, as the
+  // table shows it. more: notices merged into this one (several trackers low at once; notify.md 2.4).
+  function battery(T, p, more) {
     T = (T || "").replace("（", "|（");
-    return { headline: `${T}の|バッテリーが|残り${p}%です`, action: "充電してください" };
+    return { headline: `${T}の|バッテリーが|残り${p}%です${more ? `|（ほか${more}件）` : ""}`, action: "充電してください" };
   }
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
