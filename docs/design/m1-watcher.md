@@ -1152,7 +1152,7 @@ pub struct DisplayModel {
     pub map: MapView,                // W-15 (#123): the tracker map, as VIVE Hub shows it
     pub calibration: CalibrationView,// W-15 (#123): the space calibration
 }
-pub enum MapView { Ready, Needed, Creating, Unknown }          // 準備完了, セットアップが必要です, セットアップ中, (not shown)
+pub enum MapView { Ready, Needed, Creating, Unconfirmed, Unknown } // 準備完了, セットアップが必要です, セットアップ中, 保存を確かめています (K6 only), (not shown)
 pub enum CalibrationView { Done, Needed, NeedsMap, Unknown }   // 校正完了, キャリブレーションが必要です, トラッカーマップが必要です
 pub struct DeviceRow {
     pub label: TrackerLabel, pub serial: Option<Serial>, pub connection: Connection,
@@ -1161,7 +1161,7 @@ pub struct DeviceRow {
 }
 ```
 
-- **`map` と `calibration`**（W-15。#123。`k6-setup.md` の 8.1）: 最後の `DongleReport` の `scan` と `cali` から作る（`scan` 1 → `Ready`、0 → `Needed`、-1 → `Unknown`。`cali` 1 → `Done`、0 → `Needed`、-1 → `NeedsMap`。ほかの値・`None` → `Unknown`）。VIVE Hub でセットアップしているあいだ（`MapCreation` の `Start` から `End`・`Cancel` まで。出来事は #122 の PR〔#146〕で足すもの。入っていなければ、この行は使わない）は、`scan` より先に `Creating` にする。VIVE Hub が止まっているあいだ・`greyed` のときは、ほかの欄と同じく確かめられない値として扱う（画面は灰色）。OpenUT がトラッキングしているとき（K4 から）の出どころは `k6-setup.md` の 8.2。
+- **`map` と `calibration`**（W-15。#123。`k6-setup.md` の 8.1）: 最後の `DongleReport` の `scan` と `cali` から作る（`scan` 1 → `Ready`、0 → `Needed`、-1 → `Unknown`。`cali` 1 → `Done`、0 → `Needed`、-1 → `NeedsMap`。ほかの値・`None` → `Unknown`）。VIVE Hub でセットアップしているあいだ（`MapCreation` の `Start` から `End`・`Cancel` まで。出来事は #122 の PR〔#146〕で足すもの。入っていなければ、この行は使わない）は、`scan` より先に `Creating` にする。VIVE Hub が止まっているあいだ・`greyed` のときは、ほかの欄と同じく確かめられない値として扱う（画面は灰色）。OpenUT がトラッキングしているとき（K4 から）の出どころは `k6-setup.md` の 8.2。`Unconfirmed`（K6 で保存を送ったあと、結果を確かめられていない）は、ログ監視では作らない。
 - `live` は、配信の決まり（7.1）が持つ「欄」の中身: 続いているエピソード（`Raised` のあと `Resolved` も `Ended` も出ていないもの）の最新の `Notice` と、R4 の「つながった」を出している 30 秒のあいだの `Resolved`。
 - `line` の文言は、`Fault` では案内の文言（7.1）、`HubStopped` と `Health` では `openut_core::text` が作る（下の「仕組みの側の不具合」の 1 行。`ui/m1.md` の 3.2）。
 - **欄の文言は、この写しの呼び名で作る**（PR #37 のレビューの推奨）: `faults` と、`line` の `Fault` の文言は、案内の文言（7.1。3.6 の `NoticeText`）の穴に、その案内が当たる台（下の「案内の当て方」）の `DeviceRow::label` を入れて作る。当たる台がなければ、`Notice::target`（出したときの呼び名）を入れる。そのため、枠の呼び名と欄の呼び名は、いつも同じ写しの中でそろう（末尾の長さが変わったときも、VIVE Hub の番号が振り直されたときも、仮の台がシリアル番号の分かった台に替わったときも。3.2）。push の文言は変えない。
