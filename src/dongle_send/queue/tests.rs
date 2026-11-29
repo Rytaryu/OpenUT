@@ -134,13 +134,73 @@ fn stop_cancels_waiting_and_future_intents() {
     waiting(queue.poll(&gate, facts, 30, no_reports));
 }
 
+#[test]
+fn shadow_requires_the_immediately_preceding_wifi_request() {
+    let mut queue = SendQueue::new(10, Mode::Shadow);
+    let facts = current();
+    let gate = SendGate::new(facts);
+    let wifi = intent(3, SendKind::ShareWifi);
+    let fw1 = intent(4, SendKind::Fw1);
+    let orphan = intent(2, SendKind::Fw1);
+    let wrong_request = Send { at_ms: 9, ..fw1 };
+    for send in [orphan, wifi, wrong_request, fw1] {
+        queue.enqueue(send, 0);
+    }
+
+    let dropped = |send| SendResult {
+        send,
+        outcome: SendOutcome::Dropped(DropReason::WifiNotSent),
+    };
+    assert_eq!(
+        finished(queue.poll(&gate, facts, 0, no_reports)),
+        [dropped(orphan)]
+    );
+    for now in [0, 10, 20] {
+        waiting(queue.poll(&gate, facts, now, no_reports));
+    }
+    assert_eq!(
+        finished(queue.poll(&gate, facts, 30, no_reports)),
+        [SendResult {
+            send: wifi,
+            outcome: SendOutcome::Sent,
+        }],
+    );
+    assert_eq!(
+        finished(queue.poll(&gate, facts, 40, no_reports)),
+        [dropped(wrong_request)]
+    );
+    assert_eq!(
+        finished(queue.poll(&gate, facts, 40, no_reports)),
+        [dropped(fw1)]
+    );
+
+    let next_wifi = intent(5, SendKind::ShareWifi);
+    let next_fw1 = intent(6, SendKind::Fw1);
+    queue.enqueue(next_wifi, 50);
+    queue.enqueue(next_fw1, 50);
+    for now in [50, 60, 70] {
+        waiting(queue.poll(&gate, facts, now, no_reports));
+    }
+    assert_eq!(
+        finished(queue.poll(&gate, facts, 80, no_reports))[0].send,
+        next_wifi
+    );
+    assert_eq!(
+        finished(queue.poll(&gate, facts, 90, no_reports)),
+        [SendResult {
+            send: next_fw1,
+            outcome: SendOutcome::Sent,
+        }]
+    );
+}
+
 #[cfg(feature = "unverified-commands")]
 mod device {
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::thread;
     use std::time::Duration;
 
-    use openut_command::{TrackerAddress, TrackerCommand, WifiSecret, tracker_builder};
+    use openut_command::{FwStage, TrackerAddress, TrackerCommand, WifiSecret, tracker_builder};
 
     use super::*;
     use crate::dongle_send::FeatureSink;
@@ -154,6 +214,7 @@ mod device {
         let wifi = WifiSecret::new(5170, SYNTHETIC_NETWORK, "00", SYNTHETIC_PASSWORD);
         let command = match send.kind {
             SendKind::ShareWifi => TrackerCommand::Wifi(&wifi),
+            SendKind::Fw1 => TrackerCommand::FwStage(FwStage::AfterWifi),
             SendKind::Atw => TrackerCommand::Atw,
             _ => panic!("unsupported intent in the test"),
         };
@@ -287,6 +348,12 @@ mod device {
             ..intent(2, SendKind::ShareWifi)
         };
         queue.enqueue(send, 1);
+        let fw1 = Send {
+            seq: IntentSeq(3),
+            kind: SendKind::Fw1,
+            ..send
+        };
+        queue.enqueue(fw1, 1);
         let first = handed(queue.poll(&gate, facts, 1, reports));
         let seq = first.seq;
         let mut sink = FakeSink::default();
@@ -307,6 +374,13 @@ mod device {
                 outcome: SendOutcome::Dropped(DropReason::WifiChanged)
             }),
         );
+        assert_eq!(
+            finished(queue.poll(&gate, facts, 22, no_reports)),
+            [SendResult {
+                send: fw1,
+                outcome: SendOutcome::Dropped(DropReason::WifiChanged),
+            }]
+        );
         waiting(queue.poll(&gate, facts, 50, no_reports));
         assert_eq!(sink.calls, 1);
         let logs = queue.take_logs();
@@ -320,7 +394,11 @@ mod device {
                 LogAction::Dropped {
                     reason: DropReason::WifiChanged,
                     site: CheckSite::Worker
-                }
+                },
+                LogAction::Dropped {
+                    reason: DropReason::WifiChanged,
+                    site: CheckSite::Queue
+                },
             ]
         );
         assert_redacted(&logs);
@@ -414,7 +492,118 @@ mod device {
     }
 
     #[test]
-    fn shadow_and_device_log_the_same_completed_commands() {
+    fn fw1_waits_for_all_four_wifi_reports_and_the_send_gap() {
+        let mut queue = SendQueue::new(10, Mode::Device);
+        let facts = current();
+        let gate = SendGate::new(facts);
+        let wifi = intent(1, SendKind::ShareWifi);
+        let fw1 = intent(2, SendKind::Fw1);
+        for send in [wifi, fw1, fw1] {
+            queue.enqueue(send, 0);
+        }
+
+        let mut sink = FakeSink::default();
+        for now in [0, 11, 22, 33] {
+            let next = handed(queue.poll(&gate, facts, now, reports));
+            assert_eq!(next.send, wifi);
+            waiting(queue.poll(&gate, facts, now + 1, no_reports));
+            let seq = next.seq;
+            let outcome = gate.send_checked(&mut sink, next);
+            assert_eq!(
+                queue.finish(seq, outcome, now + 1),
+                (now == 33).then_some(SendResult {
+                    send: wifi,
+                    outcome: SendOutcome::Sent
+                })
+            );
+            waiting(queue.poll(&gate, facts, now + 10, no_reports));
+        }
+
+        let next = handed(queue.poll(&gate, facts, 44, reports));
+        assert_eq!(next.send, fw1);
+        let seq = next.seq;
+        let outcome = gate.send_checked(&mut sink, next);
+        assert_eq!(
+            queue.finish(seq, outcome, 44),
+            Some(SendResult {
+                send: fw1,
+                outcome: SendOutcome::Sent
+            })
+        );
+        assert_eq!(sink.calls, 5);
+        assert_eq!(
+            finished(queue.poll(&gate, facts, 54, no_reports)),
+            [SendResult {
+                send: fw1,
+                outcome: SendOutcome::Dropped(DropReason::WifiNotSent),
+            }]
+        );
+    }
+
+    #[test]
+    fn wifi_failure_discards_only_its_fw1_and_allows_a_later_request() {
+        for build_fails in [false, true] {
+            let mut queue = SendQueue::new(10, Mode::Device);
+            let facts = current();
+            let gate = SendGate::new(facts);
+            let wifi = intent(1, SendKind::ShareWifi);
+            let fw1 = intent(2, SendKind::Fw1);
+            let later_wifi = intent(3, SendKind::ShareWifi);
+            let later_fw1 = intent(4, SendKind::Fw1);
+            for send in [wifi, fw1, later_wifi, later_fw1] {
+                queue.enqueue(send, 0);
+            }
+
+            let mut sink = FakeSink::default();
+            let next = handed(queue.poll(&gate, facts, 0, reports));
+            let seq = next.seq;
+            let outcome = gate.send_checked(&mut sink, next);
+            assert_eq!(queue.finish(seq, outcome, 0), None);
+
+            let failure = if build_fails {
+                finished(queue.poll(&gate, facts, 10, |_| None))[0]
+            } else {
+                let next = handed(queue.poll(&gate, facts, 10, reports));
+                let seq = next.seq;
+                sink.fail = true;
+                let outcome = gate.send_checked(&mut sink, next);
+                sink.fail = false;
+                queue.finish(seq, outcome, 10).unwrap()
+            };
+            assert_eq!(
+                failure,
+                SendResult {
+                    send: wifi,
+                    outcome: SendOutcome::Failed
+                }
+            );
+            assert_eq!(
+                finished(queue.poll(&gate, facts, 20, no_reports)),
+                [SendResult {
+                    send: fw1,
+                    outcome: SendOutcome::Dropped(DropReason::WifiNotSent)
+                }]
+            );
+
+            for now in [20, 30, 40, 50, 60] {
+                let next = handed(queue.poll(&gate, facts, now, reports));
+                let expected = if now < 60 { later_wifi } else { later_fw1 };
+                assert_eq!(next.send, expected);
+                let seq = next.seq;
+                let outcome = gate.send_checked(&mut sink, next);
+                let completed = matches!(now, 50 | 60).then_some(SendResult {
+                    send: expected,
+                    outcome: SendOutcome::Sent,
+                });
+                assert_eq!(queue.finish(seq, outcome, now), completed);
+            }
+            assert_eq!(sink.calls, if build_fails { 6 } else { 7 });
+            assert_redacted(&queue.take_logs());
+        }
+    }
+
+    #[test]
+    fn shadow_and_device_logs_distinguish_mode_and_preserve_trace_metadata() {
         let mut device = SendQueue::new(10, Mode::Device);
         let mut shadow = SendQueue::new(10, Mode::Shadow);
         let facts = current();
@@ -453,8 +642,24 @@ mod device {
         assert_eq!(assembly_calls, 5);
         assert_eq!(sink.calls, 5);
         let device_logs = device.take_logs();
+        let shadow_logs = shadow.take_logs();
         assert_redacted(&device_logs);
-        assert_eq!(device_logs, shadow.take_logs());
+        assert_redacted(&shadow_logs);
+        assert_eq!(device_logs.len(), 2);
+        assert_eq!(device_logs.len(), shadow_logs.len());
+        for (real, simulated) in device_logs.into_iter().zip(shadow_logs) {
+            assert_eq!(real.mode, Mode::Device);
+            assert_eq!(simulated.mode, Mode::Shadow);
+            assert_eq!(
+                real,
+                SendLog {
+                    mode: Mode::Device,
+                    ..simulated
+                }
+            );
+            assert!(real.to_string().ends_with("[実送信] 送信"));
+            assert!(simulated.to_string().ends_with("[影運転] 送信候補"));
+        }
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub struct SendLog {
     pub id: CommandId,
     pub target: Target,
     pub reason: Option<SendReason>,
+    pub mode: Mode,
     pub action: LogAction,
 }
 
@@ -54,7 +55,13 @@ impl fmt::Display for SendLog {
         if let Some(reason) = self.reason {
             write!(f, " {reason:?}")?;
         }
+        let mode = match self.mode {
+            Mode::Device => "実送信",
+            Mode::Shadow => "影運転",
+        };
+        write!(f, " [{mode}]")?;
         match self.action {
+            LogAction::Sent if self.mode == Mode::Shadow => write!(f, " 送信候補"),
             LogAction::Sent => write!(f, " 送信"),
             LogAction::AssemblyFailed => write!(f, " 組み立て失敗"),
             LogAction::WorkerFailed => write!(f, " 送信失敗"),
@@ -108,6 +115,7 @@ pub struct SendQueue {
     pending: VecDeque<Send>,
     active: Option<Batch>,
     in_flight: Option<SendSeq>,
+    completed_wifi: Option<Send>,
     last_reported_start: Option<SendSeq>,
     logs: Vec<SendLog>,
 }
@@ -123,6 +131,7 @@ impl SendQueue {
             pending: VecDeque::new(),
             active: None,
             in_flight: None,
+            completed_wifi: None,
             last_reported_start: None,
             logs: Vec::new(),
         }
@@ -170,17 +179,20 @@ impl SendQueue {
             return QueuePoll::Waiting;
         }
 
-        let batch = match self.active {
-            Some(batch) => batch,
+        let (batch, completed_wifi) = match self.active {
+            Some(batch) => (batch, None),
             None => {
                 let Some(send) = self.pending.pop_front() else {
                     return QueuePoll::Waiting;
                 };
-                Batch {
-                    send,
-                    next_report: 0,
-                    cancelled_tail: None,
-                }
+                (
+                    Batch {
+                        send,
+                        next_report: 0,
+                        cancelled_tail: None,
+                    },
+                    self.completed_wifi.take(),
+                )
             }
         };
         let send = batch.send;
@@ -188,6 +200,15 @@ impl SendQueue {
         if let Err(reason) = send.valid.check(send.target, &current) {
             self.active = None;
             return QueuePoll::Finished(vec![self.drop_queued(send, reason, now_ms)]);
+        }
+        if send.kind == SendKind::Fw1
+            && !completed_wifi.is_some_and(|wifi| Self::is_wifi_pair(wifi, send))
+        {
+            return QueuePoll::Finished(vec![self.drop_queued(
+                send,
+                DropReason::WifiNotSent,
+                now_ms,
+            )]);
         }
 
         if self.mode == Mode::Shadow {
@@ -228,7 +249,8 @@ impl SendQueue {
     }
 
     /// Complete a handed report. A stale or duplicate worker receipt has no effect.
-    /// TC-12 returns a successful logical result only after all four reports succeed.
+    /// TC-12 returns a successful logical result and permits its paired FW1 only after all four
+    /// reports succeed.
     pub fn finish(
         &mut self,
         seq: SendSeq,
@@ -251,7 +273,7 @@ impl SendQueue {
         }
 
         let action = match outcome {
-            SendOutcome::Sent => LogAction::Sent,
+            SendOutcome::Sent => return Some(self.complete_sent(batch.send, now_ms)),
             SendOutcome::Failed => LogAction::WorkerFailed,
             SendOutcome::Dropped(reason) => LogAction::Dropped {
                 reason,
@@ -277,12 +299,29 @@ impl SendQueue {
             QueuePoll::Waiting
         } else {
             self.active = None;
-            self.log(batch.send, now_ms, LogAction::Sent);
-            QueuePoll::Finished(vec![SendResult {
-                send: batch.send,
-                outcome: SendOutcome::Sent,
-            }])
+            QueuePoll::Finished(vec![self.complete_sent(batch.send, now_ms)])
         }
+    }
+
+    fn complete_sent(&mut self, send: Send, now_ms: u64) -> SendResult {
+        if send.kind == SendKind::ShareWifi && self.stopped.is_none() {
+            self.completed_wifi = Some(send);
+        }
+        self.log(send, now_ms, LogAction::Sent);
+        SendResult {
+            send,
+            outcome: SendOutcome::Sent,
+        }
+    }
+
+    fn is_wifi_pair(wifi: Send, fw1: Send) -> bool {
+        // The runtime emits TC-12 and FW1 consecutively for each WS (or a deferred WH).
+        // A success belongs to that request only, even when a later WS uses the same generations.
+        wifi.seq.0.checked_add(1) == Some(fw1.seq.0)
+            && wifi.target == fw1.target
+            && wifi.valid == fw1.valid
+            && wifi.reason == fw1.reason
+            && wifi.at_ms == fw1.at_ms
     }
 
     fn publish_to_gate(
@@ -316,6 +355,7 @@ impl SendQueue {
                     id: started.id,
                     target: started.target,
                     reason: intent_reason,
+                    mode: self.mode,
                     action: LogAction::StartedBeforeChange(reason),
                 });
             }
@@ -325,6 +365,7 @@ impl SendQueue {
 
     fn stop(&mut self, reason: DropReason, now_ms: u64) -> Vec<SendResult> {
         let reason = *self.stopped.get_or_insert(reason);
+        self.completed_wifi = None;
         let mut results = Vec::new();
         if self.in_flight.is_some() {
             if let Some(batch) = self.active.as_mut()
@@ -347,6 +388,7 @@ impl SendQueue {
             id: send.id(),
             target: send.target,
             reason: Some(send.reason),
+            mode: self.mode,
             action,
         });
     }

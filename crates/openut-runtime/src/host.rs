@@ -187,8 +187,8 @@ impl<W> Runtime<W> {
                     slot: host.slot,
                     wifi: HostWifi::Failed,
                 });
-                output.push(Output::Event(Event::WifiRequestUnanswered {
-                    tracker: None,
+                output.push(Output::Event(Event::HostWifiTimedOut {
+                    host: host.slot.tracker_key(),
                 }));
                 let target = self.slots[host.slot.index()]
                     .as_ref()
@@ -278,12 +278,9 @@ impl<W> Runtime<W> {
             SendReason::WifiRequested,
             output,
         );
-        output.push(Output::Event(Event::WifiAssigned {
-            tracker: slot.tracker_key(),
-        }));
     }
 
-    pub(crate) fn revalidate_role(&mut self, send: &Send, output: &mut Vec<Output>) {
+    pub(crate) fn revalidate_role(&mut self, send: &Send, at_ms: u64, output: &mut Vec<Output>) {
         if !matches!(
             send.kind,
             SendKind::Fw2
@@ -302,7 +299,7 @@ impl<W> Runtime<W> {
             && state.phase.is_starting()
             && state.role_generation != Some(self.host_generation)
         {
-            self.emit_role(slot, self.now_ms, SendReason::RoleRevalidated, output);
+            self.emit_role(slot, at_ms, SendReason::RoleRevalidated, output);
         }
     }
 

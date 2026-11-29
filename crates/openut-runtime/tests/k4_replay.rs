@@ -122,8 +122,8 @@ impl<W> Replay<W> {
         self.capture(outputs)
     }
 
-    fn outcome(&mut self, send: &Send, outcome: SendOutcome) -> &[Output] {
-        let outputs = self.runtime.outcome(send, outcome);
+    fn outcome(&mut self, at_ms: u64, send: &Send, outcome: SendOutcome) -> &[Output] {
+        let outputs = self.runtime.outcome(at_ms, send, outcome);
         self.capture(outputs)
     }
 
@@ -270,9 +270,6 @@ fn host_and_client_commands_follow_the_observed_order_and_clock() {
             tracker: TrackerKey(1),
             usb: false,
         },
-        Event::WifiAssigned {
-            tracker: TrackerKey(1),
-        },
         Event::ClientLink {
             tracker: TrackerKey(1),
             connected: true,
@@ -311,7 +308,7 @@ fn a_transient_host_claim_preserves_wifi_for_the_first_request() {
             command_trace(outputs),
             expected(time, 1, WIFI).collect::<Vec<_>>()
         );
-        assert!(!events(outputs).any(|event| matches!(event, Event::WifiRequestUnanswered { .. })));
+        assert!(!events(outputs).any(|event| matches!(event, Event::HostWifiTimedOut { .. })));
     }
 }
 
@@ -370,7 +367,10 @@ fn missing_host_wifi_restarts_once_then_reports_the_fault() {
         }));
     let unavailable = direct.advance_to(7_021);
     assert!(command_trace(unavailable).is_empty());
-    assert!(events(unavailable).any(|event| matches!(event, Event::WifiRequestUnanswered { .. })));
+    assert!(events(unavailable).any(|event| *event
+        == Event::HostWifiTimedOut {
+            host: TrackerKey(0),
+        }));
     assert!(command_trace(direct.advance_to(60_000)).is_empty());
     assert_eq!(direct.outputs, replay(setup(), 60_000, true).outputs);
 }
@@ -475,6 +475,30 @@ fn the_host_window_includes_its_exact_endpoint_and_excludes_disconnected_candida
 }
 
 #[test]
+fn late_disconnect_keeps_due_intents_but_invalidates_every_send_to_that_slot() {
+    let inputs = [
+        (1, Input::<()>::Connected(target(0))),
+        (20, Input::IdentityComplete(slot(0))),
+        (1_200, Input::Disconnected(slot(0))),
+    ];
+    let direct = replay(inputs.clone(), 1_200, false);
+    let ticked = replay(inputs, 1_200, true);
+
+    assert_eq!(direct.outputs, ticked.outputs);
+    assert_eq!(
+        command_trace(&direct.outputs),
+        expected(1_020, 0, &HOST_START).collect::<Vec<_>>()
+    );
+    let current = direct.runtime.current();
+    for send in sends(&direct.outputs) {
+        assert_eq!(
+            send.valid.check(send.target, &current),
+            Err(DropReason::Disconnected)
+        );
+    }
+}
+
+#[test]
 fn generation_checks_keep_shared_commands_and_reject_changed_wifi_and_connections() {
     let mut replay = replay(host_and_client(()), 24_600, false);
     replay.apply(25_000, Input::WifiRequest(slot(1)));
@@ -492,8 +516,12 @@ fn generation_checks_keep_shared_commands_and_reject_changed_wifi_and_connection
             Err(DropReason::WifiChanged)
         );
         assert!(
-            command_trace(replay.outcome(&send, SendOutcome::Dropped(DropReason::WifiChanged)))
-                .is_empty()
+            command_trace(replay.outcome(
+                25_010,
+                &send,
+                SendOutcome::Dropped(DropReason::WifiChanged),
+            ))
+            .is_empty()
         );
     }
 
@@ -519,7 +547,7 @@ fn generation_checks_keep_shared_commands_and_reject_changed_wifi_and_connection
     );
     // Promotion already replaced this slot's startup commands. The old result is inert.
     assert!(
-        command_trace(replay.outcome(&role, SendOutcome::Dropped(DropReason::HostChanged)))
+        command_trace(replay.outcome(25_030, &role, SendOutcome::Dropped(DropReason::HostChanged)))
             .is_empty()
     );
 
@@ -536,8 +564,12 @@ fn generation_checks_keep_shared_commands_and_reject_changed_wifi_and_connection
         Err(DropReason::Disconnected)
     );
     assert!(
-        command_trace(replay.outcome(&common, SendOutcome::Dropped(DropReason::Disconnected)))
-            .is_empty()
+        command_trace(replay.outcome(
+            25_050,
+            &common,
+            SendOutcome::Dropped(DropReason::Disconnected),
+        ))
+        .is_empty()
     );
 }
 
@@ -552,22 +584,34 @@ fn dropping_stale_startup_commands_recomputes_the_last_three_at_most_once() {
     assert!(replay.runtime.is_current(&old_common));
     assert!(!replay.runtime.is_current(&old_role));
     assert!(
-        command_trace(replay.outcome(&old_role, SendOutcome::Dropped(DropReason::Stopped)))
+        command_trace(replay.outcome(25_050, &old_role, SendOutcome::Dropped(DropReason::Stopped)))
             .is_empty()
     );
-    let retry = replay.outcome(&old_role, SendOutcome::Dropped(DropReason::HostChanged));
+    let retry = replay.outcome(
+        25_050,
+        &old_role,
+        SendOutcome::Dropped(DropReason::HostChanged),
+    );
     assert_eq!(
         command_trace(retry),
         expected(25_050, 1, RESTART_CLIENT).collect::<Vec<_>>()
     );
     assert!(replay.runtime.is_current(&replay.last_send(1, StartClient)));
     assert!(
-        command_trace(replay.outcome(&old_role, SendOutcome::Dropped(DropReason::HostChanged)))
-            .is_empty()
+        command_trace(replay.outcome(
+            25_050,
+            &old_role,
+            SendOutcome::Dropped(DropReason::HostChanged),
+        ))
+        .is_empty()
     );
     assert!(
-        command_trace(replay.outcome(&old_sleep, SendOutcome::Dropped(DropReason::HostChanged)))
-            .is_empty()
+        command_trace(replay.outcome(
+            25_050,
+            &old_sleep,
+            SendOutcome::Dropped(DropReason::HostChanged),
+        ))
+        .is_empty()
     );
 }
 
@@ -614,7 +658,7 @@ fn synthetic_private_input_stays_out_of_commands_and_runtime_diagnostics() {
     );
     replay.apply(25_000, Input::WifiRequest(slot(1)));
     let sent = replay.last_send(1, ShareWifi);
-    let failure = replay.outcome(&sent, SendOutcome::Failed);
+    let failure = replay.outcome(25_001, &sent, SendOutcome::Failed);
     assert!(command_trace(failure).is_empty());
     assert!(
         failure

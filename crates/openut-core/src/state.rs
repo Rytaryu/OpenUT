@@ -361,6 +361,7 @@ impl State {
             | Event::DongleAdded
             | Event::DongleReport { .. }
             | Event::HostWifiObtained { .. }
+            | Event::HostWifiTimedOut { .. }
             | Event::PowerOffNotice { .. }
             | Event::PcCommand { .. } => false,
         }
