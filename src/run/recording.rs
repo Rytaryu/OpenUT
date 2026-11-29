@@ -1,0 +1,413 @@
+//! Writes the private M2 recording of a run's input stream.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter};
+use std::path::Path;
+
+use openut_core::time::{LogTime, UtcOffset};
+use openut_dongle::decode::{Decoder, DongleEvent};
+use openut_dongle::record::{
+    Device, EndReason, Header, Mode, Note, RawReport, Record, RecordWriter,
+};
+use openut_dongle::run::Stamp;
+
+const MAX_DURATION_US: u64 = 60 * 60 * 1_000_000;
+const TICK_US: u64 = 1_000_000;
+
+pub(super) const PRIVATE_RECORDING_NOTICE: &str =
+    "記録には個人の情報が入りうるので、人に渡すときは export --anonymize を使ってください。";
+pub(super) const RECORDING_LIMIT_NOTICE: &str =
+    "60 分に達したため記録を終了しました。OpenUT は動作を続けます。";
+
+pub(super) struct Recording {
+    writer: RecordWriter<BufWriter<File>>,
+    decoder: Decoder,
+    destination: String,
+    start_us: u64,
+    last_us: u64,
+    last_tick_us: u64,
+    reports: u64,
+    malformed: u64,
+    time_reversed: u64,
+}
+
+impl Recording {
+    pub(super) fn open(
+        local_app_data: &Path,
+        start: Stamp,
+        device: Device,
+        hub_running: bool,
+    ) -> io::Result<Self> {
+        if local_app_data.as_os_str().is_empty() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        let directory = local_app_data.join("OpenUT").join("dongle");
+        fs::create_dir_all(&directory).map_err(sanitized)?;
+        let (date, time) = LogTime(start.wall_ms).to_local(UtcOffset(0));
+        let base = format!(
+            "{:04}{:02}{:02}-{:02}{:02}{:02}-record",
+            date.year, date.month, date.day, time.hour, time.minute, time.second,
+        );
+        let (name, file) = create_recording(&directory, &base)?;
+        let header = Header {
+            tool: format!("openut {}", env!("CARGO_PKG_VERSION")),
+            mode: Mode::Record,
+            started_wall_ms: start.wall_ms,
+            device,
+            server_running_at_start: hub_running,
+            anonymized: false,
+        };
+        let mut writer = RecordWriter::new(BufWriter::new(file), &header).map_err(sanitized)?;
+        writer.flush().map_err(sanitized)?;
+
+        Ok(Self {
+            writer,
+            decoder: Decoder::default(),
+            destination: format!("%LOCALAPPDATA%\\OpenUT\\dongle\\{name}"),
+            start_us: start.mono_us,
+            last_us: 0,
+            last_tick_us: 0,
+            reports: 0,
+            malformed: 0,
+            time_reversed: 0,
+        })
+    }
+
+    pub(super) fn destination(&self) -> &str {
+        &self.destination
+    }
+
+    pub(super) fn expired(&self, now: Stamp) -> bool {
+        self.elapsed_us(now.mono_us) >= MAX_DURATION_US
+    }
+
+    pub(super) fn report(&mut self, raw: &RawReport) -> io::Result<()> {
+        let at = Stamp {
+            mono_us: raw.mono_us,
+            wall_ms: raw.wall_ms,
+        };
+        if self.expired(at) {
+            return Ok(());
+        }
+        let elapsed_us = self.elapsed_us(raw.mono_us);
+        let mono_us = self.last_us.max(elapsed_us);
+        let reversed = raw.mono_us < self.start_us || elapsed_us < self.last_us;
+        let malformed = matches!(
+            self.decoder.decode(&raw.bytes),
+            DongleEvent::Malformed { .. }
+        );
+        self.write(&Record::Input(RawReport {
+            mono_us,
+            ..raw.clone()
+        }))?;
+        self.last_us = mono_us;
+        self.reports = self.reports.saturating_add(1);
+        self.time_reversed = self.time_reversed.saturating_add(u64::from(reversed));
+        self.malformed = self.malformed.saturating_add(u64::from(malformed));
+        self.tick(at)
+    }
+
+    pub(super) fn tick(&mut self, now: Stamp) -> io::Result<()> {
+        if self.expired(now) {
+            return Ok(());
+        }
+        let mono_us = self.elapsed_us(now.mono_us).max(self.last_us);
+        if mono_us - self.last_tick_us < TICK_US {
+            return Ok(());
+        }
+        self.write(&Record::Tick {
+            mono_us,
+            wall_ms: now.wall_ms,
+        })?;
+        self.writer.flush().map_err(sanitized)?;
+        self.last_us = mono_us;
+        self.last_tick_us = mono_us;
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self, now: Stamp, reason: EndReason) -> io::Result<String> {
+        let elapsed_us = self.elapsed_us(now.mono_us);
+        let mono_us = elapsed_us.clamp(self.last_us, MAX_DURATION_US);
+        let beyond_cap_ms =
+            i64::try_from(elapsed_us.saturating_sub(mono_us) / 1_000).unwrap_or(i64::MAX);
+        let wall_ms = now.wall_ms.saturating_sub(beyond_cap_ms);
+        if reason == EndReason::Duration {
+            self.write(&Record::Note {
+                mono_us,
+                wall_ms,
+                text: Note::Duration,
+            })?;
+        }
+        self.write(&Record::Footer {
+            mono_us,
+            wall_ms: Some(wall_ms),
+            reports: self.reports,
+            malformed: self.malformed,
+            estimated_lost: None,
+            reason,
+            time_reversed: self.time_reversed,
+        })?;
+        self.writer.flush().map_err(sanitized)?;
+        Ok(self.destination)
+    }
+
+    fn elapsed_us(&self, at_us: u64) -> u64 {
+        at_us.saturating_sub(self.start_us)
+    }
+
+    fn write(&mut self, record: &Record) -> io::Result<()> {
+        self.writer.write_record(record).map_err(sanitized)
+    }
+}
+
+fn create_recording(directory: &Path, base: &str) -> io::Result<(String, File)> {
+    let mut index = 1_u64;
+    loop {
+        let name = if index == 1 {
+            format!("{base}.jsonl")
+        } else {
+            format!("{base}-{index}.jsonl")
+        };
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(directory.join(&name))
+        {
+            Ok(file) => return Ok((name, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                index = index.checked_add(1).ok_or(io::ErrorKind::AlreadyExists)?;
+            }
+            Err(error) => return Err(sanitized(error)),
+        }
+    }
+}
+
+fn sanitized(error: io::Error) -> io::Error {
+    io::Error::from(error.kind())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use openut_dongle::anonymize::anonymize_recording;
+    use openut_dongle::record::RecordReader;
+    use openut_dongle::summary::write_summary;
+
+    use super::*;
+    use crate::paths::TestDirectory;
+
+    const DEVICE: Device = Device {
+        vid: 0x0bb4,
+        pid: 0x0350,
+        interface: 0,
+        usage_page: 0xff00,
+        usage: 1,
+    };
+    const START: Stamp = Stamp {
+        mono_us: 1900,
+        wall_ms: 1_000,
+    };
+    const SERIAL: &str = "synthetic-serial-private";
+    const WIFI_NAME: &str = "synthetic-network";
+    const WIFI_PASSWORD: &str = "synthetic-password";
+    const ADDRESS: [u8; 6] = [0, 0xf2, 0xed, 0xec, 0xeb, 1];
+
+    fn stamp(at_us: u64) -> Stamp {
+        Stamp {
+            mono_us: START.mono_us + at_us,
+            wall_ms: START.wall_ms + i64::try_from(at_us / 1_000).unwrap(),
+        }
+    }
+
+    fn text(at_us: u64, message: &str) -> RawReport {
+        let mut bytes = vec![0x28, 0x34, 0x12];
+        bytes.extend(ADDRESS);
+        bytes.extend([1, 1, u8::try_from(message.len()).unwrap()]);
+        bytes.extend_from_slice(message.as_bytes());
+        let at = stamp(at_us);
+        RawReport {
+            mono_us: at.mono_us,
+            wall_ms: at.wall_ms,
+            bytes,
+        }
+    }
+
+    fn contents(directory: &Path, destination: &str) -> Vec<u8> {
+        let filename = destination.rsplit('\\').next().unwrap();
+        fs::read(directory.join("OpenUT").join("dongle").join(filename)).unwrap()
+    }
+
+    #[test]
+    fn selects_a_new_name_for_a_second_recording_in_the_same_second() {
+        let directory = TestDirectory::new().unwrap();
+        let mut first = Recording::open(&directory.0, START, DEVICE, true).unwrap();
+        let second = Recording::open(&directory.0, START, DEVICE, false).unwrap();
+        assert_eq!(
+            first.destination(),
+            "%LOCALAPPDATA%\\OpenUT\\dongle\\19700101-000001-record.jsonl"
+        );
+        assert_eq!(
+            second.destination(),
+            "%LOCALAPPDATA%\\OpenUT\\dongle\\19700101-000001-record-2.jsonl"
+        );
+
+        first.report(&text(10, "NAZZ")).unwrap();
+        let first = first.finish(stamp(20), EndReason::Complete).unwrap();
+        let second = second.finish(stamp(30), EndReason::Complete).unwrap();
+        let first = contents(&directory.0, &first);
+        let second = contents(&directory.0, &second);
+        let mut first = RecordReader::new(Cursor::new(first)).unwrap();
+        let mut second = RecordReader::new(Cursor::new(second)).unwrap();
+        assert!(first.header().server_running_at_start);
+        assert!(!second.header().server_running_at_start);
+        assert!(matches!(
+            first.read_record().unwrap(),
+            Some(Record::Input(_))
+        ));
+        assert!(matches!(
+            second.read_record().unwrap(),
+            Some(Record::Footer { reports: 0, .. })
+        ));
+        assert_eq!(second.read_record().unwrap(), None);
+    }
+
+    #[test]
+    fn writes_private_reports_and_ticks_to_eof_and_can_export_them() {
+        let directory = TestDirectory::new().unwrap();
+        let mut recording = Recording::open(&directory.0, START, DEVICE, false).unwrap();
+        let inputs = [
+            text(10, &format!("NADS{SERIAL}")),
+            text(20, &format!("WH{WIFI_NAME},{WIFI_PASSWORD},05")),
+        ];
+        for input in &inputs {
+            recording.report(input).unwrap();
+        }
+        recording.tick(stamp(TICK_US)).unwrap();
+        let destination = recording
+            .finish(stamp(TICK_US + 10), EndReason::Complete)
+            .unwrap();
+        assert!(PRIVATE_RECORDING_NOTICE.contains("export --anonymize"));
+        let raw = contents(&directory.0, &destination);
+        let mut reader = RecordReader::new(Cursor::new(&raw)).unwrap();
+        assert_eq!(reader.header().device, DEVICE);
+        assert!(!reader.header().anonymized);
+        for input in inputs {
+            assert_eq!(
+                reader.read_record().unwrap(),
+                Some(Record::Input(RawReport {
+                    mono_us: input.mono_us - START.mono_us,
+                    ..input
+                }))
+            );
+        }
+        assert!(matches!(
+            reader.read_record().unwrap(),
+            Some(Record::Tick {
+                mono_us: TICK_US,
+                ..
+            })
+        ));
+        assert!(matches!(
+            reader.read_record().unwrap(),
+            Some(Record::Footer {
+                reports: 2,
+                malformed: 0,
+                reason: EndReason::Complete,
+                ..
+            })
+        ));
+        assert_eq!(reader.read_record().unwrap(), None);
+
+        let mut summary = Vec::new();
+        write_summary(Cursor::new(&raw), &mut summary, None).unwrap();
+        let exported = anonymize_recording(Cursor::new(&raw), None).unwrap();
+        let mut export = RecordReader::new(Cursor::new(exported.as_bytes())).unwrap();
+        assert!(export.header().anonymized);
+        let mut last = None;
+        while let Some(row) = export.read_record().unwrap() {
+            if let Record::Input(report) = &row {
+                assert!(
+                    !report
+                        .bytes
+                        .windows(ADDRESS.len())
+                        .any(|part| part == ADDRESS)
+                );
+                for value in [SERIAL, WIFI_NAME, WIFI_PASSWORD] {
+                    assert!(
+                        !report
+                            .bytes
+                            .windows(value.len())
+                            .any(|part| part == value.as_bytes())
+                    );
+                }
+            }
+            last = Some(row);
+        }
+        assert!(matches!(
+            last,
+            Some(Record::Footer {
+                reason: EndReason::Complete,
+                ..
+            })
+        ));
+        let summary = std::str::from_utf8(&summary).unwrap();
+        assert!(summary.contains("WH 3 欄"));
+        for value in [
+            SERIAL,
+            WIFI_NAME,
+            WIFI_PASSWORD,
+            "f2edeceb01",
+            "f2:ed:ec:eb:01",
+        ] {
+            assert!(!summary.contains(value));
+        }
+    }
+
+    #[test]
+    fn stops_recording_at_the_limit_even_when_finalized_late() {
+        let directory = TestDirectory::new().unwrap();
+        let mut recording = Recording::open(&directory.0, START, DEVICE, false).unwrap();
+        assert!(!recording.expired(stamp(MAX_DURATION_US - 1)));
+        assert!(recording.expired(stamp(MAX_DURATION_US)));
+        recording.report(&text(MAX_DURATION_US, "NAZZ")).unwrap();
+        recording.tick(stamp(MAX_DURATION_US)).unwrap();
+        let destination = recording
+            .finish(stamp(MAX_DURATION_US + 123_000), EndReason::Duration)
+            .unwrap();
+        assert!(RECORDING_LIMIT_NOTICE.contains("OpenUT は動作を続けます"));
+        let raw = contents(&directory.0, &destination);
+        let mut reader = RecordReader::new(Cursor::new(raw)).unwrap();
+        assert_eq!(
+            reader.read_record().unwrap(),
+            Some(Record::Note {
+                mono_us: MAX_DURATION_US,
+                wall_ms: stamp(MAX_DURATION_US).wall_ms,
+                text: Note::Duration,
+            })
+        );
+        assert_eq!(
+            reader.read_record().unwrap(),
+            Some(Record::Footer {
+                mono_us: MAX_DURATION_US,
+                wall_ms: Some(stamp(MAX_DURATION_US).wall_ms),
+                reports: 0,
+                malformed: 0,
+                estimated_lost: None,
+                reason: EndReason::Duration,
+                time_reversed: 0,
+            })
+        );
+        assert_eq!(reader.read_record().unwrap(), None);
+    }
+
+    #[test]
+    fn recording_errors_do_not_include_a_private_path_or_payload() {
+        let error = sanitized(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "synthetic-private-profile-path",
+        ));
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.get_ref().is_none());
+    }
+}

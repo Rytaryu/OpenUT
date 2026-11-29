@@ -16,7 +16,7 @@ mod watcher;
 
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
-const RUN_USAGE: &str = "openut run [--config FILE]";
+const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4]";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister";
 
 pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -25,24 +25,12 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
         Some("watch") => watcher::watch(args),
         Some("replay") => watcher::replay(args),
         Some("summarize") => watcher::summarize(args),
-        Some("run") => match args.next().as_deref() {
-            None => run::run(None),
-            Some(flag) if (flag == "--help" || flag == "-h") && args.next().is_none() => {
+        Some("run") => match parse_run(args)? {
+            Some(options) => run::run_with_options(options),
+            None => {
                 println!("{RUN_USAGE}");
                 Ok(())
             }
-            Some(flag) if flag == "--config" => {
-                let path = args.next().filter(|value| {
-                    value
-                        .to_str()
-                        .is_some_and(|text| !text.is_empty() && !text.starts_with("--"))
-                });
-                match path {
-                    Some(path) if args.next().is_none() => run::run(Some(path.into())),
-                    _ => Err(RUN_USAGE.to_owned()),
-                }
-            }
-            _ => Err(RUN_USAGE.to_owned()),
         },
         Some("driver") => {
             let action = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
@@ -80,6 +68,50 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             Ok(())
         }
     }
+}
+
+fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, String> {
+    let mut args = args.peekable();
+    if args
+        .peek()
+        .and_then(|arg| arg.to_str())
+        .is_some_and(|arg| matches!(arg, "--help" | "-h"))
+    {
+        let _ = args.next();
+        return if args.next().is_none() {
+            Ok(None)
+        } else {
+            Err(RUN_USAGE.to_owned())
+        };
+    }
+    let mut options = run::RunOptions::default();
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--config") if options.config_path.is_none() => {
+                let path = run_value(args.next())?;
+                options.config_path = Some(path.into());
+            }
+            Some("--record") if !options.record => options.record = true,
+            Some("--try") if !options.trial => {
+                if run_value(args.next())? != "K4" {
+                    return Err("この版で試せるのは K4 だけです。".to_owned());
+                }
+                options.trial = true;
+            }
+            _ => return Err(RUN_USAGE.to_owned()),
+        }
+    }
+    Ok(Some(options))
+}
+
+fn run_value(value: Option<OsString>) -> Result<OsString, String> {
+    value
+        .filter(|value| {
+            value
+                .to_str()
+                .is_some_and(|text| !text.is_empty() && !text.starts_with("--"))
+        })
+        .ok_or_else(|| RUN_USAGE.to_owned())
 }
 
 struct Input {
@@ -370,6 +402,42 @@ fn map_error(error: &io::Error) -> String {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    fn run_parses_recording_and_trial_independently_of_option_order() {
+        let options = parse_run(
+            ["--record", "--try", "K4", "--config", "run.toml"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(options.trial);
+        assert!(options.record);
+        assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
+        let read_only = parse_run(["--record"].into_iter().map(OsString::from))
+            .unwrap()
+            .unwrap();
+        assert!(!read_only.trial);
+    }
+
+    #[test]
+    fn run_rejects_other_trial_names_before_opening_the_runtime() {
+        let args = ["run", "--try", "K5"].into_iter().map(OsString::from);
+        assert_eq!(
+            dispatch(args),
+            Err("この版で試せるのは K4 だけです。".to_owned())
+        );
+    }
+
+    #[cfg(not(feature = "unverified-commands"))]
+    #[test]
+    fn default_build_refuses_trial_even_if_recording_is_requested() {
+        let args = ["run", "--try", "K4", "--record"]
+            .into_iter()
+            .map(OsString::from);
+        assert_eq!(dispatch(args), Err(run::TRIAL_UNAVAILABLE.to_owned()));
+    }
 
     #[test]
     fn malformed_subcommands_stop_before_opening_hardware_or_registering() {

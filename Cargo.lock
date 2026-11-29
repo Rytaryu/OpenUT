@@ -266,6 +266,7 @@ dependencies = [
  "sysinfo",
  "tauri-winrt-notification",
  "toml",
+ "windows-sys",
 ]
 
 [[package]]

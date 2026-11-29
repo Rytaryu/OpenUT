@@ -4,29 +4,47 @@ use openut_core::event::{Event, PoseStatus};
 use openut_core::tracker::Serial;
 use openut_dongle::decode::{Decoder, DeviceInfoField, DongleEvent, TrackerMessage};
 use openut_dongle::record::{RawReport, TrackerLabel};
-use openut_runtime::{Config, Input, Output, Runtime, Slot, Target};
+use openut_runtime::{Config, Current, Input, Output, Runtime, Send, SendOutcome, Slot, Target};
+
+#[cfg(feature = "unverified-commands")]
+mod trial;
+#[cfg(feature = "unverified-commands")]
+use trial::WifiObservation;
+#[cfg(not(feature = "unverified-commands"))]
+type WifiObservation = ();
 
 const HEALTHY_POSE_WINDOW_MS: u64 = 1_000;
 
 struct SlotObservation {
     label: TrackerLabel,
-    early_wifi: bool,
+    early_wifi: Option<WifiObservation>,
     tracked_at_ms: Option<u64>,
+    #[cfg(feature = "unverified-commands")]
+    address: Option<openut_dongle::decode::TrackerAddress>,
 }
 
 pub(crate) struct TrackerEvents {
     decoder: Decoder,
     // Decoder labels distinguish identities. Slot hints only address Runtime slots.
     slots: [Option<SlotObservation>; Slot::COUNT],
-    runtime: Runtime<()>,
+    runtime: Runtime<WifiObservation>,
+    #[cfg(feature = "unverified-commands")]
+    trial: bool,
 }
 
 impl TrackerEvents {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::with_config(Config::default())
+    }
+
+    pub(crate) fn with_config(config: Config) -> Self {
         Self {
             decoder: Decoder::default(),
             slots: std::array::from_fn(|_| None),
-            runtime: Runtime::new(Config::default()),
+            runtime: Runtime::new(config),
+            #[cfg(feature = "unverified-commands")]
+            trial: false,
         }
     }
 
@@ -42,9 +60,8 @@ impl TrackerEvents {
 
     pub(crate) fn report(&mut self, raw: &RawReport) -> Vec<Output> {
         let at_ms = raw.mono_us / 1_000;
-        // The public decoder reports WH presence without producing its private values.
-        let event = self.decoder.decode(&raw.bytes);
-        let mut output = self.apply_report(at_ms, event);
+        let (event, wifi) = self.decode(raw);
+        let mut output = self.apply_report(at_ms, event, wifi);
         self.observe_output(at_ms, &mut output);
         output
     }
@@ -55,7 +72,40 @@ impl TrackerEvents {
         output
     }
 
-    fn apply_report(&mut self, at_ms: u64, event: DongleEvent) -> Vec<Output> {
+    pub(crate) fn current(&self) -> Current {
+        self.runtime.current()
+    }
+
+    pub(crate) fn outcome(&mut self, at_ms: u64, send: &Send, outcome: SendOutcome) -> Vec<Output> {
+        self.runtime.outcome(at_ms, send, outcome)
+    }
+
+    fn decode(&mut self, raw: &RawReport) -> (DongleEvent, Option<WifiObservation>) {
+        #[cfg(feature = "unverified-commands")]
+        if self.trial {
+            let decoded = self.decoder.decode_with_secrets(&raw.bytes);
+            return (decoded.event, decoded.wifi_secret.map(WifiObservation::new));
+        }
+
+        // Passive decoding reports WH presence without producing its private values.
+        let event = self.decoder.decode(&raw.bytes);
+        let wifi = matches!(
+            &event,
+            DongleEvent::Text {
+                message: TrackerMessage::WifiHostInfo,
+                ..
+            }
+        )
+        .then(WifiObservation::default);
+        (event, wifi)
+    }
+
+    fn apply_report(
+        &mut self,
+        at_ms: u64,
+        event: DongleEvent,
+        wifi: Option<WifiObservation>,
+    ) -> Vec<Output> {
         let tracker = match &event {
             DongleEvent::Pair { tracker, .. }
             | DongleEvent::Text { tracker, .. }
@@ -89,20 +139,21 @@ impl TrackerEvents {
 
         // Opening a read-only stream can miss its original pairing notification.
         // Only fill an empty slot from data; a pairing notice is needed to replace its occupant.
+        let departure_notice = matches!(
+            event,
+            DongleEvent::Text {
+                message: TrackerMessage::PowerOff | TrackerMessage::Reset,
+                ..
+            }
+        );
         let mut output = match bound {
             Some(label) if label == tracker => Vec::new(),
-            None if !matches!(
-                event,
-                DongleEvent::Text {
-                    message: TrackerMessage::PowerOff | TrackerMessage::Reset,
-                    ..
-                }
-            ) =>
-            {
-                self.connect(at_ms, target)
-            }
+            None if !departure_notice => self.connect(at_ms, target),
             _ => return self.runtime.advance_to(at_ms),
         };
+
+        #[cfg(feature = "unverified-commands")]
+        self.observe_address(slot, departure_notice);
 
         let input = match event {
             DongleEvent::Text {
@@ -110,12 +161,14 @@ impl TrackerEvents {
                 ..
             } => {
                 if self.runtime.snapshot().host.is_none() {
-                    if let Some(observation) = &mut self.slots[slot.index()] {
-                        observation.early_wifi = true;
+                    if let Some(wifi) = wifi
+                        && let Some(observation) = &mut self.slots[slot.index()]
+                    {
+                        observation.early_wifi = Some(wifi);
                     }
                     Some(Input::HostClaim { slot, host: true })
                 } else {
-                    Some(Input::HostWifi(slot, ()))
+                    wifi.map(|wifi| Input::HostWifi(slot, wifi))
                 }
             }
             DongleEvent::Text { message, .. } => text_input(slot, message),
@@ -148,10 +201,14 @@ impl TrackerEvents {
         {
             self.slots[index] = Some(SlotObservation {
                 label: target.label,
-                early_wifi: false,
+                early_wifi: None,
                 tracked_at_ms: None,
+                #[cfg(feature = "unverified-commands")]
+                address: None,
             });
         }
+        #[cfg(feature = "unverified-commands")]
+        self.observe_address(target.slot, false);
         self.runtime.apply(at_ms, Input::Connected(target))
     }
 
@@ -161,15 +218,20 @@ impl TrackerEvents {
             .any(|item| matches!(item, Output::Event(Event::HostAssigned { .. })))
         {
             if let Some(host) = self.runtime.snapshot().host
-                && self.slots[host.index()]
-                    .as_ref()
-                    .is_some_and(|observation| observation.early_wifi)
+                && let Some(wifi) = self.slots[host.index()]
+                    .as_mut()
+                    .and_then(|observation| observation.early_wifi.take())
             {
-                output.extend(self.runtime.apply(at_ms, Input::HostWifi(host, ())));
+                output.extend(self.runtime.apply(at_ms, Input::HostWifi(host, wifi)));
             }
             for observation in self.slots.iter_mut().flatten() {
-                observation.early_wifi = false;
+                observation.early_wifi = None;
             }
+        }
+
+        #[cfg(feature = "unverified-commands")]
+        if self.trial {
+            return;
         }
 
         // A healthy stream can already be tracking when passive reading begins.
@@ -190,7 +252,7 @@ impl TrackerEvents {
     }
 }
 
-fn text_input(slot: Slot, message: TrackerMessage) -> Option<Input> {
+fn text_input(slot: Slot, message: TrackerMessage) -> Option<Input<WifiObservation>> {
     match message {
         TrackerMessage::DeviceInfo {
             field: DeviceInfoField::Nads,
@@ -242,7 +304,7 @@ mod tests {
         }
     }
 
-    fn pair(at_ms: u64, slot: u8, identity: u8, unpaired: bool) -> RawReport {
+    pub(super) fn pair(at_ms: u64, slot: u8, identity: u8, unpaired: bool) -> RawReport {
         fixture_report(
             at_ms,
             vec![
@@ -282,7 +344,7 @@ mod tests {
         fixture_report(at_ms, bytes)
     }
 
-    fn text(at_ms: u64, slot: u8, identity: u8, payload: &[u8]) -> RawReport {
+    pub(super) fn text(at_ms: u64, slot: u8, identity: u8, payload: &[u8]) -> RawReport {
         data(at_ms, slot, identity, 0x01, payload)
     }
 

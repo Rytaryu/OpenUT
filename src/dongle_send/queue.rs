@@ -146,6 +146,14 @@ impl SendQueue {
         }
     }
 
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.is_some()
+    }
+
+    pub fn has_work(&self) -> bool {
+        !self.is_stopped() && (self.active.is_some() || !self.pending.is_empty())
+    }
+
     /// Apply a runtime change, or stop and discard queued commands. An outstanding report
     /// still gets its worker result. Once stopped, this queue cannot start again.
     pub fn publish(
