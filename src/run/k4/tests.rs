@@ -335,11 +335,36 @@ fn trial_replays_the_same_logical_order_and_the_real_physical_reports() {
 #[cfg(feature = "unverified-commands")]
 #[test]
 fn stopping_drains_the_accepted_receipt_without_waiting_or_submitting_the_tail() {
+    check_saved_stop_boundary(StopPhase::DuringCall);
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn delayed_notice_keeps_the_already_finished_started_boundary() {
+    check_saved_stop_boundary(StopPhase::AfterCall);
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn saved_stop_does_not_repeat_a_previously_logged_invalidation() {
+    check_saved_stop_boundary(StopPhase::AfterInvalidation);
+}
+
+#[cfg(feature = "unverified-commands")]
+enum StopPhase {
+    DuringCall,
+    AfterCall,
+    AfterInvalidation,
+}
+
+#[cfg(feature = "unverified-commands")]
+fn check_saved_stop_boundary(phase: StopPhase) {
     use std::sync::mpsc::{self, Receiver, Sender};
 
     use openut_command::Report;
     use openut_runtime::DropReason;
 
+    use super::super::send_safety::{SafetyReason, SendSafety};
     use crate::dongle_send::FeatureSink;
 
     const LIMIT: Duration = Duration::from_secs(5);
@@ -376,7 +401,8 @@ fn stopping_drains_the_accepted_receipt_without_waiting_or_submitting_the_tail()
         })
     })
     .unwrap();
-    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+    let mut transport =
+        K4Transport::with_worker(0, Arc::clone(&gate), worker, CameraRate::Hz50, *b"FR");
     let initial = tracker.start(0);
     transport.step(0, 1234, &mut tracker, initial);
     for report in fixture().into_iter().take(2) {
@@ -387,29 +413,70 @@ fn stopping_drains_the_accepted_receipt_without_waiting_or_submitting_the_tail()
     transport.step(1041, 1234, &mut tracker, start_host);
     did_enter.recv_timeout(LIMIT).unwrap();
 
-    transport.stop(1042, &mut tracker);
+    let (boundary_at, boundary_reason) = if matches!(phase, StopPhase::AfterInvalidation) {
+        let mut leave = fixture().remove(0);
+        leave.mono_us = 1_042_000;
+        leave.bytes[5] = 1;
+        let disconnected = tracker.report(&leave);
+        transport.step(1042, 1234, &mut tracker, disconnected);
+        (1042, DropReason::Disconnected)
+    } else {
+        (1043, DropReason::Stopped)
+    };
+    let safety = SendSafety::new(Arc::clone(&gate));
+    safety.trip(1043, SafetyReason::HubAppeared);
+    let notice = safety.notice().unwrap();
+    let started = notice.started.unwrap();
+    let notice_after_hid = matches!(phase, StopPhase::AfterCall);
+    if notice_after_hid {
+        release.send(()).unwrap();
+        let deadline = Instant::now() + LIMIT;
+        while gate
+            .publish(tracker.current(), true)
+            .unwrap()
+            .started
+            .is_some()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "worker did not clear accepted report"
+            );
+            thread::yield_now();
+        }
+    }
+
+    transport.stop_after_notice(1044, &mut tracker, notice);
+    transport.stop_after_notice(1045, &mut tracker, notice);
     assert!(!transport.active());
     assert!(transport.needs_tick());
     assert_eq!(did_close.try_recv(), Err(mpsc::TryRecvError::Empty));
     let logs = transport.take_logs();
+    let boundary: Vec<_> = logs
+        .iter()
+        .filter_map(|entry| match entry.action {
+            LogAction::StartedBeforeChange(reason) => {
+                Some((entry.at_ms, entry.id, entry.target, reason))
+            }
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        logs.iter()
-            .filter(|entry| entry.action == LogAction::StartedBeforeChange(DropReason::Stopped))
-            .count(),
-        1
+        boundary,
+        [(boundary_at, started.id, started.target, boundary_reason)]
     );
     assert!(!logs.iter().any(|entry| entry.action == LogAction::Sent));
 
-    transport.step(1043, 1234, &mut tracker, Vec::new());
-    assert!(transport.needs_tick());
-    assert!(transport.take_logs().is_empty());
-
-    release.send(()).unwrap();
+    if !notice_after_hid {
+        transport.step(1046, 1234, &mut tracker, Vec::new());
+        assert!(transport.needs_tick());
+        assert!(transport.take_logs().is_empty());
+        release.send(()).unwrap();
+    }
     let deadline = Instant::now() + LIMIT;
     while transport.needs_tick() {
         assert!(Instant::now() < deadline, "accepted receipt did not arrive");
         thread::yield_now();
-        transport.step(1044, 1234, &mut tracker, Vec::new());
+        transport.step(1047, 1234, &mut tracker, Vec::new());
     }
     did_close.recv_timeout(LIMIT).unwrap();
     assert_eq!(
@@ -420,6 +487,6 @@ fn stopping_drains_the_accepted_receipt_without_waiting_or_submitting_the_tail()
         commands(&transport.take_logs(), Mode::Device),
         [CommandId::Tc05]
     );
-    transport.step(1045, 1234, &mut tracker, Vec::new());
+    transport.step(1048, 1234, &mut tracker, Vec::new());
     assert!(transport.take_logs().is_empty());
 }

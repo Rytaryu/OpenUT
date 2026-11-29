@@ -126,6 +126,8 @@ fn explicit_wifi_fields(source: &WifiSecret) -> Option<CommandWifi<'_>> {
 
 #[cfg(test)]
 mod tests {
+    use openut_core::event::Event;
+    use openut_core::tracker::TrackerKey;
     use openut_runtime::Output;
 
     use super::super::tests::{pair, text};
@@ -257,6 +259,61 @@ mod tests {
                 .0
                 .borrow()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn early_trial_wifi_is_used_after_a_coarse_tick_past_both_retry_deadlines() {
+        let setup = || {
+            let config = Config {
+                host_pick_ms: 100,
+                host_wifi_wait_ms: 200,
+                restart_wait_ms: 300,
+                ..Config::default()
+            };
+            let mut adapter = TrackerEvents::trial_with_config(config);
+            adapter.start(0);
+            adapter.report(&pair(10, 1, 1, false));
+            adapter.report(&text(20, 1, 1, b"NAZZ"));
+            adapter.report(&pair(30, 2, 2, false));
+            adapter.report(&text(40, 2, 2, b"NAZZ"));
+            adapter.report(&text(90, 2, 2, b"WHtest-net,test-pass,5975,07"));
+            adapter
+        };
+
+        let mut coarse = setup();
+        let mut fine = setup();
+        let output = coarse.advance_to(1_000);
+        let precise: Vec<_> = [121, 321, 621, 1_000]
+            .into_iter()
+            .flat_map(|at_ms| fine.advance_to(at_ms))
+            .collect();
+        assert_eq!(output, precise);
+        assert_eq!(
+            output
+                .iter()
+                .filter_map(|item| match item {
+                    Output::Event(event) => Some(event),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [
+                &Event::HostAssigned {
+                    tracker: TrackerKey(2)
+                },
+                &Event::HostWifiObtained {
+                    host: Some(TrackerKey(2))
+                },
+            ],
+        );
+
+        let send = sends(coarse.report(&text(1_001, 1, 1, b"WS")))
+            .find(|send| send.kind == SendKind::ShareWifi)
+            .expect("client Wi-Fi assignment intent");
+        let reports = compile(&coarse, send).expect("cached synthetic Wi-Fi can be assembled");
+        assert_eq!(
+            reports.iter().map(payload).collect::<Vec<_>>(),
+            [b"Wf5975".as_slice(), b"Wstest-net", b"Wt07", b"Wptest-pass"],
         );
     }
 

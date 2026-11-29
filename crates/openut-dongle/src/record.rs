@@ -100,6 +100,9 @@ pub enum Record {
         /// Historical estimate from recordings made before #94.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         estimated_lost: Option<u64>,
+        /// Received reports dropped because the app's capture buffer was full.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dropped_reports: Option<u64>,
         reason: EndReason,
         #[serde(default, skip_serializing_if = "is_zero")]
         time_reversed: u64,

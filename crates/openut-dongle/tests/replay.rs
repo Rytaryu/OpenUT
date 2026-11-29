@@ -57,6 +57,7 @@ fn footer(mono_us: u64, reports: u64) -> Record {
         reports,
         malformed: 0,
         estimated_lost: None,
+        dropped_reports: None,
         reason: EndReason::Complete,
         time_reversed: 0,
     }

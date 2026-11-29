@@ -15,10 +15,10 @@ mod k4;
 pub mod pipeline;
 #[cfg(any(windows, test))]
 mod recording;
+#[cfg(any(all(windows, feature = "unverified-commands"), test))]
+mod send_safety;
 #[cfg(windows)]
 mod stop_windows;
-#[cfg(any(all(windows, feature = "unverified-commands"), test))]
-mod trial_guard;
 
 #[derive(Default)]
 pub struct RunOptions {
@@ -62,8 +62,10 @@ mod windows {
     use std::num::NonZeroU32;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc::RecvTimeoutError;
+    #[cfg(feature = "unverified-commands")]
+    use std::sync::mpsc::{self, Sender};
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -82,9 +84,9 @@ mod windows {
     use super::k4::K4Transport;
     use super::pipeline::Pipeline;
     use super::recording::{PRIVATE_RECORDING_NOTICE, RECORDING_LIMIT_NOTICE, Recording};
-    use super::stop_windows::ConsoleStop;
     #[cfg(feature = "unverified-commands")]
-    use super::trial_guard::TrialGuard;
+    use super::send_safety::{SafetyReason, SendSafety, monitor};
+    use super::stop_windows::ConsoleStop;
     use crate::bridge_out::BridgeOut;
     use crate::config::{K4Settings, RunConfig};
 
@@ -92,6 +94,7 @@ mod windows {
     const SEND_POLL_MS: u64 = 10;
     const CONSOLE_INTERVAL_US: u64 = 1_000_000;
     const LOG_INTERVAL_US: u64 = 10_000_000;
+    const HUB_ALREADY_RUNNING: &str = "VIVE Hub が動いているため、K4 の試験を開始できません。";
 
     pub fn start(options: super::RunOptions) -> Result<(), String> {
         let config_path = options.config_path.or_else(|| {
@@ -131,16 +134,9 @@ mod windows {
         let mut processes =
             ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
         let initially_running = processes.server_running(&guard);
-        #[cfg(feature = "unverified-commands")]
-        let mut trial_guard = if trial {
-            Some(
-                TrialGuard::start(0, config.k4.hub_check_ms, || initially_running).ok_or_else(
-                    || "VIVE Hub が動いているため、K4 の試験を開始できません。".to_owned(),
-                )?,
-            )
-        } else {
-            None
-        };
+        if trial && initially_running {
+            return Err(HUB_ALREADY_RUNNING.to_owned());
+        }
         let mut hub = HubStatus::new(initially_running, Instant::now());
         let startup = if trial {
             "VIVE Hub のサーバーが停止しています。K4 の試験送信を準備します。"
@@ -165,6 +161,15 @@ mod windows {
         let source = devices.open_dongle().map_err(|error| error.to_string())?;
         let mut tracking = make_tracker(config.k4, trial);
         let mut transport = open_transport(config.k4, trial, &devices, tracking.current())?;
+        #[cfg(feature = "unverified-commands")]
+        let safety = trial.then(|| Arc::new(SendSafety::new(transport.safety_gate())));
+        #[cfg(feature = "unverified-commands")]
+        let _monitor = safety
+            .as_ref()
+            .map(|safety| {
+                HubMonitor::start(Arc::clone(safety), runtime_clock, config.k4.hub_check_ms)
+            })
+            .transpose()?;
         let mut recording = if record {
             let local = env::var_os("LOCALAPPDATA")
                 .ok_or_else(|| "記録の保存先が見つかりません。".to_owned())?;
@@ -188,150 +193,178 @@ mod windows {
         } else {
             None
         };
+        let record_deadline = recording.as_ref().map(Recording::deadline_us);
+        let recorded_dropped = AtomicU64::new(0);
+        let on_overflow = |stamp: Stamp| {
+            #[cfg(feature = "unverified-commands")]
+            if let Some(safety) = &safety {
+                safety.trip(stamp.mono_us / 1_000, SafetyReason::CaptureOverflow);
+            }
+            if record_deadline.is_some_and(|deadline| stamp.mono_us < deadline) {
+                recorded_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        };
 
-        let result = capture(source, runtime_clock, &stop, |stream, dropped| {
-            let mut pipeline =
-                Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation);
-            let mut calibration = CalibrationRuntime::start(runtime_clock.0, config, log);
-            calibration.apply_to(&mut pipeline);
-            let mut progress = Progress::new();
-            let mut console = io::stdout().lock();
-            let mut events = tracking.start(0);
-            let mut resume_shadow = false;
-            let run = (|| loop {
-                if stop_requested(&stop, &console_stop) {
-                    break Ok(());
-                }
-                if !transport.active()
-                    && let Some(message) =
-                        hub.poll(Instant::now(), || processes.server_running(&guard))
-                {
-                    report_hub_status(message, &mut console, log)?;
-                }
-                calibration
-                    .poll(&mut pipeline, &mut console, log)
-                    .map_err(console_error)?;
-                let timeout = if transport.active() || transport.needs_tick() || !events.is_empty()
-                {
-                    Duration::from_millis(SEND_POLL_MS)
-                } else {
-                    IDLE_POLL
-                };
+        let result = capture(
+            source,
+            runtime_clock,
+            &stop,
+            on_overflow,
+            |stream, dropped| {
+                let mut pipeline =
+                    Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation);
+                let mut calibration = CalibrationRuntime::start(runtime_clock.0, config, log);
+                calibration.apply_to(&mut pipeline);
+                let mut progress = Progress::new();
+                let mut console = io::stdout().lock();
+                let mut events = tracking.start(0);
+                let mut resume_shadow = false;
                 #[cfg(feature = "unverified-commands")]
-                let timeout = if transport.active() {
-                    trial_guard.as_ref().map_or(timeout, |trial_guard| {
-                        timeout.min(Duration::from_millis(
-                            trial_guard.ms_until_check(runtime_clock.mono_us() / 1_000),
-                        ))
-                    })
-                } else {
-                    timeout
-                };
-                let item = match stream.recv_timeout(timeout) {
-                    Ok(item) => Some(item),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => break Ok(()),
-                };
-                if stop_requested(&stop, &console_stop) {
-                    break Ok(());
-                }
-                #[cfg(feature = "unverified-commands")]
-                if transport.active()
-                    && trial_guard.as_mut().is_some_and(|trial_guard| {
-                        trial_guard.poll(runtime_clock.mono_us() / 1_000, || {
-                            processes.server_running(&guard)
-                        })
-                    })
-                {
-                    transport.stop(runtime_clock.mono_us() / 1_000, &mut tracking);
-                    log_transport(&mut transport, log);
-                    resume_shadow = true;
-                    hub = HubStatus::new(true, Instant::now());
-                    report_hub_status(
-                        "VIVE Hub が起動しました。K4 の送信を停止し、読み取りを続けます。",
-                        &mut console,
-                        log,
-                    )?;
-                }
-                match &item {
-                    Some(CaptureItem::Report(report)) => events.extend(tracking.report(report)),
-                    Some(CaptureItem::Idle(at)) => {
-                        events.extend(tracking.advance_to(at.mono_us / 1_000))
-                    }
-                    None => {}
-                }
-                if stop_requested(&stop, &console_stop) {
-                    break Ok(());
-                }
-                // Publish tracker changes before writing files or processing bridge packets.
-                let now = runtime_clock.now();
-                let now_ms = now.mono_us / 1_000;
-                let was_active = transport.active();
-                let unix_s = u64::try_from(now.wall_ms).unwrap_or(0) / 1_000;
-                let outputs =
-                    transport.step(now_ms, unix_s, &mut tracking, std::mem::take(&mut events));
-                if was_active && !transport.active() {
-                    resume_shadow = true;
-                    report_hub_status(
-                        "K4 の送り口を停止しました。読み取りを続けます。",
-                        &mut console,
-                        log,
-                    )?;
-                }
-                log_transport(&mut transport, log);
-                if resume_shadow && !transport.needs_tick() {
-                    transport = K4Transport::shadow(config.k4.send_gap_ms, tracking.current());
-                    resume_shadow = false;
-                }
-                record_item(&mut recording, item.as_ref(), now, &mut console, log)?;
-                let (at, packets) = match item {
-                    Some(CaptureItem::Report(report)) => {
-                        let (packets, sample) =
-                            pipeline.report_with_sample(&report, runtime_clock.mono_us());
-                        if let Some((tracker, sample)) = sample {
-                            calibration.add_tracker(tracker, sample);
-                        }
-                        (report.mono_us, packets)
-                    }
-                    Some(CaptureItem::Idle(at)) => (at.mono_us, pipeline.advance_to(at.mono_us)),
-                    None => (runtime_clock.mono_us(), Vec::new()),
-                };
-                for mut packet in packets {
+                let mut observed_stop = false;
+                let run = (|| loop {
                     if stop_requested(&stop, &console_stop) {
-                        break;
+                        break Ok(());
                     }
-                    match &mut packet.payload {
-                        Payload::DeviceList(devices) => progress.announce_devices(devices, log),
-                        Payload::Pose(pose) => {
-                            let age = runtime_clock.mono_us().saturating_sub(at);
-                            pose.age_us = u32::try_from(age).unwrap_or(u32::MAX);
+                    if !transport.active()
+                        && let Some(message) =
+                            hub.poll(Instant::now(), || processes.server_running(&guard))
+                    {
+                        report_hub_status(message, &mut console, log)?;
+                    }
+                    calibration
+                        .poll(&mut pipeline, &mut console, log)
+                        .map_err(console_error)?;
+                    let timeout =
+                        if transport.active() || transport.needs_tick() || !events.is_empty() {
+                            Duration::from_millis(SEND_POLL_MS)
+                        } else {
+                            IDLE_POLL
+                        };
+                    let item = match stream.recv_timeout(timeout) {
+                        Ok(item) => Some(item),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => break Ok(()),
+                    };
+                    if stop_requested(&stop, &console_stop) {
+                        break Ok(());
+                    }
+                    #[cfg(feature = "unverified-commands")]
+                    if !observed_stop
+                        && let Some(notice) = safety.as_ref().and_then(|state| state.notice())
+                    {
+                        observed_stop = true;
+                        transport.stop_after_notice(
+                            runtime_clock.mono_us() / 1_000,
+                            &mut tracking,
+                            notice,
+                        );
+                        log_transport(&mut transport, log);
+                        resume_shadow = true;
+                        if notice.reason == SafetyReason::HubAppeared {
+                            hub = HubStatus::new(true, Instant::now());
+                        }
+                        report_hub_status(safety_stop_message(notice.reason), &mut console, log)?;
+                    }
+                    match &item {
+                        Some(CaptureItem::Report(report)) => events.extend(tracking.report(report)),
+                        Some(CaptureItem::Idle(at)) => {
+                            events.extend(tracking.advance_to(at.mono_us / 1_000))
+                        }
+                        None => {}
+                    }
+                    if stop_requested(&stop, &console_stop) {
+                        break Ok(());
+                    }
+                    // Publish tracker changes before writing files or processing bridge packets.
+                    let now = runtime_clock.now();
+                    let now_ms = now.mono_us / 1_000;
+                    let was_active = transport.active();
+                    let unix_s = u64::try_from(now.wall_ms).unwrap_or(0) / 1_000;
+                    let outputs =
+                        transport.step(now_ms, unix_s, &mut tracking, std::mem::take(&mut events));
+                    if was_active && !transport.active() {
+                        resume_shadow = true;
+                        report_hub_status(
+                            "K4 の送り口を停止しました。読み取りを続けます。",
+                            &mut console,
+                            log,
+                        )?;
+                    }
+                    log_transport(&mut transport, log);
+                    if resume_shadow && !transport.needs_tick() {
+                        transport = K4Transport::shadow(config.k4.send_gap_ms, tracking.current());
+                        resume_shadow = false;
+                    }
+                    if let Some(item) = &item {
+                        record_item(
+                            &mut recording,
+                            item,
+                            recorded_dropped.load(Ordering::Relaxed),
+                            &mut console,
+                            log,
+                        )?;
+                    }
+                    let (at, packets) = match item {
+                        Some(CaptureItem::Report(report)) => {
+                            let (packets, sample) =
+                                pipeline.report_with_sample(&report, runtime_clock.mono_us());
+                            if let Some((tracker, sample)) = sample {
+                                calibration.add_tracker(tracker, sample);
+                            }
+                            (report.mono_us, packets)
+                        }
+                        Some(CaptureItem::Idle(at)) => {
+                            (at.mono_us, pipeline.advance_to(at.mono_us))
+                        }
+                        None => (runtime_clock.mono_us(), Vec::new()),
+                    };
+                    for mut packet in packets {
+                        if stop_requested(&stop, &console_stop) {
+                            break;
+                        }
+                        match &mut packet.payload {
+                            Payload::DeviceList(devices) => progress.announce_devices(devices, log),
+                            Payload::Pose(pose) => {
+                                let age = runtime_clock.mono_us().saturating_sub(at);
+                                pose.age_us = u32::try_from(age).unwrap_or(u32::MAX);
+                            }
+                        }
+                        if !stop_requested(&stop, &console_stop) {
+                            bridge.send(&packet);
                         }
                     }
-                    if !stop_requested(&stop, &console_stop) {
-                        bridge.send(&packet);
+                    if stop_requested(&stop, &console_stop) {
+                        break Ok(());
                     }
+                    for notice in progress.display.apply(now_ms, outputs) {
+                        writeln!(console, "{notice}").map_err(console_error)?;
+                    }
+                    progress
+                        .update(
+                            at,
+                            &pipeline,
+                            &bridge,
+                            dropped.load(Ordering::Relaxed),
+                            &mut console,
+                            log,
+                        )
+                        .map_err(console_error)?;
+                })();
+                let stopped_at = runtime_clock.mono_us() / 1_000;
+                #[cfg(feature = "unverified-commands")]
+                if !observed_stop
+                    && let Some(notice) = safety.as_ref().and_then(|state| state.notice())
+                {
+                    transport.stop_after_notice(stopped_at, &mut tracking, notice);
                 }
-                if stop_requested(&stop, &console_stop) {
-                    break Ok(());
-                }
-                for notice in progress.display.apply(now_ms, outputs) {
-                    writeln!(console, "{notice}").map_err(console_error)?;
-                }
-                progress
-                    .update(
-                        at,
-                        &pipeline,
-                        &bridge,
-                        dropped.load(Ordering::Relaxed),
-                        &mut console,
-                        log,
-                    )
-                    .map_err(console_error)?;
-            })();
-            transport.stop(runtime_clock.mono_us() / 1_000, &mut tracking);
-            log_transport(&mut transport, log);
-            run
-        });
+                transport.stop(stopped_at, &mut tracking);
+                log_transport(&mut transport, log);
+                run
+            },
+        );
+        if let Some(writer) = &mut recording {
+            writer.set_dropped_reports(recorded_dropped.load(Ordering::Relaxed));
+        }
         let reason = if result.is_ok() {
             EndReason::Complete
         } else {
@@ -394,14 +427,77 @@ mod windows {
         }
     }
 
+    #[cfg(feature = "unverified-commands")]
+    struct HubMonitor(Sender<()>);
+
+    #[cfg(feature = "unverified-commands")]
+    impl HubMonitor {
+        fn start(
+            safety: Arc<SendSafety>,
+            clock: RuntimeClock,
+            interval_ms: u64,
+        ) -> Result<Self, String> {
+            let (cancel, stop) = mpsc::channel();
+            let (ready, first_probe) = mpsc::sync_channel(1);
+            thread::Builder::new()
+                .name("openut-hub-monitor".to_owned())
+                .spawn(move || {
+                    let Ok(mut processes) = ProcessList::new() else {
+                        return;
+                    };
+                    let guard = ServerGuard::default();
+                    let mut ready = Some(ready);
+                    monitor(
+                        &safety,
+                        interval_ms,
+                        || clock.mono_us() / 1_000,
+                        || {
+                            let running = processes.server_running(&guard);
+                            if let Some(ready) = ready.take() {
+                                let _ = ready.send(running);
+                            }
+                            running
+                        },
+                        |delay| matches!(stop.recv_timeout(delay), Err(RecvTimeoutError::Timeout)),
+                    );
+                })
+                .map_err(|_| "VIVE Hub の確認を開始できませんでした。".to_owned())?;
+            // Keep the send loop idle until the monitor completes a clean initial check.
+            match first_probe.recv() {
+                Ok(false) => Ok(Self(cancel)),
+                Ok(true) => Err(HUB_ALREADY_RUNNING.to_owned()),
+                Err(_) => Err("VIVE Hub の動作を確認できませんでした。".to_owned()),
+            }
+        }
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    impl Drop for HubMonitor {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    fn safety_stop_message(reason: SafetyReason) -> &'static str {
+        match reason {
+            SafetyReason::HubAppeared => {
+                "VIVE Hub が動き始めたため、K4 の送信を停止し、読み取りを続けます。"
+            }
+            SafetyReason::CaptureOverflow => {
+                "受信報告が欠けたため、K4 の送信を停止し、読み取りを続けます。"
+            }
+        }
+    }
+
     fn stop_requested(stop: &AtomicBool, console_stop: &ConsoleStop) -> bool {
         console_stop.requested() || stop.load(Ordering::Relaxed)
     }
 
     fn record_item(
         recording: &mut Option<Recording>,
-        item: Option<&CaptureItem>,
-        now: Stamp,
+        item: &CaptureItem,
+        dropped_reports: u64,
         console: &mut impl Write,
         log: &mut AppLog,
     ) -> Result<(), String> {
@@ -409,19 +505,19 @@ mod windows {
             return Ok(());
         };
         let stamp = match item {
-            Some(CaptureItem::Report(report)) => Stamp {
+            CaptureItem::Report(report) => Stamp {
                 mono_us: report.mono_us,
                 wall_ms: report.wall_ms,
             },
-            Some(CaptureItem::Idle(stamp)) => *stamp,
-            None => now,
+            CaptureItem::Idle(stamp) => *stamp,
         };
         if writer.expired(stamp) {
+            writer.set_dropped_reports(dropped_reports);
             return close_recording(recording.take(), stamp, EndReason::Duration, console, log);
         }
         match item {
-            Some(CaptureItem::Report(report)) => writer.report(report),
-            _ => writer.tick(stamp),
+            CaptureItem::Report(report) => writer.report(report),
+            CaptureItem::Idle(_) => writer.tick(stamp),
         }
         .map_err(recording_error)
     }

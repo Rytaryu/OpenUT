@@ -5,12 +5,16 @@ use std::sync::Arc;
 
 #[cfg(feature = "unverified-commands")]
 use openut_command::CameraRate;
+#[cfg(feature = "unverified-commands")]
+use openut_runtime::DropReason;
 use openut_runtime::{Current, Output, SendOutcome};
 
 use crate::dongle_send::queue::{Mode, QueuePoll, SendLog, SendResult};
 use crate::dongle_send::{SendGate, SendQueue, SendSeq, SendWorker};
 
 use super::display::input::TrackerEvents;
+#[cfg(feature = "unverified-commands")]
+use super::send_safety::StopNotice;
 
 pub(super) struct K4Transport {
     gate: Arc<SendGate>,
@@ -64,6 +68,11 @@ impl K4Transport {
 
     pub(super) fn needs_tick(&self) -> bool {
         self.in_flight.is_some() || self.queue.has_work()
+    }
+
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    pub(super) fn safety_gate(&self) -> Arc<SendGate> {
+        Arc::clone(&self.gate)
     }
 
     /// Publish facts from the current input before consuming a receipt or attempting a handoff.
@@ -151,6 +160,21 @@ impl K4Transport {
             drop(self.worker.take());
         }
         self.apply_results(at_ms, tracker, results, &mut Vec::new());
+    }
+
+    /// Keep the original boundary observation when the safety thread stopped the gate first.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn stop_after_notice(
+        &mut self,
+        now_ms: u64,
+        tracker: &mut TrackerEvents,
+        notice: StopNotice,
+    ) {
+        if let Some(started) = notice.started {
+            self.queue
+                .record_started_before_change(started, DropReason::Stopped, notice.at_ms);
+        }
+        self.stop(now_ms, tracker);
     }
 
     pub(super) fn take_logs(&mut self) -> Vec<SendLog> {

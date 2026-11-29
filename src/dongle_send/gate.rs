@@ -46,6 +46,24 @@ struct GateState {
     started: Option<Started>,
 }
 
+impl GateState {
+    fn advance_version(&mut self) -> Result<(), GateBroken> {
+        let Some(next) = self.version.0.checked_add(1) else {
+            self.stopped = true;
+            return Err(GateBroken);
+        };
+        self.version = GateVersion(next);
+        Ok(())
+    }
+
+    fn applied(&self) -> Applied {
+        Applied {
+            version: self.version,
+            started: self.started,
+        }
+    }
+}
+
 pub struct SendGate {
     state: Mutex<GateState>,
     #[cfg(test)]
@@ -83,17 +101,20 @@ impl SendGate {
         #[cfg(test)]
         self.pause(HookPoint::BeforePublishLock);
         let mut state = self.state.lock().map_err(|_| GateBroken)?;
-        let Some(next) = state.version.0.checked_add(1) else {
-            state.stopped = true;
-            return Err(GateBroken);
-        };
+        state.advance_version()?;
         state.current = current;
         state.stopped |= stopped;
-        state.version = GateVersion(next);
-        Ok(Applied {
-            version: state.version,
-            started: state.started,
-        })
+        Ok(state.applied())
+    }
+
+    /// Stop independently of the main thread, preserving its current validity facts.
+    pub fn latch_stop(&self) -> Result<Applied, GateBroken> {
+        #[cfg(test)]
+        self.pause(HookPoint::BeforePublishLock);
+        let mut state = self.state.lock().map_err(|_| GateBroken)?;
+        state.stopped = true;
+        state.advance_version()?;
+        Ok(state.applied())
     }
 
     /// Accept a single report, call the sink outside the lock, and clear the marker.

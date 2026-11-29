@@ -29,6 +29,7 @@ pub(super) struct Recording {
     reports: u64,
     malformed: u64,
     time_reversed: u64,
+    dropped_reports: Option<u64>,
 }
 
 impl Recording {
@@ -70,6 +71,7 @@ impl Recording {
             reports: 0,
             malformed: 0,
             time_reversed: 0,
+            dropped_reports: None,
         })
     }
 
@@ -78,7 +80,15 @@ impl Recording {
     }
 
     pub(super) fn expired(&self, now: Stamp) -> bool {
-        self.elapsed_us(now.mono_us) >= MAX_DURATION_US
+        now.mono_us >= self.deadline_us()
+    }
+
+    pub(super) fn deadline_us(&self) -> u64 {
+        self.start_us.saturating_add(MAX_DURATION_US)
+    }
+
+    pub(super) fn set_dropped_reports(&mut self, count: u64) {
+        self.dropped_reports = Some(count);
     }
 
     pub(super) fn report(&mut self, raw: &RawReport) -> io::Result<()> {
@@ -144,6 +154,7 @@ impl Recording {
             reports: self.reports,
             malformed: self.malformed,
             estimated_lost: None,
+            dropped_reports: self.dropped_reports,
             reason,
             time_reversed: self.time_reversed,
         })?;
@@ -284,6 +295,7 @@ mod tests {
             recording.report(input).unwrap();
         }
         recording.tick(stamp(TICK_US)).unwrap();
+        recording.set_dropped_reports(7);
         let destination = recording
             .finish(stamp(TICK_US + 10), EndReason::Complete)
             .unwrap();
@@ -314,6 +326,7 @@ mod tests {
                 reports: 2,
                 malformed: 0,
                 reason: EndReason::Complete,
+                dropped_reports: Some(7),
                 ..
             })
         ));
@@ -348,11 +361,20 @@ mod tests {
             last,
             Some(Record::Footer {
                 reason: EndReason::Complete,
+                dropped_reports: Some(7),
                 ..
             })
         ));
         let summary = std::str::from_utf8(&summary).unwrap();
         assert!(summary.contains("WH 3 欄"));
+        assert!(summary.contains("読み取りの破棄: 7 件"));
+        let mut shared_summary = Vec::new();
+        write_summary(Cursor::new(exported.as_bytes()), &mut shared_summary, None).unwrap();
+        assert!(
+            std::str::from_utf8(&shared_summary)
+                .unwrap()
+                .contains("読み取りの破棄: 7 件")
+        );
         for value in [
             SERIAL,
             WIFI_NAME,
@@ -372,6 +394,7 @@ mod tests {
         assert!(recording.expired(stamp(MAX_DURATION_US)));
         recording.report(&text(MAX_DURATION_US, "NAZZ")).unwrap();
         recording.tick(stamp(MAX_DURATION_US)).unwrap();
+        recording.set_dropped_reports(0);
         let destination = recording
             .finish(stamp(MAX_DURATION_US + 123_000), EndReason::Duration)
             .unwrap();
@@ -394,10 +417,107 @@ mod tests {
                 reports: 0,
                 malformed: 0,
                 estimated_lost: None,
+                dropped_reports: Some(0),
                 reason: EndReason::Duration,
                 time_reversed: 0,
             })
         );
+        assert_eq!(reader.read_record().unwrap(), None);
+    }
+
+    #[test]
+    fn burst_overflow_is_counted_in_the_recording_footer() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use openut_dongle::run::{Clock, ReadOutcome, ReportSource};
+
+        use super::super::capture::{CaptureItem, capture};
+
+        const SENT: u64 = 128;
+
+        struct Burst {
+            left: u64,
+            bytes: Vec<u8>,
+            finished: mpsc::Sender<()>,
+        }
+
+        impl ReportSource for Burst {
+            fn read_timeout(&mut self, _: Duration) -> ReadOutcome {
+                if self.left == 0 {
+                    self.finished.send(()).unwrap();
+                    return ReadOutcome::Removed;
+                }
+                self.left -= 1;
+                ReadOutcome::Report(self.bytes.clone())
+            }
+        }
+
+        struct FixedClock;
+
+        impl Clock for FixedClock {
+            fn now(&mut self) -> Stamp {
+                START
+            }
+        }
+
+        let directory = TestDirectory::new().unwrap();
+        let mut recording = Recording::open(&directory.0, START, DEVICE, false).unwrap();
+        let deadline = recording.deadline_us();
+        let (finished, wait_for_burst) = mpsc::channel();
+        let overflow = AtomicU64::new(0);
+        let result = capture(
+            Burst {
+                left: SENT,
+                bytes: text(0, "NAZZ").bytes,
+                finished,
+            },
+            FixedClock,
+            &AtomicBool::new(false),
+            |at| {
+                if at.mono_us < deadline {
+                    overflow.fetch_add(1, Ordering::Relaxed);
+                }
+            },
+            |stream, _| {
+                // Let the reader complete the burst before draining the bounded queue.
+                wait_for_burst.recv_timeout(Duration::from_secs(5)).unwrap();
+                for item in stream {
+                    let CaptureItem::Report(report) = item else {
+                        panic!("the burst should only deliver reports");
+                    };
+                    recording.report(&report).unwrap();
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        let dropped = overflow.load(Ordering::Relaxed);
+        assert!(dropped > 0);
+        recording.set_dropped_reports(dropped);
+        let destination = recording
+            .finish(stamp(1), EndReason::DeviceRemoved)
+            .unwrap();
+
+        let raw = contents(&directory.0, &destination);
+        let mut reader = RecordReader::new(Cursor::new(raw)).unwrap();
+        let mut persisted = 0;
+        let footer = loop {
+            match reader.read_record().unwrap() {
+                Some(Record::Input(_)) => persisted += 1,
+                footer => break footer,
+            }
+        };
+        assert_eq!(persisted + dropped, SENT);
+        assert!(matches!(
+            footer,
+            Some(Record::Footer {
+                dropped_reports: Some(count),
+                reports,
+                ..
+            }) if count == dropped && reports == persisted
+        ));
         assert_eq!(reader.read_record().unwrap(), None);
     }
 

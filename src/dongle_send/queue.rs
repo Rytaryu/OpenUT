@@ -299,6 +299,32 @@ impl SendQueue {
         std::mem::take(&mut self.logs)
     }
 
+    /// Log the accepted report observed at a gate update, even after the worker clears it.
+    pub(crate) fn record_started_before_change(
+        &mut self,
+        started: Started,
+        reason: DropReason,
+        at_ms: u64,
+    ) {
+        if self.mode == Mode::Shadow || self.last_reported_start == Some(started.seq) {
+            return;
+        }
+        let intent_reason = if self.in_flight == Some(started.seq) {
+            self.active.as_ref().map(|batch| batch.send.reason)
+        } else {
+            None
+        };
+        self.last_reported_start = Some(started.seq);
+        self.logs.push(SendLog {
+            at_ms,
+            id: started.id,
+            target: started.target,
+            reason: intent_reason,
+            mode: self.mode,
+            action: LogAction::StartedBeforeChange(reason),
+        });
+    }
+
     fn advance_shadow(&mut self, mut batch: Batch, now_ms: u64) -> QueuePoll {
         batch.next_report += 1;
         self.next_at_ms = now_ms.saturating_add(self.gap_ms);
@@ -349,23 +375,8 @@ impl SendQueue {
             } else {
                 started.valid.check(started.target, current).err()
             };
-            if let Some(reason) = reason
-                && self.last_reported_start != Some(started.seq)
-            {
-                let intent_reason = if self.in_flight == Some(started.seq) {
-                    self.active.as_ref().map(|batch| batch.send.reason)
-                } else {
-                    None
-                };
-                self.last_reported_start = Some(started.seq);
-                self.logs.push(SendLog {
-                    at_ms: now_ms,
-                    id: started.id,
-                    target: started.target,
-                    reason: intent_reason,
-                    mode: self.mode,
-                    action: LogAction::StartedBeforeChange(reason),
-                });
+            if let Some(reason) = reason {
+                self.record_started_before_change(started, reason, now_ms);
             }
         }
         Ok(applied.started)
