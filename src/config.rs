@@ -168,6 +168,7 @@ pub struct WatchConfig {
     pub poll_ms: u64,
     pub lateness_ms: i64,
     pub notify: NotifyConfig,
+    pub steamvr_show_s: u64,
 }
 
 #[derive(Default, Deserialize)]
@@ -176,6 +177,19 @@ struct WatchFile {
     log_dir: Option<PathBuf>,
     watch: WatchSettings,
     notify: NotifyConfig,
+    steamvr: SteamVrSettings,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct SteamVrSettings {
+    show_s: u64,
+}
+
+impl Default for SteamVrSettings {
+    fn default() -> Self {
+        Self { show_s: 10 }
+    }
 }
 
 #[derive(Deserialize)]
@@ -224,6 +238,7 @@ impl WatchConfig {
             || settings.start_wait_s > max_whole_seconds
             || settings.poll_ms == 0
             || settings.lateness_ms < 0
+            || !(1..=max_whole_seconds).contains(&file.steamvr.show_s)
             || settings
                 .hub_process_names
                 .iter()
@@ -304,6 +319,7 @@ impl WatchConfig {
             poll_ms: file.watch.poll_ms,
             lateness_ms: file.watch.lateness_ms,
             notify: file.notify,
+            steamvr_show_s: file.steamvr.show_s,
         }
     }
 }
@@ -384,6 +400,13 @@ pub fn set_engine_value(
         "state.dup_ms" => engine.state.dup_ms = integer()?,
         "notice.cooldown_s" => engine.notice.cooldown_s = number()?,
         "notice.min_gap_s" => engine.notice.min_gap_s = number()?,
+        "notice.battery_low_percent" => {
+            engine.notice.battery_low_percent = integer()?
+                .try_into()
+                .ok()
+                .filter(|percent| *percent <= 100)
+                .ok_or(ConfigWarning::EngineValue)?;
+        }
         "summary.gap_s" => engine.summary.gap_s = number()?,
         "summary.finalize_delay_s" => engine.summary.finalize_delay_s = number()?,
         _ => return Err(ConfigWarning::UnknownEngineOption),
@@ -433,12 +456,13 @@ mod tests {
     fn watch_reads_documented_options_and_ignores_old_tracker_names() {
         let (config, warning) = WatchConfig::parse(
             "log_dir = 'synthetic-logs'\n\
-             [notify]\nsteamvr = false\n\
+             [notify]\nsteamvr = false\ndesktop = false\n\
+             [steamvr]\nshow_s = 12\n\
              [watch]\nhub_process_names = ['SyntheticHub.exe', 'VIVETRACKERSERVER.EXE']\n\
              process_check_s = 11\nstart_wait_s = 61\npoll_ms = 400\nlateness_ms = 9000\n\
              [rules]\nr1.count = 4\nr3.clients = true\n\
              [summary]\ngap_s = 500\nfinalize_delay_s = 45\n\
-             [notice]\ncooldown_s = 25\n\
+             [notice]\ncooldown_s = 25\nbattery_low_percent = 17\n\
              [trackers.'synthetic-tracker']\nname = 'unused'\n",
         )
         .unwrap();
@@ -448,7 +472,7 @@ mod tests {
             config.notify,
             NotifyConfig {
                 steamvr: false,
-                desktop: true
+                desktop: false
             }
         );
         assert_eq!(
@@ -457,9 +481,11 @@ mod tests {
         );
         assert_eq!((config.process_check_s, config.start_wait_s), (11, 61));
         assert_eq!((config.poll_ms, config.lateness_ms), (400, 9000));
+        assert_eq!(config.steamvr_show_s, 12);
         assert_eq!(config.engine.rules.r1.count, 4);
         assert!(config.engine.rules.r3.clients);
         assert_eq!(config.engine.notice.cooldown_s, 25);
+        assert_eq!(config.engine.notice.battery_low_percent, 17);
         assert_eq!(config.engine.summary.gap_s, 500);
         assert_eq!(config.engine.summary.finalize_delay_s, 45);
     }
@@ -473,10 +499,12 @@ mod tests {
             (WatchConfig::default(), None)
         );
         assert_eq!(WatchConfig::parse(""), Ok((WatchConfig::default(), None)));
+        assert_eq!(WatchConfig::default().steamvr_show_s, 10);
 
         for (text, warning) in [
             ("[watch", ConfigWarning::Syntax),
             ("[watch]\npoll_ms = 0", ConfigWarning::WatchOption),
+            ("[steamvr]\nshow_s = 0", ConfigWarning::WatchOption),
             ("[watch]\nprocess_check_s = 0", ConfigWarning::WatchOption),
             ("[watch]\nlateness_ms = -1", ConfigWarning::WatchOption),
             (
@@ -485,6 +513,14 @@ mod tests {
             ),
             ("[rules.r1]\ncount = 0", ConfigWarning::EngineValue),
             ("[rules.r3]\nclients = 'bad'", ConfigWarning::EngineValue),
+            (
+                "[notice]\nbattery_low_percent = -1",
+                ConfigWarning::EngineValue,
+            ),
+            (
+                "[notice]\nbattery_low_percent = 101",
+                ConfigWarning::EngineValue,
+            ),
         ] {
             fs::write(&path, text)?;
             assert_eq!(

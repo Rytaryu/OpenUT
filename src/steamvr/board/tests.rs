@@ -80,7 +80,7 @@ impl MockOverlay {
 
     fn show(&mut self, board: &mut BoardOverlay, state: ClientState, view: CalibrationView) {
         self.tick(board, state, view).unwrap();
-        self.respond(Ok(Some(HANDLES)));
+        self.respond(Ok(Some(CreatedOverlay::Dashboard(HANDLES))));
         for _ in 0..4 {
             self.tick(board, state, view).unwrap();
             self.respond(Ok(None));
@@ -195,7 +195,7 @@ fn partially_created_board_is_removed_and_failure_is_reported_once_per_epoch() {
     let state = connected(1);
     let needed = view(CalibrationStatus::Needed);
     vr.tick(&mut board, state, needed).unwrap();
-    vr.respond(Ok(Some(HANDLES)));
+    vr.respond(Ok(Some(CreatedOverlay::Dashboard(HANDLES))));
     vr.tick(&mut board, state, needed).unwrap();
     vr.respond(Err("fixture error".into()));
     vr.full = true;

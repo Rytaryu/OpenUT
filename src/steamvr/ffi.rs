@@ -2,17 +2,20 @@
 
 #![allow(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use openut_space::{Mat3, Pose, Quat, Vec3, fingerprint::SpaceFingerprint};
 use openvr_sys as vr;
 
+use crate::hub_process::HubProcess;
+
 use super::client::{
-    Backend, MouseEvent, MouseEventKind, OverlayCommand, OverlayHandles, SteamVrEvent,
-    TrackedDeviceClass, TrackedPose,
+    Backend, CreatedOverlay, MouseEvent, MouseEventKind, OverlayCommand, OverlayHandles,
+    OverlayResult, SteamVrEvent, TrackedDeviceClass, TrackedPose,
 };
 
 // These names identify the exact FnTable layouts shipped by openvr_sys 2.1.4.
@@ -22,15 +25,36 @@ const OVERLAY_VERSION: &CStr = c"FnTable:IVROverlay_028";
 const POSE_COUNT: usize = vr::k_unMaxTrackedDeviceCount as usize;
 const EVENT_BYTES: u32 = size_of::<vr::VREvent_t>() as u32;
 const RGBA_BYTES_PER_PIXEL: u32 = 4;
+const SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct OpenVrBackend {
     session: Option<Session>,
+    next_server_check: Option<Instant>,
+}
+
+impl OpenVrBackend {
+    pub(super) fn running_only() -> Self {
+        Self {
+            next_server_check: Some(Instant::now()),
+            ..Self::default()
+        }
+    }
+
+    fn check_server(&mut self, now: Instant) -> Option<bool> {
+        self.next_server_check = now.checked_add(SERVER_CHECK_INTERVAL).or(Some(now));
+        HubProcess.check(&["vrserver.exe".to_owned()])
+    }
 }
 
 impl Backend for OpenVrBackend {
     fn connect(&mut self) -> Result<(), String> {
         if self.session.is_none() {
+            // Overlay applications can initialize the runtime. The watcher should
+            // only join a running SteamVR server so desktop routing works while it is off.
+            if self.next_server_check.is_some() && self.check_server(Instant::now()) != Some(true) {
+                return Err("SteamVR server is not running or could not be checked".to_owned());
+            }
             self.session = Some(Session::connect()?);
         }
         Ok(())
@@ -41,6 +65,13 @@ impl Backend for OpenVrBackend {
     }
 
     fn poll_event(&mut self) -> Option<SteamVrEvent> {
+        let now = Instant::now();
+        if self.next_server_check.is_some_and(|next| now >= next)
+            && self.check_server(now) == Some(false)
+        {
+            // SteamVR can disappear without delivering a Quit event after an abnormal exit.
+            return Some(SteamVrEvent::Quit);
+        }
         self.session.as_ref()?.poll_event()
     }
 
@@ -54,7 +85,7 @@ impl Backend for OpenVrBackend {
         self.session.as_ref()?.fingerprint()
     }
 
-    fn overlay(&mut self, command: OverlayCommand) -> Result<Option<OverlayHandles>, String> {
+    fn overlay(&mut self, command: OverlayCommand) -> OverlayResult {
         self.session
             .as_mut()
             .ok_or_else(|| "SteamVR is disconnected".to_owned())?
@@ -115,6 +146,7 @@ struct Session {
     overlay: NonNull<vr::VR_IVROverlay_FnTable>,
     /// Each dashboard owns its thumbnail in SteamVR.
     dashboards: BTreeMap<u64, u64>,
+    notices: BTreeSet<u64>,
     _runtime: Runtime,
 }
 
@@ -134,6 +166,7 @@ impl Session {
             chaperone,
             overlay,
             dashboards: BTreeMap::new(),
+            notices: BTreeSet::new(),
             _runtime: runtime,
         })
     }
@@ -157,6 +190,12 @@ impl Session {
             }
         }
         let poll = self.overlay().PollNextOverlayEvent?;
+        for &handle in &self.notices {
+            // SAFETY: This notice belongs to this live session, and event is writable.
+            if unsafe { poll(handle, &mut event, EVENT_BYTES) } {
+                return Some(notice_event(handle, event.eventType));
+            }
+        }
         for &handle in self.dashboards.keys() {
             // SAFETY: This dashboard belongs to this live session, and event is writable.
             if unsafe { poll(handle, &mut event, EVENT_BYTES) } {
@@ -250,10 +289,24 @@ impl Session {
         reported.then_some([f64::from(width), f64::from(depth)])
     }
 
-    fn command(&mut self, command: OverlayCommand) -> Result<Option<OverlayHandles>, String> {
+    fn command(&mut self, command: OverlayCommand) -> OverlayResult {
         match command {
             OverlayCommand::CreateDashboard { key, name } => {
-                return self.create_dashboard(key, name).map(Some);
+                return self
+                    .create_dashboard(key, name)
+                    .map(CreatedOverlay::Dashboard)
+                    .map(Some);
+            }
+            OverlayCommand::CreateNotice {
+                key,
+                name,
+                width_m,
+                transform,
+            } => {
+                return self
+                    .create_notice(key, name, width_m, transform)
+                    .map(CreatedOverlay::Notice)
+                    .map(Some);
             }
             OverlayCommand::SetImage {
                 handle,
@@ -273,9 +326,63 @@ impl Session {
             } => {
                 self.set_mouse_scale(handle, width, height)?;
             }
-            OverlayCommand::Destroy { handle } => self.destroy_dashboard(handle)?,
+            OverlayCommand::Show { handle } => self.show_notice(handle)?,
+            OverlayCommand::Hide { handle } => self.hide_notice(handle)?,
+            OverlayCommand::Destroy { handle } => self.destroy_overlay(handle)?,
         }
         Ok(None)
+    }
+
+    fn create_notice(
+        &mut self,
+        key: String,
+        name: String,
+        width_m: f32,
+        transform: [[f32; 4]; 3],
+    ) -> Result<u64, String> {
+        if !positive_finite(width_m) || !transform.into_iter().flatten().all(f32::is_finite) {
+            return Err("Invalid OpenVR notice overlay geometry".to_owned());
+        }
+        let mut key = overlay_string(key)?;
+        let mut name = overlay_string(name)?;
+        let create = interface_method(self.overlay().CreateOverlay)?;
+        let set_width = interface_method(self.overlay().SetOverlayWidthInMeters)?;
+        let set_transform =
+            interface_method(self.overlay().SetOverlayTransformTrackedDeviceRelative)?;
+        let destroy = interface_method(self.overlay().DestroyOverlay)?;
+        let mut handle = 0;
+        // SAFETY: Both strings have a terminal NUL and the handle output is writable.
+        let result = unsafe {
+            create(
+                key.as_mut_ptr().cast(),
+                name.as_mut_ptr().cast(),
+                &mut handle,
+            )
+        };
+        overlay_result("create notice overlay", result)?;
+
+        self.notices.insert(handle);
+        let mut matrix = vr::HmdMatrix34_t { m: transform };
+        // SAFETY: The session owns this newly created handle and width_m is positive and finite.
+        let configured = overlay_result("set notice overlay width", unsafe {
+            set_width(handle, width_m)
+        })
+        .and_then(|()| {
+            // SAFETY: The handle belongs to the live session. The SDK HMD index and the
+            // writable matrix remain valid throughout this synchronous setter.
+            let result =
+                unsafe { set_transform(handle, vr::k_unTrackedDeviceIndex_Hmd, &mut matrix) };
+            overlay_result("position notice overlay relative to HMD", result)
+        });
+        if let Err(error) = configured {
+            // SAFETY: The session still owns the newly created handle. Retain it for teardown
+            // if SteamVR cannot destroy it here.
+            if unsafe { destroy(handle) } == vr::EVROverlayError_VROverlayError_None {
+                self.notices.remove(&handle);
+            }
+            return Err(error);
+        }
+        Ok(handle)
     }
 
     fn create_dashboard(&mut self, key: String, name: String) -> Result<OverlayHandles, String> {
@@ -364,6 +471,7 @@ impl Session {
     fn require_overlay(&self, handle: u64) -> Result<(), String> {
         if self.dashboards.contains_key(&handle)
             || self.dashboards.values().any(|&thumb| thumb == handle)
+            || self.notices.contains(&handle)
         {
             Ok(())
         } else {
@@ -371,14 +479,37 @@ impl Session {
         }
     }
 
-    fn destroy_dashboard(&mut self, handle: u64) -> Result<(), String> {
-        if !self.dashboards.contains_key(&handle) {
-            return Err("OpenVR dashboard is unavailable in this session".to_owned());
+    fn require_notice(&self, handle: u64) -> Result<(), String> {
+        if self.notices.contains(&handle) {
+            Ok(())
+        } else {
+            Err("OpenVR notice overlay is unavailable in this session".to_owned())
+        }
+    }
+
+    fn show_notice(&self, handle: u64) -> Result<(), String> {
+        self.require_notice(handle)?;
+        let show = interface_method(self.overlay().ShowOverlay)?;
+        // SAFETY: This notice belongs to the live session.
+        overlay_result("show notice overlay", unsafe { show(handle) })
+    }
+
+    fn hide_notice(&self, handle: u64) -> Result<(), String> {
+        self.require_notice(handle)?;
+        let hide = interface_method(self.overlay().HideOverlay)?;
+        // SAFETY: This notice belongs to the live session.
+        overlay_result("hide notice overlay", unsafe { hide(handle) })
+    }
+
+    fn destroy_overlay(&mut self, handle: u64) -> Result<(), String> {
+        if !self.dashboards.contains_key(&handle) && !self.notices.contains(&handle) {
+            return Err("OpenVR overlay is unavailable in this session".to_owned());
         }
         let destroy = interface_method(self.overlay().DestroyOverlay)?;
-        // SAFETY: The session owns the dashboard, including its separately indexed thumbnail.
-        overlay_result("destroy dashboard", unsafe { destroy(handle) })?;
+        // SAFETY: The live session owns the notice or dashboard, including any dashboard thumbnail.
+        overlay_result("destroy overlay", unsafe { destroy(handle) })?;
         self.dashboards.remove(&handle);
+        self.notices.remove(&handle);
         Ok(())
     }
 }
@@ -386,8 +517,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(destroy) = self.overlay().DestroyOverlay {
-            for &handle in self.dashboards.keys() {
-                // SAFETY: This session still owns each dashboard and its SDK context is live.
+            for &handle in self.dashboards.keys().chain(&self.notices) {
+                // SAFETY: This session still owns each overlay and its SDK context is live.
                 unsafe { destroy(handle) };
             }
         }
@@ -414,6 +545,14 @@ fn overlay_string(value: String) -> Result<Vec<u8>, String> {
 
 fn positive_finite(value: f32) -> bool {
     value.is_finite() && value > 0.0
+}
+
+fn notice_event(handle: u64, event_type: u32) -> SteamVrEvent {
+    if event_type as vr::EVREventType == vr::EVREventType_VREvent_ImageFailed {
+        SteamVrEvent::OverlayImageFailed { handle }
+    } else {
+        SteamVrEvent::Other
+    }
 }
 
 fn matrix_pose(matrix: [[f32; 4]; 3]) -> Option<Pose> {
