@@ -1,6 +1,6 @@
 # 実装計画
 
-設計担当が書き、実装担当はこの順に PR を出す。最終更新: 2026-11-29（通知の出し先を D-62 に合わせた。Issue #125。M1-7、M1-9、M1-10、M1-12 の受け入れ条件と、3 章の F-13。PR #130 のレビュー〔1 回目〕のあと、PR #129〔M1-10〕が入った main に合わせた〔R4 の回数は残す。F-13 は残りのテストだけ〕。その前に、2026-11-28 に、通し版の項目を足し、M2 の項目を `m2-dongle-reader.md` から移した。Issue #57。その前に、画面と通知で見せるものの追補。Issue #27。PRD の W-10〜W-12）。通し版の K4 より先の項目は、次の設計の PR で足す。
+設計担当が書き、実装担当はこの順に PR を出す。最終更新: 2026-11-29（喪失の種類分けと夜ごとの数字の項目 LK-1〜LK-7 を、2 章の終わりに足した。Issue #122。`loss-kinds.md`。その前に、通知の出し先を D-62 に合わせた。Issue #125。M1-7、M1-9、M1-10、M1-12 の受け入れ条件と、3 章の F-13。PR #130 のレビュー〔1 回目〕のあと、PR #129〔M1-10〕が入った main に合わせた〔R4 の回数は残す。F-13 は残りのテストだけ〕。その前に、2026-11-28 に、通し版の項目を足し、M2 の項目を `m2-dongle-reader.md` から移した。Issue #57。その前に、画面と通知で見せるものの追補。Issue #27。PRD の W-10〜W-12）。通し版の K4 より先の項目は、次の設計の PR で足す。
 
 ## 0. 決まり
 
@@ -409,6 +409,30 @@ openut-hublog = { path = "crates/openut-hublog" }
 - **中身**: 10.4。しきい値を 6.1 の決め方で決め、R1 がちょうど 4 回、受け入れの基準の時刻に出ることを確かめる。決めた値と、ほかの規則の検出の数、`summary.gap_s` を変えたときの `unobserved_s`（8.1）、`power_offs` と R4 の数、予告の時刻 − 切断の時刻の分布（`r4.notice_after_s` を決めるため。6.2）、5.1 の「順序の合わない出来事」の数（U-5 の確かめ）、画面に見せる項目の確かめ（#27。U-18: `model name` の N が 1 つの接続のあいだに変わった数と、`display index` + 1 と同じだった割合〔台ごとに固定でないことは、PM が数えた。`m1-watcher.md` の 4.8〕。U-19: `connected: 1` の状態の行で `percentage: 0` だった数と、接続からの時間。U-20: `Dongle is removed.` の前後の `dongle connected` の値）を PR の説明に書く（設計の表を直すかは PM が決める。数だけを書き、シリアル番号は書かない）。
 - **受け入れ条件とテスト**: 再生テストで R1 がちょうど 4 回（2026-11-26 01:43、2026-11-27 22:53・22:56・22:59）。
 - **順序**: M1-6 のあと、かつ PM が匿名化した実物のログを `tests/replay/hub-<日付の範囲>/`（`m1-watcher.md` の 10.1 の名前。例: `hub-2026-11-23-27`）に入れたあと（PM が依頼を出す）。
+
+### LK 喪失の種類分けと、夜ごとの数字（Issue #122）
+
+`loss-kinds.md`（#122）の項目。節の番号は `loss-kinds.md` の節（LK-4 だけは `m1-watcher.md` の節も使う）。束（トラッカーの中のログ）を読む道具（LK-1〜LK-3、LK-5〜LK-7）と、ログ監視の集計の足し（LK-4）。どれも、機器に何も送らない。
+
+**どの項目にも共通**:
+
+- 束を読む判定は、新しいクレート `crates/openut-bundle/` に置く（1 章の決まり: `[lints] workspace = true`、`*.workspace = true`、入出力を持たない〔ファイル、時計、OS を触らない〕。依存は、なし。`serde` は、機能 `serde` を付けたときだけの任意の依存にしてよい）。ファイルを開いて読む、フォルダーを探す、コマンドの引数、TOML の読み込み、JSON の書き出しは、アプリ（`src/bundle_cli.rs`、`src/cli.rs`）に置く。CSV のクレートは足さない（`loss-kinds.md` の 2.5）。
+- 出力に、ファイル名、フォルダー名、位置と向きの値そのもの、シリアル番号、地図の番号（置き換える前のもの）を入れない（5.2、8.2）。テストで、作り物のフォルダー名・位置の値・地図の番号を入れ、出力を検索して、出ないことを確かめる。
+- 実物の束の切り出し（6.2、6.3）は PM が入れる。入っていなければ、合成の入力でテストし、PR の説明にそう書く。
+
+**順序の決まり**: LK-1 は、PM が `loss-kinds.md` の 6.1 の内容（見出しの行など）を `tests/fixtures/bundle/README.md` に入れてから（既定の列の表を、実物の名前で作るため）。LK-2 は LK-1 のあと（LK-1 のブランチに積んでよい）。LK-3 は LK-1 のあと（6.3 の行が入っていれば、その形に合わせる）。LK-4 は、どれのあとでもなく、すぐ始めてよい。LK-5 は LK-2、LK-3、LK-4 のあと。LK-6 は LK-2 のあと、PM が `tombstones/` の記録の形を README に書いてから。LK-7 は LK-2 と K4-0 のあと、K4-0 の記録（`export --anonymize` を通したもの）と、同じ夜の束の切り出しが入ってから。
+
+| 項目 | 範囲のファイル（案） | 中身 | 受け入れ条件（確かめるテスト） |
+|---|---|---|---|
+| **LK-1 束の記録の読み取り** | `crates/openut-bundle/`（`Cargo.toml`、`src/lib.rs`、`src/columns.rs`、`src/csv.rs`、`src/time.rs`、`src/join.rs`）、`crates/openut-bundle/tests/`、`tests/fixtures/bundle/`（合成の見本）、ワークスペースの `Cargo.toml` | 2.2〜2.6。見出しの行から論理名への割り当て（既定の表と、置き換えの表を受ける）、1 行ずつの読み取り（バイト列を少しずつ渡す形）、時刻の形の決め方、ファイルのつなぎ方（最初の行の時刻の順、`out_of_order`）、セッションの分け方、読めなかった行の数え方 | (a) 必須の列がない見出しで、足りない論理名と探した名前を返す（エラー）。任意の列がないと、`missing` に入る。(b) 時刻: マイクロ秒・ミリ秒・秒・日時の文字列・起動からの時間の 5 つの形を、最初の行で決める。違う形の行は `unparsed`。(c) 2 つのファイルを、名前の順と逆の時刻の順で渡しても、時刻の順につながる。重なった行は `out_of_order` に数えて 1 回だけ出る。(d) `session.gap_s` を超える空きで、セッションが分かれる。(e) 列の数が違う行、`"` を含む行、UTF-8 でない行、数でない必須の値は `unparsed` で、次の行から続く。BOM と `\r\n` を扱う。(f) 同じ入力を 1 バイトずつ渡しても、まとめて渡しても、同じ行の列になる。`panic` しない（乱れたバイト列の擬似乱数のテスト） |
+| **LK-2 喪失の区切りと種類（`openut bundle losses`）** | `crates/openut-bundle/src/`（`loss.rs`、`window.rs`、`kinds.rs`、`chain.rs`、`report.rs`）、`src/bundle_cli.rs`、`src/cli.rs`、`tests/bundle_losses.rs`、`tests/fixtures/bundle/`（合成の見本と、PM が入れた切り出し） | 3〜5 章。喪失と起動の位置合わせの区切り、窓の中央値、K-0 の (a)〜K-6 の判定（4.1 の順）、付け足し A-1〜A-3、チェーン、`runaway_candidates`、5.2 の JSON と 5.3 の text の出力。しきい値は 10 章の名前で、`--config` の `[loss]` の表で置き換えられる。`--with`（ほかのトラッカーの束）と `offset` | (a) 種類ごとの合成の入力（K-1〜K-5、内訳の 2 つ、A-1〜A-3）が、その種類になる。しきい値のちょうど内側と外側の両方。(b) 暴走のあいだに特徴点が減った入力は `runaway`（4.1 の順）。(c) チェーン: あいだの追跡中が 29 秒（よい追跡が足りない）なら同じチェーン、31 秒なら別のチェーン。チェーンの 2 つ目は、最初の種類と `in_chain: true`。(d) 任意の列がない入力で、その種類の `checks` が `null` になり、`unchecked` に理由が入り、次の種類を見る。(e) `--with` のほかのトラッカーが動いた入力は、K-3 にならない。`--with` なしは `others_checked: false`。(f) 出力に、作り物のフォルダー名と、位置の値（例: 123.456）が出ない。(g) 起動の位置合わせが `startup` に出て、喪失に数えない。終わらなかった喪失は `unfinished: true`。(h) PM の切り出し（6.2）が main にあれば: 11/28 の 2 回が `runaway`、11/29 の区間が `visual_features` のチェーン（A-1 と A-2 が付く）、喪失のない 3 分で喪失 0・`runaway_candidates` 0。なければ、PR に書き、PM がオーナーの PC で確かめる |
+| **LK-3 地図の数字（`openut bundle maps`）** | `crates/openut-bundle/src/slamlog.rs`、`src/bundle_cli.rs`、テスト | 8.2。`slam.log*` の 5 つの形の行の読み取り、地図の番号の置き換え、`t:` の年の補い（`--date`）、セッションごとの出力 | (a) 8.2 の表の形の合成の行（PM の 6.3 の行があれば、その形）から、値が出る。(b) 地図の番号が `MAP-A` などに置き換わり、出力に元の番号が出ない。同じ番号は同じ置き換え。(c) `--date 2027-01-03` で `t:12-30 …` は 2026 年になる。(d) 読み込みの行がないセッションは `loaded: null`。(e) 知らない行と壊れた行で止まらない |
+| **LK-4 集計の `map` と `lost_s`（M1。W-6）** | `crates/openut-core/src/event.rs`、`crates/openut-core/src/summary.rs`（と `summary/tests.rs`）、`crates/openut-core/src/engine.rs`（持ち越し）、`crates/openut-hublog/src/record.rs`、`tests/replay/hub-2026-11-23-28/expect.toml`、ほかのケースの `expect.toml`（`schema` が変わるもの） | `m1-watcher.md` の 3.4（`MapCreationTime`、`MapCreation`）、4.4（2 つの行の種類と、日時の読み方）、8 章（`schema` 2、`map`、`trackers` の `lost_s`）。`loss-kinds.md` の 8.1 | (a) `Save map creation time: Fri Nov 20 22:33:28 2026\n.` が `MapCreationTime`（地方時 2026-11-20 22:33:28）。`Thu Jan  1 09:00:00 1970` と、形の合わない値は `at: None` で、`unparsed` に数えない。日が 1 桁で空白の入った形を読む。`Save calibration  time:` の行は `Other` のまま。(b) `Start map creation.`、`End map creation.`、`Cancel map creation.` が `MapCreation`。R4 の「直前の命令」に数えない（R4 の今のテストが通る）。(c) 6 日分のログの再生で、`map` が次のとおり: 11/23 `created_at` 2026-11-20 22:33:28・`age_days` 3・`starts` 2・`setups` 0・`cancels` 2。11/24 2026-11-24 23:37:05・0・1・1・0。11/25 2026-11-25 22:00:05・0・2・1・1。11/26・27・28 は 2026-11-25 22:00:05 で、`age_days` 1・2・3、回数は 0。(d) 合成のケース（`synthetic-midnight`）の 11/28 で、`trackers.0.lost_s` が 30（00:04:00〜00:04:30）。0 時をまたぐ喪失が 2 つの日に分かれる。`summary.gap_s` を超える空きは `lost_s` に入らない。(e) 前の日のファイルを読んで起動し直したときと、動き続けたときで、`map.created_at` が同じ。(f) `schema` が 2。今のテストの `schema: 1` を直す |
+| **LK-5 夜ごとの表（`openut bundle night`）** | `crates/openut-bundle/src/night.rs`、`src/bundle_cli.rs`、テスト | 8.3。全台の束（LK-2 と LK-3 の結果）と、ログ監視の集計の JSON から、トラッカーごとに 1 行の JSON。正午で区切る | (a) 合成の入力で、8.3 の欄が埋まる。(b) 正午をまたぐ喪失は、始まりの時刻の夜に数える。(c) 集計の JSON がなければ、`map_created_hub` と `map_age_days` は `null`。(d) `tracking_s` が 0 なら `lost_per_hour_s` は `null` |
+| **LK-6 クラッシュの記録（K-0 の (b)）** | `crates/openut-bundle/src/tombstone.rs`、`src/kinds.rs`、`src/bundle_cli.rs`、テスト | 4.2 の K-0。`tombstones/` の記録の時刻を読み、終わらなかった喪失のうち、最後の行の前後 `crash.window_s` の中に記録があるものを `crash` にする | (a) PM が README に書いた形の合成の記録で、時刻が読める。(b) 前後 30 秒の内と外。(c) 記録が読めなくても止まらず、`unfinished` のまま |
+| **LK-7 ドングルの記録との並べ（`openut bundle align`）** | `crates/openut-bundle/src/align.rs`、`src/bundle_cli.rs`、テスト（`openut-dongle` の記録の読み取りを使う） | 7.3 の 1。ドングルの記録（`export --anonymize` を通したもの）と束の `debug.csv` を、時計の差を探して並べ、1 秒ごとの表を出す | (a) 時計の差を 1.7 秒ずらした合成の 2 つの入力で、差を 0.04 秒以内で見つける。(b) 表の欄が 7.3 のとおり。(c) 入力が書き出し（匿名化済み）でないときは断る（M2 の記録の見出しの `anonymized` を見る） |
+
+- **確かめたあと**（PM が Issue にする）: 9.2 の試しの結果で、10 章のしきい値と `visual_split` の既定を決め直す設計の追補。7.3 の結果で、`m2-dongle-protocol.md` の U-5・U-7 と、`loss-kinds.md` の 7.2 の線引きを直す追補。ランタイムの R-6・R-7 の設計（PM が「磨き」の段階で Issue にする）。
 
 ## 3. 後続の修正の一覧
 
