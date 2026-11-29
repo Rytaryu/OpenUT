@@ -17,6 +17,8 @@ use openut_core::time::{LogDate, LogTime, UtcOffset};
 use crate::config::WatchConfig;
 use crate::discover;
 use crate::hub_process::HubProcess;
+#[cfg(windows)]
+use crate::notify::DesktopToast;
 use crate::notify::{Console, NoticeSink};
 use crate::paths::AppPaths;
 use crate::source_fs::FsLogSource;
@@ -32,12 +34,21 @@ pub fn watch(
     let paths = AppPaths::resolve(config_path.as_deref(), data_dir.as_deref());
     let (config, warning) = WatchConfig::read(paths.config.as_deref());
     let root = discover::log_dir(log_dir.as_deref(), config.log_dir.as_deref());
+    let toast_icons = if cfg!(windows) && config.notify.desktop {
+        paths
+            .app_log_dir
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|root| root.join("icons"))
+    } else {
+        None
+    };
     if let Some(input) = root
         .as_deref()
         .or(log_dir.as_deref())
         .or(config.log_dir.as_deref())
     {
-        check_output_paths(&paths, input)?;
+        check_output_paths(&paths, toast_icons.as_deref(), input)?;
     }
     let mut log = AppLog::new(paths.app_log_dir.clone(), wall_time());
     if let Some(warning) = warning {
@@ -51,6 +62,16 @@ pub fn watch(
     let mut check = |names: &[String]| process.check(names);
     let mut console =
         Console::new(io::stdout()).with_tracking_wait_s(config.engine.rules.r5.wait_s);
+    #[cfg(windows)]
+    let mut toast = config
+        .notify
+        .desktop
+        .then(|| DesktopToast::new(config.engine.rules.r5.wait_s, toast_icons.as_deref()));
+    let mut notices: Vec<&mut dyn NoticeSink> = vec![&mut console];
+    #[cfg(windows)]
+    if let Some(toast) = &mut toast {
+        notices.push(toast);
+    }
     let mut previous_line = None;
     let configured = config.log_dir.clone();
     let mut watcher = Watcher::new(config);
@@ -62,7 +83,7 @@ pub fn watch(
         if !source.has_root()
             && let Some(input) = discover::log_dir(log_dir.as_deref(), configured.as_deref())
         {
-            check_output_paths(&paths, &input)?;
+            check_output_paths(&paths, toast_icons.as_deref(), &input)?;
             source = FsLogSource::new(input);
         }
         let process = if cfg!(windows) {
@@ -85,7 +106,7 @@ pub fn watch(
             round,
             now,
             summaries.as_mut(),
-            &mut console,
+            &mut notices,
             &mut previous_line,
             &mut log,
         );
@@ -111,13 +132,21 @@ fn drive(
     Ok(())
 }
 
-fn check_output_paths(paths: &AppPaths, input: &Path) -> Result<(), String> {
+fn check_output_paths(
+    paths: &AppPaths,
+    toast_icons: Option<&Path>,
+    input: &Path,
+) -> Result<(), String> {
     let input_absolute = std::path::absolute(input)
         .map_err(|_| "VIVE Hub のログフォルダーを確認できませんでした。".to_owned())?;
     let input_resolved = fs::canonicalize(&input_absolute).ok();
-    for output in [&paths.summary_dir, &paths.app_log_dir]
-        .into_iter()
-        .flatten()
+    for output in [
+        paths.summary_dir.as_deref(),
+        paths.app_log_dir.as_deref(),
+        toast_icons,
+    ]
+    .into_iter()
+    .flatten()
     {
         let output = std::path::absolute(output)
             .map_err(|_| "OpenUT の保存先を確認できませんでした。".to_owned())?;
@@ -140,7 +169,7 @@ fn report(
     round: WatchRound,
     now: LogTime,
     summaries: Option<&mut SummaryPersistence>,
-    notices: &mut impl NoticeSink,
+    notices: &mut [&mut dyn NoticeSink],
     previous_line: &mut Option<&'static str>,
     log: &mut AppLog,
 ) {
@@ -150,9 +179,12 @@ fn report(
     for output in &round.outputs {
         if let Output::Notice(notice) = output
             && notice.push
-            && let Err(error) = notices.push(notice)
         {
-            log.write(now, &format!("通知を出力できません（{}）。", error.kind()));
+            for sink in &mut *notices {
+                if let Err(error) = sink.push(notice) {
+                    log.write(now, &format!("通知を出力できません（{}）。", error.kind()));
+                }
+            }
         }
     }
     let line = status_text(&round.display);
@@ -355,6 +387,10 @@ fn log_day(name: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use openut_core::notice::{Channel, Notice};
+    use openut_core::rules::{RuleId, Step};
+    use openut_core::tracker::TrackerLabel;
+
     use super::*;
     use crate::paths::TestDirectory;
 
@@ -388,9 +424,66 @@ mod tests {
     fn watcher_never_places_its_output_in_the_hub_log_folder() {
         let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/replay/synthetic-midnight");
         let inside = AppPaths::resolve(None, Some(&input));
-        assert!(check_output_paths(&inside, &input).is_err());
+        assert!(check_output_paths(&inside, None, &input).is_err());
         let outside = AppPaths::resolve(None, Some(input.parent().unwrap()));
-        assert!(check_output_paths(&outside, &input).is_ok());
+        assert!(check_output_paths(&outside, None, &input).is_ok());
+        assert!(check_output_paths(&outside, Some(&input.join("icons")), &input).is_err());
+    }
+
+    #[test]
+    fn fanout_delivers_pushes_even_when_one_sink_fails() {
+        struct RecordSink(Vec<RuleId>, bool);
+
+        impl NoticeSink for RecordSink {
+            fn push(&mut self, notice: &Notice) -> io::Result<()> {
+                self.0.push(notice.rule);
+                if self.1 {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                Ok(())
+            }
+        }
+
+        let now = LogTime(0);
+        let mut watcher = Watcher::new(WatchConfig::default());
+        let mut round = watcher.poll(&FsLogSource::from_optional(None), now, None);
+        let mut previous_line = status_text(&round.display);
+        let push = Notice {
+            rule: RuleId::R1,
+            tracker: None,
+            episode: 1,
+            serial: None,
+            conn: None,
+            step: Step::Raised,
+            at: now,
+            target: TrackerLabel::default(),
+            host: None,
+            repetitions: 1,
+            other_count: 0,
+            push: true,
+            priority: 1,
+            channel: Some(Channel::Desktop),
+            battery_percent: None,
+        };
+        round.outputs = vec![
+            Output::Notice(Notice {
+                push: false,
+                ..push.clone()
+            }),
+            Output::Notice(push),
+        ];
+        let mut console = RecordSink(Vec::new(), true);
+        let mut toast = RecordSink(Vec::new(), false);
+        report(
+            round,
+            now,
+            None,
+            &mut [&mut console, &mut toast],
+            &mut previous_line,
+            &mut AppLog::new(None, now),
+        );
+        assert_eq!(console.0, [RuleId::R1]);
+        assert_eq!(toast.0, [RuleId::R1]);
     }
 
     #[test]
@@ -441,7 +534,7 @@ mod tests {
                     round,
                     start,
                     Some(&mut summaries),
-                    &mut console,
+                    &mut [&mut console],
                     &mut previous_line,
                     &mut log,
                 );
@@ -462,7 +555,7 @@ mod tests {
                 round,
                 cutoff,
                 Some(&mut summaries),
-                &mut console,
+                &mut [&mut console],
                 &mut previous_line,
                 &mut log,
             );
@@ -482,7 +575,7 @@ mod tests {
                         round,
                         now,
                         Some(&mut summaries),
-                        &mut console,
+                        &mut [&mut console],
                         &mut previous_line,
                         &mut log,
                     );

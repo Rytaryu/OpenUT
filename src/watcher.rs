@@ -102,6 +102,11 @@ impl Watcher {
         self.engine.stats()
     }
 
+    /// Updates the notice destination from the application's SteamVR client.
+    pub fn set_steamvr_running(&mut self, running: bool) {
+        self.engine.set_steamvr_running(running);
+    }
+
     pub fn open_summaries(&self) -> Vec<Summary> {
         self.engine.open_summaries()
     }

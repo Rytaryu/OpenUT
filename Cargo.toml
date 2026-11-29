@@ -44,6 +44,7 @@ toml = "1.2.3"
 fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
 openvr_sys = "=2.1.4"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+tauri-winrt-notification = "=0.8.1"
 
 [dev-dependencies]
 fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
