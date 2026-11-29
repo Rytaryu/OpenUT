@@ -3,11 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenUT トレイ（仮）</title>
+<title>OpenUT トレイ</title>
 <link rel="stylesheet" href="tokens.css">
 <script src="glyph.js"></script>
+<script src="icons.js"></script>
 <style>
-  /* Canvases use data-dpr="2": one icon pixel = one device pixel in a screenshot taken at deviceScaleFactor 2. */
+  /* Values: docs/design/ui/notify.md, chapter 5. Canvases use data-dpr="2": one icon pixel = one device pixel in a
+     screenshot taken at deviceScaleFactor 2. */
   body { padding: 24px; }
   #tray { display: inline-grid; grid-template-columns: auto auto auto; gap: 28px 32px; padding: 24px;
           background: #E3E7EC; align-items: start; }
@@ -30,12 +32,16 @@
   .menu div { padding: 7px 12px; border-radius: 4px; }
   .menu div.on { background: #EAEAEA; }
   .menu hr { border: 0; border-top: 1px solid #E5E5E5; margin: 4px 0; }
+  /* The marks of the main window (m1.md 1.4), drawn on its panel, next to the tray marks (notify.md 5.1). */
+  .pair { display: flex; gap: 18px; align-items: center; padding: 10px 14px; border-radius: 6px; background: #1C212B; }
+  .pair span { display: flex; gap: 8px; align-items: center; }
 </style>
 </head>
 <body>
 <div id="tray"></div>
 <script>
-  // Three looks (2.1): ok, wait, fault. Each in one colour that works on both taskbars (1.2).
+  // Three looks (notify.md 5.1): ok, wait, fault, in the shapes of the main window's marks. Each in one colour that works
+  // on both taskbars (m1.md 1.2).
   const looks = ["ok", "wait", "fault"];
   const sizes = [16, 20, 24, 32];
   const icon = (v, n, extra) => `<canvas data-glyph="${v}" data-size="${n}" data-dpr="2" data-color="--icon-${v}"${extra || ""}></canvas>`;
@@ -51,7 +57,9 @@
       `<span class="tip dark">待機中：VIVE Hubを起動してください</span><span class="tip dark">待機中</span></div></div>` +
     `<div><div class="cap">16の拡大（1マスが1画素）</div>${zoom("")}</div>` +
     `<div><div class="cap">&nbsp;</div>${zoom("dark")}</div>` +
-    `<div><div class="cap">右クリック</div><div class="menu"><div class="on">OpenUTを開く</div><hr><div>終了</div></div></div>`;
+    `<div><div class="cap">右クリック</div><div class="menu"><div class="on">OpenUTを開く</div><hr><div>終了</div></div></div>` +
+    `<div><div class="cap">メインウィンドウの印（左）とトレイのマーク（右。32）</div><div class="pair">` +
+      looks.map((v) => `<span>${window.OpenUTIcons.state(v, 16, `var(--${v})`)}${icon(v, 32)}</span>`).join("") + `</div></div>`;
 </script>
 </body>
 </html>

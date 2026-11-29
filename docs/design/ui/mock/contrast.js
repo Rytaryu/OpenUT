@@ -79,6 +79,7 @@ for (const [scene, bg] of [['白い景色', [255, 255, 255]], ['黒い景色', [
   add(`VR（${scene}）: すること / オーバーレイ`, '文字', '#C3CEDC', panel, 4.5);
   add(`VR（${scene}）: 異常の印 / オーバーレイ`, '図形', t.fault, panel, 3);
   add(`VR（${scene}）: 正常の印 / オーバーレイ`, '図形', t.ok, panel, 3);
+  add(`VR（${scene}）: 電池の輪郭 / オーバーレイ`, '図形', '#F3F6FA', panel, 3);
 }
 // Windows surfaces (taskbar, toast notification): one colour for light and dark
 for (const [bar, bg] of [['明るいタスクバー', '#F3F3F3'], ['暗いタスクバー', '#1C1C1C'], ['トースト通知（明るい）', '#F9F9F9'], ['トースト通知（暗い）', '#2C2C2C']]) {

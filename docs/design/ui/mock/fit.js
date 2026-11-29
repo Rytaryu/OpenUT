@@ -1,6 +1,6 @@
-// Usage: node docs/design/ui/mock/fit.js   (prints the tables in m1.md, 2.7 and 5.5). Needs Playwright.
-// Measures, in the font of the mockups, whether the words fit the main window at its minimum size
-// and how many lines the VR notice overlay needs for the longest labels (wrap.js, 5.4).
+// Usage: node docs/design/ui/mock/fit.js   (prints the tables in m1.md, 2.8). Needs Playwright.
+// Measures, in the font of the mockups, whether the words fit the main window at its minimum size.
+// The VR notice overlay is measured by notify-fit.js (notify.md, chapter 7).
 // The longest tails and firmware versions are 32 characters (design 3.2, 4.4): the two made-up serials of window.html?s=j,
 // and, as a bound, 32 times "W" (the widest letter of the font).
 const { chromium } = require("playwright");
@@ -77,31 +77,7 @@ const path = require("path");
       const r4 = X.notice("R4", "Raised", X.label({ tail: S }), "");
       L(`案内の一覧の見出し R4（14 Bold、${MIN_W - 40 - 32 - 16 - 12}。番号のない台、末尾 32 文字、${k}）`, r4.headline, `700 14px ${fam}`, MIN_W - 40 - 32 - 16 - 12);
     }
-    // VR notice overlay (5.5, provisional): the widest labels. Only the notices that are pushed (design 7.1): R4 Resolved is not.
-    // Set 1: tails of 4, 5 and 13 characters (the whole serial). Set 2: tails of 32 characters.
-    const sets = [
-      ["トラッカー5（…0001）", "トラッカー5（…A0001）", "トラッカー（…A0001）", "トラッカー5（…00XX0000A0001）"],
-      [X.label({ hub: 1, tail: SA }), X.label({ tail: SB }), X.label({ hub: 99, tail: SW }), X.label({ tail: SW })],
-    ];
-    const mores = [0, 99];
-    const waits = [60, 90, 3599, 5400, 86399];
-    const rules = [["R1", "Raised"], ["R1", "Escalated"], ["R1", "Resolved"], ["R2", "Raised"], ["R3", "Raised"], ["R4", "Raised"], ["R5", "Raised"]];
-    const HEAD = `700 64px ${fam}`, ACT = `400 54px ${fam}`, PW = 1044;
-    const height = (h, a) => 52 + 80 * h + (a ? 12 + 73 * a : 0) + 56;
-    const vr = sets.map((labels) => rules.map(([r, st]) => {
-      const hosts = [...labels, X.label({ host: true })];
-      let worst = null;
-      for (const T of labels) for (const H of hosts) for (const more of mores) for (const wait of (r === "R5" ? waits : [60])) {
-        const n = X.notice(r, st, T, H, { more, wait });
-        const hl = wrap(n.headline, HEAD, PW), al = n.action ? wrap(n.action, ACT, PW) : [];
-        // Every line within the width (no character is drawn outside the panel).
-        const over = [...hl.map((l) => measure(HEAD, l)), ...al.map((l) => measure(ACT, l))].some((w) => w > PW);
-        const c = { rule: `${r} ${st}`, h: hl.length, a: al.length, px: height(hl.length, al.length), over, ex: [...hl, "/", ...al].join(" ") };
-        if (!worst || c.px > worst.px || c.over) worst = c;
-      }
-      return worst;
-    }));
-    return { rows, lines, vr };
+    return { rows, lines };
   });
   console.log("| 確かめたこと | 要る幅 | ある幅 | 結果 |");
   console.log("|---|---|---|---|");
@@ -110,21 +86,7 @@ const path = require("path");
   console.log("| 文言 | 行数 | 折り返した形 |");
   console.log("|---|---|---|");
   for (const l of out.lines) console.log(`| ${l.what} | ${l.n} | ${l.text} |`);
-  console.log("");
-  for (const [i, set] of out.vr.entries()) {
-    console.log("");
-    console.log(i === 0 ? "末尾が 4〜13 文字" : "末尾が 32 文字");
-    console.log("| 規則と段階 | 見出しの行数 | することの行数 | オーバーレイの高さ | 最も高くなる例（「/」の前が見出し） |");
-    console.log("|---|---|---|---|---|");
-    for (const r of set) console.log(`| ${r.rule} | ${r.h} | ${r.a || "—"} | ${r.px} | ${r.ex} |`);
-  }
-  // Where the top edge of the tallest overlay is (5.2): 0.64 m wide, centre 0.28 m down and 1.5 m ahead, tilted 10.6 degrees.
-  const tallest = Math.max(...out.vr.flat().map((r) => r.px));
-  const hm = (0.64 * tallest) / 1280, t = (10.6 * Math.PI) / 180;
-  const deg = (Math.atan((0.28 - (hm / 2) * Math.cos(t)) / (1.5 + (hm / 2) * Math.sin(t))) * 180) / Math.PI;
-  console.log(`\n最も高いオーバーレイ: 1280 × ${tallest}（0.64 m × ${hm.toFixed(2)} m）。上の端は視線の ${deg.toFixed(1)}° 下。RGBA ${(1280 * tallest * 4 / 1e6).toFixed(1)} MB`);
-  const bad = out.rows.filter((r) => r.need > r.have).map((r) => r.what)
-    .concat(out.vr.flat().filter((r) => r.over).map((r) => "VR " + r.rule));
+  const bad = out.rows.filter((r) => r.need > r.have).map((r) => r.what);
   console.error(bad.length ? "NG: " + bad.join(", ") : "all fit");
   await browser.close();
 })();
