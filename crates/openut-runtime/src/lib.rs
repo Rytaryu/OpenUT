@@ -145,6 +145,11 @@ impl<W> Runtime<W> {
         output
     }
 
+    /// The next scheduled deadline. An input at that millisecond is still in time.
+    pub fn next_deadline_ms(&self) -> Option<u64> {
+        self.next_timer().map(|(deadline, _)| deadline)
+    }
+
     pub fn current(&self) -> Current {
         Current {
             connections: self

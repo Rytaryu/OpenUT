@@ -6,12 +6,10 @@ use openut_dongle::decode::{Decoder, DeviceInfoField, DongleEvent, TrackerMessag
 use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_runtime::{Config, Input, Output, Runtime, Slot, Target};
 
-const HEALTHY_POSE_WINDOW_MS: u64 = 1_000;
-
 struct SlotObservation {
     label: TrackerLabel,
     early_wifi: bool,
-    tracked_at_ms: Option<u64>,
+    has_tracked: bool,
 }
 
 pub(crate) struct TrackerEvents {
@@ -42,17 +40,35 @@ impl TrackerEvents {
 
     pub(crate) fn report(&mut self, raw: &RawReport) -> Vec<Output> {
         let at_ms = raw.mono_us / 1_000;
+        let mut output = self.advance_to(at_ms);
         // The public decoder reports WH presence without producing its private values.
         let event = self.decoder.decode(&raw.bytes);
-        let mut output = self.apply_report(at_ms, event);
-        self.observe_output(at_ms, &mut output);
+        let mut report_output = self.apply_report(at_ms, event);
+        self.observe_output(at_ms, &mut report_output);
+        self.suppress_passive_wifi_timeout(&mut report_output);
+        output.extend(report_output);
         output
     }
 
     pub(crate) fn advance_to(&mut self, at_ms: u64) -> Vec<Output> {
-        let mut output = self.runtime.advance_to(at_ms);
-        self.observe_output(at_ms, &mut output);
+        let mut output = Vec::new();
+        // While a WH is cached, see the assignment before running the new host's
+        // Wi-Fi timeout. Deadline equality still leaves room for an input.
+        while self.slots.iter().flatten().any(|slot| slot.early_wifi)
+            && let Some(deadline) = self.runtime.next_deadline_ms()
+            && deadline < at_ms
+        {
+            self.advance_runtime(deadline + 1, &mut output);
+        }
+        self.advance_runtime(at_ms, &mut output);
         output
+    }
+
+    fn advance_runtime(&mut self, at_ms: u64, output: &mut Vec<Output>) {
+        let mut batch = self.runtime.advance_to(at_ms);
+        self.observe_output(at_ms, &mut batch);
+        self.suppress_passive_wifi_timeout(&mut batch);
+        output.extend(batch);
     }
 
     fn apply_report(&mut self, at_ms: u64, event: DongleEvent) -> Vec<Output> {
@@ -61,13 +77,13 @@ impl TrackerEvents {
             | DongleEvent::Text { tracker, .. }
             | DongleEvent::Pose { tracker, .. }
             | DongleEvent::OtherTrackerData { tracker, .. } => *tracker,
-            _ => return self.runtime.advance_to(at_ms),
+            _ => return Vec::new(),
         };
         let Some(slot) = self.decoder.slot_hint(tracker).and_then(Slot::new) else {
-            return self.runtime.advance_to(at_ms);
+            return Vec::new();
         };
         if matches!(&event, DongleEvent::Pose { sample, .. } if sample.slot != slot.number()) {
-            return self.runtime.advance_to(at_ms);
+            return Vec::new();
         }
         let target = Target {
             slot,
@@ -83,7 +99,7 @@ impl TrackerEvents {
                 self.slots[slot.index()] = None;
                 self.runtime.apply(at_ms, Input::Disconnected(slot))
             } else {
-                self.runtime.advance_to(at_ms)
+                Vec::new()
             };
         }
 
@@ -101,7 +117,7 @@ impl TrackerEvents {
             {
                 self.connect(at_ms, target)
             }
-            _ => return self.runtime.advance_to(at_ms),
+            _ => return Vec::new(),
         };
 
         let input = match event {
@@ -126,16 +142,17 @@ impl TrackerEvents {
                     4 => PoseStatus::RecentlyLost,
                     value => PoseStatus::Other(i64::from(value)),
                 };
-                if let Some(observation) = &mut self.slots[slot.index()] {
-                    observation.tracked_at_ms = (status == PoseStatus::Ok).then_some(at_ms);
+                if status == PoseStatus::Ok
+                    && let Some(observation) = &mut self.slots[slot.index()]
+                {
+                    observation.has_tracked = true;
                 }
                 Some(Input::Pose { slot, status })
             }
             _ => None,
         };
-        match input {
-            Some(input) => output.extend(self.runtime.apply(at_ms, input)),
-            None => output.extend(self.runtime.advance_to(at_ms)),
+        if let Some(input) = input {
+            output.extend(self.runtime.apply(at_ms, input));
         }
         output
     }
@@ -149,7 +166,7 @@ impl TrackerEvents {
             self.slots[index] = Some(SlotObservation {
                 label: target.label,
                 early_wifi: false,
-                tracked_at_ms: None,
+                has_tracked: false,
             });
         }
         self.runtime.apply(at_ms, Input::Connected(target))
@@ -171,21 +188,21 @@ impl TrackerEvents {
                 observation.early_wifi = false;
             }
         }
+    }
 
-        // A healthy stream can already be tracking when passive reading begins.
-        // An earlier WH simply isn't visible in that case.
+    fn suppress_passive_wifi_timeout(&self, output: &mut Vec<Output>) {
+        // Once this connection has tracked, an unseen WH cannot establish a
+        // startup failure. Losing tracking later does not undo that evidence.
         output.retain(|item| {
             let Output::Event(Event::HostWifiTimedOut { host }) = item else {
                 return true;
             };
-            let recent = u8::try_from(host.0)
+            let started_tracking = u8::try_from(host.0)
                 .ok()
                 .and_then(Slot::new)
                 .and_then(|slot| self.slots[slot.index()].as_ref())
-                .and_then(|observation| observation.tracked_at_ms)
-                .and_then(|seen| at_ms.checked_sub(seen))
-                .is_some_and(|age| age <= HEALTHY_POSE_WINDOW_MS);
-            !recent
+                .is_some_and(|observation| observation.has_tracked);
+            !started_tracking
         });
     }
 }
@@ -232,6 +249,7 @@ fn text_input(slot: Slot, message: TrackerMessage) -> Option<Input> {
 mod tests {
     use openut_core::tracker::TrackerKey;
 
+    use super::super::TrackingDisplay;
     use super::*;
 
     fn fixture_report(at_ms: u64, bytes: Vec<u8>) -> RawReport {
@@ -284,6 +302,13 @@ mod tests {
 
     fn text(at_ms: u64, slot: u8, identity: u8, payload: &[u8]) -> RawReport {
         data(at_ms, slot, identity, 0x01, payload)
+    }
+
+    fn pose(at_ms: u64, slot: u8, identity: u8, status: u8) -> RawReport {
+        let mut payload = [0; 37];
+        payload[0] = slot;
+        payload[36] = status;
+        data(at_ms, slot, identity, 0x10, &payload)
     }
 
     fn events(outputs: &[Output]) -> Vec<&Event> {
@@ -363,8 +388,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn wifi_seen_before_host_selection_confirms_only_the_selected_connection() {
+    fn before_wifi_host_selection() -> TrackerEvents {
         let mut adapter = TrackerEvents::new();
         adapter.start(0);
         adapter.report(&pair(10, 1, 1, false));
@@ -373,6 +397,70 @@ mod tests {
         adapter.report(&text(40, 2, 2, b"NAZZ"));
         let early = adapter.report(&text(900, 2, 2, b"WHfixture-wifi,fixture-password,12"));
         assert!(early.is_empty());
+        adapter
+    }
+
+    #[test]
+    fn coarse_clock_and_raw_input_apply_early_wifi_before_the_host_timeout() {
+        let coarse = before_wifi_host_selection().advance_to(7_100);
+        let mut fine = before_wifi_host_selection();
+        let precise: Vec<_> = (1_000..=7_100)
+            .step_by(100)
+            .flat_map(|at_ms| fine.advance_to(at_ms))
+            .collect();
+        let next_report = before_wifi_host_selection().report(&fixture_report(7_100, vec![0xff]));
+        assert_eq!(coarse, precise);
+        assert_eq!(coarse, next_report);
+        assert_eq!(
+            events(&coarse),
+            [
+                &Event::HostAssigned {
+                    tracker: TrackerKey(2)
+                },
+                &Event::HostWifiObtained {
+                    host: Some(TrackerKey(2))
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn cached_wifi_respects_disconnect_at_the_inclusive_host_selection_deadline() {
+        let mut at_deadline = before_wifi_host_selection();
+        at_deadline.report(&pair(1_020, 2, 2, true));
+        let selected = at_deadline.advance_to(1_021);
+        assert_eq!(
+            events(&selected),
+            [&Event::HostAssigned {
+                tracker: TrackerKey(1)
+            }]
+        );
+
+        let mut after_deadline = before_wifi_host_selection();
+        let detached = after_deadline.report(&pair(1_021, 2, 2, true));
+        assert_eq!(
+            events(&detached),
+            [
+                &Event::HostAssigned {
+                    tracker: TrackerKey(2)
+                },
+                &Event::HostWifiObtained {
+                    host: Some(TrackerKey(2))
+                },
+                &Event::TrackerRemoved {
+                    tracker: TrackerKey(2),
+                    usb: false
+                },
+                &Event::HostAssigned {
+                    tracker: TrackerKey(1)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn wifi_seen_before_host_selection_confirms_only_the_selected_connection() {
+        let mut adapter = before_wifi_host_selection();
         assert!(adapter.advance_to(1_020).is_empty());
 
         let assigned = adapter.advance_to(1_021);
@@ -416,26 +504,49 @@ mod tests {
     }
 
     #[test]
-    fn only_recent_healthy_poses_from_the_host_mask_a_passive_attach_timeout() {
-        for (pose_slot, pose_at, final_status, expect_timeout) in [
-            (1, 7_000, 2, false),
-            (1, 7_000, 3, true),
-            (1, 6_000, 2, true),
-            (2, 7_000, 2, true),
+    fn brief_tracking_loss_during_passive_attach_does_not_raise_r1() {
+        let mut adapter = TrackerEvents::new();
+        let mut display = TrackingDisplay::new();
+        display.apply(0, adapter.start(0));
+        assert!(
+            display
+                .apply(0, adapter.report(&pose(0, 1, 1, 2)))
+                .is_empty()
+        );
+        assert_eq!(display.lines(), ["VIVE Ultimate Tracker 接続済み"]);
+
+        // The final Wi-Fi deadline is 9,000 ms for a connection inferred
+        // from pose data without an identity-completion report.
+        for at_ms in [3_001, 6_001] {
+            assert!(display.apply(at_ms, adapter.advance_to(at_ms)).is_empty());
+        }
+        for (at_ms, status, expected) in [
+            (8_900, 2, "★ VIVE Ultimate Tracker 接続済み"),
+            (9_000, 3, "★ VIVE Ultimate Tracker 同期中"),
+            (9_100, 4, "★ VIVE Ultimate Tracker 同期中"),
+            (9_200, 3, "★ VIVE Ultimate Tracker 同期中"),
+            (9_300, 2, "★ VIVE Ultimate Tracker 接続済み"),
         ] {
+            let output = adapter.report(&pose(at_ms, 1, 1, status));
+            assert!(
+                !events(&output)
+                    .iter()
+                    .any(|event| matches!(event, Event::HostWifiTimedOut { .. }))
+            );
+            assert!(display.apply(at_ms, output).is_empty());
+            assert_eq!(display.lines(), [expected]);
+        }
+    }
+
+    #[test]
+    fn only_positive_tracking_by_the_host_connection_masks_a_timeout() {
+        for (pose_slot, status, expect_timeout) in [(1, 2, false), (1, 3, true), (2, 2, true)] {
             let mut adapter = TrackerEvents::new();
             adapter.start(0);
-            let mut pose = [0; 37];
-            pose[0] = 1;
-            pose[36] = 2;
-            adapter.report(&data(100, 1, 1, 0x10, &pose));
+            adapter.report(&pair(100, 1, 1, false));
             adapter.report(&text(200, 1, 1, b"NAZZ"));
             adapter.advance_to(1_201);
-            adapter.advance_to(4_201);
-            adapter.report(&data(5_000, 1, 1, 0x10, &pose));
-            pose[0] = pose_slot;
-            pose[36] = final_status;
-            adapter.report(&data(pose_at, pose_slot, pose_slot, 0x10, &pose));
+            adapter.report(&pose(2_000, pose_slot, pose_slot, status));
 
             let timeout = Event::HostWifiTimedOut {
                 host: TrackerKey(1),
@@ -444,6 +555,31 @@ mod tests {
                 events(&adapter.advance_to(7_201)).contains(&&timeout),
                 expect_timeout
             );
+        }
+    }
+
+    #[test]
+    fn disconnect_and_slot_replacement_clear_tracking_evidence() {
+        let timeout = Event::HostWifiTimedOut {
+            host: TrackerKey(1),
+        };
+        for reconnect_same_identity in [false, true] {
+            let mut adapter = TrackerEvents::new();
+            adapter.start(0);
+            adapter.report(&pose(0, 1, 1, 2));
+            let identity = if reconnect_same_identity {
+                let outputs = adapter.report(&pair(9_001, 1, 1, true));
+                assert!(!events(&outputs).contains(&&timeout));
+                1
+            } else {
+                2
+            };
+            let outputs = adapter.report(&pair(9_002, 1, identity, false));
+            assert!(!events(&outputs).contains(&&timeout));
+            adapter.report(&text(9_020, 1, identity, b"NAZZ"));
+
+            assert!(!events(&adapter.advance_to(16_020)).contains(&&timeout));
+            assert!(events(&adapter.advance_to(16_021)).contains(&&timeout));
         }
     }
 }
