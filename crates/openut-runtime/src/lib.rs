@@ -111,12 +111,9 @@ impl<W> Runtime<W> {
             _ => {}
         }
 
+        // Keep intents from earlier deadlines in the trace. Handling the
+        // disconnect invalidates the connection before the caller can send them.
         let mut output = self.advance_to(at_ms);
-        if let Input::Disconnected(slot) = input {
-            // Timers can be overdue when a disconnect arrives between ticks.
-            // Drop sends from this batch to a slot that is already gone.
-            output.retain(|item| !matches!(item, Output::Send(send) if send.target.slot == slot));
-        }
         self.handle_input(input, at_ms, &mut output);
         output
     }
@@ -163,19 +160,22 @@ impl<W> Runtime<W> {
         send.valid.holds(send.target, &self.current())
     }
 
-    pub fn outcome(&mut self, send: &Send, outcome: SendOutcome) -> Vec<Output> {
+    /// Reports one outcome for the logical command after its physical reports finish.
+    /// Use the result time on the same clock as input events when forwarding output events.
+    pub fn outcome(&mut self, at_ms: u64, send: &Send, outcome: SendOutcome) -> Vec<Output> {
         let mut output = Vec::new();
+        let at_ms = at_ms.max(self.now_ms);
         match outcome {
+            SendOutcome::Sent if send.kind == SendKind::ShareWifi && self.is_current(send) => {
+                output.push(Output::Event(Event::WifiAssigned {
+                    tracker: send.target.slot.tracker_key(),
+                }));
+            }
             SendOutcome::Failed if self.is_current(send) => {
-                Self::log(
-                    &mut output,
-                    self.now_ms,
-                    Some(send.target),
-                    LogKind::SendFailed,
-                );
+                Self::log(&mut output, at_ms, Some(send.target), LogKind::SendFailed);
             }
             SendOutcome::Dropped(DropReason::HostChanged) => {
-                self.revalidate_role(send, &mut output);
+                self.revalidate_role(send, at_ms, &mut output);
             }
             _ => {}
         }
