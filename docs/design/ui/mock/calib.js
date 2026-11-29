@@ -1,6 +1,7 @@
 // The calibration page on the SteamVR dashboard (calib.md): its words, the figure eight with the moving dot, the
-// devices row (controllers and trackers, calib.md 1.6), the steps before the start (calib.md 1.7), and a scripted run
-// (the timeline the storyboard and the GIF are drawn from). Loaded by dashboard.html and calib-check.js.
+// devices row (controllers and trackers, pictograms and marks only, calib.md 1.6), the steps before the start
+// (calib.md 1.7), and a scripted run (the timeline the storyboard and the GIF are drawn from). Loaded by
+// dashboard.html and calib-check.js.
 // Kept apart from text.js and icons.js so the calibration page does not touch the files of the other pages.
 (() => {
   // Words (calib.md 1.1). Headline: the state. Line: what to do now. "|" marks where a line may break (m1.md 1.3).
@@ -15,9 +16,6 @@
     },
     // The three steps under the line (calib.md 1.7), in the order the user does them.
     steps: { hold: "片手で重ねて持つ", press: "トラッカーのボタンを押す", laser: "下のボタンを押す", eight: "八の字を描く" },
-    // The names in the devices row (calib.md 1.6): the controller's hand; a tracker's VIVE Hub number and the tail of
-    // its serial (m1.md 3.3).
-    hand: { L: "左", R: "右" },
     start: "キャリブレーションを始める",
     again: "やり直す",
     stop: "やめる",
@@ -29,28 +27,29 @@
     collecting: {
       headline: "キャリブレーション中です",
       // While the motion counts, and while it has not counted for less than 1.5 s or for no known reason (calib.md 2.2).
-      move: "ゆっくり|八の字を|描きながら、|手首を|回してください",
-      // After 1.5 s without counting, when the reason is known (the hint of calib.md 3.1).
+      // Only the figure eight: no word about the wrist (D-69 5).
+      move: "ゆっくり|八の字を|描いてください",
+      // After 1.5 s without counting, when the reason is known (the hint of calib.md 3.1). SameAxis is provisional
+      // until the run of #120 shows whether a plain figure eight turns the wrist enough (calib.md 1.1, D-69 5).
       SameAxis: "別の|向きにも、|手首を|回してください",
       Apart: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
     },
     // The fit has succeeded and the result is being saved: nothing to move, no button.
     saving: "そのまま|待ってください",
     // After the save (calib.md 1.8). Every connected tracker is tracking: ready. Otherwise the calibration is done,
-    // and the line says what to do: hold up the waiting ones (the words of R3, m1.md 3.4), look at the main window for
-    // the faulty ones, or, when the devices are not known, check the trackers (the line of ready).
+    // and the line says what to do: hold up the waiting ones (the words of R3, m1.md 3.1), look at the main window for
+    // the faulty ones, or, when the devices are not known, check the trackers (the line of ready). The page shows no
+    // numbers (D-69 4), so the line points at the framed chips of the devices row, not at a name.
     completed: {
       ready: "準備が|できました",
       readyAction: "ダッシュボードを|閉じて、|トラッカーの|位置を|確かめてください",
       headline: "キャリブレーションが|完了しました",
-      waitAction: (names) => `${names}を、|カメラを|外向きにして、|胸の前に|持ってください`,
-      faultAction: (names) => `${names}の|案内を|メインウィンドウで|確かめてください`,
-      // When the names would break the line (two-digit numbers, trackers without a number).
-      waitAll: "待機中の|トラッカー",
-      faultAll: "異常の|トラッカー",
+      waitAction: "枠で|囲んだ|トラッカーを、|カメラを|外向きにして、|胸の前に|持ってください",
+      faultAction: "枠で|囲んだ|トラッカーの|案内を、|メインウィンドウで|確かめてください",
     },
     failed: "キャリブレーション|できませんでした",
     reason: {
+      // Provisional, as SameAxis above (D-69 5).
       MoreRotation: "手首を|もっと|いろいろな|向きに|回してください",
       TimedOut: "手首を|もっと|いろいろな|向きに|回してください",
       Uncorrelated: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
@@ -65,41 +64,20 @@
     saveAction: (prev) => (prev ? "前の|キャリブレーションを|使っています。|" : "") + "OpenUTを|起動し直してください",
   };
 
-  // The trackers to name after the save (calib.md 1.8), in the order of the row. With their numbers: "トラッカー3",
-  // "トラッカー3と5", "トラッカー2、3と5" (the row beside the line shows each tail). If one has no number, every tracker
-  // is called by its label of m1.md 3.3 ("トラッカー（…0003）").
-  function waitNames(ts) {
-    if (!ts.length) return "";
-    const numbered = ts.every((t) => t.hub);
-    const parts = numbered ? ts.map((t, i) => (i ? `${t.hub}` : `トラッカー${t.hub}`)) : ts.map((t) => `トラッカー（…${t.tail}）`);
-    if (parts.length === 1) return parts[0];
-    return parts.slice(0, -1).join("、") + "と" + parts[parts.length - 1];
-  }
-
   // After the save (calib.md 1.8): what the page says, from the devices row alone (no value is added for it).
   // devices: the row of calib.md 3.1, or undefined while it is not known. Ready only when the row is known, at least one
   // tracker is connected (its mark is not the empty ring) and every connected tracker is tracking. Otherwise:
-  // "wait" (some connected trackers are waiting: name them), "fault" (none is waiting but some are faulty: name them),
-  // "unknown" (no row, or no connected tracker: the line of ready, under the headline of the done calibration).
+  // "wait" (some connected trackers are waiting: frame them), "fault" (none is waiting but some are faulty: frame
+  // them), "unknown" (no row, or no connected tracker: the line of ready, under the headline of the done calibration).
+  // framed: the trackers whose chips get the frame (the ones the line is about).
   function afterSave(devices) {
     const ts = Array.isArray(devices) ? devices.filter((d) => d && d.kind === "T" && d.state && d.state !== "none") : [];
     const of = (s) => ts.filter((d) => d.state === s);
-    if (!ts.length) return { kind: "unknown", names: [] };
-    if (of("wait").length) return { kind: "wait", names: of("wait") };
-    if (of("fault").length) return { kind: "fault", names: of("fault") };
-    if (ts.every((d) => d.state === "ok")) return { kind: "ready", names: [] };
-    return { kind: "unknown", names: [] };
-  }
-
-  // The size of a tracker chip's tail (calib.md 1.6): 24, or the largest size down to 16 at which the mark (20), the
-  // number (28 Bold) and the tail fit in the chip's 144 (160 less 8 on each side), with 6 between them.
-  // measure(font, text) gives the advance width in px.
-  const CHIP_IN = 160 - 16;
-  function tailSize(t, measure) {
-    const w = (f, s) => Math.ceil(measure(f, s));
-    const head = 20 + 6 + (t.hub ? w("700 28px", String(t.hub)) + 6 : 0);
-    for (let px = 24; px > 16; px--) if (head + w(`400 ${px}px`, "…" + t.tail) <= CHIP_IN) return px;
-    return 16;
+    if (!ts.length) return { kind: "unknown", framed: [] };
+    if (of("wait").length) return { kind: "wait", framed: of("wait") };
+    if (of("fault").length) return { kind: "fault", framed: of("fault") };
+    if (ts.every((d) => d.state === "ok")) return { kind: "ready", framed: [] };
+    return { kind: "unknown", framed: [] };
   }
 
   // Figure eight (calib.md 1.3). The lemniscate x = a cos t / (1 + sin^2 t), y = a sin t cos t / (1 + sin^2 t),
@@ -146,22 +124,27 @@
   }
 
   // Pictograms of the devices row and the steps (calib.md 1.6, 1.7), on the 60 x 48 grid of the tracker pictogram
-  // (icons.js), shown at k times. Circles, rounded rectangles, lines and arcs only, like icons.js: no image files, not a
-  // picture of any product, no logo.
-  // Controller: a round head with a small ring (the thumb pad) on a handle. look as the tracker's: "on" (light body),
-  // "grey" (dimmed: not in the pair), "off" (not connected: a body close to the panel, the idle outline).
+  // (icons.js), shown at k times. Circles, rounded rectangles and lines only, like icons.js: no image files, not a
+  // picture of any product, no logo. look: "on" (light body), "grey" (dimmed: not in the frame), "off" (not connected: a
+  // body close to the panel, the idle outline).
   const body = (look) => (look === "on" ? "var(--ink)" : look === "grey" ? "var(--muted)" : "var(--dark-body)");
-  function wandShape(look, x, y) {
+  // Controller (calib.md 1.6, D-69 2): a round head with the thumb stick (a small dot) on a handle, and a guard loop on
+  // the outer side, from the top of the head down to the foot of the handle. side "R" is drawn here; "L" is its mirror
+  // image, so the two hands differ by shape alone, and the pair reads like two hands held up, the loops facing out.
+  // No ring around the head: rings round a dot read as a signal sign. Parts: head centre (27, 15), radius 11;
+  // handle 12 x 27 from (21, 20), round ends; thumb stick centre (25.5, 13.5), radius 3.6, in the detail colour;
+  // loop: the curve (33, 6) to (34, 45) with control points (50, 6) and (50, 40), 4.5 thick, round ends.
+  // Not connected: every part also gets a 1.5 idle outline, drawn under the bodies so it goes round the joined shape.
+  function controllerShape(side, look, x, y) {
     const on = look !== "off", b = body(look), det = on ? "var(--panel)" : "var(--idle)";
-    const edge = on ? "" : ` stroke="var(--idle)" stroke-width="1.5"`;
-    return `<g transform="translate(${x} ${y})">` +
-      `<rect x="23" y="22" width="14" height="24" rx="7" fill="${b}"${edge}/>` +
-      `<circle cx="30" cy="16" r="14" fill="${b}"${edge}/>` +
-      `<circle cx="30" cy="16" r="6" fill="none" stroke="${det}" stroke-width="2"/></g>`;
-  }
-  function wand(look, k) {
-    const s = k || 1;
-    return `<svg class="pict" width="${60 * s}" height="${48 * s}" viewBox="0 0 60 48" aria-hidden="true">${wandShape(look, 0, 0)}</svg>`;
+    const flip = side === "L" ? ` transform="translate(60 0) scale(-1 1)"` : "";
+    const parts = (fill, grow) =>
+      `<path d="M33 6C50 6 50 40 34 45" fill="none" stroke="${fill}" stroke-width="${4.5 + grow}" stroke-linecap="round"/>` +
+      `<rect x="${21 - grow / 2}" y="${20 - grow / 2}" width="${12 + grow}" height="${27 + grow}" rx="${6 + grow / 2}" fill="${fill}"/>` +
+      `<circle cx="27" cy="15" r="${11 + grow / 2}" fill="${fill}"/>`;
+    return `<g transform="translate(${x} ${y})"><g${flip}>` +
+      (on ? "" : parts("var(--idle)", 3)) + parts(b, 0) +
+      `<circle cx="25.5" cy="13.5" r="3.6" fill="${det}"/></g></g>`;
   }
   // The tracker on the same grid (the same shapes as icons.js tracker()), placed at x, y.
   function trackerShape(look, x, y) {
@@ -171,12 +154,12 @@
       `<rect x="15" y="12.5" width="30" height="23" rx="8" fill="none" stroke="${det}" stroke-width="2"/>` +
       `<circle cx="10.5" cy="24" r="1.8" fill="${det}"/><circle cx="49.5" cy="24" r="1.8" fill="${det}"/></g>`;
   }
-  // Step 1, hold both in one hand: the tracker held over the controller's handle, its head showing above, the two cut
-  // apart by a panel-coloured edge (as the state mark is cut from the tracker in m1.md 2.5). Grid 80 x 60.
+  // Step 1, hold both in one hand: the tracker held over the controller's handle, its head and loop showing above,
+  // the two cut apart by a panel-coloured edge. Grid 80 x 60.
   function holdPict(k) {
     const s = k || 1;
     return `<svg class="pict" width="${80 * s}" height="${60 * s}" viewBox="0 0 80 60" aria-hidden="true">` +
-      wandShape("on", 4, 0) +
+      controllerShape("L", "on", 2, 0) +
       `<g transform="translate(20 16)"><rect x="6" y="4" width="48" height="40" rx="15" fill="var(--ink)" stroke="var(--panel)" stroke-width="5"/></g>` +
       trackerShape("on", 20, 16) + `</svg>`;
   }
@@ -200,19 +183,13 @@
       `<circle cx="46" cy="40" r="5" fill="var(--wait)"/></svg>`;
   }
 
-  // Motion arcs (calib.md 1.6): beside a device that moves, like the sign of a vibrating phone. level 1: one arc on
-  // each side, at 40 from the pictogram's centre; level 2: a second arc at 50. Each spans 70 degrees.
-  function shake(cx, cy, level, color) {
-    if (!level) return "";
-    let out = "";
-    for (const r of level >= 2 ? [40, 50] : [40]) {
-      for (const mid of [0, 180]) {
-        const a0 = ((mid - 35) * Math.PI) / 180, a1 = ((mid + 35) * Math.PI) / 180;
-        out += `<path d="M${(cx + r * Math.cos(a0)).toFixed(1)} ${(cy + r * Math.sin(a0)).toFixed(1)} A${r} ${r} 0 0 1 ${(cx + r * Math.cos(a1)).toFixed(1)} ${(cy + r * Math.sin(a1)).toFixed(1)}" fill="none" stroke="${color}" stroke-width="4" stroke-linecap="round"/>`;
-      }
-    }
-    return out;
-  }
+  // Motion (calib.md 1.6, D-69 3): a device that moves rocks its own pictogram, and nothing is drawn outside it. The
+  // angle follows a fixed beat, not the hand: ROCK degrees x cos(2 pi t / 0.4 s), t the time of the redraw, so the
+  // redraws every 100 ms give +12, 0, -12, 0 and redraws every 200 ms give +12, -12 (2.5 rockings a second either
+  // way). A still picture shows the +12 pose. Turned about the centre of the pictogram's grid (30, 24); at 12 degrees
+  // the tracker's body still ends above the state mark.
+  const ROCK = 12, ROCK_S = 0.4;
+  const rockAngle = (t) => (t == null ? ROCK : Math.round(ROCK * Math.cos((2 * Math.PI * t) / ROCK_S) * 1e6) / 1e6);
 
   // The dot goes round once for every 2.5 s that the motion counts (calib.md 1.3): about 4 times in the ~10 s VIVE Hub
   // takes to reach 100% (#123). Its place comes from the counted time (countedMs), not from the progress, so it keeps
@@ -220,38 +197,37 @@
   const LOOP_MS = 2500;
   const dotAt = (countedMs) => countedMs / LOOP_MS;
 
-  // The devices of the scripted run: both controllers and three trackers. Tracker 3 lies on the desk with its camera
-  // down, so it is connected but not tracking (wait) until the user holds it up after the save. Serials are made up.
-  const DEVICES = [
-    { kind: "L" }, { kind: "R" },
-    { kind: "T", hub: 1, tail: "0001" }, { kind: "T", hub: 2, tail: "0002" }, { kind: "T", hub: 3, tail: "0003" },
-  ];
+  // The devices of the scripted run: both controllers and three trackers, in the order of the main window's table.
+  // id only tells the trackers apart in the mockup (the pair, the framed ones); the page shows no number (D-69 1).
+  // The third tracker lies on the desk with its camera down, so it is connected but not tracking (wait) until the
+  // user holds it up after the save.
+  const DEVICES = [{ kind: "L" }, { kind: "R" }, { kind: "T", id: 1 }, { kind: "T", id: 2 }, { kind: "T", id: 3 }];
 
   // A scripted run (calib.md 4): what the hand does, second by second, and the view the flow would hand to the
   // dashboard. Progress grows 10% a second while the motion counts (VIVE Hub reaches 100% in about 10 s; #123) and
   // waits at 99% until the fit succeeds and the flow hands over Saving.
-  // Each phase: [until (s), what the hand does, kind, which devices move (level 1 or 2)].
+  // Each phase: [until (s), what the hand does, kind, which devices move (L, R, or the tracker's id)].
   // kind: idle (before the start), wave (only the right controller is waved), hold (holding both, before the press),
   // ready (pressed, not moving yet), count, same (only one axis), save, done, raise (tracker 3 held up), all.
   const run = [
     [1.5, "開く", "idle", {}],
-    [3.0, "右を振る", "wave", { R: 2 }],
+    [3.0, "右を振る", "wave", { R: 1 }],
     [4.0, "重ねて持つ", "hold", { R: 1, 2: 1 }],
     [5.0, "ボタンを押す", "ready", {}],
-    [9.0, "八の字を描く", "count", { R: 2, 2: 2 }],
-    [11.5, "同じ向きだけ", "same", { R: 2, 2: 2 }],
-    [18.0, "別の向きも回す", "count", { R: 2, 2: 2 }],
+    [9.0, "八の字を描く", "count", { R: 1, 2: 1 }],
+    [11.5, "同じ向きだけ", "same", { R: 1, 2: 1 }],
+    [18.0, "別の向きも回す", "count", { R: 1, 2: 1 }],
     [18.8, "保存", "save", {}],
     [21.0, "完了", "done", {}],
-    [22.5, "3を胸の前に", "raise", { 3: 1 }],
+    [22.5, "3つめを胸の前に", "raise", { 3: 1 }],
     [25.0, "準備完了", "all", {}],
   ];
   const START = 4.0, RATE = 10, CAP = 99, HINT_AFTER = 1.5, COUNT_HOLD = 0.5, EPS = 1e-6;
-  // The devices row at time t: tracker 3 starts tracking at the end of "raise".
+  // The devices row at time t: the third tracker starts tracking at the end of "raise".
   function devicesAt(t, moving) {
     return DEVICES.map((dv) => {
-      const key = dv.kind === "T" ? dv.hub : dv.kind;
-      const state = dv.kind === "T" && dv.hub === 3 && t < 22.5 ? "wait" : "ok";
+      const key = dv.kind === "T" ? dv.id : dv.kind;
+      const state = dv.kind === "T" && dv.id === 3 && t < 22.5 ? "wait" : "ok";
       return { ...dv, state, move: moving[key] || 0 };
     });
   }
@@ -287,7 +263,7 @@
   }
 
   window.OpenUTCalib = {
-    words, waitNames, afterSave, tailSize, CHIP_IN, eight, curve, dotAt, LOOP_MS, run, viewAt, START, DEVICES,
-    wand, wandShape, trackerShape, holdPict, pressPict, laserPict, shake,
+    words, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, START, DEVICES,
+    controllerShape, trackerShape, holdPict, pressPict, laserPict, rockAngle, ROCK, ROCK_S,
   };
 })();

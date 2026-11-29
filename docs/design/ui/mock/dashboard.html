@@ -26,21 +26,15 @@
   .a { margin: 12px 0 0; font-size: 30px; line-height: 42px; color: var(--ink-2); }
 
   /* The devices row (calib.md 1.6): both controllers, then every paired tracker, left-aligned, 36 between the
-     groups. Each chip has its pictogram (and the motion arcs) at the top and its mark and name under it. */
+     groups. A chip holds a pictogram and the state mark under it, no words (D-69 1). */
   .strip { position: absolute; left: 64px; top: 190px; display: flex; gap: 12px; }
-  .chip { position: relative; width: 160px; height: 100px; border-radius: 12px; background: var(--panel); }
-  .chip.c { width: 128px; }
+  .chip { position: relative; width: 96px; height: 100px; border-radius: 12px; background: var(--panel); }
   .chip.t1 { margin-left: 24px; }
   .chip > svg { position: absolute; left: 0; top: 0; }
-  .chip .lbl { position: absolute; left: 0; right: 0; top: 64px; height: 28px; display: flex; justify-content: center;
-               align-items: center; gap: 6px; }
-  .chip .lbl .g { display: block; }
-  .chip .nmt { display: flex; align-items: baseline; gap: 6px; }
-  .chip .nm { font-size: 28px; line-height: 28px; font-weight: 700; color: var(--ink); }
-  .chip .tl { font-size: 24px; line-height: 28px; color: var(--ink-2); }
-  /* The pair in use (calib.md 1.6): panel_2 with a 3 px wait outline inside. The other chips are dimmed. */
+  .chip > .g { position: absolute; left: 36px; top: 70px; display: block; }
+  /* The framed chips (calib.md 1.6): the pair in use while collecting and saving, the trackers the line is about
+     after the save. panel_2 with a 3 px wait outline inside; the other chips are dimmed. */
   .chip.pair { background: var(--panel-2); box-shadow: inset 0 0 0 3px var(--wait); }
-  .chip.dim .nm { color: var(--ink-2); }
 
   /* The middle panel (calib.md 1.2). Everything in it sits at fixed places, so a changing number never moves the
      eight or the bar. */
@@ -161,35 +155,36 @@
       chev(384) + chev(768) + `</div>`;
   }
 
-  // One chip of the devices row (calib.md 1.6). d: { kind: L | R | T, hub, tail, state: ok | wait | fault | none,
-  // move: 0 | 1 | 2 }. role: "pair" (in the pair in use), "dim" (a pair is in use and this is not in it), or "".
-  function chip(d, role, first) {
-    const w = d.kind === "T" ? 160 : 128, cx = w / 2, cy = 10 + 24;
+  // One chip of the devices row (calib.md 1.6), 96 x 100. d: { kind: L | R | T, id, state: ok | wait | fault | none,
+  // move: 0 | 1 }. role: "pair" (framed), "dim" (some chips are framed and this is not), or "". The pictogram is the
+  // 60 x 48 grid at 1.25 (75 x 60), its centre at (48, 36); a moving device rocks it (calib.js rockAngle; t: the time
+  // of the redraw, none for a still picture). The state mark, 24, sits under it at (36, 70).
+  const PK = 1.25, PCX = 48, PCY = 36;
+  function chip(d, role, first, t) {
     const look = d.state === "none" ? "off" : role === "dim" ? "grey" : "on";
-    const placed = (d.kind === "T" ? K.trackerShape : K.wandShape)(look, cx - 30, 10);
-    const arcs = K.shake(cx, cy, d.move, role === "dim" ? "var(--ink-2)" : "var(--ink)");
+    const shape = d.kind === "T" ? K.trackerShape(look, 0, 0) : K.controllerShape(d.kind, look, 0, 0);
+    const a = d.move ? K.rockAngle(t) : 0;
+    const placed = `<g transform="translate(${PCX} ${PCY})${a ? ` rotate(${a})` : ""} scale(${PK}) translate(-30 -24)">${shape}</g>`;
     const markKind = d.state === "none" ? "none" : d.state;
     const markColor = d.state === "none" ? "var(--idle)" : `var(--${d.state})`;
-    const tailPx = d.kind === "T" ? K.tailSize(d, (f, t) => M.measure(`${f} ${fam}`, t)) : 24;
-    const name = d.kind === "T" ? (d.hub ? `<span class="nm">${d.hub}</span>` : "") +
-        `<span class="tl" style="font-size:${tailPx}px">…${esc(d.tail)}</span>`
-      : `<span class="nm">${C.hand[d.kind]}</span>`;
     return `<div class="chip ${d.kind === "T" ? "t" : "c"}${first ? " t1" : ""}${role ? " " + role : ""}">` +
-      `<svg width="${w}" height="100" viewBox="0 0 ${w} 100" aria-hidden="true">${placed}${arcs}</svg>` +
-      `<div class="lbl">${I.state(markKind, 20, markColor)}<span class="nmt">${name}</span></div></div>`;
+      `<svg width="96" height="100" viewBox="0 0 96 100" aria-hidden="true">${placed}</svg>` +
+      `${I.state(markKind, 24, markColor)}</div>`;
   }
+  // framed: which devices get the frame (a function of the device), or null when none does; then no chip is dimmed.
   // devices not known yet (calib.md 3.2): the row's place is kept empty.
-  function strip(devices, pair) {
+  function strip(devices, framed, t) {
     if (!Array.isArray(devices)) return `<div class="strip"></div>`;
     let firstT = true;
     return `<div class="strip">${devices.map((d) => {
-      const inPair = pair && (d.kind === "T" ? d.hub === pair.t : d.kind === pair.c);
-      const role = pair ? (inPair ? "pair" : "dim") : "";
+      const role = framed ? (framed(d) ? "pair" : "dim") : "";
       const first = d.kind === "T" && firstT;
       if (d.kind === "T") firstT = false;
-      return chip(d, role, first);
+      return chip(d, role, first, t);
     }).join("")}</div>`;
   }
+  // The pair in use (calib.md 3.1 pair: the controller's hand and the tracker) as a test on a device.
+  const inPair = (pair) => (pair ? (d) => (d.kind === "T" ? d.id === pair.t : d.kind === pair.c) : null);
 
   // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..99), left
   // (whole seconds), counting, countedMs, hint and pair; the save after the fit is its own status (Saving). Every
@@ -204,26 +199,26 @@
     if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold[start], mid: "steps", start, btn: startBtn };
     if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
     if (S === "Completed") {
-      // Ready only when every connected tracker is tracking (calib.md 1.8, K.afterSave). The names must keep the line on
-      // one line; if they do not, "待機中のトラッカー" or "異常のトラッカー".
+      // Ready only when every connected tracker is tracking (calib.md 1.8, K.afterSave). The line names no tracker:
+      // it points at the framed chips (the waiting trackers, or else the faulty ones).
       const D = C.completed, r = K.afterSave(v.devices), again = [C.again, false];
       if (r.kind === "ready") return { mark: "ok", h: D.ready, a: D.readyAction, btn: again };
       if (r.kind === "unknown") return { mark: "wait", h: D.headline, a: D.readyAction, btn: again };
-      const [say, all] = r.kind === "wait" ? [D.waitAction, D.waitAll] : [D.faultAction, D.faultAll];
-      let a = say(K.waitNames(r.names));
-      if (M.wrap(a, `400 30px ${fam}`, TW).length > 1) a = say(all);
-      return { mark: "wait", h: D.headline, a, btn: again };
+      return { mark: "wait", h: D.headline, a: r.kind === "wait" ? D.waitAction : D.faultAction,
+        framed: (d) => r.framed.includes(d), btn: again };
     }
     if (S === "Collecting") return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.hint || "move"],
-      mid: v.interim ? "guide" : v.counting ? "counting" : "paused", prog: v, pair: v.pair, btn: [C.stop, false] };
+      mid: v.interim ? "guide" : v.counting ? "counting" : "paused", prog: v, framed: inPair(v.pair), btn: [C.stop, false] };
     // Saving: 100%, no eight, no seconds and no button (the save cannot be stopped).
-    if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null }, pair: v.pair, btn: null };
+    if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null },
+      framed: inPair(v.pair), btn: null };
     if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
     const retry = v.reason !== "SpaceUnavailable";
     return { mark: "fault", h: C.failed, a: C.reason[v.reason], mid: retry ? "steps" : null, start, btn: [C.start, start === "laser"] };
   }
 
-  function dash(v) {
+  // t: the time of the redraw in seconds (it sets the rocking of moving devices); none for a still picture.
+  function dash(v, t) {
     const c = content(v);
     let mid = "";
     if (c.mid === "steps") mid = `<div class="mid">${steps(c.start)}</div>`;
@@ -236,41 +231,42 @@
     }
     return `<div class="dash"><div class="top"><span class="mk">${I.state(c.mark, 44, `var(--${c.mark})`)}</span><div>` +
       `<p class="h">${wrapH(c.h, `700 44px ${fam}`, TW)}</p><p class="a">${wrapH(c.a, `400 30px ${fam}`, TW)}</p></div></div>` +
-      strip(v.devices, c.pair) + mid +
+      strip(v.devices, c.framed, t) + mid +
       (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") + `</div>`;
   }
 
-  // Devices for the still scenes: both controllers and three trackers, all tracking, none moving; with() changes some.
+  // Devices for the still scenes: both controllers and three trackers, all tracking, none moving; withDev() changes
+  // some (keyed by L, R or the tracker's id).
   const base = K.DEVICES.map((d) => ({ ...d, state: "ok", move: 0 }));
-  const withDev = (ch) => base.map((d) => ({ ...d, ...(ch[d.kind === "T" ? d.hub : d.kind] || {}) }));
+  const withDev = (ch) => base.map((d) => ({ ...d, ...(ch[d.kind === "T" ? d.id : d.kind] || {}) }));
   const five = [
-    { kind: "L", state: "ok", move: 0 }, { kind: "R", state: "ok", move: 2 },
-    { kind: "T", hub: 1, tail: "0001", state: "ok", move: 0 }, { kind: "T", hub: 2, tail: "0002", state: "ok", move: 0 },
-    { kind: "T", hub: 3, tail: "0003", state: "wait", move: 0 }, { kind: "T", hub: 4, tail: "0004", state: "ok", move: 1 },
-    { kind: "T", tail: "0005", state: "none", move: 0 },
+    { kind: "L", state: "ok", move: 0 }, { kind: "R", state: "ok", move: 1 },
+    { kind: "T", id: 1, state: "ok", move: 0 }, { kind: "T", id: 2, state: "ok", move: 0 },
+    { kind: "T", id: 3, state: "wait", move: 0 }, { kind: "T", id: 4, state: "ok", move: 1 },
+    { kind: "T", id: 5, state: "none", move: 0 },
   ];
   const pair = { c: "R", t: 2 };
   const scenes = {
     needed: { status: "Needed", start: "ByButton", hover: true, devices: base },
     // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4). Left controller off.
     laser: { status: "Needed", start: "LaserOnly", devices: withDev({ L: { state: "none" } }) },
-    // Five trackers: tracker 3 not tracking, tracker 5 not connected (no number), the right controller and tracker 4 moving.
+    // Five trackers: the third not tracking, the fifth not connected, the right controller and the fourth tracker moving.
     five: { status: "Needed", start: "ByButton", devices: five },
     // Before start and devices are known (calib.md 3.2): LaserOnly, and the row's place left empty.
     bare: { status: "Needed" },
     start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null, devices: base },
     count: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair,
-             devices: withDev({ R: { move: 2 }, 2: { move: 2 } }) },
+             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     same: { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "SameAxis", pair,
-            devices: withDev({ R: { move: 2 }, 2: { move: 2 } }) },
-    // Only the controller moves: the tracker's chip shows no arcs (calib.md 1.6).
+            devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    // Only the controller moves: the tracker's pictogram stands still (calib.md 1.6).
     apart: { status: "Collecting", progress: 62, left: 9, counting: false, countedMs: 6700, hint: "Apart", pair,
-             devices: withDev({ R: { move: 2 } }) },
+             devices: withDev({ R: { move: 1 } }) },
     // 99% until the fit succeeds; the motion still counts, so the dot keeps going (calib.md 3.1).
     full: { status: "Collecting", progress: 99, left: 7, counting: true, countedMs: 10700, hint: null, pair,
-            devices: withDev({ R: { move: 2 }, 2: { move: 2 } }) },
+            devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     // The interim drawing (calib.md 3.2): RotationProgress OneAxis as 40%, the dot as the guide, no pair.
-    interim: { status: "Collecting", progress: 40, left: 14, interim: true, hint: null, devices: withDev({ R: { move: 2 }, 2: { move: 2 } }) },
+    interim: { status: "Collecting", progress: 40, left: 14, interim: true, hint: null, devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     saving: { status: "Saving", pair, devices: base },
     done: { status: "Completed", devices: withDev({ 3: { state: "wait" } }) },
     ready: { status: "Completed", devices: base },
@@ -290,15 +286,15 @@
   // so the flow handed over Failed(TimedOut).
   const at = (t) => K.viewAt(t);
   const flow = [
-    [at(0.5), "ダッシュボードでOpenUTを開く", "つながっているコントローラーとトラッカーが並ぶ。トラッカー3は待機中"],
-    [at(2.4), "右コントローラーを振る", "振った機器の絵の両側に、揺れの線が出る"],
-    [at(4.5), "重ねて持ち、トラッカー2のボタンを押す", "0%、残り20秒。点は輪になって止まっている（まだ数えていない）"],
-    [at(7.0), "八の字を描く", "使っている組（右とトラッカー2）が青い枠になる。点が進み、%と棒が増える"],
+    [at(0.5), "ダッシュボードでOpenUTを開く", "つながっているコントローラーとトラッカーが並ぶ。3つめのトラッカーは待機中"],
+    [at(2.4), "右コントローラーを振る", "振った機器の絵が揺れる"],
+    [at(4.5), "重ねて持ち、2つめのトラッカーのボタンを押す", "0%、残り20秒。点は輪になって止まっている（まだ数えていない）"],
+    [at(7.0), "八の字を描く", "使っている組（右と2つめのトラッカー）が青い枠になる。点が進み、%と棒が増える"],
     [at(10.8), "同じ向きにだけ回す（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
     [at(17.7), "別の向きにも回す", "点がまた進み、1行は元に戻る。%は計算が成り立つまで99で止まる"],
     [at(18.4), "計算が成り立つ", "100%、保存中。八の字、残りの秒数、ボタンが消える"],
-    [at(19.5), "保存が終わる", "トラッキングしていないトラッカー3を、することの1行で示す"],
-    [at(23.5), "トラッカー3のトラッキングが始まる", "全部のトラッカーが緑になり、「準備ができました」に替わる"],
+    [at(19.5), "保存が終わる", "トラッキングしていない3つめのトラッカーを枠で囲み、することの1行で示す"],
+    [at(23.5), "3つめのトラッカーのトラッキングが始まる", "枠が消え、全部のトラッカーが緑になり、「準備ができました」に替わる"],
     [scenes.timeout, "失敗の例: 20秒の期限までに計算が成り立たない", "時間切れで失敗する。手順に戻り、トラッカーのボタンで始め直せる"],
   ];
 
@@ -362,7 +358,7 @@
     shot.className = "sheet";
     shot.style.gridTemplateColumns = "auto";
     shot.style.gap = "14px";
-    shot.innerHTML = `<div class="cell">${dash(at(t))}${lane(t)}</div>`;
+    shot.innerHTML = `<div class="cell">${dash(at(t), t)}${lane(t)}</div>`;
   } else if (key) {
     shot.style.gridTemplateColumns = "auto";
     shot.innerHTML = dash(scenes[key]);

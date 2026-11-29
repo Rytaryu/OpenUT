@@ -1,7 +1,8 @@
 // Usage: node docs/design/ui/mock/calib-check.js   (prints the tables in calib.md 5 and 6). Needs Playwright.
 // The calibration page on the SteamVR dashboard: contrast ratios (WCAG 2; text 4.5, marks and outlines 3), in the font
-// of the mockups whether its words fit (calib.md 1.2, 1.6, 1.7), and what the page says for views that lack values or
-// carry faulty trackers (calib.md 1.8, 3.2). Ends with "all OK", "all fit" and "all pass".
+// of the mockups whether its words fit (calib.md 1.2, 1.7), whether the devices row fits and a rocking pictogram stays
+// in its chip (calib.md 1.6), and what the page says and frames for views that lack values or carry waiting or faulty
+// trackers (calib.md 1.8, 3.2). Ends with "all OK", "all fit" and "all pass".
 const { chromium } = require("playwright");
 const path = require("path");
 
@@ -30,21 +31,20 @@ add("進み具合の棒（青）/ 棒の地", "図形", t.wait, t.line, 3);
 add("塗ったボタンの文字 / ボタン", "文字", t.onInk, t.ink, 4.5);
 add("枠線のボタンの枠 / 背景", "図形", t.idle, t.bg, 3);
 add("枠線のボタンの文字 / 背景", "文字", t.ink, t.bg, 4.5);
-// The devices row (calib.md 1.6).
-add("機器の列: 番号・左右 / カード", "文字", t.ink, t.panel, 4.5);
-add("機器の列: 末尾 / カード", "文字", t.ink2, t.panel, 4.5);
-add("機器の列: 絵と揺れの線 / カード", "図形", t.ink, t.panel, 3);
+// The devices row (calib.md 1.6). No words: pictograms and marks only.
+add("機器の列: 絵 / カード", "図形", t.ink, t.panel, 3);
+add("機器の列: 絵の中の線と点 / 絵", "図形", t.panel, t.ink, 3);
 add("機器の列: 状態の印（正常）/ カード", "図形", t.ok, t.panel, 3);
 add("機器の列: 状態の印（待機中）/ カード", "図形", t.wait, t.panel, 3);
 add("機器の列: 状態の印（異常）/ カード", "図形", t.fault, t.panel, 3);
 add("機器の列: つながっていない印と絵の縁 / カード", "図形", t.idle, t.panel, 3);
-add("機器の列: 組のカードの番号・左右 / 組のカード", "文字", t.ink, t.panel2, 4.5);
-add("機器の列: 組のカードの末尾 / 組のカード", "文字", t.ink2, t.panel2, 4.5);
-add("機器の列: 組のカードの青い枠 / 組のカード", "図形", t.wait, t.panel2, 3);
-add("機器の列: 組のカードの青い枠 / 背景", "図形", t.wait, t.bg, 3);
-add("機器の列: 組のカードの状態の印（正常）/ 組のカード", "図形", t.ok, t.panel2, 3);
-add("機器の列: 組でないカードの番号・左右と揺れの線 / カード", "文字", t.ink2, t.panel, 4.5);
-add("機器の列: 組でないカードの絵 / カード", "図形", t.muted, t.panel, 3);
+add("機器の列: 枠のカードの絵 / 枠のカード", "図形", t.ink, t.panel2, 3);
+add("機器の列: 枠のカードの青い枠 / 枠のカード", "図形", t.wait, t.panel2, 3);
+add("機器の列: 枠のカードの青い枠 / 背景", "図形", t.wait, t.bg, 3);
+add("機器の列: 枠のカードの状態の印（正常）/ 枠のカード", "図形", t.ok, t.panel2, 3);
+add("機器の列: 枠のカードの状態の印（待機中）/ 枠のカード", "図形", t.wait, t.panel2, 3);
+add("機器の列: 枠のないカードの絵（灰色）/ カード", "図形", t.muted, t.panel, 3);
+add("機器の列: 灰色の絵の中の線と点 / 絵", "図形", t.panel, t.muted, 3);
 // The steps before the start (calib.md 1.7).
 add("手順の文字 / 枠", "文字", t.ink, t.panel, 4.5);
 add("手順の絵 / 枠", "図形", t.ink, t.panel, 3);
@@ -66,25 +66,17 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
     const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
     const { wrap, measure } = window.OpenUTWrap, K = window.OpenUTCalib, C = K.words;
     const m = (w, px, s) => Math.ceil(measure(`${w} ${px}px ${fam}`, s.replace(/\|/g, "")));
-    const fit = [], words = [], tails = [];
+    const fit = [], words = [], rock = [];
     // Words 1088 wide (1280 - 64 - 44 - 20 - 64); the headline and the line must end 24 above the devices row (190).
     const TW = 1280 - 64 - 64 - 44 - 20;
-    const T = (hub, tail) => ({ hub, tail });
     const done = C.completed;
     const pages = [
       ["Needed（トラッカーのボタンで始める）", C.needed, C.hold.press], ["Needed（ボタンを読めない）", C.needed, C.hold.laser],
       ["NeedsRecalibration", C.recal, C.hold.press],
       ["Calibrated", C.calibrated.headline, C.calibrated.action],
       ["Completed（準備ができた）", done.ready, done.readyAction],
-      ["Completed（1台が待機中）", done.headline, done.waitAction(K.waitNames([T(3, "0003")]))],
-      ["Completed（3台が待機中）", done.headline, done.waitAction(K.waitNames([T(2, "0002"), T(3, "0003"), T(5, "0005")]))],
-      ["Completed（5台が待機中）", done.headline, done.waitAction(K.waitNames([1, 2, 3, 4, 5].map((n) => T(n, `000${n}`))))],
-      ["Completed（番号のない1台が待機中）", done.headline, done.waitAction(K.waitNames([T(null, "0003")]))],
-      ["Completed（入らないときの形）", done.headline, done.waitAction(done.waitAll)],
-      ["Completed（1台が異常）", done.headline, done.faultAction(K.waitNames([T(3, "0003")]))],
-      ["Completed（3台が異常）", done.headline, done.faultAction(K.waitNames([T(2, "0002"), T(3, "0003"), T(5, "0005")]))],
-      ["Completed（番号のない1台が異常）", done.headline, done.faultAction(K.waitNames([T(null, "0003")]))],
-      ["Completed（異常で入らないときの形）", done.headline, done.faultAction(done.faultAll)],
+      ["Completed（待機中のトラッカーがある）", done.headline, done.waitAction],
+      ["Completed（異常のトラッカーがある）", done.headline, done.faultAction],
       ["Completed（機器が分からない）", done.headline, done.readyAction],
       ["Collecting（動かしている）", C.collecting.headline, C.collecting.move],
       ["Collecting（同じ向きだけ）", C.collecting.headline, C.collecting.SameAxis],
@@ -97,21 +89,33 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
       const hl = wrap(h, `700 44px ${fam}`, TW), al = wrap(a, `400 30px ${fam}`, TW);
       words.push({ k, h: hl.length, a: al.length, bottom: 56 + 56 * hl.length + 12 + 42 * al.length });
     }
-    // Two-digit numbers break the line, so the page falls back to "待機中のトラッカー" (calib.md 1.8); shown, not judged.
-    const two = done.waitAction(K.waitNames([11, 12, 13, 14, 15].map((n) => T(n, `00${n}`))));
-    const twoLines = wrap(two, `400 30px ${fam}`, TW).length;
     // The row over the bar (1.2): the widest % and the widest seconds, with at least 24 between them, in 440.
     fit.push(["% と残りの秒数の行（100% ＋ 24 ＋ 残り20秒）", m(700, 56, C.pct(100)) + 24 + m(400, 30, C.left(20)), 440]);
     for (const b of [C.start, C.again, C.stop]) fit.push([`ボタン「${b}」（40 ＋ 32 Bold ＋ 40）`, 40 + m(700, 32, b) + 40, 1280 - 128]);
-    // The devices row (1.6): two controller chips, five tracker chips, 12 between, 36 between the groups, in 1152.
-    fit.push(["機器の列（128 × 2 ＋ 160 × 5 ＋ 12 × 5 ＋ 36）", 128 * 2 + 160 * 5 + 12 * 5 + 36, 1152]);
-    for (const h of Object.values(C.hand)) fit.push([`コントローラーのカード「${h}」（印 20 ＋ 6 ＋ 28 Bold）`, 20 + 6 + m(700, 28, h), 128 - 16]);
-    // Tracker chips: the size the tail gets (24 down to 16), for one- and two-digit numbers and narrow and wide tails.
-    for (const [hub, tail] of [[1, "0001"], [9, "A7K3"], [99, "0001"], [1, "WWWW"], [99, "WWWW"], [1, "00001"], [9, "WWWWW"], [null, "WWWWWW"]]) {
-      const d = { hub, tail }, px = K.tailSize(d, (f, s) => measure(`${f} ${fam}`, s));
-      const need = 20 + 6 + (hub ? m(700, 28, String(hub)) + 6 : 0) + m(400, px, "…" + tail);
-      tails.push([hub ? String(hub) : "（なし）", tail, px, need, K.CHIP_IN]);
+    // The devices row (1.6): two controller chips and n tracker chips of 96, 12 between, 36 between the groups, in
+    // 1152: five trackers (a dongle's most), and eight (the most that fit).
+    for (const n of [5, 8]) fit.push([`機器の列。トラッカー ${n} 台（96 × ${n + 2} ＋ 12 × ${n} ＋ 36）`, 96 * (n + 2) + 12 * n + 36, 1152]);
+    // A rocking pictogram (1.6) at its widest pose (+-12) must stay inside its 96 x 100 chip and end above the state
+    // mark (top 70). Measured on the drawn shapes (the bounds of each part, turned, plus half its stroke), for every
+    // look. The chip is drawn by dashboard.html's own dash(), outside the page's zoom.
+    const host = document.createElement("div");
+    host.style.cssText = "position:absolute;left:0;top:0";
+    document.body.appendChild(host);
+    const kinds = [["左コントローラー", "L"], ["右コントローラー", "R"], ["トラッカー", "T"]];
+    for (const [label, kind] of kinds) for (const state of ["ok", "none"]) for (const t of [0, 0.2]) {
+      host.innerHTML = window.OpenUTDash.dash({ status: "Calibrated", devices: [{ kind, id: 1, state, move: 1 }] }, t);
+      const dashEl = host.querySelector(".dash");
+      dashEl.style.zoom = "1";
+      const svg = dashEl.querySelector(".chip svg"), box = svg.getBoundingClientRect();
+      let l = Infinity, r = -Infinity, tp = Infinity, b = -Infinity;
+      for (const el of svg.querySelectorAll("rect, circle, path")) {
+        const q = el.getBoundingClientRect(), sw = (parseFloat(el.getAttribute("stroke-width")) || 0) * 1.25 / 2;
+        l = Math.min(l, q.left - sw); r = Math.max(r, q.right + sw); tp = Math.min(tp, q.top - sw); b = Math.max(b, q.bottom + sw);
+      }
+      rock.push([label, state === "ok" ? "つながっている" : "つながっていない", t ? `−${K.ROCK}°` : `＋${K.ROCK}°`,
+        Math.round(l - box.left), Math.round(r - box.left), Math.round(tp - box.top), Math.round(b - box.top)]);
     }
+    host.remove();
     // The steps (1.7): each words in its 384 column, 12 clear on each side.
     for (const s of Object.values(C.steps)) fit.push([`手順「${s}」（28）`, m(400, 28, s), 384 - 24]);
     // What the page says for made-up views (calib.md 1.8, 3.2): [case, view, what to check, expected]. Each view is
@@ -119,11 +123,14 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
     const { content, dash } = window.OpenUTDash;
     const flat = (s) => (s || "").replace(/\|/g, "");
     const dv = (L, R, ...ts) => [{ kind: "L", state: L, move: 0 }, { kind: "R", state: R, move: 0 },
-      ...ts.map((st, i) => ({ kind: "T", hub: st === "none" ? null : i + 1, tail: `000${i + 1}`, state: st, move: 0 }))];
+      ...ts.map((st, i) => ({ kind: "T", id: i + 1, state: st, move: 0 }))];
     const cases = [
       ["Completed: 正常 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "ok", "fault") }, "h", flat(done.headline)],
-      ["Completed: 正常 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "ok", "fault") }, "a", flat(done.faultAction("トラッカー2"))],
-      ["Completed: 待機中 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "wait", "fault") }, "a", flat(done.waitAction("トラッカー1"))],
+      ["Completed: 正常 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "ok", "fault") }, "a", flat(done.faultAction)],
+      ["Completed: 正常 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "ok", "fault") }, "framed", "2つめのトラッカー"],
+      ["Completed: 待機中 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "wait", "fault") }, "a", flat(done.waitAction)],
+      ["Completed: 待機中 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "wait", "fault") }, "framed", "1つめのトラッカー"],
+      ["Completed: 正常 1・待機中 2", { status: "Completed", devices: dv("ok", "ok", "ok", "wait", "wait") }, "framed", "2つめのトラッカー、3つめのトラッカー"],
       ["Completed: 機器の列が空", { status: "Completed", devices: [] }, "h", flat(done.headline)],
       ["Completed: 機器の列がない", { status: "Completed" }, "h", flat(done.headline)],
       ["Completed: トラッカーが全部未接続", { status: "Completed", devices: dv("ok", "ok", "none", "none") }, "h", flat(done.headline)],
@@ -134,7 +141,14 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
       ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.hold.press)],
       ["Failed(TimedOut): start がない", { status: "Failed", reason: "TimedOut" }, "step", C.steps.laser],
       ["Collecting: devices も pair もない", { status: "Collecting", progress: 40, left: 14, interim: true }, "chips", "0"],
+      ["Collecting: pair が右と2つめのトラッカー", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500,
+        pair: { c: "R", t: 2 }, devices: dv("ok", "ok", "ok", "ok", "ok") }, "framed", "右コントローラー、2つめのトラッカー"],
+      ["Completed: 全部が正常", { status: "Completed", devices: dv("ok", "ok", "ok", "ok") }, "framed", "なし"],
     ];
+    const chipName = (el, i, all) => {
+      if (el.classList.contains("c")) return i === 0 ? "左コントローラー" : "右コントローラー";
+      return `${all.filter((c) => c.classList.contains("t")).indexOf(el) + 1}つめのトラッカー`;
+    };
     const judged = cases.map(([k, v, what, want]) => {
       let got;
       try {
@@ -142,30 +156,35 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
         box.innerHTML = dash(v);
         got = what === "h" ? flat(c.h) : what === "a" ? flat(c.a) : what === "btn" ? (c.btn && c.btn[1] ? "fill" : "outline")
           : what === "chips" ? String(box.querySelectorAll(".chip").length)
+          : what === "framed" ? (() => {
+            const all = [...box.querySelectorAll(".chip")];
+            const on = all.map((el, i) => (el.classList.contains("pair") ? chipName(el, i, all) : null)).filter(Boolean);
+            return on.length ? on.join("、") : "なし";
+          })()
           : [...box.querySelectorAll(".step p")].map((p) => p.textContent)[1];
       } catch (e) { got = "例外: " + e.message; }
       return [k, what, want, got];
     });
-    return { words, fit, tails, two, twoLines, judged };
+    return { words, fit, rock, judged };
   });
   await browser.close();
   console.log("\n| 確かめたこと | 要る幅 | ある幅 | 結果 |");
   console.log("|---|---|---|---|");
   for (const [w, need, have] of out.fit) console.log(`| ${w} | ${need} | ${have} | ${need <= have ? "OK" : "NG"} |`);
-  console.log("\n| トラッカーのカードの番号 | 末尾 | 末尾の字の大きさ | 要る幅 | ある幅 | 結果 |");
-  console.log("|---|---|---|---|---|---|");
-  for (const [hub, tail, px, need, have] of out.tails) console.log(`| ${hub} | ${tail} | ${px} | ${need} | ${have} | ${need <= have ? "OK" : "NG"} |`);
+  // Inside the chip (0..96 across, from 0 down) and above the state mark (70).
+  const rockOK = ([, , , l, r, tp, b]) => l >= 0 && r <= 96 && tp >= 0 && b <= 70;
+  console.log("\n| 揺れる絵 | つながり | 角度 | 左 | 右 | 上 | 下（70 まで） | 結果 |");
+  console.log("|---|---|---|---|---|---|---|---|");
+  for (const row of out.rock) console.log(`| ${row.join(" | ")} | ${rockOK(row) ? "OK" : "NG"} |`);
   console.log("\n| 状態 | 見出しの行数 | することの行数 | 文字の下の端（166 まで） |");
   console.log("|---|---|---|---|");
   for (const d of out.words) console.log(`| ${d.k} | ${d.h} | ${d.a} | ${d.bottom} |`);
-  console.log(`\n2 桁の番号の 5 台（${out.twoLines} 行になるので「待機中のトラッカー」にする）: ${out.two.replace(/\|/g, "")}`);
-  const what = { h: "見出し", a: "すること", btn: "ボタン", chips: "機器の列のカードの数", step: "手順の 2 つめ" };
+  const what = { h: "見出し", a: "すること", btn: "ボタン", chips: "機器の列のカードの数", step: "手順の 2 つめ", framed: "枠のカード" };
   console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
   console.log("|---|---|---|---|---|");
   for (const [k, w, want, got] of out.judged) console.log(`| ${k} | ${what[w]} | ${want} | ${got} | ${want === got ? "OK" : "NG"} |`);
-  // The two widest tails at 16 with a number (two digits and four wide letters; one digit and five wide letters) must fit.
   const bad = out.fit.filter(([, need, have]) => need > have).map(([w]) => w)
-    .concat(out.tails.filter(([, , , need, have]) => need > have).map(([h, tl]) => `カード ${h} ${tl}`))
+    .concat(out.rock.filter((row) => !rockOK(row)).map(([k, s, a]) => `揺れる絵 ${k} ${s} ${a}`))
     .concat(out.words.filter((d) => d.bottom > 190 - 24).map((d) => d.k));
   console.error(bad.length ? "NG: " + bad.join(", ") : "all fit");
   const failed = out.judged.filter(([, , want, got]) => want !== got).map(([k, w]) => `${k}（${what[w]}）`);
