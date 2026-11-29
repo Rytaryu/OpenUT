@@ -23,6 +23,7 @@ VIVE Hub を使ったまま横で動かし、VIVE Hub のトラッカー用サ�
 - トラッカー内のログの収集（L-3）は、この文書の範囲に入れない。オーナーの PC のつなぎのスクリプトを確かめてから、別に依頼が出る（STATUS の「次の一手」の 6）。
 - 画面と通知の**見た目**は UI/UX デザイン担当の範囲（`docs/design/ui/`）。この文書は、何をいつ見せるか（利用者に見せる状態、通知の出し先、トラッカーの項目、読めないときの扱い）、案内の文言の意味、操作の流れまでを決める（7 章）。配置、印、色、書体、言い回しは決めない。
 - 自分たちで測っていない数値は、そう書く。しきい値はすべて仮の値で、決め方を書く（6.1）。
+- **#123 の追補**（2026-11-29。PRD の W-15）: メインウィンドウにトラッカーマップとキャリブレーションの状態を出すために、4.4 の `[ServiceStatusToVHServer]` の行から `scan status` と `cali status` を読み（3.4 の `DongleReport` に足した）、7.4 の写しに `map` と `calibration` を足した。値の読み方と根拠は `k6-setup.md` の 8 章。規則（6 章）と状態の遷移（5 章）は変えない。実装は実装計画の K6-6。
 
 ## 1. 要件との対応
 
@@ -187,7 +188,8 @@ pub enum Event {
     ServerStopped,                                            // the server began to shut down
     DongleAdded,                                              // the dongle was found (plugged in, or at server start)
     DongleRemoved,                                            // every tracker connected through the dongle is gone
-    DongleReport { connected: bool },                         // a report of the dongle, not a change (5.5)
+    DongleReport { connected: bool,                           // a report of the dongle, not a change (5.5)
+                   scan: Option<i64>, cali: Option<i64> },    // "scan status", "cali status" (W-15, #123). None: not written
     TrackerAdded { tracker: TrackerKey, usb: bool },
     TrackerRemoved { tracker: TrackerKey, usb: bool },        // usb: connected by cable, not by the dongle
     SerialKnown { tracker: TrackerKey, serial: Serial,
@@ -485,7 +487,7 @@ impl Engine {
 | WifiNotYet | 同上（`WARN`） | `Wifi info is not yet available.`（**番号なし**） | — | `WifiRequestUnanswered { tracker: None }` |
 | ClientLink | 同上 | `Client tracker (index: N) is connected to host: V` | N、V（0 か 1。ほかは読めなかった行） | `ClientLink`（V が 1 なら `connected`） |
 | DeviceStatus | `OETServer::DeviceStatusToVHServer` | `display index: ` で始まり、`key: value` を `, ` で並べたもの（下の注） | `device index`、`connected`、`map status`、`map state`、`is host`、`bIsConnectedOnUSB`（任意）、`percentage`（任意）、`charging`（任意） | `Status` |
-| ServiceStatus | `OETServer::ServiceStatusToVHServer` | `[ServiceStatusToVHServer] ` で始まり、`key: value` を `, ` で並べたもの | `dongle connected`（0 か 1。ほか・ないなら読めなかった行） | `DongleReport`（1 なら `connected`） |
+| ServiceStatus | `OETServer::ServiceStatusToVHServer` | `[ServiceStatusToVHServer] ` で始まり、`key: value` を `, ` で並べたもの | `dongle connected`（0 か 1。ほか・ないなら読めなかった行）、`scan status`・`cali status`（任意。#123） | `DongleReport`（1 なら `connected`） |
 | Pose | `Tracker::CopyFromDriverThreadProc` | `(SteamVR: S)(N)[K]Pose status is changed: Pose data - status: V,` | N、V | `Pose`（2 → `Ok`、3 → `Lost`、4 → `RecentlyLost`、ほか → `Other(V)`） |
 | OetLost | `OETServer::OnTrackerErrorNotification` | `OET LOST TRACKING! index: N` | N（**外れた台ではなく、そのときのホストの番号**。下の注） | `Oet(LostTracking)`（状態を変えない。5.1） |
 | OetReloc | 同上 | `OET reloc back. index: N` | N（同じく、ホストの番号） | `Oet(RelocBack)`（状態を変えない。5.1） |
@@ -522,7 +524,7 @@ impl Engine {
   - `fw version` の括弧の中が、1〜32 文字の、数字・英字・`.`・`-`・`_` だけなら `firmware` にする。空、長すぎる、ほかの文字を含む、キーがないなら `None`。
   - どちらが `None` でも `SerialKnown` は出し、読めなかった行にしない（3.4）。
   - シリアル番号 S は、1〜32 文字の、ASCII の英数字と `-` だけのときに受け付ける。ほかの文字（空白、制御文字、ASCII の外）を含むときは、読めなかった行（`unparsed`）にする（画面と集計に、おかしな文字を出さないため。見本の置き換えの形 `00XX000000001` は受け付ける）。空なら、これまでどおり出来事にしない。
-- **`[ServiceStatusToVHServer]` の行**（W-11。#27 で足した。メモの 3.1: 状態の行と同じ時刻に続くことが多い）: `dongle connected: 1` ならドングルがつながっている、`0` ならつながっていない、という報告として `DongleReport` にする（5.5）。意味は、キーの名前と、出ていた値（見本の 2 章で 1）からの推定（U-20）。ほかのキー（`tracker connection type`、`device counts`、`camera fps` など）は使わない。
+- **`[ServiceStatusToVHServer]` の行**（W-11。#27 で足した。メモの 3.1: 状態の行と同じ時刻に続くことが多い）: `dongle connected: 1` ならドングルがつながっている、`0` ならつながっていない、という報告として `DongleReport` にする（5.5）。意味は、キーの名前と、出ていた値（見本の 2 章で 1）からの推定（U-20）。`scan status` と `cali status`（W-15。#123 で足した）は、整数として読めれば `Some(v)`、キーがない・読めなければ `None` にする（どちらも、なくても読めなかった行にしない。表示だけに使うため）。値の意味の読み（`scan status` の 1・0・-1 が、トラッカーマップの「準備完了」「セットアップが必要です」「分からない」、`cali status` の 1・0・-1 が「校正完了」「キャリブレーションが必要です」「トラッカーマップが必要です」）は推定（`k6-setup.md` の 8.1。6 日分のログの組の数と、録画の説明の背景のパネルの文言からの読み）。ほかのキー（`tracker connection type`、`device counts`、`camera fps` など）は使わない。
 - **`OET LOST TRACKING! index: N` と `OET reloc back. index: N` の N**（#83。`findings-2026-11-29.md` の仮説を、設計担当が 6 日分のログで確かめた。2026-11-29。PR #113 のレビュー〔1 回目〕の指摘で、観測と読み方を分けて書き直した）:
   - **調べた範囲**: `tests/replay/hub-2026-11-23-28/` のサーバーのファイル 6 つ（11/23〜28。オーナーの PC 1 台、ファームウェア 1.0.999.178）だけ。ほかの版と PC では確かめていない（14 章）。
   - **観測 1（N はホストの番号）**: `OET LOST TRACKING!` の 68 行と `OET reloc back.` の 60 行のすべてで、その行の時点で、番号 N の台の最後の状態の行（`DeviceStatusToVHServer`）が `is host: 1` だった。同じ時点で `is host: 1` だったほかの台は、どの行にもない。LOST の 68 行のうち 67 行では、同じミリ秒、同じスレッドに、番号 N の状態の行が出ている。
@@ -1147,7 +1149,11 @@ pub struct DisplayModel {
     pub devices: Vec<DeviceRow>,     // in the order of the list (below)
     pub greyed: bool,                // the values cannot be confirmed now: none is shown as current
     pub pick_folder: bool,           // show "フォルダーを選ぶ" (F4): only when health is NotFound
+    pub map: MapView,                // W-15 (#123): the tracker map, as VIVE Hub shows it
+    pub calibration: CalibrationView,// W-15 (#123): the space calibration
 }
+pub enum MapView { Ready, Needed, Creating, Unknown }          // 準備完了, セットアップが必要です, セットアップ中, (not shown)
+pub enum CalibrationView { Done, Needed, NeedsMap, Unknown }   // 校正完了, キャリブレーションが必要です, トラッカーマップが必要です
 pub struct DeviceRow {
     pub label: TrackerLabel, pub serial: Option<Serial>, pub connection: Connection,
     pub battery: Option<Battery>, pub state: Option<UserState>, pub firmware: Option<String>,
@@ -1155,6 +1161,7 @@ pub struct DeviceRow {
 }
 ```
 
+- **`map` と `calibration`**（W-15。#123。`k6-setup.md` の 8.1）: 最後の `DongleReport` の `scan` と `cali` から作る（`scan` 1 → `Ready`、0 → `Needed`、-1 → `Unknown`。`cali` 1 → `Done`、0 → `Needed`、-1 → `NeedsMap`。ほかの値・`None` → `Unknown`）。VIVE Hub でセットアップしているあいだ（`MapCreation` の `Start` から `End`・`Cancel` まで。出来事は #122 の PR〔#146〕で足すもの。入っていなければ、この行は使わない）は、`scan` より先に `Creating` にする。VIVE Hub が止まっているあいだ・`greyed` のときは、ほかの欄と同じく確かめられない値として扱う（画面は灰色）。OpenUT がトラッキングしているとき（K4 から）の出どころは `k6-setup.md` の 8.2。
 - `live` は、配信の決まり（7.1）が持つ「欄」の中身: 続いているエピソード（`Raised` のあと `Resolved` も `Ended` も出ていないもの）の最新の `Notice` と、R4 の「つながった」を出している 30 秒のあいだの `Resolved`。
 - `line` の文言は、`Fault` では案内の文言（7.1）、`HubStopped` と `Health` では `openut_core::text` が作る（下の「仕組みの側の不具合」の 1 行。`ui/m1.md` の 3.2）。
 - **欄の文言は、この写しの呼び名で作る**（PR #37 のレビューの推奨）: `faults` と、`line` の `Fault` の文言は、案内の文言（7.1。3.6 の `NoticeText`）の穴に、その案内が当たる台（下の「案内の当て方」）の `DeviceRow::label` を入れて作る。当たる台がなければ、`Notice::target`（出したときの呼び名）を入れる。そのため、枠の呼び名と欄の呼び名は、いつも同じ写しの中でそろう（末尾の長さが変わったときも、VIVE Hub の番号が振り直されたときも、仮の台がシリアル番号の分かった台に替わったときも。3.2）。push の文言は変えない。
