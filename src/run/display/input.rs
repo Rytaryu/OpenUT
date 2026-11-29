@@ -60,7 +60,15 @@ impl TrackerEvents {
         let at_ms = raw.mono_us / 1_000;
         let mut output = self.advance_to(at_ms);
         let (event, wifi) = self.decode(raw);
+        let previous_host = self.runtime.snapshot().host;
         let mut report_output = self.apply_report(at_ms, event, wifi);
+        if previous_host.is_some() && self.runtime.snapshot().host != previous_host {
+            // A new host must track in its new role. Poses from the previous
+            // host's session cannot establish that its startup succeeded.
+            for observation in self.slots.iter_mut().flatten() {
+                observation.has_tracked = false;
+            }
+        }
         self.observe_output(at_ms, &mut report_output);
         self.suppress_passive_wifi_timeout(&mut report_output);
         output.extend(report_output);
@@ -257,8 +265,8 @@ impl TrackerEvents {
             return;
         }
 
-        // Once this connection has tracked, an unseen WH cannot establish a
-        // startup failure. Losing tracking later does not undo that evidence.
+        // Keep positive tracking evidence through temporary loss within the
+        // same host session, including frames before the first host selection.
         output.retain(|item| {
             let Output::Event(Event::HostWifiTimedOut { host }) = item else {
                 return true;
@@ -661,6 +669,68 @@ mod tests {
 
             assert!(!events(&adapter.advance_to(16_020)).contains(&&timeout));
             assert!(events(&adapter.advance_to(16_021)).contains(&&timeout));
+        }
+    }
+
+    #[test]
+    fn promoted_host_needs_its_own_tracking_evidence_to_suppress_r1() {
+        for tracks_as_host in [false, true] {
+            let mut adapter = TrackerEvents::new();
+            let mut display = TrackingDisplay::new();
+            display.apply(0, adapter.start(0));
+            for raw in [
+                pair(10, 1, 1, false),
+                text(20, 1, 1, b"NAZZ"),
+                text(1_050, 1, 1, b"WHfixture-wifi,fixture-password,12"),
+                pair(1_070, 2, 2, false),
+                text(1_075, 2, 2, b"NADSsynthetic-client-1002"),
+                text(1_080, 2, 2, b"NAZZ"),
+                text(1_100, 2, 2, b"WS"),
+                text(1_200, 2, 2, b"WC1"),
+                pose(1_250, 2, 2, 2),
+            ] {
+                assert!(
+                    display
+                        .apply(raw.mono_us / 1_000, adapter.report(&raw))
+                        .is_empty()
+                );
+            }
+            assert!(
+                display
+                    .lines()
+                    .iter()
+                    .any(|row| row == "VIVE Ultimate Tracker（…1002） 接続済み")
+            );
+
+            let promoted = adapter.report(&pair(2_000, 1, 1, true));
+            let new_host = TrackerKey(2);
+            assert!(events(&promoted).contains(&&Event::HostAssigned { tracker: new_host }));
+            assert!(display.apply(2_000, promoted).is_empty());
+            assert!(display.apply(5_001, adapter.advance_to(5_001)).is_empty());
+            if tracks_as_host {
+                let tracked = adapter.report(&pose(7_900, 2, 2, 2));
+                assert!(display.apply(7_900, tracked).is_empty());
+            }
+            assert!(display.apply(8_000, adapter.advance_to(8_000)).is_empty());
+
+            let final_wait = adapter.advance_to(8_001);
+            let notices = display.apply(8_001, final_wait);
+            if tracks_as_host {
+                assert!(notices.is_empty());
+                assert_eq!(
+                    display.lines(),
+                    ["★ VIVE Ultimate Tracker（…1002） 接続済み"]
+                );
+            } else {
+                assert_eq!(
+                    notices,
+                    [
+                        "トラッキングが始まりません。トラッカー（…1002）の電源だけを入れ直してください。ほかのトラッカーとドングルは、そのままにしてください。"
+                    ],
+                );
+                assert_eq!(display.lines(), ["★ VIVE Ultimate Tracker（…1002） 異常"]);
+            }
+            assert!(display.apply(8_002, adapter.advance_to(8_002)).is_empty());
         }
     }
 }
