@@ -1,0 +1,156 @@
+//! Inputs and outputs of tracker coordination. Output commands hold intent, never payloads.
+
+use std::fmt;
+
+use openut_command::CommandId;
+use openut_core::event::{Event, PoseStatus};
+use openut_core::tracker::Serial;
+
+use crate::validity::{DropReason, Slot, Target, Validity};
+
+#[derive(Clone, Eq, PartialEq)]
+pub enum Input<W = ()> {
+    DongleAdded,
+    DongleRemoved,
+    Stopped,
+    Connected(Target),
+    Disconnected(Slot),
+    IdentityComplete(Slot),
+    Serial { slot: Slot, serial: Serial },
+    Firmware { slot: Slot, firmware: String },
+    HostClaim { slot: Slot, host: bool },
+    MapReady { slot: Slot, ready: bool },
+    HostWifi(Slot, W),
+    WifiRequest(Slot),
+    WifiConnected { slot: Slot, connected: bool },
+    Pose { slot: Slot, status: PoseStatus },
+    PowerOff(Slot),
+}
+
+impl<W> fmt::Debug for Input<W> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Input")
+            .field(&std::mem::discriminant(self))
+            .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SendSeq(pub u64);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SendKind {
+    AssignNumber,
+    Atw,
+    CameraRate,
+    SyncClock,
+    WifiCountry,
+    Fw2,
+    StartHost,
+    StartClient,
+    DisableAutoSleep,
+    ShareWifi,
+    Fw1,
+}
+
+impl SendKind {
+    pub const fn id(self) -> CommandId {
+        match self {
+            Self::AssignNumber => CommandId::Tc05,
+            Self::Atw => CommandId::Tc08,
+            Self::CameraRate => CommandId::Tc07,
+            Self::SyncClock => CommandId::Tc06,
+            Self::WifiCountry => CommandId::Tc11,
+            Self::Fw2 | Self::Fw1 => CommandId::Tc09,
+            Self::StartHost | Self::StartClient => CommandId::Tc02,
+            Self::DisableAutoSleep => CommandId::Tc10,
+            Self::ShareWifi => CommandId::Tc12,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SendReason {
+    Initialize,
+    HostSelected,
+    HostChanged,
+    HostRestarted,
+    WifiRequested,
+    RoleRevalidated,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Send {
+    pub seq: SendSeq,
+    pub kind: SendKind,
+    pub reason: SendReason,
+    pub target: Target,
+    pub valid: Validity,
+    pub at_ms: u64,
+}
+
+impl Send {
+    pub const fn id(self) -> CommandId {
+        self.kind.id()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SendOutcome {
+    Sent,
+    Failed,
+    Dropped(DropReason),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogKind {
+    IdentifyTimedOut,
+    HostWifiUnavailable,
+    HostRestarted,
+    SendFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RuntimeLog {
+    pub at_ms: u64,
+    pub target: Option<Target>,
+    pub kind: LogKind,
+}
+
+impl fmt::Display for RuntimeLog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let message = match self.kind {
+            LogKind::IdentifyTimedOut => "名乗りを待つ時間が過ぎました",
+            LogKind::HostWifiUnavailable => "ホストの Wi-Fi 情報が届きませんでした",
+            LogKind::HostRestarted => "ホストの開始をやり直します",
+            LogKind::SendFailed => "命令を送れませんでした",
+        };
+        write!(f, "{} ms", self.at_ms)?;
+        if let Some(target) = self.target {
+            write!(f, " 枠 {}（{}）", target.slot.number(), target.label.0)?;
+        }
+        write!(f, " {message}")
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub enum Output {
+    Send(Send),
+    Event(Event),
+    Log(RuntimeLog),
+}
+
+impl fmt::Debug for Output {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Send(send) => f.debug_tuple("Send").field(send).finish(),
+            // SerialKnown carries the full serial for the state engine. The debug path
+            // never prints event fields, including those of other event variants.
+            Self::Event(event) => f
+                .debug_tuple("Event")
+                .field(&std::mem::discriminant(event))
+                .finish(),
+            Self::Log(row) => f.debug_tuple("Log").field(row).finish(),
+        }
+    }
+}
