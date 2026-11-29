@@ -10,6 +10,8 @@ use openut_hublog::tail::LogFile;
 
 use super::*;
 
+mod order;
+
 const SERVER: &str = "ViveTrackerServer_20261128.txt";
 const DRIVER: &str = "ViveTrackerDriver_20261128.txt";
 const PRIOR_SERVER: &str = "ViveTrackerServer_20261127.txt";

@@ -35,6 +35,14 @@ impl Record {
             RecordData::Meta(_) | RecordData::NoHeader(_) => None,
         }
     }
+
+    /// The stream's ordering timestamp. Unlike `at`, it cannot regress within a read.
+    pub fn order_at(&self) -> Option<LogTime> {
+        match &self.data {
+            RecordData::Entry(entry) => Some(entry.order_at),
+            RecordData::Meta(_) | RecordData::NoHeader(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -48,6 +56,7 @@ pub enum RecordData {
 #[derive(Debug, Eq, PartialEq)]
 pub struct OwnedEntry {
     pub at: LogTime,
+    pub order_at: LogTime,
     pub offset: UtcOffset,
     pub offset_known: bool,
     pub bad_offset: bool,
@@ -78,6 +87,7 @@ impl From<FilledEntry<'_>> for Record {
             file: filled.file,
             data: RecordData::Entry(OwnedEntry {
                 at: entry.at,
+                order_at: filled.order_at,
                 offset: entry.offset,
                 offset_known: entry.offset_known,
                 bad_offset: filled.bad_offset,
