@@ -208,18 +208,22 @@ impl Engine {
         self.now = Some(at);
     }
 
-    pub fn apply(&mut self, mut timed: Timed) {
-        if matches!(timed.event, Event::PowerOffNotice { .. }) {
-            self.record_driver_line(Some((timed.at, timed.offset)), None);
-            let first = self.detections.len();
+    pub fn apply(&mut self, timed: Timed) {
+        let order_at = timed.at;
+        self.apply_ordered(timed, order_at);
+    }
+
+    /// Applies an event with the order time assigned by its source stream.
+    pub fn apply_ordered(&mut self, mut timed: Timed, order_at: LogTime) {
+        if let Event::PowerOffNotice { tracker } = timed.event {
+            self.record_driver_record(Some((timed.at, timed.offset)), None, Some(order_at), None);
             self.rules
-                .remember_driver_event(&timed, &self.cfg.rules, &mut self.detections);
-            self.record_detections(first);
+                .remember_driver_event(tracker, timed.at, order_at, &self.cfg.rules);
             return;
         }
         self.stats.server.record(None);
         let before = self.snapshot();
-        timed.at = self.observe_server_line(timed.at, timed.offset, &before, None);
+        timed.at = self.observe_server_line(timed.at, timed.offset, order_at, &before, None);
         timed.offset = self.offset;
         let update = self.state.apply(&timed);
         let after = self.snapshot();
@@ -265,17 +269,35 @@ impl Engine {
         at: Option<(LogTime, UtcOffset)>,
         quality: LineQuality,
     ) {
+        self.note_line_in_file_ordered(file, file_date, at, at.map(|(at, _)| at), quality);
+    }
+
+    /// Records a non-event line, retaining its content time and stream order time.
+    pub fn note_line_in_file_ordered(
+        &mut self,
+        file: FileKind,
+        file_date: Option<LogDate>,
+        at: Option<(LogTime, UtcOffset)>,
+        order_at: Option<LogTime>,
+        quality: LineQuality,
+    ) {
         match file {
             FileKind::Server => {
                 self.stats.server.record(Some(quality));
                 if let Some((at, offset)) = at {
                     let before = self.snapshot();
-                    self.observe_server_line(at, offset, &before, Some(quality));
+                    self.observe_server_line(
+                        at,
+                        offset,
+                        order_at.unwrap_or(at),
+                        &before,
+                        Some(quality),
+                    );
                 } else if let Some(source) = self.summary_source(file_date) {
                     count_server_record(source, Some(quality));
                 }
             }
-            FileKind::Driver => self.record_driver_record(at, file_date, Some(quality)),
+            FileKind::Driver => self.record_driver_record(at, file_date, order_at, Some(quality)),
         }
     }
 
@@ -417,21 +439,25 @@ impl Engine {
         &mut self,
         at: LogTime,
         offset: UtcOffset,
+        order_at: LogTime,
         before: &Snapshot,
         quality: Option<LineQuality>,
     ) -> LogTime {
+        let ordered = at.max(order_at);
         let (effective, offset) = self
             .now
             .filter(|&now| at < now)
-            .map_or((at, offset), |now| (now, self.offset));
+            .map_or((ordered, offset), |now| (ordered.max(now), self.offset));
+        let regressed = effective > at;
         // A real row supplies the end of the observation interval. Split it
         // across midnight before advancing timers that can close the prior day.
         self.summaries
             .observe(effective, offset, before, self.cfg.summary.gap_s);
-        if effective == at {
-            self.advance_to(at);
+        if !regressed || self.now.is_none_or(|now| effective > now) {
+            self.advance_to(effective);
             self.offset = offset;
-        } else {
+        }
+        if regressed {
             self.stats.time_regressions = self.stats.time_regressions.saturating_add(1);
         }
         self.last_server_row = Some(effective);
@@ -442,7 +468,7 @@ impl Engine {
         );
         if let Some(source) = self.summaries.source(None) {
             count_server_record(source, quality);
-            if effective != at {
+            if regressed {
                 source.time_regressions = source.time_regressions.saturating_add(1);
             }
         }
@@ -459,18 +485,11 @@ impl Engine {
         }
     }
 
-    fn record_driver_line(
-        &mut self,
-        at: Option<(LogTime, UtcOffset)>,
-        quality: Option<LineQuality>,
-    ) {
-        self.record_driver_record(at, None, quality);
-    }
-
     fn record_driver_record(
         &mut self,
         at: Option<(LogTime, UtcOffset)>,
         file_date: Option<LogDate>,
+        order_at: Option<LogTime>,
         quality: Option<LineQuality>,
     ) {
         self.stats.driver.record(quality);
@@ -485,6 +504,11 @@ impl Engine {
         if let Some(source) = self.summary_source(day.or(file_date)) {
             source.driver.found = true;
             source.driver.lines = source.driver.lines.saturating_add(1);
+            if let (Some((at, _)), Some(order_at)) = (at, order_at)
+                && at < order_at
+            {
+                source.driver.time_regressions = source.driver.time_regressions.saturating_add(1);
+            }
             if quality == Some(LineQuality::NoHeader) {
                 source.driver.no_header = source.driver.no_header.saturating_add(1);
             }

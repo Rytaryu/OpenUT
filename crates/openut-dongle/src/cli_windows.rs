@@ -10,17 +10,20 @@ use openut_core::time::{LogTime, UtcOffset};
 use openut_dongle::guard::ServerGuard;
 use openut_dongle::process_windows::ProcessList;
 use openut_dongle::record::{Device, EndReason, Header, Mode, Note, RecordWriter};
-use openut_dongle::run::{self, Clock, Notice, RunResult, SystemClock};
+use openut_dongle::run::{
+    self, Clock, Notice, RecordOptions, RecordPolicy, RunResult, SystemClock,
+};
 use openut_dongle::source_windows::{DeviceList, OpenError};
 use openut_dongle::{summary, view};
 
 pub const USAGE: &str = "\
   openut-dongle list\n\
   openut-dongle check [--server-name NAME]\n\
-  openut-dongle record [--minutes N] [--out PATH] [--server-name NAME]\n\
+  openut-dongle record [--with-hub] [--minutes N] [--out PATH] [--server-name NAME]\n\
   openut-dongle probe-sharing [--seconds N] [--utc-offset +9] [--out PATH] [--server-name NAME]";
 
 const SERVER_RUNNING: &str = "VIVE Hub のトラッカー用サーバー（ViveTrackerServer.exe）が動いています。VIVE Hub を終了し、タスク マネージャーでサーバーがいないことを確かめてから、もう一度実行してください。";
+const WITH_HUB: &str = "VIVE Hub と並べて読みます（何も送りません）";
 const SHARE_GUIDANCE: &str =
     "記録には個人の情報が入りうるので、人に渡すときは export --anonymize を使ってください。";
 
@@ -58,6 +61,7 @@ pub fn run(command: Command, args: impl Iterator<Item = OsString>) -> u8 {
 
 struct Options {
     length: Duration,
+    record_policy: RecordPolicy,
     path: Option<PathBuf>,
     offset: Option<UtcOffset>,
     additional_servers: Vec<OsString>,
@@ -71,12 +75,16 @@ impl Options {
             } else {
                 10 * 60
             }),
+            record_policy: RecordPolicy::default(),
             path: None,
             offset: None,
             additional_servers: Vec::new(),
         };
         while let Some(option) = args.next() {
             match (command, option.to_str()) {
+                (Command::Record, Some("--with-hub")) => {
+                    options.record_policy = RecordPolicy::WithHub;
+                }
                 (Command::Record, Some("--minutes")) => {
                     options.length = Duration::from_secs(60 * length(args.next(), "--minutes")?);
                 }
@@ -111,6 +119,13 @@ impl Options {
         Ok(options)
     }
 
+    fn check_record_server(&self, running: bool) -> Result<(), Failure> {
+        if self.record_policy.blocked_by_hub(|| running) {
+            return Err(Failure::new(2, SERVER_RUNNING));
+        }
+        Ok(())
+    }
+
     fn execute(self, command: Command, mut out: impl Write) -> Result<u8, Failure> {
         if command == Command::List {
             return list(&mut out);
@@ -139,9 +154,7 @@ impl Options {
             }
             Mode::ProbeSharing
         } else {
-            if running {
-                return Err(Failure::new(2, SERVER_RUNNING));
-            }
+            self.check_record_server(running)?;
             Mode::Record
         };
         let devices = DeviceList::new().map_err(Failure::dongle)?;
@@ -149,7 +162,7 @@ impl Options {
         let mut clock = SystemClock::new();
         let started = clock.now();
         let (path, destination) = capture_destination(self.path.as_deref(), mode, started.wall_ms)?;
-        let header = Header {
+        let mut header = Header {
             tool: format!("openut-dongle {}", env!("CARGO_PKG_VERSION")),
             mode,
             started_wall_ms: started.wall_ms,
@@ -160,17 +173,23 @@ impl Options {
         let mut display = Console::new(out, self.offset);
         let result = match mode {
             Mode::Record => {
-                if processes.server_running(&guard) {
-                    return Err(Failure::new(2, SERVER_RUNNING));
-                }
+                let running_at_open = processes.server_running(&guard);
+                self.check_record_server(running_at_open)?;
+                header.server_running_at_start = running_at_open;
                 let source = devices.open_dongle().map_err(Failure::dongle)?;
+                if self.record_policy == RecordPolicy::WithHub {
+                    display.start_passive_record().map_err(Failure::output)?;
+                }
                 let mut writer = start_capture(&path, &header, &destination, &mut display)?;
                 run::run_record(
                     source,
                     clock,
                     &mut writer,
-                    started,
-                    self.length,
+                    RecordOptions {
+                        start: started,
+                        duration: self.length,
+                        policy: self.record_policy,
+                    },
                     || processes.server_running(&guard),
                     |notice| display.notice(notice),
                 )
@@ -191,13 +210,7 @@ impl Options {
         .map_err(Failure::recording)?;
         display
             .finish(&result, &destination)
-            .map_err(Failure::output)?;
-        Ok(match result.reason {
-            EndReason::Duration | EndReason::Complete => 0,
-            EndReason::ServerNotRunning => 1,
-            EndReason::ServerAppeared => 2,
-            EndReason::ReadError | EndReason::DeviceRemoved => 3,
-        })
+            .map_err(Failure::output)
     }
 }
 
@@ -333,6 +346,13 @@ impl<W: Write> Console<W> {
         Self { out, offset }
     }
 
+    fn start_passive_record(&mut self) -> io::Result<()> {
+        writeln!(self.out, "{WITH_HUB}")?;
+        // Ctrl+C can stop the process before finish writes the reminder.
+        writeln!(self.out, "{SHARE_GUIDANCE}")?;
+        self.out.flush()
+    }
+
     fn notice(&mut self, notice: Notice<'_>) -> io::Result<()> {
         match notice {
             Notice::Tick {
@@ -400,14 +420,14 @@ impl<W: Write> Console<W> {
         self.out.flush()
     }
 
-    fn finish(&mut self, result: &RunResult, destination: &str) -> io::Result<()> {
-        let reason = match result.reason {
-            EndReason::Duration => "指定した時間に達しました",
-            EndReason::ServerAppeared => "VIVE Hub のトラッカー用サーバーが起動しました",
-            EndReason::ServerNotRunning => "VIVE Hub のトラッカー用サーバーが停止しました",
-            EndReason::ReadError => "ドングルを読み取れませんでした",
-            EndReason::DeviceRemoved => "ドングルが外れました",
-            EndReason::Complete => "終了しました",
+    fn finish(&mut self, result: &RunResult, destination: &str) -> io::Result<u8> {
+        let (reason, code) = match result.reason {
+            EndReason::Duration => ("指定した時間に達しました", 0),
+            EndReason::ServerAppeared => ("VIVE Hub のトラッカー用サーバーが起動しました", 2),
+            EndReason::ServerNotRunning => ("VIVE Hub のトラッカー用サーバーが停止しました", 1),
+            EndReason::ReadError => ("ドングルを読み取れませんでした", 3),
+            EndReason::DeviceRemoved => ("ドングルが外れました", 3),
+            EndReason::Complete => ("終了しました", 0),
         };
         writeln!(self.out, "{reason}。記録先: {destination}")?;
         writeln!(
@@ -419,7 +439,8 @@ impl<W: Write> Console<W> {
             writeln!(self.out, "報告 0x{kind:02X}: {count} 件")?;
         }
         writeln!(self.out, "{SHARE_GUIDANCE}")?;
-        self.out.flush()
+        self.out.flush()?;
+        Ok(code)
     }
 }
 
@@ -495,6 +516,13 @@ mod tests {
             panic!("valid record arguments were rejected");
         };
         assert_eq!(options.length, Duration::from_secs(3600));
+        assert_eq!(
+            options
+                .check_record_server(true)
+                .err()
+                .map(|error| error.code),
+            Some(2)
+        );
         assert_eq!(options.path.as_deref(), Some(Path::new("capture.jsonl")));
         assert_eq!(options.additional_servers, [OsString::from("Example.exe")]);
 
@@ -503,6 +531,52 @@ mod tests {
             let error = Options::parse(Command::ProbeSharing, args).err();
             assert_eq!(error.map(|error| error.code), Some(1));
         }
+    }
+
+    #[test]
+    fn with_hub_is_opt_in_for_record_only() {
+        let parse =
+            |command| Options::parse(command, ["--with-hub"].into_iter().map(OsString::from));
+        let Ok(options) = parse(Command::Record) else {
+            panic!("record rejected --with-hub");
+        };
+        assert_eq!(options.record_policy, RecordPolicy::WithHub);
+        assert!(options.check_record_server(true).is_ok());
+        for command in [Command::Check, Command::ProbeSharing, Command::List] {
+            assert_eq!(parse(command).err().map(|error| error.code), Some(1));
+        }
+        let invalid = ["--with-hub", "--minutes", "61"]
+            .into_iter()
+            .map(OsString::from);
+        assert_eq!(
+            Options::parse(Command::Record, invalid)
+                .err()
+                .map(|error| error.code),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn passive_record_shows_anonymization_guidance_at_start_and_end() {
+        let mut console = Console::new(Vec::new(), None);
+        console
+            .start_passive_record()
+            .expect("write startup notice");
+        let started = String::from_utf8_lossy(&console.out);
+        assert!(started.starts_with(WITH_HUB));
+        assert!(started.contains(SHARE_GUIDANCE));
+        let result = RunResult {
+            end: run::Stamp {
+                mono_us: 0,
+                wall_ms: 0,
+            },
+            reason: EndReason::Duration,
+            stats: run::RunStats::default(),
+            time_reversed: 0,
+            table: Default::default(),
+        };
+        assert_eq!(console.finish(&result, "capture.jsonl").ok(), Some(0));
+        assert!(String::from_utf8_lossy(&console.out).ends_with(&format!("{SHARE_GUIDANCE}\n")));
     }
 
     #[test]

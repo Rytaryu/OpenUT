@@ -71,6 +71,14 @@ impl<R: BufRead> Replay<R> {
 
     /// EOF does not advance time beyond the last available row.
     pub fn read_step(&mut self) -> io::Result<Option<ReplayStep>> {
+        self.read_step_with_report(|_, _| {})
+    }
+
+    /// Examine the input bytes within the replay step without retaining them.
+    pub(crate) fn read_step_with_report(
+        &mut self,
+        observe_report: impl FnOnce(&[u8], &DongleEvent),
+    ) -> io::Result<Option<ReplayStep>> {
         let Some(record) = self.reader.read_record()? else {
             return Ok(None);
         };
@@ -79,6 +87,7 @@ impl<R: BufRead> Replay<R> {
         let (wall_ms, event, omitted_tracker, transitions) = match record {
             Record::Input(report) => {
                 let event = self.decoder.decode(&report.bytes);
+                observe_report(&report.bytes, &event);
                 self.stats.reports += 1;
                 match event {
                     DongleEvent::Malformed { .. } => {

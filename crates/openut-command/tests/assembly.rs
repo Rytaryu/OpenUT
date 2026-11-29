@@ -1,0 +1,130 @@
+#![cfg(feature = "unverified-commands")]
+
+use openut_command::{
+    AssemblyError, CameraRate, CommandId, FwStage, Report, TrackerAddress, TrackerCommand,
+    TrackingRole, WifiSecret, tracker_builder,
+};
+
+const ADDRESS: [u8; 5] = [0x77, 0xa1, 0xb2, 0xc3, 0xd4];
+const TARGET: TrackerAddress = TrackerAddress::from_bytes(ADDRESS);
+
+fn build(command: TrackerCommand<'_>) -> Result<Vec<Report>, AssemblyError> {
+    tracker_builder(command.id())
+        .expect("trial tracker builder")
+        .build(TARGET, command)
+}
+
+fn assert_frame(report: &Report, payload: &[u8]) {
+    let length = u8::try_from(payload.len()).expect("small test payload");
+    let mut expected = [0; 64];
+    expected[..12].copy_from_slice(&[
+        0x18,
+        12 + length,
+        0x03,
+        0x23,
+        0x77,
+        0xa1,
+        0xb2,
+        0xc3,
+        0xd4,
+        0,
+        1,
+        length,
+    ]);
+    expected[12..12 + payload.len()].copy_from_slice(payload);
+    assert_eq!(report.as_bytes_for_transport(), &expected);
+}
+
+#[test]
+fn tracker_commands_match_all_64_bytes_for_the_k4_variants() {
+    for (command, text) in [
+        (TrackerCommand::TrackingMode(TrackingRole::Host), "ATM21"),
+        (TrackerCommand::TrackingMode(TrackingRole::Client), "ATM11"),
+        (TrackerCommand::AssignNumber(0), "ANI0"),
+        (TrackerCommand::AssignNumber(4), "ANI4"),
+        (TrackerCommand::SyncClock(1_800_000_000), "ATS1800000000"),
+        (TrackerCommand::CameraRate(CameraRate::Hz50), "ACF50"),
+        (TrackerCommand::CameraRate(CameraRate::Hz60), "ACF60"),
+        (TrackerCommand::Atw, "ATW"),
+        (TrackerCommand::FwStage(FwStage::BeforeTracking), "FW2"),
+        (TrackerCommand::FwStage(FwStage::AfterWifi), "FW1"),
+        (TrackerCommand::DisableAutoSleep, "pAS_TS0"),
+        (TrackerCommand::WifiCountry(*b"FR"), "WcFR"),
+    ] {
+        let reports = build(command).expect("build trial report");
+        assert_eq!(reports.len(), 1);
+        assert_frame(&reports[0], text.as_bytes());
+    }
+}
+
+#[test]
+fn wifi_reports_use_the_specified_order_and_redact_all_values_from_debug() {
+    let secret = WifiSecret::new(5975, "TEST-WIFI-XY", "07", "TEST-KEY-ABCD");
+    let reports = build(TrackerCommand::Wifi(&secret)).expect("build Wi-Fi reports");
+    assert_eq!(reports.len(), 4);
+    for (report, payload) in reports.iter().zip([
+        b"Wf5975".as_slice(),
+        b"WsTEST-WIFI-XY",
+        b"Wt07",
+        b"WpTEST-KEY-ABCD",
+    ]) {
+        assert_frame(report, payload);
+    }
+    assert_eq!(format!("{secret:?}"), "WifiSecret(<redacted>)");
+    assert_eq!(format!("{TARGET:?}"), "TrackerAddress(<redacted>)");
+    assert!(
+        reports
+            .iter()
+            .all(|report| format!("{report:?}") == "Report(<redacted>)")
+    );
+}
+
+#[test]
+fn rejects_overlong_reports_at_the_wire_boundary_without_echoing_values() {
+    let max = build(TrackerCommand::SyncClock(123_456_789_012)).expect("15 byte payload");
+    assert_frame(&max[0], b"ATS123456789012");
+    assert_eq!(
+        build(TrackerCommand::SyncClock(1_234_567_890_123)).unwrap_err(),
+        AssemblyError::TextTooLong
+    );
+
+    const TOO_LONG: &str = "EXAMPLE-TOO-LONG";
+    for (network, password) in [(TOO_LONG, "TEST"), ("TEST", TOO_LONG)] {
+        let secret = WifiSecret::new(5975, network, "07", password);
+        let error = build(TrackerCommand::Wifi(&secret)).unwrap_err();
+        assert_eq!(error, AssemblyError::TextTooLong);
+        assert!(!format!("{error} {error:?}").contains(TOO_LONG));
+    }
+    let oversized_with_prefix = WifiSecret::new(5975, "EXAMPLE-NET-AB", "07", "TEST");
+    assert_eq!(
+        build(TrackerCommand::Wifi(&oversized_with_prefix)).unwrap_err(),
+        AssemblyError::TextTooLong
+    );
+}
+
+#[test]
+fn rejects_wrong_variant_and_unsupported_field_formats() {
+    let builder = tracker_builder(CommandId::Tc02).expect("trial tracking builder");
+    assert_eq!(
+        builder.build(TARGET, TrackerCommand::Atw).unwrap_err(),
+        AssemblyError::CommandMismatch
+    );
+    assert_eq!(
+        build(TrackerCommand::AssignNumber(5)).unwrap_err(),
+        AssemblyError::SlotOutOfRange
+    );
+    assert_eq!(
+        build(TrackerCommand::WifiCountry(*b"1R")).unwrap_err(),
+        AssemblyError::InvalidCountry
+    );
+    let invalid_ascii = WifiSecret::new(5975, "TEST\nNET", "07", "TEST");
+    assert_eq!(
+        build(TrackerCommand::Wifi(&invalid_ascii)).unwrap_err(),
+        AssemblyError::NonPrintableAscii
+    );
+    let invalid_aux = WifiSecret::new(5975, "TEST", "7a", "TEST");
+    assert_eq!(
+        build(TrackerCommand::Wifi(&invalid_aux)).unwrap_err(),
+        AssemblyError::InvalidWifiAuxiliary
+    );
+}

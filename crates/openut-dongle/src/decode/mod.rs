@@ -123,12 +123,7 @@ impl Decoder {
     }
 
     fn tracker_data(&mut self, report: &[u8]) -> Result<DongleEvent, &'static str> {
-        let Some((&len, header)) = report.get(..12).and_then(|header| header.split_last()) else {
-            return Err("short tracker report header");
-        };
-        let kind = u16::from_le_bytes([header[9], header[10]]);
-        let len = usize::from(len);
-        let payload = report.get(12..12 + len).ok_or("short tracker payload")?;
+        let (kind, payload) = tracker_payload(report)?;
         match kind {
             TRACKER_TEXT => {
                 let message = text::decode(payload)?;
@@ -143,7 +138,7 @@ impl Decoder {
             _ => Ok(DongleEvent::OtherTrackerData {
                 tracker: self.tracker_label(report)?,
                 kind,
-                len,
+                len: payload.len(),
             }),
         }
     }
@@ -178,6 +173,25 @@ impl Decoder {
         self.labels.insert(id, label);
         Ok(label)
     }
+}
+
+fn tracker_payload(report: &[u8]) -> Result<(u16, &[u8]), &'static str> {
+    let header = report
+        .first_chunk::<12>()
+        .ok_or("short tracker report header")?;
+    let kind = u16::from_le_bytes([header[9], header[10]]);
+    let len = usize::from(header[11]);
+    let payload = report.get(12..12 + len).ok_or("short tracker payload")?;
+    Ok((kind, payload))
+}
+
+pub(crate) fn tracker_text_payload(bytes: &[u8]) -> Option<&[u8]> {
+    let report = normalize(bytes);
+    if report.first().copied() != Some(TRACKER_DATA) {
+        return None;
+    }
+    let (kind, payload) = tracker_payload(report).ok()?;
+    (kind == TRACKER_TEXT).then_some(payload)
 }
 
 pub(crate) fn normalize(bytes: &[u8]) -> &[u8] {

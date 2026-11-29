@@ -178,6 +178,7 @@ fn server_sample_shapes_classify_and_map_to_events() {
                 status: PoseStatus::Lost,
             },
         ),
+        // Both tracking notices carry the host index. Mapping preserves it.
         (
             "OETServer::OnTrackerErrorNotification",
             "ERROR",
