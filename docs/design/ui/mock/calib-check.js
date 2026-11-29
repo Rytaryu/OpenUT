@@ -2,8 +2,9 @@
 // The calibration page on the SteamVR dashboard: contrast ratios (WCAG 2; text 4.5, marks and outlines 3), in the font
 // of the mockups whether its words fit (calib.md 1.2, 1.7), whether the devices row fits and a rocking pictogram stays
 // in its chip (calib.md 1.6), what the page says and frames for views that lack values or carry waiting or faulty
-// trackers (calib.md 1.8, 3.2), and whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the
-// clock starts (calib.md 1.6, 2.3). Ends with "all OK", "all fit" and "all pass".
+// trackers (calib.md 1.8, 3.2), which step a failure frames (calib.md 1.9), that no line asks to turn the wrist or the
+// direction (D-71), and whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the clock starts
+// (calib.md 1.6, 2.3). Ends with "all OK", "all fit" and "all pass".
 const { chromium } = require("playwright");
 const path = require("path");
 
@@ -51,6 +52,13 @@ add("手順の文字 / 枠", "文字", t.ink, t.panel, 4.5);
 add("手順の絵 / 枠", "図形", t.ink, t.panel, 3);
 add("手順の絵の青（ボタン、レーザー）/ 枠", "図形", t.wait, t.panel, 3);
 add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
+// The framed step on a failed page (calib.md 1.9): the frame of the devices row, on the middle panel.
+add("失敗の枠の段: 文字 / 枠の段", "文字", t.ink, t.panel2, 4.5);
+add("失敗の枠の段: 絵 / 枠の段", "図形", t.ink, t.panel2, 3);
+add("失敗の枠の段: 絵の青（押す印、レーザー）/ 枠の段", "図形", t.wait, t.panel2, 3);
+add("失敗の枠の段: 八の字の線 / 枠の段", "図形", t.idle, t.panel2, 3);
+add("失敗の枠の段: 八の字の見本の点 / 枠の段", "図形", t.ink2, t.panel2, 3);
+add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
 
 (async () => {
   console.log("| 組み合わせ | 種類 | 前 | 後ろ | 比 | 基準 | 結果 |");
@@ -80,8 +88,8 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
       ["Completed（異常のトラッカーがある）", done.headline, done.faultAction],
       ["Completed（機器が分からない）", done.headline, done.readyAction],
       ["Collecting（動かしている）", C.collecting.headline, C.collecting.move],
-      ["Collecting（同じ向きだけ）", C.collecting.headline, C.collecting.SameAxis],
       ["Collecting（重ねていない）", C.collecting.headline, C.collecting.Apart],
+      ["Collecting（動きが小さい）", C.collecting.headline, C.collecting.Small],
       ["Saving", C.collecting.headline, C.saving],
       ...Object.entries(C.reason).map(([k, a]) => [`Failed ${k}`, C.failed, a]),
       ["Failed SaveFailed（前の結果あり）", C.saveFailed, C.saveAction(true)], ["Failed SaveFailed（前の結果なし）", C.saveFailed, C.saveAction(false)],
@@ -158,8 +166,19 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
       ["Needed: start も devices もない", { status: "Needed" }, "btn", "fill"],
       ["Needed: start も devices もない", { status: "Needed" }, "chips", "0"],
       ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.hold.press)],
-      ["Failed(TimedOut): start がない", { status: "Failed", reason: "TimedOut" }, "step", C.steps.laser],
-      ["Collecting: devices も pair もない", { status: "Collecting", progress: 40, left: 14, interim: true }, "chips", "0"],
+      ["Failed(Small): start がない", { status: "Failed", reason: "Small" }, "step", C.steps.laser],
+      ["Failed(Small)", { status: "Failed", reason: "Small", start: "ByButton" }, "on", "3つめ"],
+      ["Failed(NoMotion)", { status: "Failed", reason: "NoMotion", start: "ByButton" }, "on", "3つめ"],
+      ["Failed(Uncorrelated)", { status: "Failed", reason: "Uncorrelated", start: "ByButton" }, "on", "1つめ"],
+      ["Failed(ScaleOutOfRange)", { status: "Failed", reason: "ScaleOutOfRange", start: "ByButton" }, "on", "1つめ"],
+      ["Failed(GripSlipped)", { status: "Failed", reason: "GripSlipped", start: "LaserOnly" }, "on", "1つめ"],
+      ["Failed(AxisMismatch)", { status: "Failed", reason: "AxisMismatch", start: "ByButton" }, "on", "なし"],
+      ["Failed(SpaceChanged)", { status: "Failed", reason: "SpaceChanged", start: "ByButton" }, "on", "なし"],
+      ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "chips", "0"],
+      ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "pct", "なし"],
+      ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "bar", "なし"],
+      ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "a", flat(C.collecting.move)],
+      ["Collecting: 0%（持ち上げただけ）", { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0 }, "pct", "0%"],
       ["Collecting: pair が右と2つめのトラッカー", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500,
         pair: { c: "R", t: 2 }, devices: dv("ok", "ok", "ok", "ok", "ok") }, "framed", "右コントローラー、2つめのトラッカー"],
       ["Completed: 全部が正常", { status: "Completed", devices: dv("ok", "ok", "ok", "ok") }, "framed", "なし"],
@@ -180,11 +199,24 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
             const on = all.map((el, i) => (el.classList.contains("pair") ? chipName(el, i, all) : null)).filter(Boolean);
             return on.length ? on.join("、") : "なし";
           })()
+          : what === "on" ? (() => {
+            const i = [...box.querySelectorAll(".step")].findIndex((el) => el.classList.contains("on"));
+            return i < 0 ? "なし" : `${i + 1}つめ`;
+          })()
+          : what === "pct" ? (box.querySelector(".pct") ? box.querySelector(".pct").textContent : "なし")
+          : what === "bar" ? (box.querySelector(".bar") ? "あり" : "なし")
           : [...box.querySelectorAll(".step p")].map((p) => p.textContent)[1];
       } catch (e) { got = "例外: " + e.message; }
       return [k, what, want, got];
     });
-    return { words, fit, rock, judged, beats };
+    // No line, step or reason asks to turn the wrist or to change the direction (D-71).
+    const all = [];
+    const walk = (o) => (typeof o === "string" ? all.push(o.replace(/\|/g, "")) : typeof o === "function" ? all.push(o(true), o(false))
+      : o && typeof o === "object" ? Object.values(o).forEach(walk) : null);
+    walk(C);
+    // "外向きにして" (how to hold a waiting tracker after the save, m1.md R3) is a way to hold it, not a turn.
+    const turn = all.filter((w) => /手首|回して|回す|別の向き|いろいろな向き|向きを変え/.test(w));
+    return { words, fit, rock, judged, beats, turn };
   });
   await browser.close();
   console.log("\n| 確かめたこと | 要る幅 | ある幅 | 結果 |");
@@ -207,7 +239,8 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
     console.log(`| ${ms} ms | ${from.toFixed(2)} 秒 | ${ticks.map((t) => t.toFixed(2)).join("、")} | ${at.map(deg).join("、")} | ` +
       `${half.map(deg).join("、")} | ${beatOK(row) ? "OK" : "NG"} |`);
   }
-  const what = { h: "見出し", a: "すること", btn: "ボタン", chips: "機器の列のカードの数", step: "手順の 2 つめ", framed: "枠のカード" };
+  const what = { h: "見出し", a: "すること", btn: "ボタン", chips: "機器の列のカードの数", step: "手順の 2 つめ", framed: "枠のカード",
+    on: "枠の段", pct: "%", bar: "棒" };
   console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
   console.log("|---|---|---|---|---|");
   for (const [k, w, want, got] of out.judged) console.log(`| ${k} | ${what[w]} | ${want} | ${got} | ${want === got ? "OK" : "NG"} |`);
@@ -215,7 +248,9 @@ add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
     .concat(out.rock.filter((row) => !rockOK(row)).map(([k, s, a]) => `揺れる絵 ${k} ${s} ${a}`))
     .concat(out.words.filter((d) => d.bottom > 190 - 24).map((d) => d.k));
   console.error(bad.length ? "NG: " + bad.join(", ") : "all fit");
+  console.log(`\n回すことを求める文言: ${out.turn.length ? out.turn.join("、") : "なし"}`);
   const failed = out.judged.filter(([, , want, got]) => want !== got).map(([k, w]) => `${k}（${what[w]}）`)
+    .concat(out.turn.map((w) => `回すことを求める文言「${w}」`))
     .concat(out.beats.filter((row) => !beatOK(row)).map(([ms, from]) => `揺れのコマ ${ms} ms、${from} 秒から`));
   console.error(failed.length ? "NG: " + failed.join(", ") : "all pass");
 })();

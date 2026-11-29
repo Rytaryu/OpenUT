@@ -27,12 +27,13 @@
     collecting: {
       headline: "キャリブレーション中です",
       // While the motion counts, and while it has not counted for less than 1.5 s or for no known reason (calib.md 2.2).
-      // Only the figure eight: no word about the wrist (D-69 5).
+      // Only the figure eight: no line asks to turn the wrist or change the direction (D-69 5, D-71).
       move: "ゆっくり|八の字を|描いてください",
-      // After 1.5 s without counting, when the reason is known (the hint of calib.md 3.1). SameAxis is provisional
-      // until the run of #120 shows whether a plain figure eight turns the wrist enough (calib.md 1.1, D-69 5).
-      SameAxis: "別の|向きにも、|手首を|回してください",
+      // After 1.5 s without counting, when the reason is known (the hint of calib.md 3.1). Only what the user can put
+      // right at once (D-71): the two are not moving together, the eight is too small. Which ones the flow can tell is
+      // decided with #160 (calib.md 7.2).
       Apart: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
+      Small: "もっと|大きく|八の字を|描いてください",
     },
     // The fit has succeeded and the result is being saved: nothing to move, no button.
     saving: "そのまま|待ってください",
@@ -48,10 +49,11 @@
       faultAction: "枠で|囲んだ|トラッカーの|案内を、|メインウィンドウで|確かめてください",
     },
     failed: "キャリブレーション|できませんでした",
+    // Why the run failed, as what to do next (calib.md 1.1, D-71). No single "timed out": a run that reaches the
+    // deadline fails with what it lacked (NoMotion, Small, Uncorrelated). The names of the kinds follow #160.
     reason: {
-      // Provisional, as SameAxis above (D-69 5).
-      MoreRotation: "手首を|もっと|いろいろな|向きに|回してください",
-      TimedOut: "手首を|もっと|いろいろな|向きに|回してください",
+      NoMotion: "ゆっくり|八の字を|描いてください",
+      Small: "もっと|大きく|八の字を|描いてください",
       Uncorrelated: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
       ScaleOutOfRange: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
       GripSlipped: "トラッカーと|コントローラーが|ずれないように|持ってください",
@@ -63,6 +65,10 @@
     // One line, so the words end above the devices row (calib.md 1.2).
     saveAction: (prev) => (prev ? "前の|キャリブレーションを|使っています。|" : "") + "OpenUTを|起動し直してください",
   };
+
+  // The step of the three (calib.md 1.7: 0 hold, 1 press, 2 the eight) that a failure's line is about: its column
+  // gets the frame on the failed page (calib.md 1.9). Reasons not listed frame no step.
+  const failStep = { NoMotion: 2, Small: 2, Uncorrelated: 0, ScaleOutOfRange: 0, GripSlipped: 0 };
 
   // After the save (calib.md 1.8): what the page says, from the devices row alone (no value is added for it).
   // devices: the row of calib.md 3.1, or undefined while it is not known. Ready only when the row is known, at least one
@@ -219,15 +225,16 @@
   // waits at 99% until the fit succeeds and the flow hands over Saving.
   // Each phase: [until (s), what the hand does, kind, which devices move (L, R, or the tracker's id)].
   // kind: idle (before the start), wave (only the right controller is waved), hold (holding both, before the press),
-  // ready (pressed, not moving yet), count, same (only one axis), save, done, raise (tracker 3 held up), all.
+  // lift (pressed, then the hands are raised: it moves both, but it is not the eight, so it does not count, D-71),
+  // count, small (an eight too small to count), save, done, raise (tracker 3 held up), all.
   const run = [
     [1.5, "開く", "idle", {}],
     [3.0, "右を振る", "wave", { R: 1 }],
     [4.0, "重ねて持つ", "hold", { R: 1, 2: 1 }],
-    [5.0, "ボタンを押す", "ready", {}],
+    [5.0, "押して持ち上げる", "lift", { R: 1, 2: 1 }],
     [9.0, "八の字を描く", "count", { R: 1, 2: 1 }],
-    [11.5, "同じ向きだけ", "same", { R: 1, 2: 1 }],
-    [18.0, "別の向きも回す", "count", { R: 1, 2: 1 }],
+    [11.5, "小さく描く", "small", { R: 1, 2: 1 }],
+    [18.0, "大きく描く", "count", { R: 1, 2: 1 }],
     [18.8, "保存", "save", {}],
     [21.0, "完了", "done", {}],
     [22.5, "3つめを胸の前に", "raise", { 3: 1 }],
@@ -266,7 +273,7 @@
     if (kind === "done" || kind === "raise" || kind === "all" || kind === null) return { status: "Completed", devices };
     const since = t - (last ?? START);
     const counting = last !== null && since < COUNT_HOLD - EPS;
-    const hint = !counting && since >= HINT_AFTER - EPS && kind === "same" ? "SameAxis" : null;
+    const hint = !counting && since >= HINT_AFTER - EPS && kind === "small" ? "Small" : null;
     return {
       status: "Collecting", progress: Math.min(CAP, Math.floor(p + EPS)), devices, pair: last !== null ? pair : null,
       left: Math.max(0, Math.ceil(20 - (t - START) - EPS)), counting, countedMs: Math.round(counted * 1000), hint,
@@ -274,7 +281,7 @@
   }
 
   // The beat of the scripted run at time t (calib.md 2.3, 4.2): the clock starts when a phase with moving devices
-  // follows one without (1.5 s, 5.0 s and 21.0 s) and runs while some device moves. null while none moves.
+  // follows one without (1.5 s and 21.0 s) and runs while some device moves. null while none moves.
   function runBeat(t, beat) {
     let from = 0, since = null;
     for (const [until, , , mv] of run) {
@@ -287,7 +294,7 @@
   }
 
   window.OpenUTCalib = {
-    words, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES,
+    words, failStep, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES,
     controllerShape, trackerShape, holdPict, pressPict, laserPict, rockAngle, beatAt, ROCK, BEATS,
   };
 })();

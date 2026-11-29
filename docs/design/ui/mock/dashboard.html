@@ -16,7 +16,9 @@
      ?s=flow     the storyboard (calib.md 4.1): ten frames of a run, each with what set it off.
      ?s=play&t=  the frame of the scripted run at t seconds, with the hand's timeline under it (calib.md 4.2; the GIF).
                  &beat=200 rocks on the beat of 200 ms (calib.md 2.3) instead of 100 ms.
-     ?s=view     the page as seen inside the headset (calib.md 1.5), framed like vr.html's vr-view. */
+     ?s=view     the page as seen inside the headset (calib.md 1.5), framed like vr.html's vr-view.
+     ?s=size     the page of the 3rd version (1.15 m) and of this one (2.5 m) side by side, inside the headset at the
+                 same distance (calib.md 1.5). */
   body { padding: 24px; background: #5E6672; }
   #shot { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 16px; padding: 16px; background: #3A4048; }
   .dash { zoom: 0.5; width: 1280px; height: 720px; position: relative; background: var(--bg); padding: 56px 64px;
@@ -47,10 +49,18 @@
   .prog .left { font-size: 30px; line-height: 42px; color: var(--ink-2); }
   .bar { margin-top: 16px; height: 16px; border-radius: 8px; background: var(--line); overflow: hidden; }
   .bar i { display: block; height: 100%; border-radius: 8px; background: var(--wait); }
+  /* No progress known yet (calib.md 3.2): only the seconds, at their place on the right. */
+  .prog .row .left:only-child { margin-left: auto; }
   /* The steps before the start (calib.md 1.7): three columns of 384, a pictogram in a 96 high box and its words
      under it; a chevron on each column boundary. */
   .steps { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(3, 384px); }
-  .step { display: grid; justify-items: center; align-content: start; padding-top: 26px; }
+  .step { position: relative; display: grid; justify-items: center; align-content: start; padding-top: 26px; }
+  .step > * { position: relative; }
+  /* On a failed page, the step the line is about (calib.md 1.9): the frame of the devices row (panel_2, a 3 px wait
+     outline inside), 12 in from the column's sides (clear of the chevrons) and 10 from the panel's top and bottom.
+     The other steps are not dimmed: the retry goes through all three. */
+  .step.on::before { content: ""; position: absolute; left: 12px; right: 12px; top: 10px; bottom: 10px; border-radius: 12px;
+                     background: var(--panel-2); box-shadow: inset 0 0 0 3px var(--wait); }
   .step .pic { height: 96px; display: grid; place-items: center; }
   .step p { margin: 18px 0 0; font-size: 28px; line-height: 40px; color: var(--ink); white-space: nowrap; }
   .steps .chev { position: absolute; top: 60px; }
@@ -85,18 +95,19 @@
   .lane .lbl.r2 { top: 32px; }
   .lane .lbl.on { color: #1B2230; font-weight: 700; }
   .lane .seg { position: absolute; top: 54px; height: 14px; }
-  .lane .seg.idle, .lane .seg.ready, .lane .seg.done, .lane .seg.all { background: #C9CFD8; }
+  .lane .seg.idle, .lane .seg.done, .lane .seg.all { background: #C9CFD8; }
   .lane .seg.wave, .lane .seg.hold, .lane .seg.raise { background: #A7B0BE; }
   .lane .seg.count { background: #2F7FD8; }
-  .lane .seg.same { background: repeating-linear-gradient(135deg, #A7B0BE 0 4px, #DCE1E8 4px 8px); }
+  .lane .seg.lift, .lane .seg.small { background: repeating-linear-gradient(135deg, #A7B0BE 0 4px, #DCE1E8 4px 8px); }
   .lane .seg.save { background: #2F7FD8; opacity: .55; }
   .lane .head { position: absolute; top: 48px; width: 2px; height: 26px; background: #1B2230; transform: translateX(-1px); }
   .lane .key { position: absolute; left: 0; right: 0; top: 84px; display: flex; gap: 20px; font: 400 12px/16px var(--font); color: #444E5E; }
   .lane .key i { display: inline-block; width: 22px; height: 10px; margin-right: 6px; vertical-align: -1px; }
 
   /* Inside the headset (calib.md 1.5). The frame is 100 degrees across, as vr.html's vr-view: focal length
-     600 / tan 50° = 503.5 px. Assumed placement (SteamVR decides it): the 1.15 m page 1.5 m away, its centre 5° below
-     the line of sight, so it is 386 px wide (zoom 386 / 1280) and its centre 44 px below the middle of the frame. */
+     600 / tan 50° = 503.5 px. Assumed placement (SteamVR decides it): the page 2.5 m away, its centre 5° below the
+     line of sight, so a 2.5 m page is 503.5 px wide (zoom 503.5 / 1280), a 1.15 m one 231.6 px, and the centre sits
+     44 px below the middle of the frame. The zoom is set on the page by hmdFrame(). */
   #shot.in-hmd { padding: 16px; background: #E3E7EC; }
   .hmd { position: relative; width: 1200px; height: 675px; overflow: hidden; border-radius: 6px;
          background: linear-gradient(to bottom, #3B3F47 0%, #565A60 52%, #2C2A28 52%, #46403A 100%); }
@@ -106,7 +117,11 @@
       background: #D9C99A; opacity: .5; border-radius: 4px; box-shadow: 600px 40px 0 -30px #8FA4B8; }
   .hmd .board { position: absolute; left: 50%; top: calc(50% + 44px); transform: translate(-50%, -50%); z-index: 1;
                 display: grid; justify-items: center; gap: 13px; }
-  .hmd .board .dash { zoom: 0.3016; box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5); }
+  .hmd .board .dash { box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5); }
+  /* ?s=size: two frames at half size, each with the width it shows. */
+  #shot.sizes { grid-template-columns: repeat(2, auto); gap: 10px 16px; }
+  #shot.sizes .hmd { zoom: 0.5; }
+  #shot.sizes .cap { font: 700 15px/22px var(--font); color: #1B2230; margin: 0; }
   /* The dashboard's row of overlays under the page (a generic row; SteamVR draws it). OpenUT's tab is the
      thumbnail of 1.4, selected. */
   .hmd .dock { display: flex; gap: 8px; padding: 6px; border-radius: 12px; background: rgba(16, 19, 26, 0.8); }
@@ -143,8 +158,9 @@
   }
 
   // The steps before the start (calib.md 1.7). start: "press" (the tracker's button starts the run) or "laser" (only
-  // the page's button does). The small eight: 220 x 92, line 4.5, the guide's dot.
-  function steps(start) {
+  // the page's button does). The small eight: 220 x 92, line 4.5, the guide's dot. on: the index of the step a
+  // failure's line is about (calib.md 1.9), framed; none frames no step.
+  function steps(start, on) {
     const cells = [
       [K.holdPict(1.6), C.steps.hold],
       [start === "press" ? K.pressPict(1.6) : K.laserPict(1.6), start === "press" ? C.steps.press : C.steps.laser],
@@ -152,7 +168,8 @@
     ];
     const chev = (x) => `<svg class="chev" style="left:${x - 9}px" width="18" height="32" viewBox="0 0 18 32" aria-hidden="true">` +
       `<path d="M4 4L14 16L4 28" fill="none" stroke="var(--idle)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    return `<div class="steps">${cells.map(([pic, w]) => `<div class="step"><div class="pic">${pic}</div><p>${esc(w)}</p></div>`).join("")}` +
+    return `<div class="steps">${cells.map(([pic, w], i) =>
+      `<div class="step${i === on ? " on" : ""}"><div class="pic">${pic}</div><p>${esc(w)}</p></div>`).join("")}` +
       chev(384) + chev(768) + `</div>`;
   }
 
@@ -189,10 +206,10 @@
 
   // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..99), left
   // (whole seconds), counting, countedMs, hint and pair; the save after the fit is its own status (Saving). Every
-  // status carries the devices row and, before the start, how the run starts (start: ByButton or LaserOnly). interim:
-  // the drawing of calib.md 3.2 (only RotationProgress is known), with the dot as the guide, no counting and no pair.
-  // Values not known yet are drawn as calib.md 3.2 says: no start is LaserOnly (the tracker's button is offered only
-  // once it is known to be readable), no devices keeps the row's place empty, no pair draws no frame.
+  // status carries the devices row and, before the start, how the run starts (start: ByButton or LaserOnly).
+  // Values not known yet are drawn as calib.md 3.2 says: no progress draws the eight as the guide with no % and no bar
+  // (only the seconds), no start is LaserOnly (the tracker's button is offered only once it is known to be readable),
+  // no devices keeps the row's place empty, no pair draws no frame.
   // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
   function content(v) {
     const S = v.status, start = v.start === "ByButton" ? "press" : "laser", startBtn = [C.start, start === "laser"];
@@ -208,14 +225,20 @@
       return { mark: "wait", h: D.headline, a: r.kind === "wait" ? D.waitAction : D.faultAction,
         framed: (d) => r.framed.includes(d), btn: again };
     }
-    if (S === "Collecting") return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.hint || "move"],
-      mid: v.interim ? "guide" : v.counting ? "counting" : "paused", prog: v, framed: inPair(v.pair), btn: [C.stop, false] };
+    if (S === "Collecting") {
+      const known = Number.isFinite(v.progress);
+      return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.hint] || C.collecting.move,
+        mid: !known ? "guide" : v.counting ? "counting" : "paused", prog: { ...v, progress: known ? v.progress : null },
+        framed: inPair(v.pair), btn: [C.stop, false] };
+    }
     // Saving: 100%, no eight, no seconds and no button (the save cannot be stopped).
     if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null },
       framed: inPair(v.pair), btn: null };
     if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
+    // A failure says what to do next (calib.md 1.1) and frames the step that line is about (1.9).
     const retry = v.reason !== "SpaceUnavailable";
-    return { mark: "fault", h: C.failed, a: C.reason[v.reason], mid: retry ? "steps" : null, start, btn: [C.start, start === "laser"] };
+    return { mark: "fault", h: C.failed, a: C.reason[v.reason], mid: retry ? "steps" : null, start, on: K.failStep[v.reason],
+      btn: [C.start, start === "laser"] };
   }
 
   // beat: the dashboard's beat { k, ms } at the redraw (it sets the pose of moving devices, calib.md 2.3); none for a
@@ -223,12 +246,13 @@
   function dash(v, beat) {
     const c = content(v);
     let mid = "";
-    if (c.mid === "steps") mid = `<div class="mid">${steps(c.start)}</div>`;
+    if (c.mid === "steps") mid = `<div class="mid">${steps(c.start, c.on)}</div>`;
     else if (c.mid || c.prog) {
       const e = c.mid ? eight(c.mid, c.prog && c.prog.countedMs) : "";
-      const p = c.prog ? `<div class="prog"><div class="row"><span class="pct">${C.pct(c.prog.progress)}</span>` +
+      const known = c.prog && c.prog.progress != null;
+      const p = c.prog ? `<div class="prog"><div class="row">${known ? `<span class="pct">${C.pct(c.prog.progress)}</span>` : ""}` +
         (c.prog.left == null ? "" : `<span class="left">${C.left(c.prog.left)}</span>`) + `</div>` +
-        `<div class="bar"><i style="width:${c.prog.progress}%"></i></div></div>` : "";
+        (known ? `<div class="bar"><i style="width:${c.prog.progress}%"></i></div>` : "") + `</div>` : "";
       mid = `<div class="mid">${e}${p}</div>`;
     }
     return `<div class="dash"><div class="top"><span class="mk">${I.state(c.mark, 44, `var(--${c.mark})`)}</span><div>` +
@@ -256,19 +280,22 @@
     five: { status: "Needed", start: "ByButton", devices: five },
     // Before start and devices are known (calib.md 3.2): LaserOnly, and the row's place left empty.
     bare: { status: "Needed" },
-    start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null, devices: base },
+    // Just after the start: the pair is raised (both pictograms rock), but that is not the eight, so 0% (D-71).
+    start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null,
+             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     count: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair,
              devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
-    same: { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "SameAxis", pair,
-            devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    // The eight is too small to count: the dot is a ring, and after 1.5 s the line asks for a bigger one.
+    small: { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "Small", pair,
+             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     // Only the controller moves: the tracker's pictogram stands still (calib.md 1.6).
     apart: { status: "Collecting", progress: 62, left: 9, counting: false, countedMs: 6700, hint: "Apart", pair,
              devices: withDev({ R: { move: 1 } }) },
     // 99% until the fit succeeds; the motion still counts, so the dot keeps going (calib.md 3.1).
     full: { status: "Collecting", progress: 99, left: 7, counting: true, countedMs: 10700, hint: null, pair,
             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
-    // The interim drawing (calib.md 3.2): RotationProgress OneAxis as 40%, the dot as the guide, no pair.
-    interim: { status: "Collecting", progress: 40, left: 14, interim: true, hint: null, devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    // Before progress, counting and countedMs are known (calib.md 3.2): the eight as the guide, no % and no bar, no pair.
+    interim: { status: "Collecting", left: 14, hint: null, devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     saving: { status: "Saving", pair, devices: base },
     done: { status: "Completed", devices: withDev({ 3: { state: "wait" } }) },
     ready: { status: "Completed", devices: base },
@@ -278,26 +305,28 @@
     donebare: { status: "Completed" },
     calibrated: { status: "Calibrated", devices: base },
     recal: { status: "NeedsRecalibration", start: "ByButton", devices: base },
-    timeout: { status: "Failed", reason: "TimedOut", start: "ByButton", devices: base },
+    // The deadline came while the eight stayed too small: the line says so, and the step of the eight is framed.
+    failsmall: { status: "Failed", reason: "Small", start: "ByButton", devices: base },
+    // The grip slipped: the step of holding both is framed.
     grip: { status: "Failed", reason: "GripSlipped", start: "ByButton", devices: base },
     save: { status: "Failed", reason: "SaveFailed", has: true, devices: base },
   };
 
   // The storyboard (calib.md 4.1): [view, what set it off, what changed]. Frames 1 to 9 are times of the scripted
-  // run (calib.js), so the storyboard and the GIF agree; frame 10 is a run whose fit did not succeed by the deadline,
-  // so the flow handed over Failed(TimedOut).
+  // run (calib.js), so the storyboard and the GIF agree; frame 10 is a run whose eight stayed too small until the
+  // deadline, so the flow handed over Failed(Small).
   const at = (t) => K.viewAt(t);
   const flow = [
     [at(0.5), "ダッシュボードでOpenUTを開く", "つながっているコントローラーとトラッカーが並ぶ。3つめのトラッカーは待機中"],
     [at(2.4), "右コントローラーを振る", "振った機器の絵が揺れる"],
-    [at(4.5), "重ねて持ち、2つめのトラッカーのボタンを押す", "0%、残り20秒。点は輪になって止まっている（まだ数えていない）"],
+    [at(4.5), "重ねて持ち、2つめのトラッカーのボタンを押して持ち上げる", "0%、残り20秒。持ち上げただけでは進まず、点は輪のまま"],
     [at(7.0), "八の字を描く", "使っている組（右と2つめのトラッカー）が青い枠になる。点が進み、%と棒が増える"],
-    [at(10.8), "同じ向きにだけ回す（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
-    [at(17.7), "別の向きにも回す", "点がまた進み、1行は元に戻る。%は計算が成り立つまで99で止まる"],
+    [at(10.8), "小さく描く（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
+    [at(17.7), "大きく描く", "点がまた進み、1行は元に戻る。%は計算が成り立つまで99で止まる"],
     [at(18.4), "計算が成り立つ", "100%、保存中。八の字、残りの秒数、ボタンが消える"],
     [at(19.5), "保存が終わる", "トラッキングしていない3つめのトラッカーを枠で囲み、することの1行で示す"],
     [at(23.5), "3つめのトラッカーのトラッキングが始まる", "枠が消え、全部のトラッカーが緑になり、「準備ができました」に替わる"],
-    [scenes.timeout, "失敗の例: 20秒の期限までに計算が成り立たない", "時間切れで失敗する。手順に戻り、トラッカーのボタンで始め直せる"],
+    [scenes.failsmall, "失敗の例: 期限まで小さく描いていた", "足りなかったことを1行で出し、その段を枠で囲む。トラッカーのボタンで始め直せる"],
   ];
 
   // For calib-check.js: what a view puts on the page, and the page itself, for views made up by the check.
@@ -339,14 +368,26 @@
       `<span style="margin-left:auto">${t.toFixed(1)}秒</span></div></div>`;
   }
 
+  // The headset frame with the page widthM metres wide, DIST metres away (calib.md 1.5), and the dashboard's row of
+  // overlays under it.
+  const FOCAL = 600 / Math.tan((50 * Math.PI) / 180), DIST = 2.5;
+  function hmdFrame(v, widthM) {
+    const tabs = [0, 1, 2, 3, 4].map((i) => i === 3
+      ? `<i class="on"><canvas data-glyph="ok" data-size="44" data-dpr="2" data-color="--ink"></canvas></i>` : `<i></i>`).join("");
+    const zoom = ((FOCAL * widthM) / DIST / 1280).toFixed(4);
+    return `<div class="hmd"><div class="board">${dash(v).replace('<div class="dash">', `<div class="dash" style="zoom:${zoom}">`)}` +
+      `<div class="dock">${tabs}</div></div><svg class="laser" viewBox="0 0 1200 675" width="1200" height="675"></svg></div>`;
+  }
+
   if (key === "view") {
     shot.className = "in-hmd";
     shot.style.gridTemplateColumns = "auto";
-    const tabs = [0, 1, 2, 3, 4].map((i) => i === 3
-      ? `<i class="on"><canvas data-glyph="ok" data-size="44" data-dpr="2" data-color="--ink"></canvas></i>` : `<i></i>`).join("");
-    shot.innerHTML = `<div class="hmd"><div class="board">${dash(scenes.needed)}` +
-      `<div class="dock">${tabs}</div></div><svg class="laser" viewBox="0 0 1200 675" width="1200" height="675"></svg></div>`;
+    shot.innerHTML = hmdFrame(scenes.needed, 2.5);
     requestAnimationFrame(() => laser(shot.querySelector(".hmd")));
+  } else if (key === "size") {
+    shot.className = "in-hmd sizes";
+    shot.innerHTML = `<p class="cap">幅 1.15 m（第 3 版）</p><p class="cap">幅 2.5 m（第 4 版）</p>` +
+      hmdFrame(scenes.count, 1.15) + hmdFrame(scenes.count, 2.5);
   } else if (key === "thumb") {
     shot.style.gridTemplateColumns = "auto";
     shot.innerHTML = `<div class="thumb"><canvas data-glyph="ok" data-size="128" data-dpr="4" data-color="--ink"></canvas></div>`;
