@@ -251,12 +251,14 @@ name = "openut"
 version = "0.0.0"
 dependencies = [
  "fontdue",
+ "hidapi",
  "openut-anonymize",
  "openut-bridge",
  "openut-command",
  "openut-core",
  "openut-dongle",
  "openut-hublog",
+ "openut-runtime",
  "openut-space",
  "openvr_sys",
  "serde",

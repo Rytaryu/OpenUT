@@ -1,0 +1,543 @@
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, Sender, channel},
+};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use openut_command::{FwStage, TrackerAddress, TrackerCommand, WifiSecret, tracker_builder};
+use openut_dongle::record::TrackerLabel;
+use openut_runtime::{ConnId, HostGen, SendKind, SendReason, SendSeq as IntentSeq, Slot, WifiGen};
+
+use super::*;
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+const ORIGINAL: Current = Current {
+    connections: [None, None, Some(ConnId(3)), None, None],
+    host: HostGen(7),
+    wifi: WifiGen(9),
+};
+
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    Stop,
+    Disconnect,
+    Reconnect,
+    HostLeaves,
+    HostSwitches,
+    WifiClears,
+    WifiReplaces,
+}
+
+const CHANGES: [Change; 7] = [
+    Change::Stop,
+    Change::Disconnect,
+    Change::Reconnect,
+    Change::HostLeaves,
+    Change::HostSwitches,
+    Change::WifiClears,
+    Change::WifiReplaces,
+];
+
+const INTENTS: [SendKind; 3] = [SendKind::Atw, SendKind::Fw2, SendKind::ShareWifi];
+
+impl Change {
+    fn state(self) -> (Current, bool) {
+        let mut current = ORIGINAL;
+        match self {
+            Self::Stop => return (current, true),
+            Self::Disconnect => current.connections[2] = None,
+            Self::Reconnect => current.connections[2] = Some(ConnId(4)),
+            Self::HostLeaves => {
+                current.host = HostGen(8);
+                current.wifi = WifiGen(10);
+            }
+            Self::HostSwitches => {
+                current.host = HostGen(9);
+                current.wifi = WifiGen(11);
+            }
+            Self::WifiClears => current.wifi = WifiGen(10),
+            Self::WifiReplaces => current.wifi = WifiGen(11),
+        }
+        (current, false)
+    }
+
+    fn expected_drop(self, kind: SendKind) -> Option<DropReason> {
+        match self {
+            Self::Stop => Some(DropReason::Stopped),
+            Self::Disconnect | Self::Reconnect => Some(DropReason::Disconnected),
+            Self::HostLeaves | Self::HostSwitches if kind != SendKind::Atw => {
+                Some(DropReason::HostChanged)
+            }
+            Self::WifiClears | Self::WifiReplaces if kind == SendKind::ShareWifi => {
+                Some(DropReason::WifiChanged)
+            }
+            _ => None,
+        }
+    }
+
+    fn publish(self, gate: &SendGate) -> Applied {
+        let (current, stopped) = self.state();
+        gate.publish(current, stopped)
+            .expect("test gate is healthy")
+    }
+}
+
+fn handed(kind: SendKind, seq: u64) -> Handed {
+    let wifi = WifiSecret::new(5180, "TEST-NET", "01", "TEST-KEY");
+    let command = match kind {
+        SendKind::Atw => TrackerCommand::Atw,
+        SendKind::Fw2 => TrackerCommand::FwStage(FwStage::BeforeTracking),
+        SendKind::ShareWifi => TrackerCommand::Wifi(&wifi),
+        _ => panic!("unexpected test intent"),
+    };
+    let report = tracker_builder(command.id())
+        .unwrap()
+        .build(TrackerAddress::from_bytes([0xa2, 1, 2, 3, 4]), command)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+    Handed {
+        seq: SendSeq(seq),
+        send: Send {
+            seq: IntentSeq(seq),
+            kind,
+            reason: SendReason::Initialize,
+            target: Target {
+                slot: Slot::new(2).unwrap(),
+                label: TrackerLabel('C'),
+            },
+            valid: Validity {
+                conn: ConnId(3),
+                host: (kind != SendKind::Atw).then_some(ORIGINAL.host),
+                wifi: (kind == SendKind::ShareWifi).then_some(ORIGINAL.wifi),
+            },
+            at_ms: 0,
+        },
+        report,
+    }
+}
+
+struct Pause {
+    arrived: Receiver<()>,
+    resume: Sender<()>,
+}
+
+struct Checkpoint {
+    arrived: Sender<()>,
+    resume: Mutex<Option<Receiver<()>>>,
+}
+
+fn checkpoint() -> (Pause, Checkpoint) {
+    let (arrived_sender, arrived) = channel();
+    let (resume, resume_receiver) = channel();
+    (
+        Pause { arrived, resume },
+        Checkpoint {
+            arrived: arrived_sender,
+            resume: Mutex::new(Some(resume_receiver)),
+        },
+    )
+}
+
+impl Pause {
+    fn wait(&self) {
+        self.arrived
+            .recv_timeout(TIMEOUT)
+            .expect("worker should reach checkpoint");
+    }
+
+    fn release(&self) {
+        self.resume.send(()).expect("worker should still be paused");
+    }
+}
+
+impl Checkpoint {
+    fn pause(&self) {
+        let resume = self.resume.lock().unwrap().take();
+        if let Some(resume) = resume {
+            self.arrived
+                .send(())
+                .expect("test should wait at checkpoint");
+            resume
+                .recv_timeout(TIMEOUT)
+                .expect("test should release checkpoint");
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SinkCall {
+    accepted: Started,
+    entered: GateVersion,
+    left: GateVersion,
+}
+
+struct Sink<'a> {
+    gate: &'a SendGate,
+    entry: Option<Checkpoint>,
+    inside: Option<Checkpoint>,
+    calls: Vec<SinkCall>,
+    succeeds: bool,
+}
+
+impl FeatureSink for Sink<'_> {
+    fn send(&mut self, _report: &Report) -> bool {
+        let (accepted, entered) = {
+            let state = self.gate.state.lock().unwrap();
+            (
+                state.started.expect("sink call must be accepted"),
+                state.version,
+            )
+        };
+        if let Some(entry) = &self.entry {
+            entry.pause();
+        }
+        self.calls.push(SinkCall {
+            accepted,
+            entered,
+            left: entered,
+        });
+        if let Some(inside) = &self.inside {
+            inside.pause();
+        }
+        self.calls.last_mut().unwrap().left = self.gate.state.lock().unwrap().version;
+        self.succeeds
+    }
+}
+
+fn fixture(checkpoints: Vec<(HookPoint, Checkpoint)>) -> Arc<SendGate> {
+    Arc::new(SendGate::with_hook(ORIGINAL, move |point| {
+        for (checkpoint_point, checkpoint) in &checkpoints {
+            if point == *checkpoint_point {
+                checkpoint.pause();
+            }
+        }
+    }))
+}
+
+fn worker(
+    gate: Arc<SendGate>,
+    kind: SendKind,
+    entry: Option<Checkpoint>,
+    inside: Option<Checkpoint>,
+    succeeds: bool,
+) -> JoinHandle<(SendOutcome, Vec<SinkCall>)> {
+    thread::spawn(move || {
+        let mut sink = Sink {
+            gate: &gate,
+            entry,
+            inside,
+            calls: Vec::new(),
+            succeeds,
+        };
+        let outcome = gate.send_checked(&mut sink, handed(kind, 1));
+        (outcome, sink.calls)
+    })
+}
+
+fn assert_versions(applied: Applied, change: Change, calls: &[SinkCall]) {
+    let (current, stopped) = change.state();
+    for call in calls {
+        assert!(call.accepted.version <= call.entered);
+        assert!(call.entered <= call.left);
+        if call.accepted.version >= applied.version {
+            assert!(!stopped, "accepted after stopping");
+            assert_eq!(
+                call.accepted.valid.check(call.accepted.target, &current),
+                Ok(())
+            );
+        } else if call.left >= applied.version {
+            assert_eq!(applied.started, Some(call.accepted));
+        }
+    }
+}
+
+fn assert_new_check_uses_published_state(
+    gate: &Arc<SendGate>,
+    applied: Applied,
+    change: Change,
+    kind: SendKind,
+) {
+    let (outcome, calls) = worker(Arc::clone(gate), kind, None, None, true)
+        .join()
+        .unwrap();
+    if let Some(reason) = change.expected_drop(kind) {
+        assert_eq!(
+            outcome,
+            SendOutcome::Dropped(reason),
+            "{change:?} / {kind:?}"
+        );
+        assert!(calls.is_empty(), "{change:?} / {kind:?}");
+    } else {
+        assert_eq!(outcome, SendOutcome::Sent, "{change:?} / {kind:?}");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].accepted.version, applied.version);
+        assert_versions(applied, change, &calls);
+    }
+}
+
+#[test]
+fn publication_before_acceptance_rechecks_handed_reports() {
+    for change in CHANGES {
+        for kind in INTENTS {
+            let (paused, before_check) = checkpoint();
+            let gate = fixture(vec![(HookPoint::BeforeCheckLock, before_check)]);
+            let sending = worker(Arc::clone(&gate), kind, None, None, true);
+
+            paused.wait();
+            let applied = change.publish(&gate);
+            assert_eq!(
+                applied,
+                Applied {
+                    version: GateVersion(1),
+                    started: None
+                }
+            );
+            paused.release();
+
+            let (outcome, calls) = sending.join().unwrap();
+            if let Some(reason) = change.expected_drop(kind) {
+                assert_eq!(
+                    outcome,
+                    SendOutcome::Dropped(reason),
+                    "{change:?} / {kind:?}"
+                );
+                assert!(calls.is_empty());
+            } else {
+                assert_eq!(outcome, SendOutcome::Sent, "{change:?} / {kind:?}");
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].accepted.version, applied.version);
+            }
+            assert_versions(applied, change, &calls);
+        }
+    }
+}
+
+fn exercise_under_lock(change: Change, kind: SendKind, clear_before_publish: bool) {
+    let (check_paused, holding_lock) = checkpoint();
+    let (publish_paused, before_publish) = checkpoint();
+    let (result_paused, after_check) = checkpoint();
+    let mut hooks = vec![
+        (HookPoint::BeforeCheck, holding_lock),
+        (HookPoint::BeforePublishLock, before_publish),
+    ];
+    let entry = if clear_before_publish {
+        hooks.push((HookPoint::AfterClear, after_check));
+        None
+    } else {
+        Some(after_check)
+    };
+    let gate = fixture(hooks);
+    let sending = worker(Arc::clone(&gate), kind, entry, None, true);
+    check_paused.wait();
+
+    let (published, application) = channel();
+    let publishing_gate = Arc::clone(&gate);
+    let publishing = thread::spawn(move || {
+        published.send(change.publish(&publishing_gate)).unwrap();
+    });
+    publish_paused.wait();
+
+    if clear_before_publish {
+        check_paused.release();
+        result_paused.wait();
+        publish_paused.release();
+    } else {
+        publish_paused.release();
+        check_paused.release();
+        result_paused.wait();
+    }
+    let applied = application.recv_timeout(TIMEOUT).unwrap();
+    result_paused.release();
+    publishing.join().unwrap();
+
+    let (outcome, calls) = sending.join().unwrap();
+    assert_eq!(outcome, SendOutcome::Sent);
+    let [call] = calls.as_slice() else {
+        panic!("only the accepted transmission may reach the sink");
+    };
+    assert_eq!(call.accepted.version, GateVersion(0));
+    assert_eq!(applied.version, GateVersion(1));
+    if clear_before_publish {
+        assert_eq!(applied.started, None);
+        assert_eq!(call.left, GateVersion(0));
+    } else {
+        assert_eq!(applied.started, Some(call.accepted));
+        assert_eq!(call.left, applied.version);
+    }
+    assert_versions(applied, change, &calls);
+    assert_new_check_uses_published_state(&gate, applied, change, kind);
+}
+
+#[test]
+fn a_waiting_publication_observes_started_if_the_worker_cannot_clear_it_yet() {
+    for change in CHANGES {
+        for kind in INTENTS {
+            exercise_under_lock(change, kind, false);
+        }
+    }
+}
+
+#[test]
+fn clearing_before_publication_leaves_no_old_send_in_applied() {
+    for change in CHANGES {
+        for kind in INTENTS {
+            exercise_under_lock(change, kind, true);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Boundary {
+    SinkEntry,
+    InsideSink,
+    SinkReturned,
+    MarkerCleared,
+}
+
+#[test]
+fn publication_reports_the_marker_at_each_transport_boundary() {
+    for change in CHANGES {
+        for kind in INTENTS {
+            for boundary in [
+                Boundary::SinkEntry,
+                Boundary::InsideSink,
+                Boundary::SinkReturned,
+                Boundary::MarkerCleared,
+            ] {
+                let (paused, hook) = checkpoint();
+                let (hooks, entry, inside) = match boundary {
+                    Boundary::SinkEntry => (vec![], Some(hook), None),
+                    Boundary::InsideSink => (vec![], None, Some(hook)),
+                    Boundary::SinkReturned => (vec![(HookPoint::AfterSink, hook)], None, None),
+                    Boundary::MarkerCleared => (vec![(HookPoint::AfterClear, hook)], None, None),
+                };
+                let gate = fixture(hooks);
+                let sending = worker(Arc::clone(&gate), kind, entry, inside, true);
+
+                paused.wait();
+                let applied = change.publish(&gate);
+                paused.release();
+                let (outcome, calls) = sending.join().unwrap();
+                assert_eq!(outcome, SendOutcome::Sent);
+                assert_eq!(calls.len(), 1);
+                let call = calls[0];
+                assert_eq!(call.accepted.version, GateVersion(0));
+                let expected =
+                    (!matches!(boundary, Boundary::MarkerCleared)).then_some(call.accepted);
+                assert_eq!(applied.started, expected, "{boundary:?}");
+                assert_versions(applied, change, &calls);
+                assert_new_check_uses_published_state(&gate, applied, change, kind);
+            }
+        }
+    }
+}
+
+fn poison(gate: &Arc<SendGate>) {
+    let gate = Arc::clone(gate);
+    assert!(
+        thread::spawn(move || {
+            let _guard = gate.state.lock().unwrap();
+            panic!("synthetic gate poison");
+        })
+        .join()
+        .is_err()
+    );
+}
+
+#[test]
+fn blocked_transport_allows_repeated_publications_and_only_one_accepted_send() {
+    let (paused, inside) = checkpoint();
+    let gate = fixture(vec![]);
+    let sending = worker(
+        Arc::clone(&gate),
+        SendKind::ShareWifi,
+        None,
+        Some(inside),
+        true,
+    );
+    paused.wait();
+
+    let mut observed = None;
+    for version in 1..=4 {
+        let applied = Change::WifiReplaces.publish(&gate);
+        assert_eq!(applied.version, GateVersion(version));
+        let started = applied.started.expect("only outstanding transmission");
+        assert_eq!(started.seq, SendSeq(1));
+        assert!(observed.is_none() || observed == Some(started));
+        observed = Some(started);
+    }
+    // Submit a still-valid request while the older accepted call holds the marker.
+    let (outcome, calls) = worker(Arc::clone(&gate), SendKind::Atw, None, None, true)
+        .join()
+        .unwrap();
+    assert_eq!(outcome, SendOutcome::Dropped(DropReason::Stopped));
+    assert!(calls.is_empty());
+
+    paused.release();
+    let (outcome, calls) = sending.join().unwrap();
+    assert_eq!(outcome, SendOutcome::Sent);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(observed, Some(calls[0].accepted));
+    assert_eq!(Change::WifiReplaces.publish(&gate).started, None);
+}
+
+#[test]
+fn publishing_fresh_state_after_stop_cannot_restart_the_gate() {
+    let gate = fixture(vec![]);
+    gate.publish(ORIGINAL, true).unwrap();
+    let applied = gate.publish(ORIGINAL, false).unwrap();
+    assert_eq!(applied.version, GateVersion(2));
+    assert_eq!(applied.started, None);
+
+    let (outcome, calls) = worker(gate, SendKind::ShareWifi, None, None, true)
+        .join()
+        .unwrap();
+    assert_eq!(outcome, SendOutcome::Dropped(DropReason::Stopped));
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn poison_prevents_publication_and_transport() {
+    let gate = fixture(vec![]);
+    poison(&gate);
+    assert_eq!(gate.publish(ORIGINAL, false), Err(GateBroken));
+    let (outcome, calls) = worker(gate, SendKind::ShareWifi, None, None, true)
+        .join()
+        .unwrap();
+    assert_eq!(outcome, SendOutcome::Dropped(DropReason::Stopped));
+    assert!(calls.is_empty());
+}
+
+#[test]
+fn poison_after_transport_preserves_the_physical_result() {
+    for succeeds in [false, true] {
+        let (paused, after_sink) = checkpoint();
+        let gate = fixture(vec![(HookPoint::AfterSink, after_sink)]);
+        let sending = worker(Arc::clone(&gate), SendKind::ShareWifi, None, None, succeeds);
+        paused.wait();
+        poison(&gate);
+        paused.release();
+
+        let (outcome, calls) = sending.join().unwrap();
+        assert_eq!(
+            outcome,
+            if succeeds {
+                SendOutcome::Sent
+            } else {
+                SendOutcome::Failed
+            }
+        );
+        assert_eq!(calls.len(), 1);
+        assert!(
+            gate.state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .started
+                .is_none()
+        );
+        assert_eq!(gate.publish(ORIGINAL, false), Err(GateBroken));
+    }
+}

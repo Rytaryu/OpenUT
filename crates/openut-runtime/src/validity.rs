@@ -61,6 +61,7 @@ pub enum DropReason {
     Disconnected,
     HostChanged,
     WifiChanged,
+    WifiNotSent,
     GateBroken,
 }
 
