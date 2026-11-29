@@ -150,5 +150,18 @@
     return svg(s, s, `<circle cx="${c}" cy="${c}" r="${(s * 0.2).toFixed(2)}" fill="${color}"/>` + arcs, "g");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc };
+  // Battery for the low-battery notice, in a box of s (notify.md 2.2): body 0.84 s x 0.50 s at (0.04 s, 0.25 s),
+  // corners 0.10 s, outline 0.08 s in `edge`; terminal 0.08 s x 0.22 s at (0.89 s, 0.39 s); inside (0.05 s from the
+  // outline), the remaining part filled in `fill`, at least 0.12 s wide, so the low level reads at a glance.
+  function batteryLow(s, pct, edge, fill) {
+    const bx = 0.04 * s, by = 0.25 * s, bw = 0.84 * s, bh = 0.5 * s, sw = 0.08 * s, pad = 0.05 * s;
+    const iw = bw - 2 * sw - 2 * pad, fw = Math.max(0.12 * s, (iw * pct) / 100);
+    const f = (v) => v.toFixed(2);
+    return svg(s, s,
+      `<rect x="${f(bx + sw / 2)}" y="${f(by + sw / 2)}" width="${f(bw - sw)}" height="${f(bh - sw)}" rx="${f(0.1 * s)}" fill="none" stroke="${edge}" stroke-width="${f(sw)}"/>` +
+      `<rect x="${f(0.89 * s)}" y="${f(0.39 * s)}" width="${f(0.08 * s)}" height="${f(0.22 * s)}" rx="${f(0.03 * s)}" fill="${edge}"/>` +
+      `<rect x="${f(bx + sw + pad)}" y="${f(by + sw + pad)}" width="${f(fw)}" height="${f(bh - 2 * sw - 2 * pad)}" rx="${f(0.03 * s)}" fill="${fill}"/>`, "g");
+  }
+
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc, batteryLow };
 })();

@@ -369,6 +369,46 @@ fn driver_lines_count_their_own_day_without_advancing_or_regressing() {
 }
 
 #[test]
+fn driver_regressions_count_on_content_day_for_events_and_other_lines() {
+    let mut engine = Engine::new(EngineConfig::default());
+    let midday = LogTime(12 * 60 * 60 * 1_000);
+    let midnight = LogTime(DAY_MS);
+    let offset = UtcOffset(0);
+    let day = midnight.to_local(offset).0;
+    engine.apply(timed(midday.0, add(1)));
+    engine.note_line_at(
+        FileKind::Driver,
+        Some((midnight, offset)),
+        LineQuality::Other,
+    );
+    engine.apply_ordered(
+        timed(
+            midnight.0 - 1,
+            Event::PowerOffNotice {
+                tracker: TrackerKey(1),
+            },
+        ),
+        midnight,
+    );
+    engine.note_line_in_file_ordered(
+        FileKind::Driver,
+        Some(day),
+        Some((LogTime(midnight.0 - 2), offset)),
+        Some(midnight),
+        LineQuality::Other,
+    );
+    engine.note_line(FileKind::Server, Some(midnight), LineQuality::Other);
+
+    let days = engine.open_summaries();
+    assert_eq!(days[0].date, "1970-01-01");
+    assert_eq!(days[0].source.driver.time_regressions, 2);
+    assert_eq!(days[0].source.driver.late, 0);
+    assert_eq!(days[1].date, "1970-01-02");
+    assert_eq!(days[1].source.driver.time_regressions, 0);
+    assert_eq!(engine.stats().time_regressions, 0);
+}
+
+#[test]
 fn power_off_retains_the_disconnect_date_across_an_offset_change() {
     let before = UtcOffset(540);
     let after = UtcOffset(600);
@@ -493,4 +533,15 @@ fn regressions_use_current_time_and_rebuild_matches_fresh_engine() {
     assert_eq!(engine.snapshot(), fresh.snapshot());
     assert_eq!(engine.stats(), fresh.stats());
     assert_eq!(detections(&mut engine), detections(&mut fresh));
+}
+
+#[test]
+fn ordered_server_record_keeps_stream_time_after_state_rebuild() {
+    let mut engine = Engine::new(EngineConfig::default());
+    engine.apply(timed(5_000, add(1)));
+    engine.rebuild();
+    engine.apply_ordered(timed(4_999, add(2)), LogTime(5_000));
+    assert_eq!(engine.now(), Some(LogTime(5_000)));
+    assert_eq!(engine.stats().time_regressions, 1);
+    assert_eq!(engine.open_summaries()[0].source.time_regressions, 1);
 }

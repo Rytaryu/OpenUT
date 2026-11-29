@@ -1,54 +1,48 @@
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum OpenWindow {
+    Create,
+    Show,
+}
+
 #[derive(Default)]
 pub(super) struct ProbeState {
     pub(super) openings: u32,
     visible: bool,
-    quitting: bool,
 }
 
 impl ProbeState {
-    pub(super) fn show(&mut self) -> bool {
-        if self.quitting {
-            return false;
-        }
+    pub(super) fn open(&mut self) -> OpenWindow {
+        let action = if self.openings == 0 {
+            OpenWindow::Create
+        } else {
+            OpenWindow::Show
+        };
         if !self.visible {
             self.visible = true;
             self.openings = self.openings.saturating_add(1);
         }
-        true
+        action
     }
 
-    pub(super) fn hide_on_close(&mut self) -> bool {
-        if self.quitting {
-            return false;
-        }
+    pub(super) fn hide(&mut self) {
         self.visible = false;
-        true
-    }
-
-    pub(super) fn quit(&mut self) {
-        self.quitting = true;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ProbeState;
+    use super::{OpenWindow, ProbeState};
 
     #[test]
-    fn hides_and_reopens_the_same_session_until_explicit_quit() {
+    fn first_open_creates_the_window_and_later_opens_reuse_it() {
         let mut state = ProbeState::default();
         assert_eq!(state.openings, 0);
-        assert!(state.show());
+        assert_eq!(state.open(), OpenWindow::Create);
         assert_eq!(state.openings, 1);
-        assert!(state.show());
+        assert_eq!(state.open(), OpenWindow::Show);
         assert_eq!(state.openings, 1);
-        assert!(state.hide_on_close());
-        assert!(state.show());
-        assert_eq!(state.openings, 2);
-        assert!(state.hide_on_close());
-        state.quit();
-        assert!(!state.hide_on_close());
-        assert!(!state.show());
+        state.hide();
+        assert_eq!(state.open(), OpenWindow::Show);
         assert_eq!(state.openings, 2);
     }
 }

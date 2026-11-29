@@ -249,13 +249,13 @@ fn a_driver_append_releases_the_server_in_order_and_rechecks_the_deadline() {
 
     source.append(
         DRIVER,
-        line(4_999, "late") + &line(6_000, "driver past deadline"),
+        line(4_999, "regressed") + &line(6_000, "driver past deadline"),
     );
     follower
         .poll(&source, time(11_000), Some(time(5_000)))
         .unwrap();
     for (file, text, late) in [
-        (FileKind::Driver, "late", true),
+        (FileKind::Driver, "regressed", false),
         (FileKind::Driver, "driver past deadline", false),
         (FileKind::Server, "first held", false),
     ] {
@@ -373,6 +373,40 @@ fn a_new_server_clock_sample_does_not_mark_same_poll_driver_records_late() {
             (FileKind::Server, "new clock sample", false),
             (FileKind::Driver, "driver before updated estimate", false)
         ],
+    );
+}
+
+#[test]
+fn regressed_rows_keep_driver_progress_without_hiding_real_lateness() {
+    let mut source = MemorySource::default();
+    source.set(SERVER, line(1_000, "server"));
+    source.set(DRIVER, line(7_000, "driver"));
+    let mut follower = LogFollower::default();
+    follower.poll(&source, time(10_000), None).unwrap();
+    let _ = drain(&mut follower, 10_000, None);
+
+    source.append(SERVER, line(8_000, "after deadline"));
+    source.append(DRIVER, line(4_000, "regressed"));
+    follower
+        .poll(&source, time(11_000), Some(time(6_000)))
+        .unwrap();
+    assert_eq!(follower.last_log_time(FileKind::Driver), Some(time(4_000)));
+    let events = drain(&mut follower, 11_000, Some(6_000));
+    assert_eq!(
+        bodies(&events),
+        [
+            (FileKind::Driver, "regressed", false),
+            (FileKind::Server, "after deadline", false),
+        ]
+    );
+
+    // Wall time moves the previous watermark beyond the stream's latest order time.
+    let _ = follower.next_event(time(30_000), None);
+    source.append(DRIVER, line(5_000, "arrived late"));
+    follower.poll(&source, time(30_001), None).unwrap();
+    assert_eq!(
+        bodies(&drain(&mut follower, 30_001, None)),
+        [(FileKind::Driver, "arrived late", true)]
     );
 }
 

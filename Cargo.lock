@@ -1502,6 +1502,7 @@ dependencies = [
  "toml",
  "tray-icon",
  "ttf-parser",
+ "winit",
 ]
 
 [[package]]

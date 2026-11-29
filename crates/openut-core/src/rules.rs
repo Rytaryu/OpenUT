@@ -223,11 +223,12 @@ impl Rules {
 
     pub(crate) fn remember_driver_event(
         &mut self,
-        ev: &Timed,
+        tracker: TrackerKey,
+        at: LogTime,
+        order_at: LogTime,
         cfg: &RulesConfig,
-        output: &mut Vec<Detection>,
     ) {
-        self.r4.apply(ev, &[], &cfg.r4, output);
+        self.r4.remember_notice(tracker, at, order_at, &cfg.r4);
     }
 
     fn earliest(&self) -> Option<Timer> {

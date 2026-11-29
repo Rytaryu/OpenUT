@@ -134,9 +134,19 @@
 
     // A power-off that did not take (screens.md 3.3, provisional): shown in the list of notices of the main window.
     powerFail: (t) => ({ headline: `${t}の|電源を|切れませんでした`, action: "トラッカーの|電源ボタンで|切ってください" }),
+
+    // A notice for the main window's list when calibration is needed (notify.md 1.2, provisional: the design decides).
+    calibNotice: { headline: "キャリブレーションが|必要です", action: "SteamVRの|ダッシュボードで、|OpenUTを|開いてください" },
   };
+
+  // The low-battery notice (notify.md 1.1; D-50, D-62: the only notice shown in VR). p: the remaining percent, as the
+  // table shows it. more: notices merged into this one (several trackers low at once; notify.md 2.4).
+  function battery(T, p, more) {
+    T = (T || "").replace("（", "|（");
+    return { headline: `${T}の|バッテリーが|残り${p}%です${more ? `|（ほか${more}件）` : ""}`, action: "充電してください" };
+  }
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, span, notice, hubLine, health, cardWord, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, health, cardWord, tracking, words, plain };
 })();

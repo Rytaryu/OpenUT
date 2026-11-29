@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use openut::replay::{Expectations, ObservedSummaries, RaisedDetection};
 use openut_core::engine::{Engine, EngineConfig, FileKind as Source, LineQuality, Output};
 use openut_core::rules::{RuleId, Step};
+use openut_core::state::{Phase, Role};
 use openut_core::summary::Summary;
 use openut_core::time::{LogDate, LogTime, UtcOffset};
 use openut_core::tracker::TrackerKey;
@@ -348,6 +349,10 @@ fn steady_watch_and_rebuilding_reproduce_both_days_of_the_midnight_replay() {
 
 const NEXT_DAY_LOG: &str = "ViveTrackerServer_20261128.txt";
 const PREVIOUS_DAY_LOG: &str = "ViveTrackerServer_20261127.txt";
+const OLD_FILE_WITH_POST_MIDNIGHT_ROW: &str = concat!(
+    "[2026-11-27 23:59:59.000 +9 0x1 INFO OETServer::AddTrackerCB] [1] Add new tracker: (1), connection type: 1\n",
+    "[2026-11-28 00:00:30.000 +9 0x1 INFO OETServer::CheckHostIsStarted] [1] Host running state:2 to 2\n",
+);
 
 fn grace_cutoff() -> LogTime {
     let date = LogDate {
@@ -379,6 +384,159 @@ fn watch_and_replay_at_eof(files: &[ReplayFile<'_>]) -> ReplayResult {
     assert_eq!(replay.summaries, summaries);
     assert_eq!(replay.snapshot.at, last_observed);
     replay
+}
+
+#[test]
+fn post_midnight_row_in_the_old_file_leaves_the_day_open_until_the_clock_passes_cutoff() {
+    let files = [ReplayFile {
+        name: PREVIOUS_DAY_LOG,
+        bytes: OLD_FILE_WITH_POST_MIDNIGHT_ROW.as_bytes(),
+    }];
+    let mut watch = Engine::new(EngineConfig::default());
+    apply_midnight_file(&mut watch, &files[0]);
+    let cutoff = grace_cutoff();
+    for at in [watch.now().unwrap(), cutoff] {
+        watch.advance_to(at);
+        assert!(drain_summaries(&mut watch).is_empty());
+        let days = watch.open_summaries();
+        assert_eq!(days.len(), 2);
+        assert_eq!(days[0].date, "2026-11-27");
+        assert!(!days[0].is_final);
+    }
+
+    watch.advance_to(LogTime(cutoff.0 + 1));
+    let mut days = drain_summaries(&mut watch);
+    assert_eq!(days.len(), 1);
+    assert_eq!(days[0].date, "2026-11-27");
+    assert!(days[0].is_final);
+    let [current]: [Summary; 1] = watch.open_summaries().try_into().unwrap();
+    assert_eq!(current.date, "2026-11-28");
+    assert!(!current.is_final);
+    days.push(current);
+    for flush_s in [0, 600] {
+        let replay = replay_with_flush(&files, EngineConfig::default(), flush_s);
+        assert_eq!(replay.summaries, days, "flush_s = {flush_s}");
+    }
+}
+
+#[test]
+fn a_new_file_row_at_cutoff_closes_the_old_day_before_applying_the_event() {
+    let early = concat!(
+        "[2026-11-28 00:00:31.000 +9 0x1 INFO OETServer::CheckHostIsStarted] [1] Host running state:2 to 2\n",
+        "[2026-11-28 00:05:00.000 +9 0x1 INFO OETServer::CheckHostIsStarted] [1] Host running state:2 to 2\n",
+    );
+    let cutoff = "[2026-11-28 00:10:00.000 +9 0x1 INFO OETServer::AddTrackerCB] [1] Add new tracker: (2), connection type: 1\n";
+    let previous = ReplayFile {
+        name: PREVIOUS_DAY_LOG,
+        bytes: OLD_FILE_WITH_POST_MIDNIGHT_ROW.as_bytes(),
+    };
+    let mut watch = Engine::new(EngineConfig::default());
+    apply_midnight_file(&mut watch, &previous);
+    for row in early.split_inclusive('\n') {
+        apply_midnight_file(
+            &mut watch,
+            &ReplayFile {
+                name: NEXT_DAY_LOG,
+                bytes: row.as_bytes(),
+            },
+        );
+        assert!(drain_summaries(&mut watch).is_empty());
+        let open = watch.open_summaries();
+        assert_eq!(open[0].date, "2026-11-27");
+        assert!(!open[0].is_final);
+    }
+    apply_midnight_file(
+        &mut watch,
+        &ReplayFile {
+            name: NEXT_DAY_LOG,
+            bytes: cutoff.as_bytes(),
+        },
+    );
+    let mut watch_days = drain_summaries(&mut watch);
+    let [closed] = watch_days.as_slice() else {
+        panic!("the cutoff row closes one day during watch");
+    };
+    assert_eq!(closed.date, "2026-11-27");
+    assert!(closed.is_final);
+    assert_eq!(closed.source.lines, 1);
+    assert_eq!(closed.trackers.len(), 1);
+    assert_eq!(closed.trackers[0].slots, [1]);
+    let [current]: [Summary; 1] = watch.open_summaries().try_into().unwrap();
+    assert_eq!(current.date, "2026-11-28");
+    assert!(!current.is_final);
+    assert_eq!(current.source.lines, 4);
+    assert_eq!(current.trackers[1].slots, [2]);
+    assert_eq!(current.trackers[1].sessions, 1);
+    watch_days.push(current);
+
+    let next = format!("{early}{cutoff}");
+    let replay = replay_with_flush(
+        &[
+            previous,
+            ReplayFile {
+                name: NEXT_DAY_LOG,
+                bytes: next.as_bytes(),
+            },
+        ],
+        EngineConfig::default(),
+        0,
+    );
+    assert_eq!(replay.summaries, watch_days);
+}
+
+#[test]
+fn oet_loss_for_the_host_counts_only_the_clients_pose_loss() {
+    let source = concat!(
+        "[2026-11-28 12:00:00.000 +9 0x1 INFO OETServer::AddTrackerCB] [1] Add new tracker: (1), connection type: 1\n",
+        "[2026-11-28 12:00:00.001 +9 0x1 INFO OETServer::AddTrackerCB] [1] Add new tracker: (0), connection type: 1\n",
+        "[2026-11-28 12:00:00.002 +9 0x1 INFO OETServer::SendSwitchHostModeCommandToHost] [1] Tracker (1) - switch to HOST mode.\n",
+        "[2026-11-28 12:00:00.003 +9 0x1 INFO OETServer::ProcessDeviceMsg] [1] Client tracker (index: 0) is connected to host: 1\n",
+        "[2026-11-28 12:00:00.004 +9 0x1 INFO Tracker::CopyFromDriverThreadProc] [1] (SteamVR: 5)(1)[12]Pose status is changed: Pose data - status: 2, pos: (0.000000, 0.000000, 0.000000)\n",
+        "[2026-11-28 12:00:00.005 +9 0x1 INFO Tracker::CopyFromDriverThreadProc] [1] (SteamVR: 5)(0)[12]Pose status is changed: Pose data - status: 2, pos: (0.000000, 0.000000, 0.000000)\n",
+        "[2026-11-28 12:00:01.000 +9 0x1 INFO Tracker::CopyFromDriverThreadProc] [1] (SteamVR: 5)(0)[13]Pose status is changed: Pose data - status: 4, pos: (0.000000, 0.000000, 0.000000)\n",
+        "[2026-11-28 12:00:01.001 +9 0x1 ERROR OETServer::OnTrackerErrorNotification] [1] OET LOST TRACKING! index: 1\n",
+    );
+    let mut config = EngineConfig::default();
+    config.rules.r5.enabled = true;
+    let result = replay_with_flush(
+        &[ReplayFile {
+            name: NEXT_DAY_LOG,
+            bytes: source.as_bytes(),
+        }],
+        config,
+        60,
+    );
+    assert_eq!(
+        result
+            .snapshot
+            .trackers
+            .iter()
+            .map(|view| (view.key, view.role, view.phase))
+            .collect::<Vec<_>>(),
+        [
+            (TrackerKey(0), Role::Client, Phase::Relocalizing),
+            (TrackerKey(1), Role::Host, Phase::Tracking),
+        ]
+    );
+    let [summary] = result.summaries.as_slice() else {
+        panic!("expected one day of summary results");
+    };
+    assert_eq!(summary.source.lines, source.lines().count() as u64);
+    for (slot, losses) in [(0, 1), (1, 0)] {
+        let tracker = summary
+            .trackers
+            .iter()
+            .find(|row| row.slots == [slot])
+            .expect("both trackers have summary rows");
+        assert_eq!(tracker.losses, losses, "slot {slot}");
+        assert_eq!(tracker.long_losses, losses, "slot {slot}");
+    }
+    let [detection] = result.detections.as_slice() else {
+        panic!("only the client should raise a detection");
+    };
+    assert_eq!(detection.rule, RuleId::R5);
+    assert_eq!(detection.tracker, Some(TrackerKey(0)));
+    assert_eq!(detection.step, Step::Raised);
 }
 
 #[test]

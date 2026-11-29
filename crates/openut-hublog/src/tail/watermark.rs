@@ -49,13 +49,9 @@ impl Watermark {
         }
     }
 
-    /// Adopt the last driver entry without measuring a wall-clock offset.
+    /// Adopt the last driver's ordering timestamp without measuring a wall-clock offset.
     pub fn observe_driver_batch(&mut self, last: LogTime) {
         self.last_driver = Some(last);
-    }
-
-    pub(super) fn clear_driver(&mut self) {
-        self.last_driver = None;
     }
 
     pub(super) fn driver_logged_time(&self) -> Option<LogTime> {
