@@ -11,6 +11,7 @@ use openut_space::{Pose, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::calib_flow::CalibrationFailure;
+use crate::steamvr::client::PoseDiagnostics;
 
 const VERSION: u32 = 1;
 const RETAINED_ATTEMPTS: usize = 20;
@@ -24,6 +25,7 @@ pub struct AttemptTrace {
     /// Input order is significant even when successive samples have older timestamps.
     pub events: Vec<AttemptEvent>,
     pub end: AttemptEnd,
+    pub steamvr: Option<PoseDiagnostics>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +110,8 @@ struct SavedTrace {
     elapsed: Duration,
     events: Vec<SavedEvent>,
     end: AttemptEnd,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steamvr: Option<PoseDiagnostics>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -126,6 +130,8 @@ enum SavedEvent {
     Tick {
         at: Duration,
     },
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -182,19 +188,20 @@ impl From<AttemptEvent> for SavedEvent {
     }
 }
 
-impl From<SavedEvent> for AttemptEvent {
-    fn from(event: SavedEvent) -> Self {
-        match event {
-            SavedEvent::Tracker { device, sample } => Self::Tracker {
+impl SavedEvent {
+    fn into_event(self) -> Option<AttemptEvent> {
+        Some(match self {
+            Self::Tracker { device, sample } => AttemptEvent::Tracker {
                 device,
                 sample: sample.into(),
             },
-            SavedEvent::Controller { device, sample } => Self::Controller {
+            Self::Controller { device, sample } => AttemptEvent::Controller {
                 device,
                 sample: sample.into(),
             },
-            SavedEvent::Tick { at } => Self::Tick { at },
-        }
+            Self::Tick { at } => AttemptEvent::Tick { at },
+            Self::Unknown => return None,
+        })
     }
 }
 
@@ -215,8 +222,13 @@ pub fn read(path: &Path) -> io::Result<AttemptTrace> {
         started_at_unix_ms: saved.started_at_unix_ms,
         config: saved.config,
         elapsed: saved.elapsed,
-        events: saved.events.into_iter().map(AttemptEvent::from).collect(),
+        events: saved
+            .events
+            .into_iter()
+            .filter_map(SavedEvent::into_event)
+            .collect(),
         end: saved.end,
+        steamvr: saved.steamvr,
     })
 }
 
@@ -232,6 +244,7 @@ pub fn write(directory: &Path, trace: &AttemptTrace) -> io::Result<()> {
         elapsed: trace.elapsed,
         events: trace.events.iter().copied().map(SavedEvent::from).collect(),
         end: trace.end,
+        steamvr: trace.steamvr.clone(),
     };
     let mut bytes = serde_json::to_vec(&saved).map_err(invalid_write)?;
     bytes.push(b'\n');

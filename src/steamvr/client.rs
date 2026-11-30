@@ -1,5 +1,6 @@
 //! The thread that owns the SteamVR connection.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 use openut_space::Pose;
 use openut_space::calib::TimedSample;
 use openut_space::fingerprint::SpaceFingerprint;
+use serde::{Deserialize, Serialize};
 
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
 const EVENT_INTERVAL: Duration = Duration::from_millis(500);
@@ -17,6 +19,9 @@ const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const EVENT_CAPACITY: usize = 64;
 const SAMPLE_CAPACITY: usize = 64;
 const OVERLAY_CAPACITY: usize = 16;
+const REJECTED_CONTROLLER_CAPACITY: usize = 32;
+// OpenVR's ETrackingResult::TrackingResult_Running_OK.
+pub(super) const TRACKING_RUNNING_OK: i64 = 200;
 
 /// Safe SteamVR operations performed by a single owning thread.
 pub trait Backend {
@@ -32,17 +37,83 @@ pub trait Backend {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackedPose {
     pub device: u32,
-    pub class: TrackedDeviceClass,
+    /// Vacant OpenVR slots have no tracked device class.
+    pub class: Option<TrackedDeviceClass>,
+    pub connected: bool,
     pub valid: bool,
-    pub running_ok: bool,
-    pub pose: Pose,
+    pub tracking_result: i64,
+    pub matrix: [[f32; 4]; 3],
+    pub pose: Option<Pose>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TrackedDeviceClass {
     Hmd,
     Controller,
     Other,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PoseRejection {
+    InvalidMatrix,
+    InvalidTracking,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum MatrixValue {
+    Number(f32),
+    NonFinite(NonFiniteMatrixValue),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum NonFiniteMatrixValue {
+    #[serde(rename = "NaN")]
+    Nan,
+    #[serde(rename = "Infinity")]
+    PositiveInfinity,
+    #[serde(rename = "-Infinity")]
+    NegativeInfinity,
+}
+
+impl From<f32> for MatrixValue {
+    fn from(value: f32) -> Self {
+        if value.is_finite() {
+            Self::Number(value)
+        } else if value.is_nan() {
+            Self::NonFinite(NonFiniteMatrixValue::Nan)
+        } else if value.is_sign_negative() {
+            Self::NonFinite(NonFiniteMatrixValue::NegativeInfinity)
+        } else {
+            Self::NonFinite(NonFiniteMatrixValue::PositiveInfinity)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct RejectedControllerPose {
+    pub at_ms: u64,
+    pub reason: PoseRejection,
+    pub valid: bool,
+    pub tracking_result: i64,
+    pub matrix: [[MatrixValue; 4]; 3],
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct PoseDiagnostics {
+    /// Distinct known OpenVR indices per class over the attempt.
+    pub classes: BTreeMap<TrackedDeviceClass, u64>,
+    /// Rejected pose slots, including vacant slots OpenVR marks disconnected.
+    pub disconnected: u64,
+    pub invalid_matrix: u64,
+    pub unsupported_class: u64,
+    pub invalid_tracking: BTreeMap<i64, u64>,
+    pub queue_dropped: u64,
+    pub epoch_dropped: u64,
+    pub time_dropped: u64,
+    pub rejected_controllers: Vec<RejectedControllerPose>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,10 +229,86 @@ pub struct SampleBatch {
     pub controllers: Vec<ControllerSample>,
 }
 
+impl SampleBatch {
+    pub fn pose_count(&self) -> u64 {
+        u64::from(self.hmd.is_some()) + self.controllers.len() as u64
+    }
+}
+
 #[derive(Default)]
 struct Calibration {
     enabled: bool,
     trial: u64,
+    devices: BTreeSet<(TrackedDeviceClass, u32)>,
+    diagnostics: PoseDiagnostics,
+}
+
+impl Calibration {
+    fn accepted_pose(&mut self, input: TrackedPose, at: Duration) -> Option<Pose> {
+        if let Some(class) = input.class
+            && self.devices.insert((class, input.device))
+        {
+            *self.diagnostics.classes.entry(class).or_default() += 1;
+        }
+        if !input.connected {
+            self.diagnostics.disconnected += 1;
+            return None;
+        }
+        let Some(pose) = input.pose else {
+            self.diagnostics.invalid_matrix += 1;
+            self.remember_controller(input, at, PoseRejection::InvalidMatrix);
+            return None;
+        };
+        if !matches!(
+            input.class,
+            Some(TrackedDeviceClass::Hmd | TrackedDeviceClass::Controller)
+        ) {
+            self.diagnostics.unsupported_class += 1;
+            return None;
+        }
+        if !input.valid || input.tracking_result != TRACKING_RUNNING_OK {
+            *self
+                .diagnostics
+                .invalid_tracking
+                .entry(input.tracking_result)
+                .or_default() += 1;
+            self.remember_controller(input, at, PoseRejection::InvalidTracking);
+            return None;
+        }
+        Some(pose)
+    }
+
+    fn remember_controller(&mut self, input: TrackedPose, at: Duration, reason: PoseRejection) {
+        if input.class == Some(TrackedDeviceClass::Controller)
+            && self.diagnostics.rejected_controllers.len() < REJECTED_CONTROLLER_CAPACITY
+        {
+            self.diagnostics
+                .rejected_controllers
+                .push(RejectedControllerPose {
+                    at_ms: u64::try_from(at.as_millis()).unwrap_or(u64::MAX),
+                    reason,
+                    valid: input.valid,
+                    tracking_result: input.tracking_result,
+                    matrix: input.matrix.map(|row| row.map(MatrixValue::from)),
+                });
+        }
+    }
+
+    fn current_batch(
+        &mut self,
+        sample: CalibrationBatch,
+        state: ClientState,
+    ) -> Option<SampleBatch> {
+        if sample.trial != self.trial {
+            return None;
+        }
+        if state.connected && sample.batch.connection_epoch == state.connection_epoch {
+            Some(sample.batch)
+        } else {
+            self.diagnostics.epoch_dropped += sample.batch.pose_count();
+            None
+        }
+    }
 }
 
 #[derive(Default)]
@@ -180,6 +327,8 @@ impl Control {
         let mut calibration = self.calibration.lock().expect("SteamVR calibration lock");
         if enabled && !calibration.enabled {
             calibration.trial = calibration.trial.wrapping_add(1);
+            calibration.devices.clear();
+            calibration.diagnostics = PoseDiagnostics::default();
         }
         calibration.enabled = enabled;
     }
@@ -265,11 +414,31 @@ impl Client {
 
     /// Enables sampling for a new trial when calibration is currently disabled.
     pub fn set_calibration(&self, enabled: bool) {
-        self.control.set_calibration(enabled);
-        if !enabled {
-            self.samples.try_iter().for_each(drop);
+        if enabled {
+            self.control.set_calibration(true);
+            self.wake();
+        } else {
+            self.end_calibration();
         }
+    }
+
+    /// Stops sampling and returns the diagnostics for this attempt.
+    pub fn end_calibration(&self) -> PoseDiagnostics {
+        let report = {
+            let mut calibration = self
+                .control
+                .calibration
+                .lock()
+                .expect("SteamVR calibration lock");
+            calibration.enabled = false;
+            let state = self.state();
+            for sample in self.samples.try_iter() {
+                let _ = calibration.current_batch(sample, state);
+            }
+            std::mem::take(&mut calibration.diagnostics)
+        };
         self.wake();
+        report
     }
 
     /// Submits without blocking and returns any unqueued command to the caller.
@@ -318,16 +487,17 @@ impl Client {
         let trial = self.control.calibration_trial();
         std::iter::from_fn(move || {
             let trial = trial?;
-            if self.control.calibration_trial() != Some(trial) {
+            let mut calibration = self
+                .control
+                .calibration
+                .lock()
+                .expect("SteamVR calibration lock");
+            if !calibration.enabled || calibration.trial != trial {
                 return None;
             }
-            self.samples.try_iter().find_map(|sample| {
-                let state = self.state();
-                (sample.trial == trial
-                    && state.connected
-                    && sample.batch.connection_epoch == state.connection_epoch)
-                    .then_some(sample.batch)
-            })
+            self.samples
+                .try_iter()
+                .find_map(|sample| calibration.current_batch(sample, self.state()))
         })
     }
 
@@ -472,28 +642,40 @@ impl<B: Backend> Worker<B> {
                 connection_epoch: control.state().connection_epoch,
                 ..SampleBatch::default()
             };
-            for pose in poses
-                .into_iter()
-                .filter(|pose| pose.running_ok && pose.valid)
+            let mut calibration = control
+                .calibration
+                .lock()
+                .expect("SteamVR calibration lock");
+            if !calibration.enabled
+                || calibration.trial != trial
+                || control.stopping.load(Ordering::Acquire)
             {
-                let sample = TimedSample {
-                    at,
-                    pose: pose.pose,
+                return;
+            }
+            for input in poses {
+                let Some(pose) = calibration.accepted_pose(input, at) else {
+                    continue;
                 };
-                match pose.class {
-                    TrackedDeviceClass::Hmd => batch.hmd = Some(sample),
-                    TrackedDeviceClass::Controller => batch.controllers.push(ControllerSample {
-                        device: pose.device,
-                        sample,
-                    }),
-                    TrackedDeviceClass::Other => {}
+                let sample = TimedSample { at, pose };
+                match input.class {
+                    Some(TrackedDeviceClass::Hmd) => batch.hmd = Some(sample),
+                    Some(TrackedDeviceClass::Controller) => {
+                        batch.controllers.push(ControllerSample {
+                            device: input.device,
+                            sample,
+                        })
+                    }
+                    _ => {}
                 }
             }
-            if (batch.hmd.is_some() || !batch.controllers.is_empty())
-                && control.calibration_trial() == Some(trial)
-                && !control.stopping.load(Ordering::Acquire)
+            let pose_count = batch.pose_count();
+            if pose_count != 0
+                && outbox
+                    .samples
+                    .try_send(CalibrationBatch { trial, batch })
+                    .is_err()
             {
-                let _ = outbox.samples.try_send(CalibrationBatch { trial, batch });
+                calibration.diagnostics.queue_dropped += pose_count;
             }
         }
     }
@@ -564,3 +746,5 @@ impl<B: Backend> Drop for Worker<B> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::fake_pose_diagnostics;

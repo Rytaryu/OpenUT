@@ -10,6 +10,7 @@ use openut_space::fingerprint::{SpaceChange, SpaceFingerprint};
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
 
 use crate::calib_attempt::{AttemptEnd, AttemptEvent, AttemptTrace};
+use crate::steamvr::client::PoseDiagnostics;
 
 pub use openut_space::calib::RotationProgress;
 
@@ -64,6 +65,7 @@ pub enum CalibrationStatus {
         sample_count: usize,
     },
     Failed(CalibrationFailure),
+    ControllerPoseUnavailable,
     NeedsRecalibration,
 }
 
@@ -122,6 +124,7 @@ impl Attempt {
                 elapsed: now.saturating_sub(self.started_at),
                 events: self.events,
                 end,
+                steamvr: None,
             },
             collection: self.collector.collection_diagnostics(now, config),
             fit: self.last_fit,
@@ -136,6 +139,7 @@ enum State {
     Saving(CalibrationRecord),
     Completed,
     Failed(CalibrationFailure),
+    ControllerPoseUnavailable,
 }
 
 pub struct CalibrationFlow {
@@ -199,6 +203,7 @@ impl CalibrationFlow {
                     elapsed: Duration::ZERO,
                     events: Vec::new(),
                     end: AttemptEnd::Failed(failure),
+                    steamvr: None,
                 },
                 collection: Collector::new(now).collection_diagnostics(now, &self.config),
                 fit: None,
@@ -276,7 +281,7 @@ impl CalibrationFlow {
         }
     }
 
-    pub fn add_controller(&mut self, device: u32, sample: TimedSample) {
+    pub fn add_controller(&mut self, device: u32, sample: TimedSample) -> bool {
         if let State::Collecting(attempt) = &mut self.state
             && sample.at <= attempt.deadline
             && attempt.collector.add_controller(device, sample)
@@ -285,7 +290,9 @@ impl CalibrationFlow {
                 device,
                 sample: relative_sample(sample, attempt.started_at),
             });
+            return true;
         }
+        false
     }
 
     /// Returns a fitted record once for the caller to save before applying it.
@@ -375,8 +382,28 @@ impl CalibrationFlow {
         std::mem::take(&mut self.finished_attempts)
     }
 
+    /// Attaches the worker snapshot after collection ends, before saving or reporting.
+    pub fn attach_steamvr_diagnostics(&mut self, diagnostics: PoseDiagnostics) {
+        let attempt = self
+            .pending_attempt
+            .as_mut()
+            .or_else(|| self.finished_attempts.last_mut());
+        if let Some(attempt) = attempt {
+            attempt.trace.steamvr = Some(diagnostics);
+        }
+    }
+
     fn fail_attempt(&mut self, now: Duration, failure: CalibrationFailure) {
-        self.complete_attempt(now, AttemptEnd::Failed(failure), State::Failed(failure));
+        let no_controller_pose = failure == CalibrationFailure::MissingControllerSamples
+            && matches!(&self.state, State::Collecting(attempt) if !attempt.events.iter().any(
+                |event| matches!(event, AttemptEvent::Controller { .. })
+            ));
+        let state = if no_controller_pose {
+            State::ControllerPoseUnavailable
+        } else {
+            State::Failed(failure)
+        };
+        self.complete_attempt(now, AttemptEnd::Failed(failure), state);
     }
 
     fn complete_attempt(&mut self, now: Duration, end: AttemptEnd, state: State) {
@@ -397,6 +424,7 @@ impl CalibrationFlow {
                 remaining_seconds: 0,
             },
             (State::Failed(failure), _) => CalibrationStatus::Failed(*failure),
+            (State::ControllerPoseUnavailable, _) => CalibrationStatus::ControllerPoseUnavailable,
             (_, _) if self.needs_recalibration => CalibrationStatus::NeedsRecalibration,
             (State::Completed, Some(record)) => CalibrationStatus::Completed {
                 position_rms_m: record.position_rms_m,
@@ -443,7 +471,9 @@ pub fn replay_attempt(
     for event in &trace.events {
         match *event {
             AttemptEvent::Tracker { device, sample } => flow.add_tracker(device, sample),
-            AttemptEvent::Controller { device, sample } => flow.add_controller(device, sample),
+            AttemptEvent::Controller { device, sample } => {
+                flow.add_controller(device, sample);
+            }
             AttemptEvent::Tick { at } => {
                 if flow.tick(at, trace.started_at_unix_ms / 1_000).is_some() {
                     flow.finish_save(
@@ -471,7 +501,9 @@ pub fn replay_attempt(
             _ => flow.complete_attempt(trace.elapsed, AttemptEnd::Incomplete, State::Idle),
         }
     }
-    flow.take_attempts().pop()
+    let mut attempt = flow.take_attempts().pop()?;
+    attempt.trace.steamvr.clone_from(&trace.steamvr);
+    Some(attempt)
 }
 
 #[cfg(test)]
@@ -547,10 +579,30 @@ mod tests {
         assert!(flow.tick(Duration::from_secs(21), 0).is_none());
         assert_eq!(
             flow.view().status,
-            CalibrationStatus::Failed(CalibrationFailure::MissingControllerSamples)
+            CalibrationStatus::ControllerPoseUnavailable
         );
         assert_eq!(flow.active(), (AxisMap::IDENTITY, Calibration::IDENTITY));
         assert!(!flow.view().has_calibration);
+    }
+
+    #[test]
+    fn samples_outside_the_trial_are_rejected_and_one_valid_sample_is_still_insufficient() {
+        let mut flow = CalibrationFlow::new(CalibrationConfig::default(), AxisMap::IDENTITY, None);
+        flow.set_fingerprint(Some(fingerprint(1)));
+        assert!(flow.start(Duration::from_secs(1)));
+        assert!(!flow.add_controller(2, raw_sample(999, Quat::IDENTITY)));
+        assert!(!flow.add_controller(2, raw_sample(21_001, Quat::IDENTITY)));
+        assert!(flow.add_controller(2, raw_sample(1_001, Quat::IDENTITY)));
+
+        assert!(flow.tick(Duration::from_secs(21), 0).is_none());
+        assert_eq!(
+            flow.view().status,
+            CalibrationStatus::Failed(CalibrationFailure::MissingControllerSamples)
+        );
+        let mut attempts = flow.take_attempts();
+        assert_eq!(attempts.len(), 1);
+        let attempt = attempts.pop().unwrap();
+        assert_eq!(attempt.collection.controllers[0].sample_count, 1);
     }
 
     #[test]

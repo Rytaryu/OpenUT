@@ -77,7 +77,12 @@ pub(super) fn board(font: &Font, view: CalibrationView) -> Vec<u8> {
     {
         let remaining = format!("残り {remaining_seconds} 秒");
         canvas.text(font, &remaining, 32.0, 224.0, 20.0, TEXT);
-    } else if view.needs_recalibration && matches!(view.status, CalibrationStatus::Failed(_)) {
+    } else if view.needs_recalibration
+        && matches!(
+            view.status,
+            CalibrationStatus::Failed(_) | CalibrationStatus::ControllerPoseUnavailable
+        )
+    {
         canvas.text(
             font,
             "もう一度キャリブレーションしてください。",
@@ -141,6 +146,10 @@ pub(super) fn status_text(view: CalibrationView) -> (&'static str, &'static str)
         CalibrationStatus::Failed(reason) => (
             "キャリブレーションに失敗しました",
             failure_text(reason, view.has_calibration),
+        ),
+        CalibrationStatus::ControllerPoseUnavailable => (
+            "キャリブレーションに失敗しました",
+            "SteamVR からコントローラーの位置を読み取れませんでした。",
         ),
         CalibrationStatus::NeedsRecalibration => (
             "キャリブレーションをやり直してください",
