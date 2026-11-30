@@ -199,17 +199,36 @@
   // camera looks on the plane of aim (the circles judge this point). The model follows it part of the way
   // (MODEL3D.follow) and turns and tilts with the tracker in the hand (o.q, a quaternion in the frame of the area; the
   // mockup builds it from aim and o.roll, the tilt in deg). paused: grey model, no line of sight.
+  // The point is never pulled in (review 4 of PR #174: pulling each axis in to +-162 drew a swing of 125 deg inside the
+  // circle of 90 deg). Past the edge of the square (more than FIELD.deg on an axis) it cannot be drawn where it is: it
+  // stays on the edge, on the line from the centre, as an arrowhead pointing out (MODEL3D.out). That place is outside
+  // every circle too, as the circles end at FIELD.target + FIELD.reach (110) < FIELD.deg (120).
   const T3 = window.OpenUTTracker3D;
-  const MODEL3D = { s: 2.5, follow: 0.4, dot: 6, dotRim: 2.5, lim: 162 };
+  const MODEL3D = { s: 2.5, follow: 0.4, dot: 6, dotRim: 2.5, out: { gap: 1, len: 13, half: 8 } };
   let sightId = 0;
   function lookAt(aim, o) {
-    const C = 200, k = FIELD.H / FIELD.deg, cl = (v) => Math.max(-MODEL3D.lim, Math.min(MODEL3D.lim, v));
-    const D = [C + cl(-aim.x * k), C + cl(-aim.y * k)];
-    const P = [C + (D[0] - C) * MODEL3D.follow, C + (D[1] - C) * MODEL3D.follow];
+    const C = 200, H = FIELD.H, k = H / FIELD.deg;
+    const vx = -aim.x * k, vy = -aim.y * k, r = Math.hypot(vx, vy);
+    const over = Math.max(Math.abs(vx), Math.abs(vy)) / H, out = over > 1;
+    const D = out ? [C + vx / over, C + vy / over] : [C + vx, C + vy];
+    // The model goes 0.4 of the way up to a swing of 90 deg, where the hand is furthest out seen from behind; past 90 deg
+    // the hand comes round towards the front of the body, so the model comes back towards the centre by as much
+    // (180 - swing). It turns its camera face to the viewer then and grows wider; coming back keeps it off the rings.
+    const sw = r / k, g = r > 0 ? (MODEL3D.follow * k * (sw <= 90 ? sw : Math.max(0, 180 - sw))) / r : 0;
+    const P = [C + vx * g, C + vy * g];
     const m = { q: o.q || T3.fromAim(aim, o.roll || 0), cx: P[0], cy: P[1], s: MODEL3D.s, look: o.paused ? "grey" : "on" };
     const model = T3.svg(m), line = o.paused ? { svg: "", into: T3.sight(m, D, "x").into } : T3.sight(m, D, `sight${++sightId}`);
-    const pt = `<circle cx="${f2(D[0])}" cy="${f2(D[1])}" r="${MODEL3D.dot + MODEL3D.dotRim}" fill="var(--bg)"/>` +
-      `<circle cx="${f2(D[0])}" cy="${f2(D[1])}" r="${MODEL3D.dot}" fill="${o.paused ? "var(--muted)" : "var(--ink)"}"/>`;
+    const col = o.paused ? "var(--muted)" : "var(--ink)";
+    let pt;
+    if (!out)
+      pt = `<circle cx="${f2(D[0])}" cy="${f2(D[1])}" r="${MODEL3D.dot + MODEL3D.dotRim}" fill="var(--bg)"/>` +
+        `<circle cx="${f2(D[0])}" cy="${f2(D[1])}" r="${MODEL3D.dot}" fill="${col}"/>`;
+    else {
+      // The arrowhead: its base just outside the edge, its tip MODEL3D.out.len further out, along the line from the centre.
+      const A = MODEL3D.out, ux = vx / r, uy = vy / r, at = (d, s) => `${f2(D[0] + ux * d - uy * s)} ${f2(D[1] + uy * d + ux * s)}`;
+      pt = `<path d="M${at(A.gap, A.half)}L${at(A.gap + A.len, 0)}L${at(A.gap, -A.half)}Z" fill="${col}" stroke="${col}" ` +
+        `stroke-width="2" stroke-linejoin="round"/>`;
+    }
     // Into the screen: the point is far behind the model; the model hides the start of the line. Towards the viewer:
     // the other way round.
     return line.into ? pt + line.svg + model : model + line.svg + pt;
@@ -437,6 +456,8 @@
            marks: { up: 2, right: 2 }, armed: false, aim: { x: -87, y: 3 }, buttons: [B.cancel] },
     s4e: { title: "手順 4 右の円の手前（右へ約 70°。円の外なので数えない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
            marks: { up: 2, right: 1 }, armed: true, aim: { x: -70, y: 6 }, buttons: [B.cancel] },
+    s4o: { title: "手順 4 右へ振りすぎた（右へ約 125°。四角の外で、円の外なので数えない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
+           marks: { up: 2, right: 1 }, armed: true, aim: { x: -125, y: 5 }, roll: 10, buttons: [B.cancel] },
     s4h: { title: "手順 4 速すぎる", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, hint: U.hint.slow, pic: "aim",
            marks: { up: 2, right: 2, down: 1 }, armed: true, aim: { x: 18, y: -44 }, aimOpts: { paused: true }, buttons: [B.cancel] },
     s4r: { title: "手順 4 位置を出せていない", step: 4, phase: "scan", area: 2, areas: ends(2), host: HOST, now: U.scan, hint: U.hint.room, pic: "aim",
@@ -500,14 +521,17 @@
     const k = KEYS[KEYS.length - 1];
     return { x: k[1], y: k[2], r: k[3] };
   }
-  // The rules of the design (4.3), with its provisional values: reach 20 deg, front 30 deg, held 0.2 s, at most 180 deg/s.
+  // The rules of the design (4.3), with its provisional values: reach 20 deg, front 30 deg, held 0.2 s, at most 180 deg/s
+  // (then 1 s without marks).
   const SIM = { dt: 0.05, states: [], events: [], area: null, armedAfter: null };
   (function simulate() {
     const { dt } = SIM, marks = { up: 0, right: 0, down: 0, left: 0 }, hold = { up: 0, right: 0, down: 0, left: 0 };
-    let armed = false, prev = handAt(0);
+    let armed = false, prev = handAt(0), slowUntil = -1;
     const end = KEYS[KEYS.length - 1][0];
     for (let n = 0, t = 0; t <= end + 1e-9; n++, t = n * dt) {
-      const a = handAt(t), sp = Math.hypot(a.x - prev.x, a.y - prev.y) / dt, fast = n > 0 && sp > 180;
+      const a = handAt(t), sp = Math.hypot(a.x - prev.x, a.y - prev.y) / dt;
+      if (n > 0 && sp > 180) slowUntil = t + 1; // the hint holds, and marks wait, 1 s (setup.overspeed_hold_s)
+      const fast = t < slowUntil - 1e-9;
       prev = a;
       if (Math.hypot(a.x, a.y) <= FIELD.front) armed = true;
       if (SIM.area != null && armed && SIM.armedAfter == null) SIM.armedAfter = +t.toFixed(2);
@@ -579,7 +603,7 @@
   function tryScan() {
     const k = FIELD.H / FIELD.deg, zero = () => ({ up: 0, right: 0, down: 0, left: 0 });
     const S = { area: 0, areas: ends(0), marks: zero(), hold: zero(), armed: false, phase: "scan", doneAt: 0, armedAt: 0,
-                aim: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, roll: 0, goalRoll: 0, fast: false, pop: null, popAt: 0, sound: false, last: null };
+                aim: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, roll: 0, goalRoll: 0, fast: false, slowUntil: -1, pop: null, popAt: 0, sound: false, last: null };
     const play = (name, vary) => {
       if (!S.sound) return;
       try {
@@ -608,7 +632,10 @@
       const a = 1 - Math.exp(-dt / 0.08), prev = { x: S.aim.x, y: S.aim.y };
       S.aim = { x: S.aim.x + (S.goal.x - S.aim.x) * a, y: S.aim.y + (S.goal.y - S.aim.y) * a };
       S.roll += (S.goalRoll - S.roll) * a;
-      S.fast = dt > 0 && Math.hypot(S.aim.x - prev.x, S.aim.y - prev.y) / dt > 180;
+      // Too fast: the hint shows, and no mark counts, until 1 s after the last moment over 180 deg/s (design 4.3,
+      // setup.overspeed_hold_s). Coming back to the front still counts meanwhile.
+      if (dt > 0 && Math.hypot(S.aim.x - prev.x, S.aim.y - prev.y) / dt > 180) S.slowUntil = t + 1;
+      S.fast = t < S.slowUntil;
       if (Math.hypot(S.aim.x, S.aim.y) <= FIELD.front && !S.armed) { S.armed = true; S.armedAt = t; }
       if (S.phase === "scan") {
         for (const d of DIRS) {

@@ -98,6 +98,9 @@ add('セットアップ: 模型の最も暗い面 / 向ける場所の地', '図
 add('セットアップ: 模型の枠とカメラ / 模型の面（最も暗いとき）', '図形', t.panel, shadeOf(body, 0.46), 3);
 add('セットアップ: 視点 / 向ける場所の地', '図形', t.ink, t.bg, 3);
 add('　（止めているとき）', '図形', t.muted, t.bg, 3);
+// The point past the edge of the square (setup.md 4.2): an arrowhead outside the square, on the panel.
+add('セットアップ: 場外の矢じり / パネル', '図形', t.ink, t.panel, 3);
+add('　（止めているとき）', '図形', t.muted, t.panel, 3);
 add('セットアップ: 右への矢印 / 向ける場所の地', '図形', t.ink, t.bg, 3);
 add('セットアップ: エリアが済んだときの縁（緑）/ パネル', '図形', t.ok, t.panel, 3);
 // The room as a box (setup.md 4.3): the faces while scanning, then the three grades and the legend of the result.
