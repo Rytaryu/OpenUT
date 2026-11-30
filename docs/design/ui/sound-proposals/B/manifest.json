@@ -1,166 +1,46 @@
 {
  "set": "B",
- "version": 4,
+ "version": 5,
  "sounds": {
-  "setup-mark-f-down-1": {
+  "setup-mark": {
    "tier": "small",
-   "seconds": 0.754
+   "seconds": 0.743
   },
-  "setup-mark-f-left-1": {
+  "setup-mark-1": {
    "tier": "small",
-   "seconds": 0.723
+   "seconds": 0.734
   },
-  "setup-mark-f-right-1": {
-   "tier": "small",
-   "seconds": 0.723
-  },
-  "setup-mark-f-up-1": {
-   "tier": "small",
-   "seconds": 0.714
-  },
-  "setup-mark-f-down-2": {
-   "tier": "small",
-   "seconds": 0.732
-  },
-  "setup-mark-f-left-2": {
-   "tier": "small",
-   "seconds": 0.745
-  },
-  "setup-mark-f-right-2": {
-   "tier": "small",
-   "seconds": 0.709
-  },
-  "setup-mark-f-up-2": {
-   "tier": "small",
-   "seconds": 0.726
-  },
-  "setup-area-done-f": {
-   "tier": "large",
-   "seconds": 1.997
-  },
-  "setup-area-start-f": {
-   "tier": "mid",
-   "seconds": 1.682
-  },
-  "setup-mark-dm-down-1": {
+  "setup-mark-2": {
    "tier": "small",
    "seconds": 0.722
   },
-  "setup-mark-dm-left-1": {
+  "setup-mark-3": {
    "tier": "small",
-   "seconds": 0.714
+   "seconds": 0.746
   },
-  "setup-mark-dm-right-1": {
+  "setup-mark-4": {
    "tier": "small",
-   "seconds": 0.71
+   "seconds": 0.723
   },
-  "setup-mark-dm-up-1": {
-   "tier": "small",
-   "seconds": 0.717
-  },
-  "setup-mark-dm-down-2": {
-   "tier": "small",
-   "seconds": 0.71
-  },
-  "setup-mark-dm-left-2": {
-   "tier": "small",
-   "seconds": 0.714
-  },
-  "setup-mark-dm-right-2": {
-   "tier": "small",
-   "seconds": 0.714
-  },
-  "setup-mark-dm-up-2": {
-   "tier": "small",
-   "seconds": 0.709
-  },
-  "setup-area-done-dm": {
-   "tier": "large",
-   "seconds": 2.029
-  },
-  "setup-area-start-dm": {
-   "tier": "mid",
-   "seconds": 1.657
-  },
-  "setup-mark-bb-down-1": {
-   "tier": "small",
-   "seconds": 0.756
-  },
-  "setup-mark-bb-left-1": {
-   "tier": "small",
-   "seconds": 0.721
-  },
-  "setup-mark-bb-right-1": {
+  "setup-mark-5": {
    "tier": "small",
    "seconds": 0.743
   },
-  "setup-mark-bb-up-1": {
-   "tier": "small",
-   "seconds": 0.741
-  },
-  "setup-mark-bb-down-2": {
-   "tier": "small",
-   "seconds": 0.738
-  },
-  "setup-mark-bb-left-2": {
+  "setup-mark-6": {
    "tier": "small",
    "seconds": 0.743
   },
-  "setup-mark-bb-right-2": {
+  "setup-mark-7": {
    "tier": "small",
-   "seconds": 0.741
+   "seconds": 0.726
   },
-  "setup-mark-bb-up-2": {
-   "tier": "small",
-   "seconds": 0.743
-  },
-  "setup-area-done-bb": {
+  "setup-area-done": {
    "tier": "large",
-   "seconds": 2.016
+   "seconds": 2.003
   },
-  "setup-area-start-bb": {
+  "setup-area-start": {
    "tier": "mid",
-   "seconds": 1.65
-  },
-  "setup-mark-c7-down-1": {
-   "tier": "small",
-   "seconds": 0.765
-  },
-  "setup-mark-c7-left-1": {
-   "tier": "small",
-   "seconds": 0.716
-  },
-  "setup-mark-c7-right-1": {
-   "tier": "small",
-   "seconds": 0.703
-  },
-  "setup-mark-c7-up-1": {
-   "tier": "small",
-   "seconds": 0.716
-  },
-  "setup-mark-c7-down-2": {
-   "tier": "small",
-   "seconds": 0.744
-  },
-  "setup-mark-c7-left-2": {
-   "tier": "small",
-   "seconds": 0.716
-  },
-  "setup-mark-c7-right-2": {
-   "tier": "small",
-   "seconds": 0.721
-  },
-  "setup-mark-c7-up-2": {
-   "tier": "small",
-   "seconds": 0.718
-  },
-  "setup-area-done-c7": {
-   "tier": "large",
-   "seconds": 2.1
-  },
-  "setup-area-start-c7": {
-   "tier": "mid",
-   "seconds": 1.649
+   "seconds": 1.682
   },
   "done": {
    "tier": "large",
@@ -190,17 +70,13 @@
   "Electrophones/TX81Z/Clavisynth/Clavisynth_C6_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_E4_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_E5_vl2.wav",
-  "Electrophones/TX81Z/Clavisynth/Clavisynth_G#3_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_G#4_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_G#5_vl2.wav",
-  "Electrophones/TX81Z/FM Piano/FMPiano_C3_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_C4_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_C5_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_E3_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_E4_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_E5_vl2.wav",
-  "Electrophones/TX81Z/FM Piano/FMPiano_G#2_vl2.wav",
-  "Electrophones/TX81Z/FM Piano/FMPiano_G#3_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_G#4_vl2.wav"
  ]
 }

@@ -1,4 +1,4 @@
-"""Proposal C v4 — "Warm" (温もりの合奏): a small acoustic ensemble, recorded instruments in a warm hall.
+"""Proposal C v5 — "Warm" (温もりの合奏): a small acoustic ensemble, recorded instruments in a warm hall.
 
 The timbre is version 3's (every event played by the whole ensemble: pitch on harp, marimba and vibraphone;
 a low floor; strike layers; balafon, shaker and cabasa between the partials; parallel saturation and
@@ -181,59 +181,48 @@ def voice(n, length=0.45, damp=0.15, accent=0.0, pan=0.0, bright=0.0, wood=0.0):
     return k.gain(k.mix(*items), accent)
 
 
-def floor(chord, length=0.6, damp=0.17, bed=True):
-    c = S.CHORDS[chord]
-    items = [(harp(c['root'], length, damp, 'f'), 0.0, -5.0, 0.0), (marimba(up(c['root']), 0.35, 'soft'), 0.0, -8.0, 0.0)]
+def floor(length=0.6, damp=0.17, bed=True):
+    """The low F under the setup sounds: a low harp string and marimba, and a soft open fifth on the vibraphone."""
+    items = [(harp(S.FLOOR, length, damp, 'f'), 0.0, -5.0, 0.0), (marimba(up(S.FLOOR), 0.35, 'soft'), 0.0, -8.0, 0.0)]
     if bed:
         items += [(vibes(b, length * 0.9, damp * 0.9), 0.004 * (j + 1), -15.0 - j, (-0.3, 0.3)[j % 2])
-                  for j, b in enumerate(c['bed'])]
+                  for j, b in enumerate(S.BED)]
     return k.mix(*items)
 
 
-def mark(chord, direction, n):
-    """One success: the direction's chord tone. Down is darker and woodier, up brighter; left and right are
-    panned. The second success of a direction adds the octave above (that direction is complete)."""
-    tone = S.CHORDS[chord]['tones'][direction]
-    pan = S.PAN[direction]
-    bright = {'up': 4.0, 'down': -99.0}.get(direction, 0.0)
-    wood = 2.0 if direction == 'down' else 0.0
-    items = [(voice(tone, 0.45, 0.15, pan=pan, bright=bright, wood=wood), 0.0, 0.0),
-             (floor(chord, 0.55, 0.16), 0.0, 0.0),
-             (balafon(k.midi(tone) - 12, 0.3, 2), 0.0, -14.0, pan),
-             (strike(1 + n % 2, click_note=None if direction == 'down' else up(tone), dark=direction == 'down'), 0.0, 0.0)]
-    if n == 2:
-        items += [(harp(up(tone), 0.5, 0.18), 0.006, -4.0, pan), (vibes(up(tone), 0.5, 0.2), 0.006, -9.0, pan),
-                  (glock(up(tone, 24), 0.4), 0.006, -18.0, pan)]
-    return k.gain(k.mix(*items), 1.0 if n == 2 else 0.0)
-
-
-def area_done(chord):
-    """The area's chord at once, with a suspension that settles one eighth later (the identity cell)."""
-    c = S.CHORDS[chord]
-    sus, res = c['sus']
-    tones = [t for t in c['tones'].values() if t != res]
-    items = [(voice(t, 1.2, 0.5), 0.012 * j, -3.0 - 0.5 * j, (-0.35, -0.1, 0.15, 0.35)[j % 4]) for j, t in enumerate(tones)]
-    items += [(floor(chord, 1.4, 0.6), 0.0, 0.0),
-              (strike(2, click_note=up(c['tones']['up'])), 0.0, 0.0),
-              (k.decay_env(voice(sus, 0.4, 0.4, accent=1.0), 0.03, S.EIGHTH - 0.01), 0.0, -1.0, 0.1),   # the suspension, damped at the resolution
-              (voice(res, 1.2, 0.5), S.EIGHTH, 0.0, 0.1),                                              # it settles
-              (glock(up(res, 12), 0.9), S.EIGHTH + 0.004, -15.0, 0.3),
-              (tubular(c['tones']['down'], 1.6), 0.0, -14.0, -0.1),
-              (sleigh(1, 0.7), 0.0, -24.0, -0.2)]
-    if chord in ('f', 'c7'):
-        items.append((timpani(-3.0 if chord == 'f' else -8.0, 1, 1.2), 0.0, -9.0, 0.0))
+def mark(tone, rr=1):
+    """One success: one note on the ensemble over the low F, with the strike. The same recipe for every note."""
+    items = [(voice(tone, 0.45, 0.15), 0.0, 0.0),
+             (floor(0.55, 0.16), 0.0, 0.0),
+             (balafon(k.midi(tone) - 12, 0.3, 2), 0.0, -14.0, 0.0),
+             (strike(rr, click_note=up(tone)), 0.0, 0.0)]
     return k.mix(*items)
 
 
-def area_start(chord):
+def area_done():
+    """The 8th success: the F chord at once with the top F (the octave the ladder climbs to); an inner voice
+    starts on B flat and settles to A one eighth later (the step that "done" also ends with)."""
+    sus, res = S.AREA_SUS
+    items = [(voice(t, 1.2, 0.5), 0.012 * j, -3.0 - 0.5 * j, (-0.3, 0.0, 0.3)[j]) for j, t in enumerate(S.AREA_TONES)]
+    items += [(floor(1.4, 0.6), 0.0, 0.0),
+              (strike(2, click_note=up(S.AREA_TONES[-1])), 0.0, 0.0),
+              (k.decay_env(voice(sus, 0.4, 0.4, accent=1.0), 0.03, S.EIGHTH - 0.01), 0.0, -2.0, 0.1),
+              (voice(res, 1.2, 0.5), S.EIGHTH, -1.0, 0.1),
+              (glock(up(S.AREA_TONES[-1]), 0.9), 0.004, -15.0, 0.3),
+              (tubular('F4', 1.6), 0.0, -14.0, -0.1),
+              (sleigh(1, 0.7), 0.0, -24.0, -0.2),
+              (timpani(-3.0, 1, 1.2), 0.0, -9.0, 0.0)]
+    return k.mix(*items)
+
+
+def area_start():
     """The turn to the next wall: a cabasa rubbed louder, moving from left to right (the user turns right),
-    landing on the new chord's root and fifth, low and open."""
-    c = S.CHORDS[chord]
+    landing on the low F and its fifth."""
     rub = k.pan_sweep(k.fade(k.decay_env(cabasa_rub(1, 1, 0.3), 0.5), 200, 30), -0.7, 0.6)
     t = 0.24
     items = [(rub, 0.0, -9.0),
-             (floor(chord, 0.9, 0.3, bed=False), t, 0.0),
-             (voice(c['bed'][1], 0.7, 0.25), t, -4.0, 0.25),
+             (floor(0.9, 0.3, bed=False), t, 0.0),
+             (voice(S.START_TONES[1], 0.7, 0.25), t, -4.0, 0.25),
              (log_drum(-2.0, 2, 0.4), t, -6.0, 0.0),
              (strike(2, dark=True), t, -2.0)]
     return k.mix(*items)
@@ -266,7 +255,7 @@ def attention():
         items += [(chime(n, 1.0 if last else 0.14, damp=None if last else 0.05), t, acc, (-0.15, 0.1, -0.05, 0.15)[j]),
                   (glock(up(n), 0.8 if last else 0.12), t, -12.0 + acc, 0.0),
                   (voice(n, 0.5 if last else 0.12, 0.2 if last else 0.04), t, -6.0 + acc, 0.0)]
-    items += [(floor('f', 0.8, 0.3), 0.0, -4.0), (strike(1, click_note=up('C6')), 0.0, 0.0)]
+    items += [(floor(0.8, 0.3), 0.0, -4.0), (strike(1, click_note=up('C6')), 0.0, 0.0)]
     return k.mix(*items)
 
 
@@ -289,7 +278,7 @@ def connect():
     items = [(voice(S.PAIR_GRACE, 0.1, 0.03), 0.0, -3.0, -0.1),
              (tuning(a, S.TUNE_CENTS, 0, 0.6, tau=0.035), t, 0.0),
              (tuning(b, S.TUNE_CENTS, 0, 0.6, tau=0.035), t, -1.0),
-             (floor('f', 0.6, 0.2, bed=False), t + 0.09, -2.0),
+             (floor(0.6, 0.2, bed=False), t + 0.09, -2.0),
              (strike(2, click_note=up(b)), t + 0.09, -2.0)]
     return k.mix(*items)
 
@@ -329,14 +318,11 @@ def stop():
 
 def build():
     """name -> (tier, recipe); recipes run only when asked for."""
-    sounds = {}
-    for c in S.CHORDS:
-        for n in (1, 2):
-            for d in S.DIRECTIONS:
-                sounds[S.mark_name(c, d, n)] = ('small', lambda c=c, d=d, n=n: bus(mark(c, d, n)))
-        sounds['setup-area-done-%s' % c] = ('large', lambda c=c: bus(area_done(c), hall_wet=-12, decay=1.5, tail=1.8,
-                                                                     size=28.0, room_wet=-14))
-        sounds['setup-area-start-%s' % c] = ('mid', lambda c=c: bus(area_start(c), hall_wet=-14, decay=1.2, tail=1.4))
+    sounds = {'setup-mark': ('small', lambda: bus(mark(S.MARK_FLAT, 1)))}
+    for i, n in enumerate(S.LADDER):
+        sounds['setup-mark-%d' % (i + 1)] = ('small', lambda n=n, i=i: bus(mark(n, 1 + i % 2)))
+    sounds['setup-area-done'] = ('large', lambda: bus(area_done(), hall_wet=-12, decay=1.5, tail=1.8, size=28.0, room_wet=-14))
+    sounds['setup-area-start'] = ('mid', lambda: bus(area_start(), hall_wet=-14, decay=1.2, tail=1.4))
     sounds['done'] = ('large', lambda: bus(done(), hall_wet=-11, decay=1.7, tail=2.0, size=30.0, room_wet=-14))
     sounds['stop'] = ('large', lambda: bus(stop(), hall_wet=-18, decay=0.8, tail=0.8))
     sounds['attention'] = ('mid', lambda: bus(attention(), hall_wet=-14, decay=1.1, tail=1.2))
@@ -356,6 +342,6 @@ if __name__ == '__main__':
         k.write('%s/%s.wav' % (OUT, name), y)
         meta[name] = dict(tier=tier, seconds=round(len(y) / k.SR, 3))
     if not only:
-        json.dump(dict(set='C', version=4, sounds=meta, sources=sorted(k.USED)), open(OUT + '/manifest.json', 'w'),
+        json.dump(dict(set='C', version=5, sounds=meta, sources=sorted(k.USED)), open(OUT + '/manifest.json', 'w'),
                   ensure_ascii=False, indent=1)
-    print('C v4 done', len(meta))
+    print('C v5 done', len(meta))

@@ -1,9 +1,9 @@
-"""Proposal B v4 — "Light" (光と空気): synthesized, airy and glassy, made for a headset. In F.
+"""Proposal B v5 — "Light" (光と空気): synthesized, airy and glassy, made for a headset. In F.
 
 The timbre is version 3's (glass voices with three detuned FM voices and glass-bar modes, the TX81Z recording
 under them, pitched breath, a low pulse, click and air, parallel saturation and compression, a dense plate).
-Version 4 replaces what the notes do with the shared score (score.py): a chord per area, marks by direction,
-a figure of its own for each scene. The glass voice plays the score an octave up (B lives higher than C).
+The notes come from the shared score (score.py): version 4's scenes outside the setup, and a simple setup
+(one chord; the marks either all the same, or climbing the scale). The glass voice plays the score an octave up.
 B no longer uses the Lydian B natural: it would clash with the B flat -> A of "done".
 """
 import sys, json
@@ -173,68 +173,48 @@ def up(n, semis=12):
     return k.midi(n) + semis
 
 
-def floor(chord, length=0.5, bed=True, level=0.0):
-    """The chord's root as a low pulse (felt), and its root and fifth on the FM piano, soft."""
-    c = S.CHORDS[chord]
-    items = [(sub_pulse(up(c['root']), 0.18), 0.0, -6.0, None),
-             (sub_pulse(c['root'], 0.22, drop_st=5, tau=0.06), 0.0, -9.0, None)]
+def floor(length=0.5, bed=True, level=0.0):
+    """The low F as a low pulse (felt), and the soft open fifth on the FM piano."""
+    items = [(sub_pulse(up(S.FLOOR), 0.18), 0.0, -6.0, None),
+             (sub_pulse(S.FLOOR, 0.22, drop_st=5, tau=0.06), 0.0, -9.0, None)]
     if bed:
         items += [(tx81z(b, length, 'FM Piano', hp=90), 0.004 * (j + 1), -12.0 - j, (-0.3, 0.3)[j % 2])
-                  for j, b in enumerate(c['bed'])]
+                  for j, b in enumerate(S.BED)]
     return k.gain(k.mix(*items), level)
 
 
-def mark(chord, direction, n):
-    """One success: the direction's chord tone, a glass drop an octave above the score. Down is softer and
-    darker (no air, longer pulse), up brighter (more glass partials); left and right are panned. The second
-    success adds the octave above."""
-    tone = up(S.CHORDS[chord]['tones'][direction])
-    pan = S.PAN[direction]
-    seed = 1000 + 37 * S.DIRECTIONS.index(direction) + 7 * n + 101 * list(S.CHORDS).index(chord)
-    if direction == 'down':
-        d = k.lp(drop(tone, 0.45, seed=seed, floor=None, strike=False), 4000)
-        items = [(d, 0.0, 0.0, pan), (click(seed), 0.0, -16.0, None)]
-    else:
-        items = [(drop(tone, 0.45, seed=seed, floor=None), 0.0, 0.0, pan)]
-    if direction == 'up':
-        items.append((glass_tone(tone + 12, 0.3, voices=2, ratio=2.76, index=0.7, amp_tau=0.08, scoop_st=0, seed=seed + 5),
-                      0.0, -13.0, pan))
-    items.append((floor(chord, 0.5), 0.0, 0.0, None))
-    if n == 2:
-        items.append((drop(tone + 12, 0.4, amp_tau=0.12, seed=seed + 9, floor=None, strike=False, tx=False), 0.006, -5.0, pan))
-    return k.gain(k.mix(*items), 1.0 if n == 2 else 0.0)
+def mark(tone, seed):
+    """One success: one glass drop an octave above the score, over the low F. The same recipe for every note."""
+    return k.mix((drop(up(tone), 0.45, seed=seed, floor=None), 0.0, 0.0, None), (floor(0.5), 0.0, 0.0, None))
 
 
-def area_done(chord):
-    """The area's chord at once (glass drops 12 ms apart, the FM piano under them) with the suspension settling
-    one eighth later; a breath rises and a shimmer trails off."""
-    c = S.CHORDS[chord]
-    sus, res = c['sus']
-    tones = [t for t in c['tones'].values() if t != res]
-    items = [(drop(up(t), 1.0, amp_tau=0.35, seed=70 + j, floor=None, strike=(j == 0)), 0.012 * j, -3.0,
-              (-0.35, -0.1, 0.15, 0.35)[j % 4]) for j, t in enumerate(tones)]
-    items += [(tx81z(t, 1.3, 'FM Piano'), 0.0, -9.0 - j, (-0.2, 0.2, 0.0)[j % 3]) for j, t in enumerate(tones)]
-    items += [(drop(up(sus), S.EIGHTH + 0.02, amp_tau=0.05, seed=80, floor=None, strike=False), 0.0, -1.0, 0.1),
-              (drop(up(res), 1.1, amp_tau=0.45, seed=81, floor=None, strike=False), S.EIGHTH, 0.0, 0.1),
-              (tx81z(res, 1.2, 'FM Piano'), S.EIGHTH, -8.0, 0.1),
-              (floor(chord, 1.2), 0.0, 0.0, None),
-              (pad([c['bed'][0], c['bed'][1]] + tones[:2], 1.2, att=0.02, rel_tau=0.45), 0.0, -12.0, None),
+def area_done():
+    """The 8th success: the F chord as glass drops 12 ms apart with the FM piano under them and the top F; an
+    inner voice settles from B flat to A one eighth later; a breath rises and a shimmer trails off."""
+    sus, res = S.AREA_SUS
+    items = [(drop(up(t), 1.0, amp_tau=0.35, seed=70 + j, floor=None, strike=(j == 0)), 0.012 * j, -3.0, (-0.3, 0.0, 0.3)[j])
+             for j, t in enumerate(S.AREA_TONES)]
+    items += [(tx81z(t, 1.3, 'FM Piano'), 0.0, -9.0 - j, (-0.2, 0.2, 0.0)[j]) for j, t in enumerate(S.AREA_TONES)]
+    items += [(drop(up(sus), S.EIGHTH + 0.02, amp_tau=0.05, seed=80, floor=None, strike=False), 0.0, -2.0, 0.1),
+              (drop(up(res), 1.1, amp_tau=0.45, seed=81, floor=None, strike=False), S.EIGHTH, -1.0, 0.1),
+              (tx81z(res, 1.2, 'FM Piano'), S.EIGHTH, -9.0, 0.1),
+              (floor(1.2), 0.0, 0.0, None),
+              (pad(['F3', 'C4', 'A4', 'F4'], 1.2, att=0.02, rel_tau=0.45), 0.0, -12.0, None),
               (breath(0.6, 2500, 7000, att=0.03, tau=0.22, seed=3), 0.0, -19.0, None),
-              (grains(16, 0.5, [up(t, 24) for t in c['tones'].values()], seed=11, level=-21.0), S.EIGHTH, 0.0, None)]
+              (grains(16, 0.5, ['F7', 'A7', 'C8', 'C7'], seed=11, level=-21.0), S.EIGHTH, 0.0, None)]
     return k.mix(*items)
 
 
-def area_start(chord):
+def area_start():
     """The turn to the next wall: a breath sweeps from left to right and down (the user turns right), landing on
-    the new chord's root (a low pulse and the FM piano) and its fifth (a low glass tone)."""
-    c = S.CHORDS[chord]
+    the low F (a pulse and the FM piano) and its fifth (a low glass tone)."""
     sweep = k.pan_sweep(breath(0.3, 8000, 900, att=0.05, tau=0.12, seed=5), -0.7, 0.6)
     t = 0.22
     items = [(sweep, 0.0, -2.0, None),
-             (floor(chord, 0.9, bed=False), t, 0.0, None),
-             (tx81z(up(c['root']), 0.9, 'FM Piano', hp=80), t, -4.0, 0.0),
-             (glass_tone(c['bed'][1], 0.8, voices=3, ratio=1.0, index=0.6, amp_tau=0.28, scoop_st=0.0, seed=22), t, -7.0, 0.25),
-             (tonal_noise(c['bed'][1], 0.3, 0.08, seed=23), t, -14.0, None)]
+             (floor(0.9, bed=False), t, 0.0, None),
+             (tx81z(up(S.FLOOR), 0.9, 'FM Piano', hp=80), t, -4.0, 0.0),
+             (glass_tone(S.START_TONES[1], 0.8, voices=3, ratio=1.0, index=0.6, amp_tau=0.28, scoop_st=0.0, seed=22), t, -7.0, 0.25),
+             (tonal_noise(S.START_TONES[1], 0.3, 0.08, seed=23), t, -14.0, None)]
     return k.mix(*items)
 
 
@@ -267,7 +247,7 @@ def attention():
         items += [(bell, t, acc, (-0.15, 0.1, -0.05, 0.15)[j]),
                   (tonal_noise(n, 0.2, 0.05, seed=95 + j), t, -14.0 + acc, None),
                   (click(97 + j), t, -14.0, None)]
-    items += [(floor('f', 0.6), 0.0, -3.0, None), (air(0.12, seed=99, tau=0.03), 0.0, -22.0, None)]
+    items += [(floor(0.6), 0.0, -3.0, None), (air(0.12, seed=99, tau=0.03), 0.0, -22.0, None)]
     return k.mix(*items)
 
 
@@ -290,7 +270,7 @@ def connect():
              (tuning_drop(a, S.TUNE_CENTS, 0, 0.6, 0.035, seed=61), t, 0.0, None),
              (tuning_drop(b, S.TUNE_CENTS, 0, 0.6, 0.035, seed=63), t, -1.0, None),
              (tonal_noise(a, 0.3, 0.08, seed=65), t, -12.0, None),
-             (floor('f', 0.6, bed=False), t + 0.09, 0.0, None),
+             (floor(0.6, bed=False), t + 0.09, 0.0, None),
              (tx81z(S.PAIR[0], 0.6, 'Clavisynth'), t + 0.09, -5.0, 0.0),
              (click(66), t + 0.09, -12.0, None)]
     return k.mix(*items)
@@ -328,13 +308,11 @@ def stop():
 
 
 def build():
-    sounds = {}
-    for c in S.CHORDS:
-        for n in (1, 2):
-            for d in S.DIRECTIONS:
-                sounds[S.mark_name(c, d, n)] = ('small', lambda c=c, d=d, n=n: plate(glue(mark(c, d, n)), wet=-14, decay=0.6, tail=0.8))
-        sounds['setup-area-done-%s' % c] = ('large', lambda c=c: plate(glue(area_done(c)), wet=-9, decay=1.4, tail=1.8))
-        sounds['setup-area-start-%s' % c] = ('mid', lambda c=c: plate(glue(area_start(c)), wet=-11, decay=1.0, tail=1.2))
+    sounds = {'setup-mark': ('small', lambda: plate(glue(mark(S.MARK_FLAT, 100)), wet=-14, decay=0.6, tail=0.8))}
+    for i, n in enumerate(S.LADDER):
+        sounds['setup-mark-%d' % (i + 1)] = ('small', lambda n=n, i=i: plate(glue(mark(n, 110 + 10 * i)), wet=-14, decay=0.6, tail=0.8))
+    sounds['setup-area-done'] = ('large', lambda: plate(glue(area_done()), wet=-9, decay=1.4, tail=1.8))
+    sounds['setup-area-start'] = ('mid', lambda: plate(glue(area_start()), wet=-11, decay=1.0, tail=1.2))
     sounds['done'] = ('large', lambda: hall(plate(glue(done()), wet=-14, decay=1.2, tail=0.5), wet=-12, decay=1.8, tail=2.0))
     sounds['stop'] = ('large', lambda: plate(glue(stop()), wet=-15, decay=0.7, tail=0.8))
     sounds['attention'] = ('mid', lambda: plate(glue(attention()), wet=-12, decay=0.9, tail=1.0))
@@ -354,6 +332,6 @@ if __name__ == '__main__':
         k.write('%s/%s.wav' % (OUT, name), y)
         meta[name] = dict(tier=tier, seconds=round(len(y) / SR, 3))
     if not only:
-        json.dump(dict(set='B', version=4, sounds=meta, sources=sorted(k.USED)), open(OUT + '/manifest.json', 'w'),
+        json.dump(dict(set='B', version=5, sounds=meta, sources=sorted(k.USED)), open(OUT + '/manifest.json', 'w'),
                   ensure_ascii=False, indent=1)
-    print('B v4 done', len(meta))
+    print('B v5 done', len(meta))

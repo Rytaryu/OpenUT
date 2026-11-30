@@ -1,13 +1,13 @@
-"""Listening demos for version 4, following the VIVE Hub scan as the owner described it (#178).
+"""Listening demos for version 5, following the VIVE Hub scan as the owner described it (#178).
 
 In each area the user swings the tracker about 90 degrees up, down, left and right from the area's front, back to
 the front between swings; each direction counts twice (8 successes), one sound per success, a little under 3 s
-apart; the 8th success plays the area-done chord. Areas 0-3 are scanned low, 4-7 high; each area has its chord
-(score.AREA_CHORDS), and "done" follows the last area.
+apart; the 8th success plays the area-done chord. Areas 0-3 are scanned low, 4-7 high, and "done" follows the
+last area. Two options for the marks (score.py): flat (the same sound every time) and ladder (climbing).
 
-usage: python3 demos4.py <set_dir> <out_dir>
-writes area-<set>.mp3 (area 0 and the start of area 1), setup-<set>.mp3 (8 areas, then "done") and
-overview-<set>.mp3 (area 0's sounds in order, the four area-done chords, then the other sounds).
+usage: python3 demos.py <set_dir> <out_dir>
+writes area-<set>-<option>.mp3 (one area and the start of the next), setup-<set>-<option>.mp3 (8 areas, then
+"done") and overview-<set>.mp3 (every sound once).
 """
 import sys, os, subprocess
 import numpy as np
@@ -49,46 +49,44 @@ def mp3(x, path):
     os.remove(path + '.wav')
 
 
-def area(k, t0, rng, events):
-    """One area: its start sound, then each direction twice (two rounds in a random order), ~2.8 s apart."""
-    chord = S.AREA_CHORDS[k]
-    events.append((w('setup-area-start-%s' % chord), t0, 0))
-    order = [(d, 1) for d in rng.permutation(S.DIRECTIONS)] + [(d, 2) for d in rng.permutation(S.DIRECTIONS)]
+def area(option, t0, rng, events):
+    """One area: its start sound, then 8 successes ~2.8 s apart; the 8th plays the area-done chord."""
+    events.append((w('setup-area-start'), t0, 0))
     t = t0 + float(rng.uniform(1.6, 2.2))
-    for i, (d, n) in enumerate(order):
-        snd = w(S.mark_name(chord, d, n)) if i < 7 else w('setup-area-done-%s' % chord)
+    for i in range(8):
+        if i == 7:
+            snd = w('setup-area-done')
+        else:
+            snd = w('setup-mark') if option == 'flat' else w('setup-mark-%d' % (i + 1))
         events.append((vary(snd, rng, cents=12 if i < 7 else 6), t, 0))
         if i < 7:
             t += float(rng.uniform(2.3, 3.2))
-    return t + 2.0 + float(rng.uniform(0.6, 1.2)), order
+    return t + 2.0 + float(rng.uniform(0.6, 1.2))
 
 
 if __name__ == '__main__':
-    # 1. area 0 and the start of area 1
-    rng = np.random.default_rng(178)
-    ev = []
-    t_next, order = area(0, 0.0, rng, ev)
-    ev.append((w('setup-area-start-%s' % S.AREA_CHORDS[1]), t_next, 0))
-    mp3(lay(ev, t_next + 2.0), os.path.join(out_dir, 'area-%s' % name))
-    print(name, 'area 0 order:', ' '.join('%s%d' % o for o in order))
+    for option in ('flat', 'ladder'):
+        # 1. one area and the start of the next
+        rng = np.random.default_rng(178)
+        ev = []
+        t_next = area(option, 0.0, rng, ev)
+        ev.append((w('setup-area-start'), t_next, 0))
+        mp3(lay(ev, t_next + 2.0), os.path.join(out_dir, 'area-%s-%s' % (name, option)))
+        # 2. a whole setup: 8 areas, then the map is saved
+        rng = np.random.default_rng(64)
+        ev = []
+        t = 0.0
+        for a in range(8):
+            t = area(option, t, rng, ev)
+            if a == 3:
+                t += 4.0  # stand up for the high areas
+        ev.append((w('done'), t - 1.5, 0))
+        whole = t + 2.0
+        mp3(lay(ev, whole), os.path.join(out_dir, 'setup-%s-%s' % (name, option)))
 
-    # 2. a whole setup: 8 areas, then the map is saved
-    rng = np.random.default_rng(64)
-    ev = []
-    t = 0.0
-    for a in range(8):
-        t, _ = area(a, t, rng, ev)
-        if a == 3:
-            t += 4.0  # stand up for the high areas
-    ev.append((w('done'), t - 1.5, 0))
-    whole = t + 2.0
-    mp3(lay(ev, whole), os.path.join(out_dir, 'setup-%s' % name))
-
-    # 3. overview
-    seq = [('setup-area-start-f', 0.6)] + [(S.mark_name('f', d, 1), 0.45) for d in S.DIRECTIONS] + \
-          [(S.mark_name('f', d, 2), 0.45) for d in S.DIRECTIONS] + \
-          [('setup-area-done-%s' % c, 0.7) for c in S.CHORDS] + \
-          [('done', 0.9), ('stop', 0.9), ('attention', 0.9), ('connect', 0.9), ('disconnect', 0.9)]
+    # 3. overview: every sound once
+    seq = [('setup-area-start', 0.6), ('setup-mark', 0.45)] + [('setup-mark-%d' % i, 0.45) for i in range(1, 8)] + \
+          [('setup-area-done', 0.9), ('done', 0.9), ('stop', 0.9), ('attention', 0.9), ('connect', 0.9), ('disconnect', 0.9)]
     t = 0.0
     ev = []
     for n, gap in seq:
@@ -96,4 +94,4 @@ if __name__ == '__main__':
         ev.append((x, t, 0))
         t += min(len(x) / SR, 1.2) + gap
     mp3(lay(ev, t + 1.0), os.path.join(out_dir, 'overview-%s' % name))
-    print(name, 'setup %.1f s, overview %.1f s' % (whole, t + 1.0))
+    print(name, 'area %.1f s, setup %.1f s, overview %.1f s' % (t_next + 2.0, whole, t + 1.0))
