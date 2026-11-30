@@ -81,7 +81,7 @@ pub fn classify<'a>(entry: &Entry<'a>, file: FileKind) -> Record<'a> {
     // limits the number of known prefixes checked for each record.
     match body.as_bytes().first() {
         Some(b'A') if let Some(tail) = body.strip_prefix("Add new tracker: (") => {
-            added_tracker(tail).unwrap_or(Record::Unparsed)
+            added_tracker(tail, "), connection type: ").unwrap_or(Record::Unparsed)
         }
         Some(b'A')
             if let Some(tail) =
@@ -107,6 +107,12 @@ pub fn classify<'a>(entry: &Entry<'a>, file: FileKind) -> Record<'a> {
         }
         Some(b'F') if let Some(tail) = body.strip_prefix("FAILED TO POWER OFF. index: ") => {
             power_off(tracker_at_start(tail))
+        }
+        Some(b'F')
+            if let Some(tail) =
+                body.strip_prefix("Found old tracker instance, resume it. ID: ") =>
+        {
+            added_tracker(tail, ", connection type: ").unwrap_or(Record::Unparsed)
         }
         Some(b'G') if body.starts_with("Got host wifi info.") => Record::HostWifiGot,
         Some(b'O') if let Some(tail) = body.strip_prefix("OET LOST TRACKING! index: ") => {
@@ -157,8 +163,8 @@ pub fn classify<'a>(entry: &Entry<'a>, file: FileKind) -> Record<'a> {
     }
 }
 
-fn added_tracker(tail: &str) -> Option<Record<'_>> {
-    let (tracker, connection) = tracker_before(tail, "), connection type: ")?;
+fn added_tracker<'a>(tail: &'a str, separator: &str) -> Option<Record<'a>> {
+    let (tracker, connection) = tracker_before(tail, separator)?;
     Some(Record::TrackerAdded {
         tracker,
         connection: integer_at_start(connection)?,
@@ -512,6 +518,9 @@ mod tests {
         for body in [
             "Remove tracker (x), connection type: 1, power state:11 ",
             "Add new tracker: (65536), connection type: 2",
+            "Found old tracker instance, resume it. ID: 65536, connection type: 2",
+            "Found old tracker instance, resume it. ID: 4, connection type: invalid",
+            "Found old tracker instance, resume it. ID: 4",
             "Assign wifi info to client tracker (index: -2).",
             "Client tracker (index: 4) is connected to host: 2",
             "Pair tracker, isPair: 0, device index:999999999999999999999",
@@ -532,6 +541,10 @@ mod tests {
             "Tracker is not found",
             "[Unrecognized] [2] OET OVERSPEED!",
             "(2) Tracker is going to power-off.",
+            "Found old tracker reconnected via usb",
+            "Unpair fake tracker. dongle slot number: 2",
+            "Found prev vhandle. Assign to newly added tracker.",
+            "FAILED TO ADD TRACKER! connection type: 2",
         ] {
             assert_server_body(body, Record::Other);
         }
