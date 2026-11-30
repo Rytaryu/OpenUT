@@ -112,6 +112,7 @@ mod tests {
             SimulatedDongle(receive_report),
             SystemClock::new(),
             &AtomicBool::new(false),
+            |_| {},
             |stream, _| {
                 let steps = [
                     (true, None, None),

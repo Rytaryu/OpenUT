@@ -3,7 +3,7 @@
 use std::sync::{Mutex, PoisonError};
 
 use openut_command::{CommandId, Report};
-use openut_runtime::{Current, DropReason, Send, SendOutcome, Target, Validity};
+use openut_runtime::{Current, DropReason, Send, SendOutcome, SendReason, Target, Validity};
 
 use super::FeatureSink;
 
@@ -19,6 +19,7 @@ pub struct Started {
     pub seq: SendSeq,
     pub id: CommandId,
     pub target: Target,
+    pub reason: SendReason,
     pub valid: Validity,
     pub version: GateVersion,
 }
@@ -28,6 +29,8 @@ pub struct Started {
 pub struct Applied {
     pub version: GateVersion,
     pub started: Option<Started>,
+    /// The gate was already stopped when this update acquired the lock.
+    pub was_stopped: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,6 +47,25 @@ struct GateState {
     stopped: bool,
     version: GateVersion,
     started: Option<Started>,
+}
+
+impl GateState {
+    fn advance_version(&mut self) -> Result<(), GateBroken> {
+        let Some(next) = self.version.0.checked_add(1) else {
+            self.stopped = true;
+            return Err(GateBroken);
+        };
+        self.version = GateVersion(next);
+        Ok(())
+    }
+
+    fn applied(&self, was_stopped: bool) -> Applied {
+        Applied {
+            version: self.version,
+            started: self.started,
+            was_stopped,
+        }
+    }
 }
 
 pub struct SendGate {
@@ -83,17 +105,22 @@ impl SendGate {
         #[cfg(test)]
         self.pause(HookPoint::BeforePublishLock);
         let mut state = self.state.lock().map_err(|_| GateBroken)?;
-        let Some(next) = state.version.0.checked_add(1) else {
-            state.stopped = true;
-            return Err(GateBroken);
-        };
+        let was_stopped = state.stopped;
+        state.advance_version()?;
         state.current = current;
         state.stopped |= stopped;
-        state.version = GateVersion(next);
-        Ok(Applied {
-            version: state.version,
-            started: state.started,
-        })
+        Ok(state.applied(was_stopped))
+    }
+
+    /// Stop independently of the main thread, preserving its current validity facts.
+    pub fn latch_stop(&self) -> Result<Applied, GateBroken> {
+        #[cfg(test)]
+        self.pause(HookPoint::BeforePublishLock);
+        let mut state = self.state.lock().map_err(|_| GateBroken)?;
+        let was_stopped = state.stopped;
+        state.stopped = true;
+        state.advance_version()?;
+        Ok(state.applied(was_stopped))
     }
 
     /// Accept a single report, call the sink outside the lock, and clear the marker.
@@ -138,6 +165,7 @@ impl SendGate {
             seq: handed.seq,
             id: handed.send.id(),
             target: handed.send.target,
+            reason: handed.send.reason,
             valid: handed.send.valid,
             version: state.version,
         });

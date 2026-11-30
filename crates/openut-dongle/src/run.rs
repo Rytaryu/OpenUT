@@ -582,6 +582,7 @@ fn write_footer<W: Write>(writer: &mut RecordWriter<W>, result: &RunResult) -> i
         reports: result.stats.reports,
         malformed: result.stats.malformed,
         estimated_lost: None,
+        dropped_reports: None,
         reason: result.reason,
         time_reversed: result.time_reversed,
     })?;

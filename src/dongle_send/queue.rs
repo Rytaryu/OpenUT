@@ -3,7 +3,7 @@ use std::{collections::VecDeque, fmt};
 use openut_command::{CommandId, Report};
 use openut_runtime::{Current, DropReason, Send, SendKind, SendOutcome, SendReason, Target};
 
-use super::gate::{GateBroken, Handed, SendGate, SendSeq, Started};
+use super::gate::{Applied, GateBroken, Handed, SendGate, SendSeq, Started};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -146,6 +146,14 @@ impl SendQueue {
         }
     }
 
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.is_some()
+    }
+
+    pub fn has_work(&self) -> bool {
+        !self.is_stopped() && (self.active.is_some() || !self.pending.is_empty())
+    }
+
     /// Apply a runtime change, or stop and discard queued commands. An outstanding report
     /// still gets its worker result. Once stopped, this queue cannot start again.
     pub fn publish(
@@ -158,7 +166,9 @@ impl SendQueue {
         let stopped = stopped || self.stopped.is_some();
         match self.publish_to_gate(gate, &current, stopped, now_ms) {
             Err(_) => self.stop(DropReason::GateBroken, now_ms),
-            Ok(_) if stopped => self.stop(DropReason::Stopped, now_ms),
+            Ok(applied) if stopped || applied.is_some_and(|applied| applied.was_stopped) => {
+                self.stop(DropReason::Stopped, now_ms)
+            }
             Ok(_) => Vec::new(),
         }
     }
@@ -217,11 +227,14 @@ impl SendQueue {
 
         self.active = Some(batch);
         match self.publish_to_gate(gate, &current, false, now_ms) {
-            Ok(None) => {}
-            Ok(Some(_)) => {
+            Ok(Some(applied)) if applied.was_stopped => {
+                return QueuePoll::Finished(self.stop(DropReason::Stopped, now_ms));
+            }
+            Ok(Some(applied)) if applied.started.is_some() => {
                 self.log(send, now_ms, LogAction::HandoffWhileStarted);
                 return QueuePoll::Finished(self.publish(gate, current, true, now_ms));
             }
+            Ok(_) => {}
             Err(_) => return QueuePoll::Finished(self.stop(DropReason::GateBroken, now_ms)),
         }
         let Some(next_seq) = self.next_seq.checked_add(1) else {
@@ -291,6 +304,27 @@ impl SendQueue {
         std::mem::take(&mut self.logs)
     }
 
+    /// Log the accepted report observed at a gate update, even after the worker clears it.
+    pub(crate) fn record_started_before_change(
+        &mut self,
+        started: Started,
+        reason: DropReason,
+        at_ms: u64,
+    ) {
+        if self.mode == Mode::Shadow || self.last_reported_start == Some(started.seq) {
+            return;
+        }
+        self.last_reported_start = Some(started.seq);
+        self.logs.push(SendLog {
+            at_ms,
+            id: started.id,
+            target: started.target,
+            reason: Some(started.reason),
+            mode: self.mode,
+            action: LogAction::StartedBeforeChange(reason),
+        });
+    }
+
     fn advance_shadow(&mut self, mut batch: Batch, now_ms: u64) -> QueuePoll {
         batch.next_report += 1;
         self.next_at_ms = now_ms.saturating_add(self.gap_ms);
@@ -330,37 +364,26 @@ impl SendQueue {
         current: &Current,
         stopped: bool,
         now_ms: u64,
-    ) -> Result<Option<Started>, GateBroken> {
+    ) -> Result<Option<Applied>, GateBroken> {
         if self.mode == Mode::Shadow {
             return Ok(None);
         }
         let applied = gate.publish(*current, stopped)?;
-        if let Some(started) = applied.started {
+        // A latched stop owns the boundary. A later publication must leave its saved
+        // start to the stop notice, even if the new validity facts also invalidate it.
+        if !applied.was_stopped
+            && let Some(started) = applied.started
+        {
             let reason = if stopped {
                 Some(DropReason::Stopped)
             } else {
                 started.valid.check(started.target, current).err()
             };
-            if let Some(reason) = reason
-                && self.last_reported_start != Some(started.seq)
-            {
-                let intent_reason = if self.in_flight == Some(started.seq) {
-                    self.active.as_ref().map(|batch| batch.send.reason)
-                } else {
-                    None
-                };
-                self.last_reported_start = Some(started.seq);
-                self.logs.push(SendLog {
-                    at_ms: now_ms,
-                    id: started.id,
-                    target: started.target,
-                    reason: intent_reason,
-                    mode: self.mode,
-                    action: LogAction::StartedBeforeChange(reason),
-                });
+            if let Some(reason) = reason {
+                self.record_started_before_change(started, reason, now_ms);
             }
         }
-        Ok(applied.started)
+        Ok(Some(applied))
     }
 
     fn stop(&mut self, reason: DropReason, now_ms: u64) -> Vec<SendResult> {
