@@ -48,8 +48,8 @@ OpenUT は、VIVE Hub の代わりに、VIVE Ultimate Tracker を SteamVR（Wind
 | 姿勢フィルタ（飛びを落とす、喪失中は位置を保つ、暴走で位置を止める） | | | | 作る | | | 未定 |
 | OpenVR ドライバー（SteamVR にトラッカーとして登録） | | | | 作る | | | 未定 |
 | 較正（HMD の空間との位置合わせを自前のファイルに保存） | | | | 作る | | | 未定 |
-| ペアリング | | | | | 作る | | 未定 |
-| 地図の作成と作り直し | | | | | | 作る | 未定 |
+| ペアリング | | | | | 作る | | `openut-runtime`（`pairing`）、`openut-command`（通し版の K5。`k5-pairing.md`） |
+| 地図の作成と作り直し | | | | | | 作る | `openut-runtime`（`setup`）、`openut-command`（通し版の K6。`k6-setup.md`） |
 
 「未定」のクレートは、その段階の設計で決める。M3 より先は、M2 の結果を見て PM が要件を書き足してから設計する（PRD の 4 章）。
 
