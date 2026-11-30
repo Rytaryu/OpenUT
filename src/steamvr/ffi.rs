@@ -15,7 +15,7 @@ use crate::hub_process::HubProcess;
 
 use super::client::{
     Backend, CreatedOverlay, MouseEvent, MouseEventKind, OverlayCommand, OverlayHandles,
-    OverlayResult, SteamVrEvent, TrackedDeviceClass, TrackedPose,
+    OverlayResult, SteamVrEvent, TRACKING_RUNNING_OK, TrackedDeviceClass, TrackedPose,
 };
 
 // These names identify the exact FnTable layouts shipped by openvr_sys 2.1.4.
@@ -26,6 +26,7 @@ const POSE_COUNT: usize = vr::k_unMaxTrackedDeviceCount as usize;
 const EVENT_BYTES: u32 = size_of::<vr::VREvent_t>() as u32;
 const RGBA_BYTES_PER_PIXEL: u32 = 4;
 const SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
+const _: () = assert!(vr::ETrackingResult_TrackingResult_Running_OK as i64 == TRACKING_RUNNING_OK);
 
 #[derive(Default)]
 pub(super) struct OpenVrBackend {
@@ -235,26 +236,31 @@ impl Session {
         samples
             .into_iter()
             .enumerate()
-            .filter(|(_, sample)| sample.bDeviceIsConnected)
-            .filter_map(|(index, sample)| {
-                let pose = matrix_pose(sample.mDeviceToAbsoluteTracking.m)?;
+            .map(|(index, sample)| {
                 let device = index as u32;
                 // SAFETY: The index comes from the runtime pose array and is below its device limit.
                 let class = match unsafe { class(device) } {
-                    vr::ETrackedDeviceClass_TrackedDeviceClass_HMD => TrackedDeviceClass::Hmd,
+                    vr::ETrackedDeviceClass_TrackedDeviceClass_HMD => Some(TrackedDeviceClass::Hmd),
                     vr::ETrackedDeviceClass_TrackedDeviceClass_Controller => {
-                        TrackedDeviceClass::Controller
+                        Some(TrackedDeviceClass::Controller)
                     }
-                    _ => TrackedDeviceClass::Other,
+                    vr::ETrackedDeviceClass_TrackedDeviceClass_Invalid => None,
+                    _ => Some(TrackedDeviceClass::Other),
                 };
-                Some(TrackedPose {
+                let matrix = sample.mDeviceToAbsoluteTracking.m;
+                TrackedPose {
                     device,
                     class,
+                    connected: sample.bDeviceIsConnected,
                     valid: sample.bPoseIsValid,
-                    running_ok: sample.eTrackingResult
-                        == vr::ETrackingResult_TrackingResult_Running_OK,
-                    pose,
-                })
+                    tracking_result: i64::from(sample.eTrackingResult),
+                    matrix,
+                    pose: if sample.bDeviceIsConnected {
+                        matrix_pose(matrix)
+                    } else {
+                        None
+                    },
+                }
             })
             .collect()
     }

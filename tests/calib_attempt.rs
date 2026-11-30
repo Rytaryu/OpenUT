@@ -220,7 +220,7 @@ fn a_failed_attempt_roundtrips_with_its_missing_controller_evidence() {
     );
     assert_eq!(
         flow.view().status,
-        CalibrationStatus::Failed(CalibrationFailure::MissingControllerSamples)
+        CalibrationStatus::ControllerPoseUnavailable
     );
 
     let attempt = one_attempt(&mut flow);

@@ -1,4 +1,5 @@
 use crate::paths::TestDirectory;
+use crate::steamvr::client::fake_pose_diagnostics;
 
 use super::*;
 
@@ -9,6 +10,7 @@ fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
         elapsed,
         events: Vec::new(),
         end: AttemptEnd::Cancelled,
+        steamvr: None,
     }
 }
 
@@ -118,4 +120,77 @@ fn invalid_and_unrecognized_files_are_rejected() {
         io::ErrorKind::InvalidInput
     );
     assert!(attempt_files(&directory.0).unwrap().is_empty());
+}
+
+#[test]
+fn replays_version_one_traces_and_ignores_unknown_record_kinds() {
+    let directory = TestDirectory::new().unwrap();
+    let path = directory.0.join("version-one.json");
+    let mut input = trace(10, Duration::from_secs(1));
+    input.events.push(AttemptEvent::Tick {
+        at: Duration::from_secs(1),
+    });
+    write(&directory.0, &input).unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&fs::read(&attempt_files(&directory.0).unwrap()[0].1).unwrap())
+            .unwrap();
+    assert_eq!(saved["version"], 1);
+    assert!(saved.get("steamvr").is_none());
+    saved["events"].as_array_mut().unwrap().insert(
+        0,
+        serde_json::json!({"kind": "future_diagnostic", "value": 7}),
+    );
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let decoded = read(&path).unwrap();
+    assert_eq!(decoded, input);
+    let replayed = crate::calib_flow::replay_attempt(&decoded, decoded.config.clone()).unwrap();
+    assert_eq!(replayed.trace, input);
+}
+
+#[test]
+fn saves_and_reports_steamvr_rejections_without_identifiers() {
+    let directory = TestDirectory::new().unwrap();
+    let mut input = trace(10, Duration::from_secs(1));
+    let mut diagnostics = fake_pose_diagnostics();
+    diagnostics.time_dropped = 1;
+    input.steamvr = Some(diagnostics);
+    write(&directory.0, &input).unwrap();
+    let path = &attempt_files(&directory.0).unwrap()[0].1;
+    let json = fs::read_to_string(path).unwrap();
+    for field in [
+        "fingerprint",
+        "serial",
+        "address",
+        "pc_name",
+        "path",
+        "\"device\"",
+    ] {
+        assert!(!json.contains(field), "{field}");
+    }
+    let raw: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let rejections = &raw["steamvr"]["rejected_controllers"];
+    let rejection = &rejections[0];
+    assert_eq!(rejection["at_ms"], 1000);
+    assert_eq!(rejection["reason"], "invalid_matrix");
+    assert_eq!(rejection["valid"], true);
+    assert_eq!(rejection["tracking_result"], 200);
+    assert_eq!(
+        rejection["matrix"][0],
+        serde_json::json!(["NaN", "Infinity", "-Infinity", 0.0])
+    );
+    assert_eq!(rejections[1]["reason"], "invalid_tracking");
+    assert_eq!(rejections[1]["valid"], false);
+    assert_eq!(rejections[2]["tracking_result"], 201);
+
+    let decoded = read(path).unwrap();
+    assert_eq!(decoded, input);
+    let replayed = crate::calib_flow::replay_attempt(&decoded, decoded.config.clone()).unwrap();
+    let mut output = Vec::new();
+    crate::calib_attempt_report::write_report(&mut output, &replayed).unwrap();
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.contains("HMD 2 台　コントローラー 4 台　その他 1 台"));
+    assert!(output.contains("未接続 2　行列が無効 2　対象外のクラス 2"));
+    assert!(output.contains("{200: 2, 201: 2}"));
+    assert!(output.contains("キュー送信失敗 2　接続の世代違い 2　試行の時間外 1"));
 }

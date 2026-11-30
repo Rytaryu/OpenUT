@@ -441,7 +441,7 @@ fn fingerprint_changes_cancellation_and_timeout_keep_the_previous_pair() {
     assert!(flow.tick(deadline, TIMESTAMP).is_none());
     assert_eq!(
         flow.view().status,
-        CalibrationStatus::Failed(CalibrationFailure::MissingControllerSamples),
+        CalibrationStatus::ControllerPoseUnavailable,
     );
     assert_eq!(flow.active(), expected_pair);
 

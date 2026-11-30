@@ -10,6 +10,11 @@ const POSE: Pose = Pose {
     position: Vec3::ZERO,
     rotation: Quat::IDENTITY,
 };
+const MATRIX: [[f32; 4]; 3] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
 
 type PoseScript = dyn Fn(usize) -> Vec<TrackedPose>;
 
@@ -97,7 +102,11 @@ fn outbox(capacity: usize) -> (Outbox, Receiver<ClientEvent>, Receiver<Calibrati
 }
 
 fn detached_client() -> (Client, Outbox, Receiver<OverlayRequest>) {
-    let (outbox, events, samples) = outbox(EVENT_CAPACITY);
+    detached_client_with_capacity(EVENT_CAPACITY)
+}
+
+fn detached_client_with_capacity(capacity: usize) -> (Client, Outbox, Receiver<OverlayRequest>) {
+    let (outbox, events, samples) = outbox(capacity);
     let (commands, requests) = mpsc::sync_channel(OVERLAY_CAPACITY);
     let client = Client {
         control: Arc::new(Control::default()),
@@ -163,13 +172,7 @@ fn calibration_reads_only_valid_running_hmd_and_controllers_at_30_hz() {
     let now = origin + Duration::from_secs(1);
     let control = Control::default();
     let (outbox, _events, samples) = outbox(EVENT_CAPACITY);
-    let controller = TrackedPose {
-        device: 2,
-        class: TrackedDeviceClass::Controller,
-        valid: true,
-        running_ok: true,
-        pose: POSE,
-    };
+    let controller = controller_at_x(0.0);
     let hmd = Pose {
         position: Vec3::new(1.0, 2.0, 3.0),
         ..POSE
@@ -178,8 +181,8 @@ fn calibration_reads_only_valid_running_hmd_and_controllers_at_30_hz() {
         poses: vec![
             TrackedPose {
                 device: 0,
-                class: TrackedDeviceClass::Hmd,
-                pose: hmd,
+                class: Some(TrackedDeviceClass::Hmd),
+                pose: Some(hmd),
                 ..controller
             },
             controller,
@@ -190,12 +193,12 @@ fn calibration_reads_only_valid_running_hmd_and_controllers_at_30_hz() {
             },
             TrackedPose {
                 device: 4,
-                running_ok: false,
+                tracking_result: 201,
                 ..controller
             },
             TrackedPose {
                 device: 5,
-                class: TrackedDeviceClass::Other,
+                class: Some(TrackedDeviceClass::Other),
                 ..controller
             },
         ],
@@ -339,13 +342,7 @@ fn reconnect_discards_samples_and_commands_from_previous_connection() {
     let now = Instant::now();
     let (client, outbox, requests) = detached_client();
     let backend = MockBackend {
-        poses: vec![TrackedPose {
-            device: 2,
-            class: TrackedDeviceClass::Controller,
-            valid: true,
-            running_ok: true,
-            pose: POSE,
-        }],
+        poses: vec![controller_at_x(0.0)],
         ..Default::default()
     };
     let mut worker = Worker::new(backend, now, now);
@@ -371,6 +368,7 @@ fn reconnect_discards_samples_and_commands_from_previous_connection() {
         reconnect_at.duration_since(now)
     );
     assert!(batches.next().is_none());
+    assert_eq!(client.end_calibration().epoch_dropped, 1);
 
     worker.overlay(requests.try_recv().unwrap(), &client.control);
     assert_eq!(
@@ -379,17 +377,192 @@ fn reconnect_discards_samples_and_commands_from_previous_connection() {
     );
 }
 
+#[test]
+fn counts_late_controller_poses_still_queued_when_the_trial_ends() {
+    let origin = Instant::now();
+    let deadline = Duration::from_millis(50);
+    let (client, outbox, _requests) = detached_client();
+    let controller = controller_at_x(0.0);
+    let backend = MockBackend {
+        poses: vec![
+            controller,
+            TrackedPose {
+                device: 0,
+                class: Some(TrackedDeviceClass::Hmd),
+                ..controller
+            },
+        ],
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, origin, origin);
+
+    client.set_calibration(true);
+    poll(&mut worker, origin, &client.control, &outbox);
+    assert_eq!(client.samples().count(), 1);
+    assert!(client.samples().next().is_none());
+
+    // The worker queues both batches after the runtime's final drain. The
+    // sample at the deadline is in range; only the later controller is late.
+    poll(&mut worker, origin + deadline, &client.control, &outbox);
+    poll(
+        &mut worker,
+        origin + deadline + SAMPLE_INTERVAL,
+        &client.control,
+        &outbox,
+    );
+
+    let diagnostics = client.end_calibration_in(Duration::ZERO..=deadline);
+    assert_eq!(worker.backend.pose_reads, 3);
+    assert_eq!(diagnostics.classes[&TrackedDeviceClass::Controller], 1);
+    assert_eq!(diagnostics.time_dropped, 1);
+    assert_eq!(diagnostics.epoch_dropped, 0);
+    assert_eq!(diagnostics.queue_dropped, 0);
+}
+
 fn controller_at_x(x: f64) -> TrackedPose {
+    let mut matrix = MATRIX;
+    matrix[0][3] = x as f32;
     TrackedPose {
         device: 2,
-        class: TrackedDeviceClass::Controller,
+        class: Some(TrackedDeviceClass::Controller),
+        connected: true,
         valid: true,
-        running_ok: true,
-        pose: Pose {
+        tracking_result: TRACKING_RUNNING_OK,
+        matrix,
+        pose: Some(Pose {
             position: Vec3::new(x, 0.0, 0.0),
             ..POSE
-        },
+        }),
     }
+}
+
+pub(crate) fn fake_pose_diagnostics() -> PoseDiagnostics {
+    let origin = Instant::now();
+    let now = origin + Duration::from_secs(1);
+    let (client, outbox, _requests) = detached_client_with_capacity(1);
+    let controller = controller_at_x(0.0);
+    let mut bad_matrix = MATRIX;
+    bad_matrix[0][0] = f32::NAN;
+    bad_matrix[0][1] = f32::INFINITY;
+    bad_matrix[0][2] = f32::NEG_INFINITY;
+    let backend = MockBackend {
+        poses: vec![
+            controller,
+            TrackedPose {
+                device: 0,
+                class: Some(TrackedDeviceClass::Hmd),
+                ..controller
+            },
+            TrackedPose {
+                device: 1,
+                class: Some(TrackedDeviceClass::Hmd),
+                connected: false,
+                ..controller
+            },
+            TrackedPose {
+                device: 3,
+                matrix: bad_matrix,
+                pose: None,
+                ..controller
+            },
+            TrackedPose {
+                device: 4,
+                valid: false,
+                ..controller
+            },
+            TrackedPose {
+                device: 5,
+                tracking_result: 201,
+                ..controller
+            },
+            TrackedPose {
+                device: 6,
+                class: Some(TrackedDeviceClass::Other),
+                ..controller
+            },
+        ],
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, origin, now);
+
+    client.set_calibration(true);
+    poll(&mut worker, now, &client.control, &outbox);
+    poll(&mut worker, now + SAMPLE_INTERVAL, &client.control, &outbox);
+    client.control.state.lock().unwrap().connection_epoch += 1;
+    client.end_calibration()
+}
+
+#[test]
+fn pose_diagnostics_retain_rejections_even_if_the_sample_queue_is_full() {
+    let diagnostics = fake_pose_diagnostics();
+    assert_eq!(
+        diagnostics.classes,
+        BTreeMap::from([
+            (TrackedDeviceClass::Hmd, 2),
+            (TrackedDeviceClass::Controller, 4),
+            (TrackedDeviceClass::Other, 1),
+        ])
+    );
+    assert_eq!(diagnostics.disconnected, 2);
+    assert_eq!(diagnostics.invalid_matrix, 2);
+    assert_eq!(diagnostics.unsupported_class, 2);
+    assert_eq!(
+        diagnostics.invalid_tracking,
+        BTreeMap::from([(200, 2), (201, 2)])
+    );
+    assert_eq!(diagnostics.queue_dropped, 2);
+    assert_eq!(diagnostics.epoch_dropped, 2);
+    assert_eq!(diagnostics.rejected_controllers.len(), 6);
+    let rejected = &diagnostics.rejected_controllers;
+    assert_eq!(rejected[0].reason, PoseRejection::InvalidMatrix);
+    assert_eq!(rejected[0].at_ms, 1_000);
+    assert_eq!(rejected[1].reason, PoseRejection::InvalidTracking);
+    assert!(!rejected[1].valid);
+    assert_eq!(rejected[1].tracking_result, TRACKING_RUNNING_OK);
+    assert!(rejected[2].valid);
+    assert_eq!(rejected[2].tracking_result, 201);
+    let encoded = serde_json::to_value(&diagnostics).unwrap();
+    assert_eq!(
+        encoded["rejected_controllers"][0]["matrix"][0],
+        serde_json::json!(["NaN", "Infinity", "-Infinity", 0.0])
+    );
+    assert_eq!(
+        serde_json::from_value::<PoseDiagnostics>(encoded).unwrap(),
+        diagnostics
+    );
+}
+
+#[test]
+fn rejected_controller_snapshots_are_bounded_and_reset_between_trials() {
+    let now = Instant::now();
+    let (client, outbox, _requests) = detached_client();
+    let backend = MockBackend {
+        poses: vec![TrackedPose {
+            valid: false,
+            ..controller_at_x(0.0)
+        }],
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, now, now);
+    let poll_count = REJECTED_CONTROLLER_CAPACITY + 3;
+
+    client.set_calibration(true);
+    for index in 0..poll_count {
+        let at = now + SAMPLE_INTERVAL * index as u32;
+        poll(&mut worker, at, &client.control, &outbox);
+    }
+    let diagnostics = client.end_calibration();
+    assert_eq!(
+        diagnostics.rejected_controllers.len(),
+        REJECTED_CONTROLLER_CAPACITY
+    );
+    assert_eq!(
+        diagnostics.invalid_tracking[&TRACKING_RUNNING_OK],
+        poll_count as u64
+    );
+
+    client.set_calibration(true);
+    assert_eq!(client.end_calibration(), PoseDiagnostics::default());
 }
 
 #[test]

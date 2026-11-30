@@ -7,6 +7,7 @@ use openut_space::calib::{CalibrationError, CalibrationStage};
 
 use crate::calib_attempt::AttemptEnd;
 use crate::calib_flow::{CalibrationAttempt, CalibrationFailure};
+use crate::steamvr::client::{PoseDiagnostics, TrackedDeviceClass};
 
 /// Writes only the attempt outcome, device indices, and numeric diagnostics.
 pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::Result<()> {
@@ -29,6 +30,9 @@ pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::R
         attempt.trace.elapsed.as_secs_f64(),
         stage,
     )?;
+    if let Some(steamvr) = &attempt.trace.steamvr {
+        write_steamvr_diagnostics(out, steamvr)?;
+    }
     for tracker in &attempt.collection.trackers {
         writeln!(
             out,
@@ -83,6 +87,32 @@ pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::R
         )?;
     }
     Ok(())
+}
+
+fn write_steamvr_diagnostics(
+    out: &mut impl Write,
+    diagnostics: &PoseDiagnostics,
+) -> io::Result<()> {
+    let class_count = |class| diagnostics.classes.get(&class).copied().unwrap_or_default();
+    writeln!(
+        out,
+        "SteamVR のデバイス　HMD {} 台　コントローラー {} 台　その他 {} 台",
+        class_count(TrackedDeviceClass::Hmd),
+        class_count(TrackedDeviceClass::Controller),
+        class_count(TrackedDeviceClass::Other),
+    )?;
+    writeln!(
+        out,
+        "SteamVR の姿勢を除外した件数　未接続 {}　行列が無効 {}　対象外のクラス {}　姿勢が無効（eTrackingResult 別）{:?}　キュー送信失敗 {}　接続の世代違い {}　試行の時間外 {}　保存した姿勢 {}",
+        diagnostics.disconnected,
+        diagnostics.invalid_matrix,
+        diagnostics.unsupported_class,
+        diagnostics.invalid_tracking,
+        diagnostics.queue_dropped,
+        diagnostics.epoch_dropped,
+        diagnostics.time_dropped,
+        diagnostics.rejected_controllers.len(),
+    )
 }
 
 fn milestone(at: Option<Duration>) -> String {
@@ -160,6 +190,7 @@ mod tests {
                 elapsed: Duration::from_secs(20),
                 events: Vec::new(),
                 end: AttemptEnd::Completed,
+                steamvr: None,
             },
             collection: CollectionDiagnostics {
                 trackers: vec![TrackerDiagnostic {
