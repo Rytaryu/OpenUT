@@ -147,7 +147,7 @@ B と C は同じ楽譜で鳴らす（`tools/score.py`、図は `shots/sound-pro
 
 ### 4.1 A 手ざわり（録音した小物と打楽器）
 
-第 1 版のまま。14 の場面の音（`setup-mark-1`〜`7`、`setup-area-done`、`setup-area-start`、`done`、`stop`、`attention`、`connect`、`disconnect`）で、第 1 版の割り当て（印は音階を上がる）を使っている。
+第 1 版のまま。14 の場面の音（`setup-mark-1`〜`7`、`setup-area-done`、`setup-area-start`、`done`、`stop`、`attention`、`connect`、`disconnect`）で、第 1 版の割り当て（印は音階を上がる）を使っている。同梱の WAV が第 1 版の記録で、聞くときはそれを使う。作り直すと、残響と長さが変わる（6.3）。
 
 トラッカーは小さく精密な光学機器。その音をよくできた機構のカチッ、木の鍵盤、ラッチの手ごたえで作る。ほぼ乾いた近い音で、小さな木の部屋の響き。素材は VCSL（CC0）のウッドブロック、クラベス、カバサ、ギロ、ラチェット、スラップスティック、ベルツリー、ウィンドチャイム、フレームドラム、カリンバの録音。
 
@@ -202,30 +202,62 @@ OpenUT は部屋と VR のあいだで働く。その音をガラスと空気を
 - 左右: 印は左右の差が 2.6 dB 以内（鳴りはじめの 0.3 秒）。
 - 長さ（響きを含む）: 印は B 0.72〜0.75 秒、C 0.73〜0.79 秒。できたは B 2.9 秒、C 3.3 秒。
 - 第 5 版の B と C のすべての WAV で、トゥルーピーク −5.2 dBTP 以下、直流成分なし、終わりの 3 ミリ秒はピークより 108 dB 以上小さい。ラウドネスは 3.3 の 3 段のとおり（印は −26.0 LUFS）。
-- 同じスクリプトを 2 度動かし、同じ WAV ができることを確かめた。
+- B と C は同じスクリプトを 2 度動かすと同じ WAV ができる。A はできない（6.2、6.3）。
 - 聞いた感じ（印の 2 つの案のどちらが分かりやすいか、つながった・切れたの合う・ずれるが聞き取れるか、耳に刺さらないか、約 3 分 20 秒で疲れないか）は、この環境では確かめられない。オーナーに確かめてもらう。
 
 ## 6. 作り方
 
 ```
-pip install numpy scipy soundfile soxr pyloudnorm pedalboard matplotlib
+python3.12 -m venv ~/sfx && . ~/sfx/bin/activate    # Python 3.12 以上
+pip install -r docs/design/ui/sound-proposals/tools/requirements.txt   # バージョンは 6.1
 sudo apt install dragonfly-reverb-vst3       # 残響（Dragonfly Reverb。GPL のプラグイン）
 git clone https://github.com/sgossner/VCSL ~/VCSL   # CC0 の楽器の録音（VCSL_DIR で場所を変えられる）
+git -C ~/VCSL checkout c1ea7bc               # 同梱の音を作ったときの VCSL（6.1）
 cd docs/design/ui/sound-proposals/tools
-python3 set_a_tactile.py ../A
 python3 set_b_light.py ../B
 python3 set_c_warm.py ../C
+python3 set_a_tactile.py /tmp/A              # 同梱の A は上書きしない（6.3）
 python3 demos_a.py ../A ../demo              # A の試聴用（第 1 版の名前）
 python3 demos.py ../B ../demo                # C も同じ
 python3 score_figure.py ../../shots/sound-proposals-v5-score.png
 SFX_TRANSPOSE=-3 python3 set_c_warm.py /tmp/C-in-D   # 調を替えて鳴らす（半音の数）
+python3 set_c_warm.py /tmp/C && python3 compare.py ../C /tmp/C   # 同梱の WAV を上書きせずに比べる（6.2）
 ```
 
 - `score.py`: B と C に共通の楽譜（セットアップの和音と印の 2 つの案、場面ごとの音の形）。
 - `sfxkit.py`: 録音の読み込みと音程の変更、音量と左右をそろえる処理、音程を時間で動かす処理、層の合成、EQ、残響、ラウドネスの調整、末尾の処理。
 - `set_*.py`: 各案の楽器と質感。楽譜の場面ごとに、どの素材をどの大きさで重ねるかを書いた。
 - `demos.py`: VIVE Hub と同じ流れのスキャン（1 つのエリア、8 つのエリア）を印の案ごとに作り、全部の音の一覧も作る。成功のあいだは 2.3〜3.2 秒、印は鳴らすたびに 3.3 の 3 のとおり揺らす。
-- 何度作っても同じファイルになる（乱数は種を固定）。
+- `compare.py`: 2 つのフォルダーの WAV を、長さ、サンプル値の差、ラウドネスで比べる（6.2）。
+- `requirements.txt`: Python のパッケージのバージョン（6.1）。
+- 乱数は種を固定している。作り直したときに何が一致するかは、B と C を 6.2 に、A を 6.3 に書いた。
+
+### 6.1 同梱のファイルを作った環境
+
+同梱のファイルを作ったときは、使ったソフトウェアのバージョンを記録していなかった。2026-11-30 に次の組み合わせで作り直すと、B と C の WAV 30 本と、`demo/` の B と C の MP3 10 本が、同梱のファイルとバイト単位で同じになった。楽譜の図（`shots/sound-proposals-v5-score.png`）は画素が同じになった。同梱のファイルはこの組み合わせで作ったものとして扱う。
+
+| もの | バージョン |
+|---|---|
+| OS | Ubuntu 24.04.5 LTS（x86_64） |
+| Python | 3.12.3 |
+| Python のパッケージ | `tools/requirements.txt` のとおり。numpy 2.5.5、scipy 1.18.1、soundfile 0.14.0（libsndfile 1.2.2）、soxr 1.2.0、pyloudnorm 0.2.0、pedalboard 0.9.26、matplotlib 3.11.2（図だけ） |
+| Dragonfly Reverb | 3.2.10-3build1（Ubuntu の `dragonfly-reverb-vst3`） |
+| ffmpeg（`demo/` の MP3 だけ） | 6.1.1-3ubuntu5 |
+| VCSL | `c1ea7bc`（`c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e`。2026-11-30 の時点の最新） |
+
+### 6.2 B と C で一致するもの
+
+- 6.1 と同じ環境ではバイト単位で同じになる（ハッシュが一致する）。2 度作っても同じになる。
+- 環境が違うと、波形がわずかに変わることがある。レビュー担当の環境（Debian 13、Python 3.12.14、pedalboard 0.9.26、Dragonfly Reverb 3.2.10-3、VCSL `c1ea7bc`）では、2 度作った結果は互いに同じだったが、同梱のファイルとはハッシュが違った。C の 15 本は長さがすべて同じで、サンプル値の差は最大 −97.4 dBFS だった（PR #177 のレビュー）。どのソフトウェアの違いで変わるのかは調べていない。
+- 環境が違うときは、ハッシュではなく `compare.py` で比べる。長さ（フレーム数）が同じで、どのサンプル値の差も −90 dBFS 以下なら、同じ音とみなす（`equivalent`）。−90 dBFS は、`finish` が無音とみなして音の終わりを切る大きさ（−66 dBFS）より 24 dB 小さい。
+- 長さが違うか、差が −90 dBFS を超えるとき（`differs`）は、6.1 のバージョンにそろえて作り直す。
+- PR #174 の `sound/` の WAV は C の同じ名前のファイルの写しなので、同じように比べられる（`python3 compare.py ../../sound /tmp/C`）。
+
+### 6.3 A は作り直しても同じにならない
+
+- A は Dragonfly の Room Reverb を使う（`set_a_tactile.py` の `room`）。この残響は同じ音を同じ設定で通しても、通すたびに出力が変わる（振幅 0.5 のインパルスを 2 度通すと、出力の差は最大 −75 dBFS）。B と C が使う Plate、Hall、Early Reflections は、毎回同じ出力になる。
+- 6.1 と同じ環境で 2 度作ると、14 本ともハッシュが変わった。音の終わりを切る位置が残響の尾で決まるので、同梱のファイルと合わせた 3 つで比べると、13 本で長さが変わった（最大 31 ミリ秒。`setup-mark-5`）。長さが同じ音でも、サンプル値の差は最大 −35 dBFS あった。ラウドネスは変わらない（差は 0.001 LU 未満）。
+- A の同梱の WAV は第 1 版の記録として残し、聞くときはこれを使う。作り直した A は同じ作り方で作った別のテイクで、同梱の WAV の代わりにはならない（`compare.py` では `differs` になる）。作り直すときは同梱の A を上書きしないよう別のフォルダーに出す。
 
 ## 7. 素材と権利
 
