@@ -211,30 +211,37 @@ OpenUT は部屋と VR のあいだで働く。その音をガラスと空気を
 python3.12 -m venv ~/sfx && . ~/sfx/bin/activate    # Python 3.12 以上
 pip install -r docs/design/ui/sound-proposals/tools/requirements.txt   # バージョンは 6.1
 sudo apt install dragonfly-reverb-vst3       # 残響（Dragonfly Reverb。GPL のプラグイン）
+sudo apt install fonts-noto-cjk              # 楽譜の図の書体（Noto Sans CJK JP）
 git clone https://github.com/sgossner/VCSL ~/VCSL   # CC0 の楽器の録音（VCSL_DIR で場所を変えられる）
 git -C ~/VCSL checkout c1ea7bc               # 同梱の音を作ったときの VCSL（6.1）
 cd docs/design/ui/sound-proposals/tools
-python3 set_b_light.py ../B
-python3 set_c_warm.py ../C
-python3 set_a_tactile.py /tmp/A              # 同梱の A は上書きしない（6.3）
-python3 demos_a.py ../A ../demo              # A の試聴用（第 1 版の名前）
-python3 demos.py ../B ../demo                # C も同じ
-python3 score_figure.py ../../shots/sound-proposals-v5-score.png
-SFX_TRANSPOSE=-3 python3 set_c_warm.py /tmp/C-in-D   # 調を替えて鳴らす（半音の数）
-python3 set_c_warm.py /tmp/C && python3 compare.py ../C /tmp/C   # 同梱の WAV を上書きせずに比べる（6.2）
+W=/tmp/openut-sfx                            # 作業用のフォルダー。同梱のファイルには書き込まない
+python3 set_b_light.py $W/B
+python3 set_c_warm.py $W/C
+python3 compare.py ../B $W/B                 # 同梱のフォルダー、作り直したフォルダーの順に渡す（6.2）
+python3 compare.py ../C $W/C
+python3 set_a_tactile.py $W/A                # 同梱の A と同じにはならない（6.3）
+python3 demos.py $W/B $W/demo                # MP3 の名前はフォルダーの名前（B、C）から付く
+python3 demos.py $W/C $W/demo
+python3 demos_a.py ../A $W/demo              # A の試聴用は同梱の A から作る（6.3）
+for f in ../demo/*.mp3; do cmp "$f" "$W/demo/${f##*/}"; done   # MP3 はバイト単位で比べる（6.1）
+python3 score_figure.py $W/score.png         # 同梱の図は ../../shots/sound-proposals-v5-score.png
+SFX_TRANSPOSE=-3 python3 set_c_warm.py $W/C-in-D   # 調を替えて鳴らす（半音の数）
 ```
+
+出力はすべて作業用のフォルダー（`$W`）に書き、同梱のファイルと比べる。同梱のファイルを差し替えるのは、音を変えたときだけにする。そのときは `$W` の B と C、`$W/demo` の B と C の MP3、図を、同梱の場所に写す。A は差し替えない（6.3）。
 
 - `score.py`: B と C に共通の楽譜（セットアップの和音と印の 2 つの案、場面ごとの音の形）。
 - `sfxkit.py`: 録音の読み込みと音程の変更、音量と左右をそろえる処理、音程を時間で動かす処理、層の合成、EQ、残響、ラウドネスの調整、末尾の処理。
 - `set_*.py`: 各案の楽器と質感。楽譜の場面ごとに、どの素材をどの大きさで重ねるかを書いた。
 - `demos.py`: VIVE Hub と同じ流れのスキャン（1 つのエリア、8 つのエリア）を印の案ごとに作り、全部の音の一覧も作る。成功のあいだは 2.3〜3.2 秒、印は鳴らすたびに 3.3 の 3 のとおり揺らす。
-- `compare.py`: 2 つのフォルダーの WAV を、長さ、サンプル値の差、ラウドネスで比べる（6.2）。
+- `compare.py`: 2 つのフォルダーの WAV を、長さ、サンプル値の差、ラウドネスで比べる。第 1 引数に同梱のフォルダー、第 2 引数に作り直したフォルダーを渡す（6.2）。
 - `requirements.txt`: Python のパッケージのバージョン（6.1）。
 - 乱数は種を固定している。作り直したときに何が一致するかは、B と C を 6.2 に、A を 6.3 に書いた。
 
 ### 6.1 同梱のファイルを作った環境
 
-同梱のファイルを作ったときは、使ったソフトウェアのバージョンを記録していなかった。2026-11-30 に次の組み合わせで作り直すと、B と C の WAV 30 本と、`demo/` の B と C の MP3 10 本が、同梱のファイルとバイト単位で同じになった。楽譜の図（`shots/sound-proposals-v5-score.png`）は画素が同じになった。同梱のファイルはこの組み合わせで作ったものとして扱う。
+同梱のファイルを作ったときは、使ったソフトウェアのバージョンを記録していなかった。2026-11-30 に次の組み合わせで作り直すと、B と C の WAV 30 本と、`demo/` の MP3 13 本（A の 3 本は同梱の A から作る）が、同梱のファイルとバイト単位で同じになった。楽譜の図（`shots/sound-proposals-v5-score.png`）は画素が同じになった。同梱のファイルはこの組み合わせで作ったものとして扱う。
 
 | もの | バージョン |
 |---|---|
@@ -243,7 +250,10 @@ python3 set_c_warm.py /tmp/C && python3 compare.py ../C /tmp/C   # 同梱の WAV
 | Python のパッケージ | `tools/requirements.txt` のとおり。numpy 2.5.5、scipy 1.18.1、soundfile 0.14.0（libsndfile 1.2.2）、soxr 1.2.0、pyloudnorm 0.2.0、pedalboard 0.9.26、matplotlib 3.11.2（図だけ） |
 | Dragonfly Reverb | 3.2.10-3build1（Ubuntu の `dragonfly-reverb-vst3`） |
 | ffmpeg（`demo/` の MP3 だけ） | 6.1.1-3ubuntu5 |
+| 書体（楽譜の図だけ） | Noto Sans CJK JP（Ubuntu の `fonts-noto-cjk` 1:20230817+repack1-3） |
 | VCSL | `c1ea7bc`（`c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e`。2026-11-30 の時点の最新） |
+
+楽譜の図は、Noto Sans CJK JP がないと別の書体で描かれ、画素が変わる。
 
 ### 6.2 B と C で一致するもの
 
@@ -251,13 +261,13 @@ python3 set_c_warm.py /tmp/C && python3 compare.py ../C /tmp/C   # 同梱の WAV
 - 環境が違うと、波形がわずかに変わることがある。レビュー担当の環境（Debian 13、Python 3.12.14、pedalboard 0.9.26、Dragonfly Reverb 3.2.10-3、VCSL `c1ea7bc`）では、2 度作った結果は互いに同じだったが、同梱のファイルとはハッシュが違った。C の 15 本は長さがすべて同じで、サンプル値の差は最大 −97.4 dBFS だった（PR #177 のレビュー）。どのソフトウェアの違いで変わるのかは調べていない。
 - 環境が違うときは、ハッシュではなく `compare.py` で比べる。長さ（フレーム数）が同じで、どのサンプル値の差も −90 dBFS 以下なら、同じ音とみなす（`equivalent`）。−90 dBFS は、`finish` が無音とみなして音の終わりを切る大きさ（−66 dBFS）より 24 dB 小さい。
 - 長さが違うか、差が −90 dBFS を超えるとき（`differs`）は、6.1 のバージョンにそろえて作り直す。
-- PR #174 の `sound/` の WAV は C の同じ名前のファイルの写しなので、同じように比べられる（`python3 compare.py ../../sound /tmp/C`）。
+- PR #174 の `sound/` の WAV は C の同じ名前のファイルの写しなので、同じように比べられる（`python3 compare.py ../../sound $W/C`）。
 
 ### 6.3 A は作り直しても同じにならない
 
 - A は Dragonfly の Room Reverb を使う（`set_a_tactile.py` の `room`）。この残響は同じ音を同じ設定で通しても、通すたびに出力が変わる（振幅 0.5 のインパルスを 2 度通すと、出力の差は最大 −75 dBFS）。B と C が使う Plate、Hall、Early Reflections は、毎回同じ出力になる。
 - 6.1 と同じ環境で 2 度作ると、14 本ともハッシュが変わった。音の終わりを切る位置が残響の尾で決まるので、同梱のファイルと合わせた 3 つで比べると、13 本で長さが変わった（最大 31 ミリ秒。`setup-mark-5`）。長さが同じ音でも、サンプル値の差は最大 −35 dBFS あった。ラウドネスは変わらない（差は 0.001 LU 未満）。
-- A の同梱の WAV は第 1 版の記録として残し、聞くときはこれを使う。作り直した A は同じ作り方で作った別のテイクで、同梱の WAV の代わりにはならない（`compare.py` では `differs` になる）。作り直すときは同梱の A を上書きしないよう別のフォルダーに出す。
+- A の同梱の WAV は第 1 版の記録として残し、聞くときはこれを使う。作り直した A は同じ作り方で作った別のテイクで、同梱の WAV の代わりにはならない（`compare.py` では `differs` になる）。作り直すときは、6 章の手順のとおり作業用のフォルダー（`$W/A`）に出す。
 
 ## 7. 素材と権利
 
