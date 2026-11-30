@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -424,6 +425,15 @@ impl Client {
 
     /// Stops sampling and returns the diagnostics for this attempt.
     pub fn end_calibration(&self) -> PoseDiagnostics {
+        self.finish_calibration(None)
+    }
+
+    /// Counts out-of-window controller samples still queued at the end of the trial.
+    pub fn end_calibration_in(&self, window: RangeInclusive<Duration>) -> PoseDiagnostics {
+        self.finish_calibration(Some(window))
+    }
+
+    fn finish_calibration(&self, window: Option<RangeInclusive<Duration>>) -> PoseDiagnostics {
         let report = {
             let mut calibration = self
                 .control
@@ -433,7 +443,15 @@ impl Client {
             calibration.enabled = false;
             let state = self.state();
             for sample in self.samples.try_iter() {
-                let _ = calibration.current_batch(sample, state);
+                if let Some(batch) = calibration.current_batch(sample, state)
+                    && let Some(window) = &window
+                {
+                    calibration.diagnostics.time_dropped += batch
+                        .controllers
+                        .iter()
+                        .filter(|controller| !window.contains(&controller.sample.at))
+                        .count() as u64;
+                }
             }
             std::mem::take(&mut calibration.diagnostics)
         };

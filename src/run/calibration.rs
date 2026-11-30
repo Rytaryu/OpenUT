@@ -1,6 +1,7 @@
 //! Connects the pure calibration flow to live SteamVR, the bridge, and storage.
 
 use std::io::{self, Write};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +22,7 @@ use super::windows::AppLog;
 const POLL_INTERVAL: Duration = Duration::from_millis(33);
 
 struct SamplingDiagnostics {
-    started_at: Duration,
+    window: RangeInclusive<Duration>,
     epoch_dropped: u64,
     time_dropped: u64,
 }
@@ -280,20 +281,22 @@ fn sync_sampling(
     flow: &mut CalibrationFlow,
     now: Duration,
 ) {
-    if flow.is_collecting() {
+    if let Some(window) = flow.collection_window() {
         if sampling.is_none() {
             *sampling = Some(SamplingDiagnostics {
-                started_at: now,
+                window,
                 epoch_dropped: 0,
                 time_dropped: 0,
             });
             client.set_calibration(true);
         }
     } else if let Some(sampling) = sampling.take() {
-        let mut diagnostics: PoseDiagnostics = client.end_calibration();
+        let started_at = *sampling.window.start();
+        let cutoff = now.min(*sampling.window.end());
+        let mut diagnostics: PoseDiagnostics = client.end_calibration_in(started_at..=cutoff);
         diagnostics.epoch_dropped += sampling.epoch_dropped;
         diagnostics.time_dropped += sampling.time_dropped;
-        let started_at_ms = u64::try_from(sampling.started_at.as_millis()).unwrap_or(u64::MAX);
+        let started_at_ms = u64::try_from(started_at.as_millis()).unwrap_or(u64::MAX);
         for rejected in &mut diagnostics.rejected_controllers {
             rejected.at_ms = rejected.at_ms.saturating_sub(started_at_ms);
         }

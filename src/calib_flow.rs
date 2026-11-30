@@ -1,5 +1,6 @@
 //! Calibration collection, fitting, and presentation state without I/O.
 
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use openut_space::calib::{
@@ -181,6 +182,14 @@ impl CalibrationFlow {
 
     pub fn is_collecting(&self) -> bool {
         matches!(self.state, State::Collecting(_))
+    }
+
+    /// Inclusive bounds for samples in the active trial, on the shared clock.
+    pub fn collection_window(&self) -> Option<RangeInclusive<Duration>> {
+        let State::Collecting(attempt) = &self.state else {
+            return None;
+        };
+        Some(attempt.started_at..=attempt.deadline)
     }
 
     /// Starts collecting without replacing an active calibration.

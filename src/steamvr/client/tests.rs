@@ -377,6 +377,48 @@ fn reconnect_discards_samples_and_commands_from_previous_connection() {
     );
 }
 
+#[test]
+fn counts_late_controller_poses_still_queued_when_the_trial_ends() {
+    let origin = Instant::now();
+    let deadline = Duration::from_millis(50);
+    let (client, outbox, _requests) = detached_client();
+    let controller = controller_at_x(0.0);
+    let backend = MockBackend {
+        poses: vec![
+            controller,
+            TrackedPose {
+                device: 0,
+                class: Some(TrackedDeviceClass::Hmd),
+                ..controller
+            },
+        ],
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, origin, origin);
+
+    client.set_calibration(true);
+    poll(&mut worker, origin, &client.control, &outbox);
+    assert_eq!(client.samples().count(), 1);
+    assert!(client.samples().next().is_none());
+
+    // The worker queues both batches after the runtime's final drain. The
+    // sample at the deadline is in range; only the later controller is late.
+    poll(&mut worker, origin + deadline, &client.control, &outbox);
+    poll(
+        &mut worker,
+        origin + deadline + SAMPLE_INTERVAL,
+        &client.control,
+        &outbox,
+    );
+
+    let diagnostics = client.end_calibration_in(Duration::ZERO..=deadline);
+    assert_eq!(worker.backend.pose_reads, 3);
+    assert_eq!(diagnostics.classes[&TrackedDeviceClass::Controller], 1);
+    assert_eq!(diagnostics.time_dropped, 1);
+    assert_eq!(diagnostics.epoch_dropped, 0);
+    assert_eq!(diagnostics.queue_dropped, 0);
+}
+
 fn controller_at_x(x: f64) -> TrackedPose {
     let mut matrix = MATRIX;
     matrix[0][3] = x as f32;
