@@ -1,7 +1,15 @@
 name: Windows build
 # Builds the Windows executables of main so that the owner can download them
 # for checks on real hardware (PRD chapter 4; D-41). Nothing is released or
-# published: the files are kept as a workflow artifact for 30 days.
+# published: the files are kept as workflow artifacts for 30 days.
+#
+# Two artifacts (D-45; docs/design/walkthrough.md 3.1):
+#   openut-windows-x64        the default build. It holds no code that sends a
+#                             command the owner has not checked yet.
+#   openut-windows-x64-trial  the same package with openut.exe built with the
+#                             feature `unverified-commands`. It sends only when
+#                             started with `--try <milestone>`.
+# The build fails if the default package contains the trial build marker.
 on:
   push:
     branches: [main]
@@ -12,6 +20,7 @@ on:
       - 'src/**'
       - 'crates/**'
       - '.github/workflows/build.yml'
+      - '.github/trial-package/**'
   workflow_dispatch:
 
 permissions:
@@ -70,10 +79,53 @@ jobs:
           cmp licenses/OpenVR-SDK.txt dist/licenses/OpenVR-SDK.txt
           cmp licenses/openvr_sys.txt dist/licenses/openvr_sys.txt
           find dist -type f | sort
+      - name: Build the trial executable (feature unverified-commands)
+        # Runs after the default package has been collected: this build
+        # replaces target/release/openut.exe with the trial executable.
+        shell: bash
+        run: cargo build --release --locked -p openut --bin openut --features unverified-commands
+      - name: Collect the trial package and check the build marker
+        shell: bash
+        run: |
+          marker='OPENUT-UNVERIFIED-COMMANDS-BUILD'
+          # The string searched for below must be the one the code defines.
+          grep -qF "\"$marker\"" crates/openut-command/src/unverified/mod.rs
+          # Default package: no file may contain the marker.
+          if LC_ALL=C grep -rlaF "$marker" dist; then
+            echo "::error::The default package contains the trial build marker ($marker)."
+            exit 1
+          fi
+          echo "The default package does not contain the trial build marker."
+          # Trial package: the default package with the trial openut.exe.
+          cp -r dist dist-trial
+          cp target/release/openut.exe dist-trial/openut.exe
+          cp .github/trial-package/README-TRIAL.txt dist-trial/README-TRIAL.txt
+          # The trial executable prints the marker on its first line, so the
+          # string stays in the file. Finding it there shows that the search
+          # above works on this kind of file. Until the application refers to
+          # the marker (K4-5), the compiler drops the unused string and there
+          # is nothing to find.
+          if grep -rqF 'TRIAL_BUILD_MARKER' src; then
+            if ! LC_ALL=C grep -qaF "$marker" dist-trial/openut.exe; then
+              echo "::error::The trial openut.exe does not contain the trial build marker ($marker)."
+              exit 1
+            fi
+            echo "The trial openut.exe contains the trial build marker."
+          else
+            echo "::warning::The application does not refer to the trial build marker yet, so its presence in the trial openut.exe was not checked."
+          fi
+          find dist-trial -type f | sort
       - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:
           name: openut-windows-x64
           path: dist/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: openut-windows-x64-trial
+          path: dist-trial/
           if-no-files-found: error
           retention-days: 30
