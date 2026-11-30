@@ -25,9 +25,10 @@ const path = require("path");
     await page.locator("#shot").screenshot({ path: path.join(dir, `f${String(i).padStart(4, "0")}.png`) });
   }
   await browser.close();
-  // GIF: every other frame; one palette for the whole clip; no dithering, so the flat colours of the screen stay flat.
+  // GIF: every other frame; one palette for the whole clip (128 colours, for the shaded faces of the tracker model);
+  // no dithering, so the flat colours of the screen stay flat.
   execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", String(fps), "-i", path.join(dir, "f%04d.png"),
-    "-vf", "fps=10,scale=896:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64:stats_mode=full[p];[b][p]paletteuse=dither=none",
+    "-vf", "fps=10,scale=896:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=full[p];[b][p]paletteuse=dither=none",
     "-loop", "0", gif]);
   console.log("wrote", gif);
   if (mp4) {

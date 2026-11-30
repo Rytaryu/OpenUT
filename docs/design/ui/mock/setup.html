@@ -10,8 +10,10 @@
 <script src="glyph.js"></script>
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
+<script src="tracker3d.js"></script>
 <style>
-  /* Values: docs/design/ui/setup.md (chapters 3 to 5). Open with ?s=<scene> (the list is SCENES below), or ?s=anim&t=<seconds>.
+  /* Values: docs/design/ui/setup.md (chapters 3 to 5). Open with ?s=<scene> (the list is SCENES below), ?s=anim&t=<seconds>,
+     ?s=try (the mouse is the tracker; setup.md 0) or ?s=pose&x=<deg>&y=<deg>&r=<tilt deg> (one pose of the model, 4.7).
      Everything is laid out at the logical size of the window (W / z x H / z) and scaled by z (3.1), as the app does with
      egui's zoom factor while the setup screen is shown. */
   :root { --fair: #F2A541; --on-fill: #10131A; --wait-fill: #356BA6;
@@ -193,6 +195,25 @@
     }
     return null;
   }
+  // 4.3 The tracker model, the line of sight and the point it looks at (setup.md 4.2 and 4.3). The point is where the
+  // camera looks on the plane of aim (the circles judge this point). The model follows it part of the way
+  // (MODEL3D.follow) and turns and tilts with the tracker in the hand (o.q, a quaternion in the frame of the area; the
+  // mockup builds it from aim and o.roll, the tilt in deg). paused: grey model, no line of sight.
+  const T3 = window.OpenUTTracker3D;
+  const MODEL3D = { s: 2.5, follow: 0.4, dot: 6, dotRim: 2.5, lim: 162 };
+  let sightId = 0;
+  function lookAt(aim, o) {
+    const C = 200, k = FIELD.H / FIELD.deg, cl = (v) => Math.max(-MODEL3D.lim, Math.min(MODEL3D.lim, v));
+    const D = [C + cl(-aim.x * k), C + cl(-aim.y * k)];
+    const P = [C + (D[0] - C) * MODEL3D.follow, C + (D[1] - C) * MODEL3D.follow];
+    const m = { q: o.q || T3.fromAim(aim, o.roll || 0), cx: P[0], cy: P[1], s: MODEL3D.s, look: o.paused ? "grey" : "on" };
+    const model = T3.svg(m), line = o.paused ? { svg: "", into: T3.sight(m, D, "x").into } : T3.sight(m, D, `sight${++sightId}`);
+    const pt = `<circle cx="${f2(D[0])}" cy="${f2(D[1])}" r="${MODEL3D.dot + MODEL3D.dotRim}" fill="var(--bg)"/>` +
+      `<circle cx="${f2(D[0])}" cy="${f2(D[1])}" r="${MODEL3D.dot}" fill="${o.paused ? "var(--muted)" : "var(--ink)"}"/>`;
+    // Into the screen: the point is far behind the model; the model hides the start of the line. Towards the viewer:
+    // the other way round.
+    return line.into ? pt + line.svg + model : model + line.svg + pt;
+  }
   function aimField(marks, aim, o = {}) {
     const C = 200, H = FIELD.H, k = H / FIELD.deg;
     const sx = (x) => C - x * k, sy = (y) => C - y * k; // the left of the screen is the user's left (x left +)
@@ -229,14 +250,7 @@
     if (o.done) s += `<rect x="${C - H - 7}" y="${C - H - 7}" width="${2 * H + 14}" height="${2 * H + 14}" rx="${FIELD.rx + 7}" fill="none" stroke="var(--ok)" stroke-width="6" opacity="${o.done}"/>`;
     if (o.turn)
       s += `<path d="M178 132L246 200L178 268" stroke="var(--ink)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
-    else if (aim) {
-      // The tracker: where the camera points (its centre is the point the circles are entered with). Kept inside the
-      // field, axis by axis.
-      // At 0.62 (37 x 30) it fits inside a target circle (61 across), so the halves around it stay visible.
-      const lim = H - 22, cl = (v) => Math.max(-lim, Math.min(lim, v));
-      const x = C + cl(-aim.x * k), y = C + cl(-aim.y * k);
-      s += trackerAt(o.paused ? "grey" : "on", 0.62, x, y);
-    }
+    else if (aim) s += lookAt(aim, o);
     return s;
   }
 
@@ -370,13 +384,13 @@
 
     // Right square (chapter 4).
     let P = "";
-    const box = (inner) => `<svg width="${side}" height="${side}" viewBox="0 0 400 400" aria-hidden="true" style="display:block">${inner}</svg>`;
+    const box = (inner) => `<svg${v.pic === "aim" ? ` id="aimbox"` : ""} width="${side}" height="${side}" viewBox="0 0 400 400" aria-hidden="true" style="display:block">${inner}</svg>`;
     if (v.pic === "identify") P = box(identifyPic(v.dim));
     else if (v.pic === "starting") P = box(sideView("stand", { busy: true }));
     else if (v.pic === "center") P = box(sideView("stand", { dims: true, plan: true, sight: v.level ? "var(--ok)" : "var(--idle)" }));
     else if (v.pic === "low") P = box(sideView(v.pose || "crouch", { arrow: v.pose === "stand" ? null : "down" }));
     else if (v.pic === "high") P = box(sideView(v.pose || "stand", { arrow: v.pose === "crouch" ? null : "up" }));
-    else if (v.pic === "aim") P = box(aimField(v.marks, v.aim, Object.assign({ armed: v.armed !== false }, v.aimOpts || {})));
+    else if (v.pic === "aim") P = box(aimField(v.marks, v.aim, Object.assign({ armed: v.armed !== false, roll: v.roll, q: v.q }, v.aimOpts || {})));
     else if (v.pic === "result") {
       // The box fits in the square under the result row (30 + 18) and above the legend (16 + 22).
       const ov = v.overall, rm = room(v.result, Math.min(side - 92, side / ROOM.aspect), true);
@@ -461,29 +475,30 @@
   };
 
   // ---------- The animation (setup.md 0, setup-scan.gif): one area of the low scan, simulated with the rules of the design ----------
-  // The hand (keyframes t s, x, y deg on the plane of aim): from the front, swing about 90 deg to one direction, hold a
-  // moment, come back to the front; up, right, down, left, twice; a success about every 3 s (#123). Then back to
-  // the front, the turn to the right, and the next area.
-  const SWINGS = [["up", 0, 91], ["right", -92, 4], ["down", 3, -88], ["left", 90, -3], ["up", -4, 93], ["right", -89, -2], ["down", -2, -91], ["left", 93, 2]];
+  // The hand (keyframes t s, x, y deg on the plane of aim, r deg of tilt): from the front, swing about 90 deg to one
+  // direction, hold a moment, come back to the front; up, right, down, left, twice; a success about every 3 s (#123).
+  // Then back to the front, the turn to the right, and the next area. The wrist tilts a little with each swing (the
+  // model shows it; owner's reply on #175).
+  const SWINGS = [["up", 0, 91, -6], ["right", -92, 4, 16], ["down", 3, -88, 5], ["left", 90, -3, -14], ["up", -4, 93, 9], ["right", -89, -2, 22], ["down", -2, -91, -7], ["left", 93, 2, -18]];
   const KEYS = (() => {
-    const k = [[0, 0, 0]];
+    const k = [[0, 0, 0, 0]];
     let t = 0.5;
-    k.push([t, 0, 0]);
-    SWINGS.forEach(([d, x, y], i) => {
-      t += 1.1; k.push([t, x, y]); t += 0.45; k.push([t, x, y]);
+    k.push([t, 0, 0, 0]);
+    SWINGS.forEach(([d, x, y, r], i) => {
+      t += 1.1; k.push([t, x, y, r]); t += 0.45; k.push([t, x, y, r]);
       const bx = (i % 3) - 1, by = ((i + 1) % 3) - 1;
-      t += 1.2; k.push([t, bx * 4, by * 3]); t += 0.25; k.push([t, bx * 4, by * 3]);
+      t += 1.2; k.push([t, bx * 4, by * 3, bx * 3]); t += 0.25; k.push([t, bx * 4, by * 3, bx * 3]);
     });
     return k;
   })();
   const ease = (x) => (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2);
   function handAt(t) {
     for (let i = 1; i < KEYS.length; i++) {
-      const [t0, x0, y0] = KEYS[i - 1], [t1, x1, y1] = KEYS[i];
-      if (t <= t1) { const e = ease((t - t0) / (t1 - t0)); return { x: x0 + (x1 - x0) * e, y: y0 + (y1 - y0) * e }; }
+      const [t0, x0, y0, r0] = KEYS[i - 1], [t1, x1, y1, r1] = KEYS[i];
+      if (t <= t1) { const e = ease((t - t0) / (t1 - t0)); return { x: x0 + (x1 - x0) * e, y: y0 + (y1 - y0) * e, r: r0 + (r1 - r0) * e }; }
     }
     const k = KEYS[KEYS.length - 1];
-    return { x: k[1], y: k[2] };
+    return { x: k[1], y: k[2], r: k[3] };
   }
   // The rules of the design (4.3), with its provisional values: reach 20 deg, front 30 deg, held 0.2 s, at most 180 deg/s.
   const SIM = { dt: 0.05, states: [], events: [], area: null, armedAfter: null };
@@ -522,12 +537,12 @@
     const base = { step: 4, host: HOST, buttons: [B.cancel], pic: "aim", area: 1, areas: ends(1), phase: "scan" };
     if (SIM.area == null || t < SIM.area)
       return Object.assign(base, { now: st.armed ? U.scan : U.back, hint: st.fast ? U.hint.slow : null, marks, armed: st.armed,
-        aim: handAt(t), aimOpts: { paused: st.fast, pop } });
+        aim: handAt(t), roll: handAt(t).r, aimOpts: { paused: st.fast, pop } });
     if (t < NEXT_START) {
       const since = t - SIM.area, rim = since < 0.6 ? 1 - (since / 0.6) * 0.6 : 0;
       const turning = t >= SIM.armedAfter;
       const blink = 0.825 + 0.175 * Math.cos((2 * Math.PI * since) / 1.6);
-      return Object.assign(base, { now: turning ? U.turn : U.back, marks, armed: turning, aim: handAt(t),
+      return Object.assign(base, { now: turning ? U.turn : U.back, marks, armed: turning, aim: handAt(t), roll: handAt(t).r,
         aimOpts: { turn: turning, done: rim || null, pop }, areas: ends(2), phase: "turn", blink });
     }
     return Object.assign(base, { now: U.scan, marks: {}, armed: true, aim: { x: 0, y: 0 }, aimOpts: {}, area: 2, areas: ends(2) });
@@ -554,6 +569,87 @@
       `<span class="snd">${snd ? `音: <b>${esc(snd)}</b>` : ""}</span></div>`;
   }
 
+  // ---------- Try it (?s=try; setup.md 0): the mouse is the tracker ----------
+  // The pointer over the right square is where the camera looks (the point of 4.2); the wheel (or Q and E) tilts the
+  // tracker; a double click straightens it. The marks are counted with the rules of the design (4.3, its provisional
+  // values), live, and the sounds of 5.2 play after the first click (browsers keep pages quiet until then). After 8
+  // marks and the way back to the front, the turn to the right is taken as done 1.6 s later (a mouse cannot turn
+  // round), and the next area starts; after the 8th area, the first one again. The band under the window is not
+  // part of the app.
+  function tryScan() {
+    const k = FIELD.H / FIELD.deg, zero = () => ({ up: 0, right: 0, down: 0, left: 0 });
+    const S = { area: 0, areas: ends(0), marks: zero(), hold: zero(), armed: false, phase: "scan", doneAt: 0, armedAt: 0,
+                aim: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, roll: 0, goalRoll: 0, fast: false, pop: null, popAt: 0, sound: false, last: null };
+    const play = (name, vary) => {
+      if (!S.sound) return;
+      try {
+        const a = new Audio(`../sound/${name}.wav`);
+        if (vary) { a.preservesPitch = false; a.playbackRate = Math.pow(2, (Math.random() * 24 - 12) / 1200); a.volume = Math.min(1, 0.85 * Math.pow(10, (Math.random() * 1.6 - 0.8) / 20)); }
+        a.play().catch(() => {});
+      } catch (e) { /* no sound: the screen does not need it */ }
+    };
+    const toAim = (ev) => {
+      const el = document.getElementById("aimbox");
+      if (!el) return;
+      const r = el.getBoundingClientRect(), bx = ((ev.clientX - r.left) / r.width) * 400, by = ((ev.clientY - r.top) / r.height) * 400;
+      S.goal = { x: (200 - bx) / k, y: (200 - by) / k };
+    };
+    shot.addEventListener("pointermove", toAim);
+    shot.addEventListener("pointerdown", (ev) => { S.sound = true; toAim(ev); });
+    shot.addEventListener("wheel", (ev) => { ev.preventDefault(); S.goalRoll = Math.max(-90, Math.min(90, S.goalRoll + (ev.deltaY > 0 ? 6 : -6))); }, { passive: false });
+    shot.addEventListener("dblclick", () => { S.goalRoll = 0; });
+    window.addEventListener("keydown", (ev) => { if (ev.key === "q") S.goalRoll = Math.max(-90, S.goalRoll - 6); if (ev.key === "e") S.goalRoll = Math.min(90, S.goalRoll + 6); });
+    const band = () => `<div class="band" style="width:1120px"><span>${esc("マウスで右の四角を指すと、カメラがそこを向きます。ホイール（Q・E）で傾き、ダブルクリックで戻ります。")}</span>` +
+      `<span class="snd">${S.sound ? "" : esc("クリックすると音が出ます")}</span></div>`;
+    function step(now) {
+      const t = now / 1000, dt = S.last == null ? 0 : Math.min(0.1, t - S.last);
+      S.last = t;
+      // The hand: the drawing follows the pointer with the smoothing of 5.1 (80 ms).
+      const a = 1 - Math.exp(-dt / 0.08), prev = { x: S.aim.x, y: S.aim.y };
+      S.aim = { x: S.aim.x + (S.goal.x - S.aim.x) * a, y: S.aim.y + (S.goal.y - S.aim.y) * a };
+      S.roll += (S.goalRoll - S.roll) * a;
+      S.fast = dt > 0 && Math.hypot(S.aim.x - prev.x, S.aim.y - prev.y) / dt > 180;
+      if (Math.hypot(S.aim.x, S.aim.y) <= FIELD.front && !S.armed) { S.armed = true; S.armedAt = t; }
+      if (S.phase === "scan") {
+        for (const d of DIRS) {
+          const [tx, ty] = TARGET[d], inside = Math.hypot(S.aim.x - tx, S.aim.y - ty) <= FIELD.reach;
+          if (!S.armed || S.fast || S.marks[d] >= 2 || !inside) { S.hold[d] = 0; continue; }
+          S.hold[d] += dt;
+          if (S.hold[d] >= 0.2) {
+            S.marks[d]++; S.armed = false; S.hold[d] = 0; S.pop = { d, n: S.marks[d] }; S.popAt = t;
+            const n = total(S.marks);
+            if (n < 8) play(`setup-mark-${n}`, true);
+            else { play("setup-area-done"); S.phase = "turn"; S.doneAt = t; S.areas = S.areas.map((e, i) => (i === S.area ? "Done" : e)); }
+            break;
+          }
+        }
+      } else if (S.armed && S.armedAt > S.doneAt && t - S.armedAt > 1.6) {
+        S.area = (S.area + 1) % 8;
+        if (S.area === 0) S.areas = ends(0);
+        S.marks = zero(); S.hold = zero(); S.armed = false; S.phase = "scan"; S.pop = null;
+        play("setup-area-start");
+      }
+      if (S.pop && t - S.popAt > 0.24) S.pop = null;
+      const first = (S.area === 0 || S.area === 4) && total(S.marks) === 0;
+      let v;
+      if (S.phase === "scan")
+        v = { now: S.armed ? U.scan : first ? U.face : U.back, hint: S.fast ? U.hint.slow : null, aimOpts: { paused: S.fast, pop: S.pop }, armed: S.armed };
+      else {
+        const since = t - S.doneAt, rim = since < 0.6 ? 1 - (since / 0.6) * 0.6 : 0;
+        // After areas 3 and 7 there is no turn (design 7.2): the next step's line instead of the arrow.
+        const turning = S.armed && S.armedAt > S.doneAt, last = S.area === 3 || S.area === 7;
+        v = { now: turning ? (last ? (S.area === 3 ? U.highIntro : U.scanned) : U.turn) : U.back,
+              aimOpts: { turn: turning && !last, done: rim || null, pop: S.pop }, armed: turning,
+              blink: 0.825 + 0.175 * Math.cos((2 * Math.PI * since) / 1.6) };
+      }
+      draw(Object.assign({ step: S.area < 4 ? 4 : 5, host: HOST, buttons: [B.cancel], pic: "aim", area: S.area, areas: S.areas,
+        phase: S.phase, marks: S.marks, aim: S.aim, roll: S.roll }, v), band());
+      setTimeout(() => requestAnimationFrame(step), 1000 / 30 - 4);
+    }
+    play("setup-area-start");
+    requestAnimationFrame(step);
+  }
+
   // ---------- Draw ----------
   const shot = document.getElementById("shot");
   function draw(v, band) {
@@ -562,7 +658,18 @@
     shot.innerHTML = frame(v, ww, wh, state, band);
     window.OpenUTGlyph.paintAll(shot);
   }
-  if (key === "anim") {
+  if (key === "pose") {
+    // One pose of the model in the aim field, without the window (for setup-model.js and the check of the model):
+    // ?s=pose&x=<deg>&y=<deg>&r=<tilt deg>&px=<size>&m=<marks as up,right,down,left>&p=1 (paused).
+    const n = (k, d) => (q.has(k) ? parseFloat(q.get(k)) : d), mk = (q.get("m") || "0,0,0,0").split(",").map(Number);
+    const marks = { up: mk[0], right: mk[1], down: mk[2], left: mk[3] }, px = n("px", 360);
+    shot.removeAttribute("data-shot");
+    shot.innerHTML = `<div id="pose" style="display:inline-block;background:var(--panel);padding:${px * 0.04}px">` +
+      `<svg width="${px}" height="${px}" viewBox="0 0 400 400" aria-hidden="true" style="display:block">` +
+      aimField(marks, { x: n("x", 0), y: n("y", 0) }, { armed: true, roll: n("r", 0), paused: q.get("p") === "1" }) + `</svg></div>`;
+  } else if (key === "try") {
+    tryScan();
+  } else if (key === "anim") {
     window.__renderAt = (t) => draw(animView(t), bandAt(t));
     // The sounds on the timeline (anim.js lays the WAV files of ../sound/ on it): sound.md 4.
     const sounds = [{ name: "setup-area-start", t: 0 }, { name: "setup-area-start", t: NEXT_START }]

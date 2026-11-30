@@ -88,8 +88,16 @@ add('セットアップ: 数えている印（輪。青）/ 向ける場所の�
 add('セットアップ: 済んだ印（輪）/ 向ける場所の地', '図形', t.ok, t.bg, 3);
 add('セットアップ: 正面の円（破線）/ 向ける場所の地', '図形', t.idle, t.bg, 3);
 add('セットアップ: 正面の円（正面に戻すまで。青）/ 向ける場所の地', '図形', t.wait, t.bg, 3);
-add('セットアップ: トラッカーの絵（向き）/ 向ける場所の地', '図形', t.ink, t.bg, 3);
-add('セットアップ: トラッカーの絵（止めているとき）/ 向ける場所の地', '図形', t.muted, t.bg, 3);
+// The tracker model (setup.md 4.7): the face turned most towards the viewer is lit at least 0.67 of its colour (some
+// face is always within 22.5 deg of the viewer, and the light is 44 deg from the viewer), the darkest face 0.46.
+const shadeOf = (rgb, k) => '#' + rgb.map((v) => Math.round(v * k).toString(16).padStart(2, '0')).join('').toUpperCase();
+const body = [236, 239, 244], greyBody = [156, 164, 178];
+add('セットアップ: 模型の見る人に向いた面 / 向ける場所の地', '図形', shadeOf(body, 0.67), t.bg, 3);
+add('　（止めているとき。灰色）', '図形', shadeOf(greyBody, 0.67), t.bg, 3);
+add('セットアップ: 模型の最も暗い面 / 向ける場所の地', '図形', shadeOf(body, 0.46), t.bg, 3);
+add('セットアップ: 模型の枠とカメラ / 模型の面（最も暗いとき）', '図形', t.panel, shadeOf(body, 0.46), 3);
+add('セットアップ: 視点 / 向ける場所の地', '図形', t.ink, t.bg, 3);
+add('　（止めているとき）', '図形', t.muted, t.bg, 3);
 add('セットアップ: 右への矢印 / 向ける場所の地', '図形', t.ink, t.bg, 3);
 add('セットアップ: エリアが済んだときの縁（緑）/ パネル', '図形', t.ok, t.panel, 3);
 // The room as a box (setup.md 4.3): the faces while scanning, then the three grades and the legend of the result.
