@@ -39,23 +39,23 @@
   },
   "done": {
    "tier": "large",
-   "seconds": 3.33
+   "seconds": 2.956
   },
   "stop": {
    "tier": "large",
-   "seconds": 0.919
+   "seconds": 0.884
   },
   "attention": {
    "tier": "mid",
-   "seconds": 1.893
+   "seconds": 1.833
   },
   "connect": {
    "tier": "small",
-   "seconds": 1.194
+   "seconds": 1.155
   },
   "disconnect": {
    "tier": "small",
-   "seconds": 0.922
+   "seconds": 0.899
   }
  },
  "sources": [

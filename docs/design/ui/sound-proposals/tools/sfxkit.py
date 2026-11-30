@@ -28,6 +28,15 @@ def hz(m):
     return 440.0 * 2 ** ((m - 69) / 12)
 
 
+# Key audition: SFX_TRANSPOSE (semitones) moves every target pitch of a recipe; the recipes are written in F.
+TRANSPOSE = int(os.environ.get('SFX_TRANSPOSE', '0'))
+
+
+def note(n):
+    """MIDI number of a target pitch written in the recipe's key (a name like 'F5', or a MIDI number), transposed."""
+    return (midi(n) if isinstance(n, str) else n) + TRANSPOSE
+
+
 # ---------- I/O ----------
 @functools.lru_cache(maxsize=512)
 def _load(path):

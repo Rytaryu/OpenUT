@@ -4,6 +4,7 @@ Idea: setup takes a few minutes of standing and turning; the sounds keep you com
 Harp and soft-mallet vibraphone carry the tones, marimba gives wood, hand chimes and glockenspiel give light,
 a frame drum gives a soft low floor, a wine glass hums under the big moments. Harmony instead of a scale:
 the marks spell out F major 9 one chord tone at a time. Every recording is from VCSL (CC0 1.0).
+Version 2: tighter note spacing (45 ms grid), a shorter "done".
 """
 import sys, json
 import numpy as np
@@ -15,7 +16,7 @@ rng = np.random.default_rng(777)
 
 
 def tuned(rel_glob, note, cents=0.0, length=None, key=None, damp=None, fout=120):
-    target = k.midi(note)
+    target = k.note(note)
     f, m = k.nearest(rel_glob, target, key=key)
     x = k.varispeed(k.load(f), target - m + cents / 100)
     if damp:
@@ -60,7 +61,7 @@ def muted_drum(semis=-2.0, variant=0):
 
 def glass(note, length=1.6, att_ms=180):
     """A wine glass sustain (rubbed rim), retuned; faded in so it blooms under the chord."""
-    target = k.midi(note)
+    target = k.note(note)
     f, m = k.nearest('Idiophones/Friction Idiophones/Wine Glasses/Sustains/Slow/*.wav', target)
     x = k.varispeed(k.load(f, onset=False)[int(0.3 * k.SR):], target - m)
     return k.fade(k.cut(k.hp(x, 300), length, 500), att_ms, 400)
@@ -88,7 +89,7 @@ for i, note in enumerate(LADDER):
 y = k.mix(
     (vibes('F4', 0, 1.6), 0.0, -3.0, -0.25), (vibes('C5', 0, 1.6), 0.025, -4.0, 0.0), (vibes('E5', 0, 1.6), 0.05, -4.0, 0.25),
     (harp('A5', 0, 1.2, 'f'), 0.02, -6.0, 0.15), (harp('F2', 0, 1.2, 'f'), 0.0, -9.0, 0.0),
-    (glock('C7', 0.9), 0.075, -15.0, 0.3),
+    (glock('C7', 0.9), 0.05, -15.0, 0.3),
     (low_drum(-4.0, 0, 0.6), 0.0, -10.0, 0.0),
 )
 SOUNDS['setup-area-done'] = dict(tier='large', mix=hall(y, wet=-11, decay=1.6, tail=2.0))
@@ -104,9 +105,10 @@ SOUNDS['setup-area-start'] = dict(tier='mid', mix=hall(y, wet=-13, decay=1.3, ta
 # 4. done (tracker map saved): a harp arpeggio rises on the 90 ms grid into a vibraphone F major 9; hand chimes ring,
 #    a wine glass blooms underneath, the low drum and a low harp string give weight
 arp = ['F3', 'C4', 'F4', 'A4', 'C5', 'G5']
-items = [(harp(n, rng.normal(0, 5), 1.6, 'mf'), 0.09 * i * 0.75, -3.0 - (0 if i < 5 else 1), -0.4 + 0.16 * i)
+STEP = 0.045  # the arpeggio runs on the 45 ms grid (Switch-like lightness: the whole run lands in about 0.2 s)
+items = [(harp(n, rng.normal(0, 5), 1.6, 'mf'), STEP * i, -3.0 - (0 if i < 5 else 1), -0.4 + 0.16 * i)
          for i, n in enumerate(arp)]
-t_land = 0.09 * 0.75 * 5
+t_land = STEP * 5
 items += [
     (vibes('F4', 0, 2.0), t_land, -4.0, -0.3), (vibes('A4', 0, 2.0), t_land + 0.02, -5.0, -0.1),
     (vibes('E5', 0, 2.0), t_land + 0.04, -5.0, 0.15), (vibes('G5', 0, 2.0), t_land + 0.06, -6.0, 0.3),
@@ -114,33 +116,33 @@ items += [
     (glass('C5', 1.8, 250), 0.05, -14.0, None),
     (low_drum(-5.0, 1, 0.9), t_land, -7.0, 0.0), (harp('F2', 0, 1.8, 'f'), t_land, -6.0, 0.0),
 ]
-SOUNDS['done'] = dict(tier='large', mix=hall(k.mix(*items), wet=-10, decay=2.0, tail=2.4, size=32.0))
+SOUNDS['done'] = dict(tier='large', mix=hall(k.mix(*items), wet=-10, decay=1.7, tail=2.0, size=30.0))
 
 # 5. stop: marimba falls a minor third (C5 to A4) over a muted low drum; harp damped. Short, dry-ish, no shine
 y = k.mix(
     (marimba('C5', 0, 0.4, 'med'), 0.0, -1.0, -0.05),
-    (marimba('A4', 0, 0.5, 'med'), 0.12, 0.0, 0.05),
-    (muted_drum(-4.0, 1), 0.12, -4.0, 0.0),
-    (harp('D4', 0, 0.5, 'mf', damp=0.08), 0.12, -9.0, 0.0),
+    (marimba('A4', 0, 0.5, 'med'), 0.07, 0.0, 0.05),
+    (muted_drum(-4.0, 1), 0.07, -4.0, 0.0),
+    (harp('D4', 0, 0.5, 'mf', damp=0.08), 0.07, -9.0, 0.0),
 )
 SOUNDS['stop'] = dict(tier='large', mix=hall(k.lp(y, 5000), wet=-16, decay=0.9, tail=0.9))
 
 # 6. attention: two strokes of a hand chime on the same note (a bell that calls), vibraphone under the second
 y = k.mix(
     (chime('E5', 0.6, damp=0.12), 0.0, 0.0, -0.1),
-    (chime('E5', 1.2), 0.13, -1.0, 0.1),
-    (vibes('C5', 0, 1.0), 0.13, -8.0, 0.0),
+    (chime('E5', 1.2), 0.09, -1.0, 0.1),
+    (vibes('C5', 0, 1.0), 0.09, -8.0, 0.0),
 )
 SOUNDS['attention'] = dict(tier='mid', mix=hall(y, wet=-13, decay=1.3, tail=1.4))
 
 # 7. connect: harp rises a fifth (F4 to C5), a glockenspiel touch on top
-y = k.mix((harp('F4', 0, 0.7, 'mf'), 0.0, 0.0, -0.15), (harp('C5', 0, 0.9, 'mf'), 0.085, 0.0, 0.15),
-          (glock('C7', 0.6), 0.09, -17.0, 0.3))
+y = k.mix((harp('F4', 0, 0.7, 'mf'), 0.0, 0.0, -0.15), (harp('C5', 0, 0.9, 'mf'), 0.05, 0.0, 0.15),
+          (glock('C7', 0.6), 0.055, -17.0, 0.3))
 SOUNDS['connect'] = dict(tier='small', mix=hall(y, wet=-14, decay=1.2, tail=1.2))
 
 # 8. disconnect: the same fifth falls (C5 to F4), the second note damped, marimba under it
-y = k.mix((harp('C5', 0, 0.6, 'mf'), 0.0, -1.0, 0.15), (harp('F4', 0, 0.6, 'mf', damp=0.15), 0.085, 0.0, -0.15),
-          (marimba('F4', 0, 0.35), 0.087, -10.0, 0.0))
+y = k.mix((harp('C5', 0, 0.6, 'mf'), 0.0, -1.0, 0.15), (harp('F4', 0, 0.6, 'mf', damp=0.15), 0.05, 0.0, -0.15),
+          (marimba('F4', 0, 0.35), 0.052, -10.0, 0.0))
 SOUNDS['disconnect'] = dict(tier='small', mix=hall(k.lp(y, 6000), wet=-15, decay=1.0, tail=1.0))
 
 TIERS = {'small': -26.0, 'mid': -23.0, 'large': -20.0}

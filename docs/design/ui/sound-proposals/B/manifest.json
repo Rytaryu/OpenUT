@@ -3,59 +3,59 @@
  "sounds": {
   "setup-mark-1": {
    "tier": "small",
-   "seconds": 0.563
+   "seconds": 0.545
   },
   "setup-mark-2": {
    "tier": "small",
-   "seconds": 0.548
+   "seconds": 0.556
   },
   "setup-mark-3": {
    "tier": "small",
-   "seconds": 0.594
+   "seconds": 0.614
   },
   "setup-mark-4": {
    "tier": "small",
-   "seconds": 0.551
+   "seconds": 0.556
   },
   "setup-mark-5": {
    "tier": "small",
-   "seconds": 0.58
+   "seconds": 0.548
   },
   "setup-mark-6": {
    "tier": "small",
-   "seconds": 0.551
+   "seconds": 0.548
   },
   "setup-mark-7": {
    "tier": "small",
-   "seconds": 0.56
+   "seconds": 0.556
   },
   "setup-area-done": {
    "tier": "large",
-   "seconds": 1.794
+   "seconds": 1.688
   },
   "setup-area-start": {
    "tier": "mid",
-   "seconds": 1.148
+   "seconds": 1.181
   },
   "done": {
    "tier": "large",
-   "seconds": 2.381
+   "seconds": 2.264
   },
   "stop": {
    "tier": "large",
-   "seconds": 0.955
+   "seconds": 1.016
   },
   "attention": {
    "tier": "mid",
-   "seconds": 1.066
+   "seconds": 0.999
   },
   "connect": {
    "tier": "small",
-   "seconds": 0.799
+   "seconds": 0.868
   },
   "disconnect": {
    "tier": "small",
-   "seconds": 0.642
+   "seconds": 0.616
   }
  },
  "sources": [
