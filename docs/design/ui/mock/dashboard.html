@@ -227,7 +227,7 @@
     }
     if (S === "Collecting") {
       const known = Number.isFinite(v.progress);
-      return { mark: "wait", h: C.collecting.headline, a: C.collecting[v.hint] || C.collecting.move,
+      return { mark: "wait", h: C.collecting.headline, a: K.hintLine(v.hint),
         mid: !known ? "guide" : v.counting ? "counting" : "paused", prog: { ...v, progress: known ? v.progress : null },
         framed: inPair(v.pair), btn: [C.stop, false] };
     }
@@ -235,9 +235,10 @@
     if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null },
       framed: inPair(v.pair), btn: null };
     if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
-    // A failure says what to do next (calib.md 1.1) and frames the step that line is about (1.9).
+    // A failure says what to do next (calib.md 1.1) and frames the step that line is about (1.9). A reason not in the
+    // table (TimedOut, MoreRotation, an unknown name, none) gets the line of a plain retry and frames no step (D-76).
     const retry = v.reason !== "SpaceUnavailable";
-    return { mark: "fault", h: C.failed, a: C.reason[v.reason], mid: retry ? "steps" : null, start, on: K.failStep[v.reason],
+    return { mark: "fault", h: C.failed, a: K.reasonLine(v.reason), mid: retry ? "steps" : null, start, on: K.reasonStep(v.reason),
       btn: [C.start, start === "laser"] };
   }
 
@@ -309,6 +310,8 @@
     failsmall: { status: "Failed", reason: "Small", start: "ByButton", devices: base },
     // The grip slipped: the step of holding both is framed.
     grip: { status: "Failed", reason: "GripSlipped", start: "ByButton", devices: base },
+    // A reason the table does not know (here the TimedOut of the flow as it is now): a plain retry, no step framed (D-76).
+    failother: { status: "Failed", reason: "TimedOut", start: "ByButton", devices: base },
     save: { status: "Failed", reason: "SaveFailed", has: true, devices: base },
   };
 

@@ -61,6 +61,10 @@
       SpaceChanged: "プレイエリアを|変えずに、|もう一度|やり直してください",
       SpaceUnavailable: "SteamVRを|起動し直してください",
     },
+    // A reason not in the table above (calib.md 1.1, D-76): the TimedOut and MoreRotation of the flow as it is now, a
+    // name #160 brings that this table does not know yet, any made-up value, or none. Nothing says what was missing,
+    // so the line only says how to retry; no step is framed, and the line asks for no turn (D-71).
+    otherReason: "もう一度、|ゆっくり|八の字を|描いてください",
     saveFailed: "結果を|保存できませんでした",
     // One line, so the words end above the devices row (calib.md 1.2).
     saveAction: (prev) => (prev ? "前の|キャリブレーションを|使っています。|" : "") + "OpenUTを|起動し直してください",
@@ -69,6 +73,17 @@
   // The step of the three (calib.md 1.7: 0 hold, 1 press, 2 the eight) that a failure's line is about: its column
   // gets the frame on the failed page (calib.md 1.9). Reasons not listed frame no step.
   const failStep = { NoMotion: 2, Small: 2, Uncorrelated: 0, ScaleOutOfRange: 0, GripSlipped: 0 };
+
+  // Lookups that never fail on a value the page does not know (calib.md 1.1, 3.1, D-76). Only the table's own keys
+  // count: a name such as "constructor" or "toString", a non-string or no value takes the fallback, not a property of
+  // the object. reasonLine: the line of a failure (otherReason when the reason is not in the table). reasonStep: the
+  // step it frames, or undefined (none). hintLine: the line while collecting (the everyday line when the hint is
+  // empty or not one of Apart and Small).
+  const own = (o, k) => typeof k === "string" && Object.prototype.hasOwnProperty.call(o, k);
+  const HINTS = ["Apart", "Small"];
+  const reasonLine = (r) => (own(words.reason, r) ? words.reason[r] : words.otherReason);
+  const reasonStep = (r) => (own(failStep, r) ? failStep[r] : undefined);
+  const hintLine = (h) => (HINTS.includes(h) ? words.collecting[h] : words.collecting.move);
 
   // After the save (calib.md 1.8): what the page says, from the devices row alone (no value is added for it).
   // devices: the row of calib.md 3.1, or undefined while it is not known. Ready only when the row is known, at least one
@@ -294,7 +309,7 @@
   }
 
   window.OpenUTCalib = {
-    words, failStep, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES,
+    words, failStep, reasonLine, reasonStep, hintLine, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES,
     controllerShape, trackerShape, holdPict, pressPict, laserPict, rockAngle, beatAt, ROCK, BEATS,
   };
 })();

@@ -2,8 +2,9 @@
 // The calibration page on the SteamVR dashboard: contrast ratios (WCAG 2; text 4.5, marks and outlines 3), in the font
 // of the mockups whether its words fit (calib.md 1.2, 1.7), whether the devices row fits and a rocking pictogram stays
 // in its chip (calib.md 1.6), what the page says and frames for views that lack values or carry waiting or faulty
-// trackers (calib.md 1.8, 3.2), which step a failure frames (calib.md 1.9), that no line asks to turn the wrist or the
-// direction (D-71), and whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the clock starts
+// trackers (calib.md 1.8, 3.2), which step a failure frames (calib.md 1.9), that a reason or a hint the page does not
+// know still draws the page (calib.md 1.1, 3.1, D-76), that no line asks to turn the wrist or the direction (D-71),
+// and whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the clock starts
 // (calib.md 1.6, 2.3). Ends with "all OK", "all fit" and "all pass".
 const { chromium } = require("playwright");
 const path = require("path");
@@ -92,6 +93,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Collecting（動きが小さい）", C.collecting.headline, C.collecting.Small],
       ["Saving", C.collecting.headline, C.saving],
       ...Object.entries(C.reason).map(([k, a]) => [`Failed ${k}`, C.failed, a]),
+      ["Failed（表にない理由）", C.failed, C.otherReason],
       ["Failed SaveFailed（前の結果あり）", C.saveFailed, C.saveAction(true)], ["Failed SaveFailed（前の結果なし）", C.saveFailed, C.saveAction(false)],
     ];
     for (const [k, h, a] of pages) {
@@ -174,10 +176,26 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Failed(GripSlipped)", { status: "Failed", reason: "GripSlipped", start: "LaserOnly" }, "on", "1つめ"],
       ["Failed(AxisMismatch)", { status: "Failed", reason: "AxisMismatch", start: "ByButton" }, "on", "なし"],
       ["Failed(SpaceChanged)", { status: "Failed", reason: "SpaceChanged", start: "ByButton" }, "on", "なし"],
+      ["Failed(SpaceUnavailable)", { status: "Failed", reason: "SpaceUnavailable", start: "ByButton" }, "steps", "0"],
+      // Reasons the table does not know (D-76): the TimedOut and MoreRotation of the flow as it is now, a made-up value,
+      // a name the object itself has (constructor), and none. Each draws the line of a plain retry, the three steps and
+      // no frame.
+      ...[["TimedOut", "TimedOut"], ["MoreRotation", "MoreRotation"], ["でたらめな値", "Zq9_でたらめ"],
+        ["constructor", "constructor"], ["理由がない", undefined]].flatMap(([k, r]) => [
+        [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.otherReason)],
+        [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "steps", "3"],
+        [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "on", "なし"],
+      ]),
       ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "chips", "0"],
       ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "pct", "なし"],
       ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "bar", "なし"],
       ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "a", flat(C.collecting.move)],
+      // A hint the page does not know (the SameAxis of the 3rd version, a key of the words such as headline): the
+      // everyday line (calib.md 3.1).
+      ["Collecting: hint が SameAxis", { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "SameAxis" },
+        "a", flat(C.collecting.move)],
+      ["Collecting: hint が headline", { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "headline" },
+        "a", flat(C.collecting.move)],
       ["Collecting: 0%（持ち上げただけ）", { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0 }, "pct", "0%"],
       ["Collecting: pair が右と2つめのトラッカー", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500,
         pair: { c: "R", t: 2 }, devices: dv("ok", "ok", "ok", "ok", "ok") }, "framed", "右コントローラー、2つめのトラッカー"],
@@ -205,6 +223,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
           })()
           : what === "pct" ? (box.querySelector(".pct") ? box.querySelector(".pct").textContent : "なし")
           : what === "bar" ? (box.querySelector(".bar") ? "あり" : "なし")
+          : what === "steps" ? String(box.querySelectorAll(".step").length)
           : [...box.querySelectorAll(".step p")].map((p) => p.textContent)[1];
       } catch (e) { got = "例外: " + e.message; }
       return [k, what, want, got];
@@ -240,7 +259,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       `${half.map(deg).join("、")} | ${beatOK(row) ? "OK" : "NG"} |`);
   }
   const what = { h: "見出し", a: "すること", btn: "ボタン", chips: "機器の列のカードの数", step: "手順の 2 つめ", framed: "枠のカード",
-    on: "枠の段", pct: "%", bar: "棒" };
+    on: "枠の段", pct: "%", bar: "棒", steps: "手順の段の数" };
   console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
   console.log("|---|---|---|---|---|");
   for (const [k, w, want, got] of out.judged) console.log(`| ${k} | ${what[w]} | ${want} | ${got} | ${want === got ? "OK" : "NG"} |`);
