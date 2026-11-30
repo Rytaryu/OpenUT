@@ -128,6 +128,38 @@ def norm(x, rms_db=-18.0, window=0.15):
     return (x * (10 ** (rms_db / 20) / r)).astype(np.float32)
 
 
+def bend(x, cents):
+    """Time-varying pitch (tape-style): `cents` is an array (one value per output sample) or a function of time."""
+    n = len(x)
+    if callable(cents):
+        c = cents(np.arange(n) / SR)
+    else:
+        c = np.asarray(cents, dtype=float)
+        if len(c) < n:
+            c = np.pad(c, (0, n - len(c)), mode='edge')
+    rate = 2 ** (c[:n] / 1200)
+    pos = np.concatenate([[0.0], np.cumsum(rate)[:-1]])
+    keep = pos < n - 1
+    pos = pos[keep]
+    out = np.stack([np.interp(pos, np.arange(n), x[:, ch]) for ch in range(x.shape[1])], 1)
+    return out.astype(np.float32)
+
+
+def pan_sweep(x, p_from, p_to):
+    """Constant-power pan moving linearly from p_from to p_to over the signal."""
+    p = np.linspace(p_from, p_to, len(x))
+    th = (p + 1) * np.pi / 4
+    m = x.mean(axis=1)
+    return np.stack([m * np.cos(th), m * np.sin(th)], 1).astype(np.float32) * np.sqrt(2)
+
+
+def center(x):
+    """Balance the two channels of a recording to the same RMS (VCSL's stereo recordings lean left or right by up
+    to 12 dB, which would pull a sound meant for the centre to one side). Keeps the difference between channels."""
+    r = np.sqrt(np.mean(x ** 2, axis=0)) + 1e-12
+    return (x * (r.mean() / r)[None, :]).astype(np.float32)
+
+
 def cut(x, sec, fout_ms=30.0):
     n = int(sec * SR)
     return fade(x[:n], 0, fout_ms)

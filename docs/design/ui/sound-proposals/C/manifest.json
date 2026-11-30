@@ -1,100 +1,230 @@
 {
  "set": "C",
- "version": 3,
+ "version": 4,
  "sounds": {
-  "setup-mark-1": {
-   "tier": "small",
-   "seconds": 0.843
-  },
-  "setup-mark-2": {
-   "tier": "small",
-   "seconds": 0.843
-  },
-  "setup-mark-3": {
-   "tier": "small",
-   "seconds": 0.82
-  },
-  "setup-mark-4": {
-   "tier": "small",
-   "seconds": 0.8
-  },
-  "setup-mark-5": {
-   "tier": "small",
-   "seconds": 0.777
-  },
-  "setup-mark-6": {
+  "setup-mark-f-down-1": {
    "tier": "small",
    "seconds": 0.788
   },
-  "setup-mark-7": {
+  "setup-mark-f-left-1": {
    "tier": "small",
-   "seconds": 0.809
+   "seconds": 0.792
   },
-  "setup-area-done": {
+  "setup-mark-f-right-1": {
+   "tier": "small",
+   "seconds": 0.758
+  },
+  "setup-mark-f-up-1": {
+   "tier": "small",
+   "seconds": 0.765
+  },
+  "setup-mark-f-down-2": {
+   "tier": "small",
+   "seconds": 0.788
+  },
+  "setup-mark-f-left-2": {
+   "tier": "small",
+   "seconds": 0.765
+  },
+  "setup-mark-f-right-2": {
+   "tier": "small",
+   "seconds": 0.737
+  },
+  "setup-mark-f-up-2": {
+   "tier": "small",
+   "seconds": 0.765
+  },
+  "setup-area-done-f": {
    "tier": "large",
-   "seconds": 2.499
+   "seconds": 2.269
   },
-  "setup-area-start": {
+  "setup-area-start-f": {
    "tier": "mid",
-   "seconds": 1.443
+   "seconds": 1.502
+  },
+  "setup-mark-dm-down-1": {
+   "tier": "small",
+   "seconds": 0.721
+  },
+  "setup-mark-dm-left-1": {
+   "tier": "small",
+   "seconds": 0.762
+  },
+  "setup-mark-dm-right-1": {
+   "tier": "small",
+   "seconds": 0.715
+  },
+  "setup-mark-dm-up-1": {
+   "tier": "small",
+   "seconds": 0.777
+  },
+  "setup-mark-dm-down-2": {
+   "tier": "small",
+   "seconds": 0.713
+  },
+  "setup-mark-dm-left-2": {
+   "tier": "small",
+   "seconds": 0.771
+  },
+  "setup-mark-dm-right-2": {
+   "tier": "small",
+   "seconds": 0.715
+  },
+  "setup-mark-dm-up-2": {
+   "tier": "small",
+   "seconds": 0.75
+  },
+  "setup-area-done-dm": {
+   "tier": "large",
+   "seconds": 2.356
+  },
+  "setup-area-start-dm": {
+   "tier": "mid",
+   "seconds": 1.58
+  },
+  "setup-mark-bb-down-1": {
+   "tier": "small",
+   "seconds": 0.779
+  },
+  "setup-mark-bb-left-1": {
+   "tier": "small",
+   "seconds": 0.82
+  },
+  "setup-mark-bb-right-1": {
+   "tier": "small",
+   "seconds": 0.91
+  },
+  "setup-mark-bb-up-1": {
+   "tier": "small",
+   "seconds": 0.869
+  },
+  "setup-mark-bb-down-2": {
+   "tier": "small",
+   "seconds": 0.837
+  },
+  "setup-mark-bb-left-2": {
+   "tier": "small",
+   "seconds": 0.82
+  },
+  "setup-mark-bb-right-2": {
+   "tier": "small",
+   "seconds": 0.883
+  },
+  "setup-mark-bb-up-2": {
+   "tier": "small",
+   "seconds": 0.803
+  },
+  "setup-area-done-bb": {
+   "tier": "large",
+   "seconds": 2.323
+  },
+  "setup-area-start-bb": {
+   "tier": "mid",
+   "seconds": 1.708
+  },
+  "setup-mark-c7-down-1": {
+   "tier": "small",
+   "seconds": 0.775
+  },
+  "setup-mark-c7-left-1": {
+   "tier": "small",
+   "seconds": 0.831
+  },
+  "setup-mark-c7-right-1": {
+   "tier": "small",
+   "seconds": 0.775
+  },
+  "setup-mark-c7-up-1": {
+   "tier": "small",
+   "seconds": 0.763
+  },
+  "setup-mark-c7-down-2": {
+   "tier": "small",
+   "seconds": 0.789
+  },
+  "setup-mark-c7-left-2": {
+   "tier": "small",
+   "seconds": 0.773
+  },
+  "setup-mark-c7-right-2": {
+   "tier": "small",
+   "seconds": 0.759
+  },
+  "setup-mark-c7-up-2": {
+   "tier": "small",
+   "seconds": 0.762
+  },
+  "setup-area-done-c7": {
+   "tier": "large",
+   "seconds": 2.305
+  },
+  "setup-area-start-c7": {
+   "tier": "mid",
+   "seconds": 1.622
   },
   "done": {
    "tier": "large",
-   "seconds": 3.332
+   "seconds": 3.342
   },
   "stop": {
    "tier": "large",
-   "seconds": 0.961
+   "seconds": 1.049
   },
   "attention": {
    "tier": "mid",
-   "seconds": 1.559
+   "seconds": 1.687
   },
   "connect": {
    "tier": "small",
-   "seconds": 1.067
+   "seconds": 1.144
   },
   "disconnect": {
    "tier": "small",
-   "seconds": 0.852
+   "seconds": 0.798
   }
  },
  "sources": [
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_A4_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_B1_f1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_B3_f1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_B3_mf1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_B5_mf1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_C3_f2.wav",
-  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_C5_f1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_C3_mf3.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_C5_mf1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_D2_f1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_D4_mf1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_E3_f1.wav",
-  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_E5_f1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_E3_mf1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_E5_mf1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_F2_f1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_F4_f1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_F4_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_F6_mf1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_G3_f1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_G3_mf1.wav",
   "Chordophones/Composite Chordophones/Concert Harp/KSHarp_G5_mf1.wav",
   "Idiophones/Friction Idiophones/Wine Glasses/Sustains/Slow/glass3_A#4_Slow_1_Main.wav",
   "Idiophones/Struck Idiophones/Balafon/Soft Mallet/EthnicXylo_softM_C#3_vl2_rr1_Mid.wav",
   "Idiophones/Struck Idiophones/Balafon/Soft Mallet/EthnicXylo_softM_C4_vl2_rr1_Mid.wav",
-  "Idiophones/Struck Idiophones/Balafon/Soft Mallet/EthnicXylo_softM_C5_vl2_rr1_Mid.wav",
   "Idiophones/Struck Idiophones/Balafon/Soft Mallet/EthnicXylo_softM_F3_vl2_rr1_Mid.wav",
   "Idiophones/Struck Idiophones/Balafon/Soft Mallet/EthnicXylo_softM_F4_vl2_rr1_Mid.wav",
   "Idiophones/Struck Idiophones/Cabasa/Cabasa1_Hit_rr1_Mid.wav",
   "Idiophones/Struck Idiophones/Cabasa/Cabasa1_Hit_rr2_Mid.wav",
   "Idiophones/Struck Idiophones/Cabasa/Cabasa1_Rub_v1_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_C6_01.wav",
   "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_C7_03.wav",
+  "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_G5_01.wav",
   "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_G6_01.wav",
-  "Idiophones/Struck Idiophones/Hand Chimes/sus_C5_r01_main.wav",
   "Idiophones/Struck Idiophones/Hand Chimes/sus_C6_r01_main.wav",
   "Idiophones/Struck Idiophones/Hand Chimes/sus_E5_r01_main.wav",
+  "Idiophones/Struck Idiophones/Hand Chimes/sus_G#5_r01_main.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_B2_med_01.wav",
   "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_B2_soft_01.wav",
   "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_B4_med_01.wav",
   "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_C4_med_01.wav",
-  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_C4_soft_01.wav",
   "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_C6_med_01.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_F3_med_01.wav",
   "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_F3_soft_01.wav",
   "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_F5_med_01.wav",
   "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_G4_med_01.wav",
@@ -102,11 +232,17 @@
   "Idiophones/Struck Idiophones/Shaker, Small/Mid_ShakerHighFaster_Down_rr2.wav",
   "Idiophones/Struck Idiophones/Sleigh Bells/Sleighbells_Hit_rr1_Mid.wav",
   "Idiophones/Struck Idiophones/Sleigh Bells/Sleighbells_Hit_rr2_Mid.wav",
+  "Idiophones/Struck Idiophones/Slit Drum/LogDrumLo_MedM_v1_rr1_Sum.wav",
   "Idiophones/Struck Idiophones/Slit Drum/LogDrumLo_MedM_v2_rr1_Sum.wav",
+  "Idiophones/Struck Idiophones/Tubular Bells 1/chimes_C4_p_rr1.wav",
   "Idiophones/Struck Idiophones/Tubular Bells 1/chimes_D4_p_rr1.wav",
+  "Idiophones/Struck Idiophones/Tubular Bells 1/chimes_G#3_p_rr2.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_A2_v2_rr1_Main.wav",
   "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_A4_v2_rr1_Main.wav",
   "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_B3_v2_rr1_Main.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_C3_v2_rr1_Main.wav",
   "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_C5_v2_rr1_Main.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_D4_v2_rr1_Main.wav",
   "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_E3_v2_rr1_Main.wav",
   "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_E5_v2_rr1_Main.wav",
   "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_F4_v2_rr1_Main.wav",

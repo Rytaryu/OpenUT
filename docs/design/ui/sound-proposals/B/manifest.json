@@ -1,75 +1,206 @@
 {
  "set": "B",
- "version": 3,
+ "version": 4,
  "sounds": {
-  "setup-mark-1": {
+  "setup-mark-f-down-1": {
    "tier": "small",
-   "seconds": 0.616
+   "seconds": 0.754
   },
-  "setup-mark-2": {
+  "setup-mark-f-left-1": {
    "tier": "small",
-   "seconds": 0.647
+   "seconds": 0.723
   },
-  "setup-mark-3": {
+  "setup-mark-f-right-1": {
    "tier": "small",
-   "seconds": 0.664
+   "seconds": 0.723
   },
-  "setup-mark-4": {
+  "setup-mark-f-up-1": {
    "tier": "small",
-   "seconds": 0.643
+   "seconds": 0.714
   },
-  "setup-mark-5": {
+  "setup-mark-f-down-2": {
    "tier": "small",
-   "seconds": 0.633
+   "seconds": 0.732
   },
-  "setup-mark-6": {
+  "setup-mark-f-left-2": {
    "tier": "small",
-   "seconds": 0.623
+   "seconds": 0.745
   },
-  "setup-mark-7": {
+  "setup-mark-f-right-2": {
    "tier": "small",
-   "seconds": 0.677
+   "seconds": 0.709
   },
-  "setup-area-done": {
+  "setup-mark-f-up-2": {
+   "tier": "small",
+   "seconds": 0.726
+  },
+  "setup-area-done-f": {
    "tier": "large",
-   "seconds": 2.003
+   "seconds": 1.997
   },
-  "setup-area-start": {
+  "setup-area-start-f": {
    "tier": "mid",
-   "seconds": 1.348
+   "seconds": 1.682
+  },
+  "setup-mark-dm-down-1": {
+   "tier": "small",
+   "seconds": 0.722
+  },
+  "setup-mark-dm-left-1": {
+   "tier": "small",
+   "seconds": 0.714
+  },
+  "setup-mark-dm-right-1": {
+   "tier": "small",
+   "seconds": 0.71
+  },
+  "setup-mark-dm-up-1": {
+   "tier": "small",
+   "seconds": 0.717
+  },
+  "setup-mark-dm-down-2": {
+   "tier": "small",
+   "seconds": 0.71
+  },
+  "setup-mark-dm-left-2": {
+   "tier": "small",
+   "seconds": 0.714
+  },
+  "setup-mark-dm-right-2": {
+   "tier": "small",
+   "seconds": 0.714
+  },
+  "setup-mark-dm-up-2": {
+   "tier": "small",
+   "seconds": 0.709
+  },
+  "setup-area-done-dm": {
+   "tier": "large",
+   "seconds": 2.029
+  },
+  "setup-area-start-dm": {
+   "tier": "mid",
+   "seconds": 1.657
+  },
+  "setup-mark-bb-down-1": {
+   "tier": "small",
+   "seconds": 0.756
+  },
+  "setup-mark-bb-left-1": {
+   "tier": "small",
+   "seconds": 0.721
+  },
+  "setup-mark-bb-right-1": {
+   "tier": "small",
+   "seconds": 0.743
+  },
+  "setup-mark-bb-up-1": {
+   "tier": "small",
+   "seconds": 0.741
+  },
+  "setup-mark-bb-down-2": {
+   "tier": "small",
+   "seconds": 0.738
+  },
+  "setup-mark-bb-left-2": {
+   "tier": "small",
+   "seconds": 0.743
+  },
+  "setup-mark-bb-right-2": {
+   "tier": "small",
+   "seconds": 0.741
+  },
+  "setup-mark-bb-up-2": {
+   "tier": "small",
+   "seconds": 0.743
+  },
+  "setup-area-done-bb": {
+   "tier": "large",
+   "seconds": 2.016
+  },
+  "setup-area-start-bb": {
+   "tier": "mid",
+   "seconds": 1.65
+  },
+  "setup-mark-c7-down-1": {
+   "tier": "small",
+   "seconds": 0.765
+  },
+  "setup-mark-c7-left-1": {
+   "tier": "small",
+   "seconds": 0.716
+  },
+  "setup-mark-c7-right-1": {
+   "tier": "small",
+   "seconds": 0.703
+  },
+  "setup-mark-c7-up-1": {
+   "tier": "small",
+   "seconds": 0.716
+  },
+  "setup-mark-c7-down-2": {
+   "tier": "small",
+   "seconds": 0.744
+  },
+  "setup-mark-c7-left-2": {
+   "tier": "small",
+   "seconds": 0.716
+  },
+  "setup-mark-c7-right-2": {
+   "tier": "small",
+   "seconds": 0.721
+  },
+  "setup-mark-c7-up-2": {
+   "tier": "small",
+   "seconds": 0.718
+  },
+  "setup-area-done-c7": {
+   "tier": "large",
+   "seconds": 2.1
+  },
+  "setup-area-start-c7": {
+   "tier": "mid",
+   "seconds": 1.649
   },
   "done": {
    "tier": "large",
-   "seconds": 2.846
+   "seconds": 2.926
   },
   "stop": {
    "tier": "large",
-   "seconds": 0.927
+   "seconds": 0.935
   },
   "attention": {
    "tier": "mid",
-   "seconds": 1.097
+   "seconds": 1.512
   },
   "connect": {
    "tier": "small",
-   "seconds": 0.919
+   "seconds": 0.969
   },
   "disconnect": {
    "tier": "small",
-   "seconds": 0.76
+   "seconds": 0.709
   }
  },
  "sources": [
+  "Electrophones/TX81Z/Clavisynth/Clavisynth_C3_vl2.wav",
+  "Electrophones/TX81Z/Clavisynth/Clavisynth_C4_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_C5_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_C6_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_E4_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_E5_vl2.wav",
+  "Electrophones/TX81Z/Clavisynth/Clavisynth_G#3_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_G#4_vl2.wav",
   "Electrophones/TX81Z/Clavisynth/Clavisynth_G#5_vl2.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_C3_vl2.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_C4_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_C5_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_E3_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_E4_vl2.wav",
   "Electrophones/TX81Z/FM Piano/FMPiano_E5_vl2.wav",
-  "Electrophones/TX81Z/FM Piano/FMPiano_G#5_vl2.wav"
+  "Electrophones/TX81Z/FM Piano/FMPiano_G#2_vl2.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_G#3_vl2.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_G#4_vl2.wav"
  ]
 }

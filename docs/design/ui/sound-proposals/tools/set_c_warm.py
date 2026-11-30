@@ -1,37 +1,28 @@
-"""Proposal C v3 — "Warm" (温もりの合奏): a small acoustic ensemble, recorded instruments in a warm hall.
+"""Proposal C v4 — "Warm" (温もりの合奏): a small acoustic ensemble, recorded instruments in a warm hall.
 
-Idea: setup takes a few minutes of standing and turning; the sounds keep you company like a small ensemble.
-Version 3 (after the owner's spectrogram comparison: v2 was a few bright lines with black between them):
-every event is played by the whole ensemble, not by one or two instruments.
-- the pitch: harp, marimba and soft vibraphone in unison (string, wood and metal at once)
-- the floor: a low harp string and a low marimba on F, so the harmonics start at 87 Hz and fill the low mids
-- a soft chord bed (vibraphone) between the floor and the pitch
-- the strike: a xylophone click an octave up, a balafon (gourd-resonated, buzzing) an octave down, a felt thump
-  on a frame drum, a grain of shaker and cabasa
-- the bus: parallel soft saturation and parallel compression (the decays and the noise of the strike come up
-  next to the pitch), early reflections and a short hall
-Rhythm: one success = one hit. Two-note sounds are "ta-taan": an eighth note then a quarter note at
-quarter = 240 BPM (eighth = 125 ms; the onsets of the Meta FirstHand notification jingle sit on the same grid).
+The timbre is version 3's (every event played by the whole ensemble: pitch on harp, marimba and vibraphone;
+a low floor; strike layers; balafon, shaker and cabasa between the partials; parallel saturation and
+compression; recordings levelled by their strike). Version 4 replaces what the notes do with the shared score
+(score.py): a chord per area, marks by direction, a figure of its own for each scene.
 Every recording is from VCSL (CC0 1.0).
 """
 import sys, json
 import numpy as np
 import pedalboard as pb
 import sfxkit as k
+import score as S
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else '../C'
 P = 'Idiophones/Struck Idiophones/'
 M = 'Membranophones/Struck Membranophones/'
-EIGHTH = 0.125          # ta-taan: the first note is an eighth, the second a quarter
-SIXTEENTH = EIGHTH / 2  # arpeggios run on sixteenths
-rng = np.random.default_rng(3303)
+rng = np.random.default_rng(4404)
 
 
 # ---------- instruments ----------
 def tuned(rel_glob, note, cents=0.0, length=None, damp=None, fout=60, onset=True, damp_start=0.02):
     target = k.note(note)
     f, m = k.nearest(rel_glob, target)
-    x = k.varispeed(k.load(f, onset=onset), target - m + cents / 100)
+    x = k.varispeed(k.center(k.load(f, onset=onset)), target - m + cents / 100)
     if damp:
         x = k.decay_env(x, tau=damp, start=damp_start)
     if length:
@@ -74,42 +65,42 @@ def tubular(n, length=2.0, dyn='p'):
 def glass(n, length=1.6, att_ms=180):
     target = k.note(n)
     f, m = k.nearest('Idiophones/Friction Idiophones/Wine Glasses/Sustains/Slow/*.wav', target)
-    x = k.norm(k.varispeed(k.load(f, onset=False)[int(0.3 * k.SR):], target - m), window=0.5)
+    x = k.norm(k.varispeed(k.center(k.load(f, onset=False)[int(0.3 * k.SR):]), target - m), window=0.5)
     return k.fade(k.cut(k.hp(x, 300), length, 500), att_ms, 400)
 
 
 def thump(semis=0.0, rr=1, length=0.22, tau=0.05, muted=True):
     f = k.vcsl(M + 'Frame Drum/HDrumL_Hit%s_v3_rr%d_Sum.wav' % ('Muted' if muted else '', rr))[0]
-    x = k.decay_env(k.norm(k.varispeed(k.load(f), semis)), tau, 0.01)
+    x = k.decay_env(k.norm(k.varispeed(k.center(k.load(f)), semis)), tau, 0.01)
     return k.cut(k.eq(x, ('hs', 2500, -9.0, 0.7), ('ls', 110, 3.0, 0.7)), length, 80)
 
 
 def timpani(semis=0.0, rr=1, length=1.2):
     f = k.vcsl(M + 'Timpani 1/Hit/Timpani1_Hit_v2_rr%d_Sum.wav' % rr)[0]
-    return k.cut(k.eq(k.norm(k.varispeed(k.load(f), semis)), ('hs', 3000, -6.0, 0.7)), length, 300)
+    return k.cut(k.eq(k.norm(k.varispeed(k.center(k.load(f)), semis)), ('hs', 3000, -6.0, 0.7)), length, 300)
 
 
 def log_drum(semis=0.0, v=2, length=0.4):
     f = k.vcsl(P + 'Slit Drum/LogDrumLo_MedM_v%d_rr1_Sum.wav' % v)[0]
-    return k.cut(k.norm(k.varispeed(k.load(f), semis)), length, 120)
+    return k.cut(k.norm(k.varispeed(k.center(k.load(f)), semis)), length, 120)
 
 
 def shaker(rr=1, length=0.12):
     f = k.vcsl(P + 'Shaker, Small/Mid_ShakerHighFaster_Down_rr%d.wav' % rr)[0]
-    return k.cut(k.norm(k.hp(k.load(f), 2500), window=0.05), length, 60)
+    return k.cut(k.norm(k.hp(k.center(k.load(f)), 2500), window=0.05), length, 60)
 
 
 def cabasa(rr=1, length=0.08):
-    return k.cut(k.norm(k.hp(k.load(k.vcsl(P + 'Cabasa/Cabasa1_Hit_rr%d_Mid.wav' % rr)[0]), 4000), window=0.05), length, 50)
+    return k.cut(k.norm(k.hp(k.center(k.load(k.vcsl(P + 'Cabasa/Cabasa1_Hit_rr%d_Mid.wav' % rr)[0])), 4000), window=0.05), length, 50)
 
 
 def cabasa_rub(v=1, rr=1, length=0.5):
-    x = k.load(k.vcsl(P + 'Cabasa/Cabasa1_Rub_v%d_rr%d_Mid.wav' % (v, rr))[0])
+    x = k.center(k.load(k.vcsl(P + 'Cabasa/Cabasa1_Rub_v%d_rr%d_Mid.wav' % (v, rr))[0]))
     return k.cut(k.norm(k.hp(x, 1500), window=0.4), length, 60)
 
 
 def sleigh(rr=1, length=0.8):
-    return k.cut(k.norm(k.hp(k.load(k.vcsl(P + 'Sleigh Bells/Sleighbells_Hit_rr%d_Mid.wav' % rr)[0]), 3000)), length, 300)
+    return k.cut(k.norm(k.hp(k.center(k.load(k.vcsl(P + 'Sleigh Bells/Sleighbells_Hit_rr%d_Mid.wav' % rr)[0])), 3000)), length, 300)
 
 
 # ---------- the ensemble ----------
@@ -166,76 +157,205 @@ def bus(x, hall_wet=-16, decay=0.8, tail=0.8, size=22.0, room_wet=-12):
     return hall(room(glue(warm(x)), room_wet), hall_wet, decay, tail, size)
 
 
-SOUNDS = {}
-# 1. marks: one hit per success. The pitch climbs F major 9 one chord tone at a time over an F floor:
-#    F A C E G | A C; the 8th success is the area-done chord.
-LADDER = ['F4', 'A4', 'C5', 'E5', 'G5', 'A5', 'C6']
-for i, n in enumerate(LADDER):
-    y = ensemble(n, 0.5, 0.16, rr=1 + i % 2, spread=(i - 3) * 0.04 + 0.1)
-    SOUNDS['setup-mark-%d' % (i + 1)] = dict(tier='small', mix=bus(y))
 
-# 2. area done (the 8th success): the whole chord at once. A harp strums F maj 9 upward (12 ms apart, heard as one
-#    gesture), vibraphone and tubular bell hold it, glockenspiel and sleigh bells on top, timpani underneath.
-strum = ['F2', 'C3', 'F3', 'A3', 'C4', 'E4', 'G4', 'C5']
-y = k.mix(*[(harp(n, 1.4, 0.6, 'f'), 0.012 * j, -2.0 - j * 0.4, -0.35 + 0.1 * j) for j, n in enumerate(strum)],
-          (ensemble('F5', 1.2, 0.5, floor=None, bed=('A4', 'E5'), click=True, rr=2), 0.0, -2.0),
-          (tubular('F4', 1.8), 0.0, -12.0, 0.1), (glock('C7', 1.0), 0.03, -14.0, 0.35),
-          (sleigh(1, 0.9), 0.0, -22.0, -0.2), (timpani(-3.0, 1, 1.2), 0.0, -8.0, 0.0))
-SOUNDS['setup-area-done'] = dict(tier='large', mix=bus(y, hall_wet=-12, decay=1.5, tail=1.8, size=28.0, room_wet=-14))
 
-# 3. area start ("turn to the next wall"): a cabasa rubbed upward swells into a low wooden hit (log drum,
-#    marimba and harp on C under an F floor) with a hand chime a fifth up. Motion first, then a place.
-rub = k.fade(k.decay_env(cabasa_rub(1, 1, 0.32), 0.5), 220, 30)
-y = k.mix((rub, 0.0, -10.0, -0.3),
-          (ensemble('C4', 0.7, 0.25, floor='F2', bed=('F3',), click=False, rr=2), 0.25, 0.0),
-          (log_drum(-2.0, 2, 0.4), 0.25, -6.0, 0.0), (chime('C5', 1.0, damp=0.35), 0.255, -9.0, 0.2))
-SOUNDS['setup-area-start'] = dict(tier='mid', mix=bus(y, hall_wet=-14, decay=1.2, tail=1.4))
+def up(n, semis=12):
+    return k.midi(n) + semis
 
-# 4. done (tracker map saved): a sixteenth-note run (C4 F4 A4 C5) lands on the downbeat of a big F maj 9:
-#    harp strum, vibraphone, tubular bell, hand chime, wine glass blooming underneath, timpani and sleigh bells.
-run = ['C4', 'F4', 'A4', 'C5']
-items = [(ensemble(n, 0.3, 0.12, floor=None, bed=None, buzz=False, strike=False, rr=1 + j % 2, spread=-0.3 + 0.15 * j),
-          SIXTEENTH * j, -3.0, None) for j, n in enumerate(run)]
-t_land = SIXTEENTH * len(run)
-chord = ['F2', 'C3', 'F3', 'A3', 'E4', 'G4', 'C5', 'F5']
-items += [(harp(n, 2.0, 0.9, 'f'), t_land + 0.01 * j, -2.0 - 0.4 * j, -0.35 + 0.1 * j) for j, n in enumerate(chord)]
-items += [(ensemble('A5', 1.8, 0.8, floor=None, bed=('C5', 'E5'), rr=1), t_land, -3.0, None),
-          (tubular('F4', 2.4), t_land, -10.0, 0.1), (chime('C6', 1.8), t_land + 0.03, -11.0, 0.3),
-          (glock('A6', 1.0), t_land + 0.06, -15.0, 0.4), (glass('C5', 1.8, 250), 0.05, -15.0, None),
-          (timpani(-3.0, 2, 1.6), t_land, -6.0, 0.0), (sleigh(2, 1.2), t_land, -20.0, -0.25)]
-SOUNDS['done'] = dict(tier='large', mix=bus(k.mix(*items), hall_wet=-11, decay=1.7, tail=2.0, size=30.0, room_wet=-14))
 
-# 5. stop: ta-taan falling a minor third (C5, then A4) over a D floor: the chord turns minor. Muted, dark, short.
-y = k.mix((ensemble('C5', 0.12, 0.05, floor=None, bed=None, click=False, buzz=False, rr=1), 0.0, -2.0),
-          (ensemble('A4', 0.45, 0.14, floor='D2', bed=('F3', 'A3'), click=False, rr=2), EIGHTH, 0.0),
-          (thump(-2.0, 2, 0.3, tau=0.08), EIGHTH, -4.0, 0.0))
-SOUNDS['stop'] = dict(tier='large', mix=bus(k.lp(y, 4500), hall_wet=-18, decay=0.8, tail=0.8))
+def strike(rr=1, level=0.0, click_note=None, dark=False):
+    """The strike shared by every event: a felt thump, a grain of shaker and cabasa, and a xylophone click."""
+    items = [(thump(0.0, rr, 0.2), 0.0, -9.0, 0.0), (shaker(rr, 0.12), 0.0, -18.0 - (4 if dark else 0), -0.25),
+             (cabasa(rr, 0.08), 0.0, -18.0 - (4 if dark else 0), 0.25)]
+    if click_note is not None and not dark:
+        items.append((xylo(click_note, 0.18), 0.0, -12.0, 0.0))
+    return k.gain(k.mix(*items), level)
 
-# 6. attention: ta-taan on the same note (E5): a hand chime rings it twice over the ensemble, like a bell that calls.
-y = k.mix((chime('E5', 0.12, damp=0.05), 0.0, 0.0, -0.15),
-          (ensemble('E5', 0.12, 0.05, floor=None, bed=None, buzz=False, rr=1), 0.0, -6.0),
-          (chime('E5', 1.0), EIGHTH, 0.0, 0.15),
-          (ensemble('E5', 0.6, 0.2, floor='C3', bed=('G3', 'C4'), rr=2), EIGHTH, -4.0))
-SOUNDS['attention'] = dict(tier='mid', mix=bus(y, hall_wet=-14, decay=1.1, tail=1.2))
 
-# 7. connect: ta-taan rising a fifth (F4, then C5): the second note lands with the floor and the bed.
-y = k.mix((ensemble('F4', 0.12, 0.05, floor=None, bed=None, buzz=False, rr=1), 0.0, -2.0),
-          (ensemble('C5', 0.6, 0.2, floor='F2', bed=('A3', 'F4'), rr=2), EIGHTH, 0.0),
-          (glock('C7', 0.6), EIGHTH + 0.005, -18.0, 0.3))
-SOUNDS['connect'] = dict(tier='small', mix=bus(y, hall_wet=-15, decay=1.0, tail=1.0))
+def voice(n, length=0.45, damp=0.15, accent=0.0, pan=0.0, bright=0.0, wood=0.0):
+    """The pitch on three instruments at once (string, wood, metal). bright adds glockenspiel, wood more marimba."""
+    items = [(harp(n, length, damp), 0.0, 0.0, pan - 0.05), (marimba(n, min(length, 0.32), 'med'), 0.0, -3.0 + wood, pan + 0.05),
+             (vibes(n, length, damp * 1.25), 0.0, -7.0, pan)]
+    if bright > 0:
+        items.append((glock(up(n), 0.5), 0.0, -16.0 + bright, pan))
+    return k.gain(k.mix(*items), accent)
 
-# 8. disconnect: the same fifth falling (C5, then F4); the second note is damped and darker.
-y = k.mix((ensemble('C5', 0.12, 0.05, floor=None, bed=None, buzz=False, rr=1), 0.0, -2.0),
-          (ensemble('F4', 0.4, 0.1, floor='F2', bed=('C4',), click=False, rr=2), EIGHTH, 0.0))
-SOUNDS['disconnect'] = dict(tier='small', mix=bus(k.lp(y, 5000), hall_wet=-17, decay=0.8, tail=0.8))
+
+def floor(chord, length=0.6, damp=0.17, bed=True):
+    c = S.CHORDS[chord]
+    items = [(harp(c['root'], length, damp, 'f'), 0.0, -5.0, 0.0), (marimba(up(c['root']), 0.35, 'soft'), 0.0, -8.0, 0.0)]
+    if bed:
+        items += [(vibes(b, length * 0.9, damp * 0.9), 0.004 * (j + 1), -15.0 - j, (-0.3, 0.3)[j % 2])
+                  for j, b in enumerate(c['bed'])]
+    return k.mix(*items)
+
+
+def mark(chord, direction, n):
+    """One success: the direction's chord tone. Down is darker and woodier, up brighter; left and right are
+    panned. The second success of a direction adds the octave above (that direction is complete)."""
+    tone = S.CHORDS[chord]['tones'][direction]
+    pan = S.PAN[direction]
+    bright = {'up': 4.0, 'down': -99.0}.get(direction, 0.0)
+    wood = 2.0 if direction == 'down' else 0.0
+    items = [(voice(tone, 0.45, 0.15, pan=pan, bright=bright, wood=wood), 0.0, 0.0),
+             (floor(chord, 0.55, 0.16), 0.0, 0.0),
+             (balafon(k.midi(tone) - 12, 0.3, 2), 0.0, -14.0, pan),
+             (strike(1 + n % 2, click_note=None if direction == 'down' else up(tone), dark=direction == 'down'), 0.0, 0.0)]
+    if n == 2:
+        items += [(harp(up(tone), 0.5, 0.18), 0.006, -4.0, pan), (vibes(up(tone), 0.5, 0.2), 0.006, -9.0, pan),
+                  (glock(up(tone, 24), 0.4), 0.006, -18.0, pan)]
+    return k.gain(k.mix(*items), 1.0 if n == 2 else 0.0)
+
+
+def area_done(chord):
+    """The area's chord at once, with a suspension that settles one eighth later (the identity cell)."""
+    c = S.CHORDS[chord]
+    sus, res = c['sus']
+    tones = [t for t in c['tones'].values() if t != res]
+    items = [(voice(t, 1.2, 0.5), 0.012 * j, -3.0 - 0.5 * j, (-0.35, -0.1, 0.15, 0.35)[j % 4]) for j, t in enumerate(tones)]
+    items += [(floor(chord, 1.4, 0.6), 0.0, 0.0),
+              (strike(2, click_note=up(c['tones']['up'])), 0.0, 0.0),
+              (k.decay_env(voice(sus, 0.4, 0.4, accent=1.0), 0.03, S.EIGHTH - 0.01), 0.0, -1.0, 0.1),   # the suspension, damped at the resolution
+              (voice(res, 1.2, 0.5), S.EIGHTH, 0.0, 0.1),                                              # it settles
+              (glock(up(res, 12), 0.9), S.EIGHTH + 0.004, -15.0, 0.3),
+              (tubular(c['tones']['down'], 1.6), 0.0, -14.0, -0.1),
+              (sleigh(1, 0.7), 0.0, -24.0, -0.2)]
+    if chord in ('f', 'c7'):
+        items.append((timpani(-3.0 if chord == 'f' else -8.0, 1, 1.2), 0.0, -9.0, 0.0))
+    return k.mix(*items)
+
+
+def area_start(chord):
+    """The turn to the next wall: a cabasa rubbed louder, moving from left to right (the user turns right),
+    landing on the new chord's root and fifth, low and open."""
+    c = S.CHORDS[chord]
+    rub = k.pan_sweep(k.fade(k.decay_env(cabasa_rub(1, 1, 0.3), 0.5), 200, 30), -0.7, 0.6)
+    t = 0.24
+    items = [(rub, 0.0, -9.0),
+             (floor(chord, 0.9, 0.3, bed=False), t, 0.0),
+             (voice(c['bed'][1], 0.7, 0.25), t, -4.0, 0.25),
+             (log_drum(-2.0, 2, 0.4), t, -6.0, 0.0),
+             (strike(2, dark=True), t, -2.0)]
+    return k.mix(*items)
+
+
+def done():
+    """The map is saved: the dominant seventh rises (C E G on sixteenths, B flat on an eighth) and B flat falls to
+    A over a full F: the cadence the whole setup has been walking towards."""
+    items = [(voice(n, 0.3, 0.12, accent=1.5 if j == 0 else 0.0, pan=-0.3 + 0.12 * j), t, -2.0)
+             for j, (n, t) in enumerate(S.DONE_RUN)]
+    items += [(harp('C3', 0.5, 0.3, 'f'), 0.0, -6.0, 0.0), (marimba('C3', 0.3, 'soft'), 0.0, -9.0, 0.0),
+              (strike(1, click_note=up('C5')), 0.0, -1.0)]
+    t = S.DONE_LAND
+    items += [(harp(n, 2.2, 1.0, 'f'), t + 0.01 * j, -2.0 - 0.4 * j, -0.35 + 0.1 * j) for j, n in enumerate(S.DONE_CHORD)]
+    items += [(voice(S.DONE_TOP, 2.0, 0.9, accent=1.0), t, 0.0, 0.0),
+              (vibes('C5', 1.8, 0.8), t + 0.01, -9.0, -0.2), (vibes('E5', 1.8, 0.8), t + 0.02, -10.0, 0.2),
+              (tubular('F4', 2.4), t, -11.0, 0.1), (chime('C6', 1.8), t + 0.03, -12.0, 0.3), (glock('A6', 1.0), t + 0.05, -16.0, 0.4),
+              (glass('C5', 1.8, 250), t - 0.1, -16.0, None), (timpani(-3.0, 2, 1.6), t, -6.0, 0.0),
+              (strike(2, click_note=up(S.DONE_TOP)), t, 0.0), (sleigh(2, 1.2), t, -21.0, -0.25)]
+    return k.mix(*items)
+
+
+def attention():
+    """A call of four notes (eighth eighth sixteenth sixteenth) on hand chimes and glockenspiel over the ensemble:
+    down a fifth, up a third, the top note again. The brightest, most rhythmic sound of the set."""
+    items = []
+    for j, (n, t) in enumerate(S.ATTENTION):
+        last = j == len(S.ATTENTION) - 1
+        acc = 2.0 if j == 0 else (1.0 if last else 0.0)
+        items += [(chime(n, 1.0 if last else 0.14, damp=None if last else 0.05), t, acc, (-0.15, 0.1, -0.05, 0.15)[j]),
+                  (glock(up(n), 0.8 if last else 0.12), t, -12.0 + acc, 0.0),
+                  (voice(n, 0.5 if last else 0.12, 0.2 if last else 0.04), t, -6.0 + acc, 0.0)]
+    items += [(floor('f', 0.8, 0.3), 0.0, -4.0), (strike(1, click_note=up('C6')), 0.0, 0.0)]
+    return k.mix(*items)
+
+
+def tuning(n, cents_from, cents_to, length, tau=0.06, start=0.0, spread=0.35):
+    """A held note doubled by two voices detuned in opposite directions, so it beats; the detuning moves from
+    cents_from to cents_to (exponentially, time constant tau) after `start`. In tune, the beating stops."""
+    def f(sign):
+        return lambda t: sign * np.where(t < start, cents_from, cents_to + (cents_from - cents_to) * np.exp(-(t - start) / tau))
+    x = voice(n, length + 0.1, 0.35)
+    lo, hi = k.bend(x, f(-1)), k.bend(x, f(+1))
+    m = min(len(lo), len(hi))
+    return k.cut(k.mix((lo[:m], 0.0, -3.0, -spread), (hi[:m], 0.0, -3.0, spread)), length, 80)
+
+
+def connect():
+    """Tuning in: a grace note a fourth below, then the dyad F + A, each note doubled out of tune so it beats
+    (rough), locking in tune within about 0.1 s; the floor and a click arrive as it locks."""
+    a, b = S.PAIR
+    t = S.GRACE
+    items = [(voice(S.PAIR_GRACE, 0.1, 0.03), 0.0, -3.0, -0.1),
+             (tuning(a, S.TUNE_CENTS, 0, 0.6, tau=0.035), t, 0.0),
+             (tuning(b, S.TUNE_CENTS, 0, 0.6, tau=0.035), t, -1.0),
+             (floor('f', 0.6, 0.2, bed=False), t + 0.09, -2.0),
+             (strike(2, click_note=up(b)), t + 0.09, -2.0)]
+    return k.mix(*items)
+
+
+def disconnect():
+    """Drifting out: the dyad F + A starts in tune, each note splits into two voices drifting apart (beating) while
+    the sound darkens; one eighth later a low C is cut short."""
+    a, b = S.PAIR
+    items = [(tuning(a, 0, S.TUNE_CENTS * 1.3, 0.4, tau=0.08, start=0.03, spread=0.5), 0.0, 0.0),
+             (tuning(b, 0, S.TUNE_CENTS * 1.3, 0.4, tau=0.08, start=0.03, spread=0.5), 0.0, -1.0),
+             (strike(1, click_note=up(a)), 0.0, -3.0),
+             (k.cut(voice(S.PAIR_DROP, 0.12, 0.04, wood=2.0), 0.09, 30), S.EIGHTH, -3.0, 0.0),
+             (k.cut(thump(-2.0, 2, 0.1, tau=0.03), 0.09, 20), S.EIGHTH, -8.0, 0.0)]
+    y = k.mix(*items)
+    t = np.arange(len(y)) / k.SR
+    lp = k.lp(y, 1800)
+    w = np.clip((t - 0.05) / 0.25, 0, 1)[:, None]   # the sound darkens as it drifts
+    return (y * (1 - w) + lp * w).astype(np.float32)
+
+
+def stop():
+    """Stopped: a dissonant cluster (F, B, C) hit three times, slowing down and sagging, muted; the last is the
+    longest. No melody: it sounds like something jamming to a halt."""
+    items = []
+    for j, (t, semis, db) in enumerate(S.STOP_HITS):
+        last = j == len(S.STOP_HITS) - 1
+        length = 0.5 if last else 0.1
+        for i, n in enumerate(S.STOP_CLUSTER):
+            m = k.midi(n) + semis
+            items += [(harp(m, length, 0.12 if last else 0.04, 'mf'), t, db - i, (-0.2, 0.0, 0.2)[i]),
+                      (marimba(m, min(length, 0.3), 'med'), t, db - 3 - i, 0.0)]
+        items += [(thump(-3.0 + semis, 1 + j % 2, 0.3 if last else 0.12, tau=0.08 if last else 0.04, muted=True), t, db - 2, 0.0),
+                  (log_drum(-5.0 + semis, 1, 0.3 if last else 0.1), t, db - 7, 0.0)]
+    items.append((harp('F2', 0.6, 0.2, 'f'), S.STOP_HITS[-1][0], -6.0, 0.0))
+    return k.lp(k.mix(*items), 3500)
+
+
+def build():
+    """name -> (tier, recipe); recipes run only when asked for."""
+    sounds = {}
+    for c in S.CHORDS:
+        for n in (1, 2):
+            for d in S.DIRECTIONS:
+                sounds[S.mark_name(c, d, n)] = ('small', lambda c=c, d=d, n=n: bus(mark(c, d, n)))
+        sounds['setup-area-done-%s' % c] = ('large', lambda c=c: bus(area_done(c), hall_wet=-12, decay=1.5, tail=1.8,
+                                                                     size=28.0, room_wet=-14))
+        sounds['setup-area-start-%s' % c] = ('mid', lambda c=c: bus(area_start(c), hall_wet=-14, decay=1.2, tail=1.4))
+    sounds['done'] = ('large', lambda: bus(done(), hall_wet=-11, decay=1.7, tail=2.0, size=30.0, room_wet=-14))
+    sounds['stop'] = ('large', lambda: bus(stop(), hall_wet=-18, decay=0.8, tail=0.8))
+    sounds['attention'] = ('mid', lambda: bus(attention(), hall_wet=-14, decay=1.1, tail=1.2))
+    sounds['connect'] = ('small', lambda: bus(connect(), hall_wet=-15, decay=1.0, tail=1.0))
+    sounds['disconnect'] = ('small', lambda: bus(disconnect(), hall_wet=-17, decay=0.8, tail=0.8))
+    return sounds
+
 
 TIERS = {'small': -26.0, 'mid': -23.0, 'large': -20.0}
 if __name__ == '__main__':
+    only = sys.argv[2:]   # optional: build only these names
     meta = {}
-    for name, d in SOUNDS.items():
-        y = k.finish(d['mix'], lufs=TIERS[d['tier']], hp_hz=45.0)
+    for name, (tier, recipe) in build().items():
+        if only and name not in only:
+            continue
+        y = k.finish(recipe(), lufs=TIERS[tier], hp_hz=45.0)
         k.write('%s/%s.wav' % (OUT, name), y)
-        meta[name] = dict(tier=d['tier'], seconds=round(len(y) / k.SR, 3))
-    json.dump(dict(set='C', version=3, sounds=meta, sources=sorted(k.USED)), open(OUT + '/manifest.json', 'w'),
-              ensure_ascii=False, indent=1)
-    print('C v3 done', len(meta))
+        meta[name] = dict(tier=tier, seconds=round(len(y) / k.SR, 3))
+    if not only:
+        json.dump(dict(set='C', version=4, sounds=meta, sources=sorted(k.USED)), open(OUT + '/manifest.json', 'w'),
+                  ensure_ascii=False, indent=1)
+    print('C v4 done', len(meta))
