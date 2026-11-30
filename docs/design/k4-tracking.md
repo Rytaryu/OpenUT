@@ -487,15 +487,32 @@ VIVE Hub を動かしたまま、OpenUT がドングルを読んで SteamVR に�
 | コマンド | すること |
 |---|---|
 | `openut driver hub-off` | VIVE Hub の SteamVR ドライバーを切る（下の 1〜6） |
-| `openut driver hub-on` | 切る前の値に戻す（下の 4） |
-| `openut driver status` | 読むだけ。OpenUT のドライバーが登録されているか（`external_drivers` に、実行ファイルの隣の `openut` フォルダーがあるか）、VIVE Hub のドライバーが登録されているか（`external_drivers` に、名前の終わりが `vive_ultimate_tracker` のフォルダーがあるか）、`driver_vive_ultimate_tracker` の `enable` の値（ない、`true`、`false`）、SteamVR が動いているか、を出す。場所（フォルダーの名前）は出さない（利用者のフォルダー名を含みうるため） |
+| `openut driver hub-on` | VIVE Hub の SteamVR ドライバーを有効に戻す。最初の `hub-off` の前の値に、`enable` だけを戻す（下の 4） |
+| `openut driver status` | 読むだけ。OpenUT のドライバーが登録されているか（`external_drivers` に、実行ファイルの隣の `openut` フォルダーがあるか）、VIVE Hub のドライバーが登録されているか（`external_drivers` に、名前の終わりが `vive_ultimate_tracker` のフォルダーがあるか）、`driver_vive_ultimate_tracker` の `enable` の値（ない、`true`、`false`）、戻すための記録（3 の (ii)）があるか（ある、ない、読めない）、SteamVR が動いているか、を出す。場所（フォルダーの名前）は出さない（利用者のフォルダー名を含みうるため） |
 
 1. **場所を見つける**: `%LOCALAPPDATA%\openvr\openvrpaths.vrpath`（JSON）の `config` の最初の場所の中の `steamvr.vrsettings`。`config` がない・空・JSON でない、ファイルがないときは、書き換えずに、見つからなかったことと、手で行う方法（下の 7）を出す。`panic` しない。
 2. **SteamVR が動いているあいだは書き換えない**: SteamVR のプロセス（`vrserver.exe`、`vrmonitor.exe`）が動いていたら、書き換えずに `SteamVR を終了してから、もう一度実行してください。` と出して終わる。SteamVR は、動いているあいだ設定をメモリーに持ち、終わるときに書き戻す見込みで、そのときに OpenUT の書き換えが消えうるため（未確認。SteamVR の作りの見込み）。プロセスの見つけ方は、VIVE Hub のサーバーを見つけるのと同じもの（`openut-dongle` の `ProcessList`。`src/process_windows.rs`）を使う。
-3. **書き換える前の値を残す**: 書き換える前に、(i) ファイルのまるごとの写しを `%LOCALAPPDATA%\OpenUT\steamvr-settings-backup\steamvr.vrsettings.<UTC の日時>` に置く（新しいものから 5 つだけ残す）。(ii) `driver_vive_ultimate_tracker` の節の、書き換える前の状態（節がない、`enable` がない、`enable` が `true`、`false`）を `%LOCALAPPDATA%\OpenUT\hub-driver.json` に書く。写しには、利用者の設定がそのまま入るので、`logs\` の下に置かない（ログのフォルダーを人に渡すときに混ざらないように）。
-4. **書き換え**: JSON として読み、`driver_vive_ultimate_tracker` の節の `enable` だけを `false` にする（節がなければ、その節を足す）。ほかの項目は変えない。書くときは、同じフォルダーの一時ファイルに書いてから置き換える。書いたら読み直して、`false` になっていることを確かめる。キーの並び（名前の順）と字下げ（3 つの空白）は、SteamVR の書き方に合わせる見込み（SteamVR は jsoncpp で書いている見込みで、未確認。並びが変わっても、SteamVR は読める見込み）。`hub-on` は、`hub-driver.json` に残した状態に戻す（節がなかったら節を消す、`enable` がなかったら `enable` を消す、`true` なら `true` に）。`hub-driver.json` がなければ、`enable` を `true` にする。どちらも、2 と 3 の決まりは同じ。
+3. **書き換える前の値を残す**（`hub-off`）:
+   - (i) **ファイルの写し**: `steamvr.vrsettings` を書き換えるときだけ、その前に、ファイルのまるごとの写しを `%LOCALAPPDATA%\OpenUT\steamvr-settings-backup\steamvr.vrsettings.<UTC の日時>` に置く（新しいものから 5 つだけ残す）。
+   - (ii) **戻すための記録**（`%LOCALAPPDATA%\OpenUT\hub-driver.json`）: `driver_vive_ultimate_tracker` の節の、**最初の `hub-off` の前の状態**（節がない、節があって `enable` がない、`enable` が `true`、`false` の 4 つのどれか）。**記録がすでにあって読めるときは、書き換えない**（PR #168 のレビューの指摘。2 回目の `hub-off` が、最初の値を `false` で上書きしないように）。記録がないときと、読めないとき（壊れた JSON、知らない版、4 つのどれでもない値）だけ、いまの状態で書く（読めなかったことは 6 の記録の行に書く）。記録は、`steamvr.vrsettings` を書き換える前に、一時ファイルに書いてから置き換える。**記録を書けなければ、`steamvr.vrsettings` を書き換えずに終わる**（最初の値をなくさないため）。記録は `hub-on` が戻し終えたときに消す（4）。
+   - 写しと記録には、利用者の設定が入るので、`logs\` の下に置かない（ログのフォルダーを人に渡すときに混ざらないように）。
+4. **書き換え**（`hub-off`）: JSON として読み、`driver_vive_ultimate_tracker` の節の `enable` だけを `false` にする（節がなければ、`enable` だけの節を足す）。ほかの項目は変えない。`enable` がすでに `false` なら、ファイルを書かず（写しも作らない）、`すでに切ってあります。` と出す（記録がなければ、3 の (ii) で `false` を記録する）。書くときは、同じフォルダーの一時ファイルに書いてから置き換える。書いたら読み直して、`false` になっていることを確かめる。キーの並び（名前の順）と字下げ（3 つの空白）は、SteamVR の書き方に合わせる見込み（SteamVR は jsoncpp で書いている見込みで、未確認。並びが変わっても、SteamVR は読める見込み）。
+
+   **戻し**（`hub-on`）: 記録に従って、**`enable` だけを戻す**。節のほかのキーは、`hub-off` のあとに SteamVR や VIVE Hub が足したものも含めて、変えない（PR #168 のレビューの指摘。節ごと消すと、足されたキーを失う）。
+
+   | 記録（最初の `hub-off` の前の状態） | `hub-on` ですること |
+   |---|---|
+   | 節がない | `enable` を消す。それで節が空になったら、節も消す。ほかのキーが残っていれば、節は残す |
+   | 節があって `enable` がない | `enable` を消す（節は、空になっても残す。もとからあったため） |
+   | `enable` が `true` | `true` にする |
+   | `enable` が `false`、または記録がない・読めない | いまが `false` なら `true` にする。`false` でなければ書かない |
+
+   - 前の状態が `false` のときに `false` へ戻さないのは、`hub-on` が「VIVE Hub に戻す」ためのコマンドだから（下の「VIVE Hub に戻す手順」）。前から `false` だったのは、7 の手の方法などで、すでに切ってあったときで、`false` に戻すと VIVE Hub のドライバーが戻らない。`true` にしたことは、6 の記録の行に書く。
+   - 書いて読み直して確かめたあと（書くことがなければ、そのまま）、記録を消す。消せなければ、6 の記録の行に書く（次の `hub-off` は、その記録を最初の状態として使う）。
+   - 例: `true` → `hub-off`（記録は `true`。`false` にする）→ `hub-off`（記録はそのまま。すでに `false` なので書かない）→ `hub-on` → `true`。節がない → `hub-off`（記録は「節がない」）→ 同じ節にほかのキーが足される → `hub-on` → 節に、足されたキーだけが残り、`enable` はない。
+   - `hub-off` と `hub-on` のどちらも、2 の決まり（SteamVR が動いていれば書き換えない）は同じ。
 5. **VIVE Hub の更新や起動で戻ったとき**: VIVE Hub が `steamvr.vrsettings` を書き換えるか（`enable` を戻すか）は、分かっていない（オーナーの試しで見る。PM のコメント）。そこで、`openut run` は、起動のときに、`driver_vive_ultimate_tracker` の `enable` が `false` でなく、VIVE Hub のドライバーが登録されていれば、コンソールとアプリのログに 1 度だけ `VIVE Hub の SteamVR ドライバーが有効です。SteamVR にトラッカーが二重に出ます。SteamVR を終了してから openut driver hub-off を実行してください。` と出す（読むだけ。書き換えない）。K3 の SteamVR のクライアント（`walkthrough.md` の 1.3.2）が、つながっているデバイスに、トラッキングのシステムの名前（`Prop_TrackingSystemName_String`）が `vive_ultimate_tracker` のもの（VIVE Hub のデバイスの見込み。未確認）を見つけたときも、同じ知らせを、ダッシュボードの OpenUT の画面にも出す（見た目は UI/UX デザイン担当に PM が頼む）。`openut run` が自分で書き換える形（SteamVR が動いていなければ、起動のときに `hub-off` を行う）にするかは、PM に問う（9.2 の 8）。
-6. **記録**: `hub-off`・`hub-on` は、アプリのログに、したこと（切った、戻した、書き換えなかった理由）と、書き換える前と後の `enable` の状態を 1 行書く。場所（フォルダーの名前）は書かない。
+6. **記録**: `hub-off`・`hub-on` は、アプリのログに、したこと（切った、戻した、書き換えなかった理由）と、書き換える前と後の `enable` の状態、戻すための記録をどうしたか（書いた、あったので書かなかった、読めなかったので書き直した、消した、消せなかった）を 1 行書く。場所（フォルダーの名前）は書かない。
 7. **手で行う方法**（コマンドが使えないとき、K2-7 が main に入るまで）: SteamVR を終了し、`steamvr.vrsettings` をメモ帳で開き、いちばん外の `{` のすぐ内側に `"driver_vive_ultimate_tracker" : { "enable" : false },` を足して保存する。戻すときは、その行を消す。先にファイルの写しを取っておく。PM が `needs-human` の手順に書く。
 
 - **VIVE Hub のトラッキングは、SteamVR のドライバーがなくても始まる見込みが高い**（第 1 版のまま）: 6 日分のログで、トラッカーを始める求め（`CreateTracker`）は、VIVE Hub のメインウィンドウからが 57 回、SteamVR のパイプからが 4 回、サーバーが自分で戻したものが 12 回（1.2）。始めるのは、ほとんど VIVE Hub のメインウィンドウ。SteamVR がトラッカーを使わなくなったとき（`No client is using this tracker, destroy tracker`）も、止める命令は送っていない（1.3）。切ったあとも VIVE Hub のトラッキングが続くかは、オーナーの試しで見る（PM のコメント）。
