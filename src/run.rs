@@ -40,7 +40,7 @@ mod windows {
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use openut_bridge::{DeviceEntry, Payload};
+    use openut_bridge::{DeviceEntry, MAX_DEVICES, Payload};
     use openut_core::time::{LogTime, UtcOffset};
     use openut_dongle::guard::ServerGuard;
     use openut_dongle::process_windows::ProcessList;
@@ -82,7 +82,7 @@ mod windows {
         let mut processes =
             ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
         let mut hub = HubStatus::new(processes.server_running(&guard), Instant::now());
-        report_hub_status(hub.message(), &mut io::stdout().lock(), log)?;
+        report_notice(hub.message(), &mut io::stdout().lock(), log)?;
         let mut bridge = BridgeOut::bind(config.port)
             .map_err(|error| format!("SteamVR への送信を準備できません（{}）。", error.kind()))?;
         let devices = DeviceList::new().map_err(|error| error.to_string())?;
@@ -109,7 +109,7 @@ mod windows {
                 }
                 if let Some(message) = hub.poll(Instant::now(), || processes.server_running(&guard))
                 {
-                    report_hub_status(message, &mut console, log)?;
+                    report_notice(message, &mut console, log)?;
                 }
                 calibration
                     .poll(&mut pipeline, &mut console, log)
@@ -137,6 +137,15 @@ mod windows {
                         tracking.advance_to(at.mono_us / 1_000),
                     ),
                 };
+                if pipeline.take_routing_capacity_notice() {
+                    report_notice(
+                        &format!(
+                            "SteamVR に渡せるトラッカーの数（{MAX_DEVICES}）を超えました。OpenUT と SteamVR を起動し直してください。"
+                        ),
+                        &mut console,
+                        log,
+                    )?;
+                }
                 for mut packet in packets {
                     if stop.load(Ordering::Relaxed) {
                         break;
@@ -176,7 +185,7 @@ mod windows {
         })
     }
 
-    fn report_hub_status(
+    fn report_notice(
         message: &str,
         console: &mut impl Write,
         log: &mut AppLog,

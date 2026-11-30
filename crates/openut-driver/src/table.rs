@@ -106,6 +106,7 @@ struct Session {
     slots: [Option<usize>; MAX_DEVICES],
     last_pose_seq: Option<u32>,
     last_list_seq: Option<u32>,
+    reported_registration_capacity: bool,
 }
 
 impl Session {
@@ -115,6 +116,7 @@ impl Session {
             slots: [None; MAX_DEVICES],
             last_pose_seq: None,
             last_list_seq: None,
+            reported_registration_capacity: false,
         }
     }
 }
@@ -281,6 +283,7 @@ impl Table {
         }
         session.last_list_seq = Some(seq);
         let mut slots = [None; MAX_DEVICES];
+        let mut over_capacity = 0;
         for entry in devices {
             let wire_index = usize::from(entry.device);
             let Some(wire_slot) = slots.get(wire_index) else {
@@ -308,6 +311,7 @@ impl Table {
                 }
                 None => {
                     self.dropped = self.dropped.saturating_add(1);
+                    over_capacity += 1;
                     continue;
                 }
             };
@@ -316,6 +320,15 @@ impl Table {
                 continue;
             }
             slots[wire_index] = Some(tracker_slot);
+        }
+        // The app repeats its device list; report overflow once per app session.
+        if over_capacity > 0 && !session.reported_registration_capacity {
+            session.reported_registration_capacity = true;
+            actions.push(Action::Log {
+                message: format!(
+                    "openut: SteamVR tracker registration limit {MAX_DEVICES}; dropped {over_capacity} device-list entries"
+                ),
+            });
         }
         session.slots = slots;
         self.last_list = Some(received_at);
