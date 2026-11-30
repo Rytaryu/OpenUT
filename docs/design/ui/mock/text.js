@@ -150,7 +150,11 @@
       center: "部屋の中心に|立ち、|胸の高さで、|カメラを|コンピューターに|向けて、|電源ボタンを|押してください",
       lowIntro: "しゃがんで、|カメラを|コンピューターに|向けてください",
       highIntro: "立ち上がって、|カメラを|コンピューターに|向けてください",
-      scan: "トラッカーを|上、|下、|左、|右に|向けてください",
+      scan: "トラッカーを|上、|下、|左、|右に|90度|振ってください",
+      // armed is false (design 7.2): a mark has just been counted, or an area has ended; nothing counts until the front.
+      back: "トラッカーを|正面に|戻してください",
+      // the first area of a row (4 or 0) before the camera has faced the computer (design 7.1, step 5)
+      face: "カメラを|コンピューターに|向けてください",
       turn: "右へ|90度|向きを|変えてください",
       // hint of the view (design 7.2): too fast, not tracking, not level.
       hint: { slow: "ゆっくり|動かしてください", room: "カメラを|部屋に|向けてください", level: "まっすぐ|持ってください" },

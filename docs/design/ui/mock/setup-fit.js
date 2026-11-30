@@ -75,6 +75,8 @@ const path = require("path");
     say30("しゃがむ", U.lowIntro);
     say30("立つ", U.highIntro);
     say30("スキャン", U.scan);
+    say30("正面に戻す", U.back);
+    say30("コンピューターに向ける（エリア 0・4）", U.face);
     say30("右へ", U.turn);
     say30("スキャンが終わった", U.scanned);
     say30("保存している", U.saving, true);
