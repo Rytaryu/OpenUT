@@ -26,11 +26,12 @@ VIVE Hub を起動せずに、電源を入れたトラッカーのトラッキ�
   | 調停役の内部の出来事（`Output::Event`。`openut-core` のエンジンと画面に渡す。2.5） | 置かない | 置かない | `SerialKnown` にだけ置く（画面の呼び名と、SteamVR に渡す名前に使う。M1 の `SerialKnown` と同じ） |
   | 送る命令の指示（`Output::Send`）と、メインスレッドの送る列（4 章） | 置かない（TC-12 の値は、送る直前に `Report` を作るときに、`WifiSecret` から入れる） | 置かない（宛先は枠の番号） | 置かない |
   | **生の記録**（`openut-dongle record`、`openut run --record`。M2 の形） | **入りうる** | **入りうる** | **入りうる** |
+  | SteamVR に渡す名前の表（`%LOCALAPPDATA%\OpenUT\tracker-names.json`。`walkthrough.md` の 1.5。#160 で足した） | 置かない | **置く**（名前の番号を配る鍵。`logs\` の下に置かない） | 置かない（鍵をシリアル番号に替えるときは、`walkthrough.md` の 1.5 のとおり `role:design` で出し直す） |
   | 共有用の書き出し（`export --anonymize`）、`openut-dongle summary` の出力 | 置かない | 置かない | 置かない |
   | アプリのログ（`Output::Log`、送り口の記録の行）、コンソール、画面、`Debug` の表示、テストの出力 | 置かない | 置かない | 置かない（画面とコンソールの呼び名は、シリアル番号の末尾だけ。`m1-watcher.md` の 3.2） |
 
   - **生の記録**に入りうるのは、受け取った報告を解読せずにそのまま残す M2 の記録の決まり（D-31。`m2-dongle-reader.md` の 8.3）を、そのまま使うため。K4 で新しく許すものではない。記録を取るのは、利用者が `record` か `--record` を付けて実行したときだけ。M2 と同じく、オーナーの PC の中だけに置き、レポジトリと Issue には、`export --anonymize` を通したものだけを入れる。記録を取ったコマンドは、終わりに、そのことを 1 行で知らせる（`m2-dongle-reader.md` の 8.3）。保存の前に伏せる形にするかは、PM に確かめる（9.2 の 6）。
-  - **確かめ方**（実装計画の K4-0、K4-2、K4-3、K4-5、K4-6）: 作り物の名前、パスワード、識別子、シリアル番号を流し、表の「置かない」の場所のどれにも、その文字列が出ないことを、出力を検索して確かめる。
+  - **確かめ方**（実装計画の K4-0、K4-2、K4-3、K4-5、K4-6）: 作り物の名前、パスワード、識別子、シリアル番号を流し、表の「置かない」の場所のどれにも、その文字列が出ないことを、出力を検索して確かめる。名前の表は、K2-6（実装計画の 5 章）で、同じ形で確かめる（作り物の識別子が、表のファイルにだけあり、ほかの場所に出ない）。
 
 ## 1. VIVE Hub がしていること（6 日分のログ）
 
@@ -348,7 +349,11 @@ S3 の USB の取り込みで確かめられた形（`docs/mapbuild.md` の 3 �
   - 送る間隔: 前の送信の結果が返ってから `k4.send_gap_ms`（仮 10 ms）あける（メインスレッドが、次に取り出してよい時刻として持つ）。VIVE Hub は、設定の 3 つの命令を 13 ms のうちに送り（1.2）、まとめて電源を切るときは 100 ms おき（1.3）。返事を待つ決まりは、S3 にもない（3.2）。
   - 送れなかった（`send_feature_report` が誤りを返した）ら、送り直さずに、アプリのログに書き、調停役に「送れなかった」を返す（`SendOutcome::Failed`。調停役は、待ちの期限で次のことをする。2.3 の始め直しと同じ決まり）。`Report` を作れない（組み立ての関数がない、文字列が 15 文字を超える）ときも、送らずにログに書き、「送れなかった」を返す。
 - **記録**（`commands.md` の 6 章の 4）: 送った命令ごとに、ID、宛先（枠の番号と、匿名の名前〔`A`、`B`…。`openut-dongle` の `TrackerLabel`〕）、時刻、理由（`Reason`）を、アプリのログに 1 行書く。TC-12（Wi-Fi 情報）は、値を書かない（ID と宛先だけ）。送ったバイト列は書かない（Wi-Fi 情報が入りうるため）。
-- **VIVE Hub と同時に送らない**: `--try K4` で送る版は、VIVE Hub のトラッカー用サーバー（`ViveTrackerServer.exe`）が動いていたら、始めずに終わる（2 つのプログラムが同じドングルに命令を送ると、ぶつかる見込み。U-17。DG-3 の送る場合）。送るあいだは、メインスレッドが `k4.hub_check_ms`（仮 250 ms。8 章）ごとにサーバーを確かめる（読むだけの `openut run` の 2 秒〔`src/run/hub_status.rs`〕と、ログ監視の 10 秒〔`watch.process_check_s`〕より短くする。D-64）。途中でサーバーが現れたら、送るのをやめ（止める印を立てて送信ゲートに出してから列を空にし、4.1 の同じ確かめで、送り口のスレッドに渡し済みでまだ送信ゲートの確かめを通っていないものも、あとから積まれたものも捨てる。止める印が入った時点で `started` に残っていた 1 つだけは出うるので、ログに書く。4.1）、読むだけに戻り、コンソールとログに書く。D-51 で許したのは、読むだけで並べて動かす場合だけで、送る版では、D-64 の読み方（VIVE Hub が動いていると気づいた時点から、新しく確かめを通る送信は 0。その時点で送信中だった 1 つまでは出うる）による。
+- **VIVE Hub と同時に送らない**: `--try K4` で送る版は、VIVE Hub のトラッカー用サーバー（`ViveTrackerServer.exe`）が動いていたら、始めずに終わる（2 つのプログラムが同じドングルに命令を送ると、ぶつかる見込み。U-17。DG-3 の送る場合）。送るあいだは、**メインスレッドとは別の確かめのスレッド**が、`k4.hub_check_ms`（仮 250 ms。8 章）ごとにサーバーを確かめる（読むだけの `openut run` の 2 秒〔`src/run/hub_status.rs`〕と、ログ監視の 10 秒〔`watch.process_check_s`〕より短くする。D-64）。途中でサーバーが現れたら、確かめのスレッドが、**止める決定を共有の送信ゲートに直接入れる**（`SendGate::latch_stop`。メインスレッドの進みを待たない）。そのあとは、4.1 の同じ確かめで、列に残ったもの、送り口のスレッドに渡し済みでまだ送信ゲートの確かめを通っていないもの、あとから積まれたものを捨てる。止める決定が入った時点で `started` に残っていた 1 つだけは出うるので、ログに書く（4.1）。メインスレッドは、次の回で止めた知らせを読んで列を空にし、読むだけに戻り、コンソールとログに書く。D-51 で許したのは、読むだけで並べて動かす場合だけで、送る版では、D-64 の読み方（VIVE Hub が動いていると気づいた時点から、新しく確かめを通る送信は 0。その時点で送信中だった 1 つまでは出うる）による。
+  - **別のスレッドで確かめる理由**（D-75。#158。PR #156 のレビュー）: メインスレッドで確かめると、コンソールや記録への書き込みを待つあいだ、確かめが遅れる。偽の時計の試しでは、250 ms の設定で、気づくまでに 999 ms かかった。止めるほうを確実にするため、確かめの周期を、メインスレッドの出力待ちから切り離す。確かめの周期と、送信を始める境目（送信ゲートの確かめを通った時。D-64）は変えない。
+  - **確かめのスレッドの作り**（PR #156 の `src/run/send_safety.rs` の形）: 起動したらすぐに 1 回確かめ、そのあとは、前の確かめを始めた時刻から `k4.hub_check_ms` ごとに確かめる。**最初の確かめが「動いていない」を返すまで、送り始めない**（動いていれば、始めずに終わる。上の決まり）。確かめのスレッドが止めたときに残すのは、止めた時刻、理由（「VIVE Hub のサーバーが現れた」）、`latch_stop` が返した `started` の 1 組だけ（止めた知らせ。最初の 1 回だけ残し、あとの止める決定では書き換えない）。確かめのスレッドは、ログもコンソールも書かない（書くのはメインスレッド）。`openut run` を終えるときは、確かめのスレッドに止まるよう知らせる。
+  - **受信の報告が欠けたときも止める**（D-75）: 読み取りのスレッドが、受け取った報告をメインスレッドへの列に入れられなかった（列が満杯）ときも、読み取りのスレッドの側から、同じ送信ゲートを閉じる（同じ `latch_stop`。理由は「受信の報告が欠けた」）。欠けた報告に、切断、ホストの知らせ、Wi-Fi の求めが入っていたかもしれず、調停役の状態が実物とずれうるため。読み取りは続ける（`--record` の記録は、欠けた数をフッターに残す。PR #156）。
+  - 止める決定と、切断などのメインスレッドの書き換えが重なったときは、送信ゲートに先に入ったほうの理由と時刻を、アプリのログに 1 回書く（PR #156）。
 - **送り口のスレッドの作り**（K4-4）: 受け取る・送信ゲートで確かめる・送る・結果を返す、の流れは、純粋な部分（`src/dongle_send/worker.rs`。送り先を 1 つの関数の trait〔`FeatureSink`〕で受ける）に置き、Linux の偽の送り先でテストする。Windows の `src/dongle_send.rs` は、`hidapi` の機器でその trait を満たすだけにする（`send_feature_report` を呼ぶ 1 か所）。
 - **検査**（K4-4。`m2-dongle-reader.md` の 4 章と同じく、ソースを読んで確かめるテスト）: アプリの `src/` の下で、`send_feature_report`（と `write`、`send_output_report` などの送る関数）が出るのは `src/dongle_send.rs` だけ。`openut-dongle` の今の検査は変えずに通る。
 
@@ -368,7 +373,7 @@ PR #119 のレビュー（1 回目）の指摘で足した。調停役が命令�
   1. 宛先の枠が、印と同じ接続のまま、つながっている（`connected: 0` になっていない。つなぎ直していない）。
   2. ホストの印を付けた命令は、ホストの印が変わっていない（ホストが外れていない。別のホストを選んでいない）。
   3. Wi-Fi 情報の印を付けた命令は、Wi-Fi 情報を消しても、置き換えてもいない。
-  4. 送るのを止めていない（下の「VIVE Hub のサーバーが現れたら」）。止める印は、メインスレッドが立てて持ち、送信ゲートに出す。(A) でも (B) でも、1〜3 の前に見る。
+  4. 送るのを止めていない（下の「VIVE Hub のサーバーが現れたら、または受信の報告が欠けたら」）。止める印は、送信ゲートの中に持つ。メインスレッドが `publish` で立てるほか、確かめのスレッドと読み取りのスレッドが `latch_stop` で直接立てる（D-75。4 章）。一度立った止める印は、`publish` でも下ろさない。(A) でも (B) でも、1〜3 の前に見る。
 - **送信ゲート**（`SendGate`。アプリの `src/dongle_send/gate.rs`。純粋な部分。PR #119 のレビュー〔2 回目〕の指摘で足し、D-64 で今の形にした。2 回目の版は、始めた印を返さず、ロックを解放してから HID を呼ぶまでに入った変更を扱えなかった。3 回目の版は、ロックを持ったまま HID を呼び、メインスレッドは `try_lock` で `Busy` を受け取ったが、ロックを取ってから確かめるまでのあいだも `Busy` になり、止めると決めたあとに、古い印のまま確かめを通る送信がありえた）: メインスレッドと送り口のスレッドが共有する、小さな値の置き場（`Mutex` 1 つ）。中身は次の 4 つで、機密の値を持たない。
   - 送信ゲートに入った、いま有効な印の組（`Current`）。
   - 送るのを止める印。
@@ -381,15 +386,18 @@ PR #119 のレビュー（1 回目）の指摘で足した。調停役が命令�
   // src/dongle_send/gate.rs (pure; shared by the main thread and the send thread)
   pub struct SendGate { /* Mutex<GateState>; GateState { current: Current, stopped: bool, version: GateVersion, started: Option<Started> } */ }
   /// The one send that passed the check and has not cleared `started` yet. Holds no secrets.
-  pub struct Started { pub seq: SendSeq, pub id: CommandId, pub target: Target, pub valid: Validity, pub version: GateVersion }
+  pub struct Started { pub seq: SendSeq, pub id: CommandId, pub target: Target, pub reason: SendReason, pub valid: Validity, pub version: GateVersion }
   /// The write is in the gate. `started` is the send that had passed the check before this write.
-  pub struct Applied { pub version: GateVersion, pub started: Option<Started> }
+  pub struct Applied { pub version: GateVersion, pub started: Option<Started>, pub was_stopped: bool }
   pub struct GateBroken;               // the lock is poisoned
   // Handed { seq: SendSeq, id: CommandId, target: Target, valid: Validity, report: Report }: the one Send given to the send thread (4)
   impl SendGate {
       /// Main thread. Waits only while the send thread checks or clears `started` (no I/O in the lock).
       /// Never waits for an HID call.
       pub fn publish(&self, current: Current, stopped: bool) -> Result<Applied, GateBroken>;
+      /// Hub-check thread and reader thread (D-75). Sets the stop flag and advances the version
+      /// without touching `current`. `was_stopped` tells whether an earlier stop was already in.
+      pub fn latch_stop(&self) -> Result<Applied, GateBroken>;
       /// Send thread. Checks and records `started` inside the lock, calls the sink outside the lock,
       /// clears `started` inside the lock, then returns the outcome.
       pub fn send_checked<S: FeatureSink>(&self, sink: &mut S, handed: Handed) -> SendOutcome;
@@ -426,8 +434,8 @@ PR #119 のレビュー（1 回目）の指摘で足した。調停役が命令�
   - 6〜8 を捨てた台が、印と同じ接続のままつながっていて、まだ始め（ホスト）か始め（クライアント）にいる: その台に、いまの接続とホストの印の組で 6〜8 をまだ出していなければ、いまのホストで役割を決め直し、その台の 6〜8 を新しい印で出し直す（組ごとに 1 回だけ。ホストの交代〔2.3〕で、もう新しい印の 6〜8 を出していれば、出し直さない）。
   - 9〜10 を捨てた: 何もしない。クライアントは約 0.6 秒ごとに `WS` を送り直す（1.2）ので、次の `WS` で、いまの Wi-Fi 情報を渡す（持っていなければ 2.3 の始め直し）。
   - 台が切れて捨てた（確かめの 1）、止めたので捨てた（確かめの 4）: 何もしない（その枠は空きに戻っている。止めたあとは、何も出し直さない）。
-- **VIVE Hub のサーバーが現れたら**（4 章の「VIVE Hub と同時に送らない」）: メインスレッドが、`k4.hub_check_ms` ごとの確かめでサーバーを見つけたら、止める印を立てて送信ゲートに出し（`publish`）、そのあとで列を空にする。止める印が入ったあとは、確かめの 4 で、列に残ったもの、間隔を待っていたもの、あとから積まれたもの、**送り口のスレッドに渡し済みで、まだ送信ゲートの確かめを通っていないもの**の、どれも捨てる（列を空にするのと同じ確かめで止める）。`publish` が `started: Some` を返したら、その 1 つ（多くて 1 つ）は、止める前に始まった送信として、終わるのを待たずにログに 1 行書く（命令の ID、枠、匿名の名前、理由〔`DropReason::Stopped`。「VIVE Hub のサーバーが現れた」〕）。`started: None` なら、書く行はない（「境目の決まり」の 2 の (b)）。止めたあとは、何も渡さない。
-- **確かめのあとに残る食い違い**: (1) 新しい印か止める印が送信ゲートに入った時点で、確かめを通って、まだ `started` に残っていた 1 つ（多くて 1 つ。`publish` が `started: Some` として返し、ログに書く。HID の呼び出し 1 回の時間だけ）。(2) 台が実際に切れてから、その知らせ（`0x18`）をメインスレッドが処理して印を出すまで（読み取りのスレッドからの受け渡しの時間）。この 2 つのあいだは、切れた台に送りうる。もういない台への送信は失敗するだけで（VIVE Hub も、もういない台に 156 回送り、どれも `Device is not active.`。1.3）、トラッカーの状態は変わらない見込み。(3) VIVE Hub のサーバーが現れてから、OpenUT が気づくまで（`k4.hub_check_ms`。8 章）。**止める印が送信ゲートに入ったあとに、確かめを通る送信はない。**
+- **VIVE Hub のサーバーが現れたら、または受信の報告が欠けたら**（4 章の「VIVE Hub と同時に送らない」。D-75）: 確かめのスレッド（サーバー）か読み取りのスレッド（欠けた報告）が、送信ゲートに止める印を直接入れる（`latch_stop`。メインスレッドが出した事実〔接続、ホストの印〕は変えず、止める印を立てて版を進める）。止める印が入ったあとは、確かめの 4 で、列に残ったもの、間隔を待っていたもの、あとから積まれたもの、**送り口のスレッドに渡し済みで、まだ送信ゲートの確かめを通っていないもの**の、どれも捨てる（列を空にするのと同じ確かめで止める）。`latch_stop` が `started: Some` を返したら、その 1 つ（多くて 1 つ）は、止める前に始まった送信として、止めた知らせに入れて残し、メインスレッドが、終わるのを待たずにログに 1 行書く（命令の ID、枠、匿名の名前、理由〔`DropReason::Stopped`。「VIVE Hub のサーバーが現れた」か「受信の報告が欠けた」〕）。`started: None` なら、書く行はない（「境目の決まり」の 2 の (b)）。メインスレッドは、止めた知らせを読んだら、列を空にする。止めたあとは、何も渡さない。
+- **確かめのあとに残る食い違い**: (1) 新しい印か止める印が送信ゲートに入った時点で、確かめを通って、まだ `started` に残っていた 1 つ（多くて 1 つ。`publish` が `started: Some` として返し、ログに書く。HID の呼び出し 1 回の時間だけ）。(2) 台が実際に切れてから、その知らせ（`0x18`）をメインスレッドが処理して印を出すまで（読み取りのスレッドからの受け渡しの時間）。この 2 つのあいだは、切れた台に送りうる。もういない台への送信は失敗するだけで（VIVE Hub も、もういない台に 156 回送り、どれも `Device is not active.`。1.3）、トラッカーの状態は変わらない見込み。(3) VIVE Hub のサーバーが現れてから、OpenUT が気づくまで（`k4.hub_check_ms` と、確かめのスレッドの 1 回の確かめの時間。メインスレッドの出力待ちは足されない。8 章。D-75）。**止める印が送信ゲートに入ったあとに、確かめを通る送信はない。**
 - テストは、実装計画の K4-3（`is_current`、`check`、`current`、`outcome`）と K4-4（列と送信ゲート。偽の送り先、偽の時計、止める場所を選べる偽の送り口のスレッドと偽の送り先。止める場所は次の 6 つ: 受け取った直後〔ロックを取る前〕、ロックを取った直後で確かめる前〔テスト用のフック〕、`started` を書いてロックを解放したあとで HID の呼び出しを数える前〔偽の送り先の入口〕、HID の呼び出しの中、HID が戻ったあとで `started` を消す前、`started` を消したあとで結果を返す前。メインスレッドの側は、`publish` の入口〔ロックを取る前。テスト用のフック〕で止められる。ロックを取った直後で止める場合は、「境目の決まり」の 2 の (a)〔`started` が残る順〕と (b)〔`started` を消すのが先の順〕の両方を、順序を決めて確かめる）。
 
 ## 5. 試し用の組み立てと `--try K4`
@@ -452,16 +460,49 @@ Issue #57 の PM のコメント（2026-11-28 22:01 の「使い方」と「調�
 
 ### 6.1 VIVE Hub と並べて使うとき（K2・K3。D-51）: トラッカーが二重に見える
 
-VIVE Hub を動かしたまま、OpenUT がドングルを読んで SteamVR に渡すと、VIVE Hub 自身の SteamVR のドライバーも同じトラッカーを渡すので、SteamVR にトラッカーが二重に出る（D-54）。
+VIVE Hub を動かしたまま、OpenUT がドングルを読んで SteamVR に渡すと、VIVE Hub 自身の SteamVR のドライバーも同じトラッカーを渡すので、SteamVR にトラッカーが二重に出る（D-54）。11/29 の夜の実機確認（#120）でも、「トラッカーの管理」に、VIVE Hub の側のトラッカー（デバイスのパスが `/devices/vive_ultimate_tracker/…`）と、OpenUT のデバイスの両方が出た。
 
-**扱い: SteamVR の「アドオンを管理」で、VIVE Hub のドライバーを切る**（利用者が SteamVR の画面で行う。OpenUT は SteamVR の設定を書き換えない）。
+**第 1 版の扱い（「アドオンを管理」で切る）と、その代わりの案（VIVE Hub の側のトラッカーの役割を「無効」にする）は、どちらも使えなかった**（D-72）。「アドオンを管理」の一覧に、VIVE Hub のドライバーが出ない（一覧に出ない理由は分かっていない。ドライバーのマニフェストは、まだ読んでいない）。役割は、オーナーはふだんから「無効」のままで、その状態でフルトラッキングに使っている（D-70）。
 
-- **VIVE Hub のトラッキングは、SteamVR のドライバーがなくても始まる見込みが高い**: 6 日分のログで、トラッカーを始める求め（`CreateTracker`）は、VIVE Hub のメインウィンドウからが 57 回、SteamVR のパイプからが 4 回、サーバーが自分で戻したものが 12 回（1.2）。始めるのは、ほとんど VIVE Hub のメインウィンドウ。SteamVR がトラッカーを使わなくなったとき（`No client is using this tracker, destroy tracker`）も、止める命令は送っていない（1.3）。
+**扱い（第 2 版。#160）: OpenUT が、SteamVR の設定の 1 項目を書き換えて、VIVE Hub のドライバーを読み込ませないようにする。もとに戻せるようにする**（D-72。D-68 の 3「自動でできる所は自動に」）。
+
+**分かっていること**（PM がオーナーの PC で読んだ。#160 の PM のコメント〔11/30 01:46〕）:
+
+- VIVE Hub のドライバーは、`openvrpaths.vrpath` の `external_drivers` に、VIVE Hub のフォルダーの中の `VIVE Ultimate Tracker\ViveUTOpenVrDriver\vive_ultimate_tracker` として登録されている（OpenUT の `openut` と同じ仕組み）。SteamVR のログでは、`driver_vive_ultimate_tracker.dll` がそこから読み込まれ、トラッカー 3 台をデバイスとして足している。
+- SteamVR の設定（`steamvr.vrsettings`）に、`driver_vive_ultimate_tracker` の節はない。同じ設定に、「アドオンを管理」で切ったほかのドライバーが `"driver_<名前>" : { "enable" : false }` の形で残っている。
+- OpenVR 2.15.6 の `openvr_driver.h` に、「どの `driver_<名前>` の節でも見てよい」ドライバーの設定として `enable`（`k_pch_Driver_Enable_Bool`）がある（2026-11-30 に設計担当が読んだ。https://github.com/ValveSoftware/openvr の `headers/openvr_driver.h`）。
+- `openvrpaths.vrpath` の `config` は、SteamVR の設定のフォルダーの並びで、SteamVR は最初の 1 つを使う（`src/vrcore/vrpathregistry_public.cpp` の `GetConfigPath`。同じ日に読んだ）。`steamvr.vrsettings` は、そのフォルダーの中にある見込み（ふつうの置き場所。オーナーの PC での場所は未確認）。
+
+**切り方の候補と、選んだもの**:
+
+| 案 | 中身 | 良い点 | 悪い点 |
+|---|---|---|---|
+| **(a)（選ぶ）設定で切る** | `steamvr.vrsettings` に `"driver_vive_ultimate_tracker": { "enable": false }` を足す | 「アドオンを管理」で切ったときと同じ形。VIVE Hub の登録（`openvrpaths.vrpath`）に触らない。もとに戻すのは、この 1 項目だけ | 実物で効くかは未確認（次の実機確認で、オーナーが 1 度試す。PM のコメント）。SteamVR が動いているあいだは書き換えられない（下の 2） |
+| (b) 登録から外す | `vrpathreg removedriver` で、`external_drivers` から VIVE Hub のフォルダーを外す | 読み込まれないことは確か | VIVE Hub が、起動や更新のときに登録し直すかもしれない。戻すには、外したフォルダーの場所（利用者のフォルダー名を含みうる）を OpenUT が覚えておく必要がある |
+
+**(a) を選ぶ**（PM の考えと同じ）。オーナーの試しで (a) が効かなければ、(b) を `role:design` で出し直す。
+
+**OpenUT のコマンド**（`openut driver`。`walkthrough.md` の 1.8 の `register`・`unregister` と同じ所に置く。機器には何も送らない）:
+
+| コマンド | すること |
+|---|---|
+| `openut driver hub-off` | VIVE Hub の SteamVR ドライバーを切る（下の 1〜6） |
+| `openut driver hub-on` | 切る前の値に戻す（下の 4） |
+| `openut driver status` | 読むだけ。OpenUT のドライバーが登録されているか（`external_drivers` に、実行ファイルの隣の `openut` フォルダーがあるか）、VIVE Hub のドライバーが登録されているか（`external_drivers` に、名前の終わりが `vive_ultimate_tracker` のフォルダーがあるか）、`driver_vive_ultimate_tracker` の `enable` の値（ない、`true`、`false`）、SteamVR が動いているか、を出す。場所（フォルダーの名前）は出さない（利用者のフォルダー名を含みうるため） |
+
+1. **場所を見つける**: `%LOCALAPPDATA%\openvr\openvrpaths.vrpath`（JSON）の `config` の最初の場所の中の `steamvr.vrsettings`。`config` がない・空・JSON でない、ファイルがないときは、書き換えずに、見つからなかったことと、手で行う方法（下の 7）を出す。`panic` しない。
+2. **SteamVR が動いているあいだは書き換えない**: SteamVR のプロセス（`vrserver.exe`、`vrmonitor.exe`）が動いていたら、書き換えずに `SteamVR を終了してから、もう一度実行してください。` と出して終わる。SteamVR は、動いているあいだ設定をメモリーに持ち、終わるときに書き戻す見込みで、そのときに OpenUT の書き換えが消えうるため（未確認。SteamVR の作りの見込み）。プロセスの見つけ方は、VIVE Hub のサーバーを見つけるのと同じもの（`openut-dongle` の `ProcessList`。`src/process_windows.rs`）を使う。
+3. **書き換える前の値を残す**: 書き換える前に、(i) ファイルのまるごとの写しを `%LOCALAPPDATA%\OpenUT\steamvr-settings-backup\steamvr.vrsettings.<UTC の日時>` に置く（新しいものから 5 つだけ残す）。(ii) `driver_vive_ultimate_tracker` の節の、書き換える前の状態（節がない、`enable` がない、`enable` が `true`、`false`）を `%LOCALAPPDATA%\OpenUT\hub-driver.json` に書く。写しには、利用者の設定がそのまま入るので、`logs\` の下に置かない（ログのフォルダーを人に渡すときに混ざらないように）。
+4. **書き換え**: JSON として読み、`driver_vive_ultimate_tracker` の節の `enable` だけを `false` にする（節がなければ、その節を足す）。ほかの項目は変えない。書くときは、同じフォルダーの一時ファイルに書いてから置き換える。書いたら読み直して、`false` になっていることを確かめる。キーの並び（名前の順）と字下げ（3 つの空白）は、SteamVR の書き方に合わせる見込み（SteamVR は jsoncpp で書いている見込みで、未確認。並びが変わっても、SteamVR は読める見込み）。`hub-on` は、`hub-driver.json` に残した状態に戻す（節がなかったら節を消す、`enable` がなかったら `enable` を消す、`true` なら `true` に）。`hub-driver.json` がなければ、`enable` を `true` にする。どちらも、2 と 3 の決まりは同じ。
+5. **VIVE Hub の更新や起動で戻ったとき**: VIVE Hub が `steamvr.vrsettings` を書き換えるか（`enable` を戻すか）は、分かっていない（オーナーの試しで見る。PM のコメント）。そこで、`openut run` は、起動のときに、`driver_vive_ultimate_tracker` の `enable` が `false` でなく、VIVE Hub のドライバーが登録されていれば、コンソールとアプリのログに 1 度だけ `VIVE Hub の SteamVR ドライバーが有効です。SteamVR にトラッカーが二重に出ます。SteamVR を終了してから openut driver hub-off を実行してください。` と出す（読むだけ。書き換えない）。K3 の SteamVR のクライアント（`walkthrough.md` の 1.3.2）が、つながっているデバイスに、トラッキングのシステムの名前（`Prop_TrackingSystemName_String`）が `vive_ultimate_tracker` のもの（VIVE Hub のデバイスの見込み。未確認）を見つけたときも、同じ知らせを、ダッシュボードの OpenUT の画面にも出す（見た目は UI/UX デザイン担当に PM が頼む）。`openut run` が自分で書き換える形（SteamVR が動いていなければ、起動のときに `hub-off` を行う）にするかは、PM に問う（9.2 の 8）。
+6. **記録**: `hub-off`・`hub-on` は、アプリのログに、したこと（切った、戻した、書き換えなかった理由）と、書き換える前と後の `enable` の状態を 1 行書く。場所（フォルダーの名前）は書かない。
+7. **手で行う方法**（コマンドが使えないとき、K2-7 が main に入るまで）: SteamVR を終了し、`steamvr.vrsettings` をメモ帳で開き、いちばん外の `{` のすぐ内側に `"driver_vive_ultimate_tracker" : { "enable" : false },` を足して保存する。戻すときは、その行を消す。先にファイルの写しを取っておく。PM が `needs-human` の手順に書く。
+
+- **VIVE Hub のトラッキングは、SteamVR のドライバーがなくても始まる見込みが高い**（第 1 版のまま）: 6 日分のログで、トラッカーを始める求め（`CreateTracker`）は、VIVE Hub のメインウィンドウからが 57 回、SteamVR のパイプからが 4 回、サーバーが自分で戻したものが 12 回（1.2）。始めるのは、ほとんど VIVE Hub のメインウィンドウ。SteamVR がトラッカーを使わなくなったとき（`No client is using this tracker, destroy tracker`）も、止める命令は送っていない（1.3）。切ったあとも VIVE Hub のトラッキングが続くかは、オーナーの試しで見る（PM のコメント）。
 - **切っても、VIVE Hub のペアリングとセットアップは使える見込み**: どちらも VIVE Hub のメインウィンドウとセットアップの画面（ログの `TrackerSetup`）から行っていて、SteamVR のパイプは通らない（`walkthrough.md` の 2.0、2.2、2.3）。**使えなくなる見込みのもの**: VIVE Hub の VR の中のキャリブレーション（ログの `TrackerSetupLite`。VIVE スペースキャリブレーター）と、VIVE Hub が SteamVR に渡していたトラッカー。キャリブレーションは OpenUT（K3）で行う。
 - **SteamVR のドライバーは、サーバーを起こさない**（D-54。SteamVR を起動しても `ViveTrackerServer.exe` は立ち上がらなかった）。切ったままでも、入れたままでも、VIVE Hub を起動していなければ、VIVE Hub の側からトラッカーは出ない。
-- **戻し方**: 「アドオンを管理」で VIVE Hub のドライバーを入れ直し、SteamVR を起動し直す。ドライバーのファイルは消さないので、入れ直す手間は、切り替えのたびに 1 回（数クリック）。
-- 確かめること（K2 の手順。`walkthrough.md` の 5.3。オーナー）: VIVE Hub のドライバーを切ったまま、VIVE Hub で 3 台がトラッキングを始めるか（VIVE Hub の画面で「接続済み」）、SteamVR に OpenUT の 3 台だけが出るか、VIVE Hub のドライバーの名前が「アドオンを管理」の一覧で何と出るか。
-- **代わりの案**（切れなかった、または切ると VIVE Hub が困ったとき）: SteamVR の「トラッカーの管理」で、VIVE Hub の台の役割を「無効」にする（台ごと。SteamVR の設定に残る）。OpenUT の台（`OpenUT-…` の名前）は、そのまま使う。どちらも SteamVR の画面での利用者の操作で、OpenUT は書き換えない。
+- **VIVE Hub に戻す手順**: SteamVR を終了し、`openut driver hub-on` を実行して、SteamVR を起動する。コマンドが使えなければ、7 の手で戻すか、3 の写しを `steamvr.vrsettings` に戻す（写しは、書き換えたときのまるごとなので、そのあとに SteamVR の画面で変えた設定も戻る。先に `hub-on` を試す）。
+- 確かめること（K2 の手順。`walkthrough.md` の 5.3。オーナー）: `hub-off` のあと、SteamVR に VIVE Hub のデバイスが出ないか、VIVE Hub で 3 台がトラッキングを始めるか（VIVE Hub の画面で「接続済み」）、VIVE Hub を起動し直したあとも `enable` が `false` のままか、`hub-on` で元どおりに VIVE Hub のデバイスが出るか。
 
 ### 6.2 K4 のあと: VIVE Hub でペアリングとセットアップをして、OpenUT でトラッキングする
 
@@ -482,11 +523,11 @@ PM とオーナーが合意した、K3 から K6 までのあいだの使い方�
 
 | 段 | 毎日の手順 | 手間 |
 |---|---|---|
-| K2・K3 を確かめたあと（D-51） | (1) VIVE Hub を起動し、トラッキングを待つ（今までどおり）。(2) `openut run` を起動する（VIVE Hub と並べて、読むだけ）。SteamVR を起動する | 今より 1 手多い。VIVE Hub のドライバーは、最初に 1 回切るだけ（6.1） |
+| K2・K3 を確かめたあと（D-51） | (1) VIVE Hub を起動し、トラッキングを待つ（今までどおり）。(2) `openut run` を起動する（VIVE Hub と並べて、読むだけ）。SteamVR を起動する | 今より 1 手多い。VIVE Hub のドライバーは、最初に 1 回 `openut driver hub-off` で切るだけ（6.1。VIVE Hub の更新などで戻ったら、`openut run` が知らせる） |
 | K4 を確かめたあと（6.2） | (1) `openut run` を起動する。(2) トラッカーの電源を入れる。SteamVR を起動する。ペアリングかセットアップが要る日だけ: VIVE Hub を起動して済ませ、VIVE Hub を終える（トラッカーは止まる。1.7）→ トラッカーの電源を入れ直す → (1) | 今の VIVE Hub と同じ手数。VIVE Hub を自動で起動する設定にしている場合は、切るか、起動したら終える（6.2 の見つけたとき） |
 | K6 のあと | (1)、(2) だけ（VIVE Hub を起動しない） | 同じ |
 
-- 「VIVE Hub を終える → OpenUT を起動する」の 2 手は、K4 の段で守れる見込み。**毎回の入れ直しの手間は、VIVE Hub のドライバーの入り切りだけ**（K2・K3 の段で、VIVE Hub のキャリブレーションに戻りたいときだけ）。ペアリングを前に出す理由（D-49）にはならない見込み。
+- 「VIVE Hub を終える → OpenUT を起動する」の 2 手は、K4 の段で守れる見込み。**毎回の入れ直しの手間は、VIVE Hub のドライバーの入り切りだけ**（K2・K3 の段で、VIVE Hub のキャリブレーションに戻りたいときだけ。SteamVR を終えてから `hub-on`、戻るときに `hub-off`）。ペアリングを前に出す理由（D-49）にはならない見込み。
 - VIVE Hub を終えるとトラッカーの電源が切れるので、ペアリングやセットアップをした日は、入れ直しが 1 回増える。
 
 ## 7. 実機で確かめる順序と手順
@@ -564,7 +605,7 @@ VIVE Hub がトラッキングを始めるところを、OpenUT が横で読ん�
 | 送る間隔（`k4.send_gap_ms`） | 10 ms | VIVE Hub は 3 つの命令を 6〜13 ms のうちに送る（1.2、S3）。7.2 で送れなかった命令があれば広げる |
 | ホストを決める区間（`k4.host_pick_ms`） | 1,000 ms | 7.1 の記録で、いつもの順で電源を入れたときの、各台の名乗りの終わりの時刻の差を見る。前にホストだった台が、ほかの台より遅れて名乗りを終えた差の最大より長くする（遅れなければ短くしてよい）。長くすると、トラッキングの始まりがその分遅れる（2.3） |
 | カメラのフレームの速さ（`tracker.camera_fps`） | 50 | オーナーの VIVE Hub の設定（ログ）。設定の画面で選ぶ（W-13。#76） |
-| VIVE Hub のサーバーを確かめる間隔（`k4.hub_check_ms`。`--try K4` で送るあいだだけ。4 章） | 250 ms | **短くする理由**（D-64 の求め）: ログ監視の 10 秒（`watch.process_check_s`）と、読むだけの `record`・`openut run` の 2 秒は、読むだけの道具の値。送る版では、サーバーが現れてから気づくまでが、2 つのプログラムが同じドングルに送りうる時間になる（U-17）。6 日分のサーバーのログには、起動（`Tracker Server Starts.`）が 11 回ある。そのうち、ドングルを起こす `Wake up dongle.` の行が続いた 10 回（対応する行がそろったもの）で、サーバーの最初の行から `Wake up dongle.` まで 0.341〜1.449 秒（設計担当が 2026-11-29 に数え、PR #119 のレビュー〔5 回目〕の数と合った。残りの 1 回〔11/28 11:41〕は、ドングルがつながっておらず〔`dongle connected: 0`〕、約 4 秒でファイルが終わっていて、`Wake up dongle.` の行がない。プロセスができてから最初の行までの時間は分からないが、その分は余裕が増える）。250 ms ごとなら、1 回の確かめの時間を足しても、この 10 回のどれでも、`Wake up dongle.` より前に気づく見込み（測れたのは、この 10 回の範囲だけ）。ただし、その前の、VIVE Hub がドングルを見つけて版を読む段（同じ 10 回で、ドライバーの `Tracker dongle is detected.` が 0.02〜1.08 秒、`GetDongleVersion` が 0.19〜1.24 秒）とは重なりうる。どの間隔でも、確かめで、この重なりをなくすことはできない。**手間**: 1 回の確かめは 4.0〜5.2 ms（PR #97 の Windows の CI。ファイルの一覧を 2 回取る分を含む）なので、250 ms ごとで、メインスレッドの時間の 2% ほど。**決め方**: K4-5 の PR で、1 回の確かめの時間を Windows の CI で測って書く（10 ms を超えたら、別のスレッドで確かめる形を設計に戻す）。7.1 の日の VIVE Hub のログで、`Tracker Server Starts.` から `Wake up dongle.` までの時間を見て、その最小より短いままかを確かめる |
+| VIVE Hub のサーバーを確かめる間隔（`k4.hub_check_ms`。`--try K4` で送るあいだだけ。4 章） | 250 ms | **短くする理由**（D-64 の求め）: ログ監視の 10 秒（`watch.process_check_s`）と、読むだけの `record`・`openut run` の 2 秒は、読むだけの道具の値。送る版では、サーバーが現れてから気づくまでが、2 つのプログラムが同じドングルに送りうる時間になる（U-17）。6 日分のサーバーのログには、起動（`Tracker Server Starts.`）が 11 回ある。そのうち、ドングルを起こす `Wake up dongle.` の行が続いた 10 回（対応する行がそろったもの）で、サーバーの最初の行から `Wake up dongle.` まで 0.341〜1.449 秒（設計担当が 2026-11-29 に数え、PR #119 のレビュー〔5 回目〕の数と合った。残りの 1 回〔11/28 11:41〕は、ドングルがつながっておらず〔`dongle connected: 0`〕、約 4 秒でファイルが終わっていて、`Wake up dongle.` の行がない。プロセスができてから最初の行までの時間は分からないが、その分は余裕が増える）。250 ms ごとなら、1 回の確かめの時間を足しても、この 10 回のどれでも、`Wake up dongle.` より前に気づく見込み（測れたのは、この 10 回の範囲だけ）。ただし、その前の、VIVE Hub がドングルを見つけて版を読む段（同じ 10 回で、ドライバーの `Tracker dongle is detected.` が 0.02〜1.08 秒、`GetDongleVersion` が 0.19〜1.24 秒）とは重なりうる。どの間隔でも、確かめで、この重なりをなくすことはできない。**手間と、確かめるスレッド**: 確かめは、メインスレッドでなく、確かめのスレッドで行う（D-75。4 章。メインスレッドの出力待ちで確かめが遅れないように）。1 回の確かめは、PR #97 の Windows の CI で 4.0〜5.2 ms（ファイルの一覧を 2 回取る分を含む）、PR #156 の Windows の CI で、VIVE Hub のプロセスの一覧を 10 回調べて 1.398〜7.792 ms だった。確かめのスレッドは、そのあいだ待つだけで、メインスレッドの時間は使わない。**決め方**: K4-5 の PR（#156）で測った時間のまま（周期は 250 ms のまま。D-64、D-75）。7.1 の日の VIVE Hub のログで、`Tracker Server Starts.` から `Wake up dongle.` までの時間を見て、その最小より短いままかを確かめる |
 | Wi-Fi の国（`k4.wifi_country`） | `FR` | オーナーの VIVE Hub が選んでいる値（`walkthrough.md` の 2.1）。7.1 の記録の日の VIVE Hub のログで、その日の値を確かめる。なぜその国かは、9 章のオーナーの 2 |
 
 ## 9. 未確認・判断を仰ぎたい点
@@ -591,6 +632,8 @@ VIVE Hub がトラッキングを始めるところを、OpenUT が横で読ん�
 5. **影の調停**（7.1）: `openut run` が VIVE Hub と並べて読むあいだ、調停役を送らずに動かし、送るはずだった命令をログに書く。毎日のログで、PM が VIVE Hub の動きとくらべられる。実装の項目 K4-5 に入れた。
 6. **生の記録の機密の値**（0 章の表）: `record --with-hub` と `openut run --record` の生の記録に、Wi-Fi の名前とパスワード、識別子、シリアル番号が入ることは、D-31（M2 の記録の扱い。オーナーの PC の中だけに置き、共有は `export --anonymize` だけ）の範囲と読んだ。保存の前に伏せる形にしたければ、決めてほしい（その場合は、記録の行を書く前に、`m2-dongle-reader.md` の 6.3 の一覧の文字列の値を、同じ長さの置き換えにする。解読を誤ると伏せ損なうので、共有は今までどおり `export --anonymize` だけにする）。
 7. ~~送信の開始と、変更が確定する時~~: PM が D-64 で決めた（#131。設計担当の案 1）。送信の開始は送信ゲートの確かめを通った時、変更の確定は書き換えが送信ゲートに入った時。書き換えの時点で `started` に残っていた 1 つ（多くて 1 つ）は出うるので、`publish` が返し、ログに書く（`publish` が返すのは書き換えの時点の値で、送り口のスレッドがその前に `started` を消していれば `None`、行は 0 行。PR #119 のレビュー〔5 回目〕と PM の 11/29 18:18 のコメント）。メインスレッドは HID の戻りを待たない。4.1 と、実装計画の K4-4・K4-5 を、この形にそろえた。VIVE Hub のサーバーを確かめる間隔は、8 章の `k4.hub_check_ms`（仮 250 ms）。
+
+8. **VIVE Hub の SteamVR ドライバーを、`openut run` が自分で切るか**（#160。6.1 の 5）: いまの案は、利用者が 1 回 `openut driver hub-off` を実行し、`openut run` は、戻っていたら知らせるだけ（書き換えない）。D-68 の 3（自動でできる所は自動に）に寄せるなら、`openut run` の起動のとき、SteamVR が動いていなければ、`hub-off` と同じことを自動で行う形もできる（SteamVR の設定を、利用者が頼まずに書き換えることになる）。どちらにするかを決めてほしい。オーナーの試し（6.1 の (a) が効くか）の結果を見てからでよい。
 
 ### 9.3 オーナーに
 
