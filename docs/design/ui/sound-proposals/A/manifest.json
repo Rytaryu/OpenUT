@@ -1,0 +1,87 @@
+{
+ "set": "A",
+ "sounds": {
+  "setup-mark-1": {
+   "tier": "small",
+   "seconds": 0.278
+  },
+  "setup-mark-2": {
+   "tier": "small",
+   "seconds": 0.271
+  },
+  "setup-mark-3": {
+   "tier": "small",
+   "seconds": 0.272
+  },
+  "setup-mark-4": {
+   "tier": "small",
+   "seconds": 0.257
+  },
+  "setup-mark-5": {
+   "tier": "small",
+   "seconds": 0.348
+  },
+  "setup-mark-6": {
+   "tier": "small",
+   "seconds": 0.307
+  },
+  "setup-mark-7": {
+   "tier": "small",
+   "seconds": 0.391
+  },
+  "setup-area-done": {
+   "tier": "large",
+   "seconds": 1.003
+  },
+  "setup-area-start": {
+   "tier": "mid",
+   "seconds": 0.621
+  },
+  "done": {
+   "tier": "large",
+   "seconds": 1.341
+  },
+  "stop": {
+   "tier": "large",
+   "seconds": 0.474
+  },
+  "attention": {
+   "tier": "mid",
+   "seconds": 0.439
+  },
+  "connect": {
+   "tier": "small",
+   "seconds": 0.496
+  },
+  "disconnect": {
+   "tier": "small",
+   "seconds": 0.531
+  }
+ },
+ "sources": [
+  "Idiophones/Plucked Idiophones/Kalimba, Kenya/Mbira6_Normal_MainSpirit_B4_k15_vl3_rr2.wav",
+  "Idiophones/Plucked Idiophones/Kalimba, Kenya/Mbira6_Normal_MainSpirit_C#4_k2_vl3_rr2.wav",
+  "Idiophones/Plucked Idiophones/Kalimba, Kenya/Mbira6_Normal_MainSpirit_F#3_k10_vl3_rr2.wav",
+  "Idiophones/Plucked Idiophones/Kalimba, Kenya/Mbira6_Normal_MainSpirit_F#4_k14_vl3_rr2.wav",
+  "Idiophones/Struck Idiophones/Bell Tree/Individual/BellTree_Hit_A#5_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Cabasa/Cabasa1_Hit_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Cabasa/Cabasa1_Hit_rr2_Mid.wav",
+  "Idiophones/Struck Idiophones/Claves/Claves1_Hit_v1_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Claves/Claves1_Hit_v2_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Claves/Claves1_Hit_v3_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Claves/Claves2_Hit_v1_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Claves/Claves2_Hit_v2_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Claves/Claves2_Hit_v3_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Guiro/Guiro_Hit_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Mark Trees/Legacy/windchimes_fastAsc1.wav",
+  "Idiophones/Struck Idiophones/Ratchet/Ratchet2_Crank_v1_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Slapstick/slapstick_quiet_rr1.wav",
+  "Idiophones/Struck Idiophones/Slapstick/slapstick_quiet_rr2.wav",
+  "Idiophones/Struck Idiophones/Woodblock/wood_click_mp.wav",
+  "Idiophones/Struck Idiophones/Woodblock/wood_click_pp_rr1.wav",
+  "Idiophones/Struck Idiophones/Woodblock/wood_click_pp_rr2.wav",
+  "Idiophones/Struck Idiophones/Woodblock/wood_click_pp_rr3.wav",
+  "Membranophones/Struck Membranophones/Frame Drum/HDrumS_HitMuted_v2_rr1_Sum.wav",
+  "Membranophones/Struck Membranophones/Frame Drum/HDrumS_HitMuted_v2_rr2_Sum.wav"
+ ]
+}

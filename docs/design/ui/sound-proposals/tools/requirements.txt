@@ -1,0 +1,9 @@
+# Versions that rebuild the bundled B and C WAVs byte for byte (README section 6.1).
+# numpy 2.5.5 needs Python 3.12 or later.
+numpy==2.5.5
+scipy==1.18.1
+soundfile==0.14.0
+soxr==1.2.0
+pyloudnorm==0.2.0
+pedalboard==0.9.26
+matplotlib==3.11.2
