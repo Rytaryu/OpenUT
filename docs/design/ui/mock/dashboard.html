@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUT ダッシュボードのキャリブレーション</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="glyph.js"></script>
+<script src="wrap.js"></script>
+<script src="icons.js"></script>
+<script src="calib.js"></script>
+<style>
+  /* Values: docs/design/ui/calib.md. The calibration page on the SteamVR dashboard, laid out in texture pixels
+     (1280 x 720). zoom 0.5 = one texture pixel per device pixel in a deviceScaleFactor 2 screenshot.
+     ?s=<scene> one state (the keys of `scenes` below); no ?s shows them all.
+     ?s=flow     the storyboard (calib.md 4.1): ten frames of a run, each with what set it off.
+     ?s=play&t=  the frame of the scripted run at t seconds, with the hand's timeline under it (calib.md 4.2; the GIF).
+                 &beat=200 rocks on the beat of 200 ms (calib.md 2.3) instead of 100 ms.
+     ?s=view     the page as seen inside the headset (calib.md 1.5), framed like vr.html's vr-view.
+     ?s=size     the page of the 3rd version (1.15 m) and of this one (2.5 m) side by side, inside the headset at the
+                 same distance (calib.md 1.5). */
+  body { padding: 24px; background: #5E6672; }
+  #shot { display: inline-grid; grid-template-columns: repeat(2, auto); gap: 16px; padding: 16px; background: #3A4048; }
+  .dash { zoom: 0.5; width: 1280px; height: 720px; position: relative; background: var(--bg); padding: 56px 64px;
+          font-family: var(--font); overflow: hidden; }
+  .top { display: grid; grid-template-columns: 44px 1fr; column-gap: 20px; }
+  .top .mk { margin-top: 6px; }
+  .h { margin: 0; font-size: 44px; line-height: 56px; font-weight: 700; color: var(--ink); }
+  .a { margin: 12px 0 0; font-size: 30px; line-height: 42px; color: var(--ink-2); }
+
+  /* The devices row (calib.md 1.6): both controllers, then every paired tracker, left-aligned, 36 between the
+     groups. A chip holds a pictogram and the state mark under it, no words (D-69 1). */
+  .strip { position: absolute; left: 64px; top: 190px; display: flex; gap: 12px; }
+  .chip { position: relative; width: 96px; height: 100px; border-radius: 12px; background: var(--panel); }
+  .chip.t1 { margin-left: 24px; }
+  .chip > svg { position: absolute; left: 0; top: 0; }
+  .chip > .g { position: absolute; left: 36px; top: 70px; display: block; }
+  /* The framed chips (calib.md 1.6): the pair in use while collecting and saving, the trackers the line is about
+     after the save. panel_2 with a 3 px wait outline inside; the other chips are dimmed. */
+  .chip.pair { background: var(--panel-2); box-shadow: inset 0 0 0 3px var(--wait); }
+
+  /* The middle panel (calib.md 1.2). Everything in it sits at fixed places, so a changing number never moves the
+     eight or the bar. */
+  .mid { position: absolute; left: 64px; top: 314px; width: 1152px; height: 214px; border-radius: 16px; background: var(--panel); }
+  .mid > svg.e8 { position: absolute; top: 23px; left: 108px; }
+  .prog { position: absolute; left: 604px; top: 57px; width: 440px; }
+  .prog .row { display: flex; align-items: baseline; justify-content: space-between; height: 68px; }
+  .prog .pct { font-size: 56px; line-height: 68px; font-weight: 700; color: var(--ink); }
+  .prog .left { font-size: 30px; line-height: 42px; color: var(--ink-2); }
+  .bar { margin-top: 16px; height: 16px; border-radius: 8px; background: var(--line); overflow: hidden; }
+  .bar i { display: block; height: 100%; border-radius: 8px; background: var(--wait); }
+  /* No progress known yet (calib.md 3.2): only the seconds, at their place on the right. */
+  .prog .row .left:only-child { margin-left: auto; }
+  /* The steps before the start (calib.md 1.7): three columns of 384, a pictogram in a 96 high box and its words
+     under it; a chevron on each column boundary. */
+  .steps { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(3, 384px); }
+  .step { position: relative; display: grid; justify-items: center; align-content: start; padding-top: 26px; }
+  .step > * { position: relative; }
+  /* On a failed page, the step the line is about (calib.md 1.9): the frame of the devices row (panel_2, a 3 px wait
+     outline inside), 12 in from the column's sides (clear of the chevrons) and 10 from the panel's top and bottom.
+     The other steps are not dimmed: the retry goes through all three. */
+  .step.on::before { content: ""; position: absolute; left: 12px; right: 12px; top: 10px; bottom: 10px; border-radius: 12px;
+                     background: var(--panel-2); box-shadow: inset 0 0 0 3px var(--wait); }
+  .step .pic { height: 96px; display: grid; place-items: center; }
+  .step p { margin: 18px 0 0; font-size: 28px; line-height: 40px; color: var(--ink); white-space: nowrap; }
+  .steps .chev { position: absolute; top: 60px; }
+
+  .btn { position: absolute; left: 64px; bottom: 56px; height: 80px; padding: 0 40px; border-radius: 12px; display: flex;
+         align-items: center; font-size: 32px; font-weight: 700; color: var(--ink); box-shadow: inset 0 0 0 2px var(--idle); white-space: nowrap; }
+  .btn.fill { background: var(--ink); color: var(--on-ink); box-shadow: none; }
+  /* Laser on a button: the outlined button gets panel_2 and an ink outline; the filled one keeps its ink fill and
+     gets a 4 px ring outside. (:not(.fill) keeps the outlined rule off the filled button.) */
+  .btn.hover:not(.fill) { box-shadow: inset 0 0 0 2px var(--ink); background: var(--panel-2); }
+  .btn.fill.hover { box-shadow: 0 0 0 4px rgba(236, 239, 244, 0.35); }
+  .cap { font-size: 12px; color: #E6E9EE; margin: 0 0 6px 2px; }
+  .thumb { width: 64px; height: 64px; border-radius: 8px; background: #2A2F38; display: grid; place-items: center; }
+
+  /* Storyboard (?s=flow) and the GIF frame (?s=play): a light sheet, so the captions read as notes about the page and
+     not as part of it. */
+  #shot.sheet { background: #E8EBEF; padding: 28px 32px 32px; gap: 28px 32px; color: #1B2230; }
+  .cell { display: grid; gap: 10px; width: 640px; align-content: start; }
+  .cell .note { display: grid; grid-template-columns: 30px 1fr; column-gap: 10px; align-items: start; }
+  .cell .no { width: 30px; height: 30px; border-radius: 15px; background: #1B2230; color: #F4F6F9; font: 700 15px/30px var(--font);
+              text-align: center; }
+  .cell .no.fail { background: #B23A2E; }
+  .cell .why { margin: 0; font: 700 15px/22px var(--font); }
+  .cell .then { margin: 2px 0 0; font: 400 14px/21px var(--font); color: #444E5E; }
+  .cell .dash { box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08); }
+  /* The hand's timeline under the GIF frame (calib.md 4.2). Labels sit on three rows by turns, so short phases do not
+     overlap. */
+  .lane { position: relative; width: 640px; height: 108px; }
+  .lane .lbl { position: absolute; font: 400 12px/16px var(--font); color: #444E5E; white-space: nowrap; transform: translateX(-50%); }
+  .lane .lbl.r0 { top: 0; }
+  .lane .lbl.r1 { top: 16px; }
+  .lane .lbl.r2 { top: 32px; }
+  .lane .lbl.on { color: #1B2230; font-weight: 700; }
+  .lane .seg { position: absolute; top: 54px; height: 14px; }
+  .lane .seg.idle, .lane .seg.done, .lane .seg.all { background: #C9CFD8; }
+  .lane .seg.wave, .lane .seg.hold, .lane .seg.raise { background: #A7B0BE; }
+  .lane .seg.count { background: #2F7FD8; }
+  .lane .seg.lift, .lane .seg.small { background: repeating-linear-gradient(135deg, #A7B0BE 0 4px, #DCE1E8 4px 8px); }
+  .lane .seg.save { background: #2F7FD8; opacity: .55; }
+  .lane .head { position: absolute; top: 48px; width: 2px; height: 26px; background: #1B2230; transform: translateX(-1px); }
+  .lane .key { position: absolute; left: 0; right: 0; top: 84px; display: flex; gap: 20px; font: 400 12px/16px var(--font); color: #444E5E; }
+  .lane .key i { display: inline-block; width: 22px; height: 10px; margin-right: 6px; vertical-align: -1px; }
+
+  /* Inside the headset (calib.md 1.5). The frame is 100 degrees across, as vr.html's vr-view: focal length
+     600 / tan 50° = 503.5 px. Assumed placement (SteamVR decides it): the page 2.5 m away, its centre 5° below the
+     line of sight, so a 2.5 m page is 503.5 px wide (zoom 503.5 / 1280), a 1.15 m one 231.6 px, and the centre sits
+     44 px below the middle of the frame. The zoom is set on the page by hmdFrame(). */
+  #shot.in-hmd { padding: 16px; background: #E3E7EC; }
+  .hmd { position: relative; width: 1200px; height: 675px; overflow: hidden; border-radius: 6px;
+         background: linear-gradient(to bottom, #3B3F47 0%, #565A60 52%, #2C2A28 52%, #46403A 100%); }
+  .hmd::before { content: ""; position: absolute; inset: 52% 0 0; background:
+      repeating-linear-gradient(90deg, rgba(255,255,255,.05) 0 2px, transparent 2px 120px); }
+  .hmd::after { content: ""; position: absolute; left: 150px; top: 96px; width: 300px; height: 210px;
+      background: #D9C99A; opacity: .5; border-radius: 4px; box-shadow: 600px 40px 0 -30px #8FA4B8; }
+  .hmd .board { position: absolute; left: 50%; top: calc(50% + 44px); transform: translate(-50%, -50%); z-index: 1;
+                display: grid; justify-items: center; gap: 13px; }
+  .hmd .board .dash { box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5); }
+  /* ?s=size: two frames at half size, each with the width it shows. */
+  #shot.sizes { grid-template-columns: repeat(2, auto); gap: 10px 16px; }
+  #shot.sizes .hmd { zoom: 0.5; }
+  #shot.sizes .cap { font: 700 15px/22px var(--font); color: #1B2230; margin: 0; }
+  /* The dashboard's row of overlays under the page (a generic row; SteamVR draws it). OpenUT's tab is the
+     thumbnail of 1.4, selected. */
+  .hmd .dock { display: flex; gap: 8px; padding: 6px; border-radius: 12px; background: rgba(16, 19, 26, 0.8); }
+  .hmd .dock i { width: 30px; height: 30px; border-radius: 8px; background: rgba(236, 239, 244, 0.1); display: grid; place-items: center; }
+  .hmd .dock i.on { background: rgba(236, 239, 244, 0.24); box-shadow: inset 0 0 0 1.5px rgba(236, 239, 244, 0.75); }
+  .hmd > svg.laser { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+</style>
+</head>
+<body>
+<div id="shot" data-shot></div>
+<script>
+(() => {
+  const I = window.OpenUTIcons, K = window.OpenUTCalib, C = K.words, M = window.OpenUTWrap;
+  const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
+  const esc = (s) => s.replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
+  const wrapH = (s, font, w) => M.wrap(s, font, w).map(esc).join("<br>");
+  const TW = 1280 - 64 - 64 - 44 - 20;
+
+  // The eight (calib.md 1.3): 400 x 168, line 6. guide: the shape to follow, drawn in ink_2 with the dot standing
+  // still (the steps, and the interim drawing of calib.md 3.2, which cannot tell whether the motion counts).
+  // counting: the dot and its trail in wait. paused: a ring, no trail. The dot's place comes from the counted time
+  // (countedMs), not from the progress.
+  const EW = 400, EH = 168, LINE = 6, TRAIL = 0.12, GUIDE_AT = 0.16;
+  function eight(kind, countedMs) {
+    let svg;
+    if (kind === "guide") svg = K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL });
+    else {
+      const f = K.dotAt(countedMs);
+      svg = kind === "counting"
+        ? K.eight(EW, EH, LINE, { track: "var(--idle)", mark: "var(--wait)", f, trail: Math.min(TRAIL, f || TRAIL) })
+        : K.eight(EW, EH, LINE, { track: "var(--idle)", f, hollow: true, ring: "var(--ink-2)", hole: "var(--panel)" });
+    }
+    return svg.replace("<svg ", '<svg class="e8" ');
+  }
+
+  // The steps before the start (calib.md 1.7). start: "press" (the tracker's button starts the run) or "laser" (only
+  // the page's button does). The small eight: 220 x 92, line 4.5, the guide's dot. on: the index of the step a
+  // failure's line is about (calib.md 1.9), framed; none frames no step.
+  function steps(start, on) {
+    const cells = [
+      [K.holdPict(1.6), C.steps.hold],
+      [start === "press" ? K.pressPict(1.6) : K.laserPict(1.6), start === "press" ? C.steps.press : C.steps.laser],
+      [K.eight(220, 92, 4.5, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL }), C.steps.eight],
+    ];
+    const chev = (x) => `<svg class="chev" style="left:${x - 9}px" width="18" height="32" viewBox="0 0 18 32" aria-hidden="true">` +
+      `<path d="M4 4L14 16L4 28" fill="none" stroke="var(--idle)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    return `<div class="steps">${cells.map(([pic, w], i) =>
+      `<div class="step${i === on ? " on" : ""}"><div class="pic">${pic}</div><p>${esc(w)}</p></div>`).join("")}` +
+      chev(384) + chev(768) + `</div>`;
+  }
+
+  // One chip of the devices row (calib.md 1.6), 96 x 100. d: { kind: L | R | T, id, state: ok | wait | fault | none,
+  // move: 0 | 1 }. role: "pair" (framed), "dim" (some chips are framed and this is not), or "". The pictogram is the
+  // 60 x 48 grid at 1.25 (75 x 60), its centre at (48, 36); a moving device rocks it (calib.js rockAngle; beat: the
+  // dashboard's beat { k, ms } at the redraw, none for a still picture). The state mark, 24, sits under it at (36, 70).
+  const PK = 1.25, PCX = 48, PCY = 36;
+  function chip(d, role, first, beat) {
+    const look = d.state === "none" ? "off" : role === "dim" ? "grey" : "on";
+    const shape = d.kind === "T" ? K.trackerShape(look, 0, 0) : K.controllerShape(d.kind, look, 0, 0);
+    const a = d.move ? K.rockAngle(beat ? beat.k : null, beat && beat.ms) : 0;
+    const placed = `<g transform="translate(${PCX} ${PCY})${a ? ` rotate(${a})` : ""} scale(${PK}) translate(-30 -24)">${shape}</g>`;
+    const markKind = d.state === "none" ? "none" : d.state;
+    const markColor = d.state === "none" ? "var(--idle)" : `var(--${d.state})`;
+    return `<div class="chip ${d.kind === "T" ? "t" : "c"}${first ? " t1" : ""}${role ? " " + role : ""}">` +
+      `<svg width="96" height="100" viewBox="0 0 96 100" aria-hidden="true">${placed}</svg>` +
+      `${I.state(markKind, 24, markColor)}</div>`;
+  }
+  // framed: which devices get the frame (a function of the device), or null when none does; then no chip is dimmed.
+  // devices not known yet (calib.md 3.2): the row's place is kept empty.
+  function strip(devices, framed, beat) {
+    if (!Array.isArray(devices)) return `<div class="strip"></div>`;
+    let firstT = true;
+    return `<div class="strip">${devices.map((d) => {
+      const role = framed ? (framed(d) ? "pair" : "dim") : "";
+      const first = d.kind === "T" && firstT;
+      if (d.kind === "T") firstT = false;
+      return chip(d, role, first, beat);
+    }).join("")}</div>`;
+  }
+  // The pair in use (calib.md 3.1 pair: the controller's hand and the tracker) as a test on a device.
+  const inPair = (pair) => (pair ? (d) => (d.kind === "T" ? d.id === pair.t : d.kind === pair.c) : null);
+
+  // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..99), left
+  // (whole seconds), counting, countedMs, hint and pair; the save after the fit is its own status (Saving). Every
+  // status carries the devices row and, before the start, how the run starts (start: ByButton or LaserOnly).
+  // Values not known yet are drawn as calib.md 3.2 says: no progress draws the eight as the guide with no % and no bar
+  // (only the seconds), no start is LaserOnly (the tracker's button is offered only once it is known to be readable),
+  // no devices keeps the row's place empty, no pair draws no frame.
+  // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
+  function content(v) {
+    const S = v.status, start = v.start === "ByButton" ? "press" : "laser", startBtn = [C.start, start === "laser"];
+    if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold[start], mid: "steps", start, btn: startBtn };
+    if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold[start], mid: "steps", start, btn: startBtn };
+    if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
+    if (S === "Completed") {
+      // Ready only when every connected tracker is tracking (calib.md 1.8, K.afterSave). The line names no tracker:
+      // it points at the framed chips (the waiting trackers, or else the faulty ones).
+      const D = C.completed, r = K.afterSave(v.devices), again = [C.again, false];
+      if (r.kind === "ready") return { mark: "ok", h: D.ready, a: D.readyAction, btn: again };
+      if (r.kind === "unknown") return { mark: "wait", h: D.headline, a: D.readyAction, btn: again };
+      return { mark: "wait", h: D.headline, a: r.kind === "wait" ? D.waitAction : D.faultAction,
+        framed: (d) => r.framed.includes(d), btn: again };
+    }
+    if (S === "Collecting") {
+      const known = Number.isFinite(v.progress);
+      return { mark: "wait", h: C.collecting.headline, a: K.hintLine(v.hint),
+        mid: !known ? "guide" : v.counting ? "counting" : "paused", prog: { ...v, progress: known ? v.progress : null },
+        framed: inPair(v.pair), btn: [C.stop, false] };
+    }
+    // Saving: 100%, no eight, no seconds and no button (the save cannot be stopped).
+    if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null },
+      framed: inPair(v.pair), btn: null };
+    if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
+    // A failure says what to do next (calib.md 1.1) and frames the step that line is about (1.9). A reason not in the
+    // table (TimedOut, MoreRotation, an unknown name, none) gets the line of a plain retry and frames no step (D-76).
+    const retry = v.reason !== "SpaceUnavailable";
+    return { mark: "fault", h: C.failed, a: K.reasonLine(v.reason), mid: retry ? "steps" : null, start, on: K.reasonStep(v.reason),
+      btn: [C.start, start === "laser"] };
+  }
+
+  // beat: the dashboard's beat { k, ms } at the redraw (it sets the pose of moving devices, calib.md 2.3); none for a
+  // still picture.
+  function dash(v, beat) {
+    const c = content(v);
+    let mid = "";
+    if (c.mid === "steps") mid = `<div class="mid">${steps(c.start, c.on)}</div>`;
+    else if (c.mid || c.prog) {
+      const e = c.mid ? eight(c.mid, c.prog && c.prog.countedMs) : "";
+      const known = c.prog && c.prog.progress != null;
+      const p = c.prog ? `<div class="prog"><div class="row">${known ? `<span class="pct">${C.pct(c.prog.progress)}</span>` : ""}` +
+        (c.prog.left == null ? "" : `<span class="left">${C.left(c.prog.left)}</span>`) + `</div>` +
+        (known ? `<div class="bar"><i style="width:${c.prog.progress}%"></i></div>` : "") + `</div>` : "";
+      mid = `<div class="mid">${e}${p}</div>`;
+    }
+    return `<div class="dash"><div class="top"><span class="mk">${I.state(c.mark, 44, `var(--${c.mark})`)}</span><div>` +
+      `<p class="h">${wrapH(c.h, `700 44px ${fam}`, TW)}</p><p class="a">${wrapH(c.a, `400 30px ${fam}`, TW)}</p></div></div>` +
+      strip(v.devices, c.framed, beat) + mid +
+      (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") + `</div>`;
+  }
+
+  // Devices for the still scenes: both controllers and three trackers, all tracking, none moving; withDev() changes
+  // some (keyed by L, R or the tracker's id).
+  const base = K.DEVICES.map((d) => ({ ...d, state: "ok", move: 0 }));
+  const withDev = (ch) => base.map((d) => ({ ...d, ...(ch[d.kind === "T" ? d.id : d.kind] || {}) }));
+  const five = [
+    { kind: "L", state: "ok", move: 0 }, { kind: "R", state: "ok", move: 1 },
+    { kind: "T", id: 1, state: "ok", move: 0 }, { kind: "T", id: 2, state: "ok", move: 0 },
+    { kind: "T", id: 3, state: "wait", move: 0 }, { kind: "T", id: 4, state: "ok", move: 1 },
+    { kind: "T", id: 5, state: "none", move: 0 },
+  ];
+  const pair = { c: "R", t: 2 };
+  const scenes = {
+    needed: { status: "Needed", start: "ByButton", hover: true, devices: base },
+    // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4). Left controller off.
+    laser: { status: "Needed", start: "LaserOnly", devices: withDev({ L: { state: "none" } }) },
+    // Five trackers: the third not tracking, the fifth not connected, the right controller and the fourth tracker moving.
+    five: { status: "Needed", start: "ByButton", devices: five },
+    // Before start and devices are known (calib.md 3.2): LaserOnly, and the row's place left empty.
+    bare: { status: "Needed" },
+    // Just after the start: the pair is raised (both pictograms rock), but that is not the eight, so 0% (D-71).
+    start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null,
+             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    count: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair,
+             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    // The eight is too small to count: the dot is a ring, and after 1.5 s the line asks for a bigger one.
+    small: { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "Small", pair,
+             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    // Only the controller moves: the tracker's pictogram stands still (calib.md 1.6).
+    apart: { status: "Collecting", progress: 62, left: 9, counting: false, countedMs: 6700, hint: "Apart", pair,
+             devices: withDev({ R: { move: 1 } }) },
+    // 99% until the fit succeeds; the motion still counts, so the dot keeps going (calib.md 3.1).
+    full: { status: "Collecting", progress: 99, left: 7, counting: true, countedMs: 10700, hint: null, pair,
+            devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    // Before progress, counting and countedMs are known (calib.md 3.2): the eight as the guide, no % and no bar, no pair.
+    interim: { status: "Collecting", left: 14, hint: null, devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    saving: { status: "Saving", pair, devices: base },
+    done: { status: "Completed", devices: withDev({ 3: { state: "wait" } }) },
+    ready: { status: "Completed", devices: base },
+    // A faulty tracker is not ready: its chip keeps the fault mark, and the line sends the user to the main window.
+    donefault: { status: "Completed", devices: withDev({ 3: { state: "fault" } }) },
+    // The devices are not known: only that the calibration is done (calib.md 1.8, 3.2).
+    donebare: { status: "Completed" },
+    calibrated: { status: "Calibrated", devices: base },
+    recal: { status: "NeedsRecalibration", start: "ByButton", devices: base },
+    // The deadline came while the eight stayed too small: the line says so, and the step of the eight is framed.
+    failsmall: { status: "Failed", reason: "Small", start: "ByButton", devices: base },
+    // The grip slipped: the step of holding both is framed.
+    grip: { status: "Failed", reason: "GripSlipped", start: "ByButton", devices: base },
+    // A reason the table does not know (here the TimedOut of the flow as it is now): a plain retry, no step framed (D-76).
+    failother: { status: "Failed", reason: "TimedOut", start: "ByButton", devices: base },
+    save: { status: "Failed", reason: "SaveFailed", has: true, devices: base },
+  };
+
+  // The storyboard (calib.md 4.1): [view, what set it off, what changed]. Frames 1 to 9 are times of the scripted
+  // run (calib.js), so the storyboard and the GIF agree; frame 10 is a run whose eight stayed too small until the
+  // deadline, so the flow handed over Failed(Small).
+  const at = (t) => K.viewAt(t);
+  const flow = [
+    [at(0.5), "ダッシュボードでOpenUTを開く", "つながっているコントローラーとトラッカーが並ぶ。3つめのトラッカーは待機中"],
+    [at(2.4), "右コントローラーを振る", "振った機器の絵が揺れる"],
+    [at(4.5), "重ねて持ち、2つめのトラッカーのボタンを押して持ち上げる", "0%、残り20秒。持ち上げただけでは進まず、点は輪のまま"],
+    [at(7.0), "八の字を描く", "使っている組（右と2つめのトラッカー）が青い枠になる。点が進み、%と棒が増える"],
+    [at(10.8), "小さく描く（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
+    [at(17.7), "大きく描く", "点がまた進み、1行は元に戻る。%は計算が成り立つまで99で止まる"],
+    [at(18.4), "計算が成り立つ", "100%、保存中。八の字、残りの秒数、ボタンが消える"],
+    [at(19.5), "保存が終わる", "トラッキングしていない3つめのトラッカーを枠で囲み、することの1行で示す"],
+    [at(23.5), "3つめのトラッカーのトラッキングが始まる", "枠が消え、全部のトラッカーが緑になり、「準備ができました」に替わる"],
+    [scenes.failsmall, "失敗の例: 期限まで小さく描いていた", "足りなかったことを1行で出し、その段を枠で囲む。トラッカーのボタンで始め直せる"],
+  ];
+
+  // For calib-check.js: what a view puts on the page, and the page itself, for views made up by the check.
+  window.OpenUTDash = { content, dash };
+
+  const key = new URLSearchParams(location.search).get("s");
+  const shot = document.getElementById("shot");
+
+  // The controller's laser on the start button (dash-a's hover): the page is used with the controller, not with the
+  // mouse. The controller is a generic wand, drawn pointing at the button.
+  function laser(hmd) {
+    const f = hmd.getBoundingClientRect(), b = hmd.querySelector(".btn").getBoundingClientRect();
+    const hx = b.right - f.left - b.width * 0.04, hy = b.top - f.top + b.height * 0.5;
+    const cx = 250, cy = 640, a = Math.atan2(hy - cy, hx - cx), deg = (a * 180) / Math.PI;
+    const tx = cx + Math.cos(a) * 64, ty = cy + Math.sin(a) * 64;
+    hmd.querySelector("svg.laser").innerHTML =
+      `<line x1="${tx}" y1="${ty}" x2="${hx}" y2="${hy}" stroke="#ECEFF4" stroke-opacity=".8" stroke-width="2"/>` +
+      `<circle cx="${hx}" cy="${hy}" r="5" fill="#ECEFF4" fill-opacity=".3"/><circle cx="${hx}" cy="${hy}" r="2.5" fill="#ECEFF4"/>` +
+      `<g transform="translate(${cx} ${cy}) rotate(${deg})">` +
+      `<rect x="-120" y="-17" width="150" height="34" rx="17" fill="#2A2F38" stroke="#4A5260" stroke-width="2"/>` +
+      `<rect x="18" y="-22" width="46" height="44" rx="16" fill="#343B47" stroke="#4A5260" stroke-width="2"/></g>`;
+  }
+
+  // The hand's timeline under the GIF frame: what the hand does in each phase of the scripted run, and where t is.
+  function lane(t) {
+    const end = K.run[K.run.length - 1][0], x = (s) => 8 + (s / end) * 624;
+    let from = 0, html = "";
+    K.run.forEach(([until, label, kind], i) => {
+      const on = t >= from && t < until;
+      html += `<span class="seg ${kind}" style="left:${x(from)}px;width:${x(until) - x(from)}px"></span>` +
+        `<span class="lbl r${i % 3}${on ? " on" : ""}" style="left:${(x(from) + x(until)) / 2}px">${label}</span>`;
+      from = until;
+    });
+    return `<div class="lane">${html}<span class="head" style="left:${x(Math.min(t, end))}px"></span>` +
+      `<div class="key"><span><i style="background:#2F7FD8"></i>数に入る動き</span>` +
+      `<span><i style="background:repeating-linear-gradient(135deg,#A7B0BE 0 4px,#DCE1E8 4px 8px)"></i>数に入らない動き</span>` +
+      `<span><i style="background:#A7B0BE"></i>そのほかの動き</span>` +
+      `<span><i style="background:#C9CFD8"></i>動かしていない</span>` +
+      `<span style="margin-left:auto">${t.toFixed(1)}秒</span></div></div>`;
+  }
+
+  // The headset frame with the page widthM metres wide, DIST metres away (calib.md 1.5), and the dashboard's row of
+  // overlays under it.
+  const FOCAL = 600 / Math.tan((50 * Math.PI) / 180), DIST = 2.5;
+  function hmdFrame(v, widthM) {
+    const tabs = [0, 1, 2, 3, 4].map((i) => i === 3
+      ? `<i class="on"><canvas data-glyph="ok" data-size="44" data-dpr="2" data-color="--ink"></canvas></i>` : `<i></i>`).join("");
+    const zoom = ((FOCAL * widthM) / DIST / 1280).toFixed(4);
+    return `<div class="hmd"><div class="board">${dash(v).replace('<div class="dash">', `<div class="dash" style="zoom:${zoom}">`)}` +
+      `<div class="dock">${tabs}</div></div><svg class="laser" viewBox="0 0 1200 675" width="1200" height="675"></svg></div>`;
+  }
+
+  if (key === "view") {
+    shot.className = "in-hmd";
+    shot.style.gridTemplateColumns = "auto";
+    shot.innerHTML = hmdFrame(scenes.needed, 2.5);
+    requestAnimationFrame(() => laser(shot.querySelector(".hmd")));
+  } else if (key === "size") {
+    shot.className = "in-hmd sizes";
+    shot.innerHTML = `<p class="cap">幅 1.15 m（第 3 版）</p><p class="cap">幅 2.5 m（第 4 版）</p>` +
+      hmdFrame(scenes.count, 1.15) + hmdFrame(scenes.count, 2.5);
+  } else if (key === "thumb") {
+    shot.style.gridTemplateColumns = "auto";
+    shot.innerHTML = `<div class="thumb"><canvas data-glyph="ok" data-size="128" data-dpr="4" data-color="--ink"></canvas></div>`;
+  } else if (key === "flow") {
+    shot.className = "sheet";
+    shot.innerHTML = flow.map(([v, why, then], i) =>
+      `<div class="cell"><div class="note"><span class="no${i === flow.length - 1 ? " fail" : ""}">${i + 1}</span>` +
+      `<div><p class="why">${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v)}</div>`).join("");
+  } else if (key === "play") {
+    const q = new URLSearchParams(location.search), t = Number(q.get("t") || 0);
+    const ms = Number(q.get("beat")) === 200 ? 200 : 100, k = K.runBeat(t, ms);
+    shot.className = "sheet";
+    shot.style.gridTemplateColumns = "auto";
+    shot.style.gap = "14px";
+    shot.innerHTML = `<div class="cell">${dash(at(t), k == null ? null : { k, ms })}${lane(t)}</div>`;
+  } else if (key) {
+    shot.style.gridTemplateColumns = "auto";
+    shot.innerHTML = dash(scenes[key]);
+  } else {
+    shot.innerHTML = Object.entries(scenes).map(([k, v]) => `<div><p class="cap">${k}</p>${dash(v)}</div>`).join("");
+  }
+})();
+</script>
+</body>
+</html>
