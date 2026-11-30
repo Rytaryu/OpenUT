@@ -137,7 +137,64 @@
 
     // A notice for the main window's list when calibration is needed (notify.md 1.2, provisional: the design decides).
     calibNotice: { headline: "キャリブレーションが|必要です", action: "SteamVRの|ダッシュボードで、|OpenUTを|開いてください" },
+
+    // Setup, the making of the tracker map (setup.md, chapter 6; design k6-setup.md, chapter 7).
+    // One line says what to do now (30 Bold). A hint replaces nothing: it is added under that line while it holds.
+    setup: {
+      title: "トラッカーのセットアップ",
+      // The six steps of the design (7.1), short enough for one row at the minimum size (setup.md 3.2).
+      steps: ["トラッカーを選ぶ", "静止させる", "中心を決める", "低い位置", "高い位置", "結果と保存"],
+      identify: "緑に|点滅している|トラッカーを|1つ|持って、|電源ボタンを|押してください",
+      identifyNote: "ボタンを|押すと、|いまの|トラッカーマップは|消えます",
+      starting: "カメラを|コンピューターに|向けて、|動かさずに|持ってください",
+      center: "胸の|高さで、|カメラを|コンピューターに|向けて、|電源ボタンを|押してください",
+      lowIntro: "しゃがんで、|カメラを|コンピューターに|向けてください",
+      highIntro: "立ち上がって、|カメラを|コンピューターに|向けてください",
+      scan: "トラッカーを|上、|下、|左、|右に|向けてください",
+      turn: "右へ|90度|向きを|変えてください",
+      // hint of the view (design 7.2): too fast, not tracking, not level.
+      hint: { slow: "ゆっくり|動かしてください", room: "カメラを|部屋に|向けてください", level: "まっすぐ|持ってください" },
+      // The two lengths drawn in the picture of step 3 (VIVE Hub's numbers).
+      dist: "約150cm",
+      height: "120cm以上",
+      scanned: "スキャンが|終わりました",
+      overall: (q) => `スキャンの結果：${q}`,
+      quality: { good: "良好", fair: "普通", poor: "悪い", unknown: "分からない" },
+      saving: "トラッカーマップを|保存しています",
+      saved: "トラッカーマップを|保存しました",
+      savedNext: "SteamVRの|ダッシュボードで、|OpenUTを|開いて、|キャリブレーションしてください",
+      unconfirmed: "保存できたかを|確かめています",
+      unconfirmedNext: "このまま|待ってください",
+      unknown: "保存できたかを|確かめられませんでした",
+      unknownNext: "トラッキングが|始まらなければ、|もう一度|セットアップしてください",
+      saveFailed: "トラッカーマップを|保存できませんでした",
+      again: "もう一度|セットアップしてください",
+      // Cancelled after the first press (steps 2 to 6): the map is gone (design 6.1).
+      cancelled: "トラッカーマップが|ありません",
+      // Stopped (design 6.2). T: the label of the tracker that makes the map (label()).
+      fail: {
+        host: (T) => `${(T || "").replace("（", "|（")}の|接続が|切れました`,
+        hub: "VIVE Hubが|起動したので、|セットアップを|止めました",
+        dongle: "ドングルが|外れたので、|セットアップを|止めました",
+        noPose: "トラッカーが|位置を|出せませんでした",
+        timeout: "セットアップが|時間内に|終わりませんでした",
+      },
+      failNext: {
+        host: "もう一度|セットアップしてください",
+        hub: "VIVE Hubを|終了してから、|やり直してください",
+        dongle: "ドングルを|PCに|接続してから、|やり直してください",
+        noPose: "カメラを|部屋に|向けて、|もう一度|やり直してください",
+        timeout: "もう一度|セットアップしてください",
+      },
+      cancel: "取り消す",
+      close: "閉じる",
+      retry: "やり直す",
+      // The reason it did not start (screens.md 3.4), added for setup (design 3.2).
+      noTracker: { title: "トラッカーが接続されていません", body: "トラッカーの電源を入れてから、やり直してください", ok: "閉じる" },
+    },
   };
+  // The tracker map under the dongle (m1.md 2.3) while the save is being confirmed (design 8, Unconfirmed).
+  words.space.map.unconfirmed = "確認中";
 
   // The low-battery notice (notify.md 1.1; D-50, D-62: the only notice shown in VR). p: the remaining percent, as the
   // table shows it. more: notices merged into this one (several trackers low at once; notify.md 2.4).

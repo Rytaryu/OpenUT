@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUT セットアップ</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="wrap.js"></script>
+<script src="icons.js"></script>
+<script src="glyph.js"></script>
+<script src="text.js"></script>
+<script src="scenarios.js"></script>
+<style>
+  /* Values: docs/design/ui/setup.md (chapters 3 to 5). Open with ?s=<scene> (the list is SCENES below), or ?s=anim&t=<seconds>.
+     Everything is laid out at the logical size of the window (W / z x H / z) and scaled by z (3.1), as the app does with
+     egui's zoom factor while the setup screen is shown. */
+  :root { --fair: #F2A541; --on-fill: #10131A; --wait-fill: #356BA6; }
+  body { padding: 24px; }
+  #shot { display: inline-block; }
+  #win { display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; vertical-align: top; }
+  .titlebar { height: 32px; background: #0F1218; display: flex; align-items: center; padding-left: 12px;
+              font-size: 12px; color: #C9CED6; gap: 8px; }
+  .titlebar .mk { width: 16px; height: 16px; }
+  .titlebar .btns { margin-left: auto; display: flex; height: 100%; }
+  .titlebar .btns span { width: 46px; display: grid; place-items: center; color: #AEB5BF; font-size: 12px; }
+  .client { background: var(--bg); position: relative; overflow: hidden; }
+  .zoom { transform-origin: 0 0; position: absolute; left: 0; top: 0; }
+  .page { position: relative; padding: 16px 20px; display: flex; flex-direction: column; height: 100%; }
+
+  /* 3.2 The top row: the title, the tracker that makes the map, the buttons. */
+  .top { height: 40px; display: flex; align-items: center; flex: none; }
+  .top h1 { margin: 0; font-size: 22px; line-height: 30px; font-weight: 700; white-space: nowrap; }
+  .host { display: flex; align-items: center; gap: 10px; margin-left: 24px; }
+  .host .nm { font-size: 14px; line-height: 20px; font-weight: 700; display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .ser { font-size: 13px; line-height: 18px; white-space: nowrap; }
+  .ser .pre { color: var(--ink-2); }
+  .ser .tail { font-weight: 700; }
+  .acts { margin-left: auto; display: flex; gap: 8px; }
+  .btn { display: inline-flex; align-items: center; height: 34px; padding: 0 16px; border-radius: 6px;
+         box-shadow: inset 0 0 0 1px var(--idle); color: var(--ink); font-size: 14px; font-weight: 700; white-space: nowrap; }
+  .btn.fill { box-shadow: none; background: var(--ink); color: var(--on-ink); }
+  .focus { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+  /* 3.3 The steps. */
+  .steps { height: 32px; margin-top: 8px; display: flex; align-items: center; flex: none; }
+  .st { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-size: 14px; line-height: 20px; color: var(--ink-2); }
+  .st .dot { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; flex: none; }
+  .st.todo .dot { box-shadow: inset 0 0 0 1.5px var(--idle); color: var(--ink-2); }
+  .st.now .dot { background: var(--wait); color: var(--on-state); }
+  .st.done .dot { background: var(--ok); }
+  .st.stop .dot { background: var(--fault); color: var(--on-state); }
+  .st.now, .st.stop { color: var(--ink); font-weight: 700; }
+  .join { flex: 1 1 0; min-width: 16px; height: 1px; background: var(--line); margin: 0 12px; }
+
+  /* 3.4 The stage panel: the words on the left, the picture on the right. */
+  .stage { margin-top: 12px; flex: 1 1 auto; min-height: 0; background: var(--panel); border-radius: 8px; padding: 28px 32px;
+           display: flex; gap: 40px; }
+  .left { display: flex; flex-direction: column; min-width: 0; }
+  .head { display: flex; gap: 14px; align-items: flex-start; }
+  .head .mk30 { flex: none; margin-top: 6px; }
+  .say { font-size: 30px; line-height: 42px; font-weight: 700; }
+  .note { margin-top: 12px; font-size: 16px; line-height: 22px; color: var(--ink); }
+  .next { margin-top: 10px; font-size: 22px; line-height: 30px; color: var(--ink-2); }
+  .hint { margin-top: 24px; align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; background: var(--panel-2);
+          border-radius: 8px; padding: 10px 16px 10px 14px; font-size: 22px; line-height: 30px; font-weight: 700; }
+  .grow { flex: 1 1 auto; }
+  .pic { flex: none; position: relative; }
+
+  /* Under the window, outside the app: what the hand does in the animation (setup.md 0). */
+  .band { margin-top: 10px; height: 44px; border-radius: 8px; background: #1A1E26; color: #C3CBD8; font-size: 15px;
+          display: flex; align-items: center; padding: 0 16px; gap: 16px; }
+  .band .t { color: #8B94A4; width: 64px; font-variant-numeric: tabular-nums; }
+  .band .snd { margin-left: auto; color: #8B94A4; }
+  .band .snd b { color: #ECEFF4; }
+</style>
+</head>
+<body>
+<div id="shot" data-shot></div>
+<script>
+(() => {
+  "use strict";
+  const I = window.OpenUTIcons, X = window.OpenUTText, W = X.words, U = W.setup, WR = window.OpenUTWrap;
+  const q = new URLSearchParams(location.search);
+  const key = q.get("s") || "s4";
+  const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
+  const esc = (s) => String(s).replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
+  const wrapHtml = (s, font, width) => WR.wrap(s, font, width).map(esc).join("<br>");
+  const F = (w, px) => `${w} ${px}px ${fam}`;
+
+  // The tracker that makes the map (design 7.2, host): a made-up serial, as everywhere in the mockups.
+  const HOST = { serial: "00XX0000A0001", tail: "0001", hub: 2, host: true };
+  const LONG = { serial: "A7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001", tail: "0001", hub: 2, host: true };
+
+  // ---------- 1.3 marks and the pictures of the right square (a box of 400 x 400, scaled to the square) ----------
+  const f2 = (v) => (+v).toFixed(2);
+  const pt = (cx, cy, r, deg) => [cx + r * Math.cos((deg * Math.PI) / 180), cy + r * Math.sin((deg * Math.PI) / 180)];
+  function arcPath(cx, cy, r, a0, a1) {
+    const [x0, y0] = pt(cx, cy, r, a0), [x1, y1] = pt(cx, cy, r, a1);
+    return `M${f2(x0)} ${f2(y0)} A${r} ${r} 0 ${Math.abs(a1 - a0) > 180 ? 1 : 0} 1 ${f2(x1)} ${f2(y1)}`;
+  }
+  // The tracker pictogram (m1.md 1.4) placed in the 400 box, centred on (cx, cy), at k times 60 x 48.
+  const trackerAt = (look, k, cx, cy, op) =>
+    `<g transform="translate(${f2(cx - 30 * k)} ${f2(cy - 24 * k)}) scale(${k})" opacity="${op == null ? 1 : op}">` +
+    I.tracker(look, 1).replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "") + `</g>`;
+
+  // 4.4 The side view: the floor, the computer on a desk, a person holding the tracker, the line of sight.
+  // pose: "stand" or "crouch". sight: colour of the line of sight. o.dims: the two lengths of step 3. o.busy: the busy
+  // arc around the tracker (step 2). o.arrow: "down" or "up" (the intros).
+  const PERSON = {
+    stand: { head: [290, 96], torso: [[290, 120], [290, 222]], legs: [[[290, 222], [276, 330]], [[290, 222], [304, 330]]],
+             arm: [[290, 142], [266, 166], [252, 160]], trk: [238, 160] },
+    crouch: { head: [306, 190], torso: [[304, 212], [312, 268]], legs: [[[312, 268], [276, 280], [282, 330]], [[312, 268], [300, 284], [320, 330]]],
+              arm: [[306, 228], [282, 250], [266, 244]], trk: [252, 244] },
+  };
+  function sideView(pose, o = {}) {
+    const P = PERSON[pose], ink2 = "var(--ink-2)", poly = (ps) => ps.map((p) => p.join(",")).join(" ");
+    const mon = [78, 206];
+    let s = `<line x1="16" y1="330" x2="384" y2="330" stroke="var(--line)" stroke-width="3" stroke-linecap="round"/>`;
+    // Desk and monitor ("the computer"): drawn from the front, the way people draw a computer.
+    s += `<path d="M28 258H128M38 258V330M118 258V330" stroke="${ink2}" stroke-width="5" stroke-linecap="round" fill="none"/>` +
+      `<rect x="50" y="176" width="56" height="62" rx="6" fill="var(--panel)" stroke="${ink2}" stroke-width="5"/>` +
+      `<path d="M78 238V252M62 254H94" stroke="${ink2}" stroke-width="5" stroke-linecap="round"/>`;
+    // Line of sight, from the tracker's camera to the screen.
+    const [tx, ty] = P.trk;
+    s += `<path d="M${tx - 14} ${ty} L${mon[0] + 30} ${mon[1]}" stroke="${o.sight || "var(--wait)"}" stroke-width="4" stroke-dasharray="10 8" stroke-linecap="round" fill="none"/>`;
+    // Person: head, torso, legs, one arm holding the tracker in front of the chest.
+    s += `<circle cx="${P.head[0]}" cy="${P.head[1]}" r="19" fill="${ink2}"/>` +
+      `<polyline points="${poly(P.torso)}" stroke="${ink2}" stroke-width="12" stroke-linecap="round" fill="none"/>` +
+      P.legs.map((l) => `<polyline points="${poly(l)}" stroke="${ink2}" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`).join("") +
+      `<polyline points="${poly(P.arm)}" stroke="${ink2}" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
+    s += trackerAt("on", 0.5, tx, ty);
+    if (o.busy) s += `<path d="${arcPath(tx, ty, 30, -90, 180)}" stroke="var(--wait)" stroke-width="5" stroke-linecap="round" fill="none"/>`;
+    if (o.dims) {
+      // 約150cm on the floor, from the screen to the person; 120cm以上 from the floor to the tracker.
+      const y = 362, x0 = mon[0], x1 = 290, vx = 372;
+      s += `<path d="M${x0} ${y}H${x1}M${x0} ${y - 8}V${y + 8}M${x1} ${y - 8}V${y + 8}" stroke="var(--idle)" stroke-width="2.5" fill="none"/>` +
+        `<text x="${(x0 + x1) / 2}" y="${y + 30}" text-anchor="middle" font-size="18" font-weight="700" fill="var(--ink)">${esc(U.dist)}</text>` +
+        `<path d="M${vx} 330V${ty}M${vx - 8} 330H${vx + 8}M${vx - 8} ${ty}H${vx + 8}" stroke="var(--idle)" stroke-width="2.5" fill="none"/>` +
+        `<text x="396" y="${ty - 14}" text-anchor="end" font-size="18" font-weight="700" fill="var(--ink)">${esc(U.height)}</text>`;
+    }
+    if (o.arrow) {
+      const up = o.arrow === "up", x = 360, a = up ? 250 : 130, b = up ? 130 : 250, d = up ? 1 : -1;
+      s += `<path d="M${x} ${a}V${b}M${x - 16} ${b + 18 * d}L${x} ${b}L${x + 16} ${b + 18 * d}" stroke="var(--wait)" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
+    }
+    return s;
+  }
+
+  // 4.1 Step 1: the tracker, its light blinking green.
+  function identifyPic(dim) {
+    return trackerAt("on", 2.8, 196, 230) +
+      `<g transform="translate(250 84)" opacity="${dim ? 0.65 : 1}">${I.led("blink", 68, "var(--ok)").replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "")}</g>`;
+  }
+
+  // 4.2 The aim field (steps 4 and 5). marks: 8 booleans, in the order up1 up2 right1 right2 down1 down2 left1 left2.
+  // aim: {phi, psi} in degrees (design 7.2: phi up +, psi left +). o.paused: the hint holds (marks do not move).
+  // o.done: the area is done (the rim). o.turn: "turn right" (the arrow, no marker). o.pop: index of a mark that just filled.
+  const FIELD = { R: 184, deg: 40, r1: 15, r2: 30, span: 24 };
+  const DIRS = [-90, 0, 90, 180]; // up, right, down, left on the screen
+  function aimField(marks, aim, o = {}) {
+    const C = 200, k = FIELD.R / FIELD.deg, r1 = FIELD.r1 * k, r2 = FIELD.r2 * k;
+    let s = `<circle cx="${C}" cy="${C}" r="${FIELD.R}" fill="var(--bg)"/>` +
+      `<circle cx="${C}" cy="${C}" r="${f2(r1)}" fill="none" stroke="var(--line)" stroke-width="1.5"/>` +
+      `<circle cx="${C}" cy="${C}" r="${f2(r2)}" fill="none" stroke="var(--line)" stroke-width="1.5"/>` +
+      `<path d="M${C - 10} ${C}H${C + 10}M${C} ${C - 10}V${C + 10}" stroke="var(--line)" stroke-width="2" stroke-linecap="round"/>`;
+    const op = o.turn ? 0.35 : 1;
+    DIRS.forEach((a, d) => [r1, r2].forEach((r, j) => {
+      const i = d * 2 + j, on = marks[i];
+      const w = on ? (o.pop === i ? 18 : 13) : 5;
+      s += `<path d="${arcPath(C, C, f2(r), a - FIELD.span, a + FIELD.span)}" fill="none" stroke="${on ? "var(--ok)" : "var(--idle)"}" ` +
+        `stroke-width="${w}" stroke-linecap="round" opacity="${op}"/>`;
+    }));
+    if (o.done) s += `<circle cx="${C}" cy="${C}" r="${FIELD.R + 7}" fill="none" stroke="var(--ok)" stroke-width="6" opacity="${o.done}"/>`;
+    if (o.turn)
+      s += `<path d="M178 132L246 200L178 268" stroke="var(--ink)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
+    else {
+      // The marker: where the camera points, relative to the direction of the area. Kept inside the field.
+      let x = -aim.psi * k, y = -aim.phi * k;
+      const m = Math.hypot(x, y), lim = FIELD.R - 26;
+      if (m > lim) { x *= lim / m; y *= lim / m; }
+      s += trackerAt(o.paused ? "grey" : "on", 0.8, C + x, C + y);
+    }
+    return s;
+  }
+
+  // 4.3 The room, unfolded: four walls in the order you turn (right), each in two rows (high on top, low below).
+  // The computer sits above the first wall. cells: 8 entries (areas 0..7): {k: todo|now|next|done|timeout|good|fair|poor|unknown, f}
+  // (f: share of marks done, for "now"). Returns the svg of the given width; tile height th; gap g.
+  function room(cells, width, th, g, big) {
+    const tw = (width - 3 * g) / 4, iconH = big ? 26 : 18, top = iconH + 8;
+    const h = top + 2 * th + g;
+    const ink2 = "var(--ink-2)", sc = big ? 1.4 : 1;
+    let s = `<svg width="${f2(width)}" height="${f2(h)}" viewBox="0 0 ${f2(width)} ${f2(h)}" aria-hidden="true">`;
+    // The computer, above wall 0 (design 7.2: areas 0 and 4 face the computer).
+    s += `<g transform="translate(${f2(tw / 2 - 12 * sc)} 0) scale(${sc})"><rect x="1.5" y="1.5" width="21" height="12" rx="2" fill="none" stroke="${ink2}" stroke-width="2"/>` +
+      `<path d="M12 13.5V16.5M7 17H17" stroke="${ink2}" stroke-width="2" stroke-linecap="round"/></g>`;
+    const label = { good: U.quality.good, fair: U.quality.fair, poor: U.quality.poor, unknown: "—" };
+    const fill = { good: "var(--ok)", fair: "var(--fair)", poor: "var(--fault)" };
+    for (let a = 0; a < 8; a++) {
+      const col = a % 4, row = a < 4 ? 1 : 0; // low row below
+      const x = col * (tw + g), y = top + row * (th + g), c = cells[a] || { k: "todo" };
+      const r = big ? 8 : 6;
+      if (c.k === "todo") s += `<rect x="${f2(x + 0.5)}" y="${f2(y + 0.5)}" width="${f2(tw - 1)}" height="${th - 1}" rx="${r}" fill="var(--bg)" stroke="var(--idle)" stroke-width="1"/>`;
+      else if (c.k === "now" || c.k === "next") {
+        s += `<rect x="${f2(x)}" y="${y}" width="${f2(tw)}" height="${th}" rx="${r}" fill="var(--bg)"/>`;
+        if (c.k === "now" && c.f > 0) {
+          const fh = Math.max(2, (th - 4) * c.f);
+          s += `<clipPath id="cp${a}"><rect x="${f2(x)}" y="${y}" width="${f2(tw)}" height="${th}" rx="${r}"/></clipPath>` +
+            `<rect x="${f2(x)}" y="${f2(y + th - fh - 2)}" width="${f2(tw)}" height="${f2(fh + 2)}" fill="var(--wait-fill)" clip-path="url(#cp${a})"/>`;
+        }
+        s += `<rect x="${f2(x + 1)}" y="${y + 1}" width="${f2(tw - 2)}" height="${th - 2}" rx="${r - 1}" fill="none" stroke="var(--wait)" stroke-width="2"` +
+          (c.k === "next" ? ` stroke-dasharray="6 4" opacity="${c.op == null ? 1 : c.op}"` : "") + `/>`;
+      } else if (c.k === "done" || c.k === "timeout") {
+        const m = big ? 30 : 28;
+        s += `<rect x="${f2(x)}" y="${y}" width="${f2(tw)}" height="${th}" rx="${r}" fill="var(--panel-2)"/>` +
+          `<g transform="translate(${f2(x + tw / 2 - m / 2)} ${f2(y + th / 2 - m / 2)})">` +
+          (c.k === "done" ? I.check(m, "var(--ok)") : I.state("fault", m - 2, "var(--fault)")).replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "") + `</g>`;
+      } else {
+        const known = c.k !== "unknown";
+        s += `<rect x="${f2(x)}" y="${y}" width="${f2(tw)}" height="${th}" rx="${r}" fill="${known ? fill[c.k] : "var(--panel-2)"}"/>` +
+          `<text x="${f2(x + tw / 2)}" y="${f2(y + th / 2 + 6)}" text-anchor="middle" font-size="16" font-weight="700" fill="${known ? "var(--on-fill)" : "var(--ink-2)"}">${esc(label[c.k])}</text>`;
+      }
+    }
+    return s + `</svg>`;
+  }
+
+  // ---------- 3 The screen ----------
+  // v: the view (design 7.2, SetupView, as the mockup needs it). See SCENES.
+  function screen(v, ww, wh) {
+    const z = Math.min(Math.max(Math.min(ww / 1120, wh / 640), 1), 1.75);
+    const lw = ww / z, lh = wh / z;
+    const iw = lw - 40 - 64, ih = lh - 32 - 40 - 8 - 32 - 12 - 56;
+    const side = Math.min(ih, Math.round(iw * 0.48)), left = iw - side - 40;
+
+    // Top row (3.2).
+    let host = "";
+    if (v.host) {
+      const h = v.host, t0 = h.serial.length - h.tail.length;
+      host = `<div class="host">${I.tracker("on", 0.5)}<div><div class="nm">${I.star(14, "var(--ink)")}${esc(X.rowName(h.hub))}</div>` +
+        `<div class="ser"><span class="pre">${esc(h.serial.slice(0, t0))}</span><span class="tail">${esc(h.tail)}</span></div></div></div>`;
+    }
+    const acts = (v.buttons || []).map((b) => `<span class="btn${b.fill ? " fill" : ""}${b.focus ? " focus" : ""}">${esc(b.t)}</span>`).join("");
+    const top = `<div class="top"><h1>${esc(U.title)}</h1>${host}<div class="acts">${acts}</div></div>`;
+
+    // Steps (3.3).
+    const steps = `<div class="steps">` + U.steps.map((name, i) => {
+      const n = i + 1, k = n < v.step ? "done" : n === v.step ? (v.stopped ? "stop" : v.allDone ? "done" : "now") : "todo";
+      const inner = k === "done" ? I.check(24, "var(--on-state)") : `${n}`;
+      return (i ? `<span class="join"></span>` : "") + `<span class="st ${k}"><span class="dot">${inner}</span>${esc(name)}</span>`;
+    }).join("") + `</div>`;
+
+    // Left column (3.4): what to do now, a note or the next thing to do, a hint, the room at the bottom.
+    const mark = v.mark ? `<span class="mk30">${v.mark === "busy" ? `<svg width="30" height="30" viewBox="0 0 20 20"><path d="${arcPath(10, 10, 6.5, -90, 180)}" fill="none" stroke="var(--wait)" stroke-width="2.2" stroke-linecap="round"/></svg>` : I.state(v.mark, 30, `var(--${v.mark})`)}</span>` : "";
+    const tw = left - (v.mark ? 44 : 0);
+    let L = `<div class="head">${mark}<div class="say">${wrapHtml(v.now, F(700, 30), tw)}</div></div>`;
+    if (v.note) L += `<div class="note">${wrapHtml(v.note, F(400, 16), left)}</div>`;
+    if (v.next) L += `<div class="next" style="margin-left:${v.mark ? 44 : 0}px">${wrapHtml(v.next, F(400, 22), tw)}</div>`;
+    if (v.hint) L += `<div class="hint">${I.state("wait", 22, "var(--wait)")}<span>${wrapHtml(v.hint, F(700, 22), left - 62)}</span></div>`;
+    L += `<div class="grow"></div>`;
+    if (v.room) L += room(v.room, Math.min(left, 520), 56, 8, false);
+
+    // Right square (chapter 4).
+    let P = "";
+    const box = (inner) => `<svg width="${side}" height="${side}" viewBox="0 0 400 400" aria-hidden="true" style="display:block">${inner}</svg>`;
+    if (v.pic === "identify") P = box(identifyPic(v.dim));
+    else if (v.pic === "starting") P = box(sideView("stand", { busy: true }));
+    else if (v.pic === "center") P = box(sideView("stand", { dims: true, sight: v.level ? "var(--ok)" : "var(--idle)" }));
+    else if (v.pic === "low") P = box(sideView(v.pose || "crouch", { arrow: v.pose === "stand" ? null : "down" }));
+    else if (v.pic === "high") P = box(sideView(v.pose || "stand", { arrow: v.pose === "crouch" ? null : "up" }));
+    else if (v.pic === "aim") P = box(aimField(v.marks, v.aim, v.aimOpts || {}));
+    else if (v.pic === "result") {
+      const ov = v.overall, rm = room(v.result, side, 76, 8, true);
+      const om = ov === "good" ? I.state("ok", 22, "var(--ok)") : ov === "fair" ? I.state("fair", 22, "var(--fair)")
+        : ov === "poor" ? I.state("fault", 22, "var(--fault)") : "";
+      P = `<div style="width:${side}px;height:${side}px;display:flex;flex-direction:column;gap:18px;padding-top:6px">` +
+        `<div style="display:flex;align-items:center;gap:10px;font-size:22px;line-height:30px;font-weight:700">${om}<span>${esc(U.overall(U.quality[ov]))}</span></div>${rm}</div>`;
+    } else if (v.pic) P = `<div style="width:${side}px;height:${side}px;display:grid;place-items:center">${I.state(v.pic, 120, `var(--${v.pic})`)}</div>`;
+    else P = `<div style="width:${side}px;height:${side}px"></div>`;
+
+    const page = `<div class="page" style="width:${lw}px;height:${lh}px">${top}${steps}` +
+      `<div class="stage"><div class="left" style="width:${left}px">${L}</div><div class="pic">${P}</div></div></div>`;
+    return `<div class="zoom" style="transform:scale(${z});width:${lw}px;height:${lh}px">${page}</div>`;
+  }
+
+  function frame(v, ww, wh, state, band) {
+    return `<div id="win"><div class="titlebar"><canvas class="mk" data-glyph="${state}" data-size="32" data-dpr="2" data-color="--icon-${state}"></canvas>` +
+      `<span>OpenUT</span><div class="btns"><span>—</span><span>☐</span><span>✕</span></div></div>` +
+      `<div class="client" style="width:${ww}px;height:${wh}px">${screen(v, ww, wh)}</div></div>` + (band || "");
+  }
+
+  // ---------- Scenes ----------
+  const B = { cancel: { t: U.cancel }, close: { t: U.close, fill: true, focus: true }, closeO: { t: U.close }, retry: { t: U.retry, fill: true, focus: true } };
+  const done8 = (n) => [true, true, true, true, true, true, true, true].map((x, i) => i < n);
+  const allGood = Array(8).fill({ k: "good" });
+  const mixed = [{ k: "good" }, { k: "good" }, { k: "fair" }, { k: "good" }, { k: "good" }, { k: "good" }, { k: "good" }, { k: "good" }];
+  const withPoor = [{ k: "good" }, { k: "good" }, { k: "fair" }, { k: "good" }, { k: "good" }, { k: "poor" }, { k: "good" }, { k: "good" }];
+  const scanRoom = (now, f, extra) => Array.from({ length: 8 }, (_, a) => (extra && extra[a]) || (a < now ? { k: "done" } : a === now ? { k: "now", f } : { k: "todo" }));
+  const T = X.label(HOST);
+
+  const SCENES = {
+    s1: { title: "手順 1 トラッカーを選ぶ", step: 1, now: U.identify, note: U.identifyNote, pic: "identify", buttons: [B.cancel] },
+    s2: { title: "手順 2 静止させる", step: 2, host: HOST, now: U.starting, pic: "starting", buttons: [B.cancel] },
+    s3: { title: "手順 3 中心を決める（水平）", step: 3, host: HOST, now: U.center, pic: "center", level: true, buttons: [B.cancel] },
+    s3h: { title: "手順 3 中心を決める（水平でない）", step: 3, host: HOST, now: U.center, hint: U.hint.level, pic: "center", level: false, buttons: [B.cancel] },
+    s4i: { title: "手順 4 しゃがむ", step: 4, host: HOST, now: U.lowIntro, pic: "low", room: scanRoom(0, 0, { 0: { k: "next" } }), buttons: [B.cancel] },
+    s4: { title: "手順 4 低い位置のスキャン（エリア 2 つ目）", step: 4, host: HOST, now: U.scan, pic: "aim", marks: [true, true, true, false, false, false, false, false],
+          aim: { phi: 2, psi: -24 }, room: scanRoom(1, 3 / 8), buttons: [B.cancel] },
+    s4h: { title: "手順 4 速すぎる", step: 4, host: HOST, now: U.scan, hint: U.hint.slow, pic: "aim", marks: [true, true, true, true, true, false, false, false],
+           aim: { phi: -10, psi: 18 }, aimOpts: { paused: true }, room: scanRoom(1, 5 / 8), buttons: [B.cancel] },
+    s4r: { title: "手順 4 位置を出せていない", step: 4, host: HOST, now: U.scan, hint: U.hint.room, pic: "aim", marks: [true, true, false, false, false, false, false, false],
+           aim: { phi: 4, psi: 0 }, aimOpts: { paused: true }, room: scanRoom(2, 2 / 8), buttons: [B.cancel] },
+    s4t: { title: "手順 4 エリアが済んだ（右へ）", step: 4, host: HOST, now: U.turn, pic: "aim", marks: done8(8), aim: { phi: 0, psi: 0 }, aimOpts: { turn: true, done: 1 },
+           room: scanRoom(2, 0, { 1: { k: "done" }, 2: { k: "next" } }).map((c, a) => (a === 2 ? { k: "next" } : a < 2 ? { k: "done" } : c)), buttons: [B.cancel] },
+    s5i: { title: "手順 5 立つ", step: 5, host: HOST, now: U.highIntro, pic: "high", room: scanRoom(4, 0, { 4: { k: "next" } }), buttons: [B.cancel] },
+    s5: { title: "手順 5 高い位置のスキャン（2 つ目が時間切れ）", step: 5, host: HOST, now: U.scan, pic: "aim", marks: [true, true, false, false, true, false, true, true],
+          aim: { phi: 14, psi: 4 }, room: scanRoom(6, 5 / 8, { 5: { k: "timeout" } }), buttons: [B.cancel] },
+    s6a: { title: "手順 6 結果（段 9）", step: 6, host: HOST, now: U.scanned, pic: "result", result: mixed, overall: "fair", buttons: [B.cancel] },
+    s6s: { title: "手順 6 保存中（段 10）", step: 6, host: HOST, mark: "busy", now: U.saving, pic: "result", result: allGood, overall: "good", buttons: [] },
+    s6d: { title: "手順 6 保存した（段 11）", step: 6, allDone: true, host: HOST, mark: "ok", now: U.saved, next: U.savedNext, pic: "result", result: allGood, overall: "good", buttons: [B.close] },
+    s6p: { title: "手順 6 保存した。悪いエリアがある", step: 6, allDone: true, host: HOST, mark: "ok", now: U.saved, next: U.savedNext, pic: "result", result: withPoor, overall: "poor", buttons: [B.close] },
+    s6u: { title: "手順 6 保存を確かめている（段 12）", step: 6, host: HOST, mark: "wait", now: U.unconfirmed, next: U.unconfirmedNext, pic: "result", result: allGood, overall: "good", buttons: [{ t: U.close }] },
+    s6x: { title: "手順 6 保存を確かめられなかった", step: 6, stopped: true, host: HOST, mark: "fault", now: U.unknown, next: U.unknownNext, pic: "result", result: allGood, overall: "good", buttons: [B.closeO, B.retry] },
+    s6f: { title: "手順 6 保存できなかった", step: 6, stopped: true, host: HOST, mark: "fault", now: U.saveFailed, next: U.again, pic: "result", result: allGood, overall: "good", buttons: [B.closeO, B.retry] },
+    sc: { title: "取り消した（手順 2〜6）", step: 4, stopped: true, host: HOST, mark: "fault", now: U.cancelled, next: U.again, pic: "fault", buttons: [B.closeO, B.retry] },
+    sf: { title: "止まった（トラッカーの接続が切れた）", step: 5, stopped: true, host: HOST, mark: "fault", now: U.fail.host(T), next: U.failNext.host, pic: "fault", buttons: [B.closeO, B.retry] },
+    sh: { title: "止まった（VIVE Hub）", step: 4, stopped: true, host: HOST, mark: "fault", now: U.fail.hub, next: U.failNext.hub, pic: "fault", buttons: [B.closeO, B.retry] },
+    sd: { title: "止まった（ドングル）", step: 3, stopped: true, host: HOST, mark: "fault", now: U.fail.dongle, next: U.failNext.dongle, pic: "fault", buttons: [B.closeO, B.retry] },
+    sn: { title: "止まった（位置を出せない）", step: 2, stopped: true, host: HOST, mark: "fault", now: U.fail.noPose, next: U.failNext.noPose, pic: "fault", buttons: [B.closeO, B.retry] },
+    st: { title: "止まった（時間切れ）", step: 5, stopped: true, host: HOST, mark: "fault", now: U.fail.timeout, next: U.failNext.timeout, pic: "fault", buttons: [B.closeO, B.retry] },
+    sm: { title: "最小の大きさ（1000 × 600）。キーボードで取り消すを選んだ", size: [1000, 600], step: 4, host: LONG, now: U.scan, pic: "aim",
+          marks: [true, true, true, false, false, false, false, false], aim: { phi: 2, psi: -24 }, room: scanRoom(1, 3 / 8), buttons: [{ t: U.cancel, focus: true }] },
+    sl: { title: "大きくした窓（1600 × 900。倍率 1.41）", size: [1600, 900], step: 4, host: HOST, now: U.scan, pic: "aim",
+          marks: [true, true, true, false, false, false, false, false], aim: { phi: 2, psi: -24 }, room: scanRoom(1, 3 / 8), buttons: [B.cancel] },
+    s1m: { title: "手順 1。最小の大きさ", size: [1000, 600], step: 1, now: U.identify, note: U.identifyNote, pic: "identify", buttons: [B.cancel] },
+    s6m: { title: "手順 6 保存した。最小の大きさ", size: [1000, 600], step: 6, allDone: true, host: LONG, mark: "ok", now: U.saved, next: U.savedNext, pic: "result", result: withPoor, overall: "poor", buttons: [B.close] },
+  };
+
+  // ---------- The animation (setup.md 0, setup-scan.gif): one area of the low scan, simulated with the rules of the design ----------
+  // Keyframes of the hand: t (s), phi, psi (deg). The marks follow design 4.3 (15 / 30 deg, held 0.3 s, the second after the first),
+  // with a pause while the aim turns faster than 120 deg/s and 1 s after it (setup.md 4.2).
+  const KEYS = [[0, 0, 0], [0.8, 0, 0], [1.9, 34, 2], [2.6, 34, 0], [3.3, 0, 0], [4.4, 0, -34], [5.1, 0, -34], [5.8, 0, 0],
+                [6.9, -34, 0], [7.6, -34, 0], [7.9, 6, 26], [8.4, 0, 34], [10.0, 0, 34]];
+  const ease = (x) => (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2);
+  function handAt(t) {
+    for (let i = 1; i < KEYS.length; i++) {
+      const [t0, p0, s0] = KEYS[i - 1], [t1, p1, s1] = KEYS[i];
+      if (t <= t1) { const e = ease((t - t0) / (t1 - t0)); return { phi: p0 + (p1 - p0) * e, psi: s0 + (s1 - s0) * e }; }
+    }
+    const k = KEYS[KEYS.length - 1];
+    return { phi: k[1], psi: k[2] };
+  }
+  const DONE_AT = {}; // filled by simulate()
+  function simulate() {
+    const dt = 0.05, hold = new Array(8).fill(0), marks = new Array(8).fill(false);
+    let prev = handAt(0), slowUntil = -1, t = 0, events = [], areaDone = null;
+    for (t = dt; t <= 10.0001; t += dt) {
+      const a = handAt(t), sp = Math.hypot(a.phi - prev.phi, a.psi - prev.psi) / dt;
+      prev = a;
+      if (sp > 120) slowUntil = t + 1;
+      const paused = t < slowUntil;
+      const lim = [a.phi, a.phi, -a.psi, -a.psi, -a.phi, -a.phi, a.psi, a.psi];
+      for (let i = 0; i < 8; i++) {
+        const need = i % 2 ? 30 : 15, ok = lim[i] >= need && (i % 2 === 0 || marks[i - 1]);
+        if (paused || marks[i] || !ok) { if (!marks[i]) hold[i] = 0; continue; }
+        hold[i] += dt;
+        if (hold[i] >= 0.3 - 1e-9) { marks[i] = true; events.push({ t: +t.toFixed(2), i }); }
+      }
+      if (!areaDone && marks.every(Boolean)) areaDone = +t.toFixed(2);
+      DONE_AT.slow = DONE_AT.slow || [];
+      if (paused) DONE_AT.slow.push(+t.toFixed(2));
+    }
+    DONE_AT.events = events;
+    DONE_AT.area = areaDone;
+    DONE_AT.slowFrom = DONE_AT.slow.length ? DONE_AT.slow[0] : null;
+    DONE_AT.slowTo = DONE_AT.slow.length ? DONE_AT.slow[DONE_AT.slow.length - 1] : null;
+  }
+  simulate();
+  const NEXT_START = DONE_AT.area + 2.5 + 0.6; // 2.5 s of "turn right" (setup.next_hint_s), then the turn lands
+  const END = NEXT_START + 1.2;
+
+  function animView(t) {
+    const marks = new Array(8).fill(false);
+    let pop = null;
+    for (const e of DONE_AT.events) if (e.t <= t) { marks[e.i] = true; if (t - e.t < 0.24) pop = e.i; }
+    const paused = DONE_AT.slowFrom != null && t >= DONE_AT.slowFrom && t <= DONE_AT.slowTo;
+    const base = { step: 4, host: HOST, buttons: [B.cancel], pic: "aim" };
+    if (t < DONE_AT.area) {
+      const n = marks.filter(Boolean).length;
+      return Object.assign(base, { now: U.scan, hint: paused ? U.hint.slow : null, marks, aim: handAt(t), aimOpts: { paused, pop },
+        room: scanRoom(1, n / 8) });
+    }
+    if (t < NEXT_START) {
+      const since = t - DONE_AT.area, rim = since < 0.6 ? 1 - since / 0.6 * 0.6 : 0;
+      const blink = 0.825 + 0.175 * Math.cos((2 * Math.PI * Math.max(0, since - 0.6)) / 1.6);
+      const turning = since >= 0.6;
+      return Object.assign(base, { now: turning ? U.turn : U.scan, marks, aim: handAt(t), aimOpts: { turn: turning, done: rim || null, pop },
+        room: Array.from({ length: 8 }, (_, a) => (a < 2 ? { k: "done" } : a === 2 && turning ? { k: "next", op: blink } : { k: "todo" })) });
+    }
+    return Object.assign(base, { now: U.scan, marks: new Array(8).fill(false), aim: { phi: 0, psi: 0 }, aimOpts: {}, room: scanRoom(2, 0) });
+  }
+  function bandAt(t) {
+    const say = t < 0.8 ? "2つ目のエリアが始まった（低い音）" : t < 3.3 ? "トラッカーを上に向ける" : t < 5.8 ? "右に向ける" : t < 7.7 ? "下に向ける"
+      : DONE_AT.slowFrom != null && t <= DONE_AT.slowTo ? "左へ速く振ってしまった（印は進まない）" : t < DONE_AT.area ? "左に向ける"
+      : t < NEXT_START - 0.6 ? "8つの印が埋まった（高い音）。体ごと右へ回る" : t < NEXT_START ? "右へ回っているところ" : "3つ目のエリアが始まった（低い音）";
+    let snd = "";
+    for (const e of DONE_AT.events) if (t >= e.t && t - e.t < 0.35) snd = e.i % 2 ? "ピッ（高め）" : "ピッ";
+    if (t >= DONE_AT.area && t - DONE_AT.area < 0.4) snd = "ピロン";
+    if ((t < 0.4) || (t >= NEXT_START && t - NEXT_START < 0.4)) snd = "ポン（低い）";
+    return `<div class="band" style="width:1120px"><span class="t">${t.toFixed(1)}秒</span><span>${esc(say)}</span>` +
+      `<span class="snd">${snd ? `音: <b>${esc(snd)}</b>` : ""}</span></div>`;
+  }
+
+  // ---------- Draw ----------
+  const shot = document.getElementById("shot");
+  function draw(v, band) {
+    const [ww, wh] = v.size || [1120, 640];
+    const state = "wait"; // the window icon shows the state of the whole app (m1.md 2.1), not of setup
+    shot.innerHTML = frame(v, ww, wh, state, band);
+    window.OpenUTGlyph.paintAll(shot);
+  }
+  if (key === "anim") {
+    window.__renderAt = (t) => draw(animView(t), bandAt(t));
+    window.__anim = { end: END, events: DONE_AT.events, area: DONE_AT.area, next: NEXT_START, slow: [DONE_AT.slowFrom, DONE_AT.slowTo] };
+    window.__renderAt(parseFloat(q.get("t") || "0"));
+  } else {
+    const v = SCENES[key];
+    draw(v);
+    document.title = "OpenUT セットアップ " + key + " " + v.title;
+  }
+  window.__scenes = Object.keys(SCENES);
+})();
+</script>
+</body>
+</html>
