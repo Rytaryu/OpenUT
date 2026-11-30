@@ -1,0 +1,65 @@
+{
+ "set": "B",
+ "sounds": {
+  "setup-mark-1": {
+   "tier": "small",
+   "seconds": 0.563
+  },
+  "setup-mark-2": {
+   "tier": "small",
+   "seconds": 0.548
+  },
+  "setup-mark-3": {
+   "tier": "small",
+   "seconds": 0.594
+  },
+  "setup-mark-4": {
+   "tier": "small",
+   "seconds": 0.551
+  },
+  "setup-mark-5": {
+   "tier": "small",
+   "seconds": 0.58
+  },
+  "setup-mark-6": {
+   "tier": "small",
+   "seconds": 0.551
+  },
+  "setup-mark-7": {
+   "tier": "small",
+   "seconds": 0.56
+  },
+  "setup-area-done": {
+   "tier": "large",
+   "seconds": 1.794
+  },
+  "setup-area-start": {
+   "tier": "mid",
+   "seconds": 1.148
+  },
+  "done": {
+   "tier": "large",
+   "seconds": 2.381
+  },
+  "stop": {
+   "tier": "large",
+   "seconds": 0.955
+  },
+  "attention": {
+   "tier": "mid",
+   "seconds": 1.066
+  },
+  "connect": {
+   "tier": "small",
+   "seconds": 0.799
+  },
+  "disconnect": {
+   "tier": "small",
+   "seconds": 0.642
+  }
+ },
+ "sources": [
+  "Electrophones/TX81Z/FM Piano/FMPiano_C5_vl1.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_E4_vl1.wav"
+ ]
+}
