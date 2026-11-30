@@ -1,6 +1,7 @@
 //! Classify a Hub log entry by its body and read the values used by the watcher.
 
-use openut_core::event::Battery;
+use openut_core::event::{Battery, MapCreationKind};
+use openut_core::time::{LogDate, LogTime, UtcOffset};
 
 use crate::header::{Entry, FileKind};
 
@@ -41,6 +42,7 @@ pub enum Record<'a> {
         map_status: i64,
         map_state: i64,
         usb: Option<bool>,
+        has_map: Option<bool>,
         battery: Option<Battery>,
     },
     ServiceStatus {
@@ -53,6 +55,8 @@ pub enum Record<'a> {
     OetLost(u16),
     OetReloc(u16),
     OetOverspeed(u16),
+    MapCreationTime(Option<LogTime>),
+    MapCreation(MapCreationKind),
     Command {
         kind: &'static str,
         tracker: Option<u16>,
@@ -94,6 +98,9 @@ pub fn classify<'a>(entry: &Entry<'a>, file: FileKind) -> Record<'a> {
             client_link(tail).unwrap_or(Record::Unparsed)
         }
         Some(b'C') if body.starts_with("Cancel pairing on dongle.") => command("unpair", None),
+        Some(b'C') if body.starts_with("Cancel map creation.") => {
+            Record::MapCreation(MapCreationKind::Cancel)
+        }
         Some(b'C')
             if entry.func == "OETServer::SetCameraFrameRateToAllTrackers"
                 && let Some(tail) = body.strip_prefix("Camera frame rate:") =>
@@ -102,6 +109,9 @@ pub fn classify<'a>(entry: &Entry<'a>, file: FileKind) -> Record<'a> {
         }
         Some(b'D') if body.starts_with("Dongle is added.") => Record::DongleAdded,
         Some(b'D') if body.starts_with("Dongle is removed.") => Record::DongleRemoved,
+        Some(b'E') if body.starts_with("End map creation.") => {
+            Record::MapCreation(MapCreationKind::End)
+        }
         Some(b'F') if let Some(tail) = body.strip_prefix("Fail to stop tracker, err:") => {
             command_with_value("stop", tail)
         }
@@ -133,6 +143,12 @@ pub fn classify<'a>(entry: &Entry<'a>, file: FileKind) -> Record<'a> {
                 && let Some((fields, serial)) = body.split_once(", sn: (") =>
         {
             device_info(fields, serial).unwrap_or(Record::Unparsed)
+        }
+        Some(b'S') if let Some(tail) = body.strip_prefix("Save map creation time: ") => {
+            Record::MapCreationTime(map_creation_time(tail, entry.offset))
+        }
+        Some(b'S') if body.starts_with("Start map creation.") => {
+            Record::MapCreation(MapCreationKind::Start)
         }
         Some(b'S') => start_stop_or_standby(body),
         Some(b'T') if body.starts_with("Tracker Server Starts.") => Record::ServerStart,
@@ -301,6 +317,52 @@ fn service_status(body: &str) -> Option<Record<'_>> {
     })
 }
 
+fn map_creation_time(tail: &str, offset: UtcOffset) -> Option<LogTime> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+
+    // Hub writes the asctime value before an embedded line feed. The weekday
+    // is part of the shape but does not determine the date.
+    let (weekday, rest) = tail.lines().next()?.split_once(' ')?;
+    if weekday.len() != 3 || !weekday.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+        return None;
+    }
+    let (month, rest) = rest.split_once(' ')?;
+    let month = MONTHS.iter().position(|&name| name == month)? as u8 + 1;
+    let (day, rest) = rest.split_at_checked(2)?;
+    let day_digits = day.trim_start_matches(' ');
+    let (clock, year) = rest.strip_prefix(' ')?.split_once(' ')?;
+    let (hour, rest) = clock.split_once(':')?;
+    let (minute, second) = rest.split_once(':')?;
+    if day_digits.is_empty()
+        || !day_digits.bytes().all(|byte| byte.is_ascii_digit())
+        || year.len() != 4
+        || !year.bytes().all(|byte| byte.is_ascii_digit())
+        || ![hour, minute, second]
+            .iter()
+            .all(|field| field.len() == 2 && field.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return None;
+    }
+    let year = year.parse().ok()?;
+    if year == 1970 {
+        return None;
+    }
+    LogTime::from_local(
+        LogDate {
+            year,
+            month,
+            day: day_digits.parse().ok()?,
+        },
+        hour.parse().ok()?,
+        minute.parse().ok()?,
+        second.parse().ok()?,
+        0,
+        offset,
+    )
+}
+
 fn device_status(body: &str) -> Option<Record<'_>> {
     let mut tracker = None;
     let mut connected = None;
@@ -308,6 +370,7 @@ fn device_status(body: &str) -> Option<Record<'_>> {
     let mut map_status = None;
     let mut map_state = None;
     let mut usb = None;
+    let mut has_map = None;
     let mut percentage = None;
     let mut charging = None;
     for (key, value) in fields(body) {
@@ -319,6 +382,7 @@ fn device_status(body: &str) -> Option<Record<'_>> {
             "map status" => map_status = value.parse().ok(),
             "map state" => map_state = value.parse().ok(),
             "bIsConnectedOnUSB" => usb = value.parse().ok().and_then(read_switch),
+            "has map" => has_map = value.parse().ok().and_then(read_switch),
             "percentage" => {
                 percentage = value.parse().ok().filter(|value| (1..=100).contains(value))
             }
@@ -334,6 +398,7 @@ fn device_status(body: &str) -> Option<Record<'_>> {
         map_status: map_status?,
         map_state: map_state?,
         usb,
+        has_map,
         battery: if connected == 1 {
             percentage.map(|percent| Battery { percent, charging })
         } else {
@@ -435,10 +500,10 @@ mod tests {
 
     #[test]
     fn reads_the_three_documented_device_status_records() {
-        for (line, tracker, connected, host, map_status, map_state, percent) in [
-            (STATUS_SAMPLES[0], 2, 0, 0, 0, 0, None),
-            (STATUS_SAMPLES[1], 4, 1, 0, 6, 2, Some(74)),
-            (STATUS_SAMPLES[2], 2, 1, 1, -1, 0, Some(98)),
+        for (line, tracker, connected, host, map_status, map_state, has_map, percent) in [
+            (STATUS_SAMPLES[0], 2, 0, 0, 0, 0, false, None),
+            (STATUS_SAMPLES[1], 4, 1, 0, 6, 2, true, Some(74)),
+            (STATUS_SAMPLES[2], 2, 1, 1, -1, 0, true, Some(98)),
         ] {
             assert_eq!(
                 classify_line(line, FileKind::Server),
@@ -449,6 +514,7 @@ mod tests {
                     map_status,
                     map_state,
                     usb: Some(false),
+                    has_map: Some(has_map),
                     battery: percent.map(|percent| Battery {
                         percent,
                         charging: Some(false),
@@ -476,6 +542,7 @@ mod tests {
                     map_status: -1,
                     map_state: 0,
                     usb,
+                    has_map: Some(true),
                     battery: Some(Battery {
                         percent: 98,
                         charging: Some(false),

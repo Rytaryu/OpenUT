@@ -1,5 +1,5 @@
 use super::*;
-use crate::event::PoseStatus;
+use crate::event::{MapCreationKind, PoseStatus};
 use crate::rules::{RuleId, Step};
 use crate::tracker::{Serial, TrackerKey};
 
@@ -74,7 +74,7 @@ fn summaries_count_handed_off_pushes_and_keep_the_run_total_after_rebuild() {
 }
 
 #[test]
-fn summary_deadline_clamps_to_rule_windows_and_closes_without_a_row() {
+fn summary_deadline_includes_rule_windows_and_map_wait() {
     let offset = UtcOffset(540);
     let midnight = LogTime::from_local(
         LogDate {
@@ -89,15 +89,19 @@ fn summary_deadline_clamps_to_rule_windows_and_closes_without_a_row() {
         offset,
     )
     .unwrap();
-    for (configured, notice, burst, server, r5, expected) in [
-        (10, 2, 3, 4, 5, 10),
-        (1, 6, 3, 4, 5, 6),
-        (1, 2, 7, 4, 5, 7),
-        (1, 2, 3, 8, 5, 8),
-        (1, 2, 3, 4, 9, 9),
+    for (configured, notice, burst, server, r5, map_wait, expected) in [
+        (10, 2, 3, 4, 5, 0, 10),
+        (1, 6, 3, 4, 5, 0, 6),
+        (1, 2, 7, 4, 5, 0, 7),
+        (1, 2, 3, 8, 5, 0, 8),
+        (1, 2, 3, 4, 9, 0, 9),
+        (1, 2, 3, 4, 5, 10, 11),
+        (10, 2, 3, 4, 5, 10, 11),
+        (20, 2, 3, 4, 5, 10, 20),
     ] {
         let mut cfg = EngineConfig::default();
         cfg.summary.finalize_delay_s = configured;
+        cfg.summary.map_time_wait_s = map_wait;
         cfg.rules.r4.notice_after_s = notice;
         cfg.rules.r4.burst_s = burst;
         cfg.rules.r4.server_s = server;
@@ -126,6 +130,81 @@ fn summary_deadline_clamps_to_rule_windows_and_closes_without_a_row() {
         engine.advance_to(LogTime(cutoff.0 + 2));
         assert!(engine.drain().is_empty());
     }
+}
+
+#[test]
+fn rereading_the_previous_day_restores_the_map_summary() {
+    let offset = UtcOffset(540);
+    let day = LogDate {
+        year: 2026,
+        month: 11,
+        day: 28,
+    };
+    let midnight = LogTime::from_local(day, 0, 0, 0, 0, offset).unwrap();
+    let creation = LogTime(midnight.0 - 5_000);
+    let previous_file = [
+        Timed {
+            at: LogTime(midnight.0 - 20_000),
+            offset,
+            event: Event::MapCreation {
+                kind: MapCreationKind::Start,
+            },
+        },
+        Timed {
+            at: LogTime(creation.0 + 23),
+            offset,
+            event: Event::MapCreation {
+                kind: MapCreationKind::End,
+            },
+        },
+        Timed {
+            at: LogTime(creation.0 + 24),
+            offset,
+            event: Event::MapCreationTime { at: Some(creation) },
+        },
+    ];
+    let next_file_start = LogTime(midnight.0 + 30_000);
+
+    let mut continuous = Engine::new(EngineConfig::default());
+    for row in previous_file.iter().cloned() {
+        continuous.apply(row);
+    }
+    continuous.advance_to(midnight);
+    continuous.note_line_at(
+        FileKind::Server,
+        Some((next_file_start, offset)),
+        LineQuality::Other,
+    );
+
+    let mut restarted = Engine::new(EngineConfig::default());
+    for row in previous_file {
+        restarted.apply(row);
+    }
+    restarted.note_line_at(
+        FileKind::Server,
+        Some((next_file_start, offset)),
+        LineQuality::Other,
+    );
+
+    let current_map = |engine: &Engine| {
+        engine
+            .open_summaries()
+            .into_iter()
+            .find(|summary| summary.date == "2026-11-28")
+            .expect("current day's summary")
+            .map
+    };
+    let carried = current_map(&continuous);
+    assert_eq!(current_map(&restarted), carried);
+    assert_eq!(carried.created_at.as_deref(), Some("2026-11-27 23:59:55"));
+    assert_eq!(carried.age_days, Some(1));
+    assert_eq!((carried.starts, carried.setups, carried.cancels), (0, 0, 0));
+    let [interval] = carried.intervals.as_slice() else {
+        panic!("one carried interval")
+    };
+    assert_eq!(interval.from, "2026-11-28 00:00:00.000");
+    assert_eq!(interval.state, crate::summary::MapState::Ready);
+    assert_eq!(interval.created_at, carried.created_at);
 }
 
 #[test]

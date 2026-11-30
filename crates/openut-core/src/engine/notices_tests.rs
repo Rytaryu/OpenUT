@@ -97,6 +97,7 @@ fn map_ready(engine: &mut Engine, at: LogTime, tracker: TrackerKey) {
             host: false,
             map_ready: true,
             usb: Some(false),
+            has_map: None,
             battery: None,
         },
     );

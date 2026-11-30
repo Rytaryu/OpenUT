@@ -361,6 +361,7 @@ fn before(at: LogTime, seconds: u64) -> LogTime {
 mod tests {
     use super::*;
 
+    use crate::event::MapCreationKind;
     use crate::state::{ConnId, State};
     use crate::time::UtcOffset;
 
@@ -483,6 +484,23 @@ mod tests {
                 assert_eq!(case.steps(), [(LogTime(DECISION), Step::Raised)]);
             }
         }
+    }
+
+    #[test]
+    fn map_creation_events_do_not_count_as_recent_tracker_commands() {
+        let mut case = Scenario::default();
+        case.add(0, A);
+        for (at, kind) in [
+            (CUT - 3, MapCreationKind::Start),
+            (CUT - 2, MapCreationKind::Cancel),
+            (CUT - 1, MapCreationKind::End),
+        ] {
+            case.event(at, Event::MapCreation { kind });
+        }
+        case.event(CUT - 1, Event::MapCreationTime { at: None });
+        case.cut(CUT, A);
+        case.advance(DECISION + 1);
+        assert_eq!(case.steps(), [(LogTime(DECISION), Step::Raised)]);
     }
 
     #[test]

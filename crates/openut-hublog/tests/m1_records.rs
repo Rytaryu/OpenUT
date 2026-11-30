@@ -1,4 +1,4 @@
-use openut_core::event::{Battery, Event, OetKind, PoseStatus};
+use openut_core::event::{Battery, Event, MapCreationKind, OetKind, PoseStatus};
 use openut_core::time::UtcOffset;
 use openut_core::tracker::{HubNumber, Serial, TrackerKey};
 use openut_hublog::decode::Decoder;
@@ -292,6 +292,95 @@ fn camera_frame_rate_from_config_is_other_and_does_not_map_to_a_command() {
 }
 
 #[test]
+fn map_creation_time_reads_hub_local_asctime_and_notices_unset_values() {
+    let mut counts = MapCounts::default();
+    for (value, expected) in [
+        ("Fri Nov 20 22:33:28 2026", Some("2026-11-20 13:33:28.000")),
+        ("Mon Nov  6 00:01:02 2026", Some("2026-11-05 15:01:02.000")),
+        ("Thu Jan  1 09:00:00 1970", None),
+        ("Fri Feb 29 22:33:28 2026", None),
+        ("Fri Nov 20 24:33:28 2026", None),
+        ("Fri Nov 6 00:01:02 2026", None),
+        ("not a timestamp", None),
+    ] {
+        let body = format!("Save map creation time: {value}\n.");
+        let line = server_line("OETServer::SaveCalibratedDataToFile", "INFO", &body);
+        let entry = read_entry(&line);
+        let Some(Event::MapCreationTime { at }) =
+            map_entry(&entry, FileKind::Server, &mut counts).map(|row| row.event)
+        else {
+            panic!("expected a map creation time event for {value:?}");
+        };
+        assert_eq!(
+            at.map(|time| time.to_string()).as_deref(),
+            expected,
+            "{value}"
+        );
+    }
+
+    let line = server_line(
+        "OETServer::SaveCalibratedDataToFile",
+        "INFO",
+        "Save calibration  time: Thu Jan  1 09:00:00 1970\n.",
+    );
+    assert!(map_entry(&read_entry(&line), FileKind::Server, &mut counts).is_none());
+    assert_eq!(counts.server.other, 1);
+    assert_eq!(counts.server.unparsed, 0);
+}
+
+#[test]
+fn map_creation_actions_are_events_separate_from_tracker_commands() {
+    let mut counts = MapCounts::default();
+    for (body, kind) in [
+        ("Start map creation.", MapCreationKind::Start),
+        ("End map creation.", MapCreationKind::End),
+        ("Cancel map creation.", MapCreationKind::Cancel),
+    ] {
+        let line = server_line("OETServer::ParseCommandFromSystemApp", "INFO", body);
+        let entry = read_entry(&line);
+        assert_eq!(
+            classify(&entry, FileKind::Server),
+            Record::MapCreation(kind)
+        );
+        assert_eq!(
+            map_entry(&entry, FileKind::Server, &mut counts).map(|row| row.event),
+            Some(Event::MapCreation { kind }),
+        );
+    }
+    assert_eq!(counts.server.unparsed + counts.server.other, 0);
+}
+
+#[test]
+fn has_map_is_optional_and_does_not_change_map_ready() {
+    let mut counts = MapCounts::default();
+    for (field, has_map) in [
+        (", has map: 1", Some(true)),
+        (", has map: 0", Some(false)),
+        (", has map: 2", None),
+        (", has map: unreadable", None),
+        ("", None),
+    ] {
+        let body = format!(
+            "display index: 2, device index: 4, connected: 1, map status: 6, map state: 2, is host: 1{field}"
+        );
+        let line = server_line("OETServer::DeviceStatusToVHServer", "INFO", &body);
+        assert_eq!(
+            map_entry(&read_entry(&line), FileKind::Server, &mut counts).map(|row| row.event),
+            Some(Event::Status {
+                tracker: TrackerKey(4),
+                connected: true,
+                host: true,
+                map_ready: true,
+                usb: None,
+                has_map,
+                battery: None,
+            }),
+        );
+    }
+    assert_eq!(counts.server.unparsed + counts.server.other, 0);
+}
+
+#[test]
 fn translates_status_and_pose_values_into_domain_events() {
     let tracker = TrackerKey(4);
     let mut counts = MapCounts::default();
@@ -314,6 +403,7 @@ fn translates_status_and_pose_values_into_domain_events() {
                 host: true,
                 map_ready,
                 usb,
+                has_map: None,
                 battery: None,
             }),
         );
@@ -454,6 +544,7 @@ fn battery_requires_connection_and_a_valid_percentage() {
                 host: true,
                 map_ready: true,
                 usb: None,
+                has_map: None,
                 battery,
             })
         );

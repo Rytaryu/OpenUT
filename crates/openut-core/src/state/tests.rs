@@ -31,6 +31,7 @@ fn report(slot: u16, connected: bool, host: bool, map_ready: bool, usb: Option<b
         host,
         map_ready,
         usb,
+        has_map: None,
         battery: None,
     }
 }
@@ -627,6 +628,7 @@ fn battery_report(slot: u16, usb: Option<bool>) -> Event {
         host: false,
         map_ready: false,
         usb,
+        has_map: None,
         battery: Some(BATTERY),
     }
 }

@@ -263,6 +263,7 @@ impl<W> Runtime<W> {
                         host: self.host.is_some_and(|host| host.slot == slot),
                         map_ready: ready,
                         usb: Some(false),
+                        has_map: None,
                         battery: None,
                     }));
                 }

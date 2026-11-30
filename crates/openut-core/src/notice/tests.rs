@@ -526,6 +526,7 @@ fn replayed_routing_scenarios_preserve_detections_views_and_non_push_summary_fie
         host: false,
         map_ready: false,
         usb: None,
+        has_map: None,
         battery: Some(Battery {
             percent,
             charging: Some(false),

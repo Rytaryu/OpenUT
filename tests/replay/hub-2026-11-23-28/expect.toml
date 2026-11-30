@@ -20,3 +20,92 @@ before = "2026-11-27 22:58:00"
 rule = "R1"
 after = "2026-11-27 22:59:00"
 before = "2026-11-27 23:01:00"
+
+[summary."2026-11-23"]
+schema = 2
+"map.source" = "hub_log"
+"map.created_at" = "2026-11-20 22:33:28"
+"map.state" = "none"
+"map.starts" = 2
+"map.setups" = 0
+"map.cancels" = 2
+"map.intervals" = [
+    { from = "2026-11-23 00:00:00.000", state = "unknown" },
+    { from = "2026-11-23 22:10:57.730", state = "ready" },
+    { from = "2026-11-23 22:12:50.644", state = "ready", created_at = "2026-11-20 22:33:28" },
+    { from = "2026-11-23 23:35:08.683", state = "building", created_at = "2026-11-20 22:33:28" },
+    { from = "2026-11-23 23:35:17.254", state = "none", created_at = "2026-11-20 22:33:28" },
+    { from = "2026-11-23 23:35:28.077", state = "building", created_at = "2026-11-20 22:33:28" },
+    { from = "2026-11-23 23:35:34.080", state = "none", created_at = "2026-11-20 22:33:28" },
+]
+
+[summary."2026-11-24"]
+schema = 2
+"map.source" = "hub_log"
+"map.created_at" = "2026-11-24 23:37:05"
+"map.state" = "ready"
+"map.age_days" = 0
+"map.starts" = 1
+"map.setups" = 1
+"map.cancels" = 0
+"map.intervals" = [
+    { from = "2026-11-24 00:00:00.000", state = "none", created_at = "2026-11-20 22:33:28" },
+    { from = "2026-11-24 23:32:03.742", state = "building", created_at = "2026-11-20 22:33:28" },
+    { from = "2026-11-24 23:37:05.043", state = "ready", created_at = "2026-11-24 23:37:05" },
+]
+
+[summary."2026-11-25"]
+schema = 2
+"map.source" = "hub_log"
+"map.created_at" = "2026-11-25 22:00:05"
+"map.state" = "ready"
+"map.age_days" = 0
+"map.starts" = 2
+"map.setups" = 1
+"map.cancels" = 1
+"map.intervals" = [
+    { from = "2026-11-25 00:00:00.000", state = "ready", created_at = "2026-11-24 23:37:05" },
+    { from = "2026-11-25 21:54:38.022", state = "building", created_at = "2026-11-24 23:37:05" },
+    { from = "2026-11-25 21:54:55.499", state = "none", created_at = "2026-11-24 23:37:05" },
+    { from = "2026-11-25 21:55:04.744", state = "building", created_at = "2026-11-24 23:37:05" },
+    { from = "2026-11-25 22:00:05.833", state = "ready", created_at = "2026-11-25 22:00:05" },
+]
+
+[summary."2026-11-26"]
+schema = 2
+"map.source" = "hub_log"
+"map.created_at" = "2026-11-25 22:00:05"
+"map.state" = "ready"
+"map.age_days" = 1
+"map.starts" = 0
+"map.setups" = 0
+"map.cancels" = 0
+"map.intervals" = [
+    { from = "2026-11-26 00:00:00.000", state = "ready", created_at = "2026-11-25 22:00:05" },
+]
+
+[summary."2026-11-27"]
+schema = 2
+"map.source" = "hub_log"
+"map.created_at" = "2026-11-25 22:00:05"
+"map.state" = "ready"
+"map.age_days" = 2
+"map.starts" = 0
+"map.setups" = 0
+"map.cancels" = 0
+"map.intervals" = [
+    { from = "2026-11-27 00:00:00.000", state = "ready", created_at = "2026-11-25 22:00:05" },
+]
+
+[summary."2026-11-28"]
+schema = 2
+"map.source" = "hub_log"
+"map.created_at" = "2026-11-25 22:00:05"
+"map.state" = "ready"
+"map.age_days" = 3
+"map.starts" = 0
+"map.setups" = 0
+"map.cancels" = 0
+"map.intervals" = [
+    { from = "2026-11-28 00:00:00.000", state = "ready", created_at = "2026-11-25 22:00:05" },
+]

@@ -98,7 +98,8 @@ replay_cases! {
     synthetic_r4_power_off => "synthetic-r4-power-off", 40, 28, check_power_off_detections;
     synthetic_midnight => "synthetic-midnight", 27, 15, check_midnight;
     synthetic_midnight_no_prev => "synthetic-midnight-no-prev", 6, 1, check_midnight;
-    hub_2026_11_23_28 => "hub-2026-11-23-28", 91_356, 317, check_replay;
+    synthetic_map_midnight => "synthetic-map-midnight", 6, 2, check_midnight;
+    hub_2026_11_23_28 => "hub-2026-11-23-28", 91_356, 317, check_six_day_map;
 }
 
 #[test]
@@ -266,6 +267,18 @@ fn check_power_off_detections(case: &SavedCase) {
 fn check_midnight(case: &SavedCase) {
     let result = check_replay(case);
     assert_eq!(result.summaries.len(), case.files.len());
+}
+
+fn check_six_day_map(case: &SavedCase) {
+    let result = check_replay(case);
+    assert_eq!(result.summaries.len(), 6);
+    // TOML omits None values; assert the declared nulls in the JSON output.
+    let first_day = serde_json::to_value(&result.summaries[0]).unwrap();
+    let map = &first_day["map"];
+    assert_eq!(map.get("age_days"), Some(&serde_json::Value::Null));
+    for interval in &map["intervals"].as_array().unwrap()[..2] {
+        assert_eq!(interval.get("created_at"), Some(&serde_json::Value::Null));
+    }
 }
 
 fn apply_midnight_file(engine: &mut Engine, input: &ReplayFile<'_>) {

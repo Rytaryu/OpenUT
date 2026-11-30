@@ -402,6 +402,7 @@ mod tests {
                 host: true,
                 map_ready: false,
                 usb: None,
+                has_map: None,
                 battery: None,
             },
         );
@@ -414,6 +415,7 @@ mod tests {
                     host: false,
                     map_ready: false,
                     usb: None,
+                    has_map: None,
                     battery: None,
                 },
             );

@@ -82,6 +82,7 @@ pub fn map_entry(entry: &Entry<'_>, file: FileKind, counts: &mut MapCounts) -> O
             map_status,
             map_state,
             usb,
+            has_map,
             battery,
         } => Event::Status {
             tracker: TrackerKey(tracker),
@@ -89,6 +90,7 @@ pub fn map_entry(entry: &Entry<'_>, file: FileKind, counts: &mut MapCounts) -> O
             host: host == 1,
             map_ready: map_state == 2 || map_status == 6,
             usb,
+            has_map,
             battery,
         },
         Record::Pose { tracker, status } => Event::Pose {
@@ -112,6 +114,8 @@ pub fn map_entry(entry: &Entry<'_>, file: FileKind, counts: &mut MapCounts) -> O
             tracker: TrackerKey(tracker),
             kind: OetKind::Overspeed,
         },
+        Record::MapCreationTime(at) => Event::MapCreationTime { at },
+        Record::MapCreation(kind) => Event::MapCreation { kind },
         Record::Command { kind, tracker } => Event::PcCommand {
             tracker: tracker.map(TrackerKey),
             kind: kind.to_owned(),
