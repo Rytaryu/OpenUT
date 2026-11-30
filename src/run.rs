@@ -28,6 +28,7 @@ pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
 mod windows {
     use std::collections::hash_map::RandomState;
     use std::env;
+    use std::fmt::Write as _;
     use std::fs::{self, File, OpenOptions};
     use std::hash::BuildHasher;
     use std::io::{self, IsTerminal, Write};
@@ -39,7 +40,7 @@ mod windows {
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-    use openut_bridge::{DeviceEntry, Payload};
+    use openut_bridge::{DeviceEntry, MAX_DEVICES, Payload};
     use openut_core::time::{LogTime, UtcOffset};
     use openut_dongle::guard::ServerGuard;
     use openut_dongle::process_windows::ProcessList;
@@ -81,7 +82,7 @@ mod windows {
         let mut processes =
             ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
         let mut hub = HubStatus::new(processes.server_running(&guard), Instant::now());
-        report_hub_status(hub.message(), &mut io::stdout().lock(), log)?;
+        report_notice(hub.message(), &mut io::stdout().lock(), log)?;
         let mut bridge = BridgeOut::bind(config.port)
             .map_err(|error| format!("SteamVR への送信を準備できません（{}）。", error.kind()))?;
         let devices = DeviceList::new().map_err(|error| error.to_string())?;
@@ -108,7 +109,7 @@ mod windows {
                 }
                 if let Some(message) = hub.poll(Instant::now(), || processes.server_running(&guard))
                 {
-                    report_hub_status(message, &mut console, log)?;
+                    report_notice(message, &mut console, log)?;
                 }
                 calibration
                     .poll(&mut pipeline, &mut console, log)
@@ -136,6 +137,15 @@ mod windows {
                         tracking.advance_to(at.mono_us / 1_000),
                     ),
                 };
+                if pipeline.take_routing_capacity_notice() {
+                    report_notice(
+                        &format!(
+                            "SteamVR に渡せるトラッカーの数（{MAX_DEVICES}）を超えました。OpenUT と SteamVR を起動し直してください。"
+                        ),
+                        &mut console,
+                        log,
+                    )?;
+                }
                 for mut packet in packets {
                     if stop.load(Ordering::Relaxed) {
                         break;
@@ -175,7 +185,7 @@ mod windows {
         })
     }
 
-    fn report_hub_status(
+    fn report_notice(
         message: &str,
         console: &mut impl Write,
         log: &mut AppLog,
@@ -303,26 +313,37 @@ mod windows {
             let pipeline_stats = pipeline.stats();
             let rejected = pipeline_stats
                 .malformed_reports
-                .saturating_add(pipeline_stats.unknown_slot_poses)
-                .saturating_add(pipeline_stats.conflicting_slot_poses);
+                .saturating_add(pipeline_stats.routing_capacity_poses);
             let counts = format!(
-                "送信 {} 件 / 送信の破棄 {} 件 / 読み取りの破棄 {} 件 / 変換前に除外 {} 件",
-                stats.sent, stats.dropped, reader_dropped, rejected,
+                "送信 {} 件 / 送信の破棄 {} 件 / 読み取りの破棄 {} 件 / 変換前に除外 {} 件（形式不正の報告 {} 件、デバイス上限 {} 件） / 無効な姿勢のサンプル {} 件 / SteamVR に渡すデバイス {} 個",
+                stats.sent,
+                stats.dropped,
+                reader_dropped,
+                rejected,
+                pipeline_stats.malformed_reports,
+                pipeline_stats.routing_capacity_poses,
+                pipeline_stats.invalid_pose_samples,
+                pipeline.device_count(),
             );
+            let trackers = pipeline.status();
             if at >= self.console_at {
                 self.console_at = at.saturating_add(CONSOLE_INTERVAL_US);
                 for line in self.display.lines() {
                     writeln!(console, "{line}")?;
                 }
                 // Keep receive diagnostics, which can show silence before any disconnect report.
-                for tracker in pipeline.status() {
+                for tracker in &trackers {
                     writeln!(console, "受信状況　{tracker}")?;
                 }
                 writeln!(console, "{counts}")?;
             }
             if at >= self.log_at {
                 self.log_at = at.saturating_add(LOG_INTERVAL_US);
-                log.write(format_args!("{counts}"));
+                let mut line = counts;
+                for tracker in trackers {
+                    let _ = write!(line, " / 受信状況　{tracker}");
+                }
+                log.write(format_args!("{line}"));
             }
             Ok(())
         }
