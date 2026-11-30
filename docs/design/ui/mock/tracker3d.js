@@ -4,10 +4,13 @@
 // hand: a rounded body a little wider at the top; on the front, a flat plate with a camera at each end, turned a little
 // outwards; on the back, the mount; the light on the top edge. No logo, no picture or model from HTC.
 // Units of the model: mm. Frame of the view (right-handed): x to the right of the screen, y up, z out of the screen
-// towards the viewer. The model at rest (rotation 1): the front (plate and cameras) looks into the screen (-z, the front
-// of the area, the computer for areas 0 and 4), the mount faces the viewer (+z), the light is on the top. The viewer
-// stands behind the user, a little above (VIEW.elev), and so sees the mount side, as the user sees the tracker in hand
-// (owner's 4th reply on #175: front and back were the other way round).
+// towards the user's back. The model at rest (rotation 1): the front (plate and cameras) looks forward (-z, the front of
+// the area, the computer for areas 0 and 4), the mount faces the user (+z), the light is on the top.
+// The picture is a mirror (owner's 5th reply on #175): the tracker as seen from the front of the area, reflected so
+// that left stays left. z is flipped before the view (VIEW.mirror): at rest the front faces the viewer, a swing to the
+// left goes to the left of the screen, a tilt to the right tilts to the right. The viewer is a little above
+// (VIEW.elev). The model turns by VIEW.swing of the swing (54 deg for 90), so that its front stays in view and it
+// still turns towards where the camera looks, as VIVE Hub's model does; the tilt is shown in full.
 (() => {
   "use strict";
   const MODEL = {
@@ -25,9 +28,9 @@
   };
   // elev: how far above the user the viewer is (deg); f: the distance of the eye (px of the 400 box).
   // par: the distance of a second, wide eye at the centre of the field: a model away from the centre is seen a little
-  // from the side (atan(offset / par)), so its plate still shows when it points to the side (setup.md 4.7).
+  // from the side (atan(offset / par)). 0: not used (the mirror shows the front anyway; setup.md 4.7).
   // light: towards the light, in the frame of the view (upper left, in front); amb + dif + spec^shine: the shading.
-  const VIEW = { elev: 12, f: 760, par: 240, light: [-0.38, 0.66, 0.65], amb: 0.48, dif: 0.56, spec: 0.22, shine: 14 };
+  const VIEW = { mirror: true, swing: 0.6, elev: 12, f: 760, par: 0, light: [-0.38, 0.66, 0.65], amb: 0.48, dif: 0.56, spec: 0.22, shine: 14 };
   // Colours per look (RGB): body (the mount side too), plate, the cameras (bezel, glass, rim; the bezel colour also
   // draws the mount), the light. The tracker is black; the model is drawn
   // in greys light enough to stand out on the dark field (setup.md 7). grey (a hint holds): flat light (flat), no shine,
@@ -80,8 +83,10 @@
   // The rotation of the model from aim and a tilt (roll, deg; + turns the top to the right as the user sees it from
   // behind): the shortest turn from rest to the camera axis, then the tilt around that axis (setup.md 4.7: the mockup,
   // and the app while the design's orientation is not settled).
+  // The swing is shown at VIEW.swing of its size (setup.md 4.7); the tilt is around the shown camera axis.
   function fromAim(aim, roll) {
-    const F = axisOfAim(aim), z = [0, 0, -1];
+    const k = VIEW.swing == null ? 1 : VIEW.swing;
+    const F = axisOfAim({ x: aim.x * k, y: aim.y * k }), z = [0, 0, -1];
     const ax = cross(z, F), s = Math.hypot(ax[0], ax[1], ax[2]), c = dot(z, F);
     let swing = [1, 0, 0, 0];
     if (s > 1e-9) swing = qAxis(ax, (Math.atan2(s, c) * 180) / Math.PI);
@@ -155,7 +160,7 @@
                glint: disc(add(add(c, mul(n, 0.8)), [0, 1.4, 0]), n, 1.1, 10) };
     });
     // The light: on the top edge, in the middle.
-    const ledN = norm([0, 1, 0.15]), led = disc([0, M.b - 0.3, M.led.z], ledN, M.led.r, M.led.seg);
+    const ledN = norm([0, 1, -0.15]), led = disc([0, M.b - 0.3, M.led.z], ledN, M.led.r, M.led.seg);
     // The mount and its screw hole, on the back.
     const zb = M.rings[0][0] + 0.05;
     const mount = at(outline(M.mount.in), zb), hole = disc([0, 0, zb + 0.05], [0, 0, 1], M.mount.hole, 20);
@@ -171,10 +176,13 @@
     const L = LOOK[look] || LOOK.on, e = rad(VIEW.elev), ce = Math.cos(e), se = Math.sin(e);
     const Rx = [[1, 0, 0], [0, ce, -se], [0, se, ce]];
     // The model seen from the centre of the field: turned by atan(dx / par) around y and atan(-dy / par) around x.
-    const [ox, oy] = off || [0, 0], py = Math.atan2(ox, VIEW.par), px = -Math.atan2(-oy, VIEW.par);
+    const [ox, oy] = VIEW.par > 0 && off ? off : [0, 0], par = VIEW.par || 1;
+    const py = Math.atan2(ox, par), px = -Math.atan2(-oy, par);
     const Ry = [[Math.cos(py), 0, Math.sin(py)], [0, 1, 0], [-Math.sin(py), 0, Math.cos(py)]];
     const Rp = [[1, 0, 0], [0, Math.cos(px), -Math.sin(px)], [0, Math.sin(px), Math.cos(px)]];
-    const V = mm(Rx, mm(Rp, mm(Ry, qMat(q)))), l = norm(VIEW.light), eye = [0, 0, VIEW.f];
+    // The mirror: flip z of the model, after its rotation, before the view (an orthogonal matrix, so normals follow).
+    const Mz = VIEW.mirror ? [[1, 0, 0], [0, 1, 0], [0, 0, -1]] : [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const V = mm(Rx, mm(Rp, mm(Ry, mm(Mz, qMat(q))))), l = norm(VIEW.light), eye = [0, 0, VIEW.f];
     const toView = (p) => mv(V, mul(p, s));
     const proj = (v) => { const k = VIEW.f / (VIEW.f - v[2]); return [cx + v[0] * k, cy - v[1] * k]; };
     const centre = (vs) => vs.reduce((a, v) => add(a, mul(v, 1 / vs.length)), [0, 0, 0]);
