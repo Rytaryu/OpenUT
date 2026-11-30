@@ -202,7 +202,8 @@ mod tests {
     use std::io::Cursor;
 
     use openut_dongle::anonymize::anonymize_recording;
-    use openut_dongle::record::RecordReader;
+    use openut_dongle::record::{RecordReader, TrackerLabel};
+    use openut_dongle::replay::Replay;
     use openut_dongle::summary::write_summary;
 
     use super::*;
@@ -383,6 +384,58 @@ mod tests {
             "f2:ed:ec:eb:01",
         ] {
             assert!(!summary.contains(value));
+        }
+    }
+
+    #[test]
+    fn replays_wrapping_pose_sequences_by_endpoint_before_and_after_export() {
+        let directory = TestDirectory::new().unwrap();
+        let mut recording = Recording::open(&directory.0, START, DEVICE, false).unwrap();
+        let mut expected = Vec::new();
+        let mut elapsed_us = 0;
+        for sequence in [254, 255, 0, 1] {
+            for (label, endpoint) in [('A', 1), ('B', 2)] {
+                elapsed_us += 4_000;
+                // Two synthetic endpoints share the same slot hint.
+                let mut address = ADDRESS;
+                address[5] = endpoint;
+                let mut payload = [0; 37];
+                payload[0] = sequence;
+                payload[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
+                payload[36] = 2;
+                let mut bytes = vec![0x28, 0x34, 0x12];
+                bytes.extend(address);
+                bytes.extend([0x10, 0x01, 37]);
+                bytes.extend(payload);
+                let at = stamp(elapsed_us);
+                recording
+                    .report(&RawReport {
+                        mono_us: at.mono_us,
+                        wall_ms: at.wall_ms,
+                        bytes,
+                    })
+                    .unwrap();
+                expected.push((elapsed_us, TrackerLabel(label), sequence));
+            }
+        }
+        let destination = recording
+            .finish(stamp(elapsed_us + 1), EndReason::Complete)
+            .unwrap();
+        let raw = contents(&directory.0, &destination);
+        let exported = anonymize_recording(Cursor::new(&raw), None).unwrap();
+
+        for input in [raw.as_slice(), exported.as_bytes()] {
+            let mut replay = Replay::new(Cursor::new(input)).unwrap();
+            let mut poses = Vec::new();
+            while let Some(step) = replay.read_step().unwrap() {
+                if let Some(DongleEvent::Pose { tracker, sample }) = step.event {
+                    poses.push((step.mono_us, tracker, sample.sequence));
+                }
+            }
+            assert_eq!(poses, expected);
+            let stats = replay.stats();
+            assert_eq!(stats.malformed_reports, 0);
+            assert_eq!(stats.omitted_reports, 0);
         }
     }
 

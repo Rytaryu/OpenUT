@@ -12,7 +12,7 @@ use openut::run::pipeline::Pipeline;
 use openut_bridge::{Packet, Payload, TrackingState};
 use openut_dongle::decode::{DongleEvent, PoseSample};
 use openut_dongle::record::TrackerLabel;
-use openut_space::calib::{CalibrationConfig, CalibrationError, TimedSample};
+use openut_space::calib::{CalibrationConfig, TimedSample};
 use openut_space::fingerprint::SpaceFingerprint;
 use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 
@@ -106,7 +106,7 @@ fn pose_event(raw: Pose) -> DongleEvent {
     DongleEvent::Pose {
         tracker: TrackerLabel('A'),
         sample: PoseSample {
-            slot: 1,
+            sequence: u8::MAX,
             tracking_status: 2,
             position_m: [raw.position.x, raw.position.y, raw.position.z].map(|v| v as f32),
             rotation_wxyz: [
@@ -441,7 +441,7 @@ fn fingerprint_changes_cancellation_and_timeout_keep_the_previous_pair() {
     assert!(flow.tick(deadline, TIMESTAMP).is_none());
     assert_eq!(
         flow.view().status,
-        CalibrationStatus::Failed(CalibrationFailure::Fit(CalibrationError::TimedOut)),
+        CalibrationStatus::Failed(CalibrationFailure::MissingControllerSamples),
     );
     assert_eq!(flow.active(), expected_pair);
 

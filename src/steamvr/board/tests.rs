@@ -1,5 +1,7 @@
 use std::sync::mpsc::{SyncSender, sync_channel};
 
+use openut_space::calib::CalibrationError;
+
 use crate::calib_flow::{CalibrationFailure, RotationProgress};
 
 use super::*;
@@ -160,6 +162,7 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
 
     let collecting = view(CalibrationStatus::Collecting {
         motion: RotationProgress::OneAxis,
+        remaining_seconds: 12,
     });
     vr.tick(&mut board, state, collecting).unwrap();
     assert!(matches!(
@@ -254,6 +257,74 @@ fn reports_an_unsaved_result_and_the_previous_calibration_when_present() {
 }
 
 #[test]
+fn collecting_only_asks_for_a_slow_figure_eight() {
+    for motion in [
+        RotationProgress::None,
+        RotationProgress::OneAxis,
+        RotationProgress::Ready,
+    ] {
+        let (heading, detail) = pixels::status_text(view(CalibrationStatus::Collecting {
+            motion,
+            remaining_seconds: 20,
+        }));
+        assert_eq!(heading, "動きを記録しています");
+        assert_eq!(
+            detail.lines().collect::<Vec<_>>(),
+            [
+                "トラッカーとコントローラーを重ねて持ち、",
+                "その場でゆっくり八の字を描いてください。",
+            ]
+        );
+    }
+}
+
+#[test]
+fn fit_failures_explain_the_distinct_stage_without_asking_for_rotation() {
+    let mut details = std::collections::BTreeSet::new();
+    for (reason, expected_fragment) in [
+        (
+            CalibrationFailure::MissingControllerSamples,
+            "コントローラーの動きの記録",
+        ),
+        (
+            CalibrationFailure::InsufficientTrackerMotion,
+            "トラッカーの動きが小さすぎ",
+        ),
+        (
+            CalibrationFailure::Fit(CalibrationError::Uncorrelated),
+            "一緒に動いたこと",
+        ),
+        (CalibrationFailure::InsufficientPairedMotion, "共通する動き"),
+        (CalibrationFailure::AxisSolveFailed, "位置を合わせられ"),
+        (
+            CalibrationFailure::Fit(CalibrationError::GripSlipped),
+            "ずれが大きすぎ",
+        ),
+        (
+            CalibrationFailure::Fit(CalibrationError::AxisMismatch),
+            "向きの対応",
+        ),
+        (
+            CalibrationFailure::Fit(CalibrationError::ScaleOutOfRange),
+            "動きの大きさ",
+        ),
+        (
+            CalibrationFailure::Fit(CalibrationError::MoreRotation),
+            "動きの記録",
+        ),
+        (
+            CalibrationFailure::Fit(CalibrationError::TimedOut),
+            "時間内",
+        ),
+    ] {
+        let (_, detail) = pixels::status_text(view(CalibrationStatus::Failed(reason)));
+        assert!(detail.contains(expected_fragment), "{reason:?}: {detail}");
+        assert!(!detail.contains("手首") && !detail.contains("回してください"));
+        assert!(details.insert(detail), "reused failure text: {detail}");
+    }
+}
+
+#[test]
 fn rasterizes_opaque_rgba_when_a_local_japanese_font_is_available() {
     use std::{fs, path::Path};
 
@@ -271,7 +342,30 @@ fn rasterizes_opaque_rgba_when_a_local_japanese_font_is_available() {
         &font,
         view(CalibrationStatus::Collecting {
             motion: RotationProgress::Ready,
+            remaining_seconds: 20,
         }),
+    );
+    assert!(
+        collecting
+            == pixels::board(
+                &font,
+                view(CalibrationStatus::Collecting {
+                    motion: RotationProgress::None,
+                    remaining_seconds: 20,
+                }),
+            ),
+        "rotation progress is invisible"
+    );
+    assert!(
+        collecting
+            != pixels::board(
+                &font,
+                view(CalibrationStatus::Collecting {
+                    motion: RotationProgress::Ready,
+                    remaining_seconds: 19,
+                }),
+            ),
+        "the countdown updates while the phase is unchanged"
     );
     let thumbnail = pixels::thumbnail(&font);
     assert_eq!(initial.len(), (pixels::WIDTH * pixels::HEIGHT * 4) as usize);
@@ -291,6 +385,20 @@ fn rasterizes_opaque_rgba_when_a_local_japanese_font_is_available() {
         },
     );
     assert_ne!(first_save, previous);
+    let detail_line_height = font
+        .horizontal_line_metrics(24.0)
+        .unwrap()
+        .new_line_size
+        .ceil();
+    let second_line = (136 + detail_line_height as usize) * pixels::WIDTH as usize * 4;
+    assert!(
+        first_save[..second_line] == previous[..second_line],
+        "adding a second line does not draw a missing-glyph box on the first"
+    );
+    assert!(
+        first_save[second_line..] != previous[second_line..],
+        "the second line remains visible"
+    );
     let completed = pixels::board(
         &font,
         CalibrationView {

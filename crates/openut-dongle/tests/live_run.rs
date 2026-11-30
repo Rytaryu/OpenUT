@@ -47,7 +47,7 @@ fn pose(tracker: u8, sequence: u16) -> Vec<u8> {
     bytes.extend_from_slice(&sequence.to_le_bytes());
     bytes.extend_from_slice(&[0, tracker, 0, 0, 0, 0, 0x10, 0x01, 37]);
     let mut payload = [0; 37];
-    payload[0] = tracker;
+    payload[0] = sequence.to_le_bytes()[0];
     payload[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
     payload[36] = 2;
     bytes.extend_from_slice(&payload);

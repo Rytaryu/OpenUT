@@ -2,6 +2,7 @@
 
 mod axis_search;
 mod collect;
+mod diagnostics;
 mod solve;
 
 use std::time::Duration;
@@ -11,6 +12,10 @@ use crate::{AxisMap, Calibration};
 use collect::SamplePair;
 
 pub use collect::{Collector, TimedSample};
+pub use diagnostics::{
+    CalibrationStage, CollectionDiagnostics, ControllerDiagnostic, FitDiagnostic, FitDiagnostics,
+    PairDiagnostic, TrackerDiagnostic,
+};
 
 /// Tunable collection and fit limits from the walkthrough, with angles in radians.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,8 +109,44 @@ impl Collector {
         now: Duration,
         config: &CalibrationConfig,
     ) -> Result<CalibrationResult, CalibrationError> {
-        let selection = self.select(now, config)?;
-        let fit = axis_search::search(&selection.pairs, config)?;
+        self.fit(now, config, None).map_err(|(error, _)| error)
+    }
+
+    /// Runs the same fit and retains diagnostic evidence from its original passes.
+    pub fn calibrate_detailed(
+        &self,
+        now: Duration,
+        config: &CalibrationConfig,
+    ) -> (Result<CalibrationResult, CalibrationError>, FitDiagnostics) {
+        let mut diagnostics = FitDiagnostics {
+            stage: CalibrationStage::Success,
+            pairs: Vec::new(),
+            fit: None,
+        };
+        let result = self.fit(now, config, Some(&mut diagnostics));
+        let result = result.map_err(|(error, stage)| {
+            diagnostics.stage = stage;
+            error
+        });
+        (result, diagnostics)
+    }
+
+    fn fit(
+        &self,
+        now: Duration,
+        config: &CalibrationConfig,
+        mut diagnostics: Option<&mut FitDiagnostics>,
+    ) -> Result<CalibrationResult, (CalibrationError, CalibrationStage)> {
+        let selection = self.select(
+            now,
+            config,
+            diagnostics.as_deref_mut().map(|data| &mut data.pairs),
+        )?;
+        let fit = axis_search::search(
+            &selection.pairs,
+            config,
+            diagnostics.map(|data| &mut data.fit),
+        )?;
         Ok(CalibrationResult {
             axis_map: fit.axis_map,
             calibration: fit.candidate.calibration,

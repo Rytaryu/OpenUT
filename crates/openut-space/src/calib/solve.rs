@@ -109,18 +109,37 @@ pub(super) fn rotation_progress(
     min_rotation_rad: f64,
     min_axis_separation_rad: f64,
 ) -> RotationProgress {
+    match rotation_milestones(
+        rotations.into_iter().map(|rotation| ((), rotation)),
+        min_rotation_rad,
+        min_axis_separation_rad,
+    ) {
+        (_, Some(())) => RotationProgress::Ready,
+        (Some(()), None) => RotationProgress::OneAxis,
+        (None, None) => RotationProgress::None,
+    }
+}
+
+pub(super) fn rotation_milestones<T: Copy>(
+    rotations: impl IntoIterator<Item = (T, Quat)>,
+    min_rotation_rad: f64,
+    min_axis_separation_rad: f64,
+) -> (Option<T>, Option<T>) {
     if !(0.0..=PI).contains(&min_rotation_rad)
         || !(0.0..=FRAC_PI_2).contains(&min_axis_separation_rad)
     {
-        return RotationProgress::None;
+        return (None, None);
     }
-    let mut rotations = rotations.into_iter().filter_map(Quat::normalized);
-    let Some(first) = rotations.next() else {
-        return RotationProgress::None;
+    let mut rotations = rotations
+        .into_iter()
+        .filter_map(|(at, rotation)| rotation.normalized().map(|rotation| (at, rotation)));
+    let Some((_, first)) = rotations.next() else {
+        return (None, None);
     };
     let maximum_dot = min_axis_separation_rad.cos();
     let mut axes: Vec<Vec3> = Vec::new();
-    for rotation in rotations {
+    let mut one_axis_at = None;
+    for (at, rotation) in rotations {
         let Some(delta) = axis_angle(relative_rotation(first, rotation)) else {
             continue;
         };
@@ -132,15 +151,12 @@ pub(super) fn rotation_progress(
             .iter()
             .any(|axis| axis.dot(delta.axis).abs() <= maximum_dot)
         {
-            return RotationProgress::Ready;
+            return (one_axis_at, Some(at));
         }
+        one_axis_at.get_or_insert(at);
         axes.push(delta.axis);
     }
-    if axes.is_empty() {
-        RotationProgress::None
-    } else {
-        RotationProgress::OneAxis
-    }
+    (one_axis_at, None)
 }
 
 fn fit_yaw(samples: &[SamplePair], min_rotation_rad: f64) -> Option<(f64, f64)> {
