@@ -173,20 +173,24 @@
       `<g transform="translate(250 84)" opacity="${dim ? 0.65 : 1}">${I.led("blink", 68, "var(--ok)").replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "")}</g>`;
   }
 
-  // 4.2 The aim field (steps 4 and 5), drawn on the plane of the design (4.3, 7.2): aim = the swing point {x, y} in degrees
-  // (x left +, y up +; the centre is the front of the area, the distance from it is how far the camera has swung), or null
-  // (almost straight behind). marks: how many times each direction is done, {up, down, left, right}, 0 to 2.
-  // o.armed: the next mark can be counted (design 7.2); false: the user has to come back to the front first.
-  // o.paused: a hint holds (marks do not move). o.done: the area has ended (the rim, its opacity). o.turn: waiting for the
-  // turn to the next area (the arrow, no tracker). o.pop: {d, n} of the segment that just turned green.
-  // The circles are the ranges the design judges with (setup.reach_tol_deg around the targets, setup.front_deg around the
-  // front), on the same plane as aim, so the picture and the judgement agree.
-  const FIELD = { H: 184, deg: 120, reach: 20, front: 30, target: 90, rx: 36 };
+  // 4.2 The scan view (steps 4 and 5; owner's 3rd reply on #175): a dark round field with a ring around it, and the
+  // tracker model inside, turning with the hand. The ring has a place at the top, right, bottom and left; each fills in
+  // two steps (a short arc, then a long one) as that direction is done once, then twice. When all four are done twice,
+  // the ring closes. The screen does not draw the ranges the design judges with (where a swing counts, where the front
+  // is): the owner asked to keep them from the user. They are used only to know when to show "counting" (blue).
+  // aim = the swing point {x, y} in degrees (x left +, y up +; design 4.3, 7.2), or null (almost straight behind).
+  // marks: how many times each direction is done, {up, down, left, right}, 0 to 2.
+  // o.armed: the next mark can be counted (design 7.2). o.paused: a hint holds (grey model, marks do not move).
+  // o.done: the area has ended (the glow of the closed ring, its opacity). o.turn: waiting for the turn to the next
+  // area (the arrow instead of the model). o.pop: {d, n} of the arc that just turned green.
+  const FIELD = { R: 170, ring: 184, deg: 120, reach: 20, front: 30, target: 90 };
+  const RING = { arc: [0, 36, 80], w: 10, pop: 14, dot: 5, track: 4 };
   const DIRS = ["up", "right", "down", "left"];
   const TARGET = { up: [0, 90], down: [0, -90], left: [90, 0], right: [-90, 0] };
+  const ANGLE = { up: -90, right: 0, down: 90, left: 180 }; // where each direction sits on the ring (SVG degrees)
   const total = (m) => DIRS.reduce((a, d) => a + (m[d] || 0), 0);
-  // The direction being counted now (setup.md 4.2): armed, no hint, aim inside the circle of a direction done fewer
-  // than twice. Computed from aim, marks, armed and the hint, with the values of the design.
+  // The direction being counted now (setup.md 4.2): armed, no hint, aim within setup.reach_tol_deg of the target of a
+  // direction done fewer than twice (design 7.2). Not drawn as a range; only its result shows (the blue arc).
   function holdingOf(marks, aim, armed, paused) {
     if (!armed || paused || !aim) return null;
     for (const d of DIRS) {
@@ -195,81 +199,49 @@
     }
     return null;
   }
-  // 4.3 The tracker model, the line of sight and the point it looks at (setup.md 4.2 and 4.3). The point is where the
-  // camera looks on the plane of aim (the circles judge this point). The model follows it part of the way
-  // (MODEL3D.follow) and turns and tilts with the tracker in the hand (o.q, a quaternion in the frame of the area; the
-  // mockup builds it from aim and o.roll, the tilt in deg). paused: grey model, no line of sight.
-  // The point is never pulled in (review 4 of PR #174: pulling each axis in to +-162 drew a swing of 125 deg inside the
-  // circle of 90 deg). Past the edge of the square (more than FIELD.deg on an axis) it cannot be drawn where it is: it
-  // stays on the edge, on the line from the centre, as an arrowhead pointing out (MODEL3D.out). That place is outside
-  // every circle too, as the circles end at FIELD.target + FIELD.reach (110) < FIELD.deg (120).
+  // 4.7 The tracker model: where it sits and how it turns. It moves towards the side the camera points to, up to
+  // MODEL3D.move at a swing of 90 deg, and back towards the centre past 90 deg (seen from behind, the hand is furthest
+  // out at 90 deg and comes round in front of the body after that). It turns and tilts with the hand (o.q, a quaternion
+  // in the frame of the area; the mockup builds it from aim and o.roll, the tilt in deg).
   const T3 = window.OpenUTTracker3D;
-  const MODEL3D = { s: 2.5, follow: 0.4, dot: 6, dotRim: 2.5, out: { gap: 1, len: 13, half: 8 } };
-  let sightId = 0;
-  function lookAt(aim, o) {
-    const C = 200, H = FIELD.H, k = H / FIELD.deg;
-    const vx = -aim.x * k, vy = -aim.y * k, r = Math.hypot(vx, vy);
-    const over = Math.max(Math.abs(vx), Math.abs(vy)) / H, out = over > 1;
-    const D = out ? [C + vx / over, C + vy / over] : [C + vx, C + vy];
-    // The model goes 0.4 of the way up to a swing of 90 deg, where the hand is furthest out seen from behind; past 90 deg
-    // the hand comes round towards the front of the body, so the model comes back towards the centre by as much
-    // (180 - swing). It turns its camera face to the viewer then and grows wider; coming back keeps it off the rings.
-    const sw = r / k, g = r > 0 ? (MODEL3D.follow * k * (sw <= 90 ? sw : Math.max(0, 180 - sw))) / r : 0;
-    const P = [C + vx * g, C + vy * g];
-    const m = { q: o.q || T3.fromAim(aim, o.roll || 0), cx: P[0], cy: P[1], s: MODEL3D.s, look: o.paused ? "grey" : "on" };
-    const model = T3.svg(m), line = o.paused ? { svg: "", into: T3.sight(m, D, "x").into } : T3.sight(m, D, `sight${++sightId}`);
-    const col = o.paused ? "var(--muted)" : "var(--ink)";
-    let pt;
-    if (!out)
-      pt = `<circle cx="${f2(D[0])}" cy="${f2(D[1])}" r="${MODEL3D.dot + MODEL3D.dotRim}" fill="var(--bg)"/>` +
-        `<circle cx="${f2(D[0])}" cy="${f2(D[1])}" r="${MODEL3D.dot}" fill="${col}"/>`;
-    else {
-      // The arrowhead: its base just outside the edge, its tip MODEL3D.out.len further out, along the line from the centre.
-      const A = MODEL3D.out, ux = vx / r, uy = vy / r, at = (d, s) => `${f2(D[0] + ux * d - uy * s)} ${f2(D[1] + uy * d + ux * s)}`;
-      pt = `<path d="M${at(A.gap, A.half)}L${at(A.gap + A.len, 0)}L${at(A.gap, -A.half)}Z" fill="${col}" stroke="${col}" ` +
-        `stroke-width="2" stroke-linejoin="round"/>`;
-    }
-    // Into the screen: the point is far behind the model; the model hides the start of the line. Towards the viewer:
-    // the other way round.
-    return line.into ? pt + line.svg + model : model + line.svg + pt;
+  const MODEL3D = { s: 2.0, move: 92 };
+  function modelAt(aim, o) {
+    const C = 200, sw = Math.hypot(aim.x, aim.y);
+    const f = sw <= 90 ? sw / 90 : Math.max(0, (180 - sw) / 90), d = sw > 1e-6 ? (MODEL3D.move * f) / sw : 0;
+    const dx = -aim.x * d, dy = -aim.y * d;
+    return T3.svg({ q: o.q || T3.fromAim(aim, o.roll || 0), cx: C + dx, cy: C + dy, s: MODEL3D.s, look: o.paused ? "grey" : "on", off: [dx, dy] });
   }
+  let fieldId = 0;
   function aimField(marks, aim, o = {}) {
-    const C = 200, H = FIELD.H, k = H / FIELD.deg;
-    const sx = (x) => C - x * k, sy = (y) => C - y * k; // the left of the screen is the user's left (x left +)
-    const rT = FIELD.reach * k, rF = FIELD.front * k, dT = FIELD.target * k;
-    const dim = o.done || o.turn ? 0.35 : 1;
-    let s = `<rect x="${C - H}" y="${C - H}" width="${2 * H}" height="${2 * H}" rx="${FIELD.rx}" fill="var(--bg)"/>`;
-    // The four paths: from the front out to each circle and back (swing, then return).
-    for (const d of DIRS) {
-      const [tx, ty] = TARGET[d], ux = -Math.sign(tx), uy = -Math.sign(ty);
-      s += `<path d="M${f2(C + ux * (rF + 10))} ${f2(C + uy * (rF + 10))}L${f2(C + ux * (dT - rT - 10))} ${f2(C + uy * (dT - rT - 10))}" ` +
-        `stroke="var(--line)" stroke-width="2" stroke-linecap="round" stroke-dasharray="0.1 9" opacity="${dim}"/>`;
+    const C = 200, R = FIELD.ring, id = `field${++fieldId}`;
+    const arc = (d, len, col, w) => {
+      const a = ANGLE[d];
+      return `<path d="${arcPath(C, C, R, a - len / 2, a + len / 2)}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round"/>`;
+    };
+    // The field: lit a little from above, darker towards the ring.
+    let s = `<defs><radialGradient id="${id}" cx="200" cy="176" r="${FIELD.R + 24}" gradientUnits="userSpaceOnUse">` +
+      `<stop offset="0" stop-color="var(--panel)"/><stop offset="1" stop-color="var(--bg)"/></radialGradient></defs>` +
+      `<circle cx="${C}" cy="${C}" r="${FIELD.R}" fill="url(#${id})"/>` +
+      `<circle cx="${C}" cy="${C}" r="${R}" fill="none" stroke="var(--line)" stroke-width="${RING.track}"/>`;
+    const closed = o.done || o.turn || total(marks) === 8;
+    if (closed) {
+      if (o.done) s += `<circle cx="${C}" cy="${C}" r="${R}" fill="none" stroke="var(--ok)" stroke-width="24" opacity="${f2(0.28 * o.done)}"/>`;
+      s += `<circle cx="${C}" cy="${C}" r="${R}" fill="none" stroke="var(--ok)" stroke-width="${RING.w}"/>`;
+    } else {
+      const hold = holdingOf(marks, aim, o.armed !== false, o.paused);
+      for (const d of DIRS) {
+        const n = Math.min(2, marks[d] || 0), popped = o.pop && o.pop.d === d && o.pop.n === n;
+        if (hold === d) s += arc(d, RING.arc[n + 1], "var(--wait)", RING.w);
+        if (n > 0) s += arc(d, RING.arc[n], "var(--ok)", popped ? RING.pop : RING.w);
+        else if (hold !== d) {
+          const a = (ANGLE[d] * Math.PI) / 180;
+          s += `<circle cx="${f2(C + R * Math.cos(a))}" cy="${f2(C + R * Math.sin(a))}" r="${RING.dot}" fill="var(--idle)"/>`;
+        }
+      }
     }
-    // The front: quiet while the next mark can be counted; strong while the user has to come back to it.
-    const back = o.armed === false && !o.turn;
-    s += back
-      ? `<circle cx="${C}" cy="${C}" r="${f2(rF)}" fill="none" stroke="var(--wait)" stroke-width="7"/>`
-      : `<circle cx="${C}" cy="${C}" r="${f2(rF)}" fill="none" stroke="var(--idle)" stroke-width="2" stroke-dasharray="4 8" opacity="${dim}"/>`;
-    // The four targets: a ring in two halves. The half facing the front is the first time, the outer half the second.
-    // Butt ends and a gap of 16 deg on each side, so the two halves stay two even when both are thick and green.
-    const hold = o.done || o.turn ? null : holdingOf(marks, aim, o.armed !== false, o.paused);
-    s += `<g opacity="${dim}">`;
-    for (const d of DIRS) {
-      const [tx, ty] = TARGET[d], cx = sx(tx), cy = sy(ty);
-      const toC = (Math.atan2(C - cy, C - cx) * 180) / Math.PI; // the angle from the target towards the front
-      const n = marks[d] || 0;
-      [[toC - 82, toC + 82], [toC + 98, toC + 262]].forEach(([a0, a1], j) => {
-        const on = n > j, h = hold === d && n === j;
-        const w = on ? (o.pop && o.pop.d === d && o.pop.n === j + 1 ? 17 : 12) : h ? 9 : 5;
-        const col = on ? "var(--ok)" : h ? "var(--wait)" : "var(--idle)";
-        s += `<path d="${arcPath(cx, cy, rT, a0, a1)}" fill="none" stroke="${col}" stroke-width="${w}"/>`;
-      });
-    }
-    s += `</g>`;
-    if (o.done) s += `<rect x="${C - H - 7}" y="${C - H - 7}" width="${2 * H + 14}" height="${2 * H + 14}" rx="${FIELD.rx + 7}" fill="none" stroke="var(--ok)" stroke-width="6" opacity="${o.done}"/>`;
     if (o.turn)
       s += `<path d="M178 132L246 200L178 268" stroke="var(--ink)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
-    else if (aim) s += lookAt(aim, o);
+    else if (aim) s += modelAt(aim, o);
     return s;
   }
 
@@ -332,10 +304,12 @@
     };
     s += wall(0) + wall(1);
     // The computer, on the floor against wall 0 (the first wall you face), and you, at the centre of the room.
-    const ink2 = "var(--ink-2)", pc = T([0, 0.78, 0]), cs = big ? 1.3 : 1;
-    s += `<g transform="translate(${f2(pc[0] - 12 * cs)} ${f2(pc[1] - 19 * cs)}) scale(${cs})"><rect x="1.5" y="1.5" width="21" height="12" rx="2" fill="var(--bg)" stroke="${ink2}" stroke-width="2"/>` +
+    // Both large enough to tell apart at a glance (owner's 3rd reply on #175): the computer about a third of the wall
+    // wide, the person as tall as the wall. The computer's size follows the room's (cs: 24 x 18 icon units).
+    const ink2 = "var(--ink-2)", pc = T([0, 0.72, 0]), cs = (height / ROOM.boxH) * (big ? 2.1 : 2.3);
+    s += `<g transform="translate(${f2(pc[0] - 12 * cs)} ${f2(pc[1] - 19 * cs)}) scale(${f2(cs)})"><rect x="1.5" y="1.5" width="21" height="12" rx="2" fill="var(--bg)" stroke="${ink2}" stroke-width="2"/>` +
       `<path d="M12 13.5V16.5M7 17H17" stroke="${ink2}" stroke-width="2" stroke-linecap="round"/></g>`;
-    const foot = T([0, 0, 0]), head = T([0, 0, h * 0.6]), ph = foot[1] - head[1];
+    const foot = T([-0.07, -0.07, 0]), head = T([-0.07, -0.07, h]), ph = foot[1] - head[1];
     s += `<ellipse cx="${f2(foot[0])}" cy="${f2(foot[1])}" rx="${f2(ph * 0.3)}" ry="${f2(ph * 0.3 * ROOM.se)}" fill="var(--line)"/>` +
       `<path d="M${f2(foot[0])} ${f2(foot[1] - ph * 0.08)}V${f2(head[1] + ph * 0.36)}" stroke="${ink2}" stroke-width="${f2(ph * 0.24)}" stroke-linecap="round"/>` +
       `<circle cx="${f2(head[0])}" cy="${f2(head[1] + ph * 0.1)}" r="${f2(ph * 0.13)}" fill="${ink2}"/>`;
@@ -454,9 +428,9 @@
     s4: Object.assign({ title: "手順 4 低い位置のスキャン（エリア 2 つ目。右の 2 回目を数えている）", host: HOST, now: U.scan, pic: "aim", buttons: [B.cancel] }, scan2),
     s4b: { title: "手順 4 印が済んだあと（正面に戻すまで、次を数えない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.back, pic: "aim",
            marks: { up: 2, right: 2 }, armed: false, aim: { x: -87, y: 3 }, buttons: [B.cancel] },
-    s4e: { title: "手順 4 右の円の手前（右へ約 70°。円の外なので数えない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
+    s4e: { title: "手順 4 右へ約 70°（まだ届いていないので数えない。青を出さない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
            marks: { up: 2, right: 1 }, armed: true, aim: { x: -70, y: 6 }, buttons: [B.cancel] },
-    s4o: { title: "手順 4 右へ振りすぎた（右へ約 125°。四角の外で、円の外なので数えない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
+    s4o: { title: "手順 4 右へ振りすぎた（右へ約 125°。数えない。模型は中心へ戻る）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
            marks: { up: 2, right: 1 }, armed: true, aim: { x: -125, y: 5 }, roll: 10, buttons: [B.cancel] },
     s4h: { title: "手順 4 速すぎる", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, hint: U.hint.slow, pic: "aim",
            marks: { up: 2, right: 2, down: 1 }, armed: true, aim: { x: 18, y: -44 }, aimOpts: { paused: true }, buttons: [B.cancel] },
@@ -601,7 +575,7 @@
   // round), and the next area starts; after the 8th area, the first one again. The band under the window is not
   // part of the app.
   function tryScan() {
-    const k = FIELD.H / FIELD.deg, zero = () => ({ up: 0, right: 0, down: 0, left: 0 });
+    const k = FIELD.ring / FIELD.deg, zero = () => ({ up: 0, right: 0, down: 0, left: 0 });
     const S = { area: 0, areas: ends(0), marks: zero(), hold: zero(), armed: false, phase: "scan", doneAt: 0, armedAt: 0,
                 aim: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, roll: 0, goalRoll: 0, fast: false, slowUntil: -1, pop: null, popAt: 0, sound: false, last: null };
     const play = (name, vary) => {

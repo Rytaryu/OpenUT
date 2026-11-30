@@ -1,34 +1,46 @@
-// The tracker model of the setup scan (setup.md 4.3): a rounded block in 3D, drawn as flat convex faces so that the app
-// can draw it with egui's convex polygons and one mesh (no GPU 3D). It turns and tilts with the tracker in the hand.
-// Units of the model: the 60 x 48 grid of the tracker pictogram (m1.md 1.4); the front outline is the pictogram's body.
-// Frame of the view (right-handed): x to the right of the screen, y up, z out of the screen towards the viewer.
-// The model at rest (rotation 1): its camera side faces into the screen (-z, the front of the area), its base faces the
-// viewer (+z), its top is up. The viewer stands behind the user, a little above (VIEW.elev).
+// The tracker model of the setup scan (setup.md 4.7): the VIVE Ultimate Tracker as a rounded block in 3D, drawn as flat
+// convex faces so that the app can draw it with egui's convex polygons (no GPU 3D). It turns and tilts with the tracker
+// in the hand. The shape is drawn for OpenUT from the size of the product (77 x 58.6 x 27.3 mm) and how it looks in the
+// hand: a rounded body a little wider at the top, a flat plate on the back, a camera at each end, the light on the top
+// edge. No logo, no picture or model from HTC.
+// Units of the model: mm. Frame of the view (right-handed): x to the right of the screen, y up, z out of the screen
+// towards the viewer. The model at rest (rotation 1): the plate faces the viewer (+z), the cameras look into the screen
+// (-z, the front of the area), the light is on the top. The viewer stands behind the user, a little above (VIEW.elev).
 (() => {
   "use strict";
   const MODEL = {
-    w: 48, h: 40, r: 15,                         // the outline seen from the front (m1.md 1.4: 48 x 40, rounded 15)
-    d: 22, bevel: 2.5,                           // depth (camera side to base side); the bevel on both edges
-    seg: 18,                                     // segments per quarter of a rounded corner
-    frame: { w: 30, h: 23, r: 8, line: 2 },     // the inner frame on the camera side (m1.md 1.4)
-    lens: { x: 18.5, r: 2.4, seg: 20 },          // the two cameras, left and right of the frame
-    base: { w: 30, h: 22, r: 5, d: 3.5 },       // the mount on the back
-    hole: { r: 3, seg: 20 },                     // the screw hole of the mount
+    a: 38.5, b: 29.3, n: 2.8, taper: 0.09,     // half width and half height of the outline (77 x 58.6), its squareness,
+                                               // and how much narrower the bottom is than the top
+    seg: 112,                                  // points on the outline
+    // The body: rings of the outline along z (camera side -13.65 to plate side +13.65), each drawn in by `in` mm.
+    // Rounded at both edges, more on the plate side (the back is domed).
+    rings: [[-13.65, 5.0], [-12.2, 1.6], [-9.0, 0], [4.0, 0], [9.0, 1.8], [12.2, 4.2], [13.65, 7.0]],
+    plate: { in: 12.5, top: 1.1, bevel: 0.9 },   // the flat plate on the back: drawn in from the outline, raised, bevelled
+    mount: { in: 15, hole: 3.2 },                // the mount on the camera side (seen when the tracker faces the viewer)
+    lens: { y: 2, z: -2.5, toe: 0.32, bezel: 6.0, glass: 3.6, seg: 28 }, // a camera at each end: height, depth, how far it
+                                                                          // turns to the front, radii
+    led: { z: 4.5, r: 1.7, seg: 16 },            // the light on the top edge
   };
-  // elev: how far above the user the viewer is (deg); f: the distance of the eye (px of the 400 box);
-  // light: towards the light, in the frame of the view; amb + dif: the shading (setup.md 4.3).
-  const VIEW = { elev: 12, f: 760, light: [-0.32, 0.62, 0.72], amb: 0.46, dif: 0.54 };
-  // Albedo per look: body, base (the mount), marks (frame, cameras, hole).
+  // elev: how far above the user the viewer is (deg); f: the distance of the eye (px of the 400 box).
+  // par: the distance of a second, wide eye at the centre of the field: a model away from the centre is seen a little
+  // from the side (atan(offset / par)), so its plate still shows when it points to the side (setup.md 4.7).
+  // light: towards the light, in the frame of the view (upper left, in front); amb + dif + spec^shine: the shading.
+  const VIEW = { elev: 12, f: 760, par: 240, light: [-0.38, 0.66, 0.65], amb: 0.48, dif: 0.56, spec: 0.22, shine: 14 };
+  // Colours per look (RGB): body, plate, mount side, the cameras (bezel, glass, rim), the light. The tracker is black; the model is drawn
+  // in greys light enough to stand out on the dark field (setup.md 7). grey (a hint holds): flat light (flat), no shine,
+  // the light off.
   const LOOK = {
-    on: { body: [236, 239, 244], base: [198, 204, 214], mark: "#1C212B" },
-    grey: { body: [156, 164, 178], base: [132, 140, 154], mark: "#1C212B" },
+    on: { body: [158, 166, 180], plate: [196, 202, 212], mount: [104, 110, 122], bezel: [34, 38, 46], glass: [10, 12, 16], rim: [206, 212, 222], led: "#45C486" },
+    grey: { body: [168, 170, 176], plate: [184, 186, 192], mount: [130, 132, 138], bezel: [70, 72, 78], glass: [40, 42, 46], rim: [196, 198, 204], led: "#6B7588", flat: [0.62, 0.2] },
   };
 
   // ---------- vectors, quaternions ----------
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const mul = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
   const rad = (d) => (d * Math.PI) / 180;
   // Quaternion [w, x, y, z].
   const qAxis = (axis, deg) => { const a = norm(axis), h = rad(deg) / 2, s = Math.sin(h); return [Math.cos(h), a[0] * s, a[1] * s, a[2] * s]; };
@@ -43,6 +55,7 @@
     [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
     [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
   ];
+  const norm4 = (q) => { const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return q.map((v) => v / l); };
   function qSlerp(a, b, t) {
     let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
     if (d < 0) { b = b.map((v) => -v); d = -d; }
@@ -50,7 +63,6 @@
     const th = Math.acos(d), s = Math.sin(th), ka = Math.sin((1 - t) * th) / s, kb = Math.sin(t * th) / s;
     return a.map((v, i) => v * ka + b[i] * kb);
   }
-  const norm4 = (q) => { const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; return q.map((v) => v / l); };
   const mv = (m, v) => [dot(m[0], v), dot(m[1], v), dot(m[2], v)];
   const mm = (a, b) => a.map((row) => [0, 1, 2].map((j) => row[0] * b[0][j] + row[1] * b[1][j] + row[2] * b[2][j]));
 
@@ -63,8 +75,8 @@
     return [s * dx, s * dy, -Math.cos(rad(a))];
   }
   // The rotation of the model from aim and a tilt (roll, deg; + turns the top to the right as the user sees it from
-  // behind): the shortest turn from rest to the camera axis, then the tilt around that axis (setup.md 4.3, the mockup
-  // and the fallback when orientation is not there).
+  // behind): the shortest turn from rest to the camera axis, then the tilt around that axis (setup.md 4.7: the mockup,
+  // and the app while the design's orientation is not settled).
   function fromAim(aim, roll) {
     const F = axisOfAim(aim), z = [0, 0, -1];
     const ax = cross(z, F), s = Math.hypot(ax[0], ax[1], ax[2]), c = dot(z, F);
@@ -74,102 +86,127 @@
     return qMul(qAxis(F, roll || 0), swing);
   }
 
-  // ---------- geometry (model units) ----------
-  function outline(w, h, r, seg) {
-    const pts = [], cx = w / 2 - r, cy = h / 2 - r;
-    const corners = [[cx, cy, 0], [-cx, cy, 90], [-cx, -cy, 180], [cx, -cy, 270]]; // counter-clockwise seen from +z
-    for (const [x0, y0, a0] of corners)
-      for (let i = 0; i <= seg; i++) { const a = rad(a0 + (90 * i) / seg); pts.push([x0 + r * Math.cos(a), y0 + r * Math.sin(a)]); }
+  // ---------- geometry (mm) ----------
+  // The outline seen from the plate side: a superellipse, |x/a|^n + |y/b|^n = 1, narrowed towards the bottom.
+  // Counter-clockwise seen from +z. `inset` draws it in by about that many mm.
+  function outline(inset) {
+    const M = MODEL, a = M.a - inset, b = M.b - inset, pts = [];
+    for (let i = 0; i < M.seg; i++) {
+      const t = (2 * Math.PI * i) / M.seg, c = Math.cos(t), s = Math.sin(t);
+      const y = b * Math.sign(s) * Math.pow(Math.abs(s), 2 / M.n);
+      const x = a * Math.sign(c) * Math.pow(Math.abs(c), 2 / M.n) * (1 - M.taper * (b - y) / (2 * b));
+      pts.push([x, y]);
+    }
     return pts;
   }
-  const ring = (ins, z, o = MODEL) => outline(o.w - 2 * ins, o.h - 2 * ins, Math.max(o.r - ins, 0.5), MODEL.seg).map(([x, y]) => [x, y, z]);
-  const circle = (cx, cy, r, z, n) => Array.from({ length: n }, (_, i) => { const a = (2 * Math.PI * i) / n; return [cx + r * Math.cos(a), cy + r * Math.sin(a), z]; });
-  // Faces: {pts, part: body|base, n (outward normal, model frame)}. Caps and strips between rings.
+  const at = (pts, z) => pts.map(([x, y]) => [x, y, z]);
+  // A disc of radius r around c, facing n (n seg points).
+  function disc(c, n, r, seg) {
+    const u = norm(Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0])), v = cross(n, u);
+    return Array.from({ length: seg }, (_, i) => { const t = (2 * Math.PI * i) / seg; return add(c, add(mul(u, r * Math.cos(t)), mul(v, r * Math.sin(t)))); });
+  }
+  // Where the outline (drawn in by inset) meets the line y = y0 on the right: its x.
+  function edgeX(inset, y0) {
+    const pts = outline(inset);
+    let best = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const [x0, ya] = pts[i], [x1, yb] = pts[(i + 1) % pts.length];
+      if (x0 > 0 && (ya - y0) * (yb - y0) <= 0 && ya !== yb) best = Math.max(best, x0 + ((y0 - ya) / (yb - ya)) * (x1 - x0));
+    }
+    return best;
+  }
+  // Faces: {pts, part, n (outward normal, model frame), cap?}. The body and the plate are each convex.
   const GEO = (() => {
-    const M = MODEL, z0 = -M.d / 2, z1 = M.d / 2;
-    const rings = [ring(M.bevel, z0), ring(0, z0 + M.bevel), ring(0, z1 - M.bevel), ring(M.bevel, z1)];
-    const faces = [];
+    const M = MODEL, faces = [];
     const strip = (A, B, part) => {
       for (let i = 0; i < A.length; i++) {
         const j = (i + 1) % A.length, pts = [A[i], A[j], B[j], B[i]];
-        const c = pts.reduce((s, p) => [s[0] + p[0] / 4, s[1] + p[1] / 4, s[2] + p[2] / 4], [0, 0, 0]);
+        const c = pts.reduce((s, p) => add(s, mul(p, 0.25)), [0, 0, 0]);
         let n = norm(cross(sub(pts[1], pts[0]), sub(pts[3], pts[0])));
-        const out = part === "base" ? [c[0], c[1], 0] : c; // outward: away from the axis of the part
-        if (dot(n, out) < 0) n = n.map((v) => -v);
+        if (dot(n, [c[0], c[1], 0]) < 0) n = mul(n, -1); // outward: away from the axis
         faces.push({ pts, part, n });
       }
     };
-    faces.push({ pts: rings[0].slice().reverse(), part: "body", n: [0, 0, -1], cap: "front" });
-    strip(rings[0], rings[1], "body"); strip(rings[1], rings[2], "body"); strip(rings[2], rings[3], "body");
-    faces.push({ pts: rings[3], part: "body", n: [0, 0, 1], cap: "back" });
-    const B = M.base, b0 = ring(0, z1, B), b1 = ring(0, z1 + B.d, B);
-    strip(b0, b1, "base");
-    faces.push({ pts: b1, part: "base", n: [0, 0, 1], cap: "base" });
-    const zf = z0 - 0.01, zb = z1 + B.d + 0.01;
-    const marks = {
-      frame: ring(0, zf, M.frame),
-      lenses: [circle(-M.lens.x, 0, M.lens.r, zf, M.lens.seg), circle(M.lens.x, 0, M.lens.r, zf, M.lens.seg)],
-      hole: circle(0, 0, M.hole.r, zb, M.hole.seg),
-      front: [0, 0, z0], // where the line of sight starts
-    };
-    return { faces, marks };
+    const R = M.rings.map(([z, ins]) => at(outline(ins), z));
+    faces.push({ pts: R[0].slice().reverse(), part: "mount", n: [0, 0, -1], cap: "front" });
+    for (let i = 0; i + 1 < R.length; i++) strip(R[i], R[i + 1], "body");
+    const zb = M.rings[M.rings.length - 1][0];
+    faces.push({ pts: R[R.length - 1], part: "body", n: [0, 0, 1], cap: "back" });
+    const P = M.plate, p0 = at(outline(P.in), zb), p1 = at(outline(P.in + P.bevel), zb + P.top);
+    strip(p0, p1, "plate");
+    faces.push({ pts: p1, part: "plate", n: [0, 0, 1], cap: "plate" });
+    // The cameras: on the left and right ends, turned a little towards the front (-z).
+    const xe = edgeX(0, M.lens.y) - 0.4;
+    const lenses = [-1, 1].map((sgn) => {
+      const n = norm([sgn, 0, -M.lens.toe]), c = [sgn * xe, M.lens.y, M.lens.z];
+      return { n, bezel: disc(add(c, mul(n, 0.3)), n, M.lens.bezel, M.lens.seg), glass: disc(add(c, mul(n, 0.6)), n, M.lens.glass, M.lens.seg),
+               glint: disc(add(add(c, mul(n, 0.8)), [0, 1.4, 0]), n, 1.1, 10) };
+    });
+    // The light: on the top edge, in the middle.
+    const ledN = norm([0, 1, 0.15]), led = disc([0, M.b - 0.3, M.led.z], ledN, M.led.r, M.led.seg);
+    // The mount and its screw hole, on the camera side.
+    const zf = M.rings[0][0] - 0.05;
+    const mount = at(outline(M.mount.in), zf), hole = disc([0, 0, zf - 0.05], [0, 0, -1], M.mount.hole, 20);
+    return { faces, lenses, led: { pts: led, n: ledN }, mount, hole };
   })();
 
   // ---------- drawing ----------
   const f2 = (v) => (+v).toFixed(2);
-  const rgb = (c, k) => `rgb(${c.map((v) => Math.round(Math.min(255, v * k))).join(",")})`;
-  // Lay the model out: q (rotation), the centre on the screen (cx, cy, in the 400 box), s (px per model unit).
-  // Returns the faces to draw in order (polygons in screen px with their colour), where the line of sight starts, and
-  // whether the camera faces into the screen (then the line of sight is drawn before the model, else after).
-  function layout(q, cx, cy, s, look) {
+  const rgb = (c, k) => `rgb(${c.map((v) => Math.round(Math.max(0, Math.min(255, v * k)))).join(",")})`;
+  // Lay the model out: q (rotation), the centre on the screen (cx, cy, in the 400 box), s (px per mm), look.
+  // Returns the visible faces with their colours (polygons in screen px), and which caps are seen.
+  function layout(q, cx, cy, s, look, off) {
     const L = LOOK[look] || LOOK.on, e = rad(VIEW.elev), ce = Math.cos(e), se = Math.sin(e);
     const Rx = [[1, 0, 0], [0, ce, -se], [0, se, ce]];
-    const V = mm(Rx, qMat(q)), l = norm(VIEW.light), eye = [0, 0, VIEW.f];
-    const toView = (p) => mv(V, [p[0] * s, p[1] * s, p[2] * s]);
+    // The model seen from the centre of the field: turned by atan(dx / par) around y and atan(-dy / par) around x.
+    const [ox, oy] = off || [0, 0], py = Math.atan2(ox, VIEW.par), px = -Math.atan2(-oy, VIEW.par);
+    const Ry = [[Math.cos(py), 0, Math.sin(py)], [0, 1, 0], [-Math.sin(py), 0, Math.cos(py)]];
+    const Rp = [[1, 0, 0], [0, Math.cos(px), -Math.sin(px)], [0, Math.sin(px), Math.cos(px)]];
+    const V = mm(Rx, mm(Rp, mm(Ry, qMat(q)))), l = norm(VIEW.light), eye = [0, 0, VIEW.f];
+    const toView = (p) => mv(V, mul(p, s));
     const proj = (v) => { const k = VIEW.f / (VIEW.f - v[2]); return [cx + v[0] * k, cy - v[1] * k]; };
-    const seen = (n, c) => dot(n, sub(eye, c)) > 0;
-    const out = { body: [], base: [], front: false, back: false, baseCap: false };
+    const centre = (vs) => vs.reduce((a, v) => add(a, mul(v, 1 / vs.length)), [0, 0, 0]);
+    const seen = (n, vs) => dot(n, sub(eye, centre(vs))) > 0;
+    const shade = (n, vs) => {
+      if (L.flat) return { k: L.flat[0] + L.flat[1] * Math.max(0, dot(n, l)), sp: 0 };
+      const h = norm(add(l, norm(sub(eye, centre(vs)))));
+      return { k: VIEW.amb + VIEW.dif * Math.max(0, dot(n, l)), sp: VIEW.spec * Math.pow(Math.max(0, dot(n, h)), VIEW.shine) };
+    };
+    const colour = (alb, sh) => rgb(alb.map((v) => v * sh.k + 255 * sh.sp), 1);
+    const out = { body: [], plate: [], mount: [], caps: {} };
     for (const f of GEO.faces) {
       const vs = f.pts.map(toView), n = mv(V, f.n);
-      const c = vs.reduce((a, v) => [a[0] + v[0] / vs.length, a[1] + v[1] / vs.length, a[2] + v[2] / vs.length], [0, 0, 0]);
-      if (!seen(n, c)) continue;
-      const shade = VIEW.amb + VIEW.dif * Math.max(0, dot(n, l));
-      const col = rgb(f.part === "base" ? L.base : L.body, shade);
-      out[f.part].push({ pts: vs.map(proj), col });
-      if (f.cap === "front") out.front = true;
-      if (f.cap === "back") out.back = true;
-      if (f.cap === "base") out.baseCap = true;
+      if (!seen(n, vs)) continue;
+      out[f.part].push({ pts: vs.map(proj), col: colour(L[f.part], shade(n, vs)) });
+      if (f.cap) out.caps[f.cap] = true;
     }
-    const mark = (pts) => pts.map((p) => proj(toView(p)));
-    const fz = mv(V, [0, 0, -1])[2];
-    return { out, mark, start: proj(toView(GEO.marks.front)), into: fz <= 0, L };
+    const flat = (pts) => pts.map((p) => proj(toView(p)));
+    const lenses = GEO.lenses.map((c) => {
+      const n = mv(V, c.n), vs = c.bezel.map(toView);
+      return seen(n, vs) ? { bezel: flat(c.bezel), glass: flat(c.glass), glint: flat(c.glint), sh: shade(n, vs) } : null;
+    }).filter(Boolean);
+    const ledN = mv(V, GEO.led.n), ledVs = GEO.led.pts.map(toView);
+    const led = seen(ledN, ledVs) ? flat(GEO.led.pts) : null;
+    return { out, L, lenses, led, mount: flat(GEO.mount), hole: flat(GEO.hole), colour };
   }
-  const poly = (pts, fill) => `<polygon points="${pts.map((p) => p.map(f2).join(",")).join(" ")}" fill="${fill}" stroke="${fill}" stroke-width="0.7" stroke-linejoin="round"/>`;
-  // The model as SVG. o: {q, cx, cy, s, look}.
+  const pts2 = (pts) => pts.map((p) => p.map(f2).join(",")).join(" ");
+  const poly = (pts, fill) => `<polygon points="${pts2(pts)}" fill="${fill}" stroke="${fill}" stroke-width="0.7" stroke-linejoin="round"/>`;
+  // The model as SVG. o: {q, cx, cy, s, look, off: its offset from the centre of the field in px (dx right, dy down)}. Order: the mount side or the plate (whichever cap faces the viewer; the
+  // body is convex, so its visible faces never overlap), then the cameras and the light on top of the body.
   function svg(o) {
-    const { out, mark, L } = layout(o.q, o.cx, o.cy, o.s, o.look);
-    let body = out.body.map((f) => poly(f.pts, f.col)).join("");
-    if (out.front) {
-      const fr = mark(GEO.marks.frame);
-      body += `<polygon points="${fr.map((p) => p.map(f2).join(",")).join(" ")}" fill="none" stroke="${L.mark}" stroke-width="${f2(MODEL.frame.line * o.s * 0.9)}" stroke-linejoin="round"/>`;
-      body += GEO.marks.lenses.map((c) => poly(mark(c), L.mark)).join("");
-    }
-    let base = out.base.map((f) => poly(f.pts, f.col)).join("");
-    if (out.baseCap) base += poly(mark(GEO.marks.hole), L.mark);
-    // The mount sits on the back: in front of the body when the back is seen, behind it otherwise.
-    return out.back ? body + base : base + body;
-  }
-  // The line of sight (setup.md 4.3): a band from the camera side of the model to the point it looks at, fading out.
-  function sight(o, to, id) {
-    const { start, into } = layout(o.q, o.cx, o.cy, o.s, o.look);
-    const dx = to[0] - start[0], dy = to[1] - start[1], len = Math.hypot(dx, dy);
-    if (len < 4) return { svg: "", into };
-    const nx = -dy / len, ny = dx / len, w0 = 9 * o.s / 2.5, w1 = 5;
-    const pts = [[start[0] + nx * w0, start[1] + ny * w0], [to[0] + nx * w1, to[1] + ny * w1], [to[0] - nx * w1, to[1] - ny * w1], [start[0] - nx * w0, start[1] - ny * w0]];
-    const g = `<defs><linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${f2(start[0])}" y1="${f2(start[1])}" x2="${f2(to[0])}" y2="${f2(to[1])}">` +
-      `<stop offset="0" stop-color="var(--ink)" stop-opacity="0.30"/><stop offset="1" stop-color="var(--ink)" stop-opacity="0.08"/></linearGradient></defs>`;
-    return { svg: g + `<polygon points="${pts.map((p) => p.map(f2).join(",")).join(" ")}" fill="url(#${id})"/>`, into };
+    const { out, L, lenses, led, mount, hole, colour } = layout(o.q, o.cx, o.cy, o.s, o.look, o.off);
+    let s = out.mount.map((f) => poly(f.pts, f.col)).join("") + out.body.map((f) => poly(f.pts, f.col)).join("");
+    if (out.caps.front)
+      s += `<polygon points="${pts2(mount)}" fill="none" stroke="rgb(${L.bezel.join(",")})" stroke-width="${f2(1.2 * o.s)}" stroke-linejoin="round"/>` +
+        poly(hole, `rgb(${L.bezel.join(",")})`);
+    if (out.caps.back) s += out.plate.map((f) => poly(f.pts, f.col)).join("");
+    // The cameras: a light rim (so a camera shows on the darkest side too), the dark bezel, the glass and a glint.
+    for (const c of lenses)
+      s += `<polygon points="${pts2(c.bezel)}" fill="${colour(L.bezel, c.sh)}" stroke="rgb(${L.rim.join(",")})" stroke-width="${f2(0.9 * o.s)}" stroke-linejoin="round"/>` + poly(c.glass, colour(L.glass, { k: 1, sp: c.sh.sp * 0.6 })) +
+        `<polygon points="${pts2(c.glint)}" fill="#ECEFF4" opacity="${f2(0.25 + c.sh.sp)}"/>`;
+    if (led) s += poly(led, L.led);
+    return s;
   }
 
-  window.OpenUTTracker3D = { MODEL, VIEW, LOOK, fromAim, axisOfAim, qSlerp, qAxis, qMul, svg, sight, layout };
+  window.OpenUTTracker3D = { MODEL, VIEW, LOOK, fromAim, axisOfAim, qSlerp, qAxis, qMul, svg, layout };
 })();
