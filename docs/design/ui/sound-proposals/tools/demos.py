@@ -1,6 +1,11 @@
-"""Demos for listening: the scan animation with each set's sounds, a fatigue test (8 areas = 64 marks), and an overview.
+"""Listening demos for version 3, following the VIVE Hub scan as the owner described it (#178):
+in each area the user swings the tracker about 90 degrees up, down, left and right from the area's front, and back
+to the front between swings; every swing that arrives counts once (8 per area: 4 directions x 2), one short sound
+per success, a little under 3 s apart. 8 areas (4 low, 4 high), 20-25 s each.
 
-usage: python3 demos.py <set_dir> <out_dir> <video_in>
+usage: python3 demos3.py <set_dir> <out_dir>
+writes area-<set>.mp3 (one area and the start of the next), setup-<set>.mp3 (a whole setup: 8 areas, then "done")
+and overview-<set>.mp3 (every sound once).
 """
 import sys, os, subprocess
 import numpy as np
@@ -8,7 +13,7 @@ import soundfile as sf
 import soxr
 
 SR = 48000
-set_dir, out_dir, video_in = sys.argv[1], sys.argv[2], sys.argv[3]
+set_dir, out_dir = sys.argv[1], sys.argv[2]
 name = os.path.basename(set_dir.rstrip('/'))
 os.makedirs(out_dir, exist_ok=True)
 
@@ -34,36 +39,46 @@ def vary(x, rng, cents=12, db=0.8):
     return (y * 10 ** (rng.normal(0, db) / 20)).astype(np.float32)
 
 
-# 1. the scan of one area (times from setup-scan.mp4 of PR #174: the animation of the setup screen)
-marks = [1.6, 1.9, 4.1, 4.4, 6.6, 6.9, 9.1]
-ev = [(w('setup-area-start'), 0.0, 0)] + [(w('setup-mark-%d' % (i + 1)), t, 0) for i, t in enumerate(marks)]
-ev += [(w('setup-area-done'), 9.35, 0), (w('setup-area-start'), 12.451, 0)]
-scan = lay(ev, 13.7)
-sf.write(os.path.join(out_dir, 'scan-%s.wav' % name), scan, SR, subtype='PCM_16')
-subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', video_in, '-i', os.path.join(out_dir, 'scan-%s.wav' % name),
-                '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest',
-                os.path.join(out_dir, 'setup-scan-%s.mp4' % name)], check=True)
+def mp3(x, path):
+    sf.write(path + '.wav', x, SR, subtype='PCM_16')
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', path + '.wav', '-c:a', 'libmp3lame', '-q:a', '0', path + '.mp3'],
+                   check=True)
+    os.remove(path + '.wav')
 
-# 2. fatigue test: a whole setup at a brisk pace: 8 areas x 8 marks (7 mark sounds + area done), then "done"
-rng = np.random.default_rng(64)
-t = 0.0
+
+def area(t0, rng, events):
+    """One area: the low 'next area' sound, then 8 successes ~2.8 s apart (the 8th is the area-done chord)."""
+    events.append((w('setup-area-start'), t0, 0))
+    t = t0 + float(rng.uniform(1.6, 2.2))
+    for i in range(8):
+        snd = w('setup-mark-%d' % (i + 1)) if i < 7 else w('setup-area-done')
+        events.append((vary(snd, rng, cents=12 if i < 7 else 6), t, 0))
+        if i < 7:
+            t += float(rng.uniform(2.3, 3.2))
+    return t + 2.0 + float(rng.uniform(0.6, 1.2))  # the "turn right" picture for 2-3 s, then the turn
+
+
+# 1. one area and the start of the next
+rng = np.random.default_rng(178)
 ev = []
-for area in range(8):
-    ev.append((w('setup-area-start'), t, 0))
-    t += 0.9
-    for i in range(7):
-        ev.append((vary(w('setup-mark-%d' % (i + 1)), rng), t, 0))
-        t += float(rng.uniform(0.32, 0.75))
-    ev.append((vary(w('setup-area-done'), rng, cents=6), t, 0))
-    t += 1.6
-ev.append((w('done'), t, 0))
-fat = lay(ev, t + 3.0)
-p = os.path.join(out_dir, 'fatigue-%s' % name)
-sf.write(p + '.wav', fat, SR, subtype='PCM_16')
-subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', p + '.wav', '-c:a', 'libmp3lame', '-q:a', '0', p + '.mp3'], check=True)
-os.remove(p + '.wav')
+t_next = area(0.0, rng, ev)
+ev.append((w('setup-area-start'), t_next, 0))
+mp3(lay(ev, t_next + 2.0), os.path.join(out_dir, 'area-%s' % name))
+one = t_next + 2.0
 
-# 3. overview: every sound once, 0.7 s apart
+# 2. a whole setup: 8 areas, then the map is saved
+rng = np.random.default_rng(64)
+ev = []
+t = 0.0
+for a in range(8):
+    t = area(t, rng, ev)
+    if a == 3:
+        t += 4.0  # stand up for the high areas
+ev.append((w('done'), t - 1.5, 0))
+mp3(lay(ev, t + 2.0), os.path.join(out_dir, 'setup-%s' % name))
+whole = t + 2.0
+
+# 3. overview: every sound once
 order = ['setup-area-start'] + ['setup-mark-%d' % i for i in range(1, 8)] + ['setup-area-done', 'done', 'stop',
                                                                           'attention', 'connect', 'disconnect']
 t = 0.0
@@ -71,10 +86,6 @@ ev = []
 for n in order:
     x = w(n)
     ev.append((x, t, 0))
-    t += len(x) / SR + (0.25 if n.startswith('setup-mark') else 0.7)
-ov = lay(ev, t + 0.5)
-p = os.path.join(out_dir, 'overview-%s' % name)
-sf.write(p + '.wav', ov, SR, subtype='PCM_16')
-subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', p + '.wav', '-c:a', 'libmp3lame', '-q:a', '0', p + '.mp3'], check=True)
-os.remove(p + '.wav')
-print(name, 'scan', round(len(scan) / SR, 1), 'fatigue', round(len(fat) / SR, 1), 'overview', round(len(ov) / SR, 1))
+    t += len(x) / SR + (0.35 if n.startswith('setup-mark') else 0.7)
+mp3(lay(ev, t + 0.5), os.path.join(out_dir, 'overview-%s' % name))
+print(name, 'area %.1f s, setup %.1f s, overview %.1f s' % (one, whole, t + 0.5))

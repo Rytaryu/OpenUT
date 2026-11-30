@@ -1,65 +1,75 @@
 {
  "set": "B",
+ "version": 3,
  "sounds": {
   "setup-mark-1": {
    "tier": "small",
-   "seconds": 0.545
+   "seconds": 0.616
   },
   "setup-mark-2": {
    "tier": "small",
-   "seconds": 0.556
+   "seconds": 0.647
   },
   "setup-mark-3": {
    "tier": "small",
-   "seconds": 0.614
+   "seconds": 0.664
   },
   "setup-mark-4": {
    "tier": "small",
-   "seconds": 0.556
+   "seconds": 0.643
   },
   "setup-mark-5": {
    "tier": "small",
-   "seconds": 0.548
+   "seconds": 0.633
   },
   "setup-mark-6": {
    "tier": "small",
-   "seconds": 0.548
+   "seconds": 0.623
   },
   "setup-mark-7": {
    "tier": "small",
-   "seconds": 0.556
+   "seconds": 0.677
   },
   "setup-area-done": {
    "tier": "large",
-   "seconds": 1.688
+   "seconds": 2.003
   },
   "setup-area-start": {
    "tier": "mid",
-   "seconds": 1.181
+   "seconds": 1.348
   },
   "done": {
    "tier": "large",
-   "seconds": 2.264
+   "seconds": 2.846
   },
   "stop": {
    "tier": "large",
-   "seconds": 1.016
+   "seconds": 0.927
   },
   "attention": {
    "tier": "mid",
-   "seconds": 0.999
+   "seconds": 1.097
   },
   "connect": {
    "tier": "small",
-   "seconds": 0.868
+   "seconds": 0.919
   },
   "disconnect": {
    "tier": "small",
-   "seconds": 0.616
+   "seconds": 0.76
   }
  },
  "sources": [
-  "Electrophones/TX81Z/FM Piano/FMPiano_C5_vl1.wav",
-  "Electrophones/TX81Z/FM Piano/FMPiano_E4_vl1.wav"
+  "Electrophones/TX81Z/Clavisynth/Clavisynth_C5_vl2.wav",
+  "Electrophones/TX81Z/Clavisynth/Clavisynth_C6_vl2.wav",
+  "Electrophones/TX81Z/Clavisynth/Clavisynth_E4_vl2.wav",
+  "Electrophones/TX81Z/Clavisynth/Clavisynth_E5_vl2.wav",
+  "Electrophones/TX81Z/Clavisynth/Clavisynth_G#4_vl2.wav",
+  "Electrophones/TX81Z/Clavisynth/Clavisynth_G#5_vl2.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_C5_vl2.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_E3_vl2.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_E4_vl2.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_E5_vl2.wav",
+  "Electrophones/TX81Z/FM Piano/FMPiano_G#5_vl2.wav"
  ]
 }

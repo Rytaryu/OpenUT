@@ -120,6 +120,14 @@ def fade(x, fin_ms=0.0, fout_ms=5.0):
     return x
 
 
+def norm(x, rms_db=-18.0, window=0.15):
+    """Level a recording by the RMS of its first `window` seconds (the strike), so that mix gains mean what they say.
+    The sample sets were recorded and normalized at very different levels (marimba about 30 dB under vibraphone)."""
+    seg = x[:max(int(window * SR), 1)]
+    r = float(np.sqrt(np.mean(seg ** 2)) + 1e-12)
+    return (x * (10 ** (rms_db / 20) / r)).astype(np.float32)
+
+
 def cut(x, sec, fout_ms=30.0):
     n = int(sec * SR)
     return fade(x[:n], 0, fout_ms)
