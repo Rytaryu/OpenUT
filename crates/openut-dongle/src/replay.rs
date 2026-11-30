@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead};
 
-use crate::decode::{Decoder, DongleEvent};
+use crate::decode::{Decoder, DongleEvent, TrackerMessage, WifiFieldShape, wifi_field_shapes};
 use crate::record::{Header, ReadError, ReadStats, Record, RecordReader, TrackerLabel};
 use crate::tracker::{TrackerTable, Transition};
 
@@ -26,8 +26,10 @@ pub struct ReplayStats {
     pub malformed_reports: u64,
     pub unknown_reports: u64,
     pub omitted_reports: u64,
-    /// A loss estimate is available when the recording has a footer.
+    /// Legacy estimate supplied by older recorders.
     pub estimated_lost: Option<u64>,
+    /// Measured capture drops, when supplied by the recorder's footer.
+    pub dropped_reports: Option<u64>,
     /// Backward timestamps found while reading or reported by the recorder.
     pub time_reversed: u64,
 }
@@ -71,6 +73,33 @@ impl<R: BufRead> Replay<R> {
 
     /// EOF does not advance time beyond the last available row.
     pub fn read_step(&mut self) -> io::Result<Option<ReplayStep>> {
+        self.read_step_observing(|_, _| {})
+    }
+
+    /// Reports only the shape of each valid Wi-Fi host notice, without its values.
+    pub(crate) fn read_step_with_wifi_fields(
+        &mut self,
+        observe: impl FnOnce(TrackerLabel, Vec<WifiFieldShape>),
+    ) -> io::Result<Option<ReplayStep>> {
+        // Export aliases can change whether a field consists of digits.
+        let inspect_wifi_fields = !self.header().anonymized;
+        self.read_step_observing(|bytes, event| {
+            if inspect_wifi_fields
+                && let DongleEvent::Text {
+                    tracker,
+                    message: TrackerMessage::WifiHostInfo,
+                } = event
+                && let Some(fields) = wifi_field_shapes(bytes)
+            {
+                observe(*tracker, fields);
+            }
+        })
+    }
+
+    fn read_step_observing(
+        &mut self,
+        observe_report: impl FnOnce(&[u8], &DongleEvent),
+    ) -> io::Result<Option<ReplayStep>> {
         let Some(record) = self.reader.read_record()? else {
             return Ok(None);
         };
@@ -79,6 +108,7 @@ impl<R: BufRead> Replay<R> {
         let (wall_ms, event, omitted_tracker, transitions) = match record {
             Record::Input(report) => {
                 let event = self.decoder.decode(&report.bytes);
+                observe_report(&report.bytes, &event);
                 self.stats.reports += 1;
                 match event {
                     DongleEvent::Malformed { .. } => {
@@ -113,10 +143,12 @@ impl<R: BufRead> Replay<R> {
             Record::Footer {
                 wall_ms,
                 estimated_lost,
+                dropped_reports,
                 time_reversed,
                 ..
             } => {
                 self.stats.estimated_lost = estimated_lost;
+                self.stats.dropped_reports = dropped_reports;
                 self.stats.time_reversed = self.stats.time_reversed.max(time_reversed);
                 (wall_ms, None, None, self.table.advance(mono_us))
             }

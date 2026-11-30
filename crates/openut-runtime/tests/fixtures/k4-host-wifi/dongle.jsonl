@@ -1,0 +1,9 @@
+{"type":"header","format":"openut.dongle-record","version":2,"tool":"synthetic-k4-replay","mode":"record","started_wall_ms":0,"device":{"vid":"0bb4","pid":"0350","interface":0,"usage_page":"ff00","usage":"0001"},"server_running_at_start":false,"anonymized":false}
+{"type":"in","mono_us":20000,"wall_ms":20,"hex":"180c0000000000a200000001"}
+{"type":"in","mono_us":40000,"wall_ms":40,"hex":"28000000a200000001010105324e415a5a"}
+{"type":"in","mono_us":1100000,"wall_ms":1100,"hex":"28000000a200000001010120325748746573742d6e6574776f726b2c746573742d70617373776f72642c3035"}
+{"type":"in","mono_us":1200000,"wall_ms":1200,"hex":"180c0000000000a100000002"}
+{"type":"in","mono_us":1250000,"wall_ms":1250,"hex":"28000000a100000002010105314e415a5a"}
+{"type":"in","mono_us":1400000,"wall_ms":1400,"hex":"28000000a100000002010103315753"}
+{"type":"in","mono_us":1450000,"wall_ms":1450,"hex":"28000000a10000000201010431574331"}
+{"type":"in","mono_us":1600000,"wall_ms":1600,"hex":"28000000a10000000210012501000000000000000000000000000000000000000000000000000000000000000000000002"}

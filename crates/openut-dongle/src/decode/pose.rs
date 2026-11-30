@@ -6,7 +6,8 @@ const POSE_SIZE: usize = 37;
 
 #[derive(Clone, PartialEq)]
 pub struct PoseSample {
-    pub slot: u8,
+    /// Raw leading pose byte, observed to behave like an 8-bit sequence counter.
+    pub sequence: u8,
     pub buttons_raw: u8,
     pub position_m: [f32; 3],
     pub rotation_wxyz: [f32; 4],
@@ -20,7 +21,7 @@ pub struct PoseSample {
 impl fmt::Debug for PoseSample {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PoseSample")
-            .field("slot", &self.slot)
+            .field("sequence", &self.sequence)
             .field("buttons_raw", &self.buttons_raw)
             .field("position_m", &self.position_m)
             .field("rotation_wxyz", &self.rotation_wxyz)
@@ -39,7 +40,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<PoseSample, &'static str> {
 
     let [w, z, y, x] = read_halves(pose, 14);
     Ok(PoseSample {
-        slot: pose[0],
+        sequence: pose[0],
         buttons_raw: pose[1],
         position_m: std::array::from_fn(|i| {
             let at = 2 + i * 4;

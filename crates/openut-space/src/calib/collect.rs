@@ -5,8 +5,11 @@ use std::time::Duration;
 
 use crate::{Pose, Vec3};
 
-use super::solve::{rotation_progress, sufficient_motion};
-use super::{CalibrationConfig, CalibrationError, RotationProgress};
+use super::solve::{rotation_milestones, rotation_progress, sufficient_motion};
+use super::{
+    CalibrationConfig, CalibrationError, CalibrationStage, CollectionDiagnostics,
+    ControllerDiagnostic, PairDiagnostic, RotationProgress, TrackerDiagnostic,
+};
 
 const MIN_CORRELATION_POINTS: u32 = 3;
 
@@ -48,14 +51,16 @@ impl Collector {
         }
     }
 
-    /// Adds a valid raw dongle pose. The caller filters tracker states.
-    pub fn add_tracker(&mut self, id: u32, sample: TimedSample) {
-        add_sample(&mut self.trackers, self.started_at, id, sample);
+    /// Adds a valid raw dongle pose and reports whether it was accepted.
+    /// The caller filters tracker states.
+    pub fn add_tracker(&mut self, id: u32, sample: TimedSample) -> bool {
+        add_sample(&mut self.trackers, self.started_at, id, sample)
     }
 
-    /// Adds a valid SteamVR controller pose. Both clocks use the same origin.
-    pub fn add_controller(&mut self, id: u32, sample: TimedSample) {
-        add_sample(&mut self.controllers, self.started_at, id, sample);
+    /// Adds a valid SteamVR controller pose and reports whether it was accepted.
+    /// Both clocks use the same origin.
+    pub fn add_controller(&mut self, id: u32, sample: TimedSample) -> bool {
+        add_sample(&mut self.controllers, self.started_at, id, sample)
     }
 
     /// Reports the best coverage among tracker streams within this attempt.
@@ -86,15 +91,86 @@ impl Collector {
         })
     }
 
+    /// Counts the original sample streams and finds their first readiness frames.
+    pub fn collection_diagnostics(
+        &self,
+        now: Duration,
+        config: &CalibrationConfig,
+    ) -> CollectionDiagnostics {
+        let until = now.min(self.started_at.saturating_add(config.timeout));
+        let trackers = self
+            .trackers
+            .iter()
+            .map(|(&device, records)| {
+                let samples = through(records, until);
+                let (one_axis_at, ready_at) = rotation_milestones(
+                    samples
+                        .iter()
+                        .map(|sample| (sample.at - self.started_at, sample.pose.rotation)),
+                    config.min_motion_rad,
+                    config.min_axis_separation_rad,
+                );
+                TrackerDiagnostic {
+                    device,
+                    sample_count: samples.len(),
+                    excessive_gaps: excessive_gaps(samples, config.max_sample_gap),
+                    one_axis_at,
+                    ready_at,
+                }
+            })
+            .collect();
+        let controllers = self
+            .controllers
+            .iter()
+            .map(|(&device, records)| {
+                let samples = through(records, until);
+                ControllerDiagnostic {
+                    device,
+                    sample_count: samples.len(),
+                    excessive_gaps: excessive_gaps(samples, config.max_sample_gap),
+                    usable_intervals: angular_speeds(samples, config.max_sample_gap).count(),
+                }
+            })
+            .collect();
+        CollectionDiagnostics {
+            trackers,
+            controllers,
+        }
+    }
+
+    /// Measures pair evidence for a trial that ended before an axis fit ran.
+    pub fn pair_diagnostics(
+        &self,
+        now: Duration,
+        config: &CalibrationConfig,
+    ) -> Vec<PairDiagnostic> {
+        let until = now.min(self.started_at.saturating_add(config.timeout));
+        let trackers = streams(&self.trackers, until, config.max_sample_gap);
+        let controllers = streams(&self.controllers, until, config.max_sample_gap);
+        let mut diagnostics = Vec::new();
+        let _ = best_match(
+            &trackers,
+            &controllers,
+            config,
+            CalibrationError::MoreRotation,
+            Some(&mut diagnostics),
+        );
+        diagnostics
+    }
+
     pub(super) fn select(
         &self,
         now: Duration,
         config: &CalibrationConfig,
-    ) -> Result<PairSelection, CalibrationError> {
+        diagnostics: Option<&mut Vec<PairDiagnostic>>,
+    ) -> Result<PairSelection, (CalibrationError, CalibrationStage)> {
         let deadline = self.started_at.saturating_add(config.timeout);
         let until = now.min(deadline);
         let trackers = streams(&self.trackers, until, config.max_sample_gap);
         let controllers = streams(&self.controllers, until, config.max_sample_gap);
+        let missing_controller = !controllers
+            .iter()
+            .any(|stream| stream.speeds.len() >= MIN_CORRELATION_POINTS as usize);
         let more_motion = if now >= deadline {
             CalibrationError::TimedOut
         } else {
@@ -108,10 +184,23 @@ impl Collector {
             )
         };
         if !trackers.iter().any(|stream| enough_rotation(stream.poses)) {
-            return Err(more_motion);
+            let stage = if missing_controller {
+                CalibrationStage::MissingControllerSamples
+            } else {
+                CalibrationStage::InsufficientTrackerMotion
+            };
+            return Err((more_motion, stage));
         }
 
-        let best = best_match(&trackers, &controllers, config, more_motion)?;
+        let best = best_match(&trackers, &controllers, config, more_motion, diagnostics).map_err(
+            |(error, stage)| {
+                if missing_controller {
+                    (error, CalibrationStage::MissingControllerSamples)
+                } else {
+                    (error, stage)
+                }
+            },
+        )?;
         Ok(PairSelection {
             tracker: best.tracker.id,
             controller: best.controller.id,
@@ -122,18 +211,42 @@ impl Collector {
     }
 }
 
+impl CollectionDiagnostics {
+    /// Returns the collection stage still blocking a fit, if any.
+    pub fn pending_stage(&self) -> Option<CalibrationStage> {
+        if !self
+            .controllers
+            .iter()
+            .any(|stream| stream.usable_intervals >= MIN_CORRELATION_POINTS as usize)
+        {
+            Some(CalibrationStage::MissingControllerSamples)
+        } else if !self.trackers.iter().any(|stream| stream.ready_at.is_some()) {
+            Some(CalibrationStage::InsufficientTrackerMotion)
+        } else {
+            None
+        }
+    }
+}
+
+fn excessive_gaps(samples: &[TimedSample], max_gap: Duration) -> usize {
+    samples
+        .windows(2)
+        .filter(|window| window[1].at - window[0].at > max_gap)
+        .count()
+}
+
 fn add_sample(
     devices: &mut BTreeMap<u32, Vec<TimedSample>>,
     start: Duration,
     id: u32,
     mut sample: TimedSample,
-) {
+) -> bool {
     let Vec3 { x, y, z } = sample.pose.position;
     let Some(rotation) = sample.pose.rotation.normalized() else {
-        return;
+        return false;
     };
     if sample.at < start || ![x, y, z].into_iter().all(f64::is_finite) {
-        return;
+        return false;
     }
     sample.pose.rotation = rotation;
     let stream = devices.entry(id).or_default();
@@ -141,6 +254,7 @@ fn add_sample(
         Ok(index) => stream[index] = sample,
         Err(index) => stream.insert(index, sample),
     }
+    true
 }
 
 struct Stream<'a> {
@@ -201,6 +315,7 @@ fn angular_speeds(
     })
 }
 
+#[derive(Clone, Copy)]
 struct Match<'a> {
     tracker: &'a Stream<'a>,
     controller: &'a Stream<'a>,
@@ -240,11 +355,13 @@ fn best_match<'a>(
     controllers: &'a [Stream<'a>],
     config: &CalibrationConfig,
     more_motion: CalibrationError,
-) -> Result<Match<'a>, CalibrationError> {
+    mut diagnostics: Option<&mut Vec<PairDiagnostic>>,
+) -> Result<Match<'a>, (CalibrationError, CalibrationStage)> {
     let mut best = None;
     let mut correlated = false;
     for tracker in trackers {
         for controller in controllers {
+            let mut peak: Option<(Match<'_>, Option<bool>)> = None;
             for offset_ms in offsets(&tracker.speeds, &controller.speeds, config) {
                 let Some(correlation) = correlation(
                     &tracker.speeds,
@@ -252,38 +369,93 @@ fn best_match<'a>(
                     offset_ms,
                     config.max_sample_gap,
                 )
-                .filter(|&score| score >= config.min_correlation) else {
+                .filter(|score| score.is_finite()) else {
                     continue;
                 };
-                correlated = true;
                 let candidate = Match {
                     tracker,
                     controller,
                     offset_ms,
                     correlation,
                 };
+                let above_threshold = correlation >= config.min_correlation;
+                correlated |= above_threshold;
                 // A short overlap can correlate without covering both axes.
-                if best
-                    .as_ref()
-                    .is_none_or(|previous| candidate.better_than(previous))
-                    && sufficient_motion(
+                let motion = (above_threshold
+                    && best
+                        .as_ref()
+                        .is_none_or(|previous| candidate.better_than(previous)))
+                .then(|| {
+                    sufficient_motion(
                         candidate
                             .pairs(config.max_sample_gap)
                             .map(|pair| pair.tracker.rotation),
                         config.min_motion_rad,
                         config.min_axis_separation_rad,
                     )
-                {
+                });
+                if motion == Some(true) {
                     best = Some(candidate);
                 }
+                if diagnostics.is_some()
+                    && peak
+                        .as_ref()
+                        .is_none_or(|(previous, _)| candidate.better_than(previous))
+                {
+                    peak = Some((candidate, motion));
+                }
+            }
+            if let Some(diagnostics) = diagnostics.as_deref_mut() {
+                diagnostics.push(pair_diagnostic(tracker.id, controller.id, peak, config));
             }
         }
     }
     best.ok_or(if correlated {
-        more_motion
+        (more_motion, CalibrationStage::InsufficientPairedMotion)
     } else {
-        CalibrationError::Uncorrelated
+        (
+            CalibrationError::Uncorrelated,
+            CalibrationStage::Uncorrelated,
+        )
     })
+}
+
+fn pair_diagnostic(
+    tracker: u32,
+    controller: u32,
+    peak: Option<(Match<'_>, Option<bool>)>,
+    config: &CalibrationConfig,
+) -> PairDiagnostic {
+    let Some((peak, motion)) = peak else {
+        return PairDiagnostic {
+            tracker,
+            controller,
+            correlation: None,
+            offset_ms: None,
+            sample_count: 0,
+            sufficient_motion: false,
+        };
+    };
+    let mut rotations = peak
+        .pairs(config.max_sample_gap)
+        .map(|pair| pair.tracker.rotation);
+    let mut sample_count = 0;
+    let sufficient_motion = motion.unwrap_or_else(|| {
+        sufficient_motion(
+            rotations.by_ref().inspect(|_| sample_count += 1),
+            config.min_motion_rad,
+            config.min_axis_separation_rad,
+        )
+    });
+    sample_count += rotations.count();
+    PairDiagnostic {
+        tracker,
+        controller,
+        correlation: Some(peak.correlation),
+        offset_ms: Some(peak.offset_ms),
+        sample_count,
+        sufficient_motion,
+    }
 }
 
 fn offsets(
@@ -451,7 +623,7 @@ mod tests {
             }
         }
         let selected = collector
-            .select(ms(6_100), &CalibrationConfig::default())
+            .select(ms(6_100), &CalibrationConfig::default(), None)
             .unwrap();
         assert_eq!((selected.tracker, selected.controller), (3, 4));
         assert_eq!(selected.offset_ms, -35);
@@ -475,12 +647,12 @@ mod tests {
         );
         let config = CalibrationConfig::default();
         assert!(matches!(
-            collector.select(ms(20_999), &config),
-            Err(CalibrationError::MoreRotation)
+            collector.select(ms(20_999), &config, None),
+            Err((CalibrationError::MoreRotation, _))
         ));
         assert!(matches!(
-            collector.select(ms(21_000), &config),
-            Err(CalibrationError::TimedOut)
+            collector.select(ms(21_000), &config, None),
+            Err((CalibrationError::TimedOut, _))
         ));
     }
 

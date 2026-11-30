@@ -1,0 +1,16 @@
+[package]
+name = "openut-command"
+description = "Command catalog and feature-gated tracker report assembly for OpenUT"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+unverified-commands = []

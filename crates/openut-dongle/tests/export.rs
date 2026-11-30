@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -5,6 +6,8 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use openut_dongle::anonymize::anonymize_recording;
+use openut_dongle::decode::DongleEvent;
+use openut_dongle::record::{RawReport, Record, RecordReader, TrackerLabel};
 use openut_dongle::replay::Replay;
 use openut_dongle::{summary, tracker::Transition};
 use serde_json::{Value, json};
@@ -29,6 +32,43 @@ fn transitions(record: &[u8]) -> Vec<Transition> {
         changes.extend(step.transitions);
     }
     changes
+}
+
+#[test]
+fn anonymized_replay_keeps_every_pose_across_sequence_wraparound() {
+    let mut input = rows(RECORD);
+    input.truncate(1);
+    let sequences = [254_u8, 255, 0, 1, 5];
+    for (index, sequence) in sequences.into_iter().enumerate() {
+        let mono_us = 8_000 * u64::try_from(index).unwrap();
+        let mut bytes = vec![0x28, 0, 0, 0, 3, 0, 0, 0, 1, 0x10, 0x01, 37];
+        let mut payload = [0; 37];
+        payload[0] = sequence;
+        payload[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        payload[36] = 2;
+        bytes.extend_from_slice(&payload);
+        input.push(
+            serde_json::to_value(Record::Input(RawReport {
+                mono_us,
+                wall_ms: 1_764_288_000_000 + i64::try_from(mono_us / 1_000).unwrap(),
+                bytes,
+            }))
+            .unwrap(),
+        );
+    }
+
+    let export = anonymize_recording(Cursor::new(jsonl(&input)), None).expect("verified export");
+    let mut replay = Replay::new(Cursor::new(export.as_bytes())).unwrap();
+    assert!(replay.header().anonymized);
+    let mut decoded = Vec::new();
+    while let Some(step) = replay.read_step().unwrap() {
+        if let Some(DongleEvent::Pose { tracker, sample }) = step.event {
+            assert_eq!(tracker, TrackerLabel('A'));
+            decoded.push(sample.sequence);
+        }
+    }
+    assert_eq!(decoded, sequences);
+    assert_eq!(replay.stats().omitted_reports, 0);
 }
 
 #[test]
@@ -134,6 +174,108 @@ fn summary_uses_a_known_trackers_malformed_receipt_before_and_after_export() {
         assert!(output.contains("ペアリングの知らせだけに現れた名前: 0"));
         assert!(output.contains("見えた時間: 0.100 秒 (2025-11-28 00:00:00.100 UTC) 〜 1.900 秒"));
         assert!(output.contains("受信中: 0.100 秒 (2025-11-28 00:00:00.100 UTC) 〜 3.900 秒"));
+    }
+}
+
+#[test]
+fn wifi_host_summary_and_shared_export_keep_synthetic_values_private() {
+    const NAME: &str = "fake-net-ab1";
+    const PASSWORD: &str = "fake-key-X";
+    const NUMERIC: &str = "7394";
+    const ADDRESS: [u8; 6] = [0x72, 0x13, 0x34, 0x55, 0x76, 0xa9];
+
+    let dir = TempDir::new();
+    let input = dir.0.join("source.jsonl");
+    let summary_path = dir.0.join("summary.txt");
+    let shared = dir.0.join("shared.jsonl");
+    let notice = format!("3WH{NAME},{PASSWORD},{NUMERIC}");
+    let mut bytes = vec![0x28, 0x7f, 0];
+    bytes.extend(ADDRESS);
+    bytes.extend([1, 1, u8::try_from(notice.len()).unwrap()]);
+    bytes.extend(notice.as_bytes());
+    let mut source = rows(RECORD);
+    source.insert(
+        1,
+        serde_json::to_value(Record::Input(RawReport {
+            mono_us: 9_000_000,
+            wall_ms: 1_764_288_009_000,
+            bytes,
+        }))
+        .unwrap(),
+    );
+    fs::write(&input, jsonl(&source)).expect("write synthetic recording");
+    let run = |args: &[&OsStr]| {
+        Command::new(env!("CARGO_BIN_EXE_openut-dongle"))
+            .args(args)
+            .output()
+            .expect("run offline dongle CLI")
+    };
+    let private_values = [
+        NAME,
+        PASSWORD,
+        NUMERIC,
+        "FAKE_SERIAL_CLI_TEST",
+        "7213345576a9",
+        "13345576a9",
+    ];
+    let check_report = |bytes: &[u8]| {
+        let text = std::str::from_utf8(bytes).expect("UTF-8 report");
+        assert!(
+            private_values.iter().all(|value| !text.contains(value)),
+            "unexpected private value in a report"
+        );
+    };
+    let offline = run(&[OsStr::new("summary"), input.as_os_str()]);
+    assert!(offline.status.success());
+    check_report(&offline.stdout);
+    check_report(&offline.stderr);
+    let report = String::from_utf8(offline.stdout).unwrap();
+    assert!(report.contains("WH 3 欄: 文字 12、文字 10、数字 4"));
+
+    let saved = run(&[
+        OsStr::new("summary"),
+        input.as_os_str(),
+        OsStr::new("--out"),
+        summary_path.as_os_str(),
+    ]);
+    assert!(saved.status.success());
+    check_report(&saved.stderr);
+    let saved_report = fs::read(summary_path).expect("read written summary");
+    assert_eq!(saved_report, report.as_bytes());
+
+    let decoded = run(&[OsStr::new("decode"), input.as_os_str()]);
+    assert!(decoded.status.success());
+    check_report(&decoded.stdout);
+    check_report(&decoded.stderr);
+
+    let export = export_cli(&input, &shared);
+    assert!(export.status.success());
+    check_report(&export.stdout);
+    check_report(&export.stderr);
+    let anonymized_summary = run(&[OsStr::new("summary"), shared.as_os_str()]);
+    assert!(anonymized_summary.status.success());
+    check_report(&anonymized_summary.stdout);
+    assert!(!String::from_utf8_lossy(&anonymized_summary.stdout).contains("WH 3 欄"));
+    let shared = fs::read(shared).expect("read verified export");
+    check_report(&shared);
+    let mut reader = RecordReader::new(Cursor::new(shared)).expect("read shared header");
+    assert!(reader.header().anonymized);
+    while let Some(row) = reader.read_record().expect("read shared row") {
+        if let Record::Input(report) = row {
+            for value in [
+                NAME.as_bytes(),
+                PASSWORD.as_bytes(),
+                NUMERIC.as_bytes(),
+                b"FAKE_SERIAL_CLI_TEST",
+                &ADDRESS,
+                &ADDRESS[1..],
+            ] {
+                assert!(
+                    !report.bytes.windows(value.len()).any(|part| part == value),
+                    "unexpected private bytes in a shared report"
+                );
+            }
+        }
     }
 }
 

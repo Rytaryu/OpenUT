@@ -17,7 +17,7 @@ pub fn event_json(mono_us: u64, wall_ms: Option<i64>, event: &DongleEvent) -> Va
         DongleEvent::Pose { tracker, sample } => json!({
             "type": "pose",
             "tracker": tracker,
-            "slot": sample.slot,
+            "sequence": sample.sequence,
             "buttons_raw": sample.buttons_raw,
             "position_m": sample.position_m,
             "rotation_wxyz": sample.rotation_wxyz,

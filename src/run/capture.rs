@@ -14,10 +14,26 @@ pub(super) enum CaptureItem {
     Idle(Stamp),
 }
 
+/// Stop accepting new reads and consume the queued items in reader order.
+pub(super) fn drain_after_stop(
+    stop: &AtomicBool,
+    stream: &Receiver<CaptureItem>,
+    pending: Option<CaptureItem>,
+    mut record: impl FnMut(&CaptureItem) -> Result<(), String>,
+) -> Result<(), String> {
+    stop.store(true, Ordering::Relaxed);
+    for item in pending.into_iter().chain(stream) {
+        record(&item)?;
+    }
+    Ok(())
+}
+
+/// The reader reports dropped reports to the overflow hook before updating the count.
 pub(super) fn capture(
     source: impl ReportSource + Send,
     clock: impl Clock + Send,
     stop: &AtomicBool,
+    mut on_overflow: impl FnMut(Stamp) + Send,
     consume: impl FnOnce(Receiver<CaptureItem>, &AtomicU64) -> Result<(), String>,
 ) -> Result<(), String> {
     let dropped = AtomicU64::new(0);
@@ -49,7 +65,11 @@ pub(super) fn capture(
                         };
                         match sender.try_send(item) {
                             Ok(()) | Err(TrySendError::Full(CaptureItem::Idle(_))) => true,
-                            Err(TrySendError::Full(CaptureItem::Report(_))) => {
+                            Err(TrySendError::Full(CaptureItem::Report(report))) => {
+                                on_overflow(Stamp {
+                                    mono_us: report.mono_us,
+                                    wall_ms: report.wall_ms,
+                                });
                                 reader_dropped.fetch_add(1, Ordering::Relaxed);
                                 true
                             }
@@ -95,6 +115,7 @@ mod tests {
 
     struct FakeSource {
         fail_after: Option<usize>,
+        idle_at: Option<usize>,
         wait_for_writer: Option<Receiver<()>>,
         reads: Arc<AtomicUsize>,
         closed: mpsc::Sender<()>,
@@ -113,7 +134,9 @@ mod tests {
             if self.fail_after == Some(iteration) {
                 return ReadOutcome::ReadError(42);
             }
-            if self.fail_after.is_some() {
+            if self.idle_at == Some(iteration) {
+                ReadOutcome::Idle
+            } else if self.fail_after.is_some() {
                 ReadOutcome::Report(Vec::new())
             } else {
                 thread::sleep(Duration::from_millis(1));
@@ -158,26 +181,33 @@ mod tests {
             let reads = Arc::new(AtomicUsize::new(0));
             let source = FakeSource {
                 fail_after,
+                idle_at: None,
                 wait_for_writer: fail_after.map(|_| writer_blocked),
                 reads: Arc::clone(&reads),
                 closed,
             };
             let reader_stop = Arc::clone(&stop);
             let runner = thread::spawn(move || {
-                capture(source, SystemClock::new(), &reader_stop, |stream, _| {
-                    let received = stream.recv_timeout(TIMEOUT).expect("first update");
-                    let at = match (fail_after, received) {
-                        (Some(_), CaptureItem::Report(report)) => report.mono_us,
-                        (None, CaptureItem::Idle(at)) => at.mono_us,
-                        _ => panic!("unexpected first update"),
-                    };
-                    StalledWriter {
-                        entered,
-                        release: released,
-                    }
-                    .write_all(format!("progress at {at}").as_bytes())
-                    .map_err(|error| error.to_string())
-                })
+                capture(
+                    source,
+                    SystemClock::new(),
+                    &reader_stop,
+                    |_| {},
+                    |stream, _| {
+                        let received = stream.recv_timeout(TIMEOUT).expect("first update");
+                        let at = match (fail_after, received) {
+                            (Some(_), CaptureItem::Report(report)) => report.mono_us,
+                            (None, CaptureItem::Idle(at)) => at.mono_us,
+                            _ => panic!("unexpected first update"),
+                        };
+                        StalledWriter {
+                            entered,
+                            release: released,
+                        }
+                        .write_all(format!("progress at {at}").as_bytes())
+                        .map_err(|error| error.to_string())
+                    },
+                )
             });
 
             writing
@@ -202,5 +232,174 @@ mod tests {
                 None => assert_eq!(error, "blocked output closed"),
             }
         }
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    #[test]
+    fn report_overflow_closes_the_gate_while_output_is_blocked() {
+        use std::sync::Mutex;
+        use std::time::Instant;
+
+        use openut_command::{
+            CommandId, FwStage, Report, TrackerAddress, TrackerCommand, tracker_builder,
+        };
+        use openut_dongle::record::TrackerLabel;
+        use openut_runtime::{
+            ConnId, Current, DropReason, Send, SendKind, SendOutcome, SendReason,
+            SendSeq as IntentSeq, Slot, Target, Validity,
+        };
+
+        use crate::dongle_send::gate::HookPoint;
+        use crate::dongle_send::{FeatureSink, Handed, SendGate, SendSeq, SendWorker};
+        use crate::run::send_safety::{SafetyReason, SendSafety, StopNotice};
+
+        struct StepClock(usize);
+
+        impl Clock for StepClock {
+            fn now(&mut self) -> Stamp {
+                self.0 += 1;
+                stamp(self.0)
+            }
+        }
+
+        struct FakeSink(Arc<AtomicUsize>);
+
+        impl FeatureSink for FakeSink {
+            fn send(&mut self, _: &Report) -> bool {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+        }
+
+        fn stamp(read: usize) -> Stamp {
+            Stamp {
+                mono_us: u64::try_from(read).unwrap() * 1_000,
+                wall_ms: i64::try_from(read).unwrap() + 100,
+            }
+        }
+
+        let (gate_check, checking) = mpsc::channel();
+        let (permit_check, permission) = mpsc::channel();
+        let permission = Mutex::new(permission);
+        let mut current = Current::default();
+        current.connections[0] = Some(ConnId(1));
+        let gate = Arc::new(SendGate::with_hook(current, move |point| {
+            if point == HookPoint::BeforeCheckLock {
+                gate_check.send(()).unwrap();
+                permission.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+            }
+        }));
+        let sink_calls = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&sink_calls);
+        let mut worker =
+            SendWorker::spawn(Arc::clone(&gate), move || Some(FakeSink(calls))).unwrap();
+        let send = Send {
+            seq: IntentSeq(1),
+            at_ms: 0,
+            kind: SendKind::Fw2,
+            reason: SendReason::Initialize,
+            target: Target {
+                slot: Slot::new(0).unwrap(),
+                label: TrackerLabel('A'),
+            },
+            valid: Validity {
+                conn: ConnId(1),
+                host: None,
+                wifi: None,
+            },
+        };
+        worker
+            .try_submit(Handed {
+                seq: SendSeq(1),
+                send,
+                report: tracker_builder(CommandId::Tc09)
+                    .unwrap()
+                    .build(
+                        TrackerAddress::from_bytes([0, 0, 0, 0, 1]),
+                        TrackerCommand::FwStage(FwStage::BeforeTracking),
+                    )
+                    .unwrap()
+                    .remove(0),
+            })
+            .unwrap();
+        checking.recv_timeout(TIMEOUT).expect("pending gate check");
+
+        let (entered, writing) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let (burst, writer_blocked) = mpsc::channel();
+        let (closed, handle_closed) = mpsc::channel();
+        let (overflow, overflows) = mpsc::channel();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let safety = Arc::new(SendSafety::new(gate));
+        let reader_safety = Arc::clone(&safety);
+        // The writer consumes one report, then 64 fill the queue. A full idle
+        // update precedes two dropped reports and a terminal read error.
+        let first_overflow = BUFFERED_ITEMS + 3;
+        let terminal = first_overflow + 2;
+        let source = FakeSource {
+            fail_after: Some(terminal),
+            idle_at: Some(first_overflow - 1),
+            wait_for_writer: Some(writer_blocked),
+            reads: Arc::clone(&reads),
+            closed,
+        };
+        let runner = thread::spawn(move || {
+            capture(
+                source,
+                StepClock(0),
+                &AtomicBool::new(false),
+                |at| {
+                    reader_safety.trip(at.mono_us / 1_000, SafetyReason::CaptureOverflow);
+                    overflow.send(at).unwrap();
+                },
+                |stream, dropped| {
+                    assert!(matches!(
+                        stream.recv_timeout(TIMEOUT).expect("first report"),
+                        CaptureItem::Report(_)
+                    ));
+                    let error = StalledWriter {
+                        entered,
+                        release: released,
+                    }
+                    .write_all(b"progress")
+                    .unwrap_err();
+                    assert_eq!(dropped.load(Ordering::Relaxed), 2);
+                    Err(error.to_string())
+                },
+            )
+        });
+        writing.recv_timeout(TIMEOUT).expect("blocked output");
+        burst.send(()).unwrap();
+        for read in first_overflow..terminal {
+            assert_eq!(overflows.recv_timeout(TIMEOUT).unwrap(), stamp(read));
+        }
+        assert_eq!(
+            safety.notice(),
+            Some(StopNotice {
+                at_ms: stamp(first_overflow).mono_us / 1_000,
+                reason: SafetyReason::CaptureOverflow,
+                started: None,
+            })
+        );
+        handle_closed
+            .recv_timeout(TIMEOUT)
+            .expect("source continued after overflow");
+        assert_eq!(reads.load(Ordering::Relaxed), terminal);
+
+        permit_check.send(()).unwrap();
+        let deadline = Instant::now() + TIMEOUT;
+        let result = loop {
+            if let Some(result) = worker.try_result().unwrap() {
+                break result;
+            }
+            assert!(Instant::now() < deadline, "pending gate check timed out");
+            thread::yield_now();
+        };
+        assert_eq!(result.outcome, SendOutcome::Dropped(DropReason::Stopped));
+        assert_eq!(sink_calls.load(Ordering::Relaxed), 0);
+        assert!(!runner.is_finished());
+
+        release.send(()).unwrap();
+        assert!(runner.join().unwrap().unwrap_err().contains("42"));
     }
 }

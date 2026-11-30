@@ -6,6 +6,9 @@ use std::io::{self, Write};
 use std::path::{self, Path, PathBuf};
 
 use openut::{
+    calib_attempt,
+    calib_attempt_report::write_report,
+    calib_flow::replay_attempt,
     driver_reg::{self, DriverAction},
     run,
 };
@@ -16,16 +19,19 @@ mod watcher;
 
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
-const RUN_USAGE: &str = "openut run [--config FILE]";
+const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4]";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
+const CALIB_REPLAY_USAGE: &str =
+    "openut calib-replay FILE [--min-correlation VALUE] [--max-position-rms-m VALUE]";
 
 pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("anonymize") => run_anonymize(args),
         Some("watch") => watcher::watch(args),
         Some("replay") => watcher::replay(args),
+        Some("calib-replay") => run_calib_replay(args, &mut io::stdout().lock()),
         Some("summarize") => watcher::summarize(args),
         #[cfg(feature = "ui-probe")]
         Some("ui-probe") => match args.next().as_deref() {
@@ -36,24 +42,12 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             }
             _ => Err(UI_PROBE_USAGE.to_owned()),
         },
-        Some("run") => match args.next().as_deref() {
-            None => run::run(None),
-            Some(flag) if (flag == "--help" || flag == "-h") && args.next().is_none() => {
+        Some("run") => match parse_run(args)? {
+            Some(options) => run::run_with_options(options),
+            None => {
                 println!("{RUN_USAGE}");
                 Ok(())
             }
-            Some(flag) if flag == "--config" => {
-                let path = args.next().filter(|value| {
-                    value
-                        .to_str()
-                        .is_some_and(|text| !text.is_empty() && !text.starts_with("--"))
-                });
-                match path {
-                    Some(path) if args.next().is_none() => run::run(Some(path.into())),
-                    _ => Err(RUN_USAGE.to_owned()),
-                }
-            }
-            _ => Err(RUN_USAGE.to_owned()),
         },
         Some("driver") => {
             let action = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
@@ -78,7 +72,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
         }
         Some("--help" | "-h") | None => {
             println!(
-                "OpenUT {}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}",
+                "OpenUT {}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}",
                 openut::VERSION,
                 watcher::WATCH_USAGE,
                 watcher::REPLAY_USAGE,
@@ -94,6 +88,135 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             Ok(())
         }
     }
+}
+
+fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, String> {
+    let mut args = args.peekable();
+    if args
+        .peek()
+        .and_then(|arg| arg.to_str())
+        .is_some_and(|arg| matches!(arg, "--help" | "-h"))
+    {
+        let _ = args.next();
+        return if args.next().is_none() {
+            Ok(None)
+        } else {
+            Err(RUN_USAGE.to_owned())
+        };
+    }
+    let mut options = run::RunOptions::default();
+    while let Some(flag) = args.next() {
+        match flag.to_str() {
+            Some("--config") if options.config_path.is_none() => {
+                let path = run_value(args.next())?;
+                options.config_path = Some(path.into());
+            }
+            Some("--record") if !options.record => options.record = true,
+            Some("--try") if !options.trial => {
+                if run_value(args.next())? != "K4" {
+                    return Err("この版で試せるのは K4 だけです。".to_owned());
+                }
+                options.trial = true;
+            }
+            _ => return Err(RUN_USAGE.to_owned()),
+        }
+    }
+    Ok(Some(options))
+}
+
+fn run_value(value: Option<OsString>) -> Result<OsString, String> {
+    value
+        .filter(|value| {
+            value
+                .to_str()
+                .is_some_and(|text| !text.is_empty() && !text.starts_with("--"))
+        })
+        .ok_or_else(|| RUN_USAGE.to_owned())
+}
+
+struct CalibReplayOptions {
+    path: PathBuf,
+    min_correlation: Option<f64>,
+    max_position_rms_m: Option<f64>,
+}
+
+fn parse_calib_replay(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<Option<CalibReplayOptions>, String> {
+    let usage = || CALIB_REPLAY_USAGE.to_owned();
+    let path = args.next().ok_or_else(usage)?;
+    if path == "--help" || path == "-h" {
+        return if args.next().is_none() {
+            Ok(None)
+        } else {
+            Err(usage())
+        };
+    }
+    let path = if path == "--" {
+        args.next().ok_or_else(usage)?
+    } else if path.to_string_lossy().starts_with('-') {
+        return Err(usage());
+    } else {
+        path
+    };
+    if path.is_empty() {
+        return Err(usage());
+    }
+    let mut options = CalibReplayOptions {
+        path: path.into(),
+        min_correlation: None,
+        max_position_rms_m: None,
+    };
+    while let Some(flag) = args.next() {
+        let (destination, range) = match flag.to_str() {
+            Some("--min-correlation") => (&mut options.min_correlation, -1.0..=1.0),
+            Some("--max-position-rms-m") => (&mut options.max_position_rms_m, 0.0..=f64::MAX),
+            _ => return Err(usage()),
+        };
+        if destination.is_some() {
+            return Err(usage());
+        }
+        let value = args.next().ok_or_else(usage)?;
+        let value = value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .filter(|value| range.contains(value))
+            .ok_or_else(usage)?;
+        *destination = Some(value);
+    }
+    Ok(Some(options))
+}
+
+fn run_calib_replay(
+    args: impl Iterator<Item = OsString>,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let Some(options) = parse_calib_replay(args)? else {
+        return writeln!(out, "{CALIB_REPLAY_USAGE}").map_err(calib_output_error);
+    };
+    let trace = calib_attempt::read(&options.path).map_err(|error| {
+        format!(
+            "キャリブレーションの試行を読み込めませんでした（{}）。",
+            error.kind()
+        )
+    })?;
+    let mut config = trace.config.clone();
+    if let Some(value) = options.min_correlation {
+        config.min_correlation = value;
+    }
+    if let Some(value) = options.max_position_rms_m {
+        config.max_position_rms_m = value;
+    }
+    let attempt = replay_attempt(&trace, config)
+        .ok_or_else(|| "記録されたキャリブレーションの試行を再生できませんでした。".to_owned())?;
+    write_report(out, &attempt).map_err(calib_output_error)
+}
+
+fn calib_output_error(error: io::Error) -> String {
+    format!(
+        "キャリブレーションの結果を出力できませんでした（{}）。",
+        error.kind()
+    )
 }
 
 struct Input {
@@ -384,6 +507,105 @@ fn map_error(error: &io::Error) -> String {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    fn run_parses_recording_and_trial_independently_of_option_order() {
+        let options = parse_run(
+            ["--record", "--try", "K4", "--config", "run.toml"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(options.trial);
+        assert!(options.record);
+        assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
+        let read_only = parse_run(["--record"].into_iter().map(OsString::from))
+            .unwrap()
+            .unwrap();
+        assert!(!read_only.trial);
+    }
+
+    #[test]
+    fn run_rejects_other_trial_names_before_opening_the_runtime() {
+        let args = ["run", "--try", "K5"].into_iter().map(OsString::from);
+        assert_eq!(
+            dispatch(args),
+            Err("この版で試せるのは K4 だけです。".to_owned())
+        );
+    }
+
+    #[cfg(not(feature = "unverified-commands"))]
+    #[test]
+    fn default_build_refuses_trial_even_if_recording_is_requested() {
+        let args = ["run", "--try", "K4", "--record"]
+            .into_iter()
+            .map(OsString::from);
+        assert_eq!(dispatch(args), Err(run::TRIAL_UNAVAILABLE.to_owned()));
+    }
+
+    #[test]
+    fn calibration_replay_validates_arguments_before_opening_the_file() {
+        for args in [
+            vec![],
+            vec!["--help", "synthetic.json"],
+            vec!["synthetic.json", "--unknown"],
+            vec!["synthetic.json", "--min-correlation"],
+            vec!["synthetic.json", "--min-correlation", "1.1"],
+            vec!["synthetic.json", "--min-correlation", "NaN"],
+            vec!["synthetic.json", "--max-position-rms-m", "-1"],
+            vec!["synthetic.json", "--max-position-rms-m", "inf"],
+            vec![
+                "synthetic.json",
+                "--min-correlation",
+                "0.8",
+                "--min-correlation",
+                "0.9",
+            ],
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                run_calib_replay(args.into_iter().map(OsString::from), &mut out),
+                Err(CALIB_REPLAY_USAGE.to_owned())
+            );
+            assert!(out.is_empty());
+        }
+
+        let mut out = Vec::new();
+        run_calib_replay([OsString::from("--help")].into_iter(), &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{CALIB_REPLAY_USAGE}\n")
+        );
+
+        let parsed = parse_calib_replay(
+            [
+                "--",
+                "-synthetic.json",
+                "--min-correlation",
+                "0.75",
+                "--max-position-rms-m",
+                "0.025",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parsed.path, Path::new("-synthetic.json"));
+        assert_eq!(parsed.min_correlation, Some(0.75));
+        assert_eq!(parsed.max_position_rms_m, Some(0.025));
+    }
+
+    #[test]
+    fn calibration_replay_error_omits_the_input_path() {
+        let mut out = Vec::new();
+        let missing = Path::new("synthetic-private-test-folder").join("synthetic-attempt.json");
+        let error = run_calib_replay([missing.into_os_string()].into_iter(), &mut out).unwrap_err();
+        assert!(error.starts_with("キャリブレーションの試行を読み込めませんでした"));
+        assert!(!error.contains("synthetic-private-test-folder"));
+        assert!(out.is_empty());
+    }
 
     #[test]
     fn malformed_subcommands_stop_before_opening_hardware_or_registering() {

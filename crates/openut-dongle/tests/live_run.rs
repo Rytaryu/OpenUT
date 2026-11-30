@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -6,14 +7,15 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use openut_dongle::guard::ServerGuard;
 use openut_dongle::record::{
     Device, EndReason, Header, Mode, Note, RawReport, Record, RecordReader, RecordWriter,
     TrackerLabel,
 };
 use openut_dongle::replay::Replay;
 use openut_dongle::run::{
-    Clock, Notice, ReadOutcome, ReportSource, RunOptions, RunResult, SourceItem, Stamp, main_loop,
-    reader_loop, run_probe, run_record,
+    Clock, Notice, ReadOutcome, RecordOptions, RecordPolicy, ReportSource, RunOptions, RunResult,
+    SourceItem, Stamp, main_loop, reader_loop, run_probe, run_record,
 };
 use openut_dongle::tracker::{Link, Transition};
 
@@ -45,7 +47,7 @@ fn pose(tracker: u8, sequence: u16) -> Vec<u8> {
     bytes.extend_from_slice(&sequence.to_le_bytes());
     bytes.extend_from_slice(&[0, tracker, 0, 0, 0, 0, 0x10, 0x01, 37]);
     let mut payload = [0; 37];
-    payload[0] = tracker;
+    payload[0] = sequence.to_le_bytes()[0];
     payload[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
     payload[36] = 2;
     bytes.extend_from_slice(&payload);
@@ -148,13 +150,84 @@ fn record_with(
         source,
         clock,
         &mut writer,
-        stamp(0),
-        duration,
+        RecordOptions {
+            start: stamp(0),
+            duration,
+            policy: RecordPolicy::default(),
+        },
         guard,
         |_| Ok(()),
     )
     .expect("write synthetic recording");
     writer.into_inner()
+}
+
+#[test]
+fn passive_record_reaches_twenty_minutes_across_hub_process_changes() {
+    const SECOND_US: u64 = 1_000_000;
+    const DURATION_SECONDS: u64 = 20 * 60;
+    let guard = ServerGuard::default();
+    let policy = RecordPolicy::WithHub;
+    for (initial, later) in [(true, true), (true, false), (false, true)] {
+        let hub_running = |mono_us| {
+            let running = if mono_us < 60 * SECOND_US {
+                initial
+            } else {
+                later
+            };
+            let names = [OsStr::new("ViveTrackerServer.exe")];
+            guard.server_running(if running { &names } else { &names[..0] }.iter().copied())
+        };
+        let mut header = header(Mode::Record);
+        header.server_running_at_start = hub_running(0);
+        assert_eq!(header.server_running_at_start, initial);
+        assert!(!policy.blocked_by_hub(|| header.server_running_at_start));
+
+        let mut writer = RecordWriter::new(Vec::new(), &header).expect("write synthetic header");
+        let (source, clock) = script((1..=DURATION_SECONDS).map(|second| {
+            let read = if second % 60 == 0 {
+                ReadOutcome::Report(pose(1, u16::try_from(second).expect("short sequence")))
+            } else {
+                ReadOutcome::Idle
+            };
+            (second * SECOND_US, read)
+        }));
+        let time = Arc::clone(&clock.0);
+        let mut checks = 0;
+        let result = run_record(
+            source,
+            clock,
+            &mut writer,
+            RecordOptions {
+                start: stamp(0),
+                duration: Duration::from_secs(DURATION_SECONDS),
+                policy,
+            },
+            || {
+                checks += 1;
+                hub_running(time.load(Ordering::Relaxed))
+            },
+            |_| Ok(()),
+        )
+        .expect("write passive recording");
+        assert_eq!(
+            checks, 0,
+            "passive recording needs no mid-capture process checks"
+        );
+        assert_eq!(hub_running(time.load(Ordering::Relaxed)), later);
+        assert_eq!(result.reason, EndReason::Duration);
+        assert_eq!(result.stats.reports, 20);
+        let recording = writer.into_inner();
+        let reader = RecordReader::new(Cursor::new(&recording)).expect("read passive header");
+        assert_eq!(reader.header().mode, Mode::Record);
+        assert_eq!(reader.header().server_running_at_start, initial);
+        assert_ended(
+            &recording,
+            DURATION_SECONDS * SECOND_US,
+            Note::Duration,
+            EndReason::Duration,
+        );
+    }
 }
 
 #[test]
@@ -748,6 +821,7 @@ fn a_probe_backlog_ends_at_the_deadline_and_counts_only_reports_in_the_window() 
                     reports: expected_reports.len() as u64,
                     malformed: 0,
                     estimated_lost: None,
+                    dropped_reports: None,
                     reason: EndReason::Duration,
                     time_reversed: 0,
                 },
@@ -814,6 +888,7 @@ fn a_probe_skips_opening_if_the_server_stops_during_baseline() {
                 reports: 0,
                 malformed: 0,
                 estimated_lost: None,
+                dropped_reports: None,
                 reason: EndReason::ServerNotRunning,
                 time_reversed: 0,
             },

@@ -18,11 +18,13 @@ VIVE Hub を使ったまま横で動かし、VIVE Hub のトラッカー用サ�
 - **PR #113 のレビュー（2 回目）の指摘と、PM の決定（D-58）で直したもの**: (1) 出し先ごとに待たされる長さが違うので、待ちの途中で直った案内、待ちの途中で VIVE Hub が止まって捨てた案内、繰り返さない決まりの起点のずれで、**届く案内**も SteamVR が動いていたかで変わりうると書き、例を足した（7.1）。M1-10 の条件 4 は、2 つの流し方の数をくらべることをやめ、変わらないもの（`Detection`、状態、`pushes` のほかの集計）と、`pushes` の数え方を、それぞれ確かめる形にした（実装計画）。(2) M1-8 の条件 3c の「前の日は 00:00:00 の行で閉じる」を、D-52 にそろえた（実装計画）。(3) 順序の時刻の最大を、ログの種類ごとにファイルをまたいで引き継ぐことは、PM が D-58 で決めた（#80 のコメント。4.6、10.2）。6 日分のファイルの境目でも、時刻は戻っていなかった（4.6）。
 - **PR #113 のレビュー（3 回目）の指摘で直したもの**: 7.1 の「間隔」に、待っているのが 1 件だけなら単独で出す（まとめた件数 0）ことと、別の出し先の push は「ほか N 件」に入らないことを書き足した。実装計画の M1-10 の条件 2 の「ほか 1 件」を、この決まりに合わせて直し（単独で待つ場合は 0 件）、まとめる場合を別のケースにした。
 - **#125 の追補**（D-62。オーナーの指示。2026-11-29）: 接続が切れた（R4）とトラッキングが止まっている（R5）は、**通知しない**（VR の中にもデスクトップにも出さない。SteamVR が動いていないときも）。メインウィンドウ（ステータスパネルの 1 行と案内の一覧）とトレイには、これまでどおり出す。VR の中に出すのは電池の案内（B1）だけになった。直したのは、3.6（`Notice` の `push`、`channel`、`repetitions`）、6.2 の R4 の注、7.1（出し先の表と決め方、push の表、R4 の回数、電池の案内を捨てるとき、`pushes`、2 つの例、間隔、VIVE Hub が止まっているあいだの例）、7.2、7.3、7.4（F2）、7.5 の 7、8 章の `pushes`、14 章。R4 の「push してから 5 分以内は push しない」は、push しなくなったのでやめた。欄の案内の回数は残し、push の時刻でなく、R4 の検出の時刻から数える（7.1。PR #129 の実装のとおり。PR #130 のレビュー〔1 回目〕の指摘）。
+- **#122 の追補**（2026-11-29）: 夜ごとに残す数字のために、4.4 にトラッカーマップの作成の行（`Save map creation time:`、`Start map creation.`・`End map creation.`・`Cancel map creation.`）を足し、3.4 に出来事 `MapCreationTime`・`MapCreation` を、8 章の集計に `map` と、`trackers` の行の `lost_s` を足した（`schema` を 2 に）。規則（6 章）、状態の遷移（5 章）、画面（7 章）は変えない。根拠と、束から取る数字は `loss-kinds.md` の 8 章。実装は実装計画の LK-4。PR #146 のレビュー（1 回目）の指摘で、`map` に地図の状態（`state`）と、状態の区間（`intervals`）を足し、`age_days` は地図が使える（`ready`）ときだけ出すようにした（取り消したあとに前の地図の日数を出さないため、夜ごとの表が夜の途中のセットアップで区切れるようにするため）。そのために、状態の行の `has map` を読む（3.4 の `Status` の `has_map`、4.4）。
 - **ドライバーのファイルも読む**（4.1）。サーバーのファイルにない「電源オフの予告」（メモの 3.5）を、R4 の除外に使うためだけ。PRD の W-1 は、サーバーのファイルを挙げている（読むものを足すだけで、W-7 の「読むだけ」は変わらない。14 章で PM に確かめる）。
 - M1 は実機に命令を送らない（W-7、D-13）。読むのはログのファイルだけ。書くのは、OpenUT 自身の保存場所のファイル、デスクトップの通知、SteamVR の中の表示だけ（11 章）。
 - トラッカー内のログの収集（L-3）は、この文書の範囲に入れない。オーナーの PC のつなぎのスクリプトを確かめてから、別に依頼が出る（STATUS の「次の一手」の 6）。
 - 画面と通知の**見た目**は UI/UX デザイン担当の範囲（`docs/design/ui/`）。この文書は、何をいつ見せるか（利用者に見せる状態、通知の出し先、トラッカーの項目、読めないときの扱い）、案内の文言の意味、操作の流れまでを決める（7 章）。配置、印、色、書体、言い回しは決めない。
 - 自分たちで測っていない数値は、そう書く。しきい値はすべて仮の値で、決め方を書く（6.1）。
+- **#123 の追補**（2026-11-29。PRD の W-15）: メインウィンドウにトラッカーマップとキャリブレーションの状態を出すために、4.4 の `[ServiceStatusToVHServer]` の行から `scan status` と `cali status` を読み（3.4 の `DongleReport` に足した）、7.4 の写しに `map` と `calibration` を足した。値の読み方と根拠は `k6-setup.md` の 8 章。規則（6 章）と状態の遷移（5 章）は変えない。実装は実装計画の K6-6。
 
 ## 1. 要件との対応
 
@@ -33,7 +35,7 @@ VIVE Hub を使ったまま横で動かし、VIVE Hub のトラッカー用サ�
 | W-3 「Wi-Fi 情報なし」を検出し、電源を入れ直すトラッカーを案内する。全台オフやドングルのリセットを勧めない | 6.2 の R1、7.1 | M1-6 | 単体テスト、合成ログの再生テスト、受け入れの基準のテスト（M1-13） |
 | W-4 地図同期が遅い、ホストが位置を出せない、操作と関係のない切断 | 6.2 の R2、R3、R4（R4 は、電源オフの予告と USB の抜き差しを除く） | M1-6 | 単体テスト、合成ログの再生テスト（ドライバーのファイルを含むケース） |
 | W-5 種類ごとに、SteamVR の中とデスクトップのどちらに出すかを決めて出す（D-46、D-50）。繰り返し出しすぎない | 7 章（7.1 の「出し先」と「電池の案内」） | M1-7（配信の決まり）、M1-10（出し先、電池の案内、デスクトップ）、M1-11、M1-12 | 配信の決まりと出し先は単体テスト。表示と出し先の合い方はオーナーの実機の確認（14 章のオーナーの 8・9） |
-| W-6 日ごとの集計をファイルに残す | 8 章 | M1-8、M1-9 | 単体テスト、再生テスト（期待する集計の値） |
+| W-6 日ごとの集計をファイルに残す | 8 章（#122 で `map` と `lost_s` を足した） | M1-8、M1-9、LK-4 | 単体テスト、再生テスト（期待する集計の値） |
 | W-7 実機に命令を送らない | 0 章、11 章 | 全項目 | レビュー（M1 の依存に、HID・パイプ・ドングルを扱うものがないこと）。ログを読み取り専用で開くことの単体テスト |
 | W-8 保存したログを時刻順に流す再生テスト | 10 章 | M1-2、M1-6、M1-13 | 再生テストが CI で動く |
 | W-9 ログの置き場所、台数、シリアル番号を固定しない | 9 章、5.1 | M1-9 | 単体テスト（台数を変えた合成ログ、設定なしでの自動検出） |
@@ -187,7 +189,8 @@ pub enum Event {
     ServerStopped,                                            // the server began to shut down
     DongleAdded,                                              // the dongle was found (plugged in, or at server start)
     DongleRemoved,                                            // every tracker connected through the dongle is gone
-    DongleReport { connected: bool },                         // a report of the dongle, not a change (5.5)
+    DongleReport { connected: bool,                           // a report of the dongle, not a change (5.5)
+                   scan: Option<i64>, cali: Option<i64> },    // "scan status", "cali status" (W-15, #123). None: not written
     TrackerAdded { tracker: TrackerKey, usb: bool },
     TrackerRemoved { tracker: TrackerKey, usb: bool },        // usb: connected by cable, not by the dongle
     SerialKnown { tracker: TrackerKey, serial: Serial,
@@ -201,12 +204,16 @@ pub enum Event {
     ClientLink { tracker: TrackerKey, connected: bool },      // client joined / left the host's Wi-Fi
     Status { tracker: TrackerKey, connected: bool, host: bool, map_ready: bool,
              usb: Option<bool>,                               // a report, not a change. usb: None if not written
+             has_map: Option<bool>,                           // "has map" (#122). None if not written
              battery: Option<Battery> },                      // None: not connected, or not readable (4.4)
     Pose { tracker: TrackerKey, status: PoseStatus },
     Oet { tracker: TrackerKey, kind: OetKind },
     PowerOffNotice { tracker: TrackerKey },                   // the tracker said it is powering off
     PcCommand { tracker: Option<TrackerKey>, kind: String },  // other PC -> tracker commands. None: all
+    MapCreationTime { at: Option<LogTime> },                  // "Save map creation time: ..." (#122). None: unset (1970) or unreadable
+    MapCreation { kind: MapCreationKind },                    // "Start/End/Cancel map creation." (#122)
 }
+pub enum MapCreationKind { Start, End, Cancel }
 pub enum PoseStatus { Ok, Lost, RecentlyLost, Other(i64) }    // 2, 3, 4
 pub enum OetKind { LostTracking, RelocBack, Overspeed }
 /// The battery of a connected tracker (W-11).
@@ -217,6 +224,7 @@ pub struct Battery { pub percent: u8 /* 1..=100 */, pub charging: Option<bool> }
 - `Status` は、トラッカーごとの状態の報告（4.4 の `DeviceStatusToVHServer` の行）。変わったときだけでなく、数分おきにも出るので、状態を変える出来事ではなく、いまの様子の報告として扱う（5.1）。`host` はホストの根拠（5.3）、`usb` は接続の経路（5.1。`TrackerAdded` を見ていない台のため）に使う。
 - `TrackerAdded` と `TrackerRemoved` の `usb` は、`connection type: 2`（USB でつないだ。推定。メモの 3.5）のとき `true`。ドングルを通さない接続なので、`DongleRemoved` では切れない（5.1）。
 - `HostWifiObtained` と `WifiRequestUnanswered` の行には、トラッカーの番号がない（メモの 3.1）。M1 では常に `None` で、5 章の「番号のない出来事」の扱いになる（M3 のランタイムは番号を持てるので、型には残す）。
+- **`MapCreationTime` と `MapCreation`**（#122 で足した。`loss-kinds.md` の 8.1）: 集計の `map`（8 章）だけに使い、状態（5 章）、規則（6 章）、画面（7 章）は変えない。`Status` の `has_map` も、ホストの行（`host` が真）の値を、集計の `map.state` だけに使う。`MapCreation` は、PC の側のセットアップの画面（VIVE Hub）からサーバーに届いた合図の行で、トラッカーへの命令の行ではないので、R4 の「直前の命令」には数えない。M3 のランタイム（K6）では、OpenUT が自分のセットアップで同じ出来事を出す（`at` は、OpenUT が地図の保存を確かめた時刻。K6 の設計で決める）。
 - 初版の `Map` の出来事は、`Status` の `map_ready` に置き換えた（地図の状態は単独の行ではなく、状態の行の一部のため。メモの 3.1）。
 - **画面に見せる項目のための値**（W-11。#27 で足した）: `SerialKnown` の `hub_number` と `firmware`、`Status` の `battery`、`DongleAdded` と `DongleReport`。どれも、台帳（5.4）、スロットの行の VIVE Hub の番号と電池（5.1）、ドングルの表示（5.5）だけに使い、規則（6 章）と、トラッカーの状態の遷移（5.1 の `phase`）は変えない。`hub_number` か `firmware` が読めなくても、`SerialKnown` は出す（シリアル番号だけで台を見分けられるため。4.4）。
 
@@ -484,12 +492,14 @@ impl Engine {
 | WifiAssign | 同上 | `Assign wifi info to client tracker (index: N).` | N | `WifiAssigned` |
 | WifiNotYet | 同上（`WARN`） | `Wifi info is not yet available.`（**番号なし**） | — | `WifiRequestUnanswered { tracker: None }` |
 | ClientLink | 同上 | `Client tracker (index: N) is connected to host: V` | N、V（0 か 1。ほかは読めなかった行） | `ClientLink`（V が 1 なら `connected`） |
-| DeviceStatus | `OETServer::DeviceStatusToVHServer` | `display index: ` で始まり、`key: value` を `, ` で並べたもの（下の注） | `device index`、`connected`、`map status`、`map state`、`is host`、`bIsConnectedOnUSB`（任意）、`percentage`（任意）、`charging`（任意） | `Status` |
-| ServiceStatus | `OETServer::ServiceStatusToVHServer` | `[ServiceStatusToVHServer] ` で始まり、`key: value` を `, ` で並べたもの | `dongle connected`（0 か 1。ほか・ないなら読めなかった行） | `DongleReport`（1 なら `connected`） |
+| DeviceStatus | `OETServer::DeviceStatusToVHServer` | `display index: ` で始まり、`key: value` を `, ` で並べたもの（下の注） | `device index`、`connected`、`map status`、`map state`、`is host`、`bIsConnectedOnUSB`（任意）、`percentage`（任意）、`charging`（任意）、`has map`（任意。#122） | `Status` |
+| ServiceStatus | `OETServer::ServiceStatusToVHServer` | `[ServiceStatusToVHServer] ` で始まり、`key: value` を `, ` で並べたもの | `dongle connected`（0 か 1。ほか・ないなら読めなかった行）、`scan status`・`cali status`（任意。#123） | `DongleReport`（1 なら `connected`） |
 | Pose | `Tracker::CopyFromDriverThreadProc` | `(SteamVR: S)(N)[K]Pose status is changed: Pose data - status: V,` | N、V | `Pose`（2 → `Ok`、3 → `Lost`、4 → `RecentlyLost`、ほか → `Other(V)`） |
 | OetLost | `OETServer::OnTrackerErrorNotification` | `OET LOST TRACKING! index: N` | N（**外れた台ではなく、そのときのホストの番号**。下の注） | `Oet(LostTracking)`（状態を変えない。5.1） |
 | OetReloc | 同上 | `OET reloc back. index: N` | N（同じく、ホストの番号） | `Oet(RelocBack)`（状態を変えない。5.1） |
 | OetOverspeed | `OETServer::OnTrackerStatusIndicatorUpdate` | `[N] OET OVERSPEED!` | N | `Oet(Overspeed)` |
+| MapCreationTime | `OETServer::SaveCalibratedDataToFile` | `Save map creation time: `（あとに `<曜日> <月> <日> <時:分:秒> <年>` と、記録の中の `\n.` が続く。#122） | 日時（下の注） | `MapCreationTime` |
+| MapCreation | `OETServer::ParseCommandFromSystemApp` | `Start map creation.`、`End map creation.`、`Cancel map creation.`（#122） | — | `MapCreation`（`Start`、`End`、`Cancel`） |
 | Command | （下の表） | （下の表） | N（あれば） | `PcCommand` |
 
 **PC からトラッカー・ドングルへの命令にあたる行**（メモの 3.2。種類 Command。`PcCommand` の `kind` は左の列の名前）
@@ -508,10 +518,11 @@ impl Engine {
 | `camera_rate` | `Camera frame rate: V`。**関数名が `OETServer::SetCameraFrameRateToAllTrackers` のときだけ**（起動のときの設定の読み込み〔`OETServer::ParseConfig`〕にも同じ本文が出るため） | なし（全台） |
 
 - `HostAssigned`（`switch to HOST mode.`）、`HostWifiQueried`、`WifiAssigned` も命令にあたる（3.4）。命令の失敗の行（`power_off`、`stop` の一部）も、PC がそうしようとした印として、命令に数える。
-- **状態の行**（DeviceStatus）: トラッカー 1 台について 1 行（メモの 3.1）。`, ` で区切って `key: value` の組にし、`device index`、`connected`、`map status`、`map state`、`is host` の 5 つのキーの値を整数で読む（どれかがない・読めなければ、読めなかった行）。任意のキー（`bIsConnectedOnUSB`、`percentage`、`charging`）は、なくても読めなかった行にしない。ほかのキー（`tracking status`、`has new fw` など）は使わない。出来事の値:
+- **状態の行**（DeviceStatus）: トラッカー 1 台について 1 行（メモの 3.1）。`, ` で区切って `key: value` の組にし、`device index`、`connected`、`map status`、`map state`、`is host` の 5 つのキーの値を整数で読む（どれかがない・読めなければ、読めなかった行）。任意のキー（`bIsConnectedOnUSB`、`percentage`、`charging`、`has map`）は、なくても読めなかった行にしない。ほかのキー（`tracking status`、`has new fw` など）は使わない。出来事の値:
   - `connected`: `connected` が 1。`host`: `is host` が 1。
   - `usb`: `bIsConnectedOnUSB` が 1 なら `Some(true)`、0 なら `Some(false)`、キーがない・読めなければ `None`（このキーだけは、なくても読めなかった行にしない。接続の経路を補うだけのため。5.1）。見本の状態の行は、どれも 0。
   - `map_ready`: `map state` が 2、または `map status` が 6。値の意味は、初版の調べ（解析ライブラリ pyvut の定数の名前 `MAP_REUSE_OK` などと合う、という記述）による。pyvut（<https://github.com/rocketmark/pyvut>）にはライセンスの表示がないので、定数の表は写さず、意味だけを使う。メモでは、意味を確かめ直していない。
+  - `has_map`（#122）: `has map` が 1 なら `Some(true)`、0 なら `Some(false)`、キーがない・読めなければ `None`。集計の `map.state`（8 章）だけに使う（ホストの行の値だけ）。6 日分のログでは、ホストの値が、`Start map creation.` の 0〜2 秒後に 0 になり、`End map creation.` の 2〜4 秒後に 1 に戻り、取り消しのあとは次の `End` まで 0 だった（`loss-kinds.md` の 8.1）。
   - `tracking status` は使わない。姿勢の行の値（2・3・4）にない 5・6・7 が出るので、同じ番号づけか分からないため（メモの 3.1）。
   - `battery`（W-11。#27 で足した）: `connected` が 1 で、`percentage` が 1〜100 の整数なら `Some(Battery { percent, charging })`。`charging` は、キーの値が 0 なら `Some(false)`、1 なら `Some(true)`、ほか・ないなら `None`。`connected` が 0 の行（起動の直後の、登録済みの台の行。見本の 1 章では `percentage: 0`）、`percentage` がない・0・範囲の外・数でない行は `None`（分からない）。どちらのキーも、なくても読めなかった行にしない（電池の表示だけに使うため）。
   - **`percentage: 0` を「分からない」とするのは推定**: つながっている台が 0% のまま動き続けることはないと見て、まだ値が来ていない印と読む（0% と見せて、利用者に電池切れと思わせないため）。U-19。M1-13 で、`connected: 1` の行の `percentage: 0` の数と、出る時刻（接続の直後か）を数える。
@@ -522,7 +533,7 @@ impl Engine {
   - `fw version` の括弧の中が、1〜32 文字の、数字・英字・`.`・`-`・`_` だけなら `firmware` にする。空、長すぎる、ほかの文字を含む、キーがないなら `None`。
   - どちらが `None` でも `SerialKnown` は出し、読めなかった行にしない（3.4）。
   - シリアル番号 S は、1〜32 文字の、ASCII の英数字と `-` だけのときに受け付ける。ほかの文字（空白、制御文字、ASCII の外）を含むときは、読めなかった行（`unparsed`）にする（画面と集計に、おかしな文字を出さないため。見本の置き換えの形 `00XX000000001` は受け付ける）。空なら、これまでどおり出来事にしない。
-- **`[ServiceStatusToVHServer]` の行**（W-11。#27 で足した。メモの 3.1: 状態の行と同じ時刻に続くことが多い）: `dongle connected: 1` ならドングルがつながっている、`0` ならつながっていない、という報告として `DongleReport` にする（5.5）。意味は、キーの名前と、出ていた値（見本の 2 章で 1）からの推定（U-20）。ほかのキー（`tracker connection type`、`device counts`、`camera fps` など）は使わない。
+- **`[ServiceStatusToVHServer]` の行**（W-11。#27 で足した。メモの 3.1: 状態の行と同じ時刻に続くことが多い）: `dongle connected: 1` ならドングルがつながっている、`0` ならつながっていない、という報告として `DongleReport` にする（5.5）。意味は、キーの名前と、出ていた値（見本の 2 章で 1）からの推定（U-20）。`scan status` と `cali status`（W-15。#123 で足した）は、整数として読めれば `Some(v)`、キーがない・読めなければ `None` にする（どちらも、なくても読めなかった行にしない。表示だけに使うため）。値の意味の読み（`scan status` の 1・0・-1 が、トラッカーマップの「準備完了」「セットアップが必要です」「分からない」、`cali status` の 1・0・-1 が「校正完了」「キャリブレーションが必要です」「トラッカーマップが必要です」）は推定（`k6-setup.md` の 8.1。6 日分のログの組の数と、録画の説明の背景のパネルの文言からの読み）。ほかのキー（`tracker connection type`、`device counts`、`camera fps` など）は使わない。
 - **`OET LOST TRACKING! index: N` と `OET reloc back. index: N` の N**（#83。`findings-2026-11-29.md` の仮説を、設計担当が 6 日分のログで確かめた。2026-11-29。PR #113 のレビュー〔1 回目〕の指摘で、観測と読み方を分けて書き直した）:
   - **調べた範囲**: `tests/replay/hub-2026-11-23-28/` のサーバーのファイル 6 つ（11/23〜28。オーナーの PC 1 台、ファームウェア 1.0.999.178）だけ。ほかの版と PC では確かめていない（14 章）。
   - **観測 1（N はホストの番号）**: `OET LOST TRACKING!` の 68 行と `OET reloc back.` の 60 行のすべてで、その行の時点で、番号 N の台の最後の状態の行（`DeviceStatusToVHServer`）が `is host: 1` だった。同じ時点で `is host: 1` だったほかの台は、どの行にもない。LOST の 68 行のうち 67 行では、同じミリ秒、同じスレッドに、番号 N の状態の行が出ている。
@@ -543,6 +554,8 @@ impl Engine {
   - 外れている台は、どの行でも、その台の姿勢の行（`Pose(N, Lost か RecentlyLost)`）で分かる（観測 2 の 2 つ目）ので、この 2 つの行で状態を変えなくても、喪失は見落とさない。出来事（`Oet`）は残し、数えるだけにする。
   - `[N] OET OVERSPEED!` の N が、ホストの番号か、走り出した台の番号かは確かめていない（集計に数えるだけで、状態も案内も変えないので、M1 には効かない。MVP の R-6 の設計のときに見る）。
   - `docs/research/hub-log-format.md` の「サーバーの `index` は `device index` と同じ番号」は、この 2 つの行には当たらない（調べ書きは PM のもの。PR の説明で PM に渡す）。
+- **`Save map creation time:` の日時**（#122。`loss-kinds.md` の 8.1）: 形は C の `asctime` と同じ `Www Mmm d HH:MM:SS YYYY`（曜日と月は英語の 3 文字。日は 1〜2 桁で、1 桁のときは前に空白が 1 つ入る。例: `Fri Nov 20 22:33:28 2026`、`Thu Jan  1 09:00:00 1970`）。その行の地方時として読み、行のずれ（4.3）で `LogTime` に直す。曜日は確かめに使わない（読み飛ばす）。年が 1970 の値は「まだない」の印（同じ関数の `Save calibration  time:` の行に、消したあとに出ていた）として `at: None` にする。形が合わない・日付として正しくない値も `at: None` にし、読めなかった行（`unparsed`）には**しない**（集計の値が `null` になるだけのため）。本文の残り（`\n.`）は無視する。同じ関数の `Save calibration  time:` の行（空白が 2 つ）は `Other` のまま。
+- 6 日分のログで、`Save map creation time:` は 51 件（どの日にも 3 件以上）。値は、直近のセットアップの `End map creation.` の時刻（秒まで）で、取り消し（`Cancel map creation.`）では変わらない（`loss-kinds.md` の 8.1）。
 - **姿勢の行**（Pose）: 状態が変わったときだけ出る（`Pose status is changed:`。定期的には出ない）。`V` には、接続の直後に意味のなさそうな値（47、58、71 など）や 0 が出る。どれも `Other(V)` にし、止まらない。位置や回転の `-nan` と桁の多い値は読まない（判定に使わない）。
 - 本文の先頭が `(SteamVR: ` でも、`]Pose status is changed: Pose data - status: ` を含まない行（`... includes NAN.`。1 日に最大 8,646 行）は `Other`。
 - **数が多くて検出に使わない行**（メモの 3.1 の終わり）: `... includes NAN.`、`OnPipeClientError::OnPipeError ...`、`Tracker is not found`。どれも `Other`。サーバーの行は 1 日に最大 15,828 行（毎秒 1 行に満たない）なので、読み飛ばしの特別な仕組みは作らない。判定は、本文の先頭の 1 文字か 2 文字で候補を絞り、表の形と前から比べるだけにする（正規表現のクレートを足さない）。
@@ -1147,7 +1160,11 @@ pub struct DisplayModel {
     pub devices: Vec<DeviceRow>,     // in the order of the list (below)
     pub greyed: bool,                // the values cannot be confirmed now: none is shown as current
     pub pick_folder: bool,           // show "フォルダーを選ぶ" (F4): only when health is NotFound
+    pub map: MapView,                // W-15 (#123): the tracker map, as VIVE Hub shows it
+    pub calibration: CalibrationView,// W-15 (#123): the space calibration
 }
+pub enum MapView { Ready, Needed, Creating, Unconfirmed, Unknown } // 準備完了, セットアップが必要です, セットアップ中, 保存を確かめられていません (K6 only), (not shown)
+pub enum CalibrationView { Done, Needed, NeedsMap, Unknown }   // 校正完了, キャリブレーションが必要です, トラッカーマップが必要です
 pub struct DeviceRow {
     pub label: TrackerLabel, pub serial: Option<Serial>, pub connection: Connection,
     pub battery: Option<Battery>, pub state: Option<UserState>, pub firmware: Option<String>,
@@ -1155,6 +1172,7 @@ pub struct DeviceRow {
 }
 ```
 
+- **`map` と `calibration`**（W-15。#123。`k6-setup.md` の 8.1）: 最後の `DongleReport` の `scan` と `cali` から作る（`scan` 1 → `Ready`、0 → `Needed`、-1 → `Unknown`。`cali` 1 → `Done`、0 → `Needed`、-1 → `NeedsMap`。ほかの値・`None` → `Unknown`）。VIVE Hub でセットアップしているあいだ（`MapCreation` の `Start` から `End`・`Cancel` まで。出来事は #122 で足したもの〔PR #146〕。実装が main になければ、この行は使わない。実装計画の K6-6 の (c)）は、`scan` より先に `Creating` にする。VIVE Hub が止まっているあいだ・`greyed` のときは、ほかの欄と同じく確かめられない値として扱う（画面は灰色）。OpenUT がトラッキングしているとき（K4 から）の出どころは `k6-setup.md` の 8.2。`Unconfirmed`（K6 で保存を送ったかもしれないあと、結果を確かめられていない。`k6-setup.md` の 3.3）は、ログ監視では作らない。
 - `live` は、配信の決まり（7.1）が持つ「欄」の中身: 続いているエピソード（`Raised` のあと `Resolved` も `Ended` も出ていないもの）の最新の `Notice` と、R4 の「つながった」を出している 30 秒のあいだの `Resolved`。
 - `line` の文言は、`Fault` では案内の文言（7.1）、`HubStopped` と `Health` では `openut_core::text` が作る（下の「仕組みの側の不具合」の 1 行。`ui/m1.md` の 3.2）。
 - **欄の文言は、この写しの呼び名で作る**（PR #37 のレビューの推奨）: `faults` と、`line` の `Fault` の文言は、案内の文言（7.1。3.6 の `NoticeText`）の穴に、その案内が当たる台（下の「案内の当て方」）の `DeviceRow::label` を入れて作る。当たる台がなければ、`Notice::target`（出したときの呼び名）を入れる。そのため、枠の呼び名と欄の呼び名は、いつも同じ写しの中でそろう（末尾の長さが変わったときも、VIVE Hub の番号が振り直されたときも、仮の台がシリアル番号の分かった台に替わったときも。3.2）。push の文言は変えない。
@@ -1377,7 +1395,7 @@ pub struct DeviceRow {
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "date": "2026-11-27",
   "final": false,
   "observed_until": "2026-11-27 23:59:00.000",
@@ -1391,10 +1409,13 @@ pub struct DeviceRow {
   "trackers": [
     { "serial": null, "slots": [1], "hub_number": null,
       "connected_s": 0.0, "in_use_s": 0.0, "tracking_s": 0.0, "tracking_ratio": null,
-      "sessions": 0, "first_pose_s": [], "losses": 0, "long_losses": 0,
+      "sessions": 0, "first_pose_s": [], "losses": 0, "long_losses": 0, "lost_s": 0.0,
       "unexpected_disconnects": 0, "power_offs": 0, "overspeed": 0, "host_count": 0 }
   ],
   "host_starts": 0,
+  "map": { "created_at": null, "age_days": null, "source": "hub_log", "state": "unknown",
+           "starts": 0, "setups": 0, "cancels": 0,
+           "intervals": [ { "from": "2026-11-27 00:00:00.000", "state": "unknown", "created_at": null } ] },
   "faults": { "wifi_info_missing": 0, "unexpected_disconnects": 0 },
   "detections": { "R1": 0, "R2": 0, "R3": 0, "R4": 0, "R5": 0 },
   "pushes": 0
@@ -1403,6 +1424,7 @@ pub struct DeviceRow {
 
 | 値 | 意味 |
 |---|---|
+| `schema` | 形の版。#122 で 2 にした（`map` と `trackers` の `lost_s` を足した）。1 の形のファイル（前の版が書いたもの）は書き直さない。読む側（`openut summarize`、再生テストの比較）は、知らない欄を無視し、ない欄を「ない」として扱う |
 | `final` | 確定した日（次の日の 0 時 + `summary.finalize_delay_s` 以上の時刻の行を読んだか、ログ監視の時刻がそこを過ぎた日。D-52）なら `true`（8.1） |
 | `observed_until` | 時間の値を数え終えた時刻（その日の最後に読んだ行の時刻か、閉じた日なら次の日の 0 時）。ログの地方時 |
 | `unobserved_s` | 行が `summary.gap_s` より長く空いた区間と、不明な状態から始めた日の 0 時から最初の行までの時間（8.1）。どの状態にも数えていない |
@@ -1417,9 +1439,16 @@ pub struct DeviceRow {
 | `first_pose_s` | 接続（ホストは `HostAssigned`）から最初の追跡中までの秒数。接続のたびに 1 つ |
 | `losses` | **喪失の回数** = 追跡中から位置取り直し中への遷移の回数 |
 | `long_losses` | そのうち `r5.wait_s` を超えたもの |
+| `lost_s` | 喪失の時間の合計（#122）。追跡中から位置取り直し中に変わってから、追跡中に戻るか、未接続になるまでの時間。時間の値（8.1）と同じく、行と行のあいだの区間で数え、0 時で分け、`summary.gap_s` を超える空きは数えない（`unobserved_s` に入る）。`tracking_s` と合わせて、トラッキング 1 時間あたりの喪失（`loss-kinds.md` の 8.3）を出すため |
 | `unexpected_disconnects` | R4 の条件を満たした切断の回数 |
 | `power_offs` | 電源オフの予告があったので R4 から除いた切断の回数（6.2 の R4 の条件 5） |
 | `host_starts` | `HostAssigned` の回数 |
+| `map.created_at` | その日の `observed_until` の時点の、トラッカーマップを作った時刻（最後の区間の `created_at`。ふつうは、最後に読んだ `MapCreationTime` の `at` で、VIVE Hub の値のまま。ログの地方時で、秒まで。`End` のあと、新しい値を読むまでは `null`）。前の日から持ち越す（8.1 の「前の日からの持ち越し」。起動し直したとき・再構築のときは、前の日のファイルを読んで同じ値になる）。`at: None` を読んだら `null` に戻す。一度も読んでいなければ `null`。取り消しでは変わらないので、地図が使えるかは `map.state` で見る（#122。`loss-kinds.md` の 8.1） |
+| `map.state` | その日の `observed_until` の時点の、トラッカーマップの状態。`building`: `MapCreation(Start)` のあと、`End`・`Cancel` の前。`ready`: `MapCreation(End)` のあと。または、`building` でないときに、ホストの `Status`（`host` が真）の `has_map` が `Some(true)`。`none`: `building` でないときに、ホストの `has_map` が `Some(false)`（`Cancel` のあとは、ホストの最後の `has_map` で決める）。`unknown`: まだどれもない。`building` のあいだは、`has_map` で変えない。前の日から持ち越す |
+| `map.intervals` | その日の中で、`map.state` と `map.created_at` が同じだった区間の並び（`from`、`state`、`created_at`）。最初の区間は、その日の 0 時から（前の日から持ち越した値。持ち越すものがなければ `unknown`）。終わりは次の区間の `from`、最後の区間は `observed_until` まで。区間の `created_at` は、最後に読んだ `MapCreationTime` の `at`。ただし `End` のあとは、新しい値を読むまで `null` にする。`End` から `summary.map_time_wait_s`（既定 10 秒。`summary.finalize_delay_s` より短くする）以内に読んだ値は、`End` で始まった区間の値にして、区間を分けない（6 日分のログでは、`End` の 1 ミリ秒以内に出た）。夜ごとの表（`loss-kinds.md` の 8.3）が、夜の途中のセットアップや取り消しで区切るために使う |
+| `map.age_days` | `map.state` が `ready` で `map.created_at` があるときだけ、集計の日付 − `map.created_at` の日付（地方の日付の差。整数）。ほかは `null` |
+| `map.source` | 値を読んだ所。M1 では、いつも `hub_log` |
+| `map.starts`、`map.setups`、`map.cancels` | その日の `MapCreation` の `Start`、`End`、`Cancel` の数（出来事の時刻の日に数える）。`setups` か `cancels` が 1 以上の日は、途中で地図が変わった・なくなった日 |
 | `faults` | **不具合の回数**: `wifi_info_missing` は R1 のエピソードの数、`unexpected_disconnects` は R4 の条件を満たした切断の数（全台の合計） |
 | `detections` | 規則ごとのエピソードの数 |
 | `pushes` | push した通知の数（出しすぎていないかを見るため）。**出し先ごとにまとめたあとの数**で、まとめた 1 つは「ほか N 件」を含めて 1（7.1 の「集計の `pushes`」。PR #113 のレビュー〔1 回目〕で決めた）。そのアプリの回の数で、ファイルからは決まらない。SteamVR が動いていたかでも変わる（8.1 の終わり）。R4・R5 は push しないので入らない（D-62） |
@@ -1470,6 +1499,7 @@ desktop = true   # デスクトップの案内
 [summary]
 # gap_s = 600
 # finalize_delay_s = 600   # 前の日を確定するまでの猶予（8.1。D-52）
+# map_time_wait_s = 10   # End map creation. のあと、地図の作成時刻の行を待つ長さ（8 章の map.intervals。#122）
 ```
 
 - 名前の書き方は、`--set` と `expect.toml` と同じ（`rules.r1.count`、`rules.r3.clients`、`summary.gap_s`、`notice.cooldown_s` など）。

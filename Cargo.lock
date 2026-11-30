@@ -1488,11 +1488,14 @@ version = "0.0.0"
 dependencies = [
  "eframe",
  "fontdue",
+ "hidapi",
  "openut-anonymize",
  "openut-bridge",
+ "openut-command",
  "openut-core",
  "openut-dongle",
  "openut-hublog",
+ "openut-runtime",
  "openut-space",
  "openvr_sys",
  "serde",
@@ -1502,6 +1505,7 @@ dependencies = [
  "toml",
  "tray-icon",
  "ttf-parser",
+ "windows-sys 0.61.2",
  "winit",
 ]
 
@@ -1514,6 +1518,10 @@ dependencies = [
 
 [[package]]
 name = "openut-bridge"
+version = "0.0.0"
+
+[[package]]
+name = "openut-command"
 version = "0.0.0"
 
 [[package]]
@@ -1549,6 +1557,15 @@ name = "openut-hublog"
 version = "0.0.0"
 dependencies = [
  "openut-core",
+]
+
+[[package]]
+name = "openut-runtime"
+version = "0.0.0"
+dependencies = [
+ "openut-command",
+ "openut-core",
+ "openut-dongle",
 ]
 
 [[package]]
