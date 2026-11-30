@@ -91,11 +91,10 @@ add('セットアップ: 輪の数えている部分（青）/ スキャンの�
 // The tracker model (setup.md 4.7), on the lightest part of the field (panel). Some face is always within about 22.5 deg
 // of the viewer; the light is 49.5 deg from the viewer, so that face gets at least cos(72 deg) of the light:
 // 0.48 + 0.56 x 0.31 = 0.65 of its colour (grey: flat light, 0.62 + 0.2 x 0.31 = 0.68).
-const shadeOf = (rgb, k) => '#' + rgb.map((v) => Math.round(v * k).toString(16).padStart(2, '0')).join('').toUpperCase();
 // The tracker model (setup.md 4.7): its faces are shaded by the pose, so the poses of the scan are tried (swing up to
 // 180 deg in any direction, tilt up to 90 deg either way) and the darkest case is shown: the brightest visible face of
-// the front cover while the front is towards the viewer (a swing up to 150 deg, which turns the model up to 90 deg;
-// beyond it the back is towards the viewer), and of the whole model (cover, band, plate, back) in any pose.
+// the front cover while the front is towards the viewer (a swing up to 90 deg; beyond it the model is seen from the end
+// or the back), and of the whole model (cover, band, plate, back) in any pose.
 const T3 = (() => {
   const vm = require('vm'), fs = require('fs'), ctx = { window: {}, Math, Array, Set, Object, Number };
   vm.createContext(ctx);
@@ -119,11 +118,26 @@ const worst = (look, parts, most) => {
   }
   return low;
 };
-const rim = [206, 212, 222], cover = [158, 166, 180];
-add('セットアップ: 模型の前カバーのいちばん明るい面（前面が見る人の側のとき、最も暗い姿勢）/ スキャンの地（中心）', '図形', worst('on', ['shell'], 150), t.panel, 3);
+// A camera: its dark window is outlined by the bevel around it, whose side towards the light is lit; the brightest piece
+// of the bevel against the window, in the pose where it is darkest (of the poses where the camera is drawn).
+const lens = (() => {
+  let low = null;
+  for (let x = -180; x <= 180; x += 15) for (let y = -180; y <= 180; y += 15) {
+    if (Math.hypot(x, y) > 180) continue;
+    for (let r = -90; r <= 90; r += 30) {
+      for (const c of T3.layout(T3.fromAim({ x, y }, r), 200, 200, 2, 'on').lenses) {
+        const win = T3.LOOK.on.window.map((v) => Math.round(v * c.sh.k + 255 * c.sh.sp));
+        const bev = c.bevel.map((b) => b.col.match(/\d+/g).map(Number)).sort((a, b) => L(b) - L(a))[0];
+        if (!low || ratio(bev, win) < ratio(low[0], low[1])) low = [bev, win];
+      }
+    }
+  }
+  return low;
+})();
+add('セットアップ: 模型の前カバーのいちばん明るい面（前面が見る人の側のとき、最も暗い姿勢）/ スキャンの地（中心）', '図形', worst('on', ['shell'], 90), t.panel, 3);
 add('セットアップ: 模型のいちばん明るい面（どの姿勢でも、最も暗い姿勢）/ スキャンの地（中心）', '図形', worst('on', ['shell', 'band', 'plate', 'back'], 180), t.panel, 3);
 add('　（止めているとき。灰色）', '図形', worst('grey', ['shell', 'band', 'plate', 'back'], 180), t.panel, 3);
-add('セットアップ: 模型のカメラの縁取り / 模型の前カバー（最も暗いとき）', '図形', shadeOf(rim, 1), shadeOf(cover, 0.48), 3);
+add('セットアップ: 模型のカメラの面取りのいちばん明るい所 / カメラの窓（最も暗い姿勢）', '図形', lens[0], lens[1], 3);
 add('セットアップ: 右への矢印 / 向ける場所の地', '図形', t.ink, t.bg, 3);
 add('セットアップ: エリアが済んだときの縁（緑）/ パネル', '図形', t.ok, t.panel, 3);
 // The room as a box (setup.md 4.3): the faces while scanning, then the three grades and the legend of the result.

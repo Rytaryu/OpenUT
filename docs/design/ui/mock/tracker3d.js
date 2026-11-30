@@ -12,8 +12,8 @@
 // The picture is a mirror (owner's 5th reply on #175): the tracker as seen from the front of the area, reflected so
 // that left stays left. z is flipped before the view (VIEW.mirror): at rest the front faces the viewer, a swing to the
 // left goes to the left of the screen, a tilt to the right tilts to the right. The viewer is a little above
-// (VIEW.elev). The model turns by VIEW.swing of the swing (54 deg for 90), so that its front stays in view and it
-// still turns towards where the camera looks, as VIVE Hub's model does; the tilt is shown in full.
+// (VIEW.elev). The model turns as far as the hand (VIEW.swing 1): at a swing of 90 deg it is seen from the end, and the
+// front no longer shows (owner's 7th reply on #175: that is fine). The tilt is shown in full.
 (() => {
   "use strict";
   const MODEL = {
@@ -30,9 +30,11 @@
     plate: { a: 23.5, b: 22.5, n: 3.6, taper: 0.05, y: 0.5, top: 2.6, bevel: 0.8 },
     // The mark on the plate: a rounded triangle, pointing up (centre height, side, corner radius, line width).
     mark: { y: 7.5, side: 12, r: 2.2, w: 1.4 },
-    // A camera on each side, on the shoulder of the shell: height, depth, the outward normal (x, z), radii of the
-    // recess, the bezel and the glass.
-    lens: { y: 3, z: -8.2, nz: -1.25, recess: 5.0, bezel: 3.6, glass: 2.2, seg: 28 },
+    // A camera on each side, sunk in the shoulder of the shell: the centre (height, depth); the window, an oval on the
+    // surface (half sizes along the slope and up, in mm of the surface), with a bevel around it (its width); the lens
+    // in the window (radii of the bezel and the glass). Every point lies on the surface of the shell, so the camera
+    // follows its curve and never stands out of the outline.
+    lens: { y: 3, z: -7.0, win: [5.0, 4.3], bevel: 1.2, bezel: 3.1, glass: 2.1, seg: 32 },
     led: { z: -1.0, r: 1.4, seg: 16 },           // the light on the top edge of the shell
     usb: { z: 7.5, w: 9, h: 3.2 },               // the USB-C port in the band, at the bottom
     back: { slot: [24, 7], pins: 6, holes: [[27, 17], [2.2]] }, // the mount: contact slot (w, h), pins, holes (x, y; r)
@@ -41,16 +43,18 @@
   // par: the distance of a second, wide eye at the centre of the field: a model away from the centre is seen a little
   // from the side (atan(offset / par)). 0: not used (the mirror shows the front anyway; setup.md 4.7).
   // light: towards the light, in the frame of the view (upper left, in front); amb + dif + spec^shine: the shading.
-  const VIEW = { mirror: true, swing: 0.6, elev: 12, f: 760, par: 0, light: [-0.38, 0.66, 0.65], amb: 0.48, dif: 0.56, spec: 0.22, shine: 14 };
+  // LENS_SEEN: a camera is drawn while its window faces the viewer by more than this (cos).
+  const LENS_SEEN = 0.2;
+  const VIEW = { mirror: true, swing: 1, elev: 12, f: 760, par: 0, light: [-0.38, 0.66, 0.65], amb: 0.48, dif: 0.56, spec: 0.22, shine: 14 };
   // Colours per look (RGB): the shell, the band, the plate, the mark (a factor of the plate's colour), the back, the
-  // cameras (recess, bezel, glass, rim), dark details (seam, port, slot), the light. The tracker is black; the model is
+  // cameras (bevel, window, bezel, glass), the pins of the mount, dark details (seam, port, slot), the light. The tracker is black; the model is
   // drawn in greys light enough to stand out on the dark field (setup.md 7). grey (a hint holds): flat light (flat),
   // no shine.
   const LOOK = {
     on: { shell: [158, 166, 180], band: [146, 153, 166], plate: [190, 196, 207], mark: 0.62, back: [128, 134, 146],
-          recess: [56, 61, 72], bezel: [30, 33, 40], glass: [8, 9, 12], rim: [206, 212, 222], dark: [36, 40, 48], led: "#C6CCD6" },
+          bevel: [172, 179, 192], window: [26, 29, 36], bezel: [58, 63, 74], glass: [6, 7, 10], rim: [206, 212, 222], dark: [36, 40, 48], led: "#C6CCD6" },
     grey: { shell: [168, 170, 176], band: [158, 160, 166], plate: [180, 182, 188], mark: 0.75, back: [140, 142, 148],
-            recess: [92, 94, 100], bezel: [70, 72, 78], glass: [40, 42, 46], rim: [196, 198, 204], dark: [80, 82, 88], led: "#8B94A4", flat: [0.62, 0.2] },
+            bevel: [178, 180, 186], window: [64, 66, 72], bezel: [84, 86, 92], glass: [40, 42, 46], rim: [196, 198, 204], dark: [80, 82, 88], led: "#8B94A4", flat: [0.62, 0.2] },
   };
 
   // ---------- vectors, quaternions ----------
@@ -126,9 +130,12 @@
     const u = norm(Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0])), v = cross(n, u);
     return Array.from({ length: seg }, (_, i) => { const t = (2 * Math.PI * i) / seg; return add(c, add(mul(u, r * (sx || 1) * Math.cos(t)), mul(v, r * Math.sin(t)))); });
   }
-  // How far the body is drawn in at depth z, sideways (k = 1) or up and down (k = 2): linear between rings.
+  // How far the body is drawn in at depth z, sideways (k = 1) or up and down (k = 2): linear between rings; beyond the
+  // first or the last ring, that ring's.
   function insetAt(z, k) {
     const r = MODEL.rings;
+    if (z >= r[0][0]) return r[0][k];
+    if (z <= r[r.length - 1][0]) return r[r.length - 1][k];
     for (let i = 0; i + 1 < r.length; i++) {
       const z0 = r[i][0], z1 = r[i + 1][0];
       if ((z - z0) * (z - z1) <= 0) return z0 === z1 ? r[i][k] : r[i][k] + ((z - z0) / (z1 - z0)) * (r[i + 1][k] - r[i][k]);
@@ -192,12 +199,45 @@
     strip(p0, p1, "plate", 0, P.y);
     faces.push({ pts: p1.slice().reverse(), part: "plate", n: [0, 0, -1], cap: "plate" });
     const mark = roundedTriangle(0, P.y + M.mark.y, M.mark.side, M.mark.r, zf - P.top - 0.05);
-    // The cameras: on the shoulder of the shell, at each end, looking outwards and forwards.
-    const L = M.lens, xe = edgeX(insetAt(L.z, 1), insetAt(L.z, 2), L.y);
+    // The cameras: sunk in the shoulder of the shell, at each end. A point (y, z) of the side maps to the surface
+    // (x from the outline at that depth), so the window and the lens are drawn on the curve of the shell. The bevel is
+    // the wall of the sink, cut in at 45 deg: each piece faces in towards the centre, so the side towards the light is
+    // lit and the other side is in shadow, as on a real sunk window.
+    const L = M.lens, sideX = (y, z) => edgeX(insetAt(z, 1), insetAt(z, 2), y);
     const lenses = [-1, 1].map((sgn) => {
-      const n = norm([sgn, 0, L.nz]), c = [sgn * xe, L.y, L.z];
-      return { n, recess: disc(add(c, mul(n, 0.2)), n, L.recess, L.seg, 1.25), bezel: disc(add(c, mul(n, 0.4)), n, L.bezel, L.seg),
-               glass: disc(add(c, mul(n, 0.6)), n, L.glass, L.seg), glint: disc(add(add(c, mul(n, 0.8)), [0, 1.0, 0]), n, 0.8, 10) };
+      const h = 0.05;
+      const surf = (y, z, lift) => {
+        const x = sideX(y, z), dy = (sideX(y + h, z) - sideX(y - h, z)) / (2 * h), dz = (sideX(y, z + h) - sideX(y, z - h)) / (2 * h);
+        const n = norm([sgn, -dy, -dz]);
+        return { p: add([sgn * x, y, z], mul(n, lift)), n, dz };
+      };
+      const c = surf(L.y, L.z, 0), zFront = M.rings[M.rings.length - 1][0] + 0.2;
+      // The depth reached by going d mm along the surface from the centre (d > 0 towards the back), at height y.
+      const zAlong = (y, d) => {
+        let z = L.z, went = 0;
+        const step = 0.05 * Math.sign(d);
+        while (went < Math.abs(d) && z + step > zFront && z + step < M.rings[0][0]) {
+          const dx = sideX(y, z + step) - sideX(y, z);
+          went += Math.hypot(dx, step);
+          z += step;
+        }
+        return z;
+      };
+      // A ring on the surface: half sizes a (along the slope, in mm of the surface) and b (up), lifted by lift.
+      const ring = (a, b, lift, seg, dy) => Array.from({ length: seg }, (_, i) => {
+        const t = (2 * Math.PI * i) / seg, y = L.y + (dy || 0) + b * Math.sin(t);
+        return surf(y, zAlong(y, a * Math.cos(t)), lift).p;
+      });
+      const [wa, wb] = L.win, out = ring(wa + L.bevel, wb + L.bevel, 0.05, L.seg), inn = ring(wa, wb, 0.05, L.seg);
+      const bevel = out.map((p, i) => {
+        const j = (i + 1) % out.length, pts = [p, out[j], inn[j], inn[i]];
+        const m = pts.reduce((a, q) => add(a, mul(q, 0.25)), [0, 0, 0]);
+        let r = sub(m, c.p);
+        r = norm(sub(r, mul(c.n, dot(r, c.n))));
+        return { pts, n: norm(sub(c.n, r)) };
+      });
+      return { n: c.n, bevel, window: inn, bezel: ring(L.bezel, L.bezel, 0.1, L.seg), glass: ring(L.glass, L.glass, 0.15, L.seg),
+               glint: ring(0.7, 0.7, 0.2, 10, 0.9) };
     });
     // The light on the top edge of the shell, and the USB-C port in the band at the bottom.
     const ledN = norm([0, 1, -0.1]), led = disc([0, M.b - insetAt(M.led.z, 2) + 0.05, M.led.z], ledN, M.led.r, M.led.seg);
@@ -252,9 +292,14 @@
     // The seam: the pieces of its ring next to a visible strip.
     const sp = GEO.seam.pts, seam = [];
     for (let i = 0; i < sp.length; i++) if (vis.has(GEO.seam.before[i]) || vis.has(GEO.seam.after[i])) seam.push([proj(toView(sp[i])), proj(toView(sp[(i + 1) % sp.length]))]);
+    // A camera is drawn while its window faces the viewer by more than LENS_SEEN (cos), so that a window seen edge-on,
+    // whose far half would be behind the curve, is not drawn.
     const lenses = GEO.lenses.map((c) => {
-      const n = mv(V, c.n), vs = c.bezel.map(toView);
-      return seen(n, vs) ? { recess: flat(c.recess), bezel: flat(c.bezel), glass: flat(c.glass), glint: flat(c.glint), sh: shade(n, vs) } : null;
+      const n = mv(V, c.n), vs = c.window.map(toView);
+      if (dot(n, norm(sub(eye, centre(vs)))) <= LENS_SEEN) return null;
+      const sh = shade(n, vs);
+      return { bevel: c.bevel.map((b) => ({ pts: flat(b.pts), col: colour(L.bevel, shade(mv(V, b.n), b.pts.map(toView))) })),
+               window: flat(c.window), bezel: flat(c.bezel), glass: flat(c.glass), glint: flat(c.glint), sh };
     }).filter(Boolean);
     const seenFlat = (n, pts) => (seen(mv(V, n), pts.map(toView)) ? flat(pts) : null);
     return { out, L, lenses, seam, mark: out.caps.plate ? flat(GEO.mark) : null, led: seenFlat(GEO.led.n, GEO.led.pts),
@@ -278,9 +323,9 @@
     s += out.plate.map((f) => poly(f.pts, f.col)).join("");
     if (mark && out.plateShade)
       s += `<polygon points="${pts2(mark)}" fill="none" stroke="${colour(L.plate.map((v) => v * L.mark), out.plateShade)}" stroke-width="${f2(MODEL.mark.w * o.s)}" stroke-linejoin="round"/>`;
-    // The cameras: the recess with a light rim (so a camera shows on any side), the bezel, the glass and a glint.
+    // The cameras: the bevel (each piece shaded by its own slope), the dark window, the bezel, the glass and a glint.
     for (const c of lenses)
-      s += `<polygon points="${pts2(c.recess)}" fill="${colour(L.recess, c.sh)}" stroke="rgb(${L.rim.join(",")})" stroke-width="${f2(0.7 * o.s)}" stroke-linejoin="round"/>` +
+      s += c.bevel.map((b) => poly(b.pts, b.col)).join("") + poly(c.window, colour(L.window, c.sh)) +
         poly(c.bezel, colour(L.bezel, c.sh)) + poly(c.glass, colour(L.glass, { k: 1, sp: c.sh.sp * 0.6 })) +
         `<polygon points="${pts2(c.glint)}" fill="#ECEFF4" opacity="${f2(0.3 + c.sh.sp)}"/>`;
     if (led) s += poly(led, L.led);
