@@ -91,18 +91,28 @@ add('セットアップ: トラッカーの絵の中心の点 / トラッカー�
 add('セットアップ: トラッカーの絵（止めているとき）/ 向ける場所の地', '図形', t.muted, t.bg, 3);
 add('セットアップ: 右への矢印 / 向ける場所の地', '図形', t.ink, t.bg, 3);
 add('セットアップ: エリアが済んだときの縁（緑）/ パネル', '図形', t.ok, t.panel, 3);
-add('セットアップ: まだのエリアの縁 / エリアの地', '図形', t.idle, t.bg, 3);
-add('セットアップ: いまのエリアの縁（青）/ エリアの地', '図形', t.wait, t.bg, 3);
-add('セットアップ: いまのエリアの進んだ部分 / エリアの地', '図形', waitFill, t.bg, 3);
-add('セットアップ: 済んだエリアの印（緑）/ エリアの地', '図形', t.ok, t.panel2, 3);
-add('セットアップ: 時間切れのエリアの印（赤）/ エリアの地', '図形', t.fault, t.panel2, 3);
-add('セットアップ: 結果の語 / 良好（緑）', '文字', t.onState, t.ok, 4.5);
-add('セットアップ: 結果の語 / 普通（橙）', '文字', t.onState, fair, 4.5);
-add('セットアップ: 結果の語 / 悪い（赤）', '文字', t.onState, t.fault, 4.5);
-add('セットアップ: 結果の語「—」/ 分からないエリア', '文字', t.ink2, t.panel2, 4.5);
-add('セットアップ: 結果のエリア（良好）/ パネル', '図形', t.ok, t.panel, 3);
-add('セットアップ: 結果のエリア（普通）/ パネル', '図形', fair, t.panel, 3);
-add('セットアップ: 結果のエリア（悪い）/ パネル', '図形', t.fault, t.panel, 3);
+// The room as a box (setup.md 4.3): the faces while scanning, then the three grades and the legend of the result.
+const doneFill = '#1E3A35', timeoutFill = '#432A2F', okIn = '#3EA776', fairIn = '#CB8D3D', faultIn = '#D6635B';
+add('セットアップ: 部屋の箱の線（まだ・済んだ・時間切れの面）/ パネル', '図形', t.idle, t.panel, 3);
+add('　（同じ線 / 箱の面と床）', '図形', t.idle, t.bg, 3);
+add('セットアップ: いまのエリアの縁（青）/ 箱の面', '図形', t.wait, t.bg, 3);
+add('　（同じ縁 / パネル）', '図形', t.wait, t.panel, 3);
+add('セットアップ: いまのエリアの進んだ部分 / 箱の面', '図形', waitFill, t.bg, 3);
+add('セットアップ: 済んだエリアの印（緑）/ 済んだ面', '図形', t.ok, doneFill, 3);
+add('セットアップ: 時間切れのエリアの印（赤）/ 時間切れの面', '図形', t.fault, timeoutFill, 3);
+add('セットアップ: 部屋の人とコンピューター / 床', '図形', t.ink2, t.bg, 3);
+add('セットアップ: 結果の面（良好）/ パネル', '図形', t.ok, t.panel, 3);
+add('セットアップ: 結果の面（普通）/ パネル', '図形', fair, t.panel, 3);
+add('セットアップ: 結果の面（悪い）/ パネル', '図形', t.fault, t.panel, 3);
+add('セットアップ: 結果の奥の面（良好）/ パネル', '図形', okIn, t.panel, 3);
+add('セットアップ: 結果の奥の面（普通）/ パネル', '図形', fairIn, t.panel, 3);
+add('セットアップ: 結果の奥の面（悪い）/ パネル', '図形', faultIn, t.panel, 3);
+add('セットアップ: 面の印（普通）/ 普通の面', '図形', t.onState, fair, 3);
+add('　（奥の面）', '図形', t.onState, fairIn, 3);
+add('セットアップ: 面の印（悪い）/ 悪い面', '図形', t.onState, t.fault, 3);
+add('　（奥の面）', '図形', t.onState, faultIn, 3);
+add('セットアップ: 面の印（分からない）/ 分からない面', '図形', t.ink2, t.panel2, 3);
+add('セットアップ: 凡例の語 / パネル', '文字', t.ink, t.panel, 4.5);
 add('セットアップ: 普通の印 / パネル', '図形', fair, t.panel, 3);
 add('セットアップ: 絵の人とコンピューター / パネル', '図形', t.ink2, t.panel, 3);
 add('セットアップ: 絵の視線（青・緑）/ パネル', '図形', t.wait, t.panel, 3);
@@ -113,7 +123,6 @@ add('セットアップ: 絵の長さの数 / パネル', '文字', t.ink, t.pan
 add('セットアップ: 上から見た部屋の中心の線 / 部屋の地', '図形', t.idle, t.bg, 3);
 add('セットアップ: 上から見た部屋の立つ所（青）/ 部屋の地', '図形', t.wait, t.bg, 3);
 add('セットアップ: 上から見た部屋のコンピューター / 部屋の地', '図形', t.ink2, t.bg, 3);
-add('セットアップ: コンピューターの印（部屋の絵）/ パネル', '図形', t.ink2, t.panel, 3);
 add('セットアップ: ライトの印（緑）/ パネル', '図形', t.ok, t.panel, 3);
 // VR notice overlay: rgba(30,34,40,.94) over the worst cases (white and black scenes)
 for (const [scene, bg] of [['白い景色', [255, 255, 255]], ['黒い景色', [0, 0, 0]]]) {

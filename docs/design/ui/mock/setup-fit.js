@@ -37,12 +37,17 @@ const path = require("path");
     for (const [k, s] of Object.entries(U.hint)) add(`ヒント「${s.replace(/\|/g, "")}」（14 ＋ 22 ＋ 10 ＋ 22 Bold ＋ 16）`, 14 + 22 + 10 + m(700, 22, s) + 16, MIN.left);
     // Result head (4.5): mark 22 + 10 + 22 Bold, in the square.
     for (const q of Object.values(U.quality)) add(`結果の行「${U.overall(q)}」（22 ＋ 10 ＋ 22 Bold）`, 22 + 10 + m(700, 22, U.overall(q)), MIN.side);
-    // Tile words (4.5): 16 Bold in a tile of the square at the minimum size.
-    const tileBig = (MIN.side - 3 * 8) / 4, tileSmall = (Math.min(MIN.left, 520) - 3 * 8) / 4;
-    for (const q of [U.quality.good, U.quality.fair, U.quality.poor]) add(`結果のエリアの語「${q}」（16 Bold。左右に 8 以上）`, m(700, 16, q) + 16, tileBig);
-    add("左の列の部屋の絵（エリアの幅。左の列の幅から）", 64, tileSmall);
-    // Vertical: the left column at the minimum size: 3 lines of 30 + hint (24 + 50) + room (18 + 8 + 56 + 8 + 56).
-    add("左の列の高さ（いますること 3 行 ＋ ヒント ＋ 部屋の絵）", 3 * 42 + 24 + 50 + 24 + 18 + 8 + 56 + 8 + 56, MIN.ih);
+    // The room as a box (4.3): in the left column under 3 lines and a hint; in the square between the result row and
+    // the legend. aspect: width / height of the box (400 x 338.4).
+    const aspect = 400 / 338.4, roomH = (g) => Math.min(240, g.ih - 3 * 42 - 24 - 50 - 16);
+    add("左の列の部屋の箱（幅。高さ " + roomH(MIN) + " のとき）", roomH(MIN) * aspect, MIN.left);
+    add("左の列の高さ（いますること 3 行 ＋ ヒント ＋ 16 ＋ 部屋の箱）", 3 * 42 + 24 + 50 + 16 + roomH(MIN), MIN.ih);
+    const boxH = Math.min(MIN.side - 92, MIN.side / aspect);
+    add("結果の部屋の箱（幅。高さ " + Math.floor(boxH) + " のとき）", boxH * aspect, MIN.side);
+    add("結果の高さ（結果の行 30 ＋ 18 ＋ 箱 ＋ 18 ＋ 凡例 22）", 30 + 18 + boxH + 18 + 22, MIN.side);
+    // Legend (4.5): 3 items (or 4, with 分からない): swatch 22 + 8 + word 16, 24 between.
+    const item = (q) => 22 + 8 + m(400, 16, q);
+    add("凡例（良好・普通・悪い・分からない。16。あいだ 24）", [U.quality.good, U.quality.fair, U.quality.poor, U.quality.unknown].map(item).reduce((x, y) => x + y, 0) + 3 * 24, MIN.side);
     add("左の列の高さ（見出し 2 行 ＋ 次にすること 3 行。止まったとき）", 2 * 42 + 10 + 3 * 30, MIN.ih);
     // Step 3 has the longest sentence (it says where to stand) and may show the hint; it has no room picture.
     const c3 = wrap(U.center, F(700, 30), MIN.left).length;

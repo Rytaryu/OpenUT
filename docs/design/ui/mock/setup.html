@@ -14,7 +14,11 @@
   /* Values: docs/design/ui/setup.md (chapters 3 to 5). Open with ?s=<scene> (the list is SCENES below), or ?s=anim&t=<seconds>.
      Everything is laid out at the logical size of the window (W / z x H / z) and scaled by z (3.1), as the app does with
      egui's zoom factor while the setup screen is shown. */
-  :root { --fair: #F2A541; --on-fill: #10131A; --wait-fill: #356BA6; }
+  :root { --fair: #F2A541; --on-fill: #10131A; --wait-fill: #356BA6;
+          /* The back walls of the result (inner side): the three grades mixed 18 % towards --panel (setup.md 1.3). */
+          --ok-in: #3EA776; --fair-in: #CB8D3D; --fault-in: #D6635B;
+          /* The faces of the box while scanning: done and timed out, 20 % of ok and fault over --bg (setup.md 1.3). */
+          --done-fill: #1E3A35; --timeout-fill: #432A2F; }
   body { padding: 24px; }
   #shot { display: inline-block; }
   #win { display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; vertical-align: top; }
@@ -63,7 +67,11 @@
   .next { margin-top: 10px; font-size: 22px; line-height: 30px; color: var(--ink-2); }
   .hint { margin-top: 24px; align-self: flex-start; display: inline-flex; align-items: center; gap: 10px; background: var(--panel-2);
           border-radius: 8px; padding: 10px 16px 10px 14px; font-size: 22px; line-height: 30px; font-weight: 700; }
-  .grow { flex: 1 1 auto; }
+  .grow { flex: 1 1 auto; min-height: 16px; }
+  /* 4.5 The legend of the result. */
+  .legend { display: flex; gap: 24px; font-size: 16px; line-height: 22px; color: var(--ink); }
+  .lg { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .lg .sw { width: 22px; height: 22px; border-radius: 4px; display: grid; place-items: center; }
   .pic { flex: none; position: relative; }
 
   /* Under the window, outside the app: what the hand does in the animation (setup.md 0). */
@@ -212,45 +220,81 @@
     return s;
   }
 
-  // 4.3 The room, unfolded: four walls in the order you turn (right), each in two rows (high on top, low below).
-  // The computer sits above the first wall. cells: 8 entries (areas 0..7): {k: todo|now|next|done|timeout|good|fair|poor|unknown, f}
-  // (f: share of marks done, for "now"). Returns the svg of the given width; tile height th; gap g.
-  function room(cells, width, th, g, big) {
-    const tw = (width - 3 * g) / 4, iconH = big ? 26 : 18, top = iconH + 8;
-    const h = top + 2 * th + g;
-    const ink2 = "var(--ink-2)", sc = big ? 1.4 : 1;
-    let s = `<svg width="${f2(width)}" height="${f2(h)}" viewBox="0 0 ${f2(width)} ${f2(h)}" aria-hidden="true">`;
-    // The computer, above wall 0 (design 7.2: areas 0 and 4 face the computer).
-    s += `<g transform="translate(${f2(tw / 2 - 12 * sc)} 0) scale(${sc})"><rect x="1.5" y="1.5" width="21" height="12" rx="2" fill="none" stroke="${ink2}" stroke-width="2"/>` +
-      `<path d="M12 13.5V16.5M7 17H17" stroke="${ink2}" stroke-width="2" stroke-linecap="round"/></g>`;
-    const label = { good: U.quality.good, fair: U.quality.fair, poor: U.quality.poor, unknown: "—" };
-    const fill = { good: "var(--ok)", fair: "var(--fair)", poor: "var(--fault)" };
-    for (let a = 0; a < 8; a++) {
-      const col = a % 4, row = a < 4 ? 1 : 0; // low row below
-      const x = col * (tw + g), y = top + row * (th + g), c = cells[a] || { k: "todo" };
-      const r = big ? 8 : 6;
-      if (c.k === "todo") s += `<rect x="${f2(x + 0.5)}" y="${f2(y + 0.5)}" width="${f2(tw - 1)}" height="${th - 1}" rx="${r}" fill="var(--bg)" stroke="var(--idle)" stroke-width="1"/>`;
-      else if (c.k === "now" || c.k === "next") {
-        s += `<rect x="${f2(x)}" y="${y}" width="${f2(tw)}" height="${th}" rx="${r}" fill="var(--bg)"/>`;
-        if (c.k === "now" && c.f > 0) {
-          const fh = Math.max(2, (th - 4) * c.f);
-          s += `<clipPath id="cp${a}"><rect x="${f2(x)}" y="${y}" width="${f2(tw)}" height="${th}" rx="${r}"/></clipPath>` +
-            `<rect x="${f2(x)}" y="${f2(y + th - fh - 2)}" width="${f2(tw)}" height="${f2(fh + 2)}" fill="var(--wait-fill)" clip-path="url(#cp${a})"/>`;
-        }
-        s += `<rect x="${f2(x + 1)}" y="${y + 1}" width="${f2(tw - 2)}" height="${th - 2}" rx="${r - 1}" fill="none" stroke="var(--wait)" stroke-width="2"` +
-          (c.k === "next" ? ` stroke-dasharray="6 4" opacity="${c.op == null ? 1 : c.op}"` : "") + `/>`;
-      } else if (c.k === "done" || c.k === "timeout") {
-        const m = big ? 30 : 28;
-        s += `<rect x="${f2(x)}" y="${y}" width="${f2(tw)}" height="${th}" rx="${r}" fill="var(--panel-2)"/>` +
-          `<g transform="translate(${f2(x + tw / 2 - m / 2)} ${f2(y + th / 2 - m / 2)})">` +
-          (c.k === "done" ? I.check(m, "var(--ok)") : I.state("fault", m - 2, "var(--fault)")).replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "") + `</g>`;
-      } else {
-        const known = c.k !== "unknown";
-        s += `<rect x="${f2(x)}" y="${y}" width="${f2(tw)}" height="${th}" rx="${r}" fill="${known ? fill[c.k] : "var(--panel-2)"}"/>` +
-          `<text x="${f2(x + tw / 2)}" y="${f2(y + th / 2 + 6)}" text-anchor="middle" font-size="16" font-weight="700" fill="${known ? "var(--on-fill)" : "var(--ink-2)"}">${esc(label[c.k])}</text>`;
+  // 4.3 The room as a box (owner's reply on #175): an open box seen from above one corner, in parallel projection.
+  // The four walls are cut in two (low below, high above): 8 faces, the 8 areas. Wall 0 faces the computer (design 7.2),
+  // the next ones follow a right turn: 0 back left, 1 back right, 2 front right, 3 front left (clockwise seen from above).
+  // The back walls show their inner side, the front walls their outer side.
+  // cells: 8 entries (areas 0..7): {k: todo|now|next|done|timeout|good|fair|poor|unknown, f, op}
+  // (f: share of marks done, for "now"; op: opacity of the dashes, for "next"). height: of the drawing; width follows (ROOM.aspect).
+  const ROOM = (() => {
+    const az = Math.PI / 4, el = (40 * Math.PI) / 180, h = 0.75, se = Math.sin(el), ce = Math.cos(el);
+    // World: x right, y away from you (towards wall 0), z up. The room is 2 x 2, the walls h high.
+    const P = ([x, y, z]) => [(x - y) * Math.cos(az), -((x + y) * Math.sin(az) * se + z * ce)];
+    const W = 2 * Math.SQRT2, top = -(Math.SQRT2 * se + h * ce), H = Math.SQRT2 * se - top;
+    // The drawing box: 400 wide, 400 / aspect high; (0, 0) top left.
+    const k = 400 / W, to = (p) => { const [X, Y] = P(p); return [(X + W / 2) * k, (Y - top) * k]; };
+    return { to, h, aspect: W / H, boxH: 400 / (W / H), se, ce };
+  })();
+  const WALLS = [[[-1, 1], [1, 1]], [[1, 1], [1, -1]], [[1, -1], [-1, -1]], [[-1, -1], [-1, 1]]];
+  const faceQuad = (w, z0, z1) => { const [a, b] = WALLS[w]; return [[a[0], a[1], z0], [b[0], b[1], z0], [b[0], b[1], z1], [a[0], a[1], z1]]; };
+  // The mark on a face of the result: none for good, the mark of the grade for fair and poor (shapes, not words: the words
+  // are in the legend). Dark on the colour; the "!" of poor is cut in the colour of the face.
+  function gradeMark(kind, s) {
+    if (kind === "fair") return I.state("fair", s, "var(--on-fill)");
+    if (kind === "poor") return I.state("fault", s, "var(--on-fill)").replace(/var\(--on-state\)/g, "var(--fault)");
+    if (kind === "unknown") return `<svg width="${s}" height="${s}" viewBox="0 0 ${s} ${s}"><path d="M${s * 0.25} ${s / 2}H${s * 0.75}" stroke="var(--ink-2)" stroke-width="${s * 0.12}" stroke-linecap="round"/></svg>`;
+    return "";
+  }
+  const strip = (svg) => svg.replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "");
+  function room(cells, height, big) {
+    const sc = height / ROOM.boxH, width = 400 * sc;
+    const T = (p) => ROOM.to(p).map((v) => v * sc);
+    const pts = (q) => q.map((p) => T(p).map(f2).join(",")).join(" ");
+    const mid = (q) => { const t = q.map(T); return [t.reduce((a, p) => a + p[0], 0) / 4, t.reduce((a, p) => a + p[1], 0) / 4]; };
+    const h = ROOM.h, seam = big ? 2.5 : 2;
+    const fill = { todo: "var(--bg)", now: "var(--bg)", next: "var(--bg)", done: "var(--done-fill)", timeout: "var(--timeout-fill)",
+                   good: "var(--ok)", fair: "var(--fair)", poor: "var(--fault)", unknown: "var(--panel-2)" };
+    // The back walls (inner side) of the result are shaded 18 % towards the panel, so that the inside and the outside of
+    // the box do not run together at the left and right corners (setup.md 4.3).
+    const shade = { good: "var(--ok-in)", fair: "var(--fair-in)", poor: "var(--fault-in)" };
+    let s = `<svg width="${f2(width)}" height="${f2(height)}" viewBox="0 0 ${f2(width)} ${f2(height)}" aria-hidden="true" style="display:block;overflow:visible">`;
+    s += `<polygon points="${pts([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]])}" fill="var(--bg)" stroke="var(--line)" stroke-width="1.5" stroke-linejoin="round"/>`;
+    const wall = (w) => {
+      let t = "", lines = "";
+      for (const row of [0, 1]) {
+        const a = w + row * 4, c = cells[a] || { k: "todo" }, z0 = row ? h / 2 : 0, z1 = row ? h : h / 2, q = faceQuad(w, z0, z1);
+        const back = w < 2, col = back && shade[c.k] ? shade[c.k] : fill[c.k];
+        t += `<polygon points="${pts(q)}" fill="${col}" stroke="var(--panel)" stroke-width="${seam}" stroke-linejoin="round"/>`;
+        if (c.k === "now" && c.f > 0) t += `<polygon points="${pts(faceQuad(w, z0, z0 + (z1 - z0) * c.f))}" fill="var(--wait-fill)"/>`;
+        if (c.k === "todo" || c.k === "done" || c.k === "timeout") lines += `<polygon points="${pts(q)}" fill="none" stroke="var(--idle)" stroke-width="1" stroke-linejoin="round"/>`;
+        if (c.k === "now" || c.k === "next")
+          lines += `<polygon points="${pts(q)}" fill="none" stroke="var(--wait)" stroke-width="2.5" stroke-linejoin="round"` +
+            (c.k === "next" ? ` stroke-dasharray="6 4" opacity="${c.op == null ? 1 : c.op}"` : "") + `/>`;
+        const [cx, cy] = mid(q), m = big ? 22 : 18;
+        if (c.k === "done") lines += `<g transform="translate(${f2(cx - m / 2)} ${f2(cy - m / 2)})">${strip(I.check(m, "var(--ok)"))}</g>`;
+        if (c.k === "timeout") lines += `<g transform="translate(${f2(cx - m / 2)} ${f2(cy - m / 2)})">${strip(I.state("fault", m, "var(--fault)"))}</g>`;
+        if (c.k === "fair" || c.k === "poor" || c.k === "unknown") lines += `<g transform="translate(${f2(cx - m / 2)} ${f2(cy - m / 2)})">${strip(gradeMark(c.k, m))}</g>`;
       }
-    }
+      return t + lines;
+    };
+    s += wall(0) + wall(1);
+    // The computer, on the floor against wall 0 (the first wall you face), and you, at the centre of the room.
+    const ink2 = "var(--ink-2)", pc = T([0, 0.78, 0]), cs = big ? 1.3 : 1;
+    s += `<g transform="translate(${f2(pc[0] - 12 * cs)} ${f2(pc[1] - 19 * cs)}) scale(${cs})"><rect x="1.5" y="1.5" width="21" height="12" rx="2" fill="var(--bg)" stroke="${ink2}" stroke-width="2"/>` +
+      `<path d="M12 13.5V16.5M7 17H17" stroke="${ink2}" stroke-width="2" stroke-linecap="round"/></g>`;
+    const foot = T([0, 0, 0]), head = T([0, 0, h * 0.6]), ph = foot[1] - head[1];
+    s += `<ellipse cx="${f2(foot[0])}" cy="${f2(foot[1])}" rx="${f2(ph * 0.3)}" ry="${f2(ph * 0.3 * ROOM.se)}" fill="var(--line)"/>` +
+      `<path d="M${f2(foot[0])} ${f2(foot[1] - ph * 0.08)}V${f2(head[1] + ph * 0.36)}" stroke="${ink2}" stroke-width="${f2(ph * 0.24)}" stroke-linecap="round"/>` +
+      `<circle cx="${f2(head[0])}" cy="${f2(head[1] + ph * 0.1)}" r="${f2(ph * 0.13)}" fill="${ink2}"/>`;
+    s += wall(2) + wall(3);
     return s + `</svg>`;
+  }
+  // The legend of the result (owner's reply on #175: the words go here, not on the walls). Unknown only when shown.
+  function legend(cells) {
+    const kinds = ["good", "fair", "poor"].concat(cells.some((c) => c.k === "unknown") ? ["unknown"] : []);
+    const col = { good: "var(--ok)", fair: "var(--fair)", poor: "var(--fault)", unknown: "var(--panel-2)" };
+    return `<div class="legend">` + kinds.map((k) =>
+      `<span class="lg"><span class="sw" style="background:${col[k]}">${gradeMark(k, 16)}</span>${esc(k === "unknown" ? U.quality.unknown : U.quality[k])}</span>`).join("") + `</div>`;
   }
 
   // The cells of the room from the view (setup.md 4.3 and 9.4): areas (the end of each area, kept by the setup flow:
@@ -301,7 +345,8 @@
     if (v.next) L += `<div class="next" style="margin-left:${v.mark ? 44 : 0}px">${wrapHtml(v.next, F(400, 22), tw)}</div>`;
     if (v.hint) L += `<div class="hint">${I.state("wait", 22, "var(--wait)")}<span>${wrapHtml(v.hint, F(700, 22), left - 62)}</span></div>`;
     L += `<div class="grow"></div>`;
-    if (v.areas) L += room(roomCells(v), Math.min(left, 520), 56, 8, false);
+    // The box keeps its place at the bottom; its height: what is left under 3 lines and a hint, at most 240 (3.4).
+    if (v.areas) L += room(roomCells(v), Math.min(240, ih - 3 * 42 - 24 - 50 - 16), false);
 
     // Right square (chapter 4).
     let P = "";
@@ -313,11 +358,13 @@
     else if (v.pic === "high") P = box(sideView(v.pose || "stand", { arrow: v.pose === "crouch" ? null : "up" }));
     else if (v.pic === "aim") P = box(aimField(v.marks, v.aim, v.aimOpts || {}));
     else if (v.pic === "result") {
-      const ov = v.overall, rm = room(v.result, side, 76, 8, true);
+      // The box fits in the square under the result row (30 + 18) and above the legend (16 + 22).
+      const ov = v.overall, rm = room(v.result, Math.min(side - 92, side / ROOM.aspect), true);
       const om = ov === "good" ? I.state("ok", 22, "var(--ok)") : ov === "fair" ? I.state("fair", 22, "var(--fair)")
         : ov === "poor" ? I.state("fault", 22, "var(--fault)") : "";
-      P = `<div style="width:${side}px;height:${side}px;display:flex;flex-direction:column;gap:18px;padding-top:6px">` +
-        `<div style="display:flex;align-items:center;gap:10px;font-size:22px;line-height:30px;font-weight:700">${om}<span>${esc(U.overall(U.quality[ov]))}</span></div>${rm}</div>`;
+      P = `<div style="width:${side}px;height:${side}px;display:flex;flex-direction:column;gap:18px">` +
+        `<div style="display:flex;align-items:center;gap:10px;font-size:22px;line-height:30px;font-weight:700">${om}<span>${esc(U.overall(U.quality[ov]))}</span></div>` +
+        `<div style="flex:1 1 auto;display:grid;place-items:center">${rm}</div>${legend(v.result)}</div>`;
     } else if (v.pic) P = `<div style="width:${side}px;height:${side}px;display:grid;place-items:center">${I.state(v.pic, 120, `var(--${v.pic})`)}</div>`;
     else P = `<div style="width:${side}px;height:${side}px"></div>`;
 
@@ -451,10 +498,11 @@
     const say = t < 0.8 ? "2つ目のエリアが始まった（低い音）" : t < 3.3 ? "トラッカーを上に向ける" : t < 5.8 ? "右に向ける" : t < 7.7 ? "下に向ける"
       : DONE_AT.slowFrom != null && t <= DONE_AT.slowTo ? "左へ速く振ってしまった（印は進まない）" : t < DONE_AT.area ? "左に向ける"
       : t < NEXT_START - 0.6 ? "8つの印が埋まった（高い音）。体ごと右へ回る" : t < NEXT_START ? "右へ回っているところ" : "3つ目のエリアが始まった（低い音）";
+    // The sounds (sound.md 5.1): the n-th mark plays the n-th step of the ladder; the 8th is the sound of the area.
     let snd = "";
-    for (const e of DONE_AT.events) if (t >= e.t && t - e.t < 0.35) snd = e.i % 2 ? "ピッ（高め）" : "ピッ";
-    if (t >= DONE_AT.area && t - DONE_AT.area < 0.4) snd = "ピロン";
-    if ((t < 0.4) || (t >= NEXT_START && t - NEXT_START < 0.4)) snd = "ポン（低い）";
+    DONE_AT.events.forEach((e, n) => { if (t >= e.t && t - e.t < 0.35) snd = `印の音 ${n + 1}（${["レ", "ミ", "ファ♯", "ラ", "シ", "高いレ", "高いミ"][n] || ""}）`; });
+    if (t >= DONE_AT.area && t - DONE_AT.area < 0.6) snd = "エリアが済んだ音";
+    if ((t < 0.5) || (t >= NEXT_START && t - NEXT_START < 0.5)) snd = "エリアが始まる音";
     return `<div class="band" style="width:1120px"><span class="t">${t.toFixed(1)}秒</span><span>${esc(say)}</span>` +
       `<span class="snd">${snd ? `音: <b>${esc(snd)}</b>` : ""}</span></div>`;
   }
@@ -469,7 +517,10 @@
   }
   if (key === "anim") {
     window.__renderAt = (t) => draw(animView(t), bandAt(t));
-    window.__anim = { end: END, events: DONE_AT.events, area: DONE_AT.area, next: NEXT_START, slow: [DONE_AT.slowFrom, DONE_AT.slowTo] };
+    // The sounds on the timeline (anim.js lays the WAV files of sound.js on it): sound.md 5.1.
+    const sounds = [{ name: "setup-area-start", t: 0 }, { name: "setup-area-start", t: NEXT_START }]
+      .concat(DONE_AT.events.slice(0, 7).map((e, n) => ({ name: `setup-mark-${n + 1}`, t: e.t })), [{ name: "setup-area-done", t: DONE_AT.area }]);
+    window.__anim = { end: END, events: DONE_AT.events, area: DONE_AT.area, next: NEXT_START, slow: [DONE_AT.slowFrom, DONE_AT.slowTo], sounds };
     window.__renderAt(parseFloat(q.get("t") || "0"));
   } else {
     const v = SCENES[key];
