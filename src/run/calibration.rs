@@ -6,7 +6,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use openut_space::calib::{CalibrationConfig, TimedSample};
 
-use crate::calib_file;
 use crate::calib_flow::{CalibrationFlow, CalibrationStatus};
 use crate::config::RunConfig;
 use crate::steamvr::{
@@ -14,6 +13,7 @@ use crate::steamvr::{
     board::{BoardAction, Dashboard},
     client::{Client, ClientEvent},
 };
+use crate::{calib_attempt, calib_attempt_report, calib_file};
 
 use super::pipeline::Pipeline;
 use super::windows::AppLog;
@@ -23,6 +23,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(33);
 pub(super) struct CalibrationRuntime {
     origin: Instant,
     path: Option<PathBuf>,
+    attempts_path: Option<PathBuf>,
     flow: CalibrationFlow,
     client: Option<Client>,
     board: Option<Dashboard>,
@@ -36,6 +37,11 @@ impl CalibrationRuntime {
     pub(super) fn start(origin: Instant, config: RunConfig, log: &mut AppLog) -> Self {
         let path = std::env::var_os("APPDATA")
             .map(|root| PathBuf::from(root).join("OpenUT").join("calibration.json"));
+        let attempts_path = std::env::var_os("LOCALAPPDATA").map(|root| {
+            PathBuf::from(root)
+                .join("OpenUT")
+                .join("calibration-attempts")
+        });
         let saved = path
             .as_deref()
             .and_then(|path| match calib_file::read(path) {
@@ -78,6 +84,7 @@ impl CalibrationRuntime {
         Self {
             origin,
             path,
+            attempts_path,
             flow,
             client,
             board,
@@ -112,10 +119,10 @@ impl CalibrationRuntime {
             let state = client.state();
             let epoch = state.connected.then_some(state.connection_epoch);
             if epoch != self.connection_epoch {
-                self.flow.set_fingerprint(None);
+                self.flow.set_fingerprint_at(None, now);
                 self.connection_epoch = epoch;
             }
-            self.flow.set_fingerprint(state.fingerprint);
+            self.flow.set_fingerprint_at(state.fingerprint, now);
             set_sampling(client, &mut self.sampling, self.flow.is_collecting());
             for event in client.events() {
                 let ClientEvent::Mouse(event) = event else {
@@ -127,9 +134,9 @@ impl CalibrationRuntime {
                     .and_then(|board| board.press(state, event));
                 match action {
                     Some(BoardAction::Start) => {
-                        self.flow.start(now);
+                        self.flow.start_at(now, unix_now_ms());
                     }
-                    Some(BoardAction::Cancel) => self.flow.cancel(),
+                    Some(BoardAction::Cancel) => self.flow.cancel_at(now),
                     None => continue,
                 }
                 set_sampling(client, &mut self.sampling, self.flow.is_collecting());
@@ -146,17 +153,15 @@ impl CalibrationRuntime {
                 }
             }
             let latest = client.state();
+            let now = self.origin.elapsed();
             if latest.connection_epoch != state.connection_epoch
                 || latest.connected != state.connected
             {
-                self.flow.set_fingerprint(None);
+                self.flow.set_fingerprint_at(None, now);
             } else {
-                self.flow.set_fingerprint(latest.fingerprint);
+                self.flow.set_fingerprint_at(latest.fingerprint, now);
             }
-            let unix_s = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let candidate = self.flow.tick(self.origin.elapsed(), unix_s);
+            let candidate = self.flow.tick(now, unix_now_ms() / 1_000);
             set_sampling(client, &mut self.sampling, self.flow.is_collecting());
             if let Some(record) = candidate {
                 let stored = self
@@ -192,6 +197,7 @@ impl CalibrationRuntime {
                 ));
             }
         }
+        self.record_attempts(log);
         let view = self.flow.view();
         let notice = if view.needs_recalibration {
             Some("SteamVR の空間が変わりました。キャリブレーションをやり直してください。")
@@ -211,6 +217,35 @@ impl CalibrationRuntime {
         self.last_notice = notice;
         Ok(())
     }
+
+    pub(super) fn finish(&mut self, log: &mut AppLog) {
+        self.flow.cancel_at(self.origin.elapsed());
+        self.record_attempts(log);
+    }
+
+    fn record_attempts(&mut self, log: &mut AppLog) {
+        for attempt in self.flow.take_attempts() {
+            let mut report = Vec::new();
+            if calib_attempt_report::write_report(&mut report, &attempt).is_ok() {
+                for line in String::from_utf8_lossy(&report).lines() {
+                    log.write(format_args!("{line}"));
+                }
+            }
+            match &self.attempts_path {
+                Some(path) => {
+                    if let Err(error) = calib_attempt::write(path, &attempt.trace) {
+                        log.write(format_args!(
+                            "キャリブレーションの試行を保存できません（{}）。",
+                            error.kind()
+                        ));
+                    }
+                }
+                None => log.write(format_args!(
+                    "キャリブレーションの試行の保存先が見つかりません。"
+                )),
+            }
+        }
+    }
 }
 
 impl Drop for CalibrationRuntime {
@@ -229,4 +264,12 @@ fn set_sampling(client: &Client, sampling: &mut bool, enabled: bool) {
         client.set_calibration(enabled);
         *sampling = enabled;
     }
+}
+
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| {
+            u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+        })
 }

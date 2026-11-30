@@ -6,7 +6,7 @@ use fontdue::Font;
 use fontdue::layout::{CoordinateSystem, Layout, LayoutSettings, TextStyle};
 use openut_space::calib::CalibrationError;
 
-use crate::calib_flow::{CalibrationFailure, CalibrationStatus, CalibrationView, RotationProgress};
+use crate::calib_flow::{CalibrationFailure, CalibrationStatus, CalibrationView};
 use crate::steamvr::font;
 
 use super::BoardAction;
@@ -21,7 +21,7 @@ const TEXT: [u8; 3] = [244, 248, 252];
 const SECONDARY: [u8; 3] = [187, 204, 223];
 const HIGHLIGHT: [u8; 3] = [117, 231, 210];
 const INK: [u8; 3] = [14, 35, 43];
-const REQUIRED: &str = "キャリブレーション動位置回設定重ね手首済終";
+const REQUIRED: &str = "キャリブレーション動位置回設定重ね済終八字残秒";
 
 #[derive(Clone, Copy)]
 struct Rect {
@@ -71,25 +71,12 @@ pub(super) fn board(font: &Font, view: CalibrationView) -> Vec<u8> {
     canvas.text(font, heading, 32.0, 75.0, 33.0, TEXT);
     canvas.text(font, detail, 32.0, 136.0, 24.0, SECONDARY);
 
-    if let CalibrationStatus::Collecting { motion } = view.status {
-        let (progress, message) = match motion {
-            RotationProgress::None => (0, "手首を回し始めてください"),
-            RotationProgress::OneAxis => (1, "もう一つの向きにも回してください"),
-            RotationProgress::Ready => (2, "必要な動きが集まりました"),
-        };
-        canvas.text(font, message, 32.0, 224.0, 20.0, TEXT);
-        for index in 0..2 {
-            let color = if index < progress { HIGHLIGHT } else { PANEL };
-            canvas.fill(
-                Rect {
-                    x: 32 + index * 106,
-                    y: 271,
-                    width: 98,
-                    height: 6,
-                },
-                color,
-            );
-        }
+    if let CalibrationStatus::Collecting {
+        remaining_seconds, ..
+    } = view.status
+    {
+        let remaining = format!("残り {remaining_seconds} 秒");
+        canvas.text(font, &remaining, 32.0, 224.0, 20.0, TEXT);
     } else if view.needs_recalibration && matches!(view.status, CalibrationStatus::Failed(_)) {
         canvas.text(
             font,
@@ -144,8 +131,8 @@ pub(super) fn status_text(view: CalibrationView) -> (&'static str, &'static str)
             "室内の位置がずれたときは、もう一度行ってください。",
         ),
         CalibrationStatus::Collecting { .. } => (
-            "トラッカーとコントローラーを動かす",
-            "片手で重ねて持ち、ゆっくり 8 の字を描きながら\n手首をいろいろな向きに回してください。",
+            "動きを記録しています",
+            "トラッカーとコントローラーを重ねて持ち、\nその場でゆっくり八の字を描いてください。",
         ),
         CalibrationStatus::Completed { .. } => (
             "キャリブレーションが終わりました",
@@ -164,17 +151,25 @@ pub(super) fn status_text(view: CalibrationView) -> (&'static str, &'static str)
 
 fn failure_text(reason: CalibrationFailure, has_calibration: bool) -> &'static str {
     match reason {
-        CalibrationFailure::Fit(CalibrationError::MoreRotation) => {
-            "手首をいろいろな向きに回してください。"
+        CalibrationFailure::MissingControllerSamples => {
+            "コントローラーの動きの記録が足りませんでした。"
         }
+        CalibrationFailure::InsufficientTrackerMotion => "トラッカーの動きが小さすぎました。",
+        CalibrationFailure::InsufficientPairedMotion => {
+            "トラッカーとコントローラーに共通する動きが小さすぎました。"
+        }
+        CalibrationFailure::AxisSolveFailed => {
+            "動きの記録からトラッカーの位置を合わせられませんでした。"
+        }
+        CalibrationFailure::Fit(CalibrationError::MoreRotation) => "動きの記録が足りませんでした。",
         CalibrationFailure::Fit(CalibrationError::Uncorrelated) => {
-            "トラッカーとコントローラーを重ねたまま動かしてください。"
+            "トラッカーとコントローラーが一緒に動いたことを確認できませんでした。"
         }
         CalibrationFailure::Fit(CalibrationError::GripSlipped) => {
-            "トラッカーとコントローラーがずれないように持ってください。"
+            "トラッカーとコントローラーのずれが大きすぎました。"
         }
         CalibrationFailure::Fit(CalibrationError::AxisMismatch) => {
-            "向きが合いませんでした。もう一度やり直してください。"
+            "トラッカーと SteamVR の向きの対応を決められませんでした。"
         }
         CalibrationFailure::Fit(CalibrationError::ScaleOutOfRange) => {
             "トラッカーとコントローラーの動きの大きさが合いませんでした。"
@@ -226,7 +221,12 @@ impl Canvas {
             ..LayoutSettings::default()
         });
         layout.append(&[font], &TextStyle::new(text, size, 0));
-        for glyph in layout.glyphs() {
+        // Layout uses control characters to position lines. They have no raster.
+        for glyph in layout
+            .glyphs()
+            .iter()
+            .filter(|glyph| !glyph.parent.is_control())
+        {
             let (metrics, coverage) = font.rasterize_config(glyph.key);
             if metrics.width == 0 {
                 continue;
