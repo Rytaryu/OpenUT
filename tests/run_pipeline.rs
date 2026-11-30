@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, io::Cursor, num::NonZeroU32, time::Duration};
 
 use openut::run::pipeline::Pipeline;
-use openut_bridge::{DeviceEntry, Packet, Payload, Pose, TrackingState};
+use openut_bridge::{DeviceEntry, MAX_DEVICES, Packet, Payload, Pose, TrackingState};
 use openut_dongle::decode::{DongleEvent, PoseSample};
 use openut_dongle::record::{RawReport, Record, RecordReader, TrackerLabel};
 use openut_dongle::replay::Replay;
@@ -204,6 +204,27 @@ fn tracker_report(at_us: u64, endpoint: u8, sequence: u8, position: [f32; 3]) ->
     }
 }
 
+fn pair_report(at_us: u64, endpoint: u8, unpaired: bool) -> RawReport {
+    RawReport {
+        mono_us: at_us,
+        wall_ms: 0,
+        bytes: vec![
+            0x18,
+            12,
+            0,
+            0,
+            0,
+            u8::from(unpaired),
+            0,
+            0xa0,
+            0,
+            0,
+            0,
+            endpoint,
+        ],
+    }
+}
+
 #[test]
 fn replays_all_poses_at_125_hz_for_three_independent_trackers() {
     const FRAMES: u64 = 375;
@@ -293,11 +314,7 @@ fn five_endpoints_keep_their_device_count_and_identity_after_reconnect() {
 
     for (offset, unpaired) in [(1, true), (2, false)] {
         let at_us = 1_000_000 + offset;
-        let report = RawReport {
-            mono_us: at_us,
-            wall_ms: 0,
-            bytes: vec![0x18, 12, 0, 0, 0, u8::from(unpaired), 0, 0xa0, 0, 0, 0, 3],
-        };
+        let report = pair_report(at_us, 3, unpaired);
         assert!(pipeline.report(&report, at_us).is_empty());
     }
     let at_us = 1_008_000;
@@ -308,6 +325,89 @@ fn five_endpoints_keep_their_device_count_and_identity_after_reconnect() {
     assert_eq!(last_pose(&packets).position, [33.0; 3]);
     assert_eq!(pipeline.advance_to(2_000_000)[0].payload, expected);
     assert_eq!(pipeline.stats().routing_capacity_poses, 0);
+}
+
+#[test]
+fn exhausting_registration_retains_existing_routes_and_notifies_only_once() {
+    const LABELS: [char; MAX_DEVICES] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+    let mut pipeline = pipeline();
+    assert!(!pipeline.take_routing_capacity_notice());
+
+    let endpoints = 1..=u8::try_from(MAX_DEVICES).unwrap();
+    for endpoint in endpoints.clone() {
+        let at_us = u64::from(endpoint) * 40_000;
+        assert!(
+            pipeline
+                .report(&pair_report(at_us, endpoint, false), at_us)
+                .is_empty()
+        );
+
+        let pose_at = at_us + 1_000;
+        let report = tracker_report(pose_at, endpoint, 255, [f32::from(endpoint); 3]);
+        let (packets, sample) = pipeline.report_with_sample(&report, pose_at);
+        assert_eq!(
+            packets[0].payload,
+            Payload::DeviceList(entries(&LABELS[..usize::from(endpoint)]))
+        );
+        assert_eq!(last_pose(&packets).device, endpoint - 1);
+        assert_eq!(sample.unwrap().0, u32::from(endpoint - 1));
+
+        let unpair_at = at_us + 2_000;
+        assert!(
+            pipeline
+                .report(&pair_report(unpair_at, endpoint, true), unpair_at)
+                .is_empty()
+        );
+        assert!(!pipeline.take_routing_capacity_notice());
+    }
+
+    for (at_us, endpoint, sequence, first_drop) in [
+        (400_000, 9, 255, true),
+        (408_000, 9, 0, false),
+        (416_000, 10, 80, false),
+    ] {
+        let report = tracker_report(at_us, endpoint, sequence, [100.0; 3]);
+        let (packets, sample) = pipeline.report_with_sample(&report, at_us);
+        assert!(packets.is_empty());
+        assert!(sample.is_none());
+        assert_eq!(pipeline.take_routing_capacity_notice(), first_drop);
+        assert!(!pipeline.take_routing_capacity_notice());
+    }
+    assert_eq!(pipeline.device_count(), MAX_DEVICES);
+    assert_eq!(pipeline.stats().routing_capacity_poses, 3);
+
+    for endpoint in endpoints {
+        let at_us = 500_000 + u64::from(endpoint) * 40_000;
+        assert!(
+            pipeline
+                .report(&pair_report(at_us, endpoint, false), at_us)
+                .is_empty()
+        );
+
+        let pose_at = at_us + 1_000;
+        let position = f32::from(endpoint) + 20.0;
+        let report = tracker_report(pose_at, endpoint, 0, [position; 3]);
+        let (packets, sample) = pipeline.report_with_sample(&report, pose_at);
+        assert_eq!(packets.len(), 1);
+        let pose = last_pose(&packets);
+        assert_eq!(pose.device, endpoint - 1);
+        assert_eq!(pose.state, TrackingState::Tracked);
+        assert_eq!(pose.position, [position; 3]);
+        let (device, sample) =
+            sample.expect("an existing endpoint still contributes to calibration");
+        assert_eq!(device, u32::from(endpoint - 1));
+        assert_eq!(sample.at, Duration::from_micros(pose_at));
+        let position = f64::from(position);
+        assert_eq!(
+            sample.pose.position,
+            Vec3::new(position, position, position)
+        );
+    }
+    let repeated = pipeline.advance_to(1_000_000);
+    assert_eq!(repeated.len(), 1);
+    assert_eq!(repeated[0].payload, Payload::DeviceList(entries(&LABELS)));
+    assert_eq!(pipeline.stats().routing_capacity_poses, 3);
+    assert!(!pipeline.take_routing_capacity_notice());
 }
 
 #[test]

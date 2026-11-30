@@ -81,6 +81,7 @@ pub struct Pipeline {
     devices: Vec<Device>,
     last_list_tick_us: u64,
     stats: PipelineStats,
+    routing_capacity_notice_taken: bool,
 }
 
 impl Pipeline {
@@ -102,6 +103,7 @@ impl Pipeline {
             devices: Vec::new(),
             last_list_tick_us: start_us,
             stats: PipelineStats::default(),
+            routing_capacity_notice_taken: false,
         }
     }
 
@@ -186,6 +188,12 @@ impl Pipeline {
 
     pub fn stats(&self) -> PipelineStats {
         self.stats
+    }
+
+    /// Returns true once per run, after the first pose rejected due to device capacity.
+    pub fn take_routing_capacity_notice(&mut self) -> bool {
+        self.stats.routing_capacity_poses > 0
+            && !std::mem::replace(&mut self.routing_capacity_notice_taken, true)
     }
 
     pub fn device_count(&self) -> usize {

@@ -262,13 +262,105 @@ fn distinct_names_keep_their_slots_and_cannot_exceed_lifetime_capacity() {
     for slot in 0..MAX_DEVICES {
         table.on_added(slot, false);
     }
-    assert!(
+    assert_eq!(
         packet(
             &mut table,
             list(2, 0, &[(0, "OpenUT-Synthetic-Extra")]),
             start
-        )
-        .is_empty()
+        ),
+        [Action::Log {
+            message: format!(
+                "openut: SteamVR tracker registration limit {MAX_DEVICES}; dropped 1 device-list entries"
+            )
+        }]
     );
     assert_eq!(table.dropped(), 1);
+}
+
+#[test]
+fn changing_five_device_names_in_the_same_steamvr_process_drops_two() {
+    let now = Instant::now();
+    let mut table = Table::default();
+    let old = [
+        (0, "OpenUT-slot0"),
+        (1, "OpenUT-slot1"),
+        (2, "OpenUT-slot2"),
+        (3, "OpenUT-slot3"),
+        (4, "OpenUT-slot4"),
+    ];
+    let new = [
+        (0, "OpenUT-tracker-A"),
+        (1, "OpenUT-tracker-B"),
+        (2, "OpenUT-tracker-C"),
+        (3, "OpenUT-tracker-D"),
+        (4, "OpenUT-tracker-E"),
+    ];
+    assert_eq!(packet(&mut table, list(1, 0, &old), now).len(), old.len());
+    for slot in 0..old.len() {
+        table.on_added(slot, true);
+        callback(
+            &mut table,
+            Callback::Activated {
+                slot,
+                index: 10 + slot as u32,
+            },
+            now,
+        );
+    }
+
+    let actions = packet(&mut table, list(2, 0, &new), now);
+    let [adds @ .., Action::Log { message }] = actions.as_slice() else {
+        panic!("expected registration actions and a capacity diagnostic, got {actions:?}");
+    };
+    let registered = MAX_DEVICES - old.len();
+    assert_eq!(registered, 3);
+    assert_eq!(
+        adds,
+        new[..registered]
+            .iter()
+            .enumerate()
+            .map(|(index, &(_, name))| Action::Add {
+                slot: old.len() + index,
+                name: name.into(),
+            })
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(table.dropped(), 2);
+    assert!(message.contains("registration limit 8; dropped 2"));
+
+    assert!(packet(&mut table, list(2, 1, &new), now).is_empty());
+    assert_eq!(table.dropped(), 4);
+    for (index, &(device, _)) in new[..registered].iter().enumerate() {
+        let slot = old.len() + index;
+        let steamvr_index = 10 + slot as u32;
+        table.on_added(slot, true);
+        callback(
+            &mut table,
+            Callback::Activated {
+                slot,
+                index: steamvr_index,
+            },
+            now,
+        );
+        let x = f32::from(device) + 20.0;
+        let actions = packet(&mut table, pose(2, 2 + u32::from(device), device, x), now);
+        assert_eq!(
+            one_pose(&actions, slot, steamvr_index).position,
+            [f64::from(x), 0.0, 0.0]
+        );
+    }
+    for &(device, _) in &new[registered..] {
+        assert!(packet(&mut table, pose(2, 10, device, 99.0), now).is_empty());
+    }
+    assert_eq!(table.dropped(), 6);
+
+    assert!(packet(&mut table, list(3, 0, &old), now).is_empty());
+    for &(device, _) in &old {
+        let x = f32::from(device) + 10.0;
+        let actions = packet(&mut table, pose(3, 1 + u32::from(device), device, x), now);
+        assert_eq!(
+            one_pose(&actions, usize::from(device), 10 + u32::from(device)).position,
+            [f64::from(x), 0.0, 0.0],
+        );
+    }
 }
