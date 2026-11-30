@@ -181,8 +181,9 @@
   // aim = the swing point {x, y} in degrees (x left +, y up +; design 4.3, 7.2), or null (almost straight behind).
   // marks: how many times each direction is done, {up, down, left, right}, 0 to 2.
   // o.armed: the next mark can be counted (design 7.2). o.paused: a hint holds (grey model, marks do not move).
-  // o.done: the area has ended (the glow of the closed ring, its opacity). o.turn: waiting for the turn to the next
-  // area (the arrow instead of the model). o.pop: {d, n} of the arc that just turned green.
+  // o.ended: the area has ended (area_done; nothing counts). o.done: the glow of the closed ring, its opacity (just after
+  // the 8th mark). o.turn: waiting for the turn to the next area (the arrow instead of the model). o.pop: {d, n} of the
+  // arc that just turned green.
   const FIELD = { R: 170, ring: 184, deg: 120, reach: 20, front: 30, target: 90 };
   const RING = { arc: [0, 36, 80], w: 10, pop: 14, dot: 5, track: 4 };
   const DIRS = ["up", "right", "down", "left"];
@@ -223,12 +224,14 @@
       `<stop offset="0" stop-color="var(--panel)"/><stop offset="1" stop-color="var(--bg)"/></radialGradient></defs>` +
       `<circle cx="${C}" cy="${C}" r="${FIELD.R}" fill="url(#${id})"/>` +
       `<circle cx="${C}" cy="${C}" r="${R}" fill="none" stroke="var(--line)" stroke-width="${RING.track}"/>`;
-    const closed = o.done || o.turn || total(marks) === 8;
+    // The ring closes only when all 8 are done. An area that ended by its time limit (area_done with fewer than 8,
+    // review 5 of PR #174) keeps the arcs it got and shows no glow. Nothing counts once the area has ended.
+    const closed = total(marks) === 8, ended = !!(o.done || o.turn || o.ended);
     if (closed) {
       if (o.done) s += `<circle cx="${C}" cy="${C}" r="${R}" fill="none" stroke="var(--ok)" stroke-width="24" opacity="${f2(0.28 * o.done)}"/>`;
       s += `<circle cx="${C}" cy="${C}" r="${R}" fill="none" stroke="var(--ok)" stroke-width="${RING.w}"/>`;
     } else {
-      const hold = holdingOf(marks, aim, o.armed !== false, o.paused);
+      const hold = ended ? null : holdingOf(marks, aim, o.armed !== false, o.paused);
       for (const d of DIRS) {
         const n = Math.min(2, marks[d] || 0), popped = o.pop && o.pop.d === d && o.pop.n === n;
         if (hold === d) s += arc(d, RING.arc[n + 1], "var(--wait)", RING.w);
@@ -239,9 +242,10 @@
         }
       }
     }
+    // No aim (the camera almost straight behind): the model at the centre, straight (setup.md 4.2).
     if (o.turn)
       s += `<path d="M178 132L246 200L178 268" stroke="var(--ink)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
-    else if (aim) s += modelAt(aim, o);
+    else s += aim ? modelAt(aim, o) : modelAt({ x: 0, y: 0 }, Object.assign({}, o, { q: null, roll: 0 }));
     return s;
   }
 
@@ -416,7 +420,7 @@
   const ends = (n, extra) => Array.from({ length: 8 }, (_, a) => (extra && extra[a]) || (a < n ? "Done" : "Todo"));
   const T = X.label(HOST);
   // The scan of the second area of the low row, three marks done (up twice, right once); the camera has swung about 85 deg
-  // to the right and is inside the right circle: the second right mark is being counted (blue).
+  // to the right and is within reach of the right target: the second right mark is being counted (blue arc).
   const scan2 = { step: 4, phase: "scan", area: 1, areas: ends(1), marks: { up: 2, right: 1 }, armed: true, aim: { x: -85, y: 4 } };
 
   const SCENES = {
@@ -438,6 +442,10 @@
            marks: { up: 1, right: 1 }, armed: true, aim: { x: 4, y: 2 }, aimOpts: { paused: true }, buttons: [B.cancel] },
     s4tb: { title: "手順 4 エリアが済んだ（正面に戻すまで）", step: 4, phase: "turn", area: 1, areas: ends(2), host: HOST, now: U.back, pic: "aim", marks: full,
            armed: false, aim: { x: 86, y: -2 }, aimOpts: { done: 0.4 }, buttons: [B.cancel] },
+    s4x: { title: "手順 4 エリアが時間切れで終わった（5 回。正面に戻すまで。輪は閉じない）", step: 4, phase: "turn", area: 1, areas: ends(2, { 1: "TimedOut" }), host: HOST, now: U.back, pic: "aim",
+           marks: { up: 2, right: 2, down: 1 }, armed: false, aim: { x: -64, y: -40 }, aimOpts: { ended: true }, buttons: [B.cancel] },
+    s4n: { title: "手順 4 カメラがほぼ真後ろ（aim がない。模型を中心に、まっすぐ）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.back, pic: "aim",
+           marks: { up: 1, right: 1 }, armed: false, aim: null, buttons: [B.cancel] },
     s4t: { title: "手順 4 エリアが済んだ（正面に戻した。右へ）", step: 4, phase: "turn", area: 1, areas: ends(2), host: HOST, now: U.turn, pic: "aim", marks: full,
            armed: true, aim: { x: 0, y: 0 }, aimOpts: { turn: true }, buttons: [B.cancel] },
     s5i: { title: "手順 5 立つ", step: 5, phase: "intro", area: 4, areas: ends(4), host: HOST, now: U.highIntro, pic: "high", buttons: [B.cancel] },
@@ -541,7 +549,7 @@
       const turning = t >= SIM.armedAfter;
       const blink = 0.825 + 0.175 * Math.cos((2 * Math.PI * since) / 1.6);
       return Object.assign(base, { now: turning ? U.turn : U.back, marks, armed: turning, aim: handAt(t), roll: handAt(t).r,
-        aimOpts: { turn: turning, done: rim || null, pop }, areas: ends(2), phase: "turn", blink });
+        aimOpts: { turn: turning, done: rim || null, pop, ended: true }, areas: ends(2), phase: "turn", blink });
     }
     return Object.assign(base, { now: U.scan, marks: {}, armed: true, aim: { x: 0, y: 0 }, aimOpts: {}, area: 2, areas: ends(2) });
   }
@@ -640,7 +648,7 @@
         // After areas 3 and 7 there is no turn (design 7.2): the next step's line instead of the arrow.
         const turning = S.armed && S.armedAt > S.doneAt, last = S.area === 3 || S.area === 7;
         v = { now: turning ? (last ? (S.area === 3 ? U.highIntro : U.scanned) : U.turn) : U.back,
-              aimOpts: { turn: turning && !last, done: rim || null, pop: S.pop }, armed: turning,
+              aimOpts: { turn: turning && !last, done: rim || null, pop: S.pop, ended: true }, armed: turning,
               blink: 0.825 + 0.175 * Math.cos((2 * Math.PI * since) / 1.6) };
       }
       draw(Object.assign({ step: S.area < 4 ? 4 : 5, host: HOST, buttons: [B.cancel], pic: "aim", area: S.area, areas: S.areas,
