@@ -147,7 +147,7 @@
       identify: "緑に|点滅している|トラッカーを|1つ|持って、|電源ボタンを|押してください",
       identifyNote: "ボタンを|押すと、|いまの|トラッカーマップは|消えます",
       starting: "カメラを|コンピューターに|向けて、|動かさずに|持ってください",
-      center: "胸の|高さで、|カメラを|コンピューターに|向けて、|電源ボタンを|押してください",
+      center: "部屋の中心に|立ち、|胸の高さで、|カメラを|コンピューターに|向けて、|電源ボタンを|押してください",
       lowIntro: "しゃがんで、|カメラを|コンピューターに|向けてください",
       highIntro: "立ち上がって、|カメラを|コンピューターに|向けてください",
       scan: "トラッカーを|上、|下、|左、|右に|向けてください",
@@ -169,8 +169,12 @@
       unknownNext: "トラッキングが|始まらなければ、|もう一度|セットアップしてください",
       saveFailed: "トラッカーマップを|保存できませんでした",
       again: "もう一度|セットアップしてください",
-      // Cancelled after the first press (steps 2 to 6): the map is gone (design 6.1).
+      // Cancelled after the first press (steps 2 to 6). The heading says what became of the map, by start_sent
+      // (setup.md 2.2; design 3.3): Maybe (one of the three start commands may have gone out) = the map is gone;
+      // Pending (their results have not come back) = not known yet; No (all three Dropped) = the map is as before.
       cancelled: "トラッカーマップが|ありません",
+      cancelledPending: "トラッカーマップが|残っているかを|確かめています",
+      cancelledKept: "トラッカーマップは、|始める前のままです",
       // Stopped (design 6.2). T: the label of the tracker that makes the map (label()).
       fail: {
         host: (T) => `${(T || "").replace("（", "|（")}の|接続が|切れました`,

@@ -44,6 +44,9 @@ const path = require("path");
     // Vertical: the left column at the minimum size: 3 lines of 30 + hint (24 + 50) + room (18 + 8 + 56 + 8 + 56).
     add("左の列の高さ（いますること 3 行 ＋ ヒント ＋ 部屋の絵）", 3 * 42 + 24 + 50 + 24 + 18 + 8 + 56 + 8 + 56, MIN.ih);
     add("左の列の高さ（見出し 2 行 ＋ 次にすること 3 行。止まったとき）", 2 * 42 + 10 + 3 * 30, MIN.ih);
+    // Step 3 has the longest sentence (it says where to stand) and may show the hint; it has no room picture.
+    const c3 = wrap(U.center, F(700, 30), MIN.left).length;
+    add(`左の列の高さ（手順 3。いますること ${c3} 行 ＋ ヒント）`, c3 * 42 + 24 + 50, MIN.ih);
 
     // Lines of each sentence at the two widths.
     const lines = [];
@@ -78,6 +81,8 @@ const path = require("path");
     say22("確かめられなかった（次にすること）", U.unknownNext, true);
     say30("保存できなかった", U.saveFailed, true);
     say30("取り消した", U.cancelled, true);
+    say30("取り消した（確かめている）", U.cancelledPending, true);
+    say30("取り消した（始める前のまま。印なし）", U.cancelledKept, false);
     const T = X.label({ tail: "0001", hub: 2 }), TL = X.label({ tail: "A7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001", hub: 2 });
     say30("止まった（接続）", U.fail.host(T), true);
     say30("止まった（接続。末尾が 32 文字）", U.fail.host(TL), true);
