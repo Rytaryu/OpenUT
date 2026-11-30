@@ -92,10 +92,38 @@ add('セットアップ: 輪の数えている部分（青）/ スキャンの�
 // of the viewer; the light is 49.5 deg from the viewer, so that face gets at least cos(72 deg) of the light:
 // 0.48 + 0.56 x 0.31 = 0.65 of its colour (grey: flat light, 0.62 + 0.2 x 0.31 = 0.68).
 const shadeOf = (rgb, k) => '#' + rgb.map((v) => Math.round(v * k).toString(16).padStart(2, '0')).join('').toUpperCase();
-const body = [158, 166, 180], greyBody = [168, 170, 176], rim = [206, 212, 222];
-add('セットアップ: 模型の見る人に向いた面 / スキャンの地（中心）', '図形', shadeOf(body, 0.65), t.panel, 3);
-add('　（止めているとき。灰色）', '図形', shadeOf(greyBody, 0.68), t.panel, 3);
-add('セットアップ: 模型のカメラの縁 / 模型の面（最も暗いとき）', '図形', shadeOf(rim, 1), shadeOf(body, 0.48), 3);
+// The tracker model (setup.md 4.7): its faces are shaded by the pose, so the poses of the scan are tried (swing up to
+// 180 deg in any direction, tilt up to 90 deg either way) and the darkest case is shown: the brightest visible face of
+// the front cover while the front is towards the viewer (a swing up to 150 deg, which turns the model up to 90 deg;
+// beyond it the back is towards the viewer), and of the whole model (cover, band, plate, back) in any pose.
+const T3 = (() => {
+  const vm = require('vm'), fs = require('fs'), ctx = { window: {}, Math, Array, Set, Object, Number };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(require('path').join(__dirname, 'tracker3d.js'), 'utf8'), ctx);
+  return ctx.window.OpenUTTracker3D;
+})();
+const worst = (look, parts, most) => {
+  let low = null;
+  for (let x = -180; x <= 180; x += 15) for (let y = -180; y <= 180; y += 15) {
+    if (Math.hypot(x, y) > most) continue;
+    for (let r = -90; r <= 90; r += 30) {
+      const { out } = T3.layout(T3.fromAim({ x, y }, r), 200, 200, 2, look);
+      let best = null;
+      for (const f of out.body.concat(out.plate)) {
+        if (!parts.includes(f.part)) continue;
+        const c = f.col.match(/\d+/g).map(Number);
+        if (!best || L(c) > L(best)) best = c;
+      }
+      if (best && (!low || L(best) < L(low))) low = best;
+    }
+  }
+  return low;
+};
+const rim = [206, 212, 222], cover = [158, 166, 180];
+add('セットアップ: 模型の前カバーのいちばん明るい面（前面が見る人の側のとき、最も暗い姿勢）/ スキャンの地（中心）', '図形', worst('on', ['shell'], 150), t.panel, 3);
+add('セットアップ: 模型のいちばん明るい面（どの姿勢でも、最も暗い姿勢）/ スキャンの地（中心）', '図形', worst('on', ['shell', 'band', 'plate', 'back'], 180), t.panel, 3);
+add('　（止めているとき。灰色）', '図形', worst('grey', ['shell', 'band', 'plate', 'back'], 180), t.panel, 3);
+add('セットアップ: 模型のカメラの縁取り / 模型の前カバー（最も暗いとき）', '図形', shadeOf(rim, 1), shadeOf(cover, 0.48), 3);
 add('セットアップ: 右への矢印 / 向ける場所の地', '図形', t.ink, t.bg, 3);
 add('セットアップ: エリアが済んだときの縁（緑）/ パネル', '図形', t.ok, t.panel, 3);
 // The room as a box (setup.md 4.3): the faces while scanning, then the three grades and the legend of the result.

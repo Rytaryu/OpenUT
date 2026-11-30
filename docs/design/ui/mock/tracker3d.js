@@ -1,8 +1,11 @@
 // The tracker model of the setup scan (setup.md 4.7): the VIVE Ultimate Tracker as a rounded block in 3D, drawn as flat
 // convex faces so that the app can draw it with egui's convex polygons (no GPU 3D). It turns and tilts with the tracker
-// in the hand. The shape is drawn for OpenUT from the size of the product (77 x 58.6 x 27.3 mm) and how it looks in the
-// hand: a rounded body a little wider at the top; on the front, a flat plate with a camera at each end, turned a little
-// outwards; on the back, the mount; the light on the top edge. No logo, no picture or model from HTC.
+// in the hand. The shape is drawn for OpenUT from the size of the product (77 x 58.6 x 27.3 mm) and the owner's photos
+// of it (#175, 2026-11-30): a body in two parts, a knurled band at the back and a domed shell at the front; on the
+// front, a large flat plate with a rounded triangle on it (like a brand mark, but not HTC's logo), and between the
+// plate and the ends a camera on each side, sunk in the shoulder of the shell and looking outwards and forwards; the
+// light on the top edge; the USB-C port in the band at the bottom; on the back, the mount with its contacts and holes.
+// No picture, model or logo from HTC.
 // Units of the model: mm. Frame of the view (right-handed): x to the right of the screen, y up, z out of the screen
 // towards the user's back. The model at rest (rotation 1): the front (plate and cameras) looks forward (-z, the front of
 // the area, the computer for areas 0 and 4), the mount faces the user (+z), the light is on the top.
@@ -14,30 +17,40 @@
 (() => {
   "use strict";
   const MODEL = {
-    a: 38.5, b: 29.3, n: 2.8, taper: 0.09,     // half width and half height of the outline (77 x 58.6), its squareness,
+    a: 38.5, b: 29.3, n: 3.4, taper: 0.04,     // half width and half height of the outline (77 x 58.6), its squareness,
                                                // and how much narrower the bottom is than the top
     seg: 112,                                  // points on the outline
-    // The body: rings of the outline along z (mount side +13.65 to front -13.65), each drawn in by `in` mm. Rounded at
-    // both edges, more on the front (the front is domed).
-    rings: [[13.65, 5.0], [12.2, 1.6], [9.0, 0], [-4.0, 0], [-9.0, 1.8], [-12.2, 4.2], [-13.65, 7.0]],
-    plate: { in: 12.5, top: 1.1, bevel: 0.9 },   // the flat plate on the front: drawn in from the outline, raised, bevelled
-    mount: { in: 15, hole: 3.2 },                // the mount on the back (seen at rest, from behind)
-    lens: { y: 2, z: -6.0, toe: 0.45, bezel: 6.0, glass: 3.6, seg: 28 }, // a camera at each end of the front: height,
-                                                                          // depth, how far it turns to the front, radii
-    led: { z: -4.5, r: 1.7, seg: 16 },           // the light on the top edge, towards the front
+    // The body: rings of the outline along z (back +13.65 to front), each drawn in by ix (sideways) and iy (up and
+    // down) mm, and what the strip from that ring to the next is: the knurled band at the back, the shell at the front.
+    // The shell slopes much more at the ends (where the cameras sit) than at the top and bottom.
+    rings: [[13.65, 3.0, 3.0, "band"], [12.4, 0.7, 0.7, "band"], [11.4, 0, 0, "band"], [1.6, 0, 0, "shell"],
+            [0.4, 0.25, 0.2, "shell"], [-3.5, 1.6, 1.0, "shell"], [-7.0, 5.0, 2.2, "shell"], [-10.3, 11.5, 4.2, null]],
+    // The plate on the front: a rounded square of its own (half sizes, squareness, taper), raised from the front of
+    // the shell and bevelled.
+    plate: { a: 23.5, b: 22.5, n: 3.6, taper: 0.05, y: 0.5, top: 2.6, bevel: 0.8 },
+    // The mark on the plate: a rounded triangle, pointing up (centre height, side, corner radius, line width).
+    mark: { y: 7.5, side: 12, r: 2.2, w: 1.4 },
+    // A camera on each side, on the shoulder of the shell: height, depth, the outward normal (x, z), radii of the
+    // recess, the bezel and the glass.
+    lens: { y: 3, z: -8.2, nz: -1.25, recess: 5.0, bezel: 3.6, glass: 2.2, seg: 28 },
+    led: { z: -1.0, r: 1.4, seg: 16 },           // the light on the top edge of the shell
+    usb: { z: 7.5, w: 9, h: 3.2 },               // the USB-C port in the band, at the bottom
+    back: { slot: [24, 7], pins: 6, holes: [[27, 17], [2.2]] }, // the mount: contact slot (w, h), pins, holes (x, y; r)
   };
   // elev: how far above the user the viewer is (deg); f: the distance of the eye (px of the 400 box).
   // par: the distance of a second, wide eye at the centre of the field: a model away from the centre is seen a little
   // from the side (atan(offset / par)). 0: not used (the mirror shows the front anyway; setup.md 4.7).
   // light: towards the light, in the frame of the view (upper left, in front); amb + dif + spec^shine: the shading.
   const VIEW = { mirror: true, swing: 0.6, elev: 12, f: 760, par: 0, light: [-0.38, 0.66, 0.65], amb: 0.48, dif: 0.56, spec: 0.22, shine: 14 };
-  // Colours per look (RGB): body (the mount side too), plate, the cameras (bezel, glass, rim; the bezel colour also
-  // draws the mount), the light. The tracker is black; the model is drawn
-  // in greys light enough to stand out on the dark field (setup.md 7). grey (a hint holds): flat light (flat), no shine,
-  // the light off.
+  // Colours per look (RGB): the shell, the band, the plate, the mark (a factor of the plate's colour), the back, the
+  // cameras (recess, bezel, glass, rim), dark details (seam, port, slot), the light. The tracker is black; the model is
+  // drawn in greys light enough to stand out on the dark field (setup.md 7). grey (a hint holds): flat light (flat),
+  // no shine.
   const LOOK = {
-    on: { body: [158, 166, 180], plate: [196, 202, 212], bezel: [34, 38, 46], glass: [10, 12, 16], rim: [206, 212, 222], led: "#45C486" },
-    grey: { body: [168, 170, 176], plate: [184, 186, 192], bezel: [70, 72, 78], glass: [40, 42, 46], rim: [196, 198, 204], led: "#6B7588", flat: [0.62, 0.2] },
+    on: { shell: [158, 166, 180], band: [146, 153, 166], plate: [190, 196, 207], mark: 0.62, back: [128, 134, 146],
+          recess: [56, 61, 72], bezel: [30, 33, 40], glass: [8, 9, 12], rim: [206, 212, 222], dark: [36, 40, 48], led: "#C6CCD6" },
+    grey: { shell: [168, 170, 176], band: [158, 160, 166], plate: [180, 182, 188], mark: 0.75, back: [140, 142, 148],
+            recess: [92, 94, 100], bezel: [70, 72, 78], glass: [40, 42, 46], rim: [196, 198, 204], dark: [80, 82, 88], led: "#8B94A4", flat: [0.62, 0.2] },
   };
 
   // ---------- vectors, quaternions ----------
@@ -95,27 +108,36 @@
   }
 
   // ---------- geometry (mm) ----------
-  // The outline seen from the plate side: a superellipse, |x/a|^n + |y/b|^n = 1, narrowed towards the bottom.
-  // Counter-clockwise seen from +z. `inset` draws it in by about that many mm.
-  function outline(inset) {
-    const M = MODEL, a = M.a - inset, b = M.b - inset, pts = [];
-    for (let i = 0; i < M.seg; i++) {
-      const t = (2 * Math.PI * i) / M.seg, c = Math.cos(t), s = Math.sin(t);
-      const y = b * Math.sign(s) * Math.pow(Math.abs(s), 2 / M.n);
-      const x = a * Math.sign(c) * Math.pow(Math.abs(c), 2 / M.n) * (1 - M.taper * (b - y) / (2 * b));
-      pts.push([x, y]);
+  // A superellipse |x/a|^n + |y/b|^n = 1, narrowed towards the bottom by taper; counter-clockwise seen from +z.
+  function superellipse(a, b, n, taper, seg, y0) {
+    const pts = [];
+    for (let i = 0; i < seg; i++) {
+      const t = (2 * Math.PI * i) / seg, c = Math.cos(t), s = Math.sin(t);
+      const y = b * Math.sign(s) * Math.pow(Math.abs(s), 2 / n);
+      pts.push([a * Math.sign(c) * Math.pow(Math.abs(c), 2 / n) * (1 - (taper * (b - y)) / (2 * b)), y + (y0 || 0)]);
     }
     return pts;
   }
+  // The outline of the body, drawn in by ix sideways and iy up and down.
+  const outline = (ix, iy) => superellipse(MODEL.a - ix, MODEL.b - iy, MODEL.n, MODEL.taper, MODEL.seg);
   const at = (pts, z) => pts.map(([x, y]) => [x, y, z]);
-  // A disc of radius r around c, facing n (n seg points).
-  function disc(c, n, r, seg) {
+  // A disc of radius r around c, facing n (seg points); sx stretches it along the disc's first axis.
+  function disc(c, n, r, seg, sx) {
     const u = norm(Math.abs(n[1]) < 0.9 ? cross(n, [0, 1, 0]) : cross(n, [1, 0, 0])), v = cross(n, u);
-    return Array.from({ length: seg }, (_, i) => { const t = (2 * Math.PI * i) / seg; return add(c, add(mul(u, r * Math.cos(t)), mul(v, r * Math.sin(t)))); });
+    return Array.from({ length: seg }, (_, i) => { const t = (2 * Math.PI * i) / seg; return add(c, add(mul(u, r * (sx || 1) * Math.cos(t)), mul(v, r * Math.sin(t)))); });
   }
-  // Where the outline (drawn in by inset) meets the line y = y0 on the right: its x.
-  function edgeX(inset, y0) {
-    const pts = outline(inset);
+  // How far the body is drawn in at depth z, sideways (k = 1) or up and down (k = 2): linear between rings.
+  function insetAt(z, k) {
+    const r = MODEL.rings;
+    for (let i = 0; i + 1 < r.length; i++) {
+      const z0 = r[i][0], z1 = r[i + 1][0];
+      if ((z - z0) * (z - z1) <= 0) return z0 === z1 ? r[i][k] : r[i][k] + ((z - z0) / (z1 - z0)) * (r[i + 1][k] - r[i][k]);
+    }
+    return 0;
+  }
+  // Where the outline (drawn in by ix, iy) meets the line y = y0 on the right: its x.
+  function edgeX(ix, iy, y0) {
+    const pts = outline(ix, iy);
     let best = 0;
     for (let i = 0; i < pts.length; i++) {
       const [x0, ya] = pts[i], [x1, yb] = pts[(i + 1) % pts.length];
@@ -123,55 +145,77 @@
     }
     return best;
   }
-  // How far the body is drawn in at depth z (between two rings, linear).
-  function edgeIn(z) {
-    const r = MODEL.rings;
-    for (let i = 0; i + 1 < r.length; i++) {
-      const [z0, a] = r[i], [z1, b] = r[i + 1];
-      if ((z - z0) * (z - z1) <= 0) return z0 === z1 ? a : a + ((z - z0) / (z1 - z0)) * (b - a);
-    }
-    return 0;
+  // A rounded triangle pointing up, centred on (cx, cy), in the plane z (an outline of points).
+  function roundedTriangle(cx, cy, side, r, z) {
+    const h = (side * Math.sqrt(3)) / 2, vs = [[cx, cy + (2 * h) / 3], [cx - side / 2, cy - h / 3], [cx + side / 2, cy - h / 3]];
+    const pts = [];
+    vs.forEach((v, i) => {
+      const p = vs[(i + 2) % 3], q = vs[(i + 1) % 3];
+      const d1 = norm([p[0] - v[0], p[1] - v[1], 0]), d2 = norm([q[0] - v[0], q[1] - v[1], 0]);
+      const k = r / Math.tan(Math.PI / 6); // the corners are 60 deg
+      const a = [v[0] + d1[0] * k, v[1] + d1[1] * k], b = [v[0] + d2[0] * k, v[1] + d2[1] * k];
+      const bis = norm([d1[0] + d2[0], d1[1] + d2[1], 0]), cd = r / Math.sin(Math.PI / 6), c = [v[0] + bis[0] * cd, v[1] + bis[1] * cd];
+      let a0 = Math.atan2(a[1] - c[1], a[0] - c[0]), a1 = Math.atan2(b[1] - c[1], b[0] - c[0]);
+      while (a1 > a0) a1 -= 2 * Math.PI;
+      if (a0 - a1 > Math.PI) a1 += 2 * Math.PI;
+      for (let j = 0; j <= 8; j++) { const t = a0 + ((a1 - a0) * j) / 8; pts.push([c[0] + r * Math.cos(t), c[1] + r * Math.sin(t), z]); }
+    });
+    return pts;
   }
   // Faces: {pts, part, n (outward normal, model frame), cap?}. The body and the plate are each convex.
   const GEO = (() => {
     const M = MODEL, faces = [];
-    const strip = (A, B, part) => {
+    const strip = (A, B, part, cx, cy) => {
+      const out = [];
       for (let i = 0; i < A.length; i++) {
         const j = (i + 1) % A.length, pts = [A[i], A[j], B[j], B[i]];
         const c = pts.reduce((s, p) => add(s, mul(p, 0.25)), [0, 0, 0]);
         let n = norm(cross(sub(pts[1], pts[0]), sub(pts[3], pts[0])));
-        if (dot(n, [c[0], c[1], 0]) < 0) n = mul(n, -1); // outward: away from the axis
-        faces.push({ pts, part, n });
+        if (dot(n, [c[0] - (cx || 0), c[1] - (cy || 0), 0]) < 0) n = mul(n, -1); // outward: away from the axis
+        const f = { pts, part, n };
+        faces.push(f);
+        out.push(f);
       }
+      return out;
     };
-    const R = M.rings.map(([z, ins]) => at(outline(ins), z));
-    faces.push({ pts: R[0], part: "body", n: [0, 0, 1], cap: "back" });
-    for (let i = 0; i + 1 < R.length; i++) strip(R[i], R[i + 1], "body");
+    const R = M.rings.map(([z, ix, iy]) => at(outline(ix, iy), z));
+    faces.push({ pts: R[0], part: "back", n: [0, 0, 1], cap: "back" });
+    const strips = [];
+    for (let i = 0; i + 1 < R.length; i++) strips.push(strip(R[i], R[i + 1], M.rings[i][3]));
     const zf = M.rings[M.rings.length - 1][0];
-    faces.push({ pts: R[R.length - 1].slice().reverse(), part: "body", n: [0, 0, -1], cap: "front" });
-    const P = M.plate, p0 = at(outline(P.in), zf), p1 = at(outline(P.in + P.bevel), zf - P.top);
-    strip(p0, p1, "plate");
+    faces.push({ pts: R[R.length - 1].slice().reverse(), part: "shell", n: [0, 0, -1], cap: "front" });
+    // The seam between the band and the shell: the ring where the strips change, with the strips on either side.
+    const si = M.rings.findIndex((r, i) => i > 0 && M.rings[i - 1][3] === "band" && r[3] === "shell");
+    const seam = { pts: R[si], before: strips[si - 1], after: strips[si] };
+    const P = M.plate, p0 = at(superellipse(P.a, P.b, P.n, P.taper, M.seg, P.y), zf);
+    const p1 = at(superellipse(P.a - P.bevel, P.b - P.bevel, P.n, P.taper, M.seg, P.y), zf - P.top);
+    strip(p0, p1, "plate", 0, P.y);
     faces.push({ pts: p1.slice().reverse(), part: "plate", n: [0, 0, -1], cap: "plate" });
-    // The cameras: on the left and right ends of the front, turned a little towards the front (-z).
-    const xe = edgeX(edgeIn(M.lens.z), M.lens.y) - 0.4;
+    const mark = roundedTriangle(0, P.y + M.mark.y, M.mark.side, M.mark.r, zf - P.top - 0.05);
+    // The cameras: on the shoulder of the shell, at each end, looking outwards and forwards.
+    const L = M.lens, xe = edgeX(insetAt(L.z, 1), insetAt(L.z, 2), L.y);
     const lenses = [-1, 1].map((sgn) => {
-      const n = norm([sgn, 0, -M.lens.toe]), c = [sgn * xe, M.lens.y, M.lens.z];
-      return { n, bezel: disc(add(c, mul(n, 0.3)), n, M.lens.bezel, M.lens.seg), glass: disc(add(c, mul(n, 0.6)), n, M.lens.glass, M.lens.seg),
-               glint: disc(add(add(c, mul(n, 0.8)), [0, 1.4, 0]), n, 1.1, 10) };
+      const n = norm([sgn, 0, L.nz]), c = [sgn * xe, L.y, L.z];
+      return { n, recess: disc(add(c, mul(n, 0.2)), n, L.recess, L.seg, 1.25), bezel: disc(add(c, mul(n, 0.4)), n, L.bezel, L.seg),
+               glass: disc(add(c, mul(n, 0.6)), n, L.glass, L.seg), glint: disc(add(add(c, mul(n, 0.8)), [0, 1.0, 0]), n, 0.8, 10) };
     });
-    // The light: on the top edge, in the middle.
-    const ledN = norm([0, 1, -0.15]), led = disc([0, M.b - 0.3, M.led.z], ledN, M.led.r, M.led.seg);
-    // The mount and its screw hole, on the back.
-    const zb = M.rings[0][0] + 0.05;
-    const mount = at(outline(M.mount.in), zb), hole = disc([0, 0, zb + 0.05], [0, 0, 1], M.mount.hole, 20);
-    return { faces, lenses, led: { pts: led, n: ledN }, mount, hole };
+    // The light on the top edge of the shell, and the USB-C port in the band at the bottom.
+    const ledN = norm([0, 1, -0.1]), led = disc([0, M.b - insetAt(M.led.z, 2) + 0.05, M.led.z], ledN, M.led.r, M.led.seg);
+    const U = M.usb, yb = -(M.b * (1 + 0) - 0) - 0.05, xw = U.w / 2, zh = U.h / 2;
+    const usb = { n: [0, -1, 0], pts: superellipse(xw, zh, 4, 0, 24).map(([x, z]) => [x, yb, U.z + z]) };
+    // The mount on the back: the contact slot and its pins, and four holes.
+    const B = M.back, zb = M.rings[0][0] + 0.05;
+    const slot = at(superellipse(B.slot[0] / 2, B.slot[1] / 2, 4, 0, 32), zb);
+    const pins = Array.from({ length: B.pins }, (_, i) => { const x = (i - (B.pins - 1) / 2) * 3.4; return at(superellipse(0.8, 0.8, 6, 0, 8).map(([px, py]) => [px + x, py]), zb + 0.05); });
+    const holes = [[-1, 1], [1, 1], [-1, -1], [1, -1]].map(([sx, sy]) => disc([sx * B.holes[0][0], sy * B.holes[0][1], zb], [0, 0, 1], B.holes[1][0], 16));
+    return { faces, seam, mark, lenses, led: { pts: led, n: ledN }, usb, slot, pins, holes };
   })();
 
   // ---------- drawing ----------
   const f2 = (v) => (+v).toFixed(2);
   const rgb = (c, k) => `rgb(${c.map((v) => Math.round(Math.max(0, Math.min(255, v * k)))).join(",")})`;
   // Lay the model out: q (rotation), the centre on the screen (cx, cy, in the 400 box), s (px per mm), look.
-  // Returns the visible faces with their colours (polygons in screen px), and which caps are seen.
+  // Returns the visible faces with their colours (polygons in screen px), and what else is seen.
   function layout(q, cx, cy, s, look, off) {
     const L = LOOK[look] || LOOK.on, e = rad(VIEW.elev), ce = Math.cos(e), se = Math.sin(e);
     const Rx = [[1, 0, 0], [0, ce, -se], [0, se, ce]];
@@ -193,39 +237,54 @@
       return { k: VIEW.amb + VIEW.dif * Math.max(0, dot(n, l)), sp: VIEW.spec * Math.pow(Math.max(0, dot(n, h)), VIEW.shine) };
     };
     const colour = (alb, sh) => rgb(alb.map((v) => v * sh.k + 255 * sh.sp), 1);
-    const out = { body: [], plate: [], caps: {} };
+    const out = { body: [], plate: [], caps: {}, plateShade: null };
+    const vis = new Set();
     for (const f of GEO.faces) {
       const vs = f.pts.map(toView), n = mv(V, f.n);
       if (!seen(n, vs)) continue;
-      out[f.part].push({ pts: vs.map(proj), col: colour(L[f.part], shade(n, vs)) });
+      vis.add(f);
+      const sh = shade(n, vs);
+      (f.part === "plate" ? out.plate : out.body).push({ pts: vs.map(proj), col: colour(L[f.part], sh), part: f.part });
       if (f.cap) out.caps[f.cap] = true;
+      if (f.cap === "plate") out.plateShade = sh;
     }
     const flat = (pts) => pts.map((p) => proj(toView(p)));
+    // The seam: the pieces of its ring next to a visible strip.
+    const sp = GEO.seam.pts, seam = [];
+    for (let i = 0; i < sp.length; i++) if (vis.has(GEO.seam.before[i]) || vis.has(GEO.seam.after[i])) seam.push([proj(toView(sp[i])), proj(toView(sp[(i + 1) % sp.length]))]);
     const lenses = GEO.lenses.map((c) => {
       const n = mv(V, c.n), vs = c.bezel.map(toView);
-      return seen(n, vs) ? { bezel: flat(c.bezel), glass: flat(c.glass), glint: flat(c.glint), sh: shade(n, vs) } : null;
+      return seen(n, vs) ? { recess: flat(c.recess), bezel: flat(c.bezel), glass: flat(c.glass), glint: flat(c.glint), sh: shade(n, vs) } : null;
     }).filter(Boolean);
-    const ledN = mv(V, GEO.led.n), ledVs = GEO.led.pts.map(toView);
-    const led = seen(ledN, ledVs) ? flat(GEO.led.pts) : null;
-    return { out, L, lenses, led, mount: flat(GEO.mount), hole: flat(GEO.hole), colour };
+    const seenFlat = (n, pts) => (seen(mv(V, n), pts.map(toView)) ? flat(pts) : null);
+    return { out, L, lenses, seam, mark: out.caps.plate ? flat(GEO.mark) : null, led: seenFlat(GEO.led.n, GEO.led.pts),
+             usb: seenFlat(GEO.usb.n, GEO.usb.pts), back: out.caps.back ? { slot: flat(GEO.slot), pins: GEO.pins.map(flat), holes: GEO.holes.map(flat) } : null,
+             colour };
   }
   const pts2 = (pts) => pts.map((p) => p.map(f2).join(",")).join(" ");
   const poly = (pts, fill) => `<polygon points="${pts2(pts)}" fill="${fill}" stroke="${fill}" stroke-width="0.7" stroke-linejoin="round"/>`;
   // The model as SVG. o: {q, cx, cy, s, look, off: its offset from the centre of the field in px (dx right, dy down)}.
-  // Order: the body (convex, so its visible faces never overlap), the mount on the back or the plate on the front
-  // (whichever cap faces the viewer), then the cameras and the light.
+  // Order: the body (convex, so its visible faces never overlap), the seam, the details of the back or the plate
+  // (whichever faces the viewer; the plate stands on the front, so nothing of the body hides it), the cameras, the
+  // light and the port.
   function svg(o) {
-    const { out, L, lenses, led, mount, hole, colour } = layout(o.q, o.cx, o.cy, o.s, o.look, o.off);
+    const { out, L, lenses, seam, mark, led, usb, back, colour } = layout(o.q, o.cx, o.cy, o.s, o.look, o.off);
+    const dark = `rgb(${L.dark.join(",")})`;
     let s = out.body.map((f) => poly(f.pts, f.col)).join("");
-    if (out.caps.back)
-      s += `<polygon points="${pts2(mount)}" fill="none" stroke="rgb(${L.bezel.join(",")})" stroke-width="${f2(1.2 * o.s)}" stroke-linejoin="round"/>` +
-        poly(hole, `rgb(${L.bezel.join(",")})`);
-    if (out.caps.front) s += out.plate.map((f) => poly(f.pts, f.col)).join("");
-    // The cameras: a light rim (so a camera shows on the darkest side too), the dark bezel, the glass and a glint.
+    if (seam.length) s += `<path d="${seam.map(([a, b]) => `M${f2(a[0])} ${f2(a[1])}L${f2(b[0])} ${f2(b[1])}`).join("")}" stroke="${dark}" stroke-width="${f2(0.6 * o.s)}" stroke-linecap="round" fill="none"/>`;
+    if (back) {
+      s += poly(back.slot, dark) + back.pins.map((p) => poly(p, `rgb(${L.rim.join(",")})`)).join("") + back.holes.map((h) => poly(h, dark)).join("");
+    }
+    s += out.plate.map((f) => poly(f.pts, f.col)).join("");
+    if (mark && out.plateShade)
+      s += `<polygon points="${pts2(mark)}" fill="none" stroke="${colour(L.plate.map((v) => v * L.mark), out.plateShade)}" stroke-width="${f2(MODEL.mark.w * o.s)}" stroke-linejoin="round"/>`;
+    // The cameras: the recess with a light rim (so a camera shows on any side), the bezel, the glass and a glint.
     for (const c of lenses)
-      s += `<polygon points="${pts2(c.bezel)}" fill="${colour(L.bezel, c.sh)}" stroke="rgb(${L.rim.join(",")})" stroke-width="${f2(0.9 * o.s)}" stroke-linejoin="round"/>` + poly(c.glass, colour(L.glass, { k: 1, sp: c.sh.sp * 0.6 })) +
-        `<polygon points="${pts2(c.glint)}" fill="#ECEFF4" opacity="${f2(0.25 + c.sh.sp)}"/>`;
+      s += `<polygon points="${pts2(c.recess)}" fill="${colour(L.recess, c.sh)}" stroke="rgb(${L.rim.join(",")})" stroke-width="${f2(0.7 * o.s)}" stroke-linejoin="round"/>` +
+        poly(c.bezel, colour(L.bezel, c.sh)) + poly(c.glass, colour(L.glass, { k: 1, sp: c.sh.sp * 0.6 })) +
+        `<polygon points="${pts2(c.glint)}" fill="#ECEFF4" opacity="${f2(0.3 + c.sh.sp)}"/>`;
     if (led) s += poly(led, L.led);
+    if (usb) s += poly(usb, dark);
     return s;
   }
 
