@@ -1,5 +1,6 @@
 """Draw the shared score (score.py) as a picture: the two options for the marks over the 8 successes of an area,
-and the figure of every scene as notes on a time x pitch grid. usage: python3 score_figure.py out.png"""
+and the figure of every scene as notes on a time x pitch grid. usage: python3 score_figure.py out.png [--adopted]
+--adopted draws only what the owner chose (option 2 for the marks, the C pitches): sound.md and shots/sound-score.png."""
 import sys
 import matplotlib
 matplotlib.use('Agg')
@@ -60,8 +61,13 @@ def panel(pos, title, notes, noise=(), xmax=0.6, lo='C3', hi='C6', note=''):
         ax.spines[s].set_visible(False)
 
 
-successes((0, 0), '印（案 1: 全部同じ）\nどの成功も同じ音（ド）', [S.MARK_FLAT] * 7, '灰色: 低いファ。赤: エリアが済んだの和音')
-successes((0, 1), '印（案 2: 上がる）\nファから 1 段ずつ上がり、8 回目で上のファ', S.LADDER, '8 回で 1 オクターブ（ファ〜ファ）')
+ADOPTED = '--adopted' in sys.argv[2:]
+if ADOPTED:
+    successes((0, slice(0, 2)), '印（成功 1 回に 1 音）\nファから 1 段ずつ上がり、8 回目でエリアが済んだの和音（上のファ）', S.LADDER,
+              '灰色: 低いファ。赤: エリアが済んだの和音。8 回で 1 オクターブ（ファ〜ファ）')
+else:
+    successes((0, 0), '印（案 1: 全部同じ）\nどの成功も同じ音（ド）', [S.MARK_FLAT] * 7, '灰色: 低いファ。赤: エリアが済んだの和音')
+    successes((0, 1), '印（案 2: 上がる）\nファから 1 段ずつ上がり、8 回目で上のファ', S.LADDER, '8 回で 1 オクターブ（ファ〜ファ）')
 sus, res = S.AREA_SUS
 panel((0, 2), 'エリアが済んだ（8 回目）\nファの和音と、シ♭ → ラの解決',
       [(0.012 * j, t, 0.55, 'main') for j, t in enumerate(S.AREA_TONES)] +
@@ -89,7 +95,8 @@ panel((2, 2), '止まった\n不協和の 3 回、遅くなりながら沈む',
       [(t, m(n) + semis, 0.06 if j < 2 else 0.3, 'accent' if i == 1 else 'main')
        for j, (t, semis, db) in enumerate(S.STOP_HITS) for i, n in enumerate(S.STOP_CLUSTER)] +
       [(S.STOP_HITS[-1][0], 'F2', 0.3, 'floor')], lo='C2', hi='C5', note='ファ・シ・ド（3 全音と半音）。メロディーはない')
-fig.suptitle('B と C に共通の楽譜（第 5 版）。横は時間（目盛りは 8 分音符 = 125 ミリ秒）、縦は音の高さ（C の高さ。B のガラスの音は 1 オクターブ上）',
+fig.suptitle('OpenUT の音の楽譜（C の音色）。横は時間（目盛りは 8 分音符 = 125 ミリ秒）、縦は音の高さ' if ADOPTED else
+             'B と C に共通の楽譜（第 5 版）。横は時間（目盛りは 8 分音符 = 125 ミリ秒）、縦は音の高さ（C の高さ。B のガラスの音は 1 オクターブ上）',
              fontsize=11, x=0.01, ha='left')
 plt.savefig(sys.argv[1], dpi=110, bbox_inches='tight')
 print(sys.argv[1])
