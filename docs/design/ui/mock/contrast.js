@@ -72,6 +72,107 @@ add('ペアリング: 枠の × / 枠', '図形', t.ink2, t.panel2, 3);
 add('表: 電源を切っている印 / 表', '図形', t.ink2, t.panel, 3);
 add('表: 押せない電源のボタン / 表', '図形', t.idle, t.panel, 3);
 add('押せない「すべてオフにする」の文字 / 背景', '文字', t.muted, t.bg, 4.5);
+// Setup (setup.md, chapter 7). fair: the middle grade of the scan result; waitFill: the share of the current area.
+const fair = '#F2A541', waitFill = '#356BA6';
+add('セットアップ: いますること・題 / パネル', '文字', t.ink, t.panel, 4.5);
+add('セットアップ: 次にすること / パネル', '文字', t.ink2, t.panel, 4.5);
+add('セットアップ: ヒントの文字 / ヒントの地', '文字', t.ink, t.panel2, 4.5);
+add('セットアップ: ヒントの印（青）/ ヒントの地', '図形', t.wait, t.panel2, 3);
+add('セットアップ: いまの手順の番号 / 青の丸', '文字', t.onState, t.wait, 4.5);
+add('セットアップ: 済んだ手順の印 / 緑の丸', '図形', t.onState, t.ok, 3);
+add('セットアップ: 止まった手順の番号 / 赤の丸', '文字', t.onState, t.fault, 4.5);
+add('セットアップ: これからの手順の輪 / 背景', '図形', t.idle, t.bg, 3);
+add('セットアップ: これからの手順の名前 / 背景', '文字', t.ink2, t.bg, 4.5);
+// The scan view (setup.md 4.2): the ring on the field. The field runs from the panel colour (centre) to bg (edge); the
+// ring lies on bg. The dots (r 5) are wider than the track (4), so they meet the field around it.
+add('セットアップ: 輪の点（まだ）/ スキャンの地（輪のあたり）', '図形', t.idle, t.bg, 3);
+add('セットアップ: 輪の済んだ部分（緑）/ スキャンの地（輪のあたり）', '図形', t.ok, t.bg, 3);
+add('セットアップ: 輪の数えている部分（青）/ スキャンの地（輪のあたり）', '図形', t.wait, t.bg, 3);
+// The tracker model (setup.md 4.7), on the lightest part of the field (panel). Some face is always within about 22.5 deg
+// of the viewer; the light is 49.5 deg from the viewer, so that face gets at least cos(72 deg) of the light:
+// 0.48 + 0.56 x 0.31 = 0.65 of its colour (grey: flat light, 0.62 + 0.2 x 0.31 = 0.68).
+// The tracker model (setup.md 4.7): its faces are shaded by the pose, so the poses of the scan are tried (swing up to
+// 180 deg in any direction, tilt up to 90 deg either way) and the darkest case is shown: the brightest visible face of
+// the front cover while the front is towards the viewer (a swing up to 90 deg; beyond it the model is seen from the end
+// or the back), and of the whole model (cover, band, plate, back) in any pose.
+const T3 = (() => {
+  const vm = require('vm'), fs = require('fs'), ctx = { window: {}, Math, Array, Set, Object, Number };
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(require('path').join(__dirname, 'tracker3d.js'), 'utf8'), ctx);
+  return ctx.window.OpenUTTracker3D;
+})();
+const worst = (look, parts, most) => {
+  let low = null;
+  for (let x = -180; x <= 180; x += 15) for (let y = -180; y <= 180; y += 15) {
+    if (Math.hypot(x, y) > most) continue;
+    for (let r = -90; r <= 90; r += 30) {
+      const { out } = T3.layout(T3.fromAim({ x, y }, r), 200, 200, 2, look);
+      let best = null;
+      for (const f of out.body.concat(out.plate)) {
+        if (!parts.includes(f.part)) continue;
+        const c = f.col.match(/\d+/g).map(Number);
+        if (!best || L(c) > L(best)) best = c;
+      }
+      if (best && (!low || L(best) < L(low))) low = best;
+    }
+  }
+  return low;
+};
+// A camera: its dark window is outlined by the bevel around it, whose side towards the light is lit; the brightest piece
+// of the bevel against the window, in the pose where it is darkest (of the poses where the camera is drawn).
+const lens = (() => {
+  let low = null;
+  for (let x = -180; x <= 180; x += 15) for (let y = -180; y <= 180; y += 15) {
+    if (Math.hypot(x, y) > 180) continue;
+    for (let r = -90; r <= 90; r += 30) {
+      for (const c of T3.layout(T3.fromAim({ x, y }, r), 200, 200, 2, 'on').lenses) {
+        const win = T3.LOOK.on.window.map((v) => Math.round(v * c.sh.k + 255 * c.sh.sp));
+        const bev = c.bevel.map((b) => b.col.match(/\d+/g).map(Number)).sort((a, b) => L(b) - L(a))[0];
+        if (!low || ratio(bev, win) < ratio(low[0], low[1])) low = [bev, win];
+      }
+    }
+  }
+  return low;
+})();
+add('セットアップ: 模型の前カバーのいちばん明るい面（前面が見る人の側のとき、最も暗い姿勢）/ スキャンの地（中心）', '図形', worst('on', ['shell'], 90), t.panel, 3);
+add('セットアップ: 模型のいちばん明るい面（どの姿勢でも、最も暗い姿勢）/ スキャンの地（中心）', '図形', worst('on', ['shell', 'band', 'plate', 'back'], 180), t.panel, 3);
+add('　（止めているとき。灰色）', '図形', worst('grey', ['shell', 'band', 'plate', 'back'], 180), t.panel, 3);
+add('セットアップ: 模型のカメラの面取りのいちばん明るい所 / カメラの窓（最も暗い姿勢）', '図形', lens[0], lens[1], 3);
+add('セットアップ: 右への矢印 / 向ける場所の地', '図形', t.ink, t.bg, 3);
+add('セットアップ: エリアが済んだときの縁（緑）/ パネル', '図形', t.ok, t.panel, 3);
+// The room as a box (setup.md 4.3): the faces while scanning, then the three grades and the legend of the result.
+const doneFill = '#1E3A35', timeoutFill = '#432A2F', okIn = '#3EA776', fairIn = '#CB8D3D', faultIn = '#D6635B';
+add('セットアップ: 部屋の箱の線（まだ・済んだ・時間切れの面）/ パネル', '図形', t.idle, t.panel, 3);
+add('　（同じ線 / 箱の面と床）', '図形', t.idle, t.bg, 3);
+add('セットアップ: いまのエリアの縁（青）/ 箱の面', '図形', t.wait, t.bg, 3);
+add('　（同じ縁 / パネル）', '図形', t.wait, t.panel, 3);
+add('セットアップ: いまのエリアの進んだ部分 / 箱の面', '図形', waitFill, t.bg, 3);
+add('セットアップ: 済んだエリアの印（緑）/ 済んだ面', '図形', t.ok, doneFill, 3);
+add('セットアップ: 時間切れのエリアの印（赤）/ 時間切れの面', '図形', t.fault, timeoutFill, 3);
+add('セットアップ: 部屋の人とコンピューター / 床', '図形', t.ink2, t.bg, 3);
+add('セットアップ: 結果の面（良好）/ パネル', '図形', t.ok, t.panel, 3);
+add('セットアップ: 結果の面（普通）/ パネル', '図形', fair, t.panel, 3);
+add('セットアップ: 結果の面（悪い）/ パネル', '図形', t.fault, t.panel, 3);
+add('セットアップ: 結果の奥の面（良好）/ パネル', '図形', okIn, t.panel, 3);
+add('セットアップ: 結果の奥の面（普通）/ パネル', '図形', fairIn, t.panel, 3);
+add('セットアップ: 結果の奥の面（悪い）/ パネル', '図形', faultIn, t.panel, 3);
+add('セットアップ: 面の印（普通）/ 普通の面', '図形', t.onState, fair, 3);
+add('　（奥の面）', '図形', t.onState, fairIn, 3);
+add('セットアップ: 面の印（悪い）/ 悪い面', '図形', t.onState, t.fault, 3);
+add('　（奥の面）', '図形', t.onState, faultIn, 3);
+add('セットアップ: 面の印（分からない）/ 分からない面', '図形', t.ink2, t.panel2, 3);
+add('セットアップ: 凡例の語 / パネル', '文字', t.ink, t.panel, 4.5);
+add('セットアップ: 普通の印 / パネル', '図形', fair, t.panel, 3);
+add('セットアップ: 絵の人とコンピューター / パネル', '図形', t.ink2, t.panel, 3);
+add('セットアップ: 絵の視線（青・緑）/ パネル', '図形', t.wait, t.panel, 3);
+add('　（緑。水平のとき）', '図形', t.ok, t.panel, 3);
+add('　（灰色。水平でないとき）', '図形', t.idle, t.panel, 3);
+add('セットアップ: 絵の長さの線 / パネル', '図形', t.idle, t.panel, 3);
+add('セットアップ: 絵の長さの数 / パネル', '文字', t.ink, t.panel, 4.5);
+add('セットアップ: 上から見た部屋の中心の線 / 部屋の地', '図形', t.idle, t.bg, 3);
+add('セットアップ: 上から見た部屋の立つ所（青）/ 部屋の地', '図形', t.wait, t.bg, 3);
+add('セットアップ: 上から見た部屋のコンピューター / 部屋の地', '図形', t.ink2, t.bg, 3);
+add('セットアップ: ライトの印（緑）/ パネル', '図形', t.ok, t.panel, 3);
 // VR notice overlay: rgba(30,34,40,.94) over the worst cases (white and black scenes)
 for (const [scene, bg] of [['白い景色', [255, 255, 255]], ['黒い景色', [0, 0, 0]]]) {
   const panel = over(hex('#1E2228'), 0.94, bg);
