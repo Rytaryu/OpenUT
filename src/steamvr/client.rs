@@ -1,6 +1,6 @@
 //! The thread that owns the SteamVR connection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,10 +9,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use openut_space::Pose;
+use openut_bridge::MAX_DEVICES;
 use openut_space::calib::TimedSample;
 use openut_space::fingerprint::SpaceFingerprint;
+use openut_space::{Pose, Vec3};
 use serde::{Deserialize, Serialize};
+
+use crate::calib_flow::ControllerHand;
 
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
 const EVENT_INTERVAL: Duration = Duration::from_millis(500);
@@ -21,6 +24,11 @@ const EVENT_CAPACITY: usize = 64;
 const SAMPLE_CAPACITY: usize = 64;
 const OVERLAY_CAPACITY: usize = 16;
 const REJECTED_CONTROLLER_CAPACITY: usize = 32;
+const MOTION_SPEED_WINDOW: Duration = Duration::from_millis(100);
+const MOTION_MAX_SAMPLE_GAP: Duration = Duration::from_millis(50);
+const MOTION_STOP_DELAY: Duration = Duration::from_millis(300);
+const MOTION_MIN_SPEED_M_S: f64 = 0.10;
+const MOTION_MIN_ANGULAR_SPEED_RAD_S: f64 = 30.0_f64.to_radians();
 // OpenVR's ETrackingResult::TrackingResult_Running_OK.
 pub(super) const TRACKING_RUNNING_OK: i64 = 200;
 
@@ -30,7 +38,13 @@ pub trait Backend {
     fn connect(&mut self) -> Result<(), String>;
     fn disconnect(&mut self);
     fn poll_event(&mut self) -> Option<SteamVrEvent>;
+    fn calibration_visible(&mut self) -> bool {
+        false
+    }
     fn raw_poses(&mut self) -> Vec<TrackedPose>;
+    fn controller_hand(&mut self, _device: u32) -> Option<ControllerHand> {
+        None
+    }
     fn fingerprint(&mut self) -> Option<SpaceFingerprint>;
     fn overlay(&mut self, command: OverlayCommand) -> OverlayResult;
 }
@@ -45,6 +59,23 @@ pub struct TrackedPose {
     pub tracking_result: i64,
     pub matrix: [[f32; 4]; 3],
     pub pose: Option<Pose>,
+}
+
+impl TrackedPose {
+    fn tracking_is_valid(&self) -> bool {
+        self.valid && self.tracking_result == TRACKING_RUNNING_OK
+    }
+
+    fn controller_pose(&self) -> Option<Pose> {
+        if self.class == Some(TrackedDeviceClass::Controller)
+            && self.connected
+            && self.tracking_is_valid()
+        {
+            self.pose
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -221,6 +252,8 @@ pub struct ClientState {
 pub struct ControllerSample {
     pub device: u32,
     pub sample: TimedSample,
+    pub hand: Option<ControllerHand>,
+    pub moving: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -233,6 +266,112 @@ pub struct SampleBatch {
 impl SampleBatch {
     pub fn pose_count(&self) -> u64 {
         u64::from(self.hmd.is_some()) + self.controllers.len() as u64
+    }
+}
+
+#[derive(Default)]
+struct MotionDetector {
+    samples: VecDeque<TimedSample>,
+    moving: bool,
+    quiet_since: Option<Duration>,
+}
+
+impl MotionDetector {
+    fn observe(&mut self, mut sample: TimedSample) -> bool {
+        let previous = self.samples.back().copied();
+        if previous.is_some_and(|previous| sample.at <= previous.at) {
+            return self.moving;
+        }
+        let Some(rotation) = sample.pose.rotation.normalized() else {
+            *self = Self::default();
+            return false;
+        };
+        if !sample.pose.position.norm().is_finite() {
+            *self = Self::default();
+            return false;
+        }
+        sample.pose.rotation = rotation;
+        let mut angular_speed = None;
+        if let Some(previous) = previous {
+            let interval = sample.at - previous.at;
+            if interval > MOTION_MAX_SAMPLE_GAP {
+                *self = Self::default();
+            } else {
+                let turn = rotation * previous.pose.rotation.conjugate();
+                let sine = Vec3::new(turn.x, turn.y, turn.z).norm();
+                angular_speed = Some(2.0 * sine.atan2(turn.w.abs()) / interval.as_secs_f64());
+            }
+        }
+        self.samples.push_back(sample);
+        // The latest complete 100 ms window is centered 50 ms behind this pose.
+        let speed = sample
+            .at
+            .checked_sub(MOTION_SPEED_WINDOW)
+            .and_then(|start| self.position_at(start))
+            .map(|position| {
+                (sample.pose.position - position).norm() / MOTION_SPEED_WINDOW.as_secs_f64()
+            });
+        if speed.is_some_and(|speed| speed >= MOTION_MIN_SPEED_M_S)
+            || angular_speed.is_some_and(|speed| speed >= MOTION_MIN_ANGULAR_SPEED_RAD_S)
+        {
+            self.moving = true;
+            self.quiet_since = None;
+        } else if self.moving && speed.is_some() && angular_speed.is_some() {
+            let quiet_since = *self.quiet_since.get_or_insert(sample.at);
+            if sample.at.saturating_sub(quiet_since) >= MOTION_STOP_DELAY {
+                self.moving = false;
+            }
+        }
+        self.moving
+    }
+
+    fn position_at(&mut self, at: Duration) -> Option<Vec3> {
+        while self.samples.get(1).is_some_and(|sample| sample.at <= at) {
+            self.samples.pop_front();
+        }
+        let before = self.samples.front()?;
+        let since_before = at.checked_sub(before.at)?;
+        if since_before.is_zero() {
+            return Some(before.pose.position);
+        }
+        let after = self.samples.get(1)?;
+        let interval = after.at - before.at;
+        let weight = since_before.as_secs_f64() / interval.as_secs_f64();
+        Some(before.pose.position + (after.pose.position - before.pose.position) * weight)
+    }
+
+    fn moving_at(&self, now: Duration) -> bool {
+        self.moving
+            && self
+                .samples
+                .back()
+                .and_then(|sample| now.checked_sub(sample.at))
+                .is_some_and(|age| age <= MOTION_MAX_SAMPLE_GAP)
+    }
+}
+
+#[derive(Default)]
+struct CalibrationMotion {
+    visible: bool,
+    controllers: BTreeMap<u32, MotionDetector>,
+    trackers: [MotionDetector; MAX_DEVICES],
+}
+
+impl CalibrationMotion {
+    fn observe_controllers(&mut self, poses: &[TrackedPose], at: Duration) {
+        self.controllers.retain(|device, _| {
+            poses
+                .iter()
+                .any(|input| input.device == *device && input.controller_pose().is_some())
+        });
+        for input in poses {
+            if let Some(pose) = input.controller_pose() {
+                self.controllers
+                    .entry(input.device)
+                    .or_default()
+                    .observe(TimedSample { at, pose });
+            }
+        }
     }
 }
 
@@ -267,7 +406,7 @@ impl Calibration {
             self.diagnostics.unsupported_class += 1;
             return None;
         }
-        if !input.valid || input.tracking_result != TRACKING_RUNNING_OK {
+        if !input.tracking_is_valid() {
             *self
                 .diagnostics
                 .invalid_tracking
@@ -316,6 +455,7 @@ impl Calibration {
 struct Control {
     stopping: AtomicBool,
     calibration: Mutex<Calibration>,
+    motion: Mutex<CalibrationMotion>,
     state: Mutex<ClientState>,
 }
 
@@ -337,6 +477,32 @@ impl Control {
     fn calibration_trial(&self) -> Option<u64> {
         let calibration = self.calibration.lock().expect("SteamVR calibration lock");
         calibration.enabled.then_some(calibration.trial)
+    }
+
+    fn calibration_visible(&self) -> bool {
+        self.motion
+            .lock()
+            .expect("SteamVR calibration motion lock")
+            .visible
+    }
+
+    fn controller_moving(&self, device: u32, now: Duration) -> bool {
+        self.motion
+            .lock()
+            .expect("SteamVR calibration motion lock")
+            .controllers
+            .get(&device)
+            .is_some_and(|controller| controller.moving_at(now))
+    }
+
+    fn set_calibration_visible(&self, visible: bool) {
+        let mut motion = self.motion.lock().expect("SteamVR calibration motion lock");
+        if motion.visible != visible {
+            *motion = CalibrationMotion {
+                visible,
+                ..CalibrationMotion::default()
+            };
+        }
     }
 }
 
@@ -413,7 +579,7 @@ impl Client {
         })
     }
 
-    /// Enables sampling for a new trial when calibration is currently disabled.
+    /// Enables sample delivery for a new trial when calibration is disabled.
     pub fn set_calibration(&self, enabled: bool) {
         if enabled {
             self.control.set_calibration(true);
@@ -423,7 +589,7 @@ impl Client {
         }
     }
 
-    /// Stops sampling and returns the diagnostics for this attempt.
+    /// Stops sample delivery and returns the diagnostics for this attempt.
     pub fn end_calibration(&self) -> PoseDiagnostics {
         self.finish_calibration(None)
     }
@@ -498,6 +664,42 @@ impl Client {
         self.control.state()
     }
 
+    /// Most recently observed visibility of the OpenUT dashboard.
+    pub fn calibration_visible(&self) -> bool {
+        self.control.calibration_visible()
+    }
+
+    /// Whether a controller has recent motion while the dashboard is visible.
+    pub fn controller_moving(&self, device: u32, now: Duration) -> bool {
+        self.control.controller_moving(device, now)
+    }
+
+    /// Observes a routed tracker's raw pose and reports whether the dashboard is visible.
+    pub fn observe_tracker_motion(&self, device: u32, sample: TimedSample) -> bool {
+        let mut motion = self
+            .control
+            .motion
+            .lock()
+            .expect("SteamVR calibration motion lock");
+        if motion.visible
+            && let Some(tracker) = motion.trackers.get_mut(device as usize)
+        {
+            tracker.observe(sample);
+        }
+        motion.visible
+    }
+
+    /// Whether a routed tracker has recent motion, in its original space.
+    pub fn tracker_moving(&self, device: u32, now: Duration) -> bool {
+        self.control
+            .motion
+            .lock()
+            .expect("SteamVR calibration motion lock")
+            .trackers
+            .get(device as usize)
+            .is_some_and(|tracker| tracker.moving_at(now))
+    }
+
     /// Delivers samples from the current trial and connection. An iterator from
     /// an earlier trial stops without consuming the new trial's samples.
     /// Restart calibration collection when the connection epoch changes.
@@ -546,7 +748,7 @@ struct Worker<B: Backend> {
     connected: bool,
     next_connect: Instant,
     next_event: Instant,
-    next_sample: Option<(u64, Instant)>,
+    next_sample: Option<(Option<u64>, Instant)>,
 }
 
 impl<B: Backend> Worker<B> {
@@ -603,6 +805,7 @@ impl<B: Backend> Worker<B> {
         }
 
         let now = clock();
+        let mut visible = None;
         if now >= self.next_event {
             self.next_event = now + EVENT_INTERVAL;
             for _ in 0..EVENT_CAPACITY {
@@ -642,20 +845,35 @@ impl<B: Backend> Worker<B> {
             {
                 Self::publish_fingerprint(Some(fingerprint), control, outbox);
             }
+            visible = Some(self.update_calibration_visibility(control));
         }
         let now = clock();
-        let Some(trial) = control.calibration_trial() else {
+        let trial = control.calibration_trial();
+        if trial.is_none() && !visible.unwrap_or_else(|| control.calibration_visible()) {
             self.next_sample = None;
             return;
-        };
+        }
         if self
             .sample_deadline(trial)
             .is_none_or(|deadline| now >= deadline)
             && !control.stopping.load(Ordering::Acquire)
         {
-            self.next_sample = Some((trial, now + SAMPLE_INTERVAL));
+            let visible = visible.unwrap_or_else(|| self.update_calibration_visibility(control));
+            self.next_sample =
+                (visible || trial.is_some()).then_some((trial, now + SAMPLE_INTERVAL));
+            if !visible {
+                return;
+            }
             let poses = self.backend.raw_poses();
             let at = clock().saturating_duration_since(self.origin);
+            control
+                .motion
+                .lock()
+                .expect("SteamVR calibration motion lock")
+                .observe_controllers(&poses, at);
+            let Some(trial) = trial else {
+                return;
+            };
             let mut batch = SampleBatch {
                 connection_epoch: control.state().connection_epoch,
                 ..SampleBatch::default()
@@ -681,6 +899,8 @@ impl<B: Backend> Worker<B> {
                         batch.controllers.push(ControllerSample {
                             device: input.device,
                             sample,
+                            hand: self.backend.controller_hand(input.device),
+                            moving: control.controller_moving(input.device, at),
                         })
                     }
                     _ => {}
@@ -698,18 +918,25 @@ impl<B: Backend> Worker<B> {
         }
     }
 
-    fn sample_deadline(&self, trial: u64) -> Option<Instant> {
+    fn sample_deadline(&self, trial: Option<u64>) -> Option<Instant> {
         self.next_sample
             .and_then(|(scheduled_trial, deadline)| (scheduled_trial == trial).then_some(deadline))
     }
 
+    fn update_calibration_visibility(&mut self, control: &Control) -> bool {
+        let visible = self.backend.calibration_visible();
+        control.set_calibration_visible(visible);
+        visible
+    }
+
     fn wait(&self, now: Instant, trial: Option<u64>) -> Duration {
-        let deadline = match (self.connected, trial) {
-            (false, _) => self.next_connect,
-            (true, None) => self.next_event,
-            (true, Some(trial)) => self
-                .next_event
-                .min(self.sample_deadline(trial).unwrap_or(now)),
+        let deadline = if !self.connected {
+            self.next_connect
+        } else if trial.is_some() || self.next_sample.is_some() {
+            self.next_event
+                .min(self.sample_deadline(trial).unwrap_or(now))
+        } else {
+            self.next_event
         };
         deadline.saturating_duration_since(now)
     }
@@ -744,6 +971,7 @@ impl<B: Backend> Worker<B> {
     fn disconnect(&mut self, control: &Control) {
         if std::mem::take(&mut self.connected) {
             self.next_sample = None;
+            control.set_calibration_visible(false);
             {
                 let mut state = control.state.lock().expect("SteamVR state lock");
                 state.connected = false;

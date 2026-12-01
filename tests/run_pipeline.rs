@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use openut::calib_attempt::{self, AttemptEvent};
-use openut::calib_flow::CalibrationFlow;
+use openut::calib_flow::{CalibrationFlow, CalibrationFlowConfig};
 use openut::paths::{AppPaths, TrackerNamesFile, TrackerNamesLoadNotice};
 use openut::run::pipeline::Pipeline;
 use openut::tracker_names::TrackerNames;
@@ -21,7 +21,6 @@ use openut_dongle::record::{
 };
 use openut_dongle::replay::Replay;
 use openut_dongle::tracker::Link;
-use openut_space::calib::CalibrationConfig;
 use openut_space::fingerprint::SpaceFingerprint;
 use openut_space::{AxisMap, BodyRotation, Calibration, Quat, Vec3};
 
@@ -661,7 +660,7 @@ fn the_source_identifier_stays_out_of_public_pipeline_outputs_and_exports() {
     }
 
     let mut calibration =
-        CalibrationFlow::new(CalibrationConfig::default(), AxisMap::IDENTITY, None);
+        CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
     calibration.set_fingerprint(SpaceFingerprint::new(
         1,
         openut_space::Pose {

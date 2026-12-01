@@ -2,12 +2,14 @@
 
 use std::io::{self, Write};
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use openut_space::calib::{CalibrationConfig, TimedSample};
+use openut_space::calib::{FigureEightConfig, TimedSample};
 
-use crate::calib_flow::{CalibrationFlow, CalibrationStatus};
+use crate::calib_flow::{
+    CalibrationFlow, CalibrationFlowConfig, CalibrationRecord, CalibrationStatus,
+};
 use crate::config::RunConfig;
 use crate::steamvr::{
     self,
@@ -36,6 +38,7 @@ pub(super) struct CalibrationRuntime {
     board: Option<Dashboard>,
     connection_epoch: Option<u64>,
     sampling: Option<SamplingDiagnostics>,
+    pending_save: Option<CalibrationRecord>,
     next_poll: Duration,
     last_notice: Option<&'static str>,
 }
@@ -81,9 +84,12 @@ impl CalibrationRuntime {
             }
         });
         let flow = CalibrationFlow::new(
-            CalibrationConfig {
-                fix_scale: config.calibration_fix_scale,
-                ..CalibrationConfig::default()
+            CalibrationFlowConfig {
+                fit: FigureEightConfig {
+                    fix_scale: config.calibration_fix_scale,
+                    ..FigureEightConfig::default()
+                },
+                ..CalibrationFlowConfig::default()
             },
             config.axis_map,
             saved,
@@ -97,6 +103,7 @@ impl CalibrationRuntime {
             board,
             connection_epoch: None,
             sampling: None,
+            pending_save: None,
             next_poll: Duration::ZERO,
             last_notice: None,
         }
@@ -108,7 +115,11 @@ impl CalibrationRuntime {
     }
 
     pub(super) fn add_tracker(&mut self, tracker: u32, sample: TimedSample) {
-        self.flow.add_tracker(tracker, sample);
+        if let Some(client) = &self.client
+            && client.observe_tracker_motion(tracker, sample)
+        {
+            self.flow.add_tracker(tracker, sample);
+        }
     }
 
     pub(super) fn poll(
@@ -155,10 +166,11 @@ impl CalibrationRuntime {
                         continue;
                     }
                     for controller in batch.controllers {
-                        if !self
-                            .flow
-                            .add_controller(controller.device, controller.sample)
-                        {
+                        if !self.flow.add_controller_with_hand(
+                            controller.device,
+                            controller.sample,
+                            controller.hand,
+                        ) {
                             sampling.time_dropped += 1;
                         }
                     }
@@ -173,34 +185,20 @@ impl CalibrationRuntime {
             } else {
                 self.flow.set_fingerprint_at(latest.fingerprint, now);
             }
-            let candidate = self.flow.tick(now, unix_now_ms() / 1_000);
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
-            if let Some(record) = candidate {
-                let stored = self
-                    .path
-                    .as_deref()
-                    .map(|path| calib_file::write(path, &record));
-                self.flow.finish_save(matches!(&stored, Some(Ok(()))));
-                match stored {
-                    Some(Ok(())) => {
+            if let Some(record) = self.pending_save.take()
+                && matches!(self.flow.view().status, CalibrationStatus::Saving)
+            {
+                match save_record(self.path.as_deref(), &mut self.flow, record, log) {
+                    Ok(()) => {
                         let (axis_map, calibration) = self.flow.active();
                         pipeline.set_calibration(axis_map, calibration);
-                        log.write(format_args!("キャリブレーションを保存しました。位置の残差 {:.1} mm、サンプル {} 件。",
-                            record.position_rms_m * 1_000.0, record.sample_count));
                     }
-                    Some(Err(error)) => {
-                        writeln!(out, "キャリブレーションの結果を保存できませんでした。")?;
-                        log.write(format_args!(
-                            "キャリブレーションを保存できません（{}）。",
-                            error.kind()
-                        ));
-                    }
-                    None => {
-                        writeln!(out, "キャリブレーションの保存先が見つかりません。")?;
-                        log.write(format_args!("APPDATA を取得できません。"));
-                    }
+                    Err(notice) => writeln!(out, "{notice}")?,
                 }
             }
+            // Publish Saving before storage on the next poll.
+            self.pending_save = self.flow.tick(now, unix_now_ms() / 1_000);
+            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
             if let Some(board) = &mut self.board
                 && let Err(error) = board.update(client, latest, &self.flow.view())
             {
@@ -234,6 +232,19 @@ impl CalibrationRuntime {
         let now = self.origin.elapsed();
         self.flow.cancel_at(now);
         if let Some(client) = &self.client {
+            if let Some(record) = self.pending_save.take() {
+                let state = client.state();
+                let fingerprint =
+                    if state.connected && Some(state.connection_epoch) == self.connection_epoch {
+                        state.fingerprint
+                    } else {
+                        None
+                    };
+                self.flow.set_fingerprint_at(fingerprint, now);
+                if matches!(self.flow.view().status, CalibrationStatus::Saving) {
+                    let _ = save_record(self.path.as_deref(), &mut self.flow, record, log);
+                }
+            }
             sync_sampling(client, &mut self.sampling, &mut self.flow, now);
         }
         self.record_attempts(log);
@@ -242,7 +253,7 @@ impl CalibrationRuntime {
     fn record_attempts(&mut self, log: &mut AppLog) {
         for attempt in self.flow.take_attempts() {
             let mut report = Vec::new();
-            if calib_attempt_report::write_report(&mut report, &attempt).is_ok() {
+            if calib_attempt_report::write_summary(&mut report, &attempt).is_ok() {
                 for line in String::from_utf8_lossy(&report).lines() {
                     log.write(format_args!("{line}"));
                 }
@@ -260,6 +271,37 @@ impl CalibrationRuntime {
                     "キャリブレーションの試行の保存先が見つかりません。"
                 )),
             }
+        }
+    }
+}
+
+fn save_record(
+    path: Option<&Path>,
+    flow: &mut CalibrationFlow,
+    record: CalibrationRecord,
+    log: &mut AppLog,
+) -> Result<(), &'static str> {
+    let stored = path.map(|path| calib_file::write(path, &record));
+    flow.finish_save(matches!(&stored, Some(Ok(()))));
+    match stored {
+        Some(Ok(())) => {
+            log.write(format_args!(
+                "キャリブレーションを保存しました。位置の残差 {:.1} mm、サンプル {} 件。",
+                record.position_rms_m * 1_000.0,
+                record.sample_count
+            ));
+            Ok(())
+        }
+        Some(Err(error)) => {
+            log.write(format_args!(
+                "キャリブレーションを保存できません（{}）。",
+                error.kind()
+            ));
+            Err("キャリブレーションの結果を保存できませんでした。")
+        }
+        None => {
+            log.write(format_args!("APPDATA を取得できません。"));
+            Err("キャリブレーションの保存先が見つかりません。")
         }
     }
 }
