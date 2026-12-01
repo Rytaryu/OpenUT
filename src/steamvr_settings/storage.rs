@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, ser::PrettyFormatter};
 
 use crate::driver_reg::{external_drivers, registry_path};
-use crate::paths::replace_file;
+use crate::paths::{StagedFile, replace_file, stage_file};
 
 use super::{
     Original, RestoreRecord, SETTINGS_FILE, driver_state, is_hub_driver, is_openut_driver,
@@ -52,6 +52,8 @@ pub enum HubDriverError {
     Lock(io::ErrorKind),
     Backup(io::ErrorKind),
     RestoreRecord(io::ErrorKind),
+    RecordDestination,
+    UnboundRecord,
     Write(io::ErrorKind),
     Changed,
     Verify,
@@ -83,6 +85,12 @@ impl fmt::Display for HubDriverError {
             Self::RestoreRecord(kind) => {
                 write!(f, "設定を戻すための記録を保存できませんでした（{kind}）。")
             }
+            Self::RecordDestination => f.write_str(
+                "現在の SteamVR の設定は復元用の記録と一致しません。復元用の記録を残しました。",
+            ),
+            Self::UnboundRecord => f.write_str(
+                "以前の復元用の記録から SteamVR の設定を特定できません。復元用の記録を残しました。",
+            ),
             Self::Write(kind) => write!(f, "SteamVR の設定を保存できませんでした（{kind}）。"),
             Self::Changed => {
                 f.write_str("SteamVR の設定が変更されました。もう一度実行してください。")
@@ -151,7 +159,7 @@ impl HubDriver {
         processes: impl FnMut() -> io::Result<bool>,
         log: impl FnOnce(&str),
     ) -> Result<&'static str, HubDriverError> {
-        self.toggle_using(action, processes, replace_file, log)
+        self.toggle_using(action, processes, replace_file, stage_file, log)
     }
 
     fn toggle_using(
@@ -159,10 +167,11 @@ impl HubDriver {
         action: HubToggle,
         mut processes: impl FnMut() -> io::Result<bool>,
         mut replace: impl FnMut(&Path, &[u8]) -> io::Result<()>,
+        stage: impl FnOnce(&Path, &[u8]) -> io::Result<StagedFile>,
         log: impl FnOnce(&str),
     ) -> Result<&'static str, HubDriverError> {
         let mut audit = Audit::default();
-        let result = self.change(action, &mut processes, &mut replace, &mut audit);
+        let result = self.change(action, &mut processes, &mut replace, stage, &mut audit);
         let outcome = match &result {
             Ok(message) => (*message).to_owned(),
             Err(error) => error
@@ -187,15 +196,20 @@ impl HubDriver {
         action: HubToggle,
         processes: &mut impl FnMut() -> io::Result<bool>,
         replace: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
+        stage: impl FnOnce(&Path, &[u8]) -> io::Result<StagedFile>,
         audit: &mut Audit,
     ) -> Result<&'static str, HubDriverError> {
         ensure_stopped(processes)?;
-        let registry = self.registry()?;
-        let path = settings_path(&registry).ok_or(HubDriverError::MissingSettings)?;
+        let path = self.selected_settings()?;
         let _lock = self
             .lock()
             .map_err(|error| HubDriverError::Lock(error.kind()))?;
         ensure_stopped(processes)?;
+        if self.selected_settings()? != path {
+            return Err(HubDriverError::Changed);
+        }
+        let record = self.record();
+        let recorded_before = record.original_for(&path)?;
         let SettingsSnapshot {
             bytes,
             values: mut settings,
@@ -203,56 +217,72 @@ impl HubDriver {
         } = read_settings(&path)?;
         audit.before = Some(state);
         audit.after = Some(state);
-        let record = self.record();
         let record_path = self.data.join(RECORD_FILE);
         let original = settings.clone();
 
         match action {
-            HubToggle::Off => {
-                if let Record::Valid(_) = record {
-                    audit.record = "既存の記録を使用";
-                } else {
-                    let encoded = encode(&RestoreRecord::new(state))?;
-                    audit.record = if record == Record::Unreadable {
-                        "読めない記録の書き直しに失敗"
-                    } else {
-                        "保存に失敗"
-                    };
-                    replace(&record_path, &encoded)
-                        .map_err(|error| HubDriverError::RestoreRecord(error.kind()))?;
-                    audit.record = if record == Record::Unreadable {
-                        "読めない記録を書き直しました"
-                    } else {
-                        "保存しました"
-                    };
-                }
-                set_enable(&mut settings, false);
-            }
-            HubToggle::On => restore_enable(&mut settings, state, record.original()),
+            HubToggle::Off => set_enable(&mut settings, false),
+            HubToggle::On => restore_enable(&mut settings, state, recorded_before),
         }
 
-        let changed = settings != original;
-        if changed {
+        let staged = if settings != original {
+            let encoded = encode(&settings)?;
+            let staged =
+                stage(&path, &encoded).map_err(|error| HubDriverError::Write(error.kind()))?;
             if action == HubToggle::Off {
                 self.archive(&bytes, replace)
                     .map_err(|error| HubDriverError::Backup(error.kind()))?;
             }
-            let encoded = encode(&settings)?;
-            ensure_stopped(processes)?;
-            let fresh = fs::read(&path).map_err(read_error)?;
-            if fresh != bytes
-                || self
-                    .registry()
-                    .ok()
-                    .as_ref()
-                    .and_then(settings_path)
-                    .as_deref()
-                    != Some(path.as_path())
-            {
-                return Err(HubDriverError::Changed);
+            Some(staged)
+        } else {
+            None
+        };
+
+        let new_record = if action == HubToggle::Off && recorded_before.is_none() {
+            let encoded = encode(&RestoreRecord::new(state, &path))?;
+            let unreadable = record == Record::Unreadable;
+            audit.record = if unreadable {
+                "読めない記録の書き直しに失敗"
+            } else {
+                "保存に失敗"
+            };
+            replace(&record_path, &encoded)
+                .map_err(|error| HubDriverError::RestoreRecord(error.kind()))?;
+            audit.record = if unreadable {
+                "読めない記録を書き直しました"
+            } else {
+                "保存しました"
+            };
+            Some(encoded)
+        } else {
+            if action == HubToggle::Off {
+                audit.record = "既存の記録を使用";
             }
-            replace(&path, &encoded).map_err(|error| HubDriverError::Write(error.kind()))?;
+            None
+        };
+
+        let ready = (|| {
+            ensure_stopped(processes)?;
+            if self.selected_settings()? == path && fs::read(&path).map_err(read_error)? == bytes {
+                Ok(())
+            } else {
+                Err(HubDriverError::Changed)
+            }
+        })();
+        if let Err(error) = ready {
+            if let Some(record) = new_record {
+                audit.record = cancel_record(&record_path, &record);
+            }
+            return Err(error);
+        }
+
+        let changed = staged.is_some();
+        if let Some(staged) = staged {
+            // After rename starts, retain the recovery record even on an ambiguous error.
             audit.after = None;
+            staged
+                .replace()
+                .map_err(|error| HubDriverError::Write(error.kind()))?;
             let verified = read_settings(&path).map_err(|_| HubDriverError::Verify)?;
             audit.after = Some(verified.state);
             if verified.values != settings {
@@ -274,6 +304,11 @@ impl HubDriver {
             (HubToggle::On, true) => "VIVE Hub の SteamVR ドライバーを有効に戻しました。",
             (HubToggle::On, false) => "すでに有効です。",
         })
+    }
+
+    fn selected_settings(&self) -> Result<PathBuf, HubDriverError> {
+        let path = settings_path(&self.registry()?).ok_or(HubDriverError::MissingSettings)?;
+        fs::canonicalize(path).map_err(read_error)
     }
 
     fn registry(&self) -> Result<Value, HubDriverError> {
@@ -338,18 +373,22 @@ impl HubDriver {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum Record {
     Missing,
     Unreadable,
-    Valid(Original),
+    Valid(RestoreRecord),
 }
 
 impl Record {
-    fn original(self) -> Option<Original> {
+    fn original_for(&self, destination: &Path) -> Result<Option<Original>, HubDriverError> {
         match self {
-            Self::Valid(original) => Some(original),
-            Self::Missing | Self::Unreadable => None,
+            Self::Valid(record) => match record.destination.as_deref() {
+                Some(path) if path == destination => Ok(Some(record.before)),
+                Some(_) => Err(HubDriverError::RecordDestination),
+                None => Err(HubDriverError::UnboundRecord),
+            },
+            Self::Missing | Self::Unreadable => Ok(None),
         }
     }
 
@@ -359,6 +398,16 @@ impl Record {
             Self::Unreadable => "読めません",
             Self::Valid(_) => "あり",
         }
+    }
+}
+
+fn cancel_record(path: &Path, expected: &[u8]) -> &'static str {
+    match fs::read(path) {
+        Ok(bytes) if bytes == expected && fs::remove_file(path).is_ok() => {
+            "今回の記録を取り消しました"
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => "今回の記録は残っていません",
+        _ => "今回の記録を取り消せませんでした",
     }
 }
 

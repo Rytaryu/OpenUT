@@ -13,7 +13,7 @@ const SETTINGS_FILE: &str = "steamvr.vrsettings";
 const HUB_DRIVER: &str = "vive_ultimate_tracker";
 const HUB_SECTION: &str = "driver_vive_ultimate_tracker";
 const ENABLE: &str = "enable";
-const RECORD_SCHEMA: u8 = 1;
+const RECORD_SCHEMA: u8 = 2;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,23 +34,29 @@ impl Original {
     }
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Eq, PartialEq, Serialize)]
 struct RestoreRecord {
     schema: u8,
     before: Original,
+    destination: Option<PathBuf>,
 }
 
 impl RestoreRecord {
-    fn new(before: Original) -> Self {
+    fn new(before: Original, destination: &Path) -> Self {
         Self {
             schema: RECORD_SCHEMA,
             before,
+            destination: Some(destination.to_owned()),
         }
     }
 
-    fn read(bytes: &[u8]) -> Option<Original> {
+    fn read(bytes: &[u8]) -> Option<Self> {
         let record: Self = serde_json::from_slice(bytes).ok()?;
-        (record.schema == RECORD_SCHEMA).then_some(record.before)
+        match (record.schema, record.destination.as_deref()) {
+            (1, None) => Some(record),
+            (RECORD_SCHEMA, Some(destination)) if destination.is_absolute() => Some(record),
+            _ => None,
+        }
     }
 }
 

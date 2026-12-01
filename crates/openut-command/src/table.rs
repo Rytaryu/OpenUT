@@ -112,6 +112,7 @@ catalog! {
 
     Tc01 => ("TC-01", StateChanging, Analysis),
     Tc02 => ("TC-02", StateChanging, PartialDeviceAnalysis),
+    Tc02m => ("TC-02m", UserActionOnly, DeviceAnalysis),
     Tc02x => ("TC-02x", ProhibitedEraseOrWrite, Unverified),
     Tc03 => ("TC-03", StateChanging, Analysis),
     Tc04 => ("TC-04", StateChanging, Analysis),
@@ -129,8 +130,8 @@ catalog! {
     Tc30 => ("TC-30", StateChanging, Unverified),
     Tc31 => ("TC-31", ProhibitedEraseOrWrite, Analysis),
     Tc32 => ("TC-32", ProhibitedEraseOrWrite, Analysis),
-    Tc33 => ("TC-33", ProhibitedEraseOrWrite, DeviceAnalysis),
-    Tc34 => ("TC-34", ProhibitedEraseOrWrite, DeviceAnalysis),
+    Tc33 => ("TC-33", UserActionOnly, DeviceAnalysis),
+    Tc34 => ("TC-34", UserActionOnly, DeviceAnalysis),
     Tc35 => ("TC-35", StateChanging, Analysis),
     Tc36 => ("TC-36", Unknown, Unverified),
     Tc40 => ("TC-40", StateChanging, DeviceAnalysis),

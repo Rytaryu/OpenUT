@@ -1,8 +1,8 @@
 #![cfg(feature = "unverified-commands")]
 
 use openut_command::{
-    AssemblyError, CameraRate, CommandId, FwStage, Report, TrackerAddress, TrackerCommand,
-    TrackingRole, WifiSecret, tracker_builder,
+    AssemblyError, CameraRate, CommandId, FwStage, Report, SetupCommand, TrackerAddress,
+    TrackerCommand, TrackingRole, WifiSecret, tracker_builder,
 };
 
 const ADDRESS: [u8; 5] = [0x77, 0xa1, 0xb2, 0xc3, 0xd4];
@@ -55,6 +55,49 @@ fn tracker_commands_match_all_64_bytes_for_the_k4_variants() {
         assert_eq!(reports.len(), 1);
         assert_frame(&reports[0], text.as_bytes());
     }
+}
+
+#[test]
+fn setup_commands_match_all_64_bytes_of_the_documented_reports() {
+    for (action, id, text) in [
+        (SetupCommand::IdentifyTracker, CommandId::Tc50, "AHT1,1,1,1"),
+        (
+            SetupCommand::EnterMapCreationMode,
+            CommandId::Tc02m,
+            "ATM20",
+        ),
+        (SetupCommand::SetScanCenter, CommandId::Tc34, "pMS_SC"),
+        (SetupCommand::StartLowScan, CommandId::Tc34, "pMS_ILA"),
+        (SetupCommand::StartHighScan, CommandId::Tc34, "pMS_IHA"),
+        (SetupCommand::EndScan, CommandId::Tc34, "pMS_ES"),
+        (SetupCommand::SaveMap, CommandId::Tc33, "ALE"),
+    ] {
+        assert_eq!(action.id(), id);
+        let report = tracker_builder(id)
+            .expect("trial setup builder")
+            .build_setup(TARGET, action)
+            .expect("build setup report");
+        assert_frame(&report, text.as_bytes());
+    }
+}
+
+#[test]
+fn tracking_and_map_creation_modes_have_distinct_builders() {
+    let tracking = tracker_builder(CommandId::Tc02).expect("trial tracking builder");
+    let setup = tracker_builder(CommandId::Tc02m).expect("trial map creation builder");
+    assert_eq!(
+        tracking
+            .build_setup(TARGET, SetupCommand::EnterMapCreationMode)
+            .unwrap_err(),
+        AssemblyError::CommandMismatch,
+    );
+    assert_eq!(
+        setup
+            .build(TARGET, TrackerCommand::TrackingMode(TrackingRole::Host))
+            .unwrap_err(),
+        AssemblyError::CommandMismatch,
+    );
+    assert!(tracker_builder(CommandId::Tc31).is_none());
 }
 
 #[test]

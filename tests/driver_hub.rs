@@ -123,7 +123,7 @@ fn only_the_first_registry_config_is_used() {
     let record = fs::read_to_string(fixture.data("hub-driver.json")).unwrap();
     assert_eq!(
         serde_json::from_str::<Value>(&record).unwrap(),
-        json!({"schema": 1, "before": "no_section"})
+        json!({"schema": 2, "before": "no_section", "destination": fixture.settings.canonicalize().unwrap()})
     );
     assert!(
         fs::read_to_string(&fixture.settings)
@@ -253,6 +253,86 @@ fn restore_preserves_keys_added_after_disable() {
         fixture.settings(),
         json!({"unrelated": {"enabled": true}, (SECTION): {"added": [0, null]}})
     );
+}
+
+#[test]
+fn a_record_for_another_config_is_never_applied_or_cleared() {
+    let fixture = Fixture::new(&json!({"first_config": true}));
+    fixture.toggle(HubToggle::Off).0.unwrap();
+    let record = fixture.data("hub-driver.json");
+    let saved = fs::read(&record).unwrap();
+    let first = fs::read(&fixture.settings).unwrap();
+    let previous_registry = fs::read(&fixture.registry).unwrap();
+    let mut registry: Value = serde_json::from_slice(&previous_registry).unwrap();
+    registry["config"].as_array_mut().unwrap().swap(0, 1);
+    fs::write(&fixture.registry, registry.to_string()).unwrap();
+
+    for second in [json!({(SECTION): {"enable": false}}), json!({})] {
+        fs::write(&fixture.other_settings, second.to_string()).unwrap();
+        let second = fs::read(&fixture.other_settings).unwrap();
+        for action in [HubToggle::On, HubToggle::Off] {
+            let (result, audit) = fixture.toggle(action);
+            assert_eq!(result, Err(HubDriverError::RecordDestination));
+            let key = fixture.root.file_name().unwrap().to_str().unwrap();
+            assert!(!result.unwrap_err().to_string().contains(key));
+            assert!(!audit.contains(key));
+            assert_eq!(fs::read(&record).unwrap(), saved);
+            assert_eq!(fs::read(&fixture.settings).unwrap(), first);
+            assert_eq!(fs::read(&fixture.other_settings).unwrap(), second);
+            assert_eq!(fixture.backups().len(), 1);
+        }
+    }
+
+    fs::write(&fixture.registry, previous_registry).unwrap();
+    fixture.toggle(HubToggle::On).0.unwrap();
+    assert_eq!(fixture.settings(), json!({"first_config": true}));
+    assert!(!record.exists());
+}
+
+#[test]
+fn preserves_well_formed_legacy_records_without_using_them() {
+    let fixture = Fixture::new(&json!({(SECTION): {"enable": false}}));
+    let before = fs::read(&fixture.settings).unwrap();
+    let record = fixture.data("hub-driver.json");
+    let legacy = br#"{"schema":1,"before":"no_section"}"#;
+    fs::write(&record, legacy).unwrap();
+
+    for action in [HubToggle::On, HubToggle::Off] {
+        assert_eq!(fixture.toggle(action).0, Err(HubDriverError::UnboundRecord));
+        assert_eq!(fs::read(&record).unwrap(), legacy);
+        assert_eq!(fs::read(&fixture.settings).unwrap(), before);
+        assert!(fixture.backups().is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn alias_retargeted_at_the_final_check_cannot_redirect_a_staged_write() {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new(&json!({"first_config": true}));
+    let alias = fixture.root.join("settings alias");
+    symlink(fixture.settings.parent().unwrap(), &alias).unwrap();
+    fs::write(&fixture.registry, json!({"config": [&alias]}).to_string()).unwrap();
+    let first = fs::read(&fixture.settings).unwrap();
+    let second = fs::read(&fixture.other_settings).unwrap();
+    let mut checks = 0;
+    let result = fixture.driver().toggle(
+        HubToggle::Off,
+        || {
+            checks += 1;
+            if checks == 3 {
+                fs::remove_file(&alias)?;
+                symlink(fixture.other_settings.parent().unwrap(), &alias)?;
+            }
+            Ok(false)
+        },
+        |_| {},
+    );
+    assert_eq!(result, Err(HubDriverError::Changed));
+    assert_eq!(fs::read(&fixture.settings).unwrap(), first);
+    assert_eq!(fs::read(&fixture.other_settings).unwrap(), second);
+    assert!(!fixture.data("hub-driver.json").exists());
 }
 
 #[test]

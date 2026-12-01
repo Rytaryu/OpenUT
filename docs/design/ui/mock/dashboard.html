@@ -98,7 +98,7 @@
   .lane .seg.idle, .lane .seg.done, .lane .seg.all { background: #C9CFD8; }
   .lane .seg.wave, .lane .seg.hold, .lane .seg.raise { background: #A7B0BE; }
   .lane .seg.count { background: #2F7FD8; }
-  .lane .seg.lift, .lane .seg.small { background: repeating-linear-gradient(135deg, #A7B0BE 0 4px, #DCE1E8 4px 8px); }
+  .lane .seg.lift, .lane .seg.begin, .lane .seg.small { background: repeating-linear-gradient(135deg, #A7B0BE 0 4px, #DCE1E8 4px 8px); }
   .lane .seg.save { background: #2F7FD8; opacity: .55; }
   .lane .head { position: absolute; top: 48px; width: 2px; height: 26px; background: #1B2230; transform: translateX(-1px); }
   .lane .key { position: absolute; left: 0; right: 0; top: 84px; display: flex; gap: 20px; font: 400 12px/16px var(--font); color: #444E5E; }
@@ -189,20 +189,28 @@
       `<svg width="96" height="100" viewBox="0 0 96 100" aria-hidden="true">${placed}</svg>` +
       `${I.state(markKind, 24, markColor)}</div>`;
   }
-  // framed: which devices get the frame (a function of the device), or null when none does; then no chip is dimmed.
+  // framed: which devices get the frame, or null when none does; then no chip is dimmed. It is a function of the
+  // device: true (framed), false (dimmed) or null (neither: a controller when the pair's hand is not known). When it
+  // frames no tracker of the row (a pair whose tracker the row does not hold), nothing is framed or dimmed: a
+  // controller is never framed alone (calib.md 1.6).
   // devices not known yet (calib.md 3.2): the row's place is kept empty.
   function strip(devices, framed, beat) {
     if (!Array.isArray(devices)) return `<div class="strip"></div>`;
+    const any = !!framed && devices.some((d) => d.kind === "T" && framed(d) === true);
     let firstT = true;
     return `<div class="strip">${devices.map((d) => {
-      const role = framed ? (framed(d) ? "pair" : "dim") : "";
+      const f = any ? framed(d) : null, role = f === true ? "pair" : f === false ? "dim" : "";
       const first = d.kind === "T" && firstT;
       if (d.kind === "T") firstT = false;
       return chip(d, role, first, beat);
     }).join("")}</div>`;
   }
-  // The pair in use (calib.md 3.1 pair: the controller's hand and the tracker) as a test on a device.
-  const inPair = (pair) => (pair ? (d) => (d.kind === "T" ? d.id === pair.t : d.kind === pair.c) : null);
+  // The pair in use (calib.md 3.1 pair: the tracker, and the controller's hand when SteamVR tells it) as a test on a
+  // device. Without the hand (walkthrough.md 4.3.5 5: empty when the role cannot be read), only the tracker is framed
+  // and neither controller is dimmed, since either may be the one in use. No tracker: no pair.
+  const HANDS = ["L", "R"];
+  const inPair = (pair) => (pair && pair.t != null
+    ? (d) => (d.kind === "T" ? d.id === pair.t : HANDS.includes(pair.c) ? d.kind === pair.c : null) : null);
 
   // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..99), left
   // (whole seconds), counting, countedMs, hint and pair; the save after the fit is its own status (Saving). Every
@@ -236,7 +244,8 @@
       framed: inPair(v.pair), btn: null };
     if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
     // A failure says what to do next (calib.md 1.1) and frames the step that line is about (1.9). A reason not in the
-    // table (TimedOut, MoreRotation, an unknown name, none) gets the line of a plain retry and frames no step (D-76).
+    // table (TimedOut, MoreRotation, Unsolved, an unknown name, none) gets the line of a plain retry and frames no step
+    // (D-76).
     const retry = v.reason !== "SpaceUnavailable";
     return { mark: "fault", h: C.failed, a: K.reasonLine(v.reason), mid: retry ? "steps" : null, start, on: K.reasonStep(v.reason),
       btn: [C.start, start === "laser"] };
@@ -292,9 +301,15 @@
     // Only the controller moves: the tracker's pictogram stands still (calib.md 1.6).
     apart: { status: "Collecting", progress: 62, left: 9, counting: false, countedMs: 6700, hint: "Apart", pair,
              devices: withDev({ R: { move: 1 } }) },
-    // 99% until the fit succeeds; the motion still counts, so the dot keeps going (calib.md 3.1).
-    full: { status: "Collecting", progress: 99, left: 7, counting: true, countedMs: 10700, hint: null, pair,
+    // 99%: the time and the spread were enough, so the flow is in the fit stage, but the first fit did not hold
+    // (walkthrough.md 4.3.5 7). Nothing counts there any more: the dot stopped and turned into a ring, and 1.5 s on the
+    // line asks for a bigger eight. 3 s into the stage, the run fails (AxisMismatch).
+    full: { status: "Collecting", progress: 99, left: 6, counting: false, countedMs: 8000, hint: "Small", pair,
             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    // The pair's hand is not known (SteamVR does not tell the controller's role): only the tracker is framed, and
+    // neither controller is dimmed (calib.md 1.6).
+    nohand: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair: { t: 2 },
+              devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     // Before progress, counting and countedMs are known (calib.md 3.2): the eight as the guide, no % and no bar, no pair.
     interim: { status: "Collecting", left: 14, hint: null, devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     saving: { status: "Saving", pair, devices: base },
@@ -323,9 +338,9 @@
     [at(0.5), "ダッシュボードでOpenUTを開く", "つながっているコントローラーとトラッカーが並ぶ。3つめのトラッカーは待機中"],
     [at(2.4), "右コントローラーを振る", "振った機器の絵が揺れる"],
     [at(4.5), "重ねて持ち、2つめのトラッカーのボタンを押して持ち上げる", "0%、残り20秒。持ち上げただけでは進まず、点は輪のまま"],
-    [at(7.0), "八の字を描く", "使っている組（右と2つめのトラッカー）が青い枠になる。点が進み、%と棒が増える"],
-    [at(10.8), "小さく描く（数に入らない）", "点が輪になって止まる。1.5秒続くと、することの1行が替わる"],
-    [at(17.7), "大きく描く", "点がまた進み、1行は元に戻る。%は計算が成り立つまで99で止まる"],
+    [at(7.0), "八の字を描く", "組が見つかると青い枠になる。描きはじめて少しすると、点が進み、%と棒が増える"],
+    [at(10.8), "小さく描く（数に入らない）", "点が止まり、0.5秒で輪になる。1.5秒続くと、することの1行が替わる"],
+    [at(17.7), "大きく描く", "点がまた進み、1行は元に戻る。%は98まで進み、足りたらすぐに計算する"],
     [at(18.4), "計算が成り立つ", "100%、保存中。八の字、残りの秒数、ボタンが消える"],
     [at(19.5), "保存が終わる", "トラッキングしていない3つめのトラッカーを枠で囲み、することの1行で示す"],
     [at(23.5), "3つめのトラッカーのトラッキングが始まる", "枠が消え、全部のトラッカーが緑になり、「準備ができました」に替わる"],
