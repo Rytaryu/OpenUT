@@ -581,11 +581,19 @@ fn maps_dongle_status_and_ignores_battery_reports_without_a_tracker() {
     for (body, event) in [
         (
             "[ServiceStatusToVHServer] dongle connected: 1, tracker connection type: 2",
-            Some(Event::DongleReport { connected: true }),
+            Some(Event::DongleReport {
+                connected: true,
+                scan: None,
+                cali: None,
+            }),
         ),
         (
             "[ServiceStatusToVHServer] tracker connection type: 2, dongle connected: 0",
-            Some(Event::DongleReport { connected: false }),
+            Some(Event::DongleReport {
+                connected: false,
+                scan: None,
+                cali: None,
+            }),
         ),
         ("[ServiceStatusToVHServer] dongle connected: 2", None),
         ("[ServiceStatusToVHServer] tracker connection type: 2", None),
@@ -603,6 +611,44 @@ fn maps_dongle_status_and_ignores_battery_reports_without_a_tracker() {
     }
     assert_eq!(counts.server.unparsed, 2);
     assert_eq!(counts.server.other, 2);
+}
+
+#[test]
+fn service_status_reads_scan_and_calibration_independently() {
+    let mut counts = MapCounts::default();
+    for (fields, scan, cali) in [
+        (
+            "scan status: 1, device counts: 2, cali status: 0",
+            Some(1),
+            Some(0),
+        ),
+        ("scan status: unknown, cali status: -1", None, Some(-1)),
+        ("scan status: 0, cali status: 1.5", Some(0), None),
+        ("scan status: -1", Some(-1), None),
+        ("cali status: 8", None, Some(8)),
+        ("scan status: 9223372036854775808", None, None),
+    ] {
+        let body = format!("[ServiceStatusToVHServer] dongle connected: 1, {fields}");
+        let line = server_line("OETServer::ServiceStatusToVHServer", "INFO", &body);
+        let entry = read_entry(&line);
+        assert_eq!(
+            classify(&entry, FileKind::Server),
+            Record::ServiceStatus {
+                connected: true,
+                scan,
+                cali,
+            },
+        );
+        assert_eq!(
+            map_entry(&entry, FileKind::Server, &mut counts).map(|row| row.event),
+            Some(Event::DongleReport {
+                connected: true,
+                scan,
+                cali,
+            }),
+        );
+    }
+    assert_eq!(counts.server.unparsed + counts.server.other, 0);
 }
 
 #[test]

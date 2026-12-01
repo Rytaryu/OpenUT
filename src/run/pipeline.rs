@@ -169,13 +169,12 @@ impl Pipeline {
             .as_ref()
             .map(|_| LogTime(report.wall_ms).to_local(UtcOffset(0)).0);
         // An existing row seen before its first pose is also in use this run.
-        if let (Some(names), Some(date)) = (&mut self.names, date)
+        if let Some(date) = date
             && let DongleEvent::Pair { tracker, .. }
             | DongleEvent::Text { tracker, .. }
             | DongleEvent::OtherTrackerData { tracker, .. } = &event
-            && let Some(identifier) = self.decoder.tracker_identifier(*tracker)
         {
-            names.table.observe_known(identifier, date, &mut names.save);
+            self.observe_known_name(*tracker, date);
         }
         self.route_event(report.mono_us, sending_us, &event, date)
     }
@@ -374,6 +373,10 @@ impl Pipeline {
 
         // Keep announced indices assigned to the same endpoint across reconnects.
         if existing.is_none() && self.devices.len() == MAX_DEVICES {
+            // A source can still keep its saved name without a bridge slot.
+            if let Some(date) = date {
+                self.observe_known_name(tracker, date);
+            }
             self.stats.routing_capacity_poses = self.stats.routing_capacity_poses.saturating_add(1);
             return None;
         }
@@ -411,6 +414,14 @@ impl Pipeline {
         let names = self.names.as_mut()?;
         let identifier = self.decoder.tracker_identifier(tracker)?;
         names.table.observe(identifier, date, &mut names.save)
+    }
+
+    fn observe_known_name(&mut self, tracker: TrackerLabel, date: LogDate) {
+        if let Some(names) = &mut self.names
+            && let Some(identifier) = self.decoder.tracker_identifier(tracker)
+        {
+            names.table.observe_known(identifier, date, &mut names.save);
+        }
     }
 
     fn device_list(&mut self, grew: bool) -> Option<Packet> {

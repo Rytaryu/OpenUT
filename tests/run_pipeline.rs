@@ -433,21 +433,25 @@ fn a_failing_save_only_falls_back_for_its_new_tracker_and_does_not_consume_a_nam
     );
 }
 
-#[test]
-fn non_pose_reports_protect_a_known_source_from_eviction_before_its_first_pose() {
-    let directory = NamingDirectory::new();
-    let path = directory.names_path();
+fn seed_name_table(path: &Path, wall_ms: impl Fn(u8) -> i64) {
     for first in [1_u8, 9, 17, 25] {
-        let (mut pipeline, notice) = stored_pipeline(&path);
+        let (mut pipeline, notice) = stored_pipeline(path);
         assert!(notice.is_none());
         for endpoint in first..first + 8 {
             let at = (u64::from(endpoint - first) + 1) * 8_000;
             let mut report = tracker_report(at, endpoint, 0, [0.0; 3]);
-            report.wall_ms = i64::from(endpoint - 1) * 86_400_000;
+            report.wall_ms = wall_ms(endpoint);
             pipeline.report(&report, at);
         }
     }
-    assert_eq!(table_next(&path), 33);
+    assert_eq!(table_next(path), 33);
+}
+
+#[test]
+fn non_pose_reports_protect_a_known_source_from_eviction_before_its_first_pose() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    seed_name_table(&path, |endpoint| i64::from(endpoint - 1) * 86_400_000);
     let full_table = fs::read(&path).expect("read full name table");
     let text = b"NADS-fixture";
     let mut text_bytes = vec![0x28, 0xa0, 0, 0, 0xa0, 0, 0, 0, 1, 1, 1, text.len() as u8];
@@ -492,6 +496,80 @@ fn non_pose_reports_protect_a_known_source_from_eviction_before_its_first_pose()
         assert!(!numbers.contains(&2));
         assert!(numbers.contains(&33));
     }
+}
+
+#[test]
+fn a_known_ninth_source_refreshes_its_saved_name_without_getting_a_route() {
+    const DAY_MS: i64 = 86_400_000;
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    seed_name_table(&path, |endpoint| match endpoint {
+        9 => 0,
+        10 => DAY_MS,
+        _ => 2 * DAY_MS,
+    });
+    let report_at = |endpoint, at| RawReport {
+        wall_ms: 2 * DAY_MS,
+        ..tracker_report(at, endpoint, 0, [0.0; 3])
+    };
+
+    {
+        let (mut pipeline, notice) = stored_pipeline(&path);
+        assert!(notice.is_none());
+        for endpoint in 1..=u8::try_from(MAX_DEVICES).unwrap() {
+            let at = u64::from(endpoint) * 8_000;
+            let packets = pipeline.report(&report_at(endpoint, at), at);
+            assert_eq!(last_pose(&packets).device, endpoint - 1);
+        }
+        for (endpoint, at) in [(9, 72_000), (33, 80_000)] {
+            let (packets, sample) = pipeline.report_with_sample(&report_at(endpoint, at), at);
+            assert!(packets.is_empty());
+            assert!(sample.is_none());
+        }
+        let roster = pipeline.advance_to(1_000_000);
+        assert_eq!(roster.len(), 1);
+        assert_device_list(
+            &roster[0],
+            &entries(&['1', '2', '3', '4', '5', '6', '7', '8']),
+        );
+        assert_eq!(pipeline.device_count(), MAX_DEVICES);
+        assert_eq!(pipeline.stats().routing_capacity_poses, 2);
+        assert_eq!(pipeline.tracker_name_counts(), (32, 0));
+        assert_eq!(table_next(&path), 33);
+        let table = read_name_table(&path);
+        let ninth = table["rows"]
+            .as_array()
+            .expect("name rows")
+            .iter()
+            .find(|row| row["number"] == 9)
+            .expect("ninth source name");
+        assert_eq!(ninth["last_seen_utc"].as_str(), Some("1970-01-03"));
+    }
+
+    let (mut pipeline, notice) = stored_pipeline(&path);
+    assert!(notice.is_none());
+    let roster = [
+        DeviceEntry {
+            device: 0,
+            name: "OpenUT-tracker-33".to_owned(),
+        },
+        DeviceEntry {
+            device: 1,
+            name: "OpenUT-tracker-9".to_owned(),
+        },
+    ];
+    let newly_assigned = pipeline.report(&report_at(33, 8_000), 8_000);
+    assert_device_list(&newly_assigned[0], &roster[..1]);
+    let table = read_name_table(&path);
+    assert!(
+        table["rows"]
+            .as_array()
+            .is_some_and(|rows| { rows.len() == 32 && rows.iter().all(|row| row["number"] != 10) })
+    );
+    let previously_dropped = pipeline.report(&report_at(9, 16_000), 16_000);
+    assert_device_list(&previously_dropped[0], &roster);
+    assert_eq!(last_pose(&previously_dropped).device, 1);
+    assert_eq!(table_next(&path), 34);
 }
 
 #[test]

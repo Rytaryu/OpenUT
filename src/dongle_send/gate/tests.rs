@@ -16,6 +16,7 @@ const ORIGINAL: Current = Current {
     connections: [None, None, Some(ConnId(3)), None, None],
     host: HostGen(7),
     wifi: WifiGen(9),
+    slot_revisions: [openut_runtime::SlotRev(0); Slot::COUNT],
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -108,7 +109,7 @@ fn handed(kind: SendKind, seq: u64) -> Handed {
                 slot: Slot::new(2).unwrap(),
                 label: TrackerLabel('C'),
             },
-            valid: Validity {
+            valid: Validity::Connection {
                 conn: ConnId(3),
                 host: (kind != SendKind::Atw).then_some(ORIGINAL.host),
                 wifi: (kind == SendKind::ShareWifi).then_some(ORIGINAL.wifi),

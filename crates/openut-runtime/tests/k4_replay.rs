@@ -5,6 +5,7 @@ use openut_dongle::decode::{Decoder, DongleEvent, TrackerMessage};
 use openut_dongle::record::TrackerLabel;
 use openut_runtime::{
     Config, DropReason, Input, LogKind, Output, Runtime, Send, SendKind, SendOutcome, Slot, Target,
+    Validity,
 };
 
 use SendKind::{
@@ -532,7 +533,13 @@ fn generation_checks_keep_shared_commands_and_reject_changed_wifi_and_connection
     );
     let new_wifi = replay.last_send(1, ShareWifi);
     assert!(replay.runtime.is_current(&new_wifi));
-    assert_ne!(old_wifi.valid.wifi, new_wifi.valid.wifi);
+    assert!(matches!(
+        (old_wifi.valid, new_wifi.valid),
+        (
+            Validity::Connection { wifi: Some(old), .. },
+            Validity::Connection { wifi: Some(new), .. }
+        ) if old != new
+    ));
 
     replay.apply(25_030, Input::Disconnected(slot(2)));
     let changed_host = replay.runtime.current();
