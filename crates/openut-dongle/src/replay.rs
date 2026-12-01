@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead};
 
-use crate::decode::{Decoder, DongleEvent, TrackerMessage, WifiFieldShape, wifi_field_shapes};
+use crate::decode::{Decoder, DongleEvent};
 use crate::record::{Header, ReadError, ReadStats, Record, RecordReader, TrackerLabel};
 use crate::tracker::{TrackerTable, Transition};
 
@@ -76,27 +76,7 @@ impl<R: BufRead> Replay<R> {
         self.read_step_observing(|_, _| {})
     }
 
-    /// Reports only the shape of each valid Wi-Fi host notice, without its values.
-    pub(crate) fn read_step_with_wifi_fields(
-        &mut self,
-        observe: impl FnOnce(TrackerLabel, Vec<WifiFieldShape>),
-    ) -> io::Result<Option<ReplayStep>> {
-        // Export aliases can change whether a field consists of digits.
-        let inspect_wifi_fields = !self.header().anonymized;
-        self.read_step_observing(|bytes, event| {
-            if inspect_wifi_fields
-                && let DongleEvent::Text {
-                    tracker,
-                    message: TrackerMessage::WifiHostInfo,
-                } = event
-                && let Some(fields) = wifi_field_shapes(bytes)
-            {
-                observe(*tracker, fields);
-            }
-        })
-    }
-
-    fn read_step_observing(
+    pub(crate) fn read_step_observing(
         &mut self,
         observe_report: impl FnOnce(&[u8], &DongleEvent),
     ) -> io::Result<Option<ReplayStep>> {

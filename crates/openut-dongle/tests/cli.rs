@@ -1,9 +1,11 @@
 use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use openut_dongle::record::{RawReport, Record, RecordReader, RecordWriter};
 use serde_json::Value;
 
 const RECORD: &str = concat!(
@@ -82,6 +84,243 @@ fn summary_prints_receiving_intervals_and_pairing_only_count() {
             "missing {expected:?} from {stdout}"
         );
     }
+}
+
+fn tracker_report(millis: u64, address: [u8; 6], kind: u16, payload: &[u8]) -> Record {
+    let mut bytes = vec![0, 0x28, 0, 0];
+    bytes.extend(address);
+    bytes.extend(kind.to_le_bytes());
+    bytes.push(payload.len().try_into().unwrap());
+    bytes.extend_from_slice(payload);
+    Record::Input(RawReport {
+        mono_us: millis * 1_000,
+        wall_ms: 1_764_288_000_000 + i64::try_from(millis).unwrap(),
+        bytes,
+    })
+}
+
+fn write_test_recording(path: &Path, rows: &[Record]) {
+    let fixture = RecordReader::new(BufReader::new(fs::File::open(RECORD).unwrap())).unwrap();
+    let mut recording = RecordWriter::new(Vec::new(), fixture.header()).unwrap();
+    for row in rows {
+        recording.write_record(row).unwrap();
+    }
+    fs::write(path, recording.into_inner()).unwrap();
+}
+
+#[test]
+fn summary_prints_only_safe_timeline_changes_in_each_trackers_record_order() {
+    // Locally administered fixture addresses are unrelated to any hardware.
+    let a = [0x02, 0xf1, 0xe2, 0xd3, 0xc4, 0xa1];
+    let b = [0x02, 0xf2, 0xe2, 0xd3, 0xc4, 0xb2];
+    let mut initial = [0; 37];
+    initial[0] = 0x31;
+    initial[1] = 0x42;
+    initial[36] = 2;
+    let mut opaque_component = initial;
+    opaque_component[34] = 0x89;
+    opaque_component[35] = 0xab;
+    let mut with_tail = initial.to_vec();
+    with_tail.extend_from_slice(b"FAKE_K6_TAIL!");
+    let mut button = initial;
+    button[1] = 0x53;
+    let mut sequence = button;
+    sequence[0] = 0x64;
+    let mut lost = sequence;
+    lost[36] = 3;
+
+    let pose = |at, address, payload: &[u8]| tracker_report(at, address, 0x0110, payload);
+    let text = |at, address, payload: &[u8]| tracker_report(at, address, 0x0101, payload);
+    let rows = [
+        pose(1_000, a, &initial),
+        pose(1_100, b, &initial),
+        text(1_200, a, b"NAZZ"),
+        pose(1_300, a, &with_tail),
+        pose(1_350, a, &opaque_component),
+        text(1_400, b, b"MS7,0"),
+        text(1_410, b, b"P61:6,3"),
+        text(1_415, b, b"P61:6,3"),
+        text(1_501, a, b"3WHfake-k6-net,fake-k6-key,239"),
+        text(1_502, a, b"WHfake-k6-net,fake-k6-key,239"),
+        text(1_503, a, b"NADSFAKE_K6_SERIAL"),
+        text(1_504, a, b"NASSFAKE_K6_SASS"),
+        text(1_505, a, b"NASIFAKE_K6_SASI"),
+        text(1_506, a, b"NAPIFAKE_K6_SAPI"),
+        text(1_507, a, b"NADNFAKE_K6_PC"),
+        text(1_508, a, b"CFAKE_K6_CALIBRATION"),
+        text(1_509, a, b"WpFAKE_K6_OTHER_KEY"),
+        text(1_510, a, b"NADIFAKE_K6_INTERNAL_ID"),
+        text(1_511, a, b"ZQFAKE_K6_UNKNOWN_NOTICE"),
+        text(1_512, a, b"MSFAKE_K6_MALFORMED_NOTICE"),
+        pose(1_600, a, &button),
+        pose(1_650, b, &initial),
+        pose(1_700, a, &sequence),
+        pose(1_750, b, &button),
+        pose(1_800, a, &lost),
+        text(1_900, a, b"WS"),
+    ];
+
+    let scratch = TempDir::new();
+    let input = scratch.0.join("k6-timeline.jsonl");
+    write_test_recording(&input, &rows);
+
+    let output = run([OsStr::new("summary"), input.as_os_str()]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let report = std::str::from_utf8(&output.stdout).unwrap();
+    let lowercase = report.to_ascii_lowercase();
+    assert!(
+        !report.contains("[34]=") && !report.contains("[35]="),
+        "unverified pose component appeared in the summary"
+    );
+    for private in [
+        "fake-k6-net",
+        "fake-k6-key",
+        "fake_k6_",
+        "zq",
+        "02f1e2d3c4a1",
+        "02f2e2d3c4b2",
+        "f1e2d3c4a1",
+        "f2e2d3c4b2",
+        "02:f1:e2:d3:c4:a1",
+        "02:f2:e2:d3:c4:b2",
+        "46 41 4b 45 5f 4b 36",
+    ] {
+        assert!(!lowercase.contains(private), "unexpected raw test value");
+    }
+    for millis in 501..=512 {
+        assert!(
+            !report.contains(&format!("1.{millis:03} 秒")),
+            "unexpected private or unknown timestamp"
+        );
+    }
+
+    let (_, trackers) = report.split_once("トラッカー A\n").unwrap();
+    let (a, b) = trackers.split_once("トラッカー B\n").unwrap();
+    let a_timeline = setup_timeline(a);
+    let b_timeline = setup_timeline(b);
+    assert_eq!(
+        a_timeline.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+        [
+            "1.000", "1.000", "1.200", "1.600", "1.700", "1.800", "1.800", "1.900",
+        ]
+    );
+    assert_eq!(
+        b_timeline.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+        [
+            "1.100", "1.100", "1.400", "1.410", "1.410", "1.415", "1.750",
+        ]
+    );
+    for timeline in [&a_timeline, &b_timeline] {
+        assert!(
+            timeline[0]
+                .1
+                .starts_with("姿勢バイト: 先頭 [0]=0x31、残り [1]=0x42")
+        );
+        assert!(timeline[0].1.ends_with("[36]=0x02"));
+        assert_eq!(timeline[1].1, "追跡の状態（姿勢）: 2 (追跡中)");
+    }
+    assert_eq!(a_timeline[2].1, "文字列: NAZZ");
+    assert_eq!(a_timeline[3].1, "姿勢バイト: 残り [1]=0x53");
+    assert_eq!(a_timeline[4].1, "姿勢バイト: 先頭 [0]=0x64");
+    assert_eq!(a_timeline[5].1, "姿勢バイト: 残り [36]=0x03");
+    assert_eq!(
+        a_timeline[6].1,
+        "追跡の状態（姿勢）: 3 (喪失、向きだけ有効)"
+    );
+    assert_eq!(a_timeline[7].1, "文字列: WS");
+    assert_eq!(b_timeline[2].1, "文字列: MS");
+    assert_eq!(b_timeline[3].1, "文字列: P61");
+    assert_eq!(
+        b_timeline[4].1,
+        "追跡の状態（P61:6）: 3 (喪失、向きだけ有効)"
+    );
+    assert_eq!(b_timeline[5].1, "文字列: P61");
+    assert_eq!(b_timeline[6].1, "姿勢バイト: 残り [1]=0x53");
+    for (kind, count) in [
+        ("WH", 2),
+        ("NADS", 1),
+        ("NASS", 1),
+        ("NASI", 1),
+        ("NAPI", 1),
+        ("NADN", 1),
+        ("NADI", 1),
+        ("C…", 1),
+        ("Ws/Wp/Wt", 1),
+    ] {
+        let line = format!("  機密の文字列: {kind} {count} 件");
+        assert_eq!(
+            a.lines().filter(|entry| entry == &line).count(),
+            1,
+            "wrong count for {kind}"
+        );
+        assert!(
+            !b.lines().any(|entry| entry == line),
+            "private count assigned to another tracker"
+        );
+    }
+}
+
+#[test]
+fn summary_uses_export_pose_checks_before_recording_byte_changes() {
+    let address = [0x02, 0xf1, 0xe2, 0xd3, 0xc4, 0xa1];
+    let mut initial = [0; 39];
+    initial[2..6].copy_from_slice(&100.0_f32.to_le_bytes());
+    initial[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
+    initial[36] = 2;
+    let mut changed = initial;
+    changed[1] = 0x42;
+    let mut too_far = changed;
+    too_far[2..6].copy_from_slice(&101.0_f32.to_le_bytes());
+    let pose = |at, payload: &[u8]| tracker_report(at, address, 0x0110, payload);
+    let rows = [
+        pose(1_000, &initial),
+        pose(2_000, &changed[..38]),
+        pose(3_000, &too_far),
+        pose(4_000, &changed),
+    ];
+    let scratch = TempDir::new();
+    let input = scratch.0.join("pose-validation.jsonl");
+    let sanitized = scratch.0.join("pose-validation-sanitized.jsonl");
+    write_test_recording(&input, &rows);
+
+    let exported = run([
+        OsStr::new("export"),
+        OsStr::new("--anonymize"),
+        input.as_os_str(),
+        sanitized.as_os_str(),
+    ]);
+    assert!(exported.status.success());
+    assert!(exported.stderr.is_empty());
+    let export_log = std::str::from_utf8(&exported.stdout).unwrap();
+    assert!(export_log.contains("0x28 を 2 件省略しました（値が検査に不合格）"));
+
+    for recording in [&input, &sanitized] {
+        let output = run([OsStr::new("summary"), recording.as_os_str()]);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let report = std::str::from_utf8(&output.stdout).unwrap();
+        let pose_changes: Vec<_> = setup_timeline(report)
+            .into_iter()
+            .filter(|(_, event)| event.starts_with("姿勢バイト:"))
+            .collect();
+        assert_eq!(pose_changes.len(), 2);
+        assert_eq!(pose_changes[0].0, "1.000");
+        assert_eq!(pose_changes[1], ("4.000", "姿勢バイト: 残り [1]=0x42"));
+    }
+}
+
+fn setup_timeline(tracker: &str) -> Vec<(&str, &str)> {
+    let (_, section) = tracker.split_once("  セットアップ用の時系列:\n").unwrap();
+    section
+        .lines()
+        .take_while(|line| line.starts_with("    "))
+        .map(|line| {
+            let (elapsed, rest) = line.trim_start().split_once(" 秒 ").unwrap();
+            let (_, event) = rest.split_once(") ").unwrap();
+            (elapsed, event)
+        })
+        .collect()
 }
 
 #[test]

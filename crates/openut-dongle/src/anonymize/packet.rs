@@ -3,7 +3,7 @@
 use openut_anonymize::Kind;
 
 use crate::decode::{
-    Decoder, DongleEvent, PAIRING, PoseSample, TRACKER_DATA, TRACKER_POSE, TRACKER_TEXT,
+    Decoder, DongleEvent, PAIRING, POSE_SIZE, PoseSample, TRACKER_DATA, TRACKER_POSE, TRACKER_TEXT,
     addr::report_address_range, declared_report, normalize,
 };
 use crate::record::{OmittedReason, TrackerLabel};
@@ -11,6 +11,8 @@ use crate::record::{OmittedReason, TrackerLabel};
 const TRACKER_HEADER_LEN: usize = 12;
 const SAFE_POSE_PREFIX_LEN: usize = 34;
 const TRACKING_STATUS_OFFSET: usize = 36;
+pub(crate) const SHAREABLE_POSE_MASK: u64 =
+    ((1 << SAFE_POSE_PREFIX_LEN) - 1) | (1 << TRACKING_STATUS_OFFSET);
 
 pub(super) fn report_type(bytes: &[u8]) -> u8 {
     normalize(bytes).first().copied().unwrap_or(0)
@@ -79,7 +81,10 @@ pub(super) fn rebuild(
                 OmittedReason::Malformed
             })?;
             match kind {
-                TRACKER_POSE => rebuild_pose(payload, &mut rebuilt[range], event)?,
+                TRACKER_POSE => {
+                    let pose = shareable_pose(payload, event)?;
+                    rebuilt[range][..POSE_SIZE].copy_from_slice(&pose);
+                }
                 TRACKER_TEXT => rebuild_text(payload, &mut rebuilt[range], event, replace)?,
                 _ => return Err(OmittedReason::NotAllowed),
             }
@@ -113,11 +118,11 @@ fn tracker_payload(report: &[u8]) -> Option<(u16, std::ops::Range<usize>)> {
     Some((kind, TRACKER_HEADER_LEN..TRACKER_HEADER_LEN + length))
 }
 
-fn rebuild_pose(
+/// Validates the full payload and copies only documented fields into the shareable pose.
+pub(crate) fn shareable_pose(
     payload: &[u8],
-    output: &mut [u8],
     event: &DongleEvent,
-) -> Result<(), OmittedReason> {
+) -> Result<[u8; POSE_SIZE], OmittedReason> {
     if !matches!(payload.len(), 37 | 39 | 50) {
         return Err(OmittedReason::CheckFailed);
     }
@@ -127,9 +132,10 @@ fn rebuild_pose(
     if !valid_pose(sample) {
         return Err(OmittedReason::CheckFailed);
     }
-    output[..SAFE_POSE_PREFIX_LEN].copy_from_slice(&payload[..SAFE_POSE_PREFIX_LEN]);
-    output[TRACKING_STATUS_OFFSET] = payload[TRACKING_STATUS_OFFSET];
-    Ok(())
+    let mut pose = [0; POSE_SIZE];
+    pose[..SAFE_POSE_PREFIX_LEN].copy_from_slice(&payload[..SAFE_POSE_PREFIX_LEN]);
+    pose[TRACKING_STATUS_OFFSET] = payload[TRACKING_STATUS_OFFSET];
+    Ok(pose)
 }
 
 fn valid_pose(sample: &PoseSample) -> bool {
