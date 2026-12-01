@@ -14,7 +14,7 @@ use super::{
 const MIN_CORRELATION_POINTS: u32 = 3;
 
 mod figure_eight;
-pub use figure_eight::FigureEightCollector;
+pub use figure_eight::{ControllerObservation, FigureEightCollector};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimedSample {

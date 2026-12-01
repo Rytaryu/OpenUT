@@ -68,6 +68,7 @@ struct Challenger {
 #[derive(Default)]
 pub(super) struct PairFinder {
     current: Option<MatchedPair>,
+    scores: Vec<MatchedPair>,
     last_evaluation: Option<Duration>,
     challenger: Option<Challenger>,
     locked: bool,
@@ -76,6 +77,10 @@ pub(super) struct PairFinder {
 impl PairFinder {
     pub(super) fn current(&self) -> Option<MatchedPair> {
         self.current
+    }
+
+    pub(super) fn scores(&self) -> &[MatchedPair] {
+        &self.scores
     }
 
     pub(super) fn lock(&mut self) {
@@ -98,11 +103,9 @@ impl PairFinder {
             return self.current();
         }
         self.last_evaluation = Some(now);
-        self.consider(
-            now,
-            &pair_matches(now, trackers, controllers, config),
-            config,
-        );
+        let scores = pair_matches(now, trackers, controllers, config);
+        self.consider(now, &scores, config);
+        self.scores = scores;
         self.current()
     }
 

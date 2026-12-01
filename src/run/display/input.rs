@@ -302,6 +302,8 @@ fn map_status(message: &TrackerMessage) -> Option<MapView> {
     let status = match *message {
         TrackerMessage::MapStatus { b, .. } => i64::from(b),
         TrackerMessage::SlamStatus { key: 5, value } => value,
+        // The same tracker can return after a reset without unpairing first.
+        TrackerMessage::Reset => return Some(MapView::Unknown),
         _ => return None,
     };
     Some(match status {
@@ -591,6 +593,27 @@ mod tests {
         adapter.advance_to(2_029);
         assert_eq!(adapter.host_map(), MapView::Unknown);
         adapter.report(&text(2_030, 1, 1, b"P61:5,6"));
+        assert_eq!(adapter.host_map(), MapView::Ready);
+    }
+
+    #[test]
+    fn host_reset_clears_map_evidence_when_the_same_tracker_returns() {
+        let mut adapter = before_wifi_host_selection();
+        adapter.advance_to(1_021);
+        adapter.report(&text(1_022, 2, 2, b"MS0,6"));
+        assert_eq!(adapter.host_map(), MapView::Ready);
+
+        adapter.report(&text(1_023, 2, 3, b"APR"));
+        assert_eq!(adapter.host_map(), MapView::Ready);
+
+        adapter.report(&text(1_024, 2, 2, b"APR"));
+        assert_eq!(adapter.host_map(), MapView::Unknown);
+        adapter.report(&pair(1_025, 2, 2, false));
+        adapter.report(&text(1_026, 2, 2, b"NAZZ"));
+        assert_eq!(adapter.runtime.snapshot().host, Slot::new(2));
+        assert_eq!(adapter.host_map(), MapView::Unknown);
+
+        adapter.report(&text(1_027, 2, 2, b"MS0,6"));
         assert_eq!(adapter.host_map(), MapView::Ready);
     }
 

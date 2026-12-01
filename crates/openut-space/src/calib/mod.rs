@@ -18,7 +18,7 @@ use crate::{AxisGroup, AxisMap, Calibration};
 use collect::SamplePair;
 
 pub use axis_search::choose_axis;
-pub use collect::{Collector, FigureEightCollector, TimedSample};
+pub use collect::{Collector, ControllerObservation, FigureEightCollector, TimedSample};
 pub use count::{CountConfig, CountProgress, SampleConditions};
 pub use diagnostics::{
     AxisChoice, AxisScore, CalibrationStage, CollectionDiagnostics, ControllerDiagnostic,

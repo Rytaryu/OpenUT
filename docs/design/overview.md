@@ -10,6 +10,7 @@ OpenUT 全体の骨組み。段階ごとの詳しい設計は、それぞれの�
 | `m2-dongle-protocol.md` | ドングルとの通信の調べ書き（M2 と通し版の根拠） |
 | `m2-dongle-reader.md` | ドングルの読み取りの道具（読むだけ。通し版の K1） |
 | `commands.md` | 実機に送る命令の唯一の台帳（D-29） |
+| `settings-power.md` | 設定の画面とトラッカーの電源を切る操作（W-13、W-14。Windows の起動時の起動、ライセンス、電源周波数） |
 | `implementation-plan.md` | 実装計画（PR 1 本の大きさの項目と、その順序。M1、M2、通し版） |
 
 ## 1. 位置付け

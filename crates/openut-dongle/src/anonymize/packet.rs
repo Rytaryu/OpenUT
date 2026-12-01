@@ -123,13 +123,8 @@ pub(crate) fn shareable_pose(
     payload: &[u8],
     event: &DongleEvent,
 ) -> Result<[u8; POSE_SIZE], OmittedReason> {
-    if !matches!(payload.len(), 37 | 39 | 50) {
-        return Err(OmittedReason::CheckFailed);
-    }
-    let DongleEvent::Pose { sample, .. } = event else {
-        return Err(OmittedReason::Malformed);
-    };
-    if !valid_pose(sample) {
+    let sample = checked_known_pose(payload, event)?;
+    if !sample.angular_velocity[3].is_finite() {
         return Err(OmittedReason::CheckFailed);
     }
     let mut pose = [0; POSE_SIZE];
@@ -138,7 +133,24 @@ pub(crate) fn shareable_pose(
     Ok(pose)
 }
 
-fn valid_pose(sample: &PoseSample) -> bool {
+/// Checks the pose format and known fields while leaving the unknown bytes unchecked.
+pub(crate) fn checked_known_pose<'a>(
+    payload: &[u8],
+    event: &'a DongleEvent,
+) -> Result<&'a PoseSample, OmittedReason> {
+    if !matches!(payload.len(), 37 | 39 | 50) {
+        return Err(OmittedReason::CheckFailed);
+    }
+    let DongleEvent::Pose { sample, .. } = event else {
+        return Err(OmittedReason::Malformed);
+    };
+    if !valid_pose_fields(sample) {
+        return Err(OmittedReason::CheckFailed);
+    }
+    Ok(sample)
+}
+
+fn valid_pose_fields(sample: &PoseSample) -> bool {
     let norm_squared = |values: &[f32]| {
         values
             .iter()
@@ -154,7 +166,7 @@ fn valid_pose(sample: &PoseSample) -> bool {
         && sample
             .acceleration
             .iter()
-            .chain(&sample.angular_velocity)
+            .chain(&sample.angular_velocity[..3])
             .all(|value| value.is_finite())
 }
 
