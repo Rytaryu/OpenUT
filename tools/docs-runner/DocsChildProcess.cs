@@ -33,11 +33,11 @@ namespace OpenUT.DocsRunner
         {
             using (var job = CreateJobObject(IntPtr.Zero, null))
             {
-                if (job.IsInvalid) throw new Win32Exception();
+                if (job.IsInvalid) throw NativeFailure("CreateJobObject");
                 var limits = new JobLimits();
                 limits.Basic.LimitFlags = KillOnJobClose;
                 if (!SetInformationJobObject(job, ExtendedLimitInformation, ref limits,
-                    Marshal.SizeOf(typeof(JobLimits)))) throw new Win32Exception();
+                    Marshal.SizeOf(typeof(JobLimits)))) throw NativeFailure("SetInformationJobObject");
 
                 ProcessInformation process = Start(job, executable, arguments, directory, environment);
                 CloseHandle(process.Thread);
@@ -52,7 +52,7 @@ namespace OpenUT.DocsRunner
                         // outstanding references may keep it in job accounting.
                         if (root != IntPtr.Zero && WaitForSingleObject(root, 0) == 0)
                         {
-                            if (!GetExitCodeProcess(root, out exitCode)) throw new Win32Exception();
+                            if (!GetExitCodeProcess(root, out exitCode)) throw NativeFailure("GetExitCodeProcess");
                             CloseHandle(root);
                             root = IntPtr.Zero;
                         }
@@ -93,30 +93,31 @@ namespace OpenUT.DocsRunner
             // output. The handle list excludes the job and the runner's lock.
             using (var discard = CreateFile("NUL", 0xC0000000, 3, ref security, 3, 0x80, IntPtr.Zero))
             {
-                if (discard.IsInvalid) throw new Win32Exception();
+                if (discard.IsInvalid) throw NativeFailure("CreateFile(NUL)");
                 var startup = new StartupInfoEx();
                 startup.Info.Size = Marshal.SizeOf(typeof(StartupInfoEx));
                 startup.Info.Flags = UseStandardHandles;
                 startup.Info.StdIn = startup.Info.StdOut = startup.Info.StdErr = discard.DangerousGetHandle();
                 IntPtr bytes = IntPtr.Zero;
                 InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref bytes);
-                if (bytes == IntPtr.Zero) throw new Win32Exception();
+                if (bytes == IntPtr.Zero) throw NativeFailure("InitializeProcThreadAttributeList(size)");
 
                 IntPtr attributes = IntPtr.Zero;
                 IntPtr values = IntPtr.Zero;
                 GCHandle block = default(GCHandle);
-                char[] data = EnvironmentBlock(environment);
+                ushort[] data = EnvironmentBlock(environment);
                 try
                 {
                     attributes = Marshal.AllocHGlobal(bytes);
                     if (!InitializeProcThreadAttributeList(attributes, 2, 0, ref bytes))
-                        throw new Win32Exception();
+                        throw NativeFailure("InitializeProcThreadAttributeList");
                     startup.Attributes = attributes;
                     values = Marshal.AllocHGlobal(2 * IntPtr.Size);
                     Marshal.WriteIntPtr(values, job.DangerousGetHandle());
                     Marshal.WriteIntPtr(values, IntPtr.Size, discard.DangerousGetHandle());
-                    AddAttribute(attributes, JobListAttribute, values);
-                    AddAttribute(attributes, HandleListAttribute, IntPtr.Add(values, IntPtr.Size));
+                    AddAttribute(attributes, JobListAttribute, values, "UpdateProcThreadAttribute(JobList)");
+                    AddAttribute(attributes, HandleListAttribute, IntPtr.Add(values, IntPtr.Size),
+                        "UpdateProcThreadAttribute(HandleList)");
 
                     // Job membership is established by CreateProcess before any
                     // child code can start. The job does not permit breakaway.
@@ -126,7 +127,7 @@ namespace OpenUT.DocsRunner
                     if (!CreateProcess(executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
                         ExtendedStartupInfoPresent | CreateUnicodeEnvironment | CreateNoWindow,
                         block.AddrOfPinnedObject(), directory, ref startup, out process))
-                        throw new Win32Exception();
+                        throw NativeFailure("CreateProcess");
                     return process;
                 }
                 finally
@@ -140,17 +141,18 @@ namespace OpenUT.DocsRunner
             }
         }
 
-        private static char[] EnvironmentBlock(IDictionary environment)
+        private static ushort[] EnvironmentBlock(IDictionary environment)
         {
             var sorted = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (DictionaryEntry entry in environment)
                 sorted.Add((string)entry.Key, (string)entry.Value);
-            var data = new List<char>();
+            // Pin only blittable UTF-16 code units on .NET Framework.
+            var data = new List<ushort>();
             foreach (var entry in sorted)
             {
-                data.AddRange(entry.Key);
+                foreach (char unit in entry.Key) data.Add(unit);
                 data.Add('=');
-                data.AddRange(entry.Value);
+                foreach (char unit in entry.Value) data.Add(unit);
                 data.Add('\0');
             }
             if (data.Count == 0) data.Add('\0');
@@ -158,10 +160,17 @@ namespace OpenUT.DocsRunner
             return data.ToArray();
         }
 
-        private static void AddAttribute(IntPtr attributes, int attribute, IntPtr value)
+        private static void AddAttribute(IntPtr attributes, int attribute, IntPtr value, string stage)
         {
             if (!UpdateProcThreadAttribute(attributes, 0, new IntPtr(attribute), value,
-                new IntPtr(IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+                new IntPtr(IntPtr.Size), IntPtr.Zero, IntPtr.Zero)) throw NativeFailure(stage);
+        }
+
+        private static Win32Exception NativeFailure(string stage)
+        {
+            var error = new Win32Exception(Marshal.GetLastWin32Error());
+            error.Data["DocsRunnerStage"] = stage;
+            return error;
         }
 
         private static int ActiveProcesses(SafeFileHandle job)

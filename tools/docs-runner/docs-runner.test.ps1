@@ -119,6 +119,32 @@ function Host-Arguments([string]$Code) {
     return @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
 }
 
+function Invoke-FixtureChild([string]$Stage, [string]$Code, [string]$Directory, [hashtable]$Environment, [int]$TimeoutSeconds) {
+    try {
+        $status = & $script:RealChild -Path $script:HostExe -Arguments (Host-Arguments $Code) -WorkingDirectory $Directory -Environment $Environment -TimeoutSeconds $TimeoutSeconds
+        $script:Test.ChildDiagnostic = "$Stage exit=$([int]$status)"
+        return $status
+    } catch {
+        # Report only exception types and Win32 codes. Messages and error records
+        # can contain a command line, child output, or environment values.
+        $types = @(for ($exception = $_.Exception; $exception; $exception = $exception.InnerException) {
+            $name = $exception.GetType().Name
+            if ($exception -is [ComponentModel.Win32Exception]) {
+                $name += '(' + $exception.NativeErrorCode + ')'
+                $nativeStage = $exception.Data['DocsRunnerStage']
+                if ($nativeStage -cin @('CreateJobObject', 'SetInformationJobObject', 'GetExitCodeProcess', 'CreateFile(NUL)',
+                        'InitializeProcThreadAttributeList(size)', 'InitializeProcThreadAttributeList',
+                        'UpdateProcThreadAttribute(JobList)', 'UpdateProcThreadAttribute(HandleList)', 'CreateProcess')) {
+                    $name += '@' + $nativeStage
+                }
+            }
+            $name
+        })
+        $script:Test.ChildDiagnostic = "$Stage $($types -join ' > ')"
+        throw 'The fixture process invocation failed.'
+    }
+}
+
 function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingDirectory, [hashtable]$Environment, [int]$TimeoutSeconds) {
     $script:Test.Launches.Add([pscustomobject]@{ Path = $Path; Arguments = $Arguments; Environment = $Environment })
     if ($Path -eq $script:Test.Git) {
@@ -140,11 +166,11 @@ function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingD
             '[Console]::Error.WriteLine($env:GH_TOKEN); ' + "exit $($script:Test.AgyExit)"
         $fakeEnvironment = @{} + $Environment
         if ($env:DOTNET_GCHeapHardLimit) { $fakeEnvironment.DOTNET_GCHeapHardLimit = $env:DOTNET_GCHeapHardLimit }
-        return (& $script:RealChild -Path $script:HostExe -Arguments (Host-Arguments $code) -WorkingDirectory $WorkingDirectory -Environment $fakeEnvironment -TimeoutSeconds 15)
+        return (Invoke-FixtureChild 'child-output' $code $WorkingDirectory $fakeEnvironment 15)
     }
     if ($script:Test.TimeoutTree) {
         $code = "& $(Quote-Literal $PSCommandPath) -TimeoutLauncherState $(Quote-Literal $script:Test.State)"
-        $childExit = & $script:RealChild -Path $script:HostExe -Arguments (Host-Arguments $code) -WorkingDirectory $WorkingDirectory -Environment $Environment -TimeoutSeconds 10
+        $childExit = Invoke-FixtureChild 'child-timeout' $code $WorkingDirectory $Environment 10
         $script:Test.LockHeldAfterTimeout = Test-StateLockHeld $script:Test.State
         $script:Test.DescendantAliveAfterTimeout = Test-TimeoutDescendantAlive $script:Test.State
         return $childExit
@@ -161,13 +187,18 @@ function Read-Logs {
 function Run-Fixture([int]$Expected, [string]$Status, [switch]$DryRun) {
     $output = @(Invoke-DocsRunner -ConfigPath $script:Test.Config -StateDirectory $script:Test.State -DryRun:$DryRun *>&1)
     $codes = @($output | Where-Object { $_ -is [int] })
-    Assert-Equal $codes.Count 1 'one runner exit status'
-    Assert-Equal $codes[0] $Expected "runner status for $Status"
     $logs = Read-Logs
     $visible = ($output -join "`n") + $logs
     Assert-True (-not $visible.Contains($script:Token)) 'mock token must stay out of logs and console'
     Assert-True (-not $visible.Contains($script:OutputMarker)) 'raw process output or exception leaked'
-    if ($Status) { Assert-True ($logs -match ('(?m)^\S+ ' + [regex]::Escape($Status) + '(?:\s|$)')) "missing log status $Status" }
+    $fixture = Split-Path -Leaf $script:Test.State
+    $stages = [regex]::Matches($logs, '(?m)^\S+ ([a-z-]+)(?: numbers=[0-9,]+)?(?: exit=-?[0-9]+)?\r?$')
+    $context = "fixture=$fixture"
+    if ($stages.Count) { $context += ' stage=' + $stages[$stages.Count - 1].Groups[1].Value }
+    if ($script:Test.ChildDiagnostic) { $context += ' ' + $script:Test.ChildDiagnostic }
+    Assert-Equal $codes.Count 1 "one runner exit status ($context)"
+    Assert-Equal $codes[0] $Expected "runner status for $Status ($context)"
+    if ($Status) { Assert-True ($logs -match ('(?m)^\S+ ' + [regex]::Escape($Status) + '(?:\s|$)')) "missing log status $Status ($context)" }
     foreach ($entry in $script:Test.Launches) {
         Assert-True (-not ($entry.Arguments -join ' ').Contains($script:Token)) 'mock token leaked onto a child command line'
     }
