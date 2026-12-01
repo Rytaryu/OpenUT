@@ -1077,3 +1077,28 @@ fn timer_areas_finish_at_their_timer_instead_of_the_pose_timeout() {
     assert_eq!(view.areas[0], AreaOutcome::Done);
     assert_eq!(view.marks, [2; 4]);
 }
+
+#[test]
+fn a_pose_after_the_timer_shows_area_completion_before_the_next_area() {
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(timer_config());
+    run.reach_center(host);
+    run.after(1, Input::Button(host));
+    run.tick(4_000);
+    assert_eq!(run.setup.view().area.map(|area| area.index), Some(0));
+
+    run.after(1_001, pose(host, PoseStatus::Ok, Some(FRONT)));
+    let completed = run.setup.view();
+    assert_eq!(completed.area.map(|area| area.index), Some(0));
+    assert_eq!(completed.areas[0], AreaOutcome::Done);
+    assert!(completed.area_done);
+    assert!(!completed.next_area_started);
+
+    run.tick(1);
+    let next = run.setup.view();
+    assert_eq!(next.area.map(|area| area.index), Some(1));
+    assert_eq!(next.areas[0], AreaOutcome::Done);
+    assert_eq!(next.areas[1], AreaOutcome::Todo);
+    assert!(!next.area_done);
+    assert!(next.next_area_started);
+}

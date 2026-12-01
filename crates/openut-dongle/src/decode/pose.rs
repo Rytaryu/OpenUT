@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::half;
 
-const POSE_SIZE: usize = 37;
+pub(crate) const POSE_SIZE: usize = 37;
 
 #[derive(Clone, PartialEq)]
 pub struct PoseSample {

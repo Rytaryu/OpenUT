@@ -8,6 +8,7 @@ fn current() -> Current {
         connections: [Some(ConnId(7)), None, None, None, None],
         host: HostGen(8),
         wifi: WifiGen(9),
+        ..Current::default()
     }
 }
 
@@ -26,7 +27,7 @@ fn intent(seq: u64, kind: SendKind) -> Send {
             slot: Slot::new(0).unwrap(),
             label: TrackerLabel('A'),
         },
-        valid: Validity {
+        valid: Validity::Connection {
             conn: now.connections[0].unwrap(),
             host: wifi.then_some(now.host),
             wifi: wifi.then_some(now.wifi),
@@ -341,9 +342,10 @@ mod device {
             }],
         );
         let send = Send {
-            valid: Validity {
+            valid: Validity::Connection {
+                conn: ConnId(7),
                 host: Some(facts.host),
-                ..stale.valid
+                wifi: Some(facts.wifi),
             },
             ..intent(2, SendKind::ShareWifi)
         };

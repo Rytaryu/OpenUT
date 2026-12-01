@@ -191,6 +191,7 @@ struct Attempt {
     scanner: Option<Scanner>,
     marks_by_finished_area: [u8; 8],
     next_area_started: bool,
+    area_finished_on_input: bool,
     failure: Option<Failure>,
     cancelled: bool,
 }
@@ -212,6 +213,7 @@ impl Attempt {
             scanner: None,
             marks_by_finished_area: [0; 8],
             next_area_started: false,
+            area_finished_on_input: false,
             failure: None,
             cancelled: false,
         }
@@ -319,6 +321,7 @@ impl Setup {
     pub fn apply(&mut self, at_ms: u64, input: SetupInput) -> Vec<SetupOutput> {
         self.now_ms = self.now_ms.max(at_ms);
         self.attempt.next_area_started = false;
+        self.attempt.area_finished_on_input = false;
         let mut out = Vec::new();
 
         self.expire_starts(&mut out);
@@ -682,7 +685,8 @@ impl Setup {
         {
             self.set_suppression(false, out);
         }
-        if self.attempt.stopped() {
+        // Leave the finished area visible until the next input.
+        if self.attempt.stopped() || self.attempt.area_finished_on_input {
             return;
         }
         match self.attempt.stage {
@@ -761,6 +765,7 @@ impl Setup {
         let Some(scan) = self.attempt.scanner.as_ref().and_then(Scanner::view) else {
             return;
         };
+        self.attempt.area_finished_on_input = true;
         self.attempt.marks_by_finished_area[usize::from(scan.area)] = scan.marks.iter().sum();
         match scan.area {
             3 => self.enter(Stage::HighIntro),
