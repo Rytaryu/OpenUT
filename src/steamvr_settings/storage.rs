@@ -261,14 +261,8 @@ impl HubDriver {
             None
         };
 
-        let ready = (|| {
-            ensure_stopped(processes)?;
-            if self.selected_settings()? == path && fs::read(&path).map_err(read_error)? == bytes {
-                Ok(())
-            } else {
-                Err(HubDriverError::Changed)
-            }
-        })();
+        let ready =
+            ensure_stopped(processes).and_then(|()| self.ensure_settings_unchanged(&path, &bytes));
         if let Err(error) = ready {
             if let Some(record) = new_record {
                 audit.record = cancel_record(&record_path, &record);
@@ -278,11 +272,17 @@ impl HubDriver {
 
         let changed = staged.is_some();
         if let Some(staged) = staged {
-            // After rename starts, retain the recovery record even on an ambiguous error.
             audit.after = None;
-            staged
-                .replace()
-                .map_err(|error| HubDriverError::Write(error.kind()))?;
+            if let Err(error) = staged.replace() {
+                // Cancel only if the selected destination still has the original contents.
+                if self.ensure_settings_unchanged(&path, &bytes).is_ok() {
+                    audit.after = Some(state);
+                    if let Some(record) = new_record {
+                        audit.record = cancel_record(&record_path, &record);
+                    }
+                }
+                return Err(HubDriverError::Write(error.kind()));
+            }
             let verified = read_settings(&path).map_err(|_| HubDriverError::Verify)?;
             audit.after = Some(verified.state);
             if verified.values != settings {
@@ -309,6 +309,14 @@ impl HubDriver {
     fn selected_settings(&self) -> Result<PathBuf, HubDriverError> {
         let path = settings_path(&self.registry()?).ok_or(HubDriverError::MissingSettings)?;
         fs::canonicalize(path).map_err(read_error)
+    }
+
+    fn ensure_settings_unchanged(&self, path: &Path, bytes: &[u8]) -> Result<(), HubDriverError> {
+        if self.selected_settings()? == path && fs::read(path).map_err(read_error)? == bytes {
+            Ok(())
+        } else {
+            Err(HubDriverError::Changed)
+        }
     }
 
     fn registry(&self) -> Result<Value, HubDriverError> {
