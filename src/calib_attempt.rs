@@ -6,36 +6,42 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use openut_space::calib::{CalibrationConfig, CalibrationError, TimedSample};
-use openut_space::{Pose, Quat, Vec3};
+use openut_space::calib::{
+    AxisScore, CountConfig, CountProgress, FigureEightConfig, FigureEightDiagnostics,
+    FigureEightFit, FitError, MatchedPair, PairConfig, SampleConditions, ScaleMode, TimedSample,
+};
+use openut_space::{AxisGroup, AxisMap, Calibration, Pose, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::calib_flow::CalibrationFailure;
+use crate::calib_flow::{
+    AttemptDiagnostics, CalibrationFailure, CalibrationFlowConfig, CalibrationSampleDiagnostic,
+};
 use crate::steamvr::client::PoseDiagnostics;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const RETAINED_ATTEMPTS: usize = 20;
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttemptTrace {
     pub started_at_unix_ms: u64,
-    pub config: CalibrationConfig,
+    pub config: CalibrationFlowConfig,
     pub elapsed: Duration,
     /// Input order is significant even when successive samples have older timestamps.
     pub events: Vec<AttemptEvent>,
     pub end: AttemptEnd,
+    pub diagnostics: Option<AttemptDiagnostics>,
     pub steamvr: Option<PoseDiagnostics>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AttemptEvent {
-    /// `device` is the zero-based slot allocated by OpenUT for this run.
+    /// `device` is the zero-based tracker slot in this attempt.
     Tracker {
         device: u32,
         sample: TimedSample,
     },
-    /// `device` is the index reported by SteamVR for this controller.
+    /// `device` is the zero-based controller slot in this attempt.
     Controller {
         device: u32,
         sample: TimedSample,
@@ -58,7 +64,30 @@ pub enum AttemptEnd {
 #[derive(Deserialize, Serialize)]
 #[serde(remote = "CalibrationFailure", rename_all = "snake_case")]
 enum SavedFailure {
-    Fit(#[serde(with = "SavedFitError")] CalibrationError),
+    NoMotion,
+    Small,
+    Uncorrelated,
+    GripSlipped,
+    AxisMismatch,
+    ScaleOutOfRange,
+    SpaceUnavailable,
+    SpaceChanged,
+    SaveFailed,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyEnd {
+    Completed,
+    Cancelled,
+    Failed(LegacyFailure),
+    Incomplete,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyFailure {
+    Fit(LegacyFitError),
     MissingControllerSamples,
     InsufficientTrackerMotion,
     InsufficientPairedMotion,
@@ -68,9 +97,9 @@ enum SavedFailure {
     SaveFailed,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(remote = "CalibrationError", rename_all = "snake_case")]
-enum SavedFitError {
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LegacyFitError {
     MoreRotation,
     Uncorrelated,
     GripSlipped,
@@ -79,22 +108,121 @@ enum SavedFitError {
     TimedOut,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(remote = "CalibrationConfig", deny_unknown_fields)]
-struct SavedConfig {
+impl From<LegacyEnd> for AttemptEnd {
+    fn from(end: LegacyEnd) -> Self {
+        use CalibrationFailure as Failure;
+        use LegacyFailure as Legacy;
+
+        match end {
+            LegacyEnd::Completed => Self::Completed,
+            LegacyEnd::Cancelled => Self::Cancelled,
+            LegacyEnd::Incomplete => Self::Incomplete,
+            LegacyEnd::Failed(reason) => Self::Failed(match reason {
+                Legacy::MissingControllerSamples
+                | Legacy::InsufficientTrackerMotion
+                | Legacy::InsufficientPairedMotion
+                | Legacy::Fit(LegacyFitError::MoreRotation | LegacyFitError::TimedOut) => {
+                    Failure::NoMotion
+                }
+                Legacy::AxisSolveFailed | Legacy::Fit(LegacyFitError::AxisMismatch) => {
+                    Failure::AxisMismatch
+                }
+                Legacy::Fit(LegacyFitError::Uncorrelated) => Failure::Uncorrelated,
+                Legacy::Fit(LegacyFitError::GripSlipped) => Failure::GripSlipped,
+                Legacy::Fit(LegacyFitError::ScaleOutOfRange) => Failure::ScaleOutOfRange,
+                Legacy::SpaceUnavailable => Failure::SpaceUnavailable,
+                Legacy::SpaceChanged => Failure::SpaceChanged,
+                Legacy::SaveFailed => Failure::SaveFailed,
+            }),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct LegacyConfig {
     sample_hz: u32,
     timeout: Duration,
     max_offset_ms: i32,
     offset_step_ms: i32,
     min_correlation: f64,
     max_sample_gap: Duration,
-    min_motion_rad: f64,
-    min_axis_separation_rad: f64,
-    min_pair_rotation_rad: f64,
     min_pivot_ratio: f64,
     max_position_rms_m: f64,
     max_orientation_spread_rad: f64,
-    max_vertical_axis_error: f64,
+    min_axis_residual_ratio: f64,
+    min_scale: f64,
+    max_scale: f64,
+    fix_scale: bool,
+}
+
+impl From<LegacyConfig> for CalibrationFlowConfig {
+    fn from(config: LegacyConfig) -> Self {
+        let fit = FigureEightConfig {
+            sample_hz: config.sample_hz,
+            timeout: config.timeout,
+            max_offset_ms: config.max_offset_ms,
+            offset_step_ms: config.offset_step_ms,
+            min_correlation: config.min_correlation,
+            max_sample_gap: config.max_sample_gap,
+            min_pivot_ratio: config.min_pivot_ratio,
+            max_position_rms_m: config.max_position_rms_m,
+            max_orientation_spread_rad: config.max_orientation_spread_rad,
+            min_axis_residual_ratio: config.min_axis_residual_ratio,
+            min_scale: config.min_scale,
+            max_scale: config.max_scale,
+            fix_scale: config.fix_scale,
+            ..FigureEightConfig::default()
+        };
+        Self {
+            fit,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct TraceConfig(#[serde(with = "SavedFlowConfig")] CalibrationFlowConfig);
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "CalibrationFlowConfig", deny_unknown_fields)]
+struct SavedFlowConfig {
+    #[serde(with = "SavedFitConfig")]
+    fit: FigureEightConfig,
+    fit_retry_interval: Duration,
+    fit_grace: Duration,
+    hint_delay: Duration,
+    hint_min_motion: Duration,
+    uncorrelated_min_motion: Duration,
+    small_min_duration: Duration,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "FigureEightConfig", deny_unknown_fields)]
+struct SavedFitConfig {
+    sample_hz: u32,
+    timeout: Duration,
+    max_offset_ms: i32,
+    offset_step_ms: i32,
+    min_correlation: f64,
+    max_sample_gap: Duration,
+    #[serde(with = "SavedPairConfig")]
+    pair: PairConfig,
+    #[serde(with = "SavedCountConfig")]
+    count: CountConfig,
+    #[serde(
+        serialize_with = "serialize_axis_group",
+        deserialize_with = "deserialize_axis_group"
+    )]
+    known_axis_group: Option<AxisGroup>,
+    lever_regularization: f64,
+    scale_observability_min_m: f64,
+    axis_position_unit_m: f64,
+    axis_orientation_unit_rad: f64,
+    axis_residual_floor: f64,
+    yaw_tolerance_rad: f64,
+    min_pivot_ratio: f64,
+    max_position_rms_m: f64,
+    max_orientation_spread_rad: f64,
     min_axis_residual_ratio: f64,
     min_scale: f64,
     max_scale: f64,
@@ -102,16 +230,333 @@ struct SavedConfig {
 }
 
 #[derive(Deserialize, Serialize)]
-struct SavedTrace {
+#[serde(remote = "PairConfig", deny_unknown_fields)]
+struct SavedPairConfig {
+    speed_window: Duration,
+    correlation_window: Duration,
+    reevaluate_interval: Duration,
+    switch_after: Duration,
+    refine_window_ms: i32,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "CountConfig", deny_unknown_fields)]
+struct SavedCountConfig {
+    min_moving_speed_m_s: f64,
+    paired_base_m_s: f64,
+    paired_speed_fraction: f64,
+    turn_window: Duration,
+    min_turn_rad: f64,
+    min_turn_second_std_m: f64,
+    required_duration: Duration,
+    required_horizontal_std_m: f64,
+    required_second_std_m: f64,
+    max_sample_interval: Duration,
+    counting_hold: Duration,
+}
+
+#[derive(Deserialize, Serialize)]
+struct TraceDiagnostics(#[serde(with = "SavedDiagnostics")] AttemptDiagnostics);
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "AttemptDiagnostics")]
+struct SavedDiagnostics {
+    #[serde(with = "SavedProgress")]
+    progress: CountProgress,
+    #[serde(
+        serialize_with = "serialize_fit_diagnostics",
+        deserialize_with = "deserialize_fit_diagnostics"
+    )]
+    fit: Option<FigureEightDiagnostics>,
+    #[serde(
+        serialize_with = "serialize_fit_error",
+        deserialize_with = "deserialize_fit_error"
+    )]
+    fit_error: Option<FitError>,
+    fit_started_at: Option<Duration>,
+    #[serde(
+        serialize_with = "serialize_pair",
+        deserialize_with = "deserialize_pair"
+    )]
+    pair: Option<MatchedPair>,
+    #[serde(
+        serialize_with = "serialize_samples",
+        deserialize_with = "deserialize_samples"
+    )]
+    samples: Vec<CalibrationSampleDiagnostic>,
+    first_figure_eight_at: Option<Duration>,
+    figure_eight_fraction: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "CountProgress")]
+struct SavedProgress {
+    duration: Duration,
+    horizontal_std_m: f64,
+    second_std_m: f64,
+    current: f64,
+    peak: f64,
+    ready: bool,
+    progress: u8,
+    counting: bool,
+    counted_ms: u64,
+    last_counted: Option<Duration>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "CalibrationSampleDiagnostic")]
+struct SavedSampleDiagnostic {
+    at: Duration,
+    interval: Duration,
+    #[serde(with = "SavedConditions")]
+    conditions: SampleConditions,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "SampleConditions")]
+struct SavedConditions {
+    c1: bool,
+    c2: bool,
+    c3: bool,
+    c4: bool,
+    counted: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "MatchedPair")]
+struct SavedPair {
+    tracker: u32,
+    controller: u32,
+    offset_ms: i32,
+    correlation: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "FitError", rename_all = "snake_case")]
+enum SavedFitError {
+    Unsolved,
+    AxisMismatch,
+    GripSlipped,
+    ScaleOutOfRange,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "ScaleMode", rename_all = "snake_case")]
+enum SavedScaleMode {
+    Estimated,
+    FixedUnobservable,
+    FixedByConfig,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "FigureEightDiagnostics")]
+struct SavedFitDiagnostics {
+    #[serde(serialize_with = "serialize_fit", deserialize_with = "deserialize_fit")]
+    fit: Option<FigureEightFit>,
+    #[serde(
+        serialize_with = "serialize_scores",
+        deserialize_with = "deserialize_scores"
+    )]
+    axis_scores: Vec<AxisScore>,
+    residual_ratio: Option<f64>,
+    known_axis_mismatch: bool,
+    #[serde(
+        serialize_with = "serialize_scale_mode",
+        deserialize_with = "deserialize_scale_mode"
+    )]
+    scale_mode: Option<ScaleMode>,
+    off_pivot_rms_m: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "FigureEightFit")]
+struct SavedFit {
+    #[serde(with = "axis_map")]
+    axis_map: AxisMap,
+    #[serde(with = "SavedCalibration")]
+    calibration: Calibration,
+    offset_ms: i32,
+    sample_count: usize,
+    position_rms_m: f64,
+    orientation_spread_rad: f64,
+    #[serde(with = "SavedVec3")]
+    lever_arm_m: Vec3,
+    lever_m: f64,
+    lever_se_m: f64,
+    axis_residual_ratio: Option<f64>,
+    #[serde(with = "SavedScaleMode")]
+    scale_mode: ScaleMode,
+    off_pivot_rms_m: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "Calibration")]
+struct SavedCalibration {
+    yaw_rad: f64,
+    #[serde(with = "SavedVec3")]
+    translation: Vec3,
+    scale: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "Vec3")]
+struct SavedVec3 {
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "AxisScore")]
+struct SavedScore {
+    #[serde(with = "axis_map")]
+    axis_map: AxisMap,
+    residual: f64,
+    scale: f64,
+}
+
+mod axis_map {
+    use super::*;
+
+    pub(super) fn serialize<S: serde::Serializer>(axis: &AxisMap, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(axis)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<AxisMap, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+fn serialize_axis_group<S: serde::Serializer>(
+    group: &Option<AxisGroup>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    group
+        .map(|group| group.representative().to_string())
+        .serialize(s)
+}
+
+fn deserialize_axis_group<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<AxisGroup>, D::Error> {
+    Option::<String>::deserialize(d)?
+        .map(|axis| axis.parse::<AxisMap>().map(AxisMap::group))
+        .transpose()
+        .map_err(serde::de::Error::custom)
+}
+
+// Serde's remote definitions operate on a single value. These adapters apply
+// them within an Option or Vec without adding a serde dependency to openut-space.
+macro_rules! saved_option {
+    ($save:ident, $load:ident, $value:ty, $remote:literal) => {
+        fn $save<S: serde::Serializer>(value: &Option<$value>, s: S) -> Result<S::Ok, S::Error> {
+            #[derive(Serialize)]
+            struct Saved<'a>(#[serde(with = $remote)] &'a $value);
+            value.as_ref().map(Saved).serialize(s)
+        }
+
+        fn $load<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<$value>, D::Error> {
+            #[derive(Deserialize)]
+            struct Saved(#[serde(with = $remote)] $value);
+            Ok(Option::<Saved>::deserialize(d)?.map(|value| value.0))
+        }
+    };
+}
+
+macro_rules! saved_vec {
+    ($save:ident, $load:ident, $value:ty, $remote:literal) => {
+        fn $save<S: serde::Serializer>(values: &[$value], s: S) -> Result<S::Ok, S::Error> {
+            #[derive(Serialize)]
+            struct Saved<'a>(#[serde(with = $remote)] &'a $value);
+            s.collect_seq(values.iter().map(Saved))
+        }
+
+        fn $load<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<$value>, D::Error> {
+            #[derive(Deserialize)]
+            struct Saved(#[serde(with = $remote)] $value);
+            Ok(Vec::<Saved>::deserialize(d)?
+                .into_iter()
+                .map(|value| value.0)
+                .collect())
+        }
+    };
+}
+
+saved_option!(
+    serialize_fit_diagnostics,
+    deserialize_fit_diagnostics,
+    FigureEightDiagnostics,
+    "SavedFitDiagnostics"
+);
+saved_option!(
+    serialize_fit_error,
+    deserialize_fit_error,
+    FitError,
+    "SavedFitError"
+);
+saved_option!(serialize_pair, deserialize_pair, MatchedPair, "SavedPair");
+saved_option!(serialize_fit, deserialize_fit, FigureEightFit, "SavedFit");
+saved_option!(
+    serialize_scale_mode,
+    deserialize_scale_mode,
+    ScaleMode,
+    "SavedScaleMode"
+);
+saved_vec!(
+    serialize_samples,
+    deserialize_samples,
+    CalibrationSampleDiagnostic,
+    "SavedSampleDiagnostic"
+);
+saved_vec!(
+    serialize_scores,
+    deserialize_scores,
+    AxisScore,
+    "SavedScore"
+);
+
+#[derive(Deserialize, Serialize)]
+struct SavedTrace<C, E> {
     version: u32,
     started_at_unix_ms: u64,
-    #[serde(with = "SavedConfig")]
-    config: CalibrationConfig,
+    config: C,
     elapsed: Duration,
     events: Vec<SavedEvent>,
-    end: AttemptEnd,
+    end: E,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostics: Option<TraceDiagnostics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     steamvr: Option<PoseDiagnostics>,
+}
+
+impl<C, E> SavedTrace<C, E>
+where
+    C: Into<CalibrationFlowConfig>,
+    E: Into<AttemptEnd>,
+{
+    fn into_trace(self) -> AttemptTrace {
+        AttemptTrace {
+            started_at_unix_ms: self.started_at_unix_ms,
+            config: self.config.into(),
+            elapsed: self.elapsed,
+            events: self
+                .events
+                .into_iter()
+                .filter_map(SavedEvent::into_event)
+                .collect(),
+            end: self.end.into(),
+            diagnostics: self.diagnostics.map(|value| value.0),
+            steamvr: self.steamvr,
+        }
+    }
+}
+
+impl From<TraceConfig> for CalibrationFlowConfig {
+    fn from(config: TraceConfig) -> Self {
+        config.0
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -214,22 +659,20 @@ pub fn read(path: &Path) -> io::Result<AttemptTrace> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let saved = serde_json::from_slice::<SavedTrace>(&bytes).map_err(invalid_read)?;
-    if saved.version != VERSION {
-        return Err(io::ErrorKind::InvalidData.into());
+    #[derive(Deserialize)]
+    struct Header {
+        version: u32,
     }
-    Ok(AttemptTrace {
-        started_at_unix_ms: saved.started_at_unix_ms,
-        config: saved.config,
-        elapsed: saved.elapsed,
-        events: saved
-            .events
-            .into_iter()
-            .filter_map(SavedEvent::into_event)
-            .collect(),
-        end: saved.end,
-        steamvr: saved.steamvr,
-    })
+    let Header { version } = serde_json::from_slice(&bytes).map_err(invalid_read)?;
+    match version {
+        VERSION => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(&bytes)
+            .map(SavedTrace::into_trace)
+            .map_err(invalid_read),
+        1 => serde_json::from_slice::<SavedTrace<LegacyConfig, LegacyEnd>>(&bytes)
+            .map(SavedTrace::into_trace)
+            .map_err(invalid_read),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
 }
 
 /// Commits a complete trace to its own file and keeps the 20 newest attempts.
@@ -240,10 +683,11 @@ pub fn write(directory: &Path, trace: &AttemptTrace) -> io::Result<()> {
     let saved = SavedTrace {
         version: VERSION,
         started_at_unix_ms: trace.started_at_unix_ms,
-        config: trace.config.clone(),
+        config: TraceConfig(trace.config.clone()),
         elapsed: trace.elapsed,
         events: trace.events.iter().copied().map(SavedEvent::from).collect(),
         end: trace.end,
+        diagnostics: trace.diagnostics.clone().map(TraceDiagnostics),
         steamvr: trace.steamvr.clone(),
     };
     let mut bytes = serde_json::to_vec(&saved).map_err(invalid_write)?;
@@ -274,17 +718,26 @@ pub fn write(directory: &Path, trace: &AttemptTrace) -> io::Result<()> {
 }
 
 fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
-    let config = &trace.config;
+    let config = &trace.config.fit;
     [
         config.min_correlation,
-        config.min_motion_rad,
-        config.min_axis_separation_rad,
-        config.min_pair_rotation_rad,
+        config.lever_regularization,
+        config.scale_observability_min_m,
+        config.axis_position_unit_m,
+        config.axis_orientation_unit_rad,
+        config.axis_residual_floor,
+        config.yaw_tolerance_rad,
         config.min_pivot_ratio,
         config.max_position_rms_m,
         config.max_orientation_spread_rad,
-        config.max_vertical_axis_error,
         config.min_axis_residual_ratio,
+        config.count.min_moving_speed_m_s,
+        config.count.paired_base_m_s,
+        config.count.paired_speed_fraction,
+        config.count.min_turn_rad,
+        config.count.min_turn_second_std_m,
+        config.count.required_horizontal_std_m,
+        config.count.required_second_std_m,
         config.min_scale,
         config.max_scale,
     ]
@@ -305,6 +758,66 @@ fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
                 z: qz,
             } = sample.pose.rotation;
             [x, y, z, w, qx, qy, qz].into_iter().all(f64::is_finite)
+        })
+        && trace
+            .diagnostics
+            .as_ref()
+            .is_none_or(diagnostics_values_are_finite)
+}
+
+fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
+    let CountProgress {
+        horizontal_std_m,
+        second_std_m,
+        current,
+        peak,
+        ..
+    } = diagnostics.progress;
+    [
+        horizontal_std_m,
+        second_std_m,
+        current,
+        peak,
+        diagnostics.figure_eight_fraction,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+        && diagnostics
+            .pair
+            .is_none_or(|pair| pair.correlation.is_finite())
+        && diagnostics.fit.as_ref().is_none_or(|fit| {
+            fit.residual_ratio.is_none_or(f64::is_finite)
+                && fit.off_pivot_rms_m.is_none_or(f64::is_finite)
+                && fit
+                    .axis_scores
+                    .iter()
+                    .all(|score| score.residual.is_finite() && score.scale.is_finite())
+                && fit.fit.is_none_or(|fit| {
+                    let Vec3 {
+                        x: lever_x,
+                        y: lever_y,
+                        z: lever_z,
+                    } = fit.lever_arm_m;
+                    let Vec3 { x, y, z } = fit.calibration.translation;
+                    [
+                        x,
+                        y,
+                        z,
+                        lever_x,
+                        lever_y,
+                        lever_z,
+                        fit.calibration.yaw_rad,
+                        fit.calibration.scale,
+                        fit.position_rms_m,
+                        fit.orientation_spread_rad,
+                        fit.lever_m,
+                        fit.lever_se_m,
+                        fit.off_pivot_rms_m,
+                    ]
+                    .into_iter()
+                    .all(f64::is_finite)
+                        && fit.axis_residual_ratio.is_none_or(f64::is_finite)
+                })
         })
 }
 

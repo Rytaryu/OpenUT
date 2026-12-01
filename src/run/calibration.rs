@@ -2,12 +2,14 @@
 
 use std::io::{self, Write};
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use openut_space::calib::{CalibrationConfig, TimedSample};
+use openut_space::calib::{FigureEightConfig, TimedSample};
 
-use crate::calib_flow::{CalibrationFlow, CalibrationRecord, CalibrationStatus};
+use crate::calib_flow::{
+    CalibrationFlow, CalibrationFlowConfig, CalibrationRecord, CalibrationStatus,
+};
 use crate::config::RunConfig;
 use crate::steamvr::{
     self,
@@ -36,6 +38,9 @@ pub(super) struct CalibrationRuntime {
     board: Option<Dashboard>,
     connection_epoch: Option<u64>,
     sampling: Option<SamplingDiagnostics>,
+    pending_save: Option<CalibrationRecord>,
+    #[cfg(feature = "unverified-commands")]
+    setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
     last_notice: Option<&'static str>,
 }
@@ -90,6 +95,9 @@ impl CalibrationRuntime {
             board,
             connection_epoch: None,
             sampling: None,
+            pending_save: None,
+            #[cfg(feature = "unverified-commands")]
+            setup_invalidation: None,
             next_poll: Duration::ZERO,
             last_notice: None,
         }
@@ -104,14 +112,30 @@ impl CalibrationRuntime {
         self.flow.usable_in_current_space()
     }
 
-    /// Applies the map setup signal once software may have changed the old map.
+    /// Persists the marker before a map-start command is handed to the worker.
     #[cfg(feature = "unverified-commands")]
-    pub(super) fn invalidate_for_setup(
+    pub(super) fn prepare_setup_invalidation(&mut self) -> io::Result<()> {
+        let path = self.path.as_deref().ok_or(io::ErrorKind::NotFound)?;
+        self.setup_invalidation = Some(calib_file::SetupInvalidation::prepare(path)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn has_pending_setup_invalidation(&self) -> bool {
+        self.setup_invalidation.is_some()
+    }
+
+    /// Once the worker might have sent a start command, keep the saved marker
+    /// and remove the old transform from the running pipeline as well.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn keep_setup_invalidation(
         &mut self,
         config: RunConfig,
         pipeline: &mut Pipeline,
         log: &mut AppLog,
     ) {
+        self.setup_invalidation = None;
+        self.pending_save = None;
         let now = self.origin.elapsed();
         self.flow.cancel_at(now);
         if let Some(client) = &self.client {
@@ -121,18 +145,28 @@ impl CalibrationRuntime {
         self.flow = calibration_flow(config, None);
         self.last_notice = None;
         self.apply_to(pipeline);
-        if let Some(path) = self.path.as_deref()
-            && let Err(error) = calib_file::invalidate(path)
+    }
+
+    /// When all start commands are known to have been dropped, the old map and
+    /// the running transform are still valid. Restore the saved transform too.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn restore_unsent_setup(&mut self, log: &mut AppLog) {
+        if let Some(invalidation) = self.setup_invalidation.take()
+            && let Err(error) = invalidation.restore()
         {
             log.write(format_args!(
-                "キャリブレーションのやり直しが必要なことを保存できません（{}）。",
+                "前のキャリブレーションを保存し直せません（{}）。",
                 error.kind()
             ));
         }
     }
 
     pub(super) fn add_tracker(&mut self, tracker: u32, sample: TimedSample) {
-        self.flow.add_tracker(tracker, sample);
+        if let Some(client) = &self.client
+            && client.observe_tracker_motion(tracker, sample)
+        {
+            self.flow.add_tracker(tracker, sample);
+        }
     }
 
     pub(super) fn poll(
@@ -179,10 +213,11 @@ impl CalibrationRuntime {
                         continue;
                     }
                     for controller in batch.controllers {
-                        if !self
-                            .flow
-                            .add_controller(controller.device, controller.sample)
-                        {
+                        if !self.flow.add_controller_with_hand(
+                            controller.device,
+                            controller.sample,
+                            controller.hand,
+                        ) {
                             sampling.time_dropped += 1;
                         }
                     }
@@ -197,34 +232,20 @@ impl CalibrationRuntime {
             } else {
                 self.flow.set_fingerprint_at(latest.fingerprint, now);
             }
-            let candidate = self.flow.tick(now, unix_now_ms() / 1_000);
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
-            if let Some(record) = candidate {
-                let stored = self
-                    .path
-                    .as_deref()
-                    .map(|path| calib_file::write(path, &record));
-                self.flow.finish_save(matches!(&stored, Some(Ok(()))));
-                match stored {
-                    Some(Ok(())) => {
+            if let Some(record) = self.pending_save.take()
+                && matches!(self.flow.view().status, CalibrationStatus::Saving)
+            {
+                match save_record(self.path.as_deref(), &mut self.flow, record, log) {
+                    Ok(()) => {
                         let (axis_map, calibration) = self.flow.active();
                         pipeline.set_calibration(axis_map, calibration);
-                        log.write(format_args!("キャリブレーションを保存しました。位置の残差 {:.1} mm、サンプル {} 件。",
-                            record.position_rms_m * 1_000.0, record.sample_count));
                     }
-                    Some(Err(error)) => {
-                        writeln!(out, "キャリブレーションの結果を保存できませんでした。")?;
-                        log.write(format_args!(
-                            "キャリブレーションを保存できません（{}）。",
-                            error.kind()
-                        ));
-                    }
-                    None => {
-                        writeln!(out, "キャリブレーションの保存先が見つかりません。")?;
-                        log.write(format_args!("APPDATA を取得できません。"));
-                    }
+                    Err(notice) => writeln!(out, "{notice}")?,
                 }
             }
+            // Publish Saving before storage on the next poll.
+            self.pending_save = self.flow.tick(now, unix_now_ms() / 1_000);
+            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
             if let Some(board) = &mut self.board
                 && let Err(error) = board.update(client, latest, &self.flow.view())
             {
@@ -258,6 +279,19 @@ impl CalibrationRuntime {
         let now = self.origin.elapsed();
         self.flow.cancel_at(now);
         if let Some(client) = &self.client {
+            if let Some(record) = self.pending_save.take() {
+                let state = client.state();
+                let fingerprint =
+                    if state.connected && Some(state.connection_epoch) == self.connection_epoch {
+                        state.fingerprint
+                    } else {
+                        None
+                    };
+                self.flow.set_fingerprint_at(fingerprint, now);
+                if matches!(self.flow.view().status, CalibrationStatus::Saving) {
+                    let _ = save_record(self.path.as_deref(), &mut self.flow, record, log);
+                }
+            }
             sync_sampling(client, &mut self.sampling, &mut self.flow, now);
         }
         self.record_attempts(log);
@@ -266,7 +300,7 @@ impl CalibrationRuntime {
     fn record_attempts(&mut self, log: &mut AppLog) {
         for attempt in self.flow.take_attempts() {
             let mut report = Vec::new();
-            if calib_attempt_report::write_report(&mut report, &attempt).is_ok() {
+            if calib_attempt_report::write_summary(&mut report, &attempt).is_ok() {
                 for line in String::from_utf8_lossy(&report).lines() {
                     log.write(format_args!("{line}"));
                 }
@@ -288,6 +322,37 @@ impl CalibrationRuntime {
     }
 }
 
+fn save_record(
+    path: Option<&Path>,
+    flow: &mut CalibrationFlow,
+    record: CalibrationRecord,
+    log: &mut AppLog,
+) -> Result<(), &'static str> {
+    let stored = path.map(|path| calib_file::write(path, &record));
+    flow.finish_save(matches!(&stored, Some(Ok(()))));
+    match stored {
+        Some(Ok(())) => {
+            log.write(format_args!(
+                "キャリブレーションを保存しました。位置の残差 {:.1} mm、サンプル {} 件。",
+                record.position_rms_m * 1_000.0,
+                record.sample_count
+            ));
+            Ok(())
+        }
+        Some(Err(error)) => {
+            log.write(format_args!(
+                "キャリブレーションを保存できません（{}）。",
+                error.kind()
+            ));
+            Err("キャリブレーションの結果を保存できませんでした。")
+        }
+        None => {
+            log.write(format_args!("APPDATA を取得できません。"));
+            Err("キャリブレーションの保存先が見つかりません。")
+        }
+    }
+}
+
 impl Drop for CalibrationRuntime {
     fn drop(&mut self) {
         if let Some(client) = &mut self.client {
@@ -301,9 +366,12 @@ impl Drop for CalibrationRuntime {
 
 fn calibration_flow(config: RunConfig, saved: Option<CalibrationRecord>) -> CalibrationFlow {
     CalibrationFlow::new(
-        CalibrationConfig {
-            fix_scale: config.calibration_fix_scale,
-            ..CalibrationConfig::default()
+        CalibrationFlowConfig {
+            fit: FigureEightConfig {
+                fix_scale: config.calibration_fix_scale,
+                ..FigureEightConfig::default()
+            },
+            ..CalibrationFlowConfig::default()
         },
         config.axis_map,
         saved,

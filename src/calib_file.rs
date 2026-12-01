@@ -91,6 +91,33 @@ pub fn invalidate(path: &Path) -> io::Result<()> {
     )
 }
 
+/// A persisted map-setup marker and the record that can be restored if every
+/// start command is definitely dropped. Dropping this value keeps the marker.
+#[cfg(any(all(windows, feature = "unverified-commands"), test))]
+pub(crate) struct SetupInvalidation {
+    path: PathBuf,
+    previous: Option<CalibrationRecord>,
+}
+
+#[cfg(any(all(windows, feature = "unverified-commands"), test))]
+impl SetupInvalidation {
+    pub(crate) fn prepare(path: &Path) -> io::Result<Self> {
+        let previous = read(path)?;
+        invalidate(path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            previous,
+        })
+    }
+
+    pub(crate) fn restore(self) -> io::Result<()> {
+        if let Some(record) = self.previous {
+            write(&self.path, &record)?;
+        }
+        Ok(())
+    }
+}
+
 fn replace_json(path: &Path, saved: &impl Serialize) -> io::Result<()> {
     let json = serde_json::to_vec_pretty(saved).map_err(io::Error::other)?;
     let (temporary, mut file) = create_temporary_file(path)?;
@@ -370,6 +397,21 @@ mod tests {
 
         write(&path, &record).unwrap();
         assert!(read(&path).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_prepared_setup_keeps_the_marker_if_the_backup_is_discarded() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("calibration.json");
+        write(&path, &example_record()).unwrap();
+        let prepared = SetupInvalidation::prepare(&path).unwrap();
+        assert_eq!(read(&path).unwrap(), None);
+        prepared.restore().unwrap();
+        assert!(read(&path).unwrap().is_some());
+
+        // A start that might have reached the tracker discards the backup.
+        drop(SetupInvalidation::prepare(&path).unwrap());
+        assert_eq!(read(&path).unwrap(), None);
     }
 
     #[test]

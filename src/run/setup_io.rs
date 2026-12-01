@@ -6,14 +6,18 @@ use std::thread;
 
 use openut_command::Report;
 use openut_dongle::record::TrackerLabel;
+use openut_runtime::setup::scan::ProgressMode;
 use openut_runtime::setup::{
-    Failure, Setup, SetupConfig, SetupConnection, SetupGate, SetupInput, SetupOutput, SetupSend,
-    SetupView, Stage, StartSent,
+    Failure, Saving, Setup, SetupConfig, SetupConnection, SetupGate, SetupInput, SetupOutput,
+    SetupSend, SetupView, Stage, StartSent,
 };
 use openut_runtime::{DropReason, Output, SendOutcome, SendSeq, Slot};
 
 use super::display::input::TrackerEvents;
 use super::k4::SetupSender;
+
+#[cfg(test)]
+mod calibration_tests;
 
 pub(super) const CONSOLE_GUIDE: &str = "セットアップの操作: start（開始）、select <表示された枠の番号>（ホストを選ぶ）、center（中心を決める）、cancel（取り消す）。ホストを選ぶと、現在のトラッカーマップが消えます。";
 
@@ -22,6 +26,7 @@ enum Control {
     Start,
     Select(Slot),
     Center,
+    FinishArea,
     Cancel,
     Help,
 }
@@ -35,6 +40,7 @@ fn parse_control(line: &str) -> Control {
             .and_then(Slot::new)
             .map_or(Control::Help, Control::Select),
         ["center"] => Control::Center,
+        ["finish-area"] => Control::FinishArea,
         ["cancel"] => Control::Cancel,
         _ => Control::Help,
     }
@@ -43,6 +49,7 @@ fn parse_control(line: &str) -> Control {
 pub(super) struct SetupRuntime {
     flow: Setup,
     console: Receiver<Control>,
+    button_progress: bool,
     gate: Option<SetupGate>,
     connections: [Option<SetupConnection>; Slot::COUNT],
     host: Option<SetupConnection>,
@@ -70,9 +77,14 @@ impl SetupRuntime {
                     }
                 }
             })?;
-        Ok(Self {
+        Ok(Self::with_console(config, console))
+    }
+
+    fn with_console(config: SetupConfig, console: Receiver<Control>) -> Self {
+        Self {
             flow: Setup::new(config),
             console,
+            button_progress: config.scan.progress_mode() == ProgressMode::Button,
             gate: None,
             connections: [None; Slot::COUNT],
             host: None,
@@ -82,7 +94,7 @@ impl SetupRuntime {
             next_display_ms: 0,
             show_help: true,
             show_pending_start: false,
-        })
+        }
     }
 
     pub(super) fn flow(&self) -> &Setup {
@@ -171,9 +183,40 @@ impl SetupRuntime {
                     self.apply(at_ms, SetupInput::Button(connection));
                 }
             }
+            Control::FinishArea
+                if self.button_progress
+                    && matches!(view.stage, Stage::LowScan | Stage::HighScan)
+                    && view.area.is_some()
+                    && !view.area_done
+                    && view.failure.is_none()
+                    && !view.cancelled =>
+            {
+                if let Some(connection) = self.connection_by_label(view.host) {
+                    self.apply(at_ms, SetupInput::Button(connection));
+                }
+            }
             _ => self.show_help = true,
         }
         None
+    }
+
+    /// Checks persistent storage before handing the staged start to transport.
+    pub(super) fn prepare_selected_host(
+        &mut self,
+        at_ms: u64,
+        persist: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        if let Err(error) = persist() {
+            // None of these intents have left the adapter. Resolve the start
+            // inside the state machine and keep the previous host reserved.
+            for send in std::mem::take(&mut self.sends) {
+                self.outcome(at_ms, send.seq, SendOutcome::Dropped(DropReason::Stopped));
+            }
+            self.pending_host = None;
+            self.apply(at_ms, SetupInput::CurrentHost(self.host));
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(super) fn reconcile_host(
@@ -212,6 +255,12 @@ impl SetupRuntime {
     pub(super) fn print(&mut self, at_ms: u64, out: &mut impl Write) -> io::Result<()> {
         if std::mem::take(&mut self.show_help) {
             writeln!(out, "{CONSOLE_GUIDE}")?;
+            if self.button_progress {
+                writeln!(
+                    out,
+                    "いまのエリアを終えるには finish-area を入力してください。"
+                )?;
+            }
         }
         if std::mem::take(&mut self.show_pending_start) {
             writeln!(out, "前回のセットアップの送信結果を確認しています。")?;
@@ -303,13 +352,96 @@ fn status(view: SetupView) -> &'static str {
         Stage::Result => "スキャンの結果が出ました",
         Stage::Saving => "トラッカーマップを保存しています",
         Stage::Done => "トラッカーマップを保存しました",
+        Stage::SaveUnconfirmed if view.saving == Some(Saving::Unknown) => {
+            "トラッカーマップの保存を確かめられませんでした。トラッキングできればそのまま使えます。できなければ、もう一度セットアップしてください。"
+        }
         Stage::SaveUnconfirmed => "トラッカーマップの保存を確かめています",
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::SyncSender;
+    use std::time::Duration;
+
+    use openut_core::display::{CalibrationView, MapView};
+    use openut_core::event::PoseStatus;
+    use openut_runtime::setup::scan::{ScanConfig, ScanSettings};
+    use openut_runtime::setup::{AreaOutcome, MapReport, SetupSendKind};
+    use openut_runtime::{ConnId, Target};
+    use openut_space::Quat;
+
     use super::*;
+
+    fn start_scan(progress: ProgressMode) -> (SetupRuntime, SyncSender<Control>, SetupConnection) {
+        let config = SetupConfig {
+            scan: ScanConfig::try_from(ScanSettings {
+                progress,
+                area_timer: Duration::from_millis(10),
+                ..ScanSettings::default()
+            })
+            .unwrap(),
+            settle_ms: 1,
+            intro_ms: 1,
+            refine_wait_ms: 1,
+            save_delay_ms: 1,
+            save_wait_ms: 10,
+            ..SetupConfig::default()
+        };
+        let (sender, console) = mpsc::sync_channel(1);
+        let mut setup = SetupRuntime::with_console(config, console);
+        let connection = SetupConnection {
+            target: Target {
+                slot: Slot::new(0).unwrap(),
+                label: TrackerLabel('A'),
+            },
+            conn: ConnId(1),
+        };
+        setup.connections[0] = Some(connection);
+        setup.set_gate(
+            0,
+            SetupGate {
+                trial_enabled: true,
+                dongle_present: true,
+                hub_running: false,
+            },
+        );
+        setup.apply(0, SetupInput::Connected(connection));
+        let pose = SetupInput::Pose {
+            connection,
+            status: PoseStatus::Ok,
+            orientation: Some(Quat::IDENTITY),
+        };
+        setup.apply(0, pose);
+        setup.apply(1, SetupInput::Start);
+        setup.take_sends();
+        sender
+            .send(Control::Select(connection.target.slot))
+            .unwrap();
+        assert_eq!(setup.poll_control(2), Some(connection));
+        let start = setup.take_sends();
+        assert_eq!(start.len(), 3);
+        for send in start {
+            setup.outcome(3, send.seq, SendOutcome::Sent);
+        }
+        setup.apply(
+            4,
+            SetupInput::Map {
+                connection,
+                report: MapReport::Status(2),
+            },
+        );
+        setup.apply(5, pose);
+        assert_eq!(setup.flow().view().stage, Stage::Center);
+        sender.send(parse_control("finish-area")).unwrap();
+        assert_eq!(setup.poll_control(5), None);
+        assert_eq!(setup.flow().view().stage, Stage::Center);
+        sender.send(Control::Center).unwrap();
+        assert_eq!(setup.poll_control(6), None);
+        setup.apply(7, SetupInput::Tick);
+        assert_eq!(setup.flow().view().stage, Stage::LowScan);
+        (setup, sender, connection)
+    }
 
     #[test]
     fn setup_controls_require_explicit_operations() {
@@ -319,9 +451,117 @@ mod tests {
             Control::Select(Slot::new(4).unwrap())
         );
         assert_eq!(parse_control("center"), Control::Center);
+        assert_eq!(parse_control("finish-area"), Control::FinishArea);
         assert_eq!(parse_control("cancel"), Control::Cancel);
-        for command in ["", "setup", "select", "select 5", "select 0 1", "center 1"] {
+        for command in [
+            "",
+            "setup",
+            "select",
+            "select 5",
+            "select 0 1",
+            "center 1",
+            "finish-area 1",
+        ] {
             assert_eq!(parse_control(command), Control::Help, "{command}");
+        }
+    }
+
+    #[test]
+    fn finish_area_completes_only_active_scans_in_button_mode() {
+        for progress in [
+            ProgressMode::Pose,
+            ProgressMode::Timer,
+            ProgressMode::Button,
+        ] {
+            let (mut setup, console, _) = start_scan(progress);
+            let mut output = Vec::new();
+            setup.print(7, &mut output).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert_eq!(
+                output.contains("finish-area"),
+                progress == ProgressMode::Button
+            );
+
+            console.send(parse_control("finish-area")).unwrap();
+            assert_eq!(setup.poll_control(8), None);
+            assert_eq!(
+                setup.flow().view().areas[0],
+                if progress == ProgressMode::Button {
+                    AreaOutcome::Done
+                } else {
+                    AreaOutcome::Todo
+                }
+            );
+            if progress != ProgressMode::Button {
+                continue;
+            }
+
+            // A second command while the completed area is still displayed
+            // must not also complete the next area.
+            console.send(parse_control("finish-area")).unwrap();
+            setup.poll_control(9);
+            assert_eq!(setup.flow().view().areas[1], AreaOutcome::Todo);
+            for index in 1..=4 {
+                let at_ms = 10 + 2 * index as u64;
+                setup.apply(at_ms, SetupInput::Tick);
+                assert_eq!(setup.flow().view().area.unwrap().index as usize, index);
+                if index == 4 {
+                    assert_eq!(setup.flow().view().stage, Stage::HighScan);
+                }
+                console.send(parse_control("finish-area")).unwrap();
+                assert_eq!(setup.poll_control(at_ms + 1), None);
+                assert_eq!(setup.flow().view().areas[index], AreaOutcome::Done);
+            }
+        }
+    }
+
+    #[test]
+    fn console_distinguishes_waiting_for_save_from_an_unknown_result() {
+        let (mut setup, _, host) = start_scan(ProgressMode::Timer);
+        let save = (8..=100)
+            .find_map(|at_ms| {
+                setup.apply(at_ms, SetupInput::Tick);
+                setup
+                    .take_sends()
+                    .into_iter()
+                    .find(|send| send.kind == SetupSendKind::SaveMap)
+            })
+            .expect("synthetic scan reached the saving step");
+        setup.outcome(save.at_ms + 1, save.seq, SendOutcome::Sent);
+        let deadline = save.at_ms + 10;
+        setup.apply(deadline, SetupInput::Tick);
+
+        for (at_ms, expected, message) in [
+            (
+                deadline,
+                Saving::Unconfirmed,
+                "トラッカーマップの保存を確かめています",
+            ),
+            (
+                deadline + 1_000,
+                Saving::Unknown,
+                "トラッカーマップの保存を確かめられませんでした",
+            ),
+        ] {
+            if expected == Saving::Unknown {
+                setup.apply(deadline + 1, SetupInput::Disconnected(host));
+            }
+            let view = setup.flow().view();
+            assert_eq!(view.stage, Stage::SaveUnconfirmed);
+            assert_eq!(view.saving, Some(expected));
+            assert_eq!(
+                setup.flow().display(MapView::Ready, CalibrationView::Done),
+                (MapView::Unconfirmed, CalibrationView::Needed)
+            );
+            let mut output = Vec::new();
+            setup.print(at_ms, &mut output).unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(message), "{output}");
+            if expected == Saving::Unknown {
+                assert!(output.contains("トラッキングできればそのまま使えます"));
+                assert!(output.contains("もう一度セットアップしてください"));
+                assert!(!output.contains("保存を確かめています"));
+            }
         }
     }
 }

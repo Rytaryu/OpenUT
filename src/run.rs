@@ -17,7 +17,8 @@ pub mod pipeline;
 mod recording;
 #[cfg(any(all(windows, feature = "unverified-commands"), test))]
 mod send_safety;
-#[cfg(all(windows, feature = "unverified-commands"))]
+#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod setup_io;
 #[cfg(windows)]
 mod stop_windows;
@@ -292,8 +293,8 @@ mod windows {
                         report_notice(message, &mut console, log)?;
                     }
                     #[cfg(feature = "unverified-commands")]
-                    let calibration_allowed =
-                        !setup.as_ref().is_some_and(SetupRuntime::blocks_calibration);
+                    let calibration_allowed = !calibration.has_pending_setup_invalidation()
+                        && !setup.as_ref().is_some_and(SetupRuntime::blocks_calibration);
                     #[cfg(not(feature = "unverified-commands"))]
                     let calibration_allowed = true;
                     if calibration_allowed {
@@ -363,8 +364,24 @@ mod windows {
                             setup.apply(now_ms, input);
                         }
                         if let Some(host) = setup.poll_control(now_ms) {
-                            events.extend(tracking.setup_prepare_host(now_ms, host));
-                            setup.update_connections(now_ms, &tracking);
+                            match setup.prepare_selected_host(now_ms, || {
+                                calibration.prepare_setup_invalidation()
+                            }) {
+                                Ok(()) => {
+                                    events.extend(tracking.setup_prepare_host(now_ms, host));
+                                    setup.update_connections(now_ms, &tracking);
+                                }
+                                Err(error) => {
+                                    report_notice(
+                                        &format!(
+                                            "キャリブレーションの無効化を保存できないため、セットアップを中止しました（{}）。",
+                                            error.kind()
+                                        ),
+                                        &mut console,
+                                        log,
+                                    )?;
+                                }
+                            }
                         }
                         setup.apply(now_ms, SetupInput::Tick);
                         events.extend(setup.reconcile_host(now_ms, &mut tracking));
@@ -378,6 +395,9 @@ mod windows {
                             &mut progress.display,
                             log,
                         );
+                        if stop_requested(&stop, &console_stop) {
+                            break Ok(());
+                        }
                         let outputs = transport.step_with_setup(
                             now_ms,
                             unix_s,
@@ -610,15 +630,18 @@ mod windows {
         display: &mut TrackingDisplay,
         log: &mut AppLog,
     ) {
-        use openut_runtime::setup::SetupOutput;
+        use openut_runtime::setup::{SetupOutput, StartSent};
         for effect in setup.take_effects() {
             match effect {
                 SetupOutput::ClearCalibration => {
-                    calibration.invalidate_for_setup(config, pipeline, log)
+                    calibration.keep_setup_invalidation(config, pipeline, log)
                 }
                 SetupOutput::SuppressSync(on) => display.set_sync_suppressed(now_ms, on),
                 SetupOutput::Send(_) | SetupOutput::ChangeHost(_) => {}
             }
+        }
+        if setup.flow().view().start_sent == StartSent::No {
+            calibration.restore_unsent_setup(log);
         }
     }
 

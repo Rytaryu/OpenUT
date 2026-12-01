@@ -1,8 +1,6 @@
 use std::sync::mpsc::{SyncSender, sync_channel};
 
-use openut_space::calib::CalibrationError;
-
-use crate::calib_flow::{CalibrationFailure, RotationProgress};
+use crate::calib_flow::{CalibrationFailure, CalibrationHint};
 
 use super::*;
 
@@ -25,6 +23,21 @@ fn view(status: CalibrationStatus) -> CalibrationView {
         has_calibration: false,
         needs_recalibration: false,
     }
+}
+
+fn collecting_view(
+    progress: u8,
+    remaining_s: u64,
+    hint: Option<CalibrationHint>,
+) -> CalibrationView {
+    view(CalibrationStatus::Collecting {
+        progress,
+        remaining_s,
+        hint,
+        counted_ms: 0,
+        counting: false,
+        pair: None,
+    })
 }
 
 fn mouse() -> MouseEvent {
@@ -160,10 +173,7 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
     }
     assert_eq!(board.press(connected(4), mouse()), None);
 
-    let collecting = view(CalibrationStatus::Collecting {
-        motion: RotationProgress::OneAxis,
-        remaining_seconds: 12,
-    });
+    let collecting = collecting_view(25, 12, None);
     vr.tick(&mut board, state, collecting).unwrap();
     assert!(matches!(
         vr.last().1,
@@ -173,6 +183,13 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
     vr.tick(&mut board, state, collecting).unwrap();
     assert_eq!(board.press(state, mouse()), Some(BoardAction::Cancel));
     assert_eq!(vr.attempts.len(), 6, "unchanged view does not upload again");
+
+    let saving = view(CalibrationStatus::Saving);
+    vr.tick(&mut board, state, saving).unwrap();
+    vr.respond(Ok(None));
+    vr.tick(&mut board, state, saving).unwrap();
+    assert_eq!(board.press(state, mouse()), None);
+    assert_eq!(vr.attempts.len(), 7);
 }
 
 #[test]
@@ -239,10 +256,10 @@ fn partially_created_board_is_removed_and_failure_is_reported_once_per_epoch() {
 #[test]
 fn reports_an_unsaved_result_and_the_previous_calibration_when_present() {
     let save_failed = view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed));
-    let heading = "キャリブレーションに失敗しました";
+    let heading = "結果を保存できませんでした";
     assert_eq!(
         pixels::status_text(save_failed),
-        (heading, "結果を保存できませんでした。")
+        (heading, "OpenUTを起動し直してください")
     );
     assert_eq!(
         pixels::status_text(CalibrationView {
@@ -251,85 +268,75 @@ fn reports_an_unsaved_result_and_the_previous_calibration_when_present() {
         }),
         (
             heading,
-            "結果を保存できませんでした。\n前回のキャリブレーションを使っています。"
+            "前のキャリブレーションを使っています。OpenUTを起動し直してください"
         )
     );
 }
 
 #[test]
-fn collecting_only_asks_for_a_slow_figure_eight() {
-    for motion in [
-        RotationProgress::None,
-        RotationProgress::OneAxis,
-        RotationProgress::Ready,
+fn collecting_shows_the_current_figure_eight_instruction() {
+    for (hint, instruction) in [
+        (None, "ゆっくり八の字を描いてください"),
+        (
+            Some(CalibrationHint::Small),
+            "もっと大きく八の字を描いてください",
+        ),
+        (
+            Some(CalibrationHint::Apart),
+            "トラッカーとコントローラーを重ねたまま動かしてください",
+        ),
     ] {
-        let (heading, detail) = pixels::status_text(view(CalibrationStatus::Collecting {
-            motion,
-            remaining_seconds: 20,
-        }));
-        assert_eq!(heading, "動きを記録しています");
         assert_eq!(
-            detail.lines().collect::<Vec<_>>(),
-            [
-                "トラッカーとコントローラーを重ねて持ち、",
-                "その場でゆっくり八の字を描いてください。",
-            ]
+            pixels::status_text(collecting_view(20, 13, hint)),
+            ("キャリブレーション中です", instruction)
         );
     }
-}
-
-#[test]
-fn unavailable_controller_pose_has_distinct_instructions() {
-    let (_, detail) = pixels::status_text(view(CalibrationStatus::ControllerPoseUnavailable));
     assert_eq!(
-        detail,
-        "SteamVR からコントローラーの位置を読み取れませんでした。"
+        pixels::status_text(view(CalibrationStatus::Saving)),
+        ("キャリブレーション中です", "そのまま待ってください")
     );
 }
 
 #[test]
-fn fit_failures_explain_the_distinct_stage_without_asking_for_rotation() {
-    let mut details = std::collections::BTreeSet::new();
-    for (reason, expected_fragment) in [
+fn calibration_failures_show_the_designed_action() {
+    for (reason, instruction) in [
         (
-            CalibrationFailure::MissingControllerSamples,
-            "コントローラーの動きの記録",
+            CalibrationFailure::NoMotion,
+            "ゆっくり八の字を描いてください",
         ),
         (
-            CalibrationFailure::InsufficientTrackerMotion,
-            "トラッカーの動きが小さすぎ",
+            CalibrationFailure::Small,
+            "もっと大きく八の字を描いてください",
         ),
         (
-            CalibrationFailure::Fit(CalibrationError::Uncorrelated),
-            "一緒に動いたこと",
-        ),
-        (CalibrationFailure::InsufficientPairedMotion, "共通する動き"),
-        (CalibrationFailure::AxisSolveFailed, "位置を合わせられ"),
-        (
-            CalibrationFailure::Fit(CalibrationError::GripSlipped),
-            "ずれが大きすぎ",
+            CalibrationFailure::Uncorrelated,
+            "トラッカーとコントローラーを重ねたまま動かしてください",
         ),
         (
-            CalibrationFailure::Fit(CalibrationError::AxisMismatch),
-            "向きの対応",
+            CalibrationFailure::ScaleOutOfRange,
+            "トラッカーとコントローラーを重ねたまま動かしてください",
         ),
         (
-            CalibrationFailure::Fit(CalibrationError::ScaleOutOfRange),
-            "動きの大きさ",
+            CalibrationFailure::GripSlipped,
+            "トラッカーとコントローラーがずれないように持ってください",
         ),
         (
-            CalibrationFailure::Fit(CalibrationError::MoreRotation),
-            "動きの記録",
+            CalibrationFailure::AxisMismatch,
+            "もう一度やり直してください",
         ),
         (
-            CalibrationFailure::Fit(CalibrationError::TimedOut),
-            "時間内",
+            CalibrationFailure::SpaceChanged,
+            "プレイエリアを変えずに、もう一度やり直してください",
+        ),
+        (
+            CalibrationFailure::SpaceUnavailable,
+            "SteamVRを起動し直してください",
         ),
     ] {
-        let (_, detail) = pixels::status_text(view(CalibrationStatus::Failed(reason)));
-        assert!(detail.contains(expected_fragment), "{reason:?}: {detail}");
-        assert!(!detail.contains("手首") && !detail.contains("回してください"));
-        assert!(details.insert(detail), "reused failure text: {detail}");
+        assert_eq!(
+            pixels::status_text(view(CalibrationStatus::Failed(reason))),
+            ("キャリブレーションできませんでした", instruction)
+        );
     }
 }
 
@@ -347,33 +354,13 @@ fn rasterizes_opaque_rgba_when_a_local_japanese_font_is_available() {
         return;
     };
     let initial = pixels::board(&font, view(CalibrationStatus::Needed));
-    let collecting = pixels::board(
-        &font,
-        view(CalibrationStatus::Collecting {
-            motion: RotationProgress::Ready,
-            remaining_seconds: 20,
-        }),
+    let collecting = pixels::board(&font, collecting_view(20, 20, None));
+    assert!(
+        collecting != pixels::board(&font, collecting_view(21, 20, None)),
+        "the percentage updates while the phase is unchanged"
     );
     assert!(
-        collecting
-            == pixels::board(
-                &font,
-                view(CalibrationStatus::Collecting {
-                    motion: RotationProgress::None,
-                    remaining_seconds: 20,
-                }),
-            ),
-        "rotation progress is invisible"
-    );
-    assert!(
-        collecting
-            != pixels::board(
-                &font,
-                view(CalibrationStatus::Collecting {
-                    motion: RotationProgress::Ready,
-                    remaining_seconds: 19,
-                }),
-            ),
+        collecting != pixels::board(&font, collecting_view(20, 19, None)),
         "the countdown updates while the phase is unchanged"
     );
     let thumbnail = pixels::thumbnail(&font);
@@ -394,20 +381,6 @@ fn rasterizes_opaque_rgba_when_a_local_japanese_font_is_available() {
         },
     );
     assert_ne!(first_save, previous);
-    let detail_line_height = font
-        .horizontal_line_metrics(24.0)
-        .unwrap()
-        .new_line_size
-        .ceil();
-    let second_line = (136 + detail_line_height as usize) * pixels::WIDTH as usize * 4;
-    assert!(
-        first_save[..second_line] == previous[..second_line],
-        "adding a second line does not draw a missing-glyph box on the first"
-    );
-    assert!(
-        first_save[second_line..] != previous[second_line..],
-        "the second line remains visible"
-    );
     let completed = pixels::board(
         &font,
         CalibrationView {
