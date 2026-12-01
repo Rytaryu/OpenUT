@@ -640,22 +640,27 @@ mod tests {
         let mut state = SetupUi::default();
         let mut send_key = |view: &SetupView, key| {
             let mut action = None;
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1_000.0, 600.0))),
-                    events: vec![egui::Event::Key {
-                        key,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::NONE,
-                    }],
+                    events: [true, false]
+                        .into_iter()
+                        .map(|pressed| egui::Event::Key {
+                            key,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        })
+                        .collect(),
                     ..Default::default()
                 },
                 |ui| {
                     action = draw(ui, view, None, &mut state, false, 20.0).or(action);
                 },
             );
+            // This input test does not upload the font atlas to a renderer.
+            output.textures_delta.clear();
             action
         };
 
