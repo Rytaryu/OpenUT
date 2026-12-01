@@ -337,6 +337,17 @@ fn summary_opt_in_only_reports_changes_to_unshared_pose_bytes() {
     let mut final_a = resumed_a;
     final_a[37] = 0xe5;
 
+    let mut first_nan_a = final_a;
+    first_nan_a[1] = 0x56;
+    first_nan_a[34..36].copy_from_slice(&0x7e01_u16.to_le_bytes());
+    first_nan_a[37] = 0xf1;
+    let mut second_nan_a = first_nan_a;
+    second_nan_a[34..36].copy_from_slice(&0x7f02_u16.to_le_bytes());
+    second_nan_a[38] = 0xf2;
+    let mut bad_velocity_a = first_nan_a;
+    bad_velocity_a[28..30].copy_from_slice(&0x7c00_u16.to_le_bytes());
+    bad_velocity_a[37] = 0xf3;
+
     let pose = |at, address, payload: &[u8]| tracker_report(at, address, 0x0110, payload);
     let rows = [
         pose(1_000, tracker_a, &initial_a),
@@ -350,6 +361,12 @@ fn summary_opt_in_only_reports_changes_to_unshared_pose_bytes() {
         pose(1_450, tracker_a, &resumed_a),
         pose(1_500, tracker_b, &changed_b),
         pose(1_600, tracker_a, &final_a),
+        pose(1_700, tracker_a, &first_nan_a),
+        pose(1_750, tracker_a, &bad_velocity_a),
+        pose(1_800, tracker_a, &second_nan_a),
+        pose(1_850, tracker_a, &first_nan_a[..38]),
+        pose(1_900, tracker_a, &second_nan_a[..38]),
+        tracker_report(1_950, tracker_a, 0x0111, &first_nan_a),
     ];
     let scratch = TempDir::new();
     let input = scratch.0.join("opt-in-pose.jsonl");
@@ -378,21 +395,24 @@ fn summary_opt_in_only_reports_changes_to_unshared_pose_bytes() {
             .collect::<Vec<_>>(),
         shared.lines().collect::<Vec<_>>(),
     );
-    let mut changes: Vec<_> = local
+    let changes: Vec<_> = local
         .lines()
         .filter(|line| line.contains("姿勢バイト差分"))
         .map(|line| line.split_once('\t').expect("change has a wall time").0)
         .collect();
-    changes.sort_unstable();
     assert_eq!(
         changes,
         [
             "1200000 us  トラッカー A  姿勢バイト差分 +34=A7 +37=BC",
+            "1350000 us  トラッカー A  姿勢バイト差分 +37=D1",
             "1500000 us  トラッカー B  姿勢バイト差分 +35=28 +38=D9",
             "1600000 us  トラッカー A  姿勢バイト差分 +37=E5",
+            "1700000 us  トラッカー A  姿勢バイト差分 +34=01 +35=7E +37=F1",
+            "1800000 us  トラッカー A  姿勢バイト差分 +34=02 +35=7F +38=F2",
         ],
     );
     assert!(local.contains("姿勢バイト: 残り [1]=0x55"));
+    assert!(!shared.contains("[1]=0x56"));
     let lowercase = local.to_ascii_lowercase();
     for forbidden in [
         "fixture-name",
@@ -411,6 +431,8 @@ fn summary_opt_in_only_reports_changes_to_unshared_pose_bytes() {
         sanitized.as_os_str(),
     ]);
     assert!(exported.status.success(), "{:?}", exported.stderr);
+    let export_log = std::str::from_utf8(&exported.stdout).unwrap();
+    assert!(export_log.contains("0x28 を 6 件省略しました（値が検査に不合格）"));
     let shared_export = run_summary(&sanitized, true);
     assert_eq!(shared_export.lines().next(), Some(warning));
     assert!(!shared_export.contains("姿勢バイト差分"));

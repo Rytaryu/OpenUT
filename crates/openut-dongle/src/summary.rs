@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Write};
 
 use openut_core::time::{LogTime, UtcOffset};
 
-use crate::anonymize::{SHAREABLE_POSE_MASK, shareable_pose};
+use crate::anonymize::{SHAREABLE_POSE_MASK, checked_known_pose, shareable_pose};
 use crate::decode::{
     DeviceInfoField, DongleEvent, POSE_SIZE, TrackerMessage, WifiFieldShape, pose_payload,
     wifi_field_shapes,
@@ -68,7 +68,8 @@ fn summarize(
     raw_pose_bytes: bool,
 ) -> Result<(), ReadError> {
     let mut replay = Replay::new(input)?;
-    let mut local_poses = raw_pose_bytes.then(BTreeMap::<char, Vec<u8>>::new);
+    let mut local_poses = (raw_pose_bytes && !replay.header().anonymized)
+        .then(BTreeMap::<(char, usize), Vec<u8>>::new);
     if raw_pose_bytes {
         writeln!(output, "{RAW_POSE_WARNING}").map_err(ReadError::Io)?;
     }
@@ -87,17 +88,15 @@ fn summarize(
         let Some(step) = replay
             .read_step_observing(|bytes, event| match event {
                 DongleEvent::Pose { tracker, .. } => {
-                    if let Some(payload) = pose_payload(bytes)
-                        && let Ok(shared_pose) = shareable_pose(payload, event)
-                    {
-                        pose = Some(shared_pose);
-                        if raw_pose_bytes {
+                    if let Some(payload) = pose_payload(bytes) {
+                        pose = shareable_pose(payload, event).ok();
+                        if local_poses.is_some() && checked_known_pose(payload, event).is_ok() {
                             let private_bytes: Vec<_> = payload[RAW_ANGULAR_VELOCITY]
                                 .iter()
                                 .chain(&payload[POSE_SIZE..])
                                 .copied()
                                 .collect();
-                            local_pose = Some((*tracker, private_bytes));
+                            local_pose = Some((*tracker, payload.len(), private_bytes));
                         }
                     }
                 }
@@ -117,9 +116,10 @@ fn summarize(
         };
         summary.observe(&step, pose);
         if let Some(prev) = &mut local_poses
-            && let Some((tracker, current)) = local_pose
+            && let Some((tracker, size, current)) = local_pose
         {
-            let previous = prev.entry(tracker.0).or_default();
+            // A shorter report must not replace the last report of this size.
+            let previous = prev.entry((tracker.0, size)).or_default();
             write_raw_pose_changes(
                 &mut output,
                 tracker,
@@ -146,7 +146,7 @@ fn write_raw_pose_changes(
     previous: &[u8],
     current: &[u8],
 ) -> io::Result<()> {
-    // A missing byte has no previous value. Use the next present value as its baseline.
+    // The first report of this size has no previous values.
     let mut changes = RAW_ANGULAR_VELOCITY
         .chain(POSE_SIZE..)
         .zip(previous.iter().zip(current))
