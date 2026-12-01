@@ -310,6 +310,146 @@ fn summary_uses_export_pose_checks_before_recording_byte_changes() {
     }
 }
 
+#[test]
+fn summary_opt_in_only_reports_changes_to_unshared_pose_bytes() {
+    let tracker_a = [0x02, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5];
+    let tracker_b = [0x02, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5];
+    let mut initial_a = [0; 39];
+    initial_a[34..].copy_from_slice(&[0x10, 0x12, 2, 0x50, 0x52]);
+    let mut initial_b = initial_a;
+    initial_b[34] = 0x61;
+    initial_b[37] = 0x62;
+
+    let mut changed_a = initial_a;
+    changed_a[1] = 0x55;
+    changed_a[34] = 0xa7;
+    changed_a[36] = 3;
+    changed_a[37] = 0xbc;
+    let mut changed_b = initial_b;
+    changed_b[35] = 0x28;
+    changed_b[38] = 0xd9;
+    let mut resumed_a = changed_a;
+    resumed_a[37] = 0xd1;
+    let mut invalid_a = resumed_a;
+    invalid_a[2..6].copy_from_slice(&101.0_f32.to_le_bytes());
+    invalid_a[34] = 0xe6;
+    invalid_a[37] = 0xe7;
+    let mut final_a = resumed_a;
+    final_a[37] = 0xe5;
+
+    let mut first_nan_a = final_a;
+    first_nan_a[1] = 0x56;
+    first_nan_a[34..36].copy_from_slice(&0x7e01_u16.to_le_bytes());
+    first_nan_a[37] = 0xf1;
+    let mut second_nan_a = first_nan_a;
+    second_nan_a[34..36].copy_from_slice(&0x7f02_u16.to_le_bytes());
+    second_nan_a[38] = 0xf2;
+    let mut bad_velocity_a = first_nan_a;
+    bad_velocity_a[28..30].copy_from_slice(&0x7c00_u16.to_le_bytes());
+    bad_velocity_a[37] = 0xf3;
+
+    let pose = |at, address, payload: &[u8]| tracker_report(at, address, 0x0110, payload);
+    let rows = [
+        pose(1_000, tracker_a, &initial_a),
+        pose(1_100, tracker_b, &initial_b),
+        pose(1_200, tracker_a, &changed_a),
+        pose(1_250, tracker_a, &changed_a),
+        pose(1_300, tracker_a, &changed_a[..37]),
+        pose(1_350, tracker_a, &resumed_a),
+        tracker_report(1_370, tracker_a, 0x0101, b"WHfixture-name,fixture-pass,7"),
+        pose(1_400, tracker_a, &invalid_a),
+        pose(1_450, tracker_a, &resumed_a),
+        pose(1_500, tracker_b, &changed_b),
+        pose(1_600, tracker_a, &final_a),
+        pose(1_700, tracker_a, &first_nan_a),
+        pose(1_750, tracker_a, &bad_velocity_a),
+        pose(1_800, tracker_a, &second_nan_a),
+        pose(1_850, tracker_a, &first_nan_a[..38]),
+        pose(1_900, tracker_a, &second_nan_a[..38]),
+        tracker_report(1_950, tracker_a, 0x0111, &first_nan_a),
+    ];
+    let scratch = TempDir::new();
+    let input = scratch.0.join("opt-in-pose.jsonl");
+    write_test_recording(&input, &rows);
+
+    let run_summary = |path: &Path, raw: bool| {
+        let args = [OsStr::new("summary"), path.as_os_str()];
+        let output = run(args
+            .into_iter()
+            .chain(raw.then_some(OsStr::new("--raw-pose-bytes"))));
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert!(output.stderr.is_empty());
+        String::from_utf8(output.stdout).expect("summary is UTF-8")
+    };
+    let shared = run_summary(&input, false);
+    let local = run_summary(&input, true);
+    let warning = "この出力には、意味を確かめていないバイトの値が入っています。PC の中だけで使い、ほかの人に渡したり、レポジトリや Issue に貼ったりしないでください。";
+    assert!(!shared.contains(warning));
+    assert!(!shared.contains("姿勢バイト差分"));
+    assert_eq!(local.lines().next(), Some(warning));
+    assert_eq!(
+        local
+            .lines()
+            .skip(1)
+            .filter(|line| !line.contains("姿勢バイト差分"))
+            .collect::<Vec<_>>(),
+        shared.lines().collect::<Vec<_>>(),
+    );
+    let changes: Vec<_> = local
+        .lines()
+        .filter(|line| line.contains("姿勢バイト差分"))
+        .map(|line| line.split_once('\t').expect("change has a wall time").0)
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            "1200000 us  トラッカー A  姿勢バイト差分 +34=A7 +37=BC",
+            "1350000 us  トラッカー A  姿勢バイト差分 +37=D1",
+            "1500000 us  トラッカー B  姿勢バイト差分 +35=28 +38=D9",
+            "1600000 us  トラッカー A  姿勢バイト差分 +37=E5",
+            "1700000 us  トラッカー A  姿勢バイト差分 +34=01 +35=7E +37=F1",
+            "1800000 us  トラッカー A  姿勢バイト差分 +34=02 +35=7F +38=F2",
+        ],
+    );
+    assert!(local.contains("姿勢バイト: 残り [1]=0x55"));
+    assert!(!shared.contains("[1]=0x56"));
+    let lowercase = local.to_ascii_lowercase();
+    for forbidden in [
+        "fixture-name",
+        "fixture-pass",
+        "02a1a2a3a4a5",
+        "02b1b2b3b4b5",
+    ] {
+        assert!(!lowercase.contains(forbidden));
+    }
+
+    let sanitized = scratch.0.join("opt-in-pose-sanitized.jsonl");
+    let exported = run([
+        OsStr::new("export"),
+        OsStr::new("--anonymize"),
+        input.as_os_str(),
+        sanitized.as_os_str(),
+    ]);
+    assert!(exported.status.success(), "{:?}", exported.stderr);
+    let export_log = std::str::from_utf8(&exported.stdout).unwrap();
+    assert!(export_log.contains("0x28 を 6 件省略しました（値が検査に不合格）"));
+    let shared_export = run_summary(&sanitized, true);
+    assert_eq!(shared_export.lines().next(), Some(warning));
+    assert!(!shared_export.contains("姿勢バイト差分"));
+
+    let saved = scratch.0.join("opt-in-pose.txt");
+    let output = run([
+        OsStr::new("summary"),
+        input.as_os_str(),
+        OsStr::new("--out"),
+        saved.as_os_str(),
+        OsStr::new("--raw-pose-bytes"),
+    ]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read(saved).unwrap(), local.as_bytes());
+}
+
 fn setup_timeline(tracker: &str) -> Vec<(&str, &str)> {
     let (_, section) = tracker.split_once("  セットアップ用の時系列:\n").unwrap();
     section

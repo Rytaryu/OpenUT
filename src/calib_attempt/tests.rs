@@ -6,10 +6,11 @@ use super::*;
 fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
     AttemptTrace {
         started_at_unix_ms: start_ms,
-        config: CalibrationConfig::default(),
+        config: CalibrationFlowConfig::default(),
         elapsed,
         events: Vec::new(),
         end: AttemptEnd::Cancelled,
+        diagnostics: None,
         steamvr: None,
     }
 }
@@ -18,8 +19,8 @@ fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
 fn preserves_original_sample_order_and_float_bits_without_identity_fields() {
     let directory = TestDirectory::new().unwrap();
     let mut input = trace(100, Duration::from_secs(20));
-    input.config.max_position_rms_m = 0.009_999_999_999_999_998;
-    input.end = AttemptEnd::Failed(CalibrationFailure::Fit(CalibrationError::Uncorrelated));
+    input.config.fit.max_position_rms_m = 0.009_999_999_999_999_998;
+    input.end = AttemptEnd::Failed(CalibrationFailure::Uncorrelated);
     let pose = Pose {
         position: Vec3::new(0.100_000_000_000_000_02, -0.0, f64::MIN_POSITIVE),
         rotation: Quat::new(2.0, 0.857_959_243_745_689_8, 0.0, 0.25),
@@ -109,12 +110,21 @@ fn simultaneous_writes_with_the_same_start_time_keep_separate_traces() {
 fn invalid_and_unrecognized_files_are_rejected() {
     let directory = TestDirectory::new().unwrap();
     let path = directory.0.join("bad.json");
-    for input in [b"{".as_slice(), b"{\"version\":2}"] {
+    for input in [b"{".as_slice(), b"{\"version\":99}"] {
         fs::write(&path, input).unwrap();
         assert_eq!(read(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
     }
     let mut input = trace(10, Duration::ZERO);
-    input.config.min_correlation = f64::NAN;
+    input.config.fit.min_correlation = f64::NAN;
+    assert_eq!(
+        write(&directory.0, &input).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+    input.config.fit.min_correlation = 0.8;
+    input.diagnostics = Some(AttemptDiagnostics {
+        figure_eight_fraction: f64::INFINITY,
+        ..AttemptDiagnostics::default()
+    });
     assert_eq!(
         write(&directory.0, &input).unwrap_err().kind(),
         io::ErrorKind::InvalidInput
@@ -126,26 +136,68 @@ fn invalid_and_unrecognized_files_are_rejected() {
 fn replays_version_one_traces_and_ignores_unknown_record_kinds() {
     let directory = TestDirectory::new().unwrap();
     let path = directory.0.join("version-one.json");
-    let mut input = trace(10, Duration::from_secs(1));
-    input.events.push(AttemptEvent::Tick {
-        at: Duration::from_secs(1),
+    let saved = serde_json::json!({
+        "version": 1,
+        "started_at_unix_ms": 10,
+        "config": {
+            "sample_hz": 30,
+            "timeout": { "secs": 20, "nanos": 0 },
+            "max_offset_ms": 150,
+            "offset_step_ms": 5,
+            "min_correlation": 0.82,
+            "max_sample_gap": { "secs": 0, "nanos": 50000000 },
+            "min_motion_rad": 0.523,
+            "min_axis_separation_rad": 0.785,
+            "min_pair_rotation_rad": 0.262,
+            "min_pivot_ratio": 0.000001,
+            "max_position_rms_m": 0.02,
+            "max_orientation_spread_rad": 0.05,
+            "max_vertical_axis_error": 0.1,
+            "min_axis_residual_ratio": 1.5,
+            "min_scale": 0.9,
+            "max_scale": 1.1,
+            "fix_scale": false
+        },
+        "elapsed": { "secs": 1, "nanos": 0 },
+        "events": [
+            {"kind": "future_diagnostic", "value": 7},
+            {"kind": "controller", "device": 4, "at": {"secs": 0, "nanos": 100000000},
+                "position_m": [1.0, 0.0, 0.0], "rotation_wxyz": [1.0, 0.0, 0.0, 0.0]},
+            {"kind": "tick", "at": {"secs": 1, "nanos": 0}}
+        ],
+        "end": "cancelled"
     });
-    write(&directory.0, &input).unwrap();
-    let mut saved: serde_json::Value =
-        serde_json::from_slice(&fs::read(&attempt_files(&directory.0).unwrap()[0].1).unwrap())
-            .unwrap();
-    assert_eq!(saved["version"], 1);
-    assert!(saved.get("steamvr").is_none());
-    saved["events"].as_array_mut().unwrap().insert(
-        0,
-        serde_json::json!({"kind": "future_diagnostic", "value": 7}),
-    );
     fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
 
     let decoded = read(&path).unwrap();
-    assert_eq!(decoded, input);
+    assert_eq!(decoded.started_at_unix_ms, 10);
+    assert_eq!(decoded.config.fit.min_correlation, 0.82);
+    assert_eq!(decoded.config.fit.count, CountConfig::default());
+    assert_eq!(decoded.events.len(), 2);
+    assert!(matches!(
+        decoded.events[0],
+        AttemptEvent::Controller { device: 4, .. }
+    ));
+    assert_eq!(decoded.end, AttemptEnd::Cancelled);
+    assert!(decoded.diagnostics.is_none());
+
     let replayed = crate::calib_flow::replay_attempt(&decoded, decoded.config.clone()).unwrap();
-    assert_eq!(replayed.trace, input);
+    assert!(matches!(
+        replayed.trace.events[0],
+        AttemptEvent::Controller { device: 0, sample }
+            if sample.at == Duration::from_millis(100)
+    ));
+    assert_eq!(replayed.trace.events[1], decoded.events[1]);
+    assert_eq!(replayed.trace.end, decoded.end);
+    assert!(replayed.trace.diagnostics.is_some());
+
+    let mut old_save_failure = saved;
+    old_save_failure["end"] = serde_json::json!({"failed": "save_failed"});
+    fs::write(&path, serde_json::to_vec(&old_save_failure).unwrap()).unwrap();
+    assert_eq!(
+        read(&path).unwrap().end,
+        AttemptEnd::Failed(CalibrationFailure::SaveFailed)
+    );
 }
 
 #[test]

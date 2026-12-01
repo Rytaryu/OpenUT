@@ -1,5 +1,6 @@
 //! Adapts received dongle reports for the tracking display's read-only runtime.
 
+use openut_core::display::MapView;
 use openut_core::event::{Event, PoseStatus};
 use openut_core::tracker::Serial;
 use openut_dongle::decode::{Decoder, DeviceInfoField, DongleEvent, TrackerMessage};
@@ -17,6 +18,7 @@ struct SlotObservation {
     label: TrackerLabel,
     early_wifi: Option<WifiObservation>,
     has_tracked: bool,
+    map: MapView,
     #[cfg(feature = "unverified-commands")]
     address: Option<openut_dongle::decode::TrackerAddress>,
 }
@@ -102,6 +104,14 @@ impl TrackerEvents {
 
     pub(crate) fn current(&self) -> Current {
         self.runtime.current()
+    }
+
+    pub(in crate::run) fn host_map(&self) -> MapView {
+        self.runtime
+            .snapshot()
+            .host
+            .and_then(|slot| self.slots[slot.index()].as_ref())
+            .map_or(MapView::Unknown, |observation| observation.map)
     }
 
     pub(crate) fn outcome(&mut self, at_ms: u64, send: &Send, outcome: SendOutcome) -> Vec<Output> {
@@ -198,7 +208,14 @@ impl TrackerEvents {
                     wifi.map(|wifi| Input::HostWifi(slot, wifi))
                 }
             }
-            DongleEvent::Text { message, .. } => text_input(slot, message),
+            DongleEvent::Text { message, .. } => {
+                if let Some(map) = map_status(&message)
+                    && let Some(observation) = &mut self.slots[slot.index()]
+                {
+                    observation.map = map;
+                }
+                text_input(slot, message)
+            }
             DongleEvent::Pose { sample, .. } => {
                 let status = match sample.tracking_status {
                     2 => PoseStatus::Ok,
@@ -231,6 +248,7 @@ impl TrackerEvents {
                 label: target.label,
                 early_wifi: None,
                 has_tracked: false,
+                map: MapView::Unknown,
                 #[cfg(feature = "unverified-commands")]
                 address: None,
             });
@@ -278,6 +296,21 @@ impl TrackerEvents {
             !started_tracking
         });
     }
+}
+
+fn map_status(message: &TrackerMessage) -> Option<MapView> {
+    let status = match *message {
+        TrackerMessage::MapStatus { b, .. } => i64::from(b),
+        TrackerMessage::SlamStatus { key: 5, value } => value,
+        // The same tracker can return after a reset without unpairing first.
+        TrackerMessage::Reset => return Some(MapView::Unknown),
+        _ => return None,
+    };
+    Some(match status {
+        1 | 4 | 6 => MapView::Ready,
+        2 | 5 | 7 | 8 => MapView::Needed,
+        _ => MapView::Unknown,
+    })
 }
 
 fn text_input(slot: Slot, message: TrackerMessage) -> Option<Input<WifiObservation>> {
@@ -508,6 +541,80 @@ mod tests {
         let early = adapter.report(&text(900, 2, 2, b"WHfixture-wifi,fixture-password,12"));
         assert!(early.is_empty());
         adapter
+    }
+
+    #[test]
+    fn host_map_uses_the_bound_hosts_latest_recognized_report() {
+        let mut adapter = before_wifi_host_selection();
+        adapter.report(&text(901, 2, 2, b"MS0,1"));
+        assert_eq!(adapter.host_map(), MapView::Unknown);
+        adapter.advance_to(1_021);
+        assert_eq!(adapter.host_map(), MapView::Ready);
+
+        for (index, (report, expected)) in [
+            (b"MS0,4".as_slice(), MapView::Ready),
+            (b"MS0,6", MapView::Ready),
+            (b"MS1,2", MapView::Needed),
+            (b"MS0,5", MapView::Needed),
+            (b"MS0,7", MapView::Needed),
+            (b"MS0,8", MapView::Needed),
+            (b"P61:5,4", MapView::Ready),
+            (b"P61:6,2", MapView::Ready),
+            (b"MS1,0", MapView::Unknown),
+            (b"MS1,3", MapView::Unknown),
+            (b"MS1,9", MapView::Unknown),
+            (b"MS1,10", MapView::Unknown),
+            (b"MS1,-1", MapView::Unknown),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            adapter.report(&text(1_022 + index as u64, 2, 2, report));
+            assert_eq!(adapter.host_map(), expected, "{report:?}");
+        }
+    }
+
+    #[test]
+    fn map_evidence_follows_host_changes_and_resets_on_reconnection() {
+        let mut adapter = before_wifi_host_selection();
+        adapter.advance_to(1_021);
+        adapter.report(&text(1_022, 2, 2, b"MS0,1"));
+        adapter.report(&text(1_023, 1, 1, b"MS0,2"));
+        adapter.report(&text(1_024, 2, 3, b"MS0,5"));
+        assert_eq!(adapter.host_map(), MapView::Ready);
+
+        adapter.report(&pair(1_025, 2, 2, true));
+        assert_eq!(adapter.host_map(), MapView::Needed);
+        adapter.report(&pair(1_026, 1, 1, true));
+        assert_eq!(adapter.host_map(), MapView::Unknown);
+
+        adapter.report(&pair(1_027, 1, 1, false));
+        adapter.report(&text(1_028, 1, 1, b"NAZZ"));
+        adapter.advance_to(2_029);
+        assert_eq!(adapter.host_map(), MapView::Unknown);
+        adapter.report(&text(2_030, 1, 1, b"P61:5,6"));
+        assert_eq!(adapter.host_map(), MapView::Ready);
+    }
+
+    #[test]
+    fn host_reset_clears_map_evidence_when_the_same_tracker_returns() {
+        let mut adapter = before_wifi_host_selection();
+        adapter.advance_to(1_021);
+        adapter.report(&text(1_022, 2, 2, b"MS0,6"));
+        assert_eq!(adapter.host_map(), MapView::Ready);
+
+        adapter.report(&text(1_023, 2, 3, b"APR"));
+        assert_eq!(adapter.host_map(), MapView::Ready);
+
+        adapter.report(&text(1_024, 2, 2, b"APR"));
+        assert_eq!(adapter.host_map(), MapView::Unknown);
+        adapter.report(&pair(1_025, 2, 2, false));
+        adapter.report(&text(1_026, 2, 2, b"NAZZ"));
+        assert_eq!(adapter.runtime.snapshot().host, Slot::new(2));
+        assert_eq!(adapter.host_map(), MapView::Unknown);
+
+        adapter.report(&text(1_027, 2, 2, b"MS0,6"));
+        assert_eq!(adapter.host_map(), MapView::Ready);
     }
 
     #[test]

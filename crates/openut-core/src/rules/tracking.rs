@@ -211,6 +211,7 @@ fn outcome(rule: RuleId, view: &TrackerView, cfg: &RulesConfig) -> Option<Step> 
 mod tests {
     use crate::engine::{Engine, EngineConfig, Output};
     use crate::event::PoseStatus;
+    use crate::notice::Channel;
     use crate::time::UtcOffset;
     use crate::tracker::Serial;
 
@@ -327,6 +328,62 @@ mod tests {
                 (RuleId::R3, 2, Step::Raised, 280_001),
             ]
         );
+    }
+
+    #[test]
+    fn notices_queued_before_setup_push_after_cancel_or_grace() {
+        for (finish, release_at) in [
+            (MapCreationKind::Cancel, 2_000),
+            (MapCreationKind::End, 182_001),
+        ] {
+            let mut cfg = EngineConfig::default();
+            cfg.rules.r2.wait_s = 1;
+            cfg.rules.r3.wait_s = 1;
+            cfg.notice.min_gap_s = 1;
+            let mut engine = Engine::new(cfg);
+            apply(&mut engine, 0, added(1));
+            apply(&mut engine, 0, added(2));
+            apply(&mut engine, 100, link(1, true));
+            apply(&mut engine, 100, host_assigned(2));
+            engine.advance_to(LogTime(1_101));
+            assert_eq!(engine.live_notices().len(), 2);
+
+            // Leave the staged R2 and queued R3 outputs undrained at setup start.
+            apply(&mut engine, 1_200, map_creation(MapCreationKind::Start));
+            assert!(engine.live_notices().is_empty());
+            assert!(!engine.drain().into_iter().any(is_pushed));
+
+            apply(&mut engine, 2_000, map_creation(finish));
+            engine.advance_to(LogTime(release_at));
+            assert!(engine.live_notices().is_empty());
+            assert!(!engine.drain().into_iter().any(is_pushed));
+
+            engine.advance_to(LogTime(release_at + 1));
+            assert_eq!(engine.live_notices().len(), 2);
+            let mut output = engine.drain();
+            engine.advance_to(LogTime(release_at + 1_001));
+            output.extend(engine.drain());
+            let pushes: Vec<_> = output
+                .into_iter()
+                .filter_map(|output| match output {
+                    Output::Notice(notice) if notice.push => {
+                        Some((notice.rule, notice.at.0, notice.channel))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                pushes,
+                [
+                    (RuleId::R2, release_at, Some(Channel::Desktop)),
+                    (RuleId::R3, release_at + 1_000, Some(Channel::Desktop)),
+                ]
+            );
+        }
+    }
+
+    fn is_pushed(output: Output) -> bool {
+        matches!(output, Output::Notice(notice) if notice.push)
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use openut_space::calib::{CalibrationError, CalibrationStage};
+use openut_space::calib::{FitError, ScaleMode};
 
 use crate::calib_attempt::AttemptEnd;
 use crate::calib_flow::{CalibrationAttempt, CalibrationFailure};
@@ -11,80 +11,108 @@ use crate::steamvr::client::{PoseDiagnostics, TrackedDeviceClass};
 
 /// Writes only the attempt outcome, device indices, and numeric diagnostics.
 pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::Result<()> {
-    let stage = attempt
-        .fit
-        .as_ref()
-        .map(|fit| fit.stage)
-        .or_else(|| attempt.collection.pending_stage())
-        .map_or("未実施", stage_name);
-    let outcome = match &attempt.trace.end {
+    write_summary(out, attempt)?;
+    let Some(diagnostics) = &attempt.trace.diagnostics else {
+        return Ok(());
+    };
+    for sample in &diagnostics.samples {
+        let conditions = sample.conditions;
+        writeln!(
+            out,
+            "見本 {:.6} 秒　C1={} C2={} C3={} C4={}　数に入れた={}",
+            sample.at.as_secs_f64(),
+            u8::from(conditions.c1),
+            u8::from(conditions.c2),
+            u8::from(conditions.c3),
+            u8::from(conditions.c4),
+            u8::from(conditions.counted),
+        )?;
+    }
+    Ok(())
+}
+
+/// Writes the live summary without repeating every sample in the application log.
+pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::Result<()> {
+    let outcome = match attempt.trace.end {
         AttemptEnd::Completed => "完了",
         AttemptEnd::Cancelled => "中止",
         AttemptEnd::Incomplete => "記録の範囲では判定未完了",
-        AttemptEnd::Failed(failure) => failure_name(*failure),
+        AttemptEnd::Failed(failure) => failure_name(failure),
     };
     writeln!(
         out,
-        "キャリブレーションの試行　終了 {}　開始から {:.3} 秒　最後の判定 {}",
+        "キャリブレーションの試行　終了 {}　開始から {:.3} 秒",
         outcome,
         attempt.trace.elapsed.as_secs_f64(),
-        stage,
     )?;
     if let Some(steamvr) = &attempt.trace.steamvr {
         write_steamvr_diagnostics(out, steamvr)?;
     }
-    for tracker in &attempt.collection.trackers {
+    let Some(diagnostics) = &attempt.trace.diagnostics else {
+        return Ok(());
+    };
+    let progress = &diagnostics.progress;
+    writeln!(
+        out,
+        "八の字の見本　初回 {}　割合 {:.2}%　T {:.3} 秒　σh {:.6} m　σ2 {:.6} m",
+        time(diagnostics.first_figure_eight_at),
+        100.0 * diagnostics.figure_eight_fraction,
+        progress.duration.as_secs_f64(),
+        progress.horizontal_std_m,
+        progress.second_std_m,
+    )?;
+    if let Some(pair) = diagnostics.pair {
         writeln!(
             out,
-            "トラッカー番号 {}　サンプル {} 件　上限を超えた間隔 {} 件　OneAxis {}　Ready {}",
-            tracker.device,
-            tracker.sample_count,
-            tracker.excessive_gaps,
-            milestone(tracker.one_axis_at),
-            milestone(tracker.ready_at),
+            "使用した組（試行内の番号）　トラッカー {}　コントローラー {}　相関 {:.6}　時刻差 {} ms",
+            pair.tracker, pair.controller, pair.correlation, pair.offset_ms,
         )?;
     }
-    for controller in &attempt.collection.controllers {
-        writeln!(
-            out,
-            "コントローラー {}　サンプル {} 件　上限を超えた間隔 {} 件　相関に使える間隔 {} 件",
-            controller.device,
-            controller.sample_count,
-            controller.excessive_gaps,
-            controller.usable_intervals,
-        )?;
-    }
-    for pair in attempt.pairs() {
-        let correlation = pair
-            .correlation
-            .map_or_else(|| "測定なし".to_owned(), |value| format!("{value:.6}"));
-        let offset = pair
-            .offset_ms
-            .map_or_else(|| "測定なし".to_owned(), |value| format!("{value} ms"));
-        let motion = if pair.sufficient_motion {
-            "十分"
-        } else {
-            "不足"
-        };
-        writeln!(
-            out,
-            "トラッカー番号 {} とコントローラー {}　最高相関 {correlation}　時刻差 {offset}　組にしたサンプル {} 件　組の回転 {motion}",
-            pair.tracker, pair.controller, pair.sample_count,
-        )?;
-    }
-    if let Some(fit) = attempt.fit.as_ref().and_then(|diagnostics| diagnostics.fit) {
-        let runner_up_ratio = fit
-            .axis_residual_ratio
-            .map_or_else(|| "なし".to_owned(), |value| format!("{value:.6}"));
-        writeln!(
-            out,
-            "当てはめ　位置の残差 {:.6} m　向きのばらつき {:.6} 度　縦軸の誤差 {:.6}　倍率 {:.6}　軸 {}　2番手との残差の比 {runner_up_ratio}",
-            fit.position_rms_m,
-            fit.orientation_spread_rad.to_degrees(),
-            fit.vertical_axis_error,
-            fit.scale,
-            fit.axis_map,
-        )?;
+    let fit_result = match (diagnostics.fit_error, &diagnostics.fit) {
+        (Some(error), _) => fit_error_name(error),
+        (None, Some(_)) => "成功",
+        (None, None) => "未実施",
+    };
+    writeln!(
+        out,
+        "計算の開始 {}　計算の結果 {fit_result}",
+        time(diagnostics.fit_started_at),
+    )?;
+    if let Some(diagnostics) = &diagnostics.fit {
+        let scale_threshold = attempt.trace.config.fit.scale_observability_min_m;
+        writeln!(out, "scale_observability_min_m {scale_threshold:.6} m")?;
+        if let Some(mode) = diagnostics.scale_mode {
+            writeln!(out, "scale_mode {}", scale_mode_name(mode))?;
+        }
+        if let Some(value) = diagnostics.off_pivot_rms_m {
+            writeln!(out, "off_pivot_rms_m {value:.6} m")?;
+        }
+        if let Some(fit) = diagnostics.fit {
+            writeln!(
+                out,
+                "当てはめ　軸 {}　時刻差 {} ms　位置の残差 {:.6} m　向きのばらつき {:.6} 度　倍率 {:.6}　lever_m {:.6} m　lever_se_m {:.6} m",
+                fit.axis_map,
+                fit.offset_ms,
+                fit.position_rms_m,
+                fit.orientation_spread_rad.to_degrees(),
+                fit.calibration.scale,
+                fit.lever_m,
+                fit.lever_se_m,
+            )?;
+        }
+        for score in &diagnostics.axis_scores {
+            writeln!(
+                out,
+                "軸 {}　J {:.6}　倍率 {:.6}",
+                score.axis_map, score.residual, score.scale
+            )?;
+        }
+        if let Some(ratio) = diagnostics.residual_ratio {
+            writeln!(out, "組の J の比 {ratio:.6}")?;
+        }
+        if diagnostics.known_axis_mismatch {
+            writeln!(out, "既知の組と食い違いました")?;
+        }
     }
     Ok(())
 }
@@ -115,171 +143,40 @@ fn write_steamvr_diagnostics(
     )
 }
 
-fn milestone(at: Option<Duration>) -> String {
+fn time(at: Option<Duration>) -> String {
     at.map_or_else(
         || "未到達".to_owned(),
         |value| format!("{:.3} 秒", value.as_secs_f64()),
     )
 }
 
-fn stage_name(stage: CalibrationStage) -> &'static str {
-    match stage {
-        CalibrationStage::MissingControllerSamples => "コントローラーのサンプル不足",
-        CalibrationStage::InsufficientTrackerMotion => "トラッカーの動きが不足",
-        CalibrationStage::Uncorrelated => "相関なし",
-        CalibrationStage::InsufficientPairedMotion => "組にしたサンプルの動きが不足",
-        CalibrationStage::AxisSolveFailed => "どの軸でも当てはめできず",
-        CalibrationStage::GripSlipped => "残差または向きのばらつきが上限を超過",
-        CalibrationStage::AxisMismatch => "軸の判定に失敗",
-        CalibrationStage::ScaleOutOfRange => "倍率が範囲外",
-        CalibrationStage::Success => "当てはめ成功",
+fn fit_error_name(error: FitError) -> &'static str {
+    match error {
+        FitError::Unsolved => "当てはめできず",
+        FitError::AxisMismatch => "軸の判定に失敗",
+        FitError::GripSlipped => "残差または向きのばらつきが上限を超過",
+        FitError::ScaleOutOfRange => "倍率が範囲外",
+    }
+}
+
+fn scale_mode_name(mode: ScaleMode) -> &'static str {
+    match mode {
+        ScaleMode::Estimated => "Estimated",
+        ScaleMode::FixedUnobservable => "FixedUnobservable",
+        ScaleMode::FixedByConfig => "FixedByConfig",
     }
 }
 
 fn failure_name(failure: CalibrationFailure) -> &'static str {
     match failure {
-        CalibrationFailure::MissingControllerSamples => {
-            stage_name(CalibrationStage::MissingControllerSamples)
-        }
-        CalibrationFailure::InsufficientTrackerMotion => {
-            stage_name(CalibrationStage::InsufficientTrackerMotion)
-        }
-        CalibrationFailure::InsufficientPairedMotion => {
-            stage_name(CalibrationStage::InsufficientPairedMotion)
-        }
-        CalibrationFailure::AxisSolveFailed => stage_name(CalibrationStage::AxisSolveFailed),
-        CalibrationFailure::Fit(CalibrationError::Uncorrelated) => {
-            stage_name(CalibrationStage::Uncorrelated)
-        }
-        CalibrationFailure::Fit(CalibrationError::GripSlipped) => {
-            stage_name(CalibrationStage::GripSlipped)
-        }
-        CalibrationFailure::Fit(CalibrationError::AxisMismatch) => {
-            stage_name(CalibrationStage::AxisMismatch)
-        }
-        CalibrationFailure::Fit(CalibrationError::ScaleOutOfRange) => {
-            stage_name(CalibrationStage::ScaleOutOfRange)
-        }
-        CalibrationFailure::Fit(CalibrationError::MoreRotation | CalibrationError::TimedOut) => {
-            "時間切れ"
-        }
+        CalibrationFailure::NoMotion => "八の字の見本が不足",
+        CalibrationFailure::Small => "八の字の広がりが不足",
+        CalibrationFailure::Uncorrelated => "トラッカーとコントローラーの動きが合わない",
+        CalibrationFailure::GripSlipped => fit_error_name(FitError::GripSlipped),
+        CalibrationFailure::AxisMismatch => fit_error_name(FitError::AxisMismatch),
+        CalibrationFailure::ScaleOutOfRange => fit_error_name(FitError::ScaleOutOfRange),
         CalibrationFailure::SpaceUnavailable => "SteamVR の空間を取得できず",
         CalibrationFailure::SpaceChanged => "SteamVR の空間が変化",
         CalibrationFailure::SaveFailed => "キャリブレーション結果の保存に失敗",
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use openut_space::AxisMap;
-    use openut_space::calib::{
-        CalibrationConfig, CollectionDiagnostics, ControllerDiagnostic, FitDiagnostic,
-        FitDiagnostics, PairDiagnostic, TrackerDiagnostic,
-    };
-
-    use crate::calib_attempt::AttemptTrace;
-
-    use super::*;
-
-    #[test]
-    fn reports_distinct_stages_with_counts_offsets_and_fit_metrics() {
-        let mut attempt = CalibrationAttempt {
-            trace: AttemptTrace {
-                started_at_unix_ms: 0,
-                config: CalibrationConfig::default(),
-                elapsed: Duration::from_secs(20),
-                events: Vec::new(),
-                end: AttemptEnd::Completed,
-                steamvr: None,
-            },
-            collection: CollectionDiagnostics {
-                trackers: vec![TrackerDiagnostic {
-                    device: 1,
-                    sample_count: 39,
-                    excessive_gaps: 2,
-                    one_axis_at: Some(Duration::from_millis(800)),
-                    ready_at: Some(Duration::from_millis(1_400)),
-                }],
-                controllers: vec![ControllerDiagnostic {
-                    device: 2,
-                    sample_count: 33,
-                    excessive_gaps: 1,
-                    usable_intervals: 31,
-                }],
-            },
-            fit: Some(FitDiagnostics {
-                stage: CalibrationStage::Success,
-                pairs: vec![PairDiagnostic {
-                    tracker: 1,
-                    controller: 2,
-                    correlation: Some(0.95),
-                    offset_ms: Some(-15),
-                    sample_count: 30,
-                    sufficient_motion: true,
-                }],
-                fit: Some(FitDiagnostic {
-                    axis_map: AxisMap::IDENTITY,
-                    position_rms_m: 0.008,
-                    orientation_spread_rad: 0.02,
-                    vertical_axis_error: 0.09,
-                    scale: 1.07,
-                    axis_residual_ratio: Some(1.8),
-                }),
-            }),
-            unfit_pairs: Vec::new(),
-        };
-        for (stage, expected) in [
-            (
-                CalibrationStage::MissingControllerSamples,
-                "コントローラーのサンプル不足",
-            ),
-            (
-                CalibrationStage::InsufficientTrackerMotion,
-                "トラッカーの動きが不足",
-            ),
-            (CalibrationStage::Uncorrelated, "相関なし"),
-            (
-                CalibrationStage::InsufficientPairedMotion,
-                "組にしたサンプルの動きが不足",
-            ),
-            (
-                CalibrationStage::AxisSolveFailed,
-                "どの軸でも当てはめできず",
-            ),
-            (
-                CalibrationStage::GripSlipped,
-                "残差または向きのばらつきが上限を超過",
-            ),
-            (CalibrationStage::AxisMismatch, "軸の判定に失敗"),
-            (CalibrationStage::ScaleOutOfRange, "倍率が範囲外"),
-            (CalibrationStage::Success, "当てはめ成功"),
-        ] {
-            attempt.fit.as_mut().unwrap().stage = stage;
-            let mut bytes = Vec::new();
-            write_report(&mut bytes, &attempt).unwrap();
-            let report = String::from_utf8(bytes).unwrap();
-            assert_eq!(
-                report.lines().next().unwrap(),
-                format!(
-                    "キャリブレーションの試行　終了 完了　開始から 20.000 秒　最後の判定 {expected}"
-                )
-            );
-            assert!(report.contains("トラッカー番号 1　サンプル 39 件　上限を超えた間隔 2 件　OneAxis 0.800 秒　Ready 1.400 秒"));
-            assert!(report.contains("コントローラー 2　サンプル 33 件　上限を超えた間隔 1 件"));
-            assert!(report.contains(
-                "最高相関 0.950000　時刻差 -15 ms　組にしたサンプル 30 件　組の回転 十分"
-            ));
-            assert!(report.contains("位置の残差 0.008000 m　向きのばらつき 1.145916 度　縦軸の誤差 0.090000　倍率 1.070000"));
-            assert!(report.contains("2番手との残差の比 1.800000"));
-        }
-
-        attempt.unfit_pairs = attempt.fit.take().unwrap().pairs;
-        attempt.trace.end = AttemptEnd::Cancelled;
-        let mut bytes = Vec::new();
-        write_report(&mut bytes, &attempt).unwrap();
-        let report = String::from_utf8(bytes).unwrap();
-        assert!(report.contains("終了 中止"));
-        assert!(report.contains("最高相関 0.950000"));
-        assert!(!report.contains("位置の残差"));
     }
 }

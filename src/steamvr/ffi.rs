@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use openut_space::{Mat3, Pose, Quat, Vec3, fingerprint::SpaceFingerprint};
 use openvr_sys as vr;
 
+use crate::calib_flow::ControllerHand;
 use crate::hub_process::HubProcess;
 
 use super::client::{
@@ -76,10 +77,20 @@ impl Backend for OpenVrBackend {
         self.session.as_ref()?.poll_event()
     }
 
+    fn calibration_visible(&mut self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(Session::dashboard_visible)
+    }
+
     fn raw_poses(&mut self) -> Vec<TrackedPose> {
         self.session
             .as_ref()
             .map_or_else(Vec::new, Session::raw_poses)
+    }
+
+    fn controller_hand(&mut self, device: u32) -> Option<ControllerHand> {
+        self.session.as_ref()?.controller_hand(device)
     }
 
     fn fingerprint(&mut self) -> Option<SpaceFingerprint> {
@@ -213,6 +224,28 @@ impl Session {
             | vr::EVREventType_VREvent_ChaperoneRoomSetupCommitted
             | vr::EVREventType_VREvent_StandingZeroPoseReset => SteamVrEvent::SpaceChanged,
             _ => SteamVrEvent::Other,
+        }
+    }
+
+    fn dashboard_visible(&self) -> bool {
+        let Some(is_active) = self.overlay().IsActiveDashboardOverlay else {
+            return false;
+        };
+        self.dashboards.keys().copied().any(|handle| {
+            // SAFETY: Each dashboard handle belongs to this live session.
+            unsafe { is_active(handle) }
+        })
+    }
+
+    fn controller_hand(&self, device: u32) -> Option<ControllerHand> {
+        let role = self.system().GetControllerRoleForTrackedDeviceIndex?;
+        // SAFETY: The worker supplies a controller index from this session's pose array.
+        match unsafe { role(device) } {
+            vr::ETrackedControllerRole_TrackedControllerRole_LeftHand => Some(ControllerHand::Left),
+            vr::ETrackedControllerRole_TrackedControllerRole_RightHand => {
+                Some(ControllerHand::Right)
+            }
+            _ => None,
         }
     }
 
