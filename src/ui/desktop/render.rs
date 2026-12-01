@@ -160,12 +160,7 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
         }
     }
 
-    let dongle_tone = match view.dongle {
-        "接続済み" => Some(DeviceTone::Ok),
-        "未接続" => Some(DeviceTone::Disconnected),
-        _ => None,
-    };
-    let body = match dongle_tone {
+    let body = match view.dongle.tone {
         Some(DeviceTone::Ok) if view.greyed => MUTED,
         Some(DeviceTone::Ok) => INK,
         Some(_) => DARK_BODY,
@@ -174,8 +169,8 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
     draw_dongle(p, pos2(dongle_start + 20.0, center - 18.0), body);
     for (index, (name, value)) in [
         ("ドングル", view.dongle),
-        ("トラッカーマップ", "—"),
-        ("キャリブレーション", "—"),
+        ("トラッカーマップ", view.map),
+        ("キャリブレーション", view.calibration),
     ]
     .into_iter()
     .enumerate()
@@ -183,20 +178,11 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
         let x = dongle_start + 77.0;
         let y = center - 24.0 + index as f32 * 24.0;
         label(p, pos2(x, y), name, 12.0, false, INK_2);
-        if index == 0
-            && let Some(tone) = &dongle_tone
-        {
-            let color = if view.greyed { MUTED } else { tone_color(tone) };
-            mark(p, pos2(x + 130.0, y), 12.0, tone, color);
+        let (indicator, text) = style::status_value(value.tone, view.greyed);
+        if let Some((tone, indicator)) = indicator {
+            mark(p, pos2(x + 130.0, y), 12.0, &tone, color(indicator));
         }
-        label(
-            p,
-            pos2(x + 142.0, y),
-            value,
-            14.0,
-            true,
-            if view.greyed { MUTED } else { INK_2 },
-        );
+        label(p, pos2(x + 142.0, y), value.text, 14.0, true, color(text));
     }
 
     if view.pick_folder {

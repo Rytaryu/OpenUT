@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
-use crate::event::Event;
+use crate::event::{Event, MapCreationKind};
 use crate::time::LogTime;
 use crate::tracker::Serial;
 
 use super::{
-    Connection, DeviceView, DongleState, HubState, Identity, Link, Phase, State, TrackerView,
+    Connection, DeviceView, DongleState, HubState, Identity, Link, Phase, SetupEvidence, State,
+    TrackerView,
 };
 
 const ROSTER_LIMIT: usize = 16;
@@ -45,21 +46,37 @@ impl State {
                     identity.last_seen = at;
                 }
             }
-            Event::DongleAdded
-            | Event::TrackerAdded { usb: false, .. }
-            | Event::DongleReport { connected: true } => {
+            Event::DongleAdded | Event::TrackerAdded { usb: false, .. } => {
                 self.dongle = DongleState::Connected;
             }
-            Event::DongleRemoved | Event::DongleReport { connected: false } => {
+            Event::DongleRemoved => {
                 self.dongle = DongleState::Disconnected;
+            }
+            Event::DongleReport {
+                connected,
+                scan,
+                cali,
+            } => {
+                self.dongle = if *connected {
+                    DongleState::Connected
+                } else {
+                    DongleState::Disconnected
+                };
+                self.setup.scan = *scan;
+                self.setup.cali = *cali;
+            }
+            Event::MapCreation { kind } => {
+                self.setup.creating = *kind == MapCreationKind::Start;
             }
             Event::ServerStarted => {
                 self.dongle = DongleState::Unknown;
                 self.hub = HubState::Running;
+                self.setup = SetupEvidence::default();
             }
             Event::ServerStopped => {
                 self.dongle = DongleState::Unknown;
                 self.hub = HubState::Stopped;
+                self.setup = SetupEvidence::default();
             }
             _ => {}
         }

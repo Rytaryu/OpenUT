@@ -2,7 +2,8 @@
 
 use openut::notify::{NoticeText, fault_text};
 use openut_core::display::{
-    DeviceRow, DisplayModel, FaultRow, Line, Overall, UserState, WatchHealth,
+    CalibrationView, DeviceRow, DisplayModel, FaultRow, Line, MapView, Overall, UserState,
+    WatchHealth,
 };
 use openut_core::event::Battery;
 use openut_core::rules::{RuleId, Step};
@@ -21,7 +22,9 @@ pub(super) struct WindowView<'a> {
     pub(super) overall: Overall,
     pub(super) line: Option<ActionText>,
     pub(super) notices: Vec<ActionText>,
-    pub(super) dongle: &'static str,
+    pub(super) dongle: StatusValue,
+    pub(super) map: StatusValue,
+    pub(super) calibration: StatusValue,
     pub(super) devices: Vec<DeviceView<'a>>,
     pub(super) count: Option<String>,
     pub(super) greyed: bool,
@@ -53,6 +56,26 @@ pub(super) enum DeviceTone {
     Disconnected,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct StatusValue {
+    pub(super) text: &'static str,
+    pub(super) tone: Option<DeviceTone>,
+}
+
+impl StatusValue {
+    const UNKNOWN: Self = Self {
+        text: "—",
+        tone: None,
+    };
+
+    const fn known(text: &'static str, tone: DeviceTone) -> Self {
+        Self {
+            text,
+            tone: Some(tone),
+        }
+    }
+}
+
 pub(super) fn waiting() -> DisplayModel {
     DisplayModel {
         overall: Overall::Waiting,
@@ -62,6 +85,8 @@ pub(super) fn waiting() -> DisplayModel {
         devices: Vec::new(),
         greyed: false,
         pick_folder: false,
+        map: MapView::Unknown,
+        calibration: CalibrationView::Unknown,
     }
 }
 
@@ -133,9 +158,23 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         line,
         notices,
         dongle: match display.dongle {
-            DongleState::Connected => "接続済み",
-            DongleState::Disconnected => "未接続",
-            DongleState::Unknown => "—",
+            DongleState::Connected => StatusValue::known("接続済み", DeviceTone::Ok),
+            DongleState::Disconnected => StatusValue::known("未接続", DeviceTone::Disconnected),
+            DongleState::Unknown => StatusValue::UNKNOWN,
+        },
+        map: match display.map {
+            MapView::Ready => StatusValue::known("準備完了", DeviceTone::Ok),
+            MapView::Needed => StatusValue::known("未作成", DeviceTone::Fault),
+            MapView::Creating => StatusValue::known("作成中", DeviceTone::Waiting),
+            MapView::Unconfirmed => StatusValue::known("確認中", DeviceTone::Waiting),
+            MapView::Unknown => StatusValue::UNKNOWN,
+        },
+        calibration: match display.calibration {
+            CalibrationView::Done => StatusValue::known("校正完了", DeviceTone::Ok),
+            CalibrationView::Needed | CalibrationView::NeedsMap => {
+                StatusValue::known("必要", DeviceTone::Fault)
+            }
+            CalibrationView::Unknown => StatusValue::UNKNOWN,
         },
         devices: display.devices.iter().map(device).collect(),
         count: (counts_available(display) && !display.devices.is_empty()).then(|| {

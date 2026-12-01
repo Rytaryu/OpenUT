@@ -1,5 +1,5 @@
 use super::*;
-use crate::event::{Event, Timed};
+use crate::event::{Event, MapCreationKind, Timed};
 use crate::notice::Channel;
 use crate::state::{ConnId, State};
 use crate::time::{LogTime, UtcOffset};
@@ -90,6 +90,180 @@ fn notice(
 
 fn current(snapshot: &Snapshot, live: &[Notice]) -> DisplayModel {
     view(snapshot, live, WatchHealth::Ok, HubLive::Running, false)
+}
+
+fn apply_setup_event(state: &mut State, at: i64, event: Event) -> (MapView, CalibrationView) {
+    let at = LogTime(at);
+    state.apply(&Timed {
+        at,
+        offset: UtcOffset(0),
+        event,
+    });
+    let model = current(&state.snapshot(at), &[]);
+    (model.map, model.calibration)
+}
+
+#[test]
+fn setup_statuses_follow_the_fields_of_the_latest_dongle_report() {
+    let mut state = State::default();
+    let initial = current(&state.snapshot(LogTime(0)), &[]);
+    assert_eq!(
+        (initial.map, initial.calibration),
+        (MapView::Unknown, CalibrationView::Unknown)
+    );
+    for (index, (scan, cali, map, calibration)) in [
+        (
+            Some(-1),
+            Some(-1),
+            MapView::Unknown,
+            CalibrationView::NeedsMap,
+        ),
+        (
+            Some(0),
+            Some(-1),
+            MapView::Needed,
+            CalibrationView::NeedsMap,
+        ),
+        (Some(1), Some(0), MapView::Ready, CalibrationView::Needed),
+        (Some(1), Some(1), MapView::Ready, CalibrationView::Done),
+        (None, Some(1), MapView::Unknown, CalibrationView::Done),
+        (Some(1), None, MapView::Ready, CalibrationView::Unknown),
+        (
+            Some(2),
+            Some(-2),
+            MapView::Unknown,
+            CalibrationView::Unknown,
+        ),
+        (None, None, MapView::Unknown, CalibrationView::Unknown),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            apply_setup_event(
+                &mut state,
+                index as i64 + 1,
+                Event::DongleReport {
+                    connected: true,
+                    scan,
+                    cali
+                }
+            ),
+            (map, calibration)
+        );
+    }
+}
+
+#[test]
+fn active_creation_takes_priority_until_the_map_end_or_cancel_event() {
+    for end in [MapCreationKind::End, MapCreationKind::Cancel] {
+        let mut state = State::default();
+        assert_eq!(
+            apply_setup_event(
+                &mut state,
+                10,
+                Event::MapCreation {
+                    kind: MapCreationKind::Start
+                }
+            ),
+            (MapView::Creating, CalibrationView::Unknown)
+        );
+        assert_eq!(
+            apply_setup_event(
+                &mut state,
+                20,
+                Event::DongleReport {
+                    connected: true,
+                    scan: Some(1),
+                    cali: Some(0)
+                }
+            ),
+            (MapView::Creating, CalibrationView::Needed)
+        );
+        assert_eq!(
+            apply_setup_event(&mut state, 30, Event::MapCreation { kind: end }),
+            (MapView::Ready, CalibrationView::Needed)
+        );
+    }
+}
+
+#[test]
+fn setup_statuses_are_retained_when_greyed_and_reset_between_sessions() {
+    let mut state = State::default();
+    apply_setup_event(&mut state, 10, Event::ServerStarted);
+    assert_eq!(
+        apply_setup_event(
+            &mut state,
+            20,
+            Event::DongleReport {
+                connected: true,
+                scan: Some(1),
+                cali: Some(0),
+            },
+        ),
+        (MapView::Ready, CalibrationView::Needed)
+    );
+    let reported = state.snapshot(LogTime(20));
+    assert_eq!(
+        apply_setup_event(
+            &mut state,
+            30,
+            Event::MapCreation {
+                kind: MapCreationKind::Start,
+            },
+        ),
+        (MapView::Creating, CalibrationView::Needed)
+    );
+    let creating = state.snapshot(LogTime(30));
+
+    let unknown = (MapView::Unknown, CalibrationView::Unknown);
+    for (source, map) in [(&reported, MapView::Ready), (&creating, MapView::Creating)] {
+        for (health, catching_up) in [
+            (WatchHealth::Unreadable, false),
+            (WatchHealth::Stalled, false),
+            (WatchHealth::FormatMismatch, false),
+            (WatchHealth::Ok, true),
+        ] {
+            let model = view(source, &[], health, HubLive::Running, catching_up);
+            assert!(model.greyed);
+            assert_eq!(
+                (model.map, model.calibration),
+                (map, CalibrationView::Needed)
+            );
+        }
+        for (health, hub) in [
+            (WatchHealth::Ok, HubLive::Stopped),
+            (WatchHealth::Ok, HubLive::Starting),
+            (WatchHealth::NotFound, HubLive::Running),
+        ] {
+            let model = view(source, &[], health, hub, true);
+            assert!(!model.greyed);
+            assert_eq!((model.map, model.calibration), unknown);
+        }
+    }
+
+    // A new server can begin without a clean stop. Wait for its own reports.
+    assert_eq!(
+        apply_setup_event(&mut state, 40, Event::ServerStarted),
+        unknown
+    );
+    assert_eq!(
+        apply_setup_event(
+            &mut state,
+            50,
+            Event::DongleReport {
+                connected: true,
+                scan: Some(1),
+                cali: Some(1)
+            }
+        ),
+        (MapView::Ready, CalibrationView::Done)
+    );
+    assert_eq!(
+        apply_setup_event(&mut state, 60, Event::ServerStopped),
+        unknown
+    );
+    assert_eq!(state.snapshot(LogTime(60)).setup, Default::default());
 }
 
 fn labels(model: &DisplayModel) -> Vec<(Option<u16>, Option<&str>)> {

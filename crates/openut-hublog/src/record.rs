@@ -47,6 +47,8 @@ pub enum Record<'a> {
     },
     ServiceStatus {
         connected: bool,
+        scan: Option<i64>,
+        cali: Option<i64>,
     },
     Pose {
         tracker: u16,
@@ -317,9 +319,21 @@ fn fields(body: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 fn service_status(body: &str) -> Option<Record<'_>> {
-    let (_, value) = fields(body).find(|(key, _)| *key == "dongle connected")?;
+    let (mut connected, mut scan, mut cali) = (None, None, None);
+    for (key, value) in fields(body) {
+        let field = match key {
+            "dongle connected" => &mut connected,
+            "scan status" => &mut scan,
+            "cali status" => &mut cali,
+            _ => continue,
+        };
+        field.get_or_insert(value);
+    }
+    let integer = |value: Option<&str>| value?.trim_ascii().parse().ok();
     Some(Record::ServiceStatus {
-        connected: read_switch(value.trim_ascii().parse().ok()?)?,
+        connected: read_switch(integer(connected)?)?,
+        scan: integer(scan),
+        cali: integer(cali),
     })
 }
 

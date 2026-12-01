@@ -34,7 +34,15 @@ pub fn map_entry(entry: &Entry<'_>, file: FileKind, counts: &mut MapCounts) -> O
         Record::ServerRelease => Event::ServerStopped,
         Record::DongleAdded => Event::DongleAdded,
         Record::DongleRemoved => Event::DongleRemoved,
-        Record::ServiceStatus { connected } => Event::DongleReport { connected },
+        Record::ServiceStatus {
+            connected,
+            scan,
+            cali,
+        } => Event::DongleReport {
+            connected,
+            scan,
+            cali,
+        },
         Record::TrackerAdded {
             tracker,
             connection,

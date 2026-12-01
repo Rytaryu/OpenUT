@@ -119,6 +119,14 @@ pub enum HubState {
     Stopped,
 }
 
+/// The latest VIVE Hub setup report and any ongoing map creation in this session.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SetupEvidence {
+    pub scan: Option<i64>,
+    pub cali: Option<i64>,
+    pub creating: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Connection {
     Disconnected,
@@ -149,6 +157,7 @@ pub struct Snapshot {
     pub devices: Vec<DeviceView>,
     pub dongle: DongleState,
     pub hub: HubState,
+    pub setup: SetupEvidence,
     pub at: LogTime,
 }
 
@@ -210,6 +219,7 @@ pub struct State {
     roster: BTreeMap<Serial, Identity>,
     dongle: DongleState,
     hub: HubState,
+    setup: SetupEvidence,
     next_conn: u64,
     dup_ms: i64,
     out_of_order: u64,
@@ -230,6 +240,7 @@ impl State {
             roster: BTreeMap::new(),
             dongle: DongleState::Unknown,
             hub: HubState::Unknown,
+            setup: SetupEvidence::default(),
             next_conn: 1,
             dup_ms: dup_ms.max(0),
             out_of_order: 0,
@@ -249,6 +260,7 @@ impl State {
             devices: self.device_views(),
             dongle: self.dongle,
             hub: self.hub,
+            setup: self.setup,
             at,
         }
     }
