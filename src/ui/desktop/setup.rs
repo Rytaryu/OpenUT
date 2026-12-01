@@ -206,7 +206,7 @@ impl Window {
 
 fn blocked_dialog(ui: &mut egui::Ui, reason: Failure, focus: bool) -> bool {
     let message = model::blocked(reason);
-    let modal = egui::Modal::new(egui::Id::new("setup-entry-blocked"))
+    let modal = egui::Modal::new(egui::Id::unique("setup-entry-blocked"))
         .backdrop_color(egui::Color32::from_rgba_unmultiplied(8, 10, 14, 158))
         .frame(
             egui::Frame::NONE
@@ -219,7 +219,7 @@ fn blocked_dialog(ui: &mut egui::Ui, reason: Failure, focus: bool) -> bool {
             let font = |size, family| egui::FontId::new(size, family);
             ui.label(
                 egui::RichText::new(message.heading.replace('|', ""))
-                    .font(font(16.0, fonts::bold())),
+                    .font(font(16.0, fonts::bold_family())),
             );
             ui.add_space(6.0);
             ui.label(

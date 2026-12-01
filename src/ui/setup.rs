@@ -527,7 +527,7 @@ fn draw_label(
 }
 
 #[cfg(windows)]
-fn accessible_label(ui: &egui::Ui, id: impl std::hash::Hash, rect: Rect, label: &str) {
+fn accessible_label(ui: &egui::Ui, id: impl egui::AsIdSalt, rect: Rect, label: &str) {
     ui.interact(rect, ui.scope_id().with(id), Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
 }

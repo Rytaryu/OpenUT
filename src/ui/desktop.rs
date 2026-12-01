@@ -22,8 +22,6 @@ mod windows_motion;
 #[cfg(feature = "unverified-commands")]
 pub(super) use pairing::run as run_pairing;
 #[cfg(feature = "unverified-commands")]
-pub(super) use render::draw_tracker_scaled;
-#[cfg(feature = "unverified-commands")]
 pub(super) use setup::run as run_setup;
 
 pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
