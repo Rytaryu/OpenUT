@@ -1569,6 +1569,7 @@ dependencies = [
  "openut-command",
  "openut-core",
  "openut-dongle",
+ "openut-space",
 ]
 
 [[package]]
