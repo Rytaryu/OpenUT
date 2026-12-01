@@ -1,4 +1,4 @@
-﻿param([string]$LockWorkerState, [string]$TimeoutLauncherState, [string]$TimeoutDescendantState)
+﻿param([string]$LockWorkerState)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'docs-runner.ps1')
@@ -169,8 +169,8 @@ function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingD
         return (Invoke-FixtureChild 'child-output' $code $WorkingDirectory $fakeEnvironment 15)
     }
     if ($script:Test.TimeoutTree) {
-        $code = "& $(Quote-Literal $PSCommandPath) -TimeoutLauncherState $(Quote-Literal $script:Test.State)"
-        $childExit = Invoke-FixtureChild 'child-timeout' $code $WorkingDirectory $Environment 10
+        $code = New-TimeoutFixtureCommand $script:Test.State
+        $childExit = Invoke-FixtureChild 'child-timeout' $code $WorkingDirectory $Environment 25
         $script:Test.LockHeldAfterTimeout = Test-StateLockHeld $script:Test.State
         $script:Test.DescendantAliveAfterTimeout = Test-TimeoutDescendantAlive $script:Test.State
         return $childExit
@@ -467,6 +467,50 @@ function Test-TimeoutDescendantAlive([string]$State) {
     try { return (-not $descendant.HasExited) } finally { $descendant.Dispose() }
 }
 
+function New-TimeoutFixtureCommand([string]$State) {
+    # Inline commands let both hosts run with the isolated environment and
+    # without access to this test script, the checkout, or a profile.
+    $descendant = {
+        param([string]$State)
+        $ErrorActionPreference = 'Stop'
+        [IO.File]::WriteAllText((Join-Path $State 'descendant.started'), 'started')
+        $launcherId = [int][IO.File]::ReadAllText((Join-Path $State 'launcher.pid'))
+        $launcher = Get-Process -Id $launcherId -ErrorAction SilentlyContinue
+        if ($launcher) {
+            try { if (-not $launcher.WaitForExit(15000)) { exit 1 } } finally { $launcher.Dispose() }
+        }
+        $locked = Test-StateLockHeld $State
+        [IO.File]::WriteAllText((Join-Path $State 'descendant.locked'), [string]$locked)
+        $release = Join-Path $State 'release'
+        $until = [DateTime]::UtcNow.AddSeconds(50)
+        while (-not [IO.File]::Exists($release) -and [DateTime]::UtcNow -lt $until) {
+            Start-Sleep -Milliseconds 25
+        }
+    }
+    $probe = (Get-Command Test-StateLockHeld -CommandType Function).ScriptBlock
+    $stateArgument = Quote-Literal $State
+    $descendantCode = "function Test-StateLockHeld { $probe }; & { $descendant } -State $stateArgument"
+    $descendantArguments = (Host-Arguments $descendantCode) -join ' '
+    $launcher = {
+        param([string]$State, [string]$Executable, [string]$ChildArguments)
+        $ErrorActionPreference = 'Stop'
+        [IO.File]::WriteAllText((Join-Path $State 'launcher.pid'), [string]$PID)
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $Executable
+        $start.Arguments = $ChildArguments
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $child = [Diagnostics.Process]::Start($start)
+        try {
+            [IO.File]::WriteAllText((Join-Path $State 'descendant.pid'), [string]$child.Id)
+        } finally {
+            $child.Dispose()
+        }
+        exit 0
+    }
+    return "& { $launcher } -State $stateArgument -Executable $(Quote-Literal $script:HostExe) -ChildArguments $(Quote-Literal $descendantArguments)"
+}
+
 function Test-TimeoutTree([string]$Root) {
     $state = Join-Path $Root 'timeout-tree'
     Initialize-Fixture $state
@@ -475,7 +519,11 @@ function Test-TimeoutTree([string]$Root) {
     try {
         Run-Fixture 5 'agy-exit-failed'
         Assert-True ((Read-Logs) -match 'agy-exit-failed numbers=53 exit=124') 'an exited launcher with a live descendant must time out'
-        Assert-Equal ([IO.File]::ReadAllText((Join-Path $state 'descendant.locked'))) 'True' 'the running descendant observed the exclusive lock'
+        Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.pid'))) 'the launcher spawned the fake descendant'
+        Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.started'))) 'the fake descendant started'
+        $witness = Join-Path $state 'descendant.locked'
+        Assert-True ([IO.File]::Exists($witness)) 'the fake descendant observed the launcher exit before cleanup'
+        Assert-Equal ([IO.File]::ReadAllText($witness)) 'True' 'the descendant observed the lock held after the launcher exited'
         Assert-True $script:Test.LockHeldAfterTimeout 'the runner holds its lock when child cleanup returns'
         Assert-Equal $script:Test.DescendantAliveAfterTimeout $false 'the descendant is gone before lock release'
         Assert-True (-not (Test-StateLockHeld $state)) 'the runner releases the lock after timeout cleanup'
@@ -506,27 +554,6 @@ function Test-EntryExitCode([string]$Root) {
         if (-not $child.HasExited) { $child.Kill(); $child.WaitForExit() }
         $child.Dispose()
     }
-}
-
-if ($TimeoutLauncherState) {
-    # Depart immediately, leaving a PowerShell with its own redirected streams.
-    $command = "& $(Quote-Literal $PSCommandPath) -TimeoutDescendantState $(Quote-Literal $TimeoutLauncherState)"
-    $descendant = Start-TestHost $command
-    try {
-        [IO.File]::WriteAllText((Join-Path $TimeoutLauncherState 'descendant.pid'), [string]$descendant.Id)
-    } finally {
-        $descendant.Dispose()
-    }
-    exit 0
-}
-
-if ($TimeoutDescendantState) {
-    $locked = Test-StateLockHeld $TimeoutDescendantState
-    [IO.File]::WriteAllText((Join-Path $TimeoutDescendantState 'descendant.locked'), [string]$locked)
-    $release = Join-Path $TimeoutDescendantState 'release'
-    $until = [DateTime]::UtcNow.AddSeconds(40)
-    while (-not [IO.File]::Exists($release) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 25 }
-    exit 0
 }
 
 if ($LockWorkerState) {
