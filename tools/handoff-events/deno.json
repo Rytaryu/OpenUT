@@ -1,0 +1,7 @@
+{
+  "tasks": {
+    "start": "deno run --allow-net --allow-env --unstable-kv --unstable-cron main.ts",
+    "test": "deno test --allow-net --unstable-kv"
+  },
+  "unstable": ["kv", "cron"]
+}
