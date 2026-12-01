@@ -13,6 +13,8 @@ pub(in crate::ui::desktop) fn settings(
     ui: &mut egui::Ui,
     page: &mut SettingsPage,
     notify: &mut NotifyConfig,
+    autostart: &mut bool,
+    autostart_error: Option<&str>,
     error: Option<&str>,
 ) -> bool {
     let mut close =
@@ -56,7 +58,9 @@ pub(in crate::ui::desktop) fn settings(
             });
             egui::ScrollArea::vertical().show(ui, |ui| {
                 match page {
-                    SettingsPage::General => notification_settings(ui, notify),
+                    SettingsPage::General => {
+                        general_settings(ui, notify, autostart, autostart_error)
+                    }
                     SettingsPage::Version => version_information(ui),
                 }
                 if let Some(error) = error {
@@ -96,20 +100,39 @@ fn tab(ui: &mut egui::Ui, name: &str, selected: bool) -> bool {
     response.clicked()
 }
 
-fn notification_settings(ui: &mut egui::Ui, notify: &mut NotifyConfig) {
+fn general_settings(
+    ui: &mut egui::Ui,
+    notify: &mut NotifyConfig,
+    autostart: &mut bool,
+    autostart_error: Option<&str>,
+) {
+    switches(ui, [("Windowsの起動時にOpenUTを起動する", autostart)]);
+    if let Some(error) = autostart_error {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(error).size(14.0).color(super::FAULT));
+    }
+    ui.add_space(12.0);
+    switches(
+        ui,
+        [
+            ("VRの中に通知を表示する", &mut notify.steamvr),
+            ("デスクトップに通知を表示する", &mut notify.desktop),
+        ],
+    );
+}
+
+fn switches<const N: usize>(ui: &mut egui::Ui, rows: [(&str, &mut bool); N]) {
     let width = ui.available_width();
-    let (panel, _) = ui.allocate_exact_size(vec2(width, 104.0), Sense::hover());
+    let (panel, _) = ui.allocate_exact_size(vec2(width, N as f32 * 52.0), Sense::hover());
     ui.painter().rect_filled(panel, 8, PANEL);
-    let middle = panel.center().y;
-    ui.painter()
-        .hline(panel.x_range(), middle, Stroke::new(1.0, LINE));
-    for (index, (name, value)) in [
-        ("VRの中に通知を表示する", &mut notify.steamvr),
-        ("デスクトップに通知を表示する", &mut notify.desktop),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, (name, value)) in rows.into_iter().enumerate() {
+        if index > 0 {
+            ui.painter().hline(
+                panel.x_range(),
+                panel.top() + index as f32 * 52.0,
+                Stroke::new(1.0, LINE),
+            );
+        }
         let row = Rect::from_min_size(
             panel.min + vec2(0.0, index as f32 * 52.0),
             vec2(width, 52.0),

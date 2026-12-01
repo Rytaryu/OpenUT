@@ -3,8 +3,12 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+#[cfg(any(windows, test))]
+use std::iter::Peekable;
 use std::path::{self, Path, PathBuf};
 
+#[cfg(any(windows, test))]
+use openut::autostart::DesktopLaunch;
 use openut::{
     calib_attempt,
     calib_attempt_report::write_report,
@@ -20,12 +24,30 @@ mod watcher;
 
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
+const DESKTOP_USAGE: &str = "openut [--autostart]";
 const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4]";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
 const CALIB_REPLAY_USAGE: &str =
     "openut calib-replay FILE [--min-correlation VALUE] [--max-position-rms-m VALUE]";
+
+#[cfg(any(windows, test))]
+pub(crate) fn desktop_request(
+    args: &mut Peekable<impl Iterator<Item = OsString>>,
+) -> Result<Option<DesktopLaunch>, String> {
+    match args.peek().map(OsString::as_os_str) {
+        None => Ok(Some(DesktopLaunch::Manual)),
+        Some(flag) if flag == "--autostart" => {
+            args.next();
+            if args.peek().is_some() {
+                return Err(DESKTOP_USAGE.to_owned());
+            }
+            Ok(Some(DesktopLaunch::Autostart))
+        }
+        _ => Ok(None),
+    }
+}
 
 pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
@@ -51,9 +73,12 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             }
         },
         Some("driver") => run_driver(args),
+        Some("--autostart") => {
+            Err("Windowsの起動時に起動する機能はWindowsで利用できます。".to_owned())
+        }
         Some("--help" | "-h") | None => {
             println!(
-                "OpenUT {}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}",
+                "OpenUT {}\n{DESKTOP_USAGE}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}",
                 openut::VERSION,
                 watcher::WATCH_USAGE,
                 watcher::REPLAY_USAGE,
@@ -523,6 +548,39 @@ fn map_error(error: &io::Error) -> String {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    fn desktop_autostart_can_only_be_the_entire_request() {
+        let mut manual = std::iter::empty().peekable();
+        assert_eq!(
+            desktop_request(&mut manual),
+            Ok(Some(DesktopLaunch::Manual))
+        );
+
+        let mut auto = [OsString::from("--autostart")].into_iter().peekable();
+        assert_eq!(
+            desktop_request(&mut auto),
+            Ok(Some(DesktopLaunch::Autostart))
+        );
+        assert!(auto.peek().is_none());
+
+        let mut combined = ["--autostart", "--try", "K4"]
+            .map(OsString::from)
+            .into_iter()
+            .peekable();
+        assert_eq!(
+            desktop_request(&mut combined),
+            Err(DESKTOP_USAGE.to_owned())
+        );
+
+        let mut run = ["run", "--autostart"]
+            .map(OsString::from)
+            .into_iter()
+            .peekable();
+        assert_eq!(desktop_request(&mut run), Ok(None));
+        assert_eq!(run.next().as_deref(), Some(std::ffi::OsStr::new("run")));
+        assert!(parse_run(run).is_err());
+    }
 
     #[test]
     fn run_parses_recording_and_trial_independently_of_option_order() {

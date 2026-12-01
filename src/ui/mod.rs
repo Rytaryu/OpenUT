@@ -10,8 +10,8 @@ mod style;
 mod view;
 
 #[cfg(windows)]
-pub(crate) fn run_desktop() -> Result<(), String> {
-    desktop::run()
+pub(crate) fn run_desktop(launch: openut::autostart::DesktopLaunch) -> Result<(), String> {
+    desktop::run(launch)
 }
 
 #[cfg(feature = "ui-probe")]
