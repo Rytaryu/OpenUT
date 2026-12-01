@@ -15,8 +15,9 @@ mod export_cli;
 const USAGE: &str = concat!(
     "使い方\n",
     "  openut-dongle decode RECORD\n",
-    "  openut-dongle summary RECORD [--utc-offset +9] [--out FILE]\n",
+    "  openut-dongle summary RECORD [--utc-offset +9] [--out FILE] [--raw-pose-bytes]\n",
     "    ファイルに保存するときは --out FILE を使います（UTF-8、BOM なし、上書きなし）。\n",
+    "    --raw-pose-bytes は、PC の中だけで調べるための姿勢バイトの差分を表示します。\n",
     "  openut-dongle export --anonymize RECORD OUT [--map TSV]",
 );
 
@@ -58,6 +59,7 @@ fn run() -> Result<u8, String> {
         (Some("summary"), Some(path)) => {
             let mut offset = None;
             let mut out = None;
+            let mut raw_pose_bytes = false;
             while let Some(option) = args.next() {
                 match option.to_str() {
                     Some("--utc-offset") if offset.is_none() => {
@@ -78,10 +80,18 @@ fn run() -> Result<u8, String> {
                                 .ok_or(USAGE)?,
                         );
                     }
+                    Some("--raw-pose-bytes") if !raw_pose_bytes => raw_pose_bytes = true,
                     _ => return Err(USAGE.into()),
                 }
             }
-            (Command::Summary { offset, out }, path)
+            (
+                Command::Summary {
+                    offset,
+                    out,
+                    raw_pose_bytes,
+                },
+                path,
+            )
         }
         _ => return Err(USAGE.into()),
     };
@@ -92,11 +102,12 @@ fn run() -> Result<u8, String> {
     if let Command::Summary {
         offset,
         out: Some(path),
+        raw_pose_bytes,
     } = command
     {
         // Validate and render the recording before creating the output file.
         let mut report = Vec::new();
-        summary::write_summary(input, &mut report, offset).map_err(|error| error.to_string())?;
+        write_summary(input, &mut report, offset, raw_pose_bytes)?;
         if let Err(error) = write_new_file(path, &report) {
             eprintln!("{}", output_error(error));
             return Ok(4);
@@ -117,9 +128,12 @@ fn run() -> Result<u8, String> {
                 }
             }
         }
-        Command::Summary { offset, .. } => {
-            summary::write_summary(input, &mut output, offset)
-                .map_err(|error| error.to_string())?;
+        Command::Summary {
+            offset,
+            raw_pose_bytes,
+            ..
+        } => {
+            write_summary(input, &mut output, offset, raw_pose_bytes)?;
         }
     }
     output.flush().map_err(output_error)?;
@@ -131,7 +145,22 @@ enum Command {
     Summary {
         offset: Option<UtcOffset>,
         out: Option<OsString>,
+        raw_pose_bytes: bool,
     },
+}
+
+fn write_summary(
+    input: impl io::BufRead,
+    output: impl Write,
+    offset: Option<UtcOffset>,
+    raw_pose_bytes: bool,
+) -> Result<(), String> {
+    if raw_pose_bytes {
+        summary::write_summary_with_raw_pose_bytes(input, output, offset)
+    } else {
+        summary::write_summary(input, output, offset)
+    }
+    .map_err(|error| error.to_string())
 }
 
 fn write_new_file(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
