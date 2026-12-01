@@ -188,44 +188,58 @@ fn active_creation_takes_priority_until_the_map_end_or_cancel_event() {
 }
 
 #[test]
-fn setup_statuses_are_hidden_when_unavailable_and_reset_between_sessions() {
+fn setup_statuses_are_retained_when_greyed_and_reset_between_sessions() {
     let mut state = State::default();
     apply_setup_event(&mut state, 10, Event::ServerStarted);
-    apply_setup_event(
-        &mut state,
-        20,
-        Event::DongleReport {
-            connected: true,
-            scan: Some(1),
-            cali: Some(1),
-        },
-    );
-    apply_setup_event(
-        &mut state,
-        30,
-        Event::MapCreation {
-            kind: MapCreationKind::Start,
-        },
-    );
-    let source = state.snapshot(LogTime(30));
-    let model = current(&source, &[]);
     assert_eq!(
-        (model.map, model.calibration),
-        (MapView::Creating, CalibrationView::Done)
+        apply_setup_event(
+            &mut state,
+            20,
+            Event::DongleReport {
+                connected: true,
+                scan: Some(1),
+                cali: Some(0),
+            },
+        ),
+        (MapView::Ready, CalibrationView::Needed)
     );
+    let reported = state.snapshot(LogTime(20));
+    assert_eq!(
+        apply_setup_event(
+            &mut state,
+            30,
+            Event::MapCreation {
+                kind: MapCreationKind::Start,
+            },
+        ),
+        (MapView::Creating, CalibrationView::Needed)
+    );
+    let creating = state.snapshot(LogTime(30));
 
     let unknown = (MapView::Unknown, CalibrationView::Unknown);
-    for (health, hub, catching_up) in [
-        (WatchHealth::Ok, HubLive::Stopped, false),
-        (WatchHealth::Ok, HubLive::Starting, false),
-        (WatchHealth::NotFound, HubLive::Running, false),
-        (WatchHealth::Unreadable, HubLive::Running, false),
-        (WatchHealth::Stalled, HubLive::Running, false),
-        (WatchHealth::FormatMismatch, HubLive::Running, false),
-        (WatchHealth::Ok, HubLive::Running, true),
-    ] {
-        let model = view(&source, &[], health, hub, catching_up);
-        assert_eq!((model.map, model.calibration), unknown);
+    for (source, map) in [(&reported, MapView::Ready), (&creating, MapView::Creating)] {
+        for (health, catching_up) in [
+            (WatchHealth::Unreadable, false),
+            (WatchHealth::Stalled, false),
+            (WatchHealth::FormatMismatch, false),
+            (WatchHealth::Ok, true),
+        ] {
+            let model = view(source, &[], health, HubLive::Running, catching_up);
+            assert!(model.greyed);
+            assert_eq!(
+                (model.map, model.calibration),
+                (map, CalibrationView::Needed)
+            );
+        }
+        for (health, hub) in [
+            (WatchHealth::Ok, HubLive::Stopped),
+            (WatchHealth::Ok, HubLive::Starting),
+            (WatchHealth::NotFound, HubLive::Running),
+        ] {
+            let model = view(source, &[], health, hub, true);
+            assert!(!model.greyed);
+            assert_eq!((model.map, model.calibration), unknown);
+        }
     }
 
     // A new server can begin without a clean stop. Wait for its own reports.

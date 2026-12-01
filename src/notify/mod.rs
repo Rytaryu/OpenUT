@@ -14,6 +14,7 @@ use openut_core::notice::Notice;
 pub use console::Console;
 #[cfg(any(windows, test))]
 pub(crate) use console::notice_line;
+pub use message::{NoticeText, fault_text};
 #[cfg(windows)]
 pub(crate) use steamvr::SteamVrNotice;
 #[cfg(windows)]

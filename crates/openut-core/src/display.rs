@@ -198,7 +198,10 @@ pub fn view(
         }
     };
 
-    let (map, calibration) = if matches!(availability, Availability::Current) {
+    let (map, calibration) = if matches!(
+        availability,
+        Availability::Current | Availability::CatchingUp | Availability::Unconfirmed
+    ) {
         let map = match (snapshot.setup.creating, snapshot.setup.scan) {
             (true, _) => MapView::Creating,
             (false, Some(1)) => MapView::Ready,

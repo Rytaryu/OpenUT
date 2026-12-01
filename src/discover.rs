@@ -34,7 +34,7 @@ fn log_dir_under(
         .find(|path| has_server_log(path))
 }
 
-fn has_server_log(path: &Path) -> bool {
+pub(crate) fn has_server_log(path: &Path) -> bool {
     let Ok(entries) = fs::read_dir(path) else {
         return false;
     };
