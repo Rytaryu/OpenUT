@@ -1,6 +1,7 @@
 //! OpenUT: an unofficial runtime and tools for VIVE Ultimate Tracker on
 //! Windows + SteamVR.
 
+pub mod autostart;
 pub mod bridge_out;
 pub mod calib_attempt;
 pub mod calib_attempt_report;

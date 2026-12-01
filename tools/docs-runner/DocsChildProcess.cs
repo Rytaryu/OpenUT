@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -29,7 +28,7 @@ namespace OpenUT.DocsRunner
         private const int TimeoutExitCode = 124;
 
         public static int Run(string executable, string arguments, string directory,
-            IDictionary environment, int timeoutMs)
+            SortedDictionary<string, string> environment, int timeoutMs)
         {
             using (var job = CreateJobObject(IntPtr.Zero, null))
             {
@@ -84,7 +83,7 @@ namespace OpenUT.DocsRunner
         }
 
         private static ProcessInformation Start(SafeFileHandle job, string executable,
-            string arguments, string directory, IDictionary environment)
+            string arguments, string directory, SortedDictionary<string, string> environment)
         {
             var security = new SecurityAttributes();
             security.Size = Marshal.SizeOf(typeof(SecurityAttributes));
@@ -141,14 +140,11 @@ namespace OpenUT.DocsRunner
             }
         }
 
-        private static ushort[] EnvironmentBlock(IDictionary environment)
+        private static ushort[] EnvironmentBlock(SortedDictionary<string, string> environment)
         {
-            var sorted = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (DictionaryEntry entry in environment)
-                sorted.Add((string)entry.Key, (string)entry.Value);
             // Pin only blittable UTF-16 code units on .NET Framework.
             var data = new List<ushort>();
-            foreach (var entry in sorted)
+            foreach (var entry in environment)
             {
                 foreach (char unit in entry.Key) data.Add(unit);
                 data.Add('=');

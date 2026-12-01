@@ -152,10 +152,16 @@ function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingD
         if (-not ('OpenUT.DocsRunner.ChildProcess' -as [type])) {
             Add-Type -LiteralPath (Join-Path $PSScriptRoot 'DocsChildProcess.cs') -ErrorAction Stop
         }
+        # PowerShell unwraps values here before they reach the CLR method.
+        $childEnvironment = [Collections.Generic.SortedDictionary[string, string]]::new(
+            [StringComparer]::OrdinalIgnoreCase)
+        foreach ($key in $Environment.Keys) {
+            $childEnvironment.Add([string]$key, [string]$Environment[$key])
+        }
         # The synchronous call waits for the entire job before the runner can
         # remove the work directory and release the lock in its finally block.
         return [OpenUT.DocsRunner.ChildProcess]::Run($Path, $commandLine, $WorkingDirectory,
-            $Environment, $TimeoutSeconds * 1000)
+            $childEnvironment, $TimeoutSeconds * 1000)
     }
 
     $startInfo = New-Object Diagnostics.ProcessStartInfo
