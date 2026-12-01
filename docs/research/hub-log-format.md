@@ -87,6 +87,7 @@ VIVE Hub が書いている最中のファイルを、ほかのプログラム�
 | 設計の種類 | 関数名 | 本文（`N`・`V` は数） | 1 日の数 |
 |---|---|---|---|
 | TrackerAdded | `OETServer::AddTrackerCB` | `Add new tracker: (N), connection type: V` | 3〜27 |
+| TrackerAdded（つなぎ直し） | 同上 | `Found old tracker instance, resume it. ID: N, connection type: V`（いちど `Remove tracker (N)` で外れた番号が、つながり直したときに出ることがある。読み取りは、上の行と同じ出来事として扱う。USB でつないだときは、すぐあとに番号のない `Found old tracker reconnected via usb` が続くことがあり、これは数えるだけ。`hub-tracker-resume.md`） | 6 日分では数えていない。2026-11-30 に 8（同じ日の `Add new tracker` は 13） |
 | TrackerRemoved | `OETServer::RemoveTrackerCB` | `Remove tracker (N), connection type: V, power state:V `（`power state:` のあとに空白がなく、末尾に空白が 1 つある） | 2〜45 |
 | HostMode | `Tracker::UpdateSwitchingMode` | `Tracker (N) - switch to HOST mode.` | 1〜9 |
 | （新） | 同上 | `Tracker (N) - switch to CLIENT mode.` | 1〜8 |
