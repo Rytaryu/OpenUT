@@ -1,6 +1,6 @@
 # M1 ログ監視の設計（初版の呼び名は「見張り役」）
 
-VIVE Hub を使ったまま横で動かし、VIVE Hub のトラッカー用サーバーのログを読んで、始まらない・途切れる理由と対処を、その場で知らせる（PRD の 5 章）。最終更新: 2026-12-01（設定の画面の追補。Issue #215。7.4 の F1 と操作の行、9.1、9.3、13 章。中身は `settings-power.md`）。その前は 2026-11-29（D-62 に合わせた追補。Issue #125。下の「#125 の追補」。その前に、D-46・D-50・D-52・D-56・D-58 と #80 に合わせた追補。Issue #83。下の「#83 の追補」と、PR #113 のレビュー〔1〜3 回目〕の指摘で直したもの）。
+VIVE Hub を使ったまま横で動かし、VIVE Hub のトラッカー用サーバーのログを読んで、始まらない・途切れる理由と対処を、その場で知らせる（PRD の 5 章）。最終更新: 2026-12-01（設定の画面の追補。Issue #215。7.4 の F1 と操作の行、9.1、9.3、13 章。PR #233 のレビュー〔1 回目〕のあと、OpenUT が電源を切った切断の印 `UserPowerOff` を、3.4、5.1 の表、6.2 の R4、8 章の `power_offs` に足した。ログ監視では出ない。中身は `settings-power.md`）。その前は 2026-11-29（D-62 に合わせた追補。Issue #125。下の「#125 の追補」。その前に、D-46・D-50・D-52・D-56・D-58 と #80 に合わせた追補。Issue #83。下の「#83 の追補」と、PR #113 のレビュー〔1〜3 回目〕の指摘で直したもの）。
 
 ## 0. 範囲と前提
 
@@ -210,6 +210,7 @@ pub enum Event {
     Pose { tracker: TrackerKey, status: PoseStatus },
     Oet { tracker: TrackerKey, kind: OetKind },
     PowerOffNotice { tracker: TrackerKey },                   // the tracker said it is powering off
+    UserPowerOff { tracker: TrackerKey },                     // OpenUT powered it off at the user's request (settings-power.md 4.5). Never from the Hub log
     PcCommand { tracker: Option<TrackerKey>, kind: String },  // other PC -> tracker commands. None: all
     MapCreationTime { at: Option<LogTime> },                  // "Save map creation time: ..." (#122). None: unset (1970) or unreadable
     MapCreation { kind: MapCreationKind },                    // "Start/End/Cancel map creation." (#122)
@@ -691,6 +692,7 @@ VIVE Hub は、まとめてファイルに書く。ヘッダーの `WriteTimeInt
 | `Oet(N, LostTracking)`、`Oet(N, RelocBack)` | どれでも | 変えない | 数えるだけ。N はホストの番号で、外れた・戻った台ではない（4.4 の注。#83 で、初版の「位置取り直し中にする・追跡中にする」をやめた）。順序の合わない出来事にも数えず、推し量って台を足すことにも使わない |
 | `PowerOffNotice(N)` | — | 変えない | R4 が振り返って使う（6.2）。状態は、そのあとの `TrackerRemoved` で変わる |
 | `PcCommand` | — | 変えない | R4 が振り返って使う |
+| `UserPowerOff(N)` | — | 変えない | R4 が振り返って使う（6.2。OpenUT のトラッキングで、利用者の操作で電源を切った切断の印。`settings-power.md` の 4.5）。状態は、その前の `TrackerRemoved` で変わっている。ログ監視では出ない |
 | `DongleRemoved` | 未接続以外で、`link` が `Usb` でない台 | 未接続 | 役割とシリアル番号をなしに、`link` を `Unknown`。ドングルが抜けると、ドングル経由の台の `Remove tracker` が出ないため（メモの 3.5。1 回の観察。U-12）。**`link` が `Usb` の台は変えない**（ドングルを通さない接続のため。シリアル番号と、集計の接続の時間も続く）。`link` が `Unknown` の台は、ドングル経由として切る（6 日分の切断の 109 件が、ドングル経由〔`connection type: 1`〕のため） |
 | `ServerStarted` | どれでも | 全台を未接続 | 役割とシリアル番号をなしに、`link` を `Unknown`。PC の Wi-Fi 情報を `Missing`（5.2）、ホストをなしに（5.3）。終了の行がないまま起動し直すこともあるので（メモの 3.5）、ここで必ず捨てる |
 | `ServerStopped` | どれでも | 全台を未接続 | 役割とシリアル番号をなしに、`link` を `Unknown`。PC の Wi-Fi 情報を `Unknown`、ホストをなしに（5.3） |
@@ -968,6 +970,7 @@ pub fn hub_down(live: HubLive, log: HubState) -> bool;
 - **判定の期限**: 3〜5 で切断のあとの数秒を見るため、t + max(`r4.burst_s`, `r4.server_s`, `r4.notice_after_s`)（仮 5 秒）にして、期限を過ぎてから条件を確かめる。期限ちょうどの時刻の `ServerStarted` や切断も、先に適用されるので、条件に入る（3.7）。`Raised` の `at` は期限の時刻。条件 5 を確かめる判定は、期限までの順序の時刻のドライバーの記録がすべて届いてから行う（エンジンの `driver_needed_through` が期限を返し、見張りは、ドライバーを期限の先まで読み終えるまで、期限より後のサーバーの記録を渡さない。4.6）。見張りでは、壁時計で期限から多くて L ほど遅れて判定されるが、判定の中身と `at` は再生と同じ。
 - **予告を除く理由と、確かめていないこと**（U-11）: ログで確かめたのは、予告の行と切断の行の時刻が対応することまで（メモの 3.5）。予告のあった切断が、利用者の操作によるものか、トラッカーが自分で切ったもの（電池切れ、スリープ）を含むかは確かめていない。除かないと、使い終わってトラッカーの電源を切るたびに、台ごとに「接続が切れました」がメインウィンドウの案内の一覧に出て、その台と全体が異常になる（6 日で予告は 44 件。R4 は D-62 で通知しなくなったので、push はされない。7.1）ので、既定では除く。電池切れなどを見落とすことになるが、そのときはトラッカーの光が消え、SteamVR でも切れて見える。オーナーの試し（14 章の 2）で、電源を切った時刻と予告の行が合わなければ、既定を `false` に戻す（設計の追補）。
   - 予告のあった切断は、案内を出さないが、集計の `power_offs`（8 章）に数える。
+- **OpenUT が電源を切った切断**（`UserPowerOff`。`settings-power.md` の 4.5。PR #233 のレビュー〔1 回目〕の指摘で足した）: OpenUT のトラッキング（`openut run`）で、利用者が電源のボタンか `すべてオフにする` を押して OpenUT が TC-41 を送り、その接続が切れたとき、ランタイムが、中身の時刻をその切断の時刻にした印を 1 つ出す。印は、同じ番号で、中身の時刻にちょうど終わった接続の切断にだけ対応する（上の「予告と接続の対応」の幅を 0 にした形）。対応した切断は、判定の期限に、**条件 1〜5 と `exclude_power_off` によらず** R4 にせず、`power_offs` に 1 回だけ数える（予告もあっても 1 回。条件 2・3 などに当たる切断でも数える）。使うのは、順序の時刻が期限以下の印だけ（条件 5 と同じ）。同じ番号の次の接続と、ほかの番号の切断には効かない。ログ監視（VIVE Hub のログ）では出ないので、ログ監視と再生の結果は変わらない。
   - ドライバーのファイルがないとき（4.1）は、条件 5 を確かめられない（予告がないものとして扱い、案内が出うる）。その日の集計の `source.driver.found` が `false` になる。
 - **直った**: `r4.back_s`（仮 600 秒）以内に `TrackerAdded(N)` が来たら `Resolved`（配信はメインウィンドウだけ。7.1）。来なければ `Ended`。つなぎ直すと番号 N が変わることがある（3.2）。N に別のトラッカーがつながったときと、切れたトラッカーが別の番号でつながったときを見分けるため、切れた N のシリアル番号が分かっていれば、`Resolved` は、同じシリアル番号の `SerialKnown` が来たとき（番号は問わない）にする。シリアル番号が分からなければ、`TrackerAdded(N)` で `Resolved` にする。
 - R4 の条件を満たした切断は、案内を出したかどうかにかかわらず、集計の「操作と関係のない切断」に数える。
@@ -1443,7 +1446,7 @@ pub struct DeviceRow {
 | `long_losses` | そのうち `r5.wait_s` を超えたもの |
 | `lost_s` | 喪失の時間の合計（#122）。追跡中から位置取り直し中に変わってから、追跡中に戻るか、未接続になるまでの時間。時間の値（8.1）と同じく、行と行のあいだの区間で数え、0 時で分け、`summary.gap_s` を超える空きは数えない（`unobserved_s` に入る）。`tracking_s` と合わせて、トラッキング 1 時間あたりの喪失（`loss-kinds.md` の 8.3）を出すため |
 | `unexpected_disconnects` | R4 の条件を満たした切断の回数 |
-| `power_offs` | 電源オフの予告があったので R4 から除いた切断の回数（6.2 の R4 の条件 5） |
+| `power_offs` | 電源オフの予告があったので R4 から除いた切断の回数（6.2 の R4 の条件 5）と、OpenUT が電源を切った切断（`UserPowerOff`。6.2）の回数。1 つの切断は 1 回だけ数える |
 | `host_starts` | `HostAssigned` の回数 |
 | `map.created_at` | その日の `observed_until` の時点の、トラッカーマップを作った時刻（最後の区間の `created_at`。ふつうは、最後に読んだ `MapCreationTime` の `at` で、VIVE Hub の値のまま。ログの地方時で、秒まで。`End` のあと、新しい値を読むまでは `null`）。前の日から持ち越す（8.1 の「前の日からの持ち越し」。起動し直したとき・再構築のときは、前の日のファイルを読んで同じ値になる。前の日といまのファイルのどちらにも `MapCreationTime` がなければ `null`。2 日以上前のファイルや保存した集計からは戻さない。D-83）。`at: None` を読んだら `null` に戻す。一度も読んでいなければ `null`。取り消しでは変わらないので、地図が使えるかは `map.state` で見る（#122。`loss-kinds.md` の 8.1） |
 | `map.state` | その日の `observed_until` の時点の、トラッカーマップの状態。`building`: `MapCreation(Start)` のあと、`End`・`Cancel` の前。`ready`: `MapCreation(End)` のあと。または、`building` でないときに、ホストの `Status`（`host` が真）の `has_map` が `Some(true)`。`none`: `building` でないときに、ホストの `has_map` が `Some(false)`（`Cancel` のあとは、ホストの最後の `has_map` で決める）。`unknown`: まだどれもない。`building` のあいだは、`has_map` で変えない。前の日から持ち越す |
