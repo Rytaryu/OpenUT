@@ -182,6 +182,7 @@ fn a_notice_follows_a_provisional_connection_into_the_roster_but_not_to_a_new_co
             host: true,
             map_ready: false,
             usb: None,
+            has_map: None,
             battery: None,
         },
     );

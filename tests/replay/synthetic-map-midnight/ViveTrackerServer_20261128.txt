@@ -1,0 +1,3 @@
+# Log rotate by date at 2026-11-28 00:00:30.000
+[2026-11-28 00:00:30.000 +9 0x1 INFO OETServer::ParseCommandFromSystemApp] [1] End map creation.
+[2026-11-28 00:00:30.001 +9 0x1 INFO OETServer::SaveCalibratedDataToFile] [1] Save map creation time: Sat Nov 28 00:00:30 2026

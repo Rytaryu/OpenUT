@@ -1,0 +1,33 @@
+check_rules = ["R1", "R2", "R3", "R4", "R5"]
+
+[summary."2026-11-27"]
+schema = 2
+final = true
+observed_until = "2026-11-28 00:00:00.000"
+"map.source" = "hub_log"
+"map.created_at" = "2026-11-25 22:00:05"
+"map.state" = "building"
+"map.starts" = 1
+"map.setups" = 0
+"map.cancels" = 0
+"map.intervals" = [
+    { from = "2026-11-27 00:00:00.000", state = "unknown" },
+    { from = "2026-11-27 23:50:00.000", state = "unknown", created_at = "2026-11-25 22:00:05" },
+    { from = "2026-11-27 23:59:50.000", state = "building", created_at = "2026-11-25 22:00:05" },
+]
+
+[summary."2026-11-28"]
+schema = 2
+final = false
+observed_until = "2026-11-28 00:00:30.001"
+"map.source" = "hub_log"
+"map.created_at" = "2026-11-28 00:00:30"
+"map.state" = "ready"
+"map.age_days" = 0
+"map.starts" = 0
+"map.setups" = 1
+"map.cancels" = 0
+"map.intervals" = [
+    { from = "2026-11-28 00:00:00.000", state = "building", created_at = "2026-11-25 22:00:05" },
+    { from = "2026-11-28 00:00:30.000", state = "ready", created_at = "2026-11-28 00:00:30" },
+]

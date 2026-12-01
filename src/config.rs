@@ -502,6 +502,7 @@ pub fn set_engine_value(
         }
         "summary.gap_s" => engine.summary.gap_s = number()?,
         "summary.finalize_delay_s" => engine.summary.finalize_delay_s = number()?,
+        "summary.map_time_wait_s" => engine.summary.map_time_wait_s = number()?,
         _ => return Err(ConfigWarning::UnknownEngineOption),
     }
     Ok(())
@@ -653,7 +654,7 @@ mod tests {
              [watch]\nhub_process_names = ['SyntheticHub.exe', 'VIVETRACKERSERVER.EXE']\n\
              process_check_s = 11\nstart_wait_s = 61\npoll_ms = 400\nlateness_ms = 9000\n\
              [rules]\nr1.count = 4\nr3.clients = true\n\
-             [summary]\ngap_s = 500\nfinalize_delay_s = 45\n\
+             [summary]\ngap_s = 500\nfinalize_delay_s = 45\nmap_time_wait_s = 9\n\
              [notice]\ncooldown_s = 25\nbattery_low_percent = 17\n\
              [trackers.'synthetic-tracker']\nname = 'unused'\n",
         )
@@ -680,6 +681,7 @@ mod tests {
         assert_eq!(config.engine.notice.battery_low_percent, 17);
         assert_eq!(config.engine.summary.gap_s, 500);
         assert_eq!(config.engine.summary.finalize_delay_s, 45);
+        assert_eq!(config.engine.summary.map_time_wait_s, 9);
     }
 
     #[test]

@@ -41,6 +41,7 @@ fn status(engine: &mut Engine, seconds: i64, tracker: TrackerKey, battery: Optio
             host: false,
             map_ready: false,
             usb: Some(false),
+            has_map: None,
             battery,
         },
     );

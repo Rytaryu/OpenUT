@@ -11,6 +11,10 @@ use crate::state::{
 use crate::time::{LogDate, LogTime, UtcOffset};
 use crate::tracker::{Serial, TrackerKey};
 
+mod map;
+use map::MapHistory;
+pub use map::{MapInterval, MapState, MapSummary};
+
 #[cfg(test)]
 mod tests;
 
@@ -18,6 +22,7 @@ mod tests;
 pub struct SummaryConfig {
     pub gap_s: u64,
     pub finalize_delay_s: u64,
+    pub map_time_wait_s: u64,
 }
 
 impl Default for SummaryConfig {
@@ -25,6 +30,7 @@ impl Default for SummaryConfig {
         Self {
             gap_s: 600,
             finalize_delay_s: 600,
+            map_time_wait_s: 10,
         }
     }
 }
@@ -40,6 +46,7 @@ pub struct Summary {
     pub unobserved_s: f64,
     pub source: SummarySource,
     pub trackers: Vec<TrackerSummary>,
+    pub map: MapSummary,
     pub host_starts: u64,
     pub faults: SummaryFaults,
     pub detections: DetectionCounts,
@@ -161,6 +168,7 @@ pub struct TrackerSummary {
     pub first_pose_s: Vec<f64>,
     pub losses: u64,
     pub long_losses: u64,
+    pub lost_s: f64,
     pub unexpected_disconnects: u64,
     pub power_offs: u64,
     pub overspeed: u64,
@@ -186,6 +194,7 @@ pub(crate) struct Summaries {
     days: BTreeMap<LogDate, Day>,
     unplaced_source: SummarySource,
     active: BTreeMap<ConnId, Active>,
+    maps: MapHistory,
 }
 
 impl Summaries {
@@ -212,20 +221,20 @@ impl Summaries {
                 self.days
                     .entry(date)
                     .or_default()
-                    .span(previous.at, at, before, gap);
+                    .span(previous.at, at, before, &self.active, gap);
             } else {
                 let boundary = next_midnight(previous_date, offset);
                 let old_end = boundary.clamp(previous.at, at);
                 let day_start = midnight(date, offset).max(old_end);
                 // The prior day may already have closed on a wall-clock tick.
                 if let Some(day) = self.days.get_mut(&previous_date) {
-                    day.span(previous.at, old_end, before, gap);
+                    day.span(previous.at, old_end, before, &self.active, gap);
                     day.crossed_midnight = old_end == boundary;
                 }
                 self.days
                     .entry(date)
                     .or_default()
-                    .span(day_start, at, before, gap);
+                    .span(day_start, at, before, &self.active, gap);
             }
         } else {
             let day = self.days.entry(date).or_default();
@@ -234,7 +243,14 @@ impl Summaries {
         }
 
         self.days.entry(date).or_default().observed = Some(now);
+        self.maps.observe(date);
         self.last = Some(now);
+    }
+
+    pub(crate) fn map_event(&mut self, timed: &Timed, logged_offset: UtcOffset, wait_s: u64) {
+        if !self.is_closed(timed.at.to_local(timed.offset).0) {
+            self.maps.event(timed, logged_offset, wait_s);
+        }
     }
 
     pub(crate) fn event(
@@ -324,8 +340,12 @@ impl Summaries {
                     at: timed.at,
                     offset: timed.offset,
                 });
+                active.loss_in_progress = true;
             } else if tracker.phase != Phase::Relocalizing {
                 active.loss_at = None;
+            }
+            if tracker.phase == Phase::Tracking {
+                active.loss_in_progress = false;
             }
             if update.tally == Some(StateTally::Overspeed)
                 && matches!(timed.event, Event::Oet { tracker: key, .. } if tracker.key == key)
@@ -430,16 +450,21 @@ impl Summaries {
 
     fn close_through(&mut self, date: LogDate) -> Vec<Summary> {
         self.closed_through = Some(self.closed_through.map_or(date, |old| old.max(date)));
+        let maps = &mut self.maps;
         self.days
             .extract_if(..=date, |_, _| true)
-            .filter_map(|(date, day)| day.summary(date, true))
+            .filter_map(|(date, day)| {
+                let summary = day.summary(date, true, maps);
+                maps.discard(date);
+                summary
+            })
             .collect()
     }
 
     pub(crate) fn open_summaries(&self) -> Vec<Summary> {
         self.days
             .iter()
-            .filter_map(|(&date, day)| day.summary(date, false))
+            .filter_map(|(&date, day)| day.summary(date, false, &self.maps))
             .collect()
     }
 }
@@ -447,6 +472,8 @@ impl Summaries {
 struct Active {
     first_pose_from: LogTime,
     loss_at: Option<Observation>,
+    // The duration keeps accumulating after the long-loss counter has fired.
+    loss_in_progress: bool,
 }
 
 impl Active {
@@ -454,6 +481,7 @@ impl Active {
         Self {
             first_pose_from: start,
             loss_at: None,
+            loss_in_progress: false,
         }
     }
 }
@@ -481,7 +509,14 @@ impl Day {
         Some(after(next_midnight(date, observed.offset), delay_s))
     }
 
-    fn span(&mut self, from: LogTime, to: LogTime, before: &Snapshot, unobserved: bool) {
+    fn span(
+        &mut self,
+        from: LogTime,
+        to: LogTime,
+        before: &Snapshot,
+        active: &BTreeMap<ConnId, Active>,
+        unobserved: bool,
+    ) {
         let duration = elapsed_ms(from, to);
         if duration == 0 {
             return;
@@ -502,6 +537,12 @@ impl Day {
             }
             if tracker.phase == Phase::Tracking {
                 row.totals.tracking_ms = row.totals.tracking_ms.saturating_add(duration);
+            }
+            if active
+                .get(&tracker.conn)
+                .is_some_and(|active| active.loss_in_progress)
+            {
+                row.totals.lost_ms = row.totals.lost_ms.saturating_add(duration);
             }
         }
     }
@@ -534,7 +575,7 @@ impl Day {
         row
     }
 
-    fn summary(&self, date: LogDate, is_final: bool) -> Option<Summary> {
+    fn summary(&self, date: LogDate, is_final: bool, maps: &MapHistory) -> Option<Summary> {
         let observed = self.observed?;
         let observed_until = if self.crossed_midnight {
             format!("{} 00:00:00.000", next_date(date))
@@ -543,13 +584,14 @@ impl Day {
             format!("{date} {clock}")
         };
         Some(Summary {
-            schema: 1,
+            schema: 2,
             date: date.to_string(),
             is_final,
             observed_until,
             unobserved_s: seconds(self.unobserved_ms),
             source: self.source.clone(),
             trackers: self.trackers(),
+            map: maps.summary(date),
             host_starts: self.host_starts,
             faults: SummaryFaults {
                 wifi_info_missing: self.detections.r1,
@@ -633,6 +675,7 @@ impl AccumulatedRow {
                 .collect(),
             losses: totals.losses,
             long_losses: totals.long_losses,
+            lost_s: seconds(totals.lost_ms),
             unexpected_disconnects: totals.unexpected_disconnects,
             power_offs: totals.power_offs,
             overspeed: totals.overspeed,
@@ -650,6 +693,7 @@ struct Totals {
     first_pose_ms: Vec<(LogTime, u64)>,
     losses: u64,
     long_losses: u64,
+    lost_ms: u64,
     unexpected_disconnects: u64,
     power_offs: u64,
     overspeed: u64,
@@ -665,6 +709,7 @@ impl Totals {
         self.first_pose_ms.extend_from_slice(&other.first_pose_ms);
         self.losses = self.losses.saturating_add(other.losses);
         self.long_losses = self.long_losses.saturating_add(other.long_losses);
+        self.lost_ms = self.lost_ms.saturating_add(other.lost_ms);
         self.unexpected_disconnects = self
             .unexpected_disconnects
             .saturating_add(other.unexpected_disconnects);

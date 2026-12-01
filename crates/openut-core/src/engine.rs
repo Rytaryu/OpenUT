@@ -134,13 +134,15 @@ pub struct Engine {
 impl Engine {
     pub fn new(mut cfg: EngineConfig) -> Self {
         let r4 = &cfg.rules.r4;
+        cfg.summary.map_time_wait_s = cfg.summary.map_time_wait_s.min(u64::MAX - 1);
         cfg.summary.finalize_delay_s = cfg
             .summary
             .finalize_delay_s
             .max(r4.notice_after_s)
             .max(r4.burst_s)
             .max(r4.server_s)
-            .max(cfg.rules.r5.wait_s);
+            .max(cfg.rules.r5.wait_s)
+            .max(cfg.summary.map_time_wait_s + 1);
         Self {
             state: State::new(cfg.state.dup_ms),
             notices: NoticeScheduler::new(cfg.notice.clone()),
@@ -222,12 +224,15 @@ impl Engine {
             return;
         }
         self.stats.server.record(None);
+        let logged_offset = timed.offset;
         let before = self.snapshot();
         timed.at = self.observe_server_line(timed.at, timed.offset, order_at, &before, None);
         timed.offset = self.offset;
         let update = self.state.apply(&timed);
         let after = self.snapshot();
         self.summaries.event(&timed, &before, &after, &update);
+        self.summaries
+            .map_event(&timed, logged_offset, self.cfg.summary.map_time_wait_s);
         if update.out_of_order
             && let Some(source) = self.summaries.source(None)
         {

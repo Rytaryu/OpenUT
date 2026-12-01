@@ -196,6 +196,7 @@ mod tests {
             connected: true,
             host,
             map_ready: true,
+            has_map: None,
             battery: None,
             usb: None,
         }

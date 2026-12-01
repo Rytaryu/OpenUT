@@ -66,6 +66,8 @@ pub enum Event {
         host: bool,
         map_ready: bool,
         usb: Option<bool>,
+        /// The map presence reported by the source, if available.
+        has_map: Option<bool>,
         battery: Option<Battery>,
     },
     Pose {
@@ -84,6 +86,20 @@ pub enum Event {
         tracker: Option<TrackerKey>,
         kind: String,
     },
+    /// The creation time reported for the current map, if set and readable.
+    MapCreationTime {
+        at: Option<LogTime>,
+    },
+    MapCreation {
+        kind: MapCreationKind,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MapCreationKind {
+    Start,
+    End,
+    Cancel,
 }
 
 /// The last reported percentage and charging state of a connected tracker.

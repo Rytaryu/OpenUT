@@ -186,6 +186,7 @@ impl Drop for TemporaryFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openut_core::summary::{MapInterval, MapState, MapSummary};
     use std::sync::Barrier;
 
     struct TestDirectory(PathBuf);
@@ -223,13 +224,27 @@ mod tests {
 
     fn sample(date: &str, is_final: bool, unobserved_s: f64) -> Summary {
         Summary {
-            schema: 1,
+            schema: 2,
             date: date.to_owned(),
             is_final,
             observed_until: format!("{date} 00:00:20.000"),
             unobserved_s,
             source: Default::default(),
             trackers: Vec::new(),
+            map: MapSummary {
+                created_at: None,
+                age_days: None,
+                source: "hub_log",
+                state: MapState::Unknown,
+                starts: 0,
+                setups: 0,
+                cancels: 0,
+                intervals: vec![MapInterval {
+                    from: format!("{date} 00:00:00.000"),
+                    state: MapState::Unknown,
+                    created_at: None,
+                }],
+            },
             host_starts: 0,
             faults: Default::default(),
             detections: Default::default(),
@@ -267,6 +282,22 @@ mod tests {
         }
         assert_eq!(fs::read(path).unwrap(), final_bytes);
         assert_eq!(directory.entries(), ["2026-11-28.json"]);
+    }
+
+    #[test]
+    fn keeps_an_existing_schema_one_final_file() {
+        let directory = TestDirectory::new();
+        let date = "2026-11-28";
+        let path = directory.0.join("2026-11-28.json");
+        let previous = br#"{"schema":1,"date":"2026-11-28","final":true,"trackers":[]}"#;
+        fs::write(&path, previous).unwrap();
+
+        let writer = SummaryWriter::new(&directory.0);
+        assert_eq!(
+            writer.write(&sample(date, true, 0.0)).unwrap(),
+            WriteOutcome::AlreadyFinal
+        );
+        assert_eq!(fs::read(path).unwrap(), previous);
     }
 
     #[test]

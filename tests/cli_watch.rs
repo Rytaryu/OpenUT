@@ -182,6 +182,56 @@ fn summarize_writes_both_days_and_preserves_final_output() {
 }
 
 #[test]
+fn summarize_cannot_restore_a_map_date_from_outside_the_restart_window() {
+    let directory = TestDirectory::new();
+    let logs = directory.0.join("logs");
+    fs::create_dir(&logs).unwrap();
+    let files = [25, 26, 27].map(|day| logs.join(format!("ViveTrackerServer_202611{day}.txt")));
+    fs::write(
+        &files[0],
+        concat!(
+            "[2026-11-25 22:00:05.000 +9 0x1 INFO OETServer::SaveCalibratedDataToFile] [1] ",
+            "Save map creation time: Wed Nov 25 22:00:05 2026\n",
+        ),
+    )
+    .unwrap();
+    for (day, file) in (26..=27).zip(&files[1..]) {
+        fs::write(
+            file,
+            format!(
+                "[2026-11-{day} 12:00:00.000 +9 0x1 INFO OETServer::DeviceStatusToVHServer] [1] \
+                 display index: 0, device index: 1, connected: 1, map status: -1, map state: 0, \
+                 is host: 1, has map: 1\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let output = directory.0.join("summaries");
+    let summarize = |inputs: &[PathBuf]| {
+        run(command()
+            .arg("summarize")
+            .args(inputs)
+            .arg("--out")
+            .arg(&output));
+        read_json(&output.join("2026-11-27.json"))
+    };
+
+    let continuous = summarize(&files);
+    assert_eq!(continuous["final"], false);
+    assert_eq!(continuous["map"]["state"], "ready");
+    assert_eq!(continuous["map"]["created_at"], "2026-11-25 22:00:05");
+    assert_eq!(continuous["map"]["age_days"], 2);
+
+    // Feed only the restart window with the earlier summaries still on disk.
+    let restarted = summarize(&files[1..]);
+    let map = &restarted["map"];
+    assert_eq!(map["state"], "ready");
+    assert_eq!(map.get("created_at"), Some(&serde_json::Value::Null));
+    assert_eq!(map.get("age_days"), Some(&serde_json::Value::Null));
+}
+
+#[test]
 fn summarize_keeps_the_input_folder_read_only() {
     let directory = TestDirectory::new();
     let input = directory.0.join(NEXT_LOG);

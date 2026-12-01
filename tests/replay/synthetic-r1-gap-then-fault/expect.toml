@@ -7,6 +7,7 @@ after = "2026-11-28 12:01:35.600"
 before = "2026-11-28 12:01:35.601"
 
 [summary."2026-11-28"]
+schema = 2
 "faults.wifi_info_missing" = 1
 "detections.R1" = 1
 "host_starts" = 2
