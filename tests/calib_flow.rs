@@ -6,19 +6,21 @@ use std::time::Duration;
 
 use openut::calib_file;
 use openut::calib_flow::{
-    CalibrationFailure, CalibrationFlow, CalibrationRecord, CalibrationStatus,
+    CalibrationFailure, CalibrationFlow, CalibrationFlowConfig, CalibrationHint, CalibrationPair,
+    CalibrationRecord, CalibrationStatus, ControllerHand,
 };
 use openut::run::pipeline::Pipeline;
 use openut_bridge::{Packet, Payload, TrackingState};
 use openut_dongle::decode::{DongleEvent, PoseSample};
 use openut_dongle::record::TrackerLabel;
-use openut_space::calib::{CalibrationConfig, TimedSample};
+use openut_space::calib::{FigureEightCollector, FigureEightConfig, ScaleMode, TimedSample};
 use openut_space::fingerprint::SpaceFingerprint;
 use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 
 const CONTROLLER: u32 = 41;
+const TRACKER: u32 = 17;
 const START: Duration = Duration::from_secs(10);
-const SOLVE_DELAY: Duration = Duration::from_secs(8);
+const SOLVE_DELAY: Duration = Duration::from_secs(16);
 const SOLVE_AT: Duration = START.saturating_add(SOLVE_DELAY);
 const TIMESTAMP: u64 = 1_795_927_800;
 
@@ -49,6 +51,7 @@ impl Drop for Scratch {
 struct Rig {
     axes: AxisMap,
     transform: Calibration,
+    grip: Vec3,
 }
 
 impl Rig {
@@ -56,16 +59,74 @@ impl Rig {
         Self {
             axes: axes.group().representative(),
             transform: Calibration::new(37.0_f64.to_radians(), Vec3::new(-0.34, 0.42, 0.22), 0.98),
+            grip: Vec3::new(0.04, -0.025, -0.027),
         }
     }
 
-    fn controller_pose(self, raw: Pose) -> Pose {
+    fn controller_pose(self, raw: Pose, grip_shift: Vec3) -> Pose {
         let tracker = expected_pose(raw, self.axes, self.transform);
         let grip_rotation = pitch(0.38) * roll(-0.27);
         Pose {
             position: tracker.position
-                + tracker.rotation.rotate(Vec3::new(0.06, -0.035, 0.027)) * self.transform.scale,
+                + tracker.rotation.rotate(self.grip + grip_shift) * self.transform.scale,
             rotation: tracker.rotation * grip_rotation,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FigureEight {
+    width: f64,
+    height: f64,
+    follow: f64,
+    wobble: f64,
+    flat: bool,
+}
+
+impl Default for FigureEight {
+    fn default() -> Self {
+        Self {
+            width: 0.50,
+            height: 0.30,
+            follow: 1.0,
+            wobble: 3.0_f64.to_radians(),
+            flat: false,
+        }
+    }
+}
+
+impl FigureEight {
+    fn raw_pose(self, rig: Rig, seconds: f64) -> Pose {
+        // Same shoulder motion and lift as the K3-4 samples.
+        const SHOULDER: f64 = 0.55;
+        let phase = (seconds - 1.0).max(0.0) * TAU / 3.0;
+        let x = self.width * 0.5 * phase.sin();
+        let y = if seconds < 1.0 {
+            -0.30 * (1.0 - seconds).powi(2)
+        } else {
+            self.height * 0.5 * (2.0 * phase).sin()
+        };
+        let position = if self.flat {
+            Vec3::new(x, y, -SHOULDER)
+        } else {
+            Vec3::new(x, y, -(SHOULDER.powi(2) - x * x - y * y).sqrt())
+        };
+        let forearm = if self.flat {
+            Quat::IDENTITY
+        } else {
+            let pointing = position * SHOULDER.recip();
+            let rotation = Quat::new(1.0 - pointing.z, pointing.y, -pointing.x, 0.0)
+                .normalized()
+                .unwrap();
+            Quat::IDENTITY.slerp(rotation, self.follow).unwrap()
+        };
+        let wobble = Quat::yaw(self.wobble * (23.1 * seconds).sin())
+            * pitch(self.wobble * (31.7 * seconds + 0.4).sin())
+            * roll(self.wobble * (29.3 * seconds + 0.7).cos());
+        let inverse = rig.axes.inverse();
+        Pose {
+            position: inverse.apply_position(position),
+            rotation: inverse.apply_rotation(forearm * wobble),
         }
     }
 }
@@ -217,38 +278,72 @@ fn solve(
     assert!(flow.start(start));
     assert!(flow.is_collecting());
 
-    for index in 0..150_u64 {
-        let controller_ms = 200 + index * 32;
-        let tracker_ms = controller_ms + 11;
-        let received = start + Duration::from_millis(tracker_ms - 45);
-        let raw = tracker_pose(Duration::from_millis(tracker_ms).as_secs_f64());
-        let (_, paired_sample) =
-            pipeline.apply_event_with_sample(at_us(received), at_us(received), &pose_event(raw));
-        let (tracker, sample) = paired_sample.expect("valid tracked dongle sample");
-        assert_eq!(sample.at, received);
-        assert!((sample.pose.position - raw.position).norm() < 1e-6);
-        flow.add_tracker(tracker, sample);
-
-        let controller_at = Duration::from_millis(controller_ms);
-        flow.add_controller(
+    let motion = FigureEight::default();
+    let mut next_tracker_ms = 0;
+    let mut previous_progress = 0;
+    let mut previous_counted = 0;
+    for frame in 0..=480 {
+        let elapsed = frame_time(frame);
+        while u128::from(next_tracker_ms) <= elapsed.as_millis() {
+            let received = start + Duration::from_millis(next_tracker_ms);
+            let raw = motion.raw_pose(rig, (next_tracker_ms as f64 - 40.0).max(0.0) / 1_000.0);
+            let (_, paired_sample) = pipeline.apply_event_with_sample(
+                at_us(received),
+                at_us(received),
+                &pose_event(raw),
+            );
+            let (tracker, sample) = paired_sample.expect("valid tracked dongle sample");
+            assert_eq!(sample.at, received);
+            assert!((sample.pose.position - raw.position).norm() < 1e-6);
+            flow.add_tracker(tracker, sample);
+            next_tracker_ms += 8;
+        }
+        let at = start + elapsed;
+        let pose = rig.controller_pose(motion.raw_pose(rig, elapsed.as_secs_f64()), Vec3::ZERO);
+        assert!(flow.add_controller_with_hand(
             CONTROLLER,
-            TimedSample {
-                at: start + controller_at,
-                pose: rig.controller_pose(tracker_pose(controller_at.as_secs_f64())),
-            },
-        );
-    }
+            TimedSample { at, pose },
+            Some(ControllerHand::Left),
+        ));
 
-    let result = flow
-        .tick(start + SOLVE_DELAY, TIMESTAMP)
-        .expect("valid samples finish calibration");
-    assert!(!matches!(
-        flow.view().status,
-        CalibrationStatus::Completed { .. }
-    ));
-    assert_eq!(result.axis_map, rig.axes);
-    assert_eq!(flow.active(), previous);
-    result
+        if let Some(result) = flow.tick(at, TIMESTAMP) {
+            assert_eq!(flow.view().status, CalibrationStatus::Saving);
+            assert!(previous_progress >= 97, "{previous_progress}");
+            assert_eq!(result.axis_map, rig.axes);
+            assert_eq!(flow.active(), previous);
+            flow.cancel();
+            assert_eq!(flow.view().status, CalibrationStatus::Saving);
+            assert_eq!(flow.active(), previous);
+            return result;
+        }
+        let CalibrationStatus::Collecting {
+            progress,
+            counted_ms,
+            pair,
+            ..
+        } = flow.view().status
+        else {
+            panic!("unexpected status at {elapsed:?}: {:?}", flow.view().status);
+        };
+        assert!((previous_progress..=99).contains(&progress));
+        assert!(counted_ms >= previous_counted);
+        if elapsed <= Duration::from_secs(1) {
+            assert_eq!(progress, 0, "the lift should not count");
+        }
+        if let Some(CalibrationPair { hand, .. }) = pair {
+            assert_eq!(hand, Some(ControllerHand::Left));
+        }
+        previous_progress = progress;
+        previous_counted = counted_ms;
+    }
+    panic!(
+        "valid samples did not finish calibration: {:?}",
+        flow.view().status
+    );
+}
+
+fn frame_time(frame: u64) -> Duration {
+    Duration::from_nanos(frame * 1_000_000_000 / 30)
 }
 
 fn save_calibration(flow: &mut CalibrationFlow, path: &Path, record: &CalibrationRecord) {
@@ -278,7 +373,7 @@ fn recalibration_uses_raw_samples_and_applies_the_saved_pair_after_restart() {
     let path = scratch.calibration();
     calib_file::write(&path, &prior).unwrap();
     let mut flow = CalibrationFlow::new(
-        CalibrationConfig::default(),
+        CalibrationFlowConfig::default(),
         settings,
         calib_file::read(&path).unwrap(),
     );
@@ -307,7 +402,7 @@ fn recalibration_uses_raw_samples_and_applies_the_saved_pair_after_restart() {
     assert!((saved.calibration.scale - result.calibration.scale).abs() < 1e-12);
     let saved_pair = (saved.axis_map, saved.calibration);
 
-    let restarted = CalibrationFlow::new(CalibrationConfig::default(), settings, Some(saved));
+    let restarted = CalibrationFlow::new(CalibrationFlowConfig::default(), settings, Some(saved));
     let mut after_restart = pipeline(settings);
     apply_calibration(&mut after_restart, &restarted);
     for (index, t) in [0.35, 1.25, 3.7].into_iter().enumerate() {
@@ -320,7 +415,7 @@ fn recalibration_uses_raw_samples_and_applies_the_saved_pair_after_restart() {
     }
 
     let mut clean_flow =
-        CalibrationFlow::new(CalibrationConfig::default(), AxisMap::IDENTITY, None);
+        CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
     let clean = solve(
         &mut clean_flow,
         &mut pipeline(AxisMap::IDENTITY),
@@ -338,7 +433,7 @@ fn recalibration_uses_raw_samples_and_applies_the_saved_pair_after_restart() {
 fn using_the_configured_axis_group_does_not_apply_the_axis_map_twice() {
     let settings = "+x+z-y".parse::<AxisMap>().unwrap();
     let rig = Rig::new(settings);
-    let mut flow = CalibrationFlow::new(CalibrationConfig::default(), settings, None);
+    let mut flow = CalibrationFlow::new(CalibrationFlowConfig::default(), settings, None);
     let mut pipeline = pipeline(settings);
     let record = solve(&mut flow, &mut pipeline, rig, START);
     assert_eq!(record.axis_map, settings.group().representative());
@@ -365,7 +460,7 @@ fn save_failure_preserves_the_previous_bridge_transform_until_retry_succeeds() {
     calib_file::write(&path, &prior_record()).unwrap();
     let old_bytes = std::fs::read(&path).unwrap();
     let mut flow = CalibrationFlow::new(
-        CalibrationConfig::default(),
+        CalibrationFlowConfig::default(),
         settings,
         calib_file::read(&path).unwrap(),
     );
@@ -387,7 +482,7 @@ fn save_failure_preserves_the_previous_bridge_transform_until_retry_succeeds() {
     assert_eq!(flow.active(), previous);
     assert_eq!(std::fs::read(&path).unwrap(), old_bytes);
     let restarted = CalibrationFlow::new(
-        CalibrationConfig::default(),
+        CalibrationFlowConfig::default(),
         settings,
         calib_file::read(&path).unwrap(),
     );
@@ -423,7 +518,7 @@ fn fingerprint_changes_cancellation_and_timeout_keep_the_previous_pair() {
     let settings = "+x+z-y".parse::<AxisMap>().unwrap();
     let saved = prior_record();
     let expected_pair = (saved.axis_map, saved.calibration);
-    let mut flow = CalibrationFlow::new(CalibrationConfig::default(), settings, Some(saved));
+    let mut flow = CalibrationFlow::new(CalibrationFlowConfig::default(), settings, Some(saved));
     flow.set_fingerprint(Some(fingerprint(32)));
     assert_eq!(flow.view().status, CalibrationStatus::NeedsRecalibration);
     assert!(flow.view().has_calibration);
@@ -441,7 +536,7 @@ fn fingerprint_changes_cancellation_and_timeout_keep_the_previous_pair() {
     assert!(flow.tick(deadline, TIMESTAMP).is_none());
     assert_eq!(
         flow.view().status,
-        CalibrationStatus::ControllerPoseUnavailable,
+        CalibrationStatus::Failed(CalibrationFailure::NoMotion),
     );
     assert_eq!(flow.active(), expected_pair);
 
@@ -452,4 +547,466 @@ fn fingerprint_changes_cancellation_and_timeout_keep_the_previous_pair() {
         bridge_pose(&mut pipeline, deadline, raw),
         expected_pose(raw, expected_pair.0, expected_pair.1),
     );
+}
+
+fn start_trial(fit: FigureEightConfig) -> CalibrationFlow {
+    let mut flow = CalibrationFlow::new(
+        CalibrationFlowConfig {
+            fit,
+            ..CalibrationFlowConfig::default()
+        },
+        AxisMap::IDENTITY,
+        None,
+    );
+    flow.set_fingerprint(Some(fingerprint(31)));
+    assert!(flow.start(START));
+    flow
+}
+
+fn flow_frame(
+    flow: &mut CalibrationFlow,
+    elapsed: Duration,
+    controller: Pose,
+    tracker: Pose,
+) -> Option<CalibrationRecord> {
+    let at = START + elapsed;
+    flow.add_tracker(TRACKER, TimedSample { at, pose: tracker });
+    assert!(flow.add_controller_with_hand(
+        CONTROLLER,
+        TimedSample {
+            at,
+            pose: controller,
+        },
+        Some(ControllerHand::Right),
+    ));
+    flow.tick(at, TIMESTAMP)
+}
+
+#[test]
+fn remaining_time_rounds_up_until_the_twenty_second_deadline() {
+    let mut flow = start_trial(FigureEightConfig::default());
+    for (ms, remaining) in [
+        (0, 20),
+        (1, 20),
+        (999, 20),
+        (1_000, 19),
+        (1_001, 19),
+        (2_000, 18),
+        (19_000, 1),
+        (19_999, 1),
+    ] {
+        assert!(
+            flow.tick(START + Duration::from_millis(ms), TIMESTAMP)
+                .is_none()
+        );
+        let CalibrationStatus::Collecting { remaining_s, .. } = flow.view().status else {
+            panic!("unexpected status at {ms} ms: {:?}", flow.view().status);
+        };
+        assert_eq!(remaining_s, remaining);
+    }
+    assert!(
+        flow.tick(START + Duration::from_secs(20), TIMESTAMP)
+            .is_none()
+    );
+    assert_eq!(
+        flow.view().status,
+        CalibrationStatus::Failed(CalibrationFailure::NoMotion)
+    );
+}
+
+#[test]
+fn classifies_small_separated_and_short_movements() {
+    let normal = FigureEight::default();
+    let small = FigureEight {
+        width: 0.20,
+        height: 0.12,
+        ..normal
+    };
+    let rig = Rig::new(AxisMap::IDENTITY);
+    for (motion, controller_stop, tracker_stop, failure, expected_hint) in [
+        (
+            small,
+            20.0_f64,
+            20.0_f64,
+            CalibrationFailure::Small,
+            Some(CalibrationHint::Small),
+        ),
+        (
+            normal,
+            20.0,
+            0.0,
+            CalibrationFailure::Uncorrelated,
+            Some(CalibrationHint::Apart),
+        ),
+        (normal, 5.0, 5.0, CalibrationFailure::NoMotion, None),
+    ] {
+        let mut flow = start_trial(FigureEightConfig::default());
+        let mut previous_progress = 0;
+        let mut previous_counted = 0;
+        let mut latest_hint = None;
+        for frame in 0..=600 {
+            let elapsed = frame_time(frame);
+            let t = elapsed.as_secs_f64();
+            if failure == CalibrationFailure::NoMotion && frame == 165 {
+                // The last qualifying sample in this stream is at 5.000 s.
+                assert!(
+                    flow.tick(START + Duration::from_millis(5_499), TIMESTAMP)
+                        .is_none()
+                );
+                assert!(matches!(
+                    flow.view().status,
+                    CalibrationStatus::Collecting { counting: true, .. }
+                ));
+            }
+            let tracker = motion.raw_pose(rig, t.min(tracker_stop));
+            let controller =
+                rig.controller_pose(motion.raw_pose(rig, t.min(controller_stop)), Vec3::ZERO);
+            assert!(flow_frame(&mut flow, elapsed, controller, tracker).is_none());
+            if frame == 600 {
+                break;
+            }
+            let CalibrationStatus::Collecting {
+                progress,
+                counting,
+                counted_ms,
+                hint,
+                ..
+            } = flow.view().status
+            else {
+                panic!(
+                    "{failure:?} ended early at {elapsed:?}: {:?}",
+                    flow.view().status
+                );
+            };
+            assert!((previous_progress..=98).contains(&progress));
+            assert!(counted_ms >= previous_counted);
+            if failure == CalibrationFailure::NoMotion && frame >= 165 {
+                assert!(!counting);
+                assert_eq!(counted_ms, 3_833);
+            }
+            if t > controller_stop + 1.5 {
+                assert!(!counting);
+                assert_eq!(hint, None);
+            }
+            if t < 1.5 {
+                assert_eq!(hint, None);
+            }
+            if failure == CalibrationFailure::Uncorrelated && frame == 45 {
+                assert_eq!(hint, Some(CalibrationHint::Apart));
+            }
+            if failure == CalibrationFailure::Small {
+                // Progress peaks at 9.600 s in this stream while the user keeps drawing.
+                if frame == 332 {
+                    assert_eq!(hint, None);
+                } else if frame == 333 {
+                    assert_eq!(elapsed, Duration::from_millis(11_100));
+                    assert_eq!(hint, Some(CalibrationHint::Small));
+                }
+            }
+            if hint.is_some() {
+                latest_hint = hint;
+            }
+            previous_progress = progress;
+            previous_counted = counted_ms;
+        }
+        if expected_hint.is_some() {
+            assert_eq!(latest_hint, expected_hint);
+        }
+        assert_eq!(flow.view().status, CalibrationStatus::Failed(failure));
+    }
+}
+
+#[test]
+fn a_better_pair_waits_before_switching_and_must_rebuild_its_coverage() {
+    let rig = Rig::new(AxisMap::IDENTITY);
+    let motion = FigureEight::default();
+    let measure_switch = |switch_after| {
+        let mut config = FigureEightConfig::default();
+        config.pair.switch_after = switch_after;
+        let mut flow = start_trial(config);
+        let mut previous = (0, 0);
+        let mut selected_initial_pair = false;
+        let mut switched = None;
+        let mut plateau = None;
+        for frame in 0..480 {
+            let elapsed = frame_time(frame);
+            let at = START + elapsed;
+            let t = elapsed.as_secs_f64();
+            let raw = motion.raw_pose(rig, t);
+            let jitter = Vec3::new(
+                (7.0 * t).sin() * 0.012,
+                (9.0 * t).cos() * 0.018,
+                (6.0 * t).sin() * 0.014,
+            );
+            flow.add_tracker(
+                TRACKER,
+                TimedSample {
+                    at,
+                    pose: Pose {
+                        position: raw.position + jitter,
+                        ..raw
+                    },
+                },
+            );
+            if t >= 4.0 {
+                flow.add_tracker(TRACKER + 1, TimedSample { at, pose: raw });
+            }
+            assert!(flow.add_controller_with_hand(
+                CONTROLLER,
+                TimedSample {
+                    at,
+                    pose: rig.controller_pose(raw, Vec3::ZERO)
+                },
+                Some(ControllerHand::Right),
+            ));
+            if let Some(record) = flow.tick(at, TIMESTAMP) {
+                let switched = switched.expect("the better tracker was selected before fitting");
+                assert_eq!(flow.view().status, CalibrationStatus::Saving);
+                assert!(elapsed - switched >= Duration::from_secs(8));
+                assert!(record.position_rms_m < 0.001);
+                return switched;
+            }
+            let CalibrationStatus::Collecting {
+                progress,
+                counted_ms,
+                pair,
+                ..
+            } = flow.view().status
+            else {
+                panic!("unexpected status: {:?}", flow.view().status);
+            };
+            assert!(progress >= previous.0 && counted_ms >= previous.1);
+            if let Some(pair) = pair {
+                assert_eq!(pair.hand, Some(ControllerHand::Right));
+                if pair.tracker == TRACKER + 1 {
+                    assert!(selected_initial_pair);
+                    assert!((30..99).contains(&previous.0));
+                    let first_switch = *switched.get_or_insert(elapsed);
+                    let before_switch = *plateau.get_or_insert(previous);
+                    if elapsed - first_switch < Duration::from_secs(1) {
+                        assert_eq!((progress, counted_ms), before_switch);
+                    }
+                } else {
+                    assert_eq!(pair.tracker, TRACKER);
+                    assert!(switched.is_none());
+                    selected_initial_pair = true;
+                }
+            }
+            previous = (progress, counted_ms);
+        }
+        panic!(
+            "the replacement pair did not finish fitting: {:?}",
+            flow.view().status
+        );
+    };
+    let immediate = measure_switch(Duration::ZERO);
+    let default = measure_switch(FigureEightConfig::default().pair.switch_after);
+    assert!(
+        (Duration::from_secs(1)..Duration::from_millis(1_300)).contains(&(default - immediate))
+    );
+}
+
+#[test]
+fn fitting_keeps_the_selected_pair_when_a_better_pair_emerges() {
+    let rig = Rig::new(AxisMap::IDENTITY);
+    let motion = FigureEight {
+        flat: true,
+        follow: 0.0,
+        wobble: 0.0,
+        ..FigureEight::default()
+    };
+    let config = FigureEightConfig::default();
+    let mut unlocked = FigureEightCollector::new(START);
+    let mut flow = start_trial(config.clone());
+    let mut fit_started = None;
+    let mut unlocked_switch = None;
+    let mut failed = None;
+
+    for frame in 0..450 {
+        let elapsed = frame_time(frame);
+        let at = START + elapsed;
+        let t = elapsed.as_secs_f64();
+        let raw = motion.raw_pose(rig, t);
+        let jitter = Vec3::new((7.0 * t).sin() * 0.010, (9.0 * t).cos() * 0.014, 0.0);
+        for (id, pose) in [
+            (
+                TRACKER,
+                Pose {
+                    position: raw.position + jitter,
+                    ..raw
+                },
+            ),
+            (TRACKER + 1, raw),
+        ] {
+            if id == TRACKER || t >= 8.1 {
+                let sample = TimedSample { at, pose };
+                flow.add_tracker(id, sample);
+                assert!(unlocked.add_tracker(id, sample));
+            }
+        }
+        let sample = TimedSample {
+            at,
+            pose: rig.controller_pose(raw, Vec3::ZERO),
+        };
+        assert!(flow.add_controller(CONTROLLER, sample));
+        assert!(unlocked.add_controller(CONTROLLER, sample));
+        unlocked.update(at, &config);
+        if unlocked.pair().is_some_and(|pair| pair.tracker != TRACKER) {
+            unlocked_switch.get_or_insert(elapsed);
+        }
+
+        assert!(flow.tick(at, TIMESTAMP).is_none());
+        match flow.view().status {
+            CalibrationStatus::Collecting {
+                progress: 99,
+                pair: Some(pair),
+                ..
+            } => {
+                assert_eq!(pair.tracker, TRACKER);
+                fit_started.get_or_insert(elapsed);
+            }
+            CalibrationStatus::Collecting { .. } if fit_started.is_none() => {}
+            CalibrationStatus::Failed(CalibrationFailure::AxisMismatch) => {
+                failed = Some(elapsed);
+                break;
+            }
+            status => panic!("unexpected status at {elapsed:?}: {status:?}"),
+        }
+    }
+
+    let started = fit_started.expect("fitting started");
+    let switched = unlocked_switch.expect("the unfrozen control selected the better pair");
+    let failed = failed.expect("flat motion without known axes exhausted the fit retries");
+    assert!(started < switched);
+    assert!(failed - switched >= Duration::from_secs(1));
+    assert_eq!(failed - started, Duration::from_secs(3));
+}
+
+#[test]
+fn immediately_rejects_a_slipping_grip_or_an_out_of_range_scale() {
+    let normal = Rig::new(AxisMap::IDENTITY);
+    let mut scaled = normal;
+    scaled.transform.scale = 1.2;
+    for (rig, motion, expected) in [
+        (
+            normal,
+            FigureEight::default(),
+            CalibrationFailure::GripSlipped,
+        ),
+        (
+            scaled,
+            FigureEight {
+                follow: 0.0,
+                ..FigureEight::default()
+            },
+            CalibrationFailure::ScaleOutOfRange,
+        ),
+    ] {
+        let mut flow = start_trial(FigureEightConfig::default());
+        let mut saw_failure = false;
+        for frame in 0..480 {
+            let elapsed = frame_time(frame);
+            let time = elapsed.as_secs_f64();
+            let tracker = motion.raw_pose(rig, time);
+            let slip = if expected == CalibrationFailure::GripSlipped && time >= 6.0 {
+                Vec3::new(0.05, 0.0, 0.0)
+            } else {
+                Vec3::ZERO
+            };
+            let controller = rig.controller_pose(tracker, slip);
+            assert!(flow_frame(&mut flow, elapsed, controller, tracker).is_none());
+            if let CalibrationStatus::Failed(failure) = flow.view().status {
+                assert_eq!(failure, expected);
+                saw_failure = true;
+                break;
+            }
+        }
+        assert!(saw_failure, "{expected:?}: {:?}", flow.view().status);
+        let [attempt]: [_; 1] = flow.take_attempts().try_into().ok().unwrap();
+        let diagnostics = attempt.trace.diagnostics.unwrap();
+        assert_eq!(diagnostics.fit_started_at, Some(attempt.trace.elapsed));
+    }
+}
+
+#[test]
+fn a_known_axis_group_resolves_flat_motion_and_a_pivot_fixes_the_scale() {
+    let rig = Rig::new(AxisMap::IDENTITY);
+    let flat = FigureEight {
+        flat: true,
+        follow: 0.0,
+        wobble: 0.0,
+        ..FigureEight::default()
+    };
+    let pivot = FigureEight {
+        wobble: 0.0,
+        ..FigureEight::default()
+    };
+    let mut pivot_rig = rig;
+    pivot_rig.transform.scale = 1.0;
+    pivot_rig.grip = Vec3::new(0.0, 0.0, -0.08);
+
+    for (rig, motion, known, scale_mode) in [
+        (rig, flat, None, None),
+        (
+            rig,
+            flat,
+            Some(rig.axes.group()),
+            Some(ScaleMode::Estimated),
+        ),
+        (
+            pivot_rig,
+            pivot,
+            Some(rig.axes.group()),
+            Some(ScaleMode::FixedUnobservable),
+        ),
+    ] {
+        let mut flow = start_trial(FigureEightConfig {
+            known_axis_group: known,
+            ..FigureEightConfig::default()
+        });
+        let mut fitted = None;
+        for frame in 0..480 {
+            let elapsed = frame_time(frame);
+            let tracker = motion.raw_pose(rig, elapsed.as_secs_f64());
+            let controller = rig.controller_pose(tracker, Vec3::ZERO);
+            if let Some(record) = flow_frame(&mut flow, elapsed, controller, tracker) {
+                assert_eq!(flow.view().status, CalibrationStatus::Saving);
+                assert_eq!(record.axis_map, rig.axes);
+                fitted = Some(record);
+                flow.finish_save(true);
+                break;
+            }
+            if let CalibrationStatus::Failed(failure) = flow.view().status {
+                assert_eq!(failure, CalibrationFailure::AxisMismatch);
+                break;
+            }
+        }
+        let [attempt]: [_; 1] = flow.take_attempts().try_into().ok().unwrap();
+        let diagnostics = attempt.trace.diagnostics.unwrap();
+        if let Some(expected) = scale_mode {
+            let record = fitted.expect("known axis group fits");
+            assert!(matches!(
+                flow.view().status,
+                CalibrationStatus::Completed { .. }
+            ));
+            assert_eq!(diagnostics.progress.progress, 99);
+            assert_eq!(diagnostics.fit_started_at, Some(attempt.trace.elapsed));
+            let diagnostics = diagnostics.fit.unwrap();
+            assert_eq!(diagnostics.scale_mode, Some(expected));
+            if expected == ScaleMode::FixedUnobservable {
+                assert_eq!(record.calibration.scale, 1.0);
+                assert!(diagnostics.off_pivot_rms_m.unwrap() < 0.0001);
+            }
+        } else {
+            assert!(fitted.is_none());
+            assert_eq!(
+                flow.view().status,
+                CalibrationStatus::Failed(CalibrationFailure::AxisMismatch)
+            );
+            assert_eq!(
+                attempt.trace.elapsed - diagnostics.fit_started_at.unwrap(),
+                Duration::from_secs(3)
+            );
+        }
+    }
 }

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -37,8 +38,16 @@ function within(directory, file) {
   return path !== '' && path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path);
 }
 
-export function packageLicenses(buildMessages, targetDir, destination) {
+function readCargoMetadata(manifest) {
+  const json = execFileSync('cargo', [
+    'metadata', '--format-version', '1', '--no-deps', '--offline', '--manifest-path', manifest,
+  ], { cwd: repository, encoding: 'utf8' });
+  return JSON.parse(json);
+}
+
+export function packageLicenses(buildMessages, targetDir, destination, metadataFor = readCargoMetadata) {
   const crates = new Map();
+  const gitCrates = new Map();
   for (const line of buildMessages.split(/\r?\n/)) {
     if (!line.startsWith('{')) continue;
     const message = JSON.parse(line);
@@ -47,9 +56,17 @@ export function packageLicenses(buildMessages, targetDir, destination) {
     const git = message.package_id.startsWith('git+');
     if (!registry && !git) continue;
     const directory = dirname(message.manifest_path);
-    const packageName = message.package_id.split('#').at(-1);
-    const crate = git ? packageName.replace('@', '-') : basename(directory);
-    if (!/^[\w][\w.+-]*$/.test(crate)) {
+    let crate = basename(directory);
+    if (git) {
+      // Query the built checkout directly to include feature-specific dependencies.
+      const manifest = resolve(message.manifest_path);
+      if (!gitCrates.has(manifest)) {
+        const pkg = metadataFor(manifest).packages.find(pkg => resolve(pkg.manifest_path) === manifest);
+        gitCrates.set(manifest, pkg && `${pkg.name}-${pkg.version}`);
+      }
+      crate = gitCrates.get(manifest);
+    }
+    if (!crate || !/^[\w][\w.+-]*$/.test(crate)) {
       throw new Error(`Cannot identify the license directory for ${message.package_id}`);
     }
     if (generatedBindings.has(crate) || message.filenames.some(file => within(targetDir, file))) {
