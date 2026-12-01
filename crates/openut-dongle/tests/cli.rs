@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::BufReader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -99,6 +99,15 @@ fn tracker_report(millis: u64, address: [u8; 6], kind: u16, payload: &[u8]) -> R
     })
 }
 
+fn write_test_recording(path: &Path, rows: &[Record]) {
+    let fixture = RecordReader::new(BufReader::new(fs::File::open(RECORD).unwrap())).unwrap();
+    let mut recording = RecordWriter::new(Vec::new(), fixture.header()).unwrap();
+    for row in rows {
+        recording.write_record(row).unwrap();
+    }
+    fs::write(path, recording.into_inner()).unwrap();
+}
+
 #[test]
 fn summary_prints_only_safe_timeline_changes_in_each_trackers_record_order() {
     // Locally administered fixture addresses are unrelated to any hardware.
@@ -112,7 +121,7 @@ fn summary_prints_only_safe_timeline_changes_in_each_trackers_record_order() {
     opaque_component[34] = 0x89;
     opaque_component[35] = 0xab;
     let mut with_tail = initial.to_vec();
-    with_tail.extend_from_slice(b"FAKE_K6_WIRE_TRAILER");
+    with_tail.extend_from_slice(b"FAKE_K6_TAIL!");
     let mut button = initial;
     button[1] = 0x53;
     let mut sequence = button;
@@ -153,12 +162,7 @@ fn summary_prints_only_safe_timeline_changes_in_each_trackers_record_order() {
 
     let scratch = TempDir::new();
     let input = scratch.0.join("k6-timeline.jsonl");
-    let fixture = RecordReader::new(BufReader::new(fs::File::open(RECORD).unwrap())).unwrap();
-    let mut recording = RecordWriter::new(Vec::new(), fixture.header()).unwrap();
-    for row in &rows {
-        recording.write_record(row).unwrap();
-    }
-    fs::write(&input, recording.into_inner()).unwrap();
+    write_test_recording(&input, &rows);
 
     let output = run([OsStr::new("summary"), input.as_os_str()]);
     assert!(output.status.success());
@@ -254,6 +258,55 @@ fn summary_prints_only_safe_timeline_changes_in_each_trackers_record_order() {
             !b.lines().any(|entry| entry == line),
             "private count assigned to another tracker"
         );
+    }
+}
+
+#[test]
+fn summary_uses_export_pose_checks_before_recording_byte_changes() {
+    let address = [0x02, 0xf1, 0xe2, 0xd3, 0xc4, 0xa1];
+    let mut initial = [0; 39];
+    initial[2..6].copy_from_slice(&100.0_f32.to_le_bytes());
+    initial[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
+    initial[36] = 2;
+    let mut changed = initial;
+    changed[1] = 0x42;
+    let mut too_far = changed;
+    too_far[2..6].copy_from_slice(&101.0_f32.to_le_bytes());
+    let pose = |at, payload: &[u8]| tracker_report(at, address, 0x0110, payload);
+    let rows = [
+        pose(1_000, &initial),
+        pose(2_000, &changed[..38]),
+        pose(3_000, &too_far),
+        pose(4_000, &changed),
+    ];
+    let scratch = TempDir::new();
+    let input = scratch.0.join("pose-validation.jsonl");
+    let sanitized = scratch.0.join("pose-validation-sanitized.jsonl");
+    write_test_recording(&input, &rows);
+
+    let exported = run([
+        OsStr::new("export"),
+        OsStr::new("--anonymize"),
+        input.as_os_str(),
+        sanitized.as_os_str(),
+    ]);
+    assert!(exported.status.success());
+    assert!(exported.stderr.is_empty());
+    let export_log = std::str::from_utf8(&exported.stdout).unwrap();
+    assert!(export_log.contains("0x28 を 2 件省略しました（値が検査に不合格）"));
+
+    for recording in [&input, &sanitized] {
+        let output = run([OsStr::new("summary"), recording.as_os_str()]);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let report = std::str::from_utf8(&output.stdout).unwrap();
+        let pose_changes: Vec<_> = setup_timeline(report)
+            .into_iter()
+            .filter(|(_, event)| event.starts_with("姿勢バイト:"))
+            .collect();
+        assert_eq!(pose_changes.len(), 2);
+        assert_eq!(pose_changes[0].0, "1.000");
+        assert_eq!(pose_changes[1], ("4.000", "姿勢バイト: 残り [1]=0x42"));
     }
 }
 

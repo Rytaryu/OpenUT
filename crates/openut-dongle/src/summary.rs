@@ -5,6 +5,7 @@ use std::io::{self, BufRead, Write};
 
 use openut_core::time::{LogTime, UtcOffset};
 
+use crate::anonymize::{SHAREABLE_POSE_MASK, shareable_pose};
 use crate::decode::{
     DeviceInfoField, DongleEvent, POSE_SIZE, TrackerMessage, WifiFieldShape, pose_payload,
     wifi_field_shapes,
@@ -58,7 +59,10 @@ pub fn write_summary(
         let mut pose = None;
         let Some(step) = replay
             .read_step_observing(|bytes, event| match event {
-                DongleEvent::Pose { .. } => pose = pose_payload(bytes).copied(),
+                DongleEvent::Pose { .. } => {
+                    pose =
+                        pose_payload(bytes).and_then(|payload| shareable_pose(payload, event).ok());
+                }
                 DongleEvent::Text {
                     tracker,
                     message: TrackerMessage::WifiHostInfo,
@@ -342,11 +346,8 @@ struct SetupTimeline {
 
 impl SetupTimeline {
     fn observe_pose(&mut self, now: Stamp, bytes: [u8; POSE_SIZE]) {
-        // The fourth angular-velocity component is opaque, like the trailing
-        // extension. The shared-output allowlist excludes its two bytes.
-        const OPAQUE_ANGULAR_COMPONENT: u64 = 0b11 << 34;
         let changed = match self.previous_pose.replace(bytes) {
-            None => (1_u64 << POSE_SIZE) - 1,
+            None => SHAREABLE_POSE_MASK,
             Some(previous) => bytes
                 .iter()
                 .zip(previous)
@@ -354,7 +355,7 @@ impl SetupTimeline {
                 .fold(0, |changed, (index, (&new, old))| {
                     changed | (u64::from(new != old) << index)
                 }),
-        } & !OPAQUE_ANGULAR_COMPONENT;
+        };
         if changed != 0 {
             self.entries
                 .push((now, SetupObservation::Pose { bytes, changed }));

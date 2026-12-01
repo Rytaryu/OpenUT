@@ -259,9 +259,8 @@ pub(crate) fn wifi_field_shapes(bytes: &[u8]) -> Option<Vec<WifiFieldShape>> {
     text::wifi_field_shapes(payload_of_kind(bytes, TRACKER_TEXT)?)
 }
 
-pub(crate) fn pose_payload(bytes: &[u8]) -> Option<&[u8; POSE_SIZE]> {
-    // The header and the undocumented bytes after the pose are outside this slice.
-    payload_of_kind(bytes, TRACKER_POSE)?.first_chunk()
+pub(crate) fn pose_payload(bytes: &[u8]) -> Option<&[u8]> {
+    payload_of_kind(bytes, TRACKER_POSE)
 }
 
 fn payload_of_kind(bytes: &[u8], expected_kind: u16) -> Option<&[u8]> {

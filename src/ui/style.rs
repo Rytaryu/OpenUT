@@ -43,3 +43,16 @@ pub(super) fn notice(tone: Option<Overall>, greyed: bool) -> (DeviceTone, Rgb, R
     };
     (tone, indicator, text)
 }
+
+pub(super) fn status_value(
+    tone: Option<DeviceTone>,
+    greyed: bool,
+) -> (Option<(DeviceTone, Rgb)>, Rgb) {
+    let mark = tone.map(|tone| (tone, if greyed { MUTED } else { indicator(tone) }));
+    let text = if greyed || matches!(tone, None | Some(DeviceTone::Disconnected)) {
+        INK_2
+    } else {
+        INK
+    };
+    (mark, text)
+}

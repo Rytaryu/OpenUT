@@ -38,6 +38,23 @@ pub enum UserState {
     Fault,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MapView {
+    Ready,
+    Needed,
+    Creating,
+    Unconfirmed,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CalibrationView {
+    Done,
+    Needed,
+    NeedsMap,
+    Unknown,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Line {
     Fault(FaultRow),
@@ -64,6 +81,8 @@ pub struct DisplayModel {
     pub devices: Vec<DeviceRow>,
     pub greyed: bool,
     pub pick_folder: bool,
+    pub map: MapView,
+    pub calibration: CalibrationView,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -179,6 +198,27 @@ pub fn view(
         }
     };
 
+    let (map, calibration) = if matches!(
+        availability,
+        Availability::Current | Availability::CatchingUp | Availability::Unconfirmed
+    ) {
+        let map = match (snapshot.setup.creating, snapshot.setup.scan) {
+            (true, _) => MapView::Creating,
+            (false, Some(1)) => MapView::Ready,
+            (false, Some(0)) => MapView::Needed,
+            _ => MapView::Unknown,
+        };
+        let calibration = match snapshot.setup.cali {
+            Some(1) => CalibrationView::Done,
+            Some(0) => CalibrationView::Needed,
+            Some(-1) => CalibrationView::NeedsMap,
+            _ => CalibrationView::Unknown,
+        };
+        (map, calibration)
+    } else {
+        (MapView::Unknown, CalibrationView::Unknown)
+    };
+
     DisplayModel {
         overall,
         line,
@@ -187,6 +227,8 @@ pub fn view(
         devices,
         greyed,
         pick_folder: health == WatchHealth::NotFound,
+        map,
+        calibration,
     }
 }
 

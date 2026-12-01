@@ -307,9 +307,47 @@ fn folder_button_follows_the_model_flag_even_when_hub_is_stopped() {
 #[test]
 fn dongle_words_show_connected_disconnected_or_unknown() {
     let mut display = waiting();
-    assert_eq!(window(&display, 60).dongle, "—");
+    assert_eq!(window(&display, 60).dongle.text, "—");
     display.dongle = DongleState::Disconnected;
-    assert_eq!(window(&display, 60).dongle, "未接続");
+    assert_eq!(window(&display, 60).dongle.text, "未接続");
     display.dongle = DongleState::Connected;
-    assert_eq!(window(&display, 60).dongle, "接続済み");
+    assert_eq!(window(&display, 60).dongle.text, "接続済み");
+}
+
+#[test]
+fn watcher_status_rows_keep_the_last_text_with_muted_indicators() {
+    use crate::ui::style;
+
+    let mut display = waiting();
+    let startup = window(&display, 60);
+    assert_eq!(startup.map, StatusValue::UNKNOWN);
+    assert_eq!(startup.calibration, StatusValue::UNKNOWN);
+
+    display.map = MapView::Ready;
+    display.calibration = CalibrationView::Needed;
+    let ready = StatusValue::known("準備完了", DeviceTone::Ok);
+    let needs_calibration = StatusValue::known("必要", DeviceTone::Fault);
+    let current = window(&display, 60);
+    assert_eq!(
+        (current.map, current.calibration),
+        (ready, needs_calibration)
+    );
+    assert_eq!(
+        style::status_value(current.map.tone, current.greyed),
+        (
+            Some((DeviceTone::Ok, style::indicator(DeviceTone::Ok))),
+            style::INK
+        )
+    );
+
+    display.greyed = true;
+    display.line = Some(Line::Health(WatchHealth::Unreadable));
+    let stale = window(&display, 60);
+    assert_eq!((stale.map, stale.calibration), (ready, needs_calibration));
+    for row in [stale.map, stale.calibration] {
+        assert_eq!(
+            style::status_value(row.tone, stale.greyed),
+            (row.tone.map(|tone| (tone, style::MUTED)), style::INK_2)
+        );
+    }
 }

@@ -12,6 +12,7 @@ use crate::record::{
 };
 
 mod packet;
+pub(crate) use packet::{SHAREABLE_POSE_MASK, shareable_pose};
 
 pub struct AnonymizedRecording {
     bytes: Vec<u8>,

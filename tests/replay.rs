@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use openut::replay::{Expectations, ObservedSummaries, RaisedDetection};
+use openut_core::display::{CalibrationView, HubLive, MapView, WatchHealth, view};
 use openut_core::engine::{Engine, EngineConfig, FileKind as Source, LineQuality, Output};
 use openut_core::rules::{RuleId, Step};
 use openut_core::state::{Phase, Role};
@@ -278,6 +279,51 @@ fn check_six_day_map(case: &SavedCase) {
     assert_eq!(map.get("age_days"), Some(&serde_json::Value::Null));
     for interval in &map["intervals"].as_array().unwrap()[..2] {
         assert_eq!(interval.get("created_at"), Some(&serde_json::Value::Null));
+    }
+}
+
+#[test]
+fn six_day_replay_shows_map_creation_and_removed_calibration_at_recorded_times() {
+    let case = SavedCase::load("hub-2026-11-23-28");
+    let offset = UtcOffset(540);
+    for (day, h, m, s, map, calibration) in [
+        (24, 23, 32, 4, MapView::Creating, CalibrationView::NeedsMap),
+        (26, 0, 35, 23, MapView::Ready, CalibrationView::Needed),
+    ] {
+        let date = LogDate {
+            year: 2026,
+            month: 11,
+            day,
+        };
+        let cutoff = LogTime::from_local(date, h, m, s, 0, offset).unwrap();
+        let inputs: Vec<_> = case
+            .inputs()
+            .into_iter()
+            .filter(|file| parse_log_name(file.name).unwrap().date <= date)
+            .map(|file| {
+                // Keep the original UTF-16LE and its BOM while stopping at the checkpoint.
+                let text = decode_utf16le_text(file.bytes).unwrap();
+                let units: usize = text
+                    .split_inclusive('\n')
+                    .take_while(|line| {
+                        !matches!(parse_line(line), ParsedLine::Entry(entry) if entry.at > cutoff)
+                    })
+                    .map(|line| line.encode_utf16().count())
+                    .sum();
+                ReplayFile {
+                    bytes: &file.bytes[..2 + 2 * units],
+                    ..file
+                }
+            })
+            .collect();
+        let snapshot = replay_with_flush(&inputs, EngineConfig::default(), 0).snapshot;
+        assert!((0..1_000).contains(&(cutoff.0 - snapshot.at.0)));
+        let display = view(&snapshot, &[], WatchHealth::Ok, HubLive::Unknown, false);
+        assert_eq!(
+            (display.map, display.calibration),
+            (map, calibration),
+            "{day} {h:02}:{m:02}:{s:02}"
+        );
     }
 }
 
