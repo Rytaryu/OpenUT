@@ -89,7 +89,7 @@ fn intent(seq: u64) -> Send {
             slot: Slot::new(0).unwrap(),
             label: TrackerLabel('A'),
         },
-        valid: Validity {
+        valid: Validity::Connection {
             conn: ConnId(7),
             host: None,
             wifi: None,

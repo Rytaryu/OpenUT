@@ -5,15 +5,20 @@ mod host;
 mod slot;
 mod validity;
 
+pub mod pairing;
+
 pub use events::{
     Input, LogKind, Output, RuntimeLog, Send, SendKind, SendOutcome, SendReason, SendSeq,
 };
 pub use slot::SlotPhase;
-pub use validity::{ConnId, Current, DropReason, HostGen, Slot, Target, Validity, WifiGen};
+pub use validity::{
+    ConnId, Current, DropReason, HostGen, Slot, SlotRev, Target, Validity, WifiGen,
+};
 
 use openut_core::event::{Event, PoseStatus};
 
 use host::Host;
+use pairing::Pairing;
 use slot::SlotState;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,6 +60,7 @@ pub struct Runtime<W = ()> {
     host_generation: HostGen,
     wifi_generation: WifiGen,
     pick_until_ms: Option<u64>,
+    pairing: Pairing,
 }
 
 enum Timer {
@@ -77,6 +83,7 @@ impl<W> Runtime<W> {
             host_generation: HostGen(0),
             wifi_generation: WifiGen(0),
             pick_until_ms: None,
+            pairing: Pairing::new(pairing::PairingConfig::default()),
         }
     }
 
@@ -158,7 +165,17 @@ impl<W> Runtime<W> {
                 .map(|slot| slot.as_ref().map(|s| s.connection)),
             host: self.host_generation,
             wifi: self.wifi_generation,
+            ..Current::default()
         }
+        .with_slot_revisions(self.pairing.slot_revisions())
+    }
+
+    pub fn pairing(&self) -> &Pairing {
+        &self.pairing
+    }
+
+    pub fn pairing_mut(&mut self) -> &mut Pairing {
+        &mut self.pairing
     }
 
     pub fn is_current(&self, send: &Send) -> bool {

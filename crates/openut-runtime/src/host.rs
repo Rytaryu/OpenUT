@@ -295,7 +295,7 @@ impl<W> Runtime<W> {
         let Some(state) = &self.slots[slot.index()] else {
             return;
         };
-        if state.connection == send.valid.conn
+        if matches!(send.valid, Validity::Connection { conn, .. } if conn == state.connection)
             && state.phase.is_starting()
             && state.role_generation != Some(self.host_generation)
         {
@@ -352,7 +352,7 @@ impl<W> Runtime<W> {
                 kind,
                 reason,
                 target: state.target,
-                valid: Validity {
+                valid: Validity::Connection {
                     conn: state.connection,
                     host,
                     wifi,
