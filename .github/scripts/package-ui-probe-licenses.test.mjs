@@ -37,16 +37,23 @@ test('collects Windows licenses, nested notices, and pinned fallback texts', t =
   add('tracing-core-0.1.36', { LICENSE: 'tracing', 'src/spin/LICENSE': 'spin' });
   add('self_cell-1.3.0', { 'LICENSE-APACHE': 'Apache', 'LICENSE-GPLv2': 'GPL' });
   add('egui_glow-0.37.0', {});
+  add('accesskit_consumer-0.39.2', {});
+  add('accesskit_windows-0.35.2', {});
+  add('accesskit_winit-0.34.2', {});
   add('khronos_api-3.1.0', {}, host);
   add('host-tool-1.0.0', {}, host);
   add('openut-0.0.0', {}, undefined, 'path+file:///repo');
 
-  assert.equal(collect(), 6);
+  assert.equal(collect(), 9);
   assert.equal(readFileSync(join(destination, 'winit-0.30.13', 'LICENSE'), 'utf8'), 'winit license');
   assert.ok(existsSync(join(destination, 'winit-0.30.13', 'LICENSE-W3C')));
   assert.equal(readFileSync(join(destination, 'windows-sys-0.61.2', 'license-mit'), 'utf8'), 'Windows bindings');
   assert.equal(readFileSync(join(destination, 'tracing-core-0.1.36', 'LICENSE-SPIN'), 'utf8'), 'spin');
   assert.ok(existsSync(join(destination, 'egui_glow-0.37.0', 'LICENSE-MIT')));
+  assert.ok(existsSync(join(destination, 'accesskit_consumer-0.39.2', 'LICENSE-MIT')));
+  assert.ok(existsSync(join(destination, 'accesskit_windows-0.35.2', 'LICENSE-APACHE')));
+  assert.ok(existsSync(join(destination, 'accesskit_winit-0.34.2', 'LICENSE-APACHE')));
+  assert.ok(!existsSync(join(destination, 'accesskit_winit-0.34.2', 'LICENSE-MIT')));
   assert.ok(existsSync(join(destination, 'khronos_api-3.1.0', 'LICENSE-WGL.txt')));
   assert.ok(existsSync(join(destination, 'khronos_api-3.1.0', 'LICENSE-EGL.txt')));
   assert.ok(existsSync(join(destination, 'self_cell-1.3.0', 'LICENSE-APACHE')));
@@ -58,6 +65,6 @@ test('fails when the Windows dependency data or a license text is missing', t =>
   const { add, collect } = fixture(t);
   assert.throws(collect, /winit is missing/);
   add('winit-0.30.13', { LICENSE: 'winit license' });
-  add('unknown-1.0.0', {});
+  add('unknown-1.0.0', { LICENSE: '' });
   assert.throws(collect, /No license text found for unknown-1.0.0/);
 });

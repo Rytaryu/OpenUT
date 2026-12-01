@@ -1,5 +1,7 @@
 #[cfg(windows)]
 mod desktop;
+#[cfg(any(windows, test))]
+mod licenses;
 #[cfg(all(windows, feature = "ui-probe"))]
 mod probe;
 #[cfg(any(windows, test))]

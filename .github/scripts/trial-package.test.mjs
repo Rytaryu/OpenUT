@@ -204,3 +204,67 @@ test('fails when the code no longer defines the marker the script searches for',
     },
   );
 });
+
+test('the release collector covers application, driver, and trial-only dependencies', () => {
+  withFixture({ appRefersToMarker: true, trialHasMarker: true }, (root) => {
+    const collector = fileURLToPath(new URL('./package-licenses.mjs', import.meta.url));
+    const repository = fileURLToPath(new URL('../../', import.meta.url));
+    const target = join(root, 'target', 'release');
+    const rustDocs = join(root, 'rust-docs');
+    const rustLicenses = ['COPYRIGHT-library.html', 'licenses/Apache-2.0.txt', 'licenses/MIT.txt'];
+    for (const license of rustLicenses) put(rustDocs, license, 'Mock Rust notice ' + license);
+
+    function buildMessage(log, crate) {
+      const crateDir = join(root, 'registry', crate);
+      put(crateDir, 'LICENSE', crate + ' license text');
+      put(root, log, JSON.stringify({
+        reason: 'compiler-artifact',
+        package_id: 'registry+https://example.invalid#' + crate,
+        manifest_path: join(crateDir, 'Cargo.toml'),
+        filenames: [join(target, 'deps', crate + '.rlib')],
+      }));
+    }
+    function collect(destination, ...logs) {
+      const result = spawnSync(process.execPath, [
+        collector, target, destination, rustDocs, ...logs,
+      ], { cwd: root, encoding: 'utf8' });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    }
+    buildMessage('bins.jsonl', 'winit-0.30.13');
+    buildMessage('driver.jsonl', 'synthetic-driver-crate-1.0.0');
+    buildMessage('trial-extra.jsonl', 'synthetic-trial-crate-1.0.0');
+    put(root, 'trial.jsonl', [
+      readFileSync(join(root, 'bins.jsonl'), 'utf8'),
+      readFileSync(join(root, 'trial-extra.jsonl'), 'utf8'),
+    ].join('\n'));
+
+    collect('dist/licenses', 'bins.jsonl', 'driver.jsonl');
+    const assembled = run(root);
+    assert.equal(assembled.status, 0, assembled.stdout + assembled.stderr);
+    collect('dist-trial/licenses', 'trial.jsonl');
+
+    for (const output of ['dist', 'dist-trial']) {
+      const licenseDir = join(root, output, 'licenses');
+      for (const [name, source] of [
+        ['LICENSE', 'LICENSE'],
+        ['OpenVR-SDK.txt', 'licenses/OpenVR-SDK.txt'],
+        ['openvr_sys.txt', 'licenses/openvr_sys.txt'],
+      ]) {
+        assert.deepEqual(readFileSync(join(licenseDir, name)), readFileSync(join(repository, source)));
+      }
+      for (const license of rustLicenses) {
+        assert.equal(
+          readFileSync(join(licenseDir, 'rust', license.split('/').at(-1)), 'utf8'),
+          'Mock Rust notice ' + license,
+        );
+      }
+      assert.equal(
+        readFileSync(join(licenseDir, 'third-party', 'synthetic-driver-crate-1.0.0', 'LICENSE'), 'utf8'),
+        'synthetic-driver-crate-1.0.0 license text',
+      );
+    }
+    const extra = 'licenses/third-party/synthetic-trial-crate-1.0.0/LICENSE';
+    assert.ok(existsSync(join(root, 'dist-trial', extra)));
+    assert.ok(!existsSync(join(root, 'dist', extra)));
+  });
+});
