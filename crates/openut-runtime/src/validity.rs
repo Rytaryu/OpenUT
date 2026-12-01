@@ -7,6 +7,7 @@ pub struct Slot(u8);
 
 impl Slot {
     pub const COUNT: usize = 5;
+    pub(crate) const FIRST: Self = Self(0);
 
     pub const fn new(number: u8) -> Option<Self> {
         if (number as usize) < Self::COUNT {
@@ -62,12 +63,14 @@ impl Current {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Validity {
+    Dongle,
     Connection {
         conn: ConnId,
         host: Option<HostGen>,
         wifi: Option<WifiGen>,
     },
     Slot(SlotRev),
+    Slots([Option<SlotRev>; Slot::COUNT]),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,11 +91,22 @@ impl Validity {
 
     pub fn check_slot(&self, slot: Slot, now: &Current) -> Result<(), DropReason> {
         let index = slot.index();
-        let (conn, host, wifi) = match *self {
-            Self::Connection { conn, host, wifi } => (conn, host, wifi),
-            Self::Slot(revision) if now.slot_revisions[index] == revision => return Ok(()),
-            Self::Slot(_) => return Err(DropReason::SlotChanged),
-        };
+        let (conn, host, wifi) =
+            match *self {
+                Self::Dongle => return Ok(()),
+                Self::Connection { conn, host, wifi } => (conn, host, wifi),
+                Self::Slot(revision) if now.slot_revisions[index] == revision => return Ok(()),
+                Self::Slot(_) => return Err(DropReason::SlotChanged),
+                Self::Slots(revisions) => {
+                    return if revisions.into_iter().zip(now.slot_revisions).all(
+                        |(expected, actual)| expected.is_none_or(|expected| expected == actual),
+                    ) {
+                        Ok(())
+                    } else {
+                        Err(DropReason::SlotChanged)
+                    };
+                }
+            };
 
         if now.connections[index] != Some(conn) {
             return Err(DropReason::Disconnected);

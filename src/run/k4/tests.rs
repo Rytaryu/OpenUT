@@ -10,6 +10,8 @@ use super::*;
 use crate::dongle_send::queue::LogAction;
 
 #[cfg(feature = "unverified-commands")]
+mod pairing;
+#[cfg(feature = "unverified-commands")]
 mod setup;
 
 const RECORDING: &str =

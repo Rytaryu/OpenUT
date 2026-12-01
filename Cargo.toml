@@ -31,7 +31,10 @@ workspace = true
 
 [features]
 ui-probe = []
-unverified-commands = ["openut-command/unverified-commands"]
+unverified-commands = [
+    "openut-command/unverified-commands",
+    "openut-runtime/unverified-commands",
+]
 
 [dependencies]
 openut-anonymize = { path = "crates/openut-anonymize" }
@@ -57,7 +60,7 @@ tauri-winrt-notification = "=0.8.1"
 tray-icon = { version = "=0.27.0", default-features = false }
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
 windows-registry = "=0.6.1"
-windows-sys = { version = "=0.61.2", features = ["Win32_System_Console"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
 winit = { version = "=0.30.13", default-features = false }
 
 [dev-dependencies]

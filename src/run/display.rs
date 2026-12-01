@@ -80,7 +80,7 @@ impl TrackingDisplay {
         });
     }
 
-    fn model(&self, snapshot: &Snapshot) -> DisplayModel {
+    fn display_model(&self, snapshot: &Snapshot) -> DisplayModel {
         let mut model = display::view(
             snapshot,
             &self.engine.live_notices(),
@@ -93,9 +93,14 @@ impl TrackingDisplay {
         model
     }
 
+    #[cfg(any(test, all(windows, feature = "unverified-commands")))]
+    pub(super) fn model(&self) -> DisplayModel {
+        self.display_model(&self.engine.snapshot())
+    }
+
     pub(super) fn lines(&self) -> Vec<String> {
         let snapshot = self.engine.snapshot();
-        let model = self.model(&snapshot);
+        let model = self.display_model(&snapshot);
         let mut lines = Vec::new();
         if model
             .devices
@@ -242,7 +247,7 @@ mod tests {
     }
 
     fn map_and_calibration(display: &TrackingDisplay) -> (MapView, CalibrationView) {
-        let model = display.model(&display.engine.snapshot());
+        let model = display.model();
         (model.map, model.calibration)
     }
 

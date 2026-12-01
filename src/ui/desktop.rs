@@ -10,8 +10,15 @@ use super::view;
 
 mod console;
 pub(super) mod fonts;
+#[cfg(feature = "unverified-commands")]
+mod pairing;
 mod render;
 pub(super) mod shell;
+#[cfg(feature = "unverified-commands")]
+mod windows_motion;
+
+#[cfg(feature = "unverified-commands")]
+pub(super) use pairing::run as run_pairing;
 
 pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
     console::detach();
@@ -64,6 +71,8 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                     &view,
                     current.error.as_deref(),
                     operation_error.as_deref(),
+                    #[cfg(feature = "unverified-commands")]
+                    None,
                 )
             };
             match clicked {
@@ -81,6 +90,8 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                     settings_open = true;
                     ui.ctx().request_repaint();
                 }
+                #[cfg(feature = "unverified-commands")]
+                Some(render::Action::Pairing(_)) => {}
                 None => {}
             }
         },

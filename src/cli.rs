@@ -28,7 +28,7 @@ mod watcher;
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
 const DESKTOP_USAGE: &str = "openut [--autostart]";
-const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K6]";
+const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K5|K6]";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
@@ -87,7 +87,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             _ => Err(UI_PROBE_USAGE.to_owned()),
         },
         Some("run") => match parse_run(args)? {
-            Some(options) => run::run_with_options(options),
+            Some(options) => dispatch_run(options),
             None => {
                 println!("{RUN_USAGE}");
                 Ok(())
@@ -152,6 +152,14 @@ fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     Ok(())
 }
 
+fn dispatch_run(options: run::RunOptions) -> Result<(), String> {
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    if options.trial == Some(run::Trial::K5) {
+        return crate::ui::run_pairing(options);
+    }
+    run::run_with_options(options)
+}
+
 fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, String> {
     let mut args = args.peekable();
     if args
@@ -175,12 +183,12 @@ fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOpti
             }
             Some("--record") if !options.record => options.record = true,
             Some("--try") if options.trial.is_none() => {
-                let trial = match run_value(args.next())?.to_str() {
+                options.trial = Some(match run_value(args.next())?.to_str() {
                     Some("K4") => run::Trial::K4,
+                    Some("K5") => run::Trial::K5,
                     Some("K6") => run::Trial::K6,
-                    _ => return Err("この版で試せるのは K4 と K6 です。".to_owned()),
-                };
-                options.trial = Some(trial);
+                    _ => return Err("この版で試せるのは K4、K5、K6 です。".to_owned()),
+                });
             }
             _ => return Err(RUN_USAGE.to_owned()),
         }
@@ -658,7 +666,7 @@ mod command_tests {
         );
         assert!(auto.peek().is_none());
 
-        for trial in ["K4", "K6"] {
+        for trial in ["K4", "K5", "K6"] {
             let mut combined = ["--autostart", "--try", trial]
                 .map(OsString::from)
                 .into_iter()
@@ -711,24 +719,40 @@ mod command_tests {
 
     #[test]
     fn run_rejects_other_trial_names_before_opening_the_runtime() {
-        let args = ["run", "--try", "K5"].into_iter().map(OsString::from);
+        let args = ["run", "--try", "K7"].into_iter().map(OsString::from);
         assert_eq!(
             dispatch(args),
-            Err("この版で試せるのは K4 と K6 です。".to_owned())
+            Err("この版で試せるのは K4、K5、K6 です。".to_owned())
         );
+    }
+
+    #[test]
+    fn k5_is_explicit_and_cannot_be_combined_with_another_trial() {
+        let k5 = parse_run(["--try", "K5", "--record"].into_iter().map(OsString::from))
+            .unwrap()
+            .unwrap();
+        assert_eq!(k5.trial, Some(run::Trial::K5));
+        assert!(k5.record);
+        for other_trial in ["K4", "K6"] {
+            let both = ["--try", "K5", "--try", other_trial]
+                .into_iter()
+                .map(OsString::from);
+            assert!(parse_run(both).is_err());
+        }
     }
 
     #[cfg(not(feature = "unverified-commands"))]
     #[test]
     fn default_build_refuses_trial_even_if_recording_is_requested() {
-        for (trial, message) in [
+        for (trial, expected) in [
             ("K4", run::TRIAL_UNAVAILABLE),
+            ("K5", run::PAIRING_TRIAL_UNAVAILABLE),
             ("K6", run::SETUP_TRIAL_UNAVAILABLE),
         ] {
             let args = ["run", "--try", trial, "--record"]
                 .into_iter()
                 .map(OsString::from);
-            assert_eq!(dispatch(args), Err(message.to_owned()));
+            assert_eq!(dispatch(args), Err(expected.to_owned()));
         }
     }
 

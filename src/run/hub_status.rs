@@ -17,6 +17,11 @@ impl HubStatus {
         }
     }
 
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    pub(super) fn running(&self) -> bool {
+        self.running
+    }
+
     pub(super) fn message(&self) -> &'static str {
         if self.running {
             "VIVE Hub のトラッカー用サーバーが動いています。OpenUT はドングルの読み取りだけを行います。"

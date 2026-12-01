@@ -6,6 +6,8 @@ use std::sync::Arc;
 #[cfg(feature = "unverified-commands")]
 use openut_command::{CameraRate, Report};
 #[cfg(feature = "unverified-commands")]
+use openut_runtime::pairing::PairingInput;
+#[cfg(feature = "unverified-commands")]
 use openut_runtime::setup::SetupConnection;
 use openut_runtime::setup::SetupSend;
 use openut_runtime::{
@@ -171,6 +173,23 @@ impl K4Transport {
                 }
                 let done = self.queue.finish(result.seq, result.outcome, at_ms);
                 self.apply_results(at_ms, tracker, done, &mut display, &mut setup);
+                #[cfg(feature = "unverified-commands")]
+                if let (SendKind::Pairing(query), Some(slots)) =
+                    (result.send.kind, result.pairing_slots)
+                {
+                    let outputs = tracker.pairing_input(
+                        at_ms,
+                        PairingInput::QueryReply {
+                            seq: query.seq,
+                            slots,
+                        },
+                    );
+                    let mut results =
+                        self.queue
+                            .publish(&self.gate, tracker.current(), false, at_ms);
+                    results.extend(self.enqueue_outputs(at_ms, outputs, &mut display));
+                    self.apply_results(at_ms, tracker, results, &mut display, &mut setup);
+                }
             }
             Some(Ok(Some(_)) | Err(_)) => {
                 self.worker_failed(
@@ -242,7 +261,7 @@ impl K4Transport {
                 if !self
                     .worker
                     .as_mut()
-                    .is_some_and(|worker| worker.try_submit(handed).is_ok())
+                    .is_some_and(|worker| worker.try_submit(*handed).is_ok())
                 {
                     self.worker_failed(at_ms, tracker, &mut display, &mut setup, rejection);
                 }
