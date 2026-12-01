@@ -11,8 +11,9 @@ pub use table::{COMMANDS, CommandId, CommandSpec, Confidence, OwnerConfirmation,
 
 #[cfg(feature = "unverified-commands")]
 pub use unverified::{
-    AssemblyError, CameraRate, FwStage, TRIAL_BUILD_MARKER, TrackerCommand, TrackingRole,
-    WifiSecret,
+    AssemblyError, CameraRate, EmptyPairingSlots, FwStage, PairingSlot, SetupCommand,
+    TRIAL_BUILD_MARKER, TrackerCommand, TrackingRole, WifiSecret, close_pairing, open_pairing,
+    query_pairing_slots, unpair_slot,
 };
 
 /// A builder selected from the command catalog. Building is available only in trial builds.
@@ -25,7 +26,7 @@ impl TrackerBuilder {
     }
 }
 
-/// Finds the K4 tracker builder for a documented command, when compiled for trial use.
+/// Finds a documented tracking or setup command builder compiled for trial use.
 pub fn tracker_builder(id: CommandId) -> Option<TrackerBuilder> {
     #[cfg(feature = "unverified-commands")]
     {

@@ -188,6 +188,36 @@ fn r4_recovery_is_only_in_the_notice_list_and_battery_notices_are_absent() {
 }
 
 #[test]
+fn unreadable_data_dims_retained_disconnect_notice_and_keeps_overall_wait_color() {
+    use crate::ui::style;
+
+    let display = DisplayModel {
+        overall: Overall::Fault,
+        greyed: true,
+        line: Some(Line::Health(WatchHealth::Unreadable)),
+        faults: vec![fault(RuleId::R4, Step::Raised)],
+        ..waiting()
+    };
+    let view = window(&display, 60);
+    assert_eq!(view.overall, Overall::Waiting);
+    assert_eq!(
+        style::overall(view.overall),
+        (DeviceTone::Waiting, [0x4b, 0xa3, 0xff])
+    );
+    assert_eq!(view.notices.len(), 1);
+    let notice = &view.notices[0];
+    assert_eq!(notice.headline, "トラッカー2（…A001）の接続が切れました");
+    assert_eq!(
+        style::notice(notice.tone, view.greyed),
+        (DeviceTone::Fault, [0x8b, 0x94, 0xa4], [0xa2, 0xab, 0xba])
+    );
+    assert_eq!(
+        style::notice(notice.tone, false),
+        (DeviceTone::Fault, [0xff, 0x72, 0x66], [0xec, 0xef, 0xf4])
+    );
+}
+
+#[test]
 fn tracker_status_words_and_tones_cover_all_connections() {
     use Connection::{Disconnected, Dongle, Usb};
     use DeviceTone as Tone;

@@ -1,8 +1,93 @@
-//! DC-01 transport for K4 trial builders.
+//! Report assembly for trial tracker commands and dongle pairing.
+
+use openut_dongle::decode::{Decoder, DongleEvent};
 
 use crate::{Report, TrackerAddress};
 
 use super::AssemblyError;
+
+const SLOT_COUNT: usize = 5;
+
+/// The slots without a pairing record in a decoded DC-04 reply.
+///
+/// ```compile_fail
+/// let _ = openut_command::EmptyPairingSlots([true; 5]);
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EmptyPairingSlots([bool; SLOT_COUNT]);
+
+impl EmptyPairingSlots {
+    /// Parses the known RF-status format. An invalid or unrelated reply yields `None`.
+    pub fn from_status_reply(bytes: &[u8]) -> Option<Self> {
+        const PAIRED_FLAG: u8 = 1 << 1;
+        let DongleEvent::RfStatus { slots } = Decoder::default().decode(bytes) else {
+            return None;
+        };
+        Some(Self(slots.map(|slot| slot.flags & PAIRED_FLAG == 0)))
+    }
+}
+
+/// The zero-based index of a single dongle slot.
+///
+/// ```compile_fail
+/// let _ = openut_command::PairingSlot(5);
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PairingSlot(u8);
+
+impl PairingSlot {
+    pub const fn new(index: u8) -> Option<Self> {
+        if (index as usize) < SLOT_COUNT {
+            Some(Self(index))
+        } else {
+            None
+        }
+    }
+}
+
+/// DC-04: query the dongle's five pairing slots during a user pairing action.
+pub fn query_pairing_slots() -> Report {
+    let mut bytes = [0; 64];
+    bytes[..2].copy_from_slice(&[0x1e, 1]);
+    Report::from_encoded(bytes)
+}
+
+/// DC-03a: start accepting pairing on the empty slots. Returns `None` if all are paired.
+pub fn open_pairing(slots: &EmptyPairingSlots) -> Option<Report> {
+    assemble_admission(SlotAction::Open, slots)
+}
+
+/// DC-03c: stop accepting pairing on the empty slots. Returns `None` if all are paired.
+pub fn close_pairing(slots: &EmptyPairingSlots) -> Option<Report> {
+    assemble_admission(SlotAction::Close, slots)
+}
+
+/// DC-03e: remove the pairing record for one slot selected by the user.
+pub fn unpair_slot(slot: PairingSlot) -> Report {
+    let mut selected = [false; SLOT_COUNT];
+    selected[usize::from(slot.0)] = true;
+    assemble_slot_command(SlotAction::Unpair, selected)
+}
+
+enum SlotAction {
+    Open = 0,
+    Close = 2,
+    Unpair = 6,
+}
+
+fn assemble_admission(action: SlotAction, slots: &EmptyPairingSlots) -> Option<Report> {
+    slots
+        .0
+        .contains(&true)
+        .then(|| assemble_slot_command(action, slots.0))
+}
+
+fn assemble_slot_command(action: SlotAction, selected: [bool; SLOT_COUNT]) -> Report {
+    let mut bytes = [0; 64];
+    bytes[..4].copy_from_slice(&[0x1d, 9, action as u8, 1]);
+    bytes[4..9].copy_from_slice(&selected.map(u8::from));
+    Report::from_encoded(bytes)
+}
 
 pub(super) fn assemble_text_report(
     target: TrackerAddress,

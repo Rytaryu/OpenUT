@@ -4,8 +4,9 @@
 // in its chip (calib.md 1.6), what the page says and frames for views that lack values or carry waiting or faulty
 // trackers (calib.md 1.8, 3.2), which step a failure frames (calib.md 1.9), that a reason or a hint the page does not
 // know still draws the page (calib.md 1.1, 3.1, D-76), that no line asks to turn the wrist or the direction (D-71),
-// and whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the clock starts
-// (calib.md 1.6, 2.3). Ends with "all OK", "all fit" and "all pass".
+// whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the clock starts (calib.md 1.6, 2.3),
+// which chips a pair frames and dims, also without the controller's hand (calib.md 1.6), and whether the scripted run
+// of the GIF follows walkthrough.md 4.3.2 and 4.3.5, also with a pair whose correlation is 0.79 (calib.md 4.2). Ends with "all OK", "all fit" and "all pass".
 const { chromium } = require("playwright");
 const path = require("path");
 
@@ -177,10 +178,10 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Failed(AxisMismatch)", { status: "Failed", reason: "AxisMismatch", start: "ByButton" }, "on", "なし"],
       ["Failed(SpaceChanged)", { status: "Failed", reason: "SpaceChanged", start: "ByButton" }, "on", "なし"],
       ["Failed(SpaceUnavailable)", { status: "Failed", reason: "SpaceUnavailable", start: "ByButton" }, "steps", "0"],
-      // Reasons the table does not know (D-76): the TimedOut and MoreRotation of the flow as it is now, a made-up value,
-      // a name the object itself has (constructor), and none. Each draws the line of a plain retry, the three steps and
-      // no frame.
-      ...[["TimedOut", "TimedOut"], ["MoreRotation", "MoreRotation"], ["でたらめな値", "Zq9_でたらめ"],
+      // Reasons the table does not know (D-76): the TimedOut and MoreRotation of the flow as it is now, the fit's
+      // Unsolved (the flow hands it over as AxisMismatch, walkthrough.md 4.3.5 7), a made-up value, a name the object
+      // itself has (constructor), and none. Each draws the line of a plain retry, the three steps and no frame.
+      ...[["TimedOut", "TimedOut"], ["MoreRotation", "MoreRotation"], ["Unsolved", "Unsolved"], ["でたらめな値", "Zq9_でたらめ"],
         ["constructor", "constructor"], ["理由がない", undefined]].flatMap(([k, r]) => [
         [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.otherReason)],
         [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "steps", "3"],
@@ -199,6 +200,30 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Collecting: 0%（持ち上げただけ）", { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0 }, "pct", "0%"],
       ["Collecting: pair が右と2つめのトラッカー", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500,
         pair: { c: "R", t: 2 }, devices: dv("ok", "ok", "ok", "ok", "ok") }, "framed", "右コントローラー、2つめのトラッカー"],
+      ["Collecting: pair が右と2つめのトラッカー", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500,
+        pair: { c: "R", t: 2 }, devices: dv("ok", "ok", "ok", "ok", "ok") }, "dim", "左コントローラー、1つめのトラッカー、3つめのトラッカー"],
+      // The pair's hand is not known (walkthrough.md 4.3.5 5): the tracker alone is framed, no controller is dimmed.
+      ["Collecting: pair が2つめのトラッカーだけ（手が分からない）", { status: "Collecting", progress: 35, left: 15, counting: true,
+        countedMs: 3500, pair: { t: 2 }, devices: dv("ok", "ok", "ok", "ok", "ok") }, "framed", "2つめのトラッカー"],
+      ["Collecting: pair が2つめのトラッカーだけ（手が分からない）", { status: "Collecting", progress: 35, left: 15, counting: true,
+        countedMs: 3500, pair: { t: 2 }, devices: dv("ok", "ok", "ok", "ok", "ok") }, "dim", "1つめのトラッカー、3つめのトラッカー"],
+      // A pair whose tracker the row does not hold, and a pair with no tracker: no frame, nothing dimmed.
+      ["Collecting: pair のトラッカーが列にない", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500,
+        pair: { c: "R", t: 9 }, devices: dv("ok", "ok", "ok", "ok") }, "framed", "なし"],
+      ["Collecting: pair のトラッカーが列にない", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500,
+        pair: { c: "R", t: 9 }, devices: dv("ok", "ok", "ok", "ok") }, "dim", "なし"],
+      ["Collecting: pair にトラッカーがない", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500,
+        pair: { c: "R" }, devices: dv("ok", "ok", "ok", "ok") }, "dim", "なし"],
+      // 99% is the fit stage (walkthrough.md 4.3.5 2, 7). When the first fit does not hold, nothing counts: the dot is
+      // a ring, and 1.5 s on the hint is Small.
+      ["Collecting: 99%（計算の段階。1 回目の計算が成り立たない）", { status: "Collecting", progress: 99, left: 6, counting: false,
+        countedMs: 8000, hint: "Small", pair: { c: "R", t: 2 }, devices: dv("ok", "ok", "ok", "ok") }, "pct", "99%"],
+      ["Collecting: 99%（計算の段階。1 回目の計算が成り立たない）", { status: "Collecting", progress: 99, left: 6, counting: false,
+        countedMs: 8000, hint: "Small", pair: { c: "R", t: 2 }, devices: dv("ok", "ok", "ok", "ok") }, "dot", "輪"],
+      ["Collecting: 99%（計算の段階。1 回目の計算が成り立たない）", { status: "Collecting", progress: 99, left: 6, counting: false,
+        countedMs: 8000, hint: "Small", pair: { c: "R", t: 2 }, devices: dv("ok", "ok", "ok", "ok") }, "a", flat(C.collecting.Small)],
+      ["Collecting: 数に入っている", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500 }, "dot", "塗り"],
+      ["Collecting: progress がない", { status: "Collecting", left: 14 }, "dot", "見本"],
       ["Completed: 全部が正常", { status: "Completed", devices: dv("ok", "ok", "ok", "ok") }, "framed", "なし"],
     ];
     const chipName = (el, i, all) => {
@@ -212,10 +237,16 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
         box.innerHTML = dash(v);
         got = what === "h" ? flat(c.h) : what === "a" ? flat(c.a) : what === "btn" ? (c.btn && c.btn[1] ? "fill" : "outline")
           : what === "chips" ? String(box.querySelectorAll(".chip").length)
-          : what === "framed" ? (() => {
-            const all = [...box.querySelectorAll(".chip")];
-            const on = all.map((el, i) => (el.classList.contains("pair") ? chipName(el, i, all) : null)).filter(Boolean);
+          : what === "framed" || what === "dim" ? (() => {
+            const all = [...box.querySelectorAll(".chip")], cls = what === "framed" ? "pair" : "dim";
+            const on = all.map((el, i) => (el.classList.contains(cls) ? chipName(el, i, all) : null)).filter(Boolean);
             return on.length ? on.join("、") : "なし";
+          })()
+          : what === "dot" ? (() => {
+            // The dot of the eight (calib.md 1.3): filled wait (counting), a ring (not counting), ink_2 (the guide).
+            const dot = box.querySelector("svg.e8 circle");
+            if (!dot) return "なし";
+            return dot.hasAttribute("stroke") ? "輪" : dot.getAttribute("fill") === "var(--wait)" ? "塗り" : "見本";
           })()
           : what === "on" ? (() => {
             const i = [...box.querySelectorAll(".step")].findIndex((el) => el.classList.contains("on"));
@@ -228,6 +259,41 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       } catch (e) { got = "例外: " + e.message; }
       return [k, what, want, got];
     });
+    // The scripted run of the GIF (calib.md 4.2) by the rules of walkthrough.md 4.3.5: the view at some times, against
+    // what the rules give. The pair (walkthrough.md 4.3.2) is not there at 4.75 s (the controller has moved for 0.75 s
+    // since the press) and comes at 5.0 s (1 s of moving samples, and the run's correlation is 0.8 or more), from the
+    // lift, before the first counted sample; the dot stops at the last counted sample and is a ring 0.5 s later; the
+    // hint comes 1.5 s after it; the progress stops at 98 and the next view is Saving (the first fit holds). Then the
+    // same hands whose highest correlation is 0.79: 1 s of moving samples is there, but no pair is found, so nothing
+    // counts, the hint is Apart from 1.5 s after the press, and the deadline gives Uncorrelated. Over the whole run, at
+    // 10 frames a second: the most % a Collecting view shows, and whether countedMs ever goes down.
+    const yes = (b) => (b ? "はい" : "いいえ");
+    const runRows = [
+      [null, 4.5, "Collecting", 0, false, 0, "", ""], [null, 4.75, "Collecting", 0, false, 0, "", ""],
+      [null, 5.0, "Collecting", 0, false, 0, "", "R・2"],
+      [null, 5.4, "Collecting", 0, false, 0, "", "R・2"], [null, 5.6, "Collecting", 1, true, 100, "", "R・2"],
+      [null, 9.0, "Collecting", 43, true, 3500, "", "R・2"], [null, 9.4, "Collecting", 43, true, 3500, "", "R・2"],
+      [null, 9.5, "Collecting", 43, false, 3500, "", "R・2"], [null, 10.4, "Collecting", 43, false, 3500, "", "R・2"],
+      [null, 10.5, "Collecting", 43, false, 3500, "Small", "R・2"], [null, 13.6, "Collecting", 45, true, 3600, "", "R・2"],
+      [null, 17.9, "Collecting", 98, true, 7900, "", "R・2"], [null, 18.0, "Saving", null, null, null, "", "R・2"],
+      [0.79, 5.0, "Collecting", 0, false, 0, "", ""], [0.79, 5.5, "Collecting", 0, false, 0, "Apart", ""],
+      [0.79, 9.0, "Collecting", 0, false, 0, "Apart", ""], [0.79, 24.0, "Failed(Uncorrelated)", null, null, null, "", ""],
+    ].map(([r, t, ...want]) => {
+      const v = r === null ? K.viewAt(t) : K.viewAt(t, { r });
+      const st = v.status === "Failed" ? `Failed(${v.reason})` : v.status;
+      const got = [st, v.progress ?? null, v.counting ?? null, v.countedMs ?? null, v.hint || "", v.pair ? `${v.pair.c}・${v.pair.t}` : ""];
+      const show = (x) => [x[0], x[1] == null ? "—" : `${x[1]}%`, x[2] == null ? "—" : yes(x[2]), x[3] == null ? "—" : x[3], x[4] || "なし", x[5] || "なし"];
+      return [r === null ? t.toFixed(2).replace(/0$/, "") : `${t.toFixed(1)}（相関 ${r}）`, show(want).join("、"), show(got).join("、")];
+    });
+    let peak = 0, prevMs = 0, drops = false;
+    for (let i = 0; i <= 250; i++) {
+      const v = K.viewAt(i / 10);
+      if (v.status !== "Collecting") continue;
+      peak = Math.max(peak, v.progress);
+      if (v.countedMs < prevMs) drops = true;
+      prevMs = v.countedMs;
+    }
+    const runSweep = { peak, drops };
     // No line, step or reason asks to turn the wrist or to change the direction (D-71).
     const all = [];
     const walk = (o) => (typeof o === "string" ? all.push(o.replace(/\|/g, "")) : typeof o === "function" ? all.push(o(true), o(false))
@@ -235,7 +301,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     walk(C);
     // "外向きにして" (how to hold a waiting tracker after the save, m1.md R3) is a way to hold it, not a turn.
     const turn = all.filter((w) => /手首|回して|回す|別の向き|いろいろな向き|向きを変え/.test(w));
-    return { words, fit, rock, judged, beats, turn };
+    return { words, fit, rock, judged, beats, turn, runRows, runSweep };
   });
   await browser.close();
   console.log("\n| 確かめたこと | 要る幅 | ある幅 | 結果 |");
@@ -259,7 +325,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       `${half.map(deg).join("、")} | ${beatOK(row) ? "OK" : "NG"} |`);
   }
   const what = { h: "見出し", a: "すること", btn: "ボタン", chips: "機器の列のカードの数", step: "手順の 2 つめ", framed: "枠のカード",
-    on: "枠の段", pct: "%", bar: "棒", steps: "手順の段の数" };
+    dim: "灰色のカード", dot: "八の字の点", on: "枠の段", pct: "%", bar: "棒", steps: "手順の段の数" };
   console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
   console.log("|---|---|---|---|---|");
   for (const [k, w, want, got] of out.judged) console.log(`| ${k} | ${what[w]} | ${want} | ${got} | ${want === got ? "OK" : "NG"} |`);
@@ -267,8 +333,16 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     .concat(out.rock.filter((row) => !rockOK(row)).map(([k, s, a]) => `揺れる絵 ${k} ${s} ${a}`))
     .concat(out.words.filter((d) => d.bottom > 190 - 24).map((d) => d.k));
   console.error(bad.length ? "NG: " + bad.join(", ") : "all fit");
+  console.log("\n| 動画の時刻（秒） | 期待（状態、%、数に入っている、counted_ms、知らせ、組） | 結果 | 判定 |");
+  console.log("|---|---|---|---|");
+  for (const [t, want, got] of out.runRows) console.log(`| ${t} | ${want} | ${got} | ${want === got ? "OK" : "NG"} |`);
+  const sweepOK = out.runSweep.peak === 98 && !out.runSweep.drops;
+  console.log(`\n動画の全コマ（1 秒に 10 コマ）: 集めているあいだの % の最大 ${out.runSweep.peak}（98 まで）、` +
+    `counted_ms が減ったコマ ${out.runSweep.drops ? "あり" : "なし"}。${sweepOK ? "OK" : "NG"}`);
   console.log(`\n回すことを求める文言: ${out.turn.length ? out.turn.join("、") : "なし"}`);
   const failed = out.judged.filter(([, , want, got]) => want !== got).map(([k, w]) => `${k}（${what[w]}）`)
+    .concat(out.runRows.filter(([, want, got]) => want !== got).map(([t]) => `動画の ${t} 秒`))
+    .concat(sweepOK ? [] : ["動画の全コマ"])
     .concat(out.turn.map((w) => `回すことを求める文言「${w}」`))
     .concat(out.beats.filter((row) => !beatOK(row)).map(([ms, from]) => `揺れのコマ ${ms} ms、${from} 秒から`));
   console.error(failed.length ? "NG: " + failed.join(", ") : "all pass");

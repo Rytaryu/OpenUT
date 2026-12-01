@@ -5,6 +5,8 @@ mod probe;
 #[cfg(any(windows, test))]
 mod probe_state;
 #[cfg(any(windows, test))]
+mod style;
+#[cfg(any(windows, test))]
 mod view;
 
 #[cfg(windows)]

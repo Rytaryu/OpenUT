@@ -3,9 +3,10 @@ use eframe::egui::{
     self, Align2, Color32, FontId, Margin, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke,
     StrokeKind, Vec2, pos2, vec2,
 };
-use openut_core::{display::Overall, state::Connection};
+use openut_core::state::Connection;
 
-use crate::ui::view::{ActionText, DeviceTone, DeviceView, WindowView};
+use crate::ui::style;
+use crate::ui::view::{ActionText, DeviceTone, DeviceView, WindowView, overall_name};
 
 use super::fonts;
 
@@ -16,15 +17,13 @@ const BG: Color32 = Color32::from_rgb(0x14, 0x18, 0x21);
 const PANEL: Color32 = Color32::from_rgb(0x1c, 0x21, 0x2b);
 const PANEL_2: Color32 = Color32::from_rgb(0x26, 0x2c, 0x38);
 const LINE: Color32 = Color32::from_rgb(0x2f, 0x36, 0x44);
-const INK: Color32 = Color32::from_rgb(0xec, 0xef, 0xf4);
-const INK_2: Color32 = Color32::from_rgb(0xa2, 0xab, 0xba);
-const MUTED: Color32 = Color32::from_rgb(0x8b, 0x94, 0xa4);
-const IDLE: Color32 = Color32::from_rgb(0x6b, 0x75, 0x88);
+const INK: Color32 = color(style::INK);
+const INK_2: Color32 = color(style::INK_2);
+const MUTED: Color32 = color(style::MUTED);
+const IDLE: Color32 = color(style::IDLE);
 const DARK_BODY: Color32 = Color32::from_rgb(0x25, 0x2b, 0x36);
 const ON_STATE: Color32 = Color32::from_rgb(0x10, 0x13, 0x1a);
-const OK: Color32 = Color32::from_rgb(0x45, 0xc4, 0x86);
-const WAIT: Color32 = Color32::from_rgb(0x4b, 0xa3, 0xff);
-const FAULT: Color32 = Color32::from_rgb(0xff, 0x72, 0x66);
+const FAULT: Color32 = color(style::FAULT);
 
 pub(super) enum Action {
     Folder,
@@ -69,7 +68,7 @@ pub(super) fn draw(
                 ui.add_space(4.0);
                 for notice in &view.notices {
                     ui.add_space(8.0);
-                    notice_row(ui, notice);
+                    notice_row(ui, notice, view.greyed);
                 }
             }
             ui.add_space(12.0);
@@ -133,16 +132,8 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
         p.vline(x, rect.y_range().shrink(14.0), Stroke::new(1.0, LINE));
     }
     let center = rect.center().y;
-    let (overall, tone) = match view.overall {
-        Overall::Ok => ("正常", DeviceTone::Ok),
-        Overall::Waiting => ("待機中", DeviceTone::Waiting),
-        Overall::Fault => ("異常", DeviceTone::Fault),
-    };
-    let overall_color = if view.greyed {
-        MUTED
-    } else {
-        tone_color(&tone)
-    };
+    let (tone, overall_color) = style::overall(view.overall);
+    let overall_color = color(overall_color);
     mark(
         p,
         pos2(rect.left() + 31.0, center),
@@ -153,7 +144,7 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
     label(
         p,
         pos2(rect.left() + 52.0, center),
-        overall,
+        overall_name(view.overall),
         22.0,
         true,
         overall_color,
@@ -217,15 +208,17 @@ fn status_panel(ui: &mut egui::Ui, view: &WindowView<'_>) -> bool {
     }
 }
 
-fn notice_row(ui: &mut egui::Ui, notice: &ActionText) {
+fn notice_row(ui: &mut egui::Ui, notice: &ActionText, greyed: bool) {
     let width = ui.available_width();
     let text_width = (width - 60.0).max(1.0);
     let p = ui.painter();
-    let headline = wrap(p, &notice.headline, text_width, 14.0, true, INK);
+    let (tone, indicator, text) = style::notice(notice.tone, greyed);
+    let text_color = color(text);
+    let headline = wrap(p, &notice.headline, text_width, 14.0, true, text_color);
     let action = notice
         .action
         .as_ref()
-        .map(|action| wrap(p, action, text_width, 14.0, false, INK));
+        .map(|action| wrap(p, action, text_width, 14.0, false, text_color));
     let inline = action
         .as_ref()
         .is_some_and(|action| headline.size().x + action.size().x + 16.0 <= text_width);
@@ -240,23 +233,24 @@ fn notice_row(ui: &mut egui::Ui, notice: &ActionText) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 20.0 + height), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 8, PANEL);
-    let (kind, color) = if notice.tone == Some(Overall::Ok) {
-        (DeviceTone::Ok, OK)
-    } else {
-        (DeviceTone::Fault, FAULT)
-    };
-    mark(p, rect.min + vec2(24.0, 20.0), 16.0, &kind, color);
+    mark(
+        p,
+        rect.min + vec2(24.0, 20.0),
+        16.0,
+        &tone,
+        color(indicator),
+    );
     let left = rect.left() + 44.0;
     let top = rect.top() + 10.0;
     let headline_size = headline.size();
-    p.galley(pos2(left, top), headline, INK);
+    p.galley(pos2(left, top), headline, text_color);
     if let Some(action) = action {
         let position = if inline {
             pos2(left + headline_size.x + 16.0, top)
         } else {
             pos2(left, top + 20.0_f32.max(headline_size.y))
         };
-        p.galley(position, action, INK);
+        p.galley(position, action, text_color);
     }
 }
 
@@ -527,12 +521,11 @@ fn wrap(
 }
 
 fn tone_color(tone: &DeviceTone) -> Color32 {
-    match tone {
-        DeviceTone::Ok => OK,
-        DeviceTone::Waiting => WAIT,
-        DeviceTone::Fault => FAULT,
-        DeviceTone::Disconnected => IDLE,
-    }
+    color(style::indicator(*tone))
+}
+
+const fn color([red, green, blue]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(red, green, blue)
 }
 
 fn focus_ring(p: &Painter, rect: Rect, focused: bool) {
