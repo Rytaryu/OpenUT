@@ -1,0 +1,15 @@
+{
+  // Deployed by Cloudflare Workers Builds from this directory (root directory:
+  // tools/handoff-events). No secret and no variable is needed.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "openut-handoff-events",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "HUB", "class_name": "HandoffHub" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HandoffHub"] }],
+  "observability": { "enabled": true }
+}
