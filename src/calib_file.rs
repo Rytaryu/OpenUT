@@ -30,6 +30,12 @@ struct SavedCalibration {
     fingerprint: SavedFingerprint,
 }
 
+#[derive(Serialize)]
+struct InvalidatedCalibration {
+    version: u32,
+    needs_recalibration: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 struct SavedFingerprint {
     universe_hash: String,
@@ -53,14 +59,20 @@ fn deserialize_play_area<'de, D: serde::Deserializer<'de>>(
 
 /// Returns no calibration for missing files or records this version cannot apply.
 pub fn read(path: &Path) -> io::Result<Option<CalibrationRecord>> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(bytes) = read_bytes(path)? else {
+        return Ok(None);
     };
     Ok(serde_json::from_slice::<SavedCalibration>(&bytes)
         .ok()
         .and_then(SavedCalibration::into_record))
+}
+
+fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Replaces the previous record only after the new file has been written and synced.
@@ -71,13 +83,59 @@ pub fn write(path: &Path, record: &CalibrationRecord) -> io::Result<()> {
             "invalid calibration record",
         ));
     }
-    let saved = SavedCalibration::from(record);
-    let json = serde_json::to_vec_pretty(&saved).map_err(io::Error::other)?;
+    replace_json(path, &SavedCalibration::from(record))
+}
+
+/// Records that the old transform no longer applies after tracker map setup.
+pub fn invalidate(path: &Path) -> io::Result<()> {
+    replace_json(
+        path,
+        &InvalidatedCalibration {
+            version: VERSION,
+            needs_recalibration: true,
+        },
+    )
+}
+
+/// A persisted map-setup marker and the original file contents. Dropping this
+/// value keeps the marker.
+#[cfg(any(all(windows, feature = "unverified-commands"), test))]
+pub(crate) struct SetupInvalidation {
+    path: PathBuf,
+    previous: Option<Vec<u8>>,
+}
+
+#[cfg(any(all(windows, feature = "unverified-commands"), test))]
+impl SetupInvalidation {
+    pub(crate) fn prepare(path: &Path) -> io::Result<Self> {
+        let previous = read_bytes(path)?;
+        invalidate(path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            previous,
+        })
+    }
+
+    pub(crate) fn restore(self) -> io::Result<()> {
+        if let Some(bytes) = self.previous {
+            return replace_bytes(&self.path, &bytes);
+        }
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
+fn replace_json(path: &Path, saved: &impl Serialize) -> io::Result<()> {
+    let mut json = serde_json::to_vec_pretty(saved).map_err(io::Error::other)?;
+    json.push(b'\n');
+    replace_bytes(path, &json)
+}
+
+fn replace_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (temporary, mut file) = create_temporary_file(path)?;
-    let written = file
-        .write_all(&json)
-        .and_then(|()| file.write_all(b"\n"))
-        .and_then(|()| file.sync_all());
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     // Closing before replacement also releases the temporary file on Windows.
     drop(file);
     let replaced = written.and_then(|()| fs::rename(&temporary, path));
@@ -328,6 +386,43 @@ mod tests {
         assert_eq!(replacement.calibration.yaw_rad, PI);
         assert_eq!(replacement.calibration.scale, 1.0);
         assert_eq!(replacement.fingerprint.play_area_m, None);
+    }
+
+    #[test]
+    fn setup_invalidation_persists_without_retaining_the_transform() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("OpenUT/calibration.json");
+        let record = example_record();
+        write(&path, &record).unwrap();
+        assert!(read(&path).unwrap().is_some());
+
+        invalidate(&path).unwrap();
+        assert!(read(&path).unwrap().is_none());
+        let marker = fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&marker).unwrap(),
+            json!({"version": 1, "needs_recalibration": true})
+        );
+        invalidate(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), marker);
+
+        write(&path, &record).unwrap();
+        assert!(read(&path).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_prepared_setup_keeps_the_marker_if_the_backup_is_discarded() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("calibration.json");
+        write(&path, &example_record()).unwrap();
+        let prepared = SetupInvalidation::prepare(&path).unwrap();
+        assert_eq!(read(&path).unwrap(), None);
+        prepared.restore().unwrap();
+        assert!(read(&path).unwrap().is_some());
+
+        // A start that might have reached the tracker discards the backup.
+        drop(SetupInvalidation::prepare(&path).unwrap());
+        assert_eq!(read(&path).unwrap(), None);
     }
 
     #[test]

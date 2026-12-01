@@ -6,6 +6,7 @@ Windows のタスク スケジューラが 30 分ごとに GitHub を確認し�
 |---|---|
 | `login.ps1` | 専用の GitHub App にデバイス フローでサインインします。 |
 | `docs-runner.ps1` | GitHub を確認し、対象があるときに `agy` を 1 回起動します。 |
+| `DocsChildProcess.cs` | Windows のジョブで Git と `agy` を起動し、子孫プロセスまで終了を待ちます。 |
 | `prompt.txt` | `agy` にドキュメント担当の手順書を案内します。 |
 | `common.ps1` | 両スクリプトで認証と保存先の処理を共有します。 |
 
@@ -19,8 +20,8 @@ Windows のタスク スケジューラが 30 分ごとに GitHub を確認し�
 
 ## 2. スクリプトと設定ファイルを置く（約 10 分）
 
-1. このフォルダーが `main` に入ったら、`login.ps1`、`docs-runner.ps1`、`prompt.txt`、`common.ps1` を `C:\OpenUT-docs\runner` にコピーします。更新するときも、確認した版をこの場所にコピーします。
-2. Windows PowerShell 5.1 で `git --version` と `gh --version` を確認します。GitHub CLI がなければ `winget install --id GitHub.cli` で入れ、PowerShell を開き直します。
+1. このフォルダーが `main` に入ったら、`login.ps1`、`docs-runner.ps1`、`DocsChildProcess.cs`、`prompt.txt`、`common.ps1` を `C:\OpenUT-docs\runner` にコピーします。更新するときも、確認した版をこの場所にコピーします。
+2. Windows 10 以降の Windows PowerShell 5.1 で `git --version` と `gh --version` を確認します。GitHub CLI がなければ `winget install --id GitHub.cli` で入れ、PowerShell を開き直します。
 3. Antigravity CLI 1.5.8 以降を入れ、`agy` を開いて Google のアカウントでサインインします。`agy models` の一覧から Gemini 4 Hydrogen の識別子を控えます。
 4. 例の数字を `App ID` に、文字列をモデルの識別子に替え、設定ファイルを作ります。`agy` が PATH にない場合は、`agyPath` に `agy.exe` の絶対パスを指定します。
 
@@ -54,7 +55,7 @@ Windows のタスク スケジューラが 30 分ごとに GitHub を確認し�
          "command(regex:^git push( -u)? origin (HEAD:refs/heads/)?docs/[A-Za-z0-9][A-Za-z0-9/_-]*$)",
          "command(regex:^gh api --method GET repos/Rytaryu/OpenUT/(issues|pulls)(/[0-9]+(/(comments|labels|reviews|files|commits))?)?( --paginate)?$)",
          "command(regex:^gh api --method POST repos/Rytaryu/OpenUT/(issues|pulls|issues/[0-9]+/(comments|labels)) --input openut-docs-payload[.]json$)",
-         "command(regex:^gh api --method PATCH repos/Rytaryu/OpenUT/(issues/comments/[0-9]+|pulls/[0-9]+) --input openut-docs-payload[.]json$)",
+         "command(regex:^gh api --method PATCH repos/Rytaryu/OpenUT/issues/comments/[0-9]+ --input openut-docs-payload[.]json$)",
          "command(regex:^gh api --method DELETE repos/Rytaryu/OpenUT/issues/[0-9]+/labels/role:docs$)"
        ],
        "deny": ["mcp(*)"]
@@ -62,7 +63,7 @@ Windows のタスク スケジューラが 30 分ごとに GitHub を確認し�
    }
    ```
 
-   `openut-docs-message.txt` と `openut-docs-payload.json` は作業用の複製に置く一時ファイルです。コミットに入れるのは担当範囲の `README.md` と `docs/guide/` です。許可を追加するときも、レポジトリと操作を絞ります。
+   `openut-docs-message.txt` と `openut-docs-payload.json` は作業用の複製に置く一時ファイルです。`PATCH` は、着手を取り下げるときに自分の着手コメントへ「手を引きました」を追記するために使います。コミットに入れるのは担当範囲の `README.md` と `docs/guide/` です。許可を追加するときも、レポジトリと操作を絞ります。
 
    [Antigravity CLI の許可ルール](https://antigravity.google/docs/permissions/) · [ヘッドレス実行の仕様](https://antigravity.google/docs/cli/headless/)
 

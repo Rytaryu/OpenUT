@@ -5,7 +5,7 @@ use std::io::{self, BufRead, Write};
 
 use openut_core::time::{LogTime, UtcOffset};
 
-use crate::anonymize::{SHAREABLE_POSE_MASK, shareable_pose};
+use crate::anonymize::{SHAREABLE_POSE_MASK, checked_known_pose, shareable_pose};
 use crate::decode::{
     DeviceInfoField, DongleEvent, POSE_SIZE, TrackerMessage, WifiFieldShape, pose_payload,
     wifi_field_shapes,
@@ -14,6 +14,10 @@ use crate::record::{ReadError, TrackerLabel};
 use crate::replay::{Replay, ReplayStats, ReplayStep};
 use crate::tracker::{Link, TrackerTable, Transition};
 use crate::view::{elapsed_text, map_text, tracking_text};
+
+const RAW_POSE_WARNING: &str = "この出力には、意味を確かめていないバイトの値が入っています。PC の中だけで使い、ほかの人に渡したり、レポジトリや Issue に貼ったりしないでください。";
+// The fourth angular-velocity component is absent from the shareable pose.
+const RAW_ANGULAR_VELOCITY: std::ops::Range<usize> = 34..36;
 
 /// Parse a signed UTC offset such as +9, -05 or +09:30.
 pub fn parse_utc_offset(text: &str) -> Option<UtcOffset> {
@@ -45,7 +49,30 @@ pub fn write_summary(
     output: impl Write,
     offset: Option<UtcOffset>,
 ) -> Result<(), ReadError> {
+    summarize(input, output, offset, false)
+}
+
+/// Replay a local recording and include changes in unshared pose bytes.
+pub fn write_summary_with_raw_pose_bytes(
+    input: impl BufRead,
+    output: impl Write,
+    offset: Option<UtcOffset>,
+) -> Result<(), ReadError> {
+    summarize(input, output, offset, true)
+}
+
+fn summarize(
+    input: impl BufRead,
+    mut output: impl Write,
+    offset: Option<UtcOffset>,
+    raw_pose_bytes: bool,
+) -> Result<(), ReadError> {
     let mut replay = Replay::new(input)?;
+    let mut local_poses = (raw_pose_bytes && !replay.header().anonymized)
+        .then(BTreeMap::<(char, usize), Vec<u8>>::new);
+    if raw_pose_bytes {
+        writeln!(output, "{RAW_POSE_WARNING}").map_err(ReadError::Io)?;
+    }
     let mut summary = Summary {
         last: Stamp {
             mono_us: 0,
@@ -57,11 +84,21 @@ pub fn write_summary(
     let inspect_wifi_fields = !replay.header().anonymized;
     loop {
         let mut pose = None;
+        let mut local_pose = None;
         let Some(step) = replay
             .read_step_observing(|bytes, event| match event {
-                DongleEvent::Pose { .. } => {
-                    pose =
-                        pose_payload(bytes).and_then(|payload| shareable_pose(payload, event).ok());
+                DongleEvent::Pose { tracker, .. } => {
+                    if let Some(payload) = pose_payload(bytes) {
+                        pose = shareable_pose(payload, event).ok();
+                        if local_poses.is_some() && checked_known_pose(payload, event).is_ok() {
+                            let private_bytes: Vec<_> = payload[RAW_ANGULAR_VELOCITY]
+                                .iter()
+                                .chain(&payload[POSE_SIZE..])
+                                .copied()
+                                .collect();
+                            local_pose = Some((*tracker, payload.len(), private_bytes));
+                        }
+                    }
                 }
                 DongleEvent::Text {
                     tracker,
@@ -78,11 +115,55 @@ pub fn write_summary(
             break;
         };
         summary.observe(&step, pose);
+        if let Some(prev) = &mut local_poses
+            && let Some((tracker, size, current)) = local_pose
+        {
+            // A shorter report must not replace the last report of this size.
+            let previous = prev.entry((tracker.0, size)).or_default();
+            write_raw_pose_changes(
+                &mut output,
+                tracker,
+                summary.last,
+                offset,
+                previous,
+                &current,
+            )
+            .map_err(ReadError::Io)?;
+            *previous = current;
+        }
     }
 
     summary
         .write(output, offset, replay.table(), replay.stats())
         .map_err(ReadError::Io)
+}
+
+fn write_raw_pose_changes(
+    out: &mut impl Write,
+    tracker: TrackerLabel,
+    at: Stamp,
+    offset: Option<UtcOffset>,
+    previous: &[u8],
+    current: &[u8],
+) -> io::Result<()> {
+    // The first report of this size has no previous values.
+    let mut changes = RAW_ANGULAR_VELOCITY
+        .chain(POSE_SIZE..)
+        .zip(previous.iter().zip(current))
+        .filter_map(|(index, (old, new))| (old != new).then_some((index, new)))
+        .peekable();
+    if changes.peek().is_none() {
+        return Ok(());
+    }
+    write!(
+        out,
+        "{} us  トラッカー {}  姿勢バイト差分",
+        at.mono_us, tracker.0
+    )?;
+    for (index, value) in changes {
+        write!(out, " +{index:02}={value:02X}")?;
+    }
+    writeln!(out, "\t{}", at.text(offset))
 }
 
 #[derive(Clone, Copy)]

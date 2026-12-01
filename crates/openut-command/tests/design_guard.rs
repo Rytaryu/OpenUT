@@ -255,18 +255,55 @@ fn cargo_only_enables_trial_commands_through_the_explicit_app_feature() {
             .matches(r#""unverified-commands":["openut-command/unverified-commands"]"#)
             .count(),
         1,
-        "the app forwards only its explicitly selected feature"
+        "only the pairing runtime forwards the explicit feature to the command crate"
+    );
+    assert_eq!(
+        metadata
+            .matches(r#""unverified-commands":["openut-command/unverified-commands","openut-runtime/unverified-commands"]"#)
+            .count(),
+        1,
+        "the app forwards its explicitly selected feature to both trial crates"
     );
     assert_eq!(
         metadata.matches(r#""unverified-commands""#).count(),
-        2,
+        3,
         "no default, dependency, or other local feature enables trial commands"
     );
     assert_eq!(
         metadata.matches(r#"/unverified-commands""#).count(),
-        1,
+        3,
         "no other feature forwards trial commands to a dependency"
     );
+}
+
+#[test]
+fn pairing_builders_are_called_only_in_the_pairing_runtime() {
+    let workspace = Path::new(CRATE_ROOT).join("../..");
+    let runtime = workspace.join("crates/openut-runtime/src");
+    let pairing = runtime.join("pairing.rs");
+    let builders = [
+        "query_pairing_slots(",
+        "open_pairing(",
+        "close_pairing(",
+        "unpair_slot(",
+    ];
+    let mut files = Vec::new();
+    rust_files(&workspace.join("src"), &mut files);
+    rust_files(&runtime, &mut files);
+    for path in files {
+        let source: String = fs::read_to_string(&path)
+            .expect("read Rust source")
+            .split_whitespace()
+            .collect();
+        for builder in builders {
+            assert_eq!(
+                source.matches(builder).count(),
+                usize::from(path == pairing),
+                "unexpected call sites for {builder} in {}",
+                path.display()
+            );
+        }
+    }
 }
 
 #[test]

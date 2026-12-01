@@ -1,6 +1,8 @@
 //! Console state and guidance derived from the same model as the Hub watcher.
 
-use openut_core::display::{self, DeviceRow, HubLive, UserState, WatchHealth};
+use openut_core::display::{
+    self, CalibrationView, DeviceRow, DisplayModel, HubLive, MapView, UserState, WatchHealth,
+};
 use openut_core::engine::{Engine, EngineConfig, Output as EngineOutput};
 use openut_core::event::Timed;
 use openut_core::notice::Notice;
@@ -9,6 +11,7 @@ use openut_core::state::{Connection, Snapshot};
 use openut_core::time::{LogTime, UtcOffset};
 use openut_core::tracker::{Serial, TrackerLabel};
 use openut_runtime::Output;
+use openut_runtime::setup::Setup;
 
 use crate::notify::notice_line;
 
@@ -21,12 +24,16 @@ const WAITING: &str = "待機中です。トラッカーの電源を入れ直し
 
 pub(super) struct TrackingDisplay {
     engine: Engine,
+    map: MapView,
+    calibration: CalibrationView,
 }
 
 impl TrackingDisplay {
     pub(super) fn new() -> Self {
         Self {
             engine: Engine::new(EngineConfig::default()),
+            map: MapView::Unknown,
+            calibration: CalibrationView::Unknown,
         }
     }
 
@@ -56,15 +63,44 @@ impl TrackingDisplay {
             .collect()
     }
 
-    pub(super) fn lines(&self) -> Vec<String> {
-        let snapshot = self.engine.snapshot();
-        let model = display::view(
-            &snapshot,
+    /// Project the current runtime inputs. Setup owns the transient overrides.
+    pub(super) fn update_map_and_calibration(
+        &mut self,
+        host_map: MapView,
+        calibration_usable: bool,
+        setup: Option<&Setup>,
+    ) {
+        let calibration = match (host_map, calibration_usable) {
+            (MapView::Needed, _) => CalibrationView::NeedsMap,
+            (_, true) => CalibrationView::Done,
+            (_, false) => CalibrationView::Needed,
+        };
+        (self.map, self.calibration) = setup.map_or((host_map, calibration), |setup| {
+            setup.display(host_map, calibration)
+        });
+    }
+
+    fn display_model(&self, snapshot: &Snapshot) -> DisplayModel {
+        let mut model = display::view(
+            snapshot,
             &self.engine.live_notices(),
             WatchHealth::Ok,
             HubLive::Running,
             false,
         );
+        model.map = self.map;
+        model.calibration = self.calibration;
+        model
+    }
+
+    #[cfg(any(test, all(windows, feature = "unverified-commands")))]
+    pub(super) fn model(&self) -> DisplayModel {
+        self.display_model(&self.engine.snapshot())
+    }
+
+    pub(super) fn lines(&self) -> Vec<String> {
+        let snapshot = self.engine.snapshot();
+        let model = self.display_model(&snapshot);
         let mut lines = Vec::new();
         if model
             .devices
@@ -74,6 +110,8 @@ impl TrackingDisplay {
             lines.push(WAITING.to_owned());
         }
         lines.extend(model.devices.iter().map(|row| device_line(row, &snapshot)));
+        lines.extend(map_line(model.map).map(str::to_owned));
+        lines.extend(calibration_line(model.calibration).map(str::to_owned));
         lines
     }
 
@@ -95,6 +133,31 @@ impl TrackingDisplay {
         }
         notice_line(&notice, R5Config::default().wait_s)
     }
+
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    pub(super) fn set_sync_suppressed(&mut self, at_ms: u64, on: bool) {
+        let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
+        self.engine.set_sync_suppressed(at, on);
+    }
+}
+
+fn map_line(map: MapView) -> Option<&'static str> {
+    Some(match map {
+        MapView::Ready => "トラッカーマップ　準備完了",
+        MapView::Needed => "セットアップが必要です。",
+        MapView::Creating => "セットアップ中です。",
+        MapView::Unconfirmed => "トラッカーマップを確認しています。",
+        MapView::Unknown => return None,
+    })
+}
+
+fn calibration_line(calibration: CalibrationView) -> Option<&'static str> {
+    Some(match calibration {
+        CalibrationView::Done => "キャリブレーション　校正完了",
+        CalibrationView::Needed => "キャリブレーションが必要です。",
+        CalibrationView::NeedsMap => "キャリブレーションにはトラッカーマップが必要です。",
+        CalibrationView::Unknown => return None,
+    })
 }
 
 fn device_line(tracker: &DeviceRow, snapshot: &Snapshot) -> String {
@@ -145,6 +208,9 @@ mod tests {
     use super::*;
     use openut_core::event::{Event, PoseStatus};
     use openut_core::tracker::{HubNumber, TrackerKey};
+    use openut_dongle::record::TrackerLabel as DongleLabel;
+    use openut_runtime::setup::{SetupConfig, SetupConnection, SetupGate, SetupInput, SetupOutput};
+    use openut_runtime::{ConnId, DropReason, SendOutcome, Slot, Target};
 
     const HOST: TrackerKey = TrackerKey(2);
     const CLIENT: TrackerKey = TrackerKey(1);
@@ -178,6 +244,126 @@ mod tests {
         apply(display, 0, [Event::ServerStarted]);
         apply(display, 1, connect(HOST, serial));
         apply(display, 2, [Event::HostAssigned { tracker: HOST }]);
+    }
+
+    fn map_and_calibration(display: &TrackingDisplay) -> (MapView, CalibrationView) {
+        let model = display.model();
+        (model.map, model.calibration)
+    }
+
+    #[test]
+    fn current_map_and_saved_record_fill_the_display_model_and_console() {
+        let mut display = TrackingDisplay::new();
+        for (map, usable, expected) in [
+            (MapView::Ready, true, CalibrationView::Done),
+            (MapView::Ready, false, CalibrationView::Needed),
+            (MapView::Needed, true, CalibrationView::NeedsMap),
+            (MapView::Needed, false, CalibrationView::NeedsMap),
+            (MapView::Unknown, true, CalibrationView::Done),
+            (MapView::Unknown, false, CalibrationView::Needed),
+        ] {
+            display.update_map_and_calibration(map, usable, None);
+            assert_eq!(map_and_calibration(&display), (map, expected));
+        }
+        display.update_map_and_calibration(MapView::Ready, true, None);
+        assert_eq!(
+            display.lines(),
+            [
+                WAITING,
+                "トラッカーマップ　準備完了",
+                "キャリブレーション　校正完了"
+            ]
+        );
+    }
+
+    #[test]
+    fn setup_overrides_host_reports_until_start_outcomes_are_known() {
+        for sent in [false, true] {
+            let mut display = TrackingDisplay::new();
+            let mut setup = Setup::new(SetupConfig::default());
+            let connection = SetupConnection {
+                target: Target {
+                    slot: Slot::new(0).expect("synthetic slot"),
+                    label: DongleLabel('A'),
+                },
+                conn: ConnId(1),
+            };
+            setup.apply(
+                0,
+                SetupInput::Gate(SetupGate {
+                    trial_enabled: true,
+                    dongle_present: true,
+                    hub_running: false,
+                }),
+            );
+            setup.apply(1, SetupInput::Connected(connection));
+            setup.apply(
+                2,
+                SetupInput::Pose {
+                    connection,
+                    status: PoseStatus::Ok,
+                    orientation: None,
+                },
+            );
+            setup.apply(3, SetupInput::Start);
+            display.update_map_and_calibration(MapView::Ready, true, Some(&setup));
+            assert_eq!(
+                map_and_calibration(&display),
+                (MapView::Ready, CalibrationView::Done)
+            );
+
+            let start = setup.apply(4, SetupInput::Button(connection));
+            display.update_map_and_calibration(MapView::Ready, true, Some(&setup));
+            assert_eq!(
+                map_and_calibration(&display),
+                (MapView::Creating, CalibrationView::NeedsMap)
+            );
+            setup.apply(5, SetupInput::Cancel);
+            display.update_map_and_calibration(MapView::Needed, true, Some(&setup));
+            assert_eq!(
+                map_and_calibration(&display),
+                (MapView::Unconfirmed, CalibrationView::Unknown)
+            );
+
+            let outcome = if sent {
+                SendOutcome::Sent
+            } else {
+                SendOutcome::Dropped(DropReason::Stopped)
+            };
+            for output in start {
+                if let SetupOutput::Send(send) = output {
+                    setup.apply(
+                        6,
+                        SetupInput::SendResult {
+                            seq: send.seq,
+                            outcome,
+                        },
+                    );
+                }
+            }
+            display.update_map_and_calibration(MapView::Ready, true, Some(&setup));
+            assert_eq!(
+                map_and_calibration(&display),
+                if sent {
+                    (MapView::Needed, CalibrationView::NeedsMap)
+                } else {
+                    (MapView::Ready, CalibrationView::Done)
+                }
+            );
+            let restarted = Setup::new(SetupConfig::default());
+            display.update_map_and_calibration(MapView::Ready, !sent, Some(&restarted));
+            assert_eq!(
+                map_and_calibration(&display),
+                (
+                    MapView::Ready,
+                    if sent {
+                        CalibrationView::Needed
+                    } else {
+                        CalibrationView::Done
+                    }
+                )
+            );
+        }
     }
 
     #[test]

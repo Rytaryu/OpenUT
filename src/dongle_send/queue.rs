@@ -39,21 +39,18 @@ pub struct SendLog {
 
 impl fmt::Display for SendLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = self.target.label.0;
-        let alias = if label.is_ascii_uppercase() {
-            label
-        } else {
-            '?'
-        };
-        write!(
-            f,
-            "{} ms {} 枠 {} ({alias})",
-            self.at_ms,
-            self.id.as_str(),
-            self.target.slot.number(),
-        )?;
-        if let Some(reason) = self.reason {
-            write!(f, " {reason:?}")?;
+        write!(f, "{} ms {}", self.at_ms, self.id.as_str())?;
+        if self.reason != Some(SendReason::UserPairing) {
+            let label = self.target.label.0;
+            let alias = if label.is_ascii_uppercase() {
+                label
+            } else {
+                '?'
+            };
+            write!(f, " 枠 {} ({alias})", self.target.slot.number())?;
+            if let Some(reason) = self.reason {
+                write!(f, " {reason:?}")?;
+            }
         }
         let mode = match self.mode {
             Mode::Device => "実送信",
@@ -80,7 +77,7 @@ pub struct SendResult {
 
 pub enum QueuePoll {
     Waiting,
-    Handoff(Handed),
+    Handoff(Box<Handed>),
     Finished(Vec<SendResult>),
 }
 
@@ -185,6 +182,17 @@ impl SendQueue {
         now_ms: u64,
         assemble: impl FnOnce(Send) -> Option<Vec<Report>>,
     ) -> QueuePoll {
+        self.poll_prechecked(gate, current, now_ms, |send| Ok(assemble(send)))
+    }
+
+    /// Distinguishes a rejection before the worker gate from an assembly failure.
+    pub(crate) fn poll_prechecked(
+        &mut self,
+        gate: &SendGate,
+        current: Current,
+        now_ms: u64,
+        assemble: impl FnOnce(Send) -> Result<Option<Vec<Report>>, DropReason>,
+    ) -> QueuePoll {
         if self.stopped.is_some() || self.in_flight.is_some() || now_ms < self.next_at_ms {
             return QueuePoll::Waiting;
         }
@@ -240,7 +248,14 @@ impl SendQueue {
         let Some(next_seq) = self.next_seq.checked_add(1) else {
             return QueuePoll::Finished(self.publish(gate, current, true, now_ms));
         };
-        let Some(report) = assemble(send)
+        let reports = match assemble(send) {
+            Ok(reports) => reports,
+            Err(reason) => {
+                self.active = None;
+                return QueuePoll::Finished(vec![self.drop_queued(send, reason, now_ms)]);
+            }
+        };
+        let Some(report) = reports
             .filter(|reports| reports.len() == batch.report_count())
             .and_then(|reports| reports.into_iter().nth(batch.next_report))
         else {
@@ -258,7 +273,7 @@ impl SendQueue {
             next_report: batch.next_report + 1,
             ..batch
         });
-        QueuePoll::Handoff(Handed { seq, send, report })
+        QueuePoll::Handoff(Box::new(Handed { seq, send, report }))
     }
 
     /// Complete a handed report. A stale or duplicate worker receipt has no effect.

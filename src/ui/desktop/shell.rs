@@ -32,6 +32,12 @@ enum TrayAction {
     Quit,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum End {
+    UserQuit,
+    RuntimeFinished,
+}
+
 #[derive(Default)]
 struct Window {
     context: OnceCell<Context>,
@@ -63,12 +69,13 @@ struct TrayWindow {
     actions: Receiver<TrayAction>,
     proxy: EventLoopProxy<UserEvent>,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
+    finished: Option<Box<dyn Fn() -> bool>>,
     refresh_at: Instant,
     scale: Option<f64>,
     overall: Overall,
     tooltip: String,
     icon: Arc<egui::IconData>,
-    quitting: bool,
+    end: Option<End>,
     tray_error: Option<String>,
 }
 
@@ -157,7 +164,7 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
                 match action {
                     TrayAction::Open => self.open(event_loop),
                     TrayAction::Quit => {
-                        self.quitting = true;
+                        self.end = Some(End::UserQuit);
                         event_loop.exit();
                         break;
                     }
@@ -186,6 +193,11 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.end.is_none() && self.finished.as_ref().is_some_and(|finished| finished()) {
+            self.end = Some(End::RuntimeFinished);
+            event_loop.exit();
+            return;
+        }
         if self.refresh.is_some() && Instant::now() >= self.refresh_at {
             self.refresh_at = Instant::now() + REFRESH_INTERVAL;
             if let Err(error) = self.refresh(event_loop) {
@@ -229,6 +241,16 @@ pub(in crate::ui) fn run(
     draw: impl FnMut(&mut egui::Ui, u32) + 'static,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
 ) -> Result<(), String> {
+    run_until(title, viewport, draw, refresh, None).map(|_| ())
+}
+
+pub(super) fn run_until(
+    title: &str,
+    viewport: egui::ViewportBuilder,
+    draw: impl FnMut(&mut egui::Ui, u32) + 'static,
+    refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
+    finished: Option<Box<dyn Fn() -> bool>>,
+) -> Result<End, String> {
     let font_definitions = fonts::load()?;
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
@@ -266,12 +288,13 @@ pub(in crate::ui) fn run(
         actions,
         proxy: event_loop.create_proxy(),
         refresh,
+        finished,
         refresh_at: Instant::now(),
         scale: None,
         overall: Overall::Waiting,
         tooltip: "待機中".to_owned(),
         icon,
-        quitting: false,
+        end: None,
         tray_error: None,
     };
     event_loop
@@ -280,10 +303,9 @@ pub(in crate::ui) fn run(
     if let Some(error) = desktop.tray_error {
         return Err(format!("トレイを表示できませんでした。{error}"));
     }
-    if !desktop.quitting {
-        return Err("ウィンドウとトレイの処理が途中で終了しました。".to_owned());
-    }
-    Ok(())
+    desktop
+        .end
+        .ok_or_else(|| "ウィンドウとトレイの処理が途中で終了しました。".to_owned())
 }
 
 fn tray_wake_id() -> ViewportId {

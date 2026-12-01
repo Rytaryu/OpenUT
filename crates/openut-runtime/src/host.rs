@@ -2,6 +2,7 @@
 
 use openut_core::event::Event;
 
+use crate::setup::SetupConnection;
 use crate::{
     LogKind, Output, Runtime, Send, SendKind, SendReason, SendSeq, Slot, SlotPhase, Validity,
 };
@@ -25,6 +26,7 @@ pub(crate) struct Host {
 pub(crate) enum HostWifi {
     InitialWait(u64),
     RestartWait(u64),
+    Setup,
     Available,
     Failed,
 }
@@ -33,12 +35,115 @@ impl HostWifi {
     pub(crate) const fn deadline(self) -> Option<u64> {
         match self {
             Self::InitialWait(at) | Self::RestartWait(at) => Some(at),
-            Self::Available | Self::Failed => None,
+            Self::Setup | Self::Available | Self::Failed => None,
         }
     }
 }
 
 impl<W> Runtime<W> {
+    /// Current tracker identity and connection epoch for setup observations.
+    pub fn setup_connection(&self, slot: Slot) -> Option<SetupConnection> {
+        let state = self.slots[slot.index()].as_ref()?;
+        Some(SetupConnection {
+            target: state.target,
+            conn: state.connection,
+        })
+    }
+
+    /// Keep the existing host until the setup start may have reached the device.
+    /// Retire queued role commands before allowing this setup's first send.
+    pub fn prepare_setup_host(&mut self, at_ms: u64, connection: SetupConnection) {
+        let slot = connection.target.slot;
+        if !self.running
+            || self.pending_setup_host == Some(connection)
+            || self.setup_connection(slot) != Some(connection)
+        {
+            return;
+        }
+        self.now_ms = self.now_ms.max(at_ms);
+        self.pending_setup_host = Some(connection);
+        self.host_generation.0 = self.host_generation.0.saturating_add(1);
+    }
+
+    /// Resume ordinary host selection after all start commands were dropped.
+    pub fn release_setup_host(&mut self, at_ms: u64) -> Vec<Output> {
+        let Some(connection) = self.pending_setup_host.take() else {
+            return Vec::new();
+        };
+        let mut outputs = self.advance_to(at_ms);
+        if self.host.is_none() && self.pick_until_ms.is_none() {
+            self.replace_host(self.now_ms, &mut outputs);
+        }
+        if self.host.is_some_and(|host| host.wifi != HostWifi::Failed)
+            && let Some(state) = &self.slots[connection.target.slot.index()]
+        {
+            let slot = state.target.slot;
+            if state.phase == SlotPhase::ChoosingHost {
+                self.initialize_client(slot, self.now_ms, &mut outputs);
+            } else if state.phase.is_starting() && state.role_generation.is_none() {
+                self.emit_role(slot, self.now_ms, SendReason::RoleRevalidated, &mut outputs);
+            }
+        }
+        outputs
+    }
+
+    pub(crate) fn setup_controls_slot(&self, slot: Slot) -> bool {
+        self.pending_setup_host
+            .is_some_and(|connection| connection.target.slot == slot)
+    }
+
+    /// Commit the prepared host after a setup start may have reached the device.
+    /// Setup starts this host itself. K4 may only restart the previous host as a client.
+    pub fn select_setup_host(&mut self, at_ms: u64, connection: SetupConnection) -> Vec<Output> {
+        let slot = connection.target.slot;
+        if self.pending_setup_host != Some(connection)
+            || self.setup_connection(slot) != Some(connection)
+        {
+            return Vec::new();
+        }
+
+        self.pending_setup_host = None;
+        let at_ms = at_ms.max(self.now_ms);
+        self.now_ms = at_ms;
+        self.pick_until_ms = None;
+        let previous = self.host;
+        let unchanged = previous.is_some_and(|host| host.slot == slot);
+        if !unchanged {
+            self.clear_host();
+        }
+        self.host_generation.0 = self.host_generation.0.saturating_add(1);
+        let wifi = if unchanged && self.host_wifi.is_some() {
+            HostWifi::Available
+        } else {
+            HostWifi::Setup
+        };
+        self.host = Some(Host { slot, wifi });
+        if let Some(selected) = &mut self.slots[slot.index()] {
+            if !unchanged {
+                selected.phase = SlotPhase::StartingHost;
+            }
+            selected.wifi_requested = false;
+            // Pending K4 role sends for this host must neither run nor be revalidated.
+            selected.role_generation = Some(self.host_generation);
+        }
+
+        if unchanged {
+            return Vec::new();
+        }
+        let mut outputs = vec![Output::Event(Event::HostAssigned {
+            tracker: slot.tracker_key(),
+        })];
+        if let Some(previous_slot) = previous.map(|host| host.slot)
+            && let Some(previous_state) = &mut self.slots[previous_slot.index()]
+        {
+            previous_state.phase = SlotPhase::StartingClient;
+            previous_state.wifi_requested = false;
+            self.emit_role(previous_slot, at_ms, SendReason::HostChanged, &mut outputs);
+        }
+        self.initialize_waiting_clients(at_ms, &mut outputs);
+        outputs
+    }
+
     pub(crate) fn identify_complete(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
         let Some(state) = &mut self.slots[slot.index()] else {
             return;
@@ -47,6 +152,10 @@ impl<W> Runtime<W> {
             return;
         }
         state.phase = SlotPhase::ChoosingHost;
+
+        if self.setup_controls_slot(slot) && self.host.is_some() {
+            return;
+        }
 
         match self.host.map(|host| host.wifi) {
             Some(HostWifi::Failed) => {}
@@ -83,6 +192,9 @@ impl<W> Runtime<W> {
     }
 
     pub(crate) fn replace_host(&mut self, at_ms: u64, output: &mut Vec<Output>) {
+        if self.pending_setup_host.is_some() {
+            return;
+        }
         let replacement = self
             .slots
             .iter()
@@ -195,7 +307,7 @@ impl<W> Runtime<W> {
                     .map(|state| state.target);
                 Self::log(output, at_ms, target, LogKind::HostWifiUnavailable);
             }
-            HostWifi::Available | HostWifi::Failed => {}
+            HostWifi::Setup | HostWifi::Available | HostWifi::Failed => {}
         }
     }
 
@@ -203,6 +315,12 @@ impl<W> Runtime<W> {
         let Some(host) = &mut self.host else {
             return;
         };
+        if self
+            .pending_setup_host
+            .is_some_and(|connection| connection.target.slot == host.slot)
+        {
+            return;
+        }
         if !matches!(host.wifi, HostWifi::InitialWait(_)) {
             return;
         }
@@ -292,6 +410,16 @@ impl<W> Runtime<W> {
             return;
         }
         let slot = send.target.slot;
+        if let Some(connection) = self.pending_setup_host
+            && slot == connection.target.slot
+        {
+            if matches!(send.valid, Validity::Connection { conn, .. } if conn == connection.conn)
+                && let Some(state) = &mut self.slots[slot.index()]
+            {
+                state.role_generation = None;
+            }
+            return;
+        }
         let Some(state) = &self.slots[slot.index()] else {
             return;
         };
@@ -342,6 +470,7 @@ impl<W> Runtime<W> {
                 SendKind::ShareWifi | SendKind::Fw1 => {
                     (Some(self.host_generation), Some(self.wifi_generation))
                 }
+                SendKind::Pairing(_) | SendKind::Setup(_) => continue,
             };
             let Some(next) = self.next_send.0.checked_add(1) else {
                 break;

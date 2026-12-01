@@ -1,4 +1,4 @@
-﻿param([string]$LockWorkerState)
+﻿param([string]$LockWorkerState, [string]$TimeoutLauncherState, [string]$TimeoutDescendantState)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'docs-runner.ps1')
@@ -40,7 +40,7 @@ function Initialize-Fixture([string]$State) {
         Candidates = @(); Before = @{}; After = @{}
         AgyCalls = 0; AgyExit = 0; GitExit = 0
         Paused = $false; FailSpawn = $false; PrintOutput = $false
-        BlockSave = $false; HoldLock = $false
+        BlockSave = $false; HoldLock = $false; TimeoutTree = $false
     }
 }
 
@@ -141,6 +141,13 @@ function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingD
         $fakeEnvironment = @{} + $Environment
         if ($env:DOTNET_GCHeapHardLimit) { $fakeEnvironment.DOTNET_GCHeapHardLimit = $env:DOTNET_GCHeapHardLimit }
         return (& $script:RealChild -Path $script:HostExe -Arguments (Host-Arguments $code) -WorkingDirectory $WorkingDirectory -Environment $fakeEnvironment -TimeoutSeconds 15)
+    }
+    if ($script:Test.TimeoutTree) {
+        $code = "& $(Quote-Literal $PSCommandPath) -TimeoutLauncherState $(Quote-Literal $script:Test.State)"
+        $childExit = & $script:RealChild -Path $script:HostExe -Arguments (Host-Arguments $code) -WorkingDirectory $WorkingDirectory -Environment $Environment -TimeoutSeconds 10
+        $script:Test.LockHeldAfterTimeout = Test-StateLockHeld $script:Test.State
+        $script:Test.DescendantAliveAfterTimeout = Test-TimeoutDescendantAlive $script:Test.State
+        return $childExit
     }
     return $script:Test.AgyExit
 }
@@ -370,6 +377,16 @@ function Start-TestHost([string]$Code) {
     return $child
 }
 
+function Test-StateLockHeld([string]$State) {
+    try {
+        $handle = [IO.File]::Open((Join-Path $State 'runner.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        $handle.Dispose()
+        return $false
+    } catch [IO.IOException] {
+        return $true
+    }
+}
+
 function Test-ExclusiveLock([string]$Root) {
     $state = Join-Path $Root 'parallel'
     Initialize-Fixture $state
@@ -389,12 +406,7 @@ function Test-ExclusiveLock([string]$Root) {
             throw "first runner did not start the fake child: $($stderr.GetAwaiter().GetResult())"
         }
         Assert-True ([IO.File]::Exists($ready)) 'first runner is in the fake child'
-        $held = $false
-        try {
-            $competingHandle = [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None')
-            $competingHandle.Dispose()
-        } catch [IO.IOException] { $held = $true }
-        Assert-True $held 'first runner owns an exclusive open handle'
+        Assert-True (Test-StateLockHeld $state) 'first runner owns an exclusive open handle'
         $script:Test.Candidates = @(Candidate 52 1)
         Run-Fixture 0 ''
         Assert-Equal $script:Test.Api.Count 0 'contended runner must not contact GitHub'
@@ -413,6 +425,36 @@ function Test-ExclusiveLock([string]$Root) {
         [IO.File]::WriteAllText($release, 'finish')
         if (-not $child.WaitForExit(5000)) { $child.Kill(); $child.WaitForExit() }
         $child.Dispose()
+    }
+}
+
+function Test-TimeoutDescendantAlive([string]$State) {
+    $pidPath = Join-Path $State 'descendant.pid'
+    if (-not [IO.File]::Exists($pidPath)) { return $false }
+    $descendant = Get-Process -Id ([int][IO.File]::ReadAllText($pidPath)) -ErrorAction SilentlyContinue
+    if (-not $descendant) { return $false }
+    try { return (-not $descendant.HasExited) } finally { $descendant.Dispose() }
+}
+
+function Test-TimeoutTree([string]$Root) {
+    $state = Join-Path $Root 'timeout-tree'
+    Initialize-Fixture $state
+    $script:Test.Candidates = @(Candidate 53 1)
+    $script:Test.TimeoutTree = $true
+    try {
+        Run-Fixture 5 'agy-exit-failed'
+        Assert-True ((Read-Logs) -match 'agy-exit-failed numbers=53 exit=124') 'an exited launcher with a live descendant must time out'
+        Assert-Equal ([IO.File]::ReadAllText((Join-Path $state 'descendant.locked'))) 'True' 'the running descendant observed the exclusive lock'
+        Assert-True $script:Test.LockHeldAfterTimeout 'the runner holds its lock when child cleanup returns'
+        Assert-Equal $script:Test.DescendantAliveAfterTimeout $false 'the descendant is gone before lock release'
+        Assert-True (-not (Test-StateLockHeld $state)) 'the runner releases the lock after timeout cleanup'
+    } finally {
+        # Let the fake descendant exit on its own if a regression left it alive.
+        [IO.File]::WriteAllText((Join-Path $state 'release'), 'finish')
+        $until = [DateTime]::UtcNow.AddSeconds(5)
+        while ((Test-TimeoutDescendantAlive $state) -and [DateTime]::UtcNow -lt $until) {
+            Start-Sleep -Milliseconds 25
+        }
     }
 }
 
@@ -435,6 +477,27 @@ function Test-EntryExitCode([string]$Root) {
     }
 }
 
+if ($TimeoutLauncherState) {
+    # Depart immediately, leaving a PowerShell with its own redirected streams.
+    $command = "& $(Quote-Literal $PSCommandPath) -TimeoutDescendantState $(Quote-Literal $TimeoutLauncherState)"
+    $descendant = Start-TestHost $command
+    try {
+        [IO.File]::WriteAllText((Join-Path $TimeoutLauncherState 'descendant.pid'), [string]$descendant.Id)
+    } finally {
+        $descendant.Dispose()
+    }
+    exit 0
+}
+
+if ($TimeoutDescendantState) {
+    $locked = Test-StateLockHeld $TimeoutDescendantState
+    [IO.File]::WriteAllText((Join-Path $TimeoutDescendantState 'descendant.locked'), [string]$locked)
+    $release = Join-Path $TimeoutDescendantState 'release'
+    $until = [DateTime]::UtcNow.AddSeconds(40)
+    while (-not [IO.File]::Exists($release) -and [DateTime]::UtcNow -lt $until) { Start-Sleep -Milliseconds 25 }
+    exit 0
+}
+
 if ($LockWorkerState) {
     Initialize-Fixture $LockWorkerState
     $script:Test.Candidates = @(Candidate 51 1)
@@ -451,6 +514,7 @@ try {
     Test-AuthenticationAndPause $root
     Test-ProcessesAndWrites $root
     Test-ExclusiveLock $root
+    if ($env:OS -eq 'Windows_NT') { Test-TimeoutTree $root }
     Test-EntryExitCode $root
     Write-Host 'OpenUT docs-runner acceptance tests passed.'
 } finally {

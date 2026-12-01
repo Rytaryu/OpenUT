@@ -3,29 +3,50 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
+use std::ops::RangeInclusive;
 use std::path::{self, Path, PathBuf};
+use std::time::Duration;
 
 use openut::{
     calib_attempt,
     calib_attempt_report::write_report,
-    calib_flow::replay_attempt,
+    calib_flow::{CalibrationFlowConfig, replay_attempt},
     driver_reg::{self, DriverAction},
     run,
     steamvr_settings::HubToggle,
 };
 use openut_anonymize::{Batch, anonymize};
 use openut_hublog::decode::decode_utf16le_text;
+use openut_space::AxisMap;
 
 mod watcher;
 
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
-const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4]";
+const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K5|K6]";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
-const CALIB_REPLAY_USAGE: &str =
-    "openut calib-replay FILE [--min-correlation VALUE] [--max-position-rms-m VALUE]";
+const CALIB_REPLAY_USAGE: &str = "openut calib-replay FILE [--OPTION VALUE ...] | --help";
+const CALIB_REPLAY_OPTIONS: &str = "\
+組と時刻
+  --min-correlation --max-offset-ms --offset-step-ms --max-sample-gap-ms
+  --speed-window-ms --correlation-window-ms --reevaluate-interval-ms
+  --switch-after-ms --refine-window-ms
+八の字
+  --min-moving-speed-m-s --paired-base-m-s --paired-speed-fraction
+  --turn-window-ms --min-turn-deg --min-turn-second-std-m --max-sample-interval-ms
+進捗
+  --required-duration-ms --required-horizontal-std-m --required-second-std-m
+  --counting-hold-ms --hint-delay-ms --hint-min-motion-ms
+  --uncorrelated-min-motion-ms --small-min-duration-ms
+計算
+  --timeout-ms --fit-grace-ms --fit-retry-interval-ms
+  --known-axis-group (+x+y+z などの軸の並べ替え、または none)
+  --min-axis-residual-ratio --axis-residual-floor --axis-position-unit-m
+  --axis-orientation-unit-deg --min-pivot-ratio
+  --max-position-rms-m --max-orientation-spread-deg --lever-regularization
+  --scale-observability-min-m --min-scale --max-scale --fix-scale (true または false)";
 
 pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
@@ -44,7 +65,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             _ => Err(UI_PROBE_USAGE.to_owned()),
         },
         Some("run") => match parse_run(args)? {
-            Some(options) => run::run_with_options(options),
+            Some(options) => dispatch_run(options),
             None => {
                 println!("{RUN_USAGE}");
                 Ok(())
@@ -106,6 +127,14 @@ fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     Ok(())
 }
 
+fn dispatch_run(options: run::RunOptions) -> Result<(), String> {
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    if options.trial == Some(run::Trial::K5) {
+        return crate::ui::run_pairing(options);
+    }
+    run::run_with_options(options)
+}
+
 fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, String> {
     let mut args = args.peekable();
     if args
@@ -128,11 +157,13 @@ fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOpti
                 options.config_path = Some(path.into());
             }
             Some("--record") if !options.record => options.record = true,
-            Some("--try") if !options.trial => {
-                if run_value(args.next())? != "K4" {
-                    return Err("この版で試せるのは K4 だけです。".to_owned());
-                }
-                options.trial = true;
+            Some("--try") if options.trial.is_none() => {
+                options.trial = Some(match run_value(args.next())?.to_str() {
+                    Some("K4") => run::Trial::K4,
+                    Some("K5") => run::Trial::K5,
+                    Some("K6") => run::Trial::K6,
+                    _ => return Err("この版で試せるのは K4、K5、K6 です。".to_owned()),
+                });
             }
             _ => return Err(RUN_USAGE.to_owned()),
         }
@@ -150,10 +181,11 @@ fn run_value(value: Option<OsString>) -> Result<OsString, String> {
         .ok_or_else(|| RUN_USAGE.to_owned())
 }
 
+type ReplayOverride = Box<dyn FnOnce(&mut CalibrationFlowConfig)>;
+
 struct CalibReplayOptions {
     path: PathBuf,
-    min_correlation: Option<f64>,
-    max_position_rms_m: Option<f64>,
+    overrides: Vec<ReplayOverride>,
 }
 
 fn parse_calib_replay(
@@ -180,27 +212,96 @@ fn parse_calib_replay(
     }
     let mut options = CalibReplayOptions {
         path: path.into(),
-        min_correlation: None,
-        max_position_rms_m: None,
+        overrides: Vec::new(),
     };
+    let mut seen = BTreeSet::new();
     while let Some(flag) = args.next() {
-        let (destination, range) = match flag.to_str() {
-            Some("--min-correlation") => (&mut options.min_correlation, -1.0..=1.0),
-            Some("--max-position-rms-m") => (&mut options.max_position_rms_m, 0.0..=f64::MAX),
-            _ => return Err(usage()),
-        };
-        if destination.is_some() {
+        let value = args.next().ok_or_else(usage)?;
+        let change = replay_override(
+            flag.to_str().ok_or_else(usage)?,
+            value.to_str().ok_or_else(usage)?,
+        )
+        .ok_or_else(usage)?;
+        if !seen.insert(flag) {
             return Err(usage());
         }
-        let value = args.next().ok_or_else(usage)?;
-        let value = value
-            .to_str()
-            .and_then(|value| value.parse().ok())
-            .filter(|value| range.contains(value))
-            .ok_or_else(usage)?;
-        *destination = Some(value);
+        options.overrides.push(change);
     }
     Ok(Some(options))
+}
+
+fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
+    let number = |range: RangeInclusive<f64>| {
+        value
+            .parse::<f64>()
+            .ok()
+            .filter(|number| range.contains(number))
+    };
+    let nonnegative = || number(0.0..=f64::MAX);
+    let positive = || number(f64::MIN_POSITIVE..=f64::MAX);
+    let millis = || value.parse::<u64>().ok().map(Duration::from_millis);
+    let positive_millis = || millis().filter(|duration| !duration.is_zero());
+    let offset = || value.parse::<i32>().ok().filter(|number| *number >= 0);
+    // Keep parsing and destination together for each override.
+    macro_rules! set {
+        ($value:expr, $($field:ident).+) => {{
+            let value = $value;
+            Box::new(move |config: &mut CalibrationFlowConfig| config.$($field).+ = value)
+        }};
+    }
+    Some(match flag {
+        "--min-correlation" => set!(number(-1.0..=1.0)?, fit.min_correlation),
+        "--max-offset-ms" => set!(offset()?, fit.max_offset_ms),
+        "--offset-step-ms" => set!(offset().filter(|value| *value > 0)?, fit.offset_step_ms),
+        "--max-sample-gap-ms" => set!(positive_millis()?, fit.max_sample_gap),
+        "--speed-window-ms" => set!(positive_millis()?, fit.pair.speed_window),
+        "--correlation-window-ms" => set!(positive_millis()?, fit.pair.correlation_window),
+        "--reevaluate-interval-ms" => set!(millis()?, fit.pair.reevaluate_interval),
+        "--switch-after-ms" => set!(millis()?, fit.pair.switch_after),
+        "--refine-window-ms" => set!(offset()?, fit.pair.refine_window_ms),
+        "--min-moving-speed-m-s" => set!(nonnegative()?, fit.count.min_moving_speed_m_s),
+        "--paired-base-m-s" => set!(nonnegative()?, fit.count.paired_base_m_s),
+        "--paired-speed-fraction" => set!(nonnegative()?, fit.count.paired_speed_fraction),
+        "--turn-window-ms" => set!(positive_millis()?, fit.count.turn_window),
+        "--min-turn-deg" => set!(nonnegative()?.to_radians(), fit.count.min_turn_rad),
+        "--min-turn-second-std-m" => set!(nonnegative()?, fit.count.min_turn_second_std_m),
+        "--max-sample-interval-ms" => set!(positive_millis()?, fit.count.max_sample_interval),
+        "--required-duration-ms" => set!(positive_millis()?, fit.count.required_duration),
+        "--required-horizontal-std-m" => set!(positive()?, fit.count.required_horizontal_std_m),
+        "--required-second-std-m" => set!(positive()?, fit.count.required_second_std_m),
+        "--counting-hold-ms" => set!(millis()?, fit.count.counting_hold),
+        "--hint-delay-ms" => set!(millis()?, hint_delay),
+        "--hint-min-motion-ms" => set!(positive_millis()?, hint_min_motion),
+        "--uncorrelated-min-motion-ms" => set!(positive_millis()?, uncorrelated_min_motion),
+        "--small-min-duration-ms" => set!(positive_millis()?, small_min_duration),
+        "--timeout-ms" => set!(positive_millis()?, fit.timeout),
+        "--fit-grace-ms" => set!(millis()?, fit_grace),
+        "--fit-retry-interval-ms" => set!(millis()?, fit_retry_interval),
+        "--known-axis-group" => {
+            let group = match value {
+                "none" => None,
+                _ => Some(value.parse::<AxisMap>().ok()?.group()),
+            };
+            set!(group, fit.known_axis_group)
+        }
+        "--min-axis-residual-ratio" => set!(number(1.0..=f64::MAX)?, fit.min_axis_residual_ratio),
+        "--axis-residual-floor" => set!(positive()?, fit.axis_residual_floor),
+        "--axis-position-unit-m" => set!(positive()?, fit.axis_position_unit_m),
+        "--axis-orientation-unit-deg" => {
+            set!(positive()?.to_radians(), fit.axis_orientation_unit_rad)
+        }
+        "--min-pivot-ratio" => set!(positive()?, fit.min_pivot_ratio),
+        "--max-position-rms-m" => set!(nonnegative()?, fit.max_position_rms_m),
+        "--max-orientation-spread-deg" => {
+            set!(nonnegative()?.to_radians(), fit.max_orientation_spread_rad)
+        }
+        "--lever-regularization" => set!(nonnegative()?, fit.lever_regularization),
+        "--scale-observability-min-m" => set!(nonnegative()?, fit.scale_observability_min_m),
+        "--min-scale" => set!(positive()?, fit.min_scale),
+        "--max-scale" => set!(positive()?, fit.max_scale),
+        "--fix-scale" => set!(value.parse::<bool>().ok()?, fit.fix_scale),
+        _ => return None,
+    })
 }
 
 fn run_calib_replay(
@@ -208,7 +309,8 @@ fn run_calib_replay(
     out: &mut impl Write,
 ) -> Result<(), String> {
     let Some(options) = parse_calib_replay(args)? else {
-        return writeln!(out, "{CALIB_REPLAY_USAGE}").map_err(calib_output_error);
+        return writeln!(out, "{CALIB_REPLAY_USAGE}\n{CALIB_REPLAY_OPTIONS}")
+            .map_err(calib_output_error);
     };
     let trace = calib_attempt::read(&options.path).map_err(|error| {
         format!(
@@ -217,11 +319,11 @@ fn run_calib_replay(
         )
     })?;
     let mut config = trace.config.clone();
-    if let Some(value) = options.min_correlation {
-        config.min_correlation = value;
+    for change in options.overrides {
+        change(&mut config);
     }
-    if let Some(value) = options.max_position_rms_m {
-        config.max_position_rms_m = value;
+    if config.fit.min_scale > config.fit.max_scale {
+        return Err("キャリブレーションの倍率の下限が上限を超えています。".to_owned());
     }
     let attempt = replay_attempt(&trace, config)
         .ok_or_else(|| "記録されたキャリブレーションの試行を再生できませんでした。".to_owned())?;
@@ -533,31 +635,65 @@ mod command_tests {
         )
         .unwrap()
         .unwrap();
-        assert!(options.trial);
+        assert_eq!(options.trial, Some(run::Trial::K4));
         assert!(options.record);
         assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
         let read_only = parse_run(["--record"].into_iter().map(OsString::from))
             .unwrap()
             .unwrap();
-        assert!(!read_only.trial);
+        assert_eq!(read_only.trial, None);
+        let setup = parse_run(["--try", "K6", "--record"].into_iter().map(OsString::from))
+            .unwrap()
+            .unwrap();
+        assert_eq!(setup.trial, Some(run::Trial::K6));
+        assert!(setup.record);
+        assert!(
+            parse_run(
+                ["--try", "K4", "--try", "K6"]
+                    .into_iter()
+                    .map(OsString::from)
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn run_rejects_other_trial_names_before_opening_the_runtime() {
-        let args = ["run", "--try", "K5"].into_iter().map(OsString::from);
+        let args = ["run", "--try", "K7"].into_iter().map(OsString::from);
         assert_eq!(
             dispatch(args),
-            Err("この版で試せるのは K4 だけです。".to_owned())
+            Err("この版で試せるのは K4、K5、K6 です。".to_owned())
         );
+    }
+
+    #[test]
+    fn k5_is_explicit_and_cannot_be_combined_with_another_trial() {
+        let k5 = parse_run(["--try", "K5", "--record"].into_iter().map(OsString::from))
+            .unwrap()
+            .unwrap();
+        assert_eq!(k5.trial, Some(run::Trial::K5));
+        assert!(k5.record);
+        for other_trial in ["K4", "K6"] {
+            let both = ["--try", "K5", "--try", other_trial]
+                .into_iter()
+                .map(OsString::from);
+            assert!(parse_run(both).is_err());
+        }
     }
 
     #[cfg(not(feature = "unverified-commands"))]
     #[test]
     fn default_build_refuses_trial_even_if_recording_is_requested() {
-        let args = ["run", "--try", "K4", "--record"]
-            .into_iter()
-            .map(OsString::from);
-        assert_eq!(dispatch(args), Err(run::TRIAL_UNAVAILABLE.to_owned()));
+        for (trial, expected) in [
+            ("K4", run::TRIAL_UNAVAILABLE),
+            ("K5", run::PAIRING_TRIAL_UNAVAILABLE),
+            ("K6", run::SETUP_TRIAL_UNAVAILABLE),
+        ] {
+            let args = ["run", "--try", trial, "--record"]
+                .into_iter()
+                .map(OsString::from);
+            assert_eq!(dispatch(args), Err(expected.to_owned()));
+        }
     }
 
     #[test]
@@ -571,6 +707,11 @@ mod command_tests {
             vec!["synthetic.json", "--min-correlation", "NaN"],
             vec!["synthetic.json", "--max-position-rms-m", "-1"],
             vec!["synthetic.json", "--max-position-rms-m", "inf"],
+            vec!["synthetic.json", "--known-axis-group", "+x+x+z"],
+            vec!["synthetic.json", "--scale-observability-min-m", "-0.01"],
+            vec!["synthetic.json", "--required-duration-ms", "0"],
+            vec!["synthetic.json", "--speed-window-ms", "-1"],
+            vec!["synthetic.json", "--timeout-ms", "18446744073709551616"],
             vec![
                 "synthetic.json",
                 "--min-correlation",
@@ -591,7 +732,7 @@ mod command_tests {
         run_calib_replay([OsString::from("--help")].into_iter(), &mut out).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            format!("{CALIB_REPLAY_USAGE}\n")
+            format!("{CALIB_REPLAY_USAGE}\n{CALIB_REPLAY_OPTIONS}\n")
         );
 
         let parsed = parse_calib_replay(
@@ -602,6 +743,12 @@ mod command_tests {
                 "0.75",
                 "--max-position-rms-m",
                 "0.025",
+                "--known-axis-group",
+                "+x+y+z",
+                "--scale-observability-min-m",
+                "0",
+                "--required-duration-ms",
+                "2500",
             ]
             .into_iter()
             .map(OsString::from),
@@ -609,8 +756,20 @@ mod command_tests {
         .unwrap()
         .unwrap();
         assert_eq!(parsed.path, Path::new("-synthetic.json"));
-        assert_eq!(parsed.min_correlation, Some(0.75));
-        assert_eq!(parsed.max_position_rms_m, Some(0.025));
+        let mut config = CalibrationFlowConfig::default();
+        for change in parsed.overrides {
+            change(&mut config);
+        }
+        assert_eq!(config.fit.min_correlation, 0.75);
+        assert_eq!(config.fit.max_position_rms_m, 0.025);
+        assert_eq!(config.fit.known_axis_group, Some(AxisMap::IDENTITY.group()));
+        assert_eq!(config.fit.scale_observability_min_m, 0.0);
+        assert_eq!(
+            config.fit.count.required_duration,
+            Duration::from_millis(2500)
+        );
+        replay_override("--known-axis-group", "none").unwrap()(&mut config);
+        assert_eq!(config.fit.known_axis_group, None);
     }
 
     #[test]

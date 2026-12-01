@@ -145,45 +145,22 @@ function ConvertTo-DocsCommandLine([string[]]$Arguments) {
     return ($quoted -join ' ')
 }
 
-function Stop-DocsChild([Diagnostics.Process]$Child) {
-    if ($env:OS -eq 'Windows_NT' -and -not $Child.HasExited) {
-        # Find taskkill without PATH and do not pass the GitHub credentials.
-        try {
-            $taskkill = New-Object Diagnostics.ProcessStartInfo
-            $taskkill.FileName = Join-Path ([Environment]::SystemDirectory) 'taskkill.exe'
-            $taskkill.Arguments = '/PID {0} /T /F' -f $Child.Id
-            $taskkill.UseShellExecute = $false
-            $taskkill.CreateNoWindow = $true
-            $taskkill.RedirectStandardOutput = $true
-            $taskkill.RedirectStandardError = $true
-            $taskkill.EnvironmentVariables.Clear()
-            $taskkill.EnvironmentVariables['SystemRoot'] = $env:SystemRoot
-            $killer = [Diagnostics.Process]::Start($taskkill)
-            try {
-                $null = $killer.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
-                $null = $killer.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
-                if (-not $killer.WaitForExit(15000)) {
-                    $killer.Kill()
-                    $killer.WaitForExit()
-                }
-            } finally {
-                $killer.Dispose()
-            }
-        } catch {
-            # Fall back to terminating the known child if taskkill is unavailable.
-        }
-    }
-    if (-not $Child.HasExited) {
-        $Child.Kill()
-        $Child.WaitForExit()
-    }
-}
-
 function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingDirectory, [hashtable]$Environment,
     [int]$TimeoutSeconds = 120) {
+    $commandLine = ConvertTo-DocsCommandLine $Arguments
+    if ($env:OS -eq 'Windows_NT') {
+        if (-not ('OpenUT.DocsRunner.ChildProcess' -as [type])) {
+            Add-Type -LiteralPath (Join-Path $PSScriptRoot 'DocsChildProcess.cs') -ErrorAction Stop
+        }
+        # The synchronous call waits for the entire job before the runner can
+        # remove the work directory and release the lock in its finally block.
+        return [OpenUT.DocsRunner.ChildProcess]::Run($Path, $commandLine, $WorkingDirectory,
+            $Environment, $TimeoutSeconds * 1000)
+    }
+
     $startInfo = New-Object Diagnostics.ProcessStartInfo
     $startInfo.FileName = $Path
-    $startInfo.Arguments = ConvertTo-DocsCommandLine $Arguments
+    $startInfo.Arguments = $commandLine
     $startInfo.WorkingDirectory = $WorkingDirectory
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
@@ -207,7 +184,10 @@ function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingD
         return $child.ExitCode
     } finally {
         try {
-            if ($started -and -not $child.HasExited) { Stop-DocsChild $child }
+            if ($started -and -not $child.HasExited) {
+                $child.Kill()
+                $child.WaitForExit()
+            }
         } finally {
             $child.Dispose()
         }

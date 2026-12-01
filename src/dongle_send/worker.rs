@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
 
-use openut_runtime::{Send, SendOutcome};
+use openut_command::CommandId;
+use openut_dongle::decode::SlotStatus;
+use openut_runtime::{Send, SendKind, SendOutcome, Slot};
 
 use super::{FeatureSink, Handed, SendGate, SendSeq};
 
@@ -29,6 +31,7 @@ pub struct WorkerResult {
     pub seq: SendSeq,
     pub send: Send,
     pub outcome: SendOutcome,
+    pub pairing_slots: Option<[SlotStatus; Slot::COUNT]>,
 }
 
 /// Dropping the worker closes its request channel without waiting for HID I/O.
@@ -63,7 +66,19 @@ impl SendWorker {
                     let seq = handed.seq;
                     let send = handed.send;
                     let outcome = gate.send_checked(&mut sink, handed);
-                    if outgoing.send(WorkerResult { seq, send, outcome }).is_err() {
+                    let pairing_slots = (outcome == SendOutcome::Sent
+                        && matches!(send.kind, SendKind::Pairing(intent) if intent.id == CommandId::Dc04))
+                    .then(|| sink.pairing_slots())
+                    .flatten();
+                    if outgoing
+                        .send(WorkerResult {
+                            seq,
+                            send,
+                            outcome,
+                            pairing_slots,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -272,6 +287,7 @@ mod tests {
                     seq: SendSeq(1),
                     send: first_send,
                     outcome: SendOutcome::Failed,
+                    pairing_slots: None,
                 }
             );
             assert!(worker.try_result().unwrap().is_none());

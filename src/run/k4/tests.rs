@@ -9,6 +9,11 @@ use openut_dongle::record::{RawReport, Record, RecordReader};
 use super::*;
 use crate::dongle_send::queue::LogAction;
 
+#[cfg(feature = "unverified-commands")]
+mod pairing;
+#[cfg(feature = "unverified-commands")]
+mod setup;
+
 const RECORDING: &str =
     include_str!("../../../crates/openut-runtime/tests/fixtures/k4-host-wifi/dongle.jsonl");
 const START_IDS: [CommandId; 8] = [

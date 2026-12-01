@@ -2,10 +2,11 @@
 
 use std::fmt;
 
-use openut_command::CommandId;
+use openut_command::{CommandId, SetupIntent};
 use openut_core::event::{Event, PoseStatus};
 use openut_core::tracker::Serial;
 
+use crate::pairing::PairingSend;
 use crate::validity::{DropReason, Slot, Target, Validity};
 
 #[derive(Clone, Eq, PartialEq)]
@@ -51,6 +52,8 @@ pub enum SendKind {
     DisableAutoSleep,
     ShareWifi,
     Fw1,
+    Pairing(PairingSend),
+    Setup(SetupIntent),
 }
 
 impl SendKind {
@@ -65,6 +68,8 @@ impl SendKind {
             Self::StartHost | Self::StartClient => CommandId::Tc02,
             Self::DisableAutoSleep => CommandId::Tc10,
             Self::ShareWifi => CommandId::Tc12,
+            Self::Pairing(send) => send.id,
+            Self::Setup(intent) => intent.id(),
         }
     }
 }
@@ -77,6 +82,8 @@ pub enum SendReason {
     HostRestarted,
     WifiRequested,
     RoleRevalidated,
+    UserPairing,
+    Setup,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

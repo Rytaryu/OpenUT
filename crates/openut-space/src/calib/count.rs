@@ -39,6 +39,13 @@ impl Default for CountConfig {
     }
 }
 
+impl CountConfig {
+    pub(super) fn speeds_agree(&self, controller: f64, tracker: f64) -> bool {
+        (controller - tracker).abs()
+            <= self.paired_base_m_s + self.paired_speed_fraction * controller
+    }
+}
+
 /// Evidence for one controller frame in the current pairing.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SampleConditions {
@@ -117,10 +124,7 @@ impl CountState {
             c3: sample
                 .controller_speed
                 .zip(sample.tracker_speed)
-                .is_some_and(|(controller, tracker)| {
-                    (controller - tracker).abs()
-                        <= config.paired_base_m_s + config.paired_speed_fraction * controller
-                }),
+                .is_some_and(|(controller, tracker)| config.speeds_agree(controller, tracker)),
             c4: sample.c4,
             counted: false,
         };
