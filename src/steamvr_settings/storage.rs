@@ -1,0 +1,446 @@
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use openut_core::time::{LogTime, UtcOffset};
+use serde::Serialize;
+use serde_json::{Map, Value, ser::PrettyFormatter};
+
+use crate::driver_reg::{external_drivers, registry_path};
+use crate::paths::replace_file;
+
+use super::{
+    Original, RestoreRecord, SETTINGS_FILE, driver_state, is_hub_driver, is_openut_driver,
+    restore_enable, set_enable, settings_path,
+};
+
+#[cfg(test)]
+mod tests;
+
+const RECORD_FILE: &str = "hub-driver.json";
+const BACKUP_DIRECTORY: &str = "steamvr-settings-backup";
+const BACKUPS_TO_KEEP: usize = 5;
+const MANUAL: &str = "SteamVR を終了し、steamvr.vrsettings の写しを取ってから、\
+    driver_vive_ultimate_tracker の enable を false にすると切れます。戻すときは元の値に戻してください。";
+const DUPLICATE_TRACKERS: &str = "VIVE Hub の SteamVR ドライバーが有効です。SteamVR にトラッカーが二重に出ます。\
+    SteamVR を終了してから openut driver hub-off を実行してください。";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HubToggle {
+    Off,
+    On,
+}
+
+impl HubToggle {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Off => "hub-off",
+            Self::On => "hub-on",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HubDriverError {
+    MissingSettings,
+    ReadSettings(io::ErrorKind),
+    InvalidSettings,
+    SteamVrRunning,
+    ProcessUnavailable,
+    Lock(io::ErrorKind),
+    Backup(io::ErrorKind),
+    RestoreRecord(io::ErrorKind),
+    Write(io::ErrorKind),
+    Changed,
+    Verify,
+}
+
+impl fmt::Display for HubDriverError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSettings => write!(
+                f,
+                "SteamVR の設定ファイルが見つかりませんでした。\n{MANUAL}"
+            ),
+            Self::ReadSettings(kind) => {
+                write!(f, "SteamVR の設定を読めませんでした（{kind}）。\n{MANUAL}")
+            }
+            Self::InvalidSettings => {
+                write!(f, "SteamVR の設定の形式を確認できませんでした。\n{MANUAL}")
+            }
+            Self::SteamVrRunning => {
+                f.write_str("SteamVR を終了してから、もう一度実行してください。")
+            }
+            Self::ProcessUnavailable => {
+                f.write_str("SteamVR が終了していることを確認できませんでした。")
+            }
+            Self::Lock(kind) => write!(f, "設定を切り替える準備ができませんでした（{kind}）。"),
+            Self::Backup(kind) => {
+                write!(f, "SteamVR の設定の写しを保存できませんでした（{kind}）。")
+            }
+            Self::RestoreRecord(kind) => {
+                write!(f, "設定を戻すための記録を保存できませんでした（{kind}）。")
+            }
+            Self::Write(kind) => write!(f, "SteamVR の設定を保存できませんでした（{kind}）。"),
+            Self::Changed => {
+                f.write_str("SteamVR の設定が変更されました。もう一度実行してください。")
+            }
+            Self::Verify => f.write_str("保存した SteamVR の設定を確認できませんでした。"),
+        }
+    }
+}
+
+impl std::error::Error for HubDriverError {}
+
+/// An installation's registry, settings backup, and restore record locations.
+pub struct HubDriver {
+    registry: PathBuf,
+    data: PathBuf,
+    own_driver: PathBuf,
+}
+
+impl HubDriver {
+    pub fn new(local_app_data: &Path, executable: &Path) -> Self {
+        Self {
+            registry: registry_path(local_app_data),
+            data: local_app_data.join("OpenUT"),
+            own_driver: executable.with_file_name("openut"),
+        }
+    }
+
+    /// Read the driver registrations and settings without editing either file.
+    pub fn status(&self, process_running: Option<bool>) -> Result<String, HubDriverError> {
+        let registry = self.registry()?;
+        let path = settings_path(&registry).ok_or(HubDriverError::MissingSettings)?;
+        let state = read_settings(&path)?.state;
+        let registered = |value| if value { "あり" } else { "なし" };
+        let process = match process_running {
+            Some(true) => "動作中",
+            Some(false) => "停止中",
+            None => "確認できません",
+        };
+        Ok(format!(
+            "OpenUT ドライバーの登録　{}\nVIVE Hub ドライバーの登録　{}\n\
+             VIVE Hub ドライバーの enable　{}\n元に戻すための記録　{}\nSteamVR　{}",
+            registered(
+                external_drivers(&registry).any(|path| is_openut_driver(path, &self.own_driver))
+            ),
+            registered(external_drivers(&registry).any(is_hub_driver)),
+            state.enable_text(),
+            self.record().status(),
+            process,
+        ))
+    }
+
+    /// Read at startup only. An unavailable settings file cannot prove the warning applies.
+    pub fn startup_notice(&self) -> Option<&'static str> {
+        let registry = self.registry().ok()?;
+        if !external_drivers(&registry).any(is_hub_driver) {
+            return None;
+        }
+        let state = read_settings(&settings_path(&registry)?).ok()?.state;
+        (state != Original::Disabled).then_some(DUPLICATE_TRACKERS)
+    }
+
+    /// Apply one explicit user request. No filesystem writes are needed for status or startup.
+    pub fn toggle(
+        &self,
+        action: HubToggle,
+        processes: impl FnMut() -> io::Result<bool>,
+        log: impl FnOnce(&str),
+    ) -> Result<&'static str, HubDriverError> {
+        self.toggle_using(action, processes, replace_file, log)
+    }
+
+    fn toggle_using(
+        &self,
+        action: HubToggle,
+        mut processes: impl FnMut() -> io::Result<bool>,
+        mut replace: impl FnMut(&Path, &[u8]) -> io::Result<()>,
+        log: impl FnOnce(&str),
+    ) -> Result<&'static str, HubDriverError> {
+        let mut audit = Audit::default();
+        let result = self.change(action, &mut processes, &mut replace, &mut audit);
+        let outcome = match &result {
+            Ok(message) => (*message).to_owned(),
+            Err(error) => error
+                .to_string()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        };
+        log(&format!(
+            "{}　{outcome}　enable {} → {}　元に戻すための記録 {}",
+            action.command(),
+            audit.before.map_or("不明", Original::enable_text),
+            audit.after.map_or("不明", Original::enable_text),
+            audit.record,
+        ));
+        result
+    }
+
+    fn change(
+        &self,
+        action: HubToggle,
+        processes: &mut impl FnMut() -> io::Result<bool>,
+        replace: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
+        audit: &mut Audit,
+    ) -> Result<&'static str, HubDriverError> {
+        ensure_stopped(processes)?;
+        let registry = self.registry()?;
+        let path = settings_path(&registry).ok_or(HubDriverError::MissingSettings)?;
+        let _lock = self
+            .lock()
+            .map_err(|error| HubDriverError::Lock(error.kind()))?;
+        ensure_stopped(processes)?;
+        let SettingsSnapshot {
+            bytes,
+            values: mut settings,
+            state,
+        } = read_settings(&path)?;
+        audit.before = Some(state);
+        audit.after = Some(state);
+        let record = self.record();
+        let record_path = self.data.join(RECORD_FILE);
+        let original = settings.clone();
+
+        match action {
+            HubToggle::Off => {
+                if let Record::Valid(_) = record {
+                    audit.record = "既存の記録を使用";
+                } else {
+                    let encoded = encode(&RestoreRecord::new(state))?;
+                    audit.record = if record == Record::Unreadable {
+                        "読めない記録の書き直しに失敗"
+                    } else {
+                        "保存に失敗"
+                    };
+                    replace(&record_path, &encoded)
+                        .map_err(|error| HubDriverError::RestoreRecord(error.kind()))?;
+                    audit.record = if record == Record::Unreadable {
+                        "読めない記録を書き直しました"
+                    } else {
+                        "保存しました"
+                    };
+                }
+                set_enable(&mut settings, false);
+            }
+            HubToggle::On => restore_enable(&mut settings, state, record.original()),
+        }
+
+        let changed = settings != original;
+        if changed {
+            if action == HubToggle::Off {
+                self.archive(&bytes, replace)
+                    .map_err(|error| HubDriverError::Backup(error.kind()))?;
+            }
+            let encoded = encode(&settings)?;
+            ensure_stopped(processes)?;
+            let fresh = fs::read(&path).map_err(read_error)?;
+            if fresh != bytes
+                || self
+                    .registry()
+                    .ok()
+                    .as_ref()
+                    .and_then(settings_path)
+                    .as_deref()
+                    != Some(path.as_path())
+            {
+                return Err(HubDriverError::Changed);
+            }
+            replace(&path, &encoded).map_err(|error| HubDriverError::Write(error.kind()))?;
+            audit.after = None;
+            let verified = read_settings(&path).map_err(|_| HubDriverError::Verify)?;
+            audit.after = Some(verified.state);
+            if verified.values != settings {
+                return Err(HubDriverError::Verify);
+            }
+        }
+
+        if action == HubToggle::On {
+            audit.record = match fs::remove_file(&record_path) {
+                Ok(()) if record == Record::Unreadable => "読めない記録を削除しました",
+                Ok(()) => "削除しました",
+                Err(error) if error.kind() == io::ErrorKind::NotFound => "記録なし",
+                Err(_) => "削除できませんでした",
+            };
+        }
+        Ok(match (action, changed) {
+            (HubToggle::Off, true) => "VIVE Hub の SteamVR ドライバーを切りました。",
+            (HubToggle::Off, false) => "すでに切ってあります。",
+            (HubToggle::On, true) => "VIVE Hub の SteamVR ドライバーを有効に戻しました。",
+            (HubToggle::On, false) => "すでに有効です。",
+        })
+    }
+
+    fn registry(&self) -> Result<Value, HubDriverError> {
+        let bytes = fs::read(&self.registry).map_err(read_error)?;
+        serde_json::from_slice(strip_bom(&bytes)).map_err(|_| HubDriverError::InvalidSettings)
+    }
+
+    fn record(&self) -> Record {
+        match fs::read(self.data.join(RECORD_FILE)) {
+            Ok(bytes) => RestoreRecord::read(&bytes).map_or(Record::Unreadable, Record::Valid),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Record::Missing,
+            Err(_) => Record::Unreadable,
+        }
+    }
+
+    fn lock(&self) -> io::Result<File> {
+        fs::create_dir_all(&self.data)?;
+        // Keep a stable lock separate from the record and settings we replace.
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.data.join(".hub-driver.lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    fn archive(
+        &self,
+        bytes: &[u8],
+        replace: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let folder = self.data.join(BACKUP_DIRECTORY);
+        let time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        let millis = i64::try_from(time.as_millis()).map_err(io::Error::other)?;
+        let (date, clock) = LogTime(millis).to_local(UtcOffset(0));
+        let timestamp = format!("{date}T{clock}Z").replace(':', "");
+        let prefix = format!("{SETTINGS_FILE}.{timestamp}-");
+        let path = (0..10_000)
+            .map(|index| folder.join(format!("{prefix}{index:04}")))
+            .find(|path| !path.exists())
+            .ok_or_else(|| io::Error::other("SteamVR backup names exhausted"))?;
+        replace(&path, bytes)?;
+
+        let mut backups = Vec::new();
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file()
+                && entry.file_name().to_str().is_some_and(is_backup_name)
+            {
+                backups.push(entry.path());
+            }
+        }
+        backups.sort_unstable_by(|a, b| b.cmp(a));
+        for backup in backups.into_iter().skip(BACKUPS_TO_KEEP) {
+            fs::remove_file(backup)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Record {
+    Missing,
+    Unreadable,
+    Valid(Original),
+}
+
+impl Record {
+    fn original(self) -> Option<Original> {
+        match self {
+            Self::Valid(original) => Some(original),
+            Self::Missing | Self::Unreadable => None,
+        }
+    }
+
+    fn status(self) -> &'static str {
+        match self {
+            Self::Missing => "なし",
+            Self::Unreadable => "読めません",
+            Self::Valid(_) => "あり",
+        }
+    }
+}
+
+struct Audit {
+    before: Option<Original>,
+    after: Option<Original>,
+    record: &'static str,
+}
+
+impl Default for Audit {
+    fn default() -> Self {
+        Self {
+            before: None,
+            after: None,
+            record: "変更なし",
+        }
+    }
+}
+
+fn ensure_stopped(check: &mut impl FnMut() -> io::Result<bool>) -> Result<(), HubDriverError> {
+    match check() {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(HubDriverError::SteamVrRunning),
+        Err(_) => Err(HubDriverError::ProcessUnavailable),
+    }
+}
+
+fn read_error(error: io::Error) -> HubDriverError {
+    match error.kind() {
+        io::ErrorKind::NotFound => HubDriverError::MissingSettings,
+        kind => HubDriverError::ReadSettings(kind),
+    }
+}
+
+fn strip_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes)
+}
+
+struct SettingsSnapshot {
+    bytes: Vec<u8>,
+    values: Map<String, Value>,
+    state: Original,
+}
+
+fn read_settings(path: &Path) -> Result<SettingsSnapshot, HubDriverError> {
+    let bytes = fs::read(path).map_err(read_error)?;
+    let values =
+        serde_json::from_slice(strip_bom(&bytes)).map_err(|_| HubDriverError::InvalidSettings)?;
+    let state = driver_state(&values).ok_or(HubDriverError::InvalidSettings)?;
+    Ok(SettingsSnapshot {
+        bytes,
+        values,
+        state,
+    })
+}
+
+fn encode(value: &impl Serialize) -> Result<Vec<u8>, HubDriverError> {
+    let mut bytes = Vec::new();
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut bytes,
+            PrettyFormatter::with_indent(b"   "),
+        ))
+        .map_err(|_| HubDriverError::InvalidSettings)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+fn is_backup_name(name: &str) -> bool {
+    let Some(name) = name
+        .strip_prefix(SETTINGS_FILE)
+        .and_then(|n| n.strip_prefix('.'))
+    else {
+        return false;
+    };
+    let bytes = name.as_bytes();
+    bytes.len() == 27
+        && bytes.iter().copied().enumerate().all(|(i, byte)| match i {
+            4 | 7 | 22 => byte == b'-',
+            10 => byte == b'T',
+            17 => byte == b'.',
+            21 => byte == b'Z',
+            _ => byte.is_ascii_digit(),
+        })
+}

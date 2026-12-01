@@ -19,6 +19,8 @@ mod recording;
 mod send_safety;
 #[cfg(windows)]
 mod stop_windows;
+#[cfg(windows)]
+pub(crate) use windows::AppLog;
 
 #[derive(Default)]
 pub struct RunOptions {
@@ -115,6 +117,12 @@ mod windows {
         let (config, warning) = RunConfig::read(config_path.as_deref());
         if let Some(warning) = warning {
             log.write(format_args!("{}", warning.message()));
+        }
+        if let Some(notice) = crate::driver_reg::hub_driver()
+            .ok()
+            .and_then(|driver| driver.startup_notice())
+        {
+            report_notice(notice, &mut io::stdout().lock(), &mut log)?;
         }
         let result = run_with(config, options.trial, options.record, &mut log);
         match &result {
@@ -653,10 +661,10 @@ mod windows {
         NonZeroU32::new(hash as u32).unwrap_or(NonZeroU32::MIN)
     }
 
-    pub(super) struct AppLog(Option<File>);
+    pub(crate) struct AppLog(Option<File>);
 
     impl AppLog {
-        fn open() -> Self {
+        pub(crate) fn open() -> Self {
             let file = env::var_os("LOCALAPPDATA").and_then(|root| {
                 let folder = PathBuf::from(root).join("OpenUT/logs");
                 fs::create_dir_all(&folder).ok()?;
@@ -674,7 +682,7 @@ mod windows {
             Self(file)
         }
 
-        pub(super) fn write(&mut self, args: std::fmt::Arguments<'_>) {
+        pub(crate) fn write(&mut self, args: std::fmt::Arguments<'_>) {
             if let Some(file) = &mut self.0 {
                 let _ = writeln!(file, "{} UTC {args}", wall_time());
             }
