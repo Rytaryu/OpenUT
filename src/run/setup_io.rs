@@ -18,6 +18,15 @@ use super::k4::SetupSender;
 
 #[cfg(test)]
 mod calibration_tests;
+#[cfg(windows)]
+mod ui;
+
+#[cfg(windows)]
+use super::setup_cue::{self, SetupCue};
+#[cfg(windows)]
+pub(super) use ui::SetupUiRuntime;
+#[cfg(windows)]
+pub use ui::{SetupAction, SetupSnapshot, SetupStartError, SetupUiSession};
 
 pub(super) const CONSOLE_GUIDE: &str = "セットアップの操作: start（開始）、select <表示された枠の番号>（ホストを選ぶ）、center（中心を決める）、cancel（取り消す）。ホストを選ぶと、現在のトラッカーマップが消えます。";
 
@@ -59,6 +68,8 @@ pub(super) struct SetupRuntime {
     next_display_ms: u64,
     show_help: bool,
     show_pending_start: bool,
+    #[cfg(windows)]
+    cue_sender: Option<mpsc::SyncSender<SetupCue>>,
 }
 
 impl SetupRuntime {
@@ -94,6 +105,8 @@ impl SetupRuntime {
             next_display_ms: 0,
             show_help: true,
             show_pending_start: false,
+            #[cfg(windows)]
+            cue_sender: None,
         }
     }
 
@@ -120,6 +133,8 @@ impl SetupRuntime {
     }
 
     pub(super) fn apply(&mut self, at_ms: u64, input: SetupInput) {
+        #[cfg(windows)]
+        let previous = self.cue_sender.as_ref().map(|_| self.flow.view());
         for output in self.flow.apply(at_ms, input) {
             match output {
                 SetupOutput::Send(send) => self.sends.push(send),
@@ -127,6 +142,12 @@ impl SetupRuntime {
                 SetupOutput::ChangeHost(_) => {}
                 _ => self.effects.push(output),
             }
+        }
+        #[cfg(windows)]
+        if let Some((sender, previous)) = self.cue_sender.as_ref().zip(previous) {
+            setup_cue::emit(previous, self.flow.view(), |cue| {
+                let _ = sender.try_send(cue);
+            });
         }
     }
 
@@ -164,6 +185,10 @@ impl SetupRuntime {
         let Ok(control) = self.console.try_recv() else {
             return None;
         };
+        self.control(at_ms, control)
+    }
+
+    fn control(&mut self, at_ms: u64, control: Control) -> Option<SetupConnection> {
         let view = self.flow.view();
         match control {
             Control::Start if self.pending_host.is_none() => self.apply(at_ms, SetupInput::Start),
@@ -198,6 +223,36 @@ impl SetupRuntime {
             _ => self.show_help = true,
         }
         None
+    }
+
+    #[cfg(windows)]
+    pub(super) fn attach_ui(&mut self, ui: &SetupUiRuntime) {
+        self.cue_sender = Some(ui.cue_sender());
+    }
+
+    #[cfg(windows)]
+    pub(super) fn handle_ui(&mut self, at_ms: u64, ui: &SetupUiRuntime) {
+        match ui.next_action() {
+            Some(SetupAction::Cancel) => self.apply(at_ms, SetupInput::Cancel),
+            Some(SetupAction::Start) => {
+                let reply = if let Some(reason) = self.flow.start_block() {
+                    Err(SetupStartError::Blocked(reason))
+                } else if self.pending_host.is_some() {
+                    Err(SetupStartError::AwaitingOutcome)
+                } else {
+                    self.apply(at_ms, SetupInput::Start);
+                    Ok(())
+                };
+                ui.reply_to_start(reply);
+            }
+            None => {}
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn host_slot(&self) -> Option<Slot> {
+        self.connection_by_label(self.flow.view().host)
+            .map(|connection| connection.target.slot)
     }
 
     /// Checks persistent storage before handing the staged start to transport.
