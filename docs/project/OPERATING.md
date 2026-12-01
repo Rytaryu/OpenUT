@@ -8,6 +8,7 @@
 | 設計 | Claude Opus 5.5（xhigh） | `docs/design/` の設計（構成、状態の遷移、検出の規則、機器との通信の手順、実装計画） |
 | UI/UX デザイン | Claude Opus 5.5（xhigh）。frontend-design スキルを使う | `docs/design/ui/` の画面と通知の見た目、モックアップ |
 | 実装 | GPT-6.2 Sol（Ultra） | Rust のコード、テスト（単体テスト、受け入れ条件のテスト、再生テスト） |
+| ドキュメント | Gemini 4 Hydrogen（Google Antigravity。思考量は High。D-84、D-100） | `README.md` と `docs/guide/`（使い方、ヘルプ、FAQ、トラブルシューティング） |
 | レビュー | GPT-6.2 Astra（max） | すべての PR（実装、設計、デザイン、PM の文書と仕組み）へのレビューコメント |
 | オーナー（人間） | Rytaryu | 実機（トラッカー、ドングル、SteamVR）での確認、ログの収集、フィードバック、認証・認可、レポジトリの設定 |
 
@@ -35,6 +36,7 @@
 | 設計 | `design/<topic>` |
 | UI/UX | `ux/<topic>` |
 | 実装 | `feat/<topic>`、`fix/<topic>`、`test/<topic>` |
+| ドキュメント | `docs/<topic>` |
 | 雑務 | `chore/<topic>` |
 
 - `main` は常に動く状態に保つ。文書だけの PR はスカッシュマージ。**コードを含む PR は、履歴を保つ通常のマージ**にする（積み重ねた PR をスカッシュすると、後続の PR が競合するため）。マージ後、後続の PR の base を main に付け替える。
