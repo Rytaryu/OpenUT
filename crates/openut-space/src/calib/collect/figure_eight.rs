@@ -16,6 +16,17 @@ struct ControllerMotion {
     window: MotionWindow,
 }
 
+/// Conditions evaluated for a mature controller sample on the collector's clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControllerObservation {
+    pub controller: u32,
+    pub at: Duration,
+    pub interval: Duration,
+    pub pair: Option<MatchedPair>,
+    pub conditions: SampleConditions,
+    pub matching_tracker: bool,
+}
+
 /// Collects trajectory evidence, selects one device pair, and fits it once locked.
 /// The caller supplies all timestamps from one monotonic clock.
 pub struct FigureEightCollector {
@@ -26,6 +37,7 @@ pub struct FigureEightCollector {
     fit_samples: Vec<TimedSample>,
     sample_limit: Duration,
     last_sample: Option<(Duration, SampleConditions)>,
+    observations: Vec<ControllerObservation>,
     ready: bool,
     locked: bool,
 }
@@ -40,6 +52,7 @@ impl FigureEightCollector {
             fit_samples: Vec::new(),
             sample_limit: started_at,
             last_sample: None,
+            observations: Vec::new(),
             ready: false,
             locked: false,
         }
@@ -60,6 +73,19 @@ impl FigureEightCollector {
     /// Conditions for the latest controller observation of the selected pair.
     pub fn last_sample(&self) -> Option<(Duration, SampleConditions)> {
         self.last_sample
+    }
+
+    pub fn observations(&self) -> &[ControllerObservation] {
+        &self.observations
+    }
+
+    /// Whether a tracker has supplied a usable pose in the given interval.
+    pub fn tracker_observed_since(&self, since: Duration, until: Duration) -> bool {
+        self.samples.trackers.values().any(|samples| {
+            through(samples, until)
+                .last()
+                .is_some_and(|sample| sample.at >= since)
+        })
     }
 
     /// Advances counting at most once per controller sample, including when a tick
@@ -181,30 +207,67 @@ impl FigureEightCollector {
                     motion
                         .window
                         .observe(sample.at, sample.pose.position, speed, &config.count);
-                let Some((pair, poses)) = pairing else {
-                    continue;
-                };
-                let tracker_at = tracker_time(sample.at, pair.offset_ms);
-                let paired = tracker_at
-                    .is_some_and(|at| pose_at(poses, at, config.max_sample_gap).is_some());
-                let conditions = self.count.observe(
-                    CountSample {
-                        at: sample.at,
-                        interval,
-                        position: sample.pose.position,
-                        controller_speed: speed.map(|value| value.norm()),
-                        tracker_speed: tracker_at
-                            .and_then(|at| velocity(poses, at))
-                            .map(|value| value.norm()),
-                        paired,
+                let controller_speed = speed.map(|value| value.norm());
+                let conditions = if let Some((pair, poses)) = pairing {
+                    let tracker_at = tracker_time(sample.at, pair.offset_ms);
+                    let paired = tracker_at
+                        .is_some_and(|at| pose_at(poses, at, config.max_sample_gap).is_some());
+                    let conditions = self.count.observe(
+                        CountSample {
+                            at: sample.at,
+                            interval,
+                            position: sample.pose.position,
+                            controller_speed,
+                            tracker_speed: tracker_at
+                                .and_then(|at| velocity(poses, at))
+                                .map(|value| value.norm()),
+                            paired,
+                            c4,
+                        },
+                        &config.count,
+                    );
+                    self.last_sample = Some((sample.at, conditions));
+                    if conditions.figure_eight() {
+                        self.fit_samples.push(sample);
+                    }
+                    conditions
+                } else {
+                    SampleConditions {
+                        c2: controller_speed
+                            .is_some_and(|speed| speed >= config.count.min_moving_speed_m_s),
                         c4,
-                    },
-                    &config.count,
-                );
-                self.last_sample = Some((sample.at, conditions));
-                if conditions.figure_eight() {
-                    self.fit_samples.push(sample);
-                }
+                        ..SampleConditions::default()
+                    }
+                };
+                let matching_tracker = (conditions.c1 && conditions.c3)
+                    || (conditions.c2
+                        && self.finder.current().is_some()
+                        && self.finder.scores().iter().any(|score| {
+                            if score.controller != device
+                                || score.correlation < config.min_correlation
+                            {
+                                return false;
+                            }
+                            let Some((at, poses)) = tracker_time(sample.at, score.offset_ms)
+                                .zip(self.samples.trackers.get(&score.tracker))
+                            else {
+                                return false;
+                            };
+                            let poses = through(poses, until);
+                            controller_speed
+                                .zip(velocity(poses, at).map(|value| value.norm()))
+                                .is_some_and(|(controller, tracker)| {
+                                    config.count.speeds_agree(controller, tracker)
+                                })
+                        }));
+                self.observations.push(ControllerObservation {
+                    controller: device,
+                    at: sample.at,
+                    interval: interval.min(config.count.max_sample_interval),
+                    pair: pairing.map(|(pair, _)| pair),
+                    conditions,
+                    matching_tracker,
+                });
             }
         }
     }

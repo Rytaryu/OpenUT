@@ -28,11 +28,11 @@ pub enum BoardAction {
 }
 
 impl BoardAction {
-    fn for_view(view: CalibrationView) -> Self {
-        if matches!(view.status, CalibrationStatus::Collecting { .. }) {
-            Self::Cancel
-        } else {
-            Self::Start
+    fn for_view(view: CalibrationView) -> Option<Self> {
+        match view.status {
+            CalibrationStatus::Collecting { .. } => Some(Self::Cancel),
+            CalibrationStatus::Saving => None,
+            _ => Some(Self::Start),
         }
     }
 }
@@ -164,7 +164,10 @@ impl BoardOverlay {
             return Ok(());
         }
         if matches!(self.stage, Stage::Ready | Stage::Paint(_)) {
-            self.stage = if self.shown == Some(view) {
+            self.stage = if self
+                .shown
+                .is_some_and(|shown| pixels::same_content(shown, view))
+            {
                 Stage::Ready
             } else {
                 Stage::Paint(view)
@@ -256,7 +259,7 @@ impl BoardOverlay {
             && event.button == LEFT_BUTTON
             && pixels::button_contains(event.x, pixels::HEIGHT as f32 - event.y)
         {
-            self.shown.map(BoardAction::for_view)
+            self.shown.and_then(BoardAction::for_view)
         } else {
             None
         }

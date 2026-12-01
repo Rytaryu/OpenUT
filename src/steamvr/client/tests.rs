@@ -28,6 +28,8 @@ struct MockBackend {
     poses: Vec<TrackedPose>,
     scripted_poses: Option<Box<PoseScript>>,
     fingerprint: Option<SpaceFingerprint>,
+    dashboard_hidden: bool,
+    controller_hands: BTreeMap<u32, ControllerHand>,
     dashboard_created: bool,
     notice_created: bool,
 }
@@ -51,11 +53,19 @@ impl Backend for MockBackend {
         self.pending.pop_front()
     }
 
+    fn calibration_visible(&mut self) -> bool {
+        !self.dashboard_hidden
+    }
+
     fn raw_poses(&mut self) -> Vec<TrackedPose> {
         self.pose_reads += 1;
         self.scripted_poses
             .as_ref()
             .map_or_else(|| self.poses.clone(), |script| script(self.pose_reads))
+    }
+
+    fn controller_hand(&mut self, device: u32) -> Option<ControllerHand> {
+        self.controller_hands.get(&device).copied()
     }
 
     fn fingerprint(&mut self) -> Option<SpaceFingerprint> {
@@ -214,6 +224,8 @@ fn calibration_reads_only_valid_running_hmd_and_controllers_at_30_hz() {
     let sample = ControllerSample {
         device: controller.device,
         sample: TimedSample { at, pose: POSE },
+        hand: None,
+        moving: false,
     };
     assert_eq!(
         samples.try_recv().unwrap().batch,
@@ -245,6 +257,184 @@ fn calibration_reads_only_valid_running_hmd_and_controllers_at_30_hz() {
     poll(&mut worker, now + EVENT_INTERVAL, &control, &outbox);
     assert_eq!(worker.backend.pose_reads, 2);
     assert!(samples.try_recv().is_err());
+}
+
+#[test]
+fn hidden_dashboard_does_not_poll_poses_and_visible_samples_include_controller_hands() {
+    let origin = Instant::now();
+    let control = Control::default();
+    let (outbox, _events, samples) = outbox(EVENT_CAPACITY);
+    let left = controller_at_x(0.0);
+    let right = TrackedPose {
+        device: left.device + 1,
+        ..left
+    };
+    let unassigned = TrackedPose {
+        device: right.device + 1,
+        ..left
+    };
+    let backend = MockBackend {
+        dashboard_hidden: true,
+        scripted_poses: Some(Box::new(move |reads| {
+            vec![
+                TrackedPose {
+                    pose: Some(Pose {
+                        position: Vec3::new(reads as f64 * 0.005, 0.0, 0.0),
+                        ..POSE
+                    }),
+                    ..left
+                },
+                right,
+                unassigned,
+            ]
+        })),
+        controller_hands: BTreeMap::from([
+            (left.device, ControllerHand::Left),
+            (right.device, ControllerHand::Right),
+        ]),
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, origin, origin);
+    control.set_calibration(true);
+    poll(&mut worker, origin, &control, &outbox);
+    assert_eq!(worker.backend.pose_reads, 0);
+    assert!(samples.try_recv().is_err());
+
+    worker.backend.dashboard_hidden = false;
+    poll(&mut worker, origin + SAMPLE_INTERVAL, &control, &outbox);
+    assert_eq!(worker.backend.pose_reads, 1);
+    let hands: Vec<_> = samples
+        .try_recv()
+        .unwrap()
+        .batch
+        .controllers
+        .into_iter()
+        .map(|sample| sample.hand)
+        .collect();
+    assert_eq!(
+        hands,
+        [
+            Some(ControllerHand::Left),
+            Some(ControllerHand::Right),
+            None
+        ]
+    );
+
+    for tick in 2..=5 {
+        poll(
+            &mut worker,
+            origin + SAMPLE_INTERVAL * tick,
+            &control,
+            &outbox,
+        );
+    }
+    let latest = samples.try_iter().last().unwrap();
+    assert!(latest.batch.controllers[0].moving);
+    assert!(!latest.batch.controllers[1].moving);
+
+    worker.backend.dashboard_hidden = true;
+    poll(&mut worker, origin + SAMPLE_INTERVAL * 6, &control, &outbox);
+    assert_eq!(worker.backend.pose_reads, 5);
+    assert!(samples.try_recv().is_err());
+}
+
+fn moving_sample(ms: u64, x: f64, degrees_per_second: f64) -> TimedSample {
+    let at = Duration::from_millis(ms);
+    TimedSample {
+        at,
+        pose: Pose {
+            position: Vec3::new(x, 0.0, 0.0),
+            rotation: Quat::yaw(degrees_per_second.to_radians() * at.as_secs_f64()),
+        },
+    }
+}
+
+#[test]
+fn linear_motion_and_exact_quiet_boundary_drive_the_moving_flag() {
+    let mut detector = MotionDetector::default();
+    for ms in [0, 30, 60, 90] {
+        assert!(!detector.observe(moving_sample(ms, ms as f64 * 0.000_15, 10.0)));
+    }
+    // The beginning of the 100 ms window falls between the 0 and 30 ms poses.
+    assert!(detector.observe(moving_sample(110, 0.0165, 10.0)));
+    assert!(detector.observe(moving_sample(130, 0.0165, 10.0)));
+    // At 150 ms the 100 ms displacement is first below 0.01 m.
+    for ms in (150..=430).step_by(20) {
+        assert!(detector.observe(moving_sample(ms, 0.0165, 10.0)));
+    }
+    assert!(detector.observe(moving_sample(440, 0.0165, 10.0)));
+    assert!(!detector.observe(moving_sample(450, 0.0165, 10.0)));
+}
+
+#[test]
+fn angular_motion_uses_the_shorter_quaternion_arc_and_expires_without_poses() {
+    let mut detector = MotionDetector::default();
+    let sample = moving_sample(0, 0.0, 0.0);
+    assert!(!detector.observe(sample));
+    let opposite_sign = TimedSample {
+        at: Duration::from_millis(30),
+        pose: Pose {
+            rotation: Quat::new(-1.0, 0.0, 0.0, 0.0),
+            ..sample.pose
+        },
+    };
+    assert!(!detector.observe(opposite_sign));
+    assert!(detector.observe(moving_sample(60, 0.0, 60.0)));
+    assert!(detector.moving_at(Duration::from_millis(110)));
+    assert!(!detector.moving_at(Duration::from_millis(111)));
+    assert!(!detector.observe(moving_sample(111, 0.0, 60.0)));
+}
+
+#[test]
+fn tracker_motion_is_per_device_and_cleared_after_hide_or_disconnect() {
+    let origin = Instant::now();
+    let (client, outbox, _requests) = detached_client();
+    let mut worker = Worker::new(MockBackend::default(), origin, origin);
+    let push = |visible| {
+        for ms in [0, 40, 80, 120] {
+            assert_eq!(
+                client.observe_tracker_motion(0, moving_sample(ms, ms as f64 * 0.000_15, 10.0)),
+                visible
+            );
+            client.observe_tracker_motion(1, moving_sample(ms, 0.0, 10.0));
+            assert_eq!(
+                client.observe_tracker_motion(u32::MAX, moving_sample(ms, 0.0, 90.0)),
+                visible
+            );
+        }
+    };
+    let at = Duration::from_millis(120);
+    push(false);
+    assert!(!client.tracker_moving(0, at));
+
+    poll(&mut worker, origin, &client.control, &outbox);
+    assert!(client.calibration_visible());
+    push(true);
+    assert!(client.tracker_moving(0, at));
+    assert!(!client.tracker_moving(1, at));
+    assert!(!client.tracker_moving(u32::MAX, at));
+
+    worker.backend.dashboard_hidden = true;
+    poll(
+        &mut worker,
+        origin + EVENT_INTERVAL,
+        &client.control,
+        &outbox,
+    );
+    assert!(!client.calibration_visible());
+    assert!(!client.tracker_moving(0, at));
+    worker.backend.dashboard_hidden = false;
+    poll(
+        &mut worker,
+        origin + EVENT_INTERVAL * 2,
+        &client.control,
+        &outbox,
+    );
+    push(true);
+    assert!(client.tracker_moving(0, at));
+    worker.disconnect(&client.control);
+    assert!(!client.calibration_visible());
+    assert!(!client.tracker_moving(0, at));
 }
 
 #[test]
