@@ -286,6 +286,44 @@ fn closing_uses_the_latest_empty_slots_and_falls_back_to_unused_open_slots() {
 }
 
 #[test]
+fn a_newer_slot_snapshot_keeps_a_paired_slot_out_of_the_close_request() {
+    for reply_before_send_outcome in [false, true] {
+        let mut pairing = open_with_two_slots(PairingConfig::default());
+        let request = query(action(&mut pairing, 2, PairingAction::Close));
+        let before_snapshot = if reply_before_send_outcome {
+            apply(&mut pairing, 3, query_reply(request, TWO_EMPTY))
+        } else {
+            sent(&mut pairing, 3, request)
+        };
+        assert!(before_snapshot.is_empty());
+
+        let mut newer = TWO_EMPTY;
+        newer[4] = PAIRED;
+        assert!(apply(&mut pairing, 4, PairingInput::Slots(newer)).is_empty());
+        assert_eq!(
+            pairing.view().slots[4].state,
+            PairingSlotState::PairedDisconnected
+        );
+
+        let after_snapshot = if reply_before_send_outcome {
+            sent(&mut pairing, 5, request)
+        } else {
+            apply(&mut pairing, 5, query_reply(request, TWO_EMPTY))
+        };
+        let close = one_send(
+            after_snapshot,
+            CommandId::Dc03c,
+            [false, true, false, false, false],
+        );
+        assert_eq!(
+            pairing.view().slots[4].state,
+            PairingSlotState::PairedDisconnected
+        );
+        assert!(pairing.is_current(&close));
+    }
+}
+
+#[test]
 fn a_connection_invalidates_queued_admission_for_that_slot() {
     for (operation, command) in [
         (PairingAction::Open, CommandId::Dc03a),

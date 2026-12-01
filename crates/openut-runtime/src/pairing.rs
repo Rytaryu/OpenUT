@@ -333,6 +333,7 @@ struct Query {
     deadline: u64,
     sent: bool,
     early_reply: Option<[SlotStatus; Slot::COUNT]>,
+    latest_slots: Option<[SlotStatus; Slot::COUNT]>,
     observed: SlotMask,
 }
 
@@ -498,7 +499,7 @@ impl Pairing {
         match &input {
             PairingInput::Slots(status) => {
                 if let Some(query) = &mut self.query {
-                    query.early_reply = None;
+                    query.latest_slots = Some(*status);
                 }
                 self.update_slots(status.map(Some));
             }
@@ -718,6 +719,7 @@ impl Pairing {
             deadline: self.now_ms.saturating_add(self.config.reply_ms),
             sent: false,
             early_reply: None,
+            latest_slots: None,
             observed: [false; Slot::COUNT],
         });
     }
@@ -767,13 +769,17 @@ impl Pairing {
         if query.purpose == QueryPurpose::Discard {
             return;
         }
-        // An RF reply has no per-slot timestamp. Prefer connection events seen
-        // since the request, and don't address those slots from this snapshot.
+        // A confirmed reply completes the query. Independent snapshots seen
+        // after issuance take precedence over its data and were already applied.
+        // Connection events since issuance still exclude their affected slots.
         let status = status.map(|slots| {
+            let slots = query.latest_slots.unwrap_or(slots);
             std::array::from_fn(|index| (!query.observed[index]).then_some(slots[index]))
         });
         let empty = status.map(|status| {
-            self.update_slots(status);
+            if query.latest_slots.is_none() {
+                self.update_slots(status);
+            }
             status.map(|slot| slot.is_some_and(|slot| slot.flags & PAIRED_FLAG == 0))
         });
         match (query.purpose, self.state) {
