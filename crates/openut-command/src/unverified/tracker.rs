@@ -23,6 +23,31 @@ pub enum TrackingRole {
     Client,
 }
 
+/// The fixed commands needed by the user-initiated tracker map setup flow.
+#[derive(Clone, Copy, Debug)]
+pub enum SetupCommand {
+    IdentifyTracker,
+    EnterMapCreationMode,
+    SetScanCenter,
+    StartLowScan,
+    StartHighScan,
+    EndScan,
+    SaveMap,
+}
+
+impl SetupCommand {
+    pub const fn id(self) -> CommandId {
+        match self {
+            Self::IdentifyTracker => CommandId::Tc50,
+            Self::EnterMapCreationMode => CommandId::Tc02m,
+            Self::SetScanCenter | Self::StartLowScan | Self::StartHighScan | Self::EndScan => {
+                CommandId::Tc34
+            }
+            Self::SaveMap => CommandId::Tc33,
+        }
+    }
+}
+
 /// Wi-Fi fields borrowed from the caller. The meaning of the two-digit Wt field is pending U-23.
 pub struct WifiSecret<'a> {
     frequency_mhz: u16,
@@ -143,5 +168,26 @@ impl TrackerBuilder {
             TrackerCommand::Wifi(info) => return info.reports(target),
         };
         Ok(vec![report])
+    }
+
+    /// Builds one report for a setup action; the setup flow controls when to send it.
+    pub fn build_setup(
+        self,
+        target: TrackerAddress,
+        command: SetupCommand,
+    ) -> Result<Report, AssemblyError> {
+        if command.id() != self.id() {
+            return Err(AssemblyError::CommandMismatch);
+        }
+        let text = match command {
+            SetupCommand::IdentifyTracker => "AHT1,1,1,1",
+            SetupCommand::EnterMapCreationMode => "ATM20",
+            SetupCommand::SetScanCenter => "pMS_SC",
+            SetupCommand::StartLowScan => "pMS_ILA",
+            SetupCommand::StartHighScan => "pMS_IHA",
+            SetupCommand::EndScan => "pMS_ES",
+            SetupCommand::SaveMap => "ALE",
+        };
+        assemble_text_report(target, text, "")
     }
 }

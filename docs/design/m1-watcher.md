@@ -19,6 +19,7 @@ VIVE Hub を使ったまま横で動かし、VIVE Hub のトラッカー用サ�
 - **PR #113 のレビュー（3 回目）の指摘で直したもの**: 7.1 の「間隔」に、待っているのが 1 件だけなら単独で出す（まとめた件数 0）ことと、別の出し先の push は「ほか N 件」に入らないことを書き足した。実装計画の M1-10 の条件 2 の「ほか 1 件」を、この決まりに合わせて直し（単独で待つ場合は 0 件）、まとめる場合を別のケースにした。
 - **#125 の追補**（D-62。オーナーの指示。2026-11-29）: 接続が切れた（R4）とトラッキングが止まっている（R5）は、**通知しない**（VR の中にもデスクトップにも出さない。SteamVR が動いていないときも）。メインウィンドウ（ステータスパネルの 1 行と案内の一覧）とトレイには、これまでどおり出す。VR の中に出すのは電池の案内（B1）だけになった。直したのは、3.6（`Notice` の `push`、`channel`、`repetitions`）、6.2 の R4 の注、7.1（出し先の表と決め方、push の表、R4 の回数、電池の案内を捨てるとき、`pushes`、2 つの例、間隔、VIVE Hub が止まっているあいだの例）、7.2、7.3、7.4（F2）、7.5 の 7、8 章の `pushes`、14 章。R4 の「push してから 5 分以内は push しない」は、push しなくなったのでやめた。欄の案内の回数は残し、push の時刻でなく、R4 の検出の時刻から数える（7.1。PR #129 の実装のとおり。PR #130 のレビュー〔1 回目〕の指摘）。
 - **#122 の追補**（2026-11-29）: 夜ごとに残す数字のために、4.4 にトラッカーマップの作成の行（`Save map creation time:`、`Start map creation.`・`End map creation.`・`Cancel map creation.`）を足し、3.4 に出来事 `MapCreationTime`・`MapCreation` を、8 章の集計に `map` と、`trackers` の行の `lost_s` を足した（`schema` を 2 に）。規則（6 章）、状態の遷移（5 章）、画面（7 章）は変えない。根拠と、束から取る数字は `loss-kinds.md` の 8 章。実装は実装計画の LK-4。PR #146 のレビュー（1 回目）の指摘で、`map` に地図の状態（`state`）と、状態の区間（`intervals`）を足し、`age_days` は地図が使える（`ready`）ときだけ出すようにした（取り消したあとに前の地図の日数を出さないため、夜ごとの表が夜の途中のセットアップで区切れるようにするため）。そのために、状態の行の `has map` を読む（3.4 の `Status` の `has_map`、4.4）。
+- **#193 の追補**（D-83。2026-12-01）: 起動し直したとき、`Save map creation time:` の行が前の日とその日のファイルになければ、集計の `map.created_at` と `map.age_days` は `null`。2 日以上前のログも、保存した前の日の集計も、戻すのに使わない（8.1 の「前の日からの持ち越し」と「同じにならない場合」の (5)、8 章の `map.created_at`）。
 - **ドライバーのファイルも読む**（4.1）。サーバーのファイルにない「電源オフの予告」（メモの 3.5）を、R4 の除外に使うためだけ。PRD の W-1 は、サーバーのファイルを挙げている（読むものを足すだけで、W-7 の「読むだけ」は変わらない。14 章で PM に確かめる）。
 - M1 は実機に命令を送らない（W-7、D-13）。読むのはログのファイルだけ。書くのは、OpenUT 自身の保存場所のファイル、デスクトップの通知、SteamVR の中の表示だけ（11 章）。
 - トラッカー内のログの収集（L-3）は、この文書の範囲に入れない。オーナーの PC のつなぎのスクリプトを確かめてから、別に依頼が出る（STATUS の「次の一手」の 6）。
@@ -1163,7 +1164,7 @@ pub struct DisplayModel {
     pub map: MapView,                // W-15 (#123): the tracker map, as VIVE Hub shows it
     pub calibration: CalibrationView,// W-15 (#123): the space calibration
 }
-pub enum MapView { Ready, Needed, Creating, Unconfirmed, Unknown } // 準備完了, セットアップが必要です, セットアップ中, 保存を確かめられていません (K6 only), (not shown)
+pub enum MapView { Ready, Needed, Creating, Unconfirmed, Unknown } // 準備完了, セットアップが必要です, セットアップ中, 確認中 (K6 only: stage 12, or stopped at stage 2 while start_sent is Pending), (not shown)
 pub enum CalibrationView { Done, Needed, NeedsMap, Unknown }   // 校正完了, キャリブレーションが必要です, トラッカーマップが必要です
 pub struct DeviceRow {
     pub label: TrackerLabel, pub serial: Option<Serial>, pub connection: Connection,
@@ -1172,7 +1173,7 @@ pub struct DeviceRow {
 }
 ```
 
-- **`map` と `calibration`**（W-15。#123。`k6-setup.md` の 8.1）: 最後の `DongleReport` の `scan` と `cali` から作る（`scan` 1 → `Ready`、0 → `Needed`、-1 → `Unknown`。`cali` 1 → `Done`、0 → `Needed`、-1 → `NeedsMap`。ほかの値・`None` → `Unknown`）。VIVE Hub でセットアップしているあいだ（`MapCreation` の `Start` から `End`・`Cancel` まで。出来事は #122 で足したもの〔PR #146〕。実装が main になければ、この行は使わない。実装計画の K6-6 の (c)）は、`scan` より先に `Creating` にする。VIVE Hub が止まっているあいだ・`greyed` のときは、ほかの欄と同じく確かめられない値として扱う（画面は灰色）。OpenUT がトラッキングしているとき（K4 から）の出どころは `k6-setup.md` の 8.2。`Unconfirmed`（K6 で保存を送ったかもしれないあと、結果を確かめられていない。`k6-setup.md` の 3.3）は、ログ監視では作らない。
+- **`map` と `calibration`**（W-15。#123。`k6-setup.md` の 8.1）: 最後の `DongleReport` の `scan` と `cali` から作る（`scan` 1 → `Ready`、0 → `Needed`、-1 → `Unknown`。`cali` 1 → `Done`、0 → `Needed`、-1 → `NeedsMap`。ほかの値・`None` → `Unknown`）。VIVE Hub でセットアップしているあいだ（`MapCreation` の `Start` から `End`・`Cancel` まで。出来事は #122 で足したもの〔PR #146〕。実装が main になければ、この行は使わない。実装計画の K6-6 の (c)）は、`scan` より先に `Creating` にする。VIVE Hub が止まっているあいだ・`greyed` のときは、ほかの欄と同じく確かめられない値として扱う（画面は灰色）。OpenUT がトラッキングしているとき（K4 から）の出どころは `k6-setup.md` の 8.2。`Unconfirmed`（K6 で保存を送ったかもしれないあと、結果を確かめられていないとき〔`k6-setup.md` の 3.3〕と、段 2 で止まったあと、開始の命令を送ったかがまだ決まっていないとき〔`k6-setup.md` の 8.2 の表の 4〕）は、ログ監視では作らない。
 - `live` は、配信の決まり（7.1）が持つ「欄」の中身: 続いているエピソード（`Raised` のあと `Resolved` も `Ended` も出ていないもの）の最新の `Notice` と、R4 の「つながった」を出している 30 秒のあいだの `Resolved`。
 - `line` の文言は、`Fault` では案内の文言（7.1）、`HubStopped` と `Health` では `openut_core::text` が作る（下の「仕組みの側の不具合」の 1 行。`ui/m1.md` の 3.2）。
 - **欄の文言は、この写しの呼び名で作る**（PR #37 のレビューの推奨）: `faults` と、`line` の `Fault` の文言は、案内の文言（7.1。3.6 の `NoticeText`）の穴に、その案内が当たる台（下の「案内の当て方」）の `DeviceRow::label` を入れて作る。当たる台がなければ、`Notice::target`（出したときの呼び名）を入れる。そのため、枠の呼び名と欄の呼び名は、いつも同じ写しの中でそろう（末尾の長さが変わったときも、VIVE Hub の番号が振り直されたときも、仮の台がシリアル番号の分かった台に替わったときも。3.2）。push の文言は変えない。
@@ -1371,6 +1372,7 @@ pub struct DeviceRow {
 - **トラッカーの行**: 集計の `trackers` の行は、**シリアル番号ごと**にする（番号はつなぎ直しで変わるため。3.2）。1 回の接続（5.1 の「接続」。状態が接続に変わってから未接続になるまでか、切断の行を見落としたつなぎ直しまで）の時間と回数を、その接続のあいだに分かったシリアル番号の行に足す（`SerialKnown` は、ふつう接続から 1 秒以内に来る。来る前の分も、その接続の分として同じ行に足す）。接続のあいだにシリアル番号が分からなければ、番号ごとの行（`serial: null`）に足す。どちらの行も、その日に使った番号を `slots` に並べる。
 - **`tracking_ratio` の `null`**: `in_use_s` が 0 のときの `null` の境界は、集計のテスト（JSON の出力）で確かめる。再生テストの `expect.toml` に `null` の表記は足さない（Issue #20 の PM の判断）。
 - **前の日からの持ち越し**: 動き続けているときは、エンジンの状態をそのまま持ち越す。起動し直したとき・再構築したときは、前の日のファイルを先に読んで同じ状態を作る（4.5）。ファイルの日付が飛んだときは、どの場合も不明な状態から始める（4.1）。
+  - **トラッカーマップを作った時刻**（`map.created_at`。D-83。#193）: 起動し直したとき・再構築したときは、前の日といまのファイルにある `Save map creation time:` の行（`MapCreationTime`）だけから決める。2 つのファイルのどちらにもこの行がなければ、`map.created_at` と `map.age_days` は `null`（`map.state` は、状態の行の `has map` と `MapCreation` から、これまでどおり決める。`ready` のままでもよい）。2 日以上前のファイルも、保存してある前の日の集計（9.3）も、この値を戻すのに使わない（4.5 のとおり読まない。ログ監視が動いていなかった日にセットアップをやり直していると、古い値は誤りになるため）。新しい `Save map creation time:` の行を読んだら、そこから値が入る。動き続けているときは、2 日以上前に読んだ値もエンジンの状態として持ち越すので、この場合だけ、動き続けたときと起動し直したときで値が違う（下の「同じにならない場合」の (5)）。実物では、この行はキャリブレーションの保存のたびに出る（6 日分で 51 件。どの日にも 3 件以上。`loss-kinds.md` の 8.1）ので、`null` になるのは、前の日もその日もキャリブレーションをせず、セットアップもしていないときだけ。
 
 **例**（合成。トラッカー 1 は 11/27 の夕方に接続し、追跡中になっている）:
 
@@ -1389,7 +1391,7 @@ pub struct DeviceRow {
 - **空きが `summary.gap_s` を超える場合**（どの動かし方でも同じ）:
   - 11/28 の 00:12:00 と 00:21:00 の行がなければ、00:04:30〜00:30:00 の 1530 秒は `summary.gap_s` を超える空きなので、どの状態にも数えず `unobserved_s` に入る。前の日のファイルがあるとき（表の上の 3 つの行）の 11/28 は、`tracking_s` 240（0:00〜00:04:00）、`connected_s` 270、`in_use_s` 270（00:04:00〜00:04:30 の 30 を足す）、`unobserved_s` 1530、`losses` 1。前の日のファイルがないとき（表の 4 つ目の行）は、`unobserved_s` 1770（0:00〜00:04:00 の 240 と、1530）、`connected_s` 30、`tracking_s` 0、`in_use_s` 0、`tracking_ratio` `null`、`losses` 0。11/27 の集計は、どちらも表と同じ（閉じるのは、00:10:00 以降の最初の行の 00:30:00 の行）。
   - 11/28 の最初の行が 00:10:00 なら（あとの行もそれより後）、23:59:00〜00:10:00 の 660 秒は `summary.gap_s` を超える空きなので、どの状態にも数えない（11/27 に 60 秒、11/28 に 600 秒の `unobserved_s`）。11/27 は、この 00:10:00 の行で閉じる（行の中身より先に閉じるが、行までの区間は、閉じる前に 0 時で分けて 11/27 に入れる）。
-- **同じにならない場合**（どれも `source` か、ここに書いた値で分かる）: (1) 切り替わったあとの古いファイルの書き足し（`late_writes`）があった日。動き続けたときは読まず、起動し直すと前の日のファイルとして読む（4.7）。(2) 前の日のファイルの中で、一度も行が出なかったトラッカーの状態（前の前の日に左右される）。(3) `pushes`（そのアプリの回が push した通知の数。出し先ごとにまとめたあとの数で、SteamVR が動いていたかでも変わる。起動し直すと 0 から数える。VIVE Hub が止まっているあいだに出さなかった案内は数えない。7.1）。(4) 見張りで、L より遅れて届いた行（サーバーの `time_regressions` と、ドライバーの `driver.late`。4.6）。
+- **同じにならない場合**（どれも `source` か、ここに書いた値で分かる）: (1) 切り替わったあとの古いファイルの書き足し（`late_writes`）があった日。動き続けたときは読まず、起動し直すと前の日のファイルとして読む（4.7）。(2) 前の日のファイルの中で、一度も行が出なかったトラッカーの状態（前の前の日に左右される）。(3) `pushes`（そのアプリの回が push した通知の数。出し先ごとにまとめたあとの数で、SteamVR が動いていたかでも変わる。起動し直すと 0 から数える。VIVE Hub が止まっているあいだに出さなかった案内は数えない。7.1）。(4) 見張りで、L より遅れて届いた行（サーバーの `time_regressions` と、ドライバーの `driver.late`。4.6）。(5) `map.created_at` と `map.age_days`（D-83）: `Save map creation time:` の行が、前の日にもその日にもないとき。動き続けたときは前に読んだ値を持ち越し、起動し直したとき・再構築したとき・2 日分だけを再生したときは `null`（上の「前の日からの持ち越し」）。3 日分以上を続けて再生（`openut summarize`）すれば、動き続けたときと同じ値になる。
 
 形（JSON。`serde_json` 1.0.154、MIT OR Apache-2.0）:
 
@@ -1443,7 +1445,7 @@ pub struct DeviceRow {
 | `unexpected_disconnects` | R4 の条件を満たした切断の回数 |
 | `power_offs` | 電源オフの予告があったので R4 から除いた切断の回数（6.2 の R4 の条件 5） |
 | `host_starts` | `HostAssigned` の回数 |
-| `map.created_at` | その日の `observed_until` の時点の、トラッカーマップを作った時刻（最後の区間の `created_at`。ふつうは、最後に読んだ `MapCreationTime` の `at` で、VIVE Hub の値のまま。ログの地方時で、秒まで。`End` のあと、新しい値を読むまでは `null`）。前の日から持ち越す（8.1 の「前の日からの持ち越し」。起動し直したとき・再構築のときは、前の日のファイルを読んで同じ値になる）。`at: None` を読んだら `null` に戻す。一度も読んでいなければ `null`。取り消しでは変わらないので、地図が使えるかは `map.state` で見る（#122。`loss-kinds.md` の 8.1） |
+| `map.created_at` | その日の `observed_until` の時点の、トラッカーマップを作った時刻（最後の区間の `created_at`。ふつうは、最後に読んだ `MapCreationTime` の `at` で、VIVE Hub の値のまま。ログの地方時で、秒まで。`End` のあと、新しい値を読むまでは `null`）。前の日から持ち越す（8.1 の「前の日からの持ち越し」。起動し直したとき・再構築のときは、前の日のファイルを読んで同じ値になる。前の日といまのファイルのどちらにも `MapCreationTime` がなければ `null`。2 日以上前のファイルや保存した集計からは戻さない。D-83）。`at: None` を読んだら `null` に戻す。一度も読んでいなければ `null`。取り消しでは変わらないので、地図が使えるかは `map.state` で見る（#122。`loss-kinds.md` の 8.1） |
 | `map.state` | その日の `observed_until` の時点の、トラッカーマップの状態。`building`: `MapCreation(Start)` のあと、`End`・`Cancel` の前。`ready`: `MapCreation(End)` のあと。または、`building` でないときに、ホストの `Status`（`host` が真）の `has_map` が `Some(true)`。`none`: `building` でないときに、ホストの `has_map` が `Some(false)`（`Cancel` のあとは、ホストの最後の `has_map` で決める）。`unknown`: まだどれもない。`building` のあいだは、`has_map` で変えない。前の日から持ち越す |
 | `map.intervals` | その日の中で、`map.state` と `map.created_at` が同じだった区間の並び（`from`、`state`、`created_at`）。最初の区間は、その日の 0 時から（前の日から持ち越した値。持ち越すものがなければ `unknown`）。終わりは次の区間の `from`、最後の区間は `observed_until` まで。区間の `created_at` は、最後に読んだ `MapCreationTime` の `at`。ただし `End` のあとは、新しい値を読むまで `null` にする。`End` から `summary.map_time_wait_s`（既定 10 秒。`summary.finalize_delay_s` より短くする）以内に読んだ値は、`End` で始まった区間の値にして、区間を分けない（6 日分のログでは、`End` の 1 ミリ秒以内に出た）。夜ごとの表（`loss-kinds.md` の 8.3）が、夜の途中のセットアップや取り消しで区切るために使う |
 | `map.age_days` | `map.state` が `ready` で `map.created_at` があるときだけ、集計の日付 − `map.created_at` の日付（地方の日付の差。整数）。ほかは `null` |

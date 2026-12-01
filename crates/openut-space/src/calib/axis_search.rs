@@ -124,34 +124,14 @@ pub(super) fn figure_eight(
             }
         }
 
-        axes.sort_by_key(|(score, _)| score.axis_map.group());
-        let scores: Vec<_> = axes.iter().map(|(score, _)| *score).collect();
-        let anchor = best_score(&scores, |group| config.known_axis_group == Some(group))
-            .or_else(|| best_score(&scores, |_| true));
-        let Some(anchor) = anchor else {
-            continue;
-        };
-        if best.as_ref().is_some_and(|best| {
-            (best.anchor.residual, best.offset_ms) <= (anchor.residual, offset_ms)
-        }) {
-            continue;
+        if let Some(candidate) =
+            OffsetCandidate::new(offset_ms, samples.len(), axes, known_unsolved, config)
+            && best
+                .as_ref()
+                .is_none_or(|best| candidate.rank() < best.rank())
+        {
+            best = Some(candidate);
         }
-        let candidate = axes
-            .iter()
-            .find(|(score, _)| *score == anchor)
-            .map(|(_, fit)| *fit);
-        let Some(candidate) = candidate else {
-            continue;
-        };
-        best = Some(OffsetCandidate {
-            anchor,
-            offset_ms,
-            sample_count: samples.len(),
-            choice: choose_axis(&scores, config),
-            scores,
-            candidate,
-            known_unsolved,
-        });
     }
 
     if let Some(best) = best {
@@ -159,14 +139,11 @@ pub(super) fn figure_eight(
         diagnostics.axis_scores = best.scores;
         diagnostics.fit = Some(fit);
         diagnostics.residual_ratio = best.choice.residual_ratio;
-        diagnostics.known_axis_mismatch = !best.known_unsolved && best.choice.known_axis_mismatch;
-        let outcome = if best.known_unsolved {
-            Err(FitError::Unsolved)
-        } else {
-            best.choice
-                .decision
-                .and_then(|_| check_quality(fit, config))
-        };
+        diagnostics.known_axis_mismatch = best.choice.known_axis_mismatch;
+        let outcome = best
+            .choice
+            .decision
+            .and_then(|_| check_quality(fit, config));
         return (outcome, diagnostics);
     }
 
@@ -186,10 +163,56 @@ struct OffsetCandidate {
     choice: AxisChoice,
     scores: Vec<AxisScore>,
     candidate: Candidate,
-    known_unsolved: bool,
 }
 
 impl OffsetCandidate {
+    fn new(
+        offset_ms: i32,
+        sample_count: usize,
+        mut axes: Vec<(AxisScore, Candidate)>,
+        known_unsolved: bool,
+        config: &FigureEightConfig,
+    ) -> Option<Self> {
+        axes.sort_by_key(|(score, _)| score.axis_map.group());
+        let scores: Vec<_> = axes.iter().map(|(score, _)| *score).collect();
+        let choice = if known_unsolved {
+            AxisChoice {
+                decision: Err(FitError::Unsolved),
+                residual_ratio: None,
+                known_axis_mismatch: false,
+            }
+        } else {
+            choose_axis(&scores, config)
+        };
+        let preferred_group = choice
+            .decision
+            .ok()
+            .map(AxisMap::group)
+            .or(config.known_axis_group);
+        let anchor = best_score(&scores, |group| preferred_group == Some(group))
+            .or_else(|| best_score(&scores, |_| true))?;
+        let (_, candidate) = axes.into_iter().find(|(score, _)| *score == anchor)?;
+        Some(Self {
+            anchor,
+            offset_ms,
+            sample_count,
+            choice,
+            scores,
+            candidate,
+        })
+    }
+
+    fn rank(&self) -> (u8, f64, i32) {
+        // A smaller residual cannot make a rejected axis into an offset candidate.
+        // Keep the best rejected evidence when no offset selects an axis.
+        let eligibility = match self.choice.decision {
+            Ok(_) => 0,
+            Err(FitError::AxisMismatch) => 1,
+            Err(_) => 2,
+        };
+        (eligibility, self.anchor.residual, self.offset_ms)
+    }
+
     fn fit(&self, scale_mode: ScaleMode, off_pivot_rms_m: f64) -> FigureEightFit {
         let candidate = self.candidate;
         FigureEightFit {
@@ -229,6 +252,71 @@ fn check_quality(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Calibration, Vec3};
+
+    fn synthetic_offset(
+        offset_ms: i32,
+        scores: &[(AxisMap, f64)],
+        known_unsolved: bool,
+        config: &FigureEightConfig,
+    ) -> OffsetCandidate {
+        let axes = scores
+            .iter()
+            .map(|&(axis_map, residual)| {
+                (
+                    AxisScore {
+                        axis_map,
+                        residual,
+                        scale: 1.0,
+                    },
+                    Candidate {
+                        calibration: Calibration::new(0.0, Vec3::ZERO, 1.0),
+                        position_rms_m: residual * config.axis_position_unit_m,
+                        orientation_spread_rad: 0.0,
+                        lever_arm_m: Vec3::ZERO,
+                        lever_se_m: 0.0,
+                    },
+                )
+            })
+            .collect();
+        OffsetCandidate::new(offset_ms, 100, axes, known_unsolved, config).unwrap()
+    }
+
+    #[test]
+    fn a_smaller_residual_cannot_select_an_offset_with_an_ambiguous_axis() {
+        let a = AxisMap::IDENTITY;
+        let b: AxisMap = "+x+y-z".parse().unwrap();
+        let config = FigureEightConfig::default();
+        let valid = synthetic_offset(-35, &[(a, 0.08), (b, 0.16)], false, &config);
+        let ambiguous = synthetic_offset(-40, &[(a, 0.06), (b, 0.07)], false, &config);
+        assert_eq!(valid.choice.decision, Ok(a));
+        assert_eq!(ambiguous.choice.decision, Err(FitError::AxisMismatch));
+        assert!(ambiguous.anchor.residual < valid.anchor.residual);
+        assert!(valid.rank() < ambiguous.rank());
+
+        let tied = synthetic_offset(-30, &[(a, 0.08), (b, 0.16)], false, &config);
+        assert!(valid.rank() < tied.rank());
+    }
+
+    #[test]
+    fn a_known_axis_distinguishes_disagreement_from_a_solver_failure() {
+        let a = AxisMap::IDENTITY;
+        let b: AxisMap = "+x+y-z".parse().unwrap();
+        let config = FigureEightConfig {
+            known_axis_group: Some(b.group()),
+            ..FigureEightConfig::default()
+        };
+        let valid = synthetic_offset(-30, &[(a, 0.12), (b, 0.16)], false, &config);
+        let mismatch = synthetic_offset(-35, &[(a, 0.06), (b, 0.12)], false, &config);
+        let unsolved = synthetic_offset(-40, &[(a, 0.05)], true, &config);
+        assert_eq!(valid.choice.decision, Ok(b));
+        assert_eq!(valid.anchor.axis_map, b);
+        assert_eq!(mismatch.choice.decision, Err(FitError::AxisMismatch));
+        assert!(mismatch.choice.known_axis_mismatch);
+        assert_eq!(unsolved.choice.decision, Err(FitError::Unsolved));
+        assert!(!unsolved.choice.known_axis_mismatch);
+        assert!(valid.rank() < mismatch.rank() && mismatch.rank() < unsolved.rank());
+    }
 
     #[test]
     fn known_group_and_ratio_floor_set_axis_ambiguity() {
