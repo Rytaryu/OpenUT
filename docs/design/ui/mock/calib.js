@@ -29,10 +29,10 @@
       // While the motion counts, and while it has not counted for less than 1.5 s or for no known reason (calib.md 2.2).
       // Only the figure eight: no line asks to turn the wrist or change the direction (D-69 5, D-71).
       move: "ゆっくり|八の字を|描いてください",
-      // After 1.5 s without counting, when the reason is known (the hint of calib.md 3.1). Only what the user can put
-      // right at once (D-71): the two are not moving together, the eight is too small. Which ones the flow can tell is
-      // decided with #160 (calib.md 7.2).
-      Apart: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
+      // After 1.5 s without counting, when the reason is known (the hint of calib.md 3.1, walkthrough.md 4.3.5 4). Only
+      // what the user can put right at once (D-71): the two are not moving together, the eight is too small. Small also
+      // comes 1.5 s into the fit stage (99%) when the first fit did not hold: nothing counts there any more.
+      Apart:"トラッカーと|コントローラーを|重ねたまま|動かしてください",
       Small: "もっと|大きく|八の字を|描いてください",
     },
     // The fit has succeeded and the result is being saved: nothing to move, no button.
@@ -49,8 +49,10 @@
       faultAction: "枠で|囲んだ|トラッカーの|案内を、|メインウィンドウで|確かめてください",
     },
     failed: "キャリブレーション|できませんでした",
-    // Why the run failed, as what to do next (calib.md 1.1, D-71). No single "timed out": a run that reaches the
-    // deadline fails with what it lacked (NoMotion, Small, Uncorrelated). The names of the kinds follow #160.
+    // Why the run failed, as what to do next (calib.md 1.1, D-71). The names are the six the flow hands over
+    // (walkthrough.md 4.3.5 7: NoMotion, Small, Uncorrelated, GripSlipped, AxisMismatch, ScaleOutOfRange) and the three
+    // of the space and the save. No single "timed out": a run that reaches the deadline fails with what it lacked.
+    // A scale that cannot be told from the samples is fixed at 1 and is no failure (D-82): nothing on the page changes.
     reason: {
       NoMotion: "ゆっくり|八の字を|描いてください",
       Small: "もっと|大きく|八の字を|描いてください",
@@ -61,9 +63,10 @@
       SpaceChanged: "プレイエリアを|変えずに、|もう一度|やり直してください",
       SpaceUnavailable: "SteamVRを|起動し直してください",
     },
-    // A reason not in the table above (calib.md 1.1, D-76): the TimedOut and MoreRotation of the flow as it is now, a
-    // name #160 brings that this table does not know yet, any made-up value, or none. Nothing says what was missing,
-    // so the line only says how to retry; no step is framed, and the line asks for no turn (D-71).
+    // A reason not in the table above (calib.md 1.1, D-76): the TimedOut and MoreRotation the flow still hands over
+    // until it follows walkthrough.md 4.3.5, the fit's Unsolved (the flow is to hand it over as AxisMismatch), any
+    // made-up value, or none. Nothing says what was missing, so the line only says how to retry; no step is framed, and
+    // the line asks for no turn (D-71).
     otherReason: "もう一度、|ゆっくり|八の字を|描いてください",
     saveFailed: "結果を|保存できませんでした",
     // One line, so the words end above the devices row (calib.md 1.2).
@@ -225,7 +228,8 @@
 
   // The dot goes round once for every 2.5 s that the motion counts (calib.md 1.3): about 4 times in the ~10 s VIVE Hub
   // takes to reach 100% (#123). Its place comes from the counted time (countedMs), not from the progress, so it keeps
-  // moving while the progress waits at 99% or while a rounded % does not change.
+  // moving while the progress waits at 98% or while a rounded % does not change. It stops when the flow stops counting
+  // (countedMs adds only the counted samples, walkthrough.md 4.3.5 3) and turns into a ring 0.5 s later.
   const LOOP_MS = 2500;
   const dotAt = (countedMs) => countedMs / LOOP_MS;
 
@@ -236,26 +240,33 @@
   const DEVICES = [{ kind: "L" }, { kind: "R" }, { kind: "T", id: 1 }, { kind: "T", id: 2 }, { kind: "T", id: 3 }];
 
   // A scripted run (calib.md 4): what the hand does, second by second, and the view the flow would hand to the
-  // dashboard. Progress grows 10% a second while the motion counts (VIVE Hub reaches 100% in about 10 s; #123) and
-  // waits at 99% until the fit succeeds and the flow hands over Saving.
+  // dashboard, by the rules of walkthrough.md 4.3.5. The eight is large enough all along, so the time of the eight
+  // is what is short (T): the progress is the counted time over 8 s, held at 98 until it is enough. When it is, the flow
+  // enters the fit stage and tries the fit in the same tick; here the first fit holds, so the next view is Saving and
+  // 99% is never drawn (it shows only when the first fit does not hold; the "full" scene of dashboard.html).
   // Each phase: [until (s), what the hand does, kind, which devices move (L, R, or the tracker's id)].
   // kind: idle (before the start), wave (only the right controller is waved), hold (holding both, before the press),
   // lift (pressed, then the hands are raised: it moves both, but it is not the eight, so it does not count, D-71),
-  // count, small (an eight too small to count), save, done, raise (tracker 3 held up), all.
+  // begin (the first half second of the eight: not yet an eight sample, walkthrough.md 4.3.5 1), count, small (an
+  // eight too small to count), save, done, raise (tracker 3 held up), all.
   const run = [
     [1.5, "開く", "idle", {}],
     [3.0, "右を振る", "wave", { R: 1 }],
     [4.0, "重ねて持つ", "hold", { R: 1, 2: 1 }],
     [5.0, "押して持ち上げる", "lift", { R: 1, 2: 1 }],
+    [5.5, "描きはじめ", "begin", { R: 1, 2: 1 }],
     [9.0, "八の字を描く", "count", { R: 1, 2: 1 }],
-    [11.5, "小さく描く", "small", { R: 1, 2: 1 }],
+    [13.5, "小さく描く", "small", { R: 1, 2: 1 }],
     [18.0, "大きく描く", "count", { R: 1, 2: 1 }],
     [18.8, "保存", "save", {}],
     [21.0, "完了", "done", {}],
     [22.5, "3つめを胸の前に", "raise", { 3: 1 }],
     [25.0, "準備完了", "all", {}],
   ];
-  const START = 4.0, RATE = 10, CAP = 99, HINT_AFTER = 1.5, COUNT_HOLD = 0.5, EPS = 1e-6;
+  // ENOUGH: the time of the eight the fit needs (T of walkthrough.md 4.3.5 2). CAP: the most the progress shows
+  // before the fit stage. PAIR_AFTER: the pair is found once the controller has moved for 1 s since the start
+  // (walkthrough.md 4.3.2): the lift alone is enough, so the frame comes before the dot moves.
+  const START = 4.0, ENOUGH = 8, CAP = 98, HINT_AFTER = 1.5, COUNT_HOLD = 0.5, PAIR_AFTER = 1.0, EPS = 1e-6;
   // The devices row at time t: the third tracker starts tracking at the end of "raise".
   function devicesAt(t, moving) {
     return DEVICES.map((dv) => {
@@ -265,32 +276,30 @@
     });
   }
   // The view at time t (s): { status, progress, left, counting, countedMs, hint, pair, devices, start }, as the flow
-  // would hand it over (calib.md 3.1). last is when the flow last counted the motion. counting is true for less than
-  // 0.5 s after it (false from 0.5 s on, and false until the motion first counts); the hint comes from 1.5 s after it
-  // (after the start until the motion first counts). Neither is read from the progress. countedMs adds up the time
-  // counting was true. The pair is the one whose samples counted: known from the first count until the save ends.
+  // would hand it over (calib.md 3.1, walkthrough.md 4.3.5). last is when the flow last counted a sample. counting is
+  // true for less than 0.5 s after it (false from 0.5 s on, and false until a sample first counts); the hint comes from
+  // 1.5 s after it (after the start until a sample first counts). Neither is read from the progress. countedMs adds up
+  // the counted samples only (not the 0.5 s after the last one). The pair is the one walkthrough.md 4.3.2 finds: here
+  // from PAIR_AFTER after the start, kept through the save. The scripted counts add up to ENOUGH exactly at the end of
+  // the last count, where the fit holds and the save begins.
   function viewAt(t) {
-    let p = 0, from = 0, kind = null, moving = {}, last = null, counted = 0;
+    let from = 0, kind = null, moving = {}, last = null, counted = 0;
     for (const [until, , k, mv] of run) {
       const to = Math.min(until, t);
-      if (k === "count" && to > from) {
-        p += (to - from) * RATE;
-        last = to;
-        counted += to - from + (t > until ? Math.min(COUNT_HOLD, t - until) : 0);
-      }
+      if (k === "count" && to > from) { counted += to - from; last = to; }
       if (t < until) { kind = k; moving = mv; break; }
       from = until;
     }
     const devices = devicesAt(t, moving), start = "ByButton";
     if (["idle", "wave", "hold"].includes(kind)) return { status: "Needed", devices, start };
-    const pair = last !== null || t >= 5.0 ? { c: "R", t: 2 } : null;
+    const pair = t >= START + PAIR_AFTER - EPS ? { c: "R", t: 2 } : null;
     if (kind === "save") return { status: "Saving", devices, pair };
     if (kind === "done" || kind === "raise" || kind === "all" || kind === null) return { status: "Completed", devices };
     const since = t - (last ?? START);
     const counting = last !== null && since < COUNT_HOLD - EPS;
     const hint = !counting && since >= HINT_AFTER - EPS && kind === "small" ? "Small" : null;
     return {
-      status: "Collecting", progress: Math.min(CAP, Math.floor(p + EPS)), devices, pair: last !== null ? pair : null,
+      status: "Collecting", progress: Math.min(CAP, Math.floor((100 * counted) / ENOUGH + EPS)), devices, pair,
       left: Math.max(0, Math.ceil(20 - (t - START) - EPS)), counting, countedMs: Math.round(counted * 1000), hint,
     };
   }
