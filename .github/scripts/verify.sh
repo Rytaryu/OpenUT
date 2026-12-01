@@ -23,8 +23,8 @@ cargo test --workspace --all-features --locked
 if [[ "${OPENUT_SKIP_SCRIPT_TESTS:-}" == "1" ]]; then
   echo "skipped the tests of .github/scripts (OPENUT_SKIP_SCRIPT_TESTS=1; CI runs them in their own job)"
 elif command -v node >/dev/null 2>&1; then
-  step "node --test (.github/scripts)"
-  node --test .github/scripts/*.test.mjs
+  step "node --test (.github/scripts, tools/handoff-events)"
+  node --test .github/scripts/*.test.mjs tools/handoff-events/*.test.mjs
 else
   echo "node is not installed: skipped the tests of .github/scripts"
 fi

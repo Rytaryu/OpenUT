@@ -985,6 +985,36 @@ test('a locked wake PR is never opened: the job\'s account is refused, the owner
   assert.deepEqual([s.state.calls, s.state.comments, s.state.locked], [['POST /issues/1/comments owner'], ['WAKE role:review #3'], true]);
 });
 
+test('with an events server, a wake reports the label with the job\'s OIDC token and writes no comment', async () => {
+  const calls = [];
+  const state = { notify: 200 };
+  const fetchImpl = async (url, { method = 'GET', headers, body } = {}) => {
+    calls.push(`${method} ${url} ${headers.authorization}${body ? ` ${body}` : ''}`);
+    if (url.startsWith('https://token.example/')) return { ok: true, status: 200, json: async () => ({ value: 'oidc' }) };
+    return { ok: state.notify < 300, status: state.notify, text: async () => 'refused' };
+  };
+  const events = {
+    url: 'https://events.example/',
+    audience: 'openut-handoff-events',
+    idTokenUrl: 'https://token.example/id?x=1',
+    idTokenRequestToken: 'request',
+  };
+  const gh = createClient({ repo: 'o/r', token: 'job', wakeToken: 'owner', events, fetchImpl });
+  assert.equal(await gh.wake(1, 'WAKE role:impl #245'), true);
+  assert.deepEqual(calls, [
+    'GET https://token.example/id?x=1&audience=openut-handoff-events Bearer request',
+    'POST https://events.example/notify Bearer oidc {"role":"role:impl","number":245}',
+  ]);
+  // The Claude-side roles start on the label itself: nothing is sent for them.
+  calls.length = 0;
+  assert.equal(await gh.wake(1, 'WAKE role:design #251'), false);
+  assert.deepEqual(calls, []);
+  // A refused report is an error, so the sweep takes the hand-off up again.
+  state.notify = 401;
+  await assert.rejects(gh.wake(1, 'WAKE role:review #252'), /POST \/notify -> 401 refused/);
+  await assert.rejects(async () => gh.wake(1, 'hello'), /not a wake line/);
+});
+
 test('wakes that cannot be posted do not stop the sweep; the owner and the PM are told once, and the run fails', async () => {
   const red = approved(400, { ci: 'failure', labels: [] });
   const good = approved(401);

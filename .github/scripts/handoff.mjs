@@ -15,10 +15,14 @@
 // time: whether the label was given is read from the Issue's events, not from
 // the labels, because a role that starts on a label may already have handed
 // the work on. Env: GITHUB_TOKEN, REPO (owner/name),
-// WAKE_PR (the number of the wake PR), WAKE_TOKEN (optional; a token of the
-// owner, so that wake comments start the ChatGPT tasks), CI_WORKFLOW (default
-// ci.yml), BUILD_WORKFLOW (default build.yml; empty: no build is started),
-// DRY_RUN=true (print the writes instead of making them).
+// EVENTS_URL (the hand-off events server, tools/handoff-events: a role that
+// ChatGPT runs is started by reporting its label there, with this job's OIDC
+// token; needs `id-token: write`), EVENTS_AUDIENCE (optional),
+// WAKE_PR (the number of the former wake PR, which no sweep touches; without
+// EVENTS_URL the roles are woken by a comment on it, as before D-105),
+// WAKE_TOKEN (optional; a token of the owner for those comments), CI_WORKFLOW
+// (default ci.yml), BUILD_WORKFLOW (default build.yml; empty: no build is
+// started), DRY_RUN=true (print the writes instead of making them).
 //
 // Based on the hand-off of Rytaryu/Solfege, without its Actions budget and its
 // check-after-approval: this repository is public, so CI runs on every PR (D-8).
@@ -187,7 +191,30 @@ export function closingIssues(body) {
 
 const marker = (kind, id) => `<!-- handoff:${kind} ${id} -->`;
 
-export function createClient({ repo, token, wakeToken, fetchImpl = fetch }) {
+/** The roles that an event starts (ChatGPT's tasks). The others start on the label or look for it. */
+export const EVENT_ROLES = ['role:impl', 'role:review'];
+
+/**
+ * Reports a role label to the hand-off events server. The server accepts the
+ * report because of the job's OIDC token (no secret is shared with it).
+ */
+export async function notifyEvents({ events, role, number, fetchImpl = fetch }) {
+  if (!EVENT_ROLES.includes(role)) return false;
+  const asked = await fetchImpl(`${events.idTokenUrl}&audience=${encodeURIComponent(events.audience)}`, {
+    headers: { authorization: `Bearer ${events.idTokenRequestToken}` },
+  });
+  if (!asked.ok) throw new Error(`OIDC token -> ${asked.status}`);
+  const idToken = (await asked.json()).value;
+  const res = await fetchImpl(`${events.url.replace(/\/$/, '')}/notify`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${idToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ role, number }),
+  });
+  if (!res.ok) throw new Error(`POST /notify -> ${res.status} ${(await res.text()).slice(0, 200)}`);
+  return true;
+}
+
+export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch }) {
   const call = async (method, path, body, useToken = token) => {
     const url = path.startsWith('http') ? path : `https://api.github.com/repos/${repo}${path}`;
     const res = await fetchImpl(url, {
@@ -227,7 +254,14 @@ export function createClient({ repo, token, wakeToken, fetchImpl = fetch }) {
     // (the repository is public), and it is never opened from here. The job's
     // own account cannot comment on a locked conversation; the owner's token
     // (WAKE_TOKEN) can.
-    wake: (wakePr, line) => must('POST', `/issues/${wakePr}/comments`, { body: line }, wakeToken || token),
+    // With an events server (D-105) nothing is written to the wake PR: the
+    // label is reported to the server instead.
+    wake: (wakePr, line) => {
+      if (!events) return must('POST', `/issues/${wakePr}/comments`, { body: line }, wakeToken || token);
+      const m = /^WAKE (role:[a-z]+) #(\d+)$/.exec(line);
+      if (!m) throw new Error(`not a wake line: ${line}`);
+      return notifyEvents({ events, role: m[1], number: Number(m[2]), fetchImpl });
+    },
   };
 }
 
@@ -719,10 +753,24 @@ export async function run({
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { GITHUB_TOKEN, REPO, WAKE_TOKEN, WAKE_PR, CI_WORKFLOW, BUILD_WORKFLOW } = process.env;
+  const { EVENTS_URL, EVENTS_AUDIENCE, ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN } = process.env;
   if (!GITHUB_TOKEN || !REPO) throw new Error('GITHUB_TOKEN and REPO are required');
   if (!/^[\w.-]+\/[\w.-]+$/.test(REPO)) throw new Error('REPO must name a GitHub repository');
   const dryRun = process.env.DRY_RUN === 'true';
-  let gh = createClient({ repo: REPO, token: GITHUB_TOKEN, wakeToken: WAKE_TOKEN });
+  let events;
+  if (EVENTS_URL) {
+    if (!/^https:\/\//.test(EVENTS_URL)) throw new Error('EVENTS_URL must be an https URL');
+    if (!dryRun && (!ACTIONS_ID_TOKEN_REQUEST_URL || !ACTIONS_ID_TOKEN_REQUEST_TOKEN)) {
+      throw new Error('EVENTS_URL needs the job permission id-token: write');
+    }
+    events = {
+      url: EVENTS_URL,
+      audience: EVENTS_AUDIENCE || 'openut-handoff-events',
+      idTokenUrl: ACTIONS_ID_TOKEN_REQUEST_URL,
+      idTokenRequestToken: ACTIONS_ID_TOKEN_REQUEST_TOKEN,
+    };
+  }
+  let gh = createClient({ repo: REPO, token: GITHUB_TOKEN, wakeToken: WAKE_TOKEN, events });
   if (dryRun) {
     // Read everything, change nothing: writes are only printed.
     const real = gh;

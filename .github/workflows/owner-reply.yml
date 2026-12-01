@@ -16,6 +16,8 @@ permissions:
   contents: read
   issues: write
   pull-requests: write
+  # The job's OIDC token is how the hand-off events server knows the sender.
+  id-token: write
 
 jobs:
   route:
@@ -39,8 +41,8 @@ jobs:
       - name: Route the owner's reply
         env:
           GH_TOKEN: ${{ github.token }}
-          WAKE_TOKEN: ${{ secrets.WAKE_TOKEN }}
           REPO: ${{ github.repository }}
+          EVENTS_URL: https://openut-handoff-events.ryou79pd.workers.dev
           ISSUE: ${{ github.event.issue.number || inputs.issue }}
           COMMENT_URL: ${{ github.event.comment.html_url }}
           WAKE_PR: '1'

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -125,6 +125,8 @@ function harness(
     locale = 'C.UTF-8',
     wakeLocked = false,
     wakeToken = '',
+    eventsUrl = '',
+    notifyExit = 0,
   } = {},
 ) {
   const directory = mkdtempSync(join(tmpdir(), 'owner-reply-test-'));
@@ -134,6 +136,13 @@ function harness(
   const scriptPath = join(directory, 'owner-reply.sh');
   writeFileSync(scriptPath, scriptSource, { mode: 0o755 });
   writeFileSync(ghPath, `#!${process.execPath}\n${fakeGh}`, { mode: 0o755 });
+  // A stand-in for notify-events.sh: records what it was asked to report.
+  const notifiedPath = join(directory, 'notified.txt');
+  writeFileSync(
+    join(directory, 'notify-events.sh'),
+    `#!/usr/bin/env bash\necho "$EVENTS_URL $ROLE #$NUMBER" >> '${notifiedPath}'\nexit ${notifyExit}\n`,
+    { mode: 0o755 },
+  );
   const issues = {
     [source]: issue(body, labels),
     [wakePr]: { ...issue('Wake comments only', ['wake']), locked: wakeLocked },
@@ -153,6 +162,7 @@ function harness(
   const read = () => JSON.parse(readFileSync(statePath, 'utf8'));
   return {
     read,
+    notified: () => (existsSync(notifiedPath) ? readFileSync(notifiedPath, 'utf8').trim().split('\n') : []),
     run() {
       return spawnSync('bash', [scriptPath], {
         encoding: 'utf8',
@@ -167,6 +177,7 @@ function harness(
           GH_TOKEN: 'fake-token-unused',
           GITHUB_TOKEN: '',
           WAKE_TOKEN: wakeToken,
+          EVENTS_URL: eventsUrl,
           LC_ALL: locale,
           OWNER_REPLY_FAKE_STATE: statePath,
         },
@@ -310,6 +321,33 @@ for (const options of [{ targetState: 'closed' }, { omitTarget: true }]) {
     assertCompletionFlagLast(state);
   });
 }
+
+test('with an events server, the label is reported and no wake comment is written', (t) => {
+  const fixture = harness(t, {
+    body: '返事の行き先: role:review #55',
+    labels: ['question', 'needs-human'],
+    eventsUrl: 'https://events.example',
+  });
+  succeeded(fixture.run());
+  const state = fixture.read();
+  assert.deepEqual(labels(state, 55), ['enhancement', 'role:review']);
+  assert.deepEqual(labels(state, source), ['question']);
+  assert.deepEqual(fixture.notified(), ['https://events.example role:review #55']);
+  assert.deepEqual(state.issues[wakePr].comments, []);
+});
+
+test('with an events server, a report that fails keeps needs-human for the next try', (t) => {
+  const fixture = harness(t, {
+    body: '返事の行き先: role:impl #55',
+    labels: ['question', 'needs-human'],
+    eventsUrl: 'https://events.example',
+    notifyExit: 22,
+  });
+  assert.notEqual(fixture.run().status, 0);
+  const state = fixture.read();
+  assert.ok(labels(state, source).includes('needs-human'));
+  assert.deepEqual(state.issues[wakePr].comments, []);
+});
 
 test('routes an explicitly valid PM destination without an event wake', (t) => {
   const fixture = harness(t, { body: '返事の行き先: role:pm #55' });

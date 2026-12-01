@@ -5,7 +5,8 @@
 #
 # Env: REPO (owner/name), ISSUE (the needs-human Issue/PR number),
 #      COMMENT_URL (optional, link to the owner's comment), WAKE_PR (the number of the wake PR),
-#      WAKE_TOKEN (optional, a token of the owner used only for the wake comment).
+#      WAKE_TOKEN (optional, a token of the owner used only for the wake comment),
+#      EVENTS_URL (optional; with it, notify-events.sh reports the label and no wake comment is written).
 set -euo pipefail
 : "${REPO:?}" "${ISSUE:?}" "${WAKE_PR:?}"
 ALLOWED=" role:impl role:review role:design role:ux role:pm "
@@ -76,7 +77,13 @@ $SIGN" >/dev/null
 # The PM has no event trigger (daily run), so no wake comment for role:pm.
 if [[ "$role" != "role:pm" ]]; then
   # Comments by the workflow's own bot do not start the ChatGPT tasks; the owner's token does.
-  GH_TOKEN="${WAKE_TOKEN:-$GH_TOKEN}" gh api "repos/$REPO/issues/$WAKE_PR/comments" -f body="WAKE $role #$target" >/dev/null
+  if [[ -n "${EVENTS_URL:-}" ]]; then
+    # D-105: the label is reported to the hand-off events server (an MCP event
+    # starts the ChatGPT-side role); nothing is written to the wake PR.
+    ROLE="$role" NUMBER="$target" "$(dirname "$0")/notify-events.sh"
+  else
+    GH_TOKEN="${WAKE_TOKEN:-$GH_TOKEN}" gh api "repos/$REPO/issues/$WAKE_PR/comments" -f body="WAKE $role #$target" >/dev/null
+  fi
 fi
 # Retain the retry marker until every routing operation has succeeded.
 gh api -X DELETE "repos/$REPO/issues/$ISSUE/labels/needs-human" >/dev/null
