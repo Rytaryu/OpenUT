@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use eframe::egui;
+use openut::autostart::{AutostartSettings, DesktopLaunch};
 use openut::watcher::WatchSession;
 use openut_core::display::DisplayModel;
 
@@ -19,12 +20,13 @@ mod windows_motion;
 #[cfg(feature = "unverified-commands")]
 pub(super) use pairing::run as run_pairing;
 
-pub(super) fn run() -> Result<(), String> {
+pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
     console::detach();
     let session = Rc::new(WatchSession::spawn()?);
     let window_session = Rc::clone(&session);
-    let display = Rc::new(RefCell::new(Display::default()));
+    let display = Rc::new(RefCell::new(Display::new(launch)));
     let window_display = Rc::clone(&display);
+    let mut autostart = AutostartSettings::start(launch);
     let mut settings_open = false;
     let mut settings_page = render::SettingsPage::General;
     let mut operation_error = None;
@@ -38,15 +40,22 @@ pub(super) fn run() -> Result<(), String> {
             if settings_open {
                 let current = window_display.borrow();
                 let current_notify = window_session.notify();
-                let mut selected = current_notify;
+                let mut selected_notify = current_notify;
+                let mut selected_autostart = autostart.enabled();
                 settings_open = !render::settings(
                     ui,
                     &mut settings_page,
-                    &mut selected,
+                    &mut selected_notify,
+                    &mut selected_autostart,
+                    autostart.error(),
                     operation_error.as_deref().or(current.error.as_deref()),
                 );
-                if current_notify != selected {
-                    operation_error = window_session.set_notify(selected).err();
+                if current_notify != selected_notify {
+                    operation_error = window_session.set_notify(selected_notify).err();
+                    ui.ctx().request_repaint();
+                }
+                if autostart.enabled() != selected_autostart {
+                    autostart.set(selected_autostart);
                     ui.ctx().request_repaint();
                 }
                 if !settings_open {
@@ -77,6 +86,7 @@ pub(super) fn run() -> Result<(), String> {
                     }
                 }
                 Some(render::Action::Settings) => {
+                    autostart.refresh();
                     settings_open = true;
                     ui.ctx().request_repaint();
                 }
@@ -96,49 +106,53 @@ pub(super) fn run() -> Result<(), String> {
 }
 
 struct Display {
+    launch: DesktopLaunch,
     model: DisplayModel,
     first_display: bool,
     error: Option<String>,
 }
 
-impl Default for Display {
-    fn default() -> Self {
+impl Display {
+    fn new(launch: DesktopLaunch) -> Self {
         Self {
+            launch,
             model: view::waiting(),
             first_display: true,
             error: None,
         }
     }
-}
 
-impl Display {
     fn refresh(
         &mut self,
         model: Option<DisplayModel>,
         error: Option<String>,
         tracking_wait_s: u64,
     ) -> Option<shell::Refresh> {
-        let mut open_window = false;
+        let mut first_missing_folder = false;
         let mut changed = false;
         if let Some(model) = model {
             if self.first_display {
                 self.first_display = false;
-                open_window = model.pick_folder;
+                first_missing_folder = model.pick_folder;
             }
             if model != self.model {
                 self.model = model;
                 changed = true;
             }
         }
+        let new_error = error.is_some() && error != self.error;
         if error != self.error {
-            open_window |= error.is_some();
             self.error = error;
             changed = true;
         }
+        let open_window = self.launch.opens_on_status(first_missing_folder, new_error);
         if !(changed || open_window) {
             return None;
         }
-        let tray = view::tray(&self.model, tracking_wait_s);
+        let mut tray = view::tray(&self.model, tracking_wait_s);
+        if self.launch == DesktopLaunch::Autostart && self.model.pick_folder {
+            tray.tooltip = "待機中：VIVE Hubのログが見つかりません".to_owned();
+        }
         Some(shell::Refresh {
             overall: tray.overall,
             tooltip: tray.tooltip,
@@ -149,11 +163,11 @@ impl Display {
 
 #[cfg(test)]
 mod tests {
-    use super::{Display, view};
+    use super::{DesktopLaunch, Display, view};
 
     #[test]
     fn first_missing_folder_opens_the_window_once_and_terminal_errors_open_it() {
-        let mut state = Display::default();
+        let mut state = Display::new(DesktopLaunch::Manual);
         let mut missing_folder = view::waiting();
         missing_folder.pick_folder = true;
         assert!(state.refresh(None, None, 60).is_none());
@@ -182,6 +196,22 @@ mod tests {
         );
         assert!(
             state
+                .refresh(None, Some("テストのエラー".to_owned()), 60)
+                .unwrap()
+                .open_window
+        );
+    }
+
+    #[test]
+    fn autostart_stays_in_the_tray_with_a_missing_folder_or_watcher_error() {
+        let mut state = Display::new(DesktopLaunch::Autostart);
+        let mut missing_folder = view::waiting();
+        missing_folder.pick_folder = true;
+        let refresh = state.refresh(Some(missing_folder), None, 60).unwrap();
+        assert!(!refresh.open_window);
+        assert!(refresh.tooltip.contains("ログが見つかりません"));
+        assert!(
+            !state
                 .refresh(None, Some("テストのエラー".to_owned()), 60)
                 .unwrap()
                 .open_window

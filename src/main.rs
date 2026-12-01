@@ -9,8 +9,13 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     let args = {
         let mut args = args.peekable();
-        if args.peek().is_none() {
-            return desktop();
+        match cli::desktop_request(&mut args) {
+            Ok(Some(launch)) => return desktop(launch),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
         }
         args
     };
@@ -24,15 +29,19 @@ fn main() -> ExitCode {
 }
 
 #[cfg(windows)]
-fn desktop() -> ExitCode {
-    match ui::run_desktop() {
+fn desktop(launch: openut::autostart::DesktopLaunch) -> ExitCode {
+    match ui::run_desktop(launch) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            rfd::MessageDialog::new()
-                .set_title("OpenUT")
-                .set_level(rfd::MessageLevel::Error)
-                .set_description(error)
-                .show();
+            if launch.opens_on_status(false, true) {
+                rfd::MessageDialog::new()
+                    .set_title("OpenUT")
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_description(error)
+                    .show();
+            } else {
+                eprintln!("{error}");
+            }
             ExitCode::FAILURE
         }
     }
