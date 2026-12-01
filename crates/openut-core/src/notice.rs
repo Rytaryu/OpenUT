@@ -199,7 +199,12 @@ impl NoticeScheduler {
         }
     }
 
-    pub(crate) fn apply(&mut self, detection: &Detection, snapshot: &Snapshot) {
+    pub(crate) fn apply(
+        &mut self,
+        detection: &Detection,
+        snapshot: &Snapshot,
+        setup_dismissal: bool,
+    ) {
         if !self.catching_up {
             // A replay can rebuild without reopening catch-up. Its live detections
             // must not leave matching candidates for a later rebuild.
@@ -236,7 +241,11 @@ impl NoticeScheduler {
                 let was_prepared = self.cancel_prepared(notice.episode);
                 if let Some(active) = previous.filter(|active| !active.muted) {
                     push = allowed && notice.rule == RuleId::R1 && notice.step == Step::Resolved;
-                    if !self.catching_up && !sync_suppressed && cooldown_after_end(notice.rule) {
+                    // OpenUT holds sync advice at the scheduler. VIVE Hub
+                    // setup closes the current sync episode in the rule.
+                    let suppressed_end =
+                        sync_suppressed || (setup_dismissal && notice.step == Step::Ended);
+                    if !self.catching_up && !suppressed_end && cooldown_after_end(notice.rule) {
                         self.cooldown_ends.push(CooldownEnd {
                             subject: Subject::of(&active.notice),
                             at: notice.at,

@@ -41,6 +41,7 @@ fn apply_to(
             at: LogTime(at),
         },
         &snapshot(at),
+        false,
     );
 }
 

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::event::{Event, Timed};
+use crate::event::{Event, MapCreationKind, Timed};
 use crate::notice::battery::BatteryNotices;
 use crate::notice::{Notice, NoticeConfig, NoticeScheduler, is_sync_rule};
 use crate::rules::{Detection, Rules, RulesConfig};
@@ -201,7 +201,7 @@ impl Engine {
                 cut.serial.as_ref(),
             );
         }
-        self.record_detections(first);
+        self.record_detections(first, false);
         self.notices.advance_to(at);
         let long_losses = self
             .summaries
@@ -246,7 +246,13 @@ impl Engine {
             &self.cfg.rules,
             &mut self.detections,
         );
-        self.record_detections(first);
+        let setup_dismissal = matches!(
+            timed.event,
+            Event::MapCreation {
+                kind: MapCreationKind::Start | MapCreationKind::End
+            }
+        );
+        self.record_detections(first, setup_dismissal);
         self.battery_notices
             .observe(&after, &mut self.notices, &mut self.rules);
     }
@@ -495,7 +501,7 @@ impl Engine {
         effective
     }
 
-    fn record_detections(&mut self, first: usize) {
+    fn record_detections(&mut self, first: usize, setup_dismissal: bool) {
         let sync_suppressed = self.notices.sync_suppressed();
         for detection in &self.detections[first..] {
             self.detection_offsets.push(self.offset);
@@ -504,7 +510,7 @@ impl Engine {
             }
             self.notices.advance_to(detection.at);
             let snapshot = self.state.snapshot(detection.at);
-            self.notices.apply(detection, &snapshot);
+            self.notices.apply(detection, &snapshot, setup_dismissal);
         }
         if sync_suppressed && first < self.detections.len() {
             self.discard_sync_detections();
