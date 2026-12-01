@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use openut_core::event::PoseStatus;
@@ -66,13 +66,7 @@ fn a_failed_invalidation_keeps_every_start_command_out_of_transport() {
 
 #[test]
 fn restores_the_saved_transform_after_all_three_starts_are_dropped() {
-    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
-    let directory = TempDirectory(std::env::temp_dir().join(format!(
-        "openut-setup-calibration-{}-{}",
-        std::process::id(),
-        NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
-    )));
-    fs::create_dir(&directory.0).unwrap();
+    let directory = TempDirectory::new();
     let path = directory.0.join("calibration.json");
     let record = CalibrationRecord {
         axis_map: AxisMap::IDENTITY,
@@ -92,20 +86,57 @@ fn restores_the_saved_transform_after_all_three_starts_are_dropped() {
         .unwrap(),
     };
     calib_file::write(&path, &record).unwrap();
+    let previous = fs::read(&path).unwrap();
+
+    rollback_after_all_starts_are_dropped(&path);
+    assert_eq!(fs::read(&path).unwrap(), previous);
+    assert_eq!(calib_file::read(&path).unwrap(), Some(record));
+}
+
+#[test]
+fn restores_the_exact_bytes_of_an_unsupported_calibration_version() {
+    let directory = TempDirectory::new();
+    let path = directory.0.join("calibration.json");
+    let previous = b"{ \"version\": 999, \"future_payload\": [3, 1, 2] }\r\n";
+    fs::write(&path, previous).unwrap();
+    assert_eq!(calib_file::read(&path).unwrap(), None);
+
+    rollback_after_all_starts_are_dropped(&path);
+    assert_eq!(fs::read(&path).unwrap(), previous);
+}
+
+#[test]
+fn removes_the_marker_if_calibration_did_not_exist_before_setup() {
+    let directory = TempDirectory::new();
+    let path = directory.0.join("calibration.json");
+
+    rollback_after_all_starts_are_dropped(&path);
+    assert_eq!(
+        fs::metadata(&path).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+}
+
+fn rollback_after_all_starts_are_dropped(path: &Path) {
     let mut setup = staged_start();
     let mut invalidation = None;
     setup
         .prepare_selected_host(2, || {
-            invalidation = Some(SetupInvalidation::prepare(&path)?);
+            invalidation = Some(SetupInvalidation::prepare(path)?);
             Ok(())
         })
         .unwrap();
     let [first, second, third] = setup.take_sends().try_into().ok().unwrap();
-    assert_eq!(calib_file::read(&path).unwrap(), None);
+    let marker = fs::read(path).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&marker).unwrap()["needs_recalibration"],
+        true
+    );
+    assert_eq!(calib_file::read(path).unwrap(), None);
     for send in [first, second] {
         setup.outcome(3, send.seq, SendOutcome::Dropped(DropReason::Stopped));
         assert_eq!(setup.flow().view().start_sent, StartSent::Pending);
-        assert_eq!(calib_file::read(&path).unwrap(), None);
+        assert_eq!(fs::read(path).unwrap(), marker);
     }
     setup.outcome(4, third.seq, SendOutcome::Dropped(DropReason::Stopped));
     assert_eq!(setup.flow().view().start_sent, StartSent::No);
@@ -115,10 +146,22 @@ fn restores_the_saved_transform_after_all_three_starts_are_dropped() {
             .contains(&SetupOutput::ClearCalibration)
     );
     invalidation.unwrap().restore().unwrap();
-    assert_eq!(calib_file::read(&path).unwrap(), Some(record));
 }
 
 struct TempDirectory(PathBuf);
+
+impl TempDirectory {
+    fn new() -> Self {
+        static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "openut-setup-calibration-{}-{}",
+            std::process::id(),
+            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
 
 impl Drop for TempDirectory {
     fn drop(&mut self) {

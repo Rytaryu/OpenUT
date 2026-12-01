@@ -59,14 +59,20 @@ fn deserialize_play_area<'de, D: serde::Deserializer<'de>>(
 
 /// Returns no calibration for missing files or records this version cannot apply.
 pub fn read(path: &Path) -> io::Result<Option<CalibrationRecord>> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(bytes) = read_bytes(path)? else {
+        return Ok(None);
     };
     Ok(serde_json::from_slice::<SavedCalibration>(&bytes)
         .ok()
         .and_then(SavedCalibration::into_record))
+}
+
+fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Replaces the previous record only after the new file has been written and synced.
@@ -91,18 +97,18 @@ pub fn invalidate(path: &Path) -> io::Result<()> {
     )
 }
 
-/// A persisted map-setup marker and the record that can be restored if every
-/// start command is definitely dropped. Dropping this value keeps the marker.
+/// A persisted map-setup marker and the original file contents. Dropping this
+/// value keeps the marker.
 #[cfg(any(all(windows, feature = "unverified-commands"), test))]
 pub(crate) struct SetupInvalidation {
     path: PathBuf,
-    previous: Option<CalibrationRecord>,
+    previous: Option<Vec<u8>>,
 }
 
 #[cfg(any(all(windows, feature = "unverified-commands"), test))]
 impl SetupInvalidation {
     pub(crate) fn prepare(path: &Path) -> io::Result<Self> {
-        let previous = read(path)?;
+        let previous = read_bytes(path)?;
         invalidate(path)?;
         Ok(Self {
             path: path.to_owned(),
@@ -111,20 +117,25 @@ impl SetupInvalidation {
     }
 
     pub(crate) fn restore(self) -> io::Result<()> {
-        if let Some(record) = self.previous {
-            write(&self.path, &record)?;
+        if let Some(bytes) = self.previous {
+            return replace_bytes(&self.path, &bytes);
         }
-        Ok(())
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 }
 
 fn replace_json(path: &Path, saved: &impl Serialize) -> io::Result<()> {
-    let json = serde_json::to_vec_pretty(saved).map_err(io::Error::other)?;
+    let mut json = serde_json::to_vec_pretty(saved).map_err(io::Error::other)?;
+    json.push(b'\n');
+    replace_bytes(path, &json)
+}
+
+fn replace_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let (temporary, mut file) = create_temporary_file(path)?;
-    let written = file
-        .write_all(&json)
-        .and_then(|()| file.write_all(b"\n"))
-        .and_then(|()| file.sync_all());
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     // Closing before replacement also releases the temporary file on Windows.
     drop(file);
     let replaced = written.and_then(|()| fs::rename(&temporary, path));
