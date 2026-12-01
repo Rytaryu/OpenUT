@@ -1,0 +1,300 @@
+use openut_dongle::decode::SlotStatus;
+use openut_dongle::record::RawReport;
+use openut_runtime::pairing::{PairingAction, PairingState, UnpairEntry};
+use openut_runtime::{DropReason, Send, SendKind};
+
+use crate::run::display::TrackingDisplay;
+use crate::run::display::input::tests::{pair, text};
+
+use super::*;
+
+const TRACKER_SLOT: usize = 2;
+const EARLY_IDENTITY: &[u8] = b"NADSsynthetic-earlier";
+const KNOWN_IDENTITY: &[u8] = b"NADSsynthetic-known";
+
+fn tracker() -> TrackerEvents {
+    let mut tracker = TrackerEvents::trial();
+    tracker.enable_pairing();
+    tracker.start(0);
+    assert!(tracker.set_pairing_allowed(0, Ok(())).is_empty());
+    tracker
+}
+
+fn admitted(tracker: &mut TrackerEvents) -> Send {
+    tracker.report(&pair(1, 2, 1, false));
+    tracker.report(&text(2, 2, 1, KNOWN_IDENTITY));
+    let action = tracker.pairing_view().slots[TRACKER_SLOT]
+        .unpair_action()
+        .expect("known synthetic tracker has an action");
+    pairing_send(
+        tracker.pairing_input(3, PairingInput::Action(action)),
+        CommandId::Dc03e,
+    )
+}
+
+fn pairing_send(outputs: Vec<Output>, id: CommandId) -> Send {
+    outputs
+        .into_iter()
+        .find_map(|output| match output {
+            Output::Send(send) if send.id() == id => Some(send),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("expected {id:?}"))
+}
+
+fn empty_slots() -> [SlotStatus; Slot::COUNT] {
+    [SlotStatus {
+        status: 3,
+        timeout_ms: 0,
+        flags: 0,
+    }; Slot::COUNT]
+}
+
+fn rf_status(at_ms: u64, slots: [SlotStatus; Slot::COUNT]) -> RawReport {
+    let mut bytes = vec![0x1e, 29, 0, 0, 0, 0, 0, 0, 0];
+    for slot in slots {
+        bytes.push(slot.status);
+        bytes.extend(slot.timeout_ms.to_le_bytes());
+        bytes.push(slot.flags);
+    }
+    RawReport {
+        mono_us: at_ms * 1_000,
+        wall_ms: 0,
+        bytes,
+    }
+}
+
+#[test]
+fn identity_requires_the_current_slots_own_pair_and_identification_reports() {
+    let mut tracker = tracker();
+    tracker.report(&text(1, 2, 1, EARLY_IDENTITY));
+    assert!(
+        tracker.pairing_view().slots[TRACKER_SLOT]
+            .serial_tail
+            .is_none()
+    );
+    tracker.report(&pair(2, 2, 1, false));
+    let connected = tracker.current();
+    assert_eq!(
+        tracker.pairing_view().slots[TRACKER_SLOT].unpair,
+        UnpairEntry::None
+    );
+    tracker.report(&text(3, 2, 1, KNOWN_IDENTITY));
+    assert_eq!(
+        tracker.pairing_view().slots[TRACKER_SLOT]
+            .serial_tail
+            .as_deref(),
+        Some("nown")
+    );
+    tracker.report(&pair(4, 2, 1, false));
+    assert_ne!(
+        tracker.current().connections[TRACKER_SLOT],
+        connected.connections[TRACKER_SLOT],
+    );
+    assert!(
+        tracker.pairing_view().slots[TRACKER_SLOT]
+            .unpair_action()
+            .is_none()
+    );
+
+    tracker.report(&pair(5, 2, 2, false));
+    tracker.report(&text(6, 2, 1, EARLY_IDENTITY));
+    tracker.report(&pair(7, 2, 1, true));
+    assert!(
+        tracker.pairing_view().slots[TRACKER_SLOT]
+            .serial_tail
+            .is_none()
+    );
+    assert_eq!(
+        tracker.pairing_view().slots[TRACKER_SLOT].unpair,
+        UnpairEntry::None
+    );
+    tracker.advance_to(2_006);
+    assert_eq!(
+        tracker.pairing_view().slots[TRACKER_SLOT].unpair,
+        UnpairEntry::Unnamed
+    );
+}
+
+#[test]
+fn input_status_does_not_supply_an_unidentified_feature_query_reply() {
+    let mut tracker = tracker();
+    let query = pairing_send(
+        tracker.pairing_input(1, PairingInput::Action(PairingAction::Open)),
+        CommandId::Dc04,
+    );
+    tracker.outcome(2, &query, SendOutcome::Sent);
+    let outputs = tracker.report(&rf_status(3, empty_slots()));
+    assert!(outputs.is_empty());
+    assert_eq!(tracker.pairing_view().state, PairingState::Opening);
+    tracker.advance_to(1_003);
+    assert_eq!(
+        tracker.pairing_view().notice,
+        Some(PairingNotice::OpenFailed)
+    );
+}
+
+#[test]
+fn early_raw_detach_invalidates_the_slot_before_the_send_receipt() {
+    for (outcome, user_caused) in [
+        (SendOutcome::Sent, true),
+        (SendOutcome::Dropped(DropReason::SlotChanged), false),
+    ] {
+        let mut tracker = tracker();
+        let command = admitted(&mut tracker);
+        let revision = tracker.current().slot_revisions[TRACKER_SLOT];
+        let early = tracker.report(&pair(4, 2, 1, true));
+        assert!(
+            tracker.current().slot_revisions[TRACKER_SLOT].0 > revision.0
+                && tracker.current().connections[TRACKER_SLOT].is_none()
+        );
+        assert!(early.iter().all(|output| !matches!(
+            output,
+            Output::Event(Event::PcCommand { .. } | Event::TrackerRemoved { .. })
+        )));
+
+        let receipt = tracker.outcome(5, &command, outcome);
+        let mut expected = Vec::new();
+        if user_caused {
+            expected.push(unpair_evidence(Slot::new(2).unwrap()));
+        }
+        expected.push(Output::Event(Event::TrackerRemoved {
+            tracker: TrackerKey(2),
+            usb: false,
+        }));
+        assert_eq!(receipt, expected);
+        assert!(tracker.report(&text(6, 2, 1, KNOWN_IDENTITY)).is_empty());
+        assert!(tracker.current().connections[TRACKER_SLOT].is_none());
+    }
+}
+
+#[test]
+fn feature_reply_can_confirm_unpair_without_a_tracker_detach_report() {
+    let mut tracker = tracker();
+    let command = admitted(&mut tracker);
+    assert!(tracker.outcome(4, &command, SendOutcome::Sent).is_empty());
+    let query = pairing_send(tracker.advance_to(1_005), CommandId::Dc04);
+    let SendKind::Pairing(query_intent) = query.kind else {
+        panic!("pairing request");
+    };
+    assert!(tracker.outcome(1_006, &query, SendOutcome::Sent).is_empty());
+    let confirmed = tracker.pairing_input(
+        1_007,
+        PairingInput::QueryReply {
+            seq: query_intent.seq,
+            slots: empty_slots(),
+        },
+    );
+    assert_eq!(
+        confirmed,
+        [
+            unpair_evidence(Slot::new(2).unwrap()),
+            Output::Event(Event::TrackerRemoved {
+                tracker: TrackerKey(2),
+                usb: false,
+            }),
+        ]
+    );
+    assert!(tracker.current().connections[TRACKER_SLOT].is_none());
+}
+
+#[test]
+fn intentional_detach_does_not_raise_the_unexpected_disconnect_notice() {
+    for sent in [true, false] {
+        let mut tracker = TrackerEvents::trial();
+        tracker.enable_pairing();
+        let mut display = TrackingDisplay::new();
+        display.apply(0, tracker.start(0));
+        tracker.set_pairing_allowed(0, Ok(()));
+        display.apply(1, tracker.report(&pair(1, 2, 1, false)));
+        display.apply(2, tracker.report(&text(2, 2, 1, KNOWN_IDENTITY)));
+        display.apply(3, tracker.report(&text(3, 2, 1, b"NAZZ")));
+        display.apply(1_004, tracker.advance_to(1_004));
+        display.apply(10_000, tracker.advance_to(10_000));
+        display.apply(35_000, tracker.advance_to(35_000));
+
+        let action = tracker.pairing_view().slots[TRACKER_SLOT]
+            .unpair_action()
+            .expect("known synthetic tracker has an action");
+        let send = pairing_send(
+            tracker.pairing_input(40_000, PairingInput::Action(action)),
+            CommandId::Dc03e,
+        );
+        display.apply(40_010, tracker.report(&pair(40_010, 2, 1, true)));
+        let outcome = if sent {
+            SendOutcome::Sent
+        } else {
+            SendOutcome::Dropped(DropReason::SlotChanged)
+        };
+        display.apply(40_011, tracker.outcome(40_011, &send, outcome));
+        assert_eq!(
+            display
+                .apply(45_012, tracker.advance_to(45_012))
+                .iter()
+                .any(|notice| notice.contains("接続が切れました")),
+            !sent
+        );
+    }
+}
+
+#[test]
+fn a_stale_unpair_receipt_does_not_remove_a_replacement_tracker() {
+    let mut tracker = tracker();
+    let command = admitted(&mut tracker);
+    let prior = tracker.current().connections[TRACKER_SLOT];
+    tracker.report(&pair(4, 2, 2, false));
+    let replacement = tracker.current().connections[TRACKER_SLOT];
+    assert_ne!(prior, replacement);
+    assert!(tracker.outcome(5, &command, SendOutcome::Sent).is_empty());
+    let stale = tracker.report(&pair(6, 2, 1, true));
+    assert!(stale.is_empty());
+    assert_eq!(tracker.current().connections[TRACKER_SLOT], replacement);
+}
+
+#[test]
+fn hub_appearance_and_read_only_mode_do_not_emit_pairing_commands() {
+    let mut tracker = tracker();
+    tracker.pairing_input(1, PairingInput::Action(PairingAction::Open));
+    assert!(
+        tracker
+            .set_pairing_allowed(2, Err(PairingBlock::HubRunning))
+            .is_empty()
+    );
+    assert_eq!(tracker.pairing_view().state, PairingState::Stopped);
+    assert_eq!(
+        tracker.pairing_view().blocked,
+        Some(PairingBlock::HubRunning)
+    );
+    assert!(!tracker.pairing_send_allowed());
+    assert!(tracker.advance_to(1_010).is_empty());
+
+    let mut unapproved = TrackerEvents::new();
+    unapproved.enable_pairing();
+    unapproved.start(0);
+    assert!(unapproved.set_pairing_allowed(0, Ok(())).is_empty());
+    assert!(
+        unapproved
+            .pairing_input(1, PairingInput::Action(PairingAction::Open))
+            .is_empty()
+    );
+    assert_eq!(unapproved.pairing_view().state, PairingState::Stopped);
+    assert_eq!(
+        unapproved.pairing_view().blocked,
+        Some(PairingBlock::TrialDisabled)
+    );
+    assert!(!unapproved.pairing_send_allowed());
+
+    let mut hub_at_launch = TrackerEvents::new();
+    hub_at_launch.enable_pairing();
+    hub_at_launch.start(0);
+    hub_at_launch.set_pairing_allowed(0, Err(PairingBlock::HubRunning));
+    assert!(
+        hub_at_launch
+            .pairing_input(1, PairingInput::Action(PairingAction::Open))
+            .is_empty()
+    );
+    assert_eq!(
+        hub_at_launch.pairing_view().blocked,
+        Some(PairingBlock::HubRunning)
+    );
+}

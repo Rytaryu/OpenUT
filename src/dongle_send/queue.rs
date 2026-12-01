@@ -39,21 +39,18 @@ pub struct SendLog {
 
 impl fmt::Display for SendLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = self.target.label.0;
-        let alias = if label.is_ascii_uppercase() {
-            label
-        } else {
-            '?'
-        };
-        write!(
-            f,
-            "{} ms {} 枠 {} ({alias})",
-            self.at_ms,
-            self.id.as_str(),
-            self.target.slot.number(),
-        )?;
-        if let Some(reason) = self.reason {
-            write!(f, " {reason:?}")?;
+        write!(f, "{} ms {}", self.at_ms, self.id.as_str())?;
+        if self.reason != Some(SendReason::UserPairing) {
+            let label = self.target.label.0;
+            let alias = if label.is_ascii_uppercase() {
+                label
+            } else {
+                '?'
+            };
+            write!(f, " 枠 {} ({alias})", self.target.slot.number())?;
+            if let Some(reason) = self.reason {
+                write!(f, " {reason:?}")?;
+            }
         }
         let mode = match self.mode {
             Mode::Device => "実送信",
@@ -80,7 +77,7 @@ pub struct SendResult {
 
 pub enum QueuePoll {
     Waiting,
-    Handoff(Handed),
+    Handoff(Box<Handed>),
     Finished(Vec<SendResult>),
 }
 
@@ -258,7 +255,7 @@ impl SendQueue {
             next_report: batch.next_report + 1,
             ..batch
         });
-        QueuePoll::Handoff(Handed { seq, send, report })
+        QueuePoll::Handoff(Box::new(Handed { seq, send, report }))
     }
 
     /// Complete a handed report. A stale or duplicate worker receipt has no effect.

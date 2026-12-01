@@ -56,15 +56,24 @@ impl TrackingDisplay {
             .collect()
     }
 
-    pub(super) fn lines(&self) -> Vec<String> {
-        let snapshot = self.engine.snapshot();
-        let model = display::view(
-            &snapshot,
+    fn display_model(&self, snapshot: &Snapshot) -> display::DisplayModel {
+        display::view(
+            snapshot,
             &self.engine.live_notices(),
             WatchHealth::Ok,
             HubLive::Running,
             false,
-        );
+        )
+    }
+
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    pub(super) fn model(&self) -> display::DisplayModel {
+        self.display_model(&self.engine.snapshot())
+    }
+
+    pub(super) fn lines(&self) -> Vec<String> {
+        let snapshot = self.engine.snapshot();
+        let model = self.display_model(&snapshot);
         let mut lines = Vec::new();
         if model
             .devices

@@ -4,12 +4,16 @@ use eframe::egui::{
     StrokeKind, Vec2, pos2, vec2,
 };
 use openut_core::state::Connection;
+#[cfg(feature = "unverified-commands")]
+use openut_runtime::pairing::PairingAction;
 
 use crate::ui::style;
 use crate::ui::view::{ActionText, DeviceTone, DeviceView, WindowView, overall_name};
 
 use super::fonts;
 
+#[cfg(feature = "unverified-commands")]
+pub(super) mod pairing;
 mod settings;
 pub(super) use settings::{SettingsPage, settings};
 
@@ -28,6 +32,14 @@ const FAULT: Color32 = color(style::FAULT);
 pub(super) enum Action {
     Folder,
     Settings,
+    #[cfg(feature = "unverified-commands")]
+    Pairing(PairingAction),
+}
+
+#[cfg(feature = "unverified-commands")]
+pub(super) struct PairingControls<'a> {
+    pub(super) open_available: bool,
+    pub(super) unpair_actions: &'a [Option<PairingAction>],
 }
 
 pub(super) fn visuals() -> egui::Visuals {
@@ -49,7 +61,17 @@ pub(super) fn draw(
     view: &WindowView<'_>,
     watch_error: Option<&str>,
     operation_error: Option<&str>,
+    #[cfg(feature = "unverified-commands")] pairing: Option<PairingControls<'_>>,
 ) -> Option<Action> {
+    #[cfg(feature = "unverified-commands")]
+    let (pairing_mode, open_available) = (
+        pairing.is_some(),
+        pairing
+            .as_ref()
+            .is_some_and(|controls| controls.open_available),
+    );
+    #[cfg(not(feature = "unverified-commands"))]
+    let (pairing_mode, open_available) = (false, false);
     let mut action = None;
     let frame = egui::Frame::NONE
         .fill(BG)
@@ -72,8 +94,8 @@ pub(super) fn draw(
                 }
             }
             ui.add_space(12.0);
-            if operations(ui) {
-                action = Some(Action::Settings);
+            if let Some(clicked) = operations(ui, pairing_mode, open_available) {
+                action = Some(clicked);
             }
             let count_height = if let Some(count) = &view.count {
                 ui.add_space(16.0);
@@ -92,7 +114,14 @@ pub(super) fn draw(
                 16.0
             };
             ui.add_space(count_height);
-            table(ui, view);
+            if let Some(clicked) = table(
+                ui,
+                view,
+                #[cfg(feature = "unverified-commands")]
+                pairing.as_ref().map(|controls| controls.unpair_actions),
+            ) {
+                action = Some(clicked);
+            }
         });
     });
     action
@@ -240,10 +269,11 @@ fn notice_row(ui: &mut egui::Ui, notice: &ActionText, greyed: bool) {
     }
 }
 
-fn operations(ui: &mut egui::Ui) -> bool {
+fn operations(ui: &mut egui::Ui, pairing_mode: bool, open_available: bool) -> Option<Action> {
     let width = ui.available_width();
     let (row, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
     let card_width = (width - 76.0) / 2.0;
+    let mut pairing_clicked = false;
     for (i, (description, button)) in [
         ("トラッカーのペアリング", "新規ペアリング"),
         ("トラッカーのセットアップ", "設定の開始"),
@@ -266,7 +296,20 @@ fn operations(ui: &mut egui::Ui) -> bool {
             pos2(card.right() - 141.0, card.top() + 9.0),
             vec2(132.0, 34.0),
         );
-        pill(ui, bounds, button, false, false);
+        if i == 0 && !pairing_mode {
+            continue;
+        }
+        pairing_clicked |= pill(ui, bounds, button, i == 0 && open_available, false);
+    }
+    #[cfg(feature = "unverified-commands")]
+    if pairing_clicked {
+        return Some(Action::Pairing(PairingAction::Open));
+    }
+    #[cfg(not(feature = "unverified-commands"))]
+    let _ = pairing_clicked;
+    // The watcher owns the notification preferences; this session runs the tracker runtime.
+    if pairing_mode {
+        return None;
     }
     let settings = Rect::from_min_size(row.right_top() - vec2(52.0, 0.0), vec2(52.0, 52.0));
     let response = ui
@@ -294,7 +337,7 @@ fn operations(ui: &mut egui::Ui) -> bool {
     ui.painter()
         .circle_stroke(center, 2.8, Stroke::new(1.6, color));
     focus_ring(ui.painter(), settings, response.has_focus());
-    response.clicked()
+    response.clicked().then_some(Action::Settings)
 }
 
 fn pill(ui: &mut egui::Ui, rect: Rect, text: &str, enabled: bool, filled: bool) -> bool {
@@ -342,44 +385,99 @@ fn pill(ui: &mut egui::Ui, rect: Rect, text: &str, enabled: bool, filled: bool) 
     enabled && response.clicked()
 }
 
-fn table(ui: &mut egui::Ui, view: &WindowView<'_>) {
+fn table(
+    ui: &mut egui::Ui,
+    view: &WindowView<'_>,
+    #[cfg(feature = "unverified-commands")] pairing_actions: Option<&[Option<PairingAction>]>,
+) -> Option<Action> {
+    #[cfg(feature = "unverified-commands")]
+    let has_actions = pairing_actions.is_some_and(|actions| actions.iter().any(Option::is_some));
+    #[cfg(not(feature = "unverified-commands"))]
+    let has_actions = false;
     let frame = egui::Frame::NONE
         .fill(PANEL)
         .corner_radius(8)
         .inner_margin(Margin::symmetric(16, 0));
-    frame.show(ui, |ui| {
-        let width = ui.available_width();
-        let name_width = width - 416.0;
-        let (heading, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-        for (x, text) in [
-            (0.0, "PCトラッカー"),
-            (name_width, "状態"),
-            (name_width + 128.0, "バッテリー"),
-            (name_width + 248.0, "ファームウェア"),
-        ] {
-            label(
-                ui.painter(),
-                heading.left_center() + vec2(x, 0.0),
-                text,
-                13.0,
-                false,
-                INK_2,
-            );
-        }
-        if view.devices.is_empty() {
-            let (row, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
-            divider(ui.painter(), row);
-            draw_tracker(
-                ui.painter(),
-                row.left_center() - vec2(0.0, 18.0),
-                DARK_BODY,
-                IDLE,
-            );
-        }
-        for device in &view.devices {
-            tracker_row(ui, device, view.greyed, width, name_width);
-        }
-    });
+    frame
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            let name_width = width - 416.0 - if has_actions { 56.0 } else { 0.0 };
+            let (heading, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+            for (x, text) in [
+                (0.0, "PCトラッカー"),
+                (name_width, "状態"),
+                (name_width + 128.0, "バッテリー"),
+                (name_width + 248.0, "ファームウェア"),
+            ] {
+                label(
+                    ui.painter(),
+                    heading.left_center() + vec2(x, 0.0),
+                    text,
+                    13.0,
+                    false,
+                    INK_2,
+                );
+            }
+            if view.devices.is_empty() {
+                let (row, _) = ui.allocate_exact_size(vec2(width, 60.0), Sense::hover());
+                divider(ui.painter(), row);
+                draw_tracker(
+                    ui.painter(),
+                    row.left_center() - vec2(0.0, 18.0),
+                    DARK_BODY,
+                    IDLE,
+                );
+            }
+            #[cfg(feature = "unverified-commands")]
+            let mut action = None;
+            for (row_index, device) in view.devices.iter().enumerate() {
+                let row = ui
+                    .push_id(row_index, |ui| {
+                        tracker_row(ui, device, view.greyed, width, name_width)
+                    })
+                    .inner;
+                #[cfg(not(feature = "unverified-commands"))]
+                let _ = row;
+                #[cfg(feature = "unverified-commands")]
+                if let Some(unpair @ PairingAction::Unpair { slot, rev, .. }) = pairing_actions
+                    .and_then(|actions| actions.get(row_index))
+                    .and_then(Option::as_ref)
+                    && unpair_menu(ui, row, (row_index, slot.index(), rev.0))
+                {
+                    action = Some(Action::Pairing(unpair.clone()));
+                }
+            }
+            #[cfg(feature = "unverified-commands")]
+            {
+                action
+            }
+            #[cfg(not(feature = "unverified-commands"))]
+            None
+        })
+        .inner
+}
+
+#[cfg(feature = "unverified-commands")]
+fn unpair_menu(ui: &mut egui::Ui, row: Rect, identity: (usize, usize, u64)) -> bool {
+    let left_top = row.right_center() - vec2(56.0, 14.0);
+    let bounds = Rect::from_min_size(left_top, vec2(32.0, 28.0));
+    let mut clicked = false;
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(bounds).id_salt(identity),
+        |ui| {
+            let menu = ui.menu_button("…", |ui| {
+                if ui.button("ペアリングを解除").clicked() {
+                    clicked = true;
+                    ui.close();
+                }
+            });
+            menu.response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, true, "その他の操作")
+            });
+            menu.response.on_hover_text("その他の操作");
+        },
+    );
+    clicked
 }
 
 fn tracker_row(
@@ -388,7 +486,7 @@ fn tracker_row(
     greyed: bool,
     width: f32,
     name_width: f32,
-) {
+) -> Rect {
     let connected = entry.connection != Connection::Disconnected;
     let name_ink = if greyed || !connected { INK_2 } else { INK };
     let mut serial = LayoutJob::default();
@@ -477,6 +575,7 @@ fn tracker_row(
     }
     let fw_y = y - firmware.size().y / 2.0;
     p.galley(pos2(x + 248.0, fw_y), firmware, name_ink);
+    row
 }
 
 fn divider(p: &Painter, rect: Rect) {
@@ -567,21 +666,28 @@ fn mark(p: &Painter, center: Pos2, size: f32, kind: &DeviceTone, color: Color32)
 }
 
 fn draw_tracker(p: &Painter, origin: Pos2, fill: Color32, detail: Color32) {
-    let body = Rect::from_min_size(origin + vec2(4.5, 3.0), vec2(36.0, 30.0));
+    draw_tracker_scaled(p, origin, fill, detail, 1.0);
+}
+
+fn draw_tracker_scaled(p: &Painter, origin: Pos2, fill: Color32, detail: Color32, scale: f32) {
+    let body = Rect::from_min_size(origin + vec2(4.5, 3.0) * scale, vec2(36.0, 30.0) * scale);
     let outline = if fill == DARK_BODY {
-        Stroke::new(1.125, IDLE)
+        Stroke::new(1.125 * scale, IDLE)
     } else {
         Stroke::NONE
     };
-    p.rect(body, 11, fill, outline, StrokeKind::Inside);
+    p.rect(body, 11.0 * scale, fill, outline, StrokeKind::Inside);
     p.rect_stroke(
-        Rect::from_min_size(origin + vec2(11.25, 9.375), vec2(22.5, 17.25)),
-        6,
-        Stroke::new(1.5, detail),
+        Rect::from_min_size(
+            origin + vec2(11.25, 9.375) * scale,
+            vec2(22.5, 17.25) * scale,
+        ),
+        6.0 * scale,
+        Stroke::new(1.5 * scale, detail),
         StrokeKind::Middle,
     );
     for left in [7.875, 37.125] {
-        p.circle_filled(origin + vec2(left, 18.0), 1.35, detail);
+        p.circle_filled(origin + vec2(left, 18.0) * scale, 1.35 * scale, detail);
     }
 }
 

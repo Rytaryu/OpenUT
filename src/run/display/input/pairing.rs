@@ -1,0 +1,322 @@
+//! Connect live tracker observations and checked transport receipts to pairing.
+
+use openut_command::CommandId;
+use openut_core::event::Event;
+use openut_core::tracker::TrackerKey;
+use openut_dongle::record::TrackerLabel;
+use openut_runtime::pairing::{
+    PairingBlock, PairingInput, PairingNotice, PairingOutput, PairingSend, PairingView,
+};
+use openut_runtime::{ConnId, Input, LogKind, Output, SendOutcome, Slot, Target};
+
+use super::{TrackerEvents, WifiObservation};
+
+pub(super) struct PairingTracking {
+    allowed: Result<(), PairingBlock>,
+    unpair: Option<PendingUnpair>,
+    departed: [Option<TrackerLabel>; Slot::COUNT],
+}
+
+struct PendingUnpair {
+    send: PairingSend,
+    conn: Option<ConnId>,
+    sent: bool,
+    early_removal: Option<Output>,
+}
+
+impl TrackerEvents {
+    pub(crate) fn enable_pairing(&mut self) {
+        if self.pairing.is_none() {
+            self.pairing = Some(PairingTracking {
+                allowed: Err(PairingBlock::DongleMissing),
+                unpair: None,
+                departed: [None; Slot::COUNT],
+            });
+        }
+    }
+
+    pub(crate) fn pairing_view(&self) -> PairingView {
+        self.runtime.pairing().view()
+    }
+
+    pub(super) fn pairing_send_allowed(&self) -> bool {
+        self.trial
+            && self
+                .pairing
+                .as_ref()
+                .is_some_and(|state| state.allowed.is_ok())
+    }
+
+    pub(crate) fn set_pairing_allowed(
+        &mut self,
+        at_ms: u64,
+        allowed: Result<(), PairingBlock>,
+    ) -> Vec<Output> {
+        let Some(state) = &mut self.pairing else {
+            return Vec::new();
+        };
+        let allowed = if allowed.is_ok() && !self.trial {
+            Err(PairingBlock::TrialDisabled)
+        } else {
+            allowed
+        };
+        if state.allowed == allowed {
+            return Vec::new();
+        }
+        state.allowed = allowed;
+        match allowed {
+            Err(PairingBlock::HubRunning) => self.pairing_input(at_ms, PairingInput::HubAppeared),
+            Err(PairingBlock::DongleMissing) => {
+                let mut output = self.pairing_input(at_ms, PairingInput::DongleRemoved);
+                self.slots.fill_with(|| None);
+                self.decoder = Default::default();
+                output.extend(self.runtime.apply(at_ms, Input::DongleRemoved));
+                output
+            }
+            _ => self.advance_pairing_to(at_ms),
+        }
+    }
+
+    pub(crate) fn pairing_input(&mut self, at_ms: u64, input: PairingInput) -> Vec<Output> {
+        let Some(state) = &self.pairing else {
+            return Vec::new();
+        };
+        let failed_or_dropped = if let PairingInput::SendOutcome { send, outcome } = &input {
+            (*outcome != SendOutcome::Sent).then_some(*send)
+        } else {
+            None
+        };
+        let events = self
+            .runtime
+            .pairing_mut()
+            .apply(at_ms, input, state.allowed);
+        let mut output = self.route_pairing(at_ms, events);
+        if let Some(state) = &mut self.pairing
+            && state
+                .unpair
+                .as_ref()
+                .is_some_and(|pending| Some(pending.send) == failed_or_dropped)
+            && let Some(pending) = state.unpair.take()
+        {
+            output.extend(pending.early_removal);
+        }
+        output
+    }
+
+    pub(super) fn advance_pairing_to(&mut self, at_ms: u64) -> Vec<Output> {
+        let Some(state) = &self.pairing else {
+            return Vec::new();
+        };
+        let events = self.runtime.pairing_mut().advance_to(at_ms, state.allowed);
+        self.route_pairing(at_ms, events)
+    }
+
+    fn route_pairing(&mut self, at_ms: u64, events: Vec<PairingOutput>) -> Vec<Output> {
+        let Some(state) = &mut self.pairing else {
+            return Vec::new();
+        };
+        let mut output = Vec::new();
+        for event in events {
+            match event {
+                PairingOutput::Send(send) => {
+                    if send.id == CommandId::Dc03e
+                        && let Some(slot) = send.slot
+                    {
+                        state.unpair = Some(PendingUnpair {
+                            send,
+                            conn: self.runtime.current().connections[slot.index()],
+                            sent: false,
+                            early_removal: None,
+                        });
+                    }
+                    output.push(Output::Send(send.into()));
+                }
+                PairingOutput::UserUnpaired { slot, conn } => {
+                    if let Some(pending) = &mut state.unpair
+                        && pending.send.slot == Some(slot)
+                        && conn.is_none_or(|conn| pending.conn == Some(conn))
+                    {
+                        pending.sent = true;
+                        if let Some(removed) = pending.early_removal.take() {
+                            output.push(unpair_evidence(slot));
+                            output.push(removed);
+                        }
+                    }
+                }
+            }
+        }
+        if state.unpair.as_ref().is_some_and(|pending| pending.sent) {
+            match self.runtime.pairing().notice() {
+                Some(PairingNotice::Unpaired) => output.extend(self.finish_confirmed_unpair(at_ms)),
+                Some(PairingNotice::UnpairFailed | PairingNotice::TrackerChanged) => {
+                    state.unpair = None;
+                }
+                _ => {}
+            }
+        }
+        output
+    }
+
+    fn finish_confirmed_unpair(&mut self, at_ms: u64) -> Vec<Output> {
+        let Some(pending) = self.pairing.as_mut().and_then(|state| state.unpair.take()) else {
+            return Vec::new();
+        };
+        let Some(slot) = pending.send.slot else {
+            return Vec::new();
+        };
+        if pending.conn.is_none()
+            || self.runtime.current().connections[slot.index()] != pending.conn
+        {
+            return Vec::new();
+        }
+        let mut output = vec![unpair_evidence(slot)];
+        output.extend(self.detach_pairing_tracker(at_ms, slot));
+        output
+    }
+
+    pub(super) fn pairing_report(
+        &mut self,
+        at_ms: u64,
+        target: Target,
+        bound: Option<TrackerLabel>,
+        unpaired: bool,
+    ) -> Vec<Output> {
+        let slot = target.slot;
+        let index = slot.index();
+        if !unpaired {
+            let mut output = Vec::new();
+            if let Some(state) = &mut self.pairing {
+                state.departed[index] = None;
+                if let Some(pending) = &mut state.unpair
+                    && pending.send.slot == Some(slot)
+                {
+                    output.extend(pending.early_removal.take());
+                }
+            }
+            // A positive notification establishes a new connection, even if the
+            // endpoint has the same label as a previous or inferred connection.
+            if bound == Some(target.label) {
+                self.slots[index] = None;
+                output.extend(self.runtime.apply(at_ms, Input::Disconnected(slot)));
+            }
+            output.extend(self.connect(at_ms, target));
+            if let Some(conn) = self.runtime.current().connections[index] {
+                output.extend(self.pairing_input(at_ms, PairingInput::Connected { slot, conn }));
+            }
+            return output;
+        }
+
+        // A late detach for a previous occupant must not clear the current one.
+        if bound.is_some_and(|label| label != target.label) || self.ignore_pairing_departure(target)
+        {
+            return Vec::new();
+        }
+        let conn = self.runtime.current().connections[index];
+        let mut output = self.pairing_input(at_ms, PairingInput::Unpaired(slot));
+        if let Some(state) = &mut self.pairing {
+            state.departed[index] = Some(target.label);
+        }
+        if bound == Some(target.label)
+            && conn.is_some()
+            && self.runtime.current().connections[index] == conn
+        {
+            let mut disconnected = self.detach_pairing_tracker(at_ms, slot);
+            if let Some(pending) = self
+                .pairing
+                .as_mut()
+                .and_then(|state| state.unpair.as_mut())
+                && pending.send.slot == Some(slot)
+                && pending.conn == conn
+                && let Some(index) = disconnected.iter().position(|output| {
+                    matches!(output, Output::Event(Event::TrackerRemoved { .. }))
+                })
+            {
+                if pending.sent {
+                    output.push(unpair_evidence(slot));
+                } else {
+                    // Receive may hand us the detach before the send worker can
+                    // return its receipt. Check the slot revision immediately,
+                    // but wait to classify the cut as user initiated.
+                    pending.early_removal = Some(disconnected.remove(index));
+                }
+            }
+            output.extend(disconnected);
+        }
+        output
+    }
+
+    fn detach_pairing_tracker(&mut self, at_ms: u64, slot: Slot) -> Vec<Output> {
+        let index = slot.index();
+        if let Some(observed) = self.slots[index].take()
+            && let Some(state) = &mut self.pairing
+        {
+            state.departed[index] = Some(observed.label);
+        }
+        self.runtime.apply(at_ms, Input::Disconnected(slot))
+    }
+
+    pub(super) fn ignore_pairing_departure(&self, target: Target) -> bool {
+        self.pairing
+            .as_ref()
+            .is_some_and(|state| state.departed[target.slot.index()] == Some(target.label))
+    }
+
+    pub(super) fn observe_pairing_identity(
+        &mut self,
+        at_ms: u64,
+        input: &Input<WifiObservation>,
+    ) -> Vec<Output> {
+        if self.pairing.is_none() {
+            return Vec::new();
+        }
+        let connections = self.runtime.current().connections;
+        let input = match input {
+            Input::Serial { slot, serial } => {
+                connections[slot.index()].map(|conn| PairingInput::Serial {
+                    slot: *slot,
+                    conn,
+                    serial: serial.clone(),
+                })
+            }
+            Input::IdentityComplete(slot) => connections[slot.index()]
+                .map(|conn| PairingInput::IdentityComplete { slot: *slot, conn }),
+            _ => None,
+        };
+        input.map_or_else(Vec::new, |input| self.pairing_input(at_ms, input))
+    }
+
+    pub(super) fn observe_pairing_departure(&mut self, at_ms: u64, target: Target) -> Vec<Output> {
+        let slot = target.slot;
+        self.runtime.current().connections[slot.index()].map_or_else(Vec::new, |conn| {
+            self.pairing_input(at_ms, PairingInput::Disconnected { slot, conn })
+        })
+    }
+
+    pub(super) fn complete_pairing_identification(&mut self, outputs: &mut Vec<Output>) {
+        if self.pairing.is_none() {
+            return;
+        }
+        let deadlines: Vec<_> = outputs
+            .iter()
+            .filter_map(|output| match output {
+                Output::Log(log) if log.kind == LogKind::IdentifyTimedOut => {
+                    log.target.map(|target| (log.at_ms, target.slot))
+                }
+                _ => None,
+            })
+            .collect();
+        for (at_ms, slot) in deadlines {
+            outputs.extend(self.observe_pairing_identity(at_ms, &Input::IdentityComplete(slot)));
+        }
+    }
+}
+
+fn unpair_evidence(slot: Slot) -> Output {
+    Output::Event(Event::PcCommand {
+        tracker: Some(TrackerKey(u16::from(slot.number()))),
+        kind: "unpair".to_owned(),
+    })
+}
+
+#[cfg(test)]
+mod tests;

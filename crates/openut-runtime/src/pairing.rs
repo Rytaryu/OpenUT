@@ -3,12 +3,22 @@
 use std::fmt;
 
 use openut_command::CommandId;
+#[cfg(feature = "unverified-commands")]
+use openut_command::{
+    EmptyPairingSlots, PairingSlot, Report, close_pairing, open_pairing, query_pairing_slots,
+    unpair_slot,
+};
 use openut_core::tracker::Serial;
 use openut_dongle::decode::SlotStatus;
+use openut_dongle::record::TrackerLabel;
 
-use crate::{ConnId, DropReason, SendOutcome, SendSeq, Slot, SlotRev, Validity};
+use crate::{
+    ConnId, DropReason, Send, SendKind, SendOutcome, SendReason, SendSeq, Slot, SlotRev, Target,
+    Validity,
+};
 
 type SlotMask = [bool; Slot::COUNT];
+type SlotObservations = [Option<SlotStatus>; Slot::COUNT];
 const PAIRED_FLAG: u8 = 1 << 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -144,6 +154,39 @@ pub struct PairingSend {
     /// All intents address the dongle. Unpair also addresses exactly one of its slots.
     pub slot: Option<Slot>,
     pub validity: Option<Validity>,
+    /// Decoded empty-slot evidence, reduced by newer observations before issuance.
+    admission: SlotObservations,
+}
+
+#[cfg(feature = "unverified-commands")]
+impl PairingSend {
+    /// Assemble a single pairing report from a live intent. Check the operation
+    /// and transport gate at the call site before sending the result.
+    pub fn build(self) -> Option<Report> {
+        match self.id {
+            CommandId::Dc04 => Some(query_pairing_slots()),
+            CommandId::Dc03a => open_pairing(&EmptyPairingSlots::from_statuses(self.admission)),
+            CommandId::Dc03c => close_pairing(&EmptyPairingSlots::from_statuses(self.admission)),
+            CommandId::Dc03e => Some(unpair_slot(PairingSlot::new(self.slot?.number())?)),
+            _ => None,
+        }
+    }
+}
+
+impl From<PairingSend> for Send {
+    fn from(send: PairingSend) -> Self {
+        Self {
+            seq: send.seq,
+            kind: SendKind::Pairing(send),
+            reason: SendReason::UserPairing,
+            target: Target {
+                slot: send.slot.unwrap_or(Slot::FIRST),
+                label: TrackerLabel('?'),
+            },
+            valid: send.validity.unwrap_or(Validity::Dongle),
+            at_ms: send.at_ms,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -367,7 +410,7 @@ pub struct Pairing {
     state: PairingState,
     slots: [PairingSlotData; Slot::COUNT],
     open_deadline: Option<u64>,
-    open_slots: SlotMask,
+    open_slots: SlotObservations,
     just_paired: SlotMask,
     query: Option<Query>,
     admission_send: Option<AdmissionSend>,
@@ -387,7 +430,7 @@ impl Pairing {
             state: PairingState::Closed,
             slots: std::array::from_fn(|_| PairingSlotData::new()),
             open_deadline: None,
-            open_slots: [false; Slot::COUNT],
+            open_slots: [None; Slot::COUNT],
             just_paired: [false; Slot::COUNT],
             query: None,
             admission_send: None,
@@ -401,6 +444,10 @@ impl Pairing {
 
     pub fn slot_revisions(&self) -> [SlotRev; Slot::COUNT] {
         self.slots.each_ref().map(|slot| slot.rev)
+    }
+
+    pub fn notice(&self) -> Option<PairingNotice> {
+        self.notice
     }
 
     /// Check that a queued intent still belongs to the active operation.
@@ -426,7 +473,7 @@ impl Pairing {
         let mut first_waiting = true;
         let slots = std::array::from_fn(|index| {
             let slot = &self.slots[index];
-            let state = if !slot.recorded && self.open_slots[index] {
+            let state = if !slot.recorded && self.open_slots[index].is_some() {
                 PairingSlotState::Waiting
             } else {
                 slot.state
@@ -507,8 +554,7 @@ impl Pairing {
                 let index = slot.index();
                 if self.slots[index].connected(*conn) {
                     self.observe_query_slot(index);
-                    if self.open_slots[index] {
-                        self.open_slots[index] = false;
+                    if self.open_slots[index].take().is_some() {
                         self.just_paired[index] = true;
                     }
                 }
@@ -673,9 +719,12 @@ impl Pairing {
                     return;
                 }
                 let conn = data.connected_conn;
-                let mut slots = [false; Slot::COUNT];
-                slots[slot.index()] = true;
-                let send = self.emit(CommandId::Dc03e, slots, Some((slot, rev)), output);
+                let send = self.emit(
+                    CommandId::Dc03e,
+                    [None; Slot::COUNT],
+                    Some((slot, rev)),
+                    output,
+                );
                 self.unpair = Some(UnpairAttempt {
                     stage: UnpairStage::Queued { detached: false },
                     send,
@@ -712,7 +761,7 @@ impl Pairing {
                 QueryPurpose::VerifyUnpair(attempt.send.seq)
             }
         };
-        let send = self.emit(CommandId::Dc04, [false; Slot::COUNT], None, output);
+        let send = self.emit(CommandId::Dc04, [None; Slot::COUNT], None, output);
         self.query = Some(Query {
             purpose,
             send,
@@ -747,12 +796,12 @@ impl Pairing {
         }
     }
 
-    fn update_slots(&mut self, status: [Option<SlotStatus>; Slot::COUNT]) {
+    fn update_slots(&mut self, status: SlotObservations) {
         for (index, status) in status.into_iter().enumerate() {
             if let Some(status) = status {
                 self.slots[index].status(status);
                 if self.slots[index].recorded {
-                    self.open_slots[index] = false;
+                    self.open_slots[index] = None;
                 }
             }
         }
@@ -780,11 +829,11 @@ impl Pairing {
             if query.latest_slots.is_none() {
                 self.update_slots(status);
             }
-            status.map(|slot| slot.is_some_and(|slot| slot.flags & PAIRED_FLAG == 0))
+            status.map(|slot| slot.filter(|slot| slot.flags & PAIRED_FLAG == 0))
         });
         match (query.purpose, self.state) {
             (QueryPurpose::Open, PairingState::Opening) => match empty {
-                Some(slots) if slots.contains(&true) => {
+                Some(slots) if slots.iter().any(Option::is_some) => {
                     self.emit_admission(CommandId::Dc03a, slots, output);
                 }
                 Some(_) => self.state = PairingState::Full,
@@ -795,14 +844,14 @@ impl Pairing {
             },
             (QueryPurpose::Close, PairingState::Closing) => {
                 let slots = empty.unwrap_or(self.open_slots);
-                if slots.contains(&true) {
+                if slots.iter().any(Option::is_some) {
                     self.emit_admission(CommandId::Dc03c, slots, output);
                 } else {
                     self.finish_admission(PairingState::Closed);
                 }
             }
             (QueryPurpose::Refresh, PairingState::Open) => {
-                if let Some(slots) = empty.filter(|slots| slots.contains(&true)) {
+                if let Some(slots) = empty.filter(|slots| slots.iter().any(Option::is_some)) {
                     self.emit_admission(CommandId::Dc03a, slots, output);
                 }
             }
@@ -832,7 +881,7 @@ impl Pairing {
     fn finish_admission(&mut self, state: PairingState) {
         self.state = state;
         self.open_deadline = None;
-        self.open_slots = [false; Slot::COUNT];
+        self.open_slots = [None; Slot::COUNT];
         self.just_paired = [false; Slot::COUNT];
         self.refresh = false;
     }
@@ -897,7 +946,7 @@ impl Pairing {
                     if selected {
                         let slot = &self.slots[index];
                         if slot.rev == admission.revisions[index] && !slot.recorded {
-                            self.open_slots[index] = true;
+                            self.open_slots[index] = send.admission[index];
                         } else if slot.connected_conn.is_some() {
                             self.just_paired[index] = true;
                         }
@@ -973,7 +1022,12 @@ impl Pairing {
         }
     }
 
-    fn emit_admission(&mut self, id: CommandId, slots: SlotMask, output: &mut Vec<PairingOutput>) {
+    fn emit_admission(
+        &mut self,
+        id: CommandId,
+        slots: SlotObservations,
+        output: &mut Vec<PairingOutput>,
+    ) {
         let send = self.emit(id, slots, None, output);
         self.admission_send = Some(AdmissionSend {
             send,
@@ -984,18 +1038,32 @@ impl Pairing {
     fn emit(
         &mut self,
         id: CommandId,
-        slots: SlotMask,
+        admission: SlotObservations,
         target: Option<(Slot, SlotRev)>,
         output: &mut Vec<PairingOutput>,
     ) -> PairingSend {
         self.next_send += 1;
+        let slots = target.map_or_else(
+            || admission.map(|entry| entry.is_some()),
+            |(slot, _)| std::array::from_fn(|index| index == slot.index()),
+        );
+        let validity = if let Some((_, revision)) = target {
+            Some(Validity::Slot(revision))
+        } else if matches!(id, CommandId::Dc03a | CommandId::Dc03c) {
+            Some(Validity::Slots(std::array::from_fn(|index| {
+                slots[index].then_some(self.slots[index].rev)
+            })))
+        } else {
+            None
+        };
         let send = PairingSend {
             seq: SendSeq(self.next_send),
             at_ms: self.now_ms,
             id,
             slots,
             slot: target.map(|(slot, _)| slot),
-            validity: target.map(|(_, rev)| Validity::Slot(rev)),
+            validity,
+            admission,
         };
         output.push(PairingOutput::Send(send));
         send

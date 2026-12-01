@@ -10,6 +10,8 @@ use crate::dongle_send::{SendGate, Started};
 pub(super) enum SafetyReason {
     HubAppeared,
     CaptureOverflow,
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    DongleRemoved,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

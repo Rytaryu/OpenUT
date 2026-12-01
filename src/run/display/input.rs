@@ -1,4 +1,4 @@
-//! Adapts received dongle reports for the tracking display's read-only runtime.
+//! Adapts received dongle reports for the tracking runtime and display.
 
 use openut_core::event::{Event, PoseStatus};
 use openut_core::tracker::Serial;
@@ -6,6 +6,8 @@ use openut_dongle::decode::{Decoder, DeviceInfoField, DongleEvent, TrackerMessag
 use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_runtime::{Config, Current, Input, Output, Runtime, Send, SendOutcome, Slot, Target};
 
+#[cfg(feature = "unverified-commands")]
+mod pairing;
 #[cfg(feature = "unverified-commands")]
 mod trial;
 #[cfg(feature = "unverified-commands")]
@@ -27,6 +29,8 @@ pub(crate) struct TrackerEvents {
     slots: [Option<SlotObservation>; Slot::COUNT],
     runtime: Runtime<WifiObservation>,
     #[cfg(feature = "unverified-commands")]
+    pairing: Option<pairing::PairingTracking>,
+    #[cfg(feature = "unverified-commands")]
     trial: bool,
 }
 
@@ -41,6 +45,8 @@ impl TrackerEvents {
             decoder: Decoder::default(),
             slots: std::array::from_fn(|_| None),
             runtime: Runtime::new(config),
+            #[cfg(feature = "unverified-commands")]
+            pairing: None,
             #[cfg(feature = "unverified-commands")]
             trial: false,
         }
@@ -58,7 +64,7 @@ impl TrackerEvents {
 
     pub(crate) fn report(&mut self, raw: &RawReport) -> Vec<Output> {
         let at_ms = raw.mono_us / 1_000;
-        let mut output = self.advance_to(at_ms);
+        let mut output = self.advance_tracking_to(at_ms);
         let (event, wifi) = self.decode(raw);
         let previous_host = self.runtime.snapshot().host;
         let mut report_output = self.apply_report(at_ms, event, wifi);
@@ -72,10 +78,23 @@ impl TrackerEvents {
         self.observe_output(at_ms, &mut report_output);
         self.suppress_passive_wifi_timeout(&mut report_output);
         output.extend(report_output);
+        #[cfg(feature = "unverified-commands")]
+        output.extend(self.advance_pairing_to(at_ms));
         output
     }
 
     pub(crate) fn advance_to(&mut self, at_ms: u64) -> Vec<Output> {
+        let output = self.advance_tracking_to(at_ms);
+        #[cfg(feature = "unverified-commands")]
+        let output = {
+            let mut output = output;
+            output.extend(self.advance_pairing_to(at_ms));
+            output
+        };
+        output
+    }
+
+    fn advance_tracking_to(&mut self, at_ms: u64) -> Vec<Output> {
         let mut output = Vec::new();
         // While a WH is cached, see the assignment before running the new host's
         // Wi-Fi timeout. Deadline equality still leaves room for an input.
@@ -95,6 +114,8 @@ impl TrackerEvents {
 
     fn advance_runtime(&mut self, at_ms: u64, output: &mut Vec<Output>) {
         let mut batch = self.runtime.advance_to(at_ms);
+        #[cfg(feature = "unverified-commands")]
+        self.complete_pairing_identification(&mut batch);
         self.observe_output(at_ms, &mut batch);
         self.suppress_passive_wifi_timeout(&mut batch);
         output.extend(batch);
@@ -105,6 +126,16 @@ impl TrackerEvents {
     }
 
     pub(crate) fn outcome(&mut self, at_ms: u64, send: &Send, outcome: SendOutcome) -> Vec<Output> {
+        #[cfg(feature = "unverified-commands")]
+        if let openut_runtime::SendKind::Pairing(intent) = send.kind {
+            return self.pairing_input(
+                at_ms,
+                openut_runtime::pairing::PairingInput::SendOutcome {
+                    send: intent,
+                    outcome,
+                },
+            );
+        }
         self.runtime.outcome(at_ms, send, outcome)
     }
 
@@ -134,6 +165,10 @@ impl TrackerEvents {
         event: DongleEvent,
         wifi: Option<WifiObservation>,
     ) -> Vec<Output> {
+        #[cfg(feature = "unverified-commands")]
+        if let DongleEvent::RfStatus { slots } = event {
+            return self.pairing_input(at_ms, openut_runtime::pairing::PairingInput::Slots(slots));
+        }
         let tracker = match &event {
             DongleEvent::Pair { tracker, .. }
             | DongleEvent::Text { tracker, .. }
@@ -154,6 +189,10 @@ impl TrackerEvents {
             .as_ref()
             .map(|observation| observation.label);
         if let DongleEvent::Pair { unpaired, .. } = event {
+            #[cfg(feature = "unverified-commands")]
+            if self.pairing.is_some() {
+                return self.pairing_report(at_ms, target, bound, unpaired);
+            }
             return if !unpaired {
                 self.connect(at_ms, target)
             } else if bound == Some(tracker) {
@@ -173,6 +212,10 @@ impl TrackerEvents {
                 ..
             }
         );
+        #[cfg(feature = "unverified-commands")]
+        if self.ignore_pairing_departure(target) {
+            return Vec::new();
+        }
         let mut output = match bound {
             Some(label) if label == tracker => Vec::new(),
             None if !departure_notice => self.connect(at_ms, target),
@@ -216,7 +259,13 @@ impl TrackerEvents {
             _ => None,
         };
         if let Some(input) = input {
+            #[cfg(feature = "unverified-commands")]
+            output.extend(self.observe_pairing_identity(at_ms, &input));
             output.extend(self.runtime.apply(at_ms, input));
+        }
+        #[cfg(feature = "unverified-commands")]
+        if departure_notice {
+            output.extend(self.observe_pairing_departure(at_ms, target));
         }
         output
     }

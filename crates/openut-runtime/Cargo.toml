@@ -11,6 +11,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+unverified-commands = ["openut-command/unverified-commands"]
+
 [dependencies]
 openut-command = { path = "../openut-command" }
 openut-core = { path = "../openut-core" }

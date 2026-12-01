@@ -247,7 +247,7 @@ mod device {
 
     fn handed(poll: QueuePoll) -> Handed {
         match poll {
-            QueuePoll::Handoff(handed) => handed,
+            QueuePoll::Handoff(handed) => *handed,
             _ => panic!("expected a device report"),
         }
     }

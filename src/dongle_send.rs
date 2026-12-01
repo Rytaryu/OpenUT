@@ -1,6 +1,8 @@
 //! Queues and checks typed K4 reports before handing them to a sender.
 
 use openut_command::Report;
+use openut_dongle::decode::SlotStatus;
+use openut_runtime::Slot;
 
 pub mod gate;
 pub mod queue;
@@ -13,6 +15,11 @@ pub use worker::{SendWorker, SubmitError, WorkerClosed, WorkerResult, WorkerStar
 /// Called only after the send gate has checked the report's metadata.
 pub trait FeatureSink {
     fn send(&mut self, report: &Report) -> bool;
+
+    /// Read a response to the preceding, successfully sent DC-04 on this handle.
+    fn pairing_slots(&mut self) -> Option<[SlotStatus; Slot::COUNT]> {
+        None
+    }
 }
 
 #[cfg(all(windows, feature = "unverified-commands"))]
@@ -21,6 +28,8 @@ mod windows {
     use std::sync::Arc;
 
     use hidapi::{HidApi, HidDevice};
+    use openut_dongle::decode::{Decoder, DongleEvent, SlotStatus};
+    use openut_runtime::Slot;
 
     use super::{FeatureSink, Report, SendGate, SendWorker, WorkerStartError};
 
@@ -30,6 +39,25 @@ mod windows {
         fn send(&mut self, report: &Report) -> bool {
             self.0.send_feature_report(&with_report_id(report)).is_ok()
         }
+
+        fn pairing_slots(&mut self) -> Option<[SlotStatus; Slot::COUNT]> {
+            read_pairing_slots(|buffer| self.0.get_feature_report(buffer).ok())
+        }
+    }
+
+    fn read_pairing_slots(
+        mut read: impl FnMut(&mut [u8; 65]) -> Option<usize>,
+    ) -> Option<[SlotStatus; Slot::COUNT]> {
+        let mut decoder = Decoder::default();
+        // The report ID is 0. An unrelated or short reply cannot complete DC-04.
+        for _ in 0..10 {
+            let mut buffer = [0; 65];
+            let received = read(&mut buffer)?;
+            if let DongleEvent::RfStatus { slots } = decoder.decode(buffer.get(..received)?) {
+                return Some(slots);
+            }
+        }
+        None
     }
 
     fn with_report_id(report: &Report) -> [u8; 65] {
@@ -57,7 +85,7 @@ mod windows {
         use openut_command::{CommandId, FwStage, TrackerAddress, TrackerCommand, tracker_builder};
         use openut_runtime::Current;
 
-        use super::{HidApi, SendGate, spawn_windows_worker, with_report_id};
+        use super::{HidApi, SendGate, read_pairing_slots, spawn_windows_worker, with_report_id};
 
         #[test]
         fn report_id_precedes_typed_payload() {
@@ -73,6 +101,40 @@ mod windows {
             let bytes = with_report_id(&report);
             assert_eq!(bytes[0], 0);
             assert_eq!(&bytes[1..], report.as_bytes_for_transport());
+        }
+
+        #[test]
+        fn feature_reply_requires_a_complete_status_with_the_matching_opcode() {
+            let mut status = vec![0; 30];
+            status[1..3].copy_from_slice(&[0x1e, 29]);
+            for slot in status[10..].as_chunks_mut::<4>().0 {
+                slot[0] = 3;
+            }
+            status[18..22].copy_from_slice(&[5, 12, 0, 2]);
+            let lost = vec![0, 0x1d, 2];
+            let short = vec![0, 0x1e, 29];
+            let mut replies = [lost, short, status].into_iter();
+            let slots = read_pairing_slots(|buffer| {
+                assert_eq!(buffer[0], 0);
+                let reply = replies.next().unwrap();
+                buffer[..reply.len()].copy_from_slice(&reply);
+                Some(reply.len())
+            })
+            .unwrap();
+            assert_eq!(slots[0].status, 3);
+            assert_eq!(slots[2].status, 5);
+            assert_eq!(slots[2].timeout_ms, 12);
+            assert_eq!(slots[2].flags, 2);
+
+            let mut reads = 0;
+            assert!(
+                read_pairing_slots(|_| {
+                    reads += 1;
+                    Some(0)
+                })
+                .is_none()
+            );
+            assert_eq!(reads, 10);
         }
 
         #[test]

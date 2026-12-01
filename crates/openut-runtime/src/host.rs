@@ -342,6 +342,7 @@ impl<W> Runtime<W> {
                 SendKind::ShareWifi | SendKind::Fw1 => {
                     (Some(self.host_generation), Some(self.wifi_generation))
                 }
+                SendKind::Pairing(_) => continue,
             };
             let Some(next) = self.next_send.0.checked_add(1) else {
                 break;
