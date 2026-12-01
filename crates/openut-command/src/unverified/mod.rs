@@ -8,7 +8,7 @@ use crate::{CommandId, TrackerBuilder};
 pub use dongle::{
     EmptyPairingSlots, PairingSlot, close_pairing, open_pairing, query_pairing_slots, unpair_slot,
 };
-pub use tracker::{CameraRate, FwStage, TrackerCommand, TrackingRole, WifiSecret};
+pub use tracker::{CameraRate, FwStage, SetupCommand, TrackerCommand, TrackingRole, WifiSecret};
 
 /// Identifies binaries that opt in to unverified commands. The trial launcher uses it in its banner.
 pub const TRIAL_BUILD_MARKER: &str = "OPENUT-UNVERIFIED-COMMANDS-BUILD";
@@ -45,7 +45,8 @@ pub(crate) fn lookup(id: CommandId) -> Option<TrackerBuilder> {
     }
     use CommandId::*;
     match id {
-        Tc02 | Tc05 | Tc06 | Tc07 | Tc08 | Tc09 | Tc10 | Tc11 | Tc12 => Some(TrackerBuilder(id)),
+        Tc02 | Tc05 | Tc06 | Tc07 | Tc08 | Tc09 | Tc10 | Tc11 | Tc12 | Tc02m | Tc33 | Tc34
+        | Tc50 => Some(TrackerBuilder(id)),
         _ => None,
     }
 }

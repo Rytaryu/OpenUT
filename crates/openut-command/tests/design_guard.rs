@@ -101,8 +101,8 @@ fn command_catalog_matches_the_protocol_design() {
 }
 
 #[test]
-fn lookup_only_exposes_k4_builders_in_an_opt_in_build() {
-    let k4 = [
+fn lookup_only_exposes_approved_trial_tracker_builders_in_an_opt_in_build() {
+    let trial_trackers = [
         CommandId::Tc02,
         CommandId::Tc05,
         CommandId::Tc06,
@@ -112,9 +112,14 @@ fn lookup_only_exposes_k4_builders_in_an_opt_in_build() {
         CommandId::Tc10,
         CommandId::Tc11,
         CommandId::Tc12,
+        CommandId::Tc02m,
+        CommandId::Tc33,
+        CommandId::Tc34,
+        CommandId::Tc50,
     ];
     for spec in COMMANDS {
-        let catalog_allows_builder = cfg!(feature = "unverified-commands") && k4.contains(&spec.id);
+        let catalog_allows_builder =
+            cfg!(feature = "unverified-commands") && trial_trackers.contains(&spec.id);
         assert_eq!(
             tracker_builder(spec.id).is_some(),
             catalog_allows_builder,
@@ -137,6 +142,11 @@ fn lookup_only_exposes_k4_builders_in_an_opt_in_build() {
         assert!(id.spec().owner_confirmation.is_none(), "{id}");
     }
     assert!(CommandId::Dc03d.spec().risk.is_prohibited());
+    for id in [CommandId::Tc02m, CommandId::Tc33, CommandId::Tc34] {
+        assert_eq!(id.spec().risk, Risk::UserActionOnly, "{id}");
+    }
+    assert_eq!(CommandId::Tc50.spec().risk, Risk::StateChanging);
+    assert!(CommandId::Tc31.spec().risk.is_prohibited());
 }
 
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
