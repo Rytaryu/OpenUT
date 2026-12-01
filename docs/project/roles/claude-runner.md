@@ -97,10 +97,10 @@ ChatGPT のイベント起動のタスクは、「新規タスク」の画面か
 
 | タスク | 起動のきっかけ | モデル・思考量 | 手順書 | 状態 |
 |---|---|---|---|---|
-| OpenUT ドキュメント（定期の確認で起動） | Windows のタスク スケジューラ（30 分ごと）が動かす `docs-runner.ps1` が、オーナーの立てた `role:docs` の open の Issue・PR を見つけた時 | Gemini 4 Hydrogen・High（`--effort high`） | `roles/docs.md` | スクリプトは PR #223。オーナーの設定は #224（12/1 に頼んだ） |
+| OpenUT ドキュメント（定期の確認で起動） | Windows のタスク スケジューラ（30 分ごと）が動かす `docs-runner.ps1` が、オーナーの立てた `role:docs` の open の Issue・PR を見つけた時 | Gemini 4 Hydrogen・High（`--effort high`） | `roles/docs.md` | スクリプトは実装担当が作る（#228）。オーナーの設定は、そのあとで #224 に頼む |
 
 - 決定は D-84 と D-100。Antigravity の文書（ヘッドレスの実行、サイドカー、モデル）には、GitHub のラベルで起動する仕組みも、GitHub への認証の方法もない。そこで、AI を使わない確認を Windows の側に置き、仕事があるときだけ `agy -p` を 1 回動かす。
-- スクリプトと最初の指示は `.github/docs-runner/`（`login.ps1`、`docs-runner.ps1`、`prompt.txt`。説明は同じフォルダーの `README.md`）。オーナーは、これを `C:\OpenUT-docs\runner` に写して使う。直したときは、PM が `needs-human` で写し直しを頼む。
+- スクリプトと最初の指示は `tools/docs-runner/` に置く（#228。サインイン、定期の確認、最初の指示、テスト。説明と設定の手順は同じフォルダーの `README.md`）。PM の下書きは、PR #223 のレビューで、PC の認証の切り離し、排他ロック、記録に出すもの、Antigravity の許可の書き方に直すべき点が出たので、実装担当がテストつきで作る。オーナーは、これを `C:\OpenUT-docs\runner` に写して使う。直したときは、PM が `needs-human` で写し直しを頼む。
 - GitHub への書き込みは、ドキュメント担当のための GitHub App（オーナーのアカウントに作る。権限は、このレポジトリの Contents・Issues・Pull requests の読み書きだけ）を通した、オーナーのアカウントの利用者トークンで行う。書き込みは、オーナーのアカウントのまま、アプリの名前が付く（`performed_via_github_app`）。仕組みは、アプリを通していない書き込みだけをオーナー本人のものとして扱うので、見分け方は変わらない。レビューの承認として数えるのは、これまでどおり ChatGPT 側のアプリを通した `REVIEW:` だけ。
 - 作業用の複製は `C:\OpenUT-docs\OpenUT`。設定は `%LOCALAPPDATA%\OpenUT-docs\config.json`（`model`、`effort`、`timeoutMinutes`、`maxAttemptsPerDay`）。記録は `%LOCALAPPDATA%\OpenUT-docs\logs`。
 - **担当が動かないように見えるとき**: PC の電源が入っているか、タスク スケジューラの「OpenUT docs runner」が登録されているか、`logs` の最後の行（`no work`、`no token`、`agy ended with exit code …`、1 日の上限）を、オーナーに見てもらう。トークンが無効になっていたら `login.ps1` をやり直す。
