@@ -92,17 +92,17 @@ mod windows {
     use super::stop_windows::ConsoleStop;
     use crate::bridge_out::BridgeOut;
     use crate::config::{K4Settings, RunConfig};
+    use crate::paths::{AppPaths, TrackerNamesFile, TrackerNamesLoadNotice};
 
     const IDLE_POLL: Duration = Duration::from_millis(100);
     const SEND_POLL_MS: u64 = 10;
     const CONSOLE_INTERVAL_US: u64 = 1_000_000;
     const LOG_INTERVAL_US: u64 = 10_000_000;
     const HUB_ALREADY_RUNNING: &str = "VIVE Hub が動いているため、K4 の試験を開始できません。";
+    const TRACKER_NAMES_SAVE_NOTICE: &str = "トラッカーの名前の表を保存できませんでした。この起動では、新しいトラッカーには届いた順の名前を使います。";
 
     pub fn start(options: super::RunOptions) -> Result<(), String> {
-        let config_path = options.config_path.or_else(|| {
-            env::var_os("APPDATA").map(|root| PathBuf::from(root).join("OpenUT/config.toml"))
-        });
+        let paths = AppPaths::resolve(options.config_path.as_deref(), None);
         let mut log = AppLog::open();
         #[cfg(feature = "unverified-commands")]
         {
@@ -114,7 +114,7 @@ mod windows {
             }
         }
         log.write(format_args!("OpenUT を起動します。"));
-        let (config, warning) = RunConfig::read(config_path.as_deref());
+        let (config, warning) = RunConfig::read(paths.config.as_deref());
         if let Some(warning) = warning {
             log.write(format_args!("{}", warning.message()));
         }
@@ -124,7 +124,13 @@ mod windows {
         {
             report_notice(notice, &mut io::stdout().lock(), &mut log)?;
         }
-        let result = run_with(config, options.trial, options.record, &mut log);
+        let result = run_with(
+            config,
+            options.trial,
+            options.record,
+            TrackerNamesFile::new(paths.tracker_names),
+            &mut log,
+        );
         match &result {
             Ok(()) => log.write(format_args!("OpenUT を終了しました。")),
             Err(reason) => log.write(format_args!("OpenUT を停止しました。{reason}")),
@@ -136,6 +142,7 @@ mod windows {
         config: RunConfig,
         trial: bool,
         record: bool,
+        mut names_file: TrackerNamesFile,
         log: &mut AppLog,
     ) -> Result<(), String> {
         let mut runtime_clock = RuntimeClock(Instant::now());
@@ -153,6 +160,13 @@ mod windows {
             hub.message()
         };
         report_notice(startup, &mut io::stdout().lock(), log)?;
+        let (names, name_load_notice) = names_file.load();
+        if let Some(notice) = name_load_notice {
+            if notice == TrackerNamesLoadNotice::Busy {
+                return Err(notice.message().to_owned());
+            }
+            report_notice(notice.message(), &mut io::stdout().lock(), log)?;
+        }
         let mut bridge = BridgeOut::bind(config.port)
             .map_err(|error| format!("SteamVR への送信を準備できません（{}）。", error.kind()))?;
         let devices = DeviceList::new().map_err(|error| error.to_string())?;
@@ -221,7 +235,8 @@ mod windows {
             on_overflow,
             |stream, dropped| {
                 let mut pipeline =
-                    Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation);
+                    Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation)
+                        .with_tracker_names(names, move |bytes| names_file.save(bytes));
                 let mut calibration = CalibrationRuntime::start(runtime_clock.0, config, log);
                 calibration.apply_to(&mut pipeline);
                 let mut progress = Progress::new();
@@ -324,6 +339,9 @@ mod windows {
                         }
                         None => (runtime_clock.mono_us(), Vec::new()),
                     };
+                    if pipeline.take_tracker_name_save_notice() {
+                        report_notice(TRACKER_NAMES_SAVE_NOTICE, &mut console, log)?;
+                    }
                     if pipeline.take_routing_capacity_notice() {
                         report_notice(
                             &format!(
@@ -759,6 +777,11 @@ mod windows {
             if at >= self.log_at {
                 self.log_at = at.saturating_add(LOG_INTERVAL_US);
                 let mut line = counts;
+                let (name_rows, names_added) = pipeline.tracker_name_counts();
+                let _ = write!(
+                    line,
+                    " / 名前の表 {name_rows} 行、この起動で追加 {names_added} 行"
+                );
                 for tracker in trackers {
                     let _ = write!(line, " / 受信状況　{tracker}");
                 }

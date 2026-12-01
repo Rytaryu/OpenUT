@@ -10,7 +10,7 @@ const ADDRESSES: [(u8, Range<usize>); 2] = [(TRACKER_DATA, 3..9), (PAIRING, 6..1
 
 /// A tracker's opaque five-byte address from a decoded report.
 ///
-/// This value belongs in memory and is redacted in debug output.
+/// This value is redacted in debug output.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub struct TrackerAddress([u8; 5]);
 
@@ -35,14 +35,20 @@ pub(crate) fn anonymized_label(address: &[u8; 6]) -> Option<TrackerLabel> {
 }
 
 impl TrackerAddress {
-    /// Borrows the address for transport processing. Keep these bytes out of logs and exports.
+    /// Restores an identifier from the private tracker-name table.
+    pub const fn from_identifier(identifier: [u8; 5]) -> Self {
+        Self(identifier)
+    }
+
+    /// Borrows the identifier for transport or the private tracker-name table.
+    /// Keep these bytes out of logs and exports.
     pub const fn as_bytes(&self) -> &[u8; 5] {
         &self.0
     }
 
     pub(super) fn from_address(address: &[u8; 6]) -> Self {
         let &[_, identifier @ ..] = address;
-        Self(identifier)
+        Self::from_identifier(identifier)
     }
 
     pub(super) fn slot_hint(self) -> u8 {

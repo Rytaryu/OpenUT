@@ -1,12 +1,29 @@
-use std::{collections::BTreeSet, io::Cursor, num::NonZeroU32, time::Duration};
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, Cursor};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
+use openut::calib_attempt::{self, AttemptEvent};
+use openut::calib_flow::CalibrationFlow;
+use openut::paths::{AppPaths, TrackerNamesFile, TrackerNamesLoadNotice};
 use openut::run::pipeline::Pipeline;
+use openut::tracker_names::TrackerNames;
 use openut_bridge::{DeviceEntry, MAX_DEVICES, Packet, Payload, Pose, TrackingState};
-use openut_dongle::decode::{DongleEvent, PoseSample};
-use openut_dongle::record::{RawReport, Record, RecordReader, TrackerLabel};
+use openut_dongle::anonymize::anonymize_recording;
+use openut_dongle::decode::{Decoder, DongleEvent, PoseSample};
+use openut_dongle::record::{
+    Device, EndReason, Header, Mode, RawReport, Record, RecordReader, RecordWriter, TrackerLabel,
+};
 use openut_dongle::replay::Replay;
 use openut_dongle::tracker::Link;
-use openut_space::{AxisMap, BodyRotation, Calibration, Vec3};
+use openut_space::calib::CalibrationConfig;
+use openut_space::fingerprint::SpaceFingerprint;
+use openut_space::{AxisMap, BodyRotation, Calibration, Quat, Vec3};
 
 const FIRST_RECORDING: &str = include_str!("fixtures/dongle/m2-1-record.jsonl");
 const THREE_TRACKERS: &str = include_str!("fixtures/dongle/m2-3-three-trackers.jsonl");
@@ -225,6 +242,420 @@ fn pair_report(at_us: u64, endpoint: u8, unpaired: bool) -> RawReport {
     }
 }
 
+struct NamingDirectory(PathBuf);
+
+impl NamingDirectory {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "openut-pipeline-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(_) => panic!("cannot create synthetic pipeline directory"),
+            }
+        }
+    }
+
+    fn names_path(&self) -> PathBuf {
+        let root = self.0.join("OpenUT");
+        let paths = AppPaths::resolve(None, Some(&root));
+        let path = paths.tracker_names.expect("tracker names path");
+        assert_eq!(path, root.join("tracker-names.json"));
+        assert_ne!(path.parent(), paths.app_log_dir.as_deref());
+        path
+    }
+}
+
+impl Drop for NamingDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stored_pipeline(path: &Path) -> (Pipeline, Option<TrackerNamesLoadNotice>) {
+    let mut store = TrackerNamesFile::new(Some(path.to_owned()));
+    let (names, notice) = store.load();
+    let pipeline = pipeline().with_tracker_names(names, move |bytes| store.save(bytes));
+    (pipeline, notice)
+}
+
+fn read_name_table(path: &Path) -> serde_json::Value {
+    let bytes = fs::read(path).expect("read synthetic tracker-name table");
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| panic!("invalid tracker-name table"))
+}
+
+fn table_next(path: &Path) -> u64 {
+    read_name_table(path)["next"]
+        .as_u64()
+        .expect("stored next name")
+}
+
+fn first_frame(pipeline: &mut Pipeline, endpoint: u8, at_us: u64) -> Vec<Packet> {
+    let report = tracker_report(at_us, endpoint, 0, [f32::from(endpoint); 3]);
+    pipeline.report(&report, at_us)
+}
+
+fn assert_device_list(packet: &Packet, expected: &[DeviceEntry]) {
+    assert!(
+        matches!(&packet.payload, Payload::DeviceList(list) if list == expected),
+        "device list differs from the expected public roster"
+    );
+}
+
+#[test]
+fn persisted_names_survive_restarting_with_a_different_arrival_order() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    assert!(!path.exists());
+    {
+        let (mut pipeline, notice) = stored_pipeline(&path);
+        assert!(notice.is_none());
+        assert_eq!(table_next(&path), 1);
+        for (endpoint, labels) in [(1, &['1'][..]), (2, &['1', '2']), (3, &['1', '2', '3'])] {
+            let packets = first_frame(&mut pipeline, endpoint, u64::from(endpoint) * 8_000);
+            assert_device_list(&packets[0], &entries(labels));
+            assert_eq!(last_pose(&packets).device, endpoint - 1);
+        }
+        assert_eq!(pipeline.tracker_name_counts(), (3, 3));
+    }
+    assert_eq!(table_next(&path), 4);
+
+    let (mut pipeline, notice) = stored_pipeline(&path);
+    assert!(notice.is_none());
+    for (index, (endpoint, labels)) in [
+        (3, &['3'][..]),
+        (1, &['3', '1']),
+        (2, &['3', '1', '2']),
+        (4, &['3', '1', '2', '4']),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let packets = first_frame(&mut pipeline, endpoint, (index as u64 + 1) * 8_000);
+        assert_device_list(&packets[0], &entries(labels));
+        assert_eq!(usize::from(last_pose(&packets).device), index);
+    }
+    assert_eq!(pipeline.tracker_name_counts(), (4, 1));
+    assert_eq!(table_next(&path), 5);
+}
+
+#[test]
+fn a_known_device_streaming_past_utc_midnight_refreshes_its_last_seen_day_once() {
+    const DAY_MS: i64 = 86_400_000;
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    {
+        let (mut pipeline, notice) = stored_pipeline(&path);
+        assert!(notice.is_none());
+        first_frame(&mut pipeline, 1, 8_000);
+    }
+
+    let (mut pipeline, notice) = stored_pipeline(&path);
+    assert!(notice.is_none());
+    assert_device_list(&first_frame(&mut pipeline, 1, 8_000)[0], &entries(&['1']));
+    assert_eq!(
+        read_name_table(&path)["rows"][0]["last_seen_utc"].as_str(),
+        Some("1970-01-01")
+    );
+    for (sequence, wall_ms) in [(1, DAY_MS), (2, 2 * DAY_MS)] {
+        let at = (u64::from(sequence) + 1) * 8_000;
+        let mut report = tracker_report(at, 1, sequence, [1.0; 3]);
+        report.wall_ms = wall_ms;
+        assert_eq!(last_pose(&pipeline.report(&report, at)).device, 0);
+        assert_eq!(
+            read_name_table(&path)["rows"][0]["last_seen_utc"].as_str(),
+            Some("1970-01-02")
+        );
+    }
+    assert_device_list(&pipeline.advance_to(1_000_000)[0], &entries(&['1']));
+    assert_eq!(pipeline.tracker_name_counts(), (1, 0));
+    assert_eq!(table_next(&path), 2);
+}
+
+#[test]
+fn a_failing_save_only_falls_back_for_its_new_tracker_and_does_not_consume_a_name() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    {
+        let (mut pipeline, notice) = stored_pipeline(&path);
+        assert!(notice.is_none());
+        first_frame(&mut pipeline, 1, 8_000);
+    }
+    assert_eq!(table_next(&path), 2);
+
+    let mut store = TrackerNamesFile::new(Some(path.clone()));
+    let (names, notice) = store.load();
+    assert!(notice.is_none());
+    let tries = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&tries);
+    let mut pipeline = pipeline().with_tracker_names(names, move |bytes| {
+        let attempt = counted.get() + 1;
+        counted.set(attempt);
+        if attempt <= 2 {
+            Err(io::ErrorKind::PermissionDenied.into())
+        } else {
+            store.save(bytes)
+        }
+    });
+    assert!(!pipeline.take_tracker_name_save_notice());
+
+    for (index, (endpoint, labels, warning, attempts)) in [
+        (3, &['A'][..], true, 1),
+        (1, &['A', '1'], false, 1),
+        (4, &['A', '1', 'C'], false, 2),
+        (5, &['A', '1', 'C', '2'], false, 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let packets = first_frame(&mut pipeline, endpoint, (index as u64 + 1) * 8_000);
+        assert_device_list(&packets[0], &entries(labels));
+        assert_eq!(pipeline.take_tracker_name_save_notice(), warning);
+        assert!(!pipeline.take_tracker_name_save_notice());
+        assert_eq!(tries.get(), attempts);
+        assert_eq!(table_next(&path), if attempts <= 2 { 2 } else { 3 });
+    }
+
+    let at = 50_000;
+    let again = tracker_report(at, 3, 1, [3.0; 3]);
+    assert_eq!(last_pose(&pipeline.report(&again, at)).device, 0);
+    assert_eq!(tries.get(), 3);
+    assert!(!pipeline.take_tracker_name_save_notice());
+    assert_eq!(pipeline.tracker_name_counts(), (2, 1));
+    assert_device_list(
+        &pipeline.advance_to(1_000_000)[0],
+        &entries(&['A', '1', 'C', '2']),
+    );
+}
+
+#[test]
+fn non_pose_reports_protect_a_known_source_from_eviction_before_its_first_pose() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    for first in [1_u8, 9, 17, 25] {
+        let (mut pipeline, notice) = stored_pipeline(&path);
+        assert!(notice.is_none());
+        for endpoint in first..first + 8 {
+            let at = (u64::from(endpoint - first) + 1) * 8_000;
+            let mut report = tracker_report(at, endpoint, 0, [0.0; 3]);
+            report.wall_ms = i64::from(endpoint - 1) * 86_400_000;
+            pipeline.report(&report, at);
+        }
+    }
+    assert_eq!(table_next(&path), 33);
+    let full_table = fs::read(&path).expect("read full name table");
+    let text = b"NADS-fixture";
+    let mut text_bytes = vec![0x28, 0xa0, 0, 0, 0xa0, 0, 0, 0, 1, 1, 1, text.len() as u8];
+    text_bytes.extend_from_slice(text);
+    for known_report in [
+        pair_report(8_000, 1, false),
+        RawReport {
+            mono_us: 8_000,
+            wall_ms: 0,
+            bytes: text_bytes,
+        },
+    ] {
+        fs::write(&path, &full_table).expect("restore fixture table");
+        let (mut pipeline, notice) = stored_pipeline(&path);
+        assert!(notice.is_none());
+        assert!(
+            pipeline
+                .report(&known_report, known_report.mono_us)
+                .is_empty()
+        );
+        assert_eq!(pipeline.device_count(), 0);
+        assert_eq!(pipeline.tracker_name_counts(), (32, 0));
+
+        let packets = first_frame(&mut pipeline, 33, 16_000);
+        assert_device_list(
+            &packets[0],
+            &[DeviceEntry {
+                device: 0,
+                name: "OpenUT-tracker-33".to_owned(),
+            }],
+        );
+        assert_eq!(pipeline.tracker_name_counts(), (32, 1));
+        assert_eq!(table_next(&path), 34);
+        let saved = read_name_table(&path);
+        let numbers: BTreeSet<_> = saved["rows"]
+            .as_array()
+            .expect("name rows")
+            .iter()
+            .filter_map(|row| row["number"].as_u64())
+            .collect();
+        assert!(numbers.contains(&1));
+        assert!(!numbers.contains(&2));
+        assert!(numbers.contains(&33));
+    }
+}
+
+#[test]
+fn invalid_name_tables_are_quarantined_and_the_next_run_starts_fresh() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    fs::create_dir_all(path.parent().expect("table parent")).expect("create OpenUT directory");
+    for invalid in [
+        &b"{"[..],
+        br#"{"schema":2,"next":1,"rows":[]}"#,
+        br#"{"schema":1,"rows":[]}"#,
+        &[0xff, 0x00, 0x04],
+    ] {
+        fs::write(&path, invalid).expect("write invalid synthetic table");
+        let (mut pipeline, notice) = stored_pipeline(&path);
+        assert!(matches!(notice, Some(TrackerNamesLoadNotice::Recreated)));
+        assert!(
+            fs::read(path.with_extension("json.bad")).is_ok_and(|bytes| bytes == invalid),
+            "quarantine retains the failed table and replaces the previous backup"
+        );
+        assert_eq!(table_next(&path), 1);
+        let packets = first_frame(&mut pipeline, 1, 8_000);
+        assert_device_list(&packets[0], &entries(&['1']));
+        assert_eq!(table_next(&path), 2);
+    }
+    let (_, notice) = stored_pipeline(&path);
+    assert!(notice.is_none());
+}
+
+#[test]
+fn the_source_identifier_stays_out_of_public_pipeline_outputs_and_exports() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    let (mut pipeline, notice) = stored_pipeline(&path);
+    assert!(notice.is_none());
+    let marker = [0xf0, 0xac, 0x39, 0xdf, 0x8e];
+    let hex = marker.map(|byte| format!("{byte:02x}"));
+    let plain_hex = hex.concat();
+    let representations = [
+        plain_hex.clone(),
+        hex.join(":"),
+        hex.join("-"),
+        hex.join(" "),
+        hex.join(", "),
+        marker.map(|byte| byte.to_string()).join(", "),
+    ];
+    let assert_public = |kind: &str, contents: &[u8]| {
+        assert!(
+            !contents.windows(marker.len()).any(|bytes| bytes == marker),
+            "{kind} contains an identifier byte sequence"
+        );
+        let rendered = String::from_utf8_lossy(contents).to_ascii_lowercase();
+        assert!(
+            representations
+                .iter()
+                .all(|value| !rendered.contains(value)),
+            "{kind} contains an identifier representation"
+        );
+    };
+
+    let at = 8_000;
+    let mut raw = tracker_report(at, marker[4], 0, [1.0, 2.0, 3.0]);
+    raw.bytes[4..9].copy_from_slice(&marker);
+    let (packets, sample) = pipeline.report_with_sample(&raw, at);
+    assert_device_list(&packets[0], &entries(&['1']));
+    let private_table = fs::read_to_string(&path).expect("read private name table");
+    assert!(
+        private_table.to_ascii_lowercase().contains(&plain_hex),
+        "the private table must contain the fixture identifier"
+    );
+    let names = TrackerNames::from_json(private_table.as_bytes())
+        .unwrap_or_else(|_| panic!("private name table did not round-trip"));
+
+    let mut decoder = Decoder::default();
+    let event = decoder.decode(&raw.bytes);
+    let address = decoder
+        .tracker_identifier(TrackerLabel('A'))
+        .expect("fixture resolved its opaque identifier");
+    let status = &pipeline.status()[0];
+    let public_debug = format!(
+        "{raw:?} {event:?} {address:?} {names:?} {status:?} {packets:?} {:?}",
+        pipeline.stats()
+    );
+    assert_public("debug output", public_debug.as_bytes());
+    assert_public("console status", status.to_string().as_bytes());
+    for packet in &packets {
+        let encoded = openut_bridge::encode(packet).expect("encode public bridge packet");
+        assert_public("SteamVR packet", &encoded);
+    }
+
+    let mut calibration =
+        CalibrationFlow::new(CalibrationConfig::default(), AxisMap::IDENTITY, None);
+    calibration.set_fingerprint(SpaceFingerprint::new(
+        1,
+        openut_space::Pose {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+        },
+        None,
+    ));
+    assert!(calibration.start(Duration::ZERO));
+    let (device, sample) = sample.expect("named tracker still contributes to calibration");
+    calibration.add_tracker(device, sample);
+    calibration.cancel_at(Duration::from_micros(at + 1));
+    let attempts = calibration.take_attempts();
+    assert_eq!(attempts.len(), 1);
+    let trace = &attempts[0].trace;
+    assert!(matches!(
+        trace.events.as_slice(),
+        [AttemptEvent::Tracker { device: 0, .. }]
+    ));
+    let attempts_dir = directory.0.join("calibration-attempts");
+    calib_attempt::write(&attempts_dir, trace).expect("write synthetic calibration attempt");
+    let attempt_file = fs::read_dir(attempts_dir)
+        .expect("read calibration directory")
+        .next()
+        .expect("saved calibration attempt")
+        .expect("valid directory entry");
+    assert_public(
+        "calibration attempt trace",
+        &fs::read(attempt_file.path()).expect("read calibration attempt"),
+    );
+
+    let header = Header {
+        tool: "synthetic pipeline test".to_owned(),
+        mode: Mode::Record,
+        started_wall_ms: raw.wall_ms,
+        device: Device {
+            vid: 0,
+            pid: 0,
+            interface: 0,
+            usage_page: 0,
+            usage: 0,
+        },
+        server_running_at_start: false,
+        anonymized: false,
+    };
+    let mut recording = RecordWriter::new(Vec::new(), &header).expect("make private recording");
+    recording
+        .write_record(&Record::Input(raw))
+        .expect("write private recording frame");
+    recording
+        .write_record(&Record::Footer {
+            mono_us: at,
+            wall_ms: Some(0),
+            reports: 1,
+            malformed: 0,
+            estimated_lost: None,
+            dropped_reports: None,
+            reason: EndReason::Complete,
+            time_reversed: 0,
+        })
+        .expect("finish private recording");
+    let exported = anonymize_recording(Cursor::new(recording.into_inner()), None)
+        .unwrap_or_else(|_| panic!("could not anonymize synthetic recording"));
+    assert_public("anonymized recording", exported.as_bytes());
+    let mut replay = Replay::new(Cursor::new(exported.as_bytes())).expect("read shareable export");
+    let frame = replay
+        .read_step()
+        .expect("read exported pose")
+        .expect("exported pose frame");
+    assert!(matches!(frame.event, Some(DongleEvent::Pose { .. })));
+}
+
 #[test]
 fn replays_all_poses_at_125_hz_for_three_independent_trackers() {
     const FRAMES: u64 = 375;
@@ -329,11 +760,21 @@ fn five_endpoints_keep_their_device_count_and_identity_after_reconnect() {
 
 #[test]
 fn exhausting_registration_retains_existing_routes_and_notifies_only_once() {
-    const LABELS: [char; MAX_DEVICES] = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
-    let mut pipeline = pipeline();
+    const LABELS: [char; MAX_DEVICES] = ['8', '7', '6', '5', '4', '3', '2', '1'];
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    let endpoints = 1..=u8::try_from(MAX_DEVICES).unwrap();
+    {
+        let (mut pipeline, notice) = stored_pipeline(&path);
+        assert!(notice.is_none());
+        for (index, endpoint) in endpoints.clone().rev().enumerate() {
+            first_frame(&mut pipeline, endpoint, (index as u64 + 1) * 8_000);
+        }
+    }
+    let (mut pipeline, notice) = stored_pipeline(&path);
+    assert!(notice.is_none());
     assert!(!pipeline.take_routing_capacity_notice());
 
-    let endpoints = 1..=u8::try_from(MAX_DEVICES).unwrap();
     for endpoint in endpoints.clone() {
         let at_us = u64::from(endpoint) * 40_000;
         assert!(
@@ -345,10 +786,7 @@ fn exhausting_registration_retains_existing_routes_and_notifies_only_once() {
         let pose_at = at_us + 1_000;
         let report = tracker_report(pose_at, endpoint, 255, [f32::from(endpoint); 3]);
         let (packets, sample) = pipeline.report_with_sample(&report, pose_at);
-        assert_eq!(
-            packets[0].payload,
-            Payload::DeviceList(entries(&LABELS[..usize::from(endpoint)]))
-        );
+        assert_device_list(&packets[0], &entries(&LABELS[..usize::from(endpoint)]));
         assert_eq!(last_pose(&packets).device, endpoint - 1);
         assert_eq!(sample.unwrap().0, u32::from(endpoint - 1));
 
@@ -374,6 +812,8 @@ fn exhausting_registration_retains_existing_routes_and_notifies_only_once() {
         assert!(!pipeline.take_routing_capacity_notice());
     }
     assert_eq!(pipeline.device_count(), MAX_DEVICES);
+    assert_eq!(pipeline.tracker_name_counts(), (MAX_DEVICES, 0));
+    assert_eq!(table_next(&path), u64::try_from(MAX_DEVICES).unwrap() + 1);
     assert_eq!(pipeline.stats().routing_capacity_poses, 3);
 
     for endpoint in endpoints {
@@ -405,7 +845,7 @@ fn exhausting_registration_retains_existing_routes_and_notifies_only_once() {
     }
     let repeated = pipeline.advance_to(1_000_000);
     assert_eq!(repeated.len(), 1);
-    assert_eq!(repeated[0].payload, Payload::DeviceList(entries(&LABELS)));
+    assert_device_list(&repeated[0], &entries(&LABELS));
     assert_eq!(pipeline.stats().routing_capacity_poses, 3);
     assert!(!pipeline.take_routing_capacity_notice());
 }

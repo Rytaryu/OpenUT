@@ -163,9 +163,24 @@ impl Decoder {
 
     /// The slot encoded in the address is an estimate. It is not tracker identity.
     pub fn slot_hint(&self, tracker: TrackerLabel) -> Option<u8> {
+        self.address_for_label(tracker)
+            .map(TrackerAddress::slot_hint)
+    }
+
+    /// The opaque identifier associated with a live decoder label.
+    ///
+    /// An anonymized recording never supplies an identifier.
+    pub fn tracker_identifier(&self, tracker: TrackerLabel) -> Option<TrackerAddress> {
+        if self.anonymized {
+            return None;
+        }
+        self.address_for_label(tracker)
+    }
+
+    fn address_for_label(&self, tracker: TrackerLabel) -> Option<TrackerAddress> {
         self.labels
             .iter()
-            .find_map(|(id, &label)| (label == tracker).then_some(id.slot_hint()))
+            .find_map(|(&id, &label)| (label == tracker).then_some(id))
     }
 
     /// A tracker data header can identify a receipt even if its payload is unusable.
