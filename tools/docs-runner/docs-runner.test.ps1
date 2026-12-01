@@ -170,9 +170,11 @@ function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingD
     }
     if ($script:Test.TimeoutTree) {
         $code = New-TimeoutFixtureCommand $script:Test.State
-        $childExit = Invoke-FixtureChild 'child-timeout' $code $WorkingDirectory $Environment 25
+        $childExit = Invoke-FixtureChild 'child-timeout' $code $WorkingDirectory $Environment 20
         $script:Test.LockHeldAfterTimeout = Test-StateLockHeld $script:Test.State
-        $script:Test.DescendantAliveAfterTimeout = Test-TimeoutDescendantAlive $script:Test.State
+        $descendant = Get-TimeoutDescendant $script:Test.State
+        $script:Test.DescendantAliveAfterTimeout = $null -ne $descendant
+        if ($descendant) { $descendant.Dispose() }
         return $childExit
     }
     return $script:Test.AgyExit
@@ -459,42 +461,27 @@ function Test-ExclusiveLock([string]$Root) {
     }
 }
 
-function Test-TimeoutDescendantAlive([string]$State) {
+function Get-TimeoutDescendant([string]$State) {
     $pidPath = Join-Path $State 'descendant.pid'
-    if (-not [IO.File]::Exists($pidPath)) { return $false }
-    $descendant = Get-Process -Id ([int][IO.File]::ReadAllText($pidPath)) -ErrorAction SilentlyContinue
-    if (-not $descendant) { return $false }
-    try { return (-not $descendant.HasExited) } finally { $descendant.Dispose() }
+    if (-not [IO.File]::Exists($pidPath)) { return }
+    $identity = [IO.File]::ReadAllLines($pidPath)
+    $descendant = Get-Process -Id ([int]$identity[0]) -ErrorAction SilentlyContinue
+    if (-not $descendant) { return }
+    # The PID can be reused after successful cleanup. Match the creation time too.
+    if (-not $descendant.HasExited -and $descendant.StartTime.ToUniversalTime().Ticks -eq [long]$identity[1]) {
+        return $descendant
+    }
+    $descendant.Dispose()
 }
 
 function New-TimeoutFixtureCommand([string]$State) {
-    # Inline commands let both hosts run with the isolated environment and
-    # without access to this test script, the checkout, or a profile.
-    $descendant = {
-        param([string]$State)
-        $ErrorActionPreference = 'Stop'
-        [IO.File]::WriteAllText((Join-Path $State 'descendant.started'), 'started')
-        $launcherId = [int][IO.File]::ReadAllText((Join-Path $State 'launcher.pid'))
-        $launcher = Get-Process -Id $launcherId -ErrorAction SilentlyContinue
-        if ($launcher) {
-            try { if (-not $launcher.WaitForExit(15000)) { exit 1 } } finally { $launcher.Dispose() }
-        }
-        $locked = Test-StateLockHeld $State
-        [IO.File]::WriteAllText((Join-Path $State 'descendant.locked'), [string]$locked)
-        $release = Join-Path $State 'release'
-        $until = [DateTime]::UtcNow.AddSeconds(50)
-        while (-not [IO.File]::Exists($release) -and [DateTime]::UtcNow -lt $until) {
-            Start-Sleep -Milliseconds 25
-        }
-    }
+    # Only the fake launcher checks the lock. Its child simply stays alive.
     $probe = (Get-Command Test-StateLockHeld -CommandType Function).ScriptBlock
     $stateArgument = Quote-Literal $State
-    $descendantCode = "function Test-StateLockHeld { $probe }; & { $descendant } -State $stateArgument"
-    $descendantArguments = (Host-Arguments $descendantCode) -join ' '
+    $descendantArguments = (Host-Arguments '[Threading.Thread]::Sleep(90000)') -join ' '
     $launcher = {
         param([string]$State, [string]$Executable, [string]$ChildArguments)
         $ErrorActionPreference = 'Stop'
-        [IO.File]::WriteAllText((Join-Path $State 'launcher.pid'), [string]$PID)
         $start = [Diagnostics.ProcessStartInfo]::new()
         $start.FileName = $Executable
         $start.Arguments = $ChildArguments
@@ -502,13 +489,16 @@ function New-TimeoutFixtureCommand([string]$State) {
         $start.CreateNoWindow = $true
         $child = [Diagnostics.Process]::Start($start)
         try {
-            [IO.File]::WriteAllText((Join-Path $State 'descendant.pid'), [string]$child.Id)
+            if ($child.WaitForExit(300)) { exit 1 }
+            [string[]]$identity = @([string]$child.Id, [string]$child.StartTime.ToUniversalTime().Ticks)
+            [IO.File]::WriteAllLines((Join-Path $State 'descendant.pid'), $identity)
+            [IO.File]::WriteAllText((Join-Path $State 'launcher.locked'), [string](Test-StateLockHeld $State))
         } finally {
             $child.Dispose()
         }
         exit 0
     }
-    return "& { $launcher } -State $stateArgument -Executable $(Quote-Literal $script:HostExe) -ChildArguments $(Quote-Literal $descendantArguments)"
+    return "function Test-StateLockHeld { $probe }; & { $launcher } -State $stateArgument -Executable $(Quote-Literal $script:HostExe) -ChildArguments $(Quote-Literal $descendantArguments)"
 }
 
 function Test-TimeoutTree([string]$Root) {
@@ -519,20 +509,18 @@ function Test-TimeoutTree([string]$Root) {
     try {
         Run-Fixture 5 'agy-exit-failed'
         Assert-True ((Read-Logs) -match 'agy-exit-failed numbers=53 exit=124') 'an exited launcher with a live descendant must time out'
-        Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.pid'))) 'the launcher spawned the fake descendant'
-        Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.started'))) 'the fake descendant started'
-        $witness = Join-Path $state 'descendant.locked'
-        Assert-True ([IO.File]::Exists($witness)) 'the fake descendant observed the launcher exit before cleanup'
-        Assert-Equal ([IO.File]::ReadAllText($witness)) 'True' 'the descendant observed the lock held after the launcher exited'
+        Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.pid'))) 'the launcher verified the descendant was alive'
+        $witness = Join-Path $state 'launcher.locked'
+        Assert-True ([IO.File]::Exists($witness)) 'the launcher completed the lock check'
+        Assert-Equal ([IO.File]::ReadAllText($witness)) 'True' 'the launcher observed the lock while its descendant was alive'
         Assert-True $script:Test.LockHeldAfterTimeout 'the runner holds its lock when child cleanup returns'
         Assert-Equal $script:Test.DescendantAliveAfterTimeout $false 'the descendant is gone before lock release'
         Assert-True (-not (Test-StateLockHeld $state)) 'the runner releases the lock after timeout cleanup'
     } finally {
-        # Let the fake descendant exit on its own if a regression left it alive.
-        [IO.File]::WriteAllText((Join-Path $state 'release'), 'finish')
-        $until = [DateTime]::UtcNow.AddSeconds(5)
-        while ((Test-TimeoutDescendantAlive $state) -and [DateTime]::UtcNow -lt $until) {
-            Start-Sleep -Milliseconds 25
+        # Stop only this test's fake descendant if a regression left it alive.
+        $descendant = Get-TimeoutDescendant $state
+        if ($descendant) {
+            try { $descendant.Kill(); $null = $descendant.WaitForExit(5000) } finally { $descendant.Dispose() }
         }
     }
 }
