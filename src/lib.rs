@@ -19,6 +19,7 @@ pub mod source_fs;
 pub mod steamvr;
 pub mod steamvr_settings;
 pub mod summary_io;
+pub mod tracker_names;
 pub mod watcher;
 
 /// The version of this build, from `Cargo.toml`.

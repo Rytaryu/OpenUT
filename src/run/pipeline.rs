@@ -1,13 +1,16 @@
 //! Transform read-only tracker reports into the local SteamVR bridge stream.
 
-use std::{fmt, num::NonZeroU32, time::Duration};
+use std::{fmt, io, num::NonZeroU32, time::Duration};
 
 use openut_bridge::{DeviceEntry, MAX_DEVICES, Packet, Payload, Pose as BridgePose, TrackingState};
+use openut_core::time::{LogDate, LogTime, UtcOffset};
 use openut_dongle::decode::{Decoder, DongleEvent, PoseSample};
 use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_dongle::tracker::{Link, TrackerTable, Transition};
 use openut_space::calib::TimedSample;
 use openut_space::{AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3};
+
+use crate::tracker_names::TrackerNames;
 
 const DEVICE_LIST_INTERVAL_US: u64 = 1_000_000;
 const DONGLE_SLOT_COUNT: u8 = 5;
@@ -68,7 +71,16 @@ impl fmt::Display for TrackerStatus {
 
 struct Device {
     tracker: TrackerLabel,
+    name: String,
+    name_checked_on: Option<LogDate>,
     hold: PoseHold,
+}
+
+type SaveNames = dyn FnMut(&[u8]) -> io::Result<()>;
+
+struct PersistentNames {
+    table: TrackerNames,
+    save: Box<SaveNames>,
 }
 
 pub struct Pipeline {
@@ -79,6 +91,7 @@ pub struct Pipeline {
     mapping: (AxisMap, Calibration),
     body_rotation: BodyRotation,
     devices: Vec<Device>,
+    names: Option<PersistentNames>,
     last_list_tick_us: u64,
     stats: PipelineStats,
     routing_capacity_notice_taken: bool,
@@ -101,10 +114,38 @@ impl Pipeline {
             mapping: (axis_map, Calibration::IDENTITY),
             body_rotation,
             devices: Vec::new(),
+            names: None,
             last_list_tick_us: start_us,
             stats: PipelineStats::default(),
             routing_capacity_notice_taken: false,
         }
+    }
+
+    /// Configure persistent names before supplying live reports. Decoded-only replay
+    /// and pipelines without a private name table use session-local names.
+    pub fn with_tracker_names(
+        mut self,
+        names: TrackerNames,
+        save: impl FnMut(&[u8]) -> io::Result<()> + 'static,
+    ) -> Self {
+        self.names = Some(PersistentNames {
+            table: names,
+            save: Box::new(save),
+        });
+        self
+    }
+
+    /// The number of table rows and the number added during this run.
+    pub fn tracker_name_counts(&self) -> (usize, usize) {
+        self.names.as_ref().map_or((0, 0), |names| {
+            (names.table.len(), names.table.added_this_run())
+        })
+    }
+
+    pub fn take_tracker_name_save_notice(&mut self) -> bool {
+        self.names
+            .as_mut()
+            .is_some_and(|names| names.table.take_save_notice())
     }
 
     pub fn report(&mut self, report: &RawReport, sending_us: u64) -> Vec<Packet> {
@@ -123,7 +164,19 @@ impl Pipeline {
         sending_us: u64,
     ) -> (Vec<Packet>, Option<(u32, TimedSample)>) {
         let event = self.decoder.decode(&report.bytes);
-        self.apply_event_with_sample(report.mono_us, sending_us, &event)
+        let date = self
+            .names
+            .as_ref()
+            .map(|_| LogTime(report.wall_ms).to_local(UtcOffset(0)).0);
+        // An existing row seen before its first pose is also in use this run.
+        if let Some(date) = date
+            && let DongleEvent::Pair { tracker, .. }
+            | DongleEvent::Text { tracker, .. }
+            | DongleEvent::OtherTrackerData { tracker, .. } = &event
+        {
+            self.observe_known_name(*tracker, date);
+        }
+        self.route_event(report.mono_us, sending_us, &event, date)
     }
 
     /// Accepts an event already decoded by `openut_dongle::replay`.
@@ -144,13 +197,28 @@ impl Pipeline {
         sending_us: u64,
         event: &DongleEvent,
     ) -> (Vec<Packet>, Option<(u32, TimedSample)>) {
+        self.route_event(received_us, sending_us, event, None)
+    }
+
+    fn route_event(
+        &mut self,
+        received_us: u64,
+        sending_us: u64,
+        event: &DongleEvent,
+        date: Option<LogDate>,
+    ) -> (Vec<Packet>, Option<(u32, TimedSample)>) {
         let changes = self.table.apply(received_us, event);
         self.reset_unpaired(&changes);
         let previously_known = self.devices.len();
         let (pose, sample) = match event {
             DongleEvent::Pose { tracker, sample } => {
                 let (pose, raw) = self
-                    .pose(*tracker, sample, sending_us.saturating_sub(received_us))
+                    .pose(
+                        *tracker,
+                        sample,
+                        sending_us.saturating_sub(received_us),
+                        date,
+                    )
                     .unzip();
                 let sample = pose.as_ref().zip(raw.flatten()).map(|(bridge_pose, pose)| {
                     (
@@ -238,8 +306,9 @@ impl Pipeline {
         tracker: TrackerLabel,
         sample: &PoseSample,
         age_us: u64,
+        date: Option<LogDate>,
     ) -> Option<(BridgePose, Option<Pose>)> {
-        let device = self.device(tracker)?;
+        let device = self.device(tracker, date)?;
         let mut pose = BridgePose {
             device,
             state: TrackingState::Invalid,
@@ -296,26 +365,63 @@ impl Pipeline {
         Some((pose, calibration_sample))
     }
 
-    fn device(&mut self, tracker: TrackerLabel) -> Option<u8> {
-        if let Some(index) = self
+    fn device(&mut self, tracker: TrackerLabel, date: Option<LogDate>) -> Option<u8> {
+        let existing = self
             .devices
             .iter()
-            .position(|device| device.tracker == tracker)
-        {
-            return Some(index as u8);
-        }
+            .position(|device| device.tracker == tracker);
 
         // Keep announced indices assigned to the same endpoint across reconnects.
-        if self.devices.len() == MAX_DEVICES {
+        if existing.is_none() && self.devices.len() == MAX_DEVICES {
+            // A source can still keep its saved name without a bridge slot.
+            if let Some(date) = date {
+                self.observe_known_name(tracker, date);
+            }
             self.stats.routing_capacity_poses = self.stats.routing_capacity_poses.saturating_add(1);
             return None;
         }
+        if let Some(index) = existing {
+            let device = &mut self.devices[index];
+            if let Some(date) = date
+                && device
+                    .name_checked_on
+                    .is_some_and(|previous| previous != date)
+            {
+                device.name_checked_on = Some(date);
+                self.observe_name(tracker, date);
+            }
+            return Some(index as u8);
+        }
         let index = self.devices.len() as u8;
+        let number = date.and_then(|date| self.observe_name(tracker, date));
+        let name = if let Some(number) = number {
+            format!("OpenUT-tracker-{number}")
+        } else if tracker.0.is_ascii_uppercase() {
+            format!("OpenUT-tracker-{}", tracker.0)
+        } else {
+            format!("OpenUT-tracker-{index}")
+        };
         self.devices.push(Device {
             tracker,
+            name,
+            name_checked_on: number.and(date),
             hold: PoseHold::default(),
         });
         Some(index)
+    }
+
+    fn observe_name(&mut self, tracker: TrackerLabel, date: LogDate) -> Option<u64> {
+        let names = self.names.as_mut()?;
+        let identifier = self.decoder.tracker_identifier(tracker)?;
+        names.table.observe(identifier, date, &mut names.save)
+    }
+
+    fn observe_known_name(&mut self, tracker: TrackerLabel, date: LogDate) {
+        if let Some(names) = &mut self.names
+            && let Some(identifier) = self.decoder.tracker_identifier(tracker)
+        {
+            names.table.observe_known(identifier, date, &mut names.save);
+        }
     }
 
     fn device_list(&mut self, grew: bool) -> Option<Packet> {
@@ -332,17 +438,9 @@ impl Pipeline {
             .devices
             .iter()
             .enumerate()
-            .map(|(id, device)| {
-                let label = device.tracker.0;
-                let name = if label.is_ascii_uppercase() {
-                    format!("OpenUT-tracker-{label}")
-                } else {
-                    format!("OpenUT-tracker-{id}")
-                };
-                DeviceEntry {
-                    device: id as u8,
-                    name,
-                }
+            .map(|(id, device)| DeviceEntry {
+                device: id as u8,
+                name: device.name.clone(),
             })
             .collect();
         Some(self.packet(Payload::DeviceList(entries)))

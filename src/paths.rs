@@ -1,16 +1,19 @@
-//! Paths for watcher settings, summaries, and the application log.
+//! Paths for settings, private runtime data, summaries, and logs.
 
 use std::env;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::tracker_names::TrackerNames;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AppPaths {
     pub config: Option<PathBuf>,
     pub summary_dir: Option<PathBuf>,
     pub app_log_dir: Option<PathBuf>,
+    pub tracker_names: Option<PathBuf>,
 }
 
 impl AppPaths {
@@ -39,8 +42,126 @@ impl AppPaths {
             config,
             summary_dir: data.as_ref().map(|root| root.join("summary")),
             app_log_dir: data.as_ref().map(|root| root.join("logs")),
+            tracker_names: data.map(|root| root.join("tracker-names.json")),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrackerNamesLoadNotice {
+    Busy,
+    Recreated,
+    CorruptPreserved,
+    ReadUnavailable,
+}
+
+impl TrackerNamesLoadNotice {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Busy => {
+                "別の OpenUT がトラッカーの名前の表を使っています。先に起動した OpenUT を終了してください。"
+            }
+            Self::Recreated => {
+                "トラッカーの名前の表が壊れているか、対応していない版です。元の表を退避し、新しい表を使います。"
+            }
+            Self::CorruptPreserved => {
+                "壊れているか、対応していない版のトラッカーの名前の表を退避できませんでした。元の表を残します。"
+            }
+            Self::ReadUnavailable => "トラッカーの名前の表を読み込めませんでした。",
+        }
+    }
+}
+
+/// Storage for a single run's private tracker-name table.
+pub struct TrackerNamesFile {
+    path: Option<PathBuf>,
+    lock: Option<File>,
+    writable: bool,
+}
+
+impl TrackerNamesFile {
+    pub fn new(path: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            lock: None,
+            writable: true,
+        }
+    }
+
+    pub fn load(&mut self) -> (TrackerNames, Option<TrackerNamesLoadNotice>) {
+        let Some(path) = &self.path else {
+            return (TrackerNames::default(), None);
+        };
+        if self.writable && self.lock.is_none() {
+            match lock_tracker_names(path) {
+                Ok(lock) => self.lock = Some(lock),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return (TrackerNames::default(), Some(TrackerNamesLoadNotice::Busy));
+                }
+                Err(_) => self.writable = false,
+            }
+        }
+        let notice = match fs::read(path) {
+            Ok(bytes) => match TrackerNames::from_json(&bytes) {
+                Ok(names) => return (names, None),
+                Err(_) => {
+                    let mut bad_path = path.as_os_str().to_owned();
+                    bad_path.push(".bad");
+                    if !self.writable || fs::rename(path, bad_path).is_err() {
+                        self.writable = false;
+                        Some(TrackerNamesLoadNotice::CorruptPreserved)
+                    } else {
+                        Some(TrackerNamesLoadNotice::Recreated)
+                    }
+                }
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => {
+                self.writable = false;
+                Some(TrackerNamesLoadNotice::ReadUnavailable)
+            }
+        };
+        let names = TrackerNames::default();
+        if self.writable
+            && let Ok(bytes) = names.to_json()
+        {
+            // No device has been given a name yet. If creating the table fails here,
+            // its first use will retry and report any fallback.
+            let _ = self.save(&bytes);
+        }
+        (names, notice)
+    }
+
+    pub fn save(&self, bytes: &[u8]) -> io::Result<()> {
+        let Some(path) = self
+            .path
+            .as_deref()
+            .filter(|_| self.writable && self.lock.is_some())
+        else {
+            return Err(io::Error::other("tracker name table is unavailable"));
+        };
+        replace_file(path, bytes)
+    }
+}
+
+fn lock_tracker_names(path: &Path) -> io::Result<File> {
+    if let Some(directory) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        fs::create_dir_all(directory)?;
+    }
+    let mut sidecar = path.as_os_str().to_owned();
+    sidecar.push(".lock");
+    // The table is replaced atomically. Keep this same lock file for the whole run.
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(sidecar)?;
+    lock.try_lock().map_err(io::Error::from)?;
+    Ok(lock)
 }
 
 fn app_root(override_path: Option<&Path>, env_path: Option<&Path>) -> Option<PathBuf> {
@@ -147,6 +268,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tracker_name_lock_survives_table_replacement_and_releases_on_drop() -> io::Result<()> {
+        use openut_core::time::LogDate;
+        use openut_dongle::decode::TrackerAddress;
+
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("tracker-names.json");
+        let mut first = TrackerNamesFile::new(Some(path.clone()));
+        let (mut table, notice) = first.load();
+        assert_eq!(notice, None);
+        let id = TrackerAddress::from_identifier([u8::MAX, u8::MAX, u8::MAX, 0, 1]);
+        let day = LogDate::from_days_since_epoch(20_000).unwrap();
+        assert_eq!(table.observe(id, day, |bytes| first.save(bytes)), Some(1));
+
+        let mut second = TrackerNamesFile::new(Some(path.clone()));
+        let (blocked, notice) = second.load();
+        assert_eq!(notice, Some(TrackerNamesLoadNotice::Busy));
+        assert!(blocked.is_empty());
+        assert!(second.save(b"would replace the first run's table").is_err());
+        assert!(fs::read(path)? == table.to_json().unwrap());
+        drop(first);
+
+        let (mut reloaded, notice) = second.load();
+        assert_eq!(notice, None);
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(
+            reloaded.observe(id, day, |_| panic!("unexpected write")),
+            Some(1)
+        );
+        assert_eq!(reloaded.added_this_run(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn honors_each_environment_root_and_explicit_overrides() {
         let roaming = Some(Path::new("roaming"));
         let local = Some(Path::new("local"));
@@ -163,6 +317,10 @@ mod tests {
             defaults.app_log_dir,
             Some(Path::new("local").join("OpenUT/logs"))
         );
+        assert_eq!(
+            defaults.tracker_names,
+            Some(Path::new("local").join("OpenUT/tracker-names.json"))
+        );
 
         let data = Some(Path::new("data"));
         let config = Some(Path::new("custom.toml"));
@@ -173,6 +331,10 @@ mod tests {
             Some(Path::new("data").join("summary"))
         );
         assert_eq!(overrides.app_log_dir, Some(Path::new("data").join("logs")));
+        assert_eq!(
+            overrides.tracker_names,
+            Some(Path::new("data").join("tracker-names.json"))
+        );
         assert_eq!(
             AppPaths::from_roots(None, data, None, None).config,
             Some(Path::new("data").join("config.toml"))
@@ -186,7 +348,8 @@ mod tests {
             AppPaths {
                 config: None,
                 summary_dir: None,
-                app_log_dir: None
+                app_log_dir: None,
+                tracker_names: None,
             }
         );
     }
