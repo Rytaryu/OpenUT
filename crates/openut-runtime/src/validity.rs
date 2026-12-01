@@ -41,18 +41,33 @@ pub struct HostGen(pub u64);
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WifiGen(pub u64);
 
+/// Revision of the pairing record used when a user selected a slot.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SlotRev(pub u64);
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Current {
     pub connections: [Option<ConnId>; Slot::COUNT],
     pub host: HostGen,
     pub wifi: WifiGen,
+    pub slot_revisions: [SlotRev; Slot::COUNT],
+}
+
+impl Current {
+    pub fn with_slot_revisions(mut self, revisions: [SlotRev; Slot::COUNT]) -> Self {
+        self.slot_revisions = revisions;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Validity {
-    pub conn: ConnId,
-    pub host: Option<HostGen>,
-    pub wifi: Option<WifiGen>,
+pub enum Validity {
+    Connection {
+        conn: ConnId,
+        host: Option<HostGen>,
+        wifi: Option<WifiGen>,
+    },
+    Slot(SlotRev),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,17 +78,29 @@ pub enum DropReason {
     WifiChanged,
     WifiNotSent,
     GateBroken,
+    SlotChanged,
 }
 
 impl Validity {
     pub fn check(&self, target: Target, now: &Current) -> Result<(), DropReason> {
-        if now.connections[target.slot.index()] != Some(self.conn) {
+        self.check_slot(target.slot, now)
+    }
+
+    pub fn check_slot(&self, slot: Slot, now: &Current) -> Result<(), DropReason> {
+        let index = slot.index();
+        let (conn, host, wifi) = match *self {
+            Self::Connection { conn, host, wifi } => (conn, host, wifi),
+            Self::Slot(revision) if now.slot_revisions[index] == revision => return Ok(()),
+            Self::Slot(_) => return Err(DropReason::SlotChanged),
+        };
+
+        if now.connections[index] != Some(conn) {
             return Err(DropReason::Disconnected);
         }
-        if self.host.is_some_and(|host| host != now.host) {
+        if host.is_some_and(|host| host != now.host) {
             return Err(DropReason::HostChanged);
         }
-        if self.wifi.is_some_and(|wifi| wifi != now.wifi) {
+        if wifi.is_some_and(|wifi| wifi != now.wifi) {
             return Err(DropReason::WifiChanged);
         }
         Ok(())

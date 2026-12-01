@@ -302,7 +302,7 @@ mod tests {
                 slot: Slot::new(0).unwrap(),
                 label: TrackerLabel('A'),
             },
-            valid: Validity {
+            valid: Validity::Connection {
                 conn: ConnId(1),
                 host: None,
                 wifi: None,

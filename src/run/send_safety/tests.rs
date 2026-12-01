@@ -142,7 +142,7 @@ mod transport {
                 slot: Slot::new(0).unwrap(),
                 label: TrackerLabel('A'),
             },
-            valid: Validity {
+            valid: Validity::Connection {
                 conn: CONNECTION,
                 host: None,
                 wifi: None,
