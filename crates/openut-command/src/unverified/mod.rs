@@ -5,6 +5,9 @@ use std::fmt;
 
 use crate::{CommandId, TrackerBuilder};
 
+pub use dongle::{
+    EmptyPairingSlots, PairingSlot, close_pairing, open_pairing, query_pairing_slots, unpair_slot,
+};
 pub use tracker::{CameraRate, FwStage, TrackerCommand, TrackingRole, WifiSecret};
 
 /// Identifies binaries that opt in to unverified commands. The trial launcher uses it in its banner.

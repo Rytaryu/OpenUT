@@ -11,6 +11,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+openut-dongle = { path = "../openut-dongle", optional = true }
+
 [features]
 default = []
-unverified-commands = []
+unverified-commands = ["dep:openut-dongle"]

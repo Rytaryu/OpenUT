@@ -1523,6 +1523,9 @@ version = "0.0.0"
 [[package]]
 name = "openut-command"
 version = "0.0.0"
+dependencies = [
+ "openut-dongle",
+]
 
 [[package]]
 name = "openut-core"

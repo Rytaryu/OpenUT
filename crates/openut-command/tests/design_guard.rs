@@ -126,9 +126,17 @@ fn lookup_only_exposes_k4_builders_in_an_opt_in_build() {
             assert!(spec.owner_confirmation.is_none(), "{}", spec.id);
         }
     }
-    for id in [CommandId::Dc03a, CommandId::Dc04] {
+    for id in [
+        CommandId::Dc03a,
+        CommandId::Dc03c,
+        CommandId::Dc03e,
+        CommandId::Dc04,
+    ] {
         assert!(tracker_builder(id).is_none(), "{id}");
+        assert_eq!(id.spec().risk, Risk::UserActionOnly, "{id}");
+        assert!(id.spec().owner_confirmation.is_none(), "{id}");
     }
+    assert!(CommandId::Dc03d.spec().risk.is_prohibited());
 }
 
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -187,6 +195,26 @@ fn trial_report_assembly_is_behind_its_module_gate() {
 }
 
 #[test]
+fn only_documented_pairing_builders_are_exposed() {
+    let source = Path::new(CRATE_ROOT).join("src/unverified/dongle.rs");
+    let rust = fs::read_to_string(source).expect("read trial dongle source");
+    let exposed: BTreeSet<_> = rust
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub fn "))
+        .filter_map(|signature| signature.split_once('(').map(|(name, _)| name))
+        .collect();
+    assert_eq!(
+        exposed,
+        BTreeSet::from([
+            "close_pairing",
+            "open_pairing",
+            "query_pairing_slots",
+            "unpair_slot"
+        ]),
+    );
+}
+
+#[test]
 fn cargo_only_enables_trial_commands_through_the_explicit_app_feature() {
     // Ask Cargo to parse every workspace manifest, including target-specific and
     // inactive optional dependencies. Reject extra references even when they
@@ -206,9 +234,11 @@ fn cargo_only_enables_trial_commands_through_the_explicit_app_feature() {
     assert!(output.status.success(), "Cargo metadata failed");
     let metadata = std::str::from_utf8(&output.stdout).expect("Cargo outputs UTF-8");
     assert_eq!(
-        metadata.matches(r#""unverified-commands":[]"#).count(),
+        metadata
+            .matches(r#""unverified-commands":["dep:openut-dongle"]"#)
+            .count(),
         1,
-        "the command crate declares a leaf feature"
+        "the command crate opts the RF status decoder into trial builds"
     );
     assert_eq!(
         metadata
