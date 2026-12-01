@@ -111,6 +111,8 @@ fn every_fixture_has_a_matching_test_function() {
             assert_eq!(test, name.replace('-', "_"));
             name.to_owned()
         })
+        // The openut-runtime setup integration test replays this fixture.
+        .chain(std::iter::once("k6-setup".to_owned()))
         .collect();
     let directories: BTreeSet<_> = fs::read_dir(fixture_root())
         .expect("fixture root should be readable")

@@ -1,0 +1,53 @@
+# Synthetic runtime events. Times are milliseconds, A and B are anonymous labels.
+0 gate
+1 connect A
+2 connect B
+3 pose A lost
+3 map A 2
+4 pose B lost
+4 map B 2
+5 host B
+6 start
+2805 tick
+2806 tick
+3000 button A
+3100 sent fw2
+3101 sent country
+3102 sent start
+3200 pose A lost
+3300 pose A level
+6299 pose A level
+6300 pose A level
+6301 pose A tilt
+6302 button A
+6303 pose A level
+6304 button A
+10303 tick
+10304 tick
+10804 tick
+11304 tick
+11305 tick
+12304 tick
+12305 tick
+13304 tick
+13305 tick
+14304 tick
+18304 tick
+19304 tick
+19305 tick
+20304 tick
+20305 tick
+21304 tick
+21305 tick
+22304 tick
+22500 refined B
+22501 refined A
+25500 tick
+25501 tick
+25502 map A 2
+25503 sent save
+25504 map B 4
+25505 map A 2
+25506 map A 10
+25507 map A 3
+25508 map A 4

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::{CommandId, Report, TrackerAddress, TrackerBuilder};
+use crate::{CommandId, Report, SetupIntent, TrackerAddress, TrackerBuilder, tracker_builder};
 
 use super::AssemblyError;
 use super::dongle::assemble_text_report;
@@ -46,6 +46,32 @@ impl SetupCommand {
             Self::SaveMap => CommandId::Tc33,
         }
     }
+}
+
+pub(crate) fn build_setup_intent(
+    intent: SetupIntent,
+    address: TrackerAddress,
+    country: [u8; 2],
+) -> Result<Vec<Report>, AssemblyError> {
+    let builder = tracker_builder(intent.id()).ok_or(AssemblyError::CommandMismatch)?;
+    let command = match intent {
+        SetupIntent::Fw2 => {
+            return builder.build(address, TrackerCommand::FwStage(FwStage::BeforeTracking));
+        }
+        SetupIntent::WifiCountry => {
+            return builder.build(address, TrackerCommand::WifiCountry(country));
+        }
+        SetupIntent::Identify => SetupCommand::IdentifyTracker,
+        SetupIntent::StartMapping => SetupCommand::EnterMapCreationMode,
+        SetupIntent::SetCenter => SetupCommand::SetScanCenter,
+        SetupIntent::StartLowScan => SetupCommand::StartLowScan,
+        SetupIntent::StartHighScan => SetupCommand::StartHighScan,
+        SetupIntent::EndScan => SetupCommand::EndScan,
+        SetupIntent::SaveMap => SetupCommand::SaveMap,
+    };
+    builder
+        .build_setup(address, command)
+        .map(|report| vec![report])
 }
 
 /// Wi-Fi fields borrowed from the caller. The meaning of the two-digit Wt field is pending U-23.
