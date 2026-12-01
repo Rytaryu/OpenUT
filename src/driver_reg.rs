@@ -1,10 +1,16 @@
-//! Registers the packaged OpenUT driver with SteamVR's own tool.
+//! SteamVR driver commands and the shared OpenVR path registry layout.
 
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+#[cfg(windows)]
+use crate::run::AppLog;
+#[cfg(windows)]
+use crate::steamvr_settings::HubDriver;
+use crate::steamvr_settings::HubToggle;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DriverAction {
@@ -107,6 +113,20 @@ impl fmt::Display for DriverError {
 
 impl std::error::Error for DriverError {}
 
+pub(crate) fn registry_path(local_app_data: &Path) -> PathBuf {
+    local_app_data.join("openvr").join("openvrpaths.vrpath")
+}
+
+pub(crate) fn external_drivers(registry: &serde_json::Value) -> impl Iterator<Item = &str> {
+    registry
+        .get("external_drivers")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|path| !path.is_empty() && !path.contains('\0'))
+}
+
 /// Resolves the utility path using only the first runtime entry in the registry.
 pub fn find_vrpathreg(registry: &Path) -> Result<PathBuf, DriverError> {
     let bytes = fs::read(registry).map_err(|error| Failure::ReadRegistry(error.kind()))?;
@@ -131,8 +151,7 @@ pub fn run(action: DriverAction) -> Result<(), DriverError> {
     }
     let registry = std::env::var_os("LOCALAPPDATA")
         .filter(|directory| !directory.is_empty())
-        .map(PathBuf::from)
-        .map(|directory| directory.join("openvr").join("openvrpaths.vrpath"))
+        .map(|directory| registry_path(Path::new(&directory)))
         .ok_or_else(|| DriverError::from(Failure::MissingLocalAppData).with_manual(action))?;
     let utility = find_vrpathreg(&registry).map_err(|error| error.with_manual(action))?;
     if !utility.is_file() {
@@ -158,6 +177,59 @@ pub fn run(action: DriverAction) -> Result<(), DriverError> {
         Ok(())
     } else {
         Err(Failure::UtilityExit(status.code()).into())
+    }
+}
+
+#[cfg(not(windows))]
+const HUB_DRIVER_WINDOWS_ONLY: &str =
+    "VIVE Hub の SteamVR ドライバーの操作は Windows で実行してください。";
+
+#[cfg(windows)]
+pub(crate) fn hub_driver() -> Result<HubDriver, String> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .filter(|directory| !directory.is_empty())
+        .ok_or_else(|| DriverError::from(Failure::MissingLocalAppData).to_string())?;
+    let executable = std::env::current_exe()
+        .map_err(|error| DriverError::from(Failure::FindExecutable(error.kind())).to_string())?;
+    Ok(HubDriver::new(Path::new(&local), &executable))
+}
+
+#[cfg(windows)]
+fn steamvr_running() -> io::Result<bool> {
+    use openut_dongle::process_windows::ProcessList;
+
+    // Use a fresh snapshot for each check so a reused PID cannot retain its old name.
+    ProcessList::new()?.any_running(&["vrserver.exe", "vrmonitor.exe"])
+}
+
+pub fn toggle_hub(action: HubToggle) -> Result<&'static str, String> {
+    #[cfg(windows)]
+    {
+        let driver = hub_driver()?;
+        let mut log = AppLog::open();
+        driver
+            .toggle(action, steamvr_running, |line| {
+                log.write(format_args!("{line}"))
+            })
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = action;
+        Err(HUB_DRIVER_WINDOWS_ONLY.to_owned())
+    }
+}
+
+pub fn hub_status() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        hub_driver()?
+            .status(steamvr_running().ok())
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Err(HUB_DRIVER_WINDOWS_ONLY.to_owned())
     }
 }
 
@@ -262,5 +334,14 @@ mod tests {
             run(DriverAction::Register).unwrap_err().failure,
             Failure::UnsupportedPlatform
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn hub_driver_commands_report_unsupported_platform() {
+        for action in [HubToggle::Off, HubToggle::On] {
+            assert_eq!(toggle_hub(action).unwrap_err(), HUB_DRIVER_WINDOWS_ONLY);
+        }
+        assert_eq!(hub_status().unwrap_err(), HUB_DRIVER_WINDOWS_ONLY);
     }
 }

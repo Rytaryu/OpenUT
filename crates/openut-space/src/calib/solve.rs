@@ -1,372 +1,496 @@
-//! Rigid-motion calibration for one axis-map representative.
+//! Estimate yaw from the position path for a single axis group.
 
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::f64::consts::{PI, TAU};
 
 use crate::linalg::NormalEquations;
-use crate::{AxisMap, Calibration, Pose, Quat, Vec3};
+use crate::{AxisMap, Calibration, Mat3, Pose, Quat, Vec3};
 
-use super::{CalibrationConfig, CalibrationError, RotationProgress, SamplePair};
+use super::count::symmetric_eigen;
+use super::legacy_solve::{map_samples, orientation_spread};
+use super::{FigureEightConfig, SamplePair, ScaleMode};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CandidateError {
+    Unsolved,
+    NonPositiveScale,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Candidate {
     pub calibration: Calibration,
     pub position_rms_m: f64,
     pub orientation_spread_rad: f64,
-    pub vertical_axis_error: f64,
+    pub lever_arm_m: Vec3,
+    pub lever_se_m: f64,
 }
 
 pub(super) fn solve(
     samples: &[SamplePair],
     axis: AxisMap,
-    cfg: &CalibrationConfig,
-) -> Result<Candidate, CalibrationError> {
-    let samples = map_samples(samples, axis).ok_or(CalibrationError::MoreRotation)?;
-    let (yaw_rad, vertical_axis_error) =
-        fit_yaw(&samples, cfg.min_pair_rotation_rad).ok_or(CalibrationError::MoreRotation)?;
-    let yaw = Quat::yaw(yaw_rad);
-    let fit = if cfg.fix_scale {
-        fit_position::<6>(&samples, yaw, Some(1.0), cfg.min_pivot_ratio)
-    } else {
-        fit_position::<7>(&samples, yaw, None, cfg.min_pivot_ratio)
+    mode: ScaleMode,
+    config: &FigureEightConfig,
+) -> Result<Candidate, CandidateError> {
+    if samples.len() < 3 {
+        return Err(CandidateError::Unsolved);
     }
-    .ok_or(CalibrationError::MoreRotation)?;
+    let samples = map_samples(samples, axis).ok_or(CandidateError::Unsolved)?;
+    match mode {
+        ScaleMode::Estimated => fit::<7>(&samples, config),
+        ScaleMode::FixedUnobservable | ScaleMode::FixedByConfig => fit::<6>(&samples, config),
+    }
+}
 
-    let position_rms_m = position_rms(&samples, yaw, fit);
+const TRANSLATION: std::ops::Range<usize> = 0..3;
+const LEVER: std::ops::Range<usize> = 3..6;
+const SCALE: usize = 6;
+
+fn fit<const N: usize>(
+    samples: &[SamplePair],
+    config: &FigureEightConfig,
+) -> Result<Candidate, CandidateError> {
+    let n = samples.len() as f64;
+    let mean = |position: fn(&SamplePair) -> Vec3| {
+        samples.iter().map(position).fold(Vec3::ZERO, |a, b| a + b) * n.recip()
+    };
+    let tracker_mean = mean(|sample| sample.tracker.position);
+    let controller_mean = mean(|sample| sample.controller.position);
+    let positions = PositionFit::<N>::prepare(samples, tracker_mean, controller_mean, config)
+        .ok_or(CandidateError::Unsolved)?;
+    let angle = positions
+        .best_angle()
+        .ok_or(CandidateError::NonPositiveScale)?;
+    let solved = positions.solution(angle);
+    let yaw = Quat::yaw(angle);
+    let scale = solved.get(SCALE).copied().unwrap_or(1.0);
+    let translation = vector(&solved[TRANSLATION]);
+    let lever = vector(&solved[LEVER]);
+    let position_rms_m = (samples
+        .iter()
+        .map(|sample| {
+            let tracker = sample.tracker.position - tracker_mean;
+            let controller = sample.controller.position - controller_mean;
+            let rotated = tracker * scale + sample.tracker.rotation.rotate(lever) + translation;
+            let error = controller - yaw.rotate(rotated);
+            error.dot(error)
+        })
+        .sum::<f64>()
+        / n)
+        .sqrt();
     let orientation_spread_rad =
-        orientation_spread(&samples, yaw).ok_or(CalibrationError::MoreRotation)?;
-    if ![position_rms_m, orientation_spread_rad, vertical_axis_error]
-        .into_iter()
-        .all(f64::is_finite)
-    {
-        return Err(CalibrationError::MoreRotation);
-    }
-    Ok(Candidate {
-        calibration: Calibration::new(yaw_rad, fit.translation, fit.scale),
+        orientation_spread(samples, yaw).ok_or(CandidateError::Unsolved)?;
+    let world_translation = controller_mean + yaw.rotate(translation - tracker_mean * scale);
+    let lever_arm_m = lever * scale.recip();
+    let lever_se_m = positions.lever_variance.sqrt() * position_rms_m / scale;
+    if ![
         position_rms_m,
         orientation_spread_rad,
-        vertical_axis_error,
-    })
-}
-
-fn map_samples(samples: &[SamplePair], axis: AxisMap) -> Option<Vec<SamplePair>> {
-    samples
-        .iter()
-        .map(|sample| {
-            Some(SamplePair {
-                tracker: Pose {
-                    position: axis.apply_position(sample.tracker.position),
-                    rotation: axis.apply_rotation(sample.tracker.rotation.normalized()?),
-                },
-                controller: Pose {
-                    position: sample.controller.position,
-                    rotation: sample.controller.rotation.normalized()?,
-                },
-            })
-        })
-        .collect()
-}
-
-#[derive(Clone, Copy)]
-struct AxisAngle {
-    axis: Vec3,
-    radians: f64,
-}
-
-fn relative_rotation(from: Quat, to: Quat) -> Quat {
-    to * from.conjugate()
-}
-
-fn axis_angle(relative: Quat) -> Option<AxisAngle> {
-    let vector = Vec3::new(relative.x, relative.y, relative.z);
-    let length = vector.norm();
-    if length == 0.0 {
-        return None;
-    }
-    // Choose the shortest rotation, including when a source changes quaternion sign.
-    let sign = if relative.w < 0.0 { -1.0 } else { 1.0 };
-    Some(AxisAngle {
-        axis: Vec3::new(
-            sign * (vector.x / length),
-            sign * (vector.y / length),
-            sign * (vector.z / length),
-        ),
-        radians: 2.0 * length.atan2(relative.w.abs()),
-    })
-}
-
-/// Checks that rotations from the first sample cover two distinct axes.
-pub(super) fn sufficient_motion(
-    rotations: impl IntoIterator<Item = Quat>,
-    min_rotation_rad: f64,
-    min_axis_separation_rad: f64,
-) -> bool {
-    rotation_progress(rotations, min_rotation_rad, min_axis_separation_rad)
-        == RotationProgress::Ready
-}
-
-pub(super) fn rotation_progress(
-    rotations: impl IntoIterator<Item = Quat>,
-    min_rotation_rad: f64,
-    min_axis_separation_rad: f64,
-) -> RotationProgress {
-    match rotation_milestones(
-        rotations.into_iter().map(|rotation| ((), rotation)),
-        min_rotation_rad,
-        min_axis_separation_rad,
-    ) {
-        (_, Some(())) => RotationProgress::Ready,
-        (Some(()), None) => RotationProgress::OneAxis,
-        (None, None) => RotationProgress::None,
-    }
-}
-
-pub(super) fn rotation_milestones<T: Copy>(
-    rotations: impl IntoIterator<Item = (T, Quat)>,
-    min_rotation_rad: f64,
-    min_axis_separation_rad: f64,
-) -> (Option<T>, Option<T>) {
-    if !(0.0..=PI).contains(&min_rotation_rad)
-        || !(0.0..=FRAC_PI_2).contains(&min_axis_separation_rad)
+        world_translation.x,
+        world_translation.y,
+        world_translation.z,
+        lever_arm_m.norm(),
+        lever_se_m,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
     {
-        return (None, None);
+        return Err(CandidateError::Unsolved);
     }
-    let mut rotations = rotations
-        .into_iter()
-        .filter_map(|(at, rotation)| rotation.normalized().map(|rotation| (at, rotation)));
-    let Some((_, first)) = rotations.next() else {
-        return (None, None);
-    };
-    let maximum_dot = min_axis_separation_rad.cos();
-    let mut axes: Vec<Vec3> = Vec::new();
-    let mut one_axis_at = None;
-    for (at, rotation) in rotations {
-        let Some(delta) = axis_angle(relative_rotation(first, rotation)) else {
-            continue;
-        };
-        if delta.radians < min_rotation_rad {
-            continue;
-        }
-        // Opposite directions describe the same axis for the readiness test.
-        if axes
-            .iter()
-            .any(|axis| axis.dot(delta.axis).abs() <= maximum_dot)
-        {
-            return (one_axis_at, Some(at));
-        }
-        one_axis_at.get_or_insert(at);
-        axes.push(delta.axis);
-    }
-    (one_axis_at, None)
+    Ok(Candidate {
+        calibration: Calibration::new(angle, world_translation, scale),
+        position_rms_m,
+        orientation_spread_rad,
+        lever_arm_m,
+        lever_se_m,
+    })
 }
 
-fn fit_yaw(samples: &[SamplePair], min_rotation_rad: f64) -> Option<(f64, f64)> {
-    if !(0.0..=PI).contains(&min_rotation_rad) {
-        return None;
-    }
-    let mut cosine = 0.0;
-    let mut sine = 0.0;
-    let mut vertical_error = 0.0;
-    let mut pairs = 0_usize;
-    for (index, i) in samples.iter().enumerate() {
-        for j in &samples[index + 1..] {
-            let tracker = relative_rotation(i.tracker.rotation, j.tracker.rotation);
-            let controller = relative_rotation(i.controller.rotation, j.controller.rotation);
-            let (Some(tracker), Some(controller)) = (axis_angle(tracker), axis_angle(controller))
-            else {
-                continue;
-            };
-            if tracker.radians.min(controller.radians) < min_rotation_rad {
-                continue;
+fn vector(values: &[f64]) -> Vec3 {
+    Vec3::new(values[0], values[1], values[2])
+}
+
+struct PositionFit<const N: usize> {
+    // Each solution is a linear combination of the constant, cosine and sine solutions.
+    coefficients: [[f64; N]; 3],
+    // Squared residual with the ridge term, as a quadratic form in the same basis.
+    residuals: [[f64; 3]; 3],
+    lever_variance: f64,
+}
+
+impl<const N: usize> PositionFit<N> {
+    fn prepare(
+        samples: &[SamplePair],
+        tracker_mean: Vec3,
+        controller_mean: Vec3,
+        config: &FigureEightConfig,
+    ) -> Option<Self> {
+        let mut equations = [NormalEquations::<N>::new(); 3];
+        let rhs = |row, targets: [f64; 3]| {
+            for (equation, target) in equations.iter_mut().zip(targets) {
+                equation.add_row(row, target);
             }
-            let weight = (tracker.radians + controller.radians) * 0.5;
-            let t = tracker.axis;
-            let c = controller.axis;
-            cosine += weight * (c.x * t.x + c.z * t.z);
-            sine += weight * (c.x * t.z - c.z * t.x);
-            vertical_error += (c.y - t.y).abs();
-            pairs += 1;
+        };
+        visit_rows(samples, tracker_mean, controller_mean, rhs);
+
+        let ridge = config.lever_regularization.sqrt();
+        for axis in LEVER {
+            let mut row = [0.0; N];
+            row[axis] = ridge;
+            for equation in &mut equations {
+                equation.add_row(row, 0.0);
+            }
         }
+        let [fixed, cosine, sine] = equations;
+        let pivots = config.min_pivot_ratio;
+        let coefficients = [
+            fixed.solve(pivots)?,
+            cosine.solve(pivots)?,
+            sine.solve(pivots)?,
+        ];
+
+        let mut lever_variance = 0.0;
+        for axis in LEVER {
+            let mut basis = [0.0; N];
+            basis[axis] = 1.0;
+            lever_variance += fixed.solve_with_rhs(basis, pivots)?[axis];
+        }
+
+        let mut residuals = [[0.0; 3]; 3];
+        visit_rows(samples, tracker_mean, controller_mean, |row, targets| {
+            let error = std::array::from_fn(|part| targets[part] - dot(row, coefficients[part]));
+            add_outer_product(&mut residuals, error);
+        });
+        for axis in LEVER {
+            add_outer_product(&mut residuals, coefficients.map(|part| ridge * part[axis]));
+        }
+        let finite = residuals.iter().flatten().all(|value| value.is_finite());
+        (finite && lever_variance.is_finite() && lever_variance >= 0.0).then_some(Self {
+            coefficients,
+            residuals,
+            lever_variance,
+        })
     }
-    if pairs == 0 || cosine.hypot(sine) <= f64::EPSILON {
-        return None;
+
+    fn solution(&self, theta: f64) -> [f64; N] {
+        let (sin, cos) = theta.sin_cos();
+        std::array::from_fn(|index| {
+            self.coefficients[0][index]
+                + cos * self.coefficients[1][index]
+                + sin * self.coefficients[2][index]
+        })
     }
-    let yaw = sine.atan2(cosine);
-    let yaw = if yaw <= -PI { PI } else { yaw };
-    Some((yaw, vertical_error / pairs as f64))
+
+    fn cost(&self, theta: f64) -> f64 {
+        let (sin, cos) = theta.sin_cos();
+        if N > SCALE {
+            let scale = self.coefficients[0][SCALE]
+                + cos * self.coefficients[1][SCALE]
+                + sin * self.coefficients[2][SCALE];
+            if !(scale.is_finite() && scale > 0.0) {
+                return f64::INFINITY;
+            }
+        }
+        let basis = [1.0, cos, sin];
+        dot(basis, self.residuals.map(|row| dot(row, basis)))
+    }
+
+    fn best_angle(&self) -> Option<f64> {
+        let mut best = (f64::INFINITY, 0.0);
+        let mut probe = |theta: f64| {
+            let theta = wrap_yaw(theta);
+            let cost = self.cost(theta);
+            if cost.is_finite() && (cost, theta) < best {
+                best = (cost, theta);
+            }
+            cost
+        };
+        let coarse = (-179..=180)
+            .map(|degrees| f64::from(degrees).to_radians())
+            .map(|theta| (probe(theta), theta))
+            .filter(|(cost, _)| cost.is_finite())
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))?
+            .1;
+
+        // Refine one degree on both sides of the coarse point, including across ±π.
+        const GOLDEN: f64 = 0.618_033_988_749_894_9;
+        let (mut left, mut right) = (coarse - 1.0_f64.to_radians(), coarse + 1.0_f64.to_radians());
+        let (mut low, mut high) = (
+            right - GOLDEN * (right - left),
+            left + GOLDEN * (right - left),
+        );
+        let (mut low_cost, mut high_cost) = (probe(low), probe(high));
+        while right - left >= 1e-8 {
+            if !low_cost.is_finite() && !high_cost.is_finite() {
+                (left, right) = (low, high);
+                (low, high) = (
+                    right - GOLDEN * (right - left),
+                    left + GOLDEN * (right - left),
+                );
+                (low_cost, high_cost) = (probe(low), probe(high));
+            } else if low_cost <= high_cost {
+                (right, high, high_cost) = (high, low, low_cost);
+                low = right - GOLDEN * (right - left);
+                low_cost = probe(low);
+            } else {
+                (left, low, low_cost) = (low, high, high_cost);
+                high = left + GOLDEN * (right - left);
+                high_cost = probe(high);
+            }
+        }
+        probe((left + right) * 0.5);
+        Some(best.1)
+    }
 }
 
-#[derive(Clone, Copy)]
-struct PositionFit {
-    scale: f64,
-    translation: Vec3,
-    /// Lever arm multiplied by scale. Keeping this form also permits ranking
-    /// negative-scale candidates before axis selection rejects them.
-    scaled_lever_arm: Vec3,
+fn wrap_yaw(theta: f64) -> f64 {
+    if theta > PI {
+        theta - TAU
+    } else if theta <= -PI {
+        theta + TAU
+    } else {
+        theta
+    }
 }
 
-fn fit_position<const N: usize>(
+fn visit_rows<const N: usize>(
     samples: &[SamplePair],
-    yaw: Quat,
-    fixed_scale: Option<f64>,
-    min_pivot_ratio: f64,
-) -> Option<PositionFit> {
-    let mut equations = NormalEquations::<N>::new();
+    tracker_mean: Vec3,
+    controller_mean: Vec3,
+    mut visit: impl FnMut([f64; N], [f64; 3]),
+) {
     for sample in samples {
-        let p = yaw.rotate(sample.tracker.position);
-        let b = sample.controller.position - p * fixed_scale.unwrap_or(0.0);
-        let rotation = (yaw * sample.tracker.rotation).to_matrix();
-        for (axis, (rot, target)) in rotation.rows.into_iter().zip([b.x, b.y, b.z]).enumerate() {
-            // Coefficients of translation, scaled lever arm, and optional scale.
-            let p = [p.x, p.y, p.z][axis];
+        let p = sample.tracker.position - tracker_mean;
+        let c = sample.controller.position - controller_mean;
+        let positions = [p.x, p.y, p.z];
+        let rotated_target = [[0.0, c.x, -c.z], [c.y, 0.0, 0.0], [0.0, c.z, c.x]];
+        // Rotate the controller target by Ry(-θ); predictor rows then do not depend on θ.
+        for (axis, rotation) in sample
+            .tracker
+            .rotation
+            .to_matrix()
+            .rows
+            .into_iter()
+            .enumerate()
+        {
             let row = std::array::from_fn(|column| match column {
                 0..=2 => f64::from(u8::from(column == axis)),
-                3..=5 => rot[column - 3],
-                _ => p,
+                3..=5 => rotation[column - 3],
+                _ => positions[axis],
             });
-            equations.add_row(row, target);
+            let mut target = rotated_target[axis];
+            if N == SCALE {
+                target[0] -= positions[axis];
+            }
+            visit(row, target);
         }
     }
-
-    let x = equations.solve(min_pivot_ratio)?;
-    Some(PositionFit {
-        scale: fixed_scale.unwrap_or(x[N - 1]),
-        translation: Vec3::new(x[0], x[1], x[2]),
-        scaled_lever_arm: Vec3::new(x[3], x[4], x[5]),
-    })
 }
 
-fn position_rms(samples: &[SamplePair], yaw: Quat, fit: PositionFit) -> f64 {
-    let sum: f64 = samples
+fn dot<const N: usize>(a: [f64; N], b: [f64; N]) -> f64 {
+    a.into_iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn add_outer_product(matrix: &mut [[f64; 3]; 3], values: [f64; 3]) {
+    for (row, value) in matrix.iter_mut().zip(values) {
+        for (cell, other) in row.iter_mut().zip(values) {
+            *cell += value * other;
+        }
+    }
+}
+
+/// RMS motion left after fitting a single stationary pivot to the tracker poses.
+pub fn off_pivot_rms_m(trackers: &[Pose]) -> Option<f64> {
+    if trackers.is_empty() {
+        return None;
+    }
+    let samples: Vec<_> = trackers
         .iter()
         .map(|sample| {
-            let model = yaw.rotate(sample.tracker.position) * fit.scale
-                + (yaw * sample.tracker.rotation).rotate(fit.scaled_lever_arm)
-                + fit.translation;
-            let residual = sample.controller.position - model;
-            residual.dot(residual)
+            let p = sample.position;
+            if ![p.x, p.y, p.z].into_iter().all(f64::is_finite) {
+                return None;
+            }
+            Some((p, sample.rotation.normalized()?.to_matrix().rows))
         })
-        .sum();
-    (sum / samples.len() as f64).sqrt()
-}
-
-fn orientation_spread(samples: &[SamplePair], yaw: Quat) -> Option<f64> {
-    let local_rotation = |sample: &SamplePair| {
-        (yaw * sample.tracker.rotation).conjugate() * sample.controller.rotation
+        .collect::<Option<_>>()?;
+    let n = samples.len() as f64;
+    let mean_position = samples
+        .iter()
+        .map(|sample| sample.0)
+        .fold(Vec3::ZERO, |a, b| a + b)
+        * n.recip();
+    let mean_rotation: [[f64; 3]; 3] = std::array::from_fn(|row| {
+        std::array::from_fn(|column| {
+            samples
+                .iter()
+                .map(|sample| sample.1[row][column])
+                .sum::<f64>()
+                / n
+        })
+    });
+    let centered = |(position, rotation): &(Vec3, [[f64; 3]; 3])| {
+        let rotation = Mat3::new(std::array::from_fn(|row| {
+            std::array::from_fn(|column| rotation[row][column] - mean_rotation[row][column])
+        }));
+        (rotation, *position - mean_position)
     };
-    let reference = local_rotation(samples.first()?);
-    let mut sum = [0.0; 4];
-    for sample in samples {
-        let q = local_rotation(sample);
-        let dot = q.w * reference.w + q.x * reference.x + q.y * reference.y + q.z * reference.z;
-        let sign = if dot < 0.0 { -1.0 } else { 1.0 };
-        for (sum, component) in sum.iter_mut().zip([q.w, q.x, q.y, q.z]) {
-            *sum += sign * component;
+
+    let mut gram = [[0.0; 3]; 3];
+    let mut rhs = Vec3::ZERO;
+    for (rotation, position) in samples.iter().map(centered) {
+        for row in rotation.rows {
+            add_outer_product(&mut gram, row);
+        }
+        rhs = rhs + rotation.transpose() * position;
+    }
+    if !gram
+        .iter()
+        .flatten()
+        .chain([&rhs.x, &rhs.y, &rhs.z])
+        .all(|value| value.is_finite())
+    {
+        return None;
+    }
+    let (values, directions) = symmetric_eigen(gram);
+    let mut center = Vec3::ZERO;
+    if values[0] > 1e-12 * n {
+        for (value, direction) in values.into_iter().zip(directions) {
+            if value > values[0] * 1e-9 {
+                let direction = vector(&direction);
+                center = center + direction * (direction.dot(rhs) / value);
+            }
         }
     }
-    let mean = Quat::new(sum[0], sum[1], sum[2], sum[3]).normalized()?;
-    let squared_angles: f64 = samples
+    let residual = (samples
         .iter()
-        .map(|sample| {
-            let q = relative_rotation(mean, local_rotation(sample));
-            let length = Vec3::new(q.x, q.y, q.z).norm();
-            let angle = 2.0 * length.atan2(q.w.abs());
-            angle * angle
+        .map(centered)
+        .map(|(rotation, position)| {
+            let error = position - rotation * center;
+            error.dot(error)
         })
-        .sum();
-    Some((squared_angles / samples.len() as f64).sqrt())
+        .sum::<f64>()
+        / n)
+        .sqrt();
+    residual.is_finite().then_some(residual)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn rotation(axis: Vec3, radians: f64) -> Quat {
-        let (sin, cos) = (0.5 * radians).sin_cos();
+    fn rotation(axis: Vec3, angle: f64) -> Quat {
+        let (sin, cos) = (angle * 0.5).sin_cos();
         let v = axis * (sin / axis.norm());
         Quat::new(cos, v.x, v.y, v.z)
     }
 
-    fn synthetic_samples(axis: AxisMap, calibration: Calibration) -> Vec<SamplePair> {
-        let lever_arm = Vec3::new(0.11, -0.03, 0.05);
-        let relative_orientation = rotation(Vec3::new(0.2, 0.8, -0.4), 0.31);
-        let yaw = Quat::yaw(calibration.yaw_rad);
-        let undo_map = axis.inverse();
-        (0_u32..32)
-            .map(|index| {
-                let t = f64::from(index) / 31.0 * 7.0;
-                let position = Vec3::new(t.sin(), (2.0 * t).sin() * 0.4, t.cos() * 0.2);
-                let rx = rotation(Vec3::new(1.0, 0.0, 0.0), 0.9 * (2.3 * t).sin());
-                let rz = rotation(Vec3::new(0.0, 0.0, 1.0), 0.7 * (1.7 * t).cos());
-                let tracker_orientation = Quat::yaw(0.65 * t.sin()) * rx * rz;
-                SamplePair {
-                    tracker: Pose {
-                        position: undo_map.apply_position(position),
-                        rotation: undo_map.apply_rotation(tracker_orientation),
-                    },
-                    controller: Pose {
-                        position: yaw.rotate(position + tracker_orientation.rotate(lever_arm))
-                            * calibration.scale
-                            + calibration.translation,
-                        rotation: yaw * tracker_orientation * relative_orientation,
-                    },
-                }
-            })
-            .collect()
-    }
-
     #[test]
-    fn recovers_the_yaw_scale_and_translation_with_a_nonzero_lever_arm() {
-        let axis: AxisMap = "-z+y+x".parse().unwrap();
-        for scale in [0.96, 1.0, -0.96] {
-            let expected = Calibration::new(1.07, Vec3::new(0.33, -0.1, 0.61), scale);
-            let cfg = CalibrationConfig {
-                fix_scale: scale == 1.0,
-                ..CalibrationConfig::default()
-            };
-            let result = solve(&synthetic_samples(axis, expected), axis, &cfg).unwrap();
-            assert!((result.calibration.yaw_rad - expected.yaw_rad).abs() < 1e-11);
-            assert!((result.calibration.scale - scale).abs() < 1e-11);
-            assert!((result.calibration.translation - expected.translation).norm() < 1e-11);
-            assert!(result.position_rms_m < 1e-11);
-            assert!(result.orientation_spread_rad < 1e-11);
-            assert!(result.vertical_axis_error < 1e-11);
-            if cfg.fix_scale {
-                assert_eq!(result.calibration.scale, 1.0);
-            }
+    fn finds_position_fit_on_both_sides_of_the_yaw_seam() {
+        let axis: AxisMap = "+y+x+z".parse().unwrap();
+        let inverse = axis.inverse();
+        let translation = Vec3::new(0.4, 0.1, -0.7);
+        let scale = 0.98;
+        let lever = Vec3::new(0.04, 0.05, -0.02);
+        let rigid_rotation = rotation(Vec3::new(0.3, 1.0, 1.5), 0.48);
+        let config = FigureEightConfig {
+            lever_regularization: 0.0,
+            ..FigureEightConfig::default()
+        };
+
+        for angle in [-179.5_f64, 37.0, 179.5] {
+            let yaw = Quat::yaw(angle.to_radians());
+            let samples: Vec<_> = (0..270)
+                .map(|index| {
+                    let t = f64::from(index) * 0.04;
+                    let mapped = Pose {
+                        position: Vec3::new(
+                            t.sin() * 0.25,
+                            (2.0 * t).sin() * 0.15,
+                            0.04 * (1.3 * t).cos(),
+                        ),
+                        rotation: rotation(Vec3::new(1.0, 0.0, 0.0), t.sin() * 0.2)
+                            * rotation(Vec3::new(0.0, 0.0, 1.0), (2.0 * t).sin() * 0.3),
+                    };
+                    SamplePair {
+                        tracker: Pose {
+                            position: inverse.apply_position(mapped.position),
+                            rotation: inverse.apply_rotation(mapped.rotation),
+                        },
+                        controller: Pose {
+                            position: yaw.rotate(mapped.position + mapped.rotation.rotate(lever))
+                                * scale
+                                + translation,
+                            rotation: yaw * mapped.rotation * rigid_rotation,
+                        },
+                    }
+                })
+                .collect();
+            let fitted = solve(&samples, axis, ScaleMode::Estimated, &config).unwrap();
+            let yaw_difference = wrap_yaw(fitted.calibration.yaw_rad - angle.to_radians());
+            assert!(yaw_difference.abs() < 0.001_f64.to_radians(), "{fitted:?}");
+            assert!(
+                (fitted.calibration.scale - scale).abs() < 1e-6,
+                "{fitted:?}"
+            );
+            assert!(
+                (fitted.calibration.translation - translation).norm() < 0.00001,
+                "{fitted:?}"
+            );
+            assert!(
+                ((fitted.lever_arm_m - lever) * scale).norm() < 0.00001,
+                "{fitted:?}"
+            );
+            assert!(fitted.lever_se_m.is_finite());
         }
     }
 
     #[test]
-    fn yaw_is_canonical_at_a_half_turn() {
-        let expected = Calibration::new(-PI, Vec3::new(0.33, -0.1, 0.61), 0.98);
-        let result = solve(
-            &synthetic_samples(AxisMap::default(), expected),
-            AxisMap::default(),
-            &CalibrationConfig::default(),
-        )
-        .unwrap();
-        let yaw = result.calibration.yaw_rad;
-        assert!(-PI < yaw && yaw <= PI);
-        assert!((yaw.abs() - PI).abs() < 1e-11);
-    }
+    fn pivot_residual_respects_rank_and_all_axis_maps() {
+        let pivot = Vec3::new(0.35, 0.9, -1.3);
+        let lever = Vec3::new(0.0, 0.0, -0.55);
+        let one_axis: Vec<_> = (0..36)
+            .map(|index| {
+                let rotation = Quat::yaw(f64::from(index) * 0.17);
+                Pose {
+                    position: pivot + rotation.rotate(lever),
+                    rotation,
+                }
+            })
+            .collect();
+        assert!(off_pivot_rms_m(&one_axis).unwrap() < 1e-9);
 
-    #[test]
-    fn readiness_needs_two_axes_and_ignores_quaternion_sign() {
-        let x = Vec3::new(1.0, 0.0, 0.0);
-        let y = Vec3::new(0.0, 1.0, 0.0);
-        let threshold = 30.0_f64.to_radians();
-        let separation = 45.0_f64.to_radians();
-        let x_rotation = rotation(x, 0.7);
-        let negative = Quat::new(-x_rotation.w, -x_rotation.x, -x_rotation.y, -x_rotation.z);
-        assert!(!sufficient_motion(
-            [Quat::IDENTITY, x_rotation, negative, rotation(x, 1.4)],
-            threshold,
-            separation
-        ));
-        assert!(sufficient_motion(
-            [Quat::IDENTITY, x_rotation, rotation(y, 0.75)],
-            threshold,
-            separation
-        ));
+        let samples: Vec<_> = one_axis
+            .iter()
+            .enumerate()
+            .map(|(index, sample)| Pose {
+                position: sample.position + Vec3::new(0.0, (index as f64 * 0.4).cos() * 0.03, 0.0),
+                rotation: sample.rotation,
+            })
+            .collect();
+        let reference = off_pivot_rms_m(&samples).unwrap();
+        assert!(reference > 0.01);
+        for axis in AxisMap::all() {
+            let mapped: Vec<_> = samples
+                .iter()
+                .map(|sample| Pose {
+                    position: axis.apply_position(sample.position),
+                    rotation: axis.apply_rotation(sample.rotation),
+                })
+                .collect();
+            assert!((off_pivot_rms_m(&mapped).unwrap() - reference).abs() < 1e-9);
+        }
+
+        let fixed_orientation = [
+            Pose {
+                position: pivot + lever,
+                rotation: Quat::IDENTITY,
+            },
+            Pose {
+                position: pivot - lever,
+                rotation: Quat::IDENTITY,
+            },
+        ];
+        assert!((off_pivot_rms_m(&fixed_orientation).unwrap() - lever.norm()).abs() < 1e-9);
+        assert!(off_pivot_rms_m(&[fixed_orientation[0]; 3]).unwrap() < 1e-9);
+        assert_eq!(off_pivot_rms_m(&[]), None);
     }
 }

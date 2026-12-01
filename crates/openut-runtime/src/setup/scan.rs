@@ -421,11 +421,11 @@ impl Scanner {
     }
 
     pub fn tick(&mut self, at: Duration) -> ScanUpdate {
-        self.advance(at).unwrap_or_default()
+        self.advance(at, false).unwrap_or_default()
     }
 
     pub fn note_overspeed(&mut self, at: Duration) -> ScanUpdate {
-        let Some(update) = self.advance(at) else {
+        let Some(update) = self.advance(at, false) else {
             return ScanUpdate::default();
         };
         if self.config.0.progress == ProgressMode::Pose {
@@ -439,7 +439,7 @@ impl Scanner {
     }
 
     pub fn press(&mut self, at: Duration) -> ScanUpdate {
-        let Some(mut update) = self.advance(at) else {
+        let Some(mut update) = self.advance(at, false) else {
             return ScanUpdate::default();
         };
         if self.config.0.progress == ProgressMode::Button
@@ -459,7 +459,7 @@ impl Scanner {
         orientation: Option<Quat>,
         status: PoseStatus,
     ) -> ScanUpdate {
-        let Some(mut update) = self.advance(at) else {
+        let Some(mut update) = self.advance(at, true) else {
             return ScanUpdate::default();
         };
         if let Some(center) = self.center {
@@ -477,6 +477,7 @@ impl Scanner {
                 }
             }
         }
+        self.finish_expired_area(at, &mut update);
         update
     }
 
@@ -489,17 +490,21 @@ impl Scanner {
     ) {
         let config = self.config;
         let facing = config.facing(orientation);
+        let relative_orientation = orientation * center.orientation.conjugate();
         let fast = self.last_pose.is_some_and(|last| {
+            let delta = relative_orientation * last.relative_orientation.conjugate();
+            let angle = 2.0
+                * Vec3::new(delta.x, delta.y, delta.z)
+                    .norm()
+                    .atan2(delta.w.abs())
+                    .to_degrees();
             let elapsed = (at - last.at).as_secs_f64();
-            !within(
-                angle_deg(last.facing, facing),
-                config.0.max_turn_deg_s * elapsed,
-            )
+            !within(angle, config.0.max_turn_deg_s * elapsed)
         });
         self.last_pose = Some(Observation {
             at,
             facing,
-            relative_orientation: orientation * center.orientation.conjugate(),
+            relative_orientation,
             fast,
         });
         self.tracking_unavailable = false;
@@ -602,7 +607,7 @@ impl Scanner {
         }
     }
 
-    fn advance(&mut self, at: Duration) -> Option<ScanUpdate> {
+    fn advance(&mut self, at: Duration, from_pose: bool) -> Option<ScanUpdate> {
         if at < self.now {
             return None;
         }
@@ -639,16 +644,29 @@ impl Scanner {
                 return Some(update);
             }
         }
-        if elapsed >= settings.area_max {
-            let quality = if settings.progress == ProgressMode::Pose {
-                AreaQuality::Poor
-            } else {
-                AreaQuality::Unknown
-            };
-            let finished = area.started.saturating_add(settings.area_max);
-            self.finish_area(finished, quality, &mut update);
+        // Give an on-time pose a chance to finish the last hold before timing out.
+        if !(from_pose && settings.progress == ProgressMode::Pose && elapsed == settings.area_max) {
+            self.finish_expired_area(at, &mut update);
         }
         Some(update)
+    }
+
+    fn finish_expired_area(&mut self, at: Duration, update: &mut ScanUpdate) {
+        let settings = self.config.0;
+        let Some(area) = self
+            .area
+            .as_ref()
+            .filter(|area| area.finished.is_none() && at - area.started >= settings.area_max)
+        else {
+            return;
+        };
+        let quality = if settings.progress == ProgressMode::Pose {
+            AreaQuality::Poor
+        } else {
+            AreaQuality::Unknown
+        };
+        let finished = area.started.saturating_add(settings.area_max);
+        self.finish_area(finished, quality, update);
     }
 
     fn finish_area(&mut self, at: Duration, quality: AreaQuality, update: &mut ScanUpdate) {

@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use openut_core::event::PoseStatus;
 use openut_runtime::setup::scan::{
-    AreaQuality, ProgressMode, ScanConfig, ScanHeight, ScanSettings, ScanUpdate, ScanView, Scanner,
-    TurnDirection,
+    AreaQuality, ProgressMode, ScanConfig, ScanHeight, ScanHint, ScanSettings, ScanUpdate,
+    ScanView, Scanner, TurnDirection,
 };
 use openut_space::{Handedness, Quat, SignedAxis};
 
@@ -291,6 +291,75 @@ fn tracking_loss_and_fast_turns_restart_the_hold_but_only_loss_blocks_the_return
     }
     assert_eq!(trace.view().quality, Some(AreaQuality::Fair));
     assert_eq!(trace.scan.results()[0], Some(AreaQuality::Fair));
+}
+
+#[test]
+fn rapid_camera_roll_resets_the_hold_even_with_fixed_upward_aim() {
+    let mut trace = Trace::low();
+    let up = looking(0.0, 75.0);
+    trace.face(FRONT);
+    trace.face(up);
+    assert_eq!(trace.observe(100, up).marks_added, 0);
+
+    let mut rolled = up;
+    // A 90° turn around the camera's local +Z in 200 ms leaves its aim unchanged.
+    for sample in 1..=25 {
+        let half_angle = (90.0 * f64::from(sample) / 25.0).to_radians() * 0.5;
+        let (sin, cos) = half_angle.sin_cos();
+        rolled = up * Quat::new(cos, 0.0, 0.0, sin);
+        assert_eq!(trace.observe(8, rolled).marks_added, 0);
+        let view = trace.view();
+        assert_eq!(view.hint, Some(ScanHint::MoveSlowly));
+        let point = view.aim.expect("the upward aim remains visible");
+        assert!(point.x.abs() < 1e-6 && (point.y - 75.0).abs() < 1e-6);
+    }
+
+    // A fresh hold must last the full 200 ms. Changing only the quaternion's
+    // sign during that hold is not motion.
+    assert_eq!(trace.observe(8, rolled).marks_added, 0);
+    let opposite = Quat::new(-rolled.w, -rolled.x, -rolled.y, -rolled.z);
+    for sample in 1..=25 {
+        let orientation = if sample % 2 == 0 { rolled } else { opposite };
+        assert_eq!(
+            trace.observe(8, orientation).marks_added,
+            u8::from(sample == 25)
+        );
+        assert_eq!(trace.view().hint, None);
+    }
+    assert_eq!(trace.view().marks, [1, 0, 0, 0]);
+    assert!(!trace.view().armed);
+    assert_eq!(trace.observe(8, FRONT).marks_added, 0);
+    assert!(trace.view().armed);
+}
+
+#[test]
+fn the_last_mark_can_finish_at_the_area_deadline_but_not_after_it() {
+    for (last_ms, quality, marks) in [
+        (59_999, AreaQuality::Good, [2, 2, 2, 2]),
+        (60_000, AreaQuality::Good, [2, 2, 2, 2]),
+        (60_001, AreaQuality::Poor, [2, 2, 2, 1]),
+    ] {
+        let mut trace = Trace::low();
+        for direction in [UP, DOWN, LEFT, RIGHT, UP, DOWN, LEFT] {
+            assert_eq!(trace.swing(0.0, direction).marks_added, 1);
+        }
+        assert_eq!(trace.view().marks, [2, 2, 2, 1]);
+        trace.face(FRONT);
+        let right = aim(0.0, RIGHT);
+        let hold_starts = ms(last_ms - 200);
+        let elapsed = (hold_starts - trace.at).as_millis().try_into().unwrap();
+        assert_eq!(trace.observe(elapsed, right), ScanUpdate::default());
+        assert_eq!(trace.observe(198, right), ScanUpdate::default());
+        assert!(!trace.view().area_done);
+
+        let update = trace.observe(2, right);
+        assert_eq!(trace.at, ms(last_ms));
+        assert_eq!(update.marks_added, u8::from(quality == AreaQuality::Good));
+        assert_eq!(update.area_finished, Some(quality));
+        assert!(trace.view().area_done);
+        assert_eq!(trace.view().marks, marks);
+        assert_eq!(trace.scan.results()[0], Some(quality));
+    }
 }
 
 #[test]

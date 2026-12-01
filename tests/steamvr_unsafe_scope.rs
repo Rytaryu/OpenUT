@@ -6,15 +6,22 @@ fn application_unsafe_code_is_confined_to_the_steamvr_and_console_ffi_modules() 
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let steamvr = src.join("steamvr/ffi.rs");
     let console = src.join("run/stop_windows.rs");
-    check_source(&src, &[steamvr, console.clone()]);
+    let desktop = src.join("ui/desktop/console.rs");
+    check_source(&src, &[steamvr, console.clone(), desktop.clone()]);
 
-    // The console registration has one narrow platform call on each register/unregister.
-    let source = fs::read_to_string(console).expect("read console control source");
-    let unsafe_blocks = source
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-        .filter(|word| *word == "unsafe")
-        .count();
-    assert_eq!(unsafe_blocks, 1, "console control must use one FFI block");
+    for path in [console, desktop] {
+        let source = fs::read_to_string(&path).expect("read console boundary source");
+        let unsafe_blocks = source
+            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .filter(|word| *word == "unsafe")
+            .count();
+        assert_eq!(
+            unsafe_blocks,
+            1,
+            "{} must use one FFI block",
+            path.display()
+        );
+    }
 }
 
 fn check_source(path: &Path, allowed: &[PathBuf]) {
