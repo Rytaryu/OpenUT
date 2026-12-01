@@ -21,6 +21,10 @@ pub enum Event {
     /// Reports the dongle's state without changing tracker connections.
     DongleReport {
         connected: bool,
+        /// Map status from this report, when present and readable.
+        scan: Option<i64>,
+        /// Space calibration status from this report, when present and readable.
+        cali: Option<i64>,
     },
     TrackerAdded {
         tracker: TrackerKey,
