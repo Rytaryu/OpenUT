@@ -555,6 +555,11 @@ impl CalibrationFlow {
         if !final_fit && waiting_to_retry {
             return None;
         }
+        if final_fit && !expired {
+            // The collection deadline already flushes on update. The fit
+            // deadline can arrive earlier, with the same mature poses waiting.
+            attempt.collector.flush_mature_fit_samples(&self.config.fit);
+        }
         attempt.last_fit_at = Some(now);
         let (result, diagnostics) = fit(&attempt.collector, &self.config.fit);
         attempt.last_fit = Some(diagnostics);
@@ -1021,6 +1026,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn last_fit_at_either_deadline_uses_all_mature_samples_once() {
+        let frame_at = |frame: u64| Duration::from_nanos(frame * 1_000_000_000 / 30);
+        let run = |timeout, fit_grace| {
+            let mut config = CalibrationFlowConfig::default();
+            config.fit.timeout = timeout;
+            config.fit_grace = fit_grace;
+            config.fit_retry_interval = Duration::from_millis(550);
+            let mut flow = CalibrationFlow::new(config, AxisMap::IDENTITY, None);
+            flow.set_fingerprint(Some(fingerprint(1)));
+            assert!(flow.start(Duration::ZERO));
+            let mut calls = Vec::new();
+            for frame in 0..=600 {
+                let now = frame_at(frame);
+                let phase = now.as_secs_f64() * std::f64::consts::TAU / 3.0;
+                let sample = TimedSample {
+                    at: now,
+                    pose: Pose {
+                        position: Vec3::new(0.25 * phase.sin(), 0.15 * (2.0 * phase).sin(), -0.55),
+                        rotation: Quat::IDENTITY,
+                    },
+                };
+                flow.add_tracker(1, sample);
+                assert!(flow.add_controller(2, sample));
+                flow.tick_with_fitter(now, 0, |collector, _| {
+                    assert_eq!(collector.pair().unwrap().offset_ms, 0);
+                    let samples = collector
+                        .observations()
+                        .iter()
+                        .filter(|sample| sample.conditions.figure_eight())
+                        .map(|sample| sample.at)
+                        .collect::<Vec<_>>();
+                    calls.push((now, samples));
+                    (
+                        Err(FitError::AxisMismatch),
+                        FigureEightDiagnostics::default(),
+                    )
+                });
+                if flow.view().status == CalibrationStatus::Failed(CalibrationFailure::AxisMismatch)
+                {
+                    assert_eq!(calls.last().unwrap().0, now);
+                    assert_eq!(
+                        calls.last().unwrap().1.last(),
+                        Some(&frame_at(frame - 2)),
+                        "the last sample with enough poses for the full 100 ms window"
+                    );
+                    flow.tick_with_fitter(now, 0, |_, _| panic!("the final fit already ran"));
+                    return calls;
+                }
+            }
+            panic!("the fit never reached its deadline");
+        };
+        let fit_timeout = run(Duration::from_secs(20), Duration::from_secs(3));
+        let fit_started_at = fit_timeout.first().unwrap().0;
+        let final_fit_at = fit_timeout.last().unwrap().0;
+        assert_eq!(final_fit_at - fit_started_at, Duration::from_secs(3));
+        let previous_fit_at = fit_timeout[fit_timeout.len() - 2].0;
+        assert!(final_fit_at - previous_fit_at < Duration::from_millis(550));
+        assert!(fit_timeout.windows(2).all(|calls| calls[0].0 < calls[1].0));
+        let collection_timeout = run(final_fit_at, Duration::from_secs(6));
+        assert_eq!(collection_timeout, fit_timeout);
     }
 
     #[test]

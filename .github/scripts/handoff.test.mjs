@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import {
   authorRole,
   ciState,
   closingIssues,
   createClient,
+  deleteHeadWithLease,
   isApprovalOf,
   isHeld,
   isImplementationPr,
@@ -43,6 +49,16 @@ test('merge method and author role follow the changed paths', () => {
   assert.equal(authorRole(['README.md', 'AGENTS.md', 'docs/research/findings.md']), 'role:pm');
   assert.equal(authorRole(['.github/workflows/ci.yml', '.github/scripts/handoff.mjs']), 'role:pm');
   assert.equal(authorRole(['README.md', 'src/lib.rs']), 'role:impl');
+  // The README and the user guide belong to the documentation role (D-84, D-100),
+  // but only when the PR touches nothing else.
+  assert.equal(authorRole(['README.md']), 'role:docs');
+  assert.equal(authorRole(['docs/guide/watch.md', 'docs/guide/img/tray.png']), 'role:docs');
+  assert.equal(authorRole(['README.md', 'docs/guide/faq.md']), 'role:docs');
+  assert.equal(authorRole(['README.md', 'docs/project/STATUS.md']), 'role:pm');
+  assert.equal(authorRole(['docs/guide/watch.md', 'docs/design/a.md']), 'role:pm');
+  assert.equal(authorRole(['docs/guide/watch.md', 'src/lib.rs']), 'role:impl');
+  assert.equal(authorRole(['docs/guidebook.md']), 'role:pm');
+  assert.equal(authorRole([{ filename: 'README.md', previous_filename: 'docs/README.md' }].flatMap((f) => [f.filename, f.previous_filename])), 'role:pm');
   assert.equal(authorRole(['docs/design/a.md', 'docs/project/STATUS.md']), 'role:pm');
   // A file moved out of src/ into docs/design/ is still an implementation change.
   const moved = touchedPaths([{ filename: 'docs/design/a.md', previous_filename: 'src/lib.rs' }]);
@@ -172,6 +188,10 @@ test('backlog headers', () => {
   assert.equal(parseBacklog('担当: role:impl\n着手の条件: オーナーが了承したら'), null);
   assert.equal(parseBacklog('担当: role:pm\n着手の条件: なし'), null);
   assert.deepEqual(parseBacklog('担当: role:ux\n着手の条件: なし'), { role: 'role:ux', conditions: [] });
+  assert.deepEqual(parseBacklog('担当: role:docs\n着手の条件: #230 がマージ済み'), {
+    role: 'role:docs',
+    conditions: [{ number: 230, kind: 'merged' }],
+  });
   assert.equal(parseBacklog('担当: role:review\n着手の条件: なし'), null);
   assert.equal(parseBacklog('担当: role:test\n着手の条件: なし'), null);
   assert.equal(parseBacklog('着手の条件: なし'), null);
@@ -191,7 +211,8 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
   const asPull = (p) => ({
     ...asIssue(p),
     head: { sha: p.sha, ref: p.head, repo: { full_name: p.fork ? 'stranger/openut' : REPO } },
-    base: { ref: p.base },
+    base: { ref: p.base, repo: { full_name: REPO } },
+    merge_commit_sha: p.mergeSha,
   });
   const ciRuns = (sha) => {
     const p = state.pulls.find((x) => x.sha === sha);
@@ -224,7 +245,21 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
       const owners = state.pulls.filter((p) => p.head === ref);
       return owners.length ? { sha: owners.at(-1).sha } : null;
     }
-    if (path.startsWith('/pulls?state=open')) return state.pulls.filter((p) => p.state === 'open').map(asPull);
+    if ((m = path.match(/^\/branches\/([^/]+)$/))) {
+      const branch = decodeURIComponent(m[1]);
+      if (state.branchDetails && Object.hasOwn(state.branchDetails, branch)) return state.branchDetails[branch];
+      const pr = state.pulls.find((p) => p.head === branch);
+      return pr ? { name: branch, protected: false, commit: { sha: pr.sha } } : null;
+    }
+    if (path.startsWith('/pulls?state=open')) {
+      const parameters = new URL(path, 'https://example.invalid').searchParams;
+      const head = parameters.get('head');
+      const base = parameters.get('base');
+      return state.pulls
+        .filter((p) => p.state === 'open' && (!head || head === `${OWNER}:${p.head}`)
+          && (!base || base === p.base))
+        .map(asPull);
+    }
     if ((m = path.match(/^\/pulls\?state=closed&head=owner:([^&]+)/))) {
       return state.pulls
         .filter((p) => p.state === 'closed' && p.head === decodeURIComponent(m[1]))
@@ -253,9 +288,9 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
         throw new Error('405 Base branch was modified. Review and try the merge again.');
       }
       if (failMerge.includes(p.number) || body.sha !== p.sha) throw new Error('405 not allowed');
-      Object.assign(p, { state: 'closed', merged: true, method: body.merge_method });
+      Object.assign(p, { state: 'closed', merged: true, method: body.merge_method, mergeSha: 'f'.repeat(40) });
       state.mainTip = `tip-after-${p.number}`;
-      return { merged: true };
+      return { merged: true, sha: p.mergeSha };
     }
     if ((m = path.match(/^\/pulls\/(\d+)$/))) {
       const p = find(m[1]);
@@ -571,6 +606,145 @@ test('a stacked PR is retargeted only when its base branch is exactly what was m
   world.state.branchTips = { 'feat/lower': 'aaaa1111' };
   await sweep(world);
   assert.deepEqual([upper.base, upper.merged], ['main', true]);
+});
+
+const CLOSED_HEAD = 'a'.repeat(40);
+const wakePull = () => pull(WAKE_PR, { head: 'wake', labels: [] });
+
+test('only this sweep’s merged heads are cleaned, after retargeting stacked PRs and handing off Issues', async () => {
+  const merged = approved(102, { sha: CLOSED_HEAD, body: 'Closes #103' });
+  const stacked = pull(105, { base: merged.head });
+  const historical = pull(106, { state: 'closed', merged: true, sha: 'b'.repeat(40) });
+  const world = fakeGitHub({
+    pulls: [wakePull(), merged, stacked, historical],
+    issues: [
+      issue(103, 'currently in progress', ['role:impl']),
+      issue(104, '担当: role:impl\n着手の条件: #103 が閉じている'),
+    ],
+  });
+  const cleanup = [];
+  const deleteBranch = async (branch, sha) => {
+    cleanup.push([branch, sha, stacked.base, world.find(103).state, world.find(104).labels]);
+  };
+  await sweep(world, { deleteBranch });
+  await sweep(world, { deleteBranch });
+  assert.deepEqual(cleanup, [[merged.head, CLOSED_HEAD, 'main', 'closed', ['role:impl']]]);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #104']);
+});
+
+test('merged head cleanup keeps reserved, protected, moved and unverifiable branches', async (t) => {
+  const branchInfo = (head, extra) => ({ name: head, protected: false, commit: { sha: CLOSED_HEAD }, ...extra });
+  const cases = [
+    { name: 'main', head: 'main', reason: 'not a work branch' },
+    { name: 'wake branch', head: 'wake', reason: 'wake branch' },
+    { name: 'missing wake PR', wake: false, reason: 'wake branch is unknown' },
+    { name: 'protected', branch: (head) => branchInfo(head, { protected: true }), reason: 'protected branch' },
+    { name: 'legacy protection', branch: (head) => branchInfo(head, { protection: { enabled: true } }), reason: 'protected branch' },
+    { name: 'unknown protection', branch: (head) => branchInfo(head, { protected: undefined }), reason: 'protection is unknown' },
+    { name: 'moved tip', branch: (head) => branchInfo(head, { commit: { sha: 'b'.repeat(40) } }), reason: 'head SHA changed' },
+    { name: 'already absent', branch: () => null, reason: 'head branch already absent' },
+    { name: 'unverified merge response', readPull: (pr) => ({ ...pr, merge_commit_sha: undefined }), reason: 'merge into the main branch is not confirmed' },
+    { name: 'fork head', readPull: (pr) => ({ ...pr, head: { ...pr.head, repo: { full_name: 'fork/openut' } } }), reason: 'merge into the main branch is not confirmed' },
+    { name: 'changed merge base', readPull: (pr) => ({ ...pr, base: { ...pr.base, ref: 'other' } }), reason: 'merge into the main branch is not confirmed' },
+  ];
+  for (const scenario of cases) {
+    await t.test(scenario.name, async () => {
+      const { head = 'feat/work', wake = true, branch, readPull, reason } = scenario;
+      const candidate = approved(107, { head, sha: CLOSED_HEAD });
+      const world = fakeGitHub({ pulls: wake ? [wakePull(), candidate] : [candidate] });
+      if (branch) world.state.branchDetails = { [head]: branch(head) };
+      const get = world.gh.get;
+      if (readPull) {
+        world.gh.get = async (path) => {
+          const r = await get(path);
+          return path === '/pulls/107' && candidate.merged ? { ...r, data: readPull(r.data) } : r;
+        };
+      }
+      const logs = [];
+      const cleanup = [];
+      await sweep(world, { log: (line) => logs.push(line), deleteBranch: async (name) => cleanup.push(name) });
+      assert.equal(candidate.merged, true);
+      assert.deepEqual(cleanup, []);
+      assert.ok(logs.some((line) => line.includes(reason)), logs.join('\n'));
+    });
+  }
+});
+
+test('fresh head and base queries include drafts and fail closed when references are unknown', async (t) => {
+  for (const kind of ['head', 'base', 'unknown']) {
+    await t.test(kind, async () => {
+      const candidate = approved(110, { sha: CLOSED_HEAD });
+      const world = fakeGitHub({ pulls: [wakePull(), candidate] });
+      const get = world.gh.get;
+      const queried = [];
+      world.gh.get = async (path) => {
+        const query = new URL(path, 'https://example.invalid').searchParams;
+        if (query.get('state') === 'open' && query.get('per_page') === '1') {
+          queried.push(query.has('head') ? 'head' : 'base');
+          if (query.has('head') && kind === 'unknown') return { status: 502, data: null, ok: false };
+          if (query.has(kind)) {
+            world.state.pulls.push(pull(111, { draft: true, [kind]: candidate.head }));
+          }
+        }
+        return get(path);
+      };
+      const cleanup = [];
+      await sweep(world, { deleteBranch: async (branch) => cleanup.push(branch) });
+      assert.deepEqual(queried, ['head', 'base']);
+      assert.deepEqual(cleanup, []);
+    });
+  }
+});
+
+test('a failed deletion neither interrupts Issue hand-offs nor retries on a later sweep', async () => {
+  const candidate = approved(112, { sha: CLOSED_HEAD, body: 'Closes #113' });
+  const world = fakeGitHub({
+    pulls: [wakePull(), candidate],
+    issues: [issue(113, 'work', ['role:impl']), issue(114, '担当: role:impl\n着手の条件: #113 が閉じている')],
+  });
+  const logs = [];
+  let cleanup = 0;
+  const deleteBranch = async () => {
+    cleanup++;
+    throw new Error('raw Git output');
+  };
+  await sweep(world, { log: (line) => logs.push(line), deleteBranch });
+  await sweep(world, { deleteBranch });
+  assert.equal(cleanup, 1);
+  assert.equal(world.find(113).state, 'closed');
+  assert.deepEqual(world.find(114).labels, ['role:impl']);
+  assert.ok(logs.some((line) => line.includes('conditional Git deletion failed')));
+  assert.ok(!logs.some((line) => line.includes('raw Git output')));
+});
+
+test('a real Git deletion leases one branch against its full remote SHA', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'openut-handoff-lease-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bare = join(dir, 'remote.git');
+  const writer = join(dir, 'writer');
+  const shallow = join(dir, 'shallow');
+  const ref = 'refs/heads/feat/work';
+  const remote = pathToFileURL(bare).href;
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const commit = (message) => git(writer, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '-m', message);
+  git(dir, 'init', '--bare', '--initial-branch=main', bare);
+  git(dir, 'init', '--initial-branch=main', writer);
+  commit('first');
+  const oldHead = git(writer, 'rev-parse', 'HEAD');
+  git(writer, 'push', remote, 'HEAD:refs/heads/main', `HEAD:${ref}`, 'HEAD:refs/heads/wake');
+  git(dir, 'clone', '--depth=1', '--single-branch', '--branch=main', remote, shallow);
+  commit('moved');
+  const newHead = git(writer, 'rev-parse', 'HEAD');
+  git(writer, 'push', remote, `HEAD:${ref}`);
+
+  await assert.rejects(deleteHeadWithLease(remote, 'feat/work', oldHead, shallow));
+  assert.equal(git(bare, 'rev-parse', ref), newHead);
+  assert.throws(() => git(shallow, 'cat-file', '-e', newHead));
+  await deleteHeadWithLease(remote, 'feat/work', newHead, shallow);
+  assert.throws(() => git(bare, 'rev-parse', '--verify', ref));
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), oldHead);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/wake'), oldHead);
 });
 
 test('in a sweep, a hold on the owner\'s consent is lifted only by the owner in person, on that PR', async () => {

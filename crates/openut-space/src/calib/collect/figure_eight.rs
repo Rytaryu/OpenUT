@@ -131,6 +131,14 @@ impl FigureEightCollector {
         true
     }
 
+    /// Before the last fit, use the locked alignment and the poses already
+    /// available at the last update to admit all mature samples.
+    pub fn flush_mature_fit_samples(&mut self, config: &FigureEightConfig) {
+        if self.locked {
+            self.observe(self.sample_limit, self.pair(), true, config);
+        }
+    }
+
     pub fn fit(
         &self,
         config: &FigureEightConfig,
@@ -363,6 +371,7 @@ mod tests {
             ..config.clone()
         };
         let mut on_time = collecting_at_deadline(&config, 0, DEADLINE_FRAME, DEADLINE_FRAME);
+        let mut last_retry = collecting_at_deadline(&longer, 0, DEADLINE_FRAME, DEADLINE_FRAME);
         let mut streaming = collecting_at_deadline(&longer, 0, DEADLINE_FRAME, DEADLINE_FRAME);
         let before = on_time.fit_samples.len();
 
@@ -378,6 +387,11 @@ mod tests {
         assert_eq!(on_time.fit_samples, streaming.fit_samples);
         assert!(on_time.fit_samples.len() > before);
         assert_eq!(on_time.fit_samples.last().unwrap().at, frame_at(598));
+
+        last_retry.update(frame_at(DEADLINE_FRAME), &longer);
+        assert!(last_retry.fit_samples.len() < on_time.fit_samples.len());
+        last_retry.flush_mature_fit_samples(&longer);
+        assert_eq!(last_retry.fit_samples, on_time.fit_samples);
     }
 
     #[test]

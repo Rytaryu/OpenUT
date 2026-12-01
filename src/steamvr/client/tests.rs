@@ -141,6 +141,7 @@ fn retries_unavailable_runtime_every_ten_seconds() {
     let mut worker = Worker::new(
         MockBackend {
             failures: 2,
+            dashboard_hidden: true,
             ..Default::default()
         },
         origin,
@@ -216,8 +217,6 @@ fn calibration_reads_only_valid_running_hmd_and_controllers_at_30_hz() {
     };
     let mut worker = Worker::new(backend, origin, now);
 
-    poll(&mut worker, now, &control, &outbox);
-    assert_eq!(worker.backend.pose_reads, 0);
     control.set_calibration(true);
     poll(&mut worker, now, &control, &outbox);
     let at = now.duration_since(origin);
@@ -255,8 +254,89 @@ fn calibration_reads_only_valid_running_hmd_and_controllers_at_30_hz() {
     );
     control.set_calibration(false);
     poll(&mut worker, now + EVENT_INTERVAL, &control, &outbox);
-    assert_eq!(worker.backend.pose_reads, 2);
+    assert_eq!(worker.backend.pose_reads, 3);
     assert!(samples.try_recv().is_err());
+}
+
+#[test]
+fn dashboard_motion_and_attempt_delivery_are_independent() {
+    let origin = Instant::now();
+    let (client, outbox, _requests) = detached_client();
+    let controller = controller_at_x(0.0);
+    let backend = MockBackend {
+        dashboard_hidden: true,
+        scripted_poses: Some(Box::new(move |reads| {
+            vec![
+                controller_at_x(reads as f64 * 0.005),
+                TrackedPose {
+                    device: controller.device + 1,
+                    valid: false,
+                    ..controller
+                },
+            ]
+        })),
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, origin, origin);
+    let poll = |worker: &mut Worker<_>, at| poll(worker, origin + at, &client.control, &outbox);
+    let moving = |at| client.controller_moving(controller.device, at);
+
+    // Hidden and idle: leave pose reads, motion, and delivery idle.
+    poll(&mut worker, Duration::ZERO);
+    assert_eq!(worker.backend.pose_reads, 0);
+    assert!(!moving(Duration::ZERO));
+    assert!(client.samples.try_recv().is_err());
+
+    // Visible before a trial: sample at 30 Hz and publish motion only.
+    worker.backend.dashboard_hidden = false;
+    poll(&mut worker, EVENT_INTERVAL);
+    assert_eq!(worker.wait(origin + EVENT_INTERVAL, None), SAMPLE_INTERVAL);
+    poll(
+        &mut worker,
+        EVENT_INTERVAL + SAMPLE_INTERVAL - Duration::from_nanos(1),
+    );
+    assert_eq!(worker.backend.pose_reads, 1);
+    for tick in 1..=4 {
+        poll(&mut worker, EVENT_INTERVAL + SAMPLE_INTERVAL * tick);
+    }
+    assert_eq!(worker.backend.pose_reads, 5);
+    let before_trial = EVENT_INTERVAL + SAMPLE_INTERVAL * 4;
+    assert!(moving(before_trial));
+    assert!(client.samples.try_recv().is_err());
+    assert_eq!(client.end_calibration(), PoseDiagnostics::default());
+
+    // Visible and active: publish motion and deliver samples and diagnostics.
+    client.set_calibration(true);
+    let active = EVENT_INTERVAL + SAMPLE_INTERVAL * 5;
+    poll(&mut worker, active);
+    assert_eq!(worker.backend.pose_reads, 6);
+    assert!(moving(active));
+    let batch = client.samples().next().unwrap();
+    assert_eq!(batch.controllers.len(), 1);
+    assert!(batch.controllers[0].moving);
+
+    // Hiding the dashboard stops reads even during a trial and resets motion.
+    worker.backend.dashboard_hidden = true;
+    let hidden = EVENT_INTERVAL + SAMPLE_INTERVAL * 6;
+    poll(&mut worker, hidden);
+    assert_eq!(worker.backend.pose_reads, 6);
+    assert!(!moving(hidden));
+    assert!(client.samples.try_recv().is_err());
+    let diagnostics = client.end_calibration();
+    assert_eq!(diagnostics.invalid_tracking[&TRACKING_RUNNING_OK], 1);
+
+    // Showing it after the trial builds fresh motion history without delivery.
+    worker.backend.dashboard_hidden = false;
+    let after_trial = EVENT_INTERVAL * 2;
+    poll(&mut worker, after_trial);
+    assert!(!moving(after_trial));
+    for tick in 1..=4 {
+        poll(&mut worker, after_trial + SAMPLE_INTERVAL * tick);
+    }
+    assert_eq!(worker.backend.pose_reads, 11);
+    assert!(moving(after_trial + SAMPLE_INTERVAL * 4));
+    assert!(client.samples.try_recv().is_err());
+    assert_eq!(client.end_calibration(), PoseDiagnostics::default());
 }
 
 #[test]
@@ -759,26 +839,31 @@ fn rejected_controller_snapshots_are_bounded_and_reset_between_trials() {
 fn restarting_calibration_drops_an_in_flight_pose_from_the_old_attempt() {
     let (entered, reads) = mpsc::sync_channel(1);
     let (release, complete) = mpsc::sync_channel(1);
-    let mut client = Client::start(Instant::now(), move || MockBackend {
-        scripted_poses: Some(Box::new(move |read| {
-            let pose = match read {
-                1 => Some(controller_at_x(1.0)),
-                2 => Some(controller_at_x(2.0)),
-                _ => None,
-            };
-            if read <= 3 {
-                entered.send(read).unwrap();
-            }
-            if pose.is_some() {
-                complete.recv_timeout(TEST_TIMEOUT).unwrap();
-            }
-            pose.into_iter().collect()
-        })),
-        ..Default::default()
+    let (start, ready) = mpsc::sync_channel(1);
+    let mut client = Client::start(Instant::now(), move || {
+        ready.recv_timeout(TEST_TIMEOUT).unwrap();
+        MockBackend {
+            scripted_poses: Some(Box::new(move |read| {
+                let pose = match read {
+                    1 => Some(controller_at_x(1.0)),
+                    2 => Some(controller_at_x(2.0)),
+                    _ => None,
+                };
+                if read <= 3 {
+                    entered.send(read).unwrap();
+                }
+                if pose.is_some() {
+                    complete.recv_timeout(TEST_TIMEOUT).unwrap();
+                }
+                pose.into_iter().collect()
+            })),
+            ..Default::default()
+        }
     })
     .unwrap();
 
     client.set_calibration(true);
+    start.send(()).unwrap();
     assert_eq!(reads.recv_timeout(TEST_TIMEOUT), Ok(1));
     // The first pose is still in the backend when both switches occur.
     client.set_calibration(false);
