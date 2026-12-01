@@ -1,0 +1,275 @@
+// Usage: node docs/design/ui/mock/calib-check.js   (prints the tables in calib.md 5 and 6). Needs Playwright.
+// The calibration page on the SteamVR dashboard: contrast ratios (WCAG 2; text 4.5, marks and outlines 3), in the font
+// of the mockups whether its words fit (calib.md 1.2, 1.7), whether the devices row fits and a rocking pictogram stays
+// in its chip (calib.md 1.6), what the page says and frames for views that lack values or carry waiting or faulty
+// trackers (calib.md 1.8, 3.2), which step a failure frames (calib.md 1.9), that a reason or a hint the page does not
+// know still draws the page (calib.md 1.1, 3.1, D-76), that no line asks to turn the wrist or the direction (D-71),
+// and whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the clock starts
+// (calib.md 1.6, 2.3). Ends with "all OK", "all fit" and "all pass".
+const { chromium } = require("playwright");
+const path = require("path");
+
+const hex = (h) => { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+const L = (rgb) => 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+const ratio = (a, b) => { const x = L(hex(a)), y = L(hex(b)); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+// m1.md 7.1 (the same values as contrast.js).
+const t = { bg: "#141821", panel: "#1C212B", panel2: "#262C38", line: "#2F3644", ink: "#ECEFF4", ink2: "#A2ABBA",
+  muted: "#8B94A4", idle: "#6B7588", onInk: "#10131A", ok: "#45C486", wait: "#4BA3FF", fault: "#FF7266" };
+
+const rows = [];
+const add = (what, kind, fg, bg, need) => { const r = ratio(fg, bg); rows.push([what, kind, fg, bg, r.toFixed(1), need, r >= need ? "OK" : "NG"]); };
+add("見出し / 背景", "文字", t.ink, t.bg, 4.5);
+add("すること / 背景", "文字", t.ink2, t.bg, 4.5);
+add("進み具合の % / 枠", "文字", t.ink, t.panel, 4.5);
+add("残りの秒数 / 枠", "文字", t.ink2, t.panel, 4.5);
+add("状態の印（待機中）/ 背景", "図形", t.wait, t.bg, 3);
+add("状態の印（正常）/ 背景", "図形", t.ok, t.bg, 3);
+add("状態の印（異常）/ 背景", "図形", t.fault, t.bg, 3);
+add("八の字の線 / 枠", "図形", t.idle, t.panel, 3);
+add("八の字の点と、うしろの線（数に入っている。青）/ 枠", "図形", t.wait, t.panel, 3);
+add("八の字の点（数に入っていない。輪）/ 枠", "図形", t.ink2, t.panel, 3);
+add("八の字の点と、うしろの線（見本）/ 枠", "図形", t.ink2, t.panel, 3);
+add("進み具合の棒（青）/ 棒の地", "図形", t.wait, t.line, 3);
+add("塗ったボタンの文字 / ボタン", "文字", t.onInk, t.ink, 4.5);
+add("枠線のボタンの枠 / 背景", "図形", t.idle, t.bg, 3);
+add("枠線のボタンの文字 / 背景", "文字", t.ink, t.bg, 4.5);
+// The devices row (calib.md 1.6). No words: pictograms and marks only.
+add("機器の列: 絵 / カード", "図形", t.ink, t.panel, 3);
+add("機器の列: 絵の中の線と点 / 絵", "図形", t.panel, t.ink, 3);
+add("機器の列: 状態の印（正常）/ カード", "図形", t.ok, t.panel, 3);
+add("機器の列: 状態の印（待機中）/ カード", "図形", t.wait, t.panel, 3);
+add("機器の列: 状態の印（異常）/ カード", "図形", t.fault, t.panel, 3);
+add("機器の列: つながっていない印と絵の縁 / カード", "図形", t.idle, t.panel, 3);
+add("機器の列: 枠のカードの絵 / 枠のカード", "図形", t.ink, t.panel2, 3);
+add("機器の列: 枠のカードの青い枠 / 枠のカード", "図形", t.wait, t.panel2, 3);
+add("機器の列: 枠のカードの青い枠 / 背景", "図形", t.wait, t.bg, 3);
+add("機器の列: 枠のカードの状態の印（正常）/ 枠のカード", "図形", t.ok, t.panel2, 3);
+add("機器の列: 枠のカードの状態の印（待機中）/ 枠のカード", "図形", t.wait, t.panel2, 3);
+add("機器の列: 枠のないカードの絵（灰色）/ カード", "図形", t.muted, t.panel, 3);
+add("機器の列: 灰色の絵の中の線と点 / 絵", "図形", t.panel, t.muted, 3);
+// The steps before the start (calib.md 1.7).
+add("手順の文字 / 枠", "文字", t.ink, t.panel, 4.5);
+add("手順の絵 / 枠", "図形", t.ink, t.panel, 3);
+add("手順の絵の青（ボタン、レーザー）/ 枠", "図形", t.wait, t.panel, 3);
+add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
+// The framed step on a failed page (calib.md 1.9): the frame of the devices row, on the middle panel.
+add("失敗の枠の段: 文字 / 枠の段", "文字", t.ink, t.panel2, 4.5);
+add("失敗の枠の段: 絵 / 枠の段", "図形", t.ink, t.panel2, 3);
+add("失敗の枠の段: 絵の青（押す印、レーザー）/ 枠の段", "図形", t.wait, t.panel2, 3);
+add("失敗の枠の段: 八の字の線 / 枠の段", "図形", t.idle, t.panel2, 3);
+add("失敗の枠の段: 八の字の見本の点 / 枠の段", "図形", t.ink2, t.panel2, 3);
+add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
+
+(async () => {
+  console.log("| 組み合わせ | 種類 | 前 | 後ろ | 比 | 基準 | 結果 |");
+  console.log("|---|---|---|---|---|---|---|");
+  for (const r of rows) console.log("| " + r.join(" | ") + " |");
+  const badC = rows.filter((r) => r[6] === "NG").map((r) => r[0]);
+  console.error(badC.length ? "NG: " + badC.join(", ") : "all OK");
+
+  const browser = await chromium.launch();
+  const page = await browser.newPage();
+  await page.goto("file://" + path.resolve(__dirname, "dashboard.html") + "?s=needed");
+  await page.evaluate(() => document.fonts.ready);
+  const out = await page.evaluate(() => {
+    const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
+    const { wrap, measure } = window.OpenUTWrap, K = window.OpenUTCalib, C = K.words;
+    const m = (w, px, s) => Math.ceil(measure(`${w} ${px}px ${fam}`, s.replace(/\|/g, "")));
+    const fit = [], words = [], rock = [], beats = [];
+    // Words 1088 wide (1280 - 64 - 44 - 20 - 64); the headline and the line must end 24 above the devices row (190).
+    const TW = 1280 - 64 - 64 - 44 - 20;
+    const done = C.completed;
+    const pages = [
+      ["Needed（トラッカーのボタンで始める）", C.needed, C.hold.press], ["Needed（ボタンを読めない）", C.needed, C.hold.laser],
+      ["NeedsRecalibration", C.recal, C.hold.press],
+      ["Calibrated", C.calibrated.headline, C.calibrated.action],
+      ["Completed（準備ができた）", done.ready, done.readyAction],
+      ["Completed（待機中のトラッカーがある）", done.headline, done.waitAction],
+      ["Completed（異常のトラッカーがある）", done.headline, done.faultAction],
+      ["Completed（機器が分からない）", done.headline, done.readyAction],
+      ["Collecting（動かしている）", C.collecting.headline, C.collecting.move],
+      ["Collecting（重ねていない）", C.collecting.headline, C.collecting.Apart],
+      ["Collecting（動きが小さい）", C.collecting.headline, C.collecting.Small],
+      ["Saving", C.collecting.headline, C.saving],
+      ...Object.entries(C.reason).map(([k, a]) => [`Failed ${k}`, C.failed, a]),
+      ["Failed（表にない理由）", C.failed, C.otherReason],
+      ["Failed SaveFailed（前の結果あり）", C.saveFailed, C.saveAction(true)], ["Failed SaveFailed（前の結果なし）", C.saveFailed, C.saveAction(false)],
+    ];
+    for (const [k, h, a] of pages) {
+      const hl = wrap(h, `700 44px ${fam}`, TW), al = wrap(a, `400 30px ${fam}`, TW);
+      words.push({ k, h: hl.length, a: al.length, bottom: 56 + 56 * hl.length + 12 + 42 * al.length });
+    }
+    // The row over the bar (1.2): the widest % and the widest seconds, with at least 24 between them, in 440.
+    fit.push(["% と残りの秒数の行（100% ＋ 24 ＋ 残り20秒）", m(700, 56, C.pct(100)) + 24 + m(400, 30, C.left(20)), 440]);
+    for (const b of [C.start, C.again, C.stop]) fit.push([`ボタン「${b}」（40 ＋ 32 Bold ＋ 40）`, 40 + m(700, 32, b) + 40, 1280 - 128]);
+    // The devices row (1.6): two controller chips and n tracker chips of 96, 12 between, 36 between the groups, in
+    // 1152: five trackers (a dongle's most), and eight (the most that fit).
+    for (const n of [5, 8]) fit.push([`機器の列。トラッカー ${n} 台（96 × ${n + 2} ＋ 12 × ${n} ＋ 36）`, 96 * (n + 2) + 12 * n + 36, 1152]);
+    // A rocking pictogram (1.6) at its widest pose (+-12) must stay inside its 96 x 100 chip and end above the state
+    // mark (top 70). Measured on the drawn shapes (the bounds of each part, turned, plus half its stroke), for every
+    // look. The chip is drawn by dashboard.html's own dash(), outside the page's zoom.
+    const host = document.createElement("div");
+    host.style.cssText = "position:absolute;left:0;top:0";
+    document.body.appendChild(host);
+    const kinds = [["左コントローラー", "L"], ["右コントローラー", "R"], ["トラッカー", "T"]];
+    // Beats 0 and 2 of 100 ms: the +12 and -12 poses.
+    for (const [label, kind] of kinds) for (const state of ["ok", "none"]) for (const k of [0, 2]) {
+      host.innerHTML = window.OpenUTDash.dash({ status: "Calibrated", devices: [{ kind, id: 1, state, move: 1 }] }, { k, ms: 100 });
+      const dashEl = host.querySelector(".dash");
+      dashEl.style.zoom = "1";
+      const svg = dashEl.querySelector(".chip svg"), box = svg.getBoundingClientRect();
+      let l = Infinity, r = -Infinity, tp = Infinity, b = -Infinity;
+      for (const el of svg.querySelectorAll("rect, circle, path")) {
+        const q = el.getBoundingClientRect(), sw = (parseFloat(el.getAttribute("stroke-width")) || 0) * 1.25 / 2;
+        l = Math.min(l, q.left - sw); r = Math.max(r, q.right + sw); tp = Math.min(tp, q.top - sw); b = Math.max(b, q.bottom + sw);
+      }
+      rock.push([label, state === "ok" ? "つながっている" : "つながっていない", k ? `−${K.ROCK}°` : `＋${K.ROCK}°`,
+        Math.round(l - box.left), Math.round(r - box.left), Math.round(tp - box.top), Math.round(b - box.top)]);
+    }
+    // The beat (1.6, 2.3): after the save, the framed waiting tracker is picked up and moved. The clock starts at from
+    // (s) and ticks every ms; the page is drawn at each of the first 4 ticks and once halfway between two ticks (a value
+    // changed), and the angle is read from the drawn chip. The poses must be +12, 0, -12, 0 (100 ms) or +12, -12, +12,
+    // -12 (200 ms), the same for every from, and a redraw between ticks keeps the pose of the tick before it.
+    const moved = { status: "Completed", devices: [{ kind: "L", state: "ok", move: 0 }, { kind: "R", state: "ok", move: 0 },
+      { kind: "T", id: 1, state: "ok", move: 0 }, { kind: "T", id: 2, state: "ok", move: 0 }, { kind: "T", id: 3, state: "wait", move: 1 }] };
+    const drawn = (t, from, ms) => {
+      host.innerHTML = window.OpenUTDash.dash(moved, { k: K.beatAt(t, from, ms), ms });
+      const g = host.querySelector(".chip.pair svg g"), m = /rotate\(([-\d.]+)\)/.exec(g.getAttribute("transform") || "");
+      return m ? Number(m[1]) : 0;
+    };
+    for (const ms of K.BEATS) for (const from of [0, 0.05, 0.1, 0.13]) {
+      const ticks = [0, 1, 2, 3].map((i) => from + (i * ms) / 1000);
+      const at = ticks.map((t) => drawn(t, from, ms)), half = ticks.map((t) => drawn(t + ms / 2000, from, ms));
+      const want = [0, 1, 2, 3].map((i) => K.rockAngle(i, ms));
+      beats.push([ms, from, ticks, at, half, want]);
+    }
+    host.remove();
+    // The steps (1.7): each words in its 384 column, 12 clear on each side.
+    for (const s of Object.values(C.steps)) fit.push([`手順「${s}」（28）`, m(400, 28, s), 384 - 24]);
+    // What the page says for made-up views (calib.md 1.8, 3.2): [case, view, what to check, expected]. Each view is
+    // drawn with dashboard.html's own content() and dash(); a view that throws fails.
+    const { content, dash } = window.OpenUTDash;
+    const flat = (s) => (s || "").replace(/\|/g, "");
+    const dv = (L, R, ...ts) => [{ kind: "L", state: L, move: 0 }, { kind: "R", state: R, move: 0 },
+      ...ts.map((st, i) => ({ kind: "T", id: i + 1, state: st, move: 0 }))];
+    const cases = [
+      ["Completed: 正常 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "ok", "fault") }, "h", flat(done.headline)],
+      ["Completed: 正常 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "ok", "fault") }, "a", flat(done.faultAction)],
+      ["Completed: 正常 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "ok", "fault") }, "framed", "2つめのトラッカー"],
+      ["Completed: 待機中 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "wait", "fault") }, "a", flat(done.waitAction)],
+      ["Completed: 待機中 1・異常 1", { status: "Completed", devices: dv("ok", "ok", "wait", "fault") }, "framed", "1つめのトラッカー"],
+      ["Completed: 正常 1・待機中 2", { status: "Completed", devices: dv("ok", "ok", "ok", "wait", "wait") }, "framed", "2つめのトラッカー、3つめのトラッカー"],
+      ["Completed: 機器の列が空", { status: "Completed", devices: [] }, "h", flat(done.headline)],
+      ["Completed: 機器の列がない", { status: "Completed" }, "h", flat(done.headline)],
+      ["Completed: トラッカーが全部未接続", { status: "Completed", devices: dv("ok", "ok", "none", "none") }, "h", flat(done.headline)],
+      ["Completed: 全部が正常（未接続 1 を除く）", { status: "Completed", devices: dv("ok", "none", "ok", "ok", "none") }, "h", flat(done.ready)],
+      ["Needed: start も devices もない", { status: "Needed" }, "a", flat(C.hold.laser)],
+      ["Needed: start も devices もない", { status: "Needed" }, "btn", "fill"],
+      ["Needed: start も devices もない", { status: "Needed" }, "chips", "0"],
+      ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.hold.press)],
+      ["Failed(Small): start がない", { status: "Failed", reason: "Small" }, "step", C.steps.laser],
+      ["Failed(Small)", { status: "Failed", reason: "Small", start: "ByButton" }, "on", "3つめ"],
+      ["Failed(NoMotion)", { status: "Failed", reason: "NoMotion", start: "ByButton" }, "on", "3つめ"],
+      ["Failed(Uncorrelated)", { status: "Failed", reason: "Uncorrelated", start: "ByButton" }, "on", "1つめ"],
+      ["Failed(ScaleOutOfRange)", { status: "Failed", reason: "ScaleOutOfRange", start: "ByButton" }, "on", "1つめ"],
+      ["Failed(GripSlipped)", { status: "Failed", reason: "GripSlipped", start: "LaserOnly" }, "on", "1つめ"],
+      ["Failed(AxisMismatch)", { status: "Failed", reason: "AxisMismatch", start: "ByButton" }, "on", "なし"],
+      ["Failed(SpaceChanged)", { status: "Failed", reason: "SpaceChanged", start: "ByButton" }, "on", "なし"],
+      ["Failed(SpaceUnavailable)", { status: "Failed", reason: "SpaceUnavailable", start: "ByButton" }, "steps", "0"],
+      // Reasons the table does not know (D-76): the TimedOut and MoreRotation of the flow as it is now, a made-up value,
+      // a name the object itself has (constructor), and none. Each draws the line of a plain retry, the three steps and
+      // no frame.
+      ...[["TimedOut", "TimedOut"], ["MoreRotation", "MoreRotation"], ["でたらめな値", "Zq9_でたらめ"],
+        ["constructor", "constructor"], ["理由がない", undefined]].flatMap(([k, r]) => [
+        [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.otherReason)],
+        [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "steps", "3"],
+        [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "on", "なし"],
+      ]),
+      ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "chips", "0"],
+      ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "pct", "なし"],
+      ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "bar", "なし"],
+      ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "a", flat(C.collecting.move)],
+      // A hint the page does not know (the SameAxis of the 3rd version, a key of the words such as headline): the
+      // everyday line (calib.md 3.1).
+      ["Collecting: hint が SameAxis", { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "SameAxis" },
+        "a", flat(C.collecting.move)],
+      ["Collecting: hint が headline", { status: "Collecting", progress: 40, left: 13, counting: false, countedMs: 4500, hint: "headline" },
+        "a", flat(C.collecting.move)],
+      ["Collecting: 0%（持ち上げただけ）", { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0 }, "pct", "0%"],
+      ["Collecting: pair が右と2つめのトラッカー", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500,
+        pair: { c: "R", t: 2 }, devices: dv("ok", "ok", "ok", "ok", "ok") }, "framed", "右コントローラー、2つめのトラッカー"],
+      ["Completed: 全部が正常", { status: "Completed", devices: dv("ok", "ok", "ok", "ok") }, "framed", "なし"],
+    ];
+    const chipName = (el, i, all) => {
+      if (el.classList.contains("c")) return i === 0 ? "左コントローラー" : "右コントローラー";
+      return `${all.filter((c) => c.classList.contains("t")).indexOf(el) + 1}つめのトラッカー`;
+    };
+    const judged = cases.map(([k, v, what, want]) => {
+      let got;
+      try {
+        const c = content(v), box = document.createElement("div");
+        box.innerHTML = dash(v);
+        got = what === "h" ? flat(c.h) : what === "a" ? flat(c.a) : what === "btn" ? (c.btn && c.btn[1] ? "fill" : "outline")
+          : what === "chips" ? String(box.querySelectorAll(".chip").length)
+          : what === "framed" ? (() => {
+            const all = [...box.querySelectorAll(".chip")];
+            const on = all.map((el, i) => (el.classList.contains("pair") ? chipName(el, i, all) : null)).filter(Boolean);
+            return on.length ? on.join("、") : "なし";
+          })()
+          : what === "on" ? (() => {
+            const i = [...box.querySelectorAll(".step")].findIndex((el) => el.classList.contains("on"));
+            return i < 0 ? "なし" : `${i + 1}つめ`;
+          })()
+          : what === "pct" ? (box.querySelector(".pct") ? box.querySelector(".pct").textContent : "なし")
+          : what === "bar" ? (box.querySelector(".bar") ? "あり" : "なし")
+          : what === "steps" ? String(box.querySelectorAll(".step").length)
+          : [...box.querySelectorAll(".step p")].map((p) => p.textContent)[1];
+      } catch (e) { got = "例外: " + e.message; }
+      return [k, what, want, got];
+    });
+    // No line, step or reason asks to turn the wrist or to change the direction (D-71).
+    const all = [];
+    const walk = (o) => (typeof o === "string" ? all.push(o.replace(/\|/g, "")) : typeof o === "function" ? all.push(o(true), o(false))
+      : o && typeof o === "object" ? Object.values(o).forEach(walk) : null);
+    walk(C);
+    // "外向きにして" (how to hold a waiting tracker after the save, m1.md R3) is a way to hold it, not a turn.
+    const turn = all.filter((w) => /手首|回して|回す|別の向き|いろいろな向き|向きを変え/.test(w));
+    return { words, fit, rock, judged, beats, turn };
+  });
+  await browser.close();
+  console.log("\n| 確かめたこと | 要る幅 | ある幅 | 結果 |");
+  console.log("|---|---|---|---|");
+  for (const [w, need, have] of out.fit) console.log(`| ${w} | ${need} | ${have} | ${need <= have ? "OK" : "NG"} |`);
+  // Inside the chip (0..96 across, from 0 down) and above the state mark (70).
+  const rockOK = ([, , , l, r, tp, b]) => l >= 0 && r <= 96 && tp >= 0 && b <= 70;
+  console.log("\n| 揺れる絵 | つながり | 角度 | 左 | 右 | 上 | 下（70 まで） | 結果 |");
+  console.log("|---|---|---|---|---|---|---|---|");
+  for (const row of out.rock) console.log(`| ${row.join(" | ")} | ${rockOK(row) ? "OK" : "NG"} |`);
+  console.log("\n| 状態 | 見出しの行数 | することの行数 | 文字の下の端（166 まで） |");
+  console.log("|---|---|---|---|");
+  for (const d of out.words) console.log(`| ${d.k} | ${d.h} | ${d.a} | ${d.bottom} |`);
+  const deg = (a) => (a > 0 ? `＋${a}°` : a < 0 ? `−${-a}°` : "0°");
+  const beatOK = ([, , , at, half, want]) => want.every((w, i) => at[i] === w && half[i] === w);
+  console.log("\n| コマの間隔 | タイマーが動きはじめた時刻 | コマの時刻 | コマで描いた角度 | コマのあいだに描き直した角度 | 結果 |");
+  console.log("|---|---|---|---|---|---|");
+  for (const row of out.beats) {
+    const [ms, from, ticks, at, half] = row;
+    console.log(`| ${ms} ms | ${from.toFixed(2)} 秒 | ${ticks.map((t) => t.toFixed(2)).join("、")} | ${at.map(deg).join("、")} | ` +
+      `${half.map(deg).join("、")} | ${beatOK(row) ? "OK" : "NG"} |`);
+  }
+  const what = { h: "見出し", a: "すること", btn: "ボタン", chips: "機器の列のカードの数", step: "手順の 2 つめ", framed: "枠のカード",
+    on: "枠の段", pct: "%", bar: "棒", steps: "手順の段の数" };
+  console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
+  console.log("|---|---|---|---|---|");
+  for (const [k, w, want, got] of out.judged) console.log(`| ${k} | ${what[w]} | ${want} | ${got} | ${want === got ? "OK" : "NG"} |`);
+  const bad = out.fit.filter(([, need, have]) => need > have).map(([w]) => w)
+    .concat(out.rock.filter((row) => !rockOK(row)).map(([k, s, a]) => `揺れる絵 ${k} ${s} ${a}`))
+    .concat(out.words.filter((d) => d.bottom > 190 - 24).map((d) => d.k));
+  console.error(bad.length ? "NG: " + bad.join(", ") : "all fit");
+  console.log(`\n回すことを求める文言: ${out.turn.length ? out.turn.join("、") : "なし"}`);
+  const failed = out.judged.filter(([, , want, got]) => want !== got).map(([k, w]) => `${k}（${what[w]}）`)
+    .concat(out.turn.map((w) => `回すことを求める文言「${w}」`))
+    .concat(out.beats.filter((row) => !beatOK(row)).map(([ms, from]) => `揺れのコマ ${ms} ms、${from} 秒から`));
+  console.error(failed.length ? "NG: " + failed.join(", ") : "all pass");
+})();

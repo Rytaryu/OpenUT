@@ -1,6 +1,7 @@
 //! Connects the pure calibration flow to live SteamVR, the bridge, and storage.
 
 use std::io::{self, Write};
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -11,7 +12,7 @@ use crate::config::RunConfig;
 use crate::steamvr::{
     self,
     board::{BoardAction, Dashboard},
-    client::{Client, ClientEvent},
+    client::{Client, ClientEvent, PoseDiagnostics},
 };
 use crate::{calib_attempt, calib_attempt_report, calib_file};
 
@@ -19,6 +20,12 @@ use super::pipeline::Pipeline;
 use super::windows::AppLog;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(33);
+
+struct SamplingDiagnostics {
+    window: RangeInclusive<Duration>,
+    epoch_dropped: u64,
+    time_dropped: u64,
+}
 
 pub(super) struct CalibrationRuntime {
     origin: Instant,
@@ -28,7 +35,7 @@ pub(super) struct CalibrationRuntime {
     client: Option<Client>,
     board: Option<Dashboard>,
     connection_epoch: Option<u64>,
-    sampling: bool,
+    sampling: Option<SamplingDiagnostics>,
     next_poll: Duration,
     last_notice: Option<&'static str>,
 }
@@ -89,7 +96,7 @@ impl CalibrationRuntime {
             client,
             board,
             connection_epoch: None,
-            sampling: false,
+            sampling: None,
             next_poll: Duration::ZERO,
             last_notice: None,
         }
@@ -123,7 +130,7 @@ impl CalibrationRuntime {
                 self.connection_epoch = epoch;
             }
             self.flow.set_fingerprint_at(state.fingerprint, now);
-            set_sampling(client, &mut self.sampling, self.flow.is_collecting());
+            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
             for event in client.events() {
                 let ClientEvent::Mouse(event) = event else {
                     continue;
@@ -139,16 +146,21 @@ impl CalibrationRuntime {
                     Some(BoardAction::Cancel) => self.flow.cancel_at(now),
                     None => continue,
                 }
-                set_sampling(client, &mut self.sampling, self.flow.is_collecting());
+                sync_sampling(client, &mut self.sampling, &mut self.flow, now);
             }
-            if self.sampling {
-                for batch in client
-                    .samples()
-                    .filter(|batch| Some(batch.connection_epoch) == epoch)
-                {
+            if let Some(sampling) = &mut self.sampling {
+                for batch in client.samples() {
+                    if Some(batch.connection_epoch) != epoch {
+                        sampling.epoch_dropped += batch.pose_count();
+                        continue;
+                    }
                     for controller in batch.controllers {
-                        self.flow
-                            .add_controller(controller.device, controller.sample);
+                        if !self
+                            .flow
+                            .add_controller(controller.device, controller.sample)
+                        {
+                            sampling.time_dropped += 1;
+                        }
                     }
                 }
             }
@@ -162,7 +174,7 @@ impl CalibrationRuntime {
                 self.flow.set_fingerprint_at(latest.fingerprint, now);
             }
             let candidate = self.flow.tick(now, unix_now_ms() / 1_000);
-            set_sampling(client, &mut self.sampling, self.flow.is_collecting());
+            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
             if let Some(record) = candidate {
                 let stored = self
                     .path
@@ -219,7 +231,11 @@ impl CalibrationRuntime {
     }
 
     pub(super) fn finish(&mut self, log: &mut AppLog) {
-        self.flow.cancel_at(self.origin.elapsed());
+        let now = self.origin.elapsed();
+        self.flow.cancel_at(now);
+        if let Some(client) = &self.client {
+            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+        }
         self.record_attempts(log);
     }
 
@@ -259,10 +275,32 @@ impl Drop for CalibrationRuntime {
     }
 }
 
-fn set_sampling(client: &Client, sampling: &mut bool, enabled: bool) {
-    if *sampling != enabled {
-        client.set_calibration(enabled);
-        *sampling = enabled;
+fn sync_sampling(
+    client: &Client,
+    sampling: &mut Option<SamplingDiagnostics>,
+    flow: &mut CalibrationFlow,
+    now: Duration,
+) {
+    if let Some(window) = flow.collection_window() {
+        if sampling.is_none() {
+            *sampling = Some(SamplingDiagnostics {
+                window,
+                epoch_dropped: 0,
+                time_dropped: 0,
+            });
+            client.set_calibration(true);
+        }
+    } else if let Some(sampling) = sampling.take() {
+        let started_at = *sampling.window.start();
+        let cutoff = now.min(*sampling.window.end());
+        let mut diagnostics: PoseDiagnostics = client.end_calibration_in(started_at..=cutoff);
+        diagnostics.epoch_dropped += sampling.epoch_dropped;
+        diagnostics.time_dropped += sampling.time_dropped;
+        let started_at_ms = u64::try_from(started_at.as_millis()).unwrap_or(u64::MAX);
+        for rejected in &mut diagnostics.rejected_controllers {
+            rejected.at_ms = rejected.at_ms.saturating_sub(started_at_ms);
+        }
+        flow.attach_steamvr_diagnostics(diagnostics);
     }
 }
 

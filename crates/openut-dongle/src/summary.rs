@@ -199,6 +199,9 @@ impl Summary {
             stats.rows.unknown, stats.rows.malformed,
         )?;
         writeln!(out, "取りこぼし（推定）: {lost}")?;
+        if let Some(dropped) = stats.dropped_reports {
+            writeln!(out, "読み取りの破棄: {dropped} 件")?;
+        }
         writeln!(
             out,
             "時刻が戻った行 (time_reversed): {}",

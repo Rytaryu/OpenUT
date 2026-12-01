@@ -85,6 +85,7 @@ fn reads_synthetic_fixture_and_round_trips_records() {
             reports: 1,
             malformed: 0,
             estimated_lost: Some(0),
+            dropped_reports: None,
             reason: EndReason::Duration,
             time_reversed: 0,
         },
@@ -119,6 +120,7 @@ fn preserves_footer_wall_time_and_legacy_loss_estimate_on_round_trip() {
             mono_us: 250,
             wall_ms: Some(123_456),
             estimated_lost: Some(42),
+            dropped_reports: None,
             ..
         }]
     ));

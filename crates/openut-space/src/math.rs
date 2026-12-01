@@ -132,11 +132,12 @@ impl Quat {
         ])
     }
 
-    /// Converts a proper rotation matrix to a unit quaternion. The input may
-    /// have small rounding errors in its determinant and row dot products.
+    /// Projects a nearly proper rotation matrix to the nearest rotation in
+    /// Frobenius norm, then converts it to a unit quaternion.
     pub fn from_matrix(matrix: Mat3) -> Option<Self> {
-        // Allow rotation matrices that were rounded to single precision.
-        const TOLERANCE: f64 = 1e-6;
+        // A quaternion norm error of 1e-4 can cause about 8e-4 error in
+        // the determinant and row dot products near a half turn.
+        const TOLERANCE: f64 = 1e-3;
         let orthonormal = (matrix * matrix.transpose())
             .rows
             .iter()
@@ -148,7 +149,14 @@ impl Quat {
             return None;
         }
 
-        let [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]] = matrix.rows;
+        // Newton's polar iteration converges quadratically from this close
+        // to a rotation. Three steps bring the residual to roundoff.
+        let mut rotation = matrix;
+        for _ in 0..3 {
+            rotation = rotation.polar_step();
+        }
+
+        let [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]] = rotation.rows;
         let trace = xx + yy + zz;
         // Solve for a large component to avoid division by a value near zero
         // even when the rotation is close to a half turn.
@@ -251,6 +259,20 @@ impl Mat3 {
         let [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]] = self.rows;
         xx * (yy * zz - yz * zy) - xy * (yx * zz - yz * zx) + xz * (yx * zy - yy * zx)
     }
+
+    // Averages the matrix with its inverse transpose. The caller has
+    // already checked that the determinant is close to one.
+    fn polar_step(self) -> Self {
+        let [x, y, z] = self.rows.map(|[x, y, z]| Vec3::new(x, y, z));
+        let yz = y.cross(z);
+        let inverse_determinant = x.dot(yz).recip();
+        let rows = [
+            x + yz * inverse_determinant,
+            y + z.cross(x) * inverse_determinant,
+            z + x.cross(y) * inverse_determinant,
+        ];
+        Self::new(rows.map(|v| [v.x * 0.5, v.y * 0.5, v.z * 0.5]))
+    }
 }
 
 impl Mul for Mat3 {
@@ -273,5 +295,47 @@ impl Mul<Vec3> for Mat3 {
     fn mul(self, vector: Vec3) -> Vec3 {
         let [x, y, z] = self.rows.map(|[x, y, z]| Vec3::new(x, y, z).dot(vector));
         Vec3::new(x, y, z)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Mat3, Quat};
+
+    #[test]
+    fn matrix_conversion_corrects_rounded_and_nonunit_quaternion_inputs() {
+        for angle in [std::f64::consts::FRAC_PI_2, std::f64::consts::PI] {
+            let q = Quat::yaw(angle);
+            for scale in [1.0, 1.0 - 1e-4, 1.0 + 1e-4] {
+                let matrix = q.scaled(scale).to_matrix();
+                let rounded = Mat3::new(matrix.rows.map(|row| row.map(|v| f64::from(v as f32))));
+                let rotation = Quat::from_matrix(rounded).unwrap();
+
+                assert!((rotation.dot(rotation) - 1.0).abs() <= 1e-12);
+                assert!((rotation.dot(q).abs() - 1.0).abs() <= 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn matrix_conversion_projects_small_shear_to_nearest_rotation() {
+        let shear = 8e-4_f64;
+        let matrix = Mat3::new([[1.0, shear, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let rotation = Quat::from_matrix(matrix).unwrap();
+        let [row_x, row_y, _] = rotation.to_matrix().rows;
+        let expected = (-shear).atan2(2.0);
+        assert!((row_y[0].atan2(row_x[0]) - expected).abs() <= 1e-12);
+    }
+
+    #[test]
+    fn matrix_conversion_rejects_invalid_or_excessively_distorted_inputs() {
+        for rows in [
+            [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[1e-12, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[f64::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            [[1.0, 1.1e-3, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        ] {
+            assert!(Quat::from_matrix(Mat3::new(rows)).is_none(), "{rows:?}");
+        }
     }
 }

@@ -28,6 +28,18 @@ fn help_lists_watcher_commands_and_version_is_available() {
 }
 
 #[test]
+fn help_preserves_main_commands_with_the_optional_ui_probe() {
+    let help = run(command().arg("--help"));
+    assert!(help.contains("openut run [--config FILE] [--record] [--try K4]"));
+    assert!(help.contains("openut calib-replay FILE"));
+    assert_eq!(
+        help.lines().any(|line| line == "openut ui-probe"),
+        cfg!(feature = "ui-probe"),
+        "{help}"
+    );
+}
+
+#[test]
 fn replay_compares_case_expectations_and_reports_unexpected_detections() {
     let case = fixture(R1_CASE);
     let output = run(command().arg("replay").arg(&case));

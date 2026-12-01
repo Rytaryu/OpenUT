@@ -27,6 +27,11 @@
       return svg(s, s,
         `<circle cx="${c}" cy="${c}" r="${r - sw / 2}" fill="none" stroke="${color}" stroke-width="${sw}"/>` +
         `<path d="M${c} ${c - r} A${r} ${r} 0 0 0 ${c} ${c + r} Z" fill="${color}"/>`, "g");
+    // fair (setup.md 1.3): the ring with the lower half filled, for the middle grade of the scan result ("普通").
+    if (kind === "fair")
+      return svg(s, s,
+        `<circle cx="${c}" cy="${c}" r="${r - sw / 2}" fill="none" stroke="${color}" stroke-width="${sw}"/>` +
+        `<path d="M${c - r} ${c} A${r} ${r} 0 0 0 ${c + r} ${c} Z" fill="${color}"/>`, "g");
     if (kind === "fault") {
       // Triangle with rounded corners approximated by a stroke join; the "!" is cut in the on-state colour.
       const t = s * 0.06, top = s * 0.1, bot = s * 0.9, l = s * 0.06, rr = s * 0.94;
@@ -140,6 +145,14 @@
     return svg(20, 20, `<path d="${arc(10, 10, 6.5, -90, 180)}" fill="none" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>`, "ic");
   }
 
+  // Done (setup.md 1.3), in a box of s: the polyline (0.28, 0.52), (0.44, 0.68), (0.74, 0.36) of the box, line 0.1 s,
+  // round ends and joins. A step or an area that is done.
+  function check(s, color) {
+    const f = (v) => (v * s).toFixed(2);
+    return svg(s, s, `<path d="M${f(0.28)} ${f(0.52)}L${f(0.44)} ${f(0.68)}L${f(0.74)} ${f(0.36)}" fill="none" stroke="${color}" ` +
+      `stroke-width="${f(0.1)}" stroke-linecap="round" stroke-linejoin="round"/>`, "g");
+  }
+
   // The tracker's light (screens.md 1.3), in a box of s: "steady" is a disc of radius 0.3 s; "blink" is a smaller disc
   // (0.2 s) inside a ring of radius 0.42 s cut in four (four arcs of 50 degrees), like a light that goes on and off.
   function led(kind, s, color) {
@@ -163,5 +176,5 @@
       `<rect x="${f(bx + sw + pad)}" y="${f(by + sw + pad)}" width="${f(fw)}" height="${f(bh - 2 * sw - 2 * pad)}" rx="${f(0.03 * s)}" fill="${fill}"/>`, "g");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc, batteryLow };
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc, batteryLow, check };
 })();

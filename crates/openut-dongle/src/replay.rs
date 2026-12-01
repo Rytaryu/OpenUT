@@ -26,8 +26,10 @@ pub struct ReplayStats {
     pub malformed_reports: u64,
     pub unknown_reports: u64,
     pub omitted_reports: u64,
-    /// A loss estimate is available when the recording has a footer.
+    /// Legacy estimate supplied by older recorders.
     pub estimated_lost: Option<u64>,
+    /// Measured capture drops, when supplied by the recorder's footer.
+    pub dropped_reports: Option<u64>,
     /// Backward timestamps found while reading or reported by the recorder.
     pub time_reversed: u64,
 }
@@ -141,10 +143,12 @@ impl<R: BufRead> Replay<R> {
             Record::Footer {
                 wall_ms,
                 estimated_lost,
+                dropped_reports,
                 time_reversed,
                 ..
             } => {
                 self.stats.estimated_lost = estimated_lost;
+                self.stats.dropped_reports = dropped_reports;
                 self.stats.time_reversed = self.stats.time_reversed.max(time_reversed);
                 (wall_ms, None, None, self.table.advance(mono_us))
             }

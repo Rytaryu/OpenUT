@@ -292,7 +292,8 @@ fn publication_before_acceptance_rechecks_handed_reports() {
                 applied,
                 Applied {
                     version: GateVersion(1),
-                    started: None
+                    started: None,
+                    was_stopped: false,
                 }
             );
             paused.release();
@@ -487,10 +488,13 @@ fn blocked_transport_allows_repeated_publications_and_only_one_accepted_send() {
 #[test]
 fn publishing_fresh_state_after_stop_cannot_restart_the_gate() {
     let gate = fixture(vec![]);
-    gate.publish(ORIGINAL, true).unwrap();
+    let stopped = gate.latch_stop().unwrap();
+    assert!(!stopped.was_stopped);
     let applied = gate.publish(ORIGINAL, false).unwrap();
     assert_eq!(applied.version, GateVersion(2));
     assert_eq!(applied.started, None);
+    assert!(applied.was_stopped);
+    assert!(gate.latch_stop().unwrap().was_stopped);
 
     let (outcome, calls) = worker(gate, SendKind::ShareWifi, None, None, true)
         .join()

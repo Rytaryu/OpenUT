@@ -43,6 +43,12 @@ impl DeviceList {
         self.dongle_entry().map(device)
     }
 
+    /// The same uniquely selected path used by the read adapter for a second handle.
+    /// This path is private device information and must not be logged.
+    pub fn dongle_path(&self) -> Result<&std::ffi::CStr, OpenError> {
+        Ok(self.dongle_entry()?.path())
+    }
+
     pub fn open_dongle(&self) -> Result<HidReportSource, OpenError> {
         let info = self.dongle_entry()?;
         let handle = self

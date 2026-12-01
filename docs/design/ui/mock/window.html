@@ -112,7 +112,10 @@
   const key = new URLSearchParams(location.search).get("s") || "a";
   // ?menu=0: the row's menu is not shown, as while unpairing is not in the default build (screens.md 3.5).
   const noMenu = new URLSearchParams(location.search).get("menu") === "0";
-  const sc = window.OpenUTScenes[key];
+  const sc = Object.assign({}, window.OpenUTScenes[key]);
+  // ?map=unconfirmed: the tracker map while setup confirms the save (setup.md 7.2; design k6-setup.md 8, Unconfirmed).
+  const mapQ = new URLSearchParams(location.search).get("map");
+  if (mapQ) sc.map = mapQ;
   const [ww, wh] = sc.size || [1120, 640];
   const col = { ok: "var(--ok)", wait: "var(--wait)", fault: "var(--fault)" };
   const grey = !!sc.greyed;
@@ -225,6 +228,7 @@
     : dk === "off" ? `${I.state("none", 12, "var(--idle)")}<span style="color:var(--ink-2)">${W.dongle.off}</span>`
     : `<span style="color:var(--ink-2)">${W.dongle.unknown}</span>`;
   const spaceWord = (kind, v) => (v === "unknown" ? `<span style="color:var(--ink-2)">${W.unknown}</span>`
+    : v === "unconfirmed" ? word(I.state("wait", 12, c("wait")), W.space[kind][v])
     : word(I.state(v, 12, c(v)), W.space[kind][v]));
   const kv = (k, v) => `<span class="k">${k}</span><span class="v">${v}</span>`;
   const dongleHtml = `<div class="dongle">${I.dongle(dk === "on" ? (grey ? "grey" : "on") : dk, K)}<div class="kv">` +

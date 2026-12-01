@@ -1,0 +1,127 @@
+{
+ "set": "C",
+ "version": 5,
+ "sounds": {
+  "setup-mark": {
+   "tier": "small",
+   "seconds": 0.77
+  },
+  "setup-mark-1": {
+   "tier": "small",
+   "seconds": 0.788
+  },
+  "setup-mark-2": {
+   "tier": "small",
+   "seconds": 0.765
+  },
+  "setup-mark-3": {
+   "tier": "small",
+   "seconds": 0.777
+  },
+  "setup-mark-4": {
+   "tier": "small",
+   "seconds": 0.774
+  },
+  "setup-mark-5": {
+   "tier": "small",
+   "seconds": 0.77
+  },
+  "setup-mark-6": {
+   "tier": "small",
+   "seconds": 0.737
+  },
+  "setup-mark-7": {
+   "tier": "small",
+   "seconds": 0.734
+  },
+  "setup-area-done": {
+   "tier": "large",
+   "seconds": 2.346
+  },
+  "setup-area-start": {
+   "tier": "mid",
+   "seconds": 1.502
+  },
+  "done": {
+   "tier": "large",
+   "seconds": 3.342
+  },
+  "stop": {
+   "tier": "large",
+   "seconds": 1.049
+  },
+  "attention": {
+   "tier": "mid",
+   "seconds": 1.687
+  },
+  "connect": {
+   "tier": "small",
+   "seconds": 1.144
+  },
+  "disconnect": {
+   "tier": "small",
+   "seconds": 0.798
+  }
+ },
+ "sources": [
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_A4_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_B3_f1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_B3_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_B5_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_C3_f2.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_C3_mf3.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_C5_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_E3_f1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_E3_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_E5_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_F2_f1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_F4_f1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_F4_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_G3_f1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_G3_mf1.wav",
+  "Chordophones/Composite Chordophones/Concert Harp/KSHarp_G5_mf1.wav",
+  "Idiophones/Friction Idiophones/Wine Glasses/Sustains/Slow/glass3_A#4_Slow_1_Main.wav",
+  "Idiophones/Struck Idiophones/Balafon/Soft Mallet/EthnicXylo_softM_C4_vl2_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Balafon/Soft Mallet/EthnicXylo_softM_F3_vl2_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Balafon/Soft Mallet/EthnicXylo_softM_F4_vl2_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Cabasa/Cabasa1_Hit_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Cabasa/Cabasa1_Hit_rr2_Mid.wav",
+  "Idiophones/Struck Idiophones/Cabasa/Cabasa1_Rub_v1_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_C7_03.wav",
+  "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_G6_01.wav",
+  "Idiophones/Struck Idiophones/Hand Chimes/sus_C6_r01_main.wav",
+  "Idiophones/Struck Idiophones/Hand Chimes/sus_E5_r01_main.wav",
+  "Idiophones/Struck Idiophones/Hand Chimes/sus_G#5_r01_main.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_B2_med_01.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_B2_soft_01.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_B4_med_01.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_C4_med_01.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_C6_med_01.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_F3_med_01.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_F3_soft_01.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_F5_med_01.wav",
+  "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_G4_med_01.wav",
+  "Idiophones/Struck Idiophones/Shaker, Small/Mid_ShakerHighFaster_Down_rr1.wav",
+  "Idiophones/Struck Idiophones/Shaker, Small/Mid_ShakerHighFaster_Down_rr2.wav",
+  "Idiophones/Struck Idiophones/Sleigh Bells/Sleighbells_Hit_rr1_Mid.wav",
+  "Idiophones/Struck Idiophones/Sleigh Bells/Sleighbells_Hit_rr2_Mid.wav",
+  "Idiophones/Struck Idiophones/Slit Drum/LogDrumLo_MedM_v1_rr1_Sum.wav",
+  "Idiophones/Struck Idiophones/Slit Drum/LogDrumLo_MedM_v2_rr1_Sum.wav",
+  "Idiophones/Struck Idiophones/Tubular Bells 1/chimes_D4_p_rr1.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_A4_v2_rr1_Main.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_B3_v2_rr1_Main.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_C3_v2_rr1_Main.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_C5_v2_rr1_Main.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_E3_v2_rr1_Main.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_E5_v2_rr1_Main.wav",
+  "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_F4_v2_rr1_Main.wav",
+  "Idiophones/Struck Idiophones/Xylophone/Medium Mallets/Xylo_Medium_C6_pp_01_far.wav",
+  "Idiophones/Struck Idiophones/Xylophone/Medium Mallets/Xylo_Medium_C7_pp_01_far.wav",
+  "Idiophones/Struck Idiophones/Xylophone/Medium Mallets/Xylo_Medium_G5_pp_01_far.wav",
+  "Idiophones/Struck Idiophones/Xylophone/Medium Mallets/Xylo_Medium_G6_pp_01_far.wav",
+  "Membranophones/Struck Membranophones/Frame Drum/HDrumL_HitMuted_v3_rr1_Sum.wav",
+  "Membranophones/Struck Membranophones/Frame Drum/HDrumL_HitMuted_v3_rr2_Sum.wav",
+  "Membranophones/Struck Membranophones/Timpani 1/Hit/Timpani1_Hit_v2_rr1_Sum.wav",
+  "Membranophones/Struck Membranophones/Timpani 1/Hit/Timpani1_Hit_v2_rr2_Sum.wav"
+ ]
+}

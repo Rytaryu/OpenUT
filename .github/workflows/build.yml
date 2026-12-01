@@ -1,7 +1,17 @@
 name: Windows build
 # Builds the Windows executables of main so that the owner can download them
 # for checks on real hardware (PRD chapter 4; D-41). Nothing is released or
-# published: the files are kept as a workflow artifact for 30 days.
+# published: the files are kept as workflow artifacts for 30 days.
+#
+# Two artifacts (D-45; docs/design/walkthrough.md 3.1):
+#   openut-windows-x64        the default build. It holds no code that sends a
+#                             command the owner has not checked yet.
+#   openut-windows-x64-trial  the same package with openut.exe built with the
+#                             feature `unverified-commands`. It sends only when
+#                             started with `--try <milestone>`.
+# The build fails if the default package contains the trial build marker.
+# The trial artifact is uploaded only when the marker was found in the trial
+# openut.exe (.github/scripts/trial-package.sh).
 on:
   push:
     branches: [main]
@@ -12,6 +22,8 @@ on:
       - 'src/**'
       - 'crates/**'
       - '.github/workflows/build.yml'
+      - '.github/trial-package/**'
+      - '.github/scripts/trial-package.sh'
   workflow_dispatch:
 
 permissions:
@@ -70,10 +82,28 @@ jobs:
           cmp licenses/OpenVR-SDK.txt dist/licenses/OpenVR-SDK.txt
           cmp licenses/openvr_sys.txt dist/licenses/openvr_sys.txt
           find dist -type f | sort
+      - name: Build the trial executable (feature unverified-commands)
+        # Runs after the default package has been collected: this build
+        # replaces target/release/openut.exe with the trial executable.
+        shell: bash
+        run: cargo build --release --locked -p openut --bin openut --features unverified-commands
+      - name: Check the build marker and assemble the trial package
+        # Fails if the default package contains the marker. Assembles
+        # dist-trial/ only when the marker was found in the trial executable.
+        id: trial
+        shell: bash
+        run: bash .github/scripts/trial-package.sh dist target/release/openut.exe dist-trial
       - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:
           name: openut-windows-x64
           path: dist/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main' && steps.trial.outputs.trial_package == 'true'
+        with:
+          name: openut-windows-x64-trial
+          path: dist-trial/
           if-no-files-found: error
           retention-days: 30

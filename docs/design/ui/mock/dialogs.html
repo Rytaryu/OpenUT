@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, pa, pb, pc, pd, pe.
+  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, nt, pa, pb, pc, pd, pe.
      The main window (window.html) is drawn behind, dimmed; the dialog sits in the middle of its client area. */
   body { padding: 24px; }
   #shot { position: relative; display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
@@ -126,6 +126,8 @@
   const scenes = {
     hub: { bg: "a", html: blockedDlg(W.dlg.hub) },
     dongle: { bg: "a", html: blockedDlg(W.dlg.dongle) },
+    // Setup cannot start: no tracker can be read (setup.md 2.3; design k6-setup.md 3.2).
+    nt: { bg: "d", html: blockedDlg(W.setup.noTracker) },
     pa: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null]) },
     pb: { bg: "p", html: pairDlg([{ d: p[1] }, { d: p[0] }, { d: p[2] }, { d: p[3], isNew: true }, "wait"]) },
     pc: { bg: "c", html: pairDlg([c[1], c[0], c[2], c[3], c[4]].map((d) => ({ d })), true) },

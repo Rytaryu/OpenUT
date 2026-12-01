@@ -279,6 +279,15 @@ fn collecting_only_asks_for_a_slow_figure_eight() {
 }
 
 #[test]
+fn unavailable_controller_pose_has_distinct_instructions() {
+    let (_, detail) = pixels::status_text(view(CalibrationStatus::ControllerPoseUnavailable));
+    assert_eq!(
+        detail,
+        "SteamVR からコントローラーの位置を読み取れませんでした。"
+    );
+}
+
+#[test]
 fn fit_failures_explain_the_distinct_stage_without_asking_for_rotation() {
     let mut details = std::collections::BTreeSet::new();
     for (reason, expected_fragment) in [

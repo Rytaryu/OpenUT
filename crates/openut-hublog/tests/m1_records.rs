@@ -65,6 +65,29 @@ fn server_sample_shapes_classify_and_map_to_events() {
             },
         ),
         (
+            "OETServer::AddTrackerCB",
+            "INFO",
+            "Found old tracker instance, resume it. ID: 2, connection type: 1",
+            Record::TrackerAdded {
+                tracker: 2,
+                connection: 1,
+            },
+            Event::TrackerAdded {
+                tracker,
+                usb: false,
+            },
+        ),
+        (
+            "OETServer::AddTrackerCB",
+            "INFO",
+            "Found old tracker instance, resume it. ID: 2, connection type: 2",
+            Record::TrackerAdded {
+                tracker: 2,
+                connection: 2,
+            },
+            Event::TrackerAdded { tracker, usb: true },
+        ),
+        (
             "OETServer::RemoveTrackerCB",
             "INFO",
             "Remove tracker (2), connection type: 1, power state:11 ",

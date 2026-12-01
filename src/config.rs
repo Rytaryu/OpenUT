@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use openut_core::engine::EngineConfig;
+use openut_runtime::Config as RuntimeConfig;
 use openut_space::{AxisMap, BodyRotation, Handedness};
 use serde::Deserialize;
 use toml::{Table, Value};
@@ -19,6 +20,7 @@ pub struct RunConfig {
     pub axis_map: AxisMap,
     pub body_rotation: BodyRotation,
     pub calibration_fix_scale: bool,
+    pub k4: K4Settings,
 }
 
 impl Default for RunConfig {
@@ -28,6 +30,28 @@ impl Default for RunConfig {
             axis_map: AxisMap::IDENTITY,
             body_rotation: BodyRotation::IDENTITY,
             calibration_fix_scale: false,
+            k4: K4Settings::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct K4Settings {
+    pub runtime: RuntimeConfig,
+    pub send_gap_ms: u64,
+    pub hub_check_ms: u64,
+    pub camera_fps: u8,
+    pub wifi_country: [u8; 2],
+}
+
+impl Default for K4Settings {
+    fn default() -> Self {
+        Self {
+            runtime: RuntimeConfig::default(),
+            send_gap_ms: 10,
+            hub_check_ms: 250,
+            camera_fps: 50,
+            wifi_country: *b"FR",
         }
     }
 }
@@ -39,6 +63,7 @@ pub enum ConfigWarning {
     Port,
     AxisMap,
     BodyRotation,
+    K4Option,
     WatchOption,
     UnknownEngineOption,
     EngineValue,
@@ -55,6 +80,7 @@ impl ConfigWarning {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
             }
             Self::BodyRotation => "space.body_rotation を読み取れません。既定値を使います。",
+            Self::K4Option => "K4 の設定値が不正なため、既定値を使います。",
             Self::WatchOption => "監視の設定値が不正なため、既定値を使います。",
             Self::UnknownEngineOption => "規則・集計・通知の設定名を読み取れません。",
             Self::EngineValue => "規則・集計・通知の設定値を読み取れません。",
@@ -75,6 +101,8 @@ struct ConfigFile {
     bridge: BridgeConfig,
     space: SpaceConfig,
     calibration: CalibrationSettings,
+    k4: K4File,
+    tracker: TrackerFile,
 }
 
 #[derive(Default, Deserialize)]
@@ -92,6 +120,70 @@ struct SpaceConfig {
 #[serde(default)]
 struct CalibrationSettings {
     fix_scale: bool,
+}
+
+#[derive(Default, Deserialize)]
+struct K4File {
+    identify_wait_ms: Option<u64>,
+    host_pick_ms: Option<u64>,
+    host_wifi_wait_ms: Option<u64>,
+    restart_wait_ms: Option<u64>,
+    send_gap_ms: Option<u64>,
+    hub_check_ms: Option<u64>,
+    wifi_country: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct TrackerFile {
+    camera_fps: Option<u8>,
+}
+
+impl K4Settings {
+    fn from_file(k4: K4File, tracker: TrackerFile) -> Result<Self, ConfigWarning> {
+        let defaults = Self::default();
+        let runtime = RuntimeConfig {
+            identify_wait_ms: k4
+                .identify_wait_ms
+                .unwrap_or(defaults.runtime.identify_wait_ms),
+            host_pick_ms: k4.host_pick_ms.unwrap_or(defaults.runtime.host_pick_ms),
+            host_wifi_wait_ms: k4
+                .host_wifi_wait_ms
+                .unwrap_or(defaults.runtime.host_wifi_wait_ms),
+            restart_wait_ms: k4
+                .restart_wait_ms
+                .unwrap_or(defaults.runtime.restart_wait_ms),
+        };
+        let send_gap_ms = k4.send_gap_ms.unwrap_or(defaults.send_gap_ms);
+        let hub_check_ms = k4.hub_check_ms.unwrap_or(defaults.hub_check_ms);
+        let camera_fps = tracker.camera_fps.unwrap_or(defaults.camera_fps);
+        let wifi_country = match k4.wifi_country {
+            Some(country) => <[u8; 2]>::try_from(country.as_bytes())
+                .ok()
+                .filter(|bytes| bytes.iter().all(u8::is_ascii_uppercase))
+                .ok_or(ConfigWarning::K4Option)?,
+            None => defaults.wifi_country,
+        };
+        if [
+            runtime.identify_wait_ms,
+            runtime.host_pick_ms,
+            runtime.host_wifi_wait_ms,
+            runtime.restart_wait_ms,
+            send_gap_ms,
+            hub_check_ms,
+        ]
+        .contains(&0)
+            || !matches!(camera_fps, 50 | 60)
+        {
+            return Err(ConfigWarning::K4Option);
+        }
+        Ok(Self {
+            runtime,
+            send_gap_ms,
+            hub_check_ms,
+            camera_fps,
+            wifi_country,
+        })
+    }
 }
 
 impl RunConfig {
@@ -122,6 +214,7 @@ impl RunConfig {
             axis_map,
             body_rotation,
             calibration_fix_scale: config.calibration.fix_scale,
+            k4: K4Settings::from_file(config.k4, config.tracker)?,
         })
     }
 
@@ -432,6 +525,105 @@ mod tests {
         assert_eq!(config.axis_map, "+z+y-x".parse().unwrap());
         assert_eq!(config.body_rotation, "-x-y+z".parse().unwrap());
         assert!(config.calibration_fix_scale);
+    }
+
+    #[test]
+    fn run_config_reads_the_documented_k4_and_tracker_settings() {
+        assert_eq!(
+            RunConfig::default().k4,
+            K4Settings {
+                runtime: RuntimeConfig {
+                    identify_wait_ms: 2_000,
+                    host_pick_ms: 1_000,
+                    host_wifi_wait_ms: 3_000,
+                    restart_wait_ms: 3_000,
+                },
+                send_gap_ms: 10,
+                hub_check_ms: 250,
+                camera_fps: 50,
+                wifi_country: *b"FR",
+            }
+        );
+        let config = RunConfig::parse(concat!(
+            "[k4]\nidentify_wait_ms = 2400\nhost_pick_ms = 1300\n",
+            "host_wifi_wait_ms = 3800\nrestart_wait_ms = 3900\nsend_gap_ms = 16\n",
+            "hub_check_ms = 160\nwifi_country = 'JP'\n[tracker]\ncamera_fps = 60\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            config.k4,
+            K4Settings {
+                runtime: RuntimeConfig {
+                    identify_wait_ms: 2_400,
+                    host_pick_ms: 1_300,
+                    host_wifi_wait_ms: 3_800,
+                    restart_wait_ms: 3_900,
+                },
+                send_gap_ms: 16,
+                hub_check_ms: 160,
+                camera_fps: 60,
+                wifi_country: *b"JP",
+            }
+        );
+        assert_eq!(
+            RunConfig::parse("[k4]\nhub_check_ms = 1").unwrap().k4,
+            K4Settings {
+                hub_check_ms: 1,
+                ..K4Settings::default()
+            }
+        );
+    }
+
+    #[test]
+    fn run_config_has_no_file_option_for_trial_authorization() {
+        assert_eq!(
+            RunConfig::parse("try = 'K4'\n[k4]\ntry = 'K4'"),
+            Ok(RunConfig::default())
+        );
+    }
+
+    #[test]
+    fn invalid_k4_settings_use_a_fixed_warning_and_defaults() -> io::Result<()> {
+        for setting in [
+            "identify_wait_ms",
+            "host_pick_ms",
+            "host_wifi_wait_ms",
+            "restart_wait_ms",
+            "send_gap_ms",
+            "hub_check_ms",
+        ] {
+            assert_eq!(
+                RunConfig::parse(&format!("[k4]\n{setting} = 0")),
+                Err(ConfigWarning::K4Option),
+            );
+        }
+        for country in ["", "fr", "1A", "é", "synthetic-private-value"] {
+            assert_eq!(
+                RunConfig::parse(&format!("[k4]\nwifi_country = '{country}'")),
+                Err(ConfigWarning::K4Option),
+            );
+        }
+        assert_eq!(
+            RunConfig::parse("[tracker]\ncamera_fps = 55"),
+            Err(ConfigWarning::K4Option)
+        );
+        assert_eq!(
+            RunConfig::parse("[k4]\nhub_check_ms = -1"),
+            Err(ConfigWarning::Syntax)
+        );
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        fs::write(&path, "[k4]\nwifi_country = 'synthetic-private-value'")?;
+        assert_eq!(
+            RunConfig::read(Some(&path)),
+            (RunConfig::default(), Some(ConfigWarning::K4Option))
+        );
+        assert!(
+            !ConfigWarning::K4Option
+                .message()
+                .contains("synthetic-private-value")
+        );
+        Ok(())
     }
 
     #[test]
