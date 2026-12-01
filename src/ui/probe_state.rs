@@ -24,6 +24,10 @@ impl ProbeState {
         action
     }
 
+    pub(super) fn visible(&self) -> bool {
+        self.visible
+    }
+
     pub(super) fn hide(&mut self) {
         self.visible = false;
     }
@@ -37,6 +41,7 @@ mod tests {
     fn first_open_creates_the_window_and_later_opens_reuse_it() {
         let mut state = ProbeState::default();
         assert_eq!(state.openings, 0);
+        assert!(!state.visible());
         assert_eq!(state.open(), OpenWindow::Create);
         assert_eq!(state.openings, 1);
         assert_eq!(state.open(), OpenWindow::Show);
