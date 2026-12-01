@@ -12,29 +12,35 @@ pub enum SetupCue {
 
 #[cfg(any(windows, test))]
 pub(super) fn emit(before: SetupView, after: SetupView, mut play: impl FnMut(SetupCue)) {
-    let completed = before
-        .areas
-        .iter()
-        .zip(after.areas)
-        .any(|(old, new)| *old == AreaOutcome::Todo && new == AreaOutcome::Done);
-    if completed {
-        play(SetupCue::AreaDone);
-    } else if after.area.is_some() && before.area == after.area && !after.area_done {
-        let count = |view: SetupView| view.marks.into_iter().map(u16::from).sum::<u16>();
-        if let next @ 1..=7 = count(after)
-            && next > count(before)
-        {
-            play(SetupCue::Mark(next as u8));
-        }
-    }
     if after.next_area_started {
         play(SetupCue::AreaStarted);
+    }
+    let Some(area) = after.area else { return };
+    let count = |view: SetupView| view.marks.into_iter().map(u16::from).sum::<u16>();
+    let previous = if before.area == Some(area) {
+        count(before)
+    } else {
+        0
+    };
+    for mark in (previous + 1)..=count(after).min(7) {
+        play(SetupCue::Mark(mark as u8));
+    }
+
+    let index = usize::from(area.index);
+    if before.areas.get(index) == Some(&AreaOutcome::Todo)
+        && after.areas.get(index) == Some(&AreaOutcome::Done)
+    {
+        play(SetupCue::AreaDone);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use openut_runtime::setup::scan::ScanHeight;
+    use std::time::Duration;
+
+    use openut_runtime::setup::scan::{
+        ProgressMode, ScanConfig, ScanHeight, ScanSettings, Scanner,
+    };
     use openut_runtime::setup::{Setup, SetupArea, SetupConfig, Stage};
 
     use super::*;
@@ -74,6 +80,73 @@ mod tests {
             .chain([SetupCue::AreaDone])
             .collect::<Vec<_>>();
         assert_eq!(cues, expected);
+    }
+
+    #[test]
+    fn timer_plays_all_marks_in_order_including_when_the_area_finishes() {
+        let config = ScanConfig::try_from(ScanSettings {
+            progress: ProgressMode::Timer,
+            area_timer: Duration::from_secs(1),
+            ..ScanSettings::default()
+        })
+        .unwrap();
+        let mut scanner = Scanner::new(config, None).unwrap();
+        assert!(scanner.start_height(ScanHeight::Low, Duration::ZERO));
+        let idle = Setup::new(SetupConfig::default()).view();
+        let snapshot = |scanner: &Scanner, next_area_started| {
+            let view = scanner.view().unwrap();
+            SetupView {
+                stage: Stage::LowScan,
+                area: Some(SetupArea {
+                    index: view.area,
+                    height: ScanHeight::Low,
+                    wall: view.area,
+                }),
+                areas: scanner.outcomes(),
+                marks: view.marks,
+                area_done: view.area_done,
+                next_area_started,
+                ..idle
+            }
+        };
+
+        let start = snapshot(&scanner, true);
+        scanner.tick(Duration::from_millis(500));
+        let halfway = snapshot(&scanner, false);
+        assert_eq!(halfway.marks, [1; 4]);
+        let mut cues = Vec::new();
+        emit(start, halfway, |cue| cues.push(cue));
+        assert_eq!(cues, (1..=4).map(SetupCue::Mark).collect::<Vec<_>>());
+
+        scanner.tick(Duration::from_secs(1));
+        let finished = snapshot(&scanner, false);
+        assert_eq!(finished.marks, [2; 4]);
+        cues.clear();
+        emit(halfway, finished, |cue| cues.push(cue));
+        assert_eq!(
+            cues,
+            [
+                SetupCue::Mark(5),
+                SetupCue::Mark(6),
+                SetupCue::Mark(7),
+                SetupCue::AreaDone,
+            ],
+        );
+
+        let update = scanner.tick(Duration::from_millis(1_500));
+        let next = snapshot(&scanner, update.next_area_started);
+        cues.clear();
+        emit(finished, next, |cue| cues.push(cue));
+        assert_eq!(
+            cues,
+            [
+                SetupCue::AreaStarted,
+                SetupCue::Mark(1),
+                SetupCue::Mark(2),
+                SetupCue::Mark(3),
+                SetupCue::Mark(4),
+            ],
+        );
     }
 
     #[test]

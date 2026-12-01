@@ -397,6 +397,30 @@ pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
     Blocked { heading, detail }
 }
 
+pub(in crate::ui) fn restart_required(reason: Failure) -> Blocked {
+    let detail = match reason {
+        Failure::HubRunning => "VIVE Hubを終了し、OpenUTを起動し直してください",
+        Failure::DongleRemoved => "ドングルをPCに接続し、OpenUTを起動し直してください",
+        _ => "OpenUTを起動し直してください",
+    };
+    Blocked {
+        heading: "セットアップをやり直すには再起動が必要です",
+        detail,
+    }
+}
+
+pub(in crate::ui) fn present_with_restart(
+    view: &SetupView,
+    failed_tracker: Option<&str>,
+    restart: Option<Failure>,
+) -> Option<Screen> {
+    let mut screen = present(view, failed_tracker)?;
+    if let Some(reason) = restart.filter(|_| view.failure.is_some()) {
+        screen.detail = Some(restart_required(reason).detail);
+    }
+    Some(screen)
+}
+
 pub(in crate::ui) fn quality_label(quality: AreaQuality) -> &'static str {
     match quality {
         AreaQuality::Good => "良好",

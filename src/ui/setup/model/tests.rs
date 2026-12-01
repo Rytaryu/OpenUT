@@ -294,6 +294,19 @@ fn blocked_starts_stay_off_the_setup_screen() {
 }
 
 #[test]
+fn stopped_send_gate_explains_how_to_restart_openut() {
+    let mut view = snapshot(Stage::LowScan, 4);
+    for reason in [Failure::HubRunning, Failure::DongleRemoved] {
+        view.failure = Some(reason);
+        let stopped = present_with_restart(&view, None, Some(reason)).unwrap();
+        let blocked = restart_required(reason);
+        assert_eq!(stopped.detail, Some(blocked.detail));
+        assert!(blocked.detail.contains("OpenUTを起動し直してください"));
+        assert_ne!(present(&view, None).unwrap().detail, stopped.detail);
+    }
+}
+
+#[test]
 fn scan_instructions_follow_arming_and_area_transitions() {
     let mut view = snapshot(Stage::HighIntro, 5);
     view.area = Some(area(3)); // The preceding scanner area can remain during the intro.

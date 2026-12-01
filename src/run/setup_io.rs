@@ -18,11 +18,15 @@ use super::k4::SetupSender;
 
 #[cfg(test)]
 mod calibration_tests;
+#[cfg(any(windows, test))]
+mod readiness;
 #[cfg(windows)]
 mod ui;
 
 #[cfg(windows)]
 use super::setup_cue::{self, SetupCue};
+#[cfg(windows)]
+pub(super) use readiness::{probe_source, waiting_for_tracker};
 #[cfg(windows)]
 pub(super) use ui::SetupUiRuntime;
 #[cfg(windows)]
@@ -231,22 +235,15 @@ impl SetupRuntime {
     }
 
     #[cfg(windows)]
-    pub(super) fn handle_ui(&mut self, at_ms: u64, ui: &SetupUiRuntime) {
-        match ui.next_action() {
-            Some(SetupAction::Cancel) => self.apply(at_ms, SetupInput::Cancel),
-            Some(SetupAction::Start) => {
-                let reply = if let Some(reason) = self.flow.start_block() {
-                    Err(SetupStartError::Blocked(reason))
-                } else if self.pending_host.is_some() {
-                    Err(SetupStartError::AwaitingOutcome)
-                } else {
-                    self.apply(at_ms, SetupInput::Start);
-                    Ok(())
-                };
-                ui.reply_to_start(reply);
-            }
-            None => {}
+    pub(super) fn start_from_ui(&mut self, at_ms: u64) -> Result<(), SetupStartError> {
+        if let Some(reason) = self.flow.start_block() {
+            return Err(SetupStartError::Blocked(reason));
         }
+        if self.pending_host.is_some() {
+            return Err(SetupStartError::AwaitingOutcome);
+        }
+        self.apply(at_ms, SetupInput::Start);
+        Ok(())
     }
 
     #[cfg(windows)]

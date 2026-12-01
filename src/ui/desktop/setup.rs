@@ -7,7 +7,7 @@ use eframe::egui;
 use openut::run::RunOptions;
 use openut::run::setup_io::{SetupAction, SetupSnapshot, SetupStartError, SetupUiSession};
 use openut_core::display::{DeviceRow, DisplayModel};
-use openut_runtime::setup::{Failure, Stage};
+use openut_runtime::setup::Stage;
 
 use super::{fonts, render, shell, windows_motion};
 use crate::ui::setup::{self, HostHeader, SetupUi, audio::SetupAudio, model};
@@ -49,7 +49,7 @@ struct Window {
     open: bool,
     starting: bool,
     previous_stage: Stage,
-    blocked: Option<Failure>,
+    blocked: Option<model::Blocked>,
     focus_blocked: bool,
     setup: SetupUi,
     error: Option<String>,
@@ -96,7 +96,10 @@ impl Window {
             self.starting = false;
             match reply {
                 Ok(()) => self.enter_setup(),
-                Err(SetupStartError::Blocked(reason)) => self.show_blocked(reason),
+                Err(SetupStartError::Blocked(reason)) => self.show_blocked(model::blocked(reason)),
+                Err(SetupStartError::RestartRequired(reason)) => {
+                    self.show_blocked(model::restart_required(reason));
+                }
                 Err(SetupStartError::AwaitingOutcome) => {}
             }
             changed = true;
@@ -131,9 +134,9 @@ impl Window {
         self.blocked = None;
     }
 
-    fn show_blocked(&mut self, reason: Failure) {
+    fn show_blocked(&mut self, message: model::Blocked) {
         self.open = false;
-        self.blocked = Some(reason);
+        self.blocked = Some(message);
         self.focus_blocked = true;
     }
 
@@ -141,16 +144,12 @@ impl Window {
         if self.starting {
             return;
         }
-        if let Some(reason) = self.snapshot.as_ref().and_then(|item| item.blocked) {
-            self.show_blocked(reason);
-        } else {
-            match session.action(SetupAction::Start) {
-                Ok(()) => {
-                    self.starting = true;
-                    self.error = None;
-                }
-                Err(error) => self.error = Some(error),
+        match session.action(SetupAction::Start) {
+            Ok(()) => {
+                self.starting = true;
+                self.error = None;
             }
+            Err(error) => self.error = Some(error),
         }
     }
 
@@ -175,6 +174,7 @@ impl Window {
                 &mut self.setup,
                 windows_motion::animations_enabled(),
                 snapshot.reach_tol_deg,
+                snapshot.restart_required,
             );
             match action {
                 Some(model::Action::Close) => self.open = false,
@@ -192,8 +192,8 @@ impl Window {
 
         let view = view::window(self.display(), TRACKING_WAIT_S);
         let action = render::draw(ui, &view, None, self.error.as_deref(), None, true);
-        if let Some(reason) = self.blocked {
-            if blocked_dialog(ui, reason, std::mem::take(&mut self.focus_blocked)) {
+        if let Some(message) = self.blocked {
+            if blocked_dialog(ui, message, std::mem::take(&mut self.focus_blocked)) {
                 self.blocked = None;
                 ui.ctx().request_repaint();
             }
@@ -204,8 +204,7 @@ impl Window {
     }
 }
 
-fn blocked_dialog(ui: &mut egui::Ui, reason: Failure, focus: bool) -> bool {
-    let message = model::blocked(reason);
+fn blocked_dialog(ui: &mut egui::Ui, message: model::Blocked, focus: bool) -> bool {
     let modal = egui::Modal::new(egui::Id::unique("setup-entry-blocked"))
         .backdrop_color(egui::Color32::from_rgba_unmultiplied(8, 10, 14, 158))
         .frame(

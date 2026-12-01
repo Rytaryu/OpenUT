@@ -79,11 +79,12 @@ pub(in crate::ui) fn draw(
     state: &mut SetupUi,
     animations: bool,
     reach_tol_deg: f64,
+    restart_required: Option<Failure>,
 ) -> Option<Action> {
     let failed_tracker = tracker
         .filter(|_| view.failure == Some(Failure::HostDisconnected))
         .map(short_tracker_name);
-    let screen = model::present(view, failed_tracker.as_deref())?;
+    let screen = model::present_with_restart(view, failed_tracker.as_deref(), restart_required)?;
     // The tracker pose continues to update when Windows animation effects are off.
     if matches!(
         screen.picture,
@@ -656,7 +657,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    action = draw(ui, view, None, &mut state, false, 20.0).or(action);
+                    action = draw(ui, view, None, &mut state, false, 20.0, None).or(action);
                 },
             );
             // This input test does not upload the font atlas to a renderer.

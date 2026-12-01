@@ -10,6 +10,8 @@ use super::model::{Picture, Room, ScanCue};
 mod room;
 mod scan;
 mod scenes;
+#[cfg(test)]
+mod tests;
 mod tracker;
 
 const BG: Color32 = Color32::from_rgb(0x14, 0x18, 0x21);
@@ -26,12 +28,12 @@ const FAULT: Color32 = Color32::from_rgb(0xff, 0x72, 0x66);
 const FAIR: Color32 = Color32::from_rgb(0xf2, 0xa5, 0x41);
 
 const REPAINT: Duration = Duration::from_millis(33);
+const AREA_FINISH_SECONDS: f64 = 0.6;
 
 #[derive(Default)]
 pub(super) struct Art {
     picture: Option<Picture>,
     entered: f64,
-    ending_scan: bool,
     scan: scan::Motion,
 }
 
@@ -45,37 +47,44 @@ impl Art {
         reach_tol_deg: f64,
         animate: bool,
     ) {
-        let now = ui.input(|input| input.time);
-        let was_scanning = matches!(self.picture, Some(Picture::Scan(_)));
-        if self.picture != Some(picture) {
-            self.entered = now;
-            self.ending_scan = was_scanning
-                && matches!(picture, Picture::Raise | Picture::Room)
-                && setup.area.is_some_and(|area| area.index % 4 == 3)
-                && setup.area_done
-                && setup.marks == [2; 4];
-        }
-        self.picture = Some(picture);
         let painter = ui.painter().with_clip_rect(rect);
         let canvas = Canvas::square(&painter, rect);
         if canvas.scale <= 0.0 {
             return;
         }
+        let now = ui.input(|input| input.time);
+        let was_scanning = matches!(self.picture, Some(Picture::Scan(_)));
+        if self.picture != Some(picture) {
+            self.entered = now;
+        }
+        self.picture = Some(picture);
         let mut elapsed = (now - self.entered).max(0.0);
-        if animate && self.ending_scan {
-            if elapsed < 0.6 {
+        // The scanner can finish an area and advance the runtime stage in one update.
+        // The final ring is drawn from that snapshot even if no earlier scan frame was drawn.
+        if setup.area_done
+            && matches!(
+                (picture, setup.area.map(|area| area.index)),
+                (Picture::Raise, Some(3)) | (Picture::Room, Some(7))
+            )
+        {
+            if elapsed < AREA_FINISH_SECONDS {
                 self.scan.paint(
                     &canvas,
                     setup,
                     ScanCue::AreaFinished,
                     reach_tol_deg,
                     now,
-                    true,
+                    animate,
                 );
-                ui.ctx().request_repaint_after(REPAINT);
+                let repaint = if animate {
+                    REPAINT
+                } else {
+                    Duration::from_secs_f64(AREA_FINISH_SECONDS - elapsed)
+                };
+                ui.ctx().request_repaint_after(repaint);
                 return;
             }
-            elapsed -= 0.6;
+            elapsed -= AREA_FINISH_SECONDS;
         }
         let repaint = match picture {
             Picture::None => false,

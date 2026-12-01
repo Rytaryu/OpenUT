@@ -19,6 +19,7 @@ pub enum SetupAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupStartError {
     Blocked(Failure),
+    RestartRequired(Failure),
     AwaitingOutcome,
 }
 
@@ -26,7 +27,7 @@ pub enum SetupStartError {
 pub struct SetupSnapshot {
     pub display: DisplayModel,
     pub view: SetupView,
-    pub blocked: Option<Failure>,
+    pub restart_required: Option<Failure>,
     pub host: Option<DeviceRow>,
     pub reach_tol_deg: f64,
 }

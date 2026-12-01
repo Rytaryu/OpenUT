@@ -43,7 +43,7 @@ impl Motion {
         if self.area != area || self.last_redraw_at.is_none() {
             self.area = area;
             self.mark_times = [None; 4];
-            self.completed_at = None;
+            self.completed_at = closed.then_some(now);
             self.pose = None;
         } else if animate {
             let increased: [bool; 4] =
@@ -66,8 +66,11 @@ impl Motion {
         painter.circle_stroke(center, radius, Stroke::new(4.0 * canvas.scale, LINE));
         let mut repaint = false;
         if closed {
-            if animate && let Some(elapsed) = recent(self.completed_at, now, 0.6) {
-                let glow = opacity(OK, (0.28 - 0.17 * (elapsed / 0.6) as f32).max(0.0));
+            if animate && let Some(elapsed) = recent(self.completed_at, now, AREA_FINISH_SECONDS) {
+                let glow = opacity(
+                    OK,
+                    (0.28 - 0.17 * (elapsed / AREA_FINISH_SECONDS) as f32).max(0.0),
+                );
                 painter.circle_stroke(center, radius, Stroke::new(24.0 * canvas.scale, glow));
                 repaint = true;
             }
