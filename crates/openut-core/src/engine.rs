@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::event::{Event, Timed};
 use crate::notice::battery::BatteryNotices;
-use crate::notice::{Notice, NoticeConfig, NoticeScheduler};
+use crate::notice::{Notice, NoticeConfig, NoticeScheduler, is_sync_rule};
 use crate::rules::{Detection, Rules, RulesConfig};
 use crate::state::{DEFAULT_DUP_MS, Snapshot, State};
 use crate::summary::{Summaries, Summary, SummaryConfig, SummarySource};
@@ -350,6 +350,21 @@ impl Engine {
         self.notices.set_hub_down(on);
     }
 
+    /// Holds map synchronization and initial alignment advice during setup.
+    pub fn set_sync_suppressed(&mut self, at: LogTime, on: bool) {
+        if self.notices.sync_suppressed() == on {
+            return;
+        }
+        if on {
+            self.discard_sync_detections();
+        } else {
+            // Advance through the grace window with the gate still closed.
+            self.advance_to(at);
+        }
+        self.notices
+            .set_sync_suppressed(on, self.now.map_or(at, |now| now.max(at)));
+    }
+
     /// Selects the current destination for notices intended for VR.
     pub fn set_steamvr_running(&mut self, on: bool) {
         self.notices
@@ -481,13 +496,30 @@ impl Engine {
     }
 
     fn record_detections(&mut self, first: usize) {
+        let sync_suppressed = self.notices.sync_suppressed();
         for detection in &self.detections[first..] {
             self.detection_offsets.push(self.offset);
-            self.summaries.detection(detection, self.offset);
+            if !sync_suppressed || !is_sync_rule(detection.rule) {
+                self.summaries.detection(detection, self.offset);
+            }
             self.notices.advance_to(detection.at);
             let snapshot = self.state.snapshot(detection.at);
             self.notices.apply(detection, &snapshot);
         }
+        if sync_suppressed && first < self.detections.len() {
+            self.discard_sync_detections();
+        }
+    }
+
+    fn discard_sync_detections(&mut self) {
+        let mut detected = self.detections.iter();
+        self.detection_offsets.retain(|_| {
+            detected
+                .next()
+                .is_some_and(|detection| !is_sync_rule(detection.rule))
+        });
+        self.detections
+            .retain(|detection| !is_sync_rule(detection.rule));
     }
 
     fn record_driver_record(

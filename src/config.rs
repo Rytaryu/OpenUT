@@ -4,23 +4,29 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use openut_core::engine::EngineConfig;
 use openut_runtime::Config as RuntimeConfig;
-use openut_space::{AxisMap, BodyRotation, Handedness};
+use openut_runtime::setup::{
+    SetupConfig,
+    scan::{ProgressMode, ScanConfig, ScanSettings},
+};
+use openut_space::{AxisMap, BodyRotation, Handedness, SignedAxis};
 use serde::Deserialize;
 use toml::{Table, Value};
 
 pub const DEFAULT_BRIDGE_PORT: u16 = 27_316;
 pub const DEFAULT_HUB_PROCESS: &str = "ViveTrackerServer.exe";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RunConfig {
     pub port: u16,
     pub axis_map: AxisMap,
     pub body_rotation: BodyRotation,
     pub calibration_fix_scale: bool,
     pub k4: K4Settings,
+    pub setup: SetupConfig,
 }
 
 impl Default for RunConfig {
@@ -31,6 +37,7 @@ impl Default for RunConfig {
             body_rotation: BodyRotation::IDENTITY,
             calibration_fix_scale: false,
             k4: K4Settings::default(),
+            setup: SetupConfig::default(),
         }
     }
 }
@@ -64,6 +71,8 @@ pub enum ConfigWarning {
     AxisMap,
     BodyRotation,
     K4Option,
+    SetupOption,
+    SetupScanAngles,
     WatchOption,
     UnknownEngineOption,
     EngineValue,
@@ -81,6 +90,10 @@ impl ConfigWarning {
             }
             Self::BodyRotation => "space.body_rotation を読み取れません。既定値を使います。",
             Self::K4Option => "K4 の設定値が不正なため、既定値を使います。",
+            Self::SetupOption => "セットアップの設定値が不正なため、既定値を使います。",
+            Self::SetupScanAngles => {
+                "セットアップの正面・目標・旋回の角度が判定の条件を満たさないため、その 3 つに既定値を使います。"
+            }
             Self::WatchOption => "監視の設定値が不正なため、既定値を使います。",
             Self::UnknownEngineOption => "規則・集計・通知の設定名を読み取れません。",
             Self::EngineValue => "規則・集計・通知の設定値を読み取れません。",
@@ -103,6 +116,7 @@ struct ConfigFile {
     calibration: CalibrationSettings,
     k4: K4File,
     tracker: TrackerFile,
+    setup: SetupFile,
 }
 
 #[derive(Default, Deserialize)]
@@ -136,6 +150,32 @@ struct K4File {
 #[derive(Default, Deserialize)]
 struct TrackerFile {
     camera_fps: Option<u8>,
+}
+
+#[derive(Default, Deserialize)]
+struct SetupFile {
+    identify_every_s: Option<f64>,
+    settle_s: Option<f64>,
+    start_wait_s: Option<f64>,
+    intro_s: Option<f64>,
+    refine_wait_s: Option<f64>,
+    save_delay_s: Option<f64>,
+    save_wait_s: Option<f64>,
+    sync_grace_s: Option<f64>,
+    max_s: Option<f64>,
+    level_deg: Option<f64>,
+    reach_tol_deg: Option<f64>,
+    front_deg: Option<f64>,
+    turn_min_deg: Option<f64>,
+    turn_tol_deg: Option<f64>,
+    max_turn_deg_s: Option<f64>,
+    hold_s: Option<f64>,
+    overspeed_hold_s: Option<f64>,
+    area_max_s: Option<f64>,
+    area_timer_s: Option<f64>,
+    handedness: Option<String>,
+    camera_axis: Option<String>,
+    progress: Option<String>,
 }
 
 impl K4Settings {
@@ -186,8 +226,100 @@ impl K4Settings {
     }
 }
 
+impl SetupFile {
+    fn into_config(self) -> Result<(SetupConfig, Option<ConfigWarning>), ConfigWarning> {
+        let defaults = SetupConfig::default();
+        let scan_defaults = ScanSettings::default();
+        let scan = ScanSettings {
+            camera_axis: match self.camera_axis.as_deref() {
+                Some(axis) => setup_camera_axis(axis).ok_or(ConfigWarning::SetupOption)?,
+                None => scan_defaults.camera_axis,
+            },
+            handedness: match self.handedness.as_deref() {
+                None | Some("right") => Handedness::Preserving,
+                Some("left") => Handedness::Reversing,
+                _ => return Err(ConfigWarning::SetupOption),
+            },
+            progress: match self.progress.as_deref() {
+                None | Some("pose") => ProgressMode::Pose,
+                Some("timer") => ProgressMode::Timer,
+                Some("button") => ProgressMode::Button,
+                _ => return Err(ConfigWarning::SetupOption),
+            },
+            level_deg: self.level_deg.unwrap_or(scan_defaults.level_deg),
+            reach_tol_deg: self.reach_tol_deg.unwrap_or(scan_defaults.reach_tol_deg),
+            front_deg: self.front_deg.unwrap_or(scan_defaults.front_deg),
+            turn_min_deg: self.turn_min_deg.unwrap_or(scan_defaults.turn_min_deg),
+            turn_tol_deg: self.turn_tol_deg.unwrap_or(scan_defaults.turn_tol_deg),
+            max_turn_deg_s: self.max_turn_deg_s.unwrap_or(scan_defaults.max_turn_deg_s),
+            hold: setup_duration(self.hold_s, scan_defaults.hold)?,
+            overspeed_hold: setup_duration(self.overspeed_hold_s, scan_defaults.overspeed_hold)?,
+            area_max: setup_duration(self.area_max_s, scan_defaults.area_max)?,
+            area_timer: setup_duration(self.area_timer_s, scan_defaults.area_timer)?,
+            ..scan_defaults
+        };
+        let (scan, warning) = match ScanConfig::try_from(scan) {
+            Ok(scan) => (scan, None),
+            Err(_) => {
+                let fallback = ScanSettings {
+                    reach_tol_deg: scan_defaults.reach_tol_deg,
+                    front_deg: scan_defaults.front_deg,
+                    turn_min_deg: scan_defaults.turn_min_deg,
+                    ..scan
+                };
+                (
+                    ScanConfig::try_from(fallback).map_err(|_| ConfigWarning::SetupOption)?,
+                    Some(ConfigWarning::SetupScanAngles),
+                )
+            }
+        };
+        Ok((
+            SetupConfig {
+                scan,
+                identify_every_ms: setup_ms(self.identify_every_s, defaults.identify_every_ms)?,
+                settle_ms: setup_ms(self.settle_s, defaults.settle_ms)?,
+                start_wait_ms: setup_ms(self.start_wait_s, defaults.start_wait_ms)?,
+                intro_ms: setup_ms(self.intro_s, defaults.intro_ms)?,
+                refine_wait_ms: setup_ms(self.refine_wait_s, defaults.refine_wait_ms)?,
+                save_delay_ms: setup_ms(self.save_delay_s, defaults.save_delay_ms)?,
+                save_wait_ms: setup_ms(self.save_wait_s, defaults.save_wait_ms)?,
+                sync_grace_ms: setup_ms(self.sync_grace_s, defaults.sync_grace_ms)?,
+                max_ms: setup_ms(self.max_s, defaults.max_ms)?,
+            },
+            warning,
+        ))
+    }
+}
+
+fn setup_camera_axis(axis: &str) -> Option<SignedAxis> {
+    match axis.as_bytes() {
+        [b'+', b'x' | b'X'] => Some(SignedAxis::PosX),
+        [b'-', b'x' | b'X'] => Some(SignedAxis::NegX),
+        [b'+', b'y' | b'Y'] => Some(SignedAxis::PosY),
+        [b'-', b'y' | b'Y'] => Some(SignedAxis::NegY),
+        [b'+', b'z' | b'Z'] => Some(SignedAxis::PosZ),
+        [b'-', b'z' | b'Z'] => Some(SignedAxis::NegZ),
+        _ => None,
+    }
+}
+
+fn setup_duration(seconds: Option<f64>, fallback: Duration) -> Result<Duration, ConfigWarning> {
+    seconds.map_or(Ok(fallback), |seconds| {
+        Duration::try_from_secs_f64(seconds).map_err(|_| ConfigWarning::SetupOption)
+    })
+}
+
+fn setup_ms(seconds: Option<f64>, fallback: u64) -> Result<u64, ConfigWarning> {
+    let duration = setup_duration(seconds, Duration::from_millis(fallback))?;
+    u64::try_from(duration.as_millis()).map_err(|_| ConfigWarning::SetupOption)
+}
+
 impl RunConfig {
     pub fn parse(text: &str) -> Result<Self, ConfigWarning> {
+        Self::parse_with_warning(text).map(|(config, _)| config)
+    }
+
+    fn parse_with_warning(text: &str) -> Result<(Self, Option<ConfigWarning>), ConfigWarning> {
         let config: ConfigFile = toml::from_str(text).map_err(|_| ConfigWarning::Syntax)?;
         let port = config.bridge.port.unwrap_or(DEFAULT_BRIDGE_PORT);
         if port == 0 {
@@ -209,13 +341,18 @@ impl RunConfig {
             .unwrap_or_else(|| "+x+y+z".to_owned())
             .parse()
             .map_err(|_| ConfigWarning::BodyRotation)?;
-        Ok(Self {
-            port,
-            axis_map,
-            body_rotation,
-            calibration_fix_scale: config.calibration.fix_scale,
-            k4: K4Settings::from_file(config.k4, config.tracker)?,
-        })
+        let (setup, warning) = config.setup.into_config()?;
+        Ok((
+            Self {
+                port,
+                axis_map,
+                body_rotation,
+                calibration_fix_scale: config.calibration.fix_scale,
+                k4: K4Settings::from_file(config.k4, config.tracker)?,
+                setup,
+            },
+            warning,
+        ))
     }
 
     /// A missing config is ordinary. Malformed input yields a fixed diagnostic.
@@ -224,12 +361,14 @@ impl RunConfig {
             return (Self::default(), None);
         };
         let result = match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Ok(text) => Self::parse_with_warning(&text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Ok((Self::default(), None))
+            }
             Err(_) => Err(ConfigWarning::Read),
         };
         match result {
-            Ok(config) => (config, None),
+            Ok(config) => config,
             Err(warning) => (Self::default(), Some(warning)),
         }
     }
@@ -577,9 +716,108 @@ mod tests {
     #[test]
     fn run_config_has_no_file_option_for_trial_authorization() {
         assert_eq!(
-            RunConfig::parse("try = 'K4'\n[k4]\ntry = 'K4'"),
+            RunConfig::parse(concat!(
+                "try = 'K4'\n[k4]\ntry = 'K4'\n",
+                "[setup]\ntry = 'K6'\ntrial_enabled = true\n",
+            )),
             Ok(RunConfig::default())
         );
+    }
+
+    #[test]
+    fn run_config_reads_setup_timings_and_scan_settings() {
+        let config = RunConfig::parse(concat!(
+            "[setup]\nidentify_every_s = 2.8\nsettle_s = 2\nstart_wait_s = 31\n",
+            "intro_s = 4.25\nrefine_wait_s = 6\nsave_delay_s = 3.125\n",
+            "save_wait_s = 32\nsync_grace_s = 183\nmax_s = 901\n",
+            "camera_axis = '-X'\nhandedness = 'left'\nprogress = 'timer'\n",
+            "level_deg = 24\nreach_tol_deg = 21\nfront_deg = 31\nturn_min_deg = 61\n",
+            "turn_tol_deg = 29\nmax_turn_deg_s = 175\nhold_s = 0.125\n",
+            "overspeed_hold_s = 1.5\narea_max_s = 65\narea_timer_s = 23\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            config.setup,
+            SetupConfig {
+                scan: ScanConfig::try_from(ScanSettings {
+                    camera_axis: SignedAxis::NegX,
+                    handedness: Handedness::Reversing,
+                    progress: ProgressMode::Timer,
+                    level_deg: 24.0,
+                    reach_tol_deg: 21.0,
+                    front_deg: 31.0,
+                    turn_min_deg: 61.0,
+                    turn_tol_deg: 29.0,
+                    max_turn_deg_s: 175.0,
+                    hold: Duration::from_millis(125),
+                    overspeed_hold: Duration::from_millis(1_500),
+                    area_max: Duration::from_secs(65),
+                    area_timer: Duration::from_secs(23),
+                    ..ScanSettings::default()
+                })
+                .unwrap(),
+                identify_every_ms: 2_800,
+                settle_ms: 2_000,
+                start_wait_ms: 31_000,
+                intro_ms: 4_250,
+                refine_wait_ms: 6_000,
+                save_delay_ms: 3_125,
+                save_wait_ms: 32_000,
+                sync_grace_ms: 183_000,
+                max_ms: 901_000,
+            }
+        );
+    }
+
+    #[test]
+    fn setup_reverts_only_the_three_incompatible_angles() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for angles in [
+            "reach_tol_deg = 40\nfront_deg = 55",
+            "reach_tol_deg = 63\nfront_deg = 20",
+            "front_deg = 35\nturn_min_deg = 35",
+        ] {
+            fs::write(
+                &path,
+                format!(
+                    "[bridge]\nport = 32167\n[setup]\n{angles}\nprogress = 'button'\nlevel_deg = 26\nintro_s = 5"
+                ),
+            )?;
+            let (config, warning) = RunConfig::read(Some(&path));
+            assert_eq!(warning, Some(ConfigWarning::SetupScanAngles));
+            assert_eq!(config.port, 32_167);
+            assert_eq!(config.setup.intro_ms, 5_000);
+            assert_eq!(
+                config.setup.scan,
+                ScanConfig::try_from(ScanSettings {
+                    level_deg: 26.0,
+                    progress: ProgressMode::Button,
+                    ..ScanSettings::default()
+                })
+                .unwrap()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_setup_settings_return_a_fixed_warning() {
+        for setting in [
+            "identify_every_s = -1",
+            "settle_s = inf",
+            "max_s = 1.0e30",
+            "area_max_s = 0",
+            "camera_axis = 'unknown'",
+            "progress = 'unknown'",
+            "handedness = 'unknown'",
+            "level_deg = 90",
+        ] {
+            assert_eq!(
+                RunConfig::parse(&format!("[setup]\n{setting}")),
+                Err(ConfigWarning::SetupOption)
+            );
+        }
     }
 
     #[test]
