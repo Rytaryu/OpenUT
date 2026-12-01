@@ -1,6 +1,6 @@
 //! Report assembly for trial tracker commands and dongle pairing.
 
-use openut_dongle::decode::{Decoder, DongleEvent};
+use openut_dongle::decode::{Decoder, DongleEvent, SlotStatus};
 
 use crate::{Report, TrackerAddress};
 
@@ -19,11 +19,16 @@ pub struct EmptyPairingSlots([bool; SLOT_COUNT]);
 impl EmptyPairingSlots {
     /// Parses the known RF-status format. An invalid or unrelated reply yields `None`.
     pub fn from_status_reply(bytes: &[u8]) -> Option<Self> {
-        const PAIRED_FLAG: u8 = 1 << 1;
         let DongleEvent::RfStatus { slots } = Decoder::default().decode(bytes) else {
             return None;
         };
-        Some(Self(slots.map(|slot| slot.flags & PAIRED_FLAG == 0)))
+        Some(Self::from_statuses(slots.map(Some)))
+    }
+
+    /// Build from decoded RF status. A missing observation cannot authorize a slot.
+    pub fn from_statuses(slots: [Option<SlotStatus>; SLOT_COUNT]) -> Self {
+        const PAIRED_FLAG: u8 = 1 << 1;
+        Self(slots.map(|slot| slot.is_some_and(|slot| slot.flags & PAIRED_FLAG == 0)))
     }
 }
 

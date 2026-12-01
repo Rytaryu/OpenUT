@@ -152,6 +152,12 @@ impl TrackerEvents {
         camera_rate: CameraRate,
         wifi_country: [u8; 2],
     ) -> Option<Vec<Report>> {
+        if let SendKind::Pairing(intent) = send.kind {
+            return (self.pairing_send_allowed() && self.runtime.pairing().is_current(&intent))
+                .then(|| intent.build())
+                .flatten()
+                .map(|report| vec![report]);
+        }
         if !self.trial || !self.runtime.is_current(&send) {
             return None;
         }
@@ -163,6 +169,7 @@ impl TrackerEvents {
         let target_address = TrackerAddress::from_bytes(*observation.address?.as_bytes());
         let builder = tracker_builder(send.id())?;
         let command = match send.kind {
+            SendKind::Pairing(_) => return None,
             SendKind::AssignNumber => TrackerCommand::AssignNumber(target.slot.number()),
             SendKind::Atw => TrackerCommand::Atw,
             SendKind::CameraRate => TrackerCommand::CameraRate(camera_rate),

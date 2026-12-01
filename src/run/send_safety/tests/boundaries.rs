@@ -158,7 +158,7 @@ fn exercise(boundary: Boundary, expect_started: bool, expect_calls: usize) {
                 .then_some(sink_entry),
             calls: 0,
         };
-        let outcome = check_gate.send_checked(&mut sink, handed);
+        let outcome = check_gate.send_checked(&mut sink, *handed);
         (outcome, sink.calls)
     });
     if matches!(boundary, Boundary::BeforeHid) {
