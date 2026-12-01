@@ -2,7 +2,7 @@
 
 use super::{Engine, EngineConfig, FileKind, LineQuality, Output};
 use crate::event::{Event, PoseStatus, Timed};
-use crate::notice::Notice;
+use crate::notice::{Notice, is_sync_rule};
 use crate::rules::{Detection, RuleId, Step};
 use crate::time::{LogTime, UtcOffset};
 use crate::tracker::{Serial, TrackerKey};
@@ -281,6 +281,64 @@ fn engine_with_waiting_r2() -> Engine {
     );
     assert!(pushes(&output).is_empty());
     engine
+}
+
+#[test]
+fn setup_sync_gate_holds_map_sync_and_alignment_until_release() {
+    let mut config = EngineConfig::default();
+    config.notice.min_gap_s = 0;
+    let mut engine = Engine::new(config);
+    connect(&mut engine, 0, HOST, SERIAL_A);
+    connect(&mut engine, 0, B, SERIAL_B);
+    apply(&mut engine, 1, Event::HostAssigned { tracker: HOST });
+    link(&mut engine, 2, B);
+    engine.set_sync_suppressed(at(3), true);
+
+    engine.advance_to(at(70));
+    let output = engine.drain();
+    assert!(detections(&output).all(|detection| !is_sync_rule(detection.rule)));
+    assert!(notices(&output).all(|notice| !is_sync_rule(notice.rule)));
+    assert!(engine.live_notices().is_empty());
+    assert_eq!(engine.stats().pushes, 0);
+
+    engine.set_sync_suppressed(at(71), false);
+    engine.set_sync_suppressed(at(72), false);
+    let output = engine.drain();
+    assert_eq!(
+        pushes(&output),
+        [
+            (RuleId::R3, Step::Raised, Some(HOST)),
+            (RuleId::R2, Step::Raised, Some(B)),
+        ],
+    );
+    assert!(notices(&output).all(|notice| notice.at == at(71)));
+    engine.advance_to(at(73));
+    assert!(engine.drain().is_empty());
+}
+
+#[test]
+fn setup_sync_gate_discards_undelivered_sync_notices_and_keeps_unrelated_notices() {
+    let mut engine = engine_after_first_push();
+    engine.advance_to(at(53));
+    engine.set_sync_suppressed(at(53), true);
+    let output = engine.drain();
+    assert!(detections(&output).all(|detection| detection.rule != RuleId::R2));
+    assert!(notices(&output).any(|notice| notice.rule == RuleId::R4));
+    assert!(notices(&output).all(|notice| notice.rule != RuleId::R2));
+    assert_eq!(engine.stats().pushes, 1);
+
+    // The cancelled R2 push must not consume the desktop delivery slot.
+    apply(&mut engine, 54, Event::HostWifiObtained { host: None });
+    assert_eq!(
+        pushes(&engine.drain()),
+        [(RuleId::R1, Step::Resolved, Some(HOST))],
+    );
+    map_ready(&mut engine, at(55), B);
+    engine.set_sync_suppressed(at(60), false);
+    engine.advance_to(at(61));
+    let output = engine.drain();
+    assert!(notices(&output).all(|notice| notice.rule != RuleId::R2));
+    assert_eq!(engine.stats().pushes, 2);
 }
 
 #[test]

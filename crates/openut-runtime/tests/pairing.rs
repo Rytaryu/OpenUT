@@ -355,6 +355,83 @@ fn a_connection_invalidates_queued_admission_for_that_slot() {
 }
 
 #[test]
+fn a_close_rejected_after_a_slot_fills_retries_only_the_remaining_empty_slot() {
+    for remaining_slot_fills in [false, true] {
+        let mut pairing = open_with_two_slots(PairingConfig::default());
+        let request = query(action(&mut pairing, 2, PairingAction::Close));
+        assert!(sent(&mut pairing, 3, request).is_empty());
+        let original = one_send(
+            apply(&mut pairing, 4, query_reply(request, TWO_EMPTY)),
+            CommandId::Dc03c,
+            TWO_SLOTS,
+        );
+        let validity = original.validity.expect("close needs slot revisions");
+        let target = Target {
+            slot: slot(0),
+            label: TrackerLabel('?'),
+        };
+        let before = Current::default().with_slot_revisions(pairing.slot_revisions());
+        assert_eq!(validity.check(target, &before), Ok(()));
+
+        assert!(connect(&mut pairing, 5, slot(1), A).is_empty());
+        let current = Current::default().with_slot_revisions(pairing.slot_revisions());
+        let reason = validity
+            .check(target, &current)
+            .expect_err("the original mask includes a newly occupied slot");
+        assert_eq!(reason, DropReason::SlotChanged);
+        assert!(!pairing.is_current(&original));
+        let retry = one_send(
+            apply(
+                &mut pairing,
+                6,
+                PairingInput::SendOutcome {
+                    send: original,
+                    outcome: SendOutcome::Dropped(reason),
+                },
+            ),
+            CommandId::Dc03c,
+            SLOT_4_ONLY,
+        );
+        assert_ne!(retry.seq, original.seq);
+        assert!(pairing.is_current(&retry));
+        let retry_validity =
+            Validity::Slots([None, None, None, None, Some(current.slot_revisions[4])]);
+        assert_eq!(retry.validity, Some(retry_validity));
+        assert_eq!(retry_validity.check(target, &current), Ok(()));
+        assert_eq!(pairing.view().state, PairingState::Closing);
+        assert_eq!(pairing.view().notice, None);
+
+        if remaining_slot_fills {
+            assert!(connect(&mut pairing, 7, slot(4), C).is_empty());
+            let current = Current::default().with_slot_revisions(pairing.slot_revisions());
+            let reason = retry_validity
+                .check(target, &current)
+                .expect_err("the only remaining slot has filled");
+            assert_eq!(reason, DropReason::SlotChanged);
+            assert!(
+                apply(
+                    &mut pairing,
+                    8,
+                    PairingInput::SendOutcome {
+                        send: retry,
+                        outcome: SendOutcome::Dropped(reason),
+                    },
+                )
+                .is_empty()
+            );
+        } else {
+            assert!(sent(&mut pairing, 7, retry).is_empty());
+        }
+        assert_eq!(pairing.view().state, PairingState::Closed);
+        assert_eq!(pairing.view().notice, None);
+        assert_eq!(
+            pairing.view().slots[1].state,
+            PairingSlotState::PairedConnected
+        );
+    }
+}
+
+#[test]
 fn hub_appearance_and_dongle_removal_stop_without_delayed_close() {
     for (input, block) in [
         (PairingInput::HubAppeared, PairingBlock::HubRunning),

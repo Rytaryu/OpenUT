@@ -252,6 +252,82 @@ fn a_stale_unpair_receipt_does_not_remove_a_replacement_tracker() {
 }
 
 #[test]
+fn replacement_reports_follow_the_previous_occupants_unpair_receipt() {
+    let mut tracker = TrackerEvents::trial();
+    tracker.enable_pairing();
+    let mut display = TrackingDisplay::new();
+    display.apply(0, tracker.start(0));
+    tracker.set_pairing_allowed(0, Ok(()));
+    display.apply(1, tracker.report(&pair(1, 2, 1, false)));
+    display.apply(2, tracker.report(&text(2, 2, 1, KNOWN_IDENTITY)));
+    display.apply(3, tracker.report(&text(3, 2, 1, b"NAZZ")));
+    display.apply(35_000, tracker.advance_to(35_000));
+
+    let slot = Slot::new(2).unwrap();
+    let action = tracker.pairing_view().slots[TRACKER_SLOT]
+        .unpair_action()
+        .unwrap();
+    let command = pairing_send(
+        tracker.pairing_input(40_000, PairingInput::Action(action)),
+        CommandId::Dc03e,
+    );
+    let prior = tracker.current().connections[TRACKER_SLOT];
+    for (at_ms, report) in [
+        (40_010, pair(40_010, 2, 1, true)),
+        (40_011, pair(40_011, 2, 2, false)),
+        (
+            40_012,
+            text(40_012, 2, 2, b"NADSsynthetic-replacement-3210"),
+        ),
+    ] {
+        let outputs = tracker.report(&report);
+        assert!(
+            outputs
+                .iter()
+                .all(|output| !belongs_to(output, TrackerKey(2)))
+        );
+        assert!(display.apply(at_ms, outputs).is_empty());
+    }
+    let replacement = tracker.current().connections[TRACKER_SLOT];
+    assert!(replacement.is_some());
+    assert_ne!(replacement, prior);
+
+    let receipt = tracker.outcome(40_013, &command, SendOutcome::Sent);
+    assert_eq!(receipt[0], unpair_evidence(slot));
+    assert!(matches!(
+        &receipt[1..],
+        [
+            Output::Event(Event::TrackerRemoved {
+                tracker: TrackerKey(2),
+                usb: false
+            }),
+            Output::Event(Event::TrackerAdded {
+                tracker: TrackerKey(2),
+                usb: false
+            }),
+            Output::Event(Event::SerialKnown {
+                tracker: TrackerKey(2),
+                ..
+            }),
+        ]
+    ));
+    assert_eq!(tracker.current().connections[TRACKER_SLOT], replacement);
+    let mut notices = display.apply(40_013, receipt);
+    notices.extend(display.apply(45_014, tracker.advance_to(45_014)));
+    assert!(
+        !notices
+            .iter()
+            .any(|notice| notice.contains("接続が切れました"))
+    );
+    assert!(
+        display
+            .lines()
+            .iter()
+            .any(|line| line.contains("3210") && !line.contains("未接続"))
+    );
+}
+
+#[test]
 fn hub_appearance_and_read_only_mode_do_not_emit_pairing_commands() {
     let mut tracker = tracker();
     tracker.pairing_input(1, PairingInput::Action(PairingAction::Open));

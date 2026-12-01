@@ -22,6 +22,14 @@ struct PendingUnpair {
     conn: Option<ConnId>,
     sent: bool,
     early_removal: Option<Output>,
+    replacement_events: Vec<Output>,
+}
+
+impl PendingUnpair {
+    fn release_early_removal(&mut self, output: &mut Vec<Output>) {
+        output.extend(self.early_removal.take());
+        output.append(&mut self.replacement_events);
+    }
 }
 
 impl TrackerEvents {
@@ -68,6 +76,13 @@ impl TrackerEvents {
             Err(PairingBlock::HubRunning) => self.pairing_input(at_ms, PairingInput::HubAppeared),
             Err(PairingBlock::DongleMissing) => {
                 let mut output = self.pairing_input(at_ms, PairingInput::DongleRemoved);
+                if let Some(pending) = self
+                    .pairing
+                    .as_mut()
+                    .and_then(|state| state.unpair.as_mut())
+                {
+                    pending.replacement_events.clear();
+                }
                 self.slots.fill_with(|| None);
                 self.decoder = Default::default();
                 output.extend(self.runtime.apply(at_ms, Input::DongleRemoved));
@@ -96,9 +111,9 @@ impl TrackerEvents {
                 .unpair
                 .as_ref()
                 .is_some_and(|pending| Some(pending.send) == failed_or_dropped)
-            && let Some(pending) = state.unpair.take()
+            && let Some(mut pending) = state.unpair.take()
         {
-            output.extend(pending.early_removal);
+            pending.release_early_removal(&mut output);
         }
         output
     }
@@ -127,6 +142,7 @@ impl TrackerEvents {
                             conn: self.runtime.current().connections[slot.index()],
                             sent: false,
                             early_removal: None,
+                            replacement_events: Vec::new(),
                         });
                     }
                     output.push(Output::Send(send.into()));
@@ -137,9 +153,9 @@ impl TrackerEvents {
                         && conn.is_none_or(|conn| pending.conn == Some(conn))
                     {
                         pending.sent = true;
-                        if let Some(removed) = pending.early_removal.take() {
+                        if pending.early_removal.is_some() {
                             output.push(unpair_evidence(slot));
-                            output.push(removed);
+                            pending.release_early_removal(&mut output);
                         }
                     }
                 }
@@ -187,11 +203,6 @@ impl TrackerEvents {
             let mut output = Vec::new();
             if let Some(state) = &mut self.pairing {
                 state.departed[index] = None;
-                if let Some(pending) = &mut state.unpair
-                    && pending.send.slot == Some(slot)
-                {
-                    output.extend(pending.early_removal.take());
-                }
             }
             // A positive notification establishes a new connection, even if the
             // endpoint has the same label as a previous or inferred connection.
@@ -243,6 +254,30 @@ impl TrackerEvents {
             output.extend(disconnected);
         }
         output
+    }
+
+    pub(super) fn defer_pairing_replacement_events(&mut self, output: &mut Vec<Output>) {
+        let Some(pending) = self
+            .pairing
+            .as_mut()
+            .and_then(|state| state.unpair.as_mut())
+        else {
+            return;
+        };
+        let Some(slot) = pending
+            .send
+            .slot
+            .filter(|_| pending.early_removal.is_some())
+        else {
+            return;
+        };
+        // Core events use the slot as the tracker key. A replacement becomes
+        // current for the send gate immediately, but its display events must
+        // follow the previous occupant's removal.
+        let tracker = TrackerKey(u16::from(slot.number()));
+        pending
+            .replacement_events
+            .extend(output.extract_if(.., |output| belongs_to(output, tracker)));
     }
 
     fn detach_pairing_tracker(&mut self, at_ms: u64, slot: Slot) -> Vec<Output> {
@@ -308,6 +343,29 @@ impl TrackerEvents {
         for (at_ms, slot) in deadlines {
             outputs.extend(self.observe_pairing_identity(at_ms, &Input::IdentityComplete(slot)));
         }
+    }
+}
+
+fn belongs_to(output: &Output, key: TrackerKey) -> bool {
+    let Output::Event(event) = output else {
+        return false;
+    };
+    match event {
+        Event::TrackerAdded { tracker, .. }
+        | Event::TrackerRemoved { tracker, .. }
+        | Event::SerialKnown { tracker, .. }
+        | Event::HostAssigned { tracker }
+        | Event::WifiAssigned { tracker }
+        | Event::ClientLink { tracker, .. }
+        | Event::Status { tracker, .. }
+        | Event::Pose { tracker, .. }
+        | Event::Oet { tracker, .. }
+        | Event::PowerOffNotice { tracker } => *tracker == key,
+        Event::HostWifiQueried { host } | Event::HostWifiTimedOut { host } => *host == key,
+        Event::HostWifiObtained { host }
+        | Event::WifiRequestUnanswered { tracker: host }
+        | Event::PcCommand { tracker: host, .. } => *host == Some(key),
+        _ => false,
     }
 }
 

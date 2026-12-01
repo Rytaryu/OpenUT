@@ -4,14 +4,15 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 #[cfg(feature = "unverified-commands")]
-use openut_command::CameraRate;
-#[cfg(feature = "unverified-commands")]
-use openut_runtime::DropReason;
-#[cfg(feature = "unverified-commands")]
-use openut_runtime::SendKind;
+use openut_command::{CameraRate, Report};
 #[cfg(feature = "unverified-commands")]
 use openut_runtime::pairing::PairingInput;
-use openut_runtime::{Current, Output, SendOutcome};
+#[cfg(feature = "unverified-commands")]
+use openut_runtime::setup::SetupConnection;
+use openut_runtime::setup::SetupSend;
+use openut_runtime::{
+    Current, DropReason, Output, Send, SendKind, SendOutcome, SendReason, Validity,
+};
 
 use crate::dongle_send::queue::{Mode, QueuePoll, SendLog, SendResult};
 use crate::dongle_send::{SendGate, SendQueue, SendSeq, SendWorker};
@@ -20,11 +21,30 @@ use super::display::input::TrackerEvents;
 #[cfg(feature = "unverified-commands")]
 use super::send_safety::StopNotice;
 
+pub(super) trait SetupSender {
+    fn take_sends(&mut self) -> Vec<SetupSend>;
+
+    #[cfg(feature = "unverified-commands")]
+    fn is_current(&self, send: SetupSend) -> bool;
+
+    #[cfg(feature = "unverified-commands")]
+    fn assemble(
+        &self,
+        send: SetupSend,
+        tracker: &TrackerEvents,
+        country: [u8; 2],
+    ) -> Result<Vec<Report>, DropReason>;
+
+    fn outcome(&mut self, at_ms: u64, seq: openut_runtime::SendSeq, outcome: SendOutcome);
+}
+
 pub(super) struct K4Transport {
     gate: Arc<SendGate>,
     queue: SendQueue,
     worker: Option<SendWorker>,
     in_flight: Option<SendSeq>,
+    #[cfg(feature = "unverified-commands")]
+    setup_in_flight: Option<SetupSend>,
     mode: Mode,
     #[cfg(feature = "unverified-commands")]
     camera_rate: CameraRate,
@@ -39,6 +59,8 @@ impl K4Transport {
             queue: SendQueue::new(gap_ms, Mode::Shadow),
             worker: None,
             in_flight: None,
+            #[cfg(feature = "unverified-commands")]
+            setup_in_flight: None,
             mode: Mode::Shadow,
             #[cfg(feature = "unverified-commands")]
             camera_rate: CameraRate::Hz50,
@@ -60,6 +82,7 @@ impl K4Transport {
             queue: SendQueue::new(gap_ms, Mode::Device),
             worker: Some(worker),
             in_flight: None,
+            setup_in_flight: None,
             mode: Mode::Device,
             camera_rate,
             wifi_country,
@@ -87,22 +110,69 @@ impl K4Transport {
         tracker: &mut TrackerEvents,
         outputs: Vec<Output>,
     ) -> Vec<Output> {
+        self.step_inner(at_ms, unix_s, tracker, outputs, None)
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn step_with_setup(
+        &mut self,
+        at_ms: u64,
+        unix_s: u64,
+        tracker: &mut TrackerEvents,
+        outputs: Vec<Output>,
+        setup: &mut impl SetupSender,
+    ) -> Vec<Output> {
+        self.step_inner(at_ms, unix_s, tracker, outputs, Some(setup))
+    }
+
+    fn step_inner(
+        &mut self,
+        at_ms: u64,
+        unix_s: u64,
+        tracker: &mut TrackerEvents,
+        outputs: Vec<Output>,
+        mut setup: Option<&mut dyn SetupSender>,
+    ) -> Vec<Output> {
         let was_active = self.active();
+        #[cfg(feature = "unverified-commands")]
+        if let Some(intent) = self.setup_in_flight
+            && !setup.as_deref().is_some_and(|s| s.is_current(intent))
+        {
+            match self.gate.set_setup_permit(None) {
+                Ok(applied) if !applied.was_stopped => {
+                    if let Some(started) = applied.started {
+                        self.queue.record_started_before_change(
+                            started,
+                            DropReason::Stopped,
+                            at_ms,
+                        );
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => self.stop_inner(at_ms, tracker, &mut setup),
+            }
+            self.setup_in_flight = None;
+        }
         let mut display = Vec::new();
         let mut results = self
             .queue
             .publish(&self.gate, tracker.current(), false, at_ms);
         results.extend(self.enqueue_outputs(at_ms, outputs, &mut display));
-        self.apply_results(at_ms, tracker, results, &mut display);
+        results.extend(self.enqueue_setup(at_ms, &mut setup));
+        self.apply_results(at_ms, tracker, results, &mut display, &mut setup);
         if was_active && self.queue.is_stopped() {
-            self.stop(at_ms, tracker);
+            self.stop_inner(at_ms, tracker, &mut setup);
         }
 
         match self.worker.as_mut().map(SendWorker::try_result) {
             Some(Ok(Some(result))) if self.in_flight == Some(result.seq) => {
                 self.in_flight = None;
+                #[cfg(feature = "unverified-commands")]
+                if self.setup_in_flight.take().is_some() {
+                    let _ = self.gate.set_setup_permit(None);
+                }
                 let done = self.queue.finish(result.seq, result.outcome, at_ms);
-                self.apply_results(at_ms, tracker, done, &mut display);
+                self.apply_results(at_ms, tracker, done, &mut display, &mut setup);
                 #[cfg(feature = "unverified-commands")]
                 if let (SendKind::Pairing(query), Some(slots)) =
                     (result.send.kind, result.pairing_slots)
@@ -118,11 +188,17 @@ impl K4Transport {
                         self.queue
                             .publish(&self.gate, tracker.current(), false, at_ms);
                     results.extend(self.enqueue_outputs(at_ms, outputs, &mut display));
-                    self.apply_results(at_ms, tracker, results, &mut display);
+                    self.apply_results(at_ms, tracker, results, &mut display, &mut setup);
                 }
             }
             Some(Ok(Some(_)) | Err(_)) => {
-                self.worker_failed(at_ms, tracker, &mut display);
+                self.worker_failed(
+                    at_ms,
+                    tracker,
+                    &mut display,
+                    &mut setup,
+                    SendOutcome::Failed,
+                );
                 return display;
             }
             Some(Ok(None)) | None => {}
@@ -137,32 +213,62 @@ impl K4Transport {
 
         let next = self
             .queue
-            .poll(&self.gate, tracker.current(), at_ms, |send| {
+            .poll_prechecked(&self.gate, tracker.current(), at_ms, |send| {
                 #[cfg(feature = "unverified-commands")]
                 if self.worker.is_some() {
-                    return tracker.assemble(send, unix_s, self.camera_rate, self.wifi_country);
+                    if let Some(intent) = setup_intent(send) {
+                        let context = setup.as_deref().ok_or(DropReason::Stopped)?;
+                        let reports = context.assemble(intent, tracker, self.wifi_country)?;
+                        if reports.len() != 1 {
+                            return Err(DropReason::Stopped);
+                        }
+                        return Ok(Some(reports));
+                    }
+                    return Ok(tracker.assemble(send, unix_s, self.camera_rate, self.wifi_country));
                 }
                 let _ = (send, unix_s);
-                None
+                Ok(None)
             });
         match next {
             QueuePoll::Waiting => {}
             QueuePoll::Finished(results) => {
-                self.apply_results(at_ms, tracker, results, &mut display)
+                self.apply_results(at_ms, tracker, results, &mut display, &mut setup)
             }
             QueuePoll::Handoff(handed) => {
+                #[cfg(feature = "unverified-commands")]
+                if let Some(intent) = setup_intent(handed.send) {
+                    match self.gate.set_setup_permit(Some(handed.seq)) {
+                        Ok(applied) if !applied.was_stopped => {}
+                        _ => {
+                            let done = self.queue.finish(
+                                handed.seq,
+                                SendOutcome::Dropped(DropReason::Stopped),
+                                at_ms,
+                            );
+                            self.apply_results(at_ms, tracker, done, &mut display, &mut setup);
+                            self.stop_inner(at_ms, tracker, &mut setup);
+                            return display;
+                        }
+                    }
+                    self.setup_in_flight = Some(intent);
+                }
+                let rejection = if matches!(handed.send.kind, SendKind::Setup(_)) {
+                    SendOutcome::Dropped(DropReason::Stopped)
+                } else {
+                    SendOutcome::Failed
+                };
                 self.in_flight = Some(handed.seq);
                 if !self
                     .worker
                     .as_mut()
                     .is_some_and(|worker| worker.try_submit(*handed).is_ok())
                 {
-                    self.worker_failed(at_ms, tracker, &mut display);
+                    self.worker_failed(at_ms, tracker, &mut display, &mut setup, rejection);
                 }
             }
         }
         if self.queue.is_stopped() && self.worker.is_some() {
-            self.stop(at_ms, tracker);
+            self.stop_inner(at_ms, tracker, &mut setup);
         }
         display
     }
@@ -170,9 +276,29 @@ impl K4Transport {
     /// Establish the stopped gate and downgrade immediately. Keep an outstanding receipt
     /// available for later nonblocking `step` calls. Dropping the transport never waits.
     pub(super) fn stop(&mut self, at_ms: u64, tracker: &mut TrackerEvents) {
-        let results = self
+        self.stop_inner(at_ms, tracker, &mut None);
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn stop_with_setup(
+        &mut self,
+        at_ms: u64,
+        tracker: &mut TrackerEvents,
+        setup: &mut impl SetupSender,
+    ) {
+        self.stop_inner(at_ms, tracker, &mut Some(setup));
+    }
+
+    fn stop_inner(
+        &mut self,
+        at_ms: u64,
+        tracker: &mut TrackerEvents,
+        setup: &mut Option<&mut dyn SetupSender>,
+    ) {
+        let mut results = self
             .queue
             .publish(&self.gate, tracker.current(), true, at_ms);
+        results.extend(self.enqueue_setup(at_ms, setup));
         #[cfg(feature = "unverified-commands")]
         if self.worker.is_some() {
             tracker.downgrade();
@@ -180,7 +306,7 @@ impl K4Transport {
         if self.in_flight.is_none() {
             drop(self.worker.take());
         }
-        self.apply_results(at_ms, tracker, results, &mut Vec::new());
+        self.apply_results(at_ms, tracker, results, &mut Vec::new(), setup);
     }
 
     /// Keep the original boundary observation when the safety thread stopped the gate first.
@@ -193,6 +319,18 @@ impl K4Transport {
     ) {
         self.record_stop_notice(notice);
         self.stop(now_ms, tracker);
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn stop_after_notice_with_setup(
+        &mut self,
+        now_ms: u64,
+        tracker: &mut TrackerEvents,
+        notice: StopNotice,
+        setup: &mut impl SetupSender,
+    ) {
+        self.record_stop_notice(notice);
+        self.stop_with_setup(now_ms, tracker, setup);
     }
 
     #[cfg(feature = "unverified-commands")]
@@ -212,14 +350,20 @@ impl K4Transport {
         at_ms: u64,
         tracker: &mut TrackerEvents,
         display: &mut Vec<Output>,
+        setup: &mut Option<&mut dyn SetupSender>,
+        outcome: SendOutcome,
     ) {
         let seq = self.in_flight;
-        self.stop(at_ms, tracker);
+        self.stop_inner(at_ms, tracker, setup);
         drop(self.worker.take());
         self.in_flight = None;
+        #[cfg(feature = "unverified-commands")]
+        {
+            self.setup_in_flight = None;
+        }
         if let Some(seq) = seq {
-            let done = self.queue.finish(seq, SendOutcome::Failed, at_ms);
-            self.apply_results(at_ms, tracker, done, display);
+            let done = self.queue.finish(seq, outcome, at_ms);
+            self.apply_results(at_ms, tracker, done, display, setup);
         }
     }
 
@@ -239,15 +383,47 @@ impl K4Transport {
         results
     }
 
+    fn enqueue_setup(
+        &mut self,
+        at_ms: u64,
+        setup: &mut Option<&mut dyn SetupSender>,
+    ) -> Vec<SendResult> {
+        let Some(setup) = setup else {
+            return Vec::new();
+        };
+        setup
+            .take_sends()
+            .into_iter()
+            .filter_map(|intent| {
+                let send = setup_send(intent);
+                if self.mode == Mode::Device {
+                    self.queue.enqueue(send, at_ms)
+                } else {
+                    Some(SendResult {
+                        send,
+                        outcome: SendOutcome::Dropped(DropReason::Stopped),
+                    })
+                }
+            })
+            .collect()
+    }
+
     fn apply_results(
         &mut self,
         at_ms: u64,
         tracker: &mut TrackerEvents,
         results: impl IntoIterator<Item = SendResult>,
         display: &mut Vec<Output>,
+        setup: &mut Option<&mut dyn SetupSender>,
     ) {
         let mut pending: VecDeque<_> = results.into_iter().collect();
         while let Some(result) = pending.pop_front() {
+            if matches!(result.send.kind, SendKind::Setup(_)) {
+                if let Some(setup) = setup {
+                    setup.outcome(at_ms, result.send.seq, result.outcome);
+                }
+                continue;
+            }
             // Shadow completion paces reports and unlocks the simulated FW1. It cannot report
             // a physical Wi-Fi assignment. Other outcomes use the same revalidation rules.
             if self.mode == Mode::Shadow && result.outcome == SendOutcome::Sent {
@@ -261,6 +437,40 @@ impl K4Transport {
             pending.extend(self.enqueue_outputs(at_ms, outputs, display));
         }
     }
+}
+
+fn setup_send(intent: SetupSend) -> Send {
+    Send {
+        seq: intent.seq,
+        kind: SendKind::Setup(intent.kind),
+        reason: SendReason::Setup,
+        target: intent.connection.target,
+        valid: Validity::Connection {
+            conn: intent.connection.conn,
+            host: None,
+            wifi: None,
+        },
+        at_ms: intent.at_ms,
+    }
+}
+
+#[cfg(feature = "unverified-commands")]
+fn setup_intent(send: Send) -> Option<SetupSend> {
+    let SendKind::Setup(kind) = send.kind else {
+        return None;
+    };
+    let Validity::Connection { conn, .. } = send.valid else {
+        return None;
+    };
+    Some(SetupSend {
+        seq: send.seq,
+        connection: SetupConnection {
+            target: send.target,
+            conn,
+        },
+        kind,
+        at_ms: send.at_ms,
+    })
 }
 
 impl Drop for K4Transport {

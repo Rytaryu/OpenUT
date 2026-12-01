@@ -266,10 +266,10 @@ pub use windows::{PairingSnapshot, PairingUiSession};
 mod tests {
     use openut_command::CommandId;
     use openut_dongle::decode::SlotStatus;
-    use openut_runtime::SendOutcome;
     use openut_runtime::pairing::{
         Pairing, PairingConfig, PairingInput, PairingOutput, PairingSend,
     };
+    use openut_runtime::{ConnId, DropReason, SendOutcome, Slot};
 
     use super::*;
 
@@ -340,13 +340,34 @@ mod tests {
         assert_eq!(user.advance(5, flow.view().state), ExitStep::Continue);
         flow.apply(
             6,
+            PairingInput::Connected {
+                slot: Slot::new(0).unwrap(),
+                conn: ConnId(1),
+            },
+            Ok(()),
+        );
+        let retry = send(
+            flow.apply(
+                7,
+                PairingInput::SendOutcome {
+                    send: close,
+                    outcome: SendOutcome::Dropped(DropReason::SlotChanged),
+                },
+                Ok(()),
+            ),
+            CommandId::Dc03c,
+        );
+        assert_eq!(retry.slots, [false, true, true, true, true]);
+        assert_eq!(user.advance(7, flow.view().state), ExitStep::Continue);
+        flow.apply(
+            8,
             PairingInput::SendOutcome {
-                send: close,
+                send: retry,
                 outcome: SendOutcome::Sent,
             },
             Ok(()),
         );
-        assert_eq!(user.advance(6, flow.view().state), ExitStep::Stop);
+        assert_eq!(user.advance(8, flow.view().state), ExitStep::Stop);
     }
 
     #[test]

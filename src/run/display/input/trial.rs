@@ -4,10 +4,14 @@ use openut_command::{
     CameraRate, FwStage, Report, TrackerAddress, TrackerCommand, TrackingRole,
     WifiSecret as CommandWifi, tracker_builder,
 };
-use openut_dongle::decode::WifiSecret;
-use openut_runtime::{Config, Send, SendKind, Slot};
+use openut_core::event::PoseStatus;
+use openut_dongle::decode::{DongleEvent, WifiSecret};
+use openut_dongle::record::{RawReport, TrackerLabel};
+use openut_runtime::setup::{MapReport, SetupConnection, SetupInput};
+use openut_runtime::{Config, Output, Send, SendKind, Slot};
+use openut_space::Quat;
 
-use super::TrackerEvents;
+use super::{TrackerEvents, pose_status, tracker_map_status};
 
 /// The runtime keeps the observation while the trial path can discard its private fields.
 #[derive(Default)]
@@ -62,6 +66,84 @@ impl TrackerEvents {
         }
     }
 
+    /// Decode once and associate the setup measurement with the accepted connection.
+    pub(crate) fn report_with_setup(
+        &mut self,
+        raw: &RawReport,
+    ) -> (Vec<Output>, Option<SetupInput>) {
+        let (outputs, observation) = self.report_observing(raw, setup_observation);
+        let setup_input = observation.and_then(|(tracker, measurement)| {
+            let slot = self.decoder.slot_hint(tracker).and_then(Slot::new)?;
+            let connection = self.runtime.setup_connection(slot)?;
+            (connection.target.label == tracker).then_some(match measurement {
+                SetupObservation::Pose(status, orientation) => SetupInput::Pose {
+                    connection,
+                    status,
+                    orientation,
+                },
+                SetupObservation::Map(report) => SetupInput::Map { connection, report },
+            })
+        });
+        (outputs, setup_input)
+    }
+
+    pub(crate) fn setup_connections(&self) -> [Option<SetupConnection>; Slot::COUNT] {
+        std::array::from_fn(|index| {
+            let slot = Slot::new(u8::try_from(index).ok()?)?;
+            self.runtime.setup_connection(slot)
+        })
+    }
+
+    pub(crate) fn setup_current_host(&self) -> Option<SetupConnection> {
+        self.runtime.setup_connection(self.runtime.snapshot().host?)
+    }
+
+    /// Only resolve an address for the same connection while sending is authorized.
+    pub(crate) fn setup_address(&self, connection: SetupConnection) -> Option<TrackerAddress> {
+        let slot = connection.target.slot;
+        if !self.trial || self.runtime.setup_connection(slot) != Some(connection) {
+            return None;
+        }
+        let observation = self.slots[slot.index()].as_ref()?;
+        Some(TrackerAddress::from_bytes(*observation.address?.as_bytes()))
+    }
+
+    pub(crate) fn setup_select_host(
+        &mut self,
+        at_ms: u64,
+        connection: SetupConnection,
+    ) -> Vec<Output> {
+        if !self.trial || self.runtime.setup_connection(connection.target.slot) != Some(connection)
+        {
+            return Vec::new();
+        }
+        let previous_host = self.runtime.snapshot().host;
+        let mut outputs = self.runtime.select_setup_host(at_ms, connection);
+        self.clear_tracking_on_host_change(previous_host);
+        self.observe_output(at_ms, &mut outputs);
+        outputs
+    }
+
+    pub(crate) fn setup_prepare_host(
+        &mut self,
+        at_ms: u64,
+        connection: SetupConnection,
+    ) -> Vec<Output> {
+        if self.trial {
+            self.runtime.prepare_setup_host(at_ms, connection);
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn setup_release_host(&mut self, at_ms: u64) -> Vec<Output> {
+        let previous_host = self.runtime.snapshot().host;
+        let mut outputs = self.runtime.release_setup_host(at_ms);
+        self.clear_tracking_on_host_change(previous_host);
+        self.observe_output(at_ms, &mut outputs);
+        self.suppress_passive_wifi_timeout(&mut outputs);
+        outputs
+    }
+
     /// Builds reports just before handing them to the guarded sender.
     pub(crate) fn assemble(
         &self,
@@ -105,8 +187,36 @@ impl TrackerEvents {
                     .build(target_address, TrackerCommand::Wifi(&wifi))
                     .ok();
             }
+            SendKind::Setup(_) => return None,
         };
         builder.build(target_address, command).ok()
+    }
+}
+
+enum SetupObservation {
+    Pose(PoseStatus, Option<Quat>),
+    Map(MapReport),
+}
+
+fn setup_observation(event: &DongleEvent) -> Option<(TrackerLabel, SetupObservation)> {
+    match event {
+        DongleEvent::Pose { tracker, sample } => {
+            let [w, x, y, z] = sample.rotation_wxyz.map(f64::from);
+            Some((
+                *tracker,
+                SetupObservation::Pose(
+                    pose_status(sample.tracking_status),
+                    Quat::new(w, x, y, z).normalized(),
+                ),
+            ))
+        }
+        DongleEvent::Text { tracker, message } => {
+            let status = u8::try_from(tracker_map_status(message)?)
+                .ok()
+                .filter(|status| *status <= 10)?;
+            Some((*tracker, SetupObservation::Map(MapReport::Status(status))))
+        }
+        _ => None,
     }
 }
 
@@ -137,7 +247,7 @@ mod tests {
     use openut_core::tracker::TrackerKey;
     use openut_runtime::Output;
 
-    use super::super::tests::{pair, text};
+    use super::super::tests::{pair, pose, text};
     use super::*;
 
     fn compile(input: &TrackerEvents, send: Send) -> Option<Vec<Report>> {
@@ -154,6 +264,173 @@ mod tests {
             Output::Send(send) => Some(send),
             _ => None,
         })
+    }
+
+    #[test]
+    fn setup_reads_only_known_reports_from_the_current_connection() {
+        let mut adapter = TrackerEvents::trial();
+        adapter.start(0);
+        let mut sample = pose(10, 2, 1, 14, 2);
+        // Half-precision unit w in the raw pose quaternion.
+        sample.bytes[26..28].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        let (_, observation) = adapter.report_with_setup(&sample);
+        let first = adapter.setup_connections()[2].unwrap();
+        assert_eq!(
+            observation,
+            Some(SetupInput::Pose {
+                connection: first,
+                status: PoseStatus::Ok,
+                orientation: Some(Quat::IDENTITY),
+            }),
+        );
+        assert!(adapter.setup_address(first).is_some());
+
+        for unverified in [b"P61:6,1".as_slice(), b"LS0,1", b"MS0,11"] {
+            assert_eq!(
+                adapter.report_with_setup(&text(11, 2, 1, unverified)).1,
+                None,
+            );
+        }
+        assert_eq!(
+            adapter.report_with_setup(&text(12, 2, 1, b"MS0,4")).1,
+            Some(SetupInput::Map {
+                connection: first,
+                report: MapReport::Status(4),
+            }),
+        );
+        assert_eq!(
+            adapter.report_with_setup(&text(12, 2, 1, b"P61:5,2")).1,
+            Some(SetupInput::Map {
+                connection: first,
+                report: MapReport::Status(2),
+            }),
+        );
+        assert_eq!(adapter.report_with_setup(&pose(13, 2, 3, 15, 2)).1, None);
+
+        adapter.report(&pair(14, 2, 1, true));
+        assert!(adapter.setup_connections()[2].is_none());
+        assert!(adapter.setup_address(first).is_none());
+        adapter.report(&pair(15, 2, 1, false));
+        let second = adapter.setup_connections()[2].unwrap();
+        assert_eq!(second.target, first.target);
+        assert_ne!(second.conn, first.conn);
+        assert!(adapter.setup_prepare_host(16, first).is_empty());
+        assert!(adapter.setup_select_host(16, first).is_empty());
+        assert!(adapter.setup_address(first).is_none());
+        assert!(adapter.setup_current_host().is_none());
+        assert!(adapter.setup_address(second).is_some());
+        adapter.downgrade();
+        assert!(adapter.setup_address(second).is_none());
+        assert!(adapter.setup_prepare_host(17, second).is_empty());
+        assert!(adapter.setup_select_host(17, second).is_empty());
+    }
+
+    #[test]
+    fn setup_host_retires_old_role_intents_and_restarts_only_the_previous_host() {
+        let mut adapter = TrackerEvents::trial();
+        adapter.start(0);
+        adapter.report(&pair(1, 0, 1, false));
+        adapter.report(&text(2, 0, 1, b"NAZZ"));
+        adapter.report(&pair(3, 2, 2, false));
+        adapter.report(&text(4, 2, 2, b"NAZZ"));
+        let stale: Vec<_> = sends(adapter.advance_to(1_005)).collect();
+        let previous = adapter.setup_current_host().unwrap();
+        let selected = adapter.setup_connections()[2].unwrap();
+        assert_eq!(previous.target.slot.number(), 0);
+
+        assert!(adapter.setup_prepare_host(1_006, selected).is_empty());
+        assert_eq!(adapter.setup_current_host(), Some(previous));
+        assert!(adapter.setup_release_host(1_007).is_empty());
+        assert_eq!(adapter.setup_current_host(), Some(previous));
+        assert!(adapter.setup_select_host(1_008, selected).is_empty());
+        assert!(adapter.setup_prepare_host(1_009, selected).is_empty());
+
+        let outputs = adapter.setup_select_host(1_010, selected);
+        assert_eq!(adapter.setup_current_host(), Some(selected));
+        assert!(outputs.contains(&Output::Event(Event::HostAssigned {
+            tracker: TrackerKey(2),
+        })));
+        let restarted: Vec<_> = sends(outputs).collect();
+        assert_eq!(
+            restarted.iter().map(|send| send.kind).collect::<Vec<_>>(),
+            [
+                SendKind::Fw2,
+                SendKind::StartClient,
+                SendKind::DisableAutoSleep
+            ],
+        );
+        assert!(restarted.iter().all(|send| send.target == previous.target));
+        for send in stale
+            .iter()
+            .filter(|send| matches!(send.kind, SendKind::StartHost | SendKind::StartClient))
+        {
+            assert!(!send.valid.holds(send.target, &adapter.current()));
+            assert!(
+                adapter
+                    .outcome(
+                        1_007,
+                        send,
+                        openut_runtime::SendOutcome::Dropped(
+                            openut_runtime::DropReason::HostChanged
+                        ),
+                    )
+                    .is_empty(),
+            );
+        }
+        assert!(sends(adapter.advance_to(15_000)).next().is_none());
+        assert!(adapter.setup_prepare_host(15_001, selected).is_empty());
+        assert!(adapter.setup_select_host(15_002, selected).is_empty());
+        assert!(sends(adapter.advance_to(30_000)).next().is_none());
+    }
+
+    #[test]
+    fn a_pending_setup_delays_normal_host_selection_until_the_start_is_resolved() {
+        let mut adapter = TrackerEvents::trial();
+        adapter.start(0);
+        adapter.report(&pair(1, 2, 1, false));
+        adapter.report(&text(2, 2, 1, b"NAZZ"));
+        let connection = adapter.setup_connections()[2].unwrap();
+        assert!(adapter.setup_prepare_host(3, connection).is_empty());
+        assert!(adapter.advance_to(1_003).is_empty());
+        assert!(adapter.setup_current_host().is_none());
+
+        let normal = adapter.setup_release_host(1_003);
+        assert_eq!(adapter.setup_current_host(), Some(connection));
+        assert!(sends(normal).any(|send| send.kind == SendKind::StartHost));
+    }
+
+    #[test]
+    fn dropping_setup_restores_the_selected_trackers_previous_role() {
+        let mut adapter = TrackerEvents::trial();
+        start_host(&mut adapter);
+        let previous = adapter.setup_current_host().unwrap();
+        adapter.report(&pair(1_030, 0, 2, false));
+        let selected = adapter.setup_connections()[0].unwrap();
+
+        assert!(adapter.setup_prepare_host(1_032, selected).is_empty());
+        let identity = adapter.report(&text(1_033, 0, 2, b"NAZZ"));
+        assert!(sends(identity).next().is_none());
+        let client_start = sends(adapter.setup_release_host(1_034))
+            .find(|send| send.kind == SendKind::StartClient)
+            .unwrap();
+        assert_eq!(client_start.target, selected.target);
+
+        assert!(adapter.setup_prepare_host(1_035, selected).is_empty());
+        assert!(
+            adapter
+                .outcome(
+                    1_036,
+                    &client_start,
+                    openut_runtime::SendOutcome::Dropped(openut_runtime::DropReason::HostChanged),
+                )
+                .is_empty(),
+        );
+        assert_eq!(adapter.setup_current_host(), Some(previous));
+        let resumed = sends(adapter.setup_release_host(1_037))
+            .find(|send| send.kind == SendKind::StartClient)
+            .unwrap();
+        assert_eq!(resumed.target, selected.target);
+        assert!(resumed.valid.holds(resumed.target, &adapter.current()));
     }
 
     fn start_host(adapter: &mut TrackerEvents) -> Vec<Send> {

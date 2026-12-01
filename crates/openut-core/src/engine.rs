@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::event::{Event, Timed};
+use crate::event::{Event, MapCreationKind, Timed};
 use crate::notice::battery::BatteryNotices;
-use crate::notice::{Notice, NoticeConfig, NoticeScheduler};
+use crate::notice::{Notice, NoticeConfig, NoticeScheduler, is_sync_rule};
 use crate::rules::{Detection, Rules, RulesConfig};
 use crate::state::{DEFAULT_DUP_MS, Snapshot, State};
 use crate::summary::{Summaries, Summary, SummaryConfig, SummarySource};
@@ -201,7 +201,7 @@ impl Engine {
                 cut.serial.as_ref(),
             );
         }
-        self.record_detections(first);
+        self.record_detections(first, false);
         self.notices.advance_to(at);
         let long_losses = self
             .summaries
@@ -246,7 +246,13 @@ impl Engine {
             &self.cfg.rules,
             &mut self.detections,
         );
-        self.record_detections(first);
+        let setup_dismissal = matches!(
+            timed.event,
+            Event::MapCreation {
+                kind: MapCreationKind::Start | MapCreationKind::End
+            }
+        );
+        self.record_detections(first, setup_dismissal);
         self.battery_notices
             .observe(&after, &mut self.notices, &mut self.rules);
     }
@@ -348,6 +354,21 @@ impl Engine {
     pub fn set_hub_down(&mut self, on: bool) {
         self.battery_notices.set_hub_down(on);
         self.notices.set_hub_down(on);
+    }
+
+    /// Holds map synchronization and initial alignment advice during setup.
+    pub fn set_sync_suppressed(&mut self, at: LogTime, on: bool) {
+        if self.notices.sync_suppressed() == on {
+            return;
+        }
+        if on {
+            self.discard_sync_detections();
+        } else {
+            // Advance through the grace window with the gate still closed.
+            self.advance_to(at);
+        }
+        self.notices
+            .set_sync_suppressed(on, self.now.map_or(at, |now| now.max(at)));
     }
 
     /// Selects the current destination for notices intended for VR.
@@ -480,14 +501,31 @@ impl Engine {
         effective
     }
 
-    fn record_detections(&mut self, first: usize) {
+    fn record_detections(&mut self, first: usize, setup_dismissal: bool) {
+        let sync_suppressed = self.notices.sync_suppressed();
         for detection in &self.detections[first..] {
             self.detection_offsets.push(self.offset);
-            self.summaries.detection(detection, self.offset);
+            if !sync_suppressed || !is_sync_rule(detection.rule) {
+                self.summaries.detection(detection, self.offset);
+            }
             self.notices.advance_to(detection.at);
             let snapshot = self.state.snapshot(detection.at);
-            self.notices.apply(detection, &snapshot);
+            self.notices.apply(detection, &snapshot, setup_dismissal);
         }
+        if sync_suppressed && first < self.detections.len() {
+            self.discard_sync_detections();
+        }
+    }
+
+    fn discard_sync_detections(&mut self) {
+        let mut detected = self.detections.iter();
+        self.detection_offsets.retain(|_| {
+            detected
+                .next()
+                .is_some_and(|detection| !is_sync_rule(detection.rule))
+        });
+        self.detections
+            .retain(|detection| !is_sync_rule(detection.rule));
     }
 
     fn record_driver_record(

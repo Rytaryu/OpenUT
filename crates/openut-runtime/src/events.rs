@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use openut_command::CommandId;
+use openut_command::{CommandId, SetupIntent};
 use openut_core::event::{Event, PoseStatus};
 use openut_core::tracker::Serial;
 
@@ -53,6 +53,7 @@ pub enum SendKind {
     ShareWifi,
     Fw1,
     Pairing(PairingSend),
+    Setup(SetupIntent),
 }
 
 impl SendKind {
@@ -68,6 +69,7 @@ impl SendKind {
             Self::DisableAutoSleep => CommandId::Tc10,
             Self::ShareWifi => CommandId::Tc12,
             Self::Pairing(send) => send.id,
+            Self::Setup(intent) => intent.id(),
         }
     }
 }
@@ -81,6 +83,7 @@ pub enum SendReason {
     WifiRequested,
     RoleRevalidated,
     UserPairing,
+    Setup,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

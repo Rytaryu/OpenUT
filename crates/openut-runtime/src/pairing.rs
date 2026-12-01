@@ -970,6 +970,11 @@ impl Pairing {
                     self.finish_admission(PairingState::Closed);
                 }
                 (CommandId::Dc03c, PairingState::Closing, _) => {
+                    if outcome == SendOutcome::Dropped(DropReason::SlotChanged)
+                        && self.close_remaining_slots(&admission, output)
+                    {
+                        return;
+                    }
                     if outcome != SendOutcome::Sent {
                         self.notice = Some(PairingNotice::CloseFailed);
                     }
@@ -1020,6 +1025,37 @@ impl Pairing {
                 self.notice = Some(PairingNotice::UnpairFailed);
             }
         }
+    }
+
+    fn close_remaining_slots(
+        &mut self,
+        admission: &AdmissionSend,
+        output: &mut Vec<PairingOutput>,
+    ) -> bool {
+        let mut remaining = admission.send.admission;
+        for (index, evidence) in remaining.iter_mut().enumerate() {
+            if evidence.is_none() {
+                continue;
+            }
+            let slot = &self.slots[index];
+            if slot.recorded {
+                *evidence = None;
+            } else if slot.rev != admission.revisions[index] {
+                // New revision, but no occupied record to explain the change.
+                return false;
+            }
+        }
+        // Every retry removes at least one now-occupied slot and preserves the
+        // verified empty evidence of the unchanged slots.
+        if remaining == admission.send.admission {
+            return false;
+        }
+        if remaining.iter().any(Option::is_some) {
+            self.emit_admission(CommandId::Dc03c, remaining, output);
+        } else {
+            self.finish_admission(PairingState::Closed);
+        }
+        true
     }
 
     fn emit_admission(

@@ -7,9 +7,10 @@ use std::time::Duration;
 use openut::calib_attempt::{self, AttemptEnd, AttemptEvent};
 use openut::calib_attempt_report;
 use openut::calib_flow::{
-    CalibrationAttempt, CalibrationFailure, CalibrationFlow, CalibrationStatus, replay_attempt,
+    CalibrationAttempt, CalibrationFailure, CalibrationFlow, CalibrationFlowConfig,
+    CalibrationRecord, CalibrationStatus, replay_attempt,
 };
-use openut_space::calib::{CalibrationConfig, CalibrationStage, TimedSample};
+use openut_space::calib::{FitError, ScaleMode, TimedSample};
 use openut_space::fingerprint::SpaceFingerprint;
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
 
@@ -17,7 +18,6 @@ const START: Duration = Duration::from_secs(10);
 const STARTED_AT_UNIX_MS: u64 = 1_795_927_800_123;
 const TRACKER: u32 = 2;
 const CONTROLLER: u32 = 41;
-const SAMPLE_COUNT: u64 = 150;
 const SYNTHETIC_UNIVERSE: u64 = 82_734_619_054_128;
 const SYNTHETIC_USER_DIR: &str = "synthetic-calibration-user";
 
@@ -46,7 +46,7 @@ impl Drop for Scratch {
     }
 }
 
-fn flow(config: CalibrationConfig) -> CalibrationFlow {
+fn flow(config: CalibrationFlowConfig) -> CalibrationFlow {
     let mut flow = CalibrationFlow::new(config, AxisMap::IDENTITY, None);
     flow.set_fingerprint(SpaceFingerprint::new(
         SYNTHETIC_UNIVERSE,
@@ -60,53 +60,78 @@ fn flow(config: CalibrationConfig) -> CalibrationFlow {
     flow
 }
 
-fn tracker_pose(ms: u64) -> Pose {
-    let t = Duration::from_millis(ms).as_secs_f64();
-    let phase = t * TAU / 3.2;
-    let (pitch_sin, pitch_cos) =
-        (0.5 * (0.83 * (2.28 * t).sin() + 0.22 * (3.4 * t).cos())).sin_cos();
-    let (roll_sin, roll_cos) =
-        (0.5 * (0.68 * (1.6 * t + 0.4).sin() + 0.18 * (4.85 * t).sin())).sin_cos();
-    Pose {
-        position: Vec3::new(
-            0.42 * phase.sin(),
-            1.05 + 0.16 * (1.2 * t + 0.3).sin(),
-            0.35 * (2.0 * phase).sin(),
-        ),
-        rotation: Quat::yaw(0.66 * (1.2 * t).sin() + 0.24 * (4.3 * t).sin())
-            * Quat::new(pitch_cos, pitch_sin, 0.0, 0.0)
-            * Quat::new(roll_cos, 0.0, 0.0, roll_sin),
+#[derive(Clone, Copy)]
+enum PathKind {
+    Flat,
+    Pivot,
+}
+
+fn tracker_pose(seconds: f64, path: PathKind) -> Pose {
+    let phase = seconds * TAU / 3.0;
+    let x = 0.25 * phase.sin();
+    let y = 0.15 * (2.0 * phase).sin();
+    match path {
+        PathKind::Flat => Pose {
+            position: Vec3::new(x, y, -0.55),
+            rotation: Quat::IDENTITY,
+        },
+        PathKind::Pivot => {
+            let position = Vec3::new(x, y, -(0.55_f64.powi(2) - x * x - y * y).sqrt());
+            let unit = position * 0.55_f64.recip();
+            let rotation = Quat::new(1.0 - unit.z, unit.y, -unit.x, 0.0)
+                .normalized()
+                .unwrap();
+            Pose { position, rotation }
+        }
     }
 }
 
-fn feed_motion(flow: &mut CalibrationFlow, with_controller: bool) {
-    let alignment = Calibration::new(37.0_f64.to_radians(), Vec3::new(-0.34, 0.42, 0.22), 0.98);
-    for index in 0..SAMPLE_COUNT {
-        let controller_ms = 200 + index * 32;
-        let tracker_ms = controller_ms + 11;
+fn feed_motion(
+    flow: &mut CalibrationFlow,
+    path: PathKind,
+    with_controller: bool,
+    max_seconds: u64,
+) -> Option<CalibrationRecord> {
+    let alignment = Calibration::new(37.0_f64.to_radians(), Vec3::new(-0.34, 0.42, 0.22), 1.0);
+    for frame in 0..=max_seconds * 30 {
+        let elapsed = Duration::from_nanos(frame * 1_000_000_000 / 30);
+        let at = START + elapsed;
+        let tracker_pose = tracker_pose(elapsed.as_secs_f64(), path);
         flow.add_tracker(
             TRACKER,
             TimedSample {
-                at: START + Duration::from_millis(tracker_ms - 40),
-                pose: tracker_pose(tracker_ms),
+                at,
+                pose: tracker_pose,
             },
         );
         if with_controller {
-            let expected = alignment.apply(tracker_pose(controller_ms));
+            let expected = alignment.apply(tracker_pose);
             flow.add_controller(
                 CONTROLLER,
                 TimedSample {
-                    at: START + Duration::from_millis(controller_ms),
+                    at,
                     pose: Pose {
                         position: expected.position
-                            + expected.rotation.rotate(Vec3::new(0.06, -0.035, 0.027))
-                                * alignment.scale,
+                            + expected.rotation.rotate(Vec3::new(0.0, 0.0, -0.08)),
                         rotation: expected.rotation * Quat::yaw(0.38),
                     },
                 },
             );
         }
+        let record = flow.tick(at, STARTED_AT_UNIX_MS / 1_000);
+        if record.is_some() || !flow.is_collecting() {
+            return record;
+        }
     }
+    None
+}
+
+fn config(known_group: bool) -> CalibrationFlowConfig {
+    let mut config = CalibrationFlowConfig::default();
+    config.fit.max_offset_ms = 0;
+    config.fit.pair.refine_window_ms = 0;
+    config.fit.known_axis_group = known_group.then(|| AxisMap::IDENTITY.group());
+    config
 }
 
 fn one_attempt(flow: &mut CalibrationFlow) -> CalibrationAttempt {
@@ -134,6 +159,7 @@ fn assert_roundtrip(attempt: &CalibrationAttempt) -> String {
     assert_eq!(loaded.config, attempt.trace.config);
     assert_eq!(loaded.elapsed, attempt.trace.elapsed);
     assert_eq!(loaded.end, attempt.trace.end);
+    assert_eq!(loaded.diagnostics, attempt.trace.diagnostics);
     assert_eq!(loaded.events.len(), attempt.trace.events.len());
     for (index, (loaded, original)) in loaded.events.iter().zip(&attempt.trace.events).enumerate() {
         assert_eq!(loaded, original, "roundtrip changed event {index}");
@@ -141,6 +167,7 @@ fn assert_roundtrip(attempt: &CalibrationAttempt) -> String {
 
     let replayed = replay_attempt(&loaded, loaded.config.clone()).unwrap();
     assert_eq!(replayed.trace.end, attempt.trace.end);
+    assert_eq!(replayed.trace.diagnostics, attempt.trace.diagnostics);
     let report = render(attempt);
     assert_eq!(render(&replayed), report);
     let run = Command::new(env!("CARGO_BIN_EXE_openut"))
@@ -172,86 +199,139 @@ fn assert_roundtrip(attempt: &CalibrationAttempt) -> String {
 
 #[test]
 fn a_successful_attempt_roundtrips_through_file_and_replay() {
-    let mut flow = flow(CalibrationConfig::default());
-    feed_motion(&mut flow, true);
-    let solved = flow
-        .tick(START + Duration::from_secs(8), STARTED_AT_UNIX_MS / 1_000)
-        .expect("both recorded streams provide enough motion to fit");
+    let mut flow = flow(config(true));
+    let solved = feed_motion(&mut flow, PathKind::Pivot, true, 20)
+        .expect("both recorded streams provide enough figure-eight motion to fit");
     assert!(solved.sample_count > 100);
     flow.finish_save(true);
 
     let attempt = one_attempt(&mut flow);
     assert_eq!(attempt.trace.end, AttemptEnd::Completed);
-    assert_eq!(attempt.trace.elapsed, Duration::from_secs(8));
     assert!(attempt.trace.events.iter().any(|event| matches!(
         event,
-        AttemptEvent::Tracker { device: TRACKER, sample }
-            if sample.at == Duration::from_millis(171)
+        AttemptEvent::Tracker { device: 0, sample } if sample.at.is_zero()
     )));
     assert!(attempt.trace.events.iter().any(|event| matches!(
         event,
-        AttemptEvent::Controller { device: CONTROLLER, sample }
-            if sample.at == Duration::from_millis(200)
+        AttemptEvent::Controller { device: 0, sample } if sample.at.is_zero()
     )));
-    let fit = attempt.fit.as_ref().expect("successful fit diagnostics");
-    assert_eq!(fit.stage, CalibrationStage::Success);
-    assert_eq!(fit.pairs.len(), 1);
-    let pair = fit.pairs[0];
-    assert_eq!((pair.tracker, pair.controller), (TRACKER, CONTROLLER));
-    assert!(pair.correlation.is_some_and(|value| value >= 0.8));
-    assert!(pair.sufficient_motion);
-    assert_eq!(attempt.collection.trackers[0].sample_count, 150);
-    assert_eq!(attempt.collection.controllers[0].sample_count, 150);
+    let diagnostics = attempt.trace.diagnostics.as_ref().unwrap();
+    let pair = diagnostics.pair.unwrap();
+    assert_eq!((pair.tracker, pair.controller), (0, 0));
+    assert!(pair.correlation >= 0.8);
+    assert!(diagnostics.first_figure_eight_at.is_some());
+    assert!(diagnostics.figure_eight_fraction > 0.8);
+    assert!(diagnostics.fit_started_at.is_some());
+    assert_eq!(
+        diagnostics.fit.as_ref().unwrap().scale_mode,
+        Some(ScaleMode::FixedUnobservable)
+    );
     let report = assert_roundtrip(&attempt);
-    assert!(report.contains("終了 完了"));
-    assert!(report.contains("最高相関"));
-    assert!(report.contains("位置の残差"));
+    for field in [
+        "終了 完了",
+        "時刻差",
+        "位置の残差",
+        "C1=1 C2=1 C3=1 C4=1",
+        "組の J の比",
+        "off_pivot_rms_m",
+        "lever_se_m",
+        "scale_mode FixedUnobservable",
+        "scale_observability_min_m 0.010000 m",
+    ] {
+        assert!(report.contains(field), "{field}");
+    }
+
+    let forced = replay_with(&attempt, &["--scale-observability-min-m", "0"]);
+    assert!(forced.contains("scale_mode Estimated"));
 }
 
 #[test]
 fn a_failed_attempt_roundtrips_with_its_missing_controller_evidence() {
-    let config = CalibrationConfig::default();
-    let timeout = config.timeout;
+    let config = config(false);
+    let timeout = config.fit.timeout;
     let mut flow = flow(config);
-    feed_motion(&mut flow, false);
-    assert!(
-        flow.tick(START + timeout, STARTED_AT_UNIX_MS / 1_000)
-            .is_none()
-    );
+    assert!(feed_motion(&mut flow, PathKind::Flat, false, 20).is_none());
     assert_eq!(
         flow.view().status,
-        CalibrationStatus::ControllerPoseUnavailable
+        CalibrationStatus::Failed(CalibrationFailure::NoMotion)
     );
 
     let attempt = one_attempt(&mut flow);
     assert_eq!(
         attempt.trace.end,
-        AttemptEnd::Failed(CalibrationFailure::MissingControllerSamples)
+        AttemptEnd::Failed(CalibrationFailure::NoMotion)
     );
     assert_eq!(attempt.trace.elapsed, timeout);
     assert!(
-        attempt
+        !attempt
             .trace
             .events
             .iter()
-            .all(|event| !matches!(event, AttemptEvent::Controller { .. }))
+            .any(|event| matches!(event, AttemptEvent::Controller { .. }))
     );
+    assert!(
+        attempt
+            .trace
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .samples
+            .is_empty()
+    );
+    assert!(assert_roundtrip(&attempt).contains("終了 八の字の見本が不足"));
+}
+
+#[test]
+fn replaying_a_flat_figure_eight_with_a_known_group_resolves_the_ambiguity() {
+    let mut flow = flow(config(false));
+    assert!(feed_motion(&mut flow, PathKind::Flat, true, 20).is_none());
+    let attempt = one_attempt(&mut flow);
+    let diagnostics = attempt.trace.diagnostics.as_ref().unwrap();
     assert_eq!(
-        attempt.collection.pending_stage(),
-        Some(CalibrationStage::MissingControllerSamples)
+        attempt.trace.end,
+        AttemptEnd::Failed(CalibrationFailure::AxisMismatch)
     );
-    assert!(assert_roundtrip(&attempt).contains("最後の判定 コントローラーのサンプル不足"));
+    assert_eq!(diagnostics.fit_error, Some(FitError::AxisMismatch));
+    assert!(replay_with(&attempt, &["--known-axis-group", "none"]).contains("終了 軸の判定に失敗"));
+    assert!(replay_with(&attempt, &["--known-axis-group", "+x+y+z"]).contains("終了 完了"));
+    assert!(
+        replay_with(&attempt, &["--known-axis-group", "+x+z+y"])
+            .contains("既知の組と食い違いました")
+    );
+}
+
+fn replay_with(attempt: &CalibrationAttempt, flags: &[&str]) -> String {
+    let scratch = Scratch::new();
+    calib_attempt::write(scratch.dir(), &attempt.trace).unwrap();
+    let path = std::fs::read_dir(scratch.dir())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let output = Command::new(env!("CARGO_BIN_EXE_openut"))
+        .arg("calib-replay")
+        .arg(path)
+        .args(flags)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
 }
 
 #[test]
 fn cancelling_keeps_the_already_collected_samples() {
-    let mut flow = flow(CalibrationConfig::default());
+    let mut flow = flow(config(false));
     let at = Duration::from_millis(200);
     flow.add_tracker(
         TRACKER,
         TimedSample {
             at: START + at,
-            pose: tracker_pose(200),
+            pose: tracker_pose(0.2, PathKind::Flat),
         },
     );
     flow.cancel_at(START + Duration::from_secs(1));
@@ -262,7 +342,7 @@ fn cancelling_keeps_the_already_collected_samples() {
     assert_eq!(attempt.trace.elapsed, Duration::from_secs(1));
     assert!(attempt.trace.events.iter().any(|event| matches!(
         event,
-        AttemptEvent::Tracker { device: TRACKER, sample } if sample.at == at
+        AttemptEvent::Tracker { device: 0, sample } if sample.at == at
     )));
     assert!(assert_roundtrip(&attempt).contains("終了 中止"));
 }

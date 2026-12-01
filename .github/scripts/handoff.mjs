@@ -6,6 +6,7 @@
 //      by the reviewer, once CI (ci.yml) has passed on that commit.
 //   2. Close the Issues that the merged PRs complete ("Closes #N").
 //   3. Release backlog Issues whose start conditions are now met.
+//   4. Remove eligible head branches merged by this sweep, after retargeting.
 //
 // Each run is a full, idempotent sweep. A hand-off that was cut short (a label
 // was changed but the wake comment could not be posted) is taken up again by
@@ -21,6 +22,9 @@
 //
 // Based on the hand-off of Rytaryu/Solfege, without its Actions budget and its
 // check-after-approval: this repository is public, so CI runs on every PR (D-8).
+
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 export const SIGN = '— 受け渡しの仕組み（GitHub Actions。README の 6・7 章）';
 export const RELEASE_ROLES = ['role:impl', 'role:design', 'role:ux', 'role:docs'];
@@ -243,6 +247,78 @@ async function setRole(gh, number, labels, role) {
 }
 
 const RED_MAIN_TITLE = 'main の CI が失敗している';
+const fullSha = (sha) => typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha);
+const exec = promisify(execFile);
+
+export async function deleteHeadWithLease(remote, branch, sha, cwd) {
+  if (typeof branch !== 'string' || !branch || branch === 'main' || !fullSha(sha)) {
+    throw new Error('Invalid work branch or expected SHA');
+  }
+  const ref = `refs/heads/${branch}`;
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+  delete env.GITHUB_TOKEN;
+  delete env.WAKE_TOKEN;
+  const options = { cwd, timeout: 20_000, env };
+  await exec('git', ['check-ref-format', ref], options);
+  // The explicit lease follows the request all the way to the ref update.
+  // A REST reference DELETE would also delete a different tip moved in here.
+  await exec('git', [
+    'push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no',
+    `--force-with-lease=${ref}:${sha}`, '--', remote, `:${ref}`,
+  ], options);
+}
+
+async function cleanupMergedHead({ gh, repo, owner, main, wakePr, candidate, deleteBranch, log }) {
+  const { number, branch, sha, mergeSha } = candidate;
+  const kept = (reason) => log(`#${number}: kept head branch (${reason})`);
+  if (number === wakePr || !branch || branch === main || branch === 'main'
+      || !fullSha(sha) || !fullSha(mergeSha)) return kept('not a work branch or merge SHA unknown');
+
+  const path = `/branches/${encodeURIComponent(branch)}`;
+  try {
+    const pr = await gh.get(`/pulls/${number}`);
+    if (!pr.ok || pr.data?.merged !== true || pr.data.merge_commit_sha !== mergeSha
+        || pr.data.base?.ref !== main || pr.data.base.repo?.full_name !== repo
+        || pr.data.head?.repo?.full_name !== repo || pr.data.head.ref !== branch
+        || pr.data.head.sha !== sha) return kept('merge into the main branch is not confirmed');
+
+    const wake = await gh.get(`/pulls/${wakePr}`);
+    if (!wake.ok || typeof wake.data?.head?.ref !== 'string' || !wake.data.head.ref) {
+      return kept('wake branch is unknown');
+    }
+    if (wake.data.head.ref === branch) return kept('wake branch');
+
+    const tip = await gh.get(path);
+    if (tip.status === 404) return log(`#${number}: head branch already absent`);
+    if (!tip.ok || tip.data?.name !== branch || tip.data.protected !== false || tip.data.protection?.enabled) {
+      return kept('protected branch or protection is unknown');
+    }
+    if (tip.data.commit?.sha !== sha) return kept('head SHA changed or unknown');
+
+    // Filter on the server to read the smallest, freshest possible snapshots.
+    // Include drafts and any other open PR, even those this sweep never merges.
+    const refs = await Promise.all([
+      new URLSearchParams({ state: 'open', head: `${owner}:${branch}`, per_page: '1' }),
+      new URLSearchParams({ state: 'open', base: branch, per_page: '1' }),
+    ].map((query) => gh.get(`/pulls?${query}`)));
+    if (refs.some((r) => !r.ok || !Array.isArray(r.data))) return kept('open PR references are unknown');
+    if (refs.some((r) => r.data.length > 0)) return kept('referenced by an open PR');
+
+    // Git leases the ref SHA. GitHub provides no joint transaction with the PR
+    // reads, so perform the single-ref push immediately after those checks.
+    try {
+      await deleteBranch(branch, sha);
+    } catch {
+      const after = await gh.get(path);
+      if (after.status === 404) return log(`#${number}: head branch already absent`);
+      // Git subprocess output can contain credentials or untrusted remote text.
+      return kept('conditional Git deletion failed or could not be confirmed');
+    }
+    log(`#${number}: deleted merged head branch`);
+  } catch {
+    kept('branch verification failed');
+  }
+}
 
 export async function run({
   gh,
@@ -250,6 +326,7 @@ export async function run({
   wakePr,
   ciWorkflow = 'ci.yml',
   buildWorkflow = 'build.yml',
+  deleteBranch,
   log = console.log,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
@@ -352,6 +429,7 @@ export async function run({
   const done = new Set(); // merged in this run (also keeps a dry run from repeating itself)
   const doneHeads = new Map(); // head branch -> head SHA of the PRs merged in this run
   const mergedNow = []; // { number, body, merged_at } of the PRs merged in this run
+  const cleanupCandidates = [];
 
   // A merge can unblock the PR stacked on it, so sweep again after one (at most 3 passes).
   for (let pass = 0, again = !mainRed; again && pass < 3; pass++) {
@@ -462,6 +540,9 @@ export async function run({
         continue;
       }
       mergedNow.push({ number: n, body: pr.body, merged_at: new Date().toISOString() });
+      if (result?.merged === true) {
+        cleanupCandidates.push({ number: n, branch: pr.head.ref, sha, mergeSha: result.sha });
+      }
       done.add(n);
       doneHeads.set(pr.head.ref, sha);
       again = true;
@@ -592,6 +673,15 @@ export async function run({
     await finish('');
   }
 
+  // A failed or interrupted cleanup leaves the branch alone on later sweeps.
+  // In particular, the historical PRs used for Issue closing are never scanned
+  // for deletion. Stacked PR retargeting and all hand-offs take priority.
+  if (deleteBranch) {
+    for (const candidate of cleanupCandidates) {
+      await cleanupMergedHead({ gh, repo, owner, main, wakePr, candidate, deleteBranch, log });
+    }
+  }
+
   // Wakes that could not be posted: one open Issue tells the owner and the PM
   // what is waiting (new lines are added to it as comments, so the list they
   // work from stays complete), and the run fails so that it shows in the list
@@ -630,8 +720,10 @@ export async function run({
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { GITHUB_TOKEN, REPO, WAKE_TOKEN, WAKE_PR, CI_WORKFLOW, BUILD_WORKFLOW } = process.env;
   if (!GITHUB_TOKEN || !REPO) throw new Error('GITHUB_TOKEN and REPO are required');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(REPO)) throw new Error('REPO must name a GitHub repository');
+  const dryRun = process.env.DRY_RUN === 'true';
   let gh = createClient({ repo: REPO, token: GITHUB_TOKEN, wakeToken: WAKE_TOKEN });
-  if (process.env.DRY_RUN === 'true') {
+  if (dryRun) {
     // Read everything, change nothing: writes are only printed.
     const real = gh;
     gh = {
@@ -655,5 +747,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     wakePr: Number(WAKE_PR),
     ciWorkflow: CI_WORKFLOW || 'ci.yml',
     buildWorkflow: BUILD_WORKFLOW ?? 'build.yml',
+    // Checkout already authenticates git pushes with this job's GITHUB_TOKEN.
+    deleteBranch: dryRun ? undefined : (branch, sha) => deleteHeadWithLease(`https://github.com/${REPO}.git`, branch, sha),
   });
 }
