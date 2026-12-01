@@ -114,6 +114,10 @@ impl CalibrationRuntime {
         pipeline.set_calibration(axis_map, calibration);
     }
 
+    pub(super) fn usable_for_current_space(&self) -> bool {
+        self.flow.usable_in_current_space()
+    }
+
     pub(super) fn add_tracker(&mut self, tracker: u32, sample: TimedSample) {
         if let Some(client) = &self.client
             && client.observe_tracker_motion(tracker, sample)
