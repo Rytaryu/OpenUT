@@ -17,6 +17,7 @@ pub mod replay;
 pub mod run;
 pub mod source_fs;
 pub mod steamvr;
+pub mod steamvr_settings;
 pub mod summary_io;
 pub mod watcher;
 
