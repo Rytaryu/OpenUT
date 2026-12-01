@@ -41,15 +41,6 @@ mod settings {
         absolute && !path.iter().any(|&unit| matches!(unit, 0 | QUOTE))
     }
 
-    fn is_registration(value: &[u16]) -> bool {
-        let suffix: Vec<_> = "\" --autostart".encode_utf16().collect();
-        value.len() <= COMMAND_LIMIT
-            && value
-                .strip_prefix(&[QUOTE])
-                .and_then(|command| command.strip_suffix(suffix.as_slice()))
-                .is_some_and(executable_path)
-    }
-
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     enum Build {
         Normal,
@@ -62,26 +53,40 @@ mod settings {
         repair: bool,
     }
 
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    enum RunValue {
+        Command(Vec<u16>),
+        Other,
+    }
+
     fn startup(
         build: Build,
         launch: DesktopLaunch,
-        registered: Option<&[u16]>,
+        registered: Option<&RunValue>,
         expected: Option<&[u16]>,
     ) -> Startup {
-        let enabled = registered.is_some_and(is_registration);
+        let enabled = registered.is_some();
+        let matches = matches!(
+            (registered, expected),
+            (Some(RunValue::Command(actual)), Some(expected)) if actual.as_slice() == expected
+        );
         Startup {
             enabled,
             repair: enabled
                 && build == Build::Normal
                 && launch == DesktopLaunch::Manual
-                && registered != expected,
+                && !matches,
         }
     }
 
     trait Registry {
-        fn read_openut(&self) -> io::Result<Option<Vec<u16>>>;
+        fn read_openut(&self) -> io::Result<Option<RunValue>>;
         fn write_openut(&self, command: &[u16]) -> io::Result<()>;
         fn remove_openut(&self) -> io::Result<()>;
+    }
+
+    fn write_registration(registry: &impl Registry, command: Option<&[u16]>) -> io::Result<()> {
+        registry.write_openut(command.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?)
     }
 
     struct Switch {
@@ -95,28 +100,35 @@ mod settings {
             build: Build,
             launch: DesktopLaunch,
             expected: Option<&[u16]>,
-        ) -> Self {
+        ) -> (Self, Option<io::ErrorKind>) {
             let Ok(registered) = registry.read_openut() else {
-                return Self {
-                    enabled: false,
-                    error: Some(READ_FAILED),
-                };
+                return (
+                    Self {
+                        enabled: false,
+                        error: Some(READ_FAILED),
+                    },
+                    None,
+                );
             };
-            let plan = startup(build, launch, registered.as_deref(), expected);
-            if plan.repair {
-                Self::set(registry, expected, true)
-            } else {
+            let plan = startup(build, launch, registered.as_ref(), expected);
+            let repair_error = plan
+                .repair
+                .then(|| write_registration(registry, expected))
+                .and_then(Result::err)
+                .map(|error| error.kind());
+            (
                 Self {
                     enabled: plan.enabled,
                     error: None,
-                }
-            }
+                },
+                repair_error,
+            )
         }
 
         fn read(registry: &impl Registry) -> Self {
             match registry.read_openut() {
                 Ok(value) => Self {
-                    enabled: value.as_deref().is_some_and(is_registration),
+                    enabled: value.is_some(),
                     error: None,
                 },
                 Err(_) => Self {
@@ -128,9 +140,7 @@ mod settings {
 
         fn set(registry: &impl Registry, command: Option<&[u16]>, enabled: bool) -> Self {
             let result = if enabled {
-                command
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
-                    .and_then(|command| registry.write_openut(command))
+                write_registration(registry, command)
             } else {
                 registry.remove_openut()
             };
@@ -156,17 +166,19 @@ mod settings {
         struct UserRegistry;
 
         impl Registry for UserRegistry {
-            fn read_openut(&self) -> io::Result<Option<Vec<u16>>> {
+            fn read_openut(&self) -> io::Result<Option<RunValue>> {
                 let Some(run) = optional(CURRENT_USER.open(RUN))? else {
                     return Ok(None);
                 };
                 let Some(value) = optional(run.get_value(OPENUT))? else {
                     return Ok(None);
                 };
-                if value.ty() != Type::String || !value.len().is_multiple_of(2) {
-                    return Ok(None);
-                }
-                Ok(value.as_wide().strip_suffix(&[0]).map(<[u16]>::to_vec))
+                let value = if value.ty() == Type::String && value.len().is_multiple_of(2) {
+                    value.as_wide().strip_suffix(&[0]).map(<[u16]>::to_vec)
+                } else {
+                    None
+                };
+                Ok(Some(value.map_or(RunValue::Other, RunValue::Command)))
             }
 
             fn write_openut(&self, command: &[u16]) -> io::Result<()> {
@@ -213,9 +225,12 @@ mod settings {
                 } else {
                     Build::Normal
                 };
-                let switch = Switch::start(&UserRegistry, build, launch, command.as_deref());
-                if switch.error == Some(WRITE_FAILED) {
-                    crate::run::AppLog::open().write(format_args!("{WRITE_FAILED}"));
+                let (switch, repair_error) =
+                    Switch::start(&UserRegistry, build, launch, command.as_deref());
+                if let Some(error) = repair_error {
+                    crate::run::AppLog::open().write(format_args!(
+                        "Windows の自動起動の登録を起動時に修復できませんでした（{error:?}）。"
+                    ));
                 }
                 Self { command, switch }
             }

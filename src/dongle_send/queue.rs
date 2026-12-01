@@ -185,6 +185,17 @@ impl SendQueue {
         now_ms: u64,
         assemble: impl FnOnce(Send) -> Option<Vec<Report>>,
     ) -> QueuePoll {
+        self.poll_prechecked(gate, current, now_ms, |send| Ok(assemble(send)))
+    }
+
+    /// Distinguishes a rejection before the worker gate from an assembly failure.
+    pub(crate) fn poll_prechecked(
+        &mut self,
+        gate: &SendGate,
+        current: Current,
+        now_ms: u64,
+        assemble: impl FnOnce(Send) -> Result<Option<Vec<Report>>, DropReason>,
+    ) -> QueuePoll {
         if self.stopped.is_some() || self.in_flight.is_some() || now_ms < self.next_at_ms {
             return QueuePoll::Waiting;
         }
@@ -240,7 +251,14 @@ impl SendQueue {
         let Some(next_seq) = self.next_seq.checked_add(1) else {
             return QueuePoll::Finished(self.publish(gate, current, true, now_ms));
         };
-        let Some(report) = assemble(send)
+        let reports = match assemble(send) {
+            Ok(reports) => reports,
+            Err(reason) => {
+                self.active = None;
+                return QueuePoll::Finished(vec![self.drop_queued(send, reason, now_ms)]);
+            }
+        };
+        let Some(report) = reports
             .filter(|reports| reports.len() == batch.report_count())
             .and_then(|reports| reports.into_iter().nth(batch.next_report))
         else {

@@ -2,12 +2,10 @@
 
 use std::path::Path;
 
+use crate::calib_flow::{CalibrationFailure, CalibrationHint, CalibrationStatus, CalibrationView};
+use crate::steamvr::font;
 use fontdue::Font;
 use fontdue::layout::{CoordinateSystem, Layout, LayoutSettings, TextStyle};
-use openut_space::calib::CalibrationError;
-
-use crate::calib_flow::{CalibrationFailure, CalibrationStatus, CalibrationView};
-use crate::steamvr::font;
 
 use super::BoardAction;
 
@@ -56,6 +54,29 @@ pub(super) fn load_font(bytes: &[u8], family: &str) -> Option<Font> {
     font::load_font(bytes, family, REQUIRED)
 }
 
+pub(super) fn same_content(left: CalibrationView, right: CalibrationView) -> bool {
+    status_text(left) == status_text(right)
+        && progress_text_values(left) == progress_text_values(right)
+        && show_recalibration_notice(left) == show_recalibration_notice(right)
+        && BoardAction::for_view(left) == BoardAction::for_view(right)
+}
+
+fn progress_text_values(view: CalibrationView) -> Option<(u8, Option<u64>)> {
+    match view.status {
+        CalibrationStatus::Collecting {
+            progress,
+            remaining_s,
+            ..
+        } => Some((progress, Some(remaining_s))),
+        CalibrationStatus::Saving => Some((100, None)),
+        _ => None,
+    }
+}
+
+fn show_recalibration_notice(view: CalibrationView) -> bool {
+    view.needs_recalibration && matches!(view.status, CalibrationStatus::Failed(_))
+}
+
 pub(super) fn board(font: &Font, view: CalibrationView) -> Vec<u8> {
     let mut canvas = Canvas::new(WIDTH, HEIGHT);
     canvas.text(
@@ -69,20 +90,24 @@ pub(super) fn board(font: &Font, view: CalibrationView) -> Vec<u8> {
 
     let (heading, detail) = status_text(view);
     canvas.text(font, heading, 32.0, 75.0, 33.0, TEXT);
-    canvas.text(font, detail, 32.0, 136.0, 24.0, SECONDARY);
-
-    if let CalibrationStatus::Collecting {
-        remaining_seconds, ..
-    } = view.status
-    {
-        let remaining = format!("残り {remaining_seconds} 秒");
-        canvas.text(font, &remaining, 32.0, 224.0, 20.0, TEXT);
-    } else if view.needs_recalibration
+    let detail_size = if view.has_calibration
         && matches!(
             view.status,
-            CalibrationStatus::Failed(_) | CalibrationStatus::ControllerPoseUnavailable
-        )
-    {
+            CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+        ) {
+        20.0
+    } else {
+        24.0
+    };
+    canvas.text(font, detail, 32.0, 136.0, detail_size, SECONDARY);
+
+    if let Some((progress, remaining)) = progress_text_values(view) {
+        let progress = match remaining {
+            Some(remaining) => format!("{progress}%    残り {remaining} 秒"),
+            None => format!("{progress}%"),
+        };
+        canvas.text(font, &progress, 32.0, 224.0, 20.0, TEXT);
+    } else if show_recalibration_notice(view) {
         canvas.text(
             font,
             "もう一度キャリブレーションしてください。",
@@ -93,7 +118,9 @@ pub(super) fn board(font: &Font, view: CalibrationView) -> Vec<u8> {
         );
     }
 
-    let action = BoardAction::for_view(view);
+    let Some(action) = BoardAction::for_view(view) else {
+        return canvas.pixels;
+    };
     let (label, fill, text) = match action {
         BoardAction::Start => ("始める", HIGHLIGHT, INK),
         BoardAction::Cancel => ("やめる", PANEL, TEXT),
@@ -135,22 +162,30 @@ pub(super) fn status_text(view: CalibrationView) -> (&'static str, &'static str)
             "キャリブレーション済み",
             "室内の位置がずれたときは、もう一度行ってください。",
         ),
-        CalibrationStatus::Collecting { .. } => (
-            "動きを記録しています",
-            "トラッカーとコントローラーを重ねて持ち、\nその場でゆっくり八の字を描いてください。",
+        CalibrationStatus::Collecting { hint, .. } => (
+            "キャリブレーション中です",
+            match hint {
+                Some(CalibrationHint::Small) => DRAW_LARGER,
+                Some(CalibrationHint::Apart) => MOVE_TOGETHER,
+                None => DRAW_FIGURE_EIGHT,
+            },
         ),
+        CalibrationStatus::Saving => ("キャリブレーション中です", "そのまま待ってください"),
         CalibrationStatus::Completed { .. } => (
             "キャリブレーションが終わりました",
             "ダッシュボードを閉じて、トラッカーの位置を確かめてください。",
         ),
-        CalibrationStatus::Failed(reason) => (
-            "キャリブレーションに失敗しました",
-            failure_text(reason, view.has_calibration),
+        CalibrationStatus::Failed(CalibrationFailure::SaveFailed) => (
+            "結果を保存できませんでした",
+            if view.has_calibration {
+                "前のキャリブレーションを使っています。OpenUTを起動し直してください"
+            } else {
+                "OpenUTを起動し直してください"
+            },
         ),
-        CalibrationStatus::ControllerPoseUnavailable => (
-            "キャリブレーションに失敗しました",
-            "SteamVR からコントローラーの位置を読み取れませんでした。",
-        ),
+        CalibrationStatus::Failed(reason) => {
+            ("キャリブレーションできませんでした", failure_text(reason))
+        }
         CalibrationStatus::NeedsRecalibration => (
             "キャリブレーションをやり直してください",
             "SteamVR の位置が変わりました。",
@@ -158,40 +193,22 @@ pub(super) fn status_text(view: CalibrationView) -> (&'static str, &'static str)
     }
 }
 
-fn failure_text(reason: CalibrationFailure, has_calibration: bool) -> &'static str {
+const DRAW_FIGURE_EIGHT: &str = "ゆっくり八の字を描いてください";
+const DRAW_LARGER: &str = "もっと大きく八の字を描いてください";
+const MOVE_TOGETHER: &str = "トラッカーとコントローラーを重ねたまま動かしてください";
+
+fn failure_text(reason: CalibrationFailure) -> &'static str {
     match reason {
-        CalibrationFailure::MissingControllerSamples => {
-            "コントローラーの動きの記録が足りませんでした。"
+        CalibrationFailure::NoMotion => DRAW_FIGURE_EIGHT,
+        CalibrationFailure::Small => DRAW_LARGER,
+        CalibrationFailure::Uncorrelated | CalibrationFailure::ScaleOutOfRange => MOVE_TOGETHER,
+        CalibrationFailure::GripSlipped => {
+            "トラッカーとコントローラーがずれないように持ってください"
         }
-        CalibrationFailure::InsufficientTrackerMotion => "トラッカーの動きが小さすぎました。",
-        CalibrationFailure::InsufficientPairedMotion => {
-            "トラッカーとコントローラーに共通する動きが小さすぎました。"
-        }
-        CalibrationFailure::AxisSolveFailed => {
-            "動きの記録からトラッカーの位置を合わせられませんでした。"
-        }
-        CalibrationFailure::Fit(CalibrationError::MoreRotation) => "動きの記録が足りませんでした。",
-        CalibrationFailure::Fit(CalibrationError::Uncorrelated) => {
-            "トラッカーとコントローラーが一緒に動いたことを確認できませんでした。"
-        }
-        CalibrationFailure::Fit(CalibrationError::GripSlipped) => {
-            "トラッカーとコントローラーのずれが大きすぎました。"
-        }
-        CalibrationFailure::Fit(CalibrationError::AxisMismatch) => {
-            "トラッカーと SteamVR の向きの対応を決められませんでした。"
-        }
-        CalibrationFailure::Fit(CalibrationError::ScaleOutOfRange) => {
-            "トラッカーとコントローラーの動きの大きさが合いませんでした。"
-        }
-        CalibrationFailure::Fit(CalibrationError::TimedOut) => {
-            "時間内に十分な動きが集まりませんでした。"
-        }
-        CalibrationFailure::SpaceUnavailable => "SteamVR の位置を確認できませんでした。",
-        CalibrationFailure::SpaceChanged => "途中で SteamVR の位置が変わりました。",
-        CalibrationFailure::SaveFailed if has_calibration => {
-            "結果を保存できませんでした。\n前回のキャリブレーションを使っています。"
-        }
-        CalibrationFailure::SaveFailed => "結果を保存できませんでした。",
+        CalibrationFailure::AxisMismatch => "もう一度やり直してください",
+        CalibrationFailure::SpaceChanged => "プレイエリアを変えずに、もう一度やり直してください",
+        CalibrationFailure::SpaceUnavailable => "SteamVRを起動し直してください",
+        CalibrationFailure::SaveFailed => "OpenUTを起動し直してください",
     }
 }
 

@@ -2,16 +2,28 @@
 
 use std::collections::BTreeMap;
 
-use crate::event::{Event, OetKind, Timed};
+use crate::event::{Event, MapCreationKind, OetKind, Timed};
 use crate::state::{ConnId, Phase, Role, State, TrackerView};
 use crate::time::LogTime;
 use crate::tracker::TrackerKey;
 
 use super::{Detection, RuleId, RulesConfig, Step, Target, after, new_episode};
 
+// The setup.sync_grace_s default from the setup design (§6.3).
+const SYNC_GRACE_S: u64 = 180;
+
 #[derive(Default)]
 pub(super) struct Tracking {
     watches: BTreeMap<(RuleId, TrackerKey), Watch>,
+    sync_hold: SyncHold,
+}
+
+#[derive(Default)]
+enum SyncHold {
+    #[default]
+    None,
+    Creating,
+    ResumeAt(LogTime),
 }
 
 struct Watch {
@@ -47,6 +59,12 @@ impl Tracking {
         });
 
         match ev.event {
+            Event::MapCreation { kind } => self.map_creation(kind, ev.at, output),
+            Event::ServerStarted | Event::ServerStopped
+                if matches!(self.sync_hold, SyncHold::Creating) =>
+            {
+                self.sync_hold = SyncHold::None;
+            }
             Event::ClientLink {
                 tracker,
                 connected: true,
@@ -93,6 +111,29 @@ impl Tracking {
         }
     }
 
+    fn map_creation(&mut self, kind: MapCreationKind, at: LogTime, output: &mut Vec<Detection>) {
+        self.sync_hold = match kind {
+            MapCreationKind::Start => SyncHold::Creating,
+            MapCreationKind::End => {
+                SyncHold::ResumeAt(LogTime(after(at, SYNC_GRACE_S).0.saturating_add(1)))
+            }
+            MapCreationKind::Cancel => {
+                self.sync_hold = SyncHold::ResumeAt(at);
+                return;
+            }
+        };
+        for (&(rule, _), watch) in &mut self.watches {
+            if sync_rule(rule)
+                && let Status::Raised { episode, target } = &watch.status
+            {
+                // Clear active advice. If the condition still holds at release,
+                // the waiting watch can start a new episode.
+                output.push(target.clone().detection(rule, *episode, at, Step::Ended));
+                watch.status = Status::Waiting(at);
+            }
+        }
+    }
+
     fn wait(&mut self, rule: RuleId, tracker: &TrackerView, deadline: LogTime) {
         self.watches.entry((rule, tracker.key)).or_insert(Watch {
             conn: tracker.conn,
@@ -103,9 +144,18 @@ impl Tracking {
     pub(super) fn deadline(&self) -> Option<(LogTime, RuleId, TrackerKey)> {
         self.watches
             .iter()
-            .filter_map(|(&(rule, key), watch)| match watch.status {
-                Status::Waiting(at) => Some((at, rule, key)),
-                Status::Raised { .. } => None,
+            .filter_map(|(&(rule, key), watch)| {
+                let Status::Waiting(mut at) = watch.status else {
+                    return None;
+                };
+                if sync_rule(rule) {
+                    match self.sync_hold {
+                        SyncHold::None => {}
+                        SyncHold::Creating => return None,
+                        SyncHold::ResumeAt(resume) => at = at.max(resume),
+                    }
+                }
+                Some((at, rule, key))
             })
             .min()
     }
@@ -142,6 +192,10 @@ impl Tracking {
     }
 }
 
+fn sync_rule(rule: RuleId) -> bool {
+    matches!(rule, RuleId::R2 | RuleId::R3)
+}
+
 fn outcome(rule: RuleId, view: &TrackerView, cfg: &RulesConfig) -> Option<Step> {
     match (rule, view.phase) {
         (RuleId::R2, _) if view.role != Role::Client => Some(Step::Ended),
@@ -157,6 +211,7 @@ fn outcome(rule: RuleId, view: &TrackerView, cfg: &RulesConfig) -> Option<Step> 
 mod tests {
     use crate::engine::{Engine, EngineConfig, Output};
     use crate::event::PoseStatus;
+    use crate::notice::Channel;
     use crate::time::UtcOffset;
     use crate::tracker::Serial;
 
@@ -241,6 +296,222 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn map_creation(kind: MapCreationKind) -> Event {
+        Event::MapCreation { kind }
+    }
+
+    #[test]
+    fn map_creation_holds_sync_and_alignment_until_the_end_of_the_grace_window() {
+        let mut engine = Engine::new(EngineConfig::default());
+        apply(&mut engine, 0, added(1));
+        apply(&mut engine, 0, added(2));
+        apply(&mut engine, 100, link(1, true));
+        // Start on the pending R2 deadline. A same-time event wins over the timer.
+        apply(&mut engine, 30_100, map_creation(MapCreationKind::Start));
+        apply(&mut engine, 31_000, host_assigned(2));
+        engine.advance_to(LogTime(99_999));
+        assert!(detections(&mut engine).is_empty());
+
+        let end_at = 100_000;
+        apply(&mut engine, end_at, map_creation(MapCreationKind::End));
+        for elapsed in [179_000, 180_000, 180_001] {
+            engine.advance_to(LogTime(end_at + elapsed));
+            assert!(detections(&mut engine).is_empty());
+        }
+        engine.advance_to(LogTime(end_at + 181_000));
+        assert_eq!(
+            steps(&detections(&mut engine)),
+            [
+                (RuleId::R2, 1, Step::Raised, 280_001),
+                (RuleId::R3, 2, Step::Raised, 280_001),
+            ]
+        );
+    }
+
+    #[test]
+    fn notices_queued_before_setup_push_after_cancel_or_grace() {
+        for (finish, release_at, openut_setup_overlaps) in [
+            (MapCreationKind::Cancel, 2_000, false),
+            (MapCreationKind::End, 182_001, false),
+            (MapCreationKind::End, 182_001, true),
+        ] {
+            let mut cfg = EngineConfig::default();
+            cfg.rules.r2.wait_s = 1;
+            cfg.rules.r3.wait_s = 1;
+            cfg.notice.min_gap_s = 1;
+            let mut engine = Engine::new(cfg);
+            apply(&mut engine, 0, added(1));
+            apply(&mut engine, 0, added(2));
+            apply(&mut engine, 100, link(1, true));
+            apply(&mut engine, 100, host_assigned(2));
+            engine.advance_to(LogTime(1_101));
+            assert_eq!(engine.live_notices().len(), 2);
+
+            // Leave the staged R2 and queued R3 outputs undrained at setup start.
+            if openut_setup_overlaps {
+                engine.set_sync_suppressed(LogTime(1_150), true);
+            }
+            apply(&mut engine, 1_200, map_creation(MapCreationKind::Start));
+            assert!(engine.live_notices().is_empty());
+            assert!(!engine.drain().into_iter().any(is_pushed));
+
+            if openut_setup_overlaps {
+                engine.set_sync_suppressed(LogTime(1_500), false);
+                assert!(engine.live_notices().is_empty());
+                assert!(!engine.drain().into_iter().any(is_pushed));
+            }
+
+            apply(&mut engine, 2_000, map_creation(finish));
+            engine.advance_to(LogTime(release_at));
+            assert!(engine.live_notices().is_empty());
+            assert!(!engine.drain().into_iter().any(is_pushed));
+
+            engine.advance_to(LogTime(release_at + 1));
+            assert_eq!(engine.live_notices().len(), 2);
+            let mut output = engine.drain();
+            engine.advance_to(LogTime(release_at + 1_001));
+            output.extend(engine.drain());
+            let pushes: Vec<_> = output
+                .into_iter()
+                .filter_map(|output| match output {
+                    Output::Notice(notice) if notice.push => {
+                        Some((notice.rule, notice.at.0, notice.channel))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                pushes,
+                [
+                    (RuleId::R2, release_at, Some(Channel::Desktop)),
+                    (RuleId::R3, release_at + 1_000, Some(Channel::Desktop)),
+                ]
+            );
+        }
+    }
+
+    fn is_pushed(output: Output) -> bool {
+        matches!(output, Output::Notice(notice) if notice.push)
+    }
+
+    #[test]
+    fn a_new_setup_during_grace_keeps_sync_and_alignment_held_until_cancel() {
+        let mut engine = Engine::new(EngineConfig::default());
+        apply(&mut engine, 0, added(1));
+        apply(&mut engine, 0, added(2));
+        apply(&mut engine, 100, map_creation(MapCreationKind::Start));
+        apply(&mut engine, 200, link(1, true));
+        apply(&mut engine, 300, host_assigned(2));
+        apply(&mut engine, 100_000, map_creation(MapCreationKind::End));
+        apply(&mut engine, 279_000, map_creation(MapCreationKind::Start));
+        engine.advance_to(LogTime(281_000));
+        assert!(detections(&mut engine).is_empty());
+
+        let cancel_at = 285_000;
+        apply(
+            &mut engine,
+            cancel_at,
+            map_creation(MapCreationKind::Cancel),
+        );
+        engine.advance_to(LogTime(cancel_at + 1));
+        assert_eq!(
+            steps(&detections(&mut engine)),
+            [
+                (RuleId::R2, 1, Step::Raised, cancel_at),
+                (RuleId::R3, 2, Step::Raised, cancel_at),
+            ]
+        );
+    }
+
+    #[test]
+    fn map_creation_clears_active_sync_advice_and_does_not_hide_tracking_loss() {
+        let mut cfg = EngineConfig::default();
+        cfg.rules.r2.wait_s = 1;
+        cfg.rules.r3.wait_s = 1;
+        cfg.rules.r5.enabled = true;
+        cfg.rules.r5.wait_s = 1;
+        let mut engine = Engine::new(cfg);
+        for tracker in [1, 2, 3] {
+            apply(&mut engine, 0, added(tracker));
+        }
+        apply(&mut engine, 100, link(1, true));
+        apply(&mut engine, 100, host_assigned(2));
+        apply(&mut engine, 200, pose(3, PoseStatus::Ok));
+        apply(&mut engine, 1_000, pose(3, PoseStatus::Lost));
+        engine.advance_to(LogTime(1_101));
+        let raised = detections(&mut engine);
+        assert_eq!(
+            steps(&raised),
+            [
+                (RuleId::R2, 1, Step::Raised, 1_100),
+                (RuleId::R3, 2, Step::Raised, 1_100),
+            ]
+        );
+
+        apply(&mut engine, 1_200, map_creation(MapCreationKind::Start));
+        assert!(engine.live_notices().is_empty());
+        let ended = detections(&mut engine);
+        assert_eq!(
+            steps(&ended),
+            [
+                (RuleId::R2, 1, Step::Ended, 1_200),
+                (RuleId::R3, 2, Step::Ended, 1_200),
+            ]
+        );
+        assert_eq!(
+            ended.iter().map(|event| event.episode).collect::<Vec<_>>(),
+            raised.iter().map(|event| event.episode).collect::<Vec<_>>()
+        );
+        apply(&mut engine, 1_500, map_ready(1, false));
+        apply(&mut engine, 1_600, pose(2, PoseStatus::Ok));
+        engine.advance_to(LogTime(2_001));
+        assert_eq!(
+            steps(&detections(&mut engine)),
+            [(RuleId::R5, 3, Step::Raised, 2_000)]
+        );
+        apply(&mut engine, 2_100, map_creation(MapCreationKind::End));
+        engine.advance_to(LogTime(183_100));
+        assert!(detections(&mut engine).is_empty());
+    }
+
+    #[test]
+    fn an_unfinished_setup_does_not_carry_into_a_new_hub_server_session() {
+        let mut engine = Engine::new(EngineConfig::default());
+        apply(&mut engine, 0, map_creation(MapCreationKind::Start));
+        apply(&mut engine, 1_000, Event::ServerStarted);
+        apply(&mut engine, 2_000, added(1));
+        apply(&mut engine, 2_100, link(1, true));
+        engine.advance_to(LogTime(32_101));
+        assert_eq!(
+            steps(&detections(&mut engine)),
+            [(RuleId::R2, 1, Step::Raised, 32_100)]
+        );
+    }
+
+    #[test]
+    fn a_completed_setup_keeps_its_grace_window_across_a_hub_server_restart() {
+        let mut engine = Engine::new(EngineConfig::default());
+        apply(&mut engine, 0, map_creation(MapCreationKind::Start));
+        apply(&mut engine, 1_000, map_creation(MapCreationKind::End));
+        apply(&mut engine, 2_000, Event::ServerStopped);
+        apply(&mut engine, 3_000, Event::ServerStarted);
+        apply(&mut engine, 4_000, added(1));
+        apply(&mut engine, 4_000, added(2));
+        apply(&mut engine, 4_100, link(1, true));
+        apply(&mut engine, 4_200, host_assigned(2));
+
+        engine.advance_to(LogTime(180_000));
+        assert!(detections(&mut engine).is_empty());
+        engine.advance_to(LogTime(182_000));
+        assert_eq!(
+            steps(&detections(&mut engine)),
+            [
+                (RuleId::R2, 1, Step::Raised, 181_001),
+                (RuleId::R3, 2, Step::Raised, 181_001),
+            ]
+        );
     }
 
     #[test]

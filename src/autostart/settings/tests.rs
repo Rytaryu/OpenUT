@@ -17,8 +17,6 @@ fn command_quotes_a_path_and_bounds_utf16_without_trial_arguments() {
         String::from_utf16(&expected).unwrap(),
         r#""C:\Program Files\Open UT\openut.exe" --autostart"#
     );
-    assert!(is_registration(&expected));
-
     let within = format!(r"C:\{}\openut.exe", "😀".repeat(116));
     let expected = command_for(&wide(&within)).unwrap();
     assert_eq!(expected.len(), 260);
@@ -28,21 +26,27 @@ fn command_quotes_a_path_and_bounds_utf16_without_trial_arguments() {
 }
 
 #[test]
-fn startup_repair_requires_present_valid_stale_registration_and_normal_manual_start() {
+fn startup_repair_requires_a_present_mismatched_value_and_normal_manual_start() {
     let first = command_for(&wide(FIRST)).unwrap();
-    let moved = command_for(&wide(MOVED)).unwrap();
-    let malformed = wide(r"C:\Tools\OpenUT\openut.exe --try K4");
+    let exact = RunValue::Command(first.clone());
+    let moved = RunValue::Command(command_for(&wide(MOVED)).unwrap());
+    let malformed = RunValue::Command(wide(r"C:\Tools\OpenUT\openut.exe --autostart"));
 
     for build in [Build::Normal, Build::Trial] {
         for launch in [DesktopLaunch::Manual, DesktopLaunch::Autostart] {
-            for registered in [None, Some(&malformed), Some(&first), Some(&moved)] {
-                let plan = startup(build, launch, registered.map(Vec::as_slice), Some(&first));
-                let enabled =
-                    matches!(registered, Some(value) if value == &first || value == &moved);
-                assert_eq!(plan.enabled, enabled);
+            for registered in [
+                None,
+                Some(&malformed),
+                Some(&exact),
+                Some(&moved),
+                Some(&RunValue::Other),
+            ] {
+                let plan = startup(build, launch, registered, Some(&first));
+                assert_eq!(plan.enabled, registered.is_some());
                 assert_eq!(
                     plan.repair,
-                    registered == Some(&moved)
+                    registered.is_some()
+                        && registered != Some(&exact)
                         && build == Build::Normal
                         && launch == DesktopLaunch::Manual
                 );
@@ -53,20 +57,22 @@ fn startup_repair_requires_present_valid_stale_registration_and_normal_manual_st
 
 #[derive(Default)]
 struct FakeRegistry {
-    values: RefCell<BTreeMap<&'static str, Vec<u16>>>,
+    values: RefCell<BTreeMap<&'static str, RunValue>>,
     read_failure: Cell<bool>,
     write_failure: Cell<bool>,
 }
 
 impl Registry for FakeRegistry {
-    fn read_openut(&self) -> io::Result<Option<Vec<u16>>> {
+    fn read_openut(&self) -> io::Result<Option<RunValue>> {
         permit(self.read_failure.get())?;
         Ok(self.values.borrow().get("OpenUT").cloned())
     }
 
     fn write_openut(&self, command: &[u16]) -> io::Result<()> {
         permit(self.write_failure.get())?;
-        self.values.borrow_mut().insert("OpenUT", command.to_vec());
+        self.values
+            .borrow_mut()
+            .insert("OpenUT", RunValue::Command(command.to_vec()));
         Ok(())
     }
 
@@ -88,7 +94,7 @@ fn permit(failure: bool) -> io::Result<()> {
 #[test]
 fn explicit_switch_changes_only_openut() {
     let registry = FakeRegistry::default();
-    let unrelated = wide("another application");
+    let unrelated = RunValue::Command(wide("another application"));
     registry
         .values
         .borrow_mut()
@@ -97,50 +103,95 @@ fn explicit_switch_changes_only_openut() {
 
     assert!(!Switch::read(&registry).enabled);
     assert!(Switch::set(&registry, Some(&command), true).enabled);
-    assert_eq!(registry.read_openut().unwrap(), Some(command.clone()));
-    assert!(!Switch::set(&registry, Some(&command), false).enabled);
     assert_eq!(
-        *registry.values.borrow(),
-        BTreeMap::from([("Other", unrelated)])
+        registry.read_openut().unwrap(),
+        Some(RunValue::Command(command.clone()))
     );
+    for present in [
+        RunValue::Command(command.clone()),
+        RunValue::Command(wide(r"C:\stale\openut.exe")),
+        RunValue::Other,
+    ] {
+        registry.values.borrow_mut().insert("OpenUT", present);
+        assert!(Switch::read(&registry).enabled);
+        let switch = Switch::set(&registry, Some(&command), false);
+        assert!(!switch.enabled);
+        assert_eq!(switch.error, None);
+        assert_eq!(
+            *registry.values.borrow(),
+            BTreeMap::from([("Other", unrelated.clone())])
+        );
+    }
 }
 
 #[test]
 fn startup_only_repairs_stale_values_after_a_manual_normal_launch() {
     let registry = FakeRegistry::default();
-    let original = command_for(&wide(FIRST)).unwrap();
     let replacement = command_for(&wide(MOVED)).unwrap();
-    registry.write_openut(&original).unwrap();
 
-    for (build, launch) in [
-        (Build::Normal, DesktopLaunch::Autostart),
-        (Build::Trial, DesktopLaunch::Autostart),
-        (Build::Trial, DesktopLaunch::Manual),
+    for original in [
+        RunValue::Command(command_for(&wide(FIRST)).unwrap()),
+        RunValue::Command(wide(r"C:\Tools\OpenUT\openut.exe --autostart")),
+        RunValue::Other,
     ] {
-        let switch = Switch::start(&registry, build, launch, Some(&replacement));
+        registry
+            .values
+            .borrow_mut()
+            .insert("OpenUT", original.clone());
+        registry.write_failure.set(true);
+        for (build, launch) in [
+            (Build::Normal, DesktopLaunch::Autostart),
+            (Build::Trial, DesktopLaunch::Autostart),
+            (Build::Trial, DesktopLaunch::Manual),
+        ] {
+            let (switch, repair_error) =
+                Switch::start(&registry, build, launch, Some(&replacement));
+            assert!(switch.enabled);
+            assert_eq!(switch.error, None);
+            assert_eq!(repair_error, None);
+            assert_eq!(registry.read_openut().unwrap().as_ref(), Some(&original));
+        }
+
+        registry.write_failure.set(false);
+        let (switch, repair_error) = Switch::start(
+            &registry,
+            Build::Normal,
+            DesktopLaunch::Manual,
+            Some(&replacement),
+        );
         assert!(switch.enabled);
         assert_eq!(switch.error, None);
-        assert_eq!(registry.read_openut().unwrap().as_ref(), Some(&original));
+        assert_eq!(repair_error, None);
+        assert_eq!(
+            registry.read_openut().unwrap(),
+            Some(RunValue::Command(replacement.clone()))
+        );
     }
+}
 
+#[test]
+fn manual_startup_reports_repair_errors_separately_from_the_switch() {
+    let registry = FakeRegistry::default();
+    let replacement = command_for(&wide(MOVED)).unwrap();
+    registry
+        .values
+        .borrow_mut()
+        .insert("OpenUT", RunValue::Other);
     registry.write_failure.set(true);
-    for expected in [Some(replacement.as_slice()), None] {
-        let switch = Switch::start(&registry, Build::Normal, DesktopLaunch::Manual, expected);
+    for (expected, failure) in [
+        (
+            Some(replacement.as_slice()),
+            io::ErrorKind::PermissionDenied,
+        ),
+        (None, io::ErrorKind::InvalidInput),
+    ] {
+        let (switch, repair_error) =
+            Switch::start(&registry, Build::Normal, DesktopLaunch::Manual, expected);
         assert!(switch.enabled);
-        assert_eq!(switch.error, Some(WRITE_FAILED));
-        assert_eq!(registry.read_openut().unwrap().as_ref(), Some(&original));
+        assert_eq!(switch.error, None);
+        assert_eq!(repair_error, Some(failure));
+        assert_eq!(registry.read_openut().unwrap(), Some(RunValue::Other));
     }
-
-    registry.write_failure.set(false);
-    let switch = Switch::start(
-        &registry,
-        Build::Normal,
-        DesktopLaunch::Manual,
-        Some(&replacement),
-    );
-    assert!(switch.enabled);
-    assert_eq!(switch.error, None);
-    assert_eq!(registry.read_openut().unwrap(), Some(replacement));
 }
 
 #[test]

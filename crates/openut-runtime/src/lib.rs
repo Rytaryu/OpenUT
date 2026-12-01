@@ -61,6 +61,7 @@ pub struct Runtime<W = ()> {
     host_generation: HostGen,
     wifi_generation: WifiGen,
     pick_until_ms: Option<u64>,
+    pending_setup_host: Option<setup::SetupConnection>,
     pairing: Pairing,
 }
 
@@ -84,6 +85,7 @@ impl<W> Runtime<W> {
             host_generation: HostGen(0),
             wifi_generation: WifiGen(0),
             pick_until_ms: None,
+            pending_setup_host: None,
             pairing: Pairing::new(pairing::PairingConfig::default()),
         }
     }
@@ -234,9 +236,13 @@ impl<W> Runtime<W> {
             .map(|state| (state.identify_until_ms, Timer::Identify(state.target.slot)))
             .chain(
                 self.pick_until_ms
+                    .filter(|_| self.pending_setup_host.is_none())
                     .map(|deadline| (deadline, Timer::PickHost)),
             )
             .chain(self.host.and_then(|host| {
+                if self.setup_controls_slot(host.slot) {
+                    return None;
+                }
                 host.wifi
                     .deadline()
                     .map(|deadline| (deadline, Timer::HostWifi))
@@ -330,12 +336,18 @@ impl<W> Runtime<W> {
         if self.slots[slot.index()].take().is_none() {
             return;
         }
+        let setup_host_removed = self.setup_controls_slot(slot);
+        if setup_host_removed {
+            self.pending_setup_host = None;
+        }
         output.push(Output::Event(Event::TrackerRemoved {
             tracker: slot.tracker_key(),
             usb: false,
         }));
         if self.host.is_some_and(|host| host.slot == slot) {
             self.clear_host();
+            self.replace_host(at_ms, output);
+        } else if setup_host_removed && self.host.is_none() {
             self.replace_host(at_ms, output);
         } else if !self
             .slots
@@ -351,6 +363,7 @@ impl<W> Runtime<W> {
         self.slots.fill_with(|| None);
         self.clear_host();
         self.pick_until_ms = None;
+        self.pending_setup_host = None;
     }
 
     fn wifi_connected(&mut self, slot: Slot, connected: bool, output: &mut Vec<Output>) {
