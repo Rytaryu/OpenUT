@@ -372,6 +372,11 @@ mod windows {
                     for notice in progress.display.apply(now_ms, outputs) {
                         writeln!(console, "{notice}").map_err(console_error)?;
                     }
+                    progress.display.update_map_and_calibration(
+                        tracking.host_map(),
+                        calibration.usable_for_current_space(),
+                        None,
+                    );
                     progress
                         .update(
                             at,

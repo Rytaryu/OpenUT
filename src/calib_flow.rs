@@ -180,6 +180,11 @@ impl CalibrationFlow {
             })
     }
 
+    #[cfg(any(test, windows))]
+    pub(crate) fn usable_in_current_space(&self) -> bool {
+        self.fingerprint.is_some() && self.record.is_some() && !self.needs_recalibration
+    }
+
     pub fn is_collecting(&self) -> bool {
         matches!(self.state, State::Collecting(_))
     }
@@ -630,7 +635,9 @@ mod tests {
         let mut flow =
             CalibrationFlow::new(CalibrationConfig::default(), AxisMap::IDENTITY, Some(saved));
         assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+        assert!(!flow.usable_in_current_space());
         flow.set_fingerprint(Some(current));
+        assert!(!flow.usable_in_current_space());
         assert_eq!(flow.view().status, CalibrationStatus::NeedsRecalibration);
         assert!(flow.start(Duration::ZERO));
         assert!(flow.view().needs_recalibration);
@@ -644,8 +651,10 @@ mod tests {
             CalibrationStatus::Failed(CalibrationFailure::SpaceChanged)
         );
         assert!(!flow.view().needs_recalibration);
+        assert!(flow.usable_in_current_space());
         assert!(flow.start(Duration::from_secs(2)));
         flow.set_fingerprint(None);
+        assert!(!flow.usable_in_current_space());
         assert_eq!(
             flow.view().status,
             CalibrationStatus::Failed(CalibrationFailure::SpaceUnavailable)
