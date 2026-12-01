@@ -6,7 +6,7 @@
 // know still draws the page (calib.md 1.1, 3.1, D-76), that no line asks to turn the wrist or the direction (D-71),
 // whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the clock starts (calib.md 1.6, 2.3),
 // which chips a pair frames and dims, also without the controller's hand (calib.md 1.6), and whether the scripted run
-// of the GIF follows walkthrough.md 4.3.5 (calib.md 4.2). Ends with "all OK", "all fit" and "all pass".
+// of the GIF follows walkthrough.md 4.3.2 and 4.3.5, also with a pair whose correlation is 0.79 (calib.md 4.2). Ends with "all OK", "all fit" and "all pass".
 const { chromium } = require("playwright");
 const path = require("path");
 
@@ -260,23 +260,30 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       return [k, what, want, got];
     });
     // The scripted run of the GIF (calib.md 4.2) by the rules of walkthrough.md 4.3.5: the view at some times, against
-    // what the rules give. The pair comes from the lift (1 s after the press), before the first counted sample; the
-    // dot stops at the last counted sample and is a ring 0.5 s later; the hint comes 1.5 s after it; the progress
-    // stops at 98 and the next view is Saving (the first fit holds). Over the whole run, at 10 frames a second: the
-    // most % a Collecting view shows, and whether countedMs ever goes down.
+    // what the rules give. The pair (walkthrough.md 4.3.2) is not there at 4.75 s (the controller has moved for 0.75 s
+    // since the press) and comes at 5.0 s (1 s of moving samples, and the run's correlation is 0.8 or more), from the
+    // lift, before the first counted sample; the dot stops at the last counted sample and is a ring 0.5 s later; the
+    // hint comes 1.5 s after it; the progress stops at 98 and the next view is Saving (the first fit holds). Then the
+    // same hands whose highest correlation is 0.79: 1 s of moving samples is there, but no pair is found, so nothing
+    // counts, the hint is Apart from 1.5 s after the press, and the deadline gives Uncorrelated. Over the whole run, at
+    // 10 frames a second: the most % a Collecting view shows, and whether countedMs ever goes down.
     const yes = (b) => (b ? "はい" : "いいえ");
     const runRows = [
-      [4.5, "Collecting", 0, false, 0, "", ""], [5.0, "Collecting", 0, false, 0, "", "R・2"],
-      [5.4, "Collecting", 0, false, 0, "", "R・2"], [5.6, "Collecting", 1, true, 100, "", "R・2"],
-      [9.0, "Collecting", 43, true, 3500, "", "R・2"], [9.4, "Collecting", 43, true, 3500, "", "R・2"],
-      [9.5, "Collecting", 43, false, 3500, "", "R・2"], [10.4, "Collecting", 43, false, 3500, "", "R・2"],
-      [10.5, "Collecting", 43, false, 3500, "Small", "R・2"], [13.6, "Collecting", 45, true, 3600, "", "R・2"],
-      [17.9, "Collecting", 98, true, 7900, "", "R・2"], [18.0, "Saving", null, null, null, "", "R・2"],
-    ].map(([t, ...want]) => {
-      const v = K.viewAt(t);
-      const got = [v.status, v.progress ?? null, v.counting ?? null, v.countedMs ?? null, v.hint || "", v.pair ? `${v.pair.c}・${v.pair.t}` : ""];
-      const show = (r) => [r[0], r[1] == null ? "—" : `${r[1]}%`, r[2] == null ? "—" : yes(r[2]), r[3] == null ? "—" : r[3], r[4] || "なし", r[5] || "なし"];
-      return [t.toFixed(1), show(want).join("、"), show(got).join("、")];
+      [null, 4.5, "Collecting", 0, false, 0, "", ""], [null, 4.75, "Collecting", 0, false, 0, "", ""],
+      [null, 5.0, "Collecting", 0, false, 0, "", "R・2"],
+      [null, 5.4, "Collecting", 0, false, 0, "", "R・2"], [null, 5.6, "Collecting", 1, true, 100, "", "R・2"],
+      [null, 9.0, "Collecting", 43, true, 3500, "", "R・2"], [null, 9.4, "Collecting", 43, true, 3500, "", "R・2"],
+      [null, 9.5, "Collecting", 43, false, 3500, "", "R・2"], [null, 10.4, "Collecting", 43, false, 3500, "", "R・2"],
+      [null, 10.5, "Collecting", 43, false, 3500, "Small", "R・2"], [null, 13.6, "Collecting", 45, true, 3600, "", "R・2"],
+      [null, 17.9, "Collecting", 98, true, 7900, "", "R・2"], [null, 18.0, "Saving", null, null, null, "", "R・2"],
+      [0.79, 5.0, "Collecting", 0, false, 0, "", ""], [0.79, 5.5, "Collecting", 0, false, 0, "Apart", ""],
+      [0.79, 9.0, "Collecting", 0, false, 0, "Apart", ""], [0.79, 24.0, "Failed(Uncorrelated)", null, null, null, "", ""],
+    ].map(([r, t, ...want]) => {
+      const v = r === null ? K.viewAt(t) : K.viewAt(t, { r });
+      const st = v.status === "Failed" ? `Failed(${v.reason})` : v.status;
+      const got = [st, v.progress ?? null, v.counting ?? null, v.countedMs ?? null, v.hint || "", v.pair ? `${v.pair.c}・${v.pair.t}` : ""];
+      const show = (x) => [x[0], x[1] == null ? "—" : `${x[1]}%`, x[2] == null ? "—" : yes(x[2]), x[3] == null ? "—" : x[3], x[4] || "なし", x[5] || "なし"];
+      return [r === null ? t.toFixed(2).replace(/0$/, "") : `${t.toFixed(1)}（相関 ${r}）`, show(want).join("、"), show(got).join("、")];
     });
     let peak = 0, prevMs = 0, drops = false;
     for (let i = 0; i <= 250; i++) {
