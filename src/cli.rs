@@ -11,6 +11,7 @@ use openut::{
     calib_flow::replay_attempt,
     driver_reg::{self, DriverAction},
     run,
+    steamvr_settings::HubToggle,
 };
 use openut_anonymize::{Batch, anonymize};
 use openut_hublog::decode::decode_utf16le_text;
@@ -20,7 +21,7 @@ mod watcher;
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
 const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4]";
-const DRIVER_USAGE: &str = "openut driver register | openut driver unregister";
+const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
 const CALIB_REPLAY_USAGE: &str =
@@ -49,27 +50,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
                 Ok(())
             }
         },
-        Some("driver") => {
-            let action = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
-                Some("register") => DriverAction::Register,
-                Some("unregister") => DriverAction::Unregister,
-                Some("--help" | "-h") if args.next().is_none() => {
-                    println!("{DRIVER_USAGE}");
-                    return Ok(());
-                }
-                _ => return Err(DRIVER_USAGE.to_owned()),
-            };
-            if args.next().is_some() {
-                return Err(DRIVER_USAGE.to_owned());
-            }
-            driver_reg::run(action).map_err(|error| error.to_string())?;
-            let result = match action {
-                DriverAction::Register => "OpenUT のドライバーを SteamVR に登録しました。",
-                DriverAction::Unregister => "OpenUT のドライバーを SteamVR から解除しました。",
-            };
-            println!("{result}");
-            Ok(())
-        }
+        Some("driver") => run_driver(args),
         Some("--help" | "-h") | None => {
             println!(
                 "OpenUT {}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}",
@@ -88,6 +69,41 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             Ok(())
         }
     }
+}
+
+fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let command = args.next();
+    if args.next().is_some() {
+        return Err(DRIVER_USAGE.to_owned());
+    }
+    let action = match command.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("register") => DriverAction::Register,
+        Some("unregister") => DriverAction::Unregister,
+        Some("hub-off") => {
+            println!("{}", driver_reg::toggle_hub(HubToggle::Off)?);
+            return Ok(());
+        }
+        Some("hub-on") => {
+            println!("{}", driver_reg::toggle_hub(HubToggle::On)?);
+            return Ok(());
+        }
+        Some("status") => {
+            println!("{}", driver_reg::hub_status()?);
+            return Ok(());
+        }
+        Some("--help" | "-h") => {
+            println!("{DRIVER_USAGE}");
+            return Ok(());
+        }
+        _ => return Err(DRIVER_USAGE.to_owned()),
+    };
+    driver_reg::run(action).map_err(|error| error.to_string())?;
+    let result = match action {
+        DriverAction::Register => "OpenUT のドライバーを SteamVR に登録しました。",
+        DriverAction::Unregister => "OpenUT のドライバーを SteamVR から解除しました。",
+    };
+    println!("{result}");
+    Ok(())
 }
 
 fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, String> {
@@ -621,6 +637,10 @@ mod command_tests {
         for args in [
             ["driver", "register", "extra"],
             ["driver", "unregister", "extra"],
+            ["driver", "hub-off", "extra"],
+            ["driver", "hub-on", "extra"],
+            ["driver", "status", "extra"],
+            ["driver", "--help", "extra"],
         ] {
             assert_eq!(
                 dispatch(args.into_iter().map(OsString::from)),

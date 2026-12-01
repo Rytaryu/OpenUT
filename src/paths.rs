@@ -55,6 +55,33 @@ static NEXT_TEMP_FILE: AtomicU64 = AtomicU64::new(0);
 
 /// Writes beside the destination so a failed replacement leaves the old file intact.
 pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    stage_file(path, contents)?.replace()
+}
+
+pub(crate) struct StagedFile {
+    temporary: PathBuf,
+    destination: PathBuf,
+    replaced: bool,
+}
+
+impl StagedFile {
+    pub(crate) fn replace(mut self) -> io::Result<()> {
+        fs::rename(&self.temporary, &self.destination)?;
+        self.replaced = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.replaced {
+            let _ = fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+/// Syncs a temporary file beside the destination before the caller rechecks its inputs.
+pub(crate) fn stage_file(path: &Path, contents: &[u8]) -> io::Result<StagedFile> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid output path"))?;
@@ -78,13 +105,15 @@ pub(crate) fn replace_file(path: &Path, contents: &[u8]) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     };
+    let staged = StagedFile {
+        temporary,
+        destination: path.to_owned(),
+        replaced: false,
+    };
     let written = file.write_all(contents).and_then(|()| file.sync_all());
     drop(file);
-    let replaced = written.and_then(|()| fs::rename(&temporary, path));
-    if replaced.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    replaced
+    written?;
+    Ok(staged)
 }
 
 #[cfg(test)]

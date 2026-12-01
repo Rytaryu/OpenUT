@@ -1,0 +1,353 @@
+use super::*;
+use openut_core::tracker::{Serial, TrackerLabel};
+
+fn row(connection: Connection, state: Option<UserState>) -> DeviceRow {
+    DeviceRow {
+        label: TrackerLabel::default(),
+        serial: None,
+        connection,
+        battery: None,
+        state,
+        firmware: None,
+        host: false,
+    }
+}
+
+fn fault(rule: RuleId, step: Step) -> FaultRow {
+    FaultRow {
+        rule,
+        step,
+        target: TrackerLabel {
+            hub_number: Some(HubNumber(2)),
+            serial_tail: Some("A001".into()),
+            host: false,
+        },
+        host: None,
+        repetitions: 1,
+    }
+}
+
+#[test]
+fn tray_distinguishes_ok_waiting_fault_and_unavailable_data() {
+    use Connection::{Disconnected, Dongle};
+    use UserState::{Ok, Waiting};
+
+    let mut display = waiting();
+    let startup = tray(&display, 60);
+    assert_eq!(startup.overall, Overall::Waiting);
+    assert_eq!(startup.tooltip, "待機中");
+
+    display.overall = Overall::Ok;
+    display.devices = vec![row(Dongle, Some(Ok)); 3];
+    display.devices.push(row(Disconnected, None));
+    let healthy = tray(&display, 60);
+    assert_eq!(healthy.overall, Overall::Ok);
+    assert_eq!(healthy.tooltip, "正常 3/3");
+
+    display.overall = Overall::Waiting;
+    display.devices[0].state = Some(Waiting);
+    assert_eq!(tray(&display, 60).tooltip, "待機中 2/3");
+
+    display.overall = Overall::Fault;
+    display.line = Some(Line::Fault(fault(RuleId::R1, Step::Raised)));
+    let abnormal = tray(&display, 60);
+    assert_eq!(abnormal.overall, Overall::Fault);
+    assert_eq!(abnormal.tooltip, "異常：トラッキングが始まりません");
+
+    display.greyed = true;
+    display.line = Some(Line::Health(WatchHealth::Stalled));
+    let stale = tray(&display, 60);
+    assert_eq!(stale.overall, Overall::Waiting);
+    assert_eq!(stale.tooltip, "待機中：VIVE Hubを起動し直してください");
+    display.line = None;
+    assert_eq!(tray(&display, 60).tooltip, "待機中");
+
+    display.greyed = false;
+    display.line = Some(Line::HubStopped);
+    let stopped = tray(&display, 60);
+    assert_eq!(stopped.overall, Overall::Waiting);
+    assert_eq!(stopped.tooltip, "待機中：VIVE Hubを起動してください");
+}
+
+#[test]
+fn tooltip_flattens_copy_and_fits_the_windows_limit() {
+    assert_eq!(
+        limit_tooltip("待機中：最初|の\r\n案内".into()),
+        "待機中：最初の案内"
+    );
+    let text = "字".repeat(127);
+    assert_eq!(limit_tooltip(text.clone()), text);
+    assert_eq!(
+        limit_tooltip("字".repeat(128)),
+        format!("{}…", "字".repeat(126))
+    );
+
+    let supplementary = "🟦".repeat(64);
+    let limited = limit_tooltip(supplementary);
+    assert_eq!(limited.encode_utf16().count(), 127);
+    assert_eq!(limited, format!("{}…", "🟦".repeat(63)));
+
+    let mut notice = fault(RuleId::R3, Step::Raised);
+    notice.target.serial_tail = Some("A".repeat(125));
+    let view = tray(
+        &DisplayModel {
+            overall: Overall::Fault,
+            line: Some(Line::Fault(notice)),
+            ..waiting()
+        },
+        60,
+    );
+    assert_eq!(view.tooltip.chars().count(), 127);
+    assert!(view.tooltip.ends_with('…'));
+}
+
+#[test]
+fn window_only_shows_display_lines_and_prescribed_user_actions() {
+    let mut display = waiting();
+    assert!(window(&display, 60).line.is_none());
+    for (line, copy) in [
+        (Line::HubStopped, "VIVE Hubを起動してください"),
+        (
+            Line::Health(WatchHealth::NotFound),
+            "VIVE Hubを起動してください",
+        ),
+        (
+            Line::Health(WatchHealth::Unreadable),
+            "OpenUTを起動し直してください",
+        ),
+        (
+            Line::Health(WatchHealth::Stalled),
+            "VIVE Hubを起動し直してください",
+        ),
+        (
+            Line::Health(WatchHealth::FormatMismatch),
+            "OpenUTを新しいバージョンにしてください",
+        ),
+    ] {
+        display.line = Some(line);
+        let view = window(&display, 60);
+        let action = view.line.unwrap();
+        assert_eq!(action.headline, copy);
+        assert!(action.action.is_none());
+        assert!(action.tone.is_none());
+        assert_eq!(view.overall, Overall::Waiting);
+    }
+}
+
+#[test]
+fn window_uses_current_fault_labels_and_excludes_the_panel_notice_from_the_list() {
+    let mut display = waiting();
+    display.overall = Overall::Fault;
+    let top = fault(RuleId::R1, Step::Raised);
+    display.line = Some(Line::Fault(top.clone()));
+    display.faults = vec![fault(RuleId::R2, Step::Raised), top.clone()];
+    let view = window(&display, 60);
+    let line = view.line.unwrap();
+    assert_eq!(line.headline, "トラッキングが始まりません");
+    assert_eq!(line.tone, Some(Overall::Fault));
+    assert!(
+        line.action
+            .unwrap()
+            .starts_with("トラッカー2（…A001）の電源だけを")
+    );
+    assert_eq!(view.notices.len(), 1);
+    assert_eq!(
+        view.notices[0].headline,
+        "トラッカー2（…A001）の準備に時間がかかっています"
+    );
+    assert_eq!(
+        view.notices[0].action.as_deref(),
+        Some("★マークのトラッカーの近くに置いて、待ってください")
+    );
+
+    display.faults = vec![top];
+    assert!(window(&display, 60).notices.is_empty());
+
+    display.faults.push(fault(RuleId::R5, Step::Raised));
+    let view = window(&display, 90);
+    assert!(view.notices[0].headline.contains("1分30秒以上"));
+}
+
+#[test]
+fn r4_recovery_is_only_in_the_notice_list_and_battery_notices_are_absent() {
+    let mut display = waiting();
+    display.faults = vec![
+        fault(RuleId::R4, Step::Resolved),
+        fault(RuleId::B1, Step::Raised),
+    ];
+    let view = window(&display, 60);
+    assert!(view.line.is_none());
+    assert_eq!(view.notices.len(), 1);
+    assert_eq!(
+        view.notices[0].headline,
+        "トラッカー2（…A001）がつながりました"
+    );
+    assert_eq!(view.notices[0].tone, Some(Overall::Ok));
+    assert!(view.notices[0].action.is_none());
+    assert_eq!(tray(&display, 60).tooltip, "待機中");
+}
+
+#[test]
+fn unreadable_data_dims_retained_disconnect_notice_and_keeps_overall_wait_color() {
+    use crate::ui::style;
+
+    let display = DisplayModel {
+        overall: Overall::Fault,
+        greyed: true,
+        line: Some(Line::Health(WatchHealth::Unreadable)),
+        faults: vec![fault(RuleId::R4, Step::Raised)],
+        ..waiting()
+    };
+    let view = window(&display, 60);
+    assert_eq!(view.overall, Overall::Waiting);
+    assert_eq!(
+        style::overall(view.overall),
+        (DeviceTone::Waiting, [0x4b, 0xa3, 0xff])
+    );
+    assert_eq!(view.notices.len(), 1);
+    let notice = &view.notices[0];
+    assert_eq!(notice.headline, "トラッカー2（…A001）の接続が切れました");
+    assert_eq!(
+        style::notice(notice.tone, view.greyed),
+        (DeviceTone::Fault, [0x8b, 0x94, 0xa4], [0xa2, 0xab, 0xba])
+    );
+    assert_eq!(
+        style::notice(notice.tone, false),
+        (DeviceTone::Fault, [0xff, 0x72, 0x66], [0xec, 0xef, 0xf4])
+    );
+}
+
+#[test]
+fn tracker_status_words_and_tones_cover_all_connections() {
+    use Connection::{Disconnected, Dongle, Usb};
+    use DeviceTone as Tone;
+    use UserState::{Fault, Ok, Waiting};
+
+    for (connection, state, word, tone) in [
+        (Disconnected, None, "未接続", Tone::Disconnected),
+        (Disconnected, Some(Fault), "未接続", Tone::Fault),
+        (Dongle, Some(Fault), "異常", Tone::Fault),
+        (Usb, Some(Fault), "異常", Tone::Fault),
+        (Dongle, Some(Waiting), "同期中", Tone::Waiting),
+        (Usb, Some(Waiting), "同期中", Tone::Waiting),
+        (Dongle, Some(Ok), "接続済み", Tone::Ok),
+        (Usb, Some(Ok), "USB接続", Tone::Ok),
+    ] {
+        let row = row(connection, state);
+        let device = device(&row);
+        assert_eq!(device.status, word);
+        assert_eq!(device.tone, tone);
+        assert_eq!(device.connection, connection);
+    }
+}
+
+#[test]
+fn tracker_names_use_hub_numbers_and_hosts_use_a_separate_marker() {
+    let mut numbered = row(Connection::Usb, Some(UserState::Ok));
+    numbered.label = TrackerLabel {
+        hub_number: Some(HubNumber(7)),
+        serial_tail: Some("A001".into()),
+        host: true,
+    };
+    numbered.serial = Some(Serial("EXAMPLE-A001".into()));
+    numbered.firmware = Some("0.0.7".into());
+    numbered.battery = Some(Battery {
+        percent: 80,
+        charging: Some(true),
+    });
+    numbered.host = true;
+    let mut display = waiting();
+    display.devices = vec![numbered, row(Connection::Disconnected, None)];
+    let view = window(&display, 60);
+    let devices = &view.devices;
+    assert_eq!(devices[0].name, "VIVE Ultimate Tracker 7");
+    assert_eq!(devices[0].serial, Some(("EXAMPLE-", "A001")));
+    assert_eq!(devices[0].firmware, Some("0.0.7"));
+    assert_eq!(devices[0].battery.unwrap().percent, 80);
+    assert!(devices[0].host);
+    assert_eq!(devices[1].name, "VIVE Ultimate Tracker");
+    assert!(!devices[1].host);
+    assert!(devices[1].serial.is_none());
+    assert!(devices.iter().all(|device| !device.name.contains("ホスト")));
+}
+
+#[test]
+fn window_count_uses_all_rows_and_hides_unconfirmed_counts() {
+    let mut display = waiting();
+    assert!(window(&display, 60).count.is_none());
+    display.devices = vec![
+        row(Connection::Dongle, Some(UserState::Ok)),
+        row(Connection::Usb, Some(UserState::Waiting)),
+        row(Connection::Disconnected, None),
+    ];
+    assert_eq!(
+        window(&display, 60).count.as_deref(),
+        Some("現在トラッキング中：1 / 3")
+    );
+    display.greyed = true;
+    let view = window(&display, 60);
+    assert!(view.greyed);
+    assert!(view.count.is_none());
+    display.greyed = false;
+    display.line = Some(Line::HubStopped);
+    assert!(window(&display, 60).count.is_none());
+}
+
+#[test]
+fn folder_button_follows_the_model_flag_even_when_hub_is_stopped() {
+    let mut display = waiting();
+    display.line = Some(Line::HubStopped);
+    assert!(!window(&display, 60).pick_folder);
+    display.pick_folder = true;
+    assert!(window(&display, 60).pick_folder);
+    display.line = Some(Line::Health(WatchHealth::NotFound));
+    assert!(window(&display, 60).pick_folder);
+}
+
+#[test]
+fn dongle_words_show_connected_disconnected_or_unknown() {
+    let mut display = waiting();
+    assert_eq!(window(&display, 60).dongle.text, "—");
+    display.dongle = DongleState::Disconnected;
+    assert_eq!(window(&display, 60).dongle.text, "未接続");
+    display.dongle = DongleState::Connected;
+    assert_eq!(window(&display, 60).dongle.text, "接続済み");
+}
+
+#[test]
+fn watcher_status_rows_keep_the_last_text_with_muted_indicators() {
+    use crate::ui::style;
+
+    let mut display = waiting();
+    let startup = window(&display, 60);
+    assert_eq!(startup.map, StatusValue::UNKNOWN);
+    assert_eq!(startup.calibration, StatusValue::UNKNOWN);
+
+    display.map = MapView::Ready;
+    display.calibration = CalibrationView::Needed;
+    let ready = StatusValue::known("準備完了", DeviceTone::Ok);
+    let needs_calibration = StatusValue::known("必要", DeviceTone::Fault);
+    let current = window(&display, 60);
+    assert_eq!(
+        (current.map, current.calibration),
+        (ready, needs_calibration)
+    );
+    assert_eq!(
+        style::status_value(current.map.tone, current.greyed),
+        (
+            Some((DeviceTone::Ok, style::indicator(DeviceTone::Ok))),
+            style::INK
+        )
+    );
+
+    display.greyed = true;
+    display.line = Some(Line::Health(WatchHealth::Unreadable));
+    let stale = window(&display, 60);
+    assert_eq!((stale.map, stale.calibration), (ready, needs_calibration));
+    for row in [stale.map, stale.calibration] {
+        assert_eq!(
+            style::status_value(row.tone, stale.greyed),
+            (row.tone.map(|tone| (tone, style::MUTED)), style::INK_2)
+        );
+    }
+}

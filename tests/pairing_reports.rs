@@ -64,7 +64,10 @@ fn pairing_intents_match_the_trial_command_builders() {
     let open = intent(
         &mut pairing,
         2,
-        PairingInput::Slots(slots),
+        PairingInput::QueryReply {
+            seq: open_query.seq,
+            slots,
+        },
         CommandId::Dc03a,
     );
     assert_eq!(
@@ -83,7 +86,10 @@ fn pairing_intents_match_the_trial_command_builders() {
     let close = intent(
         &mut pairing,
         6,
-        PairingInput::Slots(slots),
+        PairingInput::QueryReply {
+            seq: close_query.seq,
+            slots,
+        },
         CommandId::Dc03c,
     );
     assert_eq!(

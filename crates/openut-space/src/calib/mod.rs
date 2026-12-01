@@ -2,22 +2,92 @@
 
 mod axis_search;
 mod collect;
+mod count;
 mod diagnostics;
+#[path = "legacy/axis_search.rs"]
+mod legacy_axis_search;
+#[path = "legacy/solve.rs"]
+mod legacy_solve;
+mod pair;
 mod solve;
 
 use std::time::Duration;
 
-use crate::{AxisMap, Calibration};
+use crate::{AxisGroup, AxisMap, Calibration};
 
 use collect::SamplePair;
 
-pub use collect::{Collector, TimedSample};
+pub use axis_search::choose_axis;
+pub use collect::{Collector, FigureEightCollector, TimedSample};
+pub use count::{CountConfig, CountProgress, SampleConditions};
 pub use diagnostics::{
-    CalibrationStage, CollectionDiagnostics, ControllerDiagnostic, FitDiagnostic, FitDiagnostics,
-    PairDiagnostic, TrackerDiagnostic,
+    AxisChoice, AxisScore, CalibrationStage, CollectionDiagnostics, ControllerDiagnostic,
+    FigureEightDiagnostics, FigureEightFit, FitDiagnostic, FitDiagnostics, FitError,
+    PairDiagnostic, ScaleMode, TrackerDiagnostic,
 };
+pub use pair::{MatchedPair, PairConfig};
+pub use solve::off_pivot_rms_m;
 
-/// Tunable collection and fit limits from the walkthrough, with angles in radians.
+/// The default leaves the up axis and handedness to the pose fit.
+pub const KNOWN_AXIS_GROUP: Option<AxisGroup> = None;
+
+/// Collection and fit settings for the trajectory-based calibration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FigureEightConfig {
+    pub sample_hz: u32,
+    pub timeout: Duration,
+    pub max_offset_ms: i32,
+    pub offset_step_ms: i32,
+    pub min_correlation: f64,
+    pub max_sample_gap: Duration,
+    pub pair: PairConfig,
+    pub count: CountConfig,
+    pub known_axis_group: Option<AxisGroup>,
+    pub lever_regularization: f64,
+    pub scale_observability_min_m: f64,
+    pub axis_position_unit_m: f64,
+    pub axis_orientation_unit_rad: f64,
+    pub axis_residual_floor: f64,
+    pub yaw_tolerance_rad: f64,
+    pub min_pivot_ratio: f64,
+    pub max_position_rms_m: f64,
+    pub max_orientation_spread_rad: f64,
+    pub min_axis_residual_ratio: f64,
+    pub min_scale: f64,
+    pub max_scale: f64,
+    pub fix_scale: bool,
+}
+
+impl Default for FigureEightConfig {
+    fn default() -> Self {
+        Self {
+            sample_hz: 30,
+            timeout: Duration::from_secs(20),
+            max_offset_ms: 150,
+            offset_step_ms: 5,
+            min_correlation: 0.8,
+            max_sample_gap: Duration::from_millis(50),
+            pair: PairConfig::default(),
+            count: CountConfig::default(),
+            known_axis_group: KNOWN_AXIS_GROUP,
+            lever_regularization: 0.0025,
+            scale_observability_min_m: 0.01,
+            axis_position_unit_m: 0.01,
+            axis_orientation_unit_rad: 3.0_f64.to_radians(),
+            axis_residual_floor: 0.05,
+            yaw_tolerance_rad: 1e-8,
+            min_pivot_ratio: 1e-6,
+            max_position_rms_m: 0.02,
+            max_orientation_spread_rad: 3.0_f64.to_radians(),
+            min_axis_residual_ratio: 1.5,
+            min_scale: 0.9,
+            max_scale: 1.1,
+            fix_scale: false,
+        }
+    }
+}
+
+/// Settings for the existing attempt format, used until the K3-5 workflow migration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalibrationConfig {
     pub sample_hz: u32,
@@ -142,7 +212,7 @@ impl Collector {
             config,
             diagnostics.as_deref_mut().map(|data| &mut data.pairs),
         )?;
-        let fit = axis_search::search(
+        let fit = legacy_axis_search::search(
             &selection.pairs,
             config,
             diagnostics.map(|data| &mut data.fit),

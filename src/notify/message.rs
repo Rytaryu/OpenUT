@@ -1,17 +1,48 @@
+use openut_core::display::FaultRow;
 use openut_core::notice::Notice;
 use openut_core::rules::{RuleId, Step};
 use openut_core::tracker::{HubNumber, TrackerLabel};
 
 const UNKNOWN_HOST: &str = "★マークのトラッカー";
 
-pub(super) struct NoticeText {
-    pub(super) headline: String,
-    pub(super) action: Option<String>,
+pub struct NoticeText {
+    pub headline: String,
+    pub action: Option<String>,
 }
 
 pub(super) fn notice_text(notice: &Notice, tracking_wait_s: u64) -> Option<NoticeText> {
-    let target = tracker_label(&notice.target);
-    let (headline, action) = match (notice.rule, notice.step) {
+    rule_text(
+        notice.rule,
+        notice.step,
+        &notice.target,
+        notice.host.as_ref(),
+        notice.battery_percent,
+        tracking_wait_s,
+    )
+}
+
+/// Uses the labels currently shown by the watcher window.
+pub fn fault_text(row: &FaultRow, tracking_wait_s: u64) -> Option<NoticeText> {
+    rule_text(
+        row.rule,
+        row.step,
+        &row.target,
+        row.host.as_ref(),
+        None,
+        tracking_wait_s,
+    )
+}
+
+fn rule_text(
+    rule: RuleId,
+    step: Step,
+    target: &TrackerLabel,
+    host: Option<&TrackerLabel>,
+    battery_percent: Option<u8>,
+    tracking_wait_s: u64,
+) -> Option<NoticeText> {
+    let target = tracker_label(target);
+    let (headline, action) = match (rule, step) {
         (RuleId::R1, step @ (Step::Raised | Step::Escalated)) => (
             match step {
                 Step::Raised => "トラッキングが始まりません",
@@ -24,10 +55,7 @@ pub(super) fn notice_text(notice: &Notice, tracking_wait_s: u64) -> Option<Notic
         ),
         (RuleId::R1, Step::Resolved) => ("トラッキングが始まらない問題が直りました".into(), None),
         (RuleId::R2, Step::Raised) => {
-            let host = notice
-                .host
-                .as_ref()
-                .map_or_else(|| UNKNOWN_HOST.into(), tracker_label);
+            let host = host.map_or_else(|| UNKNOWN_HOST.into(), tracker_label);
             (
                 format!("{target}の準備に時間がかかっています"),
                 Some(format!("{host}の近くに置いて、待ってください")),
@@ -51,7 +79,7 @@ pub(super) fn notice_text(notice: &Notice, tracking_wait_s: u64) -> Option<Notic
         ),
         (RuleId::B1, Step::Raised) => {
             let mut headline = format!("{target}の電池が少なくなっています");
-            if let Some(percent) = notice.battery_percent {
+            if let Some(percent) = battery_percent {
                 headline.push_str(&format!("（残り{percent}%）"));
             }
             (headline, Some("充電してください".into()))

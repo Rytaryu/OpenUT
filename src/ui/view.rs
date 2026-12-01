@@ -1,0 +1,295 @@
+//! Presents only the data in the watcher's display model.
+
+use openut::notify::{NoticeText, fault_text};
+use openut_core::display::{
+    CalibrationView, DeviceRow, DisplayModel, FaultRow, Line, MapView, Overall, UserState,
+    WatchHealth,
+};
+use openut_core::event::Battery;
+use openut_core::rules::{RuleId, Step};
+use openut_core::state::{Connection, DongleState};
+use openut_core::tracker::HubNumber;
+
+#[cfg(test)]
+mod tests;
+
+pub(super) struct TrayView {
+    pub(super) overall: Overall,
+    pub(super) tooltip: String,
+}
+
+pub(super) struct WindowView<'a> {
+    pub(super) overall: Overall,
+    pub(super) line: Option<ActionText>,
+    pub(super) notices: Vec<ActionText>,
+    pub(super) dongle: StatusValue,
+    pub(super) map: StatusValue,
+    pub(super) calibration: StatusValue,
+    pub(super) devices: Vec<DeviceView<'a>>,
+    pub(super) count: Option<String>,
+    pub(super) greyed: bool,
+    pub(super) pick_folder: bool,
+}
+
+pub(super) struct ActionText {
+    pub(super) headline: String,
+    pub(super) action: Option<String>,
+    pub(super) tone: Option<Overall>,
+}
+
+pub(super) struct DeviceView<'a> {
+    pub(super) name: String,
+    pub(super) host: bool,
+    pub(super) serial: Option<(&'a str, &'a str)>,
+    pub(super) status: &'static str,
+    pub(super) tone: DeviceTone,
+    pub(super) connection: Connection,
+    pub(super) battery: Option<Battery>,
+    pub(super) firmware: Option<&'a str>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum DeviceTone {
+    Ok,
+    Waiting,
+    Fault,
+    Disconnected,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct StatusValue {
+    pub(super) text: &'static str,
+    pub(super) tone: Option<DeviceTone>,
+}
+
+impl StatusValue {
+    const UNKNOWN: Self = Self {
+        text: "—",
+        tone: None,
+    };
+
+    const fn known(text: &'static str, tone: DeviceTone) -> Self {
+        Self {
+            text,
+            tone: Some(tone),
+        }
+    }
+}
+
+pub(super) fn waiting() -> DisplayModel {
+    DisplayModel {
+        overall: Overall::Waiting,
+        line: None,
+        faults: Vec::new(),
+        dongle: DongleState::Unknown,
+        devices: Vec::new(),
+        greyed: false,
+        pick_folder: false,
+        map: MapView::Unknown,
+        calibration: CalibrationView::Unknown,
+    }
+}
+
+pub(super) fn overall_name(overall: Overall) -> &'static str {
+    match overall {
+        Overall::Ok => "正常",
+        Overall::Waiting => "待機中",
+        Overall::Fault => "異常",
+    }
+}
+
+pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
+    let overall = visible_overall(display);
+    let name = overall_name(overall);
+    let description = match display.line.as_ref() {
+        Some(Line::Fault(row)) if overall == Overall::Fault && active_fault(row) => {
+            fault_text(row, tracking_wait_s).map(|text| text.headline)
+        }
+        _ => status_action(display.line.as_ref()).map(str::to_owned),
+    };
+    let tooltip = if let Some(description) = description {
+        format!("{name}：{description}")
+    } else {
+        let connected = display
+            .devices
+            .iter()
+            .filter(|row| row.connection != Connection::Disconnected)
+            .count();
+        if counts_available(display) && connected != 0 && overall != Overall::Fault {
+            format!("{name} {}/{connected}", tracking_count(display))
+        } else {
+            name.to_owned()
+        }
+    };
+    TrayView {
+        overall,
+        tooltip: limit_tooltip(tooltip),
+    }
+}
+
+pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
+    let selected = display.line.as_ref().and_then(|line| match line {
+        Line::Fault(row) if active_fault(row) => Some(row),
+        _ => None,
+    });
+    let line = if let Some(row) = selected {
+        format_fault(row, tracking_wait_s)
+    } else {
+        status_action(display.line.as_ref()).map(|headline| ActionText {
+            headline: headline.to_owned(),
+            action: None,
+            tone: None,
+        })
+    };
+    let shown = selected.and_then(|row| display.faults.iter().position(|fault| fault == row));
+    let notices = display
+        .faults
+        .iter()
+        .enumerate()
+        .filter(|(index, row)| {
+            Some(*index) != shown
+                && (active_fault(row) || (row.rule, row.step) == (RuleId::R4, Step::Resolved))
+        })
+        .filter_map(|(_, row)| format_fault(row, tracking_wait_s))
+        .collect();
+
+    WindowView {
+        overall: visible_overall(display),
+        line,
+        notices,
+        dongle: match display.dongle {
+            DongleState::Connected => StatusValue::known("接続済み", DeviceTone::Ok),
+            DongleState::Disconnected => StatusValue::known("未接続", DeviceTone::Disconnected),
+            DongleState::Unknown => StatusValue::UNKNOWN,
+        },
+        map: match display.map {
+            MapView::Ready => StatusValue::known("準備完了", DeviceTone::Ok),
+            MapView::Needed => StatusValue::known("未作成", DeviceTone::Fault),
+            MapView::Creating => StatusValue::known("作成中", DeviceTone::Waiting),
+            MapView::Unconfirmed => StatusValue::known("確認中", DeviceTone::Waiting),
+            MapView::Unknown => StatusValue::UNKNOWN,
+        },
+        calibration: match display.calibration {
+            CalibrationView::Done => StatusValue::known("校正完了", DeviceTone::Ok),
+            CalibrationView::Needed | CalibrationView::NeedsMap => {
+                StatusValue::known("必要", DeviceTone::Fault)
+            }
+            CalibrationView::Unknown => StatusValue::UNKNOWN,
+        },
+        devices: display.devices.iter().map(device).collect(),
+        count: (counts_available(display) && !display.devices.is_empty()).then(|| {
+            format!(
+                "現在トラッキング中：{} / {}",
+                tracking_count(display),
+                display.devices.len()
+            )
+        }),
+        greyed: display.greyed,
+        pick_folder: display.pick_folder,
+    }
+}
+
+fn status_action(line: Option<&Line>) -> Option<&'static str> {
+    match line? {
+        Line::HubStopped | Line::Health(WatchHealth::NotFound) => {
+            Some("VIVE Hubを起動してください")
+        }
+        Line::Health(WatchHealth::Unreadable) => Some("OpenUTを起動し直してください"),
+        Line::Health(WatchHealth::Stalled) => Some("VIVE Hubを起動し直してください"),
+        Line::Health(WatchHealth::FormatMismatch) => Some("OpenUTを新しいバージョンにしてください"),
+        Line::Health(WatchHealth::Ok) | Line::Fault(_) => None,
+    }
+}
+
+fn active_fault(row: &FaultRow) -> bool {
+    row.rule != RuleId::B1 && matches!(row.step, Step::Raised | Step::Escalated)
+}
+
+fn format_fault(row: &FaultRow, tracking_wait_s: u64) -> Option<ActionText> {
+    let NoticeText { headline, action } = fault_text(row, tracking_wait_s)?;
+    Some(ActionText {
+        headline,
+        action,
+        tone: Some(if row.step == Step::Resolved {
+            Overall::Ok
+        } else {
+            Overall::Fault
+        }),
+    })
+}
+
+fn visible_overall(display: &DisplayModel) -> Overall {
+    if display.greyed || matches!(display.line, Some(Line::HubStopped | Line::Health(_))) {
+        Overall::Waiting
+    } else {
+        display.overall
+    }
+}
+
+fn counts_available(display: &DisplayModel) -> bool {
+    !display.greyed && !matches!(display.line, Some(Line::HubStopped | Line::Health(_)))
+}
+
+fn tracking_count(display: &DisplayModel) -> usize {
+    display
+        .devices
+        .iter()
+        .filter(|row| row.state == Some(UserState::Ok))
+        .count()
+}
+
+fn device(row: &DeviceRow) -> DeviceView<'_> {
+    let name = match row.label.hub_number {
+        Some(HubNumber(number)) => format!("VIVE Ultimate Tracker {number}"),
+        None => "VIVE Ultimate Tracker".into(),
+    };
+    let serial = row.serial.as_ref().map(|serial| {
+        let value = serial.0.as_str();
+        row.label
+            .serial_tail
+            .as_deref()
+            .and_then(|tail| value.strip_suffix(tail).map(|prefix| (prefix, tail)))
+            .unwrap_or((value, ""))
+    });
+    let (status, tone) = device_status(row.connection, row.state);
+    DeviceView {
+        name,
+        host: row.host,
+        serial,
+        status,
+        tone,
+        connection: row.connection,
+        battery: row
+            .battery
+            .filter(|_| row.connection != Connection::Disconnected),
+        firmware: row.firmware.as_deref(),
+    }
+}
+
+fn device_status(connection: Connection, state: Option<UserState>) -> (&'static str, DeviceTone) {
+    match (connection, state) {
+        (Connection::Disconnected, Some(UserState::Fault)) => ("未接続", DeviceTone::Fault),
+        (Connection::Disconnected, _) => ("未接続", DeviceTone::Disconnected),
+        (_, Some(UserState::Fault)) => ("異常", DeviceTone::Fault),
+        (Connection::Dongle, Some(UserState::Ok)) => ("接続済み", DeviceTone::Ok),
+        (Connection::Usb, Some(UserState::Ok)) => ("USB接続", DeviceTone::Ok),
+        (_, _) => ("同期中", DeviceTone::Waiting),
+    }
+}
+
+fn limit_tooltip(mut text: String) -> String {
+    text.retain(|character| !matches!(character, '|' | '\n' | '\r'));
+    // Windows stores the tooltip in 128 UTF-16 units including the terminator.
+    if text.encode_utf16().count() > 127 {
+        let mut length = 0;
+        for (index, character) in text.char_indices() {
+            length += character.len_utf16();
+            if length > 126 {
+                text.truncate(index);
+                text.push('…');
+                break;
+            }
+        }
+    }
+    text
+}

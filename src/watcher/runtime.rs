@@ -17,7 +17,7 @@ use openut_core::notice::{Channel, Notice};
 use openut_core::summary::Summary;
 use openut_core::time::{LogDate, LogTime, UtcOffset};
 
-use crate::config::{NotifyConfig, WatchConfig};
+use crate::config::{ConfigWarning, NotifyConfig, WatchConfig};
 use crate::discover;
 use crate::hub_process::HubProcess;
 use crate::notify::{Console, NoticeSink};
@@ -32,6 +32,10 @@ use crate::summary_io::SummaryWriter;
 
 use super::{ProcessCheck, SummarySink, SummaryWrite, WatchRound, Watcher};
 
+mod session;
+use session::DesktopState;
+pub use session::WatchSession;
+
 pub fn watch(
     log_dir: Option<PathBuf>,
     config_path: Option<PathBuf>,
@@ -39,22 +43,26 @@ pub fn watch(
 ) -> Result<(), String> {
     let paths = AppPaths::resolve(config_path.as_deref(), data_dir.as_deref());
     let (config, warning) = WatchConfig::read(paths.config.as_deref());
+    run_watch(log_dir, paths, config, warning, None)
+}
+
+fn run_watch(
+    log_dir: Option<PathBuf>,
+    paths: AppPaths,
+    mut config: WatchConfig,
+    warning: Option<ConfigWarning>,
+    desktop: Option<&DesktopState>,
+) -> Result<(), String> {
     let root = discover::log_dir(log_dir.as_deref(), config.log_dir.as_deref());
-    let toast_icons = if cfg!(windows) && config.notify.desktop {
-        paths
-            .app_log_dir
-            .as_deref()
-            .and_then(Path::parent)
-            .map(|root| root.join("icons"))
-    } else {
-        None
-    };
+    let toast_icons = (cfg!(windows) && (config.notify.desktop || desktop.is_some()))
+        .then(|| toast_icon_dir(&paths))
+        .flatten();
     if let Some(input) = root
         .as_deref()
         .or(log_dir.as_deref())
         .or(config.log_dir.as_deref())
     {
-        check_output_paths(&paths, toast_icons.as_deref(), input)?;
+        check_output_paths(&paths, toast_icons.as_deref(), input, desktop.is_some())?;
     }
     let mut log = AppLog::new(paths.app_log_dir.clone(), wall_time());
     if let Some(warning) = warning {
@@ -76,23 +84,64 @@ pub fn watch(
     #[cfg(windows)]
     let mut vr = VrNotices::start(&config, wall_time(), &mut log);
     let mut previous_line = None;
-    let configured = config.log_dir.clone();
-    let notify = config.notify;
-    let mut watcher = Watcher::new(config);
-    let stop = console_stop()?;
-    let result = drive(poll, wall_time, thread::sleep, |now, poll_logs| {
-        if stop.load(Ordering::Relaxed) {
+    let mut watcher = Watcher::new(config.clone());
+    let stop = desktop.is_none().then(console_stop).transpose()?;
+    let sleep = if desktop.is_some() {
+        thread::park_timeout
+    } else {
+        thread::sleep
+    };
+    let result = drive(poll, wall_time, sleep, |now, poll_logs| {
+        if stop
+            .as_ref()
+            .is_some_and(|stop| stop.load(Ordering::Relaxed))
+            || desktop.is_some_and(DesktopState::stopping)
+        {
             return Ok(None);
         }
+        let log_changed = if let Some(desktop) = desktop {
+            let selections = desktop.selections();
+            if config.notify != selections.notify {
+                #[cfg(windows)]
+                let previous = config.notify;
+                config.notify = selections.notify;
+                #[cfg(windows)]
+                {
+                    if config.notify.desktop != previous.desktop {
+                        toast = config.notify.desktop.then(|| {
+                            DesktopToast::new(config.engine.rules.r5.wait_s, toast_icons.as_deref())
+                        });
+                    }
+                    if config.notify.steamvr != previous.steamvr {
+                        stop_vr_notices(&mut vr);
+                        vr = VrNotices::start(&config, now, &mut log);
+                    }
+                }
+            }
+            if config.log_dir != selections.log_dir {
+                if let Some(summaries) = &mut summaries {
+                    summaries.finish(&watcher, now, &mut log);
+                }
+                config.log_dir = selections.log_dir;
+                source = FsLogSource::from_optional(config.log_dir.clone());
+                watcher = Watcher::new(config.clone());
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         #[cfg(windows)]
         if let Some(vr) = &mut vr {
             vr.service(now, &mut log);
         }
-        let more_logs = if poll_logs {
+        let more_logs = if poll_logs || log_changed {
             if !source.has_root()
-                && let Some(input) = discover::log_dir(log_dir.as_deref(), configured.as_deref())
+                && let Some(input) =
+                    discover::log_dir(log_dir.as_deref(), config.log_dir.as_deref())
             {
-                check_output_paths(&paths, toast_icons.as_deref(), &input)?;
+                check_output_paths(&paths, toast_icons.as_deref(), &input, desktop.is_some())?;
                 source = FsLogSource::new(input);
             }
             let process = if cfg!(windows) {
@@ -109,7 +158,7 @@ pub fn watch(
                 None => (None, None),
             };
             let mut notices = NoticeOutlets {
-                config: notify,
+                config: config.notify,
                 console: &mut console,
                 #[cfg(windows)]
                 client,
@@ -135,6 +184,9 @@ pub fn watch(
                     }
                 }),
             );
+            if let Some(desktop) = desktop {
+                desktop.publish(&round.display);
+            }
             let more = round.more;
             report(
                 round,
@@ -158,18 +210,31 @@ pub fn watch(
         }))
     });
     #[cfg(windows)]
-    if let Some(VrNotices {
-        client,
-        sink: Some(sink),
-    }) = &mut vr
-    {
-        sink.shutdown(client);
-    }
+    stop_vr_notices(&mut vr);
     result?;
     if let Some(summaries) = &mut summaries {
         summaries.finish(&watcher, wall_time(), &mut log);
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn stop_vr_notices(vr: &mut Option<VrNotices>) {
+    if let Some(VrNotices {
+        client,
+        sink: Some(sink),
+    }) = vr
+    {
+        sink.shutdown(client);
+    }
+}
+
+fn toast_icon_dir(paths: &AppPaths) -> Option<PathBuf> {
+    paths
+        .app_log_dir
+        .as_deref()
+        .and_then(Path::parent)
+        .map(|root| root.join("icons"))
 }
 
 struct NoticeOutlets<'a> {
@@ -300,6 +365,7 @@ fn check_output_paths(
     paths: &AppPaths,
     toast_icons: Option<&Path>,
     input: &Path,
+    writes_config: bool,
 ) -> Result<(), String> {
     let input_absolute = std::path::absolute(input)
         .map_err(|_| "VIVE Hub のログフォルダーを確認できませんでした。".to_owned())?;
@@ -308,6 +374,7 @@ fn check_output_paths(
         paths.summary_dir.as_deref(),
         paths.app_log_dir.as_deref(),
         toast_icons,
+        writes_config.then_some(paths.config.as_deref()).flatten(),
     ]
     .into_iter()
     .flatten()
@@ -610,10 +677,10 @@ mod tests {
     fn watcher_never_places_its_output_in_the_hub_log_folder() {
         let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/replay/synthetic-midnight");
         let inside = AppPaths::resolve(None, Some(&input));
-        assert!(check_output_paths(&inside, None, &input).is_err());
+        assert!(check_output_paths(&inside, None, &input, false).is_err());
         let outside = AppPaths::resolve(None, Some(input.parent().unwrap()));
-        assert!(check_output_paths(&outside, None, &input).is_ok());
-        assert!(check_output_paths(&outside, Some(&input.join("icons")), &input).is_err());
+        assert!(check_output_paths(&outside, None, &input, false).is_ok());
+        assert!(check_output_paths(&outside, Some(&input.join("icons")), &input, false).is_err());
     }
 
     #[test]

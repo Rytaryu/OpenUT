@@ -14,7 +14,7 @@ const NEXT_LOG: &str = "ViveTrackerServer_20261128.txt";
 
 #[test]
 fn help_lists_watcher_commands_and_version_is_available() {
-    let help = run(&mut command());
+    let help = run(command().arg("--help"));
     for usage in ["openut watch", "openut replay", "openut summarize"] {
         assert!(help.contains(usage), "{help}");
     }

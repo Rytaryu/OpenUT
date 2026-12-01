@@ -934,12 +934,20 @@ fn dongle_reports_and_server_lifecycle_are_independent_of_tracker_phases() {
         (20, Event::DongleAdded, DongleState::Connected),
         (
             30,
-            Event::DongleReport { connected: false },
+            Event::DongleReport {
+                connected: false,
+                scan: None,
+                cali: None,
+            },
             DongleState::Disconnected,
         ),
         (
             40,
-            Event::DongleReport { connected: true },
+            Event::DongleReport {
+                connected: true,
+                scan: None,
+                cali: None,
+            },
             DongleState::Connected,
         ),
         (50, Event::DongleRemoved, DongleState::Disconnected),
@@ -952,7 +960,15 @@ fn dongle_reports_and_server_lifecycle_are_independent_of_tracker_phases() {
         assert_eq!(tracker(&snapshot, 1).phase, Phase::Connected);
     }
     let live = state.snapshot(LogTime(60));
-    apply(&mut state, 70, Event::DongleReport { connected: false });
+    apply(
+        &mut state,
+        70,
+        Event::DongleReport {
+            connected: false,
+            scan: None,
+            cali: None,
+        },
+    );
     let disconnected = state.snapshot(LogTime(70));
     assert_eq!(disconnected.trackers, live.trackers);
     assert_eq!(disconnected.dongle, DongleState::Disconnected);

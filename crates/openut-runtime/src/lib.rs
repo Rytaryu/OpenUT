@@ -2,6 +2,7 @@
 
 mod events;
 mod host;
+pub mod setup;
 mod slot;
 mod validity;
 

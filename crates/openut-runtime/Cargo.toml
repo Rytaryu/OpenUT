@@ -15,3 +15,4 @@ workspace = true
 openut-command = { path = "../openut-command" }
 openut-core = { path = "../openut-core" }
 openut-dongle = { path = "../openut-dongle" }
+openut-space = { path = "../openut-space" }

@@ -99,7 +99,14 @@ pub enum PairingAction {
 #[derive(Clone, Eq, PartialEq)]
 pub enum PairingInput {
     Action(PairingAction),
+    /// A fresh slot observation independent of a DC-04 request.
     Slots([SlotStatus; Slot::COUNT]),
+    /// A DC-04 response correlated by the caller with its original request.
+    /// Do not tag an unidentified or late response with a newer request's sequence.
+    QueryReply {
+        seq: SendSeq,
+        slots: [SlotStatus; Slot::COUNT],
+    },
     Connected {
         slot: Slot,
         conn: ConnId,
@@ -324,6 +331,14 @@ struct Query {
     purpose: QueryPurpose,
     send: PairingSend,
     deadline: u64,
+    sent: bool,
+    early_reply: Option<[SlotStatus; Slot::COUNT]>,
+    observed: SlotMask,
+}
+
+struct AdmissionSend {
+    send: PairingSend,
+    revisions: [SlotRev; Slot::COUNT],
 }
 
 enum UnpairStage {
@@ -354,7 +369,7 @@ pub struct Pairing {
     open_slots: SlotMask,
     just_paired: SlotMask,
     query: Option<Query>,
-    admission_send: Option<PairingSend>,
+    admission_send: Option<AdmissionSend>,
     refresh: bool,
     unpair: Option<UnpairAttempt>,
     unpair_enabled: bool,
@@ -391,14 +406,19 @@ impl Pairing {
     ///
     /// The transport separately checks the send gate and any slot validity.
     pub fn is_current(&self, send: &PairingSend) -> bool {
-        self.query
-            .as_ref()
-            .is_some_and(|query| query.send == *send && query.purpose != QueryPurpose::Discard)
-            || (self.admission_send == Some(*send)
-                && !(self.state == PairingState::Closing && send.id == CommandId::Dc03a))
-            || self.unpair.as_ref().is_some_and(|attempt| {
-                attempt.send == *send && matches!(attempt.stage, UnpairStage::Queued { .. })
-            })
+        self.query.as_ref().is_some_and(|query| {
+            query.send == *send && !query.sent && query.purpose != QueryPurpose::Discard
+        }) || self.admission_send.as_ref().is_some_and(|admission| {
+            admission.send == *send
+                && !(self.state == PairingState::Closing && send.id == CommandId::Dc03a)
+                && send.slots.iter().enumerate().all(|(index, &selected)| {
+                    !selected
+                        || (!self.slots[index].recorded
+                            && self.slots[index].rev == admission.revisions[index])
+                })
+        }) || self.unpair.as_ref().is_some_and(|attempt| {
+            attempt.send == *send && matches!(attempt.stage, UnpairStage::Queued { .. })
+        })
     }
 
     pub fn view(&self) -> PairingView {
@@ -476,12 +496,20 @@ impl Pairing {
 
         // Bookkeep arrivals before considering the close timeout's fallback mask.
         match &input {
-            PairingInput::Slots(status) => self.update_slots(*status),
+            PairingInput::Slots(status) => {
+                if let Some(query) = &mut self.query {
+                    query.early_reply = None;
+                }
+                self.update_slots(status.map(Some));
+            }
             PairingInput::Connected { slot, conn } => {
                 let index = slot.index();
-                if self.slots[index].connected(*conn) && self.open_slots[index] {
-                    self.open_slots[index] = false;
-                    self.just_paired[index] = true;
+                if self.slots[index].connected(*conn) {
+                    self.observe_query_slot(index);
+                    if self.open_slots[index] {
+                        self.open_slots[index] = false;
+                        self.just_paired[index] = true;
+                    }
                 }
             }
             _ => {}
@@ -490,11 +518,15 @@ impl Pairing {
         self.advance_due(allowed, &mut output);
         match input {
             PairingInput::Action(action) => self.action(action, allowed, &mut output),
-            PairingInput::Slots(status) if allowed.is_ok() => {
-                self.finish_query(Some(status), &mut output);
+            PairingInput::QueryReply { seq, slots } if allowed.is_ok() => {
+                self.receive_query_reply(seq, slots, &mut output);
             }
             PairingInput::Disconnected { slot, conn } => {
-                self.slots[slot.index()].disconnected(conn);
+                let index = slot.index();
+                if self.slots[index].connected_conn == Some(conn) {
+                    self.observe_query_slot(index);
+                    self.slots[index].disconnected(conn);
+                }
             }
             PairingInput::Serial { slot, conn, serial } => {
                 self.slots[slot.index()].serial(conn, serial);
@@ -507,6 +539,7 @@ impl Pairing {
                 self.send_outcome(send, outcome, &mut output);
             }
             PairingInput::Slots(_)
+            | PairingInput::QueryReply { .. }
             | PairingInput::Connected { .. }
             | PairingInput::HubAppeared
             | PairingInput::DongleRemoved => {}
@@ -683,14 +716,42 @@ impl Pairing {
             purpose,
             send,
             deadline: self.now_ms.saturating_add(self.config.reply_ms),
+            sent: false,
+            early_reply: None,
+            observed: [false; Slot::COUNT],
         });
     }
 
-    fn update_slots(&mut self, status: [SlotStatus; Slot::COUNT]) {
+    fn receive_query_reply(
+        &mut self,
+        seq: SendSeq,
+        slots: [SlotStatus; Slot::COUNT],
+        output: &mut Vec<PairingOutput>,
+    ) {
+        let Some(query) = self.query.as_mut().filter(|query| query.send.seq == seq) else {
+            return;
+        };
+        if query.sent {
+            self.finish_query(Some(slots), output);
+        } else {
+            // The report and the write completion may arrive on separate channels.
+            query.early_reply.get_or_insert(slots);
+        }
+    }
+
+    fn observe_query_slot(&mut self, index: usize) {
+        if let Some(query) = &mut self.query {
+            query.observed[index] = true;
+        }
+    }
+
+    fn update_slots(&mut self, status: [Option<SlotStatus>; Slot::COUNT]) {
         for (index, status) in status.into_iter().enumerate() {
-            self.slots[index].status(status);
-            if self.slots[index].recorded {
-                self.open_slots[index] = false;
+            if let Some(status) = status {
+                self.slots[index].status(status);
+                if self.slots[index].recorded {
+                    self.open_slots[index] = false;
+                }
             }
         }
     }
@@ -703,13 +764,22 @@ impl Pairing {
         let Some(query) = self.query.take() else {
             return;
         };
-        let empty = status.map(|status| status.map(|slot| slot.flags & PAIRED_FLAG == 0));
+        if query.purpose == QueryPurpose::Discard {
+            return;
+        }
+        // An RF reply has no per-slot timestamp. Prefer connection events seen
+        // since the request, and don't address those slots from this snapshot.
+        let status = status.map(|slots| {
+            std::array::from_fn(|index| (!query.observed[index]).then_some(slots[index]))
+        });
+        let empty = status.map(|status| {
+            self.update_slots(status);
+            status.map(|slot| slot.is_some_and(|slot| slot.flags & PAIRED_FLAG == 0))
+        });
         match (query.purpose, self.state) {
             (QueryPurpose::Open, PairingState::Opening) => match empty {
                 Some(slots) if slots.contains(&true) => {
-                    let send = self.emit(CommandId::Dc03a, slots, None, output);
-                    self.admission_send = Some(send);
-                    self.open_slots = slots;
+                    self.emit_admission(CommandId::Dc03a, slots, output);
                 }
                 Some(_) => self.state = PairingState::Full,
                 None => {
@@ -720,17 +790,14 @@ impl Pairing {
             (QueryPurpose::Close, PairingState::Closing) => {
                 let slots = empty.unwrap_or(self.open_slots);
                 if slots.contains(&true) {
-                    let send = self.emit(CommandId::Dc03c, slots, None, output);
-                    self.admission_send = Some(send);
+                    self.emit_admission(CommandId::Dc03c, slots, output);
                 } else {
                     self.finish_admission(PairingState::Closed);
                 }
             }
             (QueryPurpose::Refresh, PairingState::Open) => {
                 if let Some(slots) = empty.filter(|slots| slots.contains(&true)) {
-                    let send = self.emit(CommandId::Dc03a, slots, None, output);
-                    self.admission_send = Some(send);
-                    self.open_slots = slots;
+                    self.emit_admission(CommandId::Dc03a, slots, output);
                 }
             }
             (QueryPurpose::VerifyUnpair(seq), _) => {
@@ -741,9 +808,10 @@ impl Pairing {
                 {
                     let index = attempt.slot.index();
                     self.unpair = None;
-                    if status.is_some_and(|slots| {
-                        slots[index].status == 3 && slots[index].flags & PAIRED_FLAG == 0
-                    }) {
+                    if status
+                        .and_then(|slots| slots[index])
+                        .is_some_and(|slot| slot.status == 3 && slot.flags & PAIRED_FLAG == 0)
+                    {
                         // The status update already cleared the record and advanced the revision.
                         self.unpair_succeeded();
                     } else {
@@ -764,7 +832,9 @@ impl Pairing {
     }
 
     fn receive_detach(&mut self, slot: Slot) {
-        self.slots[slot.index()].unpaired();
+        let index = slot.index();
+        self.observe_query_slot(index);
+        self.slots[index].unpaired();
         let Some(attempt) = self.unpair.as_mut().filter(|attempt| attempt.slot == slot) else {
             return;
         };
@@ -800,14 +870,34 @@ impl Pairing {
         outcome: SendOutcome,
         output: &mut Vec<PairingOutput>,
     ) {
-        if self.query.as_ref().is_some_and(|query| query.send == send) {
+        if let Some(query) = self.query.as_mut().filter(|query| query.send == send) {
+            if query.sent {
+                return;
+            }
             if outcome != SendOutcome::Sent {
                 self.finish_query(None, output);
+            } else {
+                query.sent = true;
+                query.deadline = self.now_ms.saturating_add(self.config.reply_ms);
+                if let Some(status) = query.early_reply.take() {
+                    self.finish_query(Some(status), output);
+                }
             }
             return;
         }
-        if self.admission_send == Some(send) {
-            self.admission_send = None;
+        if let Some(admission) = self.admission_send.take_if(|pending| pending.send == send) {
+            if send.id == CommandId::Dc03a && outcome == SendOutcome::Sent {
+                for (index, selected) in send.slots.into_iter().enumerate() {
+                    if selected {
+                        let slot = &self.slots[index];
+                        if slot.rev == admission.revisions[index] && !slot.recorded {
+                            self.open_slots[index] = true;
+                        } else if slot.connected_conn.is_some() {
+                            self.just_paired[index] = true;
+                        }
+                    }
+                }
+            }
             match (send.id, self.state, outcome) {
                 (CommandId::Dc03a, PairingState::Opening, SendOutcome::Sent) => {
                     self.open_deadline = Some(
@@ -875,6 +965,14 @@ impl Pairing {
                 self.notice = Some(PairingNotice::UnpairFailed);
             }
         }
+    }
+
+    fn emit_admission(&mut self, id: CommandId, slots: SlotMask, output: &mut Vec<PairingOutput>) {
+        let send = self.emit(id, slots, None, output);
+        self.admission_send = Some(AdmissionSend {
+            send,
+            revisions: self.slot_revisions(),
+        });
     }
 
     fn emit(
