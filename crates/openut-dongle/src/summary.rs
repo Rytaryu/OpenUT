@@ -5,7 +5,10 @@ use std::io::{self, BufRead, Write};
 
 use openut_core::time::{LogTime, UtcOffset};
 
-use crate::decode::{DongleEvent, TrackerMessage, WifiFieldShape};
+use crate::decode::{
+    DeviceInfoField, DongleEvent, POSE_SIZE, TrackerMessage, WifiFieldShape, pose_payload,
+    wifi_field_shapes,
+};
 use crate::record::{ReadError, TrackerLabel};
 use crate::replay::{Replay, ReplayStats, ReplayStep};
 use crate::tracker::{Link, TrackerTable, Transition};
@@ -49,11 +52,28 @@ pub fn write_summary(
         },
         trackers: BTreeMap::new(),
     };
-    while let Some(step) = replay
-        .read_step_with_wifi_fields(|tracker, fields| summary.observe_wifi_fields(tracker, fields))
-        .map_err(ReadError::Io)?
-    {
-        summary.observe(&step);
+    // Export aliases can change whether a Wi-Fi field consists of digits.
+    let inspect_wifi_fields = !replay.header().anonymized;
+    loop {
+        let mut pose = None;
+        let Some(step) = replay
+            .read_step_observing(|bytes, event| match event {
+                DongleEvent::Pose { .. } => pose = pose_payload(bytes).copied(),
+                DongleEvent::Text {
+                    tracker,
+                    message: TrackerMessage::WifiHostInfo,
+                } if inspect_wifi_fields => {
+                    if let Some(fields) = wifi_field_shapes(bytes) {
+                        summary.observe_wifi_fields(*tracker, fields);
+                    }
+                }
+                _ => {}
+            })
+            .map_err(ReadError::Io)?
+        else {
+            break;
+        };
+        summary.observe(&step, pose);
     }
 
     summary
@@ -109,7 +129,7 @@ impl Summary {
         *count = count.saturating_add(1);
     }
 
-    fn observe(&mut self, step: &ReplayStep) {
+    fn observe(&mut self, step: &ReplayStep, pose: Option<[u8; POSE_SIZE]>) {
         let now = Stamp {
             wall: step
                 .wall_ms
@@ -137,17 +157,24 @@ impl Summary {
             }
             Some(DongleEvent::Pose { tracker, sample }) => {
                 let tracker = self.tracker_data(*tracker, now);
-                tracker
-                    .pose_status
-                    .observe(i64::from(sample.tracking_status), now);
+                if let Some(bytes) = pose {
+                    tracker.setup.observe_pose(now, bytes);
+                }
+                let status = i64::from(sample.tracking_status);
+                if tracker.pose_status.observe(status, now) {
+                    tracker.setup.tracking_change(now, "姿勢", status);
+                }
                 if let Some(interval) = &mut tracker.receiving {
                     interval.poses += 1;
                 }
             }
             Some(DongleEvent::Text { tracker, message }) => {
                 let tracker = self.tracker_data(*tracker, now);
-                if let TrackerMessage::SlamStatus { key: 6, value } = message {
-                    tracker.slam_status.observe(*value, now);
+                tracker.setup.observe_text(now, message);
+                if let TrackerMessage::SlamStatus { key: 6, value } = message
+                    && tracker.slam_status.observe(*value, now)
+                {
+                    tracker.setup.tracking_change(now, "P61:6", *value);
                 }
                 if let Some(interval) = &mut tracker.receiving {
                     interval.texts += 1;
@@ -231,6 +258,7 @@ struct TrackerSummary {
     pose_status: TrackingStats,
     slam_status: TrackingStats,
     wifi_fields: BTreeMap<Vec<WifiFieldShape>, u64>,
+    setup: SetupTimeline,
 }
 
 impl TrackerSummary {
@@ -301,8 +329,145 @@ impl TrackerSummary {
                 )?;
             }
         }
+        self.setup.write(out, offset)
+    }
+}
+
+#[derive(Default)]
+struct SetupTimeline {
+    previous_pose: Option<[u8; POSE_SIZE]>,
+    entries: Vec<(Stamp, SetupObservation)>,
+    sensitive_counts: BTreeMap<&'static str, u64>,
+}
+
+impl SetupTimeline {
+    fn observe_pose(&mut self, now: Stamp, bytes: [u8; POSE_SIZE]) {
+        // The fourth angular-velocity component is opaque, like the trailing
+        // extension. The shared-output allowlist excludes its two bytes.
+        const OPAQUE_ANGULAR_COMPONENT: u64 = 0b11 << 34;
+        let changed = match self.previous_pose.replace(bytes) {
+            None => (1_u64 << POSE_SIZE) - 1,
+            Some(previous) => bytes
+                .iter()
+                .zip(previous)
+                .enumerate()
+                .fold(0, |changed, (index, (&new, old))| {
+                    changed | (u64::from(new != old) << index)
+                }),
+        } & !OPAQUE_ANGULAR_COMPONENT;
+        if changed != 0 {
+            self.entries
+                .push((now, SetupObservation::Pose { bytes, changed }));
+        }
+    }
+
+    fn observe_text(&mut self, now: Stamp, message: &TrackerMessage) {
+        match text_kind(message) {
+            Some(TextKind::Timed(kind)) => {
+                self.entries.push((now, SetupObservation::Text(kind)));
+            }
+            Some(TextKind::Counted(kind)) => {
+                *self.sensitive_counts.entry(kind).or_default() += 1;
+            }
+            None => {}
+        }
+    }
+
+    fn tracking_change(&mut self, now: Stamp, source: &'static str, status: i64) {
+        self.entries
+            .push((now, SetupObservation::Tracking { source, status }));
+    }
+
+    fn write(&self, out: &mut impl Write, offset: Option<UtcOffset>) -> io::Result<()> {
+        if !self.entries.is_empty() {
+            writeln!(out, "  セットアップ用の時系列:")?;
+        }
+        for (at, observation) in &self.entries {
+            write!(out, "    {} ", at.text(offset))?;
+            match observation {
+                SetupObservation::Pose { bytes, changed } => {
+                    write!(out, "姿勢バイト: ")?;
+                    if changed & 1 != 0 {
+                        write!(out, "先頭 [0]=0x{:02x}", bytes[0])?;
+                    }
+                    if changed & !1 != 0 {
+                        if changed & 1 != 0 {
+                            write!(out, "、")?;
+                        }
+                        write!(out, "残り")?;
+                        for (index, byte) in bytes.iter().enumerate().skip(1) {
+                            if changed & (1 << index) != 0 {
+                                write!(out, " [{index}]=0x{byte:02x}")?;
+                            }
+                        }
+                    }
+                    writeln!(out)?;
+                }
+                SetupObservation::Text(kind) => writeln!(out, "文字列: {kind}")?,
+                SetupObservation::Tracking { source, status } => {
+                    writeln!(out, "追跡の状態（{source}）: {}", tracking_text(*status))?;
+                }
+            }
+        }
+        for (kind, count) in &self.sensitive_counts {
+            writeln!(out, "  機密の文字列: {kind} {count} 件")?;
+        }
         Ok(())
     }
+}
+
+enum SetupObservation {
+    Pose {
+        bytes: [u8; POSE_SIZE],
+        changed: u64,
+    },
+    Text(&'static str),
+    Tracking {
+        source: &'static str,
+        status: i64,
+    },
+}
+
+enum TextKind {
+    Timed(&'static str),
+    Counted(&'static str),
+}
+
+fn text_kind(message: &TrackerMessage) -> Option<TextKind> {
+    use DeviceInfoField::*;
+    use TextKind::{Counted, Timed};
+    use TrackerMessage::*;
+
+    // Only constant labels leave replay. Device-supplied text and unknown kinds stay private.
+    Some(match message {
+        DeviceInfo { field, .. } => match field {
+            Nads => Counted("NADS"),
+            Nass => Counted("NASS"),
+            Nasi => Counted("NASI"),
+            Napi => Counted("NAPI"),
+            Nav1 => Timed("NAV1"),
+            Nari => Timed("NARI"),
+            Nagn => Timed("NAGN"),
+            Nana => Timed("NANA"),
+            Nadn => Counted("NADN"),
+            Nadi => Counted("NADI"),
+        },
+        Nazz => Timed("NAZZ"),
+        MapStatus { .. } => Timed("MS"),
+        LambdaStatus(_) => Timed("LS"),
+        SlamAttributes(_) => Timed("LP"),
+        SlamStatus { .. } => Timed("P61"),
+        SlamError { .. } => Timed("P82:0"),
+        DeviceError(_) => Timed("DEC"),
+        Calibration(_) => Counted("C…"),
+        WifiHostInfo => Counted("WH"),
+        WifiInfoRequest => Timed("WS"),
+        WifiConnected { .. } => Timed("WC"),
+        WifiSetting(_) => Counted("Ws/Wp/Wt"),
+        PowerOff => Timed("APF"),
+        Reset => Timed("APR"),
+        Unknown { .. } => return None,
+    })
 }
 
 struct Interval {
@@ -338,12 +503,14 @@ struct TrackingStats {
 }
 
 impl TrackingStats {
-    fn observe(&mut self, status: i64, now: Stamp) {
+    fn observe(&mut self, status: i64, now: Stamp) -> bool {
         *self.counts.entry(status).or_default() += 1;
-        if self.last != Some(status) {
-            self.changes.push((now, status));
-            self.last = Some(status);
+        if self.last == Some(status) {
+            return false;
         }
+        self.changes.push((now, status));
+        self.last = Some(status);
+        true
     }
 
     fn write(

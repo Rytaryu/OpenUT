@@ -10,6 +10,7 @@ mod rf_status;
 mod text;
 
 pub use addr::TrackerAddress;
+pub(crate) use pose::POSE_SIZE;
 pub use pose::PoseSample;
 pub use rf_status::SlotStatus;
 pub(crate) use text::WifiFieldShape;
@@ -118,7 +119,7 @@ impl Decoder {
                     ..
                 }
             ) {
-            tracker_text_payload(bytes).and_then(text::wifi_secret)
+            payload_of_kind(bytes, TRACKER_TEXT).and_then(text::wifi_secret)
         } else {
             None
         };
@@ -255,16 +256,21 @@ fn tracker_payload(report: &[u8]) -> Result<(u16, &[u8]), &'static str> {
 }
 
 pub(crate) fn wifi_field_shapes(bytes: &[u8]) -> Option<Vec<WifiFieldShape>> {
-    text::wifi_field_shapes(tracker_text_payload(bytes)?)
+    text::wifi_field_shapes(payload_of_kind(bytes, TRACKER_TEXT)?)
 }
 
-fn tracker_text_payload(bytes: &[u8]) -> Option<&[u8]> {
+pub(crate) fn pose_payload(bytes: &[u8]) -> Option<&[u8; POSE_SIZE]> {
+    // The header and the undocumented bytes after the pose are outside this slice.
+    payload_of_kind(bytes, TRACKER_POSE)?.first_chunk()
+}
+
+fn payload_of_kind(bytes: &[u8], expected_kind: u16) -> Option<&[u8]> {
     let report = normalize(bytes);
     if report.first().copied() != Some(TRACKER_DATA) {
         return None;
     }
     let (kind, payload) = tracker_payload(report).ok()?;
-    (kind == TRACKER_TEXT).then_some(payload)
+    (kind == expected_kind).then_some(payload)
 }
 
 pub(crate) fn normalize(bytes: &[u8]) -> &[u8] {
