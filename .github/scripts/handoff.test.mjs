@@ -43,6 +43,16 @@ test('merge method and author role follow the changed paths', () => {
   assert.equal(authorRole(['README.md', 'AGENTS.md', 'docs/research/findings.md']), 'role:pm');
   assert.equal(authorRole(['.github/workflows/ci.yml', '.github/scripts/handoff.mjs']), 'role:pm');
   assert.equal(authorRole(['README.md', 'src/lib.rs']), 'role:impl');
+  // The README and the user guide belong to the documentation role (D-84, D-100),
+  // but only when the PR touches nothing else.
+  assert.equal(authorRole(['README.md']), 'role:docs');
+  assert.equal(authorRole(['docs/guide/watch.md', 'docs/guide/img/tray.png']), 'role:docs');
+  assert.equal(authorRole(['README.md', 'docs/guide/faq.md']), 'role:docs');
+  assert.equal(authorRole(['README.md', 'docs/project/STATUS.md']), 'role:pm');
+  assert.equal(authorRole(['docs/guide/watch.md', 'docs/design/a.md']), 'role:pm');
+  assert.equal(authorRole(['docs/guide/watch.md', 'src/lib.rs']), 'role:impl');
+  assert.equal(authorRole(['docs/guidebook.md']), 'role:pm');
+  assert.equal(authorRole([{ filename: 'README.md', previous_filename: 'docs/README.md' }].flatMap((f) => [f.filename, f.previous_filename])), 'role:pm');
   assert.equal(authorRole(['docs/design/a.md', 'docs/project/STATUS.md']), 'role:pm');
   // A file moved out of src/ into docs/design/ is still an implementation change.
   const moved = touchedPaths([{ filename: 'docs/design/a.md', previous_filename: 'src/lib.rs' }]);
@@ -172,6 +182,10 @@ test('backlog headers', () => {
   assert.equal(parseBacklog('担当: role:impl\n着手の条件: オーナーが了承したら'), null);
   assert.equal(parseBacklog('担当: role:pm\n着手の条件: なし'), null);
   assert.deepEqual(parseBacklog('担当: role:ux\n着手の条件: なし'), { role: 'role:ux', conditions: [] });
+  assert.deepEqual(parseBacklog('担当: role:docs\n着手の条件: #230 がマージ済み'), {
+    role: 'role:docs',
+    conditions: [{ number: 230, kind: 'merged' }],
+  });
   assert.equal(parseBacklog('担当: role:review\n着手の条件: なし'), null);
   assert.equal(parseBacklog('担当: role:test\n着手の条件: なし'), null);
   assert.equal(parseBacklog('着手の条件: なし'), null);

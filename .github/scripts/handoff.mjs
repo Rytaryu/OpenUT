@@ -23,7 +23,7 @@
 // check-after-approval: this repository is public, so CI runs on every PR (D-8).
 
 export const SIGN = '— 受け渡しの仕組み（GitHub Actions。README の 6・7 章）';
-export const RELEASE_ROLES = ['role:impl', 'role:design', 'role:ux'];
+export const RELEASE_ROLES = ['role:impl', 'role:design', 'role:ux', 'role:docs'];
 export const MAX_OPEN_IMPL_PRS = 3;
 export const MAX_RELEASES_PER_ROLE = 2;
 export const CLOSE_LOOKBACK_DAYS = 7;
@@ -44,11 +44,16 @@ export function mergeMethod(files) {
 // and product documents, the research notes, a mix of several kinds), the
 // documents at the top of the repository, and the hand-off itself.
 const PM_OWNED = /^(docs\/|\.github\/|[^/]+\.md$|LICENSE$)/;
+// What the documentation role writes (D-84, D-100): the README at the top of
+// the repository and the user guide. A PR that also touches anything else is
+// not a documentation PR.
+const DOCS_OWNED = /^(README\.md$|docs\/guide\/)/;
 
 /** The role that fixes this PR when it cannot be merged. */
 export function authorRole(files) {
   if (under(files, 'docs/design/ui/')) return 'role:ux';
   if (under(files, 'docs/design/')) return 'role:design';
+  if (files.length > 0 && files.every((f) => DOCS_OWNED.test(f))) return 'role:docs';
   if (files.length > 0 && files.every((f) => PM_OWNED.test(f))) return 'role:pm';
   return 'role:impl';
 }
