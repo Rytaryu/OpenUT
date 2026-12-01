@@ -6,6 +6,8 @@ use std::time::Duration;
 use openut_core::event::PoseStatus;
 use openut_space::{Handedness, Quat, SignedAxis, Vec3};
 
+use super::AreaOutcome;
+
 const AREAS_PER_HEIGHT: u8 = 4;
 const MARKS_PER_AREA: u8 = 8;
 const TARGET_DEG: f64 = 90.0;
@@ -291,6 +293,12 @@ struct Area {
     disturbed: bool,
 }
 
+#[derive(Clone, Copy)]
+struct CompletedArea {
+    quality: AreaQuality,
+    outcome: AreaOutcome,
+}
+
 impl Area {
     fn new(index: u8, started: Duration, forward: Option<Vec3>) -> Self {
         Self {
@@ -316,7 +324,7 @@ pub struct Scanner {
     center: Option<Center>,
     turn_direction: Option<TurnDirection>,
     area: Option<Area>,
-    results: [Option<AreaQuality>; 8],
+    completed: [Option<CompletedArea>; 8],
     now: Duration,
     last_pose: Option<Observation>,
     tracking_unavailable: bool,
@@ -344,7 +352,7 @@ impl Scanner {
             center,
             turn_direction: None,
             area: None,
-            results: [None; 8],
+            completed: [None; 8],
             now: Duration::ZERO,
             last_pose: None,
             tracking_unavailable: false,
@@ -397,7 +405,7 @@ impl Scanner {
             orientation: pose.map(|pose| pose.relative_orientation),
             hint,
             area_done: area.finished.is_some(),
-            quality: self.results[usize::from(area.index)],
+            quality: self.completed[usize::from(area.index)].map(|completed| completed.quality),
         })
     }
 
@@ -410,14 +418,23 @@ impl Scanner {
     }
 
     pub fn results(&self) -> [Option<AreaQuality>; 8] {
-        self.results
+        self.completed.map(|area| area.map(|area| area.quality))
+    }
+
+    pub fn outcomes(&self) -> [AreaOutcome; 8] {
+        self.completed
+            .map(|area| area.map_or(AreaOutcome::Todo, |area| area.outcome))
     }
 
     pub fn overall_result(&self) -> Option<AreaQuality> {
-        if self.results.iter().any(Option::is_none) {
+        if self.completed.iter().any(Option::is_none) {
             return None;
         }
-        self.results.iter().flatten().copied().max()
+        self.completed
+            .iter()
+            .flatten()
+            .map(|area| area.quality)
+            .max()
     }
 
     pub fn tick(&mut self, at: Duration) -> ScanUpdate {
@@ -447,7 +464,7 @@ impl Scanner {
         {
             area.marks = [2; 4];
             update.marks_added = MARKS_PER_AREA;
-            self.finish_area(at, AreaQuality::Unknown, &mut update);
+            self.finish_area(at, AreaQuality::Unknown, AreaOutcome::Done, &mut update);
         }
         update
     }
@@ -561,7 +578,7 @@ impl Scanner {
                 } else {
                     AreaQuality::Good
                 };
-                self.finish_area(at, quality, update);
+                self.finish_area(at, quality, AreaOutcome::Done, update);
             }
         }
     }
@@ -629,7 +646,7 @@ impl Scanner {
         }
         let elapsed = at - area.started;
         if settings.progress == ProgressMode::Timer {
-            let marks = (elapsed.min(settings.area_max).as_nanos() * u128::from(MARKS_PER_AREA)
+            let marks = (elapsed.as_nanos() * u128::from(MARKS_PER_AREA)
                 / settings.area_timer.as_nanos())
             .min(u128::from(MARKS_PER_AREA)) as u8;
             let previous: u8 = area.marks.iter().sum();
@@ -640,7 +657,12 @@ impl Scanner {
             update.marks_added = marks - previous;
             if marks == MARKS_PER_AREA {
                 let finished = area.started.saturating_add(settings.area_timer);
-                self.finish_area(finished, AreaQuality::Unknown, &mut update);
+                self.finish_area(
+                    finished,
+                    AreaQuality::Unknown,
+                    AreaOutcome::Done,
+                    &mut update,
+                );
                 return Some(update);
             }
         }
@@ -653,6 +675,9 @@ impl Scanner {
 
     fn finish_expired_area(&mut self, at: Duration, update: &mut ScanUpdate) {
         let settings = self.config.0;
+        if settings.progress == ProgressMode::Timer {
+            return;
+        }
         let Some(area) = self
             .area
             .as_ref()
@@ -666,15 +691,21 @@ impl Scanner {
             AreaQuality::Unknown
         };
         let finished = area.started.saturating_add(settings.area_max);
-        self.finish_area(finished, quality, update);
+        self.finish_area(finished, quality, AreaOutcome::TimedOut, update);
     }
 
-    fn finish_area(&mut self, at: Duration, quality: AreaQuality, update: &mut ScanUpdate) {
+    fn finish_area(
+        &mut self,
+        at: Duration,
+        quality: AreaQuality,
+        outcome: AreaOutcome,
+        update: &mut ScanUpdate,
+    ) {
         if let Some(area) = &mut self.area {
             area.finished = Some(at);
             area.armed = false;
             area.hold = None;
-            self.results[usize::from(area.index)] = Some(quality);
+            self.completed[usize::from(area.index)] = Some(CompletedArea { quality, outcome });
             update.area_finished = Some(quality);
         }
     }
