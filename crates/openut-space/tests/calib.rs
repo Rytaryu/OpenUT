@@ -635,3 +635,583 @@ fn fixed_scale_is_exactly_one_and_identical_input_is_deterministic() {
     let repeated = collect(rig, Motion::WristTurns, Some(SEED), false);
     assert_eq!(repeated.calibrate(NOW, &config).unwrap(), result);
 }
+
+mod figure_eight {
+    use super::*;
+    use openut_space::calib::{
+        CountProgress, FigureEightCollector, FigureEightConfig, FigureEightFit, FitError, ScaleMode,
+    };
+
+    const SHOULDER_M: f64 = 0.55;
+    const LIFT_S: f64 = 1.0;
+    const END_MS: u64 = 15_000;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Path {
+        Sphere,
+        Vertical,
+        Horizontal,
+        Straight,
+        Still,
+    }
+
+    #[derive(Clone, Copy)]
+    struct Motion {
+        path: Path,
+        width: f64,
+        height: f64,
+        follow: f64,
+        wobble: f64,
+        slip: bool,
+        tracker_stops: bool,
+        white_position_noise: bool,
+    }
+
+    impl Default for Motion {
+        fn default() -> Self {
+            Self {
+                path: Path::Sphere,
+                width: 0.50,
+                height: 0.30,
+                follow: 1.0,
+                wobble: 3.0_f64.to_radians(),
+                slip: false,
+                tracker_stops: false,
+                white_position_noise: false,
+            }
+        }
+    }
+
+    impl Motion {
+        fn mapped_pose(self, seconds: f64) -> Pose {
+            let phase = (seconds - LIFT_S).max(0.0) * TAU / 3.0;
+            let x = self.width * 0.5 * phase.sin();
+            let y = if seconds < LIFT_S {
+                -0.30 * (1.0 - seconds / LIFT_S).powi(2)
+            } else {
+                self.height * 0.5 * (2.0 * phase).sin()
+            };
+            let position = match self.path {
+                Path::Sphere => Vec3::new(x, y, -(SHOULDER_M.powi(2) - x * x - y * y).sqrt()),
+                Path::Vertical => Vec3::new(x, y, -SHOULDER_M),
+                Path::Horizontal => Vec3::new(x, 0.0, -SHOULDER_M + y),
+                Path::Straight => Vec3::new(0.2 * phase.sin(), 0.0, -SHOULDER_M),
+                Path::Still => Vec3::new(0.0, 0.0, -SHOULDER_M),
+            };
+            let forearm = if matches!(self.path, Path::Sphere) {
+                let pointing = position * SHOULDER_M.recip();
+                // Shortest rotation from -Z to the shoulder-to-hand direction.
+                let rotation = Quat::new(1.0 - pointing.z, pointing.y, -pointing.x, 0.0)
+                    .normalized()
+                    .unwrap();
+                Quat::IDENTITY.slerp(rotation, self.follow).unwrap()
+            } else {
+                Quat::IDENTITY
+            };
+            let wobble = Quat::yaw(self.wobble * (23.1 * seconds).sin())
+                * pitch(self.wobble * (31.7 * seconds + 0.4).sin())
+                * roll(self.wobble * (29.3 * seconds + 0.7).cos());
+            Pose {
+                position,
+                rotation: forearm * wobble,
+            }
+        }
+
+        fn raw_pose(self, rig: Rig, seconds: f64) -> Pose {
+            let mapped = self.mapped_pose(seconds);
+            let inverse = rig.axes.inverse();
+            Pose {
+                position: inverse.apply_position(mapped.position),
+                rotation: inverse.apply_rotation(mapped.rotation),
+            }
+        }
+    }
+
+    struct Replay {
+        collector: FigureEightCollector,
+        progress: CountProgress,
+        first_figure_eight: Option<Duration>,
+        ready_at: Option<Duration>,
+        figure_eight_samples: usize,
+        evaluated_samples: usize,
+    }
+
+    fn noise(pose: Pose, time: f64, phase: f64, seed: &mut Noise, white_position: bool) -> Pose {
+        if white_position {
+            return Pose {
+                position: pose.position + seed.unit_vector() * 0.0015,
+                ..pose
+            };
+        }
+        let slow = Vec3::new(
+            (2.1 * time + phase).sin(),
+            (1.7 * time + phase).cos(),
+            (1.9 * time + phase).sin(),
+        );
+        let angular_slow = 0.2_f64.to_radians() * (2.3 * time + phase).sin();
+        let angular_fast = 0.03_f64.to_radians() * seed.next();
+        Pose {
+            position: pose.position + slow * 0.0015 + seed.unit_vector() * 0.0003,
+            rotation: Quat::yaw(angular_slow) * roll(angular_fast) * pose.rotation,
+        }
+    }
+
+    fn replay(
+        rig: Rig,
+        motion: Motion,
+        config: &FigureEightConfig,
+        seed: Option<u32>,
+        distractors: bool,
+        end_ms: u64,
+    ) -> Replay {
+        let mut collector = FigureEightCollector::new(START);
+        let mut tracker_noise = seed.map(|value| Noise(value ^ 0xd234_0dc4));
+        let mut controller_noise = seed.map(Noise);
+        let mut raw_ms = 0;
+        let mut progress = collector.update(START, config);
+        let mut first_figure_eight = None;
+        let mut ready_at = None;
+        let mut last_sample = None;
+        let mut figure_eight_samples = 0;
+        let mut evaluated_samples = 0;
+
+        for controller_frame in 0..=(end_ms * 30 / 1_000) {
+            let elapsed = Duration::from_nanos(controller_frame * 1_000_000_000 / 30);
+            let now = START + elapsed;
+            let seconds = elapsed.as_secs_f64();
+            while raw_ms <= elapsed.as_millis() as u64 {
+                let at = START + Duration::from_millis(raw_ms);
+                // The arrival timestamp is 40 ms later than the same motion.
+                let observed_ms = i64::try_from(raw_ms).unwrap() + i64::from(rig.offset_ms);
+                if observed_ms >= 0 {
+                    let time = observed_ms as f64 / 1_000.0;
+                    let mut raw =
+                        motion.raw_pose(rig, if motion.tracker_stops { 0.0 } else { time });
+                    if let Some(seed) = &mut tracker_noise {
+                        raw = noise(raw, time, 0.6, seed, motion.white_position_noise);
+                    }
+                    assert!(collector.add_tracker(TRACKER, TimedSample { at, pose: raw }));
+                    if distractors {
+                        for (id, rate) in [(1, 4.4), (3, 7.1)] {
+                            let pose = independent_pose(time, rate);
+                            assert!(collector.add_tracker(id, TimedSample { at, pose }));
+                        }
+                    }
+                }
+                raw_ms += 8;
+            }
+
+            let slip = if motion.slip && seconds >= 6.0 {
+                Vec3::new(0.05, 0.0, 0.0)
+            } else {
+                Vec3::ZERO
+            };
+            let mut controller = rig.controller(motion.raw_pose(rig, seconds), slip);
+            if let Some(seed) = &mut controller_noise {
+                controller = noise(controller, seconds, 1.9, seed, motion.white_position_noise);
+            }
+            assert!(collector.add_controller(
+                CONTROLLER,
+                TimedSample {
+                    at: now,
+                    pose: controller,
+                }
+            ));
+            if distractors {
+                assert!(collector.add_controller(
+                    12,
+                    TimedSample {
+                        at: now,
+                        pose: independent_pose(seconds, 5.5),
+                    }
+                ));
+            }
+
+            let next = collector.update(now, config);
+            assert!(next.peak >= progress.peak);
+            assert!(next.progress >= progress.progress);
+            assert!(next.counted_ms >= progress.counted_ms);
+            progress = next;
+            if progress.ready {
+                ready_at.get_or_insert(elapsed);
+            }
+            if let Some((at, conditions)) = collector.last_sample()
+                && last_sample != Some(at)
+            {
+                last_sample = Some(at);
+                if conditions.figure_eight() {
+                    first_figure_eight.get_or_insert(at - START);
+                }
+                if at - START >= Duration::from_millis(2_500) {
+                    evaluated_samples += 1;
+                    figure_eight_samples += usize::from(conditions.figure_eight());
+                }
+            }
+        }
+
+        Replay {
+            collector,
+            progress,
+            first_figure_eight,
+            ready_at,
+            figure_eight_samples,
+            evaluated_samples,
+        }
+    }
+
+    fn rig(axes: AxisMap) -> Rig {
+        Rig {
+            offset_ms: -40,
+            grip_position: Vec3::new(0.04, -0.025, -0.027),
+            ..Rig::new(axes)
+        }
+    }
+
+    fn position_error(fit: FigureEightFit, rig: Rig, raw_position: Vec3) -> f64 {
+        let expected = Quat::yaw(rig.yaw).rotate(rig.axes.apply_position(raw_position)) * rig.scale
+            + rig.translation;
+        let actual = Quat::yaw(fit.calibration.yaw_rad)
+            .rotate(fit.axis_map.apply_position(raw_position))
+            * fit.calibration.scale
+            + fit.calibration.translation;
+        (expected - actual).norm()
+    }
+
+    fn worst_position_error(fit: FigureEightFit, rig: Rig, motion: Motion) -> f64 {
+        (0..=30).fold(0.0_f64, |error, i| {
+            let time = LIFT_S + f64::from(i) / 10.0;
+            error.max(position_error(
+                fit,
+                rig,
+                motion.raw_pose(rig, time).position,
+            ))
+        })
+    }
+
+    fn fit(replay: &mut Replay, config: &FigureEightConfig) -> FigureEightFit {
+        assert!(replay.progress.ready, "{:?}", replay.progress);
+        assert!(replay.collector.lock_pair());
+        let (result, diagnostics) = replay.collector.fit(config);
+        result.unwrap_or_else(|error| panic!("{error:?}: {diagnostics:#?}"))
+    }
+
+    #[test]
+    fn recognizes_figure_eight_motion_and_ignores_straights_stillness_and_unpaired_motion() {
+        let config = FigureEightConfig::default();
+        let rig = rig(AxisMap::IDENTITY);
+        let replay = replay(rig, Motion::default(), &config, None, true, END_MS);
+        let first = replay.first_figure_eight.expect("figure-eight samples");
+        assert!(first >= Duration::from_secs(1));
+        assert!(first <= Duration::from_millis(2_500), "{first:?}");
+        assert!(replay.figure_eight_samples * 5 >= replay.evaluated_samples * 4);
+        assert!(replay.ready_at.unwrap() <= Duration::from_millis(11_500));
+        let chosen = replay.collector.pair().unwrap();
+        assert_eq!((chosen.tracker, chosen.controller), (TRACKER, CONTROLLER));
+        assert!((chosen.offset_ms + 40).abs() <= 10);
+
+        for motion in [
+            Motion {
+                path: Path::Straight,
+                ..Motion::default()
+            },
+            Motion {
+                path: Path::Still,
+                ..Motion::default()
+            },
+            Motion {
+                tracker_stops: true,
+                ..Motion::default()
+            },
+        ] {
+            let excluded = self::replay(rig, motion, &config, None, false, END_MS);
+            assert_eq!(excluded.first_figure_eight, None);
+            assert_eq!(excluded.progress.peak, 0.0);
+            assert!(!excluded.progress.ready);
+        }
+
+        let small = Motion {
+            width: 0.20,
+            height: 0.12,
+            ..Motion::default()
+        };
+        let small = self::replay(rig, small, &config, None, false, END_MS);
+        assert!(!small.progress.ready);
+        assert!(small.progress.progress <= 98);
+    }
+
+    #[test]
+    fn fits_noisy_horizontal_and_vertical_figure_eights_and_recovers_the_delay() {
+        let config = FigureEightConfig::default();
+        for (axis, follow, width, height) in [
+            ("+x+y+z", 0.0, 0.50, 0.30),
+            ("+x-z+y", 0.5, 0.50, 0.30),
+            ("-z+y+x", 1.0, 0.50, 0.30),
+            ("+y+x+z", 1.0, 0.30, 0.50),
+        ] {
+            let rig = rig(axis.parse().unwrap());
+            let motion = Motion {
+                follow,
+                width,
+                height,
+                ..Motion::default()
+            };
+            let mut replay = replay(rig, motion, &config, Some(SEED), false, END_MS);
+            let result = fit(&mut replay, &config);
+            assert_eq!(
+                result.axis_map,
+                rig.axes.group().representative(),
+                "{axis}: {result:#?}"
+            );
+            assert_eq!(
+                result.scale_mode,
+                ScaleMode::Estimated,
+                "{axis}: {result:#?}"
+            );
+            assert!((result.offset_ms + 40).abs() <= 5, "{axis}: {result:#?}");
+            assert!(
+                (result.calibration.scale / rig.scale - 1.0).abs() <= 0.02,
+                "{axis}: {result:#?}"
+            );
+            assert!(
+                worst_position_error(result, rig, motion) <= 0.02,
+                "{axis}: {result:#?}"
+            );
+            assert!(
+                result.axis_residual_ratio.is_some_and(|ratio| ratio >= 3.0),
+                "{axis}: {result:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn fits_yaw_across_the_half_turn_boundary_without_a_rotation_requirement() {
+        let config = FigureEightConfig::default();
+        let motion = Motion {
+            follow: 0.5,
+            ..Motion::default()
+        };
+        for degrees in [179.5_f64, -179.5] {
+            let rig = Rig {
+                yaw: degrees.to_radians(),
+                ..rig(AxisMap::IDENTITY)
+            };
+            let mut replay = replay(rig, motion, &config, None, false, END_MS);
+            let result = fit(&mut replay, &config);
+            let estimated =
+                Quat::yaw(result.calibration.yaw_rad).to_matrix() * result.axis_map.matrix();
+            assert!(
+                angle_between(estimated, rig.effective_axes()) < 0.1_f64.to_radians(),
+                "{degrees}: {result:#?}"
+            );
+            assert!(
+                (result.calibration.scale / rig.scale - 1.0).abs() <= 0.001,
+                "{degrees}: {result:#?}"
+            );
+            assert!(
+                worst_position_error(result, rig, motion) <= 0.001,
+                "{degrees}: {result:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn equivalent_axis_maps_recover_one_representative_and_the_same_yaw() {
+        let config = FigureEightConfig::default();
+        let rig = rig(AxisMap::IDENTITY);
+        let motion = Motion {
+            follow: 0.5,
+            ..Motion::default()
+        };
+        for axes in AxisMap::all().filter(|axes| axes.group() == rig.axes.group()) {
+            let equivalent = rig.with_equivalent_axes(axes);
+            let mut replay = replay(equivalent, motion, &config, None, false, END_MS);
+            let result = fit(&mut replay, &config);
+            assert_eq!(result.axis_map, rig.axes);
+            assert!((result.calibration.yaw_rad - rig.yaw).abs() < 0.1_f64.to_radians());
+        }
+    }
+
+    #[test]
+    fn translation_without_orientation_changes_can_determine_the_scale() {
+        let rig = rig(AxisMap::IDENTITY);
+        let motion = Motion {
+            follow: 0.0,
+            wobble: 0.0,
+            ..Motion::default()
+        };
+        let config = FigureEightConfig::default();
+        let mut replay = replay(rig, motion, &config, None, false, END_MS);
+        let result = fit(&mut replay, &config);
+        assert_eq!(result.scale_mode, ScaleMode::Estimated);
+        assert!(result.off_pivot_rms_m >= config.scale_observability_min_m);
+        assert!(worst_position_error(result, rig, motion) <= rig.grip_position.norm() + 0.01);
+    }
+
+    #[test]
+    fn flattened_motion_uses_a_known_axis_group_and_rejects_a_conflicting_one() {
+        let rig = rig(AxisMap::IDENTITY);
+        for path in [Path::Vertical, Path::Horizontal] {
+            let motion = Motion {
+                path,
+                follow: 0.0,
+                wobble: 0.0,
+                ..Motion::default()
+            };
+            let config = FigureEightConfig::default();
+            let mut replay = replay(rig, motion, &config, None, false, END_MS);
+            assert!(replay.collector.lock_pair());
+            let (unidentified, _) = replay.collector.fit(&config);
+            assert_eq!(unidentified, Err(FitError::AxisMismatch), "{path:?}");
+
+            let valid = FigureEightConfig {
+                known_axis_group: Some(rig.axes.group()),
+                ..config.clone()
+            };
+            let result = replay.collector.fit(&valid).0.unwrap();
+            assert_eq!(result.axis_map, rig.axes);
+            assert_eq!(result.axis_residual_ratio, Some(1.0));
+            let point = motion.raw_pose(rig, 2.0).position
+                + match path {
+                    Path::Vertical => Vec3::new(0.0, 0.0, 0.10),
+                    _ => Vec3::new(0.0, 0.10, 0.0),
+                };
+            assert!(position_error(result, rig, point) <= rig.grip_position.norm() + 0.01);
+
+            let wrong = FigureEightConfig {
+                known_axis_group: Some("+x+z+y".parse::<AxisMap>().unwrap().group()),
+                ..config
+            };
+            let (conflict, diagnostics) = replay.collector.fit(&wrong);
+            assert_eq!(
+                conflict,
+                Err(FitError::AxisMismatch),
+                "{path:?}: {diagnostics:#?}"
+            );
+            assert!(diagnostics.known_axis_mismatch);
+        }
+    }
+
+    #[test]
+    fn rejects_a_slipping_grip_and_scale_outside_the_range() {
+        let config = FigureEightConfig::default();
+        let rig = rig(AxisMap::IDENTITY);
+        let slip = Motion {
+            slip: true,
+            ..Motion::default()
+        };
+        let mut slipping = replay(rig, slip, &config, None, false, END_MS);
+        assert!(slipping.collector.lock_pair());
+        assert_eq!(
+            slipping.collector.fit(&config).0,
+            Err(FitError::GripSlipped)
+        );
+
+        let too_large = Rig { scale: 1.2, ..rig };
+        let motion = Motion {
+            follow: 0.0,
+            ..Motion::default()
+        };
+        let mut scaled = replay(too_large, motion, &config, None, false, END_MS);
+        assert!(scaled.collector.lock_pair());
+        assert_eq!(
+            scaled.collector.fit(&config).0,
+            Err(FitError::ScaleOutOfRange)
+        );
+    }
+
+    #[test]
+    fn fixes_scale_for_a_motion_around_one_pivot_and_keeps_configured_scale_reproducible() {
+        let config = FigureEightConfig::default();
+        let motion = Motion {
+            wobble: 0.0,
+            ..Motion::default()
+        };
+        for (lever, expected_fit) in [(0.04, Ok(())), (0.08, Err(FitError::ScaleOutOfRange))] {
+            let rig = Rig {
+                scale: 1.0,
+                grip_position: Vec3::new(0.0, 0.0, -lever),
+                ..rig(AxisMap::IDENTITY)
+            };
+            let mut replay = replay(rig, motion, &config, None, false, END_MS);
+            assert!(replay.collector.lock_pair());
+            let (unknown_axis, diagnostics) = replay.collector.fit(&config);
+            assert_eq!(unknown_axis, Err(FitError::AxisMismatch));
+            assert_eq!(diagnostics.residual_ratio, Some(1.0));
+
+            // At a pure pivot, -M can absorb the opposite radial position into the lever arm.
+            // Fix the coordinate group to isolate whether this motion determines the scale.
+            let known = FigureEightConfig {
+                known_axis_group: Some(rig.axes.group()),
+                ..config.clone()
+            };
+            let result = replay.collector.fit(&known).0.unwrap();
+            assert_eq!(result.scale_mode, ScaleMode::FixedUnobservable);
+            assert_eq!(result.calibration.scale, 1.0);
+            assert!(result.off_pivot_rms_m < 0.0001, "{result:#?}");
+            assert!(
+                worst_position_error(result, rig, motion) < 0.0005,
+                "{result:#?}"
+            );
+            assert!(position_error(result, rig, Vec3::new(0.0, 0.0, -1.0)) < 0.0005);
+
+            let noisy = Motion {
+                white_position_noise: true,
+                ..motion
+            };
+            let mut noisy = self::replay(rig, noisy, &known, Some(SEED), false, END_MS);
+            let estimate = fit(&mut noisy, &known);
+            assert_eq!(estimate.scale_mode, ScaleMode::FixedUnobservable);
+            assert!(worst_position_error(estimate, rig, motion) < 0.015);
+
+            let forced = FigureEightConfig {
+                scale_observability_min_m: 0.0,
+                ..known
+            };
+            let (forced_result, forced_diagnostics) = replay.collector.fit(&forced);
+            let estimate = forced_diagnostics.fit.unwrap();
+            assert_eq!(estimate.scale_mode, ScaleMode::Estimated);
+            assert!((estimate.calibration.scale - (1.0 + lever / SHOULDER_M)).abs() < 0.001);
+            assert_eq!(forced_result.map(|_| ()), expected_fit);
+        }
+
+        let mismatched = Rig {
+            scale: 0.95,
+            grip_position: Vec3::new(0.0, 0.0, -0.04),
+            ..rig(AxisMap::IDENTITY)
+        };
+        let known = FigureEightConfig {
+            known_axis_group: Some(mismatched.axes.group()),
+            ..config.clone()
+        };
+        let mut motion_only = replay(mismatched, motion, &known, None, false, END_MS);
+        let result = fit(&mut motion_only, &known);
+        assert_eq!(result.scale_mode, ScaleMode::FixedUnobservable);
+        for radius in [0.55, 1.0] {
+            let error = position_error(result, mismatched, Vec3::new(0.0, 0.0, -radius));
+            assert!((error - 0.05 * radius).abs() < 0.001);
+        }
+
+        let mut wrist_wobble = replay(mismatched, Motion::default(), &known, None, false, END_MS);
+        let result = fit(&mut wrist_wobble, &known);
+        assert_eq!(result.scale_mode, ScaleMode::Estimated);
+        assert!(result.off_pivot_rms_m >= 0.01);
+        assert!((result.calibration.scale / 0.95 - 1.0).abs() < 0.01);
+
+        let config = FigureEightConfig {
+            fix_scale: true,
+            ..config
+        };
+        let rig = Rig {
+            scale: 1.0,
+            ..rig(AxisMap::IDENTITY)
+        };
+        let motion = Motion::default();
+        let mut first = replay(rig, motion, &config, Some(SEED), false, END_MS);
+        let mut second = replay(rig, motion, &config, Some(SEED), false, END_MS);
+        let result = fit(&mut first, &config);
+        assert_eq!(result, fit(&mut second, &config));
+        assert_eq!(result.scale_mode, ScaleMode::FixedByConfig);
+        assert_eq!(result.calibration.scale, 1.0);
+        assert!(result.off_pivot_rms_m >= 0.01, "{result:#?}");
+    }
+}

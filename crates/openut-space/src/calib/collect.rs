@@ -5,13 +5,16 @@ use std::time::Duration;
 
 use crate::{Pose, Vec3};
 
-use super::solve::{rotation_milestones, rotation_progress, sufficient_motion};
+use super::legacy_solve::{rotation_milestones, rotation_progress, sufficient_motion};
 use super::{
     CalibrationConfig, CalibrationError, CalibrationStage, CollectionDiagnostics,
     ControllerDiagnostic, PairDiagnostic, RotationProgress, TrackerDiagnostic,
 };
 
 const MIN_CORRELATION_POINTS: u32 = 3;
+
+mod figure_eight;
+pub use figure_eight::FigureEightCollector;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimedSample {
@@ -490,7 +493,7 @@ fn offsets(
         .map(|offset| offset as i32)
 }
 
-fn tracker_time(controller_at: Duration, offset_ms: i32) -> Option<Duration> {
+pub(super) fn tracker_time(controller_at: Duration, offset_ms: i32) -> Option<Duration> {
     let shift = Duration::from_millis(u64::from(offset_ms.unsigned_abs()));
     if offset_ms >= 0 {
         controller_at.checked_sub(shift)
@@ -499,7 +502,7 @@ fn tracker_time(controller_at: Duration, offset_ms: i32) -> Option<Duration> {
     }
 }
 
-fn surrounding<T>(
+pub(super) fn surrounding<T>(
     samples: &[T],
     at: Duration,
     max_gap: Duration,
@@ -524,7 +527,7 @@ fn surrounding<T>(
     ))
 }
 
-fn pose_at(poses: &[TimedSample], at: Duration, max_gap: Duration) -> Option<Pose> {
+pub(super) fn pose_at(poses: &[TimedSample], at: Duration, max_gap: Duration) -> Option<Pose> {
     let (earlier, later, fraction) = surrounding(poses, at, max_gap, |sample| sample.at)?;
     if fraction == 0.0 {
         return Some(earlier.pose);

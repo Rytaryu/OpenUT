@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::AxisMap;
+use crate::{AxisMap, Calibration, Vec3};
 
 /// The stage that determined the most recent calibration outcome.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -65,4 +65,66 @@ pub struct FitDiagnostics {
     pub stage: CalibrationStage,
     pub pairs: Vec<PairDiagnostic>,
     pub fit: Option<FitDiagnostic>,
+}
+
+/// The position-based fit outcomes. Sampling readiness is reported separately.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FitError {
+    Unsolved,
+    AxisMismatch,
+    GripSlipped,
+    ScaleOutOfRange,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScaleMode {
+    Estimated,
+    FixedUnobservable,
+    FixedByConfig,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisScore {
+    pub axis_map: AxisMap,
+    /// Unclipped normalized residual J.
+    pub residual: f64,
+    pub scale: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisChoice {
+    pub decision: Result<AxisMap, FitError>,
+    /// Clipped residual of the best alternative divided by that of the preferred group.
+    pub residual_ratio: Option<f64>,
+    pub known_axis_mismatch: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FigureEightFit {
+    pub axis_map: AxisMap,
+    pub calibration: Calibration,
+    /// The tracker pose was interpolated at controller time minus this offset.
+    pub offset_ms: i32,
+    pub sample_count: usize,
+    pub position_rms_m: f64,
+    pub orientation_spread_rad: f64,
+    /// The controller center relative to the tracker center in mapped tracker coordinates.
+    pub lever_arm_m: Vec3,
+    pub lever_m: f64,
+    pub lever_se_m: f64,
+    pub axis_residual_ratio: Option<f64>,
+    pub scale_mode: ScaleMode,
+    pub off_pivot_rms_m: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FigureEightDiagnostics {
+    /// The preferred candidate, including one rejected by fit quality or axis ambiguity.
+    pub fit: Option<FigureEightFit>,
+    /// Positive-scale candidates at the selected offset, in axis-group order.
+    pub axis_scores: Vec<AxisScore>,
+    pub residual_ratio: Option<f64>,
+    pub known_axis_mismatch: bool,
+    pub scale_mode: Option<ScaleMode>,
+    pub off_pivot_rms_m: Option<f64>,
 }

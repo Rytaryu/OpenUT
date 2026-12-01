@@ -1,5 +1,6 @@
 //! Small dense normal equations for the calibration fit.
 
+#[derive(Clone, Copy)]
 pub(crate) struct NormalEquations<const N: usize> {
     matrix: [[f64; N]; N],
     rhs: [f64; N],
@@ -20,6 +21,11 @@ impl<const N: usize> NormalEquations<N> {
             }
             self.rhs[index] += coefficient * target;
         }
+    }
+
+    /// Solves with the fitted coefficient matrix and a different right-hand side.
+    pub(crate) fn solve_with_rhs(self, rhs: [f64; N], min_pivot_ratio: f64) -> Option<[f64; N]> {
+        Self { rhs, ..self }.solve(min_pivot_ratio)
     }
 
     /// Eliminates with partial pivoting and rejects a small relative pivot.
