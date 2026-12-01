@@ -20,7 +20,7 @@ mod watcher;
 
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
-const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4]";
+const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K6]";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
@@ -128,11 +128,13 @@ fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOpti
                 options.config_path = Some(path.into());
             }
             Some("--record") if !options.record => options.record = true,
-            Some("--try") if !options.trial => {
-                if run_value(args.next())? != "K4" {
-                    return Err("この版で試せるのは K4 だけです。".to_owned());
-                }
-                options.trial = true;
+            Some("--try") if options.trial.is_none() => {
+                let trial = match run_value(args.next())?.to_str() {
+                    Some("K4") => run::Trial::K4,
+                    Some("K6") => run::Trial::K6,
+                    _ => return Err("この版で試せるのは K4 と K6 です。".to_owned()),
+                };
+                options.trial = Some(trial);
             }
             _ => return Err(RUN_USAGE.to_owned()),
         }
@@ -533,13 +535,26 @@ mod command_tests {
         )
         .unwrap()
         .unwrap();
-        assert!(options.trial);
+        assert_eq!(options.trial, Some(run::Trial::K4));
         assert!(options.record);
         assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
         let read_only = parse_run(["--record"].into_iter().map(OsString::from))
             .unwrap()
             .unwrap();
-        assert!(!read_only.trial);
+        assert_eq!(read_only.trial, None);
+        let setup = parse_run(["--try", "K6", "--record"].into_iter().map(OsString::from))
+            .unwrap()
+            .unwrap();
+        assert_eq!(setup.trial, Some(run::Trial::K6));
+        assert!(setup.record);
+        assert!(
+            parse_run(
+                ["--try", "K4", "--try", "K6"]
+                    .into_iter()
+                    .map(OsString::from)
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -547,17 +562,22 @@ mod command_tests {
         let args = ["run", "--try", "K5"].into_iter().map(OsString::from);
         assert_eq!(
             dispatch(args),
-            Err("この版で試せるのは K4 だけです。".to_owned())
+            Err("この版で試せるのは K4 と K6 です。".to_owned())
         );
     }
 
     #[cfg(not(feature = "unverified-commands"))]
     #[test]
     fn default_build_refuses_trial_even_if_recording_is_requested() {
-        let args = ["run", "--try", "K4", "--record"]
-            .into_iter()
-            .map(OsString::from);
-        assert_eq!(dispatch(args), Err(run::TRIAL_UNAVAILABLE.to_owned()));
+        for (trial, message) in [
+            ("K4", run::TRIAL_UNAVAILABLE),
+            ("K6", run::SETUP_TRIAL_UNAVAILABLE),
+        ] {
+            let args = ["run", "--try", trial, "--record"]
+                .into_iter()
+                .map(OsString::from);
+            assert_eq!(dispatch(args), Err(message.to_owned()));
+        }
     }
 
     #[test]

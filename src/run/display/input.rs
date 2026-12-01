@@ -59,22 +59,34 @@ impl TrackerEvents {
     }
 
     pub(crate) fn report(&mut self, raw: &RawReport) -> Vec<Output> {
+        self.report_observing(raw, |_| ()).0
+    }
+
+    fn report_observing<T>(
+        &mut self,
+        raw: &RawReport,
+        observe: impl FnOnce(&DongleEvent) -> T,
+    ) -> (Vec<Output>, T) {
         let at_ms = raw.mono_us / 1_000;
         let mut output = self.advance_to(at_ms);
         let (event, wifi) = self.decode(raw);
+        let observation = observe(&event);
         let previous_host = self.runtime.snapshot().host;
         let mut report_output = self.apply_report(at_ms, event, wifi);
+        self.clear_tracking_on_host_change(previous_host);
+        self.observe_output(at_ms, &mut report_output);
+        self.suppress_passive_wifi_timeout(&mut report_output);
+        output.extend(report_output);
+        (output, observation)
+    }
+
+    fn clear_tracking_on_host_change(&mut self, previous_host: Option<Slot>) {
         if previous_host.is_some() && self.runtime.snapshot().host != previous_host {
-            // A new host must track in its new role. Poses from the previous
-            // host's session cannot establish that its startup succeeded.
+            // Poses from the previous host's session do not establish startup success.
             for observation in self.slots.iter_mut().flatten() {
                 observation.has_tracked = false;
             }
         }
-        self.observe_output(at_ms, &mut report_output);
-        self.suppress_passive_wifi_timeout(&mut report_output);
-        output.extend(report_output);
-        output
     }
 
     pub(crate) fn advance_to(&mut self, at_ms: u64) -> Vec<Output> {
@@ -217,12 +229,7 @@ impl TrackerEvents {
                 text_input(slot, message)
             }
             DongleEvent::Pose { sample, .. } => {
-                let status = match sample.tracking_status {
-                    2 => PoseStatus::Ok,
-                    3 => PoseStatus::Lost,
-                    4 => PoseStatus::RecentlyLost,
-                    value => PoseStatus::Other(i64::from(value)),
-                };
+                let status = pose_status(sample.tracking_status);
                 if status == PoseStatus::Ok
                     && let Some(observation) = &mut self.slots[slot.index()]
                 {
@@ -298,12 +305,25 @@ impl TrackerEvents {
     }
 }
 
+fn pose_status(value: i8) -> PoseStatus {
+    match value {
+        2 => PoseStatus::Ok,
+        3 => PoseStatus::Lost,
+        4 => PoseStatus::RecentlyLost,
+        value => PoseStatus::Other(i64::from(value)),
+    }
+}
+
+fn tracker_map_status(message: &TrackerMessage) -> Option<i64> {
+    match *message {
+        TrackerMessage::MapStatus { b, .. } => Some(i64::from(b)),
+        TrackerMessage::SlamStatus { key: 5, value } => Some(value),
+        _ => None,
+    }
+}
+
 fn map_status(message: &TrackerMessage) -> Option<MapView> {
-    let status = match *message {
-        TrackerMessage::MapStatus { b, .. } => i64::from(b),
-        TrackerMessage::SlamStatus { key: 5, value } => value,
-        _ => return None,
-    };
+    let status = tracker_map_status(message)?;
     Some(match status {
         1 | 4 | 6 => MapView::Ready,
         2 | 5 | 7 | 8 => MapView::Needed,
@@ -408,7 +428,7 @@ mod tests {
         data(at_ms, slot, identity, 0x01, payload)
     }
 
-    fn pose(at_ms: u64, slot: u8, identity: u8, sequence: u8, status: u8) -> RawReport {
+    pub(super) fn pose(at_ms: u64, slot: u8, identity: u8, sequence: u8, status: u8) -> RawReport {
         let mut payload = [0; 37];
         payload[0] = sequence;
         payload[36] = status;

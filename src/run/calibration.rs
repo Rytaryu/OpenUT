@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use openut_space::calib::{CalibrationConfig, TimedSample};
 
-use crate::calib_flow::{CalibrationFlow, CalibrationStatus};
+use crate::calib_flow::{CalibrationFlow, CalibrationRecord, CalibrationStatus};
 use crate::config::RunConfig;
 use crate::steamvr::{
     self,
@@ -80,14 +80,7 @@ impl CalibrationRuntime {
                 None
             }
         });
-        let flow = CalibrationFlow::new(
-            CalibrationConfig {
-                fix_scale: config.calibration_fix_scale,
-                ..CalibrationConfig::default()
-            },
-            config.axis_map,
-            saved,
-        );
+        let flow = calibration_flow(config, saved);
         Self {
             origin,
             path,
@@ -109,6 +102,33 @@ impl CalibrationRuntime {
 
     pub(super) fn usable_for_current_space(&self) -> bool {
         self.flow.usable_in_current_space()
+    }
+
+    /// Applies the map setup signal once software may have changed the old map.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn invalidate_for_setup(
+        &mut self,
+        config: RunConfig,
+        pipeline: &mut Pipeline,
+        log: &mut AppLog,
+    ) {
+        let now = self.origin.elapsed();
+        self.flow.cancel_at(now);
+        if let Some(client) = &self.client {
+            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+        }
+        self.record_attempts(log);
+        self.flow = calibration_flow(config, None);
+        self.last_notice = None;
+        self.apply_to(pipeline);
+        if let Some(path) = self.path.as_deref()
+            && let Err(error) = calib_file::invalidate(path)
+        {
+            log.write(format_args!(
+                "キャリブレーションのやり直しが必要なことを保存できません（{}）。",
+                error.kind()
+            ));
+        }
     }
 
     pub(super) fn add_tracker(&mut self, tracker: u32, sample: TimedSample) {
@@ -277,6 +297,17 @@ impl Drop for CalibrationRuntime {
             client.shutdown();
         }
     }
+}
+
+fn calibration_flow(config: RunConfig, saved: Option<CalibrationRecord>) -> CalibrationFlow {
+    CalibrationFlow::new(
+        CalibrationConfig {
+            fix_scale: config.calibration_fix_scale,
+            ..CalibrationConfig::default()
+        },
+        config.axis_map,
+        saved,
+    )
 }
 
 fn sync_sampling(

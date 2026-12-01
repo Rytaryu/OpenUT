@@ -30,6 +30,12 @@ struct SavedCalibration {
     fingerprint: SavedFingerprint,
 }
 
+#[derive(Serialize)]
+struct InvalidatedCalibration {
+    version: u32,
+    needs_recalibration: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 struct SavedFingerprint {
     universe_hash: String,
@@ -71,8 +77,22 @@ pub fn write(path: &Path, record: &CalibrationRecord) -> io::Result<()> {
             "invalid calibration record",
         ));
     }
-    let saved = SavedCalibration::from(record);
-    let json = serde_json::to_vec_pretty(&saved).map_err(io::Error::other)?;
+    replace_json(path, &SavedCalibration::from(record))
+}
+
+/// Records that the old transform no longer applies after tracker map setup.
+pub fn invalidate(path: &Path) -> io::Result<()> {
+    replace_json(
+        path,
+        &InvalidatedCalibration {
+            version: VERSION,
+            needs_recalibration: true,
+        },
+    )
+}
+
+fn replace_json(path: &Path, saved: &impl Serialize) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(saved).map_err(io::Error::other)?;
     let (temporary, mut file) = create_temporary_file(path)?;
     let written = file
         .write_all(&json)
@@ -328,6 +348,28 @@ mod tests {
         assert_eq!(replacement.calibration.yaw_rad, PI);
         assert_eq!(replacement.calibration.scale, 1.0);
         assert_eq!(replacement.fingerprint.play_area_m, None);
+    }
+
+    #[test]
+    fn setup_invalidation_persists_without_retaining_the_transform() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("OpenUT/calibration.json");
+        let record = example_record();
+        write(&path, &record).unwrap();
+        assert!(read(&path).unwrap().is_some());
+
+        invalidate(&path).unwrap();
+        assert!(read(&path).unwrap().is_none());
+        let marker = fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&marker).unwrap(),
+            json!({"version": 1, "needs_recalibration": true})
+        );
+        invalidate(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), marker);
+
+        write(&path, &record).unwrap();
+        assert!(read(&path).unwrap().is_some());
     }
 
     #[test]
