@@ -2,15 +2,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 #[test]
-fn application_unsafe_code_is_confined_to_the_steamvr_and_console_ffi_modules() {
+fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let steamvr = src.join("steamvr/ffi.rs");
     let console = src.join("run/stop_windows.rs");
     let desktop = src.join("ui/desktop/console.rs");
-    check_source(&src, &[steamvr, console.clone(), desktop.clone()]);
+    let motion = src.join("ui/desktop/windows_motion.rs");
+    check_source(
+        &src,
+        &[steamvr, console.clone(), desktop.clone(), motion.clone()],
+    );
 
-    for path in [console, desktop] {
-        let source = fs::read_to_string(&path).expect("read console boundary source");
+    for path in [console, desktop, motion] {
+        let source = fs::read_to_string(&path).expect("read platform boundary source");
         let unsafe_blocks = source
             .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
             .filter(|word| *word == "unsafe")
@@ -37,7 +41,7 @@ fn check_source(path: &Path, allowed: &[PathBuf]) {
             !source
                 .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
                 .any(|word| matches!(word, "unsafe" | "unsafe_code")),
-            "only the SteamVR and console platform boundaries may contain unsafe Rust: {}",
+            "only the platform FFI boundaries may contain unsafe Rust: {}",
             path.display()
         );
     }

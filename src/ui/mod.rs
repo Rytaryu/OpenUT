@@ -2,6 +2,8 @@
 mod desktop;
 #[cfg(any(windows, test))]
 mod licenses;
+#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+mod pairing;
 #[cfg(all(windows, feature = "ui-probe"))]
 mod probe;
 #[cfg(any(windows, test))]
@@ -12,8 +14,13 @@ mod style;
 mod view;
 
 #[cfg(windows)]
-pub(crate) fn run_desktop() -> Result<(), String> {
-    desktop::run()
+pub(crate) fn run_desktop(launch: openut::autostart::DesktopLaunch) -> Result<(), String> {
+    desktop::run(launch)
+}
+
+#[cfg(all(windows, feature = "unverified-commands"))]
+pub(crate) fn run_pairing(options: openut::run::RunOptions) -> Result<(), String> {
+    desktop::run_pairing(options)
 }
 
 #[cfg(feature = "ui-probe")]
