@@ -140,6 +140,10 @@ impl TryFrom<ScanSettings> for ScanConfig {
 }
 
 impl ScanConfig {
+    pub fn progress_mode(self) -> ProgressMode {
+        self.0.progress
+    }
+
     pub fn level_ok(self, orientation: Quat) -> bool {
         orientation
             .normalized()

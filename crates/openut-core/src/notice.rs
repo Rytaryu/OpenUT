@@ -168,6 +168,7 @@ pub(crate) struct NoticeScheduler {
     cfg: NoticeConfig,
     catching_up: bool,
     hub_down: bool,
+    sync_suppressed: bool,
     steamvr_running: bool,
     active: BTreeMap<u64, Active>,
     reconnected: BTreeMap<u64, (LogTime, Notice)>,
@@ -185,6 +186,7 @@ impl NoticeScheduler {
             cfg,
             catching_up: false,
             hub_down: false,
+            sync_suppressed: false,
             steamvr_running: false,
             active: BTreeMap::new(),
             reconnected: BTreeMap::new(),
@@ -209,8 +211,9 @@ impl NoticeScheduler {
             self.rebuilding.clear();
         }
         let mut notice = Notice::from_detection(detection, snapshot);
+        let sync_suppressed = self.sync_suppressed && is_sync_rule(notice.rule);
         let channel = route(notice.rule, self.steamvr_running);
-        let allowed = channel.is_some() && !self.catching_up && !self.hub_down;
+        let allowed = channel.is_some() && !self.catching_up && !self.hub_down && !sync_suppressed;
         let previous = self.active.remove(&notice.episode);
         let mut push = false;
         match notice.step {
@@ -238,10 +241,11 @@ impl NoticeScheduler {
                 let was_prepared = self.cancel_prepared(notice.episode);
                 if let Some(active) = previous.filter(|active| !active.muted) {
                     push = allowed && notice.rule == RuleId::R1 && notice.step == Step::Resolved;
-                    // Setup only hides sync advice until the same condition can
-                    // be checked again. Keep any cooldown from an ordinary end.
-                    let ordinary_end = !setup_dismissal || notice.step == Step::Resolved;
-                    if ordinary_end && !self.catching_up && cooldown_after_end(notice.rule) {
+                    // OpenUT holds sync advice at the scheduler. VIVE Hub
+                    // setup closes the current sync episode in the rule.
+                    let suppressed_end =
+                        sync_suppressed || (setup_dismissal && notice.step == Step::Ended);
+                    if !self.catching_up && !suppressed_end && cooldown_after_end(notice.rule) {
                         self.cooldown_ends.push(CooldownEnd {
                             subject: Subject::of(&active.notice),
                             at: notice.at,
@@ -260,7 +264,9 @@ impl NoticeScheduler {
                 }
             }
         }
-        self.emit(notice, channel.filter(|_| push));
+        if !sync_suppressed {
+            self.emit(notice, channel.filter(|_| push));
+        }
     }
 
     pub(crate) fn battery_low(&mut self, detection: &Detection, snapshot: &Snapshot, percent: u8) {
@@ -457,9 +463,55 @@ impl NoticeScheduler {
     pub(crate) fn live(&self) -> Vec<Notice> {
         self.active
             .values()
+            .filter(|active| !self.sync_suppressed || !is_sync_rule(active.notice.rule))
             .map(|active| active.notice.clone())
             .chain(self.reconnected.values().map(|(_, notice)| notice.clone()))
             .collect()
+    }
+
+    pub(crate) fn sync_suppressed(&self) -> bool {
+        self.sync_suppressed
+    }
+
+    pub(crate) fn set_sync_suppressed(&mut self, on: bool, now: LogTime) {
+        self.sync_suppressed = on;
+        if on {
+            self.waiting
+                .retain(|_, waiting| !is_sync_rule(waiting.notice.rule));
+            self.outbox.retain_mut(|outgoing| match outgoing {
+                Outgoing::Notice(notice) => !is_sync_rule(notice.rule),
+                Outgoing::Prepared { candidates, .. } => {
+                    candidates.retain(|notice| !is_sync_rule(notice.rule));
+                    !candidates.is_empty()
+                }
+            });
+            return;
+        }
+        if self.catching_up || self.hub_down {
+            return;
+        }
+        let resumed: Vec<_> = self
+            .active
+            .values()
+            .filter_map(|active| {
+                let notice = &active.notice;
+                if !is_sync_rule(notice.rule)
+                    || active.muted
+                    || already_delivered(active.delivered.as_ref(), notice.step)
+                    || !self.eligible(notice)
+                {
+                    return None;
+                }
+                let channel = route(notice.rule, self.steamvr_running)?;
+                let mut notice = notice.clone();
+                notice.at = now;
+                Some((notice, channel))
+            })
+            .collect();
+        for (notice, channel) in resumed {
+            self.enqueue(notice, channel);
+        }
+        self.prepare_ready(now);
     }
 
     pub(crate) fn set_steamvr_running(&mut self, on: bool, now: LogTime) {
@@ -542,6 +594,7 @@ impl NoticeScheduler {
             }
             entry.muted |= self.hub_down;
             if !entry.muted
+                && (!self.sync_suppressed || !is_sync_rule(entry.notice.rule))
                 && !already_delivered(entry.delivered.as_ref(), entry.notice.step)
                 && self.eligible(&entry.notice)
             {
@@ -669,8 +722,12 @@ fn within_cooldown(previous: LogTime, current: LogTime, seconds: u64) -> bool {
     previous <= current && current < after(previous, seconds)
 }
 
-fn cooldown_after_end(rule: RuleId) -> bool {
+pub(crate) fn is_sync_rule(rule: RuleId) -> bool {
     matches!(rule, RuleId::R2 | RuleId::R3)
+}
+
+fn cooldown_after_end(rule: RuleId) -> bool {
+    is_sync_rule(rule)
 }
 
 fn priority(rule: RuleId) -> u8 {

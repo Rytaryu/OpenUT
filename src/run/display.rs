@@ -128,6 +128,12 @@ impl TrackingDisplay {
         }
         notice_line(&notice, R5Config::default().wait_s)
     }
+
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    pub(super) fn set_sync_suppressed(&mut self, at_ms: u64, on: bool) {
+        let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
+        self.engine.set_sync_suppressed(at, on);
+    }
 }
 
 fn map_line(map: MapView) -> Option<&'static str> {

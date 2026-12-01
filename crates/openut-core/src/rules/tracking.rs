@@ -332,9 +332,10 @@ mod tests {
 
     #[test]
     fn notices_queued_before_setup_push_after_cancel_or_grace() {
-        for (finish, release_at) in [
-            (MapCreationKind::Cancel, 2_000),
-            (MapCreationKind::End, 182_001),
+        for (finish, release_at, openut_setup_overlaps) in [
+            (MapCreationKind::Cancel, 2_000, false),
+            (MapCreationKind::End, 182_001, false),
+            (MapCreationKind::End, 182_001, true),
         ] {
             let mut cfg = EngineConfig::default();
             cfg.rules.r2.wait_s = 1;
@@ -349,9 +350,18 @@ mod tests {
             assert_eq!(engine.live_notices().len(), 2);
 
             // Leave the staged R2 and queued R3 outputs undrained at setup start.
+            if openut_setup_overlaps {
+                engine.set_sync_suppressed(LogTime(1_150), true);
+            }
             apply(&mut engine, 1_200, map_creation(MapCreationKind::Start));
             assert!(engine.live_notices().is_empty());
             assert!(!engine.drain().into_iter().any(is_pushed));
+
+            if openut_setup_overlaps {
+                engine.set_sync_suppressed(LogTime(1_500), false);
+                assert!(engine.live_notices().is_empty());
+                assert!(!engine.drain().into_iter().any(is_pushed));
+            }
 
             apply(&mut engine, 2_000, map_creation(finish));
             engine.advance_to(LogTime(release_at));

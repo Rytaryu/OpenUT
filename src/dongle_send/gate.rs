@@ -3,6 +3,8 @@
 use std::sync::{Mutex, PoisonError};
 
 use openut_command::{CommandId, Report};
+#[cfg(feature = "unverified-commands")]
+use openut_runtime::SendKind;
 use openut_runtime::{Current, DropReason, Send, SendOutcome, SendReason, Target, Validity};
 
 use super::FeatureSink;
@@ -47,6 +49,8 @@ struct GateState {
     stopped: bool,
     version: GateVersion,
     started: Option<Started>,
+    #[cfg(feature = "unverified-commands")]
+    setup_permit: Option<SendSeq>,
 }
 
 impl GateState {
@@ -82,6 +86,8 @@ impl SendGate {
                 stopped: false,
                 version: GateVersion(0),
                 started: None,
+                #[cfg(feature = "unverified-commands")]
+                setup_permit: None,
             }),
             #[cfg(test)]
             hook: None,
@@ -123,6 +129,17 @@ impl SendGate {
         Ok(state.applied(was_stopped))
     }
 
+    /// Only the current setup handoff may enter the worker. Revoke it when the
+    /// setup state changes before the worker accepts that report.
+    #[cfg(all(feature = "unverified-commands", any(windows, test)))]
+    pub(crate) fn set_setup_permit(&self, seq: Option<SendSeq>) -> Result<Applied, GateBroken> {
+        let mut state = self.state.lock().map_err(|_| GateBroken)?;
+        let was_stopped = state.stopped;
+        state.advance_version()?;
+        state.setup_permit = if state.stopped { None } else { seq };
+        Ok(state.applied(was_stopped))
+    }
+
     /// Accept a single report, call the sink outside the lock, and clear the marker.
     pub fn send_checked<S: FeatureSink>(&self, sink: &mut S, handed: Handed) -> SendOutcome {
         #[cfg(test)]
@@ -131,6 +148,8 @@ impl SendGate {
             return SendOutcome::Dropped(reason);
         }
 
+        #[cfg(test)]
+        self.pause(HookPoint::AfterAccept);
         let sent = sink.send(&handed.report);
         #[cfg(test)]
         self.pause(HookPoint::AfterSink);
@@ -155,6 +174,12 @@ impl SendGate {
         #[cfg(test)]
         self.pause(HookPoint::BeforeCheck);
         if state.stopped || state.started.is_some() {
+            return Err(DropReason::Stopped);
+        }
+        #[cfg(feature = "unverified-commands")]
+        if matches!(handed.send.kind, SendKind::Setup(_))
+            && state.setup_permit.take() != Some(handed.seq)
+        {
             return Err(DropReason::Stopped);
         }
         handed
@@ -186,6 +211,7 @@ pub(crate) enum HookPoint {
     BeforePublishLock,
     BeforeCheckLock,
     BeforeCheck,
+    AfterAccept,
     AfterSink,
     AfterClear,
 }

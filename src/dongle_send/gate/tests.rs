@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use openut_command::{FwStage, TrackerAddress, TrackerCommand, WifiSecret, tracker_builder};
 use openut_dongle::record::TrackerLabel;
+use openut_runtime::setup::{SetupConnection, SetupSend, SetupSendKind};
 use openut_runtime::{ConnId, HostGen, SendKind, SendReason, SendSeq as IntentSeq, Slot, WifiGen};
 
 use super::*;
@@ -216,6 +217,54 @@ fn fixture(checkpoints: Vec<(HookPoint, Checkpoint)>) -> Arc<SendGate> {
             }
         }
     }))
+}
+
+#[test]
+fn revoked_setup_permission_does_not_reach_the_sink() {
+    let gate = SendGate::new(ORIGINAL);
+    let mut sink = Sink {
+        gate: &gate,
+        entry: None,
+        inside: None,
+        calls: Vec::new(),
+        succeeds: true,
+    };
+    let report = || {
+        let mut handoff = handed(SendKind::Atw, 42);
+        let intent = SetupSend {
+            seq: handoff.send.seq,
+            connection: SetupConnection {
+                target: handoff.send.target,
+                conn: ConnId(3),
+            },
+            kind: SetupSendKind::Identify,
+            at_ms: handoff.send.at_ms,
+        };
+        handoff.send.kind = SendKind::Setup(intent.kind);
+        handoff.send.reason = SendReason::Setup;
+        handoff.report = intent
+            .build(TrackerAddress::from_bytes([0, 0, 0, 0, 1]), *b"FR")
+            .unwrap()
+            .unwrap()
+            .remove(0);
+        handoff
+    };
+    let sequence = report().seq;
+    gate.set_setup_permit(Some(sequence)).unwrap();
+    gate.set_setup_permit(None).unwrap();
+    assert_eq!(
+        gate.send_checked(&mut sink, report()),
+        SendOutcome::Dropped(DropReason::Stopped)
+    );
+    assert!(sink.calls.is_empty());
+
+    gate.set_setup_permit(Some(sequence)).unwrap();
+    assert_eq!(gate.send_checked(&mut sink, report()), SendOutcome::Sent);
+    assert_eq!(
+        gate.send_checked(&mut sink, report()),
+        SendOutcome::Dropped(DropReason::Stopped)
+    );
+    assert_eq!(sink.calls.len(), 1);
 }
 
 fn worker(

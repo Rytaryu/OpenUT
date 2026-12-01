@@ -39,6 +39,8 @@ pub(super) struct CalibrationRuntime {
     connection_epoch: Option<u64>,
     sampling: Option<SamplingDiagnostics>,
     pending_save: Option<CalibrationRecord>,
+    #[cfg(feature = "unverified-commands")]
+    setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
     last_notice: Option<&'static str>,
 }
@@ -83,17 +85,7 @@ impl CalibrationRuntime {
                 None
             }
         });
-        let flow = CalibrationFlow::new(
-            CalibrationFlowConfig {
-                fit: FigureEightConfig {
-                    fix_scale: config.calibration_fix_scale,
-                    ..FigureEightConfig::default()
-                },
-                ..CalibrationFlowConfig::default()
-            },
-            config.axis_map,
-            saved,
-        );
+        let flow = calibration_flow(config, saved);
         Self {
             origin,
             path,
@@ -104,6 +96,8 @@ impl CalibrationRuntime {
             connection_epoch: None,
             sampling: None,
             pending_save: None,
+            #[cfg(feature = "unverified-commands")]
+            setup_invalidation: None,
             next_poll: Duration::ZERO,
             last_notice: None,
         }
@@ -116,6 +110,55 @@ impl CalibrationRuntime {
 
     pub(super) fn usable_for_current_space(&self) -> bool {
         self.flow.usable_in_current_space()
+    }
+
+    /// Persists the marker before a map-start command is handed to the worker.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn prepare_setup_invalidation(&mut self) -> io::Result<()> {
+        let path = self.path.as_deref().ok_or(io::ErrorKind::NotFound)?;
+        self.setup_invalidation = Some(calib_file::SetupInvalidation::prepare(path)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn has_pending_setup_invalidation(&self) -> bool {
+        self.setup_invalidation.is_some()
+    }
+
+    /// Once the worker might have sent a start command, keep the saved marker
+    /// and remove the old transform from the running pipeline as well.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn keep_setup_invalidation(
+        &mut self,
+        config: RunConfig,
+        pipeline: &mut Pipeline,
+        log: &mut AppLog,
+    ) {
+        self.setup_invalidation = None;
+        self.pending_save = None;
+        let now = self.origin.elapsed();
+        self.flow.cancel_at(now);
+        if let Some(client) = &self.client {
+            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+        }
+        self.record_attempts(log);
+        self.flow = calibration_flow(config, None);
+        self.last_notice = None;
+        self.apply_to(pipeline);
+    }
+
+    /// When all start commands are known to have been dropped, the old map and
+    /// the running transform are still valid. Restore the saved transform too.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn restore_unsent_setup(&mut self, log: &mut AppLog) {
+        if let Some(invalidation) = self.setup_invalidation.take()
+            && let Err(error) = invalidation.restore()
+        {
+            log.write(format_args!(
+                "前のキャリブレーションを保存し直せません（{}）。",
+                error.kind()
+            ));
+        }
     }
 
     pub(super) fn add_tracker(&mut self, tracker: u32, sample: TimedSample) {
@@ -319,6 +362,20 @@ impl Drop for CalibrationRuntime {
             client.shutdown();
         }
     }
+}
+
+fn calibration_flow(config: RunConfig, saved: Option<CalibrationRecord>) -> CalibrationFlow {
+    CalibrationFlow::new(
+        CalibrationFlowConfig {
+            fit: FigureEightConfig {
+                fix_scale: config.calibration_fix_scale,
+                ..FigureEightConfig::default()
+            },
+            ..CalibrationFlowConfig::default()
+        },
+        config.axis_map,
+        saved,
+    )
 }
 
 fn sync_sampling(
