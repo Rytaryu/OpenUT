@@ -199,6 +199,13 @@ export function createApp(deps) {
     await store.put('log', lines.slice(0, 60));
   }
 
+  // What MCP clients asked, newest first: the method names, the protocol
+  // version and the client's name. No arguments and no header values.
+  async function trace(text) {
+    const lines = [`${new Date(deps.now()).toISOString()} ${text}`, ...((await store.get('mcplog')) ?? [])];
+    await store.put('mcplog', lines.slice(0, 40));
+  }
+
   async function deliveriesInLastHour() {
     return ((await store.get('deliveries')) ?? []).filter((t) => t > deps.now() - 3600_000);
   }
@@ -390,6 +397,7 @@ export function createApp(deps) {
       roles,
       deliveriesLastHour: (await deliveriesInLastHour()).length,
       log: (await store.get('log')) ?? [],
+      mcp: (await store.get('mcplog')) ?? [],
     };
   }
 
@@ -413,7 +421,8 @@ export function createApp(deps) {
         const asked = String(params.protocolVersion ?? '');
         const known = ['2025-03-26', '2025-06-18', '2025-11-25'];
         return {
-          protocolVersion: known.includes(asked) ? asked : '2025-03-26',
+          // An unknown version gets the newest one this server speaks.
+          protocolVersion: known.includes(asked) ? asked : known[known.length - 1],
           capabilities,
           serverInfo,
           instructions: `Subscribe to ${EVENT_NAME} with {"role": "<role>"} to be told when work is handed to that role in ${config.repo}.`,
@@ -523,13 +532,25 @@ export function createApp(deps) {
   async function handle(req) {
     const { pathname } = new URL(req.url);
     if (pathname === '/mcp') {
-      if (req.method !== 'POST') return new Response(null, { status: 405, headers: { allow: 'POST' } });
+      const version = String(req.headers.get('mcp-protocol-version') ?? '-').slice(0, 20);
+      if (req.method !== 'POST') {
+        await trace(`${req.method} /mcp (version ${version}) -> 405`);
+        return new Response(null, { status: 405, headers: { allow: 'POST' } });
+      }
       let message;
       try {
         message = await req.json();
       } catch {
+        await trace(`POST /mcp (version ${version}) -> parse error`);
         return json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }, 400);
       }
+      const seen = (Array.isArray(message) ? message : [message]).slice(0, 8).map((m) => {
+        const method = String(m?.method ?? '?').slice(0, 40);
+        if (method !== 'initialize') return method;
+        const client = String(m?.params?.clientInfo?.name ?? '?').slice(0, 40);
+        return `initialize(${String(m?.params?.protocolVersion ?? '?').slice(0, 20)}, ${client})`;
+      });
+      await trace(`POST /mcp (version ${version}) ${seen.join(', ')}`);
       if (Array.isArray(message)) {
         const replies = [];
         for (const m of message) {
