@@ -62,9 +62,11 @@
       GripSlipped: "トラッカーと|コントローラーが|ずれないように|持ってください",
       AxisMismatch: "もう一度|やり直してください",
       // The fit disagreed with the known axis group (walkthrough.md 4.3.4, #251): drawing on is unlikely to help, so
-      // the line asks for one more try and, if it fails again, for OpenUT's log (a likely fault of OpenUT). It does not
-      // ask to change the grip or the eight, and frames no step (calib.md 1.1).
-      AxisConflict: "もう一度|やり直して、|また|失敗したら、|OpenUTの|ログを|送ってください",
+      // the line asks for one more try and, if it fails again, for a report of the problem (a likely fault of OpenUT).
+      // The verb follows the settings row "問題を報告する" (screens.md 2.5), the one way in to the report, so the line
+      // names no log and no place to send it (#278, #281). It does not ask to change the grip or the eight, and frames
+      // no step (calib.md 1.1).
+      AxisConflict: "もう一度|やり直して、|また|失敗したら、|問題を|報告してください",
       SpaceChanged: "プレイエリアを|変えずに、|もう一度|やり直してください",
       SpaceUnavailable: "SteamVRを|起動し直してください",
     },
