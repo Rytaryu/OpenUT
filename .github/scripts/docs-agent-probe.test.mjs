@@ -6,8 +6,12 @@ import test from 'node:test';
 import {
   AGENT,
   API_HOST,
+  CLEANUP_MINUTES,
   GITHUB_READ,
   MODEL,
+  REQUEST_TIMEOUT_MS,
+  RUN_MAX_MINUTES,
+  WORST_CASE_MINUTES,
   compareTree,
   createApi,
   describeError,
@@ -102,21 +106,26 @@ function fakeApi({ statusOf = {}, createStatus = {}, files } = {}) {
       if (file === 'workspace/openut/docs/guide/about.md') return bytes(GUIDE);
       return json(404, { error: { code: 404, message: 'not found' } });
     }
+    if (init.method === 'POST' && /^interactions\/int-\w+:cancel$/.test(path)) return json(200, {});
     if (init.method === 'DELETE' && path.startsWith('environments/')) return json(200, {});
     return json(500, { error: { code: 500, message: `unexpected ${init.method} ${path}` } });
   };
   return { fetchImpl, calls, created };
 }
 
-async function probeRun(api, env = {}) {
+/** Runs the script on a fake clock. Each request takes requestMs of it. */
+async function probeRun(api, env = {}, { requestMs = 0 } = {}) {
   const repoDir = makeRepo();
   const outDir = mkdtempSync(join(tmpdir(), 'docs-agent-probe-out-'));
-  const summaryFile = join(outDir, 'step-summary.md');
-  let clock = Date.parse('2026-12-02T00:00:00Z');
+  const start = Date.parse('2026-12-02T00:00:00Z');
+  let clock = start;
   try {
     const result = await run({
-      env: { GEMINI_API_KEY: KEY, REPO, REPO_DIR: repoDir, OUT_DIR: outDir, GITHUB_STEP_SUMMARY: summaryFile, GITHUB_SHA: SHA, HAS_DOCS_APP_PRIVATE_KEY: 'true', DOCS_APP_ID: '123', ...env },
-      fetchImpl: api.fetchImpl,
+      env: { GEMINI_API_KEY: KEY, REPO, REPO_DIR: repoDir, OUT_DIR: outDir, GITHUB_SHA: SHA, HAS_DOCS_APP_PRIVATE_KEY: 'true', DOCS_APP_ID: '123', ...env },
+      fetchImpl: async (url, init) => {
+        clock += requestMs;
+        return api.fetchImpl(url, init, { outDir });
+      },
       sleep: async (ms) => {
         clock += ms;
       },
@@ -126,7 +135,7 @@ async function probeRun(api, env = {}) {
     const files = readdirSync(outDir, { recursive: true }).map(String);
     const everything = files.filter((f) => !f.endsWith('/') && !['extracted', join('extracted', 'docs'), join('extracted', 'docs', 'guide')].includes(f))
       .map((f) => readFileSync(join(outDir, f), 'utf8')).join('\n');
-    return { ...result, outDir, files, everything, stepSummary: readFileSync(summaryFile, 'utf8') };
+    return { ...result, outDir, files, everything, summaryFile: readFileSync(join(outDir, 'summary.md'), 'utf8'), elapsedMs: clock - start };
   } finally {
     rmSync(repoDir, { recursive: true, force: true });
   }
@@ -161,10 +170,36 @@ test('options: one probe or all, and bounded numbers', () => {
   assert.deepEqual(parseOptions({}).probes, ['thinking', 'write', 'offline', 'budget']);
   assert.deepEqual(parseOptions({ PROBES: 'budget' }).probes, ['budget']);
   assert.equal(parseOptions({ WRITE_MAX_TOTAL_TOKENS: '' }).writeMaxTotalTokens, 300000);
+  assert.equal(parseOptions({}).writeMaxMinutes, 25);
   assert.throws(() => parseOptions({ PROBES: 'other' }));
   assert.throws(() => parseOptions({ WRITE_MAX_TOTAL_TOKENS: '0' }));
-  assert.throws(() => parseOptions({ WRITE_MAX_MINUTES: '120' }));
+  assert.throws(() => parseOptions({ WRITE_MAX_MINUTES: '0' }));
   assert.equal(parseOptions({ KEEP_ENVIRONMENTS: 'true' }).keep, true);
+});
+
+test('the waits asked for fit in the time of the whole run', () => {
+  // all: thinking 5 + offline 10 + budget 10 leave 35 for write.
+  assert.equal(RUN_MAX_MINUTES, 60);
+  assert.equal(parseOptions({ WRITE_MAX_MINUTES: '35' }).writeMaxMinutes, 35);
+  assert.throws(() => parseOptions({ WRITE_MAX_MINUTES: '36' }), /合計（61 分）.*35 までにする/);
+  assert.throws(() => parseOptions({ WRITE_MAX_MINUTES: '50' }));
+  assert.equal(parseOptions({ PROBES: 'write', WRITE_MAX_MINUTES: '60' }).writeMaxMinutes, 60);
+  assert.throws(() => parseOptions({ PROBES: 'write', WRITE_MAX_MINUTES: '61' }), /60 までにする/);
+  // The other probes do not use WRITE_MAX_MINUTES.
+  assert.deepEqual(parseOptions({ PROBES: 'budget', WRITE_MAX_MINUTES: '120' }).probes, ['budget']);
+});
+
+test('the workflow gives the script more time than it can take', () => {
+  const yml = readFileSync(new URL('../workflows/docs-agent-probe.yml', import.meta.url), 'utf8');
+  const job = Number(/^ {4}timeout-minutes: (\d+)$/m.exec(yml)?.[1]);
+  const step = Number(/- name: Probe the Antigravity agent\n {8}timeout-minutes: (\d+)$/m.exec(yml)?.[1]);
+  assert.equal(WORST_CASE_MINUTES, RUN_MAX_MINUTES + CLEANUP_MINUTES + 3);
+  assert.ok(step >= WORST_CASE_MINUTES + 5, `step ${step}`);
+  // Checkout and Node before it; the summary and the artifact after it.
+  assert.ok(job >= step + 10, `job ${job}`);
+  // The summary is copied to the job summary even when the step was stopped.
+  assert.match(yml, /- name: Write the job summary\n {8}if: always\(\)\n[\s\S]*cat "\$OUT_DIR\/summary\.md" >> "\$GITHUB_STEP_SUMMARY"/);
+  assert.match(yml, /- uses: actions\/upload-artifact@v7\n {8}if: always\(\)/);
 });
 
 test('only README.md and docs/guide/ are in scope', () => {
@@ -215,6 +250,59 @@ test('answers are read without trusting their shape', () => {
   assert.equal(redact(`a ${KEY} b ${KEY}`, KEY), 'a *** b ***');
 });
 
+test('the key is sent over HTTPS to the API origin only; a redirect away from HTTPS is refused', async () => {
+  const run = async (location) => {
+    const seen = [];
+    const api = createApi({
+      key: KEY,
+      fetchImpl: async (url, init) => {
+        const u = new URL(url);
+        seen.push({ url: u.toString(), key: init.headers['x-goog-api-key'] });
+        if (seen.length === 1) return new Response(null, { status: 302, headers: { location } });
+        return new Response('content', { status: 200 });
+      },
+    });
+    return { got: await api.download('env-1', '/workspace/out/report.md'), seen };
+  };
+  // To plain HTTP, also on the API's own host: not followed at all.
+  for (const location of [`http://${API_HOST}/v1beta/x`, 'http://storage.example/file', 'ftp://storage.example/file']) {
+    const { got, seen } = await run(location);
+    assert.equal(got.ok, false, location);
+    assert.match(got.error, /HTTPS ではない宛先には送らなかった（リダイレクトの先: /);
+    assert.equal(seen.length, 1, location);
+    assert.equal(seen[0].key, KEY);
+  }
+  // Another port of the API's host is another origin: followed without the key.
+  let { got, seen } = await run(`https://${API_HOST}:8443/v1beta/x`);
+  assert.equal(got.ok, true);
+  assert.deepEqual(seen.map((s) => s.key), [KEY, undefined]);
+  // Back to the API origin (a relative location, or the default port written out): with the key.
+  for (const location of ['/v1beta/other', `https://${API_HOST}:443/v1beta/other`]) {
+    ({ got, seen } = await run(location));
+    assert.equal(got.ok, true);
+    assert.deepEqual(seen.map((s) => s.key), [KEY, KEY], location);
+  }
+});
+
+test('a request that does not answer is cut', async () => {
+  const api = createApi({
+    key: KEY,
+    requestTimeoutMs: 20,
+    fetchImpl: (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason))),
+  });
+  // The timer of AbortSignal.timeout does not keep Node running; a real request's socket does.
+  const alive = setInterval(() => {}, 1000);
+  let got;
+  try {
+    got = await api.getInteraction('int-1');
+  } finally {
+    clearInterval(alive);
+  }
+  assert.equal(got.ok, false);
+  assert.match(got.error, /^通信できなかった: /);
+  assert.equal(REQUEST_TIMEOUT_MS, 30_000);
+});
+
 test('the key is sent to the API host only, also across a redirect', async () => {
   const seen = [];
   const api = createApi({
@@ -239,7 +327,7 @@ test('a full run: four probes, only the guide is taken out, nothing leaks the ke
     statusOf: { budget: 'incomplete' },
     createStatus: { thinking: () => json(400, { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'thinking_level is not supported' } }) },
   });
-  const { results, summary, stepSummary, outDir, files, everything, ok } = await probeRun(api);
+  const { results, summary, summaryFile, outDir, files, everything, ok } = await probeRun(api);
   try {
     assert.equal(ok, true);
     assert.deepEqual(api.created, ['write', 'offline', 'budget']);
@@ -263,7 +351,8 @@ test('a full run: four probes, only the guide is taken out, nothing leaks the ke
       assert.ok(!(call.body ?? '').includes(KEY));
     }
     assert.ok(!everything.includes(KEY));
-    assert.equal(stepSummary, summary);
+    assert.equal(summaryFile, summary);
+    assert.ok(!files.includes('summary.md.tmp'));
     assert.match(summary, /\| 1 \| 無料のキーで Hydrogen のエージェントが動くか \| はい（write: completed/);
     assert.match(summary, /\| 2 \| .* \| はい、断られた（400 INVALID_ARGUMENT: thinking_level is not supported）/);
     assert.match(summary, /GitHub の読み取りだけ: 写せた（3 個、HEAD abcdef1）。書けた。届いた先: github\.com 200、example\.com つながらない/);
@@ -336,6 +425,74 @@ test('without the key nothing is called and the run fails', async () => {
     assert.equal(api.calls.length, 0);
     assert.match(results.write.skipped, /GEMINI_API_KEY がない/);
     assert.match(summary, /`GEMINI_API_KEY` なし/);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('runs that never end and slow requests: the script ends in time and writes the summary', async () => {
+  const api = fakeApi({ statusOf: { thinking: 'in_progress', write: 'in_progress', offline: 'in_progress', budget: 'in_progress' } });
+  // Every request takes as long as it may.
+  const { results, summary, summaryFile, elapsedMs, outDir } = await probeRun(api, { WRITE_MAX_MINUTES: '35' }, { requestMs: REQUEST_TIMEOUT_MS });
+  try {
+    assert.ok(elapsedMs <= WORST_CASE_MINUTES * 60_000, `${elapsedMs / 60_000} min`);
+    assert.equal(summaryFile, summary);
+    for (const key of ['thinking', 'write', 'offline', 'budget']) {
+      const r = results[key];
+      assert.ok(r.timedOut || /全体の時間の上限/.test(r.skipped ?? ''), key);
+    }
+    assert.equal(results.thinking.timedOut, true);
+    assert.equal(results.thinking.cutByRun, undefined);
+    assert.equal(results.write.timedOut, true);
+    // The last ones are cut by the deadline of the whole run, or not started.
+    assert.ok(results.budget.cutByRun || results.budget.skipped, JSON.stringify(results.budget.skipped));
+    assert.match(summary, /待ち切れずに取り消した/);
+    // Every sandbox that was made is deleted.
+    const made = api.created.map((p) => `/v1beta/environments/env-${p}`);
+    assert.deepEqual(api.calls.filter((c) => c.method === 'DELETE').map((c) => c.url.pathname), made);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('after the deadline, files are taken out for CLEANUP_MINUTES at most', async () => {
+  const guides = Array.from({ length: 15 }, (_, i) => ({ path: `workspace/openut/docs/guide/g${i}.md`, type: 'FILE', size_bytes: '5' }));
+  const api = fakeApi({ statusOf: { write: 'in_progress' }, files: guides });
+  // Only write, for the whole hour, so that it is cut at the deadline of the run; every request takes as long as it may.
+  const { results, summary, elapsedMs, outDir } = await probeRun(api, { PROBES: 'write', WRITE_MAX_MINUTES: '60' }, { requestMs: REQUEST_TIMEOUT_MS });
+  try {
+    assert.equal(results.write.timedOut, true);
+    assert.equal(results.write.cancel, 'ok');
+    assert.ok(elapsedMs <= WORST_CASE_MINUTES * 60_000, `${elapsedMs / 60_000} min`);
+    const states = results.write.files.extracted.map((f) => f.state);
+    const skipped = states.filter((x) => x === '取り出していない（全体の時間の上限を過ぎたので、取り出さなかった）');
+    assert.ok(skipped.length > 0 && skipped.length < guides.length, states.join(' / '));
+    assert.match(summary, /待ち切れずに取り消した/);
+    assert.match(summary, /取り出していない（全体の時間の上限を過ぎたので、取り出さなかった）/);
+    assert.deepEqual(api.calls.filter((c) => c.method === 'DELETE').map((c) => c.url.pathname), ['/v1beta/environments/env-write']);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('the summary is on disk before a probe ends, so a stopped step still has one', async () => {
+  const api = fakeApi();
+  const seen = [];
+  const watching = {
+    ...api,
+    fetchImpl: async (url, init, { outDir }) => {
+      if (init.method === 'POST' && new URL(url).pathname === '/v1beta/interactions') seen.push(readFileSync(join(outDir, 'summary.md'), 'utf8'));
+      return api.fetchImpl(url, init);
+    },
+  };
+  const { outDir } = await probeRun(watching, { PROBES: 'all' });
+  try {
+    assert.equal(seen.length, 4);
+    assert.match(seen[0], /## thinking: [\s\S]*結果なし: この項目の途中でスクリプトが止まった/);
+    assert.match(seen[0], /## write: [\s\S]*結果なし: スクリプトがこの項目より前で止まったので、呼んでいない/);
+    // While offline runs, thinking and write are already in it.
+    assert.match(seen[2], /## write: [\s\S]*- 状態: completed/);
+    assert.match(seen[2], /## offline: [\s\S]*結果なし: この項目の途中でスクリプトが止まった/);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

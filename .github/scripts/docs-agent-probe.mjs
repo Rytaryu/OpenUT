@@ -23,12 +23,19 @@
 // After a 429 on creating an interaction, the remaining probes are not
 // called, so that the free quota is not used up.
 //
+// Time: the whole run waits for interactions for at most RUN_MAX_MINUTES, and
+// the waits that the options ask for must fit in it. After that, taking files
+// out stops at CLEANUP_MINUTES past the deadline, and every request is cut at
+// REQUEST_TIMEOUT_MS, so the script ends within WORST_CASE_MINUTES, inside the
+// timeout of its step in the workflow. OUT_DIR/summary.md is rewritten after
+// every probe; the workflow copies it to the job summary even when the step is
+// stopped.
+//
 // Env: GEMINI_API_KEY, REPO (owner/name), REPO_DIR (a checkout of main, to
 // compare the files of the sandbox with), OUT_DIR, PROBES (all or one probe),
 // WRITE_MAX_TOTAL_TOKENS, WRITE_MAX_MINUTES, KEEP_ENVIRONMENTS (true: do not
-// delete the sandboxes), GITHUB_STEP_SUMMARY, GITHUB_SHA, and, only to say
-// whether they are set, HAS_DOCS_APP_PRIVATE_KEY ("true"/"false") and
-// DOCS_APP_ID.
+// delete the sandboxes), GITHUB_SHA, and, only to say whether they are set,
+// HAS_DOCS_APP_PRIVATE_KEY ("true"/"false") and DOCS_APP_ID.
 //
 // The API is written from the public documentation, read on 2026-12-02:
 //   https://ai.google.dev/gemini-api/docs/antigravity-agent
@@ -36,10 +43,12 @@
 //   https://ai.google.dev/gemini-api/docs/background-execution
 //   https://ai.google.dev/api/interactions-api
 
-import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
 export const API_HOST = 'generativelanguage.googleapis.com';
+// The key is sent to this origin only: HTTPS, this host, the default port.
+export const API_ORIGIN = `https://${API_HOST}`;
 export const AGENT = 'antigravity-preview-09-2026';
 export const MODEL = 'gemini-4-hydrogen';
 // The revision that the examples of background execution send.
@@ -58,10 +67,30 @@ export const REPORT_FILE = '/workspace/out/report.md';
 export const GUIDE_FILE = 'docs/guide/about.md';
 export const SMALL_BUDGET = 5000;
 export const OFFLINE_BUDGET = 150000;
+// How long each probe other than `write` is waited for, in minutes.
+export const FIXED_MINUTES = { thinking: 5, offline: 10, budget: 10 };
+// The whole run waits for interactions for at most this long (minutes). The
+// waits asked for must fit in it, and no probe is started with less than
+// MIN_START_MS left.
+export const RUN_MAX_MINUTES = 60;
+// After the deadline, files are taken out for at most this long (minutes).
+export const CLEANUP_MINUTES = 5;
+// One request, with its redirects and its body, is cut after this long.
+export const REQUEST_TIMEOUT_MS = 30_000;
+// Requests made after the deadline without checking the clock: a poll on the
+// way, two forms of cancel, the last poll, a download on the way, the delete.
+const UNCHECKED_REQUESTS = 6;
+// The longest the script runs; the step's timeout in the workflow must be
+// longer (the tests check it).
+export const WORST_CASE_MINUTES = RUN_MAX_MINUTES + CLEANUP_MINUTES + Math.ceil((UNCHECKED_REQUESTS * REQUEST_TIMEOUT_MS) / 60_000);
+const MIN_START_MS = 60_000;
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'incomplete', 'requires_action', 'requires_continuation']);
 const MAX_DOWNLOAD_BYTES = 1 << 20;
+const MAX_REDIRECTS = 3;
+// Downloads of files in scope, changed or not.
 const MAX_EXTRACTED_FILES = 20;
 const MAX_POLL_ERRORS = 5;
+const LATE = '全体の時間の上限を過ぎたので、取り出さなかった';
 
 // ---------------------------------------------------------------------------
 // What is sent
@@ -147,7 +176,7 @@ export function probeDefinitions({ repo, writeMaxTotalTokens, writeMaxMinutes })
         ...base(SMALL_BUDGET, THINKING_PROMPT, { type: 'remote', network: 'disabled' }),
         generation_config: { thinking_level: 'high' },
       },
-      maxMinutes: 5,
+      maxMinutes: FIXED_MINUTES.thinking,
       network: '通信なし',
     },
     write: {
@@ -164,14 +193,14 @@ export function probeDefinitions({ repo, writeMaxTotalTokens, writeMaxMinutes })
     offline: {
       title: '通信なしで、写せるか・書けるか',
       body: base(OFFLINE_BUDGET, OFFLINE_PROMPT, { type: 'remote', sources: [repoSource, checkSource], network: 'disabled' }),
-      maxMinutes: 10,
+      maxMinutes: FIXED_MINUTES.offline,
       network: '通信なし（`disabled`）',
       collect: { check: true, repo: false },
     },
     budget: {
       title: '小さな `max_total_tokens` で止まるか',
       body: base(SMALL_BUDGET, BUDGET_PROMPT, { type: 'remote', network: 'disabled' }),
-      maxMinutes: 10,
+      maxMinutes: FIXED_MINUTES.budget,
       network: '通信なし',
     },
   };
@@ -294,50 +323,57 @@ export function redact(text, secret) {
 const encodePath = (path) => path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
 
 /**
- * A small client of the Interactions and Environments APIs. The key goes in a
- * header to the API's own host only: redirects are followed by hand, and a
- * redirect to any other host is followed without the key.
+ * A small client of the Interactions and Environments APIs. Only HTTPS is
+ * used, and the key goes in a header to API_ORIGIN only: redirects are
+ * followed by hand, a redirect away from HTTPS is refused, and a redirect to
+ * any other origin (another host, or another port) is followed without the
+ * key. A request, with its redirects and its body, is cut after
+ * requestTimeoutMs.
  */
-export function createApi({ key, fetchImpl = fetch }) {
+export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_TIMEOUT_MS }) {
   async function send(method, url, { body, raw = false } = {}) {
-    let target = url;
-    let res;
+    const signal = AbortSignal.timeout(requestTimeoutMs);
+    let rate = {};
     try {
+      let target = new URL(url);
+      let res;
       for (let hop = 0; ; hop += 1) {
-        const sameHost = new URL(target).host === API_HOST;
+        if (target.protocol !== 'https:') {
+          return { ok: false, http: 0, error: `HTTPS ではない宛先には送らなかった（${hop > 0 ? 'リダイレクトの先: ' : ''}${target.protocol}//${target.host}）`, rate };
+        }
         const headers = { 'Api-Revision': API_REVISION };
-        if (sameHost) headers['x-goog-api-key'] = key;
+        if (target.origin === API_ORIGIN) headers['x-goog-api-key'] = key;
         if (body !== undefined) headers['Content-Type'] = 'application/json';
-        res = await fetchImpl(target, {
+        res = await fetchImpl(target.toString(), {
           method,
           headers,
           body: body === undefined ? undefined : JSON.stringify(body),
           redirect: 'manual',
+          signal,
         });
+        rate = rateHeaders(res.headers);
         const location = res.headers.get('location');
-        if (res.status < 300 || res.status >= 400 || !location || hop >= 3) break;
-        target = new URL(location, target).toString();
-        if (method !== 'GET') break;
+        if (res.status < 300 || res.status >= 400 || !location || hop >= MAX_REDIRECTS || method !== 'GET') break;
+        target = new URL(location, target);
       }
+      if (raw && res.ok) {
+        const bytes = Buffer.from(await res.arrayBuffer());
+        if (bytes.length > MAX_DOWNLOAD_BYTES) return { ok: false, http: res.status, error: `大きすぎる（${bytes.length} バイト）`, rate };
+        return { ok: true, http: res.status, bytes, rate };
+      }
+      const text = await res.text();
+      let json = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {
+        json = null;
+      }
+      return { ok: res.ok, http: res.status, json, error: res.ok ? null : describeError(res.status, json, text), rate };
     } catch (error) {
-      return { ok: false, http: 0, error: `通信できなかった: ${error.message}`, rate: {} };
+      return { ok: false, http: 0, error: `通信できなかった: ${error.message}`, rate };
     }
-    const rate = rateHeaders(res.headers);
-    if (raw && res.ok) {
-      const bytes = Buffer.from(await res.arrayBuffer());
-      if (bytes.length > MAX_DOWNLOAD_BYTES) return { ok: false, http: res.status, error: `大きすぎる（${bytes.length} バイト）`, rate };
-      return { ok: true, http: res.status, bytes, rate };
-    }
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      json = null;
-    }
-    return { ok: res.ok, http: res.status, json, error: res.ok ? null : describeError(res.status, json, text), rate };
   }
-  const api = (path) => `https://${API_HOST}/v1beta/${path}`;
+  const api = (path) => `${API_ORIGIN}/v1beta/${path}`;
   return {
     createInteraction: (body) => send('POST', api('interactions'), { body }),
     getInteraction: (id) => send('GET', api(`interactions/${encodeURIComponent(id)}`)),
@@ -356,7 +392,7 @@ export function createApi({ key, fetchImpl = fetch }) {
 // ---------------------------------------------------------------------------
 // Running the probes
 
-async function runProbe(api, key, def, { now, sleep, pollSeconds }) {
+async function runProbe(api, key, def, { now, sleep, pollSeconds, runDeadline, log }) {
   const r = { key, title: def.title, network: def.network, maxTotalTokens: def.body.agent_config.max_total_tokens, pollErrors: [], rateSeen: [] };
   const started = now();
   const created = await api.createInteraction(def.body);
@@ -369,24 +405,29 @@ async function runProbe(api, key, def, { now, sleep, pollSeconds }) {
   let interaction = created.json ?? {};
   r.id = interaction.id;
   r.environmentId = interaction.environment_id;
-  const deadline = started + def.maxMinutes * 60_000;
+  // In the log of the step, so that what is left can be found if the step is stopped.
+  log(`probe ${key}: interaction ${r.id}, environment ${r.environmentId ?? '(not yet)'}`);
+  const own = started + def.maxMinutes * 60_000;
+  const deadline = Math.min(own, runDeadline);
+  const wait = (ms) => sleep(Math.max(0, Math.min(ms, deadline - now())));
   while (!TERMINAL.has(interaction.status)) {
     if (!r.id) break;
     if (now() >= deadline) {
       r.timedOut = true;
+      if (runDeadline < own) r.cutByRun = true;
       const cancelled = await api.cancelInteraction(r.id);
       r.cancel = cancelled.ok ? 'ok' : cancelled.error;
       const after = await api.getInteraction(r.id);
       if (after.ok && after.json) interaction = after.json;
       break;
     }
-    await sleep(pollSeconds * 1000);
+    await wait(pollSeconds * 1000);
     const got = await api.getInteraction(r.id);
     if (Object.keys(got.rate).length > 0) r.rateSeen.push({ at: 'get', headers: got.rate });
     if (!got.ok) {
       r.pollErrors.push({ http: got.http, error: got.error });
       if (r.pollErrors.length >= MAX_POLL_ERRORS) break;
-      if (got.http === 429) await sleep(60_000);
+      if (got.http === 429) await wait(60_000);
       continue;
     }
     interaction = got.json ?? {};
@@ -403,17 +444,32 @@ async function runProbe(api, key, def, { now, sleep, pollSeconds }) {
   return r;
 }
 
-async function collect(api, r, def, { repoDir, outDir }) {
+/** Takes files out of the sandbox. No request is started at or after stopAt. */
+async function collect(api, r, def, { repoDir, outDir, now, stopAt }) {
   const env = r.environmentId;
   if (!env || !def.collect) return;
+  const late = () => now() >= stopAt;
   if (def.collect.check) {
-    const got = await api.download(env, CHECK_RESULT);
-    r.check = got.ok ? parseCheck(got.bytes.toString('utf8')) : { error: got.error };
+    if (late()) {
+      r.check = { error: LATE };
+    } else {
+      const got = await api.download(env, CHECK_RESULT);
+      r.check = got.ok ? parseCheck(got.bytes.toString('utf8')) : { error: got.error };
+    }
   }
   if (!def.collect.repo) return;
+  if (late()) {
+    r.reportError = LATE;
+    r.files = { error: LATE, late: true };
+    return;
+  }
   const report = await api.download(env, REPORT_FILE);
   r.report = report.ok ? report.bytes.toString('utf8') : null;
   r.reportError = report.ok ? null : report.error;
+  if (late()) {
+    r.files = { error: LATE, late: true };
+    return;
+  }
   const listing = await api.listFiles(env, REPO_TARGET);
   if (!listing.ok) {
     r.files = { error: listing.error };
@@ -422,15 +478,21 @@ async function collect(api, r, def, { repoDir, outDir }) {
   const local = localFiles(repoDir);
   const { inScope, outOfScope } = compareTree(listing.json?.files ?? [], local);
   const extracted = [];
+  let downloads = 0;
   for (const file of inScope) {
     if (file.state === '削除') {
       extracted.push(file);
       continue;
     }
-    if (extracted.length >= MAX_EXTRACTED_FILES) {
+    if (downloads >= MAX_EXTRACTED_FILES) {
       extracted.push({ rel: file.rel, state: '取り出していない（数が多すぎる）' });
       continue;
     }
+    if (late()) {
+      extracted.push({ rel: file.rel, state: `取り出していない（${LATE}）` });
+      continue;
+    }
+    downloads += 1;
     const got = await api.download(env, file.path);
     if (!got.ok) {
       extracted.push({ rel: file.rel, state: `取り出せなかった: ${got.error}` });
@@ -476,11 +538,13 @@ const usageLine = (u) => {
   return `合計 ${u.total_tokens ?? '?'}${parts.length > 0 ? `（${parts.join('、')}）` : ''}`;
 };
 const notRun = (r) => (r?.skipped ? `確かめていない（${r.skipped}）` : '確かめていない（この回では選ばなかった）');
+const timedOutText = (r) => (r.timedOut ? `（待ち切れずに取り消した${r.cutByRun ? '。全体の時間の上限' : ''}）` : '');
 
 function checkLine(r) {
   if (!ran(r)) return notRun(r);
   if (!r.create.http || r.create.error) return `確かめられなかった（作れなかった: ${r.create.error}）`;
   if (!r.check) return `確かめられなかった（状態 ${r.status}。サンドボックスがない）`;
+  if (r.check.error === LATE) return `確かめられなかった（check.sh の結果: ${LATE}）`;
   if (r.check.error) return `確かめられなかった（check.sh の結果を取り出せなかった: ${r.check.error}。エージェントが実行しなかった可能性）`;
   const v = r.check.values;
   const head = !v.clone_head || v.clone_head === 'none' ? 'git のレポジトリではない' : `HEAD ${v.clone_head.slice(0, 7)}`;
@@ -514,6 +578,7 @@ export function verdicts(results, { sha = '' } = {}) {
   let v4;
   if (!ran(write)) v4 = notRun(write);
   else if (!write.files) v4 = `確かめられなかった（状態 ${write.status ?? write.create.error}）`;
+  else if (write.files.late) v4 = `確かめられなかった（${write.files.error}）`;
   else if (write.files.error) v4 = `いいえ（一覧を取れなかった: ${write.files.error}）`;
   else {
     const got = listOf(write.files.extracted, (f) => `${f.rel}（${f.state}${f.bytes != null ? `、${f.bytes} バイト` : ''}）`);
@@ -525,7 +590,7 @@ export function verdicts(results, { sha = '' } = {}) {
     v4 = `取り出したもの: ${got}。範囲の外の変更（大きさで比べた。取り出さない）: ${outside}${write.files.truncated ? '。一覧が途中で切れている' : ''}${moved}`;
   }
   const v5parts = [];
-  if (ran(write) && !write.create.error) v5parts.push(`文書 1 本: ${usageLine(write.usage)}、${fmtMs(write.elapsedMs)}（サーバーの記録で ${fmtMs(write.serverMs)}）、上限 ${write.maxTotalTokens}、状態 ${write.status}${write.timedOut ? '（待ち切れずに取り消した）' : ''}`);
+  if (ran(write) && !write.create.error) v5parts.push(`文書 1 本: ${usageLine(write.usage)}、${fmtMs(write.elapsedMs)}（サーバーの記録で ${fmtMs(write.serverMs)}）、上限 ${write.maxTotalTokens}、状態 ${write.status}${timedOutText(write)}`);
   if (ran(budget)) {
     if (budget.create.error) v5parts.push(`上限で止まるか: 確かめられなかった（${budget.create.error}）`);
     else v5parts.push(`上限 ${budget.maxTotalTokens} で止まるか: ${budget.status === 'incomplete' ? 'はい' : 'いいえ'}（状態 ${budget.status}、${budget.usage ? `合計 ${budget.usage.total_tokens}` : '`usage` なし'}）`);
@@ -561,13 +626,13 @@ export function renderSummary(results, ctx) {
     if (!r) continue;
     lines.push(`## ${key}: ${r.title}`, '');
     if (r.skipped) {
-      lines.push(`呼んでいない: ${r.skipped}`, '');
+      lines.push(`結果なし: ${r.skipped}`, '');
       continue;
     }
     lines.push(`- 通信: ${r.network}。\`max_total_tokens\`: ${r.maxTotalTokens}`);
     lines.push(`- 作成: HTTP ${r.create.http}${r.create.error ? `（${r.create.error}）` : ''}`);
     if (r.id) {
-      lines.push(`- 状態: ${r.status}${r.timedOut ? `（待ち切れずに取り消した: ${r.cancel}）` : ''}。かかった時間: ${fmtMs(r.elapsedMs)}（サーバーの記録で ${fmtMs(r.serverMs)}）`);
+      lines.push(`- 状態: ${r.status}${r.timedOut ? `（待ち切れずに取り消した${r.cutByRun ? '。全体の時間の上限' : ''}: ${r.cancel}）` : ''}。かかった時間: ${fmtMs(r.elapsedMs)}（サーバーの記録で ${fmtMs(r.serverMs)}）`);
       lines.push(`- トークン: ${usageLine(r.usage)}`);
       lines.push(`- 手順の数: ${Object.entries(r.steps ?? {}).map(([t, c]) => `${t} ${c}`).join('、') || 'なし'}`);
     }
@@ -596,10 +661,23 @@ export function parseOptions(env) {
   if (!Number.isInteger(writeMaxTotalTokens) || writeMaxTotalTokens < 1000 || writeMaxTotalTokens > 2_000_000) {
     throw new Error('WRITE_MAX_TOTAL_TOKENS は 1000 から 2000000 までの整数にする');
   }
-  if (!Number.isFinite(writeMaxMinutes) || writeMaxMinutes < 1 || writeMaxMinutes > 50) {
-    throw new Error('WRITE_MAX_MINUTES は 1 から 50 までにする');
+  if (!Number.isFinite(writeMaxMinutes) || writeMaxMinutes < 1) throw new Error('WRITE_MAX_MINUTES は 1 以上にする');
+  // The waits asked for must fit in the time of the whole run.
+  const others = probes.filter((p) => p !== 'write').reduce((sum, p) => sum + FIXED_MINUTES[p], 0);
+  const planned = others + (probes.includes('write') ? writeMaxMinutes : 0);
+  if (planned > RUN_MAX_MINUTES) {
+    throw new Error(`待つ時間の合計（${planned} 分）が、全体の上限（${RUN_MAX_MINUTES} 分）を超える。この項目の選び方では、WRITE_MAX_MINUTES は ${RUN_MAX_MINUTES - others} までにする`);
   }
   return { probes, writeMaxTotalTokens, writeMaxMinutes, keep: env.KEEP_ENVIRONMENTS === 'true' };
+}
+
+/** Writes the summary so that a stopped step still leaves it (renamed into place). */
+function saveSummary(outDir, results, ctx, key) {
+  const summary = redact(renderSummary(results, ctx), key);
+  const file = join(outDir, 'summary.md');
+  writeFileSync(`${file}.tmp`, summary);
+  renameSync(`${file}.tmp`, file);
+  return summary;
 }
 
 export async function run({
@@ -616,6 +694,8 @@ export async function run({
   if (!outDir || !repo || !env.REPO_DIR) throw new Error('OUT_DIR、REPO、REPO_DIR が要る');
   mkdirSync(outDir, { recursive: true });
   const opts = parseOptions(env);
+  const runDeadline = now() + RUN_MAX_MINUTES * 60_000;
+  const stopAt = runDeadline + CLEANUP_MINUTES * 60_000;
   const ctx = {
     when: new Date(now()).toISOString(),
     sha: env.GITHUB_SHA,
@@ -626,6 +706,9 @@ export async function run({
   const results = {};
   const defs = probeDefinitions({ repo, writeMaxTotalTokens: opts.writeMaxTotalTokens, writeMaxMinutes: opts.writeMaxMinutes });
   const api = createApi({ key, fetchImpl });
+  // What the summary says if the step is stopped before a probe ends.
+  for (const name of opts.probes) results[name] = { key: name, title: defs[name].title, skipped: 'スクリプトがこの項目より前で止まったので、呼んでいない' };
+  saveSummary(outDir, results, ctx, key);
   let stopReason = key === '' ? 'GEMINI_API_KEY がない' : null;
   for (const name of opts.probes) {
     const def = defs[name];
@@ -633,19 +716,28 @@ export async function run({
       results[name] = { key: name, title: def.title, skipped: stopReason };
       continue;
     }
+    if (runDeadline - now() < MIN_START_MS) {
+      results[name] = { key: name, title: def.title, skipped: `全体の時間の上限（${RUN_MAX_MINUTES} 分）に達したので、呼ばなかった` };
+      continue;
+    }
+    results[name] = {
+      key: name,
+      title: def.title,
+      skipped: 'この項目の途中でスクリプトが止まった（エージェントの回とサンドボックスが残っているかもしれない。ID はジョブのログにある）',
+    };
+    saveSummary(outDir, results, ctx, key);
     log(`probe ${name}: creating an interaction`);
     let r;
     try {
-      r = await runProbe(api, name, def, { now, sleep, pollSeconds });
+      r = await runProbe(api, name, def, { now, sleep, pollSeconds, runDeadline, log });
     } catch (error) {
       r = { key: name, title: def.title, network: def.network, maxTotalTokens: def.body.agent_config.max_total_tokens, pollErrors: [], rateSeen: [] };
       r.create = { http: 0, error: `スクリプトの誤り: ${error.message}` };
     }
-    results[name] = r;
     log(`probe ${name}: HTTP ${r.create.http}, status ${r.status}`);
     if (r.create.http === 429) stopReason = '前の回で回数の上限に当たったので、呼ばなかった';
     try {
-      await collect(api, r, def, { repoDir: env.REPO_DIR, outDir });
+      await collect(api, r, def, { repoDir: env.REPO_DIR, outDir, now, stopAt });
     } catch (error) {
       r.files = { error: `スクリプトの誤り: ${error.message}` };
     }
@@ -655,12 +747,12 @@ export async function run({
     } else if (r.environmentId) {
       r.envDeleted = `残した（${r.environmentId}）`;
     }
+    results[name] = r;
     const record = { ...r, files: r.files && { ...r.files, extracted: r.files.extracted?.map(({ text, ...rest }) => rest) } };
     writeFileSync(join(outDir, `${name}.json`), redact(JSON.stringify(record, null, 2), key));
+    saveSummary(outDir, results, ctx, key);
   }
-  const summary = redact(renderSummary(results, ctx), key);
-  writeFileSync(join(outDir, 'summary.md'), summary);
-  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary);
+  const summary = saveSummary(outDir, results, ctx, key);
   log(summary);
   return { results, summary, ok: ctx.hasKey };
 }
@@ -671,7 +763,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       process.exitCode = ok ? 0 : 1;
     })
     .catch((error) => {
-      console.error(redact(String(error?.stack ?? error), process.env.GEMINI_API_KEY));
+      const message = redact(String(error?.stack ?? error), process.env.GEMINI_API_KEY);
+      console.error(message);
+      // The workflow copies this to the job summary.
+      if (process.env.OUT_DIR) {
+        try {
+          mkdirSync(process.env.OUT_DIR, { recursive: true });
+          writeFileSync(join(process.env.OUT_DIR, 'summary.md'), `# ドキュメント担当のクラウド実行の検証（#280）\n\n始められなかった: ${redact(String(error?.message ?? error), process.env.GEMINI_API_KEY)}\n`);
+        } catch {
+          // The log above has it.
+        }
+      }
       process.exitCode = 1;
     });
 }

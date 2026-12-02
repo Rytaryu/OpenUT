@@ -8,6 +8,13 @@ name: docs-agent-probe
 # holds no other GitHub token. The agent gets no credential: the API key is
 # sent only to the Gemini API, in a header, and no GitHub token is given.
 # One run creates at most four interactions, each with max_total_tokens.
+#
+# Time: the script waits for at most 60 minutes in all and ends within
+# WORST_CASE_MINUTES (68) of the script; the step is cut at 75 and the job at
+# 85, so the summary and the artifact are always written (the tests of the
+# script check these numbers). The script rewrites summary.md after every
+# probe, and the step after it copies that to the job summary, also when the
+# probe step was stopped.
 on:
   workflow_dispatch:
     inputs:
@@ -20,7 +27,7 @@ on:
         description: 文書を書かせる回の max_total_tokens（入力・出力・思考の合計。キャッシュの分は数えない）
         default: '300000'
       write_max_minutes:
-        description: 文書を書かせる回を待つ時間の上限（分）。過ぎたら取り消す
+        description: 文書を書かせる回を待つ時間の上限（分）。過ぎたら取り消す。all のときは 35 まで、write だけなら 60 まで（全体で 60 分）
         default: '25'
       keep_environments:
         description: 終わったサンドボックスを消さずに残す（ふつうは消す）
@@ -41,7 +48,7 @@ jobs:
     # workflow has no other trigger, so a PR or a fork cannot start it.
     if: github.ref == 'refs/heads/main' && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v7
         with:
@@ -50,6 +57,7 @@ jobs:
         with:
           node-version: '22'
       - name: Probe the Antigravity agent
+        timeout-minutes: 75
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           # Only whether these are set: the values are not passed.
@@ -63,6 +71,16 @@ jobs:
           WRITE_MAX_MINUTES: ${{ inputs.write_max_minutes }}
           KEEP_ENVIRONMENTS: ${{ inputs.keep_environments }}
         run: node .github/scripts/docs-agent-probe.mjs
+      - name: Write the job summary
+        if: always()
+        env:
+          OUT_DIR: ${{ runner.temp }}/docs-agent-probe
+        run: |
+          if [ -f "$OUT_DIR/summary.md" ]; then
+            cat "$OUT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '要約がない（スクリプトが要約を書く前に止まった。ジョブのログを見る）' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:
