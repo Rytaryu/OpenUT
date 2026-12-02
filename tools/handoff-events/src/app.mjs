@@ -105,12 +105,24 @@ function callbackAllowed(raw, hosts) {
 }
 
 class RpcError extends Error {
-  constructor(code, message, data) {
+  constructor(code, message, data, http = 200) {
     super(message);
     this.code = code;
     this.data = data;
+    this.http = http;
   }
 }
+
+// MCP revisions this server speaks. 2026-07-28 ("modern") has no handshake:
+// every request carries its version, and server/discover describes the server.
+// The earlier ones ("legacy") start with initialize.
+const MODERN = '2026-07-28';
+const LEGACY = ['2025-03-26', '2025-06-18', '2025-11-25'];
+const SUPPORTED = [MODERN, ...LEGACY.toReversed()];
+const META_VERSION = 'io.modelcontextprotocol/protocolVersion';
+const META_CLIENT = 'io.modelcontextprotocol/clientInfo';
+const META_SERVER = 'io.modelcontextprotocol/serverInfo';
+const CACHE = { ttlMs: 3600_000, cacheScope: 'public' };
 
 /**
  * @param {object} deps
@@ -415,32 +427,39 @@ export function createApp(deps) {
     return { role: args.role, args, url: delivery.url, delivery };
   }
 
+  const instructions = `Subscribe to ${EVENT_NAME} with {"role": "<role>"} to be told when work is handed to that role in ${config.repo}.`;
+
   async function rpc(method, params) {
     switch (method) {
       case 'initialize': {
         const asked = String(params.protocolVersion ?? '');
-        const known = ['2025-03-26', '2025-06-18', '2025-11-25'];
         return {
-          // An unknown version gets the newest one this server speaks.
-          protocolVersion: known.includes(asked) ? asked : known[known.length - 1],
+          // An unknown version gets the newest legacy one this server speaks.
+          protocolVersion: LEGACY.includes(asked) ? asked : LEGACY[LEGACY.length - 1],
           capabilities,
           serverInfo,
-          instructions: `Subscribe to ${EVENT_NAME} with {"role": "<role>"} to be told when work is handed to that role in ${config.repo}.`,
+          instructions,
         };
       }
       case 'server/discover':
-        return { protocolVersion: '2026-07-28', capabilities, serverInfo };
+        return {
+          supportedVersions: SUPPORTED,
+          capabilities,
+          _meta: { [META_SERVER]: { name: serverInfo.name, version: serverInfo.version } },
+          instructions,
+          ...CACHE,
+        };
       case 'ping':
         return {};
       case 'tools/list':
-        return { tools: [statusTool] };
+        return { tools: [statusTool], ...CACHE };
       case 'tools/call': {
         if (params.name !== statusTool.name) throw new RpcError(-32602, 'unknown tool');
         const data = await status();
         return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
       }
       case 'events/list':
-        return { events: [eventDefinition] };
+        return { events: [eventDefinition], ...CACHE };
       case 'events/subscribe': {
         const { role, args, url, delivery } = subscribeArgs(params);
         const secret = delivery.secret;
@@ -475,22 +494,53 @@ export function createApp(deps) {
         return {};
       }
       default:
-        throw new RpcError(-32601, `method not found: ${method}`);
+        throw new RpcError(-32601, `Method not found: ${method}`, undefined, 404);
     }
   }
 
-  async function answer(message) {
+  // The revision a request speaks: what its body declares, else its header.
+  // A request that declares nothing is legacy (initialize, or a call after it).
+  // This server is lenient about the mirrored headers of the modern revision:
+  // a missing one is accepted, a contradicting one is refused.
+  function era(message, headers) {
+    const inBody = message.params?._meta?.[META_VERSION];
+    const inHeader = headers.version;
+    if (inBody !== undefined && inHeader !== undefined && inBody !== inHeader) {
+      throw new RpcError(-32020, 'Header mismatch: MCP-Protocol-Version does not match the request body', undefined, 400);
+    }
+    if (headers.method !== undefined && headers.method !== message.method) {
+      throw new RpcError(-32020, 'Header mismatch: Mcp-Method does not match the request body', undefined, 400);
+    }
+    const asked = inBody ?? inHeader;
+    if (asked === undefined) return message.method === 'server/discover' ? MODERN : 'legacy';
+    if (!SUPPORTED.includes(asked)) {
+      throw new RpcError(-32022, 'Unsupported protocol version', { supported: SUPPORTED, requested: String(asked).slice(0, 40) }, 400);
+    }
+    return asked === MODERN ? MODERN : 'legacy';
+  }
+
+  // Returns { reply, http }. reply is null for a notification.
+  async function answer(message, headers = {}) {
     const id = message?.id;
     if (!message || typeof message.method !== 'string') {
-      return { jsonrpc: '2.0', id: id ?? null, error: { code: -32600, message: 'invalid request' } };
+      return { reply: { jsonrpc: '2.0', id: id ?? null, error: { code: -32600, message: 'invalid request' } }, http: 400 };
     }
-    if (id === undefined || id === null) return null; // a notification
+    if (id === undefined || id === null) return { reply: null, http: 202 }; // a notification
+    let modern = false;
     try {
-      return { jsonrpc: '2.0', id, result: await rpc(message.method, message.params ?? {}) };
+      modern = era(message, headers) === MODERN;
+      const result = await rpc(message.method, message.params ?? {});
+      // Every result of the modern revision says that it is complete.
+      return { reply: { jsonrpc: '2.0', id, result: modern ? { resultType: 'complete', ...result } : result }, http: 200 };
     } catch (e) {
-      if (e instanceof RpcError) return { jsonrpc: '2.0', id, error: { code: e.code, message: e.message, data: e.data } };
+      if (e instanceof RpcError) {
+        // Legacy clients get protocol errors with 200, as before; the modern
+        // revision asks for 400 and 404 on the errors it defines.
+        const http = modern || e.code === -32020 || e.code === -32022 ? e.http : 200;
+        return { reply: { jsonrpc: '2.0', id, error: { code: e.code, message: e.message, data: e.data } }, http };
+      }
       console.error(e);
-      return { jsonrpc: '2.0', id, error: { code: -32603, message: 'internal error' } };
+      return { reply: { jsonrpc: '2.0', id, error: { code: -32603, message: 'internal error' } }, http: 200 };
     }
   }
 
@@ -546,21 +596,29 @@ export function createApp(deps) {
       }
       const seen = (Array.isArray(message) ? message : [message]).slice(0, 8).map((m) => {
         const method = String(m?.method ?? '?').slice(0, 40);
-        if (method !== 'initialize') return method;
-        const client = String(m?.params?.clientInfo?.name ?? '?').slice(0, 40);
-        return `initialize(${String(m?.params?.protocolVersion ?? '?').slice(0, 20)}, ${client})`;
+        const client = m?.params?.clientInfo?.name ?? m?.params?._meta?.[META_CLIENT]?.name;
+        const asked = m?.params?.protocolVersion ?? m?.params?._meta?.[META_VERSION];
+        const extra = [asked, client].filter((v) => typeof v === 'string').map((v) => v.slice(0, 40));
+        return extra.length ? `${method}(${extra.join(', ')})` : method;
       });
-      await trace(`POST /mcp (version ${version}) ${seen.join(', ')}`);
+      const headers = {
+        version: req.headers.get('mcp-protocol-version') ?? undefined,
+        method: req.headers.get('mcp-method') ?? undefined,
+      };
       if (Array.isArray(message)) {
+        // Batches exist only in the oldest legacy revision.
         const replies = [];
         for (const m of message) {
-          const reply = await answer(m);
+          const { reply } = await answer(m);
           if (reply) replies.push(reply);
         }
+        await trace(`POST /mcp (version ${version}) batch ${seen.join(', ')}`);
         return replies.length ? json(replies) : new Response(null, { status: 202 });
       }
-      const reply = await answer(message);
-      return reply ? json(reply) : new Response(null, { status: 202 });
+      const { reply, http } = await answer(message, headers);
+      const outcome = reply?.error ? `error ${reply.error.code}` : 'ok';
+      await trace(`POST /mcp (version ${version}) ${seen.join(', ')} -> ${http} ${outcome}`);
+      return reply ? json(reply, http) : new Response(null, { status: 202 });
     }
     if (pathname === '/notify' && req.method === 'POST') return notify(req);
     if (pathname === '/status' && req.method === 'GET') return json(await status());

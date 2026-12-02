@@ -32,9 +32,9 @@ Issue・PR に `role:impl`・`role:review` のラベルが付いたことを、C
 
 | エンドポイント | 役目 |
 |---|---|
-| `POST /mcp` | MCP（Streamable HTTP、状態なし）。`initialize`、`tools/list`、`tools/call`（`handoff_status`）、`events/list`、`events/subscribe`、`events/unsubscribe` |
+| `POST /mcp` | MCP（Streamable HTTP、状態なし）。`server/discover`、`initialize`、`tools/list`、`tools/call`（`handoff_status`）、`events/list`、`events/subscribe`、`events/unsubscribe`。プロトコルの版は、`2026-07-28`（ハンドシェイクなし。ChatGPT が使う）と、`initialize` で始まる `2025-11-25`・`2025-06-18`・`2025-03-26` |
 | `POST /notify` | GitHub Actions からの知らせ（`{"role":"role:impl","number":41,"kind":"issue","title":"…"}`） |
-| `GET /status` | 担当ごとの購読の数、待っている番号、最後に届けた時刻、この 1 時間に届けた回数、最近の記録（届けた、失敗した、購読した）。秘密情報は出ない |
+| `GET /status` | 担当ごとの購読の数、待っている番号、最後に届けた時刻、この 1 時間に届けた回数、最近の記録（届けた、失敗した、購読した）。MCP のクライアントが呼んだメソッドの名前と版（`mcp`。引数とヘッダーの値は残さない）も出る。秘密情報は出ない |
 
 ## 確かめ方
 

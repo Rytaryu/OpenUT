@@ -273,3 +273,58 @@ test('the number of subscriptions is limited', async () => {
   assert.equal((await h.subscribe('impl', at(3))).error.code, -32000);
   assert.ok((await h.subscribe('impl', at(1))).result, 'a refresh is still accepted');
 });
+
+test('the 2026-07-28 revision: server/discover, complete results, and its own errors', async () => {
+  const h = await harness();
+  const post = async (method, params = {}, headers = {}) => {
+    const res = await h.app.handle(
+      new Request('https://events.example/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      }),
+    );
+    return { status: res.status, body: await res.json() };
+  };
+  const meta = (version = '2026-07-28') => ({ _meta: { 'io.modelcontextprotocol/protocolVersion': version } });
+  const modern = { 'mcp-protocol-version': '2026-07-28' };
+
+  // ChatGPT opens with server/discover and no handshake.
+  const found = await post('server/discover', meta(), { ...modern, 'mcp-method': 'server/discover' });
+  assert.equal(found.status, 200);
+  assert.equal(found.body.result.resultType, 'complete');
+  assert.deepEqual(found.body.result.supportedVersions, ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26']);
+  assert.deepEqual(found.body.result.capabilities.events, {});
+  assert.equal(found.body.result._meta['io.modelcontextprotocol/serverInfo'].name, 'openut-handoff-events');
+  assert.equal(found.body.result.cacheScope, 'public');
+  assert.ok(found.body.result.ttlMs > 0);
+
+  const tools = await post('tools/list', meta(), modern);
+  assert.equal(tools.body.result.resultType, 'complete');
+  assert.equal(tools.body.result.tools[0].name, 'handoff_status');
+  const events = await post('events/list', meta(), modern);
+  assert.equal(events.body.result.resultType, 'complete');
+  assert.equal(events.body.result.events[0].name, EVENT_NAME);
+
+  // A legacy call gets no resultType.
+  const legacy = await post('tools/list');
+  assert.equal(legacy.body.result.resultType, undefined);
+
+  const unknown = await post('resources/list', meta(), modern);
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.body.error.code, -32601);
+  const old = await post('tools/list', meta('1900-01-01'), { 'mcp-protocol-version': '1900-01-01' });
+  assert.equal(old.status, 400);
+  assert.equal(old.body.error.code, -32022);
+  assert.deepEqual(old.body.error.data, { supported: found.body.result.supportedVersions, requested: '1900-01-01' });
+  const mismatch = await post('tools/list', meta(), { 'mcp-protocol-version': '2025-11-25' });
+  assert.equal(mismatch.status, 400);
+  assert.equal(mismatch.body.error.code, -32020);
+  const wrongMethod = await post('tools/list', meta(), { ...modern, 'mcp-method': 'tools/call' });
+  assert.equal(wrongMethod.status, 400);
+  assert.equal(wrongMethod.body.error.code, -32020);
+
+  // What clients asked is visible in the status, without arguments.
+  const seen = (await h.app.status()).mcp;
+  assert.match(seen.at(-1), /server\/discover\(2026-07-28\) -> 200 ok$/);
+});
