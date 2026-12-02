@@ -29,6 +29,12 @@ impl Calibration {
             rotation: yaw * pose.rotation,
         }
     }
+
+    /// Maps a velocity in remapped tracker coordinates into SteamVR space.
+    /// Translation and the tracker's fixed body orientation do not affect it.
+    pub fn apply_velocity(self, velocity: Vec3) -> Vec3 {
+        Quat::yaw(self.yaw_rad).rotate(velocity) * self.scale
+    }
 }
 
 impl Default for Calibration {

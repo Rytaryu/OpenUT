@@ -22,6 +22,7 @@ pub const DEFAULT_HUB_PROCESS: &str = "ViveTrackerServer.exe";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RunConfig {
     pub port: u16,
+    pub bridge: BridgeSettings,
     pub axis_map: AxisMap,
     pub body_rotation: BodyRotation,
     pub calibration_fix_scale: bool,
@@ -33,6 +34,7 @@ impl Default for RunConfig {
     fn default() -> Self {
         Self {
             port: DEFAULT_BRIDGE_PORT,
+            bridge: BridgeSettings::default(),
             axis_map: AxisMap::IDENTITY,
             body_rotation: BodyRotation::IDENTITY,
             calibration_fix_scale: false,
@@ -40,6 +42,19 @@ impl Default for RunConfig {
             setup: SetupConfig::default(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BridgeSettings {
+    pub send_velocity: bool,
+    pub angular_velocity: AngularVelocity,
+    pub extra_prediction_ms: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AngularVelocity {
+    #[default]
+    Off,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +84,7 @@ pub enum ConfigWarning {
     Read,
     Syntax,
     Port,
+    BridgeMotion,
     AxisMap,
     BodyRotation,
     K4Option,
@@ -87,6 +103,9 @@ impl ConfigWarning {
             Self::Read => "設定を読めなかったため、既定値を使います。",
             Self::Syntax => "設定の形式が違うため、既定値を使います。",
             Self::Port => "bridge.port は 1〜65535 にしてください。既定値を使います。",
+            Self::BridgeMotion => {
+                "bridge.send_velocity は true または false、angular_velocity は 'off'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ false、'off'、0 を使います。"
+            }
             Self::AxisMap => {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
             }
@@ -127,6 +146,38 @@ struct ConfigFile {
 #[derive(Default, Deserialize)]
 struct BridgeConfig {
     port: Option<u16>,
+    send_velocity: Option<Value>,
+    angular_velocity: Option<Value>,
+    extra_prediction_ms: Option<Value>,
+}
+
+impl BridgeConfig {
+    fn into_settings(self) -> (BridgeSettings, Option<ConfigWarning>) {
+        // Keep a mistyped motion option local to that option, rather than rejecting the file.
+        let send_velocity = self.send_velocity.as_ref().and_then(Value::as_bool);
+        let angular_velocity = self
+            .angular_velocity
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|value| *value == "off");
+        let extra_prediction_ms = self
+            .extra_prediction_ms
+            .as_ref()
+            .and_then(Value::as_integer)
+            .and_then(|value| u8::try_from(value).ok())
+            .filter(|value| *value <= 50);
+        let invalid = (self.send_velocity.is_some() && send_velocity.is_none())
+            || (self.angular_velocity.is_some() && angular_velocity.is_none())
+            || (self.extra_prediction_ms.is_some() && extra_prediction_ms.is_none());
+        (
+            BridgeSettings {
+                send_velocity: send_velocity.unwrap_or_default(),
+                angular_velocity: AngularVelocity::Off,
+                extra_prediction_ms: extra_prediction_ms.unwrap_or_default(),
+            },
+            invalid.then_some(ConfigWarning::BridgeMotion),
+        )
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -338,6 +389,7 @@ impl RunConfig {
         if port == 0 {
             return Err(ConfigWarning::Port);
         }
+        let (bridge, bridge_warning) = config.bridge.into_settings();
         let axis_map = config
             .space
             .axis_map
@@ -360,14 +412,15 @@ impl RunConfig {
         Ok((
             Self {
                 port,
+                bridge,
                 axis_map,
                 body_rotation,
                 calibration_fix_scale: config.calibration.fix_scale,
                 k4: K4Settings::from_file(config.k4, config.tracker)?,
                 setup,
             },
-            invalid_camera_fps
-                .then_some(ConfigWarning::CameraRate)
+            bridge_warning
+                .or(invalid_camera_fps.then_some(ConfigWarning::CameraRate))
                 .or(warning),
         ))
     }
@@ -796,6 +849,131 @@ mod tests {
         assert_eq!(config.axis_map, "+z+y-x".parse().unwrap());
         assert_eq!(config.body_rotation, "-x-y+z".parse().unwrap());
         assert!(config.calibration_fix_scale);
+    }
+
+    #[test]
+    fn bridge_motion_defaults_and_valid_values_survive_config_read() -> io::Result<()> {
+        assert_eq!(
+            RunConfig::default().bridge,
+            BridgeSettings {
+                send_velocity: false,
+                angular_velocity: AngularVelocity::Off,
+                extra_prediction_ms: 0,
+            }
+        );
+        assert_eq!(RunConfig::read(None), (RunConfig::default(), None));
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for send_velocity in [false, true] {
+            for extra_prediction_ms in [0, 1, 50] {
+                let text = format!(
+                    "[bridge]\nport = 32167\nsend_velocity = {send_velocity}\nangular_velocity = 'off'\nextra_prediction_ms = {extra_prediction_ms}\n"
+                );
+                let expected = RunConfig {
+                    port: 32_167,
+                    bridge: BridgeSettings {
+                        send_velocity,
+                        angular_velocity: AngularVelocity::Off,
+                        extra_prediction_ms,
+                    },
+                    ..RunConfig::default()
+                };
+                assert_eq!(RunConfig::parse_with_warning(&text), Ok((expected, None)));
+                fs::write(&path, text)?;
+                assert_eq!(RunConfig::read(Some(&path)), (expected, None));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_bridge_motion_values_revert_only_the_invalid_field() {
+        let unrelated = concat!(
+            "[space]\naxis_map = '+z+y-x'\nbody_rotation = '-x-y+z'\n",
+            "[calibration]\nfix_scale = true\n[k4]\nhost_pick_ms = 1300\n",
+            "[tracker]\ncamera_fps = 60\n[setup]\nintro_s = 5\n",
+        );
+        let baseline = RunConfig::parse(&format!(
+            "[bridge]\nport = 32167\nsend_velocity = true\nangular_velocity = 'off'\nextra_prediction_ms = 25\n{unrelated}"
+        )).unwrap();
+        let invalid: [(&str, &[&str]); 3] = [
+            (
+                "send_velocity",
+                &["'true'", "0", "1", "nan", "[true]", "{}"],
+            ),
+            (
+                "angular_velocity",
+                &[
+                    "'world'",
+                    "'body'",
+                    "'synthetic-private-value'",
+                    "'OFF'",
+                    "'off '",
+                    "true",
+                    "0",
+                    "['off']",
+                    "{}",
+                ],
+            ),
+            (
+                "extra_prediction_ms",
+                &[
+                    "-1", "51", "256", "1.5", "nan", "inf", "-inf", "'25'", "true", "[]", "{}",
+                ],
+            ),
+        ];
+        for (field, values) in invalid {
+            for value in values {
+                let (send, angular, prediction) = match field {
+                    "send_velocity" => (*value, "'off'", "25"),
+                    "angular_velocity" => ("true", *value, "25"),
+                    "extra_prediction_ms" => ("true", "'off'", *value),
+                    _ => unreachable!("only the three bridge motion fields are in this matrix"),
+                };
+                let text = format!(
+                    "[bridge]\nport = 32167\nsend_velocity = {send}\nangular_velocity = {angular}\nextra_prediction_ms = {prediction}\n{unrelated}"
+                );
+                let mut expected = baseline;
+                match field {
+                    "send_velocity" => expected.bridge.send_velocity = false,
+                    "extra_prediction_ms" => expected.bridge.extra_prediction_ms = 0,
+                    _ => {}
+                }
+                assert_eq!(
+                    RunConfig::parse_with_warning(&text),
+                    Ok((expected, Some(ConfigWarning::BridgeMotion))),
+                    "{field} = {value}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn combined_bridge_motion_errors_keep_other_settings_and_one_fixed_warning() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        fs::write(
+            &path,
+            concat!(
+                "[bridge]\nport = 32167\nsend_velocity = 'synthetic-private-flag'\n",
+                "angular_velocity = 'synthetic-private-frame'\nextra_prediction_ms = 'synthetic-private-time'\n",
+                "[space]\naxis_map = '+z+y-x'\nbody_rotation = '-x-y+z'\n",
+                "[calibration]\nfix_scale = true\n[k4]\nhost_pick_ms = 1300\n[setup]\nintro_s = 5\n",
+            ),
+        )?;
+        let (config, warning) = RunConfig::read(Some(&path));
+        let expected = RunConfig::parse(concat!(
+            "[bridge]\nport = 32167\n[space]\naxis_map = '+z+y-x'\nbody_rotation = '-x-y+z'\n",
+            "[calibration]\nfix_scale = true\n[k4]\nhost_pick_ms = 1300\n[setup]\nintro_s = 5\n",
+        ))
+        .unwrap();
+        assert_eq!(config, expected);
+        assert_eq!(warning, Some(ConfigWarning::BridgeMotion));
+        let message = warning.unwrap().to_string();
+        assert_eq!(message, ConfigWarning::BridgeMotion.message());
+        assert!(!message.contains("synthetic-private"));
+        assert!(!message.contains(path.to_string_lossy().as_ref()));
+        Ok(())
     }
 
     #[test]
