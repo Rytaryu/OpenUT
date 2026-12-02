@@ -144,6 +144,15 @@ impl Pipeline {
         self
     }
 
+    /// Refresh measured age immediately before sending, without adding prediction twice.
+    pub fn update_pose_age(&self, pose: &mut BridgePose, received_us: u64, now_us: u64) {
+        pose.age_us = self.pose_age_us(now_us.saturating_sub(received_us));
+    }
+
+    fn pose_age_us(&self, age_us: u64) -> u32 {
+        u32::try_from(age_us.saturating_add(self.extra_prediction_us)).unwrap_or(u32::MAX)
+    }
+
     /// Configure persistent names before supplying live reports. Decoded-only replay
     /// and pipelines without a private name table use session-local names.
     pub fn with_tracker_names(
@@ -364,8 +373,7 @@ impl Pipeline {
         let mut pose = BridgePose {
             device,
             state: TrackingState::Invalid,
-            age_us: u32::try_from(age_us.saturating_add(self.extra_prediction_us))
-                .unwrap_or(u32::MAX),
+            age_us: self.pose_age_us(age_us),
             position: [0.0; 3],
             rotation: [1.0, 0.0, 0.0, 0.0],
             velocity: [0.0; 3],

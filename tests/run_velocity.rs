@@ -244,6 +244,42 @@ fn prediction_adds_to_age_with_saturation_while_the_default_and_disabled_paths_s
 }
 
 #[test]
+fn refreshing_age_before_send_preserves_prediction_once_through_bridge_encoding() {
+    for (prediction_ms, initial_age, sent_age, near_limit_age, backward_age) in [
+        (0, 7, 17, u32::MAX - 1, 0),
+        (50, 50_007, 50_017, u32::MAX, 50_000),
+    ] {
+        let mut pipeline = pipeline(false, prediction_ms);
+        let mut packet = pipeline
+            .apply_event(1, 8, &event('A', 2, [1.0; 3]))
+            .pop()
+            .expect("the pipeline emits a pose");
+        assert_eq!(last_pose(std::slice::from_ref(&packet)).age_us, initial_age);
+        for (received_us, now_us, expected_age) in [
+            (1, 18, sent_age),
+            (1, u64::from(u32::MAX), near_limit_age),
+            (1, u64::MAX, u32::MAX),
+            (2, 1, backward_age),
+        ] {
+            for _ in 0..2 {
+                let Payload::Pose(pose) = &mut packet.payload else {
+                    panic!("pose output")
+                };
+                pipeline.update_pose_age(pose, received_us, now_us);
+                assert_eq!(pose.age_us, expected_age);
+                let encoded = openut_bridge::encode(&packet).unwrap();
+                let decoded = openut_bridge::decode(&encoded).unwrap();
+                assert_eq!(
+                    last_pose(std::slice::from_ref(&decoded)).age_us,
+                    expected_age
+                );
+                assert_eq!(decoded, packet);
+            }
+        }
+    }
+}
+
+#[test]
 fn synthetic_recording_replays_flagged_states_and_opt_in_velocity_through_bridge_encoding() {
     let header = Header {
         tool: "synthetic velocity replay".into(),

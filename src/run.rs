@@ -766,8 +766,7 @@ mod windows {
                         match &mut packet.payload {
                             Payload::DeviceList(devices) => progress.announce_devices(devices, log),
                             Payload::Pose(pose) => {
-                                let age = runtime_clock.mono_us().saturating_sub(at);
-                                pose.age_us = u32::try_from(age).unwrap_or(u32::MAX);
+                                pipeline.update_pose_age(pose, at, runtime_clock.mono_us());
                             }
                         }
                         if !interrupted() {
