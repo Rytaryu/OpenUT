@@ -1255,7 +1255,10 @@ fn dashboard_metrics_count_only_executed_texture_uploads_from_the_current_attemp
         requests.recv_timeout(TEST_TIMEOUT).unwrap(),
         &client.control,
     );
-    assert_eq!(initial.recv_timeout(TEST_TIMEOUT).unwrap(), Ok(None));
+    assert!(matches!(
+        initial.recv_timeout(TEST_TIMEOUT).unwrap(),
+        Ok(Some(CreatedOverlay::ImageUploaded { .. }))
+    ));
     assert_eq!(
         client.take_dashboard_upload_diagnostics(),
         DashboardUploadDiagnostics::default()
@@ -1269,7 +1272,10 @@ fn dashboard_metrics_count_only_executed_texture_uploads_from_the_current_attemp
         requests.recv_timeout(TEST_TIMEOUT).unwrap(),
         &client.control,
     );
-    assert_eq!(queued_old.recv_timeout(TEST_TIMEOUT).unwrap(), Ok(None));
+    assert!(matches!(
+        queued_old.recv_timeout(TEST_TIMEOUT).unwrap(),
+        Ok(Some(CreatedOverlay::ImageUploaded { .. }))
+    ));
 
     for command in [
         texture_upload(1),
@@ -1302,4 +1308,35 @@ fn dashboard_metrics_count_only_executed_texture_uploads_from_the_current_attemp
         client.take_dashboard_upload_diagnostics(),
         DashboardUploadDiagnostics::default()
     );
+}
+
+#[test]
+fn dashboard_reply_and_diagnostics_share_the_executed_backend_duration() {
+    let now = Instant::now();
+    let (client, outbox, requests) = detached_client();
+    let mut worker = Worker::new(
+        MockBackend {
+            dashboard_created: true,
+            ..Default::default()
+        },
+        now,
+        now,
+    );
+    poll(&mut worker, now, &client.control, &outbox);
+    client.set_calibration(true);
+    let response = client.overlay(texture_upload(1)).unwrap();
+    worker.overlay(
+        requests.recv_timeout(TEST_TIMEOUT).unwrap(),
+        &client.control,
+    );
+    let Ok(Some(CreatedOverlay::ImageUploaded { elapsed })) =
+        response.recv_timeout(TEST_TIMEOUT).unwrap()
+    else {
+        panic!("a successful dashboard reply includes its backend duration");
+    };
+    let report = client.take_dashboard_upload_diagnostics();
+    assert_eq!(report.uploads, 1);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.total_elapsed, elapsed);
+    assert_eq!(report.max_elapsed, elapsed);
 }

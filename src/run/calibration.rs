@@ -39,7 +39,7 @@ pub(super) struct CalibrationRuntime {
     board: Option<Dashboard>,
     connection_epoch: Option<u64>,
     sampling: Option<SamplingDiagnostics>,
-    upload_report_pending: bool,
+    pending_attempt: Option<crate::calib_flow::CalibrationAttempt>,
     #[cfg(feature = "unverified-commands")]
     setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
@@ -96,7 +96,7 @@ impl CalibrationRuntime {
             board,
             connection_epoch: None,
             sampling: None,
-            upload_report_pending: false,
+            pending_attempt: None,
             #[cfg(feature = "unverified-commands")]
             setup_invalidation: None,
             next_poll: Duration::ZERO,
@@ -141,7 +141,7 @@ impl CalibrationRuntime {
         if let Some(client) = &self.client {
             sync_sampling(client, &mut self.sampling, &mut self.flow, now);
         }
-        self.record_attempts(log);
+        self.record_attempts(log, true);
         self.flow = calibration_flow(config, None);
         self.last_notice = None;
         self.apply_to(pipeline);
@@ -212,11 +212,16 @@ impl CalibrationRuntime {
                 };
                 let action = self
                     .board
-                    .as_ref()
+                    .as_mut()
                     .and_then(|board| board.press(state, event));
                 match action {
                     Some(BoardAction::Start) => {
-                        if std::mem::take(&mut self.upload_report_pending) {
+                        if write_pending_attempt(
+                            self.pending_attempt.take(),
+                            self.board.as_mut(),
+                            self.attempts_path.as_deref(),
+                            log,
+                        ) {
                             write_upload_report(Some(client), log);
                         }
                         self.flow.start_at(now, unix_now_ms());
@@ -224,7 +229,12 @@ impl CalibrationRuntime {
                     Some(BoardAction::Cancel) => self.flow.cancel_at(now),
                     Some(BoardAction::RetrySave) => {
                         if self.flow.retry_save(now) {
-                            if std::mem::take(&mut self.upload_report_pending) {
+                            if write_pending_attempt(
+                                self.pending_attempt.take(),
+                                self.board.as_mut(),
+                                self.attempts_path.as_deref(),
+                                log,
+                            ) {
                                 write_upload_report(Some(client), log);
                             }
                             client.restart_dashboard_upload_diagnostics();
@@ -294,16 +304,7 @@ impl CalibrationRuntime {
                 }
             }
         }
-        self.record_attempts(log);
-        if self.upload_report_pending
-            && self
-                .board
-                .as_ref()
-                .is_none_or(|board| board.uploads_settled(self.flow.view()))
-        {
-            self.upload_report_pending = false;
-            write_upload_report(self.client.as_ref(), log);
-        }
+        self.record_attempts(log, false);
         let view = self.flow.view();
         let notice = if view.needs_recalibration {
             Some("SteamVR の空間が変わりました。キャリブレーションをやり直してください。")
@@ -347,36 +348,71 @@ impl CalibrationRuntime {
             sync_sampling(client, &mut self.sampling, &mut self.flow, now);
         }
         self.flow.shutdown_at(self.origin.elapsed());
-        self.record_attempts(log);
-        if std::mem::take(&mut self.upload_report_pending) {
+        self.record_attempts(log, true);
+    }
+
+    fn record_attempts(&mut self, log: &mut AppLog, force: bool) {
+        for attempt in self.flow.take_attempts() {
+            if self.pending_attempt.is_some() {
+                write_pending_attempt(
+                    self.pending_attempt.take(),
+                    self.board.as_mut(),
+                    self.attempts_path.as_deref(),
+                    log,
+                );
+                write_upload_report(self.client.as_ref(), log);
+            }
+            self.pending_attempt = Some(attempt);
+        }
+        if self.pending_attempt.is_some()
+            && (force
+                || self
+                    .board
+                    .as_ref()
+                    .is_none_or(|board| board.uploads_settled(self.flow.view())))
+        {
+            write_pending_attempt(
+                self.pending_attempt.take(),
+                self.board.as_mut(),
+                self.attempts_path.as_deref(),
+                log,
+            );
             write_upload_report(self.client.as_ref(), log);
         }
     }
+}
 
-    fn record_attempts(&mut self, log: &mut AppLog) {
-        for attempt in self.flow.take_attempts() {
-            self.upload_report_pending = true;
-            let mut report = Vec::new();
-            if calib_attempt_report::write_summary(&mut report, &attempt).is_ok() {
-                for line in String::from_utf8_lossy(&report).lines() {
-                    log.write(format_args!("{line}"));
-                }
-            }
-            match &self.attempts_path {
-                Some(path) => {
-                    if let Err(error) = calib_attempt::write(path, &attempt.trace) {
-                        log.write(format_args!(
-                            "キャリブレーションの試行を保存できません（{}）。",
-                            error.kind()
-                        ));
-                    }
-                }
-                None => log.write(format_args!(
-                    "キャリブレーションの試行の保存先が見つかりません。"
-                )),
-            }
+fn write_pending_attempt(
+    attempt: Option<crate::calib_flow::CalibrationAttempt>,
+    board: Option<&mut Dashboard>,
+    path: Option<&Path>,
+    log: &mut AppLog,
+) -> bool {
+    let dashboard = board.map(Dashboard::take_diagnostics);
+    let Some(mut attempt) = attempt else {
+        return false;
+    };
+    attempt.trace.dashboard = dashboard;
+    let mut report = Vec::new();
+    if calib_attempt_report::write_summary(&mut report, &attempt).is_ok() {
+        for line in String::from_utf8_lossy(&report).lines() {
+            log.write(format_args!("{line}"));
         }
     }
+    match path {
+        Some(path) => {
+            if let Err(error) = calib_attempt::write(path, &attempt.trace) {
+                log.write(format_args!(
+                    "キャリブレーションの試行を保存できません（{}）。",
+                    error.kind()
+                ));
+            }
+        }
+        None => log.write(format_args!(
+            "キャリブレーションの試行の保存先が見つかりません。"
+        )),
+    }
+    true
 }
 
 fn write_upload_report(client: Option<&Client>, log: &mut AppLog) {

@@ -683,6 +683,16 @@ fn standing_pose_in_raw_space(raw_to_standing: [[f32; 4]; 3]) -> Option<Pose> {
 }
 
 fn mouse_event(handle: u64, event: &vr::VREvent_t) -> SteamVrEvent {
+    if event.eventType == vr::EVREventType_VREvent_FocusLeave {
+        // Focus events do not carry the mouse union payload.
+        return SteamVrEvent::Mouse(MouseEvent {
+            handle,
+            kind: MouseEventKind::Leave,
+            x: 0.0,
+            y: 0.0,
+            button: 0,
+        });
+    }
     let kind = match event.eventType as vr::EVREventType {
         vr::EVREventType_VREvent_MouseMove => MouseEventKind::Move,
         vr::EVREventType_VREvent_MouseButtonDown => MouseEventKind::ButtonDown,
@@ -706,6 +716,24 @@ fn mouse_event(handle: u64, event: &vr::VREvent_t) -> SteamVrEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_dashboard_focus_clears_hover_without_reading_a_mouse_payload() {
+        let event = vr::VREvent_t {
+            eventType: vr::EVREventType_VREvent_FocusLeave,
+            ..Default::default()
+        };
+        assert_eq!(
+            mouse_event(41, &event),
+            SteamVrEvent::Mouse(MouseEvent {
+                handle: 41,
+                kind: MouseEventKind::Leave,
+                x: 0.0,
+                y: 0.0,
+                button: 0,
+            })
+        );
+    }
 
     #[test]
     fn standing_origin_is_expressed_in_raw_coordinates() {

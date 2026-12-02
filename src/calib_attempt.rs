@@ -22,6 +22,18 @@ const VERSION: u32 = 3;
 const RETAINED_ATTEMPTS: usize = 20;
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 
+/// Aggregate measurements only; stored alongside an attempt without device identities.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DashboardDiagnostics {
+    pub draws: u64,
+    pub uploads: u64,
+    pub upload_median_ms: f64,
+    pub upload_max_ms: f64,
+    pub draw_median_ms: f64,
+    pub draw_max_ms: f64,
+    pub lowered: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttemptTrace {
     pub started_at_unix_ms: u64,
@@ -32,6 +44,7 @@ pub struct AttemptTrace {
     pub end: AttemptEnd,
     pub diagnostics: Option<AttemptDiagnostics>,
     pub steamvr: Option<PoseDiagnostics>,
+    pub dashboard: Option<DashboardDiagnostics>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -531,6 +544,8 @@ struct SavedTrace<C, E> {
     diagnostics: Option<TraceDiagnostics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     steamvr: Option<PoseDiagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dashboard: Option<DashboardDiagnostics>,
 }
 
 impl<C, E> SavedTrace<C, E>
@@ -551,6 +566,7 @@ where
             end: self.end.into(),
             diagnostics: self.diagnostics.map(|value| value.0),
             steamvr: self.steamvr,
+            dashboard: self.dashboard,
         }
     }
 }
@@ -672,7 +688,7 @@ pub fn read(path: &Path) -> io::Result<AttemptTrace> {
         version: u32,
     }
     let Header { version } = serde_json::from_slice(&bytes).map_err(invalid_read)?;
-    match version {
+    let trace = match version {
         VERSION => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(&bytes)
             .map(|trace| trace.into_trace(false))
             .map_err(invalid_read),
@@ -683,7 +699,15 @@ pub fn read(path: &Path) -> io::Result<AttemptTrace> {
             .map(|trace| trace.into_trace(true))
             .map_err(invalid_read),
         _ => Err(io::ErrorKind::InvalidData.into()),
+    }?;
+    if trace
+        .dashboard
+        .as_ref()
+        .is_some_and(|stats| !dashboard_values_are_valid(stats))
+    {
+        return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(trace)
 }
 
 /// Commits a complete trace to its own file and keeps the 20 newest attempts.
@@ -700,6 +724,7 @@ pub fn write(directory: &Path, trace: &AttemptTrace) -> io::Result<()> {
         end: trace.end,
         diagnostics: trace.diagnostics.clone().map(TraceDiagnostics),
         steamvr: trace.steamvr.clone(),
+        dashboard: trace.dashboard.clone(),
     };
     let mut bytes = serde_json::to_vec(&saved).map_err(invalid_write)?;
     bytes.push(b'\n');
@@ -771,9 +796,24 @@ fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
             [x, y, z, w, qx, qy, qz].into_iter().all(f64::is_finite)
         })
         && trace
+            .dashboard
+            .as_ref()
+            .is_none_or(dashboard_values_are_valid)
+        && trace
             .diagnostics
             .as_ref()
             .is_none_or(diagnostics_values_are_finite)
+}
+
+fn dashboard_values_are_valid(diagnostics: &DashboardDiagnostics) -> bool {
+    [
+        diagnostics.upload_median_ms,
+        diagnostics.upload_max_ms,
+        diagnostics.draw_median_ms,
+        diagnostics.draw_max_ms,
+    ]
+    .into_iter()
+    .all(|value| value.is_finite() && value >= 0.0)
 }
 
 fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
