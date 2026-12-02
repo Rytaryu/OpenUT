@@ -150,14 +150,24 @@ fn totals_and_long_losses_include_adjacent_nontracking_states_and_the_recording_
         [
             pose(1_000, 1, 2),
             pose(2_000, 2, 3),
+            pose(3_000, 3, 3),
+            pose(4_000, 4, 3),
             pose(5_000, 3, 4),
+            pose(6_000, 6, 4),
             pose(7_000, 4, 2),
+            pose(8_000, 8, 2),
+            pose(9_000, 9, 2),
+            pose(10_000, 10, 2),
             pose(11_000, 5, 3),
+            pose(12_000, 12, 3),
+            pose(13_000, 13, 3),
+            pose(14_000, 14, 3),
+            pose(15_000, 15, 3),
             tick(16_000),
         ],
     );
     let report = summary(&path, &[]);
-    assert!(report.contains("追跡の状態（姿勢）: 2 (追跡中) 2 件、3 (喪失、向きだけ有効) 2 件、4 (直前に喪失、位置は停止) 1 件"));
+    assert!(report.contains("追跡の状態（姿勢）: 2 (追跡中) 5 件、3 (喪失、向きだけ有効) 8 件、4 (直前に喪失、位置は停止) 2 件"));
     assert!(report.contains("状態の合計時間（姿勢）: 2 (追跡中) 5.000 秒、3 (喪失、向きだけ有効) 8.000 秒、4 (直前に喪失、位置は停止) 2.000 秒"));
     assert!(report.contains("状態の切り替わり（姿勢）: 4 回"));
     let losses: Vec<_> = report
@@ -165,13 +175,13 @@ fn totals_and_long_losses_include_adjacent_nontracking_states_and_the_recording_
         .filter(|line| line.contains("追跡なし（姿勢、5 秒以上）:"))
         .collect();
     assert_eq!(losses.len(), 2);
-    for (line, start, end) in [
-        (losses[0], "2.000 秒", "7.000 秒"),
-        (losses[1], "11.000 秒", "16.000 秒"),
+    for (line, start, end, reason) in [
+        (losses[0], "2.000 秒", "7.000 秒", "追跡中に戻った"),
+        (losses[1], "11.000 秒", "16.000 秒", "記録の終わり"),
     ] {
         assert!(line.contains(start));
         assert!(line.contains(end));
-        assert!(line.ends_with("（5.000 秒）"));
+        assert!(line.ends_with(&format!("（5.000 秒、{reason}）")));
     }
 }
 
