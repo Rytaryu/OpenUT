@@ -332,8 +332,8 @@ fn solve(
         if elapsed <= Duration::from_secs(1) {
             assert_eq!(progress, 0, "the lift should not count");
         }
-        if let Some(CalibrationPair { hand, .. }) = pair {
-            assert_eq!(hand, Some(ControllerHand::Left));
+        if let Some(CalibrationPair { controller, .. }) = pair {
+            assert_eq!(controller, CONTROLLER);
         }
         previous_progress = progress;
         previous_counted = counted_ms;
@@ -501,7 +501,8 @@ fn save_failure_preserves_the_previous_bridge_transform_until_retry_succeeds() {
     );
 
     let retry_at = SOLVE_AT + Duration::from_secs(1);
-    let retry = solve(&mut flow, &mut runtime_pipeline, rig, retry_at);
+    assert!(flow.retry_save(retry_at));
+    let retry = candidate;
     save_calibration(&mut flow, &path, &retry);
     assert_ne!(std::fs::read(&path).unwrap(), old_bytes);
     apply_calibration(&mut runtime_pipeline, &flow);
@@ -779,7 +780,7 @@ fn a_better_pair_waits_before_switching_and_must_rebuild_its_coverage() {
             };
             assert!(progress >= previous.0 && counted_ms >= previous.1);
             if let Some(pair) = pair {
-                assert_eq!(pair.hand, Some(ControllerHand::Right));
+                assert_eq!(pair.controller, CONTROLLER);
                 if pair.tracker == TRACKER + 1 {
                     assert!(selected_initial_pair);
                     assert!((30..99).contains(&previous.0));
@@ -1011,4 +1012,101 @@ fn a_known_axis_group_resolves_flat_motion_and_a_pivot_fixes_the_scale() {
             );
         }
     }
+}
+
+#[test]
+fn chosen_controller_uses_steamvr_slot_even_for_duplicate_or_unknown_roles() {
+    use openut::calib_flow::devices::{CalibrationDevices, ControllerDevice, TrackerDevice};
+    let rig = Rig::new(AxisMap::IDENTITY);
+    for winning in [3, 5, 9] {
+        let mut flow =
+            CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+        flow.set_fingerprint(Some(fingerprint(1)));
+        assert!(flow.start(START));
+        let mut solved = false;
+        for frame in 0..=600 {
+            let elapsed = frame_time(frame);
+            let at = START + elapsed;
+            let raw = FigureEight::default().raw_pose(rig, elapsed.as_secs_f64());
+            flow.add_tracker(1, TimedSample { at, pose: raw });
+            for controller in [3, 5, 9] {
+                let matching = rig.controller_pose(raw, Vec3::ZERO);
+                let pose = if controller == winning {
+                    matching
+                } else {
+                    Pose {
+                        position: Vec3::ZERO,
+                        rotation: Quat::IDENTITY,
+                    }
+                };
+                flow.add_controller_with_hand(
+                    controller,
+                    TimedSample { at, pose },
+                    (controller != 9).then_some(ControllerHand::Left),
+                );
+            }
+            let devices = CalibrationDevices::build(
+                &[3, 5, 9].map(|device| ControllerDevice {
+                    device,
+                    hand: (device != 9).then_some(ControllerHand::Left),
+                    connected: true,
+                    valid: true,
+                    tracking_result: 200,
+                    moving: device == winning,
+                }),
+                &[TrackerDevice {
+                    device: 1,
+                    name_number: 1,
+                    last_pose_at: at,
+                    tracking_state: 2,
+                    moving: true,
+                }],
+                at,
+            );
+            flow.set_devices(devices);
+            if flow.tick(at, TIMESTAMP).is_some() {
+                let view = flow.view();
+                assert_eq!(
+                    view.pair,
+                    Some(CalibrationPair {
+                        tracker: 1,
+                        controller: winning
+                    })
+                );
+                assert_eq!(view.devices.controllers[0].id, Some(3));
+                assert_eq!(view.devices.controllers[1].id, None);
+                assert_eq!(view.devices.trackers[0].unwrap().id, Some(1));
+                assert_eq!(
+                    view.devices
+                        .controllers
+                        .iter()
+                        .any(|card| card.id == Some(winning)),
+                    winning == 3
+                );
+                solved = true;
+                break;
+            }
+        }
+        assert!(solved, "the matching controller {winning} fits");
+    }
+}
+
+#[test]
+fn replay_preserves_shutdown_during_an_unwritten_save_and_external_retry_count() {
+    use openut::calib_attempt::AttemptEnd;
+    let mut flow = CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+    let mut runtime_pipeline = pipeline(AxisMap::IDENTITY);
+    solve(
+        &mut flow,
+        &mut runtime_pipeline,
+        Rig::new(AxisMap::IDENTITY),
+        START,
+    );
+    flow.shutdown_at(Duration::from_secs(30));
+    let mut trace = flow.take_attempts().pop().unwrap().trace;
+    assert_eq!(trace.end, AttemptEnd::Cancelled);
+    trace.diagnostics.as_mut().unwrap().save_retries = 4;
+    let replayed = openut::calib_flow::replay_attempt(&trace, trace.config.clone()).unwrap();
+    assert_eq!(replayed.trace.end, AttemptEnd::Cancelled);
+    assert_eq!(replayed.trace.diagnostics.unwrap().save_retries, 4);
 }

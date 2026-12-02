@@ -3,10 +3,11 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 
 use fontdue::Font;
 
-use crate::calib_flow::{CalibrationStatus, CalibrationView};
+use crate::calib_flow::{CalibrationFailure, CalibrationStatus, CalibrationView};
 
 use super::client::{
     Client, ClientState, CreatedOverlay, MouseEvent, MouseEventKind, OverlayCommand,
@@ -26,6 +27,7 @@ const LEFT_BUTTON: u32 = 1;
 pub enum BoardAction {
     Start,
     Cancel,
+    RetrySave,
 }
 
 impl BoardAction {
@@ -33,6 +35,7 @@ impl BoardAction {
         match view.status {
             CalibrationStatus::Collecting { .. } => Some(Self::Cancel),
             CalibrationStatus::Saving => None,
+            CalibrationStatus::Failed(CalibrationFailure::SaveFailed) => Some(Self::RetrySave),
             _ => Some(Self::Start),
         }
     }
@@ -92,6 +95,11 @@ impl Dashboard {
         self.overlay.press(state, event)
     }
 
+    /// Reports only the first successful Saving image reply in each save phase.
+    pub fn take_saving_shown(&mut self, at: Duration) -> Option<Duration> {
+        self.overlay.take_saving_shown(at)
+    }
+
     /// A terminal image has been acknowledged, or the overlay cannot display it.
     #[cfg(windows)]
     pub(crate) fn uploads_settled(&self, view: CalibrationView) -> bool {
@@ -119,6 +127,9 @@ struct BoardOverlay {
     stage: Stage,
     pending: Option<Receiver<OverlayResult>>,
     shown: Option<CalibrationView>,
+    saving_phase: bool,
+    saving_acknowledged: bool,
+    saving_reply: bool,
     observed: Option<CalibrationView>,
     required: VecDeque<CalibrationView>,
 }
@@ -156,6 +167,10 @@ enum Stage {
 }
 
 impl BoardOverlay {
+    fn take_saving_shown(&mut self, at: Duration) -> Option<Duration> {
+        std::mem::take(&mut self.saving_reply).then_some(at)
+    }
+
     fn remember_required(&mut self, view: CalibrationView) {
         let new_attempt = matches!(view.status, CalibrationStatus::Collecting { .. })
             && self.observed.is_some_and(|previous| {
@@ -213,6 +228,12 @@ impl BoardOverlay {
         let Some(epoch) = epoch else {
             return Ok(());
         };
+        let saving = matches!(view.status, CalibrationStatus::Saving);
+        if saving && !self.saving_phase {
+            self.saving_acknowledged = false;
+            self.saving_reply = false;
+        }
+        self.saving_phase = saving;
         self.remember_required(view);
         if let Some(reply) = self.pending.as_ref() {
             let result = match reply.try_recv() {
@@ -293,6 +314,10 @@ impl BoardOverlay {
             Stage::Thumbnail => Stage::Ready,
             Stage::Paint(view) => {
                 self.shown = Some(view);
+                if matches!(view.status, CalibrationStatus::Saving) && !self.saving_acknowledged {
+                    self.saving_acknowledged = true;
+                    self.saving_reply = true;
+                }
                 if self
                     .required
                     .front()

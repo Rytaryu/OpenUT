@@ -59,6 +59,9 @@ pub(super) fn same_content(left: CalibrationView, right: CalibrationView) -> boo
         && progress_text_values(left) == progress_text_values(right)
         && show_recalibration_notice(left) == show_recalibration_notice(right)
         && BoardAction::for_view(left) == BoardAction::for_view(right)
+        && left.devices == right.devices
+        && left.pair == right.pair
+        && left.start == right.start
 }
 
 fn progress_text_values(view: CalibrationView) -> Option<(u8, Option<u64>)> {
@@ -124,6 +127,7 @@ pub(super) fn board(font: &Font, view: CalibrationView) -> Vec<u8> {
     let (label, fill, text) = match action {
         BoardAction::Start => ("始める", HIGHLIGHT, INK),
         BoardAction::Cancel => ("やめる", PANEL, TEXT),
+        BoardAction::RetrySave => ("もう一度保存する", HIGHLIGHT, INK),
     };
     canvas.fill(BUTTON, fill);
     canvas.text(
@@ -178,9 +182,9 @@ pub(super) fn status_text(view: CalibrationView) -> (&'static str, &'static str)
         CalibrationStatus::Failed(CalibrationFailure::SaveFailed) => (
             "結果を保存できませんでした",
             if view.has_calibration {
-                "前のキャリブレーションを使っています。OpenUTを起動し直してください"
+                "前の結果を使っています。空き容量を確かめて、もう一度保存してください"
             } else {
-                "OpenUTを起動し直してください"
+                "空き容量を確かめて、もう一度保存してください"
             },
         ),
         CalibrationStatus::Failed(reason) => {

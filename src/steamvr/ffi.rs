@@ -213,6 +213,15 @@ impl Session {
         for &handle in self.dashboards.keys() {
             // SAFETY: This dashboard belongs to this live session, and event is writable.
             if unsafe { poll(handle, &mut event, EVENT_BYTES) } {
+                match event.eventType as vr::EVREventType {
+                    vr::EVREventType_VREvent_OverlayShown => {
+                        return Some(SteamVrEvent::CalibrationVisibility(true));
+                    }
+                    vr::EVREventType_VREvent_OverlayHidden => {
+                        return Some(SteamVrEvent::CalibrationVisibility(false));
+                    }
+                    _ => {}
+                }
                 return Some(mouse_event(handle, &event));
             }
         }
@@ -230,12 +239,12 @@ impl Session {
     }
 
     fn dashboard_visible(&self) -> bool {
-        let Some(is_active) = self.overlay().IsActiveDashboardOverlay else {
+        let Some(is_visible) = self.overlay().IsOverlayVisible else {
             return false;
         };
         self.dashboards.keys().copied().any(|handle| {
             // SAFETY: Each dashboard handle belongs to this live session.
-            unsafe { is_active(handle) }
+            unsafe { is_visible(handle) }
         })
     }
 

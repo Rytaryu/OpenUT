@@ -316,15 +316,15 @@ fn dashboard_motion_and_attempt_delivery_are_independent() {
     assert_eq!(batch.controllers.len(), 1);
     assert!(batch.controllers[0].moving);
 
-    // Hiding the dashboard stops reads even during a trial and resets motion.
+    // Hiding resets visual motion, while collection keeps reading the trial.
     worker.backend.dashboard_hidden = true;
     let hidden = EVENT_INTERVAL + SAMPLE_INTERVAL * 6;
     poll(&mut worker, hidden);
-    assert_eq!(worker.backend.pose_reads, 6);
+    assert_eq!(worker.backend.pose_reads, 7);
     assert!(!moving(hidden));
-    assert!(client.samples.try_recv().is_err());
+    assert_eq!(client.samples().next().unwrap().controllers.len(), 1);
     let diagnostics = client.end_calibration();
-    assert_eq!(diagnostics.invalid_tracking[&TRACKING_RUNNING_OK], 1);
+    assert_eq!(diagnostics.invalid_tracking[&TRACKING_RUNNING_OK], 2);
 
     // Showing it after the trial builds fresh motion history without delivery.
     worker.backend.dashboard_hidden = false;
@@ -334,14 +334,14 @@ fn dashboard_motion_and_attempt_delivery_are_independent() {
     for tick in 1..=4 {
         poll(&mut worker, after_trial + SAMPLE_INTERVAL * tick);
     }
-    assert_eq!(worker.backend.pose_reads, 11);
+    assert_eq!(worker.backend.pose_reads, 12);
     assert!(moving(after_trial + SAMPLE_INTERVAL * 4));
     assert!(client.samples.try_recv().is_err());
     assert_eq!(client.end_calibration(), PoseDiagnostics::default());
 }
 
 #[test]
-fn hidden_dashboard_does_not_poll_poses_and_visible_samples_include_controller_hands() {
+fn active_collection_reads_hidden_poses_and_visible_samples_include_controller_hands() {
     let origin = Instant::now();
     let control = Control::default();
     let (outbox, _events, samples) = outbox(EVENT_CAPACITY);
@@ -378,12 +378,12 @@ fn hidden_dashboard_does_not_poll_poses_and_visible_samples_include_controller_h
     let mut worker = Worker::new(backend, origin, origin);
     control.set_calibration(true);
     poll(&mut worker, origin, &control, &outbox);
-    assert_eq!(worker.backend.pose_reads, 0);
-    assert!(samples.try_recv().is_err());
+    assert_eq!(worker.backend.pose_reads, 1);
+    assert_eq!(samples.try_recv().unwrap().batch.controllers.len(), 3);
 
     worker.backend.dashboard_hidden = false;
     poll(&mut worker, origin + SAMPLE_INTERVAL, &control, &outbox);
-    assert_eq!(worker.backend.pose_reads, 1);
+    assert_eq!(worker.backend.pose_reads, 2);
     let hands: Vec<_> = samples
         .try_recv()
         .unwrap()
@@ -415,8 +415,8 @@ fn hidden_dashboard_does_not_poll_poses_and_visible_samples_include_controller_h
 
     worker.backend.dashboard_hidden = true;
     poll(&mut worker, origin + SAMPLE_INTERVAL * 6, &control, &outbox);
-    assert_eq!(worker.backend.pose_reads, 5);
-    assert!(samples.try_recv().is_err());
+    assert_eq!(worker.backend.pose_reads, 7);
+    assert!(samples.try_recv().is_ok());
 }
 
 fn moving_sample(ms: u64, x: f64, degrees_per_second: f64) -> TimedSample {
@@ -596,6 +596,13 @@ fn retries_missing_fingerprint_without_repeated_notifications() {
     poll(&mut worker, now, &control, &outbox);
     assert_eq!(events.try_recv(), Ok(ClientEvent::Connected));
     assert_eq!(events.try_recv(), Ok(ClientEvent::Fingerprint(None)));
+    assert_eq!(
+        events.try_recv(),
+        Ok(ClientEvent::CalibrationVisibility {
+            visible: true,
+            connection_epoch: 1
+        })
+    );
 
     poll(&mut worker, now + EVENT_INTERVAL, &control, &outbox);
     assert!(events.try_recv().is_err());
@@ -1063,6 +1070,13 @@ fn dashboard_and_notice_commands_share_one_connected_worker() {
     );
     assert_eq!(
         client.events.recv_timeout(TEST_TIMEOUT),
+        Ok(ClientEvent::CalibrationVisibility {
+            visible: true,
+            connection_epoch: epoch
+        })
+    );
+    assert_eq!(
+        client.events.recv_timeout(TEST_TIMEOUT),
         Ok(ClientEvent::OverlayImageFailed {
             handle: 3,
             connection_epoch: epoch,
@@ -1070,6 +1084,122 @@ fn dashboard_and_notice_commands_share_one_connected_worker() {
     );
     client.shutdown();
     assert!(!client.state().connected);
+}
+
+#[test]
+fn controller_card_snapshots_include_invalid_and_disconnected_slots_without_a_trial() {
+    let origin = Instant::now();
+    let (client, outbox, _requests) = detached_client();
+    let first = controller_at_x(0.0);
+    let second = TrackedPose {
+        device: first.device + 1,
+        connected: false,
+        ..first
+    };
+    let third = TrackedPose {
+        device: first.device + 2,
+        valid: false,
+        tracking_result: 201,
+        ..first
+    };
+    let mut worker = Worker::new(
+        MockBackend {
+            poses: vec![first, second, third],
+            controller_hands: BTreeMap::from([
+                (first.device, ControllerHand::Left),
+                (second.device, ControllerHand::Right),
+            ]),
+            ..Default::default()
+        },
+        origin,
+        origin,
+    );
+    poll(&mut worker, origin, &client.control, &outbox);
+    let devices = client.controller_devices(Duration::ZERO);
+    assert_eq!(devices.len(), 3);
+    assert_eq!(
+        (
+            devices[0].device,
+            devices[0].hand,
+            devices[0].connected,
+            devices[0].valid
+        ),
+        (first.device, Some(ControllerHand::Left), true, true)
+    );
+    assert_eq!(
+        (devices[1].hand, devices[1].connected),
+        (Some(ControllerHand::Right), false)
+    );
+    assert_eq!(
+        (
+            devices[2].hand,
+            devices[2].valid,
+            devices[2].tracking_result
+        ),
+        (None, false, 201)
+    );
+    assert!(
+        client.samples.try_recv().is_err(),
+        "card snapshots do not start a trial"
+    );
+    worker.disconnect(&client.control);
+    assert!(client.controller_devices(Duration::ZERO).is_empty());
+}
+
+#[test]
+fn overlay_visibility_events_update_retained_state_even_when_the_event_queue_is_full() {
+    let origin = Instant::now();
+    let (client, outbox, _requests) = detached_client_with_capacity(1);
+    let mut worker = Worker::new(
+        MockBackend {
+            dashboard_hidden: true,
+            ..Default::default()
+        },
+        origin,
+        origin,
+    );
+    poll(&mut worker, origin, &client.control, &outbox);
+    assert!(!client.calibration_visible());
+    worker.backend.dashboard_hidden = false;
+    worker
+        .backend
+        .pending
+        .push_back(SteamVrEvent::CalibrationVisibility(true));
+    poll(
+        &mut worker,
+        origin + EVENT_INTERVAL,
+        &client.control,
+        &outbox,
+    );
+    assert!(
+        client.calibration_visible(),
+        "full notification queue cannot lose visibility"
+    );
+    assert_eq!(client.events.try_recv(), Ok(ClientEvent::Connected));
+    assert!(client.events.try_recv().is_err());
+    worker.backend.dashboard_hidden = true;
+    worker
+        .backend
+        .pending
+        .push_back(SteamVrEvent::CalibrationVisibility(false));
+    poll(
+        &mut worker,
+        origin + EVENT_INTERVAL * 2,
+        &client.control,
+        &outbox,
+    );
+    assert!(!client.calibration_visible());
+    assert_eq!(
+        client.events.try_recv(),
+        Ok(ClientEvent::CalibrationVisibility {
+            visible: false,
+            connection_epoch: 1
+        })
+    );
+    assert_eq!(
+        worker.backend.pose_reads, 1,
+        "hidden idle state does not read poses"
+    );
 }
 
 fn texture_upload(handle: u64) -> OverlayCommand {
@@ -1084,7 +1214,7 @@ fn texture_upload(handle: u64) -> OverlayCommand {
 #[test]
 fn dashboard_upload_durations_include_failures_and_reset_after_a_report() {
     let mut uploads = DashboardUploads::default();
-    uploads.start(1);
+    uploads.start();
     uploads.record(1, Duration::from_micros(100), false);
     uploads.record(1, Duration::from_micros(300), true);
     uploads.record(99, Duration::from_secs(10), false);
@@ -1098,7 +1228,7 @@ fn dashboard_upload_durations_include_failures_and_reset_after_a_report() {
     // A late backend completion belongs to the closed report, not the next one.
     uploads.record(1, Duration::from_millis(2), false);
     assert_eq!(uploads.take(), DashboardUploadDiagnostics::default());
-    uploads.start(2);
+    uploads.start();
     uploads.record(1, Duration::from_millis(2), false);
     uploads.record(2, Duration::from_micros(50), false);
     assert_eq!(uploads.take().uploads, 1);

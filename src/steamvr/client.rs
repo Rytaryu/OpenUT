@@ -16,6 +16,7 @@ use openut_space::{Pose, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::calib_flow::ControllerHand;
+use crate::calib_flow::devices::ControllerDevice;
 
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
 const EVENT_INTERVAL: Duration = Duration::from_millis(500);
@@ -24,6 +25,7 @@ const EVENT_CAPACITY: usize = 64;
 const SAMPLE_CAPACITY: usize = 64;
 const OVERLAY_CAPACITY: usize = 16;
 const REJECTED_CONTROLLER_CAPACITY: usize = 32;
+const CONTROLLER_CAPACITY: usize = 64;
 const MOTION_SPEED_WINDOW: Duration = Duration::from_millis(100);
 const MOTION_MAX_SAMPLE_GAP: Duration = Duration::from_millis(50);
 const MOTION_STOP_DELAY: Duration = Duration::from_millis(300);
@@ -154,6 +156,7 @@ pub enum SteamVrEvent {
     SpaceChanged,
     Mouse(MouseEvent),
     OverlayImageFailed { handle: u64 },
+    CalibrationVisibility(bool),
     Other,
 }
 
@@ -263,12 +266,14 @@ impl DashboardUploadDiagnostics {
 #[derive(Default)]
 struct DashboardUploads {
     trial: Option<u64>,
+    generation: u64,
     diagnostics: DashboardUploadDiagnostics,
 }
 
 impl DashboardUploads {
-    fn start(&mut self, trial: u64) {
-        self.trial = Some(trial);
+    fn start(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.trial = Some(self.generation);
         self.diagnostics = DashboardUploadDiagnostics::default();
     }
 
@@ -292,6 +297,10 @@ pub enum ClientEvent {
     ConnectionFailed(String),
     /// Read after connecting, when first available, or after a space-change event.
     Fingerprint(Option<SpaceFingerprint>),
+    CalibrationVisibility {
+        visible: bool,
+        connection_epoch: u64,
+    },
     Mouse(MouseEvent),
     OverlayImageFailed {
         handle: u64,
@@ -517,6 +526,7 @@ struct Control {
     calibration: Mutex<Calibration>,
     motion: Mutex<CalibrationMotion>,
     state: Mutex<ClientState>,
+    controller_devices: Mutex<Vec<ControllerDevice>>,
     dashboard_uploads: Mutex<DashboardUploads>,
 }
 
@@ -534,7 +544,7 @@ impl Control {
             self.dashboard_uploads
                 .lock()
                 .expect("SteamVR dashboard upload lock")
-                .start(calibration.trial);
+                .start();
         }
         calibration.enabled = enabled;
     }
@@ -747,9 +757,34 @@ impl Client {
             .take()
     }
 
+    /// A save-only retry has a fresh report without enabling pose collection.
+    #[cfg(windows)]
+    pub(crate) fn restart_dashboard_upload_diagnostics(&self) {
+        self.control
+            .dashboard_uploads
+            .lock()
+            .expect("SteamVR dashboard upload lock")
+            .start();
+    }
+
     /// Most recently observed visibility of the OpenUT dashboard.
     pub fn calibration_visible(&self) -> bool {
         self.control.calibration_visible()
+    }
+
+    /// Latest slot flags, including disconnected and temporarily invalid controllers.
+    pub fn controller_devices(&self, now: Duration) -> Vec<ControllerDevice> {
+        self.control
+            .controller_devices
+            .lock()
+            .expect("SteamVR controller device lock")
+            .iter()
+            .copied()
+            .map(|mut controller| {
+                controller.moving = self.control.controller_moving(controller.device, now);
+                controller
+            })
+            .collect()
     }
 
     /// Whether a controller has recent motion while the dashboard is visible.
@@ -917,6 +952,10 @@ impl<B: Backend> Worker<B> {
                             connection_epoch,
                         });
                     }
+                    Some(SteamVrEvent::CalibrationVisibility(is_visible)) => {
+                        Self::publish_calibration_visibility(is_visible, control, outbox);
+                        visible = Some(is_visible);
+                    }
                     Some(SteamVrEvent::Other) => {}
                 }
             }
@@ -928,7 +967,9 @@ impl<B: Backend> Worker<B> {
             {
                 Self::publish_fingerprint(Some(fingerprint), control, outbox);
             }
-            visible = Some(self.update_calibration_visibility(control));
+            if visible.is_none() {
+                visible = Some(self.update_calibration_visibility(control, outbox));
+            }
         }
         let now = clock();
         let trial = control.calibration_trial();
@@ -941,10 +982,11 @@ impl<B: Backend> Worker<B> {
             .is_none_or(|deadline| now >= deadline)
             && !control.stopping.load(Ordering::Acquire)
         {
-            let visible = visible.unwrap_or_else(|| self.update_calibration_visibility(control));
+            let visible =
+                visible.unwrap_or_else(|| self.update_calibration_visibility(control, outbox));
             self.next_sample =
                 (visible || trial.is_some()).then_some((trial, now + SAMPLE_INTERVAL));
-            if !visible {
+            if !visible && trial.is_none() {
                 return;
             }
             let poses = self.backend.raw_poses();
@@ -954,6 +996,23 @@ impl<B: Backend> Worker<B> {
                 .lock()
                 .expect("SteamVR calibration motion lock")
                 .observe_controllers(&poses, at);
+            let controllers = poses
+                .iter()
+                .filter(|input| input.class == Some(TrackedDeviceClass::Controller))
+                .take(CONTROLLER_CAPACITY)
+                .map(|input| ControllerDevice {
+                    device: input.device,
+                    hand: self.backend.controller_hand(input.device),
+                    connected: input.connected,
+                    valid: input.valid,
+                    tracking_result: input.tracking_result,
+                    moving: false,
+                })
+                .collect();
+            *control
+                .controller_devices
+                .lock()
+                .expect("SteamVR controller device lock") = controllers;
             let Some(trial) = trial else {
                 return;
             };
@@ -1006,10 +1065,21 @@ impl<B: Backend> Worker<B> {
             .and_then(|(scheduled_trial, deadline)| (scheduled_trial == trial).then_some(deadline))
     }
 
-    fn update_calibration_visibility(&mut self, control: &Control) -> bool {
+    fn update_calibration_visibility(&mut self, control: &Control, outbox: &Outbox) -> bool {
         let visible = self.backend.calibration_visible();
-        control.set_calibration_visible(visible);
+        Self::publish_calibration_visibility(visible, control, outbox);
         visible
+    }
+
+    fn publish_calibration_visibility(visible: bool, control: &Control, outbox: &Outbox) {
+        let changed = control.calibration_visible() != visible;
+        control.set_calibration_visible(visible);
+        if changed {
+            let _ = outbox.events.try_send(ClientEvent::CalibrationVisibility {
+                visible,
+                connection_epoch: control.state().connection_epoch,
+            });
+        }
     }
 
     fn wait(&self, now: Instant, trial: Option<u64>) -> Duration {
@@ -1067,6 +1137,11 @@ impl<B: Backend> Worker<B> {
         if std::mem::take(&mut self.connected) {
             self.next_sample = None;
             control.set_calibration_visible(false);
+            control
+                .controller_devices
+                .lock()
+                .expect("SteamVR controller device lock")
+                .clear();
             {
                 let mut state = control.state.lock().expect("SteamVR state lock");
                 state.connected = false;

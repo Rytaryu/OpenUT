@@ -22,6 +22,18 @@ fn view(status: CalibrationStatus) -> CalibrationView {
         status,
         has_calibration: false,
         needs_recalibration: false,
+        devices: crate::calib_flow::devices::CalibrationDevices::default(),
+        start: matches!(
+            status,
+            CalibrationStatus::Needed
+                | CalibrationStatus::NeedsRecalibration
+                | CalibrationStatus::Failed(_)
+        )
+        .then_some(crate::calib_flow::CalibrationStart::LaserOnly),
+        pair: match status {
+            CalibrationStatus::Collecting { pair, .. } => pair,
+            _ => None,
+        },
     }
 }
 
@@ -190,6 +202,60 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
     vr.tick(&mut board, state, saving).unwrap();
     assert_eq!(board.press(state, mouse()), None);
     assert_eq!(vr.attempts.len(), 7);
+}
+
+#[test]
+fn a_device_card_change_invalidates_the_provisional_dashboard_view() {
+    let mut board = BoardOverlay::default();
+    let mut vr = MockOverlay::default();
+    let state = connected(1);
+    let mut current = view(CalibrationStatus::Needed);
+    vr.show(&mut board, state, current);
+    let previous = current;
+    current.devices.controllers[0].id = Some(3);
+    current.devices.controllers[0].state =
+        crate::calib_flow::devices::CalibrationDeviceState::Waiting;
+    assert_ne!(previous, current);
+    assert!(!pixels::same_content(previous, current));
+    let count = vr.attempts.len();
+    vr.tick(&mut board, state, current).unwrap();
+    assert_eq!(vr.attempts.len(), count + 1);
+    assert!(matches!(board.stage, Stage::Paint(painted) if painted.devices == current.devices));
+}
+
+#[test]
+fn saving_visibility_uses_only_its_first_successful_image_reply() {
+    let mut board = BoardOverlay::default();
+    let mut vr = MockOverlay::default();
+    let state = connected(1);
+    vr.show(&mut board, state, view(CalibrationStatus::Needed));
+    assert_eq!(board.take_saving_shown(Duration::ZERO), None);
+    let collecting = collecting_view(99, 0, None);
+    vr.tick(&mut board, state, collecting).unwrap();
+    vr.respond(Ok(None));
+    vr.tick(&mut board, state, collecting).unwrap();
+    assert_eq!(board.take_saving_shown(Duration::from_millis(20)), None);
+
+    let saving = view(CalibrationStatus::Saving);
+    vr.tick(&mut board, state, saving).unwrap();
+    assert_eq!(board.take_saving_shown(Duration::from_millis(30)), None);
+    vr.respond(Ok(None));
+    vr.tick(&mut board, state, saving).unwrap();
+    assert_eq!(
+        board.take_saving_shown(Duration::from_millis(50)),
+        Some(Duration::from_millis(50))
+    );
+    assert_eq!(board.take_saving_shown(Duration::from_millis(60)), None);
+
+    let failed = view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed));
+    vr.tick(&mut board, state, failed).unwrap();
+    vr.respond(Ok(None));
+    vr.tick(&mut board, state, failed).unwrap();
+    assert_eq!(board.press(state, mouse()), Some(BoardAction::RetrySave));
+    vr.tick(&mut board, state, saving).unwrap();
+    vr.respond(Err("fixture upload failure".to_owned()));
+    assert!(vr.tick(&mut board, state, saving).is_err());
+    assert_eq!(board.take_saving_shown(Duration::from_millis(100)), None);
 }
 
 #[test]
@@ -387,7 +453,7 @@ fn reports_an_unsaved_result_and_the_previous_calibration_when_present() {
     let heading = "結果を保存できませんでした";
     assert_eq!(
         pixels::status_text(save_failed),
-        (heading, "OpenUTを起動し直してください")
+        (heading, "空き容量を確かめて、もう一度保存してください")
     );
     assert_eq!(
         pixels::status_text(CalibrationView {
@@ -396,7 +462,7 @@ fn reports_an_unsaved_result_and_the_previous_calibration_when_present() {
         }),
         (
             heading,
-            "前のキャリブレーションを使っています。OpenUTを起動し直してください"
+            "前の結果を使っています。空き容量を確かめて、もう一度保存してください"
         )
     );
 }

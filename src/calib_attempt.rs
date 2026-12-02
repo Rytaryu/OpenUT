@@ -261,6 +261,8 @@ struct TraceDiagnostics(#[serde(with = "SavedDiagnostics")] AttemptDiagnostics);
 #[derive(Deserialize, Serialize)]
 #[serde(remote = "AttemptDiagnostics")]
 struct SavedDiagnostics {
+    #[serde(default)]
+    save_retries: u32,
     #[serde(with = "SavedProgress")]
     progress: CountProgress,
     #[serde(
