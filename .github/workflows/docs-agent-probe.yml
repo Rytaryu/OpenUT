@@ -2,15 +2,20 @@ name: docs-agent-probe
 # A probe, started by hand, of running the documentation role (D-84) in the
 # cloud: it calls the Antigravity agent of the Gemini API with a key of a
 # project without billing, and reports what it saw in the job summary (#280,
-# D-113, D-116). The script is .github/scripts/docs-agent-probe.mjs.
+# #291, D-113, D-116). The script is .github/scripts/docs-agent-probe.mjs.
 #
 # It writes nothing to GitHub: the job's token can only read, and the script
 # holds no other GitHub token. The agent gets no credential: the API key is
-# sent only to the Gemini API, in a header, and no GitHub token is given.
-# One run creates at most four interactions, each with max_total_tokens.
+# sent only to the Gemini API, in a header, and no GitHub token is given; the
+# sandboxes have no network. One run creates at most four interactions, each
+# with max_total_tokens; the default (readme) creates one. The README.md that
+# the agent writes is only taken out as an artifact (with its diff), for the
+# review: it is not committed anywhere. What comes out of a sandbox is first
+# screened for the API key, the nonce and the HMACs of the run: what holds one
+# is not kept, and the probe step fails (#291).
 #
 # Time: the script waits for at most 60 minutes in all and ends within
-# WORST_CASE_MINUTES (68) of the script; the step is cut at 75 and the job at
+# WORST_CASE_MINUTES (70) of the script; the step is cut at 75 and the job at
 # 85, so the summary and the artifact are always written (the tests of the
 # script check these numbers). The script rewrites summary.md after every
 # probe, and the step after it copies that to the job summary, also when the
@@ -19,16 +24,16 @@ on:
   workflow_dispatch:
     inputs:
       probes:
-        description: 確かめる項目（all は 4 つ。1 項目につき、エージェントを 1 回呼ぶ）
+        description: 確かめる項目（readme は README.md を書き直させる 1 回だけ。all は 4 つ。1 項目につき、エージェントを 1 回呼ぶ）
         type: choice
-        options: [all, thinking, write, offline, budget]
-        default: all
-      write_max_total_tokens:
-        description: 文書を書かせる回の max_total_tokens（入力・出力・思考の合計。キャッシュの分は数えない）
-        default: '300000'
-      write_max_minutes:
-        description: 文書を書かせる回を待つ時間の上限（分）。過ぎたら取り消す。all のときは 35 まで、write だけなら 60 まで（全体で 60 分）
-        default: '25'
+        options: [readme, all, thinking, offline, budget]
+        default: readme
+      readme_max_total_tokens:
+        description: README.md を書き直させる回の max_total_tokens（入力・出力・思考の合計。キャッシュの分は数えない）
+        default: '400000'
+      readme_max_minutes:
+        description: README.md を書き直させる回を待つ時間の上限（分）。過ぎたら取り消す。all のときは 35 まで、readme だけなら 60 まで（全体で 60 分）
+        default: '30'
       keep_environments:
         description: 終わったサンドボックスを消さずに残す（ふつうは消す）
         type: boolean
@@ -53,6 +58,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # The whole history, to find the commit that the sandbox cloned (it
+          # may also be fetched, without credentials, if main moved on).
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
@@ -67,8 +75,8 @@ jobs:
           REPO_DIR: ${{ github.workspace }}
           OUT_DIR: ${{ runner.temp }}/docs-agent-probe
           PROBES: ${{ inputs.probes }}
-          WRITE_MAX_TOTAL_TOKENS: ${{ inputs.write_max_total_tokens }}
-          WRITE_MAX_MINUTES: ${{ inputs.write_max_minutes }}
+          README_MAX_TOTAL_TOKENS: ${{ inputs.readme_max_total_tokens }}
+          README_MAX_MINUTES: ${{ inputs.readme_max_minutes }}
           KEEP_ENVIRONMENTS: ${{ inputs.keep_environments }}
         run: node .github/scripts/docs-agent-probe.mjs
       - name: Write the job summary
