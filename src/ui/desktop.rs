@@ -14,6 +14,8 @@ pub(super) mod fonts;
 mod pairing;
 pub(super) mod render;
 #[cfg(feature = "unverified-commands")]
+mod settings;
+#[cfg(feature = "unverified-commands")]
 mod setup;
 pub(super) mod shell;
 #[cfg(feature = "unverified-commands")]
@@ -61,7 +63,9 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                     &mut selected_autostart,
                     &version,
                     settings_rows,
-                );
+                    None,
+                )
+                .closed;
                 use view::settings::SettingRow;
                 for row in [
                     SettingRow::SteamVrNotification,
@@ -75,7 +79,7 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                         SettingRow::DesktopNotification => {
                             requested.desktop = selected_notify.desktop
                         }
-                        SettingRow::Startup => continue,
+                        SettingRow::Startup | SettingRow::PowerFrequency => continue,
                     }
                     if requested != window_session.notify() {
                         settings.save_result(row, window_session.set_notify(requested));

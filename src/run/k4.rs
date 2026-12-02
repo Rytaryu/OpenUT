@@ -1,6 +1,6 @@
 //! Connect the tracker runtime to its shadow or physical send queue on the main thread.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 #[cfg(feature = "unverified-commands")]
@@ -16,8 +16,10 @@ use openut_runtime::{
 
 use crate::dongle_send::queue::{Mode, QueuePoll, SendLog, SendResult};
 use crate::dongle_send::{SendGate, SendQueue, SendSeq, SendWorker};
+use crate::hub_camera_rate::CameraRate as SelectedCameraRate;
 
 use super::display::input::TrackerEvents;
+use super::frequency::FrequencySettings;
 #[cfg(feature = "unverified-commands")]
 use super::send_safety::StopNotice;
 
@@ -46,6 +48,8 @@ pub(super) struct K4Transport {
     #[cfg(feature = "unverified-commands")]
     setup_in_flight: Option<SetupSend>,
     mode: Mode,
+    frequency: Option<FrequencySettings>,
+    camera_rates: BTreeMap<u64, SelectedCameraRate>,
     #[cfg(feature = "unverified-commands")]
     camera_rate: CameraRate,
     #[cfg(feature = "unverified-commands")]
@@ -62,8 +66,10 @@ impl K4Transport {
             #[cfg(feature = "unverified-commands")]
             setup_in_flight: None,
             mode: Mode::Shadow,
+            frequency: None,
+            camera_rates: BTreeMap::new(),
             #[cfg(feature = "unverified-commands")]
-            camera_rate: CameraRate::Hz50,
+            camera_rate: CameraRate::Hz60,
             #[cfg(feature = "unverified-commands")]
             wifi_country: *b"FR",
         }
@@ -84,9 +90,16 @@ impl K4Transport {
             in_flight: None,
             setup_in_flight: None,
             mode: Mode::Device,
+            frequency: None,
+            camera_rates: BTreeMap::new(),
             camera_rate,
             wifi_country,
         }
+    }
+
+    pub(super) fn with_frequency(mut self, frequency: FrequencySettings) -> Self {
+        self.frequency = Some(frequency);
+        self
     }
 
     pub(super) fn active(&self) -> bool {
@@ -133,6 +146,9 @@ impl K4Transport {
         outputs: Vec<Output>,
         mut setup: Option<&mut dyn SetupSender>,
     ) -> Vec<Output> {
+        if let Some(frequency) = &self.frequency {
+            frequency.observe_connections(tracker.current().connections);
+        }
         let was_active = self.active();
         #[cfg(feature = "unverified-commands")]
         if let Some(intent) = self.setup_in_flight
@@ -224,7 +240,13 @@ impl K4Transport {
                         }
                         return Ok(Some(reports));
                     }
-                    return Ok(tracker.assemble(send, unix_s, self.camera_rate, self.wifi_country));
+                    let camera_rate = self
+                        .camera_rates
+                        .get(&send.seq.0)
+                        .copied()
+                        .map(command_camera_rate)
+                        .unwrap_or(self.camera_rate);
+                    return Ok(tracker.assemble(send, unix_s, camera_rate, self.wifi_country));
                 }
                 let _ = (send, unix_s);
                 Ok(None)
@@ -376,11 +398,32 @@ impl K4Transport {
         let mut results = Vec::new();
         for output in outputs {
             match output {
-                Output::Send(send) => results.extend(self.queue.enqueue(send, at_ms)),
+                Output::Send(send) => {
+                    if send.kind == SendKind::CameraRate {
+                        let selected = self.frequency.as_ref().map_or_else(
+                            || self.fallback_camera_rate(),
+                            |frequency| frequency.snapshot().rate,
+                        );
+                        self.camera_rates.entry(send.seq.0).or_insert(selected);
+                    }
+                    results.extend(self.queue.enqueue(send, at_ms));
+                }
                 _ => display.push(output),
             }
         }
         results
+    }
+
+    fn fallback_camera_rate(&self) -> SelectedCameraRate {
+        #[cfg(feature = "unverified-commands")]
+        {
+            match self.camera_rate {
+                CameraRate::Hz50 => SelectedCameraRate::Hz50,
+                CameraRate::Hz60 => SelectedCameraRate::Hz60,
+            }
+        }
+        #[cfg(not(feature = "unverified-commands"))]
+        SelectedCameraRate::Hz60
     }
 
     fn enqueue_setup(
@@ -418,6 +461,12 @@ impl K4Transport {
     ) {
         let mut pending: VecDeque<_> = results.into_iter().collect();
         while let Some(result) = pending.pop_front() {
+            if let Some(rate) = self.camera_rates.remove(&result.send.seq.0)
+                && self.mode == Mode::Device
+                && let Some(frequency) = &self.frequency
+            {
+                frequency.sent(result.send, rate, result.outcome);
+            }
             if matches!(result.send.kind, SendKind::Setup(_)) {
                 if let Some(setup) = setup {
                     setup.outcome(at_ms, result.send.seq, result.outcome);
@@ -436,6 +485,14 @@ impl K4Transport {
             );
             pending.extend(self.enqueue_outputs(at_ms, outputs, display));
         }
+    }
+}
+
+#[cfg(feature = "unverified-commands")]
+fn command_camera_rate(rate: SelectedCameraRate) -> CameraRate {
+    match rate {
+        SelectedCameraRate::Hz50 => CameraRate::Hz50,
+        SelectedCameraRate::Hz60 => CameraRate::Hz60,
     }
 }
 
