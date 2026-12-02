@@ -32,6 +32,24 @@ fn calibration_scales_rotates_and_translates_position_and_premultiplies_yaw() {
 }
 
 #[test]
+fn velocity_uses_yaw_and_scale_without_translation() {
+    let calibration = Calibration::new(30_f64.to_radians(), Vec3::new(1.0, 2.0, 3.0), 1.05);
+    let velocity = calibration.apply_velocity(Vec3::new(1.0, 3.0, -2.0));
+    assert_vec(
+        velocity,
+        Vec3::new(-0.14067332602633935, 3.15, -2.343653347947321),
+    );
+    assert_vec(
+        Calibration {
+            translation: Vec3::new(1_000.0, -500.0, 800.0),
+            ..calibration
+        }
+        .apply_velocity(Vec3::new(1.0, 3.0, -2.0)),
+        velocity,
+    );
+}
+
+#[test]
 fn first_loss_is_invalid_until_a_tracked_position_is_available() {
     let mut hold = PoseHold::default();
     let sample = pose(Vec3::new(1.0, 2.0, 3.0), Quat::IDENTITY);

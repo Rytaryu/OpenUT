@@ -195,7 +195,11 @@ mod windows {
         log.write(format_args!("OpenUT を起動します。"));
         let (config, warning) = RunConfig::read(paths.config.as_deref());
         if let Some(warning) = warning {
-            log.write(format_args!("{}", warning.message()));
+            if warning == crate::config::ConfigWarning::BridgeMotion {
+                report_notice(warning.message(), &mut io::stdout().lock(), &mut log)?;
+            } else {
+                log.write(format_args!("{}", warning.message()));
+            }
         }
         if let Some(notice) = crate::driver_reg::hub_driver()
             .ok()
@@ -423,6 +427,10 @@ mod windows {
             |stream, dropped| {
                 let mut pipeline =
                     Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation)
+                        .with_prediction(
+                            config.bridge.send_velocity,
+                            config.bridge.extra_prediction_ms,
+                        )
                         .with_tracker_names(names, move |bytes| names_file.save(bytes));
                 let mut calibration = CalibrationRuntime::start(runtime_clock.0, config, log);
                 calibration.apply_to(&mut pipeline);
@@ -1421,7 +1429,7 @@ mod windows {
                 .malformed_reports
                 .saturating_add(pipeline_stats.routing_capacity_poses);
             let counts = format!(
-                "送信 {} 件 / 送信の破棄 {} 件 / 読み取りの破棄 {} 件 / 変換前に除外 {} 件（形式不正の報告 {} 件、デバイス上限 {} 件） / 無効な姿勢のサンプル {} 件 / SteamVR に渡すデバイス {} 個",
+                "送信 {} 件 / 送信の破棄 {} 件 / 読み取りの破棄 {} 件 / 変換前に除外 {} 件（形式不正の報告 {} 件、デバイス上限 {} 件） / 無効な姿勢のサンプル {} 件 / 速度の検査で 0 にした姿勢 {} 件 / SteamVR に渡すデバイス {} 個",
                 stats.sent,
                 stats.dropped,
                 reader_dropped,
@@ -1429,6 +1437,7 @@ mod windows {
                 pipeline_stats.malformed_reports,
                 pipeline_stats.routing_capacity_poses,
                 pipeline_stats.invalid_pose_samples,
+                pipeline_stats.zeroed_velocity_samples,
                 pipeline.device_count(),
             );
             let trackers = pipeline.status();

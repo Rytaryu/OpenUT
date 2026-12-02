@@ -15,6 +15,7 @@ use crate::tracker_names::TrackerNames;
 
 const DEVICE_LIST_INTERVAL_US: u64 = 1_000_000;
 const DONGLE_SLOT_COUNT: u8 = 5;
+const MAX_VELOCITY_M_S: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PipelineStats {
@@ -24,6 +25,8 @@ pub struct PipelineStats {
     /// Decoded poses for endpoints outside the bridge's registered roster capacity.
     pub routing_capacity_poses: u64,
     pub invalid_pose_samples: u64,
+    /// Eligible velocity vectors replaced with zero by the finite/speed checks.
+    pub zeroed_velocity_samples: u64,
 }
 
 /// Only the non-identifying fields required by the console monitor.
@@ -78,6 +81,7 @@ struct Device {
     name_number: u64,
     last_pose_at: Duration,
     tracking_state: u8,
+    last_bridge_state: TrackingState,
 }
 
 type SaveNames = dyn FnMut(&[u8]) -> io::Result<()>;
@@ -94,6 +98,8 @@ pub struct Pipeline {
     table: TrackerTable,
     mapping: (AxisMap, Calibration),
     body_rotation: BodyRotation,
+    send_velocity: bool,
+    extra_prediction_us: u64,
     devices: Vec<Device>,
     names: Option<PersistentNames>,
     last_list_tick_us: u64,
@@ -117,12 +123,25 @@ impl Pipeline {
             table,
             mapping: (axis_map, Calibration::IDENTITY),
             body_rotation,
+            send_velocity: false,
+            extra_prediction_us: 0,
             devices: Vec::new(),
             names: None,
             last_list_tick_us: start_us,
             stats: PipelineStats::default(),
             routing_capacity_notice_taken: false,
         }
+    }
+
+    /// Configure prediction before routing reports. Angular velocity stays disabled.
+    pub fn with_prediction(mut self, send_velocity: bool, extra_prediction_ms: u8) -> Self {
+        self.send_velocity = send_velocity;
+        self.extra_prediction_us = if extra_prediction_ms <= 50 {
+            u64::from(extra_prediction_ms) * 1_000
+        } else {
+            0
+        };
+        self
     }
 
     /// Configure persistent names before supplying live reports. Decoded-only replay
@@ -212,7 +231,7 @@ impl Pipeline {
         date: Option<LogDate>,
     ) -> (Vec<Packet>, Option<(u32, TimedSample)>) {
         let changes = self.table.apply(received_us, event);
-        self.reset_unpaired(&changes);
+        self.observe_link_changes(&changes);
         let previously_known = self.devices.len();
         let (pose, sample) = match event {
             DongleEvent::Pose { tracker, sample } => {
@@ -254,12 +273,14 @@ impl Pipeline {
 
     /// A redacted record can still identify an incoming tracker report.
     pub fn receive_omitted(&mut self, at_us: u64, label: TrackerLabel) -> Vec<Packet> {
-        self.table.receive_omitted(at_us, label);
+        let changes = self.table.receive_omitted(at_us, label);
+        self.observe_link_changes(&changes);
         self.device_list(false).into_iter().collect()
     }
 
     pub fn advance_to(&mut self, now_us: u64) -> Vec<Packet> {
-        self.table.advance(now_us);
+        let changes = self.table.advance(now_us);
+        self.observe_link_changes(&changes);
         self.device_list(false).into_iter().collect()
     }
 
@@ -314,14 +335,20 @@ impl Pipeline {
             .collect()
     }
 
-    fn reset_unpaired(&mut self, changes: &[Transition]) {
-        for change in changes.iter().filter(|change| change.to == Link::Unpaired) {
+    fn observe_link_changes(&mut self, changes: &[Transition]) {
+        for change in changes
+            .iter()
+            .filter(|change| matches!(change.to, Link::Unpaired | Link::Silent))
+        {
             if let Some(device) = self
                 .devices
                 .iter_mut()
                 .find(|device| device.tracker == change.tracker)
             {
-                device.hold = PoseHold::default();
+                if change.to == Link::Unpaired {
+                    device.hold = PoseHold::default();
+                }
+                device.last_bridge_state = TrackingState::Invalid;
             }
         }
     }
@@ -337,7 +364,8 @@ impl Pipeline {
         let mut pose = BridgePose {
             device,
             state: TrackingState::Invalid,
-            age_us: u32::try_from(age_us).unwrap_or(u32::MAX),
+            age_us: u32::try_from(age_us.saturating_add(self.extra_prediction_us))
+                .unwrap_or(u32::MAX),
             position: [0.0; 3],
             rotation: [1.0, 0.0, 0.0, 0.0],
             velocity: [0.0; 3],
@@ -386,6 +414,25 @@ impl Pipeline {
                 self.stats.invalid_pose_samples = self.stats.invalid_pose_samples.saturating_add(1);
             }
         }
+        if self.send_velocity
+            && pose.state == TrackingState::Tracked
+            && self.devices[usize::from(device)].last_bridge_state == TrackingState::Tracked
+        {
+            let [x, y, z] = sample.velocity_m_s.map(f64::from);
+            let (map, calibration) = self.mapping;
+            let velocity = calibration.apply_velocity(map.apply_position(Vec3::new(x, y, z)));
+            if [velocity.x, velocity.y, velocity.z]
+                .into_iter()
+                .all(f64::is_finite)
+                && velocity.norm() <= MAX_VELOCITY_M_S
+            {
+                pose.velocity = [velocity.x as f32, velocity.y as f32, velocity.z as f32];
+            } else {
+                self.stats.zeroed_velocity_samples =
+                    self.stats.zeroed_velocity_samples.saturating_add(1);
+            }
+        }
+        self.devices[usize::from(device)].last_bridge_state = pose.state;
         self.stats.poses = self.stats.poses.saturating_add(1);
         Some((pose, calibration_sample))
     }
@@ -434,6 +481,7 @@ impl Pipeline {
             name_number: number.unwrap_or(u64::from(index) + 1),
             last_pose_at: Duration::ZERO,
             tracking_state: 0,
+            last_bridge_state: TrackingState::Invalid,
         });
         Some(index)
     }
