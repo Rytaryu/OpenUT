@@ -12,13 +12,17 @@ mod console;
 pub(super) mod fonts;
 #[cfg(feature = "unverified-commands")]
 mod pairing;
-mod render;
+pub(super) mod render;
+#[cfg(feature = "unverified-commands")]
+mod setup;
 pub(super) mod shell;
 #[cfg(feature = "unverified-commands")]
 mod windows_motion;
 
 #[cfg(feature = "unverified-commands")]
 pub(super) use pairing::run as run_pairing;
+#[cfg(feature = "unverified-commands")]
+pub(super) use setup::run as run_setup;
 
 pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
     console::detach();
@@ -73,6 +77,8 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                     operation_error.as_deref(),
                     #[cfg(feature = "unverified-commands")]
                     None,
+                    #[cfg(feature = "unverified-commands")]
+                    false,
                 )
             };
             match clicked {
@@ -92,6 +98,8 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                 }
                 #[cfg(feature = "unverified-commands")]
                 Some(render::Action::Pairing(_)) => {}
+                #[cfg(feature = "unverified-commands")]
+                Some(render::Action::Setup) => {}
                 None => {}
             }
         },
