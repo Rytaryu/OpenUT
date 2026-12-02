@@ -29,7 +29,7 @@ const path = require("path");
     add(`設定の行「${T.docs.name}」`, 20 + m(400, 14, T.docs.name) + 24 + btn(T.docs.button) + 16, PAGE);
     add(`設定の行「${T.license.name}」`, 20 + m(400, 14, T.license.name) + 24 + btn(T.license.button) + 16, PAGE);
     // The line under a row (2.7): 20 + mark 16 + 8 + the line (14) + 16, in one line.
-    for (const s of [T.freqPending, T.saveFailed, T.licenseMissing]) add(`設定の行の下の 1 行「${s}」（20 ＋ 印 16 ＋ 8 ＋ 14 ＋ 16）`, 20 + 16 + 8 + m(400, 14, s) + 16, PAGE);
+    for (const s of [T.freqPending, T.saveFailed, T.licenseMissing, T.licenseCannotOpen]) add(`設定の行の下の 1 行「${s}」（20 ＋ 印 16 ＋ 8 ＋ 14 ＋ 16）`, 20 + 16 + 8 + m(400, 14, s) + 16, PAGE);
     // Dialogs (3.4): 440 wide, 24 inside, so 392 for the words.
     const IN = 440 - 48;
     // The trial dialog with each --try name (k5-pairing.md 5: K5; k6-setup.md: K6; settings-power.md 4.8: W14).
