@@ -27,7 +27,18 @@ async function harness(overrides = {}) {
     ['sign', 'verify'],
   );
   const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
-  const state = { now: Date.parse('2026-12-02T04:00:00Z'), calls: [], bodies: [], status: 200, echo: true, alarms: [] };
+  // statusFor(url) overrides status for one callback; while hold is set, an
+  // event (not a challenge) waits for it, as a slow callback would.
+  const state = {
+    now: Date.parse('2026-12-02T04:00:00Z'),
+    calls: [],
+    bodies: [],
+    status: 200,
+    statusFor: null,
+    hold: null,
+    echo: true,
+    alarms: [],
+  };
   const fakeFetch = async (input, init) => {
     const req = new Request(input, init);
     if (req.url.endsWith('/.well-known/jwks')) return Response.json({ keys: [{ ...jwk, kid: 'k1' }] });
@@ -35,10 +46,12 @@ async function harness(overrides = {}) {
     state.calls.push(req);
     state.bodies.push(body);
     const parsed = JSON.parse(body);
+    const status = state.statusFor?.(req.url) ?? state.status;
     if (parsed.type === 'verification') {
-      return Response.json({ challenge: state.echo ? parsed.challenge : 'wrong' }, { status: state.status });
+      return Response.json({ challenge: state.echo ? parsed.challenge : 'wrong' }, { status });
     }
-    return new Response(null, { status: state.status });
+    if (state.hold) await state.hold;
+    return new Response(null, { status });
   };
   const config = { ...DEFAULT_CONFIG, ...overrides };
   const store = memoryStore();
@@ -89,7 +102,29 @@ async function harness(overrides = {}) {
       }),
     );
   const report = async (role, number) => (await (await notify({ role, number, kind: 'issue' }, await token())).json()).outcome;
-  return { app, store, state, token, rpc, subscribe, notify, report, config };
+  // Events (not challenges) sent so far, optionally to one callback.
+  const events = (url) =>
+    state.calls
+      .map((req, n) => ({ url: req.url, id: req.headers.get('webhook-id'), body: JSON.parse(state.bodies[n]) }))
+      .filter((e) => e.body.type !== 'verification' && (!url || e.url === url));
+  // Holds the next events until release() is called.
+  const hold = () => {
+    let release;
+    state.hold = new Promise((r) => {
+      release = () => {
+        state.hold = null;
+        r();
+      };
+    });
+    return release;
+  };
+  // Lets the pending promises (and Web Crypto) run until cond() holds, for up to 10 s.
+  const until = async (cond) => {
+    const end = Date.now() + 10_000;
+    while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 2));
+    assert.ok(cond(), 'the condition was not reached');
+  };
+  return { app, store, state, token, rpc, subscribe, notify, report, events, hold, until, config };
 }
 
 test('canonical JSON sorts keys', () => {
@@ -228,15 +263,19 @@ test('a failed delivery keeps the report, and the timer sends it later', async (
   const h = await harness();
   await h.subscribe('review');
   h.state.calls.length = 0;
+  h.state.bodies.length = 0;
   h.state.status = 503;
   assert.equal(await h.report('review', 253), 'failed');
   assert.equal(h.state.calls.length, 3, 'three attempts');
   assert.equal(h.state.alarms.at(-1), h.state.now + h.config.retryMs);
+  assert.equal((await h.app.status()).deliveriesLastHour, 0, 'a failed delivery does not count');
   h.state.status = 200;
   h.state.now = h.state.alarms.at(-1);
   await h.app.flushAll();
   assert.equal(h.state.calls.length, 4);
+  assert.equal(h.events()[3].id, h.events()[0].id, 'the retry of the same reports keeps the event id');
   assert.deepEqual((await h.app.status()).roles.review.pending, []);
+  assert.equal((await h.app.status()).deliveriesLastHour, 1);
 
   h.state.now += h.config.cooldownMs;
   h.state.status = 410;
@@ -327,4 +366,158 @@ test('the 2026-07-28 revision: server/discover, complete results, and its own er
   // What clients asked is visible in the status, without arguments.
   const seen = (await h.app.status()).mcp;
   assert.match(seen.at(-1), /server\/discover\(2026-07-28\) -> 200 ok$/);
+});
+
+test('a report that comes in while its role is being sent goes in the next event', async () => {
+  const h = await harness();
+  await h.subscribe('impl');
+  h.state.calls.length = 0;
+  h.state.bodies.length = 0;
+  const start = h.state.now;
+
+  const release = h.hold();
+  const first = h.report('impl', 1);
+  await h.until(() => h.state.calls.length === 1);
+  // The label path and the timer find the role busy and send nothing.
+  assert.equal(await h.report('impl', 2), 'sending');
+  await h.app.flushAll();
+  assert.equal(h.state.calls.length, 1);
+  assert.equal((await h.app.status()).roles.impl.sending, true);
+  release();
+  assert.equal(await first, 'delivered');
+
+  assert.deepEqual(h.events()[0].body.data.items.map((i) => i.number), [1]);
+  const after = await h.app.status();
+  assert.equal(after.deliveriesLastHour, 1);
+  assert.equal(after.roles.impl.sending, false);
+  assert.deepEqual(after.roles.impl.pending.map((i) => i.number), [2]);
+  assert.equal(await h.app.nextFlushAt(), start + h.config.cooldownMs, 'the rest waits for the cool-down');
+
+  h.state.now = start + h.config.cooldownMs;
+  await h.app.flushAll();
+  assert.equal(h.events().length, 2);
+  assert.deepEqual(h.events()[1].body.data.items.map((i) => i.number), [2]);
+  assert.notEqual(h.events()[1].id, h.events()[0].id);
+  assert.equal((await h.app.status()).deliveriesLastHour, 2);
+  assert.deepEqual((await h.app.status()).roles.impl.pending, []);
+});
+
+test('roles that are sent at the same time share the hourly limit', async () => {
+  // Both fit: each delivery is counted.
+  const h = await harness();
+  await h.subscribe('impl');
+  await h.subscribe('review');
+  h.state.calls.length = 0;
+  h.state.bodies.length = 0;
+  let release = h.hold();
+  const impl = h.report('impl', 1);
+  await h.until(() => h.state.calls.length === 1);
+  const review = h.report('review', 2);
+  await h.until(() => h.state.calls.length === 2);
+  release();
+  assert.deepEqual(await Promise.all([impl, review]), ['delivered', 'delivered']);
+  assert.equal((await h.app.status()).deliveriesLastHour, 2);
+
+  // One room left: the role that comes second waits, because the first reserved it.
+  const g = await harness({ maxDeliveriesPerHour: 1 });
+  await g.subscribe('impl');
+  await g.subscribe('review');
+  g.state.calls.length = 0;
+  g.state.bodies.length = 0;
+  release = g.hold();
+  const first = g.report('impl', 1);
+  await g.until(() => g.state.calls.length === 1);
+  assert.equal(await g.report('review', 2), 'hourly-limit');
+  release();
+  assert.equal(await first, 'delivered');
+  assert.equal(g.state.calls.length, 1);
+  assert.equal((await g.app.status()).deliveriesLastHour, 1);
+  assert.equal(await g.app.nextFlushAt(), g.state.now + 3600_000, 'review waits until the delivery leaves the hour');
+});
+
+test('a subscriber whose delivery failed gets the reports later, and only it', async () => {
+  const h = await harness();
+  const A = `${CALLBACK}a`;
+  const B = `${CALLBACK}b`;
+  const at = (url) => ({ delivery: { mode: 'webhook', url, secret: SECRET } });
+  await h.subscribe('impl', at(A));
+  await h.subscribe('impl', at(B));
+  h.state.calls.length = 0;
+  h.state.bodies.length = 0;
+  h.state.statusFor = (url) => (url === B ? 503 : 204);
+  const start = h.state.now;
+
+  assert.equal(await h.report('impl', 1), 'delivered');
+  assert.equal(h.events(A).length, 1);
+  assert.equal(h.events(B).length, 3, 'three attempts');
+  let status = (await h.app.status()).roles.impl;
+  assert.deepEqual(
+    status.pending.map((i) => [i.number, i.reached]),
+    [[1, 1]],
+    'the report waits for B',
+  );
+  assert.equal(status.retryAt, start + h.config.retryMs);
+  assert.equal((await h.app.status()).deliveriesLastHour, 1, 'only the delivery that arrived counts');
+  assert.equal(await h.app.nextFlushAt(), start + h.config.retryMs);
+
+  // Before the retry time, neither a new label nor the timer sends anything.
+  h.state.now = start + 60_000;
+  assert.equal(await h.report('impl', 2), 'retry-wait');
+  await h.app.flushAll();
+  assert.equal(h.state.calls.length, 4);
+
+  // At the retry time only B is tried (A is in its cool-down), with both reports.
+  h.state.now = start + h.config.retryMs;
+  await h.app.flushAll();
+  assert.equal(h.events(A).length, 1);
+  assert.equal(h.events(B).length, 6);
+  assert.deepEqual(h.events(B)[3].body.data.items.map((i) => i.number), [1, 2]);
+  status = (await h.app.status()).roles.impl;
+  assert.equal(status.retryAt, start + h.config.retryMs + 2 * h.config.retryMs, 'the wait doubles');
+
+  // B comes back. A gets #2 after its cool-down; B gets #1 and #2 at its retry time.
+  h.state.statusFor = null;
+  h.state.now = start + h.config.cooldownMs;
+  await h.app.flushAll();
+  assert.equal(h.events(A).length, 2);
+  assert.deepEqual(h.events(A)[1].body.data.items.map((i) => i.number), [2]);
+  assert.equal(h.events(B).length, 6);
+  h.state.now = start + 3 * h.config.retryMs;
+  await h.app.flushAll();
+  assert.equal(h.events(B).length, 7);
+  assert.equal(h.events(B)[6].id, h.events(B)[3].id, 'the same reports keep their event id');
+  status = await h.app.status();
+  assert.deepEqual(status.roles.impl.pending, []);
+  assert.equal(status.roles.impl.retryAt, null);
+  assert.equal(status.deliveriesLastHour, 3);
+  assert.equal(await h.app.nextFlushAt(), null);
+});
+
+test('a subscriber that answers the challenge again is retried without waiting', async () => {
+  const h = await harness();
+  await h.subscribe('impl');
+  h.state.status = 503;
+  assert.equal(await h.report('impl', 1), 'failed');
+  h.state.status = 200;
+  h.state.now += 10_000;
+  const renewed = `whsec_${btoa('abcdef0123456789abcdef0123456789')}`;
+  await h.subscribe('impl', { delivery: { mode: 'webhook', url: CALLBACK, secret: renewed } });
+  assert.equal(h.state.alarms.at(-1), h.state.now + 1000);
+  h.state.now = h.state.alarms.at(-1);
+  await h.app.flushAll();
+  assert.deepEqual((await h.app.status()).roles.impl.pending, []);
+});
+
+test('no report is dropped; an event lists the newest ones and counts them all', async () => {
+  const h = await harness();
+  for (let n = 1; n <= 60; n++) assert.equal(await h.report('impl', n), 'no-subscriber');
+  assert.equal((await h.app.status()).roles.impl.pending.length, 60);
+  await h.subscribe('impl');
+  h.state.now = h.state.alarms.at(-1);
+  await h.app.flushAll();
+  const event = h.events().at(-1).body;
+  assert.equal(event.data.count, 60);
+  assert.equal(event.data.items.length, h.config.maxItemsPerEvent);
+  assert.equal(event.data.items[0].number, 11);
+  assert.deepEqual((await h.app.status()).roles.impl.pending, [], 'the event covers all of them');
 });

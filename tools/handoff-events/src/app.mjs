@@ -20,10 +20,19 @@ export const DEFAULT_CONFIG = {
   workflows: ['handoff.yml', 'handoff-events.yml', 'owner-reply.yml'],
   // Host names (or ".suffix") that a callback URL may use.
   callbackHosts: ['.openai.com', '.chatgpt.com'],
+  // A subscriber gets at most one event per cool-down.
   cooldownMs: 5 * 60_000,
+  // After a failed delivery, the subscriber is tried again after retryMs,
+  // doubled after each further failure, up to maxRetryMs.
   retryMs: 2 * 60_000,
+  maxRetryMs: 30 * 60_000,
   maxSubscriptions: 8,
+  // Deliveries of all roles together (ChatGPT starts at most 30 tasks an hour).
   maxDeliveriesPerHour: 20,
+  // An event lists the newest reports only; count says how many it covers.
+  maxItemsPerEvent: 50,
+  // How long a send may hold its role (longer than 3 attempts take).
+  sendLeaseMs: 2 * 60_000,
   defaultTtlMs: 7 * 24 * 3600_000,
   minTtlMs: 3600_000,
 };
@@ -193,6 +202,30 @@ export function createApp(deps) {
   }
 
   // ---- storage -------------------------------------------------------------
+  //
+  // Keys (the subscriptions written by earlier versions stay valid; the
+  // failed:<role> of the first version is no longer read):
+  //   sub:<id>        a subscription {id, role, url, secret, createdAt, expiresAt,
+  //                   lastAt?, retry?}. lastAt: when it last received an event.
+  //                   retry: {at, failures, eventId, keys} after a failed delivery.
+  //   pending:<role>  the reports waiting for the role, oldest first:
+  //                   [{number, kind, title, url, at, sentTo?: [subscription id]}].
+  //                   A report leaves when every subscriber of the role has it.
+  //   last:<role>     when the role last received an event (for the status)
+  //   sending:<role>  {at, until} while an event for the role is being sent
+  //   deliveries      the times of the deliveries in the last hour, including
+  //                   those being sent (they are reserved before sending)
+  //   log, mcplog     what happened, newest first
+
+  // Changes of the state are made one at a time. The webhooks are sent between
+  // a claim and its commit, outside this lock, so that a slow callback holds
+  // nothing up; the claim reserves what is being sent, so nothing goes twice.
+  let chain = Promise.resolve();
+  function locked(fn) {
+    const run = chain.then(fn);
+    chain = run.catch(() => {});
+    return run;
+  }
 
   async function subscriptions() {
     const out = [];
@@ -204,6 +237,11 @@ export function createApp(deps) {
       }
     }
     return out;
+  }
+
+  async function savePending(role, items) {
+    if (items.length > 0) await store.put(`pending:${role}`, items);
+    else await store.delete(`pending:${role}`);
   }
 
   async function note(text) {
@@ -260,74 +298,176 @@ export function createApp(deps) {
     }
   }
 
-  /** Sends what is waiting for a role, at most once per cool-down. */
-  async function flush(role) {
+  const itemKey = (i) => `${i.number}@${i.at}`;
+  const has = (item, sub) => (item.sentTo ?? []).includes(sub.id);
+  // What the event promises (payloadSchema), without whom a report reached.
+  const publicItem = ({ number, kind, title, url, at }) => ({ number, kind, title, url, at });
+
+  /** When a subscription may get its next event: after its cool-down and its retry time. */
+  function dueAt(sub) {
+    const at = (sub.lastAt ?? 0) + config.cooldownMs;
+    return sub.retry ? Math.max(at, sub.retry.at) : at;
+  }
+
+  /**
+   * Under the lock, with no I/O but the storage: decides what goes out now and
+   * reserves it (the role, and one delivery of the hour per subscriber).
+   * Returns the plan, or why nothing goes out.
+   */
+  async function claim(role) {
     const items = (await store.get(`pending:${role}`)) ?? [];
     if (items.length === 0) return 'nothing';
-    const last = (await store.get(`last:${role}`)) ?? 0;
-    if (deps.now() - last < config.cooldownMs) return 'cooldown';
-    const recent = await deliveriesInLastHour();
-    if (recent.length >= config.maxDeliveriesPerHour) return 'hourly-limit';
+    const lease = await store.get(`sending:${role}`);
+    if (lease && lease.until > deps.now()) return 'sending';
     const subs = (await subscriptions()).filter((s) => s.role === role);
     if (subs.length === 0) return 'no-subscriber';
+    // A report that every subscriber has is done (one may have left since).
+    const rest = items.filter((i) => !subs.every((s) => has(i, s)));
+    if (rest.length !== items.length) await savePending(role, rest);
+    if (rest.length === 0) return 'nothing';
 
-    const eventId = randomId('evt_');
+    const now = deps.now();
+    const due = [];
+    let waiting = 'cooldown';
+    for (const sub of subs) {
+      const own = rest.filter((i) => !has(i, sub));
+      if (own.length === 0) continue;
+      if (dueAt(sub) > now) {
+        if (sub.retry && sub.retry.at > now) waiting = 'retry-wait';
+        continue;
+      }
+      due.push({ sub, items: own });
+    }
+    if (due.length === 0) return waiting;
+    const recent = await deliveriesInLastHour();
+    const room = config.maxDeliveriesPerHour - recent.length;
+    if (room <= 0) return 'hourly-limit';
+    const targets = due.slice(0, room); // the others wait for room
+    await store.put('deliveries', [...recent, ...targets.map(() => now)]);
+    await store.put(`sending:${role}`, { at: now, until: now + config.sendLeaseMs });
+    return { role, at: now, targets };
+  }
+
+  /** Sends one subscriber its event. A time-out, 408, 429 and 5xx are tried again (3 attempts). */
+  async function sendTo(role, { sub, items }) {
+    const keys = items.map(itemKey);
+    // A retry of the same reports keeps the event id, so that the receiver can
+    // tell an event it already has (an attempt that timed out may have arrived).
+    const same = sub.retry && sub.retry.keys?.length === keys.length && sub.retry.keys.every((k, n) => k === keys[n]);
+    const eventId = same ? sub.retry.eventId : randomId('evt_');
     const body = JSON.stringify({
       eventId,
       name: EVENT_NAME,
       timestamp: new Date(deps.now()).toISOString(),
-      data: { repo: config.repo, role, count: items.length, items },
+      // The task looks for its work on GitHub; the list is a hint, so a long one is cut.
+      data: { repo: config.repo, role, count: items.length, items: items.slice(-config.maxItemsPerEvent).map(publicItem) },
       cursor: null,
     });
-    let delivered = 0;
-    for (const sub of subs) {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (attempt > 0) await sleep(500 * 2 ** attempt);
-        try {
-          const res = await post(sub, eventId, body);
-          await res.body?.cancel();
-          if (res.status >= 200 && res.status < 300) {
-            delivered++;
-            break;
-          }
-          if (res.status === 410) await store.delete(`sub:${sub.id}`);
-          // Only a time-out, 429 and 5xx are worth another attempt.
-          if (res.status < 500 && res.status !== 408 && res.status !== 429) break;
-        } catch {
-          /* tried again */
-        }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await sleep(500 * 2 ** attempt);
+      try {
+        const res = await post(sub, eventId, body);
+        await res.body?.cancel();
+        if (res.status >= 200 && res.status < 300) return { outcome: 'delivered', eventId, keys };
+        if (res.status === 410) return { outcome: 'gone', eventId, keys };
+        if (res.status < 500 && res.status !== 408 && res.status !== 429) break;
+      } catch {
+        /* tried again */
       }
     }
-    if (delivered === 0) {
-      await store.put(`failed:${role}`, deps.now());
-      await note(`${role}: delivery failed for ${items.length} item(s)`);
-      return 'failed';
+    return { outcome: 'failed', eventId, keys };
+  }
+
+  /**
+   * Under the lock: records which subscriber got which reports, schedules a
+   * retry for each one that did not, and gives back their reserved deliveries.
+   * Reports that came in while sending stay for the next event.
+   */
+  async function commit(plan, results) {
+    const { role, at } = plan;
+    const now = deps.now();
+    const reached = new Map(); // subscription id -> the keys of the reports it got
+    let given = 0; // reserved deliveries that did not happen
+    for (const [n, { sub, items }] of plan.targets.entries()) {
+      const result = results[n];
+      const id8 = sub.id.slice(0, 8);
+      const current = await store.get(`sub:${sub.id}`);
+      if (result.outcome === 'delivered') {
+        reached.set(sub.id, new Set(result.keys));
+        if (current) {
+          const { retry: _done, ...kept } = current;
+          await store.put(`sub:${sub.id}`, { ...kept, lastAt: at });
+        }
+        await note(`${role}: delivered ${items.map((i) => `#${i.number}`).join(' ')} to ${id8}`);
+        continue;
+      }
+      given++;
+      if (result.outcome === 'gone') {
+        await store.delete(`sub:${sub.id}`);
+        await note(`${role}: delivery failed for ${items.length} item(s); ${id8} is gone`);
+      } else if (current) {
+        const failures = (current.retry?.failures ?? 0) + 1;
+        const retryAt = now + Math.min(config.retryMs * 2 ** (failures - 1), config.maxRetryMs);
+        await store.put(`sub:${sub.id}`, {
+          ...current,
+          retry: { at: retryAt, failures, eventId: result.eventId, keys: result.keys },
+        });
+        await note(`${role}: delivery failed for ${items.length} item(s) to ${id8}; retry at ${new Date(retryAt).toISOString()}`);
+      }
     }
-    // Reports that arrived while the event was being sent stay for the next one.
-    const sent = new Set(items.map((i) => `${i.number}@${i.at}`));
-    const rest = ((await store.get(`pending:${role}`)) ?? []).filter((i) => !sent.has(`${i.number}@${i.at}`));
-    if (rest.length > 0) await store.put(`pending:${role}`, rest);
-    else await store.delete(`pending:${role}`);
-    await store.delete(`failed:${role}`);
-    await store.put(`last:${role}`, deps.now());
-    await store.put('deliveries', [...recent, deps.now()]);
-    await note(`${role}: delivered ${items.map((i) => `#${i.number}`).join(' ')} to ${delivered}`);
-    return 'delivered';
+
+    const subs = (await subscriptions()).filter((s) => s.role === role);
+    const ids = new Set(subs.map((s) => s.id));
+    const items = ((await store.get(`pending:${role}`)) ?? []).map((item) => {
+      const sentTo = new Set((item.sentTo ?? []).filter((id) => ids.has(id)));
+      for (const [id, keys] of reached) if (ids.has(id) && keys.has(itemKey(item))) sentTo.add(id);
+      return sentTo.size > 0 ? { ...item, sentTo: [...sentTo] } : publicItem(item);
+    });
+    // Without a subscriber, everything waits for one.
+    await savePending(role, subs.length === 0 ? items : items.filter((i) => !subs.every((s) => has(i, s))));
+
+    if (given > 0) {
+      const times = (await store.get('deliveries')) ?? [];
+      for (let k = 0; k < given; k++) {
+        const n = times.indexOf(at);
+        if (n >= 0) times.splice(n, 1);
+      }
+      await store.put('deliveries', times);
+    }
+    if (reached.size > 0) await store.put(`last:${role}`, at);
+    await store.delete(`sending:${role}`);
+    return reached.size > 0 ? 'delivered' : 'failed';
+  }
+
+  /** Sends what is waiting for a role: each subscriber at most once per cool-down. */
+  async function flush(role) {
+    const plan = await locked(() => claim(role));
+    if (typeof plan === 'string') return plan;
+    const results = await Promise.all(
+      plan.targets.map((t) => sendTo(role, t).catch(() => ({ outcome: 'failed', eventId: null, keys: [] }))),
+    );
+    return locked(() => commit(plan, results));
   }
 
   /** The time at which something that is waiting can be sent, or null. */
   async function nextFlushAt() {
     const subs = await subscriptions();
     const recent = await deliveriesInLastHour();
+    const now = deps.now();
     let next = null;
     for (const role of ROLES) {
-      if (((await store.get(`pending:${role}`)) ?? []).length === 0) continue;
-      if (!subs.some((s) => s.role === role)) continue; // sent when somebody subscribes
-      let at = ((await store.get(`last:${role}`)) ?? 0) + config.cooldownMs;
-      const failed = await store.get(`failed:${role}`);
-      if (failed) at = Math.max(at, failed + config.retryMs);
+      const items = (await store.get(`pending:${role}`)) ?? [];
+      let at = null;
+      for (const sub of subs) {
+        if (sub.role !== role || items.every((i) => has(i, sub))) continue;
+        at = at === null ? dueAt(sub) : Math.min(at, dueAt(sub));
+      }
+      if (at === null) continue; // nobody to send to: sent when somebody subscribes
+      // While another call sends for the role, that call schedules what is left.
+      const lease = await store.get(`sending:${role}`);
+      if (lease && lease.until > now) at = Math.max(at, lease.until);
       if (recent.length >= config.maxDeliveriesPerHour) at = Math.max(at, Math.min(...recent) + 3600_000);
-      at = Math.max(at, deps.now() + 1000);
+      at = Math.max(at, now + 1000);
       next = next === null ? at : Math.min(next, at);
     }
     return next;
@@ -339,8 +479,8 @@ export function createApp(deps) {
   }
 
   async function flushAll() {
-    for (const role of ROLES) await flush(role);
-    await reschedule();
+    await Promise.all(ROLES.map((role) => flush(role)));
+    await locked(reschedule);
   }
 
   // ---- MCP -----------------------------------------------------------------
@@ -349,7 +489,8 @@ export function createApp(deps) {
     name: EVENT_NAME,
     description:
       `A role label (role:<role>) was put on an Issue or pull request of ${config.repo}: ` +
-      'work is waiting for that role. Labels put on within a few minutes arrive as one event.',
+      'work is waiting for that role. Labels put on within a few minutes arrive as one event. ' +
+      `count is the number of reports the event covers; items lists the newest ${config.maxItemsPerEvent} of them.`,
     delivery: ['webhook'],
     inputSchema: {
       type: 'object',
@@ -396,12 +537,22 @@ export function createApp(deps) {
 
   async function status() {
     const subs = await subscriptions();
+    const now = deps.now();
     const roles = {};
     for (const role of ROLES) {
+      const own = subs.filter((s) => s.role === role);
+      const retries = own.filter((s) => s.retry).map((s) => s.retry.at);
+      const lease = await store.get(`sending:${role}`);
       roles[role] = {
-        subscribers: subs.filter((s) => s.role === role).length,
-        pending: (await store.get(`pending:${role}`)) ?? [],
+        subscribers: own.length,
+        // How many subscribers each report reached (the subscription ids are not shown).
+        pending: ((await store.get(`pending:${role}`)) ?? []).map((i) => ({
+          ...publicItem(i),
+          reached: own.filter((s) => has(i, s)).length,
+        })),
         lastDelivery: (await store.get(`last:${role}`)) ?? null,
+        retryAt: retries.length > 0 ? Math.min(...retries) : null,
+        sending: Boolean(lease && lease.until > now),
       };
     }
     return {
@@ -465,20 +616,28 @@ export function createApp(deps) {
         const secret = delivery.secret;
         if (!secretBytes(secret)) throw new RpcError(-32602, 'invalid secret');
         const id = await subscriptionId(url, EVENT_NAME, args);
+        const full = async (existing) => !existing && (await subscriptions()).length >= config.maxSubscriptions;
         const existing = await store.get(`sub:${id}`);
-        if (!existing && (await subscriptions()).length >= config.maxSubscriptions) {
-          throw new RpcError(-32000, 'too many subscriptions');
-        }
+        if (await full(existing)) throw new RpcError(-32000, 'too many subscriptions');
         let expiresAt = deps.now() + config.defaultTtlMs;
         if (params.ttlMs === null) expiresAt = null;
         else if (typeof params.ttlMs === 'number' && params.ttlMs > 0) {
           expiresAt = deps.now() + Math.max(config.minTtlMs, Math.min(params.ttlMs, config.defaultTtlMs));
         }
         const sub = { id, role, url, secret, createdAt: existing?.createdAt ?? deps.now(), expiresAt };
-        if (!existing || existing.secret !== secret) await verifyCallback(sub);
-        await store.put(`sub:${id}`, sub);
+        const verified = !existing || existing.secret !== secret;
+        if (verified) await verifyCallback(sub);
+        await locked(async () => {
+          // Keep what the deliveries recorded meanwhile. A callback that has
+          // just answered the challenge is tried again without waiting.
+          const current = await store.get(`sub:${id}`);
+          if (await full(current)) throw new RpcError(-32000, 'too many subscriptions');
+          if (current?.lastAt !== undefined) sub.lastAt = current.lastAt;
+          if (current?.retry && !verified) sub.retry = current.retry;
+          await store.put(`sub:${id}`, sub);
+        });
         await note(`${role}: ${existing ? 'refreshed' : 'subscribed'} ${id.slice(0, 8)}`);
-        await reschedule(); // what was waiting for a subscriber goes out soon
+        await locked(reschedule); // what was waiting for a subscriber goes out soon
         return {
           id,
           refreshBefore: expiresAt === null ? null : new Date(expiresAt).toISOString(),
@@ -489,7 +648,7 @@ export function createApp(deps) {
       case 'events/unsubscribe': {
         const { role, args, url } = subscribeArgs(params);
         const id = await subscriptionId(url, EVENT_NAME, args);
-        await store.delete(`sub:${id}`);
+        await locked(() => store.delete(`sub:${id}`));
         await note(`${role}: unsubscribed ${id.slice(0, 8)}`);
         return {};
       }
@@ -571,11 +730,16 @@ export function createApp(deps) {
       url: `https://github.com/${config.repo}/${kind === 'issue' ? 'issues' : 'pull'}/${number}`,
       at: new Date(deps.now()).toISOString(),
     };
-    const waiting = ((await store.get(`pending:${role}`)) ?? []).filter((i) => i.number !== number);
-    await store.put(`pending:${role}`, [...waiting, item].slice(-50));
+    // A new report of a number replaces the waiting one, so it goes to every
+    // subscriber again. Nothing is dropped: the list holds at most one report
+    // per Issue or PR of the repository.
+    await locked(async () => {
+      const waiting = ((await store.get(`pending:${role}`)) ?? []).filter((i) => i.number !== number);
+      await store.put(`pending:${role}`, [...waiting, item]);
+    });
     const outcome = await flush(role);
     await note(`${role}: #${number} reported (${outcome})`);
-    await reschedule();
+    await locked(reschedule);
     return json({ ok: true, outcome });
   }
 
