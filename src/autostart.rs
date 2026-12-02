@@ -182,20 +182,30 @@ mod settings {
             }
 
             fn write_openut(&self, command: &[u16]) -> io::Result<()> {
-                CURRENT_USER
-                    .options()
-                    .write()
-                    .create()
-                    .open(RUN)?
-                    .set_hstring(OPENUT, &HSTRING::from_wide(command))?;
-                Ok(())
+                let result: io::Result<()> = (|| {
+                    CURRENT_USER
+                        .options()
+                        .write()
+                        .create()
+                        .open(RUN)?
+                        .set_hstring(OPENUT, &HSTRING::from_wide(command))?;
+                    Ok(())
+                })();
+                result.inspect_err(|error| {
+                    crate::watcher::log_ui_failure("Windows の自動起動の登録", error.kind());
+                })
             }
 
             fn remove_openut(&self) -> io::Result<()> {
-                if let Some(run) = optional(CURRENT_USER.options().write().open(RUN))? {
-                    optional(run.remove_value(OPENUT))?;
-                }
-                Ok(())
+                let result: io::Result<()> = (|| {
+                    if let Some(run) = optional(CURRENT_USER.options().write().open(RUN))? {
+                        optional(run.remove_value(OPENUT))?;
+                    }
+                    Ok(())
+                })();
+                result.inspect_err(|error| {
+                    crate::watcher::log_ui_failure("Windows の自動起動の解除", error.kind());
+                })
             }
         }
 
@@ -244,6 +254,12 @@ mod settings {
             }
 
             pub fn set(&mut self, enabled: bool) {
+                if enabled && self.command.is_none() {
+                    crate::watcher::log_ui_failure(
+                        "Windows の自動起動の登録",
+                        io::ErrorKind::InvalidInput,
+                    );
+                }
                 self.switch = Switch::set(&UserRegistry, self.command.as_deref(), enabled);
             }
 

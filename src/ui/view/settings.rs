@@ -1,0 +1,196 @@
+//! Chooses settings rows and keeps operation results without performing I/O.
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum SettingsPage {
+    #[default]
+    General,
+    Version,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SettingRow {
+    Startup,
+    SteamVrNotification,
+    DesktopNotification,
+}
+
+pub(crate) const SAVE_ERROR_TEXT: &str = "設定を保存できませんでした";
+
+pub(crate) fn pages() -> [SettingsPage; 2] {
+    [SettingsPage::General, SettingsPage::Version]
+}
+
+/// S-1 has the same rows in every session. S-4 adds the conditional TC-07 row.
+pub(crate) fn general_rows(
+    _trial: bool,
+    _tracking: bool,
+    _tc07_allowed: bool,
+) -> &'static [SettingRow] {
+    &[
+        SettingRow::Startup,
+        SettingRow::SteamVrNotification,
+        SettingRow::DesktopNotification,
+    ]
+}
+
+pub(crate) fn version_text(version: &str, trial: bool) -> String {
+    if trial {
+        format!("{version}（試し用）")
+    } else {
+        version.to_owned()
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SettingsState {
+    pub(crate) page: SettingsPage,
+    pub(crate) save_error: Option<SettingRow>,
+    pub(crate) license_error: Option<&'static str>,
+}
+
+impl SettingsState {
+    /// The persistence boundary has already restored the saved value on failure.
+    pub(crate) fn save_result(&mut self, row: SettingRow, result: Result<(), String>) {
+        self.save_error = result.err().map(|_| row);
+    }
+
+    pub(crate) fn license_result(&mut self, result: Result<(), &'static str>) {
+        self.license_error = result.err();
+    }
+
+    pub(crate) fn change_page(&mut self, page: SettingsPage) {
+        if self.page != page {
+            self.license_error = None;
+        }
+        self.page = page;
+    }
+
+    pub(crate) fn closed(&mut self) {
+        self.save_error = None;
+        self.license_error = None;
+    }
+
+    pub(crate) fn hidden(&mut self) {
+        self.closed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MISSING_LICENSE: &str = "ライセンスのファイルが見つかりません";
+    const LICENSE_OPEN_FAILED: &str = "ライセンスのフォルダーを開けませんでした";
+
+    #[test]
+    fn settings_pages_and_rows_are_available_in_every_build_and_session() {
+        assert_eq!(pages(), [SettingsPage::General, SettingsPage::Version]);
+        for trial in [false, true] {
+            for tracking in [false, true] {
+                for tc07_allowed in [false, true] {
+                    assert_eq!(
+                        general_rows(trial, tracking, tc07_allowed),
+                        [
+                            SettingRow::Startup,
+                            SettingRow::SteamVrNotification,
+                            SettingRow::DesktopNotification,
+                        ],
+                        "trial={trial}, tracking={tracking}, tc07_allowed={tc07_allowed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn version_uses_the_supplied_build_kind_and_preserves_the_package_value() {
+        assert_eq!(version_text("0.1.0", false), "0.1.0");
+        assert_eq!(version_text("0.1.0", true), "0.1.0（試し用）");
+        assert_eq!(version_text("0.2.0-rc.1+test", false), "0.2.0-rc.1+test");
+        assert_eq!(
+            version_text("0.2.0-rc.1+test", true),
+            "0.2.0-rc.1+test（試し用）"
+        );
+    }
+
+    #[test]
+    fn every_save_result_replaces_the_previous_result_even_on_another_row() {
+        let rows = general_rows(false, false, false);
+        for &previous in rows {
+            for &next in rows {
+                let mut state = SettingsState::default();
+                state.save_result(previous, Err("first write failed".to_owned()));
+                assert_eq!(state.save_error, Some(previous));
+                state.save_result(next, Err("next write failed".to_owned()));
+                assert_eq!(state.save_error, Some(next));
+                state.save_result(previous, Ok(()));
+                assert_eq!(state.save_error, None);
+            }
+        }
+        assert_eq!(SAVE_ERROR_TEXT, "設定を保存できませんでした");
+    }
+
+    #[test]
+    fn changing_page_keeps_the_save_error_and_clears_only_the_license_error() {
+        let mut state = SettingsState::default();
+        state.change_page(SettingsPage::Version);
+        state.save_result(SettingRow::Startup, Err("registry denied".to_owned()));
+        state.license_result(Err(MISSING_LICENSE));
+        state.change_page(SettingsPage::Version);
+        assert_eq!(state.license_error, Some(MISSING_LICENSE));
+        state.change_page(SettingsPage::General);
+        assert_eq!(state.page, SettingsPage::General);
+        assert_eq!(state.save_error, Some(SettingRow::Startup));
+        assert_eq!(state.license_error, None);
+        state.change_page(SettingsPage::Version);
+        assert_eq!(state.save_error, Some(SettingRow::Startup));
+    }
+
+    #[test]
+    fn each_license_attempt_replaces_the_result_without_changing_the_save_error() {
+        let mut state = SettingsState::default();
+        state.save_result(
+            SettingRow::DesktopNotification,
+            Err("settings denied".to_owned()),
+        );
+        for result in [
+            Err(MISSING_LICENSE),
+            Err(LICENSE_OPEN_FAILED),
+            Err(MISSING_LICENSE),
+            Ok(()),
+        ] {
+            state.license_result(result);
+            assert_eq!(state.license_error, result.err());
+            assert_eq!(state.save_error, Some(SettingRow::DesktopNotification));
+        }
+    }
+
+    #[test]
+    fn closing_settings_clears_both_errors_and_preserves_the_page() {
+        let mut state = SettingsState::default();
+        state.change_page(SettingsPage::Version);
+        state.save_result(SettingRow::Startup, Err("write failed".to_owned()));
+        state.license_result(Err(MISSING_LICENSE));
+        state.closed();
+        assert_eq!(state.page, SettingsPage::Version);
+        assert_eq!(state.save_error, None);
+        assert_eq!(state.license_error, None);
+        state.closed();
+        assert_eq!(state.page, SettingsPage::Version);
+    }
+
+    #[test]
+    fn hiding_the_main_window_clears_both_errors_and_preserves_the_page() {
+        let mut state = SettingsState::default();
+        state.change_page(SettingsPage::Version);
+        state.save_result(
+            SettingRow::SteamVrNotification,
+            Err("write failed".to_owned()),
+        );
+        state.license_result(Err(LICENSE_OPEN_FAILED));
+        state.hidden();
+        assert_eq!(state.page, SettingsPage::Version);
+        assert_eq!(state.save_error, None);
+        assert_eq!(state.license_error, None);
+    }
+}

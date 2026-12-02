@@ -1,15 +1,34 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-const MISSING: &str = "同梱のライセンスフォルダーが見つかりません。";
-const CANNOT_OPEN: &str = "ライセンスフォルダーを開けませんでした。";
+const MISSING: &str = "ライセンスのファイルが見つかりません";
+const CANNOT_OPEN: &str = "ライセンスのフォルダーを開けませんでした";
 
 #[cfg(windows)]
 pub(super) fn open() -> Result<(), &'static str> {
+    use openut::watcher::log_ui_failure;
+
     open_with(
-        std::env::current_exe(),
-        |dir| std::fs::metadata(dir).map(|metadata| metadata.is_dir()),
-        launch_explorer,
+        std::env::current_exe().inspect_err(|error| {
+            log_ui_failure("ライセンスの場所の取得", error.kind());
+        }),
+        |dir| {
+            std::fs::metadata(dir)
+                .map(|metadata| {
+                    if !metadata.is_dir() {
+                        log_ui_failure("ライセンスフォルダーの確認", io::ErrorKind::NotADirectory);
+                    }
+                    metadata.is_dir()
+                })
+                .inspect_err(|error| {
+                    log_ui_failure("ライセンスフォルダーの確認", error.kind());
+                })
+        },
+        |dir| {
+            launch_explorer(dir).inspect_err(|error| {
+                log_ui_failure("ライセンスフォルダーを開く操作", error.kind());
+            })
+        },
     )
 }
 
@@ -49,6 +68,9 @@ fn launch_explorer(directory: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
+    use super::super::view::settings::{SettingRow, SettingsPage, SettingsState};
     use super::*;
 
     fn executable() -> PathBuf {
@@ -114,5 +136,69 @@ mod tests {
             ),
             Err(CANNOT_OPEN),
         );
+    }
+
+    #[test]
+    fn folder_and_launch_results_follow_the_settings_error_lifecycle() {
+        let launches = Cell::new(0);
+        let attempt = |folder: io::Result<bool>, launch_result: io::Result<()>| {
+            open_with(
+                Ok(executable()),
+                |_| folder,
+                |_| {
+                    launches.set(launches.get() + 1);
+                    launch_result
+                },
+            )
+        };
+        let mut state = SettingsState::default();
+        state.change_page(SettingsPage::Version);
+        state.save_result(
+            SettingRow::Startup,
+            Err("synthetic save failure".to_owned()),
+        );
+
+        state.license_result(attempt(Err(io::ErrorKind::NotFound.into()), Ok(())));
+        assert_eq!(state.license_error, Some(MISSING));
+        assert_eq!(launches.get(), 0);
+
+        state.license_result(attempt(
+            Ok(true),
+            Err(io::ErrorKind::PermissionDenied.into()),
+        ));
+        assert_eq!(state.license_error, Some(CANNOT_OPEN));
+        assert_eq!(launches.get(), 1);
+
+        state.license_result(attempt(Ok(true), Ok(())));
+        assert_eq!(state.license_error, None);
+        assert_eq!(state.save_error, Some(SettingRow::Startup));
+        assert_eq!(launches.get(), 2);
+
+        state.license_result(attempt(Ok(false), Ok(())));
+        state.change_page(SettingsPage::General);
+        assert_eq!(state.license_error, None);
+        assert_eq!(state.save_error, Some(SettingRow::Startup));
+        assert_eq!(launches.get(), 2);
+
+        state.change_page(SettingsPage::Version);
+        state.license_result(attempt(
+            Ok(true),
+            Err(io::ErrorKind::PermissionDenied.into()),
+        ));
+        state.closed();
+        assert_eq!(state.license_error, None);
+        assert_eq!(state.save_error, None);
+        assert_eq!(state.page, SettingsPage::Version);
+
+        state.save_result(
+            SettingRow::DesktopNotification,
+            Err("synthetic save failure".to_owned()),
+        );
+        state.license_result(attempt(Ok(false), Ok(())));
+        state.hidden();
+        assert_eq!(state.license_error, None);
+        assert_eq!(state.save_error, None);
+        assert_eq!(state.page, SettingsPage::Version);
+        assert_eq!(launches.get(), 3);
     }
 }
