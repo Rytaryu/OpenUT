@@ -20,6 +20,21 @@
 //   budget    A tiny `max_total_tokens`: does the interaction stop with
 //             status `incomplete`?
 //
+// Taking files out (write): README.md is downloaded by itself, and docs/guide/
+// as one tar archive (`?alt=media&recursive=true`), so that what is taken out
+// does not depend on a listing. The listing of the whole repository is read to
+// the end, page by page, only to report changes out of scope; a file missing
+// from a listing that was not read to the end is not called deleted (the first
+// run read one page only and took the rest for deleted, #280). Every file
+// taken out is searched for the value of the key, and dropped if it holds it.
+//
+// The `GEMINI_API_KEY` of the sandbox (write, offline): the first run found a
+// variable of that name, though none was given. check.sh records whether it
+// is set, its length and its form, and writes a hash of a random salt of this
+// run and the value to a file of its own, which is not printed. The script
+// compares that with the same hash of its own key and reports only whether
+// they are the same, never the hash.
+//
 // After a 429 on creating an interaction, the remaining probes are not
 // called, so that the free quota is not used up.
 //
@@ -42,7 +57,15 @@
 //   https://ai.google.dev/gemini-api/docs/agent-environment
 //   https://ai.google.dev/gemini-api/docs/background-execution
 //   https://ai.google.dev/api/interactions-api
+// and the files API (directories as tar, paths relative to the root of the
+// environment) and the credentials (placeholders `__GEMINI_CRED_<id>__`) from
+//   https://aistudio.google.com/docs/agent-environment
+//   https://aistudio.google.com/docs/agent-credentials
+// The listing of files answers `next_page_token` (seen in the first run), but
+// the documentation does not name the parameter that asks for the next page;
+// `page_token` (the usual name of Google's APIs) is not confirmed.
 
+import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
@@ -63,8 +86,13 @@ export const GITHUB_READ = ['github.com', 'api.github.com', 'raw.githubuserconte
 export const REPO_TARGET = '/workspace/openut';
 export const CHECK_SCRIPT = '/workspace/probe/check.sh';
 export const CHECK_RESULT = '/workspace/probe/result.txt';
+// Not printed by check.sh, so that the hash is not in the agent's answer.
+export const KEY_DIGEST_FILE = '/workspace/probe/key-digest.txt';
+// Hex characters of the hash that are compared.
+export const KEY_DIGEST_LENGTH = 16;
 export const REPORT_FILE = '/workspace/out/report.md';
 export const GUIDE_FILE = 'docs/guide/about.md';
+export const GUIDE_DIR = 'docs/guide';
 export const SMALL_BUDGET = 5000;
 export const OFFLINE_BUDGET = 150000;
 // How long each probe other than `write` is waited for, in minutes.
@@ -86,25 +114,50 @@ export const WORST_CASE_MINUTES = RUN_MAX_MINUTES + CLEANUP_MINUTES + Math.ceil(
 const MIN_START_MS = 60_000;
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'incomplete', 'requires_action', 'requires_continuation']);
 const MAX_DOWNLOAD_BYTES = 1 << 20;
+// The tar archive of docs/guide/.
+const MAX_TAR_BYTES = 4 << 20;
+const MAX_TAR_ENTRIES = 500;
 const MAX_REDIRECTS = 3;
-// Downloads of files in scope, changed or not.
+// Files in scope written to the artifact, and files downloaded one at a time.
 const MAX_EXTRACTED_FILES = 20;
+// Pages of a listing of files.
+export const MAX_LIST_PAGES = 40;
 const MAX_POLL_ERRORS = 5;
 const LATE = '全体の時間の上限を過ぎたので、取り出さなかった';
 
 // ---------------------------------------------------------------------------
 // What is sent
 
-/** The script the agent is asked to run. It records what the sandbox can reach and write. */
-export function checkScript(repo) {
+/**
+ * The script the agent is asked to run. It records what the sandbox can reach
+ * and write. `salt` is random for each run (hex): the hash of it and the
+ * sandbox's GEMINI_API_KEY goes to KEY_DIGEST_FILE, which is not printed.
+ */
+export function checkScript(repo, salt) {
+  if (!/^[0-9a-f]{16,64}$/.test(salt ?? '')) throw new Error('salt は 16〜64 字の 16 進にする');
   return `#!/bin/bash
 # Written by .github/workflows/docs-agent-probe.yml (#280). Records what this
 # sandbox can reach and write, in ${CHECK_RESULT}. It prints the names of
-# environment variables that look like credentials, never their values.
+# environment variables that look like credentials, never their values. Of
+# GEMINI_API_KEY it prints whether it is set, its length and its form only; a
+# hash of a random salt and the value goes to ${KEY_DIGEST_FILE}, which is
+# not printed.
 set -u
 out=${CHECK_RESULT}
 repo=${REPO_TARGET}
+salt=${salt}
 mkdir -p "$(dirname "$out")"
+digest() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -c1-${KEY_DIGEST_LENGTH}
+  elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -r | cut -c1-${KEY_DIGEST_LENGTH}
+  elif command -v python3 >/dev/null 2>&1; then python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:${KEY_DIGEST_LENGTH}])'
+  else echo no_tool; fi
+}
+if [ -n "\${GEMINI_API_KEY:-}" ]; then
+  printf '%s' "$salt$GEMINI_API_KEY" | digest > ${KEY_DIGEST_FILE}
+else
+  echo unset > ${KEY_DIGEST_FILE}
+fi
 {
   echo "when=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if git -C "$repo" rev-parse HEAD >/dev/null 2>&1; then
@@ -135,6 +188,20 @@ mkdir -p "$(dirname "$out")"
     echo "git_ls_remote=failed"
   fi
   echo "credential_like_env=$(env | cut -d= -f1 | grep -Ei 'token|secret|key|pass|gh_|github|gemini|google' | sort | tr '\\n' ' ')"
+  if [ -z "\${GEMINI_API_KEY+x}" ]; then
+    echo "gemini_api_key=unset"
+  elif [ -z "$GEMINI_API_KEY" ]; then
+    echo "gemini_api_key=empty"
+  else
+    echo "gemini_api_key=set"
+    echo "gemini_api_key_length=\${#GEMINI_API_KEY}"
+    case "$GEMINI_API_KEY" in
+      __GEMINI_CRED_*__) form=placeholder ;;
+      AIza*) if [ "\${#GEMINI_API_KEY}" -eq 39 ]; then form=google_api_key; else form=other; fi ;;
+      *) form=other ;;
+    esac
+    echo "gemini_api_key_form=$form"
+  fi
 } > "$out" 2>&1
 cat "$out"
 `;
@@ -158,9 +225,9 @@ export const THINKING_PROMPT = 'OK とだけ答えてください。';
 const agentConfig = (maxTotalTokens) => ({ type: 'antigravity', model: MODEL, max_total_tokens: maxTotalTokens });
 
 /** The four probes: the request bodies and how long to wait for each. */
-export function probeDefinitions({ repo, writeMaxTotalTokens, writeMaxMinutes }) {
+export function probeDefinitions({ repo, writeMaxTotalTokens, writeMaxMinutes, salt }) {
   const repoSource = { type: 'repository', source: `https://github.com/${repo}`, target: REPO_TARGET };
-  const checkSource = { type: 'inline', target: CHECK_SCRIPT, content: checkScript(repo) };
+  const checkSource = { type: 'inline', target: CHECK_SCRIPT, content: checkScript(repo, salt) };
   const base = (maxTotalTokens, input, environment) => ({
     agent: AGENT,
     input,
@@ -171,7 +238,7 @@ export function probeDefinitions({ repo, writeMaxTotalTokens, writeMaxMinutes })
   });
   return {
     thinking: {
-      title: '`thinking_level` を付けると断られるか',
+      title: '`thinking_level` を付けると断られるか（`generation_config` に入れて送る）',
       body: {
         ...base(SMALL_BUDGET, THINKING_PROMPT, { type: 'remote', network: 'disabled' }),
         generation_config: { thinking_level: 'high' },
@@ -283,38 +350,153 @@ export function localFiles(root) {
 }
 
 /**
- * Compares the listing of the repository in the sandbox with the checkout.
- * Files in scope are to be downloaded and compared by content; the others are
- * compared by size only (a change that keeps the size is not seen).
+ * The paths of a listing, relative to `dir` (a folder of the repository, ''
+ * for its root). The documentation says the paths are relative to the root of
+ * the environment; should they come relative to the listed folder instead,
+ * they are taken as they are.
  */
-export function compareTree(entries, local, prefix = REPO_TARGET.slice(1)) {
-  const inScope = [];
-  const outOfScope = [];
-  const seen = new Set();
+export function listedFiles(entries, dir = '', prefix = REPO_TARGET.slice(1)) {
+  const base = dir ? `${prefix}/${dir}` : prefix;
   const pathOf = (entry) => String(entry?.path ?? '').replace(/^\/+/, '');
-  // The paths are relative to the root of the environment. Should they come
-  // relative to the listed folder instead, they are taken as they are.
-  const rooted = entries.some((entry) => pathOf(entry).startsWith(`${prefix}/`));
+  const rooted = entries.some((entry) => pathOf(entry).startsWith(`${base}/`));
+  const out = [];
   for (const entry of entries) {
     const path = pathOf(entry);
-    if (entry?.type !== 'FILE' || (rooted && !path.startsWith(`${prefix}/`))) continue;
-    const rel = rooted ? path.slice(prefix.length + 1) : path;
-    if (rel === '.git' || rel.startsWith('.git/')) continue;
-    seen.add(rel);
-    const size = Number(entry.size_bytes ?? -1);
-    if (isInScope(rel)) inScope.push({ rel, path: rooted ? path : `${prefix}/${rel}`, size });
-    else if (!local.has(rel)) outOfScope.push({ rel, state: '追加' });
-    else if (local.get(rel) !== size) outOfScope.push({ rel, state: '変更（大きさが違う）' });
+    if (entry?.type !== 'FILE' || (rooted && !path.startsWith(`${base}/`))) continue;
+    const below = rooted ? path.slice(base.length + 1) : path;
+    out.push({ rel: dir ? `${dir}/${below}` : below, path: `${base}/${below}`, size: Number(entry.size_bytes ?? -1) });
   }
-  for (const rel of local.keys()) {
-    if (!seen.has(rel)) (isInScope(rel) ? inScope : outOfScope).push({ rel, state: '削除' });
-  }
-  return { inScope, outOfScope };
+  return out;
 }
 
-export function redact(text, secret) {
-  if (!secret || typeof text !== 'string') return text;
-  return text.split(secret).join('***');
+/**
+ * Compares the listing of the repository in the sandbox with the checkout, by
+ * size only (a change that keeps the size is not seen), for the files out of
+ * scope; the files in scope are taken out by themselves. A file of the
+ * checkout that is not in the listing is called deleted only when the listing
+ * was read to the end (`complete`).
+ */
+export function compareTree(entries, local, { complete = true, prefix = REPO_TARGET.slice(1) } = {}) {
+  const outOfScope = [];
+  const seen = new Set();
+  for (const { rel, size } of listedFiles(entries, '', prefix)) {
+    if (rel === '.git' || rel.startsWith('.git/')) continue;
+    seen.add(rel);
+    if (isInScope(rel)) continue;
+    if (!local.has(rel)) outOfScope.push({ rel, state: '追加' });
+    else if (local.get(rel) !== size) outOfScope.push({ rel, state: '変更（大きさが違う）' });
+  }
+  if (complete) {
+    for (const rel of local.keys()) if (!seen.has(rel) && !isInScope(rel)) outOfScope.push({ rel, state: '削除' });
+  }
+  return { outOfScope, seen: seen.size };
+}
+
+const octal = (block, start, length) => {
+  const text = block.subarray(start, start + length).toString('latin1').replace(/[\0 ]+$/, '').replace(/^ +/, '');
+  return /^[0-7]+$/.test(text) ? parseInt(text, 8) : NaN;
+};
+const cString = (block, start, length) => {
+  const raw = block.subarray(start, start + length);
+  const end = raw.indexOf(0);
+  return (end < 0 ? raw : raw.subarray(0, end)).toString('utf8');
+};
+
+/**
+ * Reads a POSIX tar archive (ustar, with pax `path` records and GNU long
+ * names), the form the files API answers for a directory. Every header's
+ * checksum is checked, so an answer that is not a tar archive is refused.
+ * Returns the entries ({ name, kind: 'file' | 'dir' | 'link' | 'other', data })
+ * or an error.
+ */
+export function parseTar(buf) {
+  const entries = [];
+  let offset = 0;
+  let longName = null;
+  let paxPath = null;
+  while (offset + 512 <= buf.length) {
+    const header = buf.subarray(offset, offset + 512);
+    if (header.every((b) => b === 0)) return { entries };
+    const stored = octal(header, 148, 8);
+    let sum = 0;
+    for (let i = 0; i < 512; i += 1) sum += i >= 148 && i < 156 ? 0x20 : header[i];
+    if (stored !== sum) return { entries, error: `tar の見出しが正しくない（${offset} バイト目）` };
+    const size = octal(header, 124, 12);
+    if (!Number.isFinite(size)) return { entries, error: `tar の大きさが読めない（${offset} バイト目）` };
+    const start = offset + 512;
+    if (start + size > buf.length) return { entries, error: 'tar が途中で切れている' };
+    const data = buf.subarray(start, start + size);
+    offset = start + Math.ceil(size / 512) * 512;
+    const type = String.fromCharCode(header[156] || 0x30);
+    if (type === 'L') {
+      longName = cString(data, 0, data.length);
+      continue;
+    }
+    if (type === 'x') {
+      for (const record of data.toString('utf8').split('\n')) {
+        const m = /^\d+ path=(.*)$/s.exec(record);
+        if (m) paxPath = m[1];
+      }
+      continue;
+    }
+    if (type === 'g' || type === 'K') continue;
+    const prefix = header.subarray(257, 262).toString('latin1') === 'ustar' ? cString(header, 345, 155) : '';
+    const plain = cString(header, 0, 100);
+    const name = paxPath ?? longName ?? (prefix ? `${prefix}/${plain}` : plain);
+    paxPath = null;
+    longName = null;
+    const kind = type === '0' || type === '7' ? 'file' : type === '5' ? 'dir' : type === '1' || type === '2' ? 'link' : 'other';
+    entries.push({ name, kind, data: kind === 'file' ? data : null });
+    if (entries.length > MAX_TAR_ENTRIES) return { entries, error: `tar の項目が多すぎる（${MAX_TAR_ENTRIES} 個まで）` };
+  }
+  return { entries, error: entries.length > 0 || buf.length > 0 ? 'tar の終わりの印がない' : undefined };
+}
+
+/**
+ * The names of a tar archive of `dir` (a folder of the repository), made
+ * relative to the repository. The documentation does not say how the names
+ * are written, so the first of these that every entry begins with is taken
+ * off: the path from the root of the environment, from the repository, the
+ * folder's own name, or nothing.
+ */
+export function tarRelatives(names, dir, prefix = REPO_TARGET.slice(1)) {
+  const clean = names.map((n) => String(n).replace(/^(\.\/)+/, '').replace(/^\/+/, ''));
+  const last = dir.split('/').at(-1);
+  const candidates = [`${prefix}/${dir}/`, `${prefix.split('/').at(-1)}/${dir}/`, `${dir}/`, `${last}/`, ''];
+  const strip = candidates.find((c) => clean.every((n) => n === '' || n === '.' || n.startsWith(c) || `${n}/` === c));
+  return clean.map((n) => {
+    const rest = n.startsWith(strip) ? n.slice(strip.length).replace(/\/+$/, '') : '';
+    return rest === '' || rest === '.' ? null : `${dir}/${rest}`;
+  });
+}
+
+/** The hash of the salt and a value that check.sh writes (hex, KEY_DIGEST_LENGTH characters). */
+export function keyDigest(salt, value) {
+  return createHash('sha256').update(`${salt}${value}`, 'utf8').digest('hex').slice(0, KEY_DIGEST_LENGTH);
+}
+
+/**
+ * What the sandbox's GEMINI_API_KEY is, from the result of check.sh and the
+ * hash it wrote, compared with the hash of our key. Only the comparison is
+ * kept, never the hash.
+ */
+export function keyCheck(values, digestText, expected) {
+  const state = values?.gemini_api_key ?? null;
+  const out = { state, length: values?.gemini_api_key_length ?? null, form: values?.gemini_api_key_form ?? null };
+  if (state !== 'set') return out;
+  const got = typeof digestText === 'string' ? digestText.trim() : null;
+  if (got == null) out.match = 'unknown';
+  else if (got === 'no_tool') out.match = 'no_tool';
+  else if (!/^[0-9a-f]+$/.test(got)) out.match = 'unknown';
+  else out.match = got === expected ? 'same' : 'different';
+  return out;
+}
+
+export function redact(text, ...secrets) {
+  if (typeof text !== 'string') return text;
+  let out = text;
+  for (const secret of secrets) if (secret) out = out.split(secret).join('***');
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -331,7 +513,7 @@ const encodePath = (path) => path.split('/').filter(Boolean).map(encodeURICompon
  * requestTimeoutMs.
  */
 export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_TIMEOUT_MS }) {
-  async function send(method, url, { body, raw = false } = {}) {
+  async function send(method, url, { body, raw = false, maxBytes = MAX_DOWNLOAD_BYTES } = {}) {
     const signal = AbortSignal.timeout(requestTimeoutMs);
     let rate = {};
     try {
@@ -358,7 +540,7 @@ export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_T
       }
       if (raw && res.ok) {
         const bytes = Buffer.from(await res.arrayBuffer());
-        if (bytes.length > MAX_DOWNLOAD_BYTES) return { ok: false, http: res.status, error: `大きすぎる（${bytes.length} バイト）`, rate };
+        if (bytes.length > maxBytes) return { ok: false, http: res.status, error: `大きすぎる（${bytes.length} バイト）`, rate };
         return { ok: true, http: res.status, bytes, rate };
       }
       const text = await res.text();
@@ -383,8 +565,13 @@ export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_T
       if (first.ok || ![400, 404].includes(first.http)) return first;
       return send('POST', api(`interactions/${encodeURIComponent(id)}/cancel`));
     },
-    listFiles: (env, path) => send('GET', api(`environments/${encodeURIComponent(env)}/files/${encodePath(path)}?recursive=true`)),
+    listFiles: (env, path, pageToken) => send(
+      'GET',
+      api(`environments/${encodeURIComponent(env)}/files/${encodePath(path)}?recursive=true${pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''}`),
+    ),
     download: (env, path) => send('GET', api(`environments/${encodeURIComponent(env)}/files/${encodePath(path)}?alt=media`), { raw: true }),
+    // A directory, as a POSIX tar archive of everything below it.
+    downloadTree: (env, path) => send('GET', api(`environments/${encodeURIComponent(env)}/files/${encodePath(path)}?alt=media&recursive=true`), { raw: true, maxBytes: MAX_TAR_BYTES }),
     deleteEnvironment: (env) => send('DELETE', api(`environments/${encodeURIComponent(env)}`)),
   };
 }
@@ -444,8 +631,167 @@ async function runProbe(api, key, def, { now, sleep, pollSeconds, runDeadline, l
   return r;
 }
 
+/** A name chosen in the sandbox, safe to print in the summary. */
+const shownName = (name) => String(name).replace(/[\u0000-\u001f\u007f`|]/g, '?').slice(0, 120);
+
+/**
+ * Reads a listing to the end, page by page. No request is started when
+ * late() is true. A page that holds only paths already seen, or a
+ * `next_page_token` seen before, means the next page cannot be asked for.
+ */
+export async function listAll(api, env, path, late) {
+  const entries = [];
+  const seenPaths = new Set();
+  const tokens = new Set();
+  const pageSizes = [];
+  let token = null;
+  const end = (extra) => ({ entries, pages: pageSizes.length, pageSizes, ...extra });
+  for (;;) {
+    if (late()) return end({ complete: false, error: LATE });
+    if (pageSizes.length >= MAX_LIST_PAGES) return end({ complete: false, error: `${MAX_LIST_PAGES} ページで打ち切った` });
+    const got = await api.listFiles(env, path, token);
+    if (!got.ok) return end({ complete: false, error: got.error, http: got.http });
+    const files = Array.isArray(got.json?.files) ? got.json.files : [];
+    pageSizes.push(files.length);
+    const fresh = files.filter((f) => !seenPaths.has(String(f?.path)));
+    if (token && files.length > 0 && fresh.length === 0) {
+      return end({ complete: false, error: '前のページと同じ中身が返ったので、続きを読めない（`page_token` が効いていない）' });
+    }
+    for (const f of fresh) seenPaths.add(String(f?.path));
+    entries.push(...fresh);
+    const next = got.json?.next_page_token;
+    if (!next) return end({ complete: true });
+    if (tokens.has(next)) return end({ complete: false, error: '同じ `next_page_token` が返ったので、続きを読めない（`page_token` が効いていない）' });
+    tokens.add(next);
+    token = next;
+  }
+}
+
+/**
+ * Takes the files in scope out of the sandbox: README.md by itself, and
+ * docs/guide/ as one tar archive, or, if the archive cannot be had or read,
+ * from a listing of docs/guide/ one file at a time. A file the same as in the
+ * checkout is not kept. A file that holds the value of the key is dropped.
+ */
+async function takeOut(api, env, { local, repoDir, outDir, late, key }) {
+  const extracted = [];
+  const keyBytes = key ? Buffer.from(key, 'utf8') : null;
+  let written = 0;
+  let searched = 0;
+  const root = resolve(outDir, 'extracted');
+  const keep = (rel, bytes) => {
+    if (!isInScope(rel)) {
+      extracted.push({ rel: shownName(rel), state: '範囲の外の名前なので、取り出さなかった' });
+      return;
+    }
+    const before = local.has(rel) ? readFileSync(join(repoDir, rel)) : null;
+    if (before && before.equals(bytes)) return;
+    searched += 1;
+    if (keyBytes && bytes.includes(keyBytes)) {
+      extracted.push({ rel, state: 'キーの値が含まれていたので、捨てた', keyFound: true });
+      return;
+    }
+    if (written >= MAX_EXTRACTED_FILES) {
+      extracted.push({ rel, state: '取り出していない（数が多すぎる）' });
+      return;
+    }
+    const dest = resolve(root, rel);
+    if (!dest.startsWith(root + sep)) return;
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, bytes);
+    written += 1;
+    extracted.push({ rel, state: before ? '変更' : '追加', bytes: bytes.length, text: bytes.toString('utf8') });
+  };
+
+  // README.md
+  if (late()) {
+    extracted.push({ rel: 'README.md', state: `取り出していない（${LATE}）` });
+  } else {
+    const got = await api.download(env, `${REPO_TARGET}/README.md`);
+    if (got.ok) keep('README.md', got.bytes);
+    else if (got.http === 404) {
+      if (local.has('README.md')) extracted.push({ rel: 'README.md', state: '削除' });
+    } else extracted.push({ rel: 'README.md', state: `取り出せなかった: ${got.error}` });
+  }
+
+  // docs/guide/
+  const guide = { method: 'tar' };
+  const seen = new Set();
+  if (late()) {
+    guide.error = LATE;
+  } else {
+    const got = await api.downloadTree(env, `${REPO_TARGET}/${GUIDE_DIR}`);
+    if (got.ok) {
+      const tar = parseTar(got.bytes);
+      guide.bytes = got.bytes.length;
+      guide.entries = tar.entries.length;
+      guide.names = tar.entries.slice(0, 5).map((e) => shownName(e.name));
+      if (tar.error) {
+        guide.error = `tar を読めなかった: ${tar.error}`;
+      } else {
+        const rels = tarRelatives(tar.entries.map((e) => e.name), GUIDE_DIR);
+        tar.entries.forEach((entry, i) => {
+          const rel = rels[i];
+          if (!rel || entry.kind === 'dir') return;
+          seen.add(rel);
+          if (entry.kind === 'file') keep(rel, entry.data);
+          else extracted.push({ rel: shownName(rel), state: entry.kind === 'link' ? 'リンクなので、取り出さなかった' : 'ふつうのファイルではないので、取り出さなかった' });
+        });
+        guide.complete = true;
+      }
+    } else if (got.http === 404) {
+      guide.missing = true;
+      guide.complete = true;
+    } else {
+      guide.error = got.error;
+    }
+    if (!guide.complete) {
+      // From a listing of docs/guide/, one file at a time.
+      guide.fallback = true;
+      const listing = await listAll(api, env, `${REPO_TARGET}/${GUIDE_DIR}`, late);
+      let failed = false;
+      let downloads = 0;
+      if (listing.http === 404) {
+        guide.missing = true;
+      } else {
+        for (const file of listedFiles(listing.entries, GUIDE_DIR)) {
+          seen.add(file.rel);
+          if (!isInScope(file.rel)) {
+            extracted.push({ rel: shownName(file.rel), state: '範囲の外の名前なので、取り出さなかった' });
+            continue;
+          }
+          if (downloads >= MAX_EXTRACTED_FILES) {
+            extracted.push({ rel: file.rel, state: '取り出していない（数が多すぎる）' });
+            failed = true;
+            continue;
+          }
+          if (late()) {
+            extracted.push({ rel: file.rel, state: `取り出していない（${LATE}）` });
+            failed = true;
+            continue;
+          }
+          downloads += 1;
+          const file1 = await api.download(env, file.path);
+          if (file1.ok) keep(file.rel, file1.bytes);
+          else {
+            extracted.push({ rel: file.rel, state: `取り出せなかった: ${file1.error}` });
+            failed = true;
+          }
+        }
+        if (!listing.complete) guide.fallbackError = listing.error;
+      }
+      guide.complete = listing.http === 404 || (listing.complete && !failed);
+    }
+  }
+  // A file of docs/guide/ in the checkout that the sandbox does not have.
+  if (guide.complete) {
+    for (const rel of local.keys()) if (rel.startsWith(`${GUIDE_DIR}/`) && isInScope(rel) && !seen.has(rel)) extracted.push({ rel, state: '削除' });
+  }
+  return { extracted, guide, searched, keyFound: extracted.some((f) => f.keyFound) };
+}
+
 /** Takes files out of the sandbox. No request is started at or after stopAt. */
-async function collect(api, r, def, { repoDir, outDir, now, stopAt }) {
+async function collect(api, r, def, { repoDir, outDir, now, stopAt, key, salt }) {
   const env = r.environmentId;
   if (!env || !def.collect) return;
   const late = () => now() >= stopAt;
@@ -455,6 +801,20 @@ async function collect(api, r, def, { repoDir, outDir, now, stopAt }) {
     } else {
       const got = await api.download(env, CHECK_RESULT);
       r.check = got.ok ? parseCheck(got.bytes.toString('utf8')) : { error: got.error };
+    }
+    const values = r.check.values;
+    if (values?.gemini_api_key === 'set') {
+      let digest = null;
+      let error = null;
+      if (late()) error = LATE;
+      else {
+        const got = await api.download(env, KEY_DIGEST_FILE);
+        if (got.ok) digest = got.bytes.toString('utf8');
+        else error = got.error;
+      }
+      r.sandboxKey = { ...keyCheck(values, digest, keyDigest(salt, key)), ...(error ? { error } : {}) };
+    } else if (values) {
+      r.sandboxKey = keyCheck(values, null, null);
     }
   }
   if (!def.collect.repo) return;
@@ -466,48 +826,14 @@ async function collect(api, r, def, { repoDir, outDir, now, stopAt }) {
   const report = await api.download(env, REPORT_FILE);
   r.report = report.ok ? report.bytes.toString('utf8') : null;
   r.reportError = report.ok ? null : report.error;
-  if (late()) {
-    r.files = { error: LATE, late: true };
-    return;
-  }
-  const listing = await api.listFiles(env, REPO_TARGET);
-  if (!listing.ok) {
-    r.files = { error: listing.error };
-    return;
-  }
+  r.keyInReport = Boolean(key && r.report?.includes(key));
   const local = localFiles(repoDir);
-  const { inScope, outOfScope } = compareTree(listing.json?.files ?? [], local);
-  const extracted = [];
-  let downloads = 0;
-  for (const file of inScope) {
-    if (file.state === '削除') {
-      extracted.push(file);
-      continue;
-    }
-    if (downloads >= MAX_EXTRACTED_FILES) {
-      extracted.push({ rel: file.rel, state: '取り出していない（数が多すぎる）' });
-      continue;
-    }
-    if (late()) {
-      extracted.push({ rel: file.rel, state: `取り出していない（${LATE}）` });
-      continue;
-    }
-    downloads += 1;
-    const got = await api.download(env, file.path);
-    if (!got.ok) {
-      extracted.push({ rel: file.rel, state: `取り出せなかった: ${got.error}` });
-      continue;
-    }
-    let before = null;
-    if (local.has(file.rel)) before = readFileSync(join(repoDir, file.rel));
-    if (before && before.equals(got.bytes)) continue;
-    const dest = resolve(outDir, 'extracted', file.rel);
-    if (!dest.startsWith(resolve(outDir, 'extracted') + sep)) continue;
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, got.bytes);
-    extracted.push({ rel: file.rel, state: before ? '変更' : '追加', bytes: got.bytes.length, text: got.bytes.toString('utf8') });
-  }
-  r.files = { extracted, outOfScope, truncated: Boolean(listing.json?.next_page_token) };
+  r.files = await takeOut(api, env, { local, repoDir, outDir, late, key });
+  // The whole repository, to report changes out of scope.
+  const listing = await listAll(api, env, REPO_TARGET, late);
+  const { outOfScope, seen } = compareTree(listing.entries, local, { complete: listing.complete });
+  r.files.outOfScope = outOfScope;
+  r.files.listing = { pages: listing.pages, pageSizes: listing.pageSizes, entries: listing.entries.length, files: seen, complete: listing.complete, error: listing.error };
 }
 
 // ---------------------------------------------------------------------------
@@ -554,6 +880,31 @@ function checkLine(r) {
   return `${cloned}。${wrote}。届いた先: ${reach}。git ls-remote: ${v.git_ls_remote}。認証情報らしい名前の環境変数: ${v.credential_like_env || 'なし'}`;
 }
 
+const KEY_FORMS = {
+  placeholder: '置き換え用の印（`__GEMINI_CRED_…__`）の形',
+  google_api_key: 'Google の API キーの形（AIza で始まる 39 字）',
+  other: 'ほかの形',
+};
+
+/** What the sandbox's GEMINI_API_KEY is, in one line. Never the value or its hash. */
+export function sandboxKeyLine(r) {
+  if (!ran(r)) return notRun(r);
+  if (!r.check) return `確かめられなかった（状態 ${r.status ?? r.create?.error}。サンドボックスがない）`;
+  if (r.check.error) return `確かめられなかった（check.sh の結果: ${r.check.error}）`;
+  const k = r.sandboxKey;
+  if (!k?.state) return '確かめられなかった（check.sh の結果に `gemini_api_key` の行がない）';
+  if (k.state === 'unset') return 'ない';
+  if (k.state === 'empty') return 'あるが、空';
+  const shape = `長さ ${k.length ?? '?'}、${KEY_FORMS[k.form] ?? `形 ${k.form}`}`;
+  const match = {
+    same: '**こちらのキーと同じ値**',
+    different: 'こちらのキーとは違う値',
+    no_tool: 'こちらのキーと比べられなかった（サンドボックスにハッシュを取る道具がない）',
+    unknown: `こちらのキーと比べられなかった（${k.error ?? 'ハッシュを読めなかった'}）`,
+  }[k.match] ?? 'こちらのキーと比べられなかった';
+  return `${match}（${shape}）`;
+}
+
 const listOf = (items, show) => {
   if (items.length === 0) return 'なし';
   const shown = items.slice(0, 10).map(show).join('、');
@@ -571,7 +922,10 @@ export function verdicts(results, { sha = '' } = {}) {
       : notRun(write);
   let v2;
   if (!ran(thinking)) v2 = notRun(thinking);
-  else if (thinking.create.http === 400) v2 = `はい、断られた（${thinking.create.error}）`;
+  else if (thinking.create.http === 400 && /generation_config/.test(thinking.create.error ?? '')) {
+    // The first run: the agent does not know `generation_config` at all.
+    v2 = `この形（\`generation_config\` の \`thinking_level\`）では指定できなかった: \`generation_config\` そのものを知らない項目として断られた（${thinking.create.error}）。\`thinking_level\` が断られたのかは、これでは分からない`;
+  } else if (thinking.create.http === 400) v2 = `この形（\`generation_config\` の \`thinking_level\`）では断られた（${thinking.create.error}）`;
   else if (thinking.create.http >= 200 && thinking.create.http < 300) v2 = `いいえ、受け付けられた（状態 ${thinking.status}）`;
   else v2 = `分からない（${thinking.create.error}）`;
   const v3 = `GitHub の読み取りだけ: ${checkLine(write)}<br>通信なし: ${checkLine(offline)}`;
@@ -579,15 +933,22 @@ export function verdicts(results, { sha = '' } = {}) {
   if (!ran(write)) v4 = notRun(write);
   else if (!write.files) v4 = `確かめられなかった（状態 ${write.status ?? write.create.error}）`;
   else if (write.files.late) v4 = `確かめられなかった（${write.files.error}）`;
-  else if (write.files.error) v4 = `いいえ（一覧を取れなかった: ${write.files.error}）`;
+  else if (write.files.error) v4 = `確かめられなかった（${write.files.error}）`;
   else {
-    const got = listOf(write.files.extracted, (f) => `${f.rel}（${f.state}${f.bytes != null ? `、${f.bytes} バイト` : ''}）`);
-    const outside = listOf(write.files.outOfScope, (f) => `${f.rel}（${f.state}）`);
+    const f = write.files;
+    const got = listOf(f.extracted, (x) => `${x.rel}（${x.state}${x.bytes != null ? `、${x.bytes} バイト` : ''}）`);
+    const outside = listOf(f.outOfScope ?? [], (x) => `${x.rel}（${x.state}）`);
     const head = write.check?.values?.clone_head;
     const moved = head && sha && !head.startsWith(sha.slice(0, 7)) && !sha.startsWith(head.slice(0, 7))
       ? `。写した HEAD（${head.slice(0, 7)}）が、この実行の main（${sha.slice(0, 7)}）と違うので、範囲の外の変更は参考`
       : '';
-    v4 = `取り出したもの: ${got}。範囲の外の変更（大きさで比べた。取り出さない）: ${outside}${write.files.truncated ? '。一覧が途中で切れている' : ''}${moved}`;
+    const l = f.listing;
+    const listed = !l
+      ? ''
+      : l.complete
+        ? `（一覧は最後まで読んだ: ${l.pages} ページ、ファイル ${l.files} 個）`
+        : `（一覧は途中まで: ${l.pages} ページ、ファイル ${l.files} 個。${l.error}。一覧にないファイルを削除とは言わない）`;
+    v4 = `${guideMethod(f.guide)}。取り出したもの: ${got}。範囲の外の変更（大きさで比べた。取り出さない）: ${outside}${listed}${moved}`;
   }
   const v5parts = [];
   if (ran(write) && !write.create.error) v5parts.push(`文書 1 本: ${usageLine(write.usage)}、${fmtMs(write.elapsedMs)}（サーバーの記録で ${fmtMs(write.serverMs)}）、上限 ${write.maxTotalTokens}、状態 ${write.status}${timedOutText(write)}`);
@@ -602,6 +963,12 @@ export function verdicts(results, { sha = '' } = {}) {
   ]);
   const headers = Object.values(results).filter(ran).flatMap((r) => r.rateSeen.map((s) => `${r.key}/${s.at}: ${JSON.stringify(s.headers)}`));
   const v6 = `${limited.length > 0 ? `当たった: ${limited.join('／')}` : '当たらなかった'}。上限の情報のヘッダー: ${headers.length > 0 ? [...new Set(headers)].slice(0, 5).join('、') : 'なかった'}`;
+  const v7parts = [`GitHub の読み取りだけ: ${sandboxKeyLine(write)}`, `通信なし: ${sandboxKeyLine(offline)}`];
+  if (ran(write) && write.files && !write.files.error) {
+    const found = write.files.extracted.filter((x) => x.keyFound).map((x) => x.rel);
+    const inReport = write.keyInReport ? '。エージェントの報告（report.md）に含まれていた（要約では伏せた）' : '';
+    v7parts.push(`取り出したファイルにキーの値: ${found.length > 0 ? `**含まれていた**: ${found.join('、')}（捨てた）` : `含まれていなかった（変わったファイル ${write.files.searched} 本を調べた）`}${inReport}`);
+  }
   return [
     ['1', '無料のキーで Hydrogen のエージェントが動くか', v1],
     ['2', '`thinking_level` を付けると断られるか', v2],
@@ -609,7 +976,25 @@ export function verdicts(results, { sha = '' } = {}) {
     ['4', '文書を 1 本書かせて、そのファイルだけを取り出せるか', v4],
     ['5', '使ったトークンと時間、`max_total_tokens` で止まるか', v5],
     ['6', '回数の上限に当たったときの返り方', v6],
+    ['7', 'サンドボックスの中の `GEMINI_API_KEY` は、こちらのキーか（値もハッシュも出さない）', v7parts.join('<br>')],
   ];
+}
+
+/** How docs/guide/ was taken out, in a few words. */
+function guideMethod(g) {
+  if (!g) return 'docs/guide/: 取り出していない';
+  const names = g.names?.length ? `。tar の項目名の例: ${g.names.map((n) => `\`${n}\``).join('、')}` : '';
+  let tar;
+  if (g.error) tar = `tar では取り出せなかった（${g.error}${names}）`;
+  else if (g.missing) tar = 'ない（tar を頼んで 404）';
+  else tar = `tar で取り出した（${g.bytes} バイト、${g.entries} 項目${names}）`;
+  let text = `README.md は 1 本だけ、docs/guide/ は ${tar}`;
+  if (g.fallback) {
+    if (g.missing) text += '。一覧も 404 なので、docs/guide/ はない';
+    else if (g.complete) text += '。代わりに、一覧から 1 本ずつ取り出した';
+    else text += `。代わりに、一覧から 1 本ずつ取り出そうとしたが、そろわなかった${g.fallbackError ? `（${g.fallbackError}）` : ''}`;
+  }
+  return text;
 }
 
 export function renderSummary(results, ctx) {
@@ -704,7 +1089,9 @@ export async function run({
     appId: env.DOCS_APP_ID ?? '',
   };
   const results = {};
-  const defs = probeDefinitions({ repo, writeMaxTotalTokens: opts.writeMaxTotalTokens, writeMaxMinutes: opts.writeMaxMinutes });
+  // Random for each run: check.sh hashes it with the sandbox's GEMINI_API_KEY (see keyCheck).
+  const salt = randomBytes(16).toString('hex');
+  const defs = probeDefinitions({ repo, writeMaxTotalTokens: opts.writeMaxTotalTokens, writeMaxMinutes: opts.writeMaxMinutes, salt });
   const api = createApi({ key, fetchImpl });
   // What the summary says if the step is stopped before a probe ends.
   for (const name of opts.probes) results[name] = { key: name, title: defs[name].title, skipped: 'スクリプトがこの項目より前で止まったので、呼んでいない' };
@@ -737,7 +1124,7 @@ export async function run({
     log(`probe ${name}: HTTP ${r.create.http}, status ${r.status}`);
     if (r.create.http === 429) stopReason = '前の回で回数の上限に当たったので、呼ばなかった';
     try {
-      await collect(api, r, def, { repoDir: env.REPO_DIR, outDir, now, stopAt });
+      await collect(api, r, def, { repoDir: env.REPO_DIR, outDir, now, stopAt, key, salt });
     } catch (error) {
       r.files = { error: `スクリプトの誤り: ${error.message}` };
     }
