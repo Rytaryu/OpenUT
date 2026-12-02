@@ -65,6 +65,7 @@ mod windows {
     use crate::run::send_safety::{SafetyReason, SendSafety};
 
     use super::{Exit, ExitStep, PairingAction, PairingState};
+    use crate::run::frequency::FrequencySettings;
     use crate::run::{RunOptions, Trial};
 
     #[derive(Clone)]
@@ -82,6 +83,7 @@ mod windows {
 
     pub struct PairingUiSession {
         requests: Sender<Request>,
+        frequency: FrequencySettings,
         latest: Latest,
         worker: JoinHandle<Result<(), String>>,
     }
@@ -92,9 +94,11 @@ mod windows {
                 return Err("ペアリングの試験には --try K5 が必要です。".to_owned());
             }
             let (requests, incoming) = mpsc::channel();
+            let frequency = FrequencySettings::open(options.config_path.as_deref());
             let latest = Latest::default();
             let runtime = PairingRuntime {
                 incoming,
+                frequency: frequency.clone(),
                 latest: Arc::clone(&latest),
                 exit: Exit::default(),
                 halted: false,
@@ -105,6 +109,7 @@ mod windows {
                 .map_err(|_| "ペアリングの試験を開始できませんでした。".to_owned())?;
             Ok(Self {
                 requests,
+                frequency,
                 latest,
                 worker,
             })
@@ -112,6 +117,10 @@ mod windows {
 
         pub fn snapshot(&self) -> Option<PairingSnapshot> {
             self.latest.lock().ok()?.clone()
+        }
+
+        pub fn frequency(&self) -> FrequencySettings {
+            self.frequency.clone()
         }
 
         pub fn action(&self, action: PairingAction) -> Result<(), String> {
@@ -134,6 +143,7 @@ mod windows {
 
     pub(in crate::run) struct PairingRuntime {
         incoming: Receiver<Request>,
+        frequency: FrequencySettings,
         latest: Latest,
         exit: Exit,
         halted: bool,
@@ -146,6 +156,10 @@ mod windows {
     }
 
     impl PairingRuntime {
+        pub(in crate::run) fn frequency(&self) -> FrequencySettings {
+            self.frequency.clone()
+        }
+
         pub(in crate::run) fn publish(&self, display: DisplayModel, pairing: PairingView) {
             if let Ok(mut latest) = self.latest.lock() {
                 *latest = Some(PairingSnapshot { display, pairing });

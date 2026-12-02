@@ -12,6 +12,7 @@ use openut_runtime::pairing::{
 };
 
 use super::render::{self, PairingControls, pairing};
+use super::settings::SettingsWindow;
 use super::shell;
 use crate::ui::{pairing::row_action, view};
 
@@ -19,18 +20,29 @@ const TRACKING_WAIT_S: u64 = 60;
 
 pub(in crate::ui) fn run(options: RunOptions) -> Result<(), String> {
     // Keep the console available for progress, --record and Ctrl+C.
+    let settings_path = options.config_path.clone();
     let session = Rc::new(PairingUiSession::spawn(options)?);
+    let settings = SettingsWindow::new(settings_path.as_deref(), session.frequency());
     let window_session = Rc::clone(&session);
     let refresh_session = Rc::clone(&session);
     let finished_session = Rc::clone(&session);
-    let window = Rc::new(RefCell::new(Window::default()));
+    let window = Rc::new(RefCell::new(Window {
+        settings: Some(settings),
+        ..Window::default()
+    }));
     let refresh_window = Rc::clone(&window);
     let result = shell::run_until(
         "OpenUT",
         egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([1000.0, 600.0]),
-        move |ui, _| window.borrow_mut().draw(ui, &window_session),
+        move |ui, openings| {
+            let mut window = window.borrow_mut();
+            if let Some(settings) = &mut window.settings {
+                settings.observe_openings(openings);
+            }
+            window.draw(ui, &window_session);
+        },
         Some(Box::new(move || {
             refresh_window
                 .borrow_mut()
@@ -46,6 +58,7 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<(), String> {
 }
 
 struct Window {
+    settings: Option<SettingsWindow>,
     snapshot: Option<PairingSnapshot>,
     waiting: DisplayModel,
     first_refresh: bool,
@@ -56,6 +69,7 @@ struct Window {
 impl Default for Window {
     fn default() -> Self {
         Self {
+            settings: None,
             snapshot: None,
             waiting: view::waiting(),
             first_refresh: true,
@@ -75,11 +89,15 @@ impl Window {
             self.snapshot = Some(next);
             changed
         });
+        let settings_changed = self
+            .settings
+            .as_mut()
+            .is_some_and(SettingsWindow::poll_changed);
         let dialogs_changed = self
             .snapshot
             .as_ref()
             .is_some_and(|snapshot| self.dialog.observe(&snapshot.pairing));
-        if !(open_window || changed || dialogs_changed) {
+        if !(open_window || changed || dialogs_changed || settings_changed) {
             return None;
         }
         let tray = view::tray(self.display(), TRACKING_WAIT_S);
@@ -97,6 +115,13 @@ impl Window {
     }
 
     fn draw(&mut self, ui: &mut egui::Ui, session: &PairingUiSession) {
+        if self
+            .settings
+            .as_mut()
+            .is_some_and(|settings| settings.draw_if_open(ui))
+        {
+            return;
+        }
         let display = self.display();
         let pairing = self.snapshot.as_ref().map(|snapshot| &snapshot.pairing);
         let view = view::window(display, TRACKING_WAIT_S);
@@ -118,6 +143,16 @@ impl Window {
             }),
             false,
         );
+        if matches!(action, Some(render::Action::Settings))
+            && !self.dialog.admission
+            && self.dialog.reason.is_none()
+        {
+            if let Some(settings) = &mut self.settings {
+                settings.open();
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
         let action = if self.dialog.admission || self.dialog.reason.is_some() {
             self.dialog.draw(ui, pairing)
         } else if let Some(render::Action::Pairing(action)) = action {
