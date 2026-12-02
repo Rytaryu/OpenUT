@@ -20,6 +20,16 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 step "cargo test"
 cargo test --workspace --all-features --locked
 
+if [[ "${OS:-}" == "Windows_NT" ]]; then
+  # Match build.yml's default and trial feature sets; --all-features misses
+  # functions that are unavailable in the default Windows executables.
+  step "cargo check (Windows default executables)"
+  cargo check --release --locked --target x86_64-pc-windows-msvc --workspace --bins
+  step "cargo check (Windows trial executable)"
+  cargo check --release --locked --target x86_64-pc-windows-msvc -p openut --bin openut \
+    --features unverified-commands
+fi
+
 if [[ "${OPENUT_SKIP_SCRIPT_TESTS:-}" == "1" ]]; then
   echo "skipped the tests of .github/scripts (OPENUT_SKIP_SCRIPT_TESTS=1; CI runs them in their own job)"
 elif command -v node >/dev/null 2>&1; then
