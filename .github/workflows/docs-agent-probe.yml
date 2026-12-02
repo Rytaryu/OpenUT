@@ -1,0 +1,72 @@
+name: docs-agent-probe
+# A probe, started by hand, of running the documentation role (D-84) in the
+# cloud: it calls the Antigravity agent of the Gemini API with a key of a
+# project without billing, and reports what it saw in the job summary (#280,
+# D-113, D-116). The script is .github/scripts/docs-agent-probe.mjs.
+#
+# It writes nothing to GitHub: the job's token can only read, and the script
+# holds no other GitHub token. The agent gets no credential: the API key is
+# sent only to the Gemini API, in a header, and no GitHub token is given.
+# One run creates at most four interactions, each with max_total_tokens.
+on:
+  workflow_dispatch:
+    inputs:
+      probes:
+        description: 確かめる項目（all は 4 つ。1 項目につき、エージェントを 1 回呼ぶ）
+        type: choice
+        options: [all, thinking, write, offline, budget]
+        default: all
+      write_max_total_tokens:
+        description: 文書を書かせる回の max_total_tokens（入力・出力・思考の合計。キャッシュの分は数えない）
+        default: '300000'
+      write_max_minutes:
+        description: 文書を書かせる回を待つ時間の上限（分）。過ぎたら取り消す
+        default: '25'
+      keep_environments:
+        description: 終わったサンドボックスを消さずに残す（ふつうは消す）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-agent-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    # The API key is read only by the workflow of main, started by hand on the
+    # owner's account (by the owner, or by the PM through its app). This
+    # workflow has no other trigger, so a PR or a fork cannot start it.
+    if: github.ref == 'refs/heads/main' && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Probe the Antigravity agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          # Only whether these are set: the values are not passed.
+          HAS_DOCS_APP_PRIVATE_KEY: ${{ secrets.DOCS_APP_PRIVATE_KEY != '' }}
+          DOCS_APP_ID: ${{ vars.DOCS_APP_ID }}
+          REPO: ${{ github.repository }}
+          REPO_DIR: ${{ github.workspace }}
+          OUT_DIR: ${{ runner.temp }}/docs-agent-probe
+          PROBES: ${{ inputs.probes }}
+          WRITE_MAX_TOTAL_TOKENS: ${{ inputs.write_max_total_tokens }}
+          WRITE_MAX_MINUTES: ${{ inputs.write_max_minutes }}
+          KEEP_ENVIRONMENTS: ${{ inputs.keep_environments }}
+        run: node .github/scripts/docs-agent-probe.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: docs-agent-probe
+          path: ${{ runner.temp }}/docs-agent-probe
+          if-no-files-found: ignore
+          retention-days: 7
