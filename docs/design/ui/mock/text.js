@@ -110,8 +110,21 @@
       off: "オフ",
       report: { name: "問題を報告する", button: "報告する" },
       app: "OpenUT",
+      // The trial build marks its version (settings-power.md 2.5): "0.1.0（試し用）".
+      trial: "（試し用）",
       docs: { name: "使い方", button: "GitHubで開く" },
-      license: { name: "ライセンス", button: "表示する" },
+      // The licences ship as a folder next to openut.exe; the button opens it in Explorer (D-97, settings-power.md 2.6).
+      license: { name: "ライセンス", button: "フォルダーを開く" },
+      // One line under a row (screens.md 2.7), with a state mark: what to do, or what did not work.
+      // freqPending: some connected tracker still runs at the old frequency (settings-power.md 3.3).
+      // saveFailed: the change was not saved and the row is back to the saved value (settings-power.md 2.2, 2.3).
+      // licenseMissing: the licenses folder is not next to openut.exe (settings-power.md 2.6).
+      // licenseCannotOpen: the folder may be there, but Explorer could not be started or the folder could not be read
+      // (settings-power.md 2.6, #269). Same verb as the button, so the line answers the press.
+      freqPending: "トラッカーの電源を入れ直すと切り替わります",
+      saveFailed: "設定を保存できませんでした",
+      licenseMissing: "ライセンスのファイルが見つかりません",
+      licenseCannotOpen: "ライセンスのフォルダーを開けませんでした",
     },
 
     // Dialogs over the main window (screens.md 3.4): why an operation did not start. One line to say what to do, as everywhere.
@@ -119,7 +132,11 @@
     dlg: {
       hub: { title: "VIVE Hubが起動しています", body: "VIVE Hubを終了してから、やり直してください", ok: "閉じる" },
       dongle: { title: "ドングルが接続されていません", body: "ドングルをPCに接続してから、やり直してください", ok: "閉じる" },
+      // The trial build was started without the --try name the operation needs (k5-pairing.md 5, settings-power.md 4.8).
+      // Shown with K5 (pairing, unpairing); trialFor() gives the other names (K6 setup, W14 power).
+      trial: { title: "--try K5を付けずに起動しています", body: "openut run --try K5で起動し直してください", ok: "閉じる" },
     },
+    trialFor: (name) => ({ title: `--try ${name}を付けずに起動しています`, body: `openut run --try ${name}で起動し直してください`, ok: "閉じる" }),
 
     // Pairing (screens.md, chapter 4). Two steps on the tracker; the screen shows the result in the slots.
     pair: {

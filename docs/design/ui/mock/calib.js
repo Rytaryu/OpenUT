@@ -49,10 +49,11 @@
       faultAction: "枠で|囲んだ|トラッカーの|案内を、|メインウィンドウで|確かめてください",
     },
     failed: "キャリブレーション|できませんでした",
-    // Why the run failed, as what to do next (calib.md 1.1, D-71). The names are the six the flow hands over
-    // (walkthrough.md 4.3.5 7: NoMotion, Small, Uncorrelated, GripSlipped, AxisMismatch, ScaleOutOfRange) and the three
-    // of the space and the save. No single "timed out": a run that reaches the deadline fails with what it lacked.
-    // A scale that cannot be told from the samples is fixed at 1 and is no failure (D-82): nothing on the page changes.
+    // Why the run failed, as what to do next (calib.md 1.1, D-71). The names are the seven the flow hands over
+    // (walkthrough.md 4.3.5 7: NoMotion, Small, Uncorrelated, GripSlipped, AxisMismatch, AxisConflict, ScaleOutOfRange)
+    // and the three of the space and the save. No single "timed out": a run that reaches the deadline fails with what
+    // it lacked. A scale that cannot be told from the samples is fixed at 1 and is no failure (D-82): nothing on the
+    // page changes.
     reason: {
       NoMotion: "ゆっくり|八の字を|描いてください",
       Small: "もっと|大きく|八の字を|描いてください",
@@ -60,6 +61,12 @@
       ScaleOutOfRange: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
       GripSlipped: "トラッカーと|コントローラーが|ずれないように|持ってください",
       AxisMismatch: "もう一度|やり直してください",
+      // The fit disagreed with the known axis group (walkthrough.md 4.3.4, #251): drawing on is unlikely to help, so
+      // the line asks for one more try and, if it fails again, for a report of the problem (a likely fault of OpenUT).
+      // The verb follows the settings row "問題を報告する" (screens.md 2.5), the one way in to the report, so the line
+      // names no log and no place to send it (#278, #281). It does not ask to change the grip or the eight, and frames
+      // no step (calib.md 1.1).
+      AxisConflict: "もう一度|やり直して、|また|失敗したら、|問題を|報告してください",
       SpaceChanged: "プレイエリアを|変えずに、|もう一度|やり直してください",
       SpaceUnavailable: "SteamVRを|起動し直してください",
     },
@@ -68,9 +75,13 @@
     // made-up value, or none. Nothing says what was missing, so the line only says how to retry; no step is framed, and
     // the line asks for no turn (D-71).
     otherReason: "もう一度、|ゆっくり|八の字を|描いてください",
+    // The save did not succeed (calib.md 1.1, walkthrough.md 4.3.8 2). The flow keeps the result it found, and the
+    // button saves that same result again (no new eight). The line: the previous calibration (when there is one) is
+    // still the one in use, and what to check before saving again. Restarting OpenUT would lose the result, so the
+    // line no longer asks for it. One line, so the words end above the devices row (calib.md 1.2).
     saveFailed: "結果を|保存できませんでした",
-    // One line, so the words end above the devices row (calib.md 1.2).
-    saveAction: (prev) => (prev ? "前の|キャリブレーションを|使っています。|" : "") + "OpenUTを|起動し直してください",
+    saveAction: (prev) => (prev ? "前の|結果を|使っています。|" : "") + "空き容量を|確かめて、|もう一度|保存してください",
+    saveAgain: "もう一度保存する",
   };
 
   // The step of the three (calib.md 1.7: 0 hold, 1 press, 2 the eight) that a failure's line is about: its column
@@ -233,11 +244,14 @@
   const LOOP_MS = 2500;
   const dotAt = (countedMs) => countedMs / LOOP_MS;
 
-  // The devices of the scripted run: both controllers and three trackers, in the order of the main window's table.
-  // id only tells the trackers apart in the mockup (the pair, the framed ones); the page shows no number (D-69 1).
+  // The devices of the scripted run: both controllers and three trackers (calib.md 1.6, 3.1). id is the card's
+  // identifier, which the page never shows (D-69 1): for a tracker, its device number (walkthrough.md 1.5; the
+  // trackers are in the order of these numbers in K3), for a controller, its SteamVR device index (walkthrough.md
+  // 4.3.8 5). The two are counted apart, so the pair is matched kind by kind (inPair of dashboard.html).
   // The third tracker lies on the desk with its camera down, so it is connected but not tracking (wait) until the
   // user holds it up after the save.
-  const DEVICES = [{ kind: "L" }, { kind: "R" }, { kind: "T", id: 1 }, { kind: "T", id: 2 }, { kind: "T", id: 3 }];
+  const HAND_ID = { L: 3, R: 4 };
+  const DEVICES = [{ kind: "L", id: HAND_ID.L }, { kind: "R", id: HAND_ID.R }, { kind: "T", id: 1 }, { kind: "T", id: 2 }, { kind: "T", id: 3 }];
 
   // A scripted run (calib.md 4): what the hand does, second by second, and the view the flow would hand to the
   // dashboard, by the rules of walkthrough.md 4.3.5. The eight is large enough all along, so the time of the eight
@@ -264,16 +278,19 @@
     [25.0, "準備完了", "all", {}],
   ];
   // ENOUGH: the time of the eight the fit needs (T of walkthrough.md 4.3.5 2). CAP: the most the progress shows
-  // before the fit stage. The pair (walkthrough.md 4.3.2): every PAIR_EVERY from the start, the flow looks at the
-  // samples of the last PAIR_WINDOW; once the controller has PAIR_MOVED of moving samples in them (30 samples at 30 a
-  // second, each 0.10 m/s or more: C2 of 4.3.5 1), it takes the pair of the highest correlation if that is PAIR_MIN_R
-  // or more, and finds none if it is lower. RUN_R is the highest correlation the scripted run is given (the right
-  // controller and tracker 2, held together, from the lift on): made up, not measured. With it, the pair is found at
-  // 5.0 s, from the lift alone, before the dot moves. viewAt(t, { r }) plays the same hands with another correlation
-  // (calib-check.js gives 0.79: no pair, nothing counts, the hint is Apart and the deadline gives Uncorrelated).
+  // before the fit stage. The run is started with tracker 2's button (ByButton), so the pressed tracker is the pair's
+  // tracker from the press on, and only the controller is chosen (walkthrough.md 4.3.8 3 4): until then the pair holds
+  // the tracker alone, and only its chip is framed. The controller (walkthrough.md 4.3.2): every PAIR_EVERY from the
+  // start, the flow looks at the samples of the last PAIR_WINDOW; once a controller has PAIR_MOVED of moving samples in
+  // them (30 samples at 30 a second, each 0.10 m/s or more: C2 of 4.3.5 1), it takes the controller whose correlation
+  // with the pressed tracker is the highest, if that is PAIR_MIN_R or more, and none if it is lower. RUN_R is that
+  // highest correlation in the scripted run (the right controller, held with tracker 2, from the lift on): made up,
+  // not measured. With it, the controller is chosen at 5.0 s, from the lift alone, before the dot moves.
+  // viewAt(t, { r }) plays the same hands with another correlation (calib-check.js gives 0.79: no controller is chosen,
+  // nothing counts, the hint is Apart and the deadline gives Uncorrelated).
   const START = 4.0, ENOUGH = 8, CAP = 98, HINT_AFTER = 1.5, COUNT_HOLD = 0.5, EPS = 1e-6;
   const DEADLINE = START + 20, PAIR_EVERY = 0.25, PAIR_WINDOW = 5, PAIR_MOVED = 1.0, PAIR_MIN_R = 0.8, RUN_R = 0.9;
-  const APART_MOVED = 0.5;
+  const APART_MOVED = 0.5, SMALL_AFTER_PAIR = 2.0, PRESSED = 2;
   // The devices row at time t: the third tracker starts tracking at the end of "raise".
   function devicesAt(t, moving) {
     return DEVICES.map((dv) => {
@@ -293,24 +310,26 @@
     }
     return s;
   }
-  // When the flow finds the pair, for a run whose highest correlation is r: the first PAIR_EVERY step from the start at
-  // which the controller has PAIR_MOVED of moving samples in the last PAIR_WINDOW, if r is PAIR_MIN_R or more.
-  // Infinity when it never does (then the pair stays empty, and the frame is never drawn).
+  // When the flow chooses the pair's controller, for a run whose highest correlation is r: the first PAIR_EVERY step
+  // from the start at which the controller has PAIR_MOVED of moving samples in the last PAIR_WINDOW, if r is
+  // PAIR_MIN_R or more. Infinity when it never does (then the pair keeps the pressed tracker alone).
   function pairFrom(r) {
     if (!(r >= PAIR_MIN_R)) return Infinity;
     for (let at = START; at <= DEADLINE + EPS; at += PAIR_EVERY) if (movedR(at - PAIR_WINDOW, at) >= PAIR_MOVED - EPS) return at;
     return Infinity;
   }
   // The view at time t (s): { status, progress, left, counting, countedMs, hint, pair, devices, start }, as the flow
-  // would hand it over (calib.md 3.1, walkthrough.md 4.3.5). o.r: the highest correlation (RUN_R if not given).
-  // A sample counts only once the pair is found (C1). last is when the flow last counted a sample. counting is true
-  // for less than 0.5 s after it (false from 0.5 s on, and false until a sample first counts); the hint comes from
-  // 1.5 s after it (after the start until a sample first counts): Small when the pair moved but did not count, Apart
-  // when the controller moved for 0.5 s of the last 1.5 s with no pair. Neither is read from the progress. countedMs
-  // adds up the counted samples only (not the 0.5 s after the last one). The pair, once found, is kept through the
-  // save. The scripted counts add up to ENOUGH exactly at the end of the last count, where the fit holds and the save
-  // begins. With no pair, nothing counts: the run stays Collecting until the deadline, which gives Uncorrelated if the
-  // controller moved for 1 s in all (NoMotion if not; walkthrough.md 4.3.5 7 4).
+  // would hand it over (calib.md 3.1, walkthrough.md 4.3.5, 4.3.8). o.r: the highest correlation (RUN_R if not given).
+  // pair: { t: the pressed tracker's device number, c: the chosen controller's SteamVR device index, or null until one
+  // is chosen }. A sample counts only once the controller is chosen (C1). last is when the flow last counted a sample.
+  // counting is true for less than 0.5 s after it (false from 0.5 s on, and false until a sample first counts); the
+  // hint comes from 1.5 s after it (after the start until a sample first counts): Small when the pair moved but did not
+  // count (while nothing has counted yet, only from 2.0 s after the controller was chosen: walkthrough.md 4.3.8 7),
+  // Apart when the controller moved for 0.5 s of the last 1.5 s with no controller chosen. Neither is read from the
+  // progress. countedMs adds up the counted samples only (not the 0.5 s after the last one). The pair, once complete,
+  // is kept through the save. The scripted counts add up to ENOUGH exactly at the end of the last count, where the fit
+  // holds and the save begins. With no controller chosen, nothing counts: the run stays Collecting until the deadline,
+  // which gives Uncorrelated if the controller moved for 1 s in all (NoMotion if not; walkthrough.md 4.3.5 7 4).
   function viewAt(t, o = {}) {
     const found = pairFrom(o.r ?? RUN_R);
     let from = 0, kind = null, moving = {}, last = null, counted = 0;
@@ -322,7 +341,7 @@
     }
     const devices = devicesAt(t, moving), start = "ByButton";
     if (["idle", "wave", "hold"].includes(kind)) return { status: "Needed", devices, start };
-    const pair = t >= found - EPS ? { c: "R", t: 2 } : null;
+    const chosen = t >= found - EPS, pair = { t: PRESSED, c: chosen ? HAND_ID.R : null };
     if (found === Infinity && t >= DEADLINE - EPS) {
       return { status: "Failed", reason: movedR(START, DEADLINE) >= PAIR_MOVED - EPS ? "Uncorrelated" : "NoMotion", devices, start };
     }
@@ -331,8 +350,9 @@
     const since = t - (last ?? START);
     const counting = last !== null && since < COUNT_HOLD - EPS;
     const late = !counting && since >= HINT_AFTER - EPS;
-    const hint = late && pair && kind === "small" ? "Small"
-      : late && !pair && movedR(t - HINT_AFTER, t) >= APART_MOVED - EPS ? "Apart" : null;
+    const smallOK = last !== null || t - found >= SMALL_AFTER_PAIR - EPS;
+    const hint = late && chosen && smallOK && kind === "small" ? "Small"
+      : late && !chosen && movedR(t - HINT_AFTER, t) >= APART_MOVED - EPS ? "Apart" : null;
     return {
       status: "Collecting", progress: Math.min(CAP, Math.floor((100 * counted) / ENOUGH + EPS)), devices, pair,
       left: Math.max(0, Math.ceil(20 - (t - START) - EPS)), counting, countedMs: Math.round(counted * 1000), hint,
@@ -353,7 +373,7 @@
   }
 
   window.OpenUTCalib = {
-    words, failStep, reasonLine, reasonStep, hintLine, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES,
+    words, failStep, reasonLine, reasonStep, hintLine, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES, HAND_ID,
     controllerShape, trackerShape, holdPict, pressPict, laserPict, rockAngle, beatAt, ROCK, BEATS,
   };
 })();

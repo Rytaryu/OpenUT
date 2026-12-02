@@ -536,7 +536,7 @@ where
     C: Into<CalibrationFlowConfig>,
     E: Into<AttemptEnd>,
 {
-    fn into_trace(self, migrate_version_two_tracker_rotation: bool) -> AttemptTrace {
+    fn into_trace(self, migrate_legacy_tracker_rotation: bool) -> AttemptTrace {
         AttemptTrace {
             started_at_unix_ms: self.started_at_unix_ms,
             config: self.config.into(),
@@ -544,7 +544,7 @@ where
             events: self
                 .events
                 .into_iter()
-                .filter_map(|event| event.into_event(migrate_version_two_tracker_rotation))
+                .filter_map(|event| event.into_event(migrate_legacy_tracker_rotation))
                 .collect(),
             end: self.end.into(),
             diagnostics: self.diagnostics.map(|value| value.0),
@@ -634,10 +634,10 @@ impl From<AttemptEvent> for SavedEvent {
 }
 
 impl SavedEvent {
-    fn into_event(self, migrate_version_two_tracker_rotation: bool) -> Option<AttemptEvent> {
+    fn into_event(self, migrate_legacy_tracker_rotation: bool) -> Option<AttemptEvent> {
         Some(match self {
             Self::Tracker { device, mut sample } => {
-                if migrate_version_two_tracker_rotation {
+                if migrate_legacy_tracker_rotation {
                     let [a, b, c, d] = sample.rotation_wxyz;
                     sample.rotation_wxyz = [b, a, d, c];
                 }
@@ -678,7 +678,7 @@ pub fn read(path: &Path) -> io::Result<AttemptTrace> {
             .map(|trace| trace.into_trace(true))
             .map_err(invalid_read),
         1 => serde_json::from_slice::<SavedTrace<LegacyConfig, LegacyEnd>>(&bytes)
-            .map(|trace| trace.into_trace(false))
+            .map(|trace| trace.into_trace(true))
             .map_err(invalid_read),
         _ => Err(io::ErrorKind::InvalidData.into()),
     }

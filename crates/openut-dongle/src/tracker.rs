@@ -42,7 +42,7 @@ pub struct TrackerView {
     pub battery_percent: Option<u8>,
     /// Most recent power-button report, retained across intervening battery reports.
     pub power_button_pressed: Option<bool>,
-    /// Number of pose reports that said the power button was pressed.
+    /// Number of transitions from released (or unknown) to pressed.
     pub power_button_presses: u64,
     pub last_pose: Option<PoseSample>,
     pub pose_rate_hz: f32,
@@ -224,7 +224,7 @@ impl TrackerState {
             self.view.battery_percent = Some(percent);
         }
         if let Some(pressed) = sample.power_button_pressed() {
-            if pressed {
+            if pressed && self.view.power_button_pressed != Some(true) {
                 self.view.power_button_presses = self.view.power_button_presses.saturating_add(1);
             }
             self.view.power_button_pressed = Some(pressed);
@@ -366,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn retains_battery_and_counts_power_button_reports() {
+    fn retains_button_state_across_battery_reports_and_counts_press_edges() {
         let mut table = TrackerTable::default();
         let tracker = TrackerLabel('A');
         let sample = |buttons_raw| PoseSample {
@@ -382,10 +382,7 @@ mod tests {
             extra: Vec::new(),
         };
 
-        for (at, buttons_raw) in [0x31, 0x80, 0x81, 0x81, 0x30, 0x80, 0x81]
-            .into_iter()
-            .enumerate()
-        {
+        for (at, buttons_raw) in [0x80, 0x81, 0x31, 0x7f, 0x81].into_iter().enumerate() {
             table.apply(
                 at as u64,
                 &DongleEvent::Pose {
@@ -395,13 +392,28 @@ mod tests {
             );
         }
 
+        let held_view = table.view(tracker).expect("tracker A");
+        assert_eq!(held_view.battery_percent, Some(98));
+        assert_eq!(held_view.power_button_pressed, Some(true));
+        assert_eq!(held_view.power_button_presses, 1);
+
+        for (at, buttons_raw) in [0x80, 0x81].into_iter().enumerate() {
+            table.apply(
+                (at + 5) as u64,
+                &DongleEvent::Pose {
+                    tracker,
+                    sample: sample(buttons_raw),
+                },
+            );
+        }
+
         let view = table.view(tracker).expect("tracker A");
-        assert_eq!(view.battery_percent, Some(96));
+        assert_eq!(view.battery_percent, Some(98));
         assert_eq!(view.power_button_pressed, Some(true));
-        assert_eq!(view.power_button_presses, 3);
+        assert_eq!(view.power_button_presses, 2);
         let line = crate::view::tracker_line(view, None);
-        assert!(line.contains("電池 96%"));
-        assert!(line.contains("押下 3 回"));
+        assert!(line.contains("電池 98%"));
+        assert!(line.contains("押下 2 回"));
     }
 
     #[test]

@@ -256,7 +256,7 @@ impl Summary {
                     tracker.battery_percent = Some(percent);
                 }
                 if let Some(pressed) = sample.power_button_pressed() {
-                    if pressed {
+                    if pressed && tracker.power_button_pressed != Some(true) {
                         tracker.power_button_presses =
                             tracker.power_button_presses.saturating_add(1);
                     }

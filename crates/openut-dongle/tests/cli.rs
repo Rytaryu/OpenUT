@@ -112,7 +112,7 @@ fn summary_counts_flagged_pose_statuses_by_their_lower_nibble() {
 }
 
 #[test]
-fn summary_retains_latest_battery_and_counts_button_reports() {
+fn summary_retains_button_state_across_battery_reports_and_counts_press_edges() {
     // Locally administered fixture address unrelated to any hardware.
     let address = [0x02, 0xf1, 0xe2, 0xd3, 0xc4, 0xa1];
     let pose = |buttons_raw| {
@@ -122,27 +122,37 @@ fn summary_retains_latest_battery_and_counts_button_reports() {
         payload[36] = 2;
         payload
     };
-    let rows: Vec<_> = [0x31, 0x80, 0x81, 0x81, 0x30, 0x80, 0x81]
-        .into_iter()
-        .enumerate()
-        .map(|(index, buttons_raw)| {
-            tracker_report(
-                1_000 + u64::try_from(index).unwrap() * 8,
-                address,
-                0x0110,
-                &pose(buttons_raw),
-            )
-        })
-        .collect();
     let scratch = TempDir::new();
-    let input = scratch.0.join("battery-button-summary.jsonl");
-    write_test_recording(&input, &rows);
+    let summary_for = |name: &str, reports: &[u8]| {
+        let rows: Vec<_> = reports
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, buttons_raw)| {
+                tracker_report(
+                    1_000 + u64::try_from(index).unwrap() * 8,
+                    address,
+                    0x0110,
+                    &pose(buttons_raw),
+                )
+            })
+            .collect();
+        let input = scratch.0.join(name);
+        write_test_recording(&input, &rows);
+        let output = run([OsStr::new("summary"), input.as_os_str()]);
+        assert!(output.status.success(), "{:?}", output.stderr);
+        String::from_utf8(output.stdout).expect("summary is UTF-8")
+    };
 
-    let output = run([OsStr::new("summary"), input.as_os_str()]);
-    assert!(output.status.success(), "{:?}", output.stderr);
-    let report = String::from_utf8(output.stdout).expect("summary is UTF-8");
-    assert!(report.contains("電池（最後の値）: 96%"));
-    assert!(report.contains("電源ボタン押下: 3 回"));
+    let held = summary_for("button-held-summary.jsonl", &[0x80, 0x81, 0x31, 0x7f, 0x81]);
+    assert!(held.contains("電池（最後の値）: 98%"));
+    assert!(held.contains("電源ボタン押下: 1 回"));
+
+    let pressed_again = summary_for(
+        "button-pressed-again-summary.jsonl",
+        &[0x80, 0x81, 0x31, 0x7f, 0x81, 0x80, 0x81],
+    );
+    assert!(pressed_again.contains("電源ボタン押下: 2 回"));
 }
 
 fn tracker_report(millis: u64, address: [u8; 6], kind: u16, payload: &[u8]) -> Record {

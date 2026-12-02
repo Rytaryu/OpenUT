@@ -9,7 +9,7 @@
 <script src="icons.js"></script>
 <script src="text.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapter 2. Open with ?s=a .. ?s=d. The settings page replaces the content of the
+  /* Values: docs/design/ui/screens.md, chapter 2. Open with ?s=a .. ?s=f. The settings page replaces the content of the
      main window (the same window, the same title bar); "×" or Esc goes back to the main view. */
   body { padding: 24px; }
   #win { display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
@@ -39,7 +39,12 @@
   .group { background: var(--panel); border-radius: 8px; }
   .row { height: 52px; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 0 16px 0 20px;
          font-size: 14px; white-space: nowrap; }
-  .row + .row { border-top: 1px solid var(--line); }
+  .item + .item > .row { border-top: 1px solid var(--line); }
+  /* One line under a row (2.7): a state mark 16 at the name's left edge, 8, then the line (14, ink_2). It hangs 6 into
+     the row's 52 (the name is centred, so 10 stay clear under it) and keeps 14 below. The row itself does not move. */
+  .note { display: flex; align-items: flex-start; gap: 8px; margin-top: -6px; padding: 0 16px 14px 20px;
+          font-size: 14px; line-height: 20px; color: var(--ink-2); }
+  .note svg { flex: none; margin-top: 2px; }
   .val { color: var(--ink-2); }
 
   /* Switch (2.4): on = an ink track and a panel knob on the right; off = an idle outline and an idle knob on the left. */
@@ -69,33 +74,44 @@
 (() => {
   const I = window.OpenUTIcons, W = window.OpenUTText.words, T = W.set;
   const key = new URLSearchParams(location.search).get("s") || "a";
-  // Scenes: page, size, values, and which control has the keyboard focus.
+  // Scenes: page, size, values, and which control has the keyboard focus. notes: the line under a row (2.7), by row.
+  // trial: the trial build (its version carries the mark, 2.5).
   const scenes = {
     a: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 1 } },
     b: { page: "report", size: [1120, 640] },
     c: { page: "about", size: [1120, 640] },
     d: { page: "general", size: [1000, 600], v: { autostart: true, vr: true, desktop: false, freq: 0 }, focus: "autostart", hoverClose: true },
+    // 60Hz was changed to 50Hz while three trackers were connected: they keep 60 until they are switched on again
+    // (settings-power.md 3.3). Then turning on the start with Windows could not be written, so the switch is back to off.
+    e: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 0 },
+         notes: { freq: ["wait", T.freqPending], autostart: ["fault", T.saveFailed] } },
+    // The trial build, and its licenses folder is missing (settings-power.md 2.5, 2.6).
+    f: { page: "about", size: [1120, 640], trial: true, notes: { license: ["fault", T.licenseMissing] } },
+    // The usual build: the licenses folder is there, but Explorer could not be started (settings-power.md 2.6, #269).
+    g: { page: "about", size: [1120, 640], notes: { license: ["fault", T.licenseCannotOpen] } },
   };
   const sc = scenes[key];
   const [ww, wh] = sc.size;
 
   const sw = (on, id) => `<span class="sw"><span>${on ? T.on : T.off}</span><span class="track ${on ? "on" : "off"}${sc.focus === id ? " focus" : ""}"></span></span>`;
-  const row = (name, ctl) => `<div class="row"><span>${name}</span>${ctl}</div>`;
+  const notes = sc.notes || {};
+  const note = (id) => notes[id] ? `<div class="note">${I.state(notes[id][0], 16, `var(--${notes[id][0]})`)}<span>${notes[id][1]}</span></div>` : "";
+  const row = (name, ctl, id) => `<div class="item"><div class="row"><span>${name}</span>${ctl}</div>${note(id)}</div>`;
   const group = (...rows) => `<div class="group">${rows.join("")}</div>`;
 
   const pages = {
     // 全般: start with Windows; where notices go (moved here from the main window, m1.md 10.1-5); the power frequency (W-13).
     general: () => {
       const v = sc.v;
-      return group(row(T.autostart, sw(v.autostart, "autostart"))) +
-        group(row(T.notifyVr, sw(v.vr, "vr")), row(T.notifyDesktop, sw(v.desktop, "desktop"))) +
-        group(row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`));
+      return group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
+        group(row(T.notifyVr, sw(v.vr, "vr"), "vr"), row(T.notifyDesktop, sw(v.desktop, "desktop"), "desktop")) +
+        group(row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`, "freq"));
     },
     // 問題の報告: the way in only (L-4, L-5 are not decided).
     report: () => group(row(T.report.name, `<span class="btn">${T.report.button}</span>`)),
     // バージョン情報: the version, the documents on GitHub (W-10), the licences.
-    about: () => group(row(T.app, `<span class="val">0.1.0</span>`)) +
-      group(row(T.docs.name, `<span class="btn">${T.docs.button}</span>`), row(T.license.name, `<span class="btn">${T.license.button}</span>`)),
+    about: () => group(row(T.app, `<span class="val">0.1.0${sc.trial ? T.trial : ""}</span>`, "app")) +
+      group(row(T.docs.name, `<span class="btn">${T.docs.button}</span>`, "docs"), row(T.license.name, `<span class="btn">${T.license.button}</span>`, "license")),
   };
 
   document.getElementById("win").innerHTML =

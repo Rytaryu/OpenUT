@@ -45,12 +45,11 @@ impl PoseSample {
         (self.buttons_raw & 0x80 != 0).then_some(self.buttons_raw & 0x01 != 0)
     }
 
-    /// Returns the reported battery percentage when byte 1 contains a battery report.
+    /// Returns the reported battery percentage when byte 1 contains a valid battery report.
     pub fn battery_percent(&self) -> Option<u8> {
-        if self.buttons_raw & 0x80 == 0 {
-            Some(self.buttons_raw * 2)
-        } else {
-            None
+        match self.buttons_raw {
+            raw @ 0..=50 => Some(raw * 2),
+            _ => None,
         }
     }
 }
@@ -92,4 +91,28 @@ fn read_halves<const N: usize>(pose: &[u8; POSE_SIZE], start: usize) -> [f32; N]
         let at = start + i * 2;
         half::to_f32(u16::from_le_bytes([pose[at], pose[at + 1]]))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{POSE_SIZE, decode};
+
+    #[test]
+    fn accepts_only_valid_battery_report_range() {
+        for (raw, expected) in [
+            (0x00, Some(0)),
+            (0x32, Some(100)),
+            (0x33, None),
+            (0x7f, None),
+            (0x80, None),
+        ] {
+            let mut bytes = [0_u8; POSE_SIZE];
+            bytes[1] = raw;
+
+            let sample = decode(&bytes).expect("complete pose payload");
+
+            assert_eq!(sample.buttons_raw, raw);
+            assert_eq!(sample.battery_percent(), expected);
+        }
+    }
 }
