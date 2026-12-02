@@ -144,6 +144,10 @@ impl ScanConfig {
         self.0.progress
     }
 
+    pub fn reach_tol_deg(self) -> f64 {
+        self.0.reach_tol_deg
+    }
+
     pub fn level_ok(self, orientation: Quat) -> bool {
         orientation
             .normalized()

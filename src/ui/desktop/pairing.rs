@@ -116,6 +116,7 @@ impl Window {
                 }),
                 unpair_actions: &actions,
             }),
+            false,
         );
         let action = if self.dialog.admission || self.dialog.reason.is_some() {
             self.dialog.draw(ui, pairing)

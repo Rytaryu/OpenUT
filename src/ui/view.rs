@@ -238,7 +238,7 @@ fn tracking_count(display: &DisplayModel) -> usize {
         .count()
 }
 
-fn device(row: &DeviceRow) -> DeviceView<'_> {
+pub(super) fn device(row: &DeviceRow) -> DeviceView<'_> {
     let name = match row.label.hub_number {
         Some(HubNumber(number)) => format!("VIVE Ultimate Tracker {number}"),
         None => "VIVE Ultimate Tracker".into(),

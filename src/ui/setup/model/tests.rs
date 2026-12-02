@@ -1,0 +1,387 @@
+use openut_runtime::setup::scan::ScanHeight;
+use openut_runtime::setup::{AreaOutcome, Setup, SetupArea, SetupConfig};
+
+use super::*;
+
+fn snapshot(stage: Stage, step: u8) -> SetupView {
+    let mut view = Setup::new(SetupConfig::default()).view();
+    view.stage = stage;
+    view.step = step;
+    view.can_cancel = true;
+    view
+}
+
+fn area(index: u8) -> SetupArea {
+    SetupArea {
+        index,
+        height: if index < 4 {
+            ScanHeight::Low
+        } else {
+            ScanHeight::High
+        },
+        wall: index % 4,
+    }
+}
+
+fn screen(view: &SetupView) -> Screen {
+    present(view, None).expect("visible setup stage")
+}
+
+#[test]
+fn setup_steps_keep_their_places_and_only_identify_esc_cancels() {
+    assert_eq!(TITLE, "トラッカーのセットアップ");
+    let cases = [
+        (Stage::Identify, 1, Picture::Identify),
+        (Stage::Starting, 2, Picture::HoldStill),
+        (Stage::Center, 3, Picture::Center),
+        (Stage::LowIntro, 4, Picture::Lower),
+        (Stage::LowScan, 4, Picture::Scan(ScanCue::ReturnFront)),
+        (Stage::HighIntro, 5, Picture::Raise),
+        (Stage::HighScan, 5, Picture::Scan(ScanCue::ReturnFront)),
+        (Stage::Refining, 6, Picture::Room),
+        (Stage::Result, 6, Picture::Result),
+    ];
+    for (stage, step, picture) in cases {
+        let setup = screen(&snapshot(stage, step));
+        let index = usize::from(step - 1);
+        assert_eq!(setup.steps[index], StepState::Current, "{}", STEPS[index]);
+        assert!(
+            setup.steps[..index]
+                .iter()
+                .all(|state| *state == StepState::Done)
+        );
+        assert!(
+            setup.steps[index + 1..]
+                .iter()
+                .all(|state| *state == StepState::Upcoming)
+        );
+        assert_eq!(setup.picture, picture);
+        assert_eq!(
+            setup.buttons,
+            &[Button {
+                action: Action::Cancel,
+                filled: false
+            }]
+        );
+        assert_eq!(setup.focus, None);
+        assert_eq!(
+            setup.escape,
+            (stage == Stage::Identify).then_some(Action::Cancel)
+        );
+    }
+    let identify = screen(&snapshot(Stage::Identify, 1));
+    assert_eq!(
+        identify
+            .detail
+            .expect("map removal warning")
+            .replace('|', ""),
+        "ボタンを押すと、いまのトラッカーマップは消えます"
+    );
+    let mut locked = snapshot(Stage::Center, 3);
+    locked.can_cancel = false;
+    assert!(screen(&locked).buttons.is_empty());
+}
+
+#[test]
+fn saving_and_save_outcomes_keep_the_result_and_choose_controls() {
+    let mut view = snapshot(Stage::Saving, 6);
+    view.saving = Some(Saving::Saving);
+    let saving = screen(&view);
+    assert_eq!(saving.picture, Picture::Result);
+    assert_eq!(saving.mark, Mark::Busy);
+    assert!(saving.buttons.is_empty());
+    assert_eq!((saving.focus, saving.escape), (None, None));
+
+    view.stage = Stage::SaveUnconfirmed;
+    view.saving = Some(Saving::Unconfirmed);
+    let waiting = screen(&view);
+    assert_eq!(waiting.picture, Picture::Result);
+    assert_eq!(waiting.steps[5], StepState::Current);
+    assert_eq!(waiting.mark, Mark::Wait);
+    assert_eq!(
+        waiting.buttons,
+        &[Button {
+            action: Action::Close,
+            filled: false
+        }]
+    );
+    assert_eq!((waiting.focus, waiting.escape), (None, Some(Action::Close)));
+
+    view.saving = Some(Saving::Unknown);
+    let unknown = screen(&view);
+    assert_eq!(unknown.picture, Picture::Result);
+    assert_eq!(unknown.steps[5], StepState::Stopped);
+    assert_eq!(unknown.mark, Mark::Fault);
+    assert_eq!(unknown.buttons, RESTART);
+    assert_eq!(
+        (unknown.focus, unknown.escape),
+        (Some(Action::Retry), Some(Action::Close))
+    );
+
+    view.stage = Stage::Done;
+    view.saving = Some(Saving::Saved);
+    let saved = screen(&view);
+    assert_eq!(saved.picture, Picture::Result);
+    assert_eq!(saved.steps, [StepState::Done; 6]);
+    assert_eq!(saved.mark, Mark::Ok);
+    assert_eq!(
+        saved.buttons,
+        &[Button {
+            action: Action::Close,
+            filled: true
+        }]
+    );
+    assert_eq!(
+        (saved.focus, saved.escape),
+        (Some(Action::Close), Some(Action::Close))
+    );
+    assert!(
+        saved
+            .detail
+            .expect("calibration guidance")
+            .contains("SteamVR")
+    );
+
+    view.stage = Stage::SaveUnconfirmed;
+    view.saving = Some(Saving::Failed);
+    view.failure = Some(Failure::SaveFailed);
+    let failed = screen(&view);
+    assert_eq!(failed.picture, Picture::Result);
+    assert_eq!(failed.steps[5], StepState::Stopped);
+    assert_eq!(
+        failed.heading.replace('|', ""),
+        "トラッカーマップを保存できませんでした"
+    );
+    assert_eq!(
+        (failed.focus, failed.escape),
+        (Some(Action::Retry), Some(Action::Close))
+    );
+}
+
+#[test]
+fn cancelled_start_stays_uncertain_until_runtime_reports_a_result() {
+    let mut view = snapshot(Stage::Starting, 2);
+    view.cancelled = true;
+    let cases = [
+        (
+            StartSent::Pending,
+            "トラッカーマップが残っているかを確かめています",
+            Picture::Wait,
+            Mark::Wait,
+            None,
+            [false, false],
+        ),
+        (
+            StartSent::No,
+            "トラッカーマップは、始める前のままです",
+            Picture::None,
+            Mark::None,
+            Some(Action::Close),
+            [true, false],
+        ),
+        (
+            StartSent::Maybe,
+            "トラッカーマップがありません",
+            Picture::Fault,
+            Mark::Fault,
+            Some(Action::Retry),
+            [false, true],
+        ),
+    ];
+    for (sent, heading, picture, mark, focus, filled) in cases {
+        view.start_sent = sent;
+        let cancelled = screen(&view);
+        assert_eq!(cancelled.steps[1], StepState::Stopped);
+        assert_eq!(cancelled.heading.replace('|', ""), heading);
+        assert_eq!(cancelled.picture, picture);
+        assert_eq!(cancelled.mark, mark);
+        assert_eq!(cancelled.focus, focus);
+        assert_eq!(cancelled.escape, Some(Action::Close));
+        assert_eq!(
+            cancelled.buttons,
+            &[
+                Button {
+                    action: Action::Close,
+                    filled: filled[0]
+                },
+                Button {
+                    action: Action::Retry,
+                    filled: filled[1]
+                },
+            ]
+        );
+        assert_eq!(cancelled.room, None);
+    }
+    let idle = snapshot(Stage::Idle, 0);
+    assert!(present(&idle, None).is_none());
+    assert_eq!(
+        [
+            Action::Cancel.label(),
+            Action::Close.label(),
+            Action::Retry.label()
+        ],
+        ["取り消す", "閉じる", "やり直す"]
+    );
+}
+
+#[test]
+fn failures_preserve_the_stop_reason_without_making_a_map_claim() {
+    let cases = [
+        (
+            Failure::HostDisconnected,
+            "トラッカー2（…TEST）の接続が切れました",
+        ),
+        (
+            Failure::HubRunning,
+            "VIVE Hubが起動したので、セットアップを止めました",
+        ),
+        (
+            Failure::DongleRemoved,
+            "ドングルが外れたので、セットアップを止めました",
+        ),
+        (Failure::NotTracking, "トラッカーが位置を出せませんでした"),
+        (
+            Failure::TimedOut,
+            "セットアップが時間内に終わりませんでした",
+        ),
+    ];
+    for (failure, heading) in cases {
+        for sent in [
+            StartSent::NotYet,
+            StartSent::Pending,
+            StartSent::No,
+            StartSent::Maybe,
+        ] {
+            let mut view = snapshot(Stage::LowScan, 4);
+            view.failure = Some(failure);
+            view.start_sent = sent;
+            let stopped = present(&view, Some("トラッカー2（…TEST）")).unwrap();
+            assert_eq!(stopped.heading.replace('|', ""), heading);
+            assert_eq!(stopped.mark, Mark::Fault);
+            assert_eq!(stopped.picture, Picture::Fault);
+            assert_eq!(stopped.steps[3], StepState::Stopped);
+            assert_eq!(stopped.focus, Some(Action::Retry));
+            assert_eq!(stopped.escape, Some(Action::Close));
+            assert_eq!(stopped.room, None);
+        }
+    }
+    let mut view = snapshot(Stage::LowScan, 4);
+    view.failure = Some(Failure::HostDisconnected);
+    assert_eq!(
+        screen(&view).heading.replace('|', ""),
+        "トラッカーの接続が切れました"
+    );
+}
+
+#[test]
+fn blocked_starts_stay_off_the_setup_screen() {
+    let mut view = snapshot(Stage::Idle, 0);
+    for (reason, heading) in [
+        (Failure::HubRunning, "VIVE Hubが起動しています"),
+        (Failure::DongleRemoved, "ドングルが接続されていません"),
+        (Failure::NoTrackers, "トラッカーが接続されていません"),
+        (
+            Failure::SendingDisabled,
+            "セットアップを開始できませんでした",
+        ),
+    ] {
+        view.failure = Some(reason);
+        assert!(present(&view, None).is_none());
+        let dialog = blocked(reason);
+        assert_eq!(dialog.heading.replace('|', ""), heading);
+        assert!(!dialog.detail.is_empty());
+    }
+}
+
+#[test]
+fn stopped_send_gate_explains_how_to_restart_openut() {
+    let mut view = snapshot(Stage::LowScan, 4);
+    for reason in [Failure::HubRunning, Failure::DongleRemoved] {
+        view.failure = Some(reason);
+        let stopped = present_with_restart(&view, None, Some(reason)).unwrap();
+        let blocked = restart_required(reason);
+        assert_eq!(stopped.detail, Some(blocked.detail));
+        assert!(blocked.detail.contains("OpenUTを起動し直してください"));
+        assert_ne!(present(&view, None).unwrap().detail, stopped.detail);
+    }
+}
+
+#[test]
+fn scan_instructions_follow_arming_and_area_transitions() {
+    let mut view = snapshot(Stage::HighIntro, 5);
+    view.area = Some(area(3)); // The preceding scanner area can remain during the intro.
+    assert_eq!(
+        screen(&view).room,
+        Some(Room {
+            current: None,
+            next: Some(4)
+        })
+    );
+
+    view.stage = Stage::HighScan;
+    view.area = Some(area(4));
+    view.next_area_started = true;
+    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::FaceComputer));
+    assert_eq!(
+        screen(&view).room,
+        Some(Room {
+            current: Some(4),
+            next: None
+        })
+    );
+
+    view.next_area_started = false;
+    view.armed = true;
+    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::Swing));
+    view.armed = false;
+    view.marks = [1, 0, 0, 0];
+    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::ReturnFront));
+
+    view.area_done = true;
+    view.areas[4] = AreaOutcome::TimedOut;
+    let timed_out = screen(&view);
+    assert_eq!(timed_out.picture, Picture::Scan(ScanCue::ReturnFront));
+    assert_eq!(
+        timed_out.room,
+        Some(Room {
+            current: None,
+            next: Some(5)
+        })
+    );
+    view.armed = true;
+    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::TurnRight));
+
+    view.area = Some(area(7));
+    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::AreaFinished));
+    assert_eq!(
+        screen(&view).room,
+        Some(Room {
+            current: None,
+            next: None
+        })
+    );
+}
+
+#[test]
+fn current_hints_and_result_quality_use_the_design_words() {
+    let mut view = snapshot(Stage::Center, 3);
+    view.hint = Some(SetupHint::HoldLevel);
+    assert_eq!(screen(&view).hint, Some("まっすぐ|持ってください"));
+    view.stage = Stage::HighScan;
+    view.hint = Some(SetupHint::MoveSlowly);
+    assert_eq!(screen(&view).hint, Some("ゆっくり|動かしてください"));
+    view.hint = Some(SetupHint::TrackingLost);
+    assert_eq!(screen(&view).hint, Some("カメラを|部屋に|向けてください"));
+    view.stage = Stage::Refining;
+    assert_eq!(screen(&view).hint, None);
+    assert_eq!(
+        [
+            AreaQuality::Good,
+            AreaQuality::Fair,
+            AreaQuality::Poor,
+            AreaQuality::Unknown
+        ]
+        .map(quality_label),
+        ["良好", "普通", "悪い", "分からない"]
+    );
+}

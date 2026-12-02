@@ -8,9 +8,16 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
     let console = src.join("run/stop_windows.rs");
     let desktop = src.join("ui/desktop/console.rs");
     let motion = src.join("ui/desktop/windows_motion.rs");
+    let audio = src.join("ui/setup/audio/wave_out.rs");
     check_source(
         &src,
-        &[steamvr, console.clone(), desktop.clone(), motion.clone()],
+        &[
+            steamvr,
+            console.clone(),
+            desktop.clone(),
+            motion.clone(),
+            audio,
+        ],
     );
 
     for path in [console, desktop, motion] {
