@@ -624,3 +624,352 @@ fn ordered_server_record_keeps_stream_time_after_state_rebuild() {
     assert_eq!(engine.stats().time_regressions, 1);
     assert_eq!(engine.open_summaries()[0].source.time_regressions, 1);
 }
+
+mod user_power_off {
+    use super::*;
+
+    const CUT: i64 = 120_045;
+    const DEADLINE: i64 = 125_045;
+    const DAY_END: LogTime = LogTime(DAY_MS - 1);
+
+    fn mark(engine: &mut Engine, key: u16, cut: i64, ordered: i64) {
+        engine.apply_ordered(
+            timed(
+                cut,
+                Event::UserPowerOff {
+                    tracker: TrackerKey(key),
+                },
+            ),
+            LogTime(ordered),
+        );
+    }
+
+    fn notice(engine: &mut Engine, key: u16, at: i64) {
+        engine.apply(timed(
+            at,
+            Event::PowerOffNotice {
+                tracker: TrackerKey(key),
+            },
+        ));
+    }
+
+    fn assert_counts(engine: &mut Engine, power_offs: u64, r4: u64) -> Vec<Detection> {
+        assert_eq!(engine.stats().power_offs, power_offs);
+        let summaries = engine.open_summaries();
+        let rows = || summaries.iter().flat_map(|day| &day.trackers);
+        assert_eq!(rows().map(|row| row.power_offs).sum::<u64>(), power_offs);
+        assert_eq!(
+            rows().map(|row| row.unexpected_disconnects).sum::<u64>(),
+            r4
+        );
+        let raised: Vec<_> = detections(engine)
+            .into_iter()
+            .filter(|detection| detection.rule == RuleId::R4 && detection.step == Step::Raised)
+            .collect();
+        assert_eq!(raised.len() as u64, r4);
+        raised
+    }
+
+    #[test]
+    fn settings_power_table_has_the_expected_mark_and_notice_outcomes() {
+        // Core inputs represent the marker emitted by the power flow, rather than HID results.
+        for (cut, has_notice, mark_order, expected_power, expected_r4) in [
+            (CUT, true, Some(CUT), 1, 0),
+            (CUT, false, Some(CUT + 15), 1, 0),
+            (CUT, true, Some(CUT + 15), 1, 0),
+            (CUT, false, Some(CUT), 1, 0),
+            (CUT, false, None, 0, 1),
+            (CUT, false, None, 0, 1),
+            (130_000, false, None, 0, 1),
+            (130_000, false, None, 0, 1),
+            (130_000, true, None, 1, 0),
+            (130_020, false, None, 0, 1),
+            (130_045, false, Some(130_045), 1, 0),
+            (123_010, false, Some(123_010), 1, 0),
+            (123_011, false, None, 0, 1),
+        ] {
+            let mut engine = Engine::new(EngineConfig::default());
+            engine.apply(timed(0, add(2)));
+            if has_notice {
+                notice(&mut engine, 2, cut - 1);
+            }
+            engine.apply(timed(cut, remove(2)));
+            if let Some(order) = mark_order {
+                mark(&mut engine, 2, cut, order);
+            }
+            assert_eq!(
+                engine.stats().power_offs,
+                0,
+                "count only after the decision"
+            );
+            engine.advance_to(LogTime(cut + 5_001));
+            assert_counts(&mut engine, expected_power, expected_r4);
+        }
+    }
+
+    #[test]
+    fn marks_keep_the_clock_state_sources_and_watermark_until_the_inclusive_deadline() {
+        for exclude_power_off in [false, true] {
+            for order in [CUT, CUT + 15, DEADLINE, DEADLINE + 1] {
+                let mut cfg = EngineConfig::default();
+                cfg.rules.r4.exclude_power_off = exclude_power_off;
+                let mut engine = Engine::new(cfg);
+                engine.apply(timed(0, add(2)));
+                engine.apply(timed(CUT, remove(2)));
+                let snapshot = engine.snapshot();
+                let stats = engine.stats().clone();
+                let summaries = engine.open_summaries();
+                let watermark = engine.driver_needed_through();
+                for _ in 0..2 {
+                    mark(&mut engine, 2, CUT, order);
+                    assert_eq!(engine.now(), Some(LogTime(CUT)));
+                    assert_eq!(engine.snapshot(), snapshot);
+                    assert_eq!(engine.stats(), &stats);
+                    assert_eq!(engine.open_summaries(), summaries);
+                    assert_eq!(engine.driver_needed_through(), watermark);
+                    assert!(detections(&mut engine).is_empty());
+                }
+                assert_eq!(
+                    watermark,
+                    Some(if exclude_power_off {
+                        LogTime(DEADLINE)
+                    } else {
+                        DAY_END
+                    })
+                );
+                engine.advance_to(LogTime(DEADLINE));
+                assert_eq!(engine.stats().power_offs, 0);
+                assert!(detections(&mut engine).is_empty());
+                engine.advance_to(LogTime(DEADLINE + 1));
+                let accepted = order <= DEADLINE;
+                assert_counts(&mut engine, u64::from(accepted), u64::from(!accepted));
+            }
+        }
+    }
+
+    #[test]
+    fn unmatched_markers_are_discarded_without_reserving_a_future_cut() {
+        let mut baseline = Engine::new(EngineConfig::default());
+        let mut marked = Engine::new(EngineConfig::default());
+        for engine in [&mut baseline, &mut marked] {
+            engine.apply(timed(0, add(2)));
+        }
+        mark(&mut marked, 2, CUT, CUT);
+        assert_eq!(marked.now(), Some(LogTime(0)));
+        for engine in [&mut baseline, &mut marked] {
+            engine.apply(timed(CUT, remove(2)));
+        }
+        for (key, content) in [(3, CUT), (2, CUT - 1), (2, CUT + 1)] {
+            mark(&mut marked, key, content, CUT + 15);
+        }
+        assert_eq!(marked.snapshot(), baseline.snapshot());
+        assert_eq!(marked.stats(), baseline.stats());
+        assert_eq!(marked.open_summaries(), baseline.open_summaries());
+        assert_eq!(
+            marked.driver_needed_through(),
+            baseline.driver_needed_through()
+        );
+        for engine in [&mut baseline, &mut marked] {
+            engine.advance_to(LogTime(DEADLINE + 1));
+        }
+        assert_eq!(marked.snapshot(), baseline.snapshot());
+        assert_eq!(marked.stats(), baseline.stats());
+        assert_eq!(marked.open_summaries(), baseline.open_summaries());
+        assert_eq!(detections(&mut marked), detections(&mut baseline));
+    }
+
+    #[test]
+    fn a_reused_slot_and_a_shared_end_start_timestamp_keep_the_old_identity() {
+        // Both serials are synthetic labels, unrelated to any real tracker.
+        for reconnect_delay in [0, 3_000] {
+            let mut engine = Engine::new(EngineConfig::default());
+            let serial = |name: &str| Event::SerialKnown {
+                tracker: TrackerKey(2),
+                serial: Serial(name.to_owned()),
+                hub_number: None,
+                firmware: None,
+            };
+            engine.apply(timed(0, add(2)));
+            engine.apply(timed(0, serial("FAKE_USER_OFF_A")));
+            engine.apply(timed(CUT, remove(2)));
+            let reconnected = CUT + reconnect_delay;
+            engine.apply(timed(reconnected, add(2)));
+            engine.apply(timed(reconnected, serial("FAKE_USER_OFF_B")));
+            mark(&mut engine, 2, CUT, reconnected + 1);
+            let second_cut = reconnected + 40_000;
+            engine.apply(timed(second_cut, remove(2)));
+            mark(&mut engine, 2, CUT, second_cut + 1);
+            engine.advance_to(LogTime(second_cut + 5_001));
+            let raised = assert_counts(&mut engine, 1, 1);
+            assert_eq!(raised[0].serial.as_ref().unwrap().0, "FAKE_USER_OFF_B");
+            let summary = &engine.open_summaries()[0];
+            let row = |serial| {
+                summary
+                    .trackers
+                    .iter()
+                    .find(|row| row.serial.as_deref() == Some(serial))
+                    .unwrap()
+            };
+            assert_eq!(row("FAKE_USER_OFF_A").power_offs, 1);
+            assert_eq!(row("FAKE_USER_OFF_A").unexpected_disconnects, 0);
+            assert_eq!(row("FAKE_USER_OFF_B").power_offs, 0);
+            assert_eq!(row("FAKE_USER_OFF_B").unexpected_disconnects, 1);
+        }
+    }
+
+    #[test]
+    fn marked_cuts_remain_in_the_existing_burst_exclusion_for_other_trackers() {
+        for (delay, expected_r4) in [(1_000, 0), (10_000, 1)] {
+            let mut engine = Engine::new(EngineConfig::default());
+            engine.apply(timed(0, add(2)));
+            engine.apply(timed(0, add(3)));
+            engine.apply(timed(CUT, remove(2)));
+            mark(&mut engine, 2, CUT, CUT + 1);
+            engine.apply(timed(CUT + delay, remove(3)));
+            engine.advance_to(LogTime(CUT + delay + 5_001));
+            let raised = assert_counts(&mut engine, 1, expected_r4);
+            if expected_r4 != 0 {
+                assert_eq!(raised[0].tracker, Some(TrackerKey(3)));
+            }
+        }
+    }
+
+    #[test]
+    fn filtered_cuts_still_count_markers_without_extending_the_driver_watermark() {
+        #[derive(Clone, Copy)]
+        enum Exclusion {
+            Short,
+            TrackerCommand,
+            GlobalCommand,
+            CommandAfterCut,
+            ServerStarted,
+            ServerStopped,
+            DongleRemoved,
+        }
+        for exclude_power_off in [false, true] {
+            for exclusion in [
+                Exclusion::Short,
+                Exclusion::TrackerCommand,
+                Exclusion::GlobalCommand,
+                Exclusion::CommandAfterCut,
+                Exclusion::ServerStarted,
+                Exclusion::ServerStopped,
+                Exclusion::DongleRemoved,
+            ] {
+                for marked in [false, true] {
+                    let mut cfg = EngineConfig::default();
+                    cfg.rules.r4.exclude_power_off = exclude_power_off;
+                    let mut engine = Engine::new(cfg);
+                    let connected = if matches!(exclusion, Exclusion::Short) {
+                        CUT - 10_000
+                    } else {
+                        0
+                    };
+                    engine.apply(timed(connected, add(2)));
+                    if matches!(
+                        exclusion,
+                        Exclusion::TrackerCommand | Exclusion::GlobalCommand
+                    ) {
+                        engine.apply(timed(
+                            CUT - 1,
+                            Event::PcCommand {
+                                tracker: matches!(exclusion, Exclusion::TrackerCommand)
+                                    .then_some(TrackerKey(2)),
+                                kind: "PowerOff".to_owned(),
+                            },
+                        ));
+                    }
+                    engine.apply(timed(CUT, remove(2)));
+                    let before_post = matches!(
+                        exclusion,
+                        Exclusion::CommandAfterCut
+                            | Exclusion::ServerStarted
+                            | Exclusion::ServerStopped
+                            | Exclusion::DongleRemoved
+                    );
+                    assert_eq!(
+                        engine.driver_needed_through(),
+                        Some(if before_post && exclude_power_off {
+                            LogTime(DEADLINE)
+                        } else {
+                            DAY_END
+                        })
+                    );
+                    let post = match exclusion {
+                        // Existing command behavior only cancels a cut at the same timestamp.
+                        Exclusion::CommandAfterCut => Some((
+                            CUT,
+                            Event::PcCommand {
+                                tracker: Some(TrackerKey(2)),
+                                kind: "PowerOff".to_owned(),
+                            },
+                        )),
+                        Exclusion::ServerStarted => Some((CUT + 1, Event::ServerStarted)),
+                        Exclusion::ServerStopped => Some((CUT + 1, Event::ServerStopped)),
+                        Exclusion::DongleRemoved => Some((CUT + 1, Event::DongleRemoved)),
+                        _ => None,
+                    };
+                    if let Some((at, event)) = post {
+                        engine.apply(timed(at, event));
+                    }
+                    assert_eq!(engine.driver_needed_through(), Some(DAY_END));
+                    if marked {
+                        mark(&mut engine, 2, CUT, CUT + 2);
+                    }
+                    assert_eq!(engine.driver_needed_through(), Some(DAY_END));
+                    engine.advance_to(LogTime(DEADLINE + 1));
+                    assert_counts(&mut engine, u64::from(marked), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn three_burst_disconnects_with_marks_each_count_once() {
+        let mut engine = Engine::new(EngineConfig::default());
+        for key in 1..=3 {
+            engine.apply(timed(0, add(key)));
+        }
+        for key in 1..=3 {
+            let cut = CUT + i64::from(key - 1) * 100;
+            engine.apply(timed(cut, remove(key)));
+            mark(&mut engine, key, cut, cut + 1);
+            mark(&mut engine, key, cut, cut + 2);
+        }
+        assert_eq!(engine.driver_needed_through(), Some(DAY_END));
+        engine.advance_to(LogTime(CUT + 5_201));
+        assert_counts(&mut engine, 3, 0);
+        assert_eq!(engine.open_summaries()[0].trackers.len(), 3);
+        assert!(
+            engine.open_summaries()[0]
+                .trackers
+                .iter()
+                .all(|row| row.power_offs == 1)
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn the_existing_summary_json_shape_is_unchanged_by_a_mark() {
+        let mut engine = Engine::new(EngineConfig::default());
+        engine.apply(timed(0, add(2)));
+        engine.apply(timed(CUT, remove(2)));
+        let before = serde_json::to_value(&engine.open_summaries()[0]).unwrap();
+        mark(&mut engine, 2, CUT, CUT + 15);
+        engine.advance_to(LogTime(DEADLINE + 1));
+        let after = serde_json::to_value(&engine.open_summaries()[0]).unwrap();
+        let keys = |value: &serde_json::Value| {
+            value
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&before), keys(&after));
+        assert_eq!(keys(&before["trackers"][0]), keys(&after["trackers"][0]));
+        assert_eq!(after["trackers"][0]["power_offs"], 1);
+        assert_eq!(after["trackers"][0]["unexpected_disconnects"], 0);
+        assert_eq!(before["schema"], after["schema"]);
+    }
+}

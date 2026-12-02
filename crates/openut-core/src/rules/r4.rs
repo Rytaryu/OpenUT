@@ -38,6 +38,9 @@ struct Pending {
     target: Target,
     back_at: LogTime,
     recovered: bool,
+    // Excluded cuts remain available for a late user-power-off mark until their deadline.
+    eligible: bool,
+    user_power_off: bool,
 }
 
 struct Raised {
@@ -79,14 +82,19 @@ impl R4 {
             Event::HostWifiQueried { host } => self.command(Some(*host), at),
             Event::ServerStarted | Event::ServerStopped | Event::DongleRemoved => {
                 self.disrupted_at = Some(at);
-                self.pending
-                    .retain(|_, cut| at > after(cut.cut_at, cfg.server_s));
+                for cut in self.pending.values_mut() {
+                    if at <= after(cut.cut_at, cfg.server_s) {
+                        cut.eligible = false;
+                    }
+                }
             }
             Event::TrackerRemoved { tracker, .. } => {
                 self.removals.insert(*tracker, at);
-                self.pending.retain(|&(_, key, _), cut| {
-                    key == *tracker || at > after(cut.cut_at, cfg.burst_s)
-                });
+                for (&(_, key, _), cut) in &mut self.pending {
+                    if key != *tracker && at <= after(cut.cut_at, cfg.burst_s) {
+                        cut.eligible = false;
+                    }
+                }
             }
             _ => {}
         }
@@ -139,12 +147,31 @@ impl R4 {
         }
     }
 
+    pub(super) fn remember_user_power_off(
+        &mut self,
+        tracker: TrackerKey,
+        at: LogTime,
+        order_at: LogTime,
+    ) {
+        // The first cut at an exact boundary belongs to the connection ending there,
+        // even if another connection on the same key has already started.
+        if let Some((_, cut)) = self
+            .pending
+            .iter_mut()
+            .find(|(timer, cut)| timer.1 == tracker && cut.cut_at == at && order_at <= timer.0)
+        {
+            cut.user_power_off = true;
+        }
+    }
+
     fn command(&mut self, key: Option<TrackerKey>, at: LogTime) {
         self.commands.insert(key, at);
         // A command can follow a removal at the same timestamp in the file.
-        self.pending.retain(|&(_, tracker, _), cut| {
-            cut.cut_at != at || key.is_some_and(|key| key != tracker)
-        });
+        for (&(_, tracker, _), cut) in &mut self.pending {
+            if cut.cut_at == at && key.is_none_or(|key| key == tracker) {
+                cut.eligible = false;
+            }
+        }
     }
 
     fn connect(&mut self, key: TrackerKey, at: LogTime) {
@@ -185,13 +212,10 @@ impl R4 {
             .removals
             .iter()
             .any(|(&key, &ts)| key != tracker && ts >= burst_from);
-        if at < after(start.at, cfg.min_connected_s)
-            || recent_command
-            || recent_disruption
-            || nearby_removal
-        {
-            return;
-        }
+        let eligible = at >= after(start.at, cfg.min_connected_s)
+            && !recent_command
+            && !recent_disruption
+            && !nearby_removal;
 
         let deadline = after(at, cfg.burst_s.max(cfg.server_s).max(cfg.notice_after_s));
         let timer = self.timer_key(deadline, tracker);
@@ -209,6 +233,8 @@ impl R4 {
                 },
                 back_at: after(at, cfg.back_s),
                 recovered: false,
+                eligible,
+                user_power_off: false,
             },
         );
     }
@@ -254,7 +280,9 @@ impl R4 {
     }
 
     pub(super) fn decision_deadline(&self) -> Option<LogTime> {
-        self.pending.first_key_value().map(|(key, _)| key.0)
+        self.pending
+            .iter()
+            .find_map(|(key, cut)| cut.eligible.then_some(key.0))
     }
 
     pub(super) fn deadline(&self) -> Option<(LogTime, TrackerKey)> {
@@ -297,7 +325,12 @@ impl R4 {
         }
 
         let (_, cut) = self.pending.pop_first()?;
-        if cfg.exclude_power_off && self.has_notice(tracker, &cut, deadline, cfg) {
+        if !cut.eligible && !cut.user_power_off {
+            return None;
+        }
+        if cut.user_power_off
+            || cfg.exclude_power_off && self.has_notice(tracker, &cut, deadline, cfg)
+        {
             return Some(PowerOffCut {
                 at: cut.cut_at,
                 offset: cut.cut_offset,
