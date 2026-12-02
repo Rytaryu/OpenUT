@@ -87,6 +87,8 @@
          notes: { freq: ["wait", T.freqPending], autostart: ["fault", T.saveFailed] } },
     // The trial build, and its licenses folder is missing (settings-power.md 2.5, 2.6).
     f: { page: "about", size: [1120, 640], trial: true, notes: { license: ["fault", T.licenseMissing] } },
+    // The usual build: the licenses folder is there, but Explorer could not be started (settings-power.md 2.6, #269).
+    g: { page: "about", size: [1120, 640], notes: { license: ["fault", T.licenseCannotOpen] } },
   };
   const sc = scenes[key];
   const [ww, wh] = sc.size;
