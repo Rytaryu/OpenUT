@@ -548,6 +548,16 @@ fn wall_time() -> LogTime {
     LogTime(i64::try_from(time).unwrap_or(i64::MAX))
 }
 
+/// Records a fixed operation label and error kind, without error messages or paths.
+pub fn log_ui_failure(operation: &str, reason: io::ErrorKind) {
+    log_ui_failure_in(AppPaths::resolve(None, None).app_log_dir, operation, reason);
+}
+
+fn log_ui_failure_in(root: Option<PathBuf>, operation: &str, reason: io::ErrorKind) {
+    let now = wall_time();
+    AppLog::new(root, now).write(now, &format!("{operation}に失敗しました（{reason:?}）。"));
+}
+
 struct AppLog {
     root: Option<PathBuf>,
     open: Option<(LogDate, File)>,
@@ -625,6 +635,21 @@ mod tests {
 
     use super::*;
     use crate::paths::TestDirectory;
+
+    #[test]
+    fn ui_failure_log_keeps_the_reason_without_the_error_message_or_paths() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let sensitive_message = "synthetic-private-folder/do-not-log";
+        let error = io::Error::new(io::ErrorKind::PermissionDenied, sensitive_message);
+        log_ui_failure_in(Some(directory.0.clone()), "設定の保存", error.kind());
+        let files = fs::read_dir(&directory.0)?.collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(files.len(), 1);
+        let text = fs::read_to_string(files[0].path())?;
+        assert!(text.contains("設定の保存に失敗しました（PermissionDenied）。"));
+        assert!(!text.contains(sensitive_message));
+        assert!(!text.contains(directory.0.to_string_lossy().as_ref()));
+        Ok(())
+    }
 
     #[test]
     fn shutdown_and_catch_up_use_the_injected_clock_and_sleep() {

@@ -13,6 +13,8 @@ use openut_core::tracker::HubNumber;
 #[cfg(test)]
 mod tests;
 
+pub(super) mod settings;
+
 pub(super) struct TrayView {
     pub(super) overall: Overall,
     pub(super) tooltip: String,

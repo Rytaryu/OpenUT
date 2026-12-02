@@ -153,7 +153,14 @@ impl WatchSession {
             check_output_paths(&self.paths, icons.as_deref(), input, true)?;
         }
         WatchConfig::save_selections(config, selections.log_dir.as_deref(), selections.notify)
-            .map_err(|_| "設定を保存できませんでした。".to_owned())?;
+            .map_err(|error| {
+                super::log_ui_failure_in(
+                    self.paths.app_log_dir.clone(),
+                    "設定の保存",
+                    error.kind(),
+                );
+                "設定を保存できませんでした。".to_owned()
+            })?;
         state.selections = selections;
         if let Some(worker) = &self.worker {
             worker.thread().unpark();
@@ -184,6 +191,82 @@ mod tests {
     use crate::watcher::Watcher;
 
     use super::*;
+
+    #[test]
+    fn failed_notification_save_keeps_the_saved_switch_then_recovers_without_losing_settings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let original = "[watch]\npoll_ms = 750\n\n[notify]\nsteamvr = true\ndesktop = false\n\n[tracker]\ncamera_fps = 60\n\n[k4]\nsend_gap_ms = 17\n";
+        for change_steamvr in [true, false] {
+            let directory = TestDirectory::new()?;
+            let path = directory.0.join("config.toml");
+            let backup = directory.0.join("saved-config.toml");
+            fs::write(&path, original)?;
+            let (config, warning) = WatchConfig::read(Some(&path));
+            assert_eq!(warning, None);
+            let saved_notify = config.notify;
+            let session = WatchSession {
+                paths: AppPaths::resolve(Some(&path), Some(&directory.0)),
+                state: Arc::new(DesktopState::new(&config)),
+                worker: None,
+                tracking_wait_s: config.engine.rules.r5.wait_s,
+            };
+            let requested = if change_steamvr {
+                NotifyConfig {
+                    steamvr: false,
+                    ..saved_notify
+                }
+            } else {
+                NotifyConfig {
+                    desktop: true,
+                    ..saved_notify
+                }
+            };
+
+            // A directory cannot be read as a config file, even with elevated permissions.
+            fs::rename(&path, &backup)?;
+            fs::create_dir(&path)?;
+            assert!(session.set_notify(requested).is_err());
+            assert_eq!(session.notify(), saved_notify);
+            assert_eq!(session.state.selections().notify, saved_notify);
+            assert_eq!(fs::read_to_string(&backup)?, original);
+            let log_dir = session
+                .paths
+                .app_log_dir
+                .as_ref()
+                .ok_or("synthetic log destination")?;
+            let logs = fs::read_dir(log_dir)?.collect::<std::io::Result<Vec<_>>>()?;
+            assert_eq!(logs.len(), 1);
+            let diagnostic = fs::read_to_string(logs[0].path())?;
+            assert!(diagnostic.contains("設定の保存に失敗しました（"));
+            assert!(!diagnostic.contains(path.to_string_lossy().as_ref()));
+
+            fs::remove_dir(&path)?;
+            fs::rename(&backup, &path)?;
+            session.set_notify(requested)?;
+            assert_eq!(session.notify(), requested);
+            assert_eq!(session.state.selections().notify, requested);
+            let (saved, warning) = WatchConfig::read(Some(&path));
+            assert_eq!(warning, None);
+            assert_eq!(saved.notify, requested);
+
+            let mut expected: toml::Table = toml::from_str(original)?;
+            let notifications = expected
+                .get_mut("notify")
+                .and_then(toml::Value::as_table_mut)
+                .ok_or("synthetic notification table")?;
+            notifications.insert(
+                "steamvr".to_owned(),
+                toml::Value::Boolean(requested.steamvr),
+            );
+            notifications.insert(
+                "desktop".to_owned(),
+                toml::Value::Boolean(requested.desktop),
+            );
+            let actual: toml::Table = toml::from_str(&fs::read_to_string(&path)?)?;
+            assert_eq!(actual, expected);
+        }
+        Ok(())
+    }
 
     #[test]
     fn choosing_a_log_folder_changes_health_and_preserves_other_settings()
