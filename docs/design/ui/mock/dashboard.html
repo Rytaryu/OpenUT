@@ -341,6 +341,9 @@
     failsmall: { status: "Failed", reason: "Small", start: "ByButton", devices: base },
     // The grip slipped: the step of holding both is framed.
     grip: { status: "Failed", reason: "GripSlipped", start: "ByButton", devices: base },
+    // The fit disagreed with the known axis group (AxisConflict, walkthrough.md 4.3.4): one more try, then OpenUT's log
+    // if it fails again; the steps are shown and no step is framed (calib.md 1.1).
+    conflict: { status: "Failed", reason: "AxisConflict", start: "ByButton", devices: base },
     // A reason the table does not know (here the TimedOut of the flow as it is now): a plain retry, no step framed (D-76).
     failother: { status: "Failed", reason: "TimedOut", start: "ByButton", devices: base },
     save: { status: "Failed", reason: "SaveFailed", has: true, devices: base },

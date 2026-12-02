@@ -49,10 +49,11 @@
       faultAction: "枠で|囲んだ|トラッカーの|案内を、|メインウィンドウで|確かめてください",
     },
     failed: "キャリブレーション|できませんでした",
-    // Why the run failed, as what to do next (calib.md 1.1, D-71). The names are the six the flow hands over
-    // (walkthrough.md 4.3.5 7: NoMotion, Small, Uncorrelated, GripSlipped, AxisMismatch, ScaleOutOfRange) and the three
-    // of the space and the save. No single "timed out": a run that reaches the deadline fails with what it lacked.
-    // A scale that cannot be told from the samples is fixed at 1 and is no failure (D-82): nothing on the page changes.
+    // Why the run failed, as what to do next (calib.md 1.1, D-71). The names are the seven the flow hands over
+    // (walkthrough.md 4.3.5 7: NoMotion, Small, Uncorrelated, GripSlipped, AxisMismatch, AxisConflict, ScaleOutOfRange)
+    // and the three of the space and the save. No single "timed out": a run that reaches the deadline fails with what
+    // it lacked. A scale that cannot be told from the samples is fixed at 1 and is no failure (D-82): nothing on the
+    // page changes.
     reason: {
       NoMotion: "ゆっくり|八の字を|描いてください",
       Small: "もっと|大きく|八の字を|描いてください",
@@ -60,6 +61,10 @@
       ScaleOutOfRange: "トラッカーと|コントローラーを|重ねたまま|動かしてください",
       GripSlipped: "トラッカーと|コントローラーが|ずれないように|持ってください",
       AxisMismatch: "もう一度|やり直してください",
+      // The fit disagreed with the known axis group (walkthrough.md 4.3.4, #251): drawing on is unlikely to help, so
+      // the line asks for one more try and, if it fails again, for OpenUT's log (a likely fault of OpenUT). It does not
+      // ask to change the grip or the eight, and frames no step (calib.md 1.1).
+      AxisConflict: "もう一度|やり直して、|また|失敗したら、|OpenUTの|ログを|送ってください",
       SpaceChanged: "プレイエリアを|変えずに、|もう一度|やり直してください",
       SpaceUnavailable: "SteamVRを|起動し直してください",
     },
