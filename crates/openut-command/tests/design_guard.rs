@@ -115,6 +115,7 @@ fn lookup_only_exposes_approved_trial_tracker_builders_in_an_opt_in_build() {
         CommandId::Tc02m,
         CommandId::Tc33,
         CommandId::Tc34,
+        CommandId::Tc41,
         CommandId::Tc50,
     ];
     for spec in COMMANDS {
@@ -304,6 +305,29 @@ fn pairing_builders_are_called_only_in_the_pairing_runtime() {
             );
         }
     }
+}
+
+#[test]
+fn power_off_assembly_is_called_only_by_the_power_flow() {
+    let workspace = Path::new(CRATE_ROOT).join("../..");
+    let runtime = workspace.join("crates/openut-runtime/src");
+    let power = runtime.join("power.rs");
+    let mut files = Vec::new();
+    rust_files(&workspace.join("src"), &mut files);
+    rust_files(&runtime, &mut files);
+    for path in files {
+        let source = fs::read_to_string(&path).expect("read Rust source");
+        assert_eq!(
+            source.matches("TrackerCommand::PowerOff").count(),
+            usize::from(path == power),
+            "unexpected power-off assembly in {}",
+            path.display(),
+        );
+        if path == power {
+            assert!(!source.contains("PcCommand"));
+        }
+    }
+    assert_eq!(CommandId::Tc41.spec().risk, Risk::UserActionOnly);
 }
 
 #[test]
