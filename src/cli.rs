@@ -157,6 +157,10 @@ fn dispatch_run(options: run::RunOptions) -> Result<(), String> {
     if options.trial == Some(run::Trial::K5) {
         return crate::ui::run_pairing(options);
     }
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    if options.trial == Some(run::Trial::K6) {
+        return crate::ui::run_setup(options);
+    }
     run::run_with_options(options)
 }
 
