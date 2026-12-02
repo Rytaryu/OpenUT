@@ -206,16 +206,21 @@ export function createApp(deps) {
   // Keys (the subscriptions written by earlier versions stay valid; the
   // failed:<role> of the first version is no longer read):
   //   sub:<id>        a subscription {id, role, url, secret, createdAt, expiresAt,
-  //                   rev?, lastAt?, retry?}. rev: new at each events/subscribe
-  //                   (a send judges only the revision it started with).
-  //                   lastAt: when it last received an event.
-  //                   retry: {at, failures, eventId, keys} after a failed delivery.
+  //                   rev?, lastAt?, retry?, outbox?}. rev: new at each
+  //                   events/subscribe (a send judges only the revision it
+  //                   started with). lastAt: when it last received an event.
+  //                   retry: {at, failures} after a failed delivery (the
+  //                   eventId and keys of earlier versions are not read).
+  //                   outbox: {eventId, keys, body}, the event it is being
+  //                   sent, stored before the first send and kept until it is
+  //                   known to have arrived; every send of it is the same.
   //   pending:<role>  the reports waiting for the role, oldest first:
   //                   [{number, kind, title, url, at, sentTo?: [subscription id]}].
   //                   A report leaves when every subscriber of the role has it.
   //   last:<role>     when the role last received an event (for the status)
-  //   sending:<role>  {at, until} while an event for the role is being sent; the
-  //                   timer is set to until, in case the send never comes back
+  //   sending:<role>  {id, at, until} while an event for the role is being sent;
+  //                   the timer is set to until, in case the send never comes
+  //                   back. Only the send that holds it records its answers.
   //   deliveries      the times of the deliveries in the last hour, including
   //                   those being sent (they are reserved before sending)
   //   log, mcplog     what happened, newest first
@@ -305,6 +310,7 @@ export function createApp(deps) {
   const has = (item, sub) => (item.sentTo ?? []).includes(sub.id);
   // What the event promises (payloadSchema), without whom a report reached.
   const publicItem = ({ number, kind, title, url, at }) => ({ number, kind, title, url, at });
+  const numbers = (keys) => keys.map((k) => `#${k.slice(0, k.indexOf('@'))}`).join(' ');
 
   /** When a subscription may get its next event: after its cool-down and its retry time. */
   function dueAt(sub) {
@@ -312,16 +318,44 @@ export function createApp(deps) {
     return sub.retry ? Math.max(at, sub.retry.at) : at;
   }
 
+  /** A new event that covers the given reports (the task looks for its work on GitHub; the list is a hint, so a long one is cut). */
+  function newEvent(role, items, now) {
+    const eventId = randomId('evt_');
+    const body = JSON.stringify({
+      eventId,
+      name: EVENT_NAME,
+      timestamp: new Date(now).toISOString(),
+      data: { repo: config.repo, role, count: items.length, items: items.slice(-config.maxItemsPerEvent).map(publicItem) },
+      cursor: null,
+    });
+    return { eventId, keys: items.map(itemKey), body };
+  }
+
+  /**
+   * The event a subscriber gets now. An event that it may already have (a
+   * send failed, timed out, or never came back) is sent again unchanged, with
+   * its id, so that the receiver can tell it is the same; reports that came
+   * in meanwhile go in the next event. An outbox none of whose reports the
+   * subscriber still needs (they were reported again since) is replaced.
+   */
+  function eventFor(role, sub, own, now) {
+    const needed = new Set(own.map(itemKey));
+    if (sub.outbox && sub.outbox.keys.some((k) => needed.has(k))) return sub.outbox;
+    return newEvent(role, own, now);
+  }
+
   /**
    * Under the lock, with no I/O but the storage and the timer: decides what
-   * goes out now and reserves it (the role, and one delivery of the hour per
-   * subscriber). Returns the plan, or why nothing goes out.
+   * goes out now and reserves it (the role, one delivery of the hour per
+   * subscriber, and the event in each subscriber's outbox, so that a send
+   * that never comes back is sent again as it was). Returns the plan, or why
+   * nothing goes out.
    */
   async function claim(role) {
     const items = (await store.get(`pending:${role}`)) ?? [];
     if (items.length === 0) return 'nothing';
-    const lease = await store.get(`sending:${role}`);
-    if (lease && lease.until > deps.now()) return 'sending';
+    const held = await store.get(`sending:${role}`);
+    if (held && held.until > deps.now()) return 'sending';
     const subs = (await subscriptions()).filter((s) => s.role === role);
     if (subs.length === 0) return 'no-subscriber';
     // A report that every subscriber has is done (one may have left since).
@@ -346,87 +380,106 @@ export function createApp(deps) {
     const room = config.maxDeliveriesPerHour - recent.length;
     if (room <= 0) return 'hourly-limit';
     const targets = due.slice(0, room); // the others wait for room
+    for (const target of targets) {
+      target.event = eventFor(role, target.sub, target.items, now);
+      if (target.event !== target.sub.outbox) {
+        target.sub = { ...target.sub, outbox: target.event };
+        await store.put(`sub:${target.sub.id}`, target.sub);
+      }
+    }
     await store.put('deliveries', [...recent, ...targets.map(() => now)]);
-    await store.put(`sending:${role}`, { at: now, until: now + config.sendLeaseMs });
+    const lease = randomId('lease_');
+    await store.put(`sending:${role}`, { id: lease, at: now, until: now + config.sendLeaseMs });
     // If the instance stops while sending, nothing commits: the timer then
-    // comes at the end of the lease and sends again what was not recorded.
+    // comes at the end of the lease and sends the outboxes again, unchanged.
     // (The reserved deliveries are not given back; they leave with the hour.)
     await reschedule();
-    return { role, at: now, targets };
+    return { role, at: now, lease, targets };
   }
 
   /** Sends one subscriber its event. A time-out, 408, 429 and 5xx are tried again (3 attempts). */
-  async function sendTo(role, { sub, items }) {
-    const keys = items.map(itemKey);
-    // A retry of the same reports keeps the event id, so that the receiver can
-    // tell an event it already has (an attempt that timed out may have arrived).
-    const same = sub.retry && sub.retry.keys?.length === keys.length && sub.retry.keys.every((k, n) => k === keys[n]);
-    const eventId = same ? sub.retry.eventId : randomId('evt_');
-    const body = JSON.stringify({
-      eventId,
-      name: EVENT_NAME,
-      timestamp: new Date(deps.now()).toISOString(),
-      // The task looks for its work on GitHub; the list is a hint, so a long one is cut.
-      data: { repo: config.repo, role, count: items.length, items: items.slice(-config.maxItemsPerEvent).map(publicItem) },
-      cursor: null,
-    });
+  async function sendTo({ sub, event }) {
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt > 0) await sleep(500 * 2 ** attempt);
       try {
-        const res = await post(sub, eventId, body);
+        const res = await post(sub, event.eventId, event.body);
         await res.body?.cancel();
-        if (res.status >= 200 && res.status < 300) return { outcome: 'delivered', eventId, keys };
-        if (res.status === 410) return { outcome: 'gone', eventId, keys };
+        if (res.status >= 200 && res.status < 300) return 'delivered';
+        if (res.status === 410) return 'gone';
         if (res.status < 500 && res.status !== 408 && res.status !== 429) break;
       } catch {
         /* tried again */
       }
     }
-    return { outcome: 'failed', eventId, keys };
+    return 'failed';
+  }
+
+  /** Gives back reserved deliveries (made at the time at) that did not happen. */
+  async function giveBack(at, count) {
+    if (count === 0) return;
+    const times = (await store.get('deliveries')) ?? [];
+    for (let k = 0; k < count; k++) {
+      const n = times.indexOf(at);
+      if (n >= 0) times.splice(n, 1);
+    }
+    await store.put('deliveries', times);
   }
 
   /**
    * Under the lock: records which subscriber got which reports, schedules a
    * retry for each one that did not, and gives back their reserved deliveries.
-   * Reports that came in while sending stay for the next event. A failure or
-   * a 410 changes a subscription only if it is still the revision the send
-   * started with: one that was subscribed again meanwhile has answered a newer
-   * request, so it keeps its state and gets the reports at its next turn.
+   * Reports that came in while sending stay for the next event.
+   *
+   * Only the send that still holds the role's lease records its answers. One
+   * whose lease ran out has been replaced by a later send of the same
+   * outboxes, which records what happened; a late answer of the earlier one
+   * changes no subscription and no time of delivery.
+   *
+   * A failure or a 410 changes a subscription only if it is still the
+   * revision the send started with: one that was subscribed again meanwhile
+   * has answered a newer request, so it keeps its state (and its outbox) and
+   * gets the event again at its next turn.
    */
-  async function commit(plan, results) {
+  async function commit(plan, outcomes) {
     const { role, at } = plan;
     const now = deps.now();
+    await giveBack(at, outcomes.filter((o) => o !== 'delivered').length);
+    if ((await store.get(`sending:${role}`))?.id !== plan.lease) {
+      await note(
+        `${role}: a send that lost its lease came back (${outcomes.join(', ')}); not applied, the later send records it`,
+      );
+      return 'superseded';
+    }
+    await store.delete(`sending:${role}`);
+
     const reached = new Map(); // subscription id -> the keys of the reports it got
-    let given = 0; // reserved deliveries that did not happen
-    for (const [n, { sub, items }] of plan.targets.entries()) {
-      const result = results[n];
+    for (const [n, { sub, event }] of plan.targets.entries()) {
+      const outcome = outcomes[n];
       const id8 = sub.id.slice(0, 8);
+      const what = numbers(event.keys);
       const current = await store.get(`sub:${sub.id}`);
-      if (result.outcome === 'delivered') {
-        reached.set(sub.id, new Set(result.keys));
+      if (outcome === 'delivered') {
+        reached.set(sub.id, new Set(event.keys));
         if (current) {
-          const { retry: _done, ...kept } = current;
+          const { retry: _done, outbox, ...kept } = current;
+          if (outbox && outbox.eventId !== event.eventId) kept.outbox = outbox;
           await store.put(`sub:${sub.id}`, { ...kept, lastAt: at });
         }
-        await note(`${role}: delivered ${items.map((i) => `#${i.number}`).join(' ')} to ${id8}`);
+        await note(`${role}: delivered ${what} to ${id8}`);
         continue;
       }
-      given++;
       if (!current || current.rev !== sub.rev) {
-        await note(`${role}: ${result.outcome} for ${items.length} item(s) to ${id8}, which changed while sending; not applied`);
+        await note(`${role}: ${outcome} for ${what} to ${id8}, which changed while sending; not applied`);
         continue;
       }
-      if (result.outcome === 'gone') {
+      if (outcome === 'gone') {
         await store.delete(`sub:${sub.id}`);
-        await note(`${role}: delivery failed for ${items.length} item(s); ${id8} is gone`);
-      } else if (current) {
+        await note(`${role}: delivery failed for ${what}; ${id8} is gone`);
+      } else {
         const failures = (current.retry?.failures ?? 0) + 1;
         const retryAt = now + Math.min(config.retryMs * 2 ** (failures - 1), config.maxRetryMs);
-        await store.put(`sub:${sub.id}`, {
-          ...current,
-          retry: { at: retryAt, failures, eventId: result.eventId, keys: result.keys },
-        });
-        await note(`${role}: delivery failed for ${items.length} item(s) to ${id8}; retry at ${new Date(retryAt).toISOString()}`);
+        await store.put(`sub:${sub.id}`, { ...current, retry: { at: retryAt, failures } });
+        await note(`${role}: delivery failed for ${what} to ${id8}; retry at ${new Date(retryAt).toISOString()}`);
       }
     }
 
@@ -439,18 +492,7 @@ export function createApp(deps) {
     });
     // Without a subscriber, everything waits for one.
     await savePending(role, subs.length === 0 ? items : items.filter((i) => !subs.every((s) => has(i, s))));
-
-    if (given > 0) {
-      const times = (await store.get('deliveries')) ?? [];
-      for (let k = 0; k < given; k++) {
-        const n = times.indexOf(at);
-        if (n >= 0) times.splice(n, 1);
-      }
-      await store.put('deliveries', times);
-    }
     if (reached.size > 0) await store.put(`last:${role}`, at);
-    // A lease that a later claim took (after this one ran out) stays.
-    if ((await store.get(`sending:${role}`))?.at === at) await store.delete(`sending:${role}`);
     return reached.size > 0 ? 'delivered' : 'failed';
   }
 
@@ -458,10 +500,8 @@ export function createApp(deps) {
   async function flush(role) {
     const plan = await locked(() => claim(role));
     if (typeof plan === 'string') return plan;
-    const results = await Promise.all(
-      plan.targets.map((t) => sendTo(role, t).catch(() => ({ outcome: 'failed', eventId: null, keys: [] }))),
-    );
-    return locked(() => commit(plan, results));
+    const outcomes = await Promise.all(plan.targets.map((t) => sendTo(t).catch(() => 'failed')));
+    return locked(() => commit(plan, outcomes));
   }
 
   /** The time at which something that is waiting can be sent, or null. */
@@ -643,12 +683,15 @@ export function createApp(deps) {
         const verified = !existing || existing.secret !== secret;
         if (verified) await verifyCallback(sub);
         await locked(async () => {
-          // Keep what the deliveries recorded meanwhile. A callback that has
-          // just answered the challenge is tried again without waiting.
+          // Keep what the deliveries recorded meanwhile, and the event the
+          // callback may already have (it is sent again with its id). A
+          // callback that has just answered the challenge is tried again
+          // without waiting.
           const current = await store.get(`sub:${id}`);
           if (await full(current)) throw new RpcError(-32000, 'too many subscriptions');
           if (current?.lastAt !== undefined) sub.lastAt = current.lastAt;
           if (current?.retry && !verified) sub.retry = current.retry;
+          if (current?.outbox) sub.outbox = current.outbox;
           await store.put(`sub:${id}`, sub);
         });
         await note(`${role}: ${existing ? 'refreshed' : 'subscribed'} ${id.slice(0, 8)}`);

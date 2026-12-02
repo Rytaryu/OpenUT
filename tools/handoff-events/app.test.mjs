@@ -470,30 +470,43 @@ test('a subscriber whose delivery failed gets the reports later, and only it', a
   await h.app.flushAll();
   assert.equal(h.state.calls.length, 4);
 
-  // At the retry time only B is tried (A is in its cool-down), with both reports.
+  // At the retry time only B is tried (A is in its cool-down), with the same
+  // event as before (B may have it): #2 waits for the next one.
   h.state.now = start + h.config.retryMs;
   await h.app.flushAll();
   assert.equal(h.events(A).length, 1);
   assert.equal(h.events(B).length, 6);
-  assert.deepEqual(h.events(B)[3].body.data.items.map((i) => i.number), [1, 2]);
+  assert.equal(h.events(B)[3].id, h.events(B)[0].id, 'the same webhook id');
+  assert.deepEqual(h.events(B)[3].body, h.events(B)[0].body, 'the same event');
   status = (await h.app.status()).roles.impl;
   assert.equal(status.retryAt, start + h.config.retryMs + 2 * h.config.retryMs, 'the wait doubles');
 
-  // B comes back. A gets #2 after its cool-down; B gets #1 and #2 at its retry time.
+  // B comes back. A gets #2 after its cool-down; B gets its event again at its
+  // retry time, and #2 after its own cool-down.
   h.state.statusFor = null;
   h.state.now = start + h.config.cooldownMs;
   await h.app.flushAll();
   assert.equal(h.events(A).length, 2);
   assert.deepEqual(h.events(A)[1].body.data.items.map((i) => i.number), [2]);
   assert.equal(h.events(B).length, 6);
-  h.state.now = start + 3 * h.config.retryMs;
+  const back = start + 3 * h.config.retryMs;
+  h.state.now = back;
   await h.app.flushAll();
   assert.equal(h.events(B).length, 7);
-  assert.equal(h.events(B)[6].id, h.events(B)[3].id, 'the same reports keep their event id');
+  assert.equal(h.events(B)[6].id, h.events(B)[0].id, 'the same event keeps its id');
+  assert.deepEqual(h.events(B)[6].body.data.items.map((i) => i.number), [1]);
+  status = await h.app.status();
+  assert.deepEqual(status.roles.impl.pending.map((i) => [i.number, i.reached]), [[2, 1]]);
+  assert.equal(status.roles.impl.retryAt, null);
+  assert.equal(await h.app.nextFlushAt(), back + h.config.cooldownMs);
+  h.state.now = back + h.config.cooldownMs;
+  await h.app.flushAll();
+  assert.equal(h.events(B).length, 8);
+  assert.deepEqual(h.events(B)[7].body.data.items.map((i) => i.number), [2]);
+  assert.notEqual(h.events(B)[7].id, h.events(B)[0].id);
   status = await h.app.status();
   assert.deepEqual(status.roles.impl.pending, []);
-  assert.equal(status.roles.impl.retryAt, null);
-  assert.equal(status.deliveriesLastHour, 3);
+  assert.equal(status.deliveriesLastHour, 4);
   assert.equal(await h.app.nextFlushAt(), null);
 });
 
@@ -558,6 +571,7 @@ test('the answer to a send that started before the subscription was renewed is n
   const id = sent.headers.get('webhook-id');
   const ts = Number(sent.headers.get('webhook-timestamp'));
   assert.equal(sent.headers.get('webhook-signature'), await sign(renewed, id, ts, h.state.bodies.at(-1)), 'signed for the renewed one');
+  assert.equal(id, h.events()[0].id, 'the same event, with its id (the callback may have it)');
   assert.deepEqual(h.events().at(-1).body.data.items.map((i) => i.number), [1]);
   assert.deepEqual((await h.app.status()).roles.impl.pending, []);
 
@@ -584,24 +598,88 @@ test('the answer to a send that started before the subscription was renewed is n
   assert.deepEqual(status.roles.impl.pending.map((i) => i.number), [2, 3], 'the reports wait for a new subscriber');
 });
 
-test('a send that never comes back is sent again when its lease ends', async () => {
+test('a send that never comes back is sent again, unchanged, when its lease ends', async () => {
   const h = await harness();
   await h.subscribe('impl');
   const start = h.state.now;
-  h.hold(); // never released: the instance stops while it sends
+  // The callback receives the event, but the instance stops before the answer.
+  h.hold(); // never released
   void h.report('impl', 1);
   await h.until(() => h.events().length === 1);
   h.state.hold = null;
   assert.equal(h.state.alarms.at(-1), start + h.config.sendLeaseMs, 'the claim set the timer to the end of its lease');
   assert.equal((await h.app.status()).roles.impl.sending, true);
+  h.state.now += 10_000;
+  assert.equal(await h.report('impl', 2), 'sending');
 
+  // A new instance on the same storage, as after a restart.
   const app = h.restart();
   h.state.now = h.state.alarms.at(-1);
   await app.flushAll();
   assert.equal(h.events().length, 2);
-  assert.deepEqual(h.events()[1].body.data.items.map((i) => i.number), [1]);
-  const status = await app.status();
-  assert.deepEqual(status.roles.impl.pending, []);
+  const [lost, again] = h.events();
+  assert.equal(again.id, lost.id, 'the same webhook id');
+  assert.deepEqual(again.body, lost.body, 'the same event (id, time and reports)');
+  let status = await app.status();
+  assert.deepEqual(status.roles.impl.pending.map((i) => i.number), [2], 'what came in meanwhile goes in the next event');
   assert.equal(status.roles.impl.sending, false);
+  assert.equal(await app.nextFlushAt(), h.state.now + h.config.cooldownMs);
+
+  h.state.now += h.config.cooldownMs;
+  await app.flushAll();
+  assert.equal(h.events().length, 3);
+  assert.deepEqual(h.events()[2].body.data.items.map((i) => i.number), [2]);
+  assert.notEqual(h.events()[2].id, lost.id);
+  status = await app.status();
+  assert.deepEqual(status.roles.impl.pending, []);
   assert.equal(await app.nextFlushAt(), null);
+});
+
+test('the late answer of a send whose lease ran out is not applied', async () => {
+  // A 410 that comes back after a later send of the same event was delivered
+  // does not remove the subscription.
+  const h = await harness();
+  await h.subscribe('impl');
+  const start = h.state.now;
+  const later = start + h.config.sendLeaseMs;
+  h.state.status = 410;
+  let release = h.hold();
+  const slow = h.report('impl', 1);
+  await h.until(() => h.events().length === 1);
+  h.state.hold = null; // only the first send hangs
+  h.state.status = 204;
+  h.state.now = later;
+  await h.app.flushAll(); // the timer at the end of the lease
+  assert.equal(h.events().length, 2);
+  assert.equal(h.events()[1].id, h.events()[0].id);
+  release();
+  assert.equal(await slow, 'superseded');
+  let status = await h.app.status();
+  assert.equal(status.roles.impl.subscribers, 1, 'the subscription stays');
+  assert.deepEqual(status.roles.impl.pending, []);
+  assert.equal(status.roles.impl.lastDelivery, later);
+  assert.equal(status.roles.impl.retryAt, null);
+  assert.equal(status.roles.impl.sending, false);
+  assert.equal(status.deliveriesLastHour, 1, 'the reservation of the send that failed is given back');
+  assert.ok(status.log.some((line) => /impl: a send that lost its lease came back \(gone\); not applied/.test(line)));
+
+  // A late 2xx does not move the time of delivery back: the cool-down runs
+  // from the later send.
+  const g = await harness();
+  await g.subscribe('impl');
+  release = g.hold();
+  const first = g.report('impl', 1);
+  await g.until(() => g.events().length === 1);
+  g.state.hold = null;
+  g.state.now = later;
+  await g.app.flushAll();
+  assert.equal(g.events().length, 2);
+  release();
+  assert.equal(await first, 'superseded');
+  status = await g.app.status();
+  assert.equal(status.roles.impl.lastDelivery, later);
+  assert.equal(status.deliveriesLastHour, 2, 'both sends arrived');
+  g.state.now = later + g.config.cooldownMs - 1;
+  assert.equal(await g.report('impl', 2), 'cooldown');
+  assert.equal(g.events().length, 2);
 });
