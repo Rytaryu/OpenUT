@@ -10,7 +10,9 @@ name: docs-agent-probe
 # sandboxes have no network. One run creates at most four interactions, each
 # with max_total_tokens; the default (readme) creates one. The README.md that
 # the agent writes is only taken out as an artifact (with its diff), for the
-# review: it is not committed anywhere.
+# review: it is not committed anywhere. What comes out of a sandbox is first
+# screened for the API key, the nonce and the HMACs of the run: what holds one
+# is not kept, and the probe step fails (#291).
 #
 # Time: the script waits for at most 60 minutes in all and ends within
 # WORST_CASE_MINUTES (70) of the script; the step is cut at 75 and the job at

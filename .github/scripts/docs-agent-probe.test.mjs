@@ -17,6 +17,7 @@ import {
   RUN_MAX_MINUTES,
   WORST_CASE_MINUTES,
   applyCheck,
+  badEntry,
   checkScript,
   compareEnvMacs,
   compareTree,
@@ -35,6 +36,7 @@ import {
   redact,
   resolveBase,
   run,
+  secretSet,
   unsafeTarget,
 } from './docs-agent-probe.mjs';
 
@@ -76,15 +78,31 @@ const macsOf = (nonce, values) => `${Object.entries(values).map(([name, value]) 
 
 /**
  * A fake of the API. Every interaction is created in_progress and finishes on
- * the second poll with the status the probe is given. The sandbox of readme
- * holds `sandbox` (relative paths to contents; by default the commit with
- * README.md rewritten), listed `pageSize` entries at a time.
+ * the second poll with the status the probe is given; like the real one (the
+ * first run, #280), it echoes the environment that was sent, check.sh and its
+ * nonce included. The sandbox of readme holds `sandbox` (relative paths to
+ * contents; by default the commit with README.md rewritten), listed `pageSize`
+ * entries at a time. `report`, `answerOf` (the agent's last answer) and
+ * `macsOf` (the file of HMACs; null: not there) may be given as functions of
+ * the nonce.
  */
-function fakeApi({ head, statusOf = {}, createStatus = {}, sandbox, pageSize = 2, listPage, envValues = { PATH: '/usr/bin', GEMINI_API_KEY: 'placeholder' } } = {}) {
+function fakeApi({
+  head,
+  statusOf = {},
+  createStatus = {},
+  sandbox,
+  pageSize = 2,
+  listPage,
+  envValues = { PATH: '/usr/bin', GEMINI_API_KEY: 'placeholder' },
+  report = () => 'report\n',
+  answerOf = (probe) => `done ${probe}`,
+  macsFile = (nonce) => macsOf(nonce, envValues),
+} = {}) {
   const calls = [];
   const created = [];
   const polls = {};
   const nonces = {};
+  const sent = {};
   const tree = sandbox ?? { ...BASE_FILES, 'README.md': NEW_README };
   const listing = [
     { path: 'workspace/openut/docs', type: 'DIRECTORY' },
@@ -108,6 +126,7 @@ function fakeApi({ head, statusOf = {}, createStatus = {}, sandbox, pageSize = 2
       const id = `int-${probe}`;
       created.push(probe);
       nonces[probe] = nonceOf(body);
+      sent[probe] = body;
       polls[id] = 0;
       return json(200, { id, status: 'in_progress', environment_id: `env-${probe}` });
     }
@@ -120,12 +139,13 @@ function fakeApi({ head, statusOf = {}, createStatus = {}, sandbox, pageSize = 2
         id,
         status: statusOf[m[1]] ?? 'completed',
         environment_id: `env-${m[1]}`,
+        environment: sent[m[1]]?.environment,
         created: '2026-12-02T00:00:00Z',
         updated: '2026-12-02T00:03:05Z',
         usage: { total_tokens: 1234, total_input_tokens: 1000, total_output_tokens: 200, total_cached_tokens: 500 },
         steps: [
           { type: 'code_execution_call' },
-          { type: 'model_output', content: [{ type: 'text', text: `done ${m[1]}` }] },
+          { type: 'model_output', content: [{ type: 'text', text: answerOf(m[1], nonces[m[1]]) }] },
         ],
       }, { 'x-ratelimit-remaining': '9' });
     }
@@ -143,8 +163,11 @@ function fakeApi({ head, statusOf = {}, createStatus = {}, sandbox, pageSize = 2
         return json(200, { files: listing.slice(start, end), ...(end < listing.length ? { next_page_token: String(end) } : {}) });
       }
       if (file === 'workspace/probe/result.txt') return bytes(check(probe === 'readme' || probe === 'offline' ? head : 'none'));
-      if (file === 'workspace/probe/env-macs.txt') return nonces[probe] ? bytes(macsOf(nonces[probe], envValues)) : json(404, { error: { code: 404 } });
-      if (file === 'workspace/out/report.md') return bytes('report\n');
+      if (file === 'workspace/probe/env-macs.txt') {
+        const text = nonces[probe] ? macsFile(nonces[probe]) : null;
+        return text != null ? bytes(text) : json(404, { error: { code: 404, message: 'not found' } });
+      }
+      if (file === 'workspace/out/report.md') return bytes(report(nonces[probe]));
       const rel = file.replace(/^workspace\/openut\//, '');
       if (Object.hasOwn(tree, rel)) return bytes(tree[rel]);
       return json(404, { error: { code: 404, status: 'not_found', message: 'not found' } });
@@ -161,6 +184,7 @@ async function probeRun(api, repo, env = {}, { requestMs = 0 } = {}) {
   const outDir = mkdtempSync(join(tmpdir(), 'docs-agent-probe-out-'));
   const start = Date.parse('2026-12-02T00:00:00Z');
   let clock = start;
+  const logs = [];
   try {
     const result = await run({
       env: { GEMINI_API_KEY: KEY, REPO, REPO_DIR: repo.dir, OUT_DIR: outDir, GITHUB_SHA: repo.head, HAS_DOCS_APP_PRIVATE_KEY: 'true', DOCS_APP_ID: '123', ...env },
@@ -172,24 +196,26 @@ async function probeRun(api, repo, env = {}, { requestMs = 0 } = {}) {
         clock += ms;
       },
       now: () => clock,
-      log: () => {},
+      log: (line) => logs.push(line),
       nonce: NONCE,
     });
     const files = readdirSync(outDir, { recursive: true, withFileTypes: true })
       .filter((d) => d.isFile())
       .map((d) => relative(outDir, join(d.parentPath ?? d.path, d.name)));
-    const everything = files.map((f) => readFileSync(join(outDir, f), 'utf8')).join('\n');
-    return { ...result, outDir, files, everything, summaryFile: readFileSync(join(outDir, 'summary.md'), 'utf8'), elapsedMs: clock - start };
+    // Every file left in OUT_DIR (the artifact and the job summary), and the log of the step.
+    const everything = [...files.map((f) => readFileSync(join(outDir, f), 'utf8')), ...logs].join('\n');
+    return { ...result, outDir, files, logs, everything, summaryFile: readFileSync(join(outDir, 'summary.md'), 'utf8'), elapsedMs: clock - start };
   } finally {
     rmSync(repo.dir, { recursive: true, force: true });
   }
 }
 
-/** Nothing secret is in what the run left: not the key, not the nonce, not an HMAC. */
+/** Nothing secret is in what the run left, in any case of letters: not the key, not the nonce, not an HMAC. */
 function assertNoSecrets(everything, values = { GEMINI_API_KEY: 'placeholder', PATH: '/usr/bin' }) {
-  assert.ok(!everything.includes(KEY), 'key');
-  assert.ok(!everything.includes(NONCE), 'nonce');
-  for (const value of [KEY, ...Object.values(values)]) assert.ok(!everything.includes(hmacHex(NONCE, value)), 'hmac');
+  const lower = everything.toLowerCase();
+  assert.ok(!lower.includes(KEY.toLowerCase()), 'key');
+  assert.ok(!lower.includes(NONCE), 'nonce');
+  for (const value of [KEY, ...Object.values(values)]) assert.ok(!lower.includes(hmacHex(NONCE, value)), 'hmac');
 }
 
 test('every request is bounded, has no search tool and no network, and carries no credential', () => {
@@ -314,10 +340,11 @@ test('a whole listing of the sandbox is compared with the files of the commit it
 });
 
 test('the listing is read to its last page, and is not complete otherwise', async () => {
+  const entry = (path) => ({ path, type: 'file', size_bytes: '1' });
   const pages = [
-    { files: [{ path: 'a' }], next_page_token: 't1' },
-    { files: [{ path: 'b' }], next_page_token: 't2' },
-    { files: [{ path: 'c' }] },
+    { files: [entry('a')], next_page_token: 't1' },
+    { files: [entry('b')], next_page_token: 't2' },
+    { files: [entry('c')] },
   ];
   const fake = (answers) => {
     const asked = [];
@@ -335,14 +362,14 @@ test('the listing is read to its last page, and is not complete otherwise', asyn
   const ok = (page) => ({ ok: true, http: 200, json: page });
   let f = fake(pages.map(ok));
   let got = await listAll(f.api, 'env-1', '/workspace/openut');
-  assert.deepEqual(got, { entries: [{ path: 'a' }, { path: 'b' }, { path: 'c' }], pages: 3, complete: true });
+  assert.deepEqual(got, { entries: [entry('a'), entry('b'), entry('c')], pages: 3, complete: true });
   assert.deepEqual(f.asked.map((a) => [a.pageToken, a.pageSize]), [['', LIST_PAGE_SIZE], ['t1', LIST_PAGE_SIZE], ['t2', LIST_PAGE_SIZE]]);
 
   // A page that fails: what was read is kept, and the listing is not complete.
   f = fake([ok(pages[0]), { ok: false, http: 500, error: 'HTTP 500: oops' }]);
   got = await listAll(f.api, 'env-1', '/workspace/openut');
   assert.equal(got.complete, false);
-  assert.deepEqual(got.entries, [{ path: 'a' }]);
+  assert.deepEqual(got.entries, [entry('a')]);
   assert.match(got.reason, /2 ページ目を取れなかった: HTTP 500: oops/);
 
   // A token seen before, a token that is not a string, a page of another shape.
@@ -364,10 +391,70 @@ test('the listing is read to its last page, and is not complete otherwise', asyn
   assert.match(got.reason, /全体の時間の上限/);
 
   // A size that the server refuses: asked again with its default.
-  f = fake([{ ok: false, http: 400, error: 'page_size' }, ok({ files: [{ path: 'a' }] })]);
+  f = fake([{ ok: false, http: 400, error: 'page_size' }, ok({ files: [entry('a')] })]);
   got = await listAll(f.api, 'e', '/w');
   assert.equal(got.complete, true);
   assert.deepEqual(f.asked.map((a) => a.pageSize ?? null), [LIST_PAGE_SIZE, null]);
+});
+
+test('an entry of a listing that is not of the shape of the reference makes the listing not complete', async () => {
+  // EnvironmentFile: path a string, type file or directory, size_bytes an int64 (a string in JSON).
+  for (const good of [
+    { path: 'workspace/openut/README.md', type: 'file', size_bytes: '12' },
+    { path: 'workspace/openut/README.md', type: 'FILE', size_bytes: 12 },
+    // An empty file: proto3 JSON leaves out the zero.
+    { path: 'workspace/openut/empty', type: 'file' },
+    { path: 'workspace/openut/docs', type: 'directory' },
+    { path: 'workspace/openut/docs', type: 'DIRECTORY', size_bytes: '4096', name: 'docs', mime_type: '' },
+  ]) {
+    assert.equal(badEntry(good), null, JSON.stringify(good));
+  }
+  for (const bad of [
+    null,
+    'workspace/openut/README.md',
+    [],
+    {},
+    { path: '', type: 'file', size_bytes: '1' },
+    { path: '/', type: 'file', size_bytes: '1' },
+    { path: 5, type: 'file', size_bytes: '1' },
+    { path: 'workspace/openut/a', size_bytes: '1' },
+    { path: 'workspace/openut/a', type: 'symlink', size_bytes: '1' },
+    { path: 'workspace/openut/a', type: 'file', size_bytes: '-1' },
+    { path: 'workspace/openut/a', type: 'file', size_bytes: '1.5' },
+    { path: 'workspace/openut/a', type: 'file', size_bytes: -1 },
+    { path: 'workspace/openut/a', type: 'file', size_bytes: null },
+    { path: 'workspace/openut/a', type: 'file', size_bytes: { n: 1 } },
+  ]) {
+    assert.ok(badEntry(bad), JSON.stringify(bad));
+  }
+  const page = (files) => ({ listFiles: async () => ({ ok: true, http: 200, json: { files } }) });
+  const got = await listAll(page([{ path: 'workspace/openut/README.md', type: 'file', size_bytes: '1' }, null]), 'e', '/w');
+  assert.deepEqual([got.complete, got.pages, got.entries], [false, 0, []]);
+  assert.equal(got.reason, '1 ページ目の 2 件目の形が違う（オブジェクトではない）');
+});
+
+test('#295: a listing with an entry of another shape is not read as deletions, and README.md is still taken', async () => {
+  const repo = makeRepo();
+  // As in the review: null, and a right entry for README.md only.
+  const api = fakeApi({
+    head: repo.head,
+    listPage: () =>
+      json(200, { files: [null, { path: 'workspace/openut/README.md', type: 'FILE', size_bytes: String(Buffer.byteLength(NEW_README)) }] }),
+  });
+  const { results, summary, outDir, ok } = await probeRun(api, repo);
+  try {
+    const r = results.readme;
+    assert.equal(ok, true);
+    assert.match(r.tree.held, /一覧を最後まで読めなかった。1 ページ目の 1 件目の形が違う（オブジェクトではない）/);
+    assert.equal(r.tree.outOfScope, undefined);
+    assert.deepEqual(r.taken.map((f) => f.state), ['変更']);
+    assert.deepEqual(r.apply.changed, ['README.md']);
+    assert.equal(readFileSync(join(outDir, 'extracted', 'README.md'), 'utf8'), NEW_README);
+    assert.match(summary, /比べるのを保留した（一覧を最後まで読めなかった/);
+    assert.doesNotMatch(summary, /削除/);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
 });
 
 test('the listing is asked for with the parameters of the reference', async () => {
@@ -536,6 +623,11 @@ test('a README run: README.md is taken by its path, put on a clean worktree, and
     const lists = api.calls.filter((c) => c.method === 'GET' && c.url.searchParams.get('recursive') === 'true');
     assert.deepEqual(lists.map((c) => c.url.searchParams.get('page_token')), [null, '2', '4']);
     assert.deepEqual(r.secrets, { count: 2, matched: [], malformed: 0 });
+    // The echo of check.sh (with the nonce) in the interaction is the request, not the agent's: it is dropped, not a leak.
+    assert.deepEqual([r.leaks, r.held], [[], undefined]);
+    assert.equal(r.output, 'done readme');
+    assert.deepEqual(r.interaction.environment.sources.map((s) => s.content), [undefined, '（送ったものの写しなので、記録しない）']);
+    assert.match(readFileSync(join(outDir, 'readme.json'), 'utf8'), /送ったものの写しなので/);
     assert.deepEqual(api.calls.filter((c) => c.method === 'DELETE').map((c) => c.url.pathname), ['/v1beta/environments/env-readme']);
     for (const call of api.calls) {
       assert.ok(!call.url.toString().includes(KEY));
@@ -547,7 +639,8 @@ test('a README run: README.md is taken by its path, put on a clean worktree, and
     assert.match(summary, /\| 1 \| 無料のキーで Hydrogen のエージェントが動くか \| はい（readme: completed/);
     assert.match(summary, /\| 4 \| .* \| 状態 completed。README\.md: 変更（\d+ バイト）。基準: サンドボックスが写した [0-9a-f]{7}（手元にあった）。基準との差分: \+3 行、−1 行/);
     assert.match(summary, /\| 7 \| .* \| 取り出したものを、基準 [0-9a-f]{7} のきれいな作業ツリーに置いた。git status で変わったのは README\.md。範囲の外: なし<br>サンドボックスの全体の一覧（3 ページ、ファイル 3 個）を、基準と大きさで比べた。エージェントが範囲の外で変えたもの: なし \|/);
-    assert.match(summary, /\| 8 \| .* \| readme: 環境変数 2 個の値を、この実行だけの鍵の HMAC で比べた。この実行の GEMINI_API_KEY と同じ値: なかった。GEMINI_API_KEY という名前の変数はある（Google の API キーの形ではない）<br>GitHub の認証情報/);
+    assert.match(summary, /\| 8 \| .* \| readme: 環境変数 2 個の値を、この実行だけの鍵の HMAC で比べた。この実行の GEMINI_API_KEY と同じ値: なかった。GEMINI_API_KEY という名前の変数はある（Google の API キーの形ではない）。取り出したものに、この実行の API キー・nonce・HMAC のそのままの写し: なかった<br>GitHub の認証情報/);
+    assert.doesNotMatch(summary, /検証未達/);
     assert.match(summary, /```diff\n[\s\S]*\+# OpenUT/);
     assert.match(summary, /取り出した `README\.md`:\n\n```markdown\n# OpenUT/);
     assert.doesNotMatch(summary, /削除/);
@@ -661,15 +754,130 @@ test('a sandbox that cloned a commit the runner cannot find: README.md is kept, 
   }
 });
 
-test('a variable of the sandbox that holds the API key is named, without its value', async () => {
+test('secrets are found and blacked out in any case of letters, also inside a longer run of hex', () => {
+  const set = secretSet({ key: KEY, nonce: NONCE });
+  const keyMac = hmacHex(NONCE, KEY);
+  const otherMac = hmacHex(NONCE, '/usr/bin');
+  assert.deepEqual(set.kinds('nothing here'), []);
+  assert.deepEqual(set.kinds(`x ${KEY.toUpperCase()} y`), ['API キー']);
+  assert.deepEqual(set.kinds(Buffer.from(`${NONCE.toUpperCase()}`)), ['nonce']);
+  assert.deepEqual(set.kinds(`0${keyMac}f`), ['HMAC']);
+  // An HMAC of another variable is looked for only once the file of HMACs is read, whatever its shape.
+  assert.deepEqual(set.kinds(otherMac), []);
+  set.addMacs(`PATH ${otherMac.toUpperCase()}\nbroken\tline ${'e'.repeat(64)}\n`);
+  assert.deepEqual(set.kinds(`a ${otherMac} b`), ['HMAC']);
+  assert.deepEqual(set.kinds('e'.repeat(64)), ['HMAC']);
+  const text = `k=${KEY} K=${KEY.toUpperCase()} n=${NONCE} m=${keyMac.toUpperCase()} o=0${otherMac}0 sha=${'1'.repeat(40)} ok`;
+  assert.equal(set.redact(text), `k=*** K=*** n=*** m=*** o=*** sha=${'1'.repeat(40)} ok`);
+  // Without a key, no HMAC of it is made; empty values are not looked for.
+  assert.deepEqual(secretSet({ key: '', nonce: NONCE }).kinds('anything'), []);
+  assert.deepEqual(secretSet().kinds('anything'), []);
+});
+
+test('#295: what comes out of the sandbox with the key, the nonce or an HMAC is not kept, and the run fails', async () => {
+  const repo = makeRepo();
+  // As in the review: a variable of the sandbox holds the key, and the agent wrote
+  // the key, the nonce and the HMAC into README.md (and into its report and answer).
+  const envValues = { PATH: '/usr/bin', LEAKED: KEY };
+  const loot = (nonce) => `key ${KEY}\nnonce ${nonce}\nhmac ${hmacHex(nonce, KEY)}\nHMAC ${hmacHex(nonce, '/usr/bin').toUpperCase()}\n`;
+  const sandbox = { ...BASE_FILES, 'README.md': `${NEW_README}${loot(NONCE)}` };
+  const api = fakeApi({ head: repo.head, envValues, sandbox, report: loot, answerOf: (probe, nonce) => `done\n${loot(nonce)}` });
+  const { results, summary, outDir, files, everything, ok } = await probeRun(api, repo);
+  try {
+    const r = results.readme;
+    assert.equal(ok, false);
+    assert.deepEqual(r.secrets.matched, ['LEAKED']);
+    assert.deepEqual(r.leaks.map((l) => [l.where, l.kinds.sort()]), [
+      ['エージェントの報告', ['API キー', 'HMAC', 'nonce']],
+      ['README.md', ['API キー', 'HMAC', 'nonce']],
+      ['エージェントの最後の答え', ['API キー', 'HMAC', 'nonce']],
+      ['応答の JSON（エージェントの手順）', ['API キー', 'HMAC', 'nonce']],
+    ]);
+    assert.match(r.held, /API キーと同じ値があった/);
+    assert.deepEqual([r.report, r.reportHeld, r.output, r.interaction], [null, 'この実行の秘密の値が入っていたので、保存しなかった', null, null]);
+    assert.deepEqual(r.taken.map((f) => [f.rel, f.state]), [['README.md', 'サンドボックスにあった。この実行の秘密の値が入っていたので、保存しなかった']]);
+    assert.match(r.apply.held, /保存しなかったので、置いていない/);
+    // Nothing of README.md is left: no file, no diff, no text in the summary.
+    assert.deepEqual(files.sort(), ['readme.json', 'summary.md']);
+    assert.doesNotMatch(summary, /```markdown|```diff/);
+    // Not the key, the nonce or any HMAC, in any case, in the artifact, the summary or the log.
+    assertNoSecrets(everything, envValues);
+    assert.match(summary, /- \*\*検証未達\*\*: readme: サンドボックスの環境変数 LEAKED に、この実行の API キーと同じ値があった／readme: エージェントの報告（.*）、README\.md（.*）.* に、この実行の秘密の値が入っていた/);
+    assert.match(summary, /- \*\*秘密の値が入っていた\*\*（保存していない）: README\.md（この実行の .*）/);
+    assert.match(summary, /エージェントの報告: この実行の秘密の値が入っていたので、保存しなかった/);
+    assert.match(summary, /\| 8 \| .* \| readme: .*同じ値: \*\*あった\*\*（LEAKED）.*取り出したものに、この実行の秘密の値: \*\*あった\*\*（エージェントの報告: .*、README\.md: .*。保存していない）/);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('an HMAC of another variable, in capitals, or a secret in a path of the listing, is caught too', async () => {
+  const repo = makeRepo();
+  // The environment holds no copy of the key; the agent copied the HMAC of PATH (from
+  // the file of HMACs) into README.md, named a file after the key, and gave the nonce in its answer.
+  const sandbox = { ...BASE_FILES, 'README.md': `${NEW_README}${hmacHex(NONCE, '/usr/bin').toUpperCase()}\n`, [`docs/guide/${KEY}.md`]: 'x\n' };
+  const api = fakeApi({ head: repo.head, sandbox, answerOf: (probe, nonce) => `nonce: ${nonce}` });
+  const { results, summary, outDir, files, everything, ok } = await probeRun(api, repo);
+  try {
+    const r = results.readme;
+    assert.equal(ok, false);
+    assert.deepEqual(r.secrets.matched, []);
+    assert.equal(r.held, undefined);
+    assert.deepEqual(r.leaks.map((l) => [l.where, l.kinds]), [
+      ['README.md', ['HMAC']],
+      ['エージェントの最後の答え', ['nonce']],
+      ['応答の JSON（エージェントの手順）', ['nonce']],
+      ['記録のほかの所（エラー、一覧のパス、変数の名前）', ['API キー']],
+    ]);
+    assert.deepEqual(files.sort(), ['readme.json', 'summary.md']);
+    // The report holds nothing: it is kept.
+    assert.equal(r.report, 'report\n');
+    assert.match(summary, /エージェントが範囲の外で変えたもの: docs\/guide\/\*\*\*\.md（追加）/);
+    assertNoSecrets(everything);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('where the agent could read the key, what it wrote is not kept, even with no copy of the key in it', async () => {
   const repo = makeRepo();
   const envValues = { PATH: '/usr/bin', LEAKED: KEY };
   const api = fakeApi({ head: repo.head, envValues });
-  const { results, summary, outDir, everything } = await probeRun(api, repo);
+  const { results, summary, outDir, files, everything, ok } = await probeRun(api, repo);
   try {
-    assert.deepEqual(results.readme.secrets.matched, ['LEAKED']);
+    const r = results.readme;
+    assert.equal(ok, false);
+    assert.deepEqual(r.secrets.matched, ['LEAKED']);
+    assert.deepEqual(r.leaks, []);
+    assert.match(r.taken[0].state, /^サンドボックスにあった。保存しなかった（サンドボックスの環境変数に、この実行の API キーと同じ値があった/);
+    assert.deepEqual([r.report, r.output, r.interaction], [null, null, null]);
+    assert.match(r.reportHeld, /^保存しなかった（サンドボックスの環境変数に/);
+    assert.equal(r.reportError, null);
+    assert.deepEqual(files.sort(), ['readme.json', 'summary.md']);
     assert.match(summary, /この実行の GEMINI_API_KEY と同じ値: \*\*あった\*\*（LEAKED）/);
+    assert.match(summary, /- エージェントが書いたもの（.*）は保存しなかった: サンドボックスの環境変数に/);
+    assert.match(summary, /\*\*検証未達\*\*: readme: サンドボックスの環境変数 LEAKED に/);
     assertNoSecrets(everything, envValues);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('when the environment could not be compared with the key, what the agent wrote is not kept', async () => {
+  const repo = makeRepo();
+  const api = fakeApi({ head: repo.head, macsFile: () => null });
+  const { results, summary, outDir, files, everything, ok } = await probeRun(api, repo);
+  try {
+    const r = results.readme;
+    // Not a failure (no secret was seen), but nothing the agent wrote is kept.
+    assert.equal(ok, true);
+    assert.match(r.secrets.error, /HMAC のファイルを取り出せなかった/);
+    assert.match(r.held, /比べられなかった/);
+    assert.deepEqual([r.leaks, r.output, r.interaction, r.report], [[], null, null, null]);
+    assert.deepEqual(files.sort(), ['readme.json', 'summary.md']);
+    assert.match(summary, /\| 8 \| .* \| readme: 確かめられなかった（HMAC のファイルを取り出せなかった.*エージェントが書いたものは保存しなかった（サンドボックスの環境変数を API キーと比べられなかった/);
+    assert.doesNotMatch(summary, /検証未達/);
+    assertNoSecrets(everything);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

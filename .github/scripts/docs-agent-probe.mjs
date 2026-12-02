@@ -31,6 +31,16 @@
 // compares them with the HMAC of its own API key in memory, and writes only
 // the names that matched (#291).
 //
+// Nothing that comes out of a sandbox is kept before it is screened (#291):
+// the API key, the nonce of the HMACs and every HMAC (of the key, and those
+// that check.sh wrote) are looked for in it, in any case of letters. What
+// holds one is not saved, and the run fails (検証未達). In the sandboxes of
+// readme and offline, what the agent wrote (the files, its report, its
+// answer, the steps) is kept only when the comparison of the environment was
+// made and found no copy of the key: an agent that could read the key could
+// also write it in another form, which the screening would not see. The
+// summary, the records and the log are blacked out for the same values.
+//
 // After a 429 on creating an interaction, the remaining probes are not
 // called, so that the free quota is not used up.
 //
@@ -125,6 +135,7 @@ const MAX_REDIRECTS = 3;
 const MAX_POLL_ERRORS = 5;
 const MAX_DIFF_CHARS = 30_000;
 const LATE = '全体の時間の上限を過ぎたので、取り出さなかった';
+const SECRET_HELD = 'この実行の秘密の値が入っていたので、保存しなかった';
 
 // ---------------------------------------------------------------------------
 // What is sent
@@ -386,7 +397,9 @@ export function compareTree(entries, base, { allowed = isInScope, ignore = new S
     const rel = rooted ? path.slice(prefix.length + 1) : path;
     if (rel === '.git' || rel.startsWith('.git/') || ignore.has(rel)) continue;
     seen.add(rel);
-    const size = Number(entry.size_bytes ?? -1);
+    // Omitted for an empty file (proto3 JSON leaves out zero values; listAll
+    // refuses any other shape).
+    const size = Number(entry.size_bytes ?? 0);
     if (!base.has(rel)) add(rel, '追加');
     else if (base.get(rel) !== size) add(rel, '変更（大きさが違う）');
   }
@@ -396,11 +409,72 @@ export function compareTree(entries, base, { allowed = isInScope, ignore = new S
   return { inScope, outOfScope, seen, files: seen.size };
 }
 
+const HEX64 = /^[0-9a-f]{64}$/;
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The values that must not leave the run (#291): the API key, the nonce of the
+ * HMACs, and the HMACs (of the key, and every one that check.sh wrote, which
+ * the agent could read in its sandbox). They are looked for, and blacked out,
+ * in any case of letters: a hex value may come back in capitals. The 64-digit
+ * hex values are looked up in every run of hex digits of a text, so that many
+ * HMACs cost no more than one.
+ */
+export function secretSet({ key = '', nonce = '' } = {}) {
+  const hexes = new Map();
+  const others = new Map();
+  const add = (value, kind) => {
+    if (typeof value !== 'string' || value === '') return;
+    const lower = value.toLowerCase();
+    const into = HEX64.test(lower) ? hexes : others;
+    if (!into.has(lower)) into.set(lower, kind);
+  };
+  add(key, 'API キー');
+  add(nonce, 'nonce');
+  if (key && HEX64.test(nonce)) add(hmacHex(nonce, key), 'HMAC');
+  const hexIn = (run) => {
+    for (let i = 0; i + 64 <= run.length; i += 1) {
+      const kind = hexes.get(run.slice(i, i + 64));
+      if (kind !== undefined) return kind;
+    }
+    return null;
+  };
+  return {
+    add,
+    /** Every 64-digit hex value of `text` (the file of HMACs, whatever its shape). */
+    addMacs(text) {
+      for (const m of String(text).matchAll(/[0-9a-f]{64}/gi)) add(m[0], 'HMAC');
+    },
+    /** The kinds of secret that `text` (a string or bytes) holds, without the values. */
+    kinds(text) {
+      if (text == null) return [];
+      const lower = (Buffer.isBuffer(text) ? text.toString('utf8') : String(text)).toLowerCase();
+      const found = new Set();
+      for (const [value, kind] of others) if (lower.includes(value)) found.add(kind);
+      for (const m of lower.matchAll(/[0-9a-f]{64,}/g)) {
+        const kind = hexIn(m[0]);
+        if (kind !== null) found.add(kind);
+      }
+      return [...found];
+    },
+    /** `text` with every secret blacked out (a run of hex digits that holds one, as a whole). */
+    redact(text) {
+      if (typeof text !== 'string') return text;
+      let out = text;
+      if (others.size > 0) {
+        const values = [...others.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
+        out = out.replace(new RegExp(values.join('|'), 'gi'), '***');
+      }
+      if (hexes.size > 0) out = out.replace(/[0-9a-f]{64,}/gi, (run) => (hexIn(run.toLowerCase()) !== null ? '***' : run));
+      return out;
+    },
+  };
+}
+
 export function redact(text, secrets) {
-  if (typeof text !== 'string') return text;
-  let out = text;
-  for (const secret of [secrets].flat()) if (secret) out = out.split(secret).join('***');
-  return out;
+  const set = secretSet();
+  for (const secret of [secrets].flat()) set.add(secret, '');
+  return set.redact(text);
 }
 
 // ---------------------------------------------------------------------------
@@ -632,10 +706,28 @@ export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_T
 }
 
 /**
+ * Why an entry of a listing is not of the shape of the reference
+ * (EnvironmentFile: `path` a string, `type` file or directory, `size_bytes` an
+ * int64, which JSON gives as a string), or null. A file without `size_bytes`
+ * is taken as empty: proto3 JSON leaves out zero values.
+ */
+export function badEntry(entry) {
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return 'オブジェクトではない';
+  if (typeof entry.path !== 'string' || entry.path.replace(/^\/+/, '') === '') return '`path` がない';
+  if (typeof entry.type !== 'string' || !/^(file|directory)$/i.test(entry.type)) return '`type` が file でも directory でもない';
+  if (/^file$/i.test(entry.type) && entry.size_bytes !== undefined) {
+    const size = entry.size_bytes;
+    const ok = (typeof size === 'string' && /^\d{1,15}$/.test(size)) || (Number.isSafeInteger(size) && size >= 0);
+    if (!ok) return 'ファイルの `size_bytes` が 0 以上の整数ではない';
+  }
+  return null;
+}
+
+/**
  * Reads the recursive listing of a folder to its last page. It is `complete`
  * only when the last page came with no next_page_token; a failed page, a page
- * of another shape, a token seen before, too many pages or the deadline end it
- * as not complete, with the reason.
+ * of another shape, an entry of another shape (badEntry), a token seen before,
+ * too many pages or the deadline end it as not complete, with the reason.
  */
 export async function listAll(api, env, path, { late = () => false, maxPages = MAX_LIST_PAGES, pageSize = LIST_PAGE_SIZE } = {}) {
   const entries = [];
@@ -656,8 +748,13 @@ export async function listAll(api, env, path, { late = () => false, maxPages = M
     if (!page || typeof page !== 'object' || (page.files !== undefined && !Array.isArray(page.files))) {
       return { entries, pages, complete: false, reason: `${pages + 1} ページ目の形が違う` };
     }
+    const files = page.files ?? [];
+    for (const [i, entry] of files.entries()) {
+      const why = badEntry(entry);
+      if (why) return { entries, pages, complete: false, reason: `${pages + 1} ページ目の ${i + 1} 件目の形が違う（${why}）` };
+    }
     pages += 1;
-    entries.push(...(page.files ?? []));
+    entries.push(...files);
     const next = page.next_page_token;
     if (next === undefined || next === null || next === '') return { entries, pages, complete: true };
     if (typeof next !== 'string' || tokens.has(next)) return { entries, pages, complete: false, reason: `${pages} ページ目の次のページの印が正しくない（前と同じか、文字列でない）` };
@@ -670,7 +767,7 @@ export async function listAll(api, env, path, { late = () => false, maxPages = M
 // Running the probes
 
 async function runProbe(api, key, def, { now, sleep, pollSeconds, runDeadline, log }) {
-  const r = { key, title: def.title, network: def.network, maxTotalTokens: def.body.agent_config.max_total_tokens, pollErrors: [], rateSeen: [] };
+  const r = { key, title: def.title, network: def.network, maxTotalTokens: def.body.agent_config.max_total_tokens, pollErrors: [], rateSeen: [], leaks: [] };
   const started = now();
   const created = await api.createInteraction(def.body);
   r.create = { http: created.http, error: created.error };
@@ -732,10 +829,28 @@ function saveExtracted(outDir, rel, bytes) {
 }
 
 /**
- * Takes files out of the sandbox. No request is started, and no git command
- * chain is begun, at or after stopAt.
+ * Why what the agent wrote is not kept at all, or null. In a sandbox whose
+ * environment is compared with the API key (readme, offline), it is kept only
+ * when the comparison was made and found no copy of the key: an agent that
+ * could read the key could also write it in another form (encoded, split),
+ * which the screening would not see (#291).
  */
-async function collect(api, r, def, { repoDir, outDir, now, stopAt, key, nonce }) {
+export function heldReason(def, r) {
+  if (!def.collect?.macs) return null;
+  const s = r.secrets;
+  if (s && !s.error && Array.isArray(s.matched) && s.matched.length === 0) return null;
+  if (s?.matched?.length > 0) return 'サンドボックスの環境変数に、この実行の API キーと同じ値があった。エージェントが読めたので、形を変えた写しを見分けられない';
+  return 'サンドボックスの環境変数を API キーと比べられなかったので、渡っていないと言えない';
+}
+
+/**
+ * Takes files out of the sandbox, and screens each before it is kept: what
+ * holds a secret of this run (secretSet) is recorded in r.leaks, by where and
+ * kind, and not kept; what the agent wrote is not kept either when heldReason
+ * says so. No request is started, and no git command chain is begun, at or
+ * after stopAt.
+ */
+async function collect(api, r, def, { repoDir, outDir, now, stopAt, key, nonce, secrets }) {
   const env = r.environmentId;
   const want = def.collect;
   if (!env || !want) return;
@@ -745,22 +860,42 @@ async function collect(api, r, def, { repoDir, outDir, now, stopAt, key, nonce }
     const got = await api.download(env, path);
     return got.ok ? { text: got.bytes.toString('utf8') } : { error: got.error };
   };
-  if (want.check) {
-    const got = await text(CHECK_RESULT);
-    r.check = got.error ? { error: got.error } : parseCheck(got.text);
-  }
+  // The kinds of secret in `content`, recorded as a leak of `where`.
+  const screen = (where, content) => {
+    const kinds = secrets.kinds(content);
+    if (kinds.length > 0) r.leaks.push({ where, kinds });
+    return kinds.length > 0;
+  };
+  // The HMACs first: they are among what everything else is screened for.
   if (want.macs) {
     const got = await text(ENV_MACS);
-    r.secrets = got.error ? { error: `HMAC のファイルを取り出せなかった: ${got.error}` } : compareEnvMacs(got.text, { key, nonce });
+    if (got.error) r.secrets = { error: `HMAC のファイルを取り出せなかった: ${got.error}` };
+    else {
+      secrets.addMacs(got.text);
+      r.secrets = compareEnvMacs(got.text, { key, nonce });
+    }
   }
+  if (want.check) {
+    const got = await text(CHECK_RESULT);
+    if (got.error) r.check = { error: got.error };
+    else if (screen('check.sh の結果', got.text)) r.check = { error: SECRET_HELD, held: true };
+    else r.check = parseCheck(got.text);
+  }
+  const held = heldReason(def, r);
+  if (held) r.held = held;
   if (want.report) {
+    // Taken out even when it is not kept, to see whether it holds a secret.
     const got = await text(REPORT_FILE);
-    r.report = got.text ?? null;
+    const leaked = got.text != null && screen('エージェントの報告', got.text);
+    r.report = leaked || held ? null : got.text ?? null;
     r.reportError = got.error ?? null;
+    if (leaked) r.reportHeld = SECRET_HELD;
+    else if (held && got.text != null) r.reportHeld = `保存しなかった（${held}）`;
   }
   if (!want.files) return;
 
   // 1. The files of known paths, each by its path (#291): no listing is needed.
+  // Each is screened at once; one that is not kept is not compared or placed.
   const taken = [];
   for (const rel of want.files) {
     if (late()) {
@@ -768,8 +903,11 @@ async function collect(api, r, def, { repoDir, outDir, now, stopAt, key, nonce }
       continue;
     }
     const got = await api.download(env, `${REPO_TARGET}/${rel}`);
-    if (got.ok) taken.push({ rel, got: got.bytes });
-    else if (got.http === 404) taken.push({ rel, state: 'サンドボックスで見つからなかった（404）', missing: true });
+    if (got.ok) {
+      const leaked = screen(rel, got.bytes);
+      if (leaked || held) taken.push({ rel, bytes: got.bytes.length, state: `サンドボックスにあった。${leaked ? SECRET_HELD : `保存しなかった（${held}）`}`, held: true });
+      else taken.push({ rel, got: got.bytes });
+    } else if (got.http === 404) taken.push({ rel, state: 'サンドボックスで見つからなかった（404）', missing: true });
     else taken.push({ rel, state: `取り出せなかった: ${got.error}` });
   }
 
@@ -821,12 +959,16 @@ async function collect(api, r, def, { repoDir, outDir, now, stopAt, key, nonce }
 
   // 4. What a commit of them would change, on a clean worktree of the base.
   if (!r.base.sha) r.apply = { held: r.base.held };
-  else if (changed.length === 0) r.apply = { nothing: true };
-  else if (late()) r.apply = { held: LATE };
+  else if (changed.length === 0) {
+    r.apply = taken.some((f) => f.held) ? { held: '取り出したものを保存しなかったので、置いていない' } : { nothing: true };
+  } else if (late()) r.apply = { held: LATE };
   else {
     try {
       r.apply = applyCheck({ repoDir, base: r.base.sha, files: changed, allowed: def.allowed });
-      if (r.apply.diff) writeFileSync(join(outDir, `${README}.diff`), r.apply.diff);
+      if (screen('基準との差分', r.apply.diff)) {
+        r.apply.diff = '';
+        r.apply.diffHeld = SECRET_HELD;
+      } else if (r.apply.diff) writeFileSync(join(outDir, `${README}.diff`), r.apply.diff);
     } catch (error) {
       r.apply = { error: firstLine(error) };
     }
@@ -852,6 +994,49 @@ async function collect(api, r, def, { repoDir, outDir, now, stopAt, key, nonce }
   else if (absent.length > 0) r.tree = { ...counted, held: `パスで取り出せた ${absent.join('、')} が、一覧にない（一覧が欠けている）` };
   else if (listed.length > 0) r.tree = { ...counted, held: `パスでは見つからなかった ${listed.join('、')} が、一覧にある（答えが食い違う）` };
   else r.tree = { ...counted, files: cmp.files, inScope: cmp.inScope, outOfScope: cmp.outOfScope };
+}
+
+/**
+ * Screens the agent's last answer and the interaction (its steps) like the
+ * files: either is dropped when it holds a secret of this run (recorded in
+ * r.leaks), or when what the agent wrote is not kept (heldReason). The
+ * interaction echoes the inline sources that were sent (check.sh, with the
+ * nonce): their content is dropped first, as it is not the agent's.
+ */
+export function screenAnswer(r, def, secrets) {
+  r.leaks ??= [];
+  const sources = r.interaction?.environment?.sources;
+  if (Array.isArray(sources)) {
+    r.interaction = {
+      ...r.interaction,
+      environment: {
+        ...r.interaction.environment,
+        sources: sources.map((s) => (s && typeof s === 'object' && 'content' in s ? { ...s, content: '（送ったものの写しなので、記録しない）' } : s)),
+      },
+    };
+  }
+  const held = heldReason(def, r);
+  for (const [field, where] of [['output', 'エージェントの最後の答え'], ['interaction', '応答の JSON（エージェントの手順）']]) {
+    const value = r[field];
+    if (value == null || value === '') continue;
+    const kinds = secrets.kinds(typeof value === 'string' ? value : JSON.stringify(value));
+    if (kinds.length > 0) r.leaks.push({ where, kinds });
+    if (kinds.length > 0 || held) {
+      r[field] = null;
+      if (held) r.held = held;
+    }
+  }
+}
+
+/** What makes the run fail (検証未達): a secret of this run, in the sandbox's environment or in what came out of it. */
+export function failures(results) {
+  const out = [];
+  for (const r of Object.values(results)) {
+    if (!r || r.skipped) continue;
+    if (r.secrets?.matched?.length > 0) out.push(`${r.key}: サンドボックスの環境変数 ${r.secrets.matched.join('、')} に、この実行の API キーと同じ値があった`);
+    if (r.leaks?.length > 0) out.push(`${r.key}: ${r.leaks.map((l) => `${l.where}（${l.kinds.join('・')}）`).join('、')} に、この実行の秘密の値が入っていた`);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -896,6 +1081,7 @@ function checkLine(r) {
   if (!r.create.http || r.create.error) return `確かめられなかった（作れなかった: ${r.create.error}）`;
   if (!r.check) return `確かめられなかった（状態 ${r.status}。サンドボックスがない）`;
   if (r.check.error === LATE) return `確かめられなかった（check.sh の結果: ${LATE}）`;
+  if (r.check.held) return `確かめられなかった（check.sh の結果: ${SECRET_HELD}）`;
   if (r.check.error) return `確かめられなかった（check.sh の結果を取り出せなかった: ${r.check.error}。エージェントが実行しなかった可能性）`;
   const v = r.check.values;
   const head = !v.clone_head || v.clone_head === 'none' ? 'git のレポジトリではない' : `HEAD ${short(v.clone_head)}`;
@@ -940,7 +1126,8 @@ function scopeLine(r) {
   else if (a.error) apply = `作業ツリーでの確かめ: できなかった（${a.error}）`;
   else {
     const refused = a.refused.length > 0 ? `。置かなかったもの: ${listOf(a.refused, (f) => `${f.rel}（${f.reason}）`)}` : '';
-    apply = `取り出したものを、基準 ${short(a.base)} のきれいな作業ツリーに置いた。git status で変わったのは ${listOf(a.changed, (x) => x)}。範囲の外: ${listOf(a.outside, (x) => x)}${refused}`;
+    const diffHeld = a.diffHeld ? `。差分は、${a.diffHeld}` : '';
+    apply = `取り出したものを、基準 ${short(a.base)} のきれいな作業ツリーに置いた。git status で変わったのは ${listOf(a.changed, (x) => x)}。範囲の外: ${listOf(a.outside, (x) => x)}${refused}${diffHeld}`;
   }
   const t = r.tree;
   let tree;
@@ -953,6 +1140,11 @@ function scopeLine(r) {
   return `${apply}<br>${tree}`;
 }
 
+const leakText = (r) =>
+  r.leaks?.length > 0
+    ? `取り出したものに、この実行の秘密の値: **あった**（${r.leaks.map((l) => `${l.where}: ${l.kinds.join('・')}`).join('、')}。保存していない）`
+    : '取り出したものに、この実行の API キー・nonce・HMAC のそのままの写し: なかった';
+
 function secretLine(results) {
   const parts = [];
   for (const r of [results.readme, results.offline]) {
@@ -963,7 +1155,11 @@ function secretLine(results) {
     if (!s) found = '確かめられなかった（サンドボックスがない）';
     else if (s.error) found = `確かめられなかった（${s.error}）`;
     else found = `環境変数 ${s.count} 個の値を、この実行だけの鍵の HMAC で比べた。この実行の GEMINI_API_KEY と同じ値: ${s.matched.length > 0 ? `**あった**（${s.matched.join('、')}）` : 'なかった'}`;
-    parts.push(`${r.key}: ${found}。GEMINI_API_KEY という名前の変数は${shape}`);
+    const held = r.held ? `。エージェントが書いたものは保存しなかった（${r.held}）` : '';
+    parts.push(`${r.key}: ${found}。GEMINI_API_KEY という名前の変数は${shape}。${leakText(r)}${held}`);
+  }
+  for (const r of [results.thinking, results.budget]) {
+    if (ran(r) && r.leaks?.length > 0) parts.push(`${r.key}: ${leakText(r)}`);
   }
   parts.push('GitHub の認証情報（ジョブのトークン、`DOCS_APP_PRIVATE_KEY`）は、このスクリプトに渡していない（ワークフローの定め。テストで確かめている）');
   return parts.join('<br>');
@@ -1014,7 +1210,10 @@ export function renderSummary(results, ctx) {
   lines.push('# ドキュメント担当のクラウド実行の検証（#280、#291）', '');
   lines.push(`- 実行: ${ctx.when}、main の ${short(ctx.sha) || '?'}、エージェント \`${AGENT}\`、モデル \`${MODEL}\``);
   lines.push(`- Secrets と Variables: \`GEMINI_API_KEY\` ${ctx.hasKey ? 'あり' : 'なし'}、\`DOCS_APP_PRIVATE_KEY\` ${ctx.hasAppKey ? 'あり' : 'なし'}、\`DOCS_APP_ID\` ${ctx.appId ? (/^\d+$/.test(ctx.appId) ? 'あり（数字）' : 'あり（数字ではない）') : 'なし'}`);
-  lines.push('- 道具: `code_execution` だけ（Google 検索と URL の取得は切った）。どの回も `max_total_tokens` を付け、通信を切った（`disabled`）。エージェントには、API キーも GitHub の認証情報も渡していない。レポジトリには何も書き込んでいない', '');
+  lines.push('- 道具: `code_execution` だけ（Google 検索と URL の取得は切った）。どの回も `max_total_tokens` を付け、通信を切った（`disabled`）。エージェントには、API キーも GitHub の認証情報も渡していない。レポジトリには何も書き込んでいない');
+  const failed = failures(results);
+  if (failed.length > 0) lines.push(`- **検証未達**: ${failed.join('／')}。秘密の値が入っていたものは、成果物にも要約にも入れていない`);
+  lines.push('');
   lines.push('## 結果', '', '| # | 確かめたこと | 結果 |', '| --- | --- | --- |');
   for (const [n, what, result] of verdicts(results, { sha: ctx.sha })) lines.push(`| ${n} | ${cell(what)} | ${cell(result)} |`);
   lines.push('');
@@ -1038,6 +1237,8 @@ export function renderSummary(results, ctx) {
     if (r.tree) lines.push(`- 全体の一覧: ${r.tree.held ? `保留（${r.tree.held}）` : `${r.tree.pages} ページ、ファイル ${r.tree.files} 個`}`);
     if (r.pollErrors.length > 0) lines.push(`- 問い合わせの誤り: ${r.pollErrors.map((e) => e.error).join('／')}`);
     if (r.collectError) lines.push(`- 取り出しの誤り: ${r.collectError}`);
+    for (const l of r.leaks ?? []) lines.push(`- **秘密の値が入っていた**（保存していない）: ${l.where}（この実行の ${l.kinds.join('・')}）`);
+    if (r.held) lines.push(`- エージェントが書いたもの（取り出したファイル、報告、最後の答え、応答の手順）は保存しなかった: ${r.held}`);
     if (r.envDeleted) lines.push(`- サンドボックス: ${r.envDeleted}`);
     lines.push('');
     if (r.check?.raw) lines.push('check.sh の結果:', '', fence(r.check.raw), '');
@@ -1050,9 +1251,10 @@ export function renderSummary(results, ctx) {
       if (f.text != null) lines.push(`取り出した \`${f.rel}\`:`, '', fence(f.text, 'markdown'), '');
     }
     if (r.report != null) lines.push('エージェントの報告（`/workspace/out/report.md`）:', '', fence(r.report, 'markdown'), '');
+    else if (r.reportHeld) lines.push(`エージェントの報告: ${r.reportHeld}`, '');
     else if (r.reportError) lines.push(`エージェントの報告を取り出せなかった: ${r.reportError}`, '');
   }
-  lines.push('記録の全体（応答の JSON、取り出した `extracted/README.md`、基準との差分 `README.md.diff`）は、この実行の成果物 `docs-agent-probe` にある（7 日）。');
+  lines.push('記録の全体（応答の JSON と、保存したときは、取り出した `extracted/README.md` と基準との差分 `README.md.diff`）は、この実行の成果物 `docs-agent-probe` にある（7 日）。');
   return `${lines.join('\n')}\n`;
 }
 
@@ -1078,7 +1280,7 @@ export function parseOptions(env) {
 
 /** Writes the summary so that a stopped step still leaves it (renamed into place). */
 function saveSummary(outDir, results, ctx, secrets) {
-  const summary = redact(renderSummary(results, ctx), secrets);
+  const summary = secrets.redact(renderSummary(results, ctx));
   const file = join(outDir, 'summary.md');
   writeFileSync(`${file}.tmp`, summary);
   renameSync(`${file}.tmp`, file);
@@ -1100,8 +1302,11 @@ export async function run({
   if (!outDir || !repo || !env.REPO_DIR) throw new Error('OUT_DIR、REPO、REPO_DIR が要る');
   mkdirSync(outDir, { recursive: true });
   const opts = parseOptions(env);
-  // Neither the key nor the nonce of the HMACs is written anywhere.
-  const secrets = [key, nonce];
+  // Neither the key, nor the nonce, nor an HMAC is written anywhere: what
+  // comes out of a sandbox is screened for them, and what is written is
+  // blacked out (the HMACs that check.sh wrote are added as they are read).
+  const secrets = secretSet({ key, nonce });
+  const say = (line) => log(secrets.redact(String(line)));
   const runDeadline = now() + RUN_MAX_MINUTES * 60_000;
   const stopAt = runDeadline + CLEANUP_MINUTES * 60_000;
   const ctx = {
@@ -1134,21 +1339,23 @@ export async function run({
       skipped: 'この項目の途中でスクリプトが止まった（エージェントの回とサンドボックスが残っているかもしれない。ID はジョブのログにある）',
     };
     saveSummary(outDir, results, ctx, secrets);
-    log(`probe ${name}: creating an interaction`);
+    say(`probe ${name}: creating an interaction`);
     let r;
     try {
-      r = await runProbe(api, name, def, { now, sleep, pollSeconds, runDeadline, log });
+      r = await runProbe(api, name, def, { now, sleep, pollSeconds, runDeadline, log: say });
     } catch (error) {
-      r = { key: name, title: def.title, network: def.network, maxTotalTokens: def.body.agent_config.max_total_tokens, pollErrors: [], rateSeen: [] };
+      r = { key: name, title: def.title, network: def.network, maxTotalTokens: def.body.agent_config.max_total_tokens, pollErrors: [], rateSeen: [], leaks: [] };
       r.create = { http: 0, error: `スクリプトの誤り: ${error.message}` };
     }
-    log(`probe ${name}: HTTP ${r.create.http}, status ${r.status}`);
+    say(`probe ${name}: HTTP ${r.create.http}, status ${r.status}`);
     if (r.create.http === 429) stopReason = '前の回で回数の上限に当たったので、呼ばなかった';
     try {
-      await collect(api, r, def, { repoDir: env.REPO_DIR, outDir, now, stopAt, key, nonce });
+      await collect(api, r, def, { repoDir: env.REPO_DIR, outDir, now, stopAt, key, nonce, secrets });
     } catch (error) {
       r.collectError = `スクリプトの誤り: ${error.message}`;
     }
+    // After collect, which adds the HMACs of the sandbox to what is looked for.
+    screenAnswer(r, def, secrets);
     if (r.environmentId && !opts.keep) {
       const deleted = await api.deleteEnvironment(r.environmentId);
       r.envDeleted = deleted.ok ? '消した' : `消せなかった: ${deleted.error}`;
@@ -1156,13 +1363,17 @@ export async function run({
       r.envDeleted = `残した（${r.environmentId}）`;
     }
     results[name] = r;
-    const record = { ...r, taken: r.taken?.map(({ text, ...rest }) => rest) };
-    writeFileSync(join(outDir, `${name}.json`), redact(JSON.stringify(record, null, 2), secrets));
+    // What the screening above did not look at (errors, the paths of the
+    // listing, the names of variables) is checked here as a whole, and blacked out.
+    const record = () => JSON.stringify({ ...r, taken: r.taken?.map(({ text, ...rest }) => rest) }, null, 2);
+    const rest = secrets.kinds(record());
+    if (rest.length > 0) r.leaks.push({ where: '記録のほかの所（エラー、一覧のパス、変数の名前）', kinds: rest });
+    writeFileSync(join(outDir, `${name}.json`), secrets.redact(record()));
     saveSummary(outDir, results, ctx, secrets);
   }
   const summary = saveSummary(outDir, results, ctx, secrets);
-  log(summary);
-  return { results, summary, ok: ctx.hasKey };
+  say(summary);
+  return { results, summary, ok: ctx.hasKey && failures(results).length === 0 };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
