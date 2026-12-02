@@ -17,7 +17,7 @@ impl HubStatus {
         }
     }
 
-    #[cfg(all(windows, feature = "unverified-commands"))]
+    #[cfg(windows)]
     pub(super) fn running(&self) -> bool {
         self.running
     }
@@ -79,6 +79,8 @@ mod tests {
         let start = Instant::now();
         let mut hub = HubStatus::new(false, start);
         assert!(hub.message().contains("動いていません"));
+        #[cfg(windows)]
+        assert!(!hub.running());
 
         let before_check = start + CHECK_INTERVAL - Duration::from_millis(1);
         assert_eq!(hub.poll(before_check, || panic!("polled too early")), None);
@@ -87,13 +89,19 @@ mod tests {
                 .unwrap()
                 .contains("動いています")
         );
+        #[cfg(windows)]
+        assert!(hub.running());
         assert_eq!(hub.poll(start + CHECK_INTERVAL * 2, || true), None);
+        #[cfg(windows)]
+        assert!(hub.running());
         assert!(
             hub.poll(start + CHECK_INTERVAL * 3, || false)
                 .unwrap()
                 .contains("動いていません")
         );
         assert_eq!(hub.poll(start + CHECK_INTERVAL * 4, || false), None);
+        #[cfg(windows)]
+        assert!(!hub.running());
     }
 
     #[test]
