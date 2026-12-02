@@ -13,7 +13,7 @@ mod solve;
 
 use std::time::Duration;
 
-use crate::{AxisGroup, AxisMap, Calibration};
+use crate::{AxisGroup, AxisMap, Calibration, Handedness, SignedAxis};
 
 use collect::SamplePair;
 
@@ -28,8 +28,11 @@ pub use diagnostics::{
 pub use pair::{MatchedPair, PairConfig};
 pub use solve::off_pivot_rms_m;
 
-/// The default leaves the up axis and handedness to the pose fit.
-pub const KNOWN_AXIS_GROUP: Option<AxisGroup> = None;
+/// New attempts use the observed map coordinates: positive y up, right-handed.
+pub const KNOWN_AXIS_GROUP: Option<AxisGroup> = Some(AxisGroup {
+    up: SignedAxis::PosY,
+    handedness: Handedness::Preserving,
+});
 
 /// Collection and fit settings for the trajectory-based calibration.
 #[derive(Clone, Debug, PartialEq)]

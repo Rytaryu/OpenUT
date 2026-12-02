@@ -23,7 +23,11 @@ pub fn choose_axis(scores: &[AxisScore], config: &FigureEightConfig) -> AxisChoi
     let preferred = best_score(scores, |group| known.is_none_or(|want| group == want));
     let Some(preferred) = preferred else {
         return AxisChoice {
-            decision: Err(FitError::AxisMismatch),
+            decision: Err(if known.is_some() {
+                FitError::AxisConflict
+            } else {
+                FitError::AxisMismatch
+            }),
             residual_ratio: None,
             known_axis_mismatch: known.is_some(),
         };
@@ -43,7 +47,11 @@ pub fn choose_axis(scores: &[AxisScore], config: &FigureEightConfig) -> AxisChoi
     });
     AxisChoice {
         decision: if mismatch {
-            Err(FitError::AxisMismatch)
+            Err(if known.is_some() {
+                FitError::AxisConflict
+            } else {
+                FitError::AxisMismatch
+            })
         } else {
             Ok(winner.representative())
         },
@@ -149,7 +157,11 @@ pub(super) fn figure_eight(
 
     diagnostics.known_axis_mismatch = has_non_positive && config.known_axis_group.is_some();
     let error = if has_non_positive {
-        FitError::AxisMismatch
+        if config.known_axis_group.is_some() {
+            FitError::AxisConflict
+        } else {
+            FitError::AxisMismatch
+        }
     } else {
         FitError::Unsolved
     };
@@ -207,7 +219,7 @@ impl OffsetCandidate {
         // Keep the best rejected evidence when no offset selects an axis.
         let eligibility = match self.choice.decision {
             Ok(_) => 0,
-            Err(FitError::AxisMismatch) => 1,
+            Err(FitError::AxisMismatch | FitError::AxisConflict) => 1,
             Err(_) => 2,
         };
         (eligibility, self.anchor.residual, self.offset_ms)
@@ -286,7 +298,10 @@ mod tests {
     fn a_smaller_residual_cannot_select_an_offset_with_an_ambiguous_axis() {
         let a = AxisMap::IDENTITY;
         let b: AxisMap = "+x+y-z".parse().unwrap();
-        let config = FigureEightConfig::default();
+        let config = FigureEightConfig {
+            known_axis_group: None,
+            ..FigureEightConfig::default()
+        };
         let valid = synthetic_offset(-35, &[(a, 0.08), (b, 0.16)], false, &config);
         let ambiguous = synthetic_offset(-40, &[(a, 0.06), (b, 0.07)], false, &config);
         assert_eq!(valid.choice.decision, Ok(a));
@@ -311,7 +326,7 @@ mod tests {
         let unsolved = synthetic_offset(-40, &[(a, 0.05)], true, &config);
         assert_eq!(valid.choice.decision, Ok(b));
         assert_eq!(valid.anchor.axis_map, b);
-        assert_eq!(mismatch.choice.decision, Err(FitError::AxisMismatch));
+        assert_eq!(mismatch.choice.decision, Err(FitError::AxisConflict));
         assert!(mismatch.choice.known_axis_mismatch);
         assert_eq!(unsolved.choice.decision, Err(FitError::Unsolved));
         assert!(!unsolved.choice.known_axis_mismatch);
@@ -336,7 +351,10 @@ mod tests {
                 },
             ]
         };
-        let mut config = FigureEightConfig::default();
+        let mut config = FigureEightConfig {
+            known_axis_group: None,
+            ..FigureEightConfig::default()
+        };
         for sample in [scores(0.0, 0.0), scores(1e-12, 3e-12)] {
             let ambiguous = choose_axis(&sample, &config);
             assert_eq!(ambiguous.decision, Err(FitError::AxisMismatch));
@@ -360,7 +378,7 @@ mod tests {
         let retained = choose_axis(&scores(0.05, 0.07), &config);
         assert_eq!(retained.decision, Ok(b));
         let mismatch = choose_axis(&scores(0.05, 0.10), &config);
-        assert_eq!(mismatch.decision, Err(FitError::AxisMismatch));
+        assert_eq!(mismatch.decision, Err(FitError::AxisConflict));
         assert_eq!(mismatch.residual_ratio, Some(0.5));
         assert!(mismatch.known_axis_mismatch);
         config.known_axis_group = None;
@@ -368,5 +386,64 @@ mod tests {
         let huge = choose_axis(&scores(0.0, f64::MAX), &config);
         assert_eq!(huge.decision, Ok(a));
         assert_eq!(huge.residual_ratio, Some(f64::MAX));
+    }
+
+    #[test]
+    fn known_group_conflicts_at_the_ratio_boundary_or_without_a_positive_scale() {
+        let known = AxisMap::IDENTITY;
+        let other: AxisMap = "+x+y-z".parse().unwrap();
+        let config = FigureEightConfig::default();
+        for (residual, expected) in [
+            (1.499_999, Ok(known)),
+            (1.5, Err(FitError::AxisConflict)),
+            (1.6, Err(FitError::AxisConflict)),
+        ] {
+            let choice = choose_axis(
+                &[
+                    AxisScore {
+                        axis_map: known,
+                        residual,
+                        scale: 1.0,
+                    },
+                    AxisScore {
+                        axis_map: other,
+                        residual: 1.0,
+                        scale: 1.0,
+                    },
+                ],
+                &config,
+            );
+            assert_eq!(choice.decision, expected);
+        }
+        for scale in [0.0, -1.0] {
+            let choice = choose_axis(
+                &[
+                    AxisScore {
+                        axis_map: known,
+                        residual: 0.01,
+                        scale,
+                    },
+                    AxisScore {
+                        axis_map: other,
+                        residual: 0.1,
+                        scale: 1.0,
+                    },
+                ],
+                &config,
+            );
+            assert_eq!(choice.decision, Err(FitError::AxisConflict));
+            assert!(choice.known_axis_mismatch);
+        }
+        let equivalent: AxisMap = "+z+y-x".parse().unwrap();
+        assert_eq!(equivalent.group(), known.group());
+        let choice = choose_axis(
+            &[AxisScore {
+                axis_map: equivalent,
+                residual: 0.1,
+                scale: 1.0,
+            }],
+            &config,
+        );
+        assert_eq!(choice.decision, Ok(known));
     }
 }

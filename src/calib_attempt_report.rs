@@ -115,7 +115,34 @@ pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::
             writeln!(out, "組の J の比 {ratio:.6}")?;
         }
         if diagnostics.known_axis_mismatch {
-            writeln!(out, "既知の組と食い違いました")?;
+            let known = attempt.trace.config.fit.known_axis_group;
+            let known_score = diagnostics
+                .axis_scores
+                .iter()
+                .find(|score| Some(score.axis_map.group()) == known);
+            let alternative = diagnostics
+                .axis_scores
+                .iter()
+                .filter(|score| Some(score.axis_map.group()) != known)
+                .min_by(|a, b| a.residual.total_cmp(&b.residual));
+            let group = known.map_or_else(
+                || "なし".to_owned(),
+                |group| group.representative().to_string(),
+            );
+            let score = |score: Option<&openut_space::calib::AxisScore>| {
+                score.map_or_else(
+                    || "なし".to_owned(),
+                    |score| format!("{:.6}", score.residual),
+                )
+            };
+            let other =
+                alternative.map_or_else(|| "なし".to_owned(), |score| score.axis_map.to_string());
+            writeln!(
+                out,
+                "既知の組と食い違う　既知の組 {group}　J {}　ほかの組 {other}　J {}",
+                score(known_score),
+                score(alternative),
+            )?;
         }
     }
     Ok(())
@@ -176,6 +203,7 @@ fn fit_error_name(error: FitError) -> &'static str {
     match error {
         FitError::Unsolved => "当てはめできず",
         FitError::AxisMismatch => "軸の判定に失敗",
+        FitError::AxisConflict => "既知の組と食い違う",
         FitError::GripSlipped => "残差または向きのばらつきが上限を超過",
         FitError::ScaleOutOfRange => "倍率が範囲外",
     }
@@ -196,6 +224,7 @@ fn failure_name(failure: CalibrationFailure) -> &'static str {
         CalibrationFailure::Uncorrelated => "トラッカーとコントローラーの動きが合わない",
         CalibrationFailure::GripSlipped => fit_error_name(FitError::GripSlipped),
         CalibrationFailure::AxisMismatch => fit_error_name(FitError::AxisMismatch),
+        CalibrationFailure::AxisConflict => fit_error_name(FitError::AxisConflict),
         CalibrationFailure::ScaleOutOfRange => fit_error_name(FitError::ScaleOutOfRange),
         CalibrationFailure::SpaceUnavailable => "SteamVR の空間を取得できず",
         CalibrationFailure::SpaceChanged => "SteamVR の空間が変化",

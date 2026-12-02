@@ -246,6 +246,22 @@ fn a_successful_attempt_roundtrips_through_file_and_replay() {
 }
 
 #[test]
+fn new_attempts_save_and_reload_the_runtime_default_known_axis_group() {
+    let config = CalibrationFlowConfig::default();
+    assert_eq!(config.fit.known_axis_group, Some(AxisMap::IDENTITY.group()));
+    let mut flow = flow(config.clone());
+    flow.cancel_at(START + Duration::from_secs(1));
+    let attempt = one_attempt(&mut flow);
+    assert_eq!(attempt.trace.config, config);
+    assert_eq!(
+        attempt.trace.config.fit.known_axis_group,
+        Some(AxisMap::IDENTITY.group()),
+    );
+    // The helper compares the entire saved/reloaded config and replays it through the CLI.
+    assert!(assert_roundtrip(&attempt).contains("終了 中止"));
+}
+
+#[test]
 fn a_failed_attempt_roundtrips_with_its_missing_controller_evidence() {
     let config = config(false);
     let timeout = config.fit.timeout;
@@ -296,7 +312,7 @@ fn replaying_a_flat_figure_eight_with_a_known_group_resolves_the_ambiguity() {
     assert!(replay_with(&attempt, &["--known-axis-group", "+x+y+z"]).contains("終了 完了"));
     assert!(
         replay_with(&attempt, &["--known-axis-group", "+x+z+y"])
-            .contains("既知の組と食い違いました")
+            .contains("終了 既知の組と食い違う")
     );
 }
 
@@ -313,40 +329,154 @@ fn version_two_real_attempts_migrate_and_replay_with_correct_rotations() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/calib-attempts")
             .join(file_name);
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let original_bytes = std::fs::read(&path).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&original_bytes).unwrap();
         assert_eq!(saved["version"].as_u64(), Some(2), "{file_name}");
 
         let trace = calib_attempt::read(&path).unwrap();
         assert!(trace.config.fit.known_axis_group.is_none(), "{file_name}");
-        let replayed = replay_attempt(&trace, trace.config.clone()).unwrap();
-        assert_eq!(replayed.trace.end, AttemptEnd::Completed, "{file_name}");
+        for known in [None, Some(AxisMap::IDENTITY.group())] {
+            let mut config = trace.config.clone();
+            config.fit.known_axis_group = known;
+            let replayed = replay_attempt(&trace, config).unwrap();
+            assert_eq!(replayed.trace.end, AttemptEnd::Completed, "{file_name}");
 
-        let diagnostics = replayed.trace.diagnostics.as_ref().unwrap();
-        assert_eq!(diagnostics.fit_error, None, "{file_name}");
-        let fit = diagnostics.fit.as_ref().unwrap().fit.unwrap();
-        assert_eq!(fit.axis_map, AxisMap::IDENTITY, "{file_name}");
-        assert!((0.9..=1.1).contains(&fit.calibration.scale), "{file_name}");
-        assert!(
-            (fit.calibration.scale - expected_scale).abs() <= 0.02,
-            "{file_name}: scale {}",
-            fit.calibration.scale,
+            let diagnostics = replayed.trace.diagnostics.as_ref().unwrap();
+            assert_eq!(diagnostics.fit_error, None, "{file_name}");
+            let fit_diagnostics = diagnostics.fit.as_ref().unwrap();
+            let fit = fit_diagnostics.fit.unwrap();
+            assert_eq!(fit.axis_map, AxisMap::IDENTITY, "{file_name}");
+            assert!((0.9..=1.1).contains(&fit.calibration.scale), "{file_name}");
+            if known.is_none() {
+                assert!(
+                    fit_diagnostics.residual_ratio.unwrap() >= 3.0,
+                    "{file_name}"
+                );
+            }
+            assert!(
+                (fit.calibration.scale - expected_scale).abs() <= 0.02,
+                "{file_name}: scale {}",
+                fit.calibration.scale,
+            );
+            assert!(
+                (fit.calibration.yaw_rad.to_degrees() - expected_yaw_degrees).abs() <= 1.0,
+                "{file_name}: yaw {} degrees",
+                fit.calibration.yaw_rad.to_degrees(),
+            );
+            assert!(
+                fit.position_rms_m <= 0.02,
+                "{file_name}: position RMS {} m",
+                fit.position_rms_m,
+            );
+            assert!(
+                fit.orientation_spread_rad.to_degrees() <= 3.0,
+                "{file_name}: orientation spread {} degrees",
+                fit.orientation_spread_rad.to_degrees(),
+            );
+        }
+        assert!(trace.config.fit.known_axis_group.is_none(), "{file_name}");
+        assert_eq!(std::fs::read(&path).unwrap(), original_bytes, "{file_name}");
+    }
+}
+
+#[test]
+fn inverse_legacy_rotation_order_reports_and_roundtrips_axis_conflicts() {
+    for file_name in [
+        "2026-12-01-scale-out-of-range.json",
+        "2026-12-01-grip-slipped.json",
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-attempts")
+            .join(file_name);
+        let original_bytes = std::fs::read(&path).unwrap();
+        let mut trace = calib_attempt::read(&path).unwrap();
+        assert!(trace.config.fit.known_axis_group.is_none());
+        for event in &mut trace.events {
+            if let AttemptEvent::Tracker { sample, .. } = event {
+                // Invert D-101's v2 correction [a,b,c,d] -> [b,a,d,c] in memory only.
+                let Quat { w, x, y, z } = sample.pose.rotation;
+                sample.pose.rotation = Quat::new(x, w, z, y);
+            }
+        }
+        let mut config = trace.config.clone();
+        config.fit.known_axis_group = Some(AxisMap::IDENTITY.group());
+        let conflict = replay_attempt(&trace, config.clone()).unwrap();
+        assert_eq!(
+            conflict.trace.end,
+            AttemptEnd::Failed(CalibrationFailure::AxisConflict),
+            "{file_name}",
         );
+        let diagnostics = conflict.trace.diagnostics.as_ref().unwrap();
+        assert_eq!(diagnostics.fit_error, Some(FitError::AxisConflict));
+        let fit = diagnostics.fit.as_ref().unwrap();
+        assert!(fit.known_axis_mismatch);
+        let rejected_fit = fit.fit.expect("the known group's rejected fit is retained");
+        assert_eq!(rejected_fit.axis_map.group(), AxisMap::IDENTITY.group());
         assert!(
-            (fit.calibration.yaw_rad.to_degrees() - expected_yaw_degrees).abs() <= 1.0,
-            "{file_name}: yaw {} degrees",
-            fit.calibration.yaw_rad.to_degrees(),
+            rejected_fit.orientation_spread_rad > config.fit.max_orientation_spread_rad,
+            "{file_name}: axis conflict takes precedence over the excessive orientation spread",
         );
+        let known = fit
+            .axis_scores
+            .iter()
+            .find(|score| score.axis_map.group() == AxisMap::IDENTITY.group())
+            .expect("the rejected known group's score is retained");
+        let alternative = fit
+            .axis_scores
+            .iter()
+            .filter(|score| score.axis_map.group() != AxisMap::IDENTITY.group())
+            .min_by(|left, right| left.residual.total_cmp(&right.residual))
+            .expect("an alternative group's score is retained");
         assert!(
-            fit.position_rms_m <= 0.02,
-            "{file_name}: position RMS {} m",
-            fit.position_rms_m,
+            alternative.residual.max(config.fit.axis_residual_floor)
+                * config.fit.min_axis_residual_ratio
+                <= known.residual.max(config.fit.axis_residual_floor),
+            "{file_name}",
         );
-        assert!(
-            fit.orientation_spread_rad.to_degrees() <= 3.0,
-            "{file_name}: orientation spread {} degrees",
-            fit.orientation_spread_rad.to_degrees(),
-        );
+
+        let scratch = Scratch::new();
+        calib_attempt::write(scratch.dir(), &conflict.trace).unwrap();
+        let saved = std::fs::read_dir(scratch.dir())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let loaded = calib_attempt::read(&saved).unwrap();
+        assert_eq!(loaded.config, conflict.trace.config);
+        assert_eq!(loaded.end, conflict.trace.end);
+        assert_eq!(loaded.diagnostics, conflict.trace.diagnostics);
+        let json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+        assert_eq!(json["version"], 3);
+        assert_eq!(json["end"]["failed"], "axis_conflict");
+        assert_eq!(json["diagnostics"]["fit_error"], "axis_conflict");
+        let output = Command::new(env!("CARGO_BIN_EXE_openut"))
+            .arg("calib-replay")
+            .arg(&saved)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let report = render(&conflict);
+        assert_eq!(output.stdout, report.as_bytes());
+        assert!(report.contains("終了 既知の組と食い違う"));
+        let conflict_line = report
+            .lines()
+            .find(|line| line.starts_with("既知の組と食い違う　既知の組 +x+y+z　J "))
+            .expect("the application log retains the known group and both residuals on one line");
+        assert!(conflict_line.contains(&format!("J {:.6}", known.residual)));
+        assert!(conflict_line.contains(&format!(
+            "ほかの組 {}　J {:.6}",
+            alternative.axis_map, alternative.residual,
+        )));
+        for private_label in ["トラッカー", "コントローラー", "device", "serial", "識別子"]
+        {
+            assert!(!conflict_line.contains(private_label));
+        }
+        for score in [known, alternative] {
+            assert!(report.contains(&format!("軸 {}　J {:.6}", score.axis_map, score.residual)));
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), original_bytes, "{file_name}");
     }
 }
 

@@ -72,6 +72,7 @@ pub struct FitDiagnostics {
 pub enum FitError {
     Unsolved,
     AxisMismatch,
+    AxisConflict,
     GripSlipped,
     ScaleOutOfRange,
 }

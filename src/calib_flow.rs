@@ -68,6 +68,7 @@ pub enum CalibrationFailure {
     Uncorrelated,
     GripSlipped,
     AxisMismatch,
+    AxisConflict,
     ScaleOutOfRange,
     SpaceUnavailable,
     SpaceChanged,
@@ -685,6 +686,7 @@ impl CalibrationFlow {
                     FitError::GripSlipped => CalibrationFailure::GripSlipped,
                     FitError::ScaleOutOfRange => CalibrationFailure::ScaleOutOfRange,
                     FitError::AxisMismatch | FitError::Unsolved => CalibrationFailure::AxisMismatch,
+                    FitError::AxisConflict => CalibrationFailure::AxisConflict,
                 };
                 self.fail_attempt(now, failure);
                 return None;
@@ -1252,6 +1254,77 @@ mod tests {
         }
         assert!(saw_near_ready);
         assert!(started.is_some());
+    }
+
+    #[test]
+    fn axis_conflict_fails_on_the_first_fit_without_saving_and_allows_a_clean_retry() {
+        let mut flow = timing_flow();
+        let previous = CalibrationRecord {
+            axis_map: "+z+y-x".parse().unwrap(),
+            calibration: Calibration::new(0.2, Vec3::new(3.0, 2.0, 1.0), 0.99),
+            position_rms_m: 0.01,
+            sample_count: 45,
+            offset_ms: -20,
+            created_at_unix_s: 10,
+            fingerprint: fingerprint(1),
+        };
+        flow.record = Some(previous);
+        let mut first_fit = None;
+        for elapsed_ms in (0..=3_000).step_by(5) {
+            varying_speed_samples(&mut flow, 0, elapsed_ms);
+            let now = Duration::from_millis(elapsed_ms);
+            assert!(
+                flow.tick_with_fitter(now, 99, |_, _| {
+                    assert!(first_fit.replace(now).is_none());
+                    (
+                        Err(FitError::AxisConflict),
+                        FigureEightDiagnostics::default(),
+                    )
+                })
+                .is_none()
+            );
+            if first_fit.is_some() {
+                assert_eq!(
+                    flow.view().status,
+                    CalibrationStatus::Failed(CalibrationFailure::AxisConflict)
+                );
+                assert_eq!(flow.record, Some(previous));
+                assert_eq!(flow.active(), (previous.axis_map, previous.calibration));
+                assert!(!flow.is_collecting());
+                assert!(flow.pending_attempt.is_none());
+                assert!(flow.retained_save.is_none());
+                assert!(
+                    flow.tick_with_fitter(now + Duration::from_secs(10), 100, |_, _| panic!(
+                        "terminal failure must not fit again"
+                    ))
+                    .is_none()
+                );
+                let attempts = flow.take_attempts();
+                assert_eq!(attempts.len(), 1);
+                assert_eq!(
+                    attempts[0].trace.end,
+                    AttemptEnd::Failed(CalibrationFailure::AxisConflict)
+                );
+                let diagnostics = attempts[0].trace.diagnostics.as_ref().unwrap();
+                assert_eq!(diagnostics.fit_started_at, Some(now));
+                assert_eq!(diagnostics.fit_error, Some(FitError::AxisConflict));
+                assert!(flow.take_attempts().is_empty());
+                assert!(flow.start_at(now + Duration::from_secs(11), 123));
+                let State::Collecting(retry) = &flow.state else {
+                    panic!("retry started")
+                };
+                assert_eq!(retry.fit_started_at, None);
+                assert_eq!(retry.last_fit_error, None);
+                assert_eq!(retry.progress.progress, 0);
+                assert_eq!(flow.active(), (previous.axis_map, previous.calibration));
+                return;
+            }
+            assert!(matches!(
+                flow.view().status,
+                CalibrationStatus::Collecting { .. }
+            ));
+        }
+        panic!("the test stream never reached the first fit");
     }
 
     #[test]

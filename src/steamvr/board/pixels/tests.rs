@@ -111,6 +111,7 @@ fn scenes() -> Vec<(&'static str, CalibrationView)> {
         ("scale", CalibrationFailure::ScaleOutOfRange),
         ("grip", CalibrationFailure::GripSlipped),
         ("axis", CalibrationFailure::AxisMismatch),
+        ("conflict", CalibrationFailure::AxisConflict),
         ("space-changed", CalibrationFailure::SpaceChanged),
         ("space-unavailable", CalibrationFailure::SpaceUnavailable),
         ("save-new", CalibrationFailure::SaveFailed),
@@ -165,7 +166,7 @@ fn all_states_rasterize_opaque_rgba_and_all_lines_fit_the_approved_boxes() {
         );
         if let Some(directory) = std::env::var_os("OPENUT_CALIB_PREVIEW_DIR")
             && [
-                "needed", "laser", "count", "small", "saving", "save", "done", "grip",
+                "needed", "laser", "count", "small", "saving", "save", "done", "grip", "conflict",
             ]
             .contains(&name)
         {

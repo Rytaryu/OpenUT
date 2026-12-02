@@ -182,6 +182,12 @@ fn every_current_failure_uses_the_approved_action_and_step() {
             Center::Steps,
         ),
         (
+            CalibrationFailure::AxisConflict,
+            "もう一度やり直して、また失敗したら、問題を報告してください",
+            None,
+            Center::Steps,
+        ),
+        (
             CalibrationFailure::SpaceChanged,
             "プレイエリアを変えずに、もう一度やり直してください",
             None,
@@ -245,13 +251,11 @@ fn save_failure_preserves_previous_result_copy_and_retries_the_save_only() {
 
 #[test]
 fn unknown_failure_names_and_missing_reason_show_retry_steps_without_a_frame() {
-    // AxisConflict is deferred to the later UI item in calib.md until PL-2 is available.
     for reason in [
         None,
         Some("TimedOut"),
         Some("MoreRotation"),
         Some("Unsolved"),
-        Some("AxisConflict"),
         Some("unknown"),
         Some(""),
         Some("constructor"),

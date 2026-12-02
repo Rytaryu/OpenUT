@@ -197,6 +197,9 @@ pub(super) fn failure(
             screen.highlighted_step = Some(0);
         }
         Some("AxisMismatch") => screen.action = "もう一度やり直してください",
+        Some("AxisConflict") => {
+            screen.action = "もう一度やり直して、また失敗したら、問題を報告してください";
+        }
         Some("SpaceChanged") => {
             screen.action = "プレイエリアを変えずに、もう一度やり直してください";
         }
@@ -250,6 +253,7 @@ fn failure_name(reason: CalibrationFailure) -> Option<&'static str> {
         CalibrationFailure::Uncorrelated => Some("Uncorrelated"),
         CalibrationFailure::GripSlipped => Some("GripSlipped"),
         CalibrationFailure::AxisMismatch => Some("AxisMismatch"),
+        CalibrationFailure::AxisConflict => Some("AxisConflict"),
         CalibrationFailure::ScaleOutOfRange => Some("ScaleOutOfRange"),
         CalibrationFailure::SpaceUnavailable => Some("SpaceUnavailable"),
         CalibrationFailure::SpaceChanged => Some("SpaceChanged"),

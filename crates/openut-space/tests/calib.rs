@@ -941,7 +941,10 @@ mod figure_eight {
 
     #[test]
     fn fits_noisy_horizontal_and_vertical_figure_eights_and_recovers_the_delay() {
-        let config = FigureEightConfig::default();
+        let config = FigureEightConfig {
+            known_axis_group: None,
+            ..FigureEightConfig::default()
+        };
         for (axis, follow, width, height) in [
             ("+x+y+z", 0.0, 0.50, 0.30),
             ("+x-z+y", 0.5, 0.50, 0.30),
@@ -1057,7 +1060,10 @@ mod figure_eight {
                 wobble: 0.0,
                 ..Motion::default()
             };
-            let config = FigureEightConfig::default();
+            let config = FigureEightConfig {
+                known_axis_group: None,
+                ..FigureEightConfig::default()
+            };
             let mut replay = replay(rig, motion, &config, None, false, END_MS);
             assert!(replay.collector.lock_pair());
             let (unidentified, _) = replay.collector.fit(&config);
@@ -1079,12 +1085,14 @@ mod figure_eight {
 
             let wrong = FigureEightConfig {
                 known_axis_group: Some("+x+z+y".parse::<AxisMap>().unwrap().group()),
+                max_orientation_spread_rad: 0.0,
+                max_scale: 0.0,
                 ..config
             };
             let (conflict, diagnostics) = replay.collector.fit(&wrong);
             assert_eq!(
                 conflict,
-                Err(FitError::AxisMismatch),
+                Err(FitError::AxisConflict),
                 "{path:?}: {diagnostics:#?}"
             );
             assert!(diagnostics.known_axis_mismatch);
@@ -1121,7 +1129,10 @@ mod figure_eight {
 
     #[test]
     fn fixes_scale_for_a_motion_around_one_pivot_and_keeps_configured_scale_reproducible() {
-        let config = FigureEightConfig::default();
+        let config = FigureEightConfig {
+            known_axis_group: None,
+            ..FigureEightConfig::default()
+        };
         let motion = Motion {
             wobble: 0.0,
             ..Motion::default()

@@ -361,6 +361,13 @@ fn save_calibration(flow: &mut CalibrationFlow, path: &Path, record: &Calibratio
     assert_eq!(flow.active(), (record.axis_map, record.calibration));
 }
 
+fn unknown_axes_config() -> CalibrationFlowConfig {
+    let mut config = CalibrationFlowConfig::default();
+    // These synthetic coordinate systems intentionally differ from the known map group.
+    config.fit.known_axis_group = None;
+    config
+}
+
 #[test]
 fn recalibration_uses_raw_samples_and_applies_the_saved_pair_after_restart() {
     let settings = "+x+z-y".parse::<AxisMap>().unwrap();
@@ -375,7 +382,7 @@ fn recalibration_uses_raw_samples_and_applies_the_saved_pair_after_restart() {
     let path = scratch.calibration();
     calib_file::write(&path, &prior).unwrap();
     let mut flow = CalibrationFlow::new(
-        CalibrationFlowConfig::default(),
+        unknown_axes_config(),
         settings,
         calib_file::read(&path).unwrap(),
     );
@@ -416,8 +423,7 @@ fn recalibration_uses_raw_samples_and_applies_the_saved_pair_after_restart() {
         assert_eq!(sent, bridge_pose(&mut after_restart, at, raw));
     }
 
-    let mut clean_flow =
-        CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+    let mut clean_flow = CalibrationFlow::new(unknown_axes_config(), AxisMap::IDENTITY, None);
     let clean = solve(
         &mut clean_flow,
         &mut pipeline(AxisMap::IDENTITY),
@@ -435,7 +441,7 @@ fn recalibration_uses_raw_samples_and_applies_the_saved_pair_after_restart() {
 fn using_the_configured_axis_group_does_not_apply_the_axis_map_twice() {
     let settings = "+x+z-y".parse::<AxisMap>().unwrap();
     let rig = Rig::new(settings);
-    let mut flow = CalibrationFlow::new(CalibrationFlowConfig::default(), settings, None);
+    let mut flow = CalibrationFlow::new(unknown_axes_config(), settings, None);
     let mut pipeline = pipeline(settings);
     let record = solve(&mut flow, &mut pipeline, rig, START);
     assert_eq!(record.axis_map, settings.group().representative());
@@ -462,7 +468,7 @@ fn save_failure_preserves_the_previous_bridge_transform_until_retry_succeeds() {
     calib_file::write(&path, &prior_record()).unwrap();
     let old_bytes = std::fs::read(&path).unwrap();
     let mut flow = CalibrationFlow::new(
-        CalibrationFlowConfig::default(),
+        unknown_axes_config(),
         settings,
         calib_file::read(&path).unwrap(),
     );
@@ -818,7 +824,10 @@ fn fitting_keeps_the_selected_pair_when_a_better_pair_emerges() {
         wobble: 0.0,
         ..FigureEight::default()
     };
-    let config = FigureEightConfig::default();
+    let config = FigureEightConfig {
+        known_axis_group: None,
+        ..FigureEightConfig::default()
+    };
     let mut unlocked = FigureEightCollector::new(START);
     let mut flow = start_trial(config.clone());
     let mut fit_started = None;
