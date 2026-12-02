@@ -165,6 +165,26 @@ fn simultaneous_writes_with_the_same_start_time_keep_separate_traces() {
 }
 
 #[test]
+fn retry_counts_round_trip_and_older_diagnostics_default_to_zero() {
+    let directory = TestDirectory::new().unwrap();
+    let mut input = trace(21, Duration::from_secs(2));
+    input.diagnostics = Some(AttemptDiagnostics {
+        save_retries: 4,
+        ..Default::default()
+    });
+    write(&directory.0, &input).unwrap();
+    let path = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    assert_eq!(read(&path).unwrap().diagnostics.unwrap().save_retries, 4);
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    json["diagnostics"]
+        .as_object_mut()
+        .unwrap()
+        .remove("save_retries");
+    fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert_eq!(read(&path).unwrap().diagnostics.unwrap().save_retries, 0);
+}
+
+#[test]
 fn invalid_and_unrecognized_files_are_rejected() {
     let directory = TestDirectory::new().unwrap();
     let path = directory.0.join("bad.json");

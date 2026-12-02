@@ -14,6 +14,15 @@ use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
 use crate::calib_attempt::{AttemptEnd, AttemptEvent, AttemptTrace};
 use crate::steamvr::client::PoseDiagnostics;
 
+pub mod devices;
+
+pub use devices::CalibrationDevices;
+
+const SAVE_RETRY_INTERVAL: Duration = Duration::from_millis(500);
+const SAVE_RETRY_DEADLINE: Duration = Duration::from_secs(2);
+const SAVING_MIN_VISIBLE: Duration = Duration::from_millis(500);
+const SAVING_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// The fit settings and presentation timing recorded with an attempt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CalibrationFlowConfig {
@@ -80,7 +89,20 @@ pub enum ControllerHand {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CalibrationPair {
     pub tracker: u32,
-    pub hand: Option<ControllerHand>,
+    pub controller: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CalibrationStart {
+    LaserOnly,
+    ByButton,
+}
+
+/// A synchronous writer reports the shared-clock time after the write returns.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SaveWriteResult {
+    pub finished_at: Duration,
+    pub result: Result<(), std::io::ErrorKind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,6 +131,9 @@ pub struct CalibrationView {
     pub status: CalibrationStatus,
     pub has_calibration: bool,
     pub needs_recalibration: bool,
+    pub devices: CalibrationDevices,
+    pub start: Option<CalibrationStart>,
+    pub pair: Option<CalibrationPair>,
 }
 
 struct Attempt {
@@ -122,13 +147,14 @@ struct Attempt {
     last_tick: Duration,
     progress: CountProgress,
     hint: Option<CalibrationHint>,
-    hands: BTreeMap<u32, ControllerHand>,
+    pair_selected_at: Option<Duration>,
     events: Vec<AttemptEvent>,
     last_fit: Option<FigureEightDiagnostics>,
     last_fit_error: Option<FitError>,
 }
 
 /// An attempt's private-data-free input trace and the diagnostics produced by its fit.
+#[derive(Clone)]
 pub struct CalibrationAttempt {
     pub trace: AttemptTrace,
 }
@@ -150,6 +176,7 @@ pub struct AttemptDiagnostics {
     pub samples: Vec<CalibrationSampleDiagnostic>,
     pub first_figure_eight_at: Option<Duration>,
     pub figure_eight_fraction: f64,
+    pub save_retries: u32,
 }
 
 impl Attempt {
@@ -181,7 +208,11 @@ impl Attempt {
             }
         }
         if paired_motion >= config.hint_min_motion {
-            return Some(CalibrationHint::Small);
+            let grace_elapsed = self.progress.last_counted.is_some()
+                || self
+                    .pair_selected_at
+                    .is_some_and(|at| now.saturating_sub(at) >= config.fit.count.turn_window);
+            return grace_elapsed.then_some(CalibrationHint::Small);
         }
         let tracker_present = self.collector.tracker_observed_since(since, now);
         (tracker_present
@@ -273,6 +304,7 @@ impl Attempt {
                     samples,
                     first_figure_eight_at,
                     figure_eight_fraction,
+                    save_retries: 0,
                 }),
             },
         }
@@ -323,9 +355,36 @@ fn anonymize_device_slots(
 enum State {
     Idle,
     Collecting(Box<Attempt>),
-    Saving(CalibrationRecord),
+    Saving(Box<SaveSession>),
     Completed,
     Failed(CalibrationFailure),
+}
+
+#[derive(Clone, Copy)]
+struct SaveSession {
+    record: CalibrationRecord,
+    pair: Option<CalibrationPair>,
+    started_at: Duration,
+    last_write_started_at: Option<Duration>,
+    written_at: Option<Duration>,
+    shown_at: Option<Duration>,
+    writes: u32,
+    previous_writes: u32,
+}
+
+impl SaveSession {
+    fn new(record: CalibrationRecord, pair: Option<CalibrationPair>, now: Duration) -> Self {
+        Self {
+            record,
+            pair,
+            started_at: now,
+            last_write_started_at: None,
+            written_at: None,
+            shown_at: None,
+            writes: 0,
+            previous_writes: 0,
+        }
+    }
 }
 
 pub struct CalibrationFlow {
@@ -337,6 +396,11 @@ pub struct CalibrationFlow {
     state: State,
     pending_attempt: Option<CalibrationAttempt>,
     finished_attempts: Vec<CalibrationAttempt>,
+    retained_save: Option<SaveSession>,
+    retained_attempt: Option<CalibrationAttempt>,
+    devices: CalibrationDevices,
+    overlay_visible: bool,
+    completed_seen: bool,
 }
 
 impl CalibrationFlow {
@@ -354,6 +418,11 @@ impl CalibrationFlow {
             state: State::Idle,
             pending_attempt: None,
             finished_attempts: Vec::new(),
+            retained_save: None,
+            retained_attempt: None,
+            devices: CalibrationDevices::default(),
+            overlay_visible: false,
+            completed_seen: false,
         }
     }
 
@@ -389,7 +458,9 @@ impl CalibrationFlow {
 
     /// Starts collecting and associates the attempt with its wall-clock start.
     pub fn start_at(&mut self, now: Duration, started_at_unix_ms: u64) -> bool {
-        if matches!(self.state, State::Collecting(_) | State::Saving(_)) {
+        if matches!(self.state, State::Collecting(_) | State::Saving(_))
+            || self.retained_save.is_some()
+        {
             return false;
         }
         let Some(fingerprint) = self.fingerprint else {
@@ -419,11 +490,12 @@ impl CalibrationFlow {
             last_tick: now,
             progress: CountProgress::default(),
             hint: None,
-            hands: BTreeMap::new(),
+            pair_selected_at: None,
             events: Vec::new(),
             last_fit: None,
             last_fit_error: None,
         }));
+        self.completed_seen = false;
         true
     }
 
@@ -437,6 +509,27 @@ impl CalibrationFlow {
         if self.is_collecting() {
             self.complete_attempt(now, AttemptEnd::Cancelled, State::Idle);
         }
+    }
+
+    /// Finishes diagnostic records on application shutdown without starting I/O.
+    /// Unlike the UI cancel action, shutdown also abandons an unwritten save.
+    pub fn shutdown_at(&mut self, now: Duration) {
+        match &self.state {
+            State::Collecting(_) => self.cancel_at(now),
+            State::Saving(save) => {
+                let end = if save.written_at.is_some() {
+                    AttemptEnd::Completed
+                } else {
+                    AttemptEnd::Cancelled
+                };
+                self.finish_pending_attempt(end);
+            }
+            _ => {}
+        }
+        self.state = State::Idle;
+        self.retained_save = None;
+        self.retained_attempt = None;
+        self.completed_seen = false;
     }
 
     /// Supplies current space evidence. Pass `None` on disconnect or when the
@@ -456,9 +549,18 @@ impl CalibrationFlow {
                 .record
                 .is_some_and(|record| record.fingerprint.compare(&current) == SpaceChange::Changed);
         }
+        if self.retained_save.is_some_and(|saved| {
+            fingerprint.is_none_or(|current| {
+                saved.record.fingerprint.compare(&current) == SpaceChange::Changed
+            })
+        }) {
+            self.retained_save = None;
+            self.retained_attempt = None;
+            self.state = State::Idle;
+        }
         let expected = match &self.state {
             State::Collecting(attempt) => Some(attempt.fingerprint),
-            State::Saving(record) => Some(record.fingerprint),
+            State::Saving(save) => Some(save.record.fingerprint),
             _ => None,
         };
         if let Some(expected) = expected {
@@ -495,17 +597,12 @@ impl CalibrationFlow {
         &mut self,
         device: u32,
         sample: TimedSample,
-        hand: Option<ControllerHand>,
+        _hand: Option<ControllerHand>,
     ) -> bool {
         if let State::Collecting(attempt) = &mut self.state
             && sample.at <= attempt.deadline
             && attempt.collector.add_controller(device, sample)
         {
-            if let Some(hand) = hand {
-                attempt.hands.insert(device, hand);
-            } else {
-                attempt.hands.remove(&device);
-            }
             attempt.events.push(AttemptEvent::Controller {
                 device,
                 sample: relative_sample(sample, attempt.started_at),
@@ -517,6 +614,7 @@ impl CalibrationFlow {
 
     /// Returns a fitted record once for the caller to save before applying it.
     pub fn tick(&mut self, now: Duration, unix_s: u64) -> Option<CalibrationRecord> {
+        self.advance_saved(now);
         self.tick_with_fitter(now, unix_s, FigureEightCollector::fit)
     }
 
@@ -537,7 +635,15 @@ impl CalibrationFlow {
             at: now.saturating_sub(attempt.started_at),
         });
         let expired = now >= attempt.deadline;
+        let previous_pair = attempt.collector.pair();
         attempt.progress = attempt.collector.update(now, &self.config.fit);
+        let current_pair = attempt.collector.pair();
+        if previous_pair.map(|pair| (pair.tracker, pair.controller))
+            != current_pair.map(|pair| (pair.tracker, pair.controller))
+            || (current_pair.is_some() && attempt.pair_selected_at.is_none())
+        {
+            attempt.pair_selected_at = current_pair.map(|_| now);
+        }
         if attempt.fit_started_at.is_none()
             && attempt.progress.ready
             && attempt.collector.lock_pair()
@@ -595,26 +701,40 @@ impl CalibrationFlow {
             created_at_unix_s: unix_s,
             fingerprint,
         };
-        if let State::Collecting(attempt) =
-            std::mem::replace(&mut self.state, State::Saving(record))
-        {
+        let pair = attempt.collector.pair().map(|pair| CalibrationPair {
+            tracker: pair.tracker,
+            controller: pair.controller,
+        });
+        if let State::Collecting(attempt) = std::mem::replace(
+            &mut self.state,
+            State::Saving(Box::new(SaveSession::new(record, pair, now))),
+        ) {
             self.pending_attempt = Some(attempt.finish(now, &self.config, AttemptEnd::Completed));
         }
         Some(record)
     }
 
-    /// Resolves the pending save. A failure leaves the previous transform active.
+    /// Resolves an externally recorded terminal save result during replay.
+    /// Live I/O uses poll_save so retries and presentation follow the shared clock.
     pub fn finish_save(&mut self, succeeded: bool) {
-        let State::Saving(record) = self.state else {
+        let State::Saving(save) = &self.state else {
             return;
         };
+        let mut save = **save;
+        save.writes = save.writes.saturating_add(1);
+        self.update_save_retries(save);
         if succeeded {
-            self.record = Some(record);
+            self.record = Some(save.record);
             self.needs_recalibration = self.fingerprint.is_some_and(|current| {
-                record.fingerprint.compare(&current) == SpaceChange::Changed
+                save.record.fingerprint.compare(&current) == SpaceChange::Changed
             });
             self.state = State::Completed;
+            self.completed_seen = self.overlay_visible;
+            self.retained_save = None;
+            self.retained_attempt = None;
         } else {
+            self.retained_save = Some(save);
+            self.retained_attempt = self.pending_attempt.clone();
             self.state = State::Failed(CalibrationFailure::SaveFailed);
         }
         let end = if succeeded {
@@ -623,6 +743,162 @@ impl CalibrationFlow {
             AttemptEnd::Failed(CalibrationFailure::SaveFailed)
         };
         self.finish_pending_attempt(end);
+    }
+
+    /// The live caller supplies the clock after fitting returns, before the first
+    /// write. CPU time spent fitting must not consume the save-retry budget.
+    pub fn fitted_at(&mut self, at: Duration) {
+        if let State::Saving(save) = &mut self.state
+            && save.writes == 0
+            && save.written_at.is_none()
+            && at >= save.started_at
+        {
+            save.started_at = at;
+        }
+    }
+
+    /// Performs at most one due synchronous write and records its actual return time.
+    /// Unknown destinations fail without invoking the writer.
+    pub fn poll_save(
+        &mut self,
+        now: Duration,
+        destination_known: bool,
+        mut write: impl FnMut(&CalibrationRecord) -> SaveWriteResult,
+    ) -> Option<SaveWriteResult> {
+        self.advance_saved(now);
+        let State::Saving(save) = &self.state else {
+            return None;
+        };
+        let mut save = **save;
+        if save.written_at.is_some() {
+            return None;
+        }
+        if now < save.started_at {
+            return None;
+        }
+        let deadline = save.started_at.saturating_add(SAVE_RETRY_DEADLINE);
+        if !destination_known || now > deadline {
+            self.save_failed(save);
+            return None;
+        }
+        if save
+            .last_write_started_at
+            .is_some_and(|started| now < started.saturating_add(SAVE_RETRY_INTERVAL))
+        {
+            return None;
+        }
+        save.last_write_started_at = Some(now);
+        save.writes = save.writes.saturating_add(1);
+        let mut result = write(&save.record);
+        result.finished_at = result.finished_at.max(now);
+        self.update_save_retries(save);
+        match result.result {
+            Ok(()) => {
+                save.written_at = Some(result.finished_at);
+                self.record = Some(save.record);
+                self.needs_recalibration = self.fingerprint.is_some_and(|current| {
+                    save.record.fingerprint.compare(&current) == SpaceChange::Changed
+                });
+                self.state = State::Saving(Box::new(save));
+                self.advance_saved(result.finished_at);
+            }
+            Err(_) => {
+                if now
+                    .saturating_add(SAVE_RETRY_INTERVAL)
+                    .max(result.finished_at)
+                    > deadline
+                {
+                    self.save_failed(save);
+                } else {
+                    self.state = State::Saving(Box::new(save));
+                }
+            }
+        }
+        Some(result)
+    }
+
+    fn update_save_retries(&mut self, save: SaveSession) {
+        if let Some(attempt) = &mut self.pending_attempt
+            && let Some(diagnostics) = &mut attempt.trace.diagnostics
+        {
+            diagnostics.save_retries = save
+                .previous_writes
+                .saturating_add(save.writes)
+                .saturating_sub(1);
+        }
+    }
+
+    fn save_failed(&mut self, save: SaveSession) {
+        self.update_save_retries(save);
+        self.retained_save = Some(save);
+        self.retained_attempt = self.pending_attempt.clone();
+        self.state = State::Failed(CalibrationFailure::SaveFailed);
+        self.finish_pending_attempt(AttemptEnd::Failed(CalibrationFailure::SaveFailed));
+    }
+
+    fn advance_saved(&mut self, now: Duration) {
+        let State::Saving(save) = &self.state else {
+            return;
+        };
+        let save = **save;
+        let Some(written) = save.written_at else {
+            return;
+        };
+        let ready = !self.overlay_visible
+            || save.shown_at.map_or_else(
+                || now.saturating_sub(written) >= SAVING_ACK_TIMEOUT,
+                |shown| now.saturating_sub(shown) >= SAVING_MIN_VISIBLE,
+            );
+        if ready {
+            self.state = State::Completed;
+            self.completed_seen = self.overlay_visible;
+            self.retained_save = None;
+            self.retained_attempt = None;
+            self.finish_pending_attempt(AttemptEnd::Completed);
+        }
+    }
+
+    /// Accepts the first successful Saving-image acknowledgement for this save.
+    pub fn saving_shown(&mut self, at: Duration) {
+        if let State::Saving(save) = &mut self.state
+            && save.shown_at.is_none()
+            && at >= save.started_at
+        {
+            save.shown_at = Some(at);
+        }
+    }
+
+    /// Reuses the fitted result and pair after a failed save, without recollecting.
+    pub fn retry_save(&mut self, now: Duration) -> bool {
+        if !matches!(self.state, State::Failed(CalibrationFailure::SaveFailed)) {
+            return false;
+        }
+        let Some(previous) = self.retained_save.take() else {
+            return false;
+        };
+        let mut save = SaveSession::new(previous.record, previous.pair, now);
+        save.previous_writes = previous.previous_writes.saturating_add(previous.writes);
+        self.pending_attempt = self.retained_attempt.take();
+        self.state = State::Saving(Box::new(save));
+        true
+    }
+
+    pub fn set_devices(&mut self, devices: CalibrationDevices) {
+        self.devices = devices;
+    }
+
+    /// A Completed result remains until it has been visible and then hidden.
+    pub fn set_overlay_visible(&mut self, visible: bool) {
+        let was_visible = std::mem::replace(&mut self.overlay_visible, visible);
+        if matches!(self.state, State::Completed) {
+            self.completed_seen |= visible;
+            if was_visible && !visible && self.completed_seen {
+                self.state = State::Idle;
+            }
+        } else if !visible {
+            // A successful write need not wait for an image nobody can see.
+            self.advance_saved(Duration::ZERO);
+        }
     }
 
     fn finish_pending_attempt(&mut self, end: AttemptEnd) {
@@ -667,6 +943,17 @@ impl CalibrationFlow {
     }
 
     pub fn view(&self) -> CalibrationView {
+        let pair = match &self.state {
+            State::Collecting(attempt) => attempt.collector.pair().map(|pair| CalibrationPair {
+                tracker: pair.tracker,
+                controller: pair.controller,
+            }),
+            State::Saving(save) => save.pair,
+            State::Failed(CalibrationFailure::SaveFailed) => {
+                self.retained_save.and_then(|save| save.pair)
+            }
+            _ => None,
+        };
         let status = match (&self.state, self.record) {
             (State::Collecting(attempt), _) => CalibrationStatus::Collecting {
                 progress: attempt.progress.progress,
@@ -674,10 +961,7 @@ impl CalibrationFlow {
                 counted_ms: attempt.progress.counted_ms,
                 hint: attempt.hint,
                 remaining_s: remaining_seconds(attempt.deadline, attempt.last_tick),
-                pair: attempt.collector.pair().map(|pair| CalibrationPair {
-                    tracker: pair.tracker,
-                    hand: attempt.hands.get(&pair.controller).copied(),
-                }),
+                pair,
             },
             (State::Saving(_), _) => CalibrationStatus::Saving,
             (State::Failed(failure), _) => CalibrationStatus::Failed(*failure),
@@ -693,6 +977,15 @@ impl CalibrationFlow {
             status,
             has_calibration: self.record.is_some(),
             needs_recalibration: self.needs_recalibration,
+            devices: self.devices,
+            start: matches!(
+                status,
+                CalibrationStatus::Needed
+                    | CalibrationStatus::NeedsRecalibration
+                    | CalibrationStatus::Failed(_)
+            )
+            .then_some(CalibrationStart::LaserOnly),
+            pair,
         }
     }
 }
@@ -733,6 +1026,7 @@ pub fn replay_attempt(
             AttemptEvent::Tick { at } => {
                 if flow.tick(at, trace.started_at_unix_ms / 1_000).is_some() {
                     match trace.end {
+                        AttemptEnd::Cancelled => flow.shutdown_at(trace.elapsed),
                         AttemptEnd::Failed(CalibrationFailure::SpaceUnavailable) => {
                             flow.set_fingerprint_at(None, trace.elapsed);
                         }
@@ -770,6 +1064,10 @@ pub fn replay_attempt(
     }
     let mut attempt = flow.take_attempts().pop()?;
     attempt.trace.steamvr.clone_from(&trace.steamvr);
+    if let (Some(recorded), Some(replayed)) = (&trace.diagnostics, &mut attempt.trace.diagnostics) {
+        // Disk writes are external events; pose replay cannot reproduce their count.
+        replayed.save_retries = recorded.save_retries;
+    }
     Some(attempt)
 }
 
@@ -941,7 +1239,7 @@ mod tests {
                     CalibrationStatus::Collecting {
                         pair: Some(CalibrationPair {
                             tracker: 1,
-                            hand: Some(ControllerHand::Left)
+                            controller: 2
                         }),
                         ..
                     }
@@ -1230,7 +1528,7 @@ mod tests {
                 CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, saved);
             flow.set_fingerprint(Some(candidate.fingerprint));
             let active = flow.active();
-            flow.state = State::Saving(candidate);
+            flow.state = State::Saving(Box::new(SaveSession::new(candidate, None, Duration::ZERO)));
             assert_eq!(flow.active(), active);
             assert!(!flow.is_collecting());
             assert_eq!(flow.view().status, CalibrationStatus::Saving);
@@ -1251,12 +1549,11 @@ mod tests {
             assert_eq!(flow.view(), failed);
             assert_eq!(flow.active(), active);
 
-            assert!(flow.start(Duration::from_secs(1)));
-            flow.finish_save(true);
-            assert!(flow.is_collecting());
+            assert!(!flow.start(Duration::from_secs(1)));
+            assert!(flow.retry_save(Duration::from_secs(1)));
+            assert_eq!(flow.view().status, CalibrationStatus::Saving);
+            assert!(!flow.is_collecting());
             assert_eq!(flow.active(), active);
-
-            flow.state = State::Saving(candidate);
             flow.finish_save(true);
             assert_eq!(flow.active(), (candidate.axis_map, candidate.calibration));
             let completed = flow.view();
@@ -1271,5 +1568,516 @@ mod tests {
             flow.finish_save(false);
             assert_eq!(flow.view(), completed);
         }
+    }
+
+    fn saving_fixture() -> (CalibrationFlow, CalibrationRecord) {
+        let candidate = CalibrationRecord {
+            axis_map: "+x+z-y".parse().unwrap(),
+            calibration: Calibration::new(0.5, Vec3::new(1.0, 2.0, 3.0), 1.03),
+            position_rms_m: 0.01,
+            sample_count: 45,
+            offset_ms: -20,
+            created_at_unix_s: 2,
+            fingerprint: fingerprint(1),
+        };
+        let mut flow = CalibrationFlow::new(
+            CalibrationFlowConfig::default(),
+            AxisMap::IDENTITY,
+            Some(CalibrationRecord {
+                calibration: Calibration::IDENTITY,
+                ..candidate
+            }),
+        );
+        flow.set_fingerprint(Some(candidate.fingerprint));
+        flow.set_overlay_visible(true);
+        flow.state = State::Saving(Box::new(SaveSession::new(
+            candidate,
+            Some(CalibrationPair {
+                tracker: 1,
+                controller: 5,
+            }),
+            Duration::ZERO,
+        )));
+        flow.pending_attempt = Some(CalibrationAttempt {
+            trace: AttemptTrace {
+                started_at_unix_ms: 0,
+                config: CalibrationFlowConfig::default(),
+                elapsed: Duration::ZERO,
+                events: vec![],
+                end: AttemptEnd::Completed,
+                diagnostics: Some(AttemptDiagnostics::default()),
+                steamvr: None,
+            },
+        });
+        (flow, candidate)
+    }
+
+    fn write_result(ms: u64, succeeds: bool) -> SaveWriteResult {
+        SaveWriteResult {
+            finished_at: Duration::from_millis(ms),
+            result: if succeeds {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::PermissionDenied)
+            },
+        }
+    }
+
+    #[test]
+    fn a_slow_fit_does_not_consume_the_first_write_or_its_retry_budget() {
+        let (mut flow, _) = saving_fixture();
+        flow.fitted_at(Duration::from_secs(3));
+        let mut calls = 0;
+        let first = flow.poll_save(Duration::from_secs(3), true, |_| {
+            calls += 1;
+            write_result(3010, false)
+        });
+        assert!(first.is_some());
+        assert_eq!(
+            calls, 1,
+            "a fit longer than two seconds still starts its first write"
+        );
+        assert_eq!(flow.view().status, CalibrationStatus::Saving);
+        flow.poll_save(Duration::from_secs(5), true, |_| {
+            calls += 1;
+            write_result(5010, false)
+        });
+        assert_eq!(
+            calls, 2,
+            "the inclusive retry deadline is two seconds after fitting returns"
+        );
+        assert_eq!(
+            flow.view().status,
+            CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+        );
+        assert!(flow.retry_save(Duration::from_secs(8)));
+        assert!(
+            flow.poll_save(Duration::from_secs(8), true, |_| write_result(8010, true))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn saving_uses_the_acknowledged_image_clock_and_activates_the_transform_at_write_return() {
+        for (written_ms, shown_ms, before_ms, completed_ms) in [
+            (10, 50, 540, 550),
+            (420, 450, 940, 950),
+            (10, 800, 1290, 1300),
+        ] {
+            let (mut flow, record) = saving_fixture();
+            assert_ne!(flow.active().1, record.calibration);
+            assert_eq!(
+                flow.poll_save(Duration::ZERO, true, |_| write_result(written_ms, true)),
+                Some(write_result(written_ms, true))
+            );
+            assert_eq!(flow.active(), (record.axis_map, record.calibration));
+            assert_eq!(flow.view().status, CalibrationStatus::Saving);
+            flow.saving_shown(Duration::from_millis(shown_ms));
+            flow.saving_shown(Duration::from_millis(shown_ms + 200));
+            flow.tick(Duration::from_millis(before_ms), 0);
+            assert_eq!(flow.view().status, CalibrationStatus::Saving);
+            flow.tick(Duration::from_millis(completed_ms), 0);
+            assert!(matches!(
+                flow.view().status,
+                CalibrationStatus::Completed { .. }
+            ));
+            assert_eq!(flow.take_attempts().len(), 1);
+        }
+    }
+
+    #[test]
+    fn missing_image_ack_times_out_from_successful_write_and_hidden_completion_is_shown_once() {
+        let (mut flow, _) = saving_fixture();
+        flow.poll_save(Duration::ZERO, true, |_| write_result(10, true));
+        flow.tick(Duration::from_millis(1000), 0);
+        assert_eq!(flow.view().status, CalibrationStatus::Saving);
+        flow.tick(Duration::from_millis(1010), 0);
+        assert!(matches!(
+            flow.view().status,
+            CalibrationStatus::Completed { .. }
+        ));
+        flow.set_overlay_visible(false);
+        assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+
+        let (mut flow, _) = saving_fixture();
+        flow.set_overlay_visible(false);
+        flow.poll_save(Duration::ZERO, true, |_| write_result(10, true));
+        assert!(matches!(
+            flow.view().status,
+            CalibrationStatus::Completed { .. }
+        ));
+        flow.set_overlay_visible(false);
+        assert!(matches!(
+            flow.view().status,
+            CalibrationStatus::Completed { .. }
+        ));
+        flow.set_overlay_visible(true);
+        assert!(matches!(
+            flow.view().status,
+            CalibrationStatus::Completed { .. }
+        ));
+        flow.set_overlay_visible(false);
+        assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+
+        let (mut flow, _) = saving_fixture();
+        flow.poll_save(Duration::ZERO, true, |_| write_result(10, true));
+        flow.set_overlay_visible(false);
+        assert!(matches!(
+            flow.view().status,
+            CalibrationStatus::Completed { .. }
+        ));
+    }
+
+    #[test]
+    fn retries_start_at_half_second_boundaries_and_never_after_the_two_second_deadline() {
+        for last_tick in [2000, 2030] {
+            let (mut flow, _) = saving_fixture();
+            let active = flow.active();
+            let mut writes = Vec::new();
+            for at_ms in [0, 499, 500, 999, 1000, 1499, 1500, 1999, last_tick] {
+                flow.poll_save(Duration::from_millis(at_ms), true, |_| {
+                    writes.push(at_ms);
+                    write_result(at_ms, false)
+                });
+            }
+            assert_eq!(
+                writes,
+                if last_tick == 2000 {
+                    vec![0, 500, 1000, 1500, 2000]
+                } else {
+                    vec![0, 500, 1000, 1500]
+                }
+            );
+            assert_eq!(
+                flow.view().status,
+                CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+            );
+            assert_eq!(flow.active(), active);
+            let attempt = flow.take_attempts().pop().unwrap();
+            assert_eq!(
+                attempt.trace.diagnostics.unwrap().save_retries as usize,
+                writes.len() - 1
+            );
+        }
+    }
+
+    #[test]
+    fn slow_last_writes_finish_after_the_deadline_without_starting_another_write() {
+        for succeeds in [false, true] {
+            let (mut flow, record) = saving_fixture();
+            flow.saving_shown(Duration::from_millis(50));
+            for ms in [0, 500, 1000, 1500] {
+                flow.poll_save(Duration::from_millis(ms), true, |_| write_result(ms, false));
+            }
+            flow.poll_save(Duration::from_secs(2), true, |_| {
+                write_result(2200, succeeds)
+            });
+            assert!(if succeeds {
+                flow.active() == (record.axis_map, record.calibration)
+                    && matches!(flow.view().status, CalibrationStatus::Completed { .. })
+            } else {
+                flow.view().status == CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+            });
+            assert!(
+                flow.poll_save(Duration::from_millis(2300), true, |_| panic!(
+                    "no sixth write"
+                ))
+                .is_none()
+            );
+        }
+        let (mut flow, _) = saving_fixture();
+        let mut starts = Vec::new();
+        for ms in [0, 701, 1402] {
+            flow.poll_save(Duration::from_millis(ms), true, |_| {
+                starts.push(ms);
+                write_result(ms + 700, false)
+            });
+        }
+        assert_eq!(starts, [0, 701, 1402]);
+        assert_eq!(
+            flow.view().status,
+            CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+        );
+        assert!(
+            flow.poll_save(Duration::from_millis(2102), true, |_| panic!(
+                "deadline passed"
+            ))
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn unknown_destination_fails_without_io_and_manual_retry_keeps_result_pair_and_retries() {
+        let (mut flow, record) = saving_fixture();
+        let pair = flow.view().pair;
+        flow.poll_save(Duration::ZERO, false, |_| panic!("unknown destination"));
+        assert_eq!(
+            flow.view().status,
+            CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+        );
+        assert_eq!(flow.view().pair, pair);
+        assert!(!flow.start(Duration::from_secs(4)));
+        let first = flow.take_attempts().pop().unwrap();
+        assert_eq!(first.trace.diagnostics.unwrap().save_retries, 0);
+        assert!(flow.retry_save(Duration::from_secs(4)));
+        assert_eq!(flow.view().pair, pair);
+        assert!(!flow.add_controller(99, raw_sample(4001, Quat::IDENTITY)));
+        flow.add_tracker(55, raw_sample(4001, Quat::IDENTITY));
+        flow.cancel_at(Duration::from_millis(4001));
+        assert_eq!(flow.view().status, CalibrationStatus::Saving);
+        flow.saving_shown(Duration::from_millis(4050));
+        flow.poll_save(Duration::from_secs(4), true, |saved| {
+            assert_eq!(*saved, record);
+            write_result(4010, true)
+        });
+        flow.tick(Duration::from_millis(4550), 0);
+        assert!(matches!(
+            flow.view().status,
+            CalibrationStatus::Completed { .. }
+        ));
+        assert_eq!(flow.active(), (record.axis_map, record.calibration));
+        assert_eq!(flow.take_attempts().len(), 1);
+    }
+
+    #[test]
+    fn failed_save_is_discarded_on_space_change_or_disconnection() {
+        for after in [None, Some(fingerprint(2))] {
+            let (mut flow, _) = saving_fixture();
+            flow.poll_save(Duration::ZERO, false, |_| unreachable!());
+            flow.set_fingerprint_at(after, Duration::from_secs(1));
+            assert_eq!(flow.view().pair, None);
+            assert!(!flow.retry_save(Duration::from_secs(2)));
+            assert_eq!(
+                flow.view().status,
+                if after.is_none() {
+                    CalibrationStatus::Calibrated
+                } else {
+                    CalibrationStatus::NeedsRecalibration
+                }
+            );
+
+            let (mut flow, _) = saving_fixture();
+            flow.record = None;
+            flow.poll_save(Duration::ZERO, false, |_| unreachable!());
+            flow.set_fingerprint_at(after, Duration::from_secs(1));
+            assert_eq!(flow.view().status, CalibrationStatus::Needed);
+        }
+    }
+
+    #[test]
+    fn start_policy_is_laser_only_for_startable_states_and_absent_while_busy_or_calibrated() {
+        let (mut flow, _) = saving_fixture();
+        let devices = CalibrationDevices::default();
+        flow.set_devices(devices);
+        for (state, expected) in [
+            (State::Idle, false),
+            (
+                State::Saving(Box::new(SaveSession::new(
+                    flow.record.unwrap(),
+                    None,
+                    Duration::ZERO,
+                ))),
+                false,
+            ),
+            (State::Completed, false),
+            (State::Failed(CalibrationFailure::NoMotion), true),
+        ] {
+            flow.state = state;
+            assert_eq!(
+                flow.view().start,
+                expected.then_some(CalibrationStart::LaserOnly)
+            );
+            assert_eq!(flow.view().devices, devices);
+        }
+        flow.state = State::Idle;
+        flow.record = None;
+        assert_eq!(flow.view().start, Some(CalibrationStart::LaserOnly));
+        assert!(flow.start(Duration::ZERO));
+        assert_eq!(flow.view().start, None);
+        assert_eq!(flow.view().devices, devices);
+    }
+
+    #[test]
+    fn small_hint_waits_for_the_latest_pair_window_until_any_sample_is_counted() {
+        let mut flow = timing_flow();
+        flow.config.fit.count.min_turn_rad = 100.0;
+        let mut selected = None;
+        let mut checked_boundary = false;
+        for ms in (0..=6000).step_by(10) {
+            let mut sample = raw_sample(ms, Quat::IDENTITY);
+            let seconds = ms as f64 / 1000.0;
+            sample.pose.position.x = seconds * seconds * 0.4;
+            flow.add_tracker(1, sample);
+            flow.add_controller(2, sample);
+            flow.tick(sample.at, 0);
+            let State::Collecting(attempt) = &flow.state else {
+                panic!("still collecting");
+            };
+            if let Some(at) = attempt.pair_selected_at {
+                let first = *selected.get_or_insert(at);
+                let age = sample.at.saturating_sub(first);
+                if age == Duration::from_millis(1990) {
+                    assert_eq!(attempt.hint, None);
+                }
+                if age == Duration::from_secs(2) {
+                    assert_eq!(attempt.hint, Some(CalibrationHint::Small));
+                    checked_boundary = true;
+                    break;
+                }
+            }
+        }
+        assert!(checked_boundary);
+        let State::Collecting(attempt) = &mut flow.state else {
+            unreachable!()
+        };
+        let now = attempt.last_tick;
+        // A replacement pair restarts exactly the same C4-sized grace period.
+        attempt.pair_selected_at = Some(now);
+        assert_eq!(attempt.hint(now, &flow.config), None);
+        attempt.pair_selected_at = Some(now.saturating_sub(flow.config.fit.count.turn_window));
+        assert_eq!(
+            attempt.hint(now, &flow.config),
+            Some(CalibrationHint::Small)
+        );
+        attempt.pair_selected_at = Some(now);
+        attempt.progress.last_counted = Some(now.saturating_sub(flow.config.hint_delay));
+        assert_eq!(
+            attempt.hint(now, &flow.config),
+            Some(CalibrationHint::Small)
+        );
+    }
+
+    #[test]
+    fn a_third_successful_write_finishes_after_the_ack_window_and_counts_two_retries() {
+        let (mut flow, record) = saving_fixture();
+        flow.saving_shown(Duration::from_millis(50));
+        let pair = flow.view().pair;
+        for ms in [0, 500] {
+            flow.poll_save(Duration::from_millis(ms), true, |_| write_result(ms, false));
+        }
+        flow.poll_save(Duration::from_millis(1000), true, |candidate| {
+            assert_eq!(*candidate, record);
+            write_result(1000, true)
+        });
+        assert!(matches!(
+            flow.view().status,
+            CalibrationStatus::Completed { .. }
+        ));
+        let trace = flow.take_attempts().pop().unwrap().trace;
+        assert_eq!(trace.diagnostics.unwrap().save_retries, 2);
+        assert_eq!(
+            pair,
+            Some(CalibrationPair {
+                tracker: 1,
+                controller: 5
+            })
+        );
+    }
+
+    #[test]
+    fn shutdown_records_an_unwritten_save_once_and_keeps_a_successful_transform() {
+        let (mut flow, _) = saving_fixture();
+        let active = flow.active();
+        flow.poll_save(Duration::ZERO, true, |_| write_result(10, false));
+        flow.cancel_at(Duration::from_millis(250));
+        assert_eq!(
+            flow.view().status,
+            CalibrationStatus::Saving,
+            "the UI cancel remains ignored"
+        );
+        flow.shutdown_at(Duration::from_millis(250));
+        assert_eq!(flow.active(), active);
+        assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+        assert!(!flow.retry_save(Duration::from_secs(1)));
+        let attempts = flow.take_attempts();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].trace.end, AttemptEnd::Cancelled);
+        flow.shutdown_at(Duration::from_secs(1));
+        assert!(flow.take_attempts().is_empty());
+
+        let (mut flow, record) = saving_fixture();
+        flow.poll_save(Duration::ZERO, true, |_| write_result(10, true));
+        assert_eq!(flow.view().status, CalibrationStatus::Saving);
+        flow.shutdown_at(Duration::from_millis(20));
+        assert_eq!(flow.active(), (record.axis_map, record.calibration));
+        assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+        let attempts = flow.take_attempts();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].trace.end, AttemptEnd::Completed);
+    }
+
+    #[test]
+    fn shutdown_discards_a_retained_failed_save_without_duplicating_its_trace() {
+        let (mut flow, _) = saving_fixture();
+        flow.poll_save(Duration::ZERO, false, |_| unreachable!());
+        assert_eq!(
+            flow.view().status,
+            CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+        );
+        flow.shutdown_at(Duration::from_secs(1));
+        assert!(!flow.retry_save(Duration::from_secs(2)));
+        let attempts = flow.take_attempts();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(
+            attempts[0].trace.end,
+            AttemptEnd::Failed(CalibrationFailure::SaveFailed)
+        );
+
+        let mut flow = timing_flow();
+        flow.shutdown_at(Duration::from_millis(250));
+        assert_eq!(flow.view().status, CalibrationStatus::Needed);
+        let attempts = flow.take_attempts();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].trace.end, AttemptEnd::Cancelled);
+    }
+
+    #[test]
+    fn suppressed_small_is_not_replaced_by_another_controllers_apart_hint() {
+        let mut flow = timing_flow();
+        flow.config.fit.count.min_turn_rad = 100.0;
+        flow.config.fit.pair.switch_after = Duration::from_secs(60);
+        for ms in (0..=3000).step_by(10) {
+            let seconds = ms as f64 / 1000.0;
+            let mut paired = raw_sample(ms, Quat::IDENTITY);
+            paired.pose.position.x = seconds * seconds * 0.4;
+            flow.add_tracker(1, paired);
+            flow.add_controller(2, paired);
+            let mut apart = paired;
+            apart.pose.position.x = (seconds * 5.0).sin() * 0.25;
+            apart.pose.position.y = (seconds * 7.0).cos() * 0.25;
+            flow.add_controller(20, apart);
+            flow.tick(paired.at, 0);
+        }
+        let State::Collecting(attempt) = &mut flow.state else {
+            unreachable!()
+        };
+        assert_eq!(attempt.collector.pair().unwrap().controller, 2);
+        let now = attempt.last_tick;
+        let since = now.saturating_sub(flow.config.hint_delay);
+        let apart_motion = attempt
+            .collector
+            .observations()
+            .iter()
+            .filter(|sample| {
+                sample.controller == 20
+                    && sample.at >= since
+                    && sample.conditions.c2
+                    && !sample.matching_tracker
+            })
+            .map(|sample| sample.interval.min(sample.at - since))
+            .sum::<Duration>();
+        assert!(apart_motion >= flow.config.hint_min_motion);
+        assert!(attempt.progress.last_counted.is_none());
+        attempt.pair_selected_at = Some(now);
+        assert_eq!(
+            attempt.hint(now, &flow.config),
+            None,
+            "a matched pair in grace must not show another controller's Apart"
+        );
+        attempt.pair_selected_at = Some(now.saturating_sub(flow.config.fit.count.turn_window));
+        assert_eq!(
+            attempt.hint(now, &flow.config),
+            Some(CalibrationHint::Small)
+        );
     }
 }

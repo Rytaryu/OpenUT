@@ -10,6 +10,7 @@ use openut_dongle::tracker::{Link, TrackerTable, Transition};
 use openut_space::calib::TimedSample;
 use openut_space::{AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3};
 
+use crate::calib_flow::devices::TrackerDevice;
 use crate::tracker_names::TrackerNames;
 
 const DEVICE_LIST_INTERVAL_US: u64 = 1_000_000;
@@ -74,6 +75,9 @@ struct Device {
     name: String,
     name_checked_on: Option<LogDate>,
     hold: PoseHold,
+    name_number: u64,
+    last_pose_at: Duration,
+    tracking_state: u8,
 }
 
 type SaveNames = dyn FnMut(&[u8]) -> io::Result<()>;
@@ -220,6 +224,11 @@ impl Pipeline {
                         date,
                     )
                     .unzip();
+                if let Some(pose) = &pose {
+                    let device = &mut self.devices[usize::from(pose.device)];
+                    device.last_pose_at = Duration::from_micros(self.table.now_us());
+                    device.tracking_state = u8::try_from(sample.tracking_status).unwrap_or(u8::MAX);
+                }
                 let sample = pose.as_ref().zip(raw.flatten()).map(|(bridge_pose, pose)| {
                     (
                         u32::from(bridge_pose.device),
@@ -285,6 +294,22 @@ impl Pipeline {
                 slot: self.tracker_slot_hint(view.label),
                 tracking_status: view.tracking_status,
                 pose_rate_hz: view.pose_rate_hz,
+            })
+            .collect()
+    }
+
+    /// Non-identifying dashboard state for every tracker routed during this run.
+    /// The caller supplies motion from the raw-pose observer on the same clock.
+    pub fn calibration_devices(&self) -> Vec<TrackerDevice> {
+        self.devices
+            .iter()
+            .enumerate()
+            .map(|(device, tracker)| TrackerDevice {
+                device: device as u32,
+                name_number: tracker.name_number,
+                last_pose_at: tracker.last_pose_at,
+                tracking_state: tracker.tracking_state,
+                moving: false,
             })
             .collect()
     }
@@ -406,6 +431,9 @@ impl Pipeline {
             name,
             name_checked_on: number.and(date),
             hold: PoseHold::default(),
+            name_number: number.unwrap_or(u64::from(index) + 1),
+            last_pose_at: Duration::ZERO,
+            tracking_state: 0,
         });
         Some(index)
     }

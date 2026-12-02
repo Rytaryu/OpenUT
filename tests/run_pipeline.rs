@@ -358,6 +358,65 @@ fn persisted_names_survive_restarting_with_a_different_arrival_order() {
 }
 
 #[test]
+fn dashboard_roster_uses_saved_name_order_and_times_every_pose_status() {
+    use openut::calib_flow::devices::{CalibrationDeviceState, CalibrationDevices};
+
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    {
+        let (mut seed, _) = stored_pipeline(&path);
+        first_frame(&mut seed, 1, 8_000);
+        first_frame(&mut seed, 2, 16_000);
+    }
+    let (mut pipeline, _) = stored_pipeline(&path);
+    first_frame(&mut pipeline, 2, 1_000_000);
+    let waiting = tracker_report_with_status(2_000_000, 1, 1, [0.0; 3], 3);
+    pipeline.report(&waiting, waiting.mono_us);
+    let trackers = pipeline.calibration_devices();
+    assert_eq!(
+        trackers
+            .iter()
+            .map(|tracker| (tracker.device, tracker.name_number))
+            .collect::<Vec<_>>(),
+        [(0, 2), (1, 1)]
+    );
+    let cards = CalibrationDevices::build(&[], &trackers, Duration::from_secs(4));
+    let cards: Vec<_> = cards.trackers.into_iter().flatten().collect();
+    assert_eq!(
+        cards.iter().map(|card| card.id).collect::<Vec<_>>(),
+        [Some(1), Some(0)]
+    );
+    assert_eq!(cards[0].state, CalibrationDeviceState::Waiting);
+    assert_eq!(
+        cards[1].state,
+        CalibrationDeviceState::Tracking,
+        "three seconds exactly remains connected"
+    );
+    let cards = CalibrationDevices::build(&[], &trackers, Duration::from_micros(4_000_001));
+    assert_eq!(
+        cards.trackers[1].unwrap().state,
+        CalibrationDeviceState::Disconnected
+    );
+
+    // A non-tracking pose is still received data. Text alone must not make an
+    // old pose look recent, and a disconnected tracker keeps its card.
+    let invalid = tracker_report_with_status(6_000_000, 2, 2, [0.0; 3], 0);
+    pipeline.report(&invalid, invalid.mono_us);
+    let trackers = pipeline.calibration_devices();
+    assert_eq!(trackers[0].last_pose_at, Duration::from_secs(6));
+    assert_eq!(trackers[0].tracking_state, 0);
+    let cards = CalibrationDevices::build(&[], &trackers, Duration::from_secs(6));
+    assert_eq!(
+        cards.trackers[1].unwrap().state,
+        CalibrationDeviceState::Waiting
+    );
+    assert_eq!(
+        cards.trackers[0].unwrap().state,
+        CalibrationDeviceState::Disconnected
+    );
+}
+
+#[test]
 fn a_known_device_streaming_past_utc_midnight_refreshes_its_last_seen_day_once() {
     const DAY_MS: i64 = 86_400_000;
     let directory = NamingDirectory::new();

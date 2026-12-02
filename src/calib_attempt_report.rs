@@ -51,6 +51,7 @@ pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::
     let Some(diagnostics) = &attempt.trace.diagnostics else {
         return Ok(());
     };
+    writeln!(out, "保存の書き直し {} 回", diagnostics.save_retries)?;
     let progress = &diagnostics.progress;
     writeln!(
         out,
