@@ -205,6 +205,35 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
 }
 
 #[test]
+fn gate_changes_replace_a_pending_button_start_hint_without_removing_the_laser_action() {
+    use crate::calib_flow::CalibrationStart;
+    let mut board = BoardOverlay::default();
+    let mut vr = MockOverlay::default();
+    let state = connected(1);
+    let mut by_button = view(CalibrationStatus::Needed);
+    by_button.start = Some(CalibrationStart::ByButton);
+    vr.show(&mut board, state, by_button);
+    let mut pending = view(CalibrationStatus::NeedsRecalibration);
+    pending.start = Some(CalibrationStart::ByButton);
+    vr.tick(&mut board, state, pending).unwrap();
+    let laser = view(CalibrationStatus::NeedsRecalibration);
+    vr.tick(&mut board, state, laser).unwrap();
+    assert!(!board.uploads_settled(laser));
+    for _ in 0..4 {
+        if vr.reply.is_some() {
+            vr.respond(Ok(None));
+        }
+        vr.tick(&mut board, state, laser).unwrap();
+        if board.uploads_settled(laser) {
+            break;
+        }
+    }
+    assert_eq!(board.shown, Some(laser));
+    assert!(board.uploads_settled(laser));
+    assert_eq!(board.press(state, mouse()), Some(BoardAction::Start));
+}
+
+#[test]
 fn a_device_card_change_invalidates_the_provisional_dashboard_view() {
     let mut board = BoardOverlay::default();
     let mut vr = MockOverlay::default();

@@ -6,6 +6,7 @@ use super::*;
 fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
     AttemptTrace {
         started_at_unix_ms: start_ms,
+        button_start: None,
         config: CalibrationFlowConfig::default(),
         elapsed,
         events: Vec::new(),

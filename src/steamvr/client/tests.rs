@@ -513,7 +513,7 @@ fn tracker_motion_is_per_device_and_cleared_after_hide_or_disconnect() {
     );
     push(true);
     assert!(client.tracker_moving(0, at));
-    worker.disconnect(&client.control);
+    worker.disconnect(origin + EVENT_INTERVAL * 3, &client.control);
     assert!(!client.calibration_visible());
     assert!(!client.tracker_moving(0, at));
 }
@@ -600,6 +600,7 @@ fn retries_missing_fingerprint_without_repeated_notifications() {
         events.try_recv(),
         Ok(ClientEvent::CalibrationVisibility {
             visible: true,
+            at: Duration::ZERO,
             connection_epoch: 1
         })
     );
@@ -1068,13 +1069,14 @@ fn dashboard_and_notice_commands_share_one_connected_worker() {
         client.events.recv_timeout(TEST_TIMEOUT),
         Ok(ClientEvent::Fingerprint(None))
     );
-    assert_eq!(
+    assert!(matches!(
         client.events.recv_timeout(TEST_TIMEOUT),
         Ok(ClientEvent::CalibrationVisibility {
             visible: true,
-            connection_epoch: epoch
-        })
-    );
+            connection_epoch,
+            ..
+        }) if connection_epoch == epoch
+    ));
     assert_eq!(
         client.events.recv_timeout(TEST_TIMEOUT),
         Ok(ClientEvent::OverlayImageFailed {
@@ -1142,7 +1144,7 @@ fn controller_card_snapshots_include_invalid_and_disconnected_slots_without_a_tr
         client.samples.try_recv().is_err(),
         "card snapshots do not start a trial"
     );
-    worker.disconnect(&client.control);
+    worker.disconnect(origin + EVENT_INTERVAL, &client.control);
     assert!(client.controller_devices(Duration::ZERO).is_empty());
 }
 
@@ -1160,6 +1162,7 @@ fn overlay_visibility_events_update_retained_state_even_when_the_event_queue_is_
     );
     poll(&mut worker, origin, &client.control, &outbox);
     assert!(!client.calibration_visible());
+    assert_eq!(client.calibration_visibility(), (false, Duration::ZERO, 0));
     worker.backend.dashboard_hidden = false;
     worker
         .backend
@@ -1175,6 +1178,7 @@ fn overlay_visibility_events_update_retained_state_even_when_the_event_queue_is_
         client.calibration_visible(),
         "full notification queue cannot lose visibility"
     );
+    assert_eq!(client.calibration_visibility(), (true, EVENT_INTERVAL, 1));
     assert_eq!(client.events.try_recv(), Ok(ClientEvent::Connected));
     assert!(client.events.try_recv().is_err());
     worker.backend.dashboard_hidden = true;
@@ -1190,9 +1194,14 @@ fn overlay_visibility_events_update_retained_state_even_when_the_event_queue_is_
     );
     assert!(!client.calibration_visible());
     assert_eq!(
+        client.calibration_visibility(),
+        (false, EVENT_INTERVAL * 2, 2)
+    );
+    assert_eq!(
         client.events.try_recv(),
         Ok(ClientEvent::CalibrationVisibility {
             visible: false,
+            at: EVENT_INTERVAL * 2,
             connection_epoch: 1
         })
     );
@@ -1200,6 +1209,49 @@ fn overlay_visibility_events_update_retained_state_even_when_the_event_queue_is_
         worker.backend.pose_reads, 1,
         "hidden idle state does not read poses"
     );
+}
+
+#[test]
+fn hidden_and_shown_again_keeps_a_new_generation_even_when_both_notifications_are_lost() {
+    let origin = Instant::now();
+    let initial = Duration::from_secs(42);
+    let (client, outbox, _requests) = detached_client_with_capacity(1);
+    let mut worker = Worker::new(MockBackend::default(), origin, origin + initial);
+    poll(&mut worker, origin + initial, &client.control, &outbox);
+    assert_eq!(client.calibration_visibility(), (true, initial, 1));
+
+    worker.backend.pending.extend([
+        SteamVrEvent::CalibrationVisibility(false),
+        SteamVrEvent::CalibrationVisibility(true),
+    ]);
+    let shown_again = initial + EVENT_INTERVAL;
+    poll(&mut worker, origin + shown_again, &client.control, &outbox);
+    assert_eq!(client.calibration_visibility(), (true, shown_again, 3));
+    assert_eq!(client.events.try_recv(), Ok(ClientEvent::Connected));
+    assert!(
+        client.events.try_recv().is_err(),
+        "both visibility notifications were dropped"
+    );
+
+    // An unchanged observation and trial/motion activity preserve the transition metadata.
+    poll(
+        &mut worker,
+        origin + initial + EVENT_INTERVAL * 2,
+        &client.control,
+        &outbox,
+    );
+    client.set_calibration(true);
+    client.observe_tracker_motion(0, moving_sample(0, 0.0, 0.0));
+    client.end_calibration();
+    assert_eq!(client.calibration_visibility(), (true, shown_again, 3));
+
+    let disconnected = initial + EVENT_INTERVAL * 3;
+    worker.backend.pending.push_back(SteamVrEvent::Quit);
+    poll(&mut worker, origin + disconnected, &client.control, &outbox);
+    assert_eq!(client.calibration_visibility(), (false, disconnected, 4));
+    assert_eq!(client.events.try_recv(), Ok(ClientEvent::Disconnected));
+    worker.disconnect(origin + disconnected + EVENT_INTERVAL, &client.control);
+    assert_eq!(client.calibration_visibility(), (false, disconnected, 4));
 }
 
 fn texture_upload(handle: u64) -> OverlayCommand {

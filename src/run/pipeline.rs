@@ -29,6 +29,14 @@ pub struct PipelineStats {
     pub zeroed_velocity_samples: u64,
 }
 
+/// A decoded button value stamped on the same clock as tracker poses.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TrackerButton {
+    pub tracker: u32,
+    pub at: Duration,
+    pub pressed: bool,
+}
+
 /// Only the non-identifying fields required by the console monitor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackerStatus {
@@ -105,6 +113,7 @@ pub struct Pipeline {
     last_list_tick_us: u64,
     stats: PipelineStats,
     routing_capacity_notice_taken: bool,
+    tracker_button: Option<TrackerButton>,
 }
 
 impl Pipeline {
@@ -130,6 +139,7 @@ impl Pipeline {
             last_list_tick_us: start_us,
             stats: PipelineStats::default(),
             routing_capacity_notice_taken: false,
+            tracker_button: None,
         }
     }
 
@@ -239,6 +249,7 @@ impl Pipeline {
         event: &DongleEvent,
         date: Option<LogDate>,
     ) -> (Vec<Packet>, Option<(u32, TimedSample)>) {
+        self.tracker_button = None;
         let changes = self.table.apply(received_us, event);
         self.observe_link_changes(&changes);
         let previously_known = self.devices.len();
@@ -256,6 +267,12 @@ impl Pipeline {
                     let device = &mut self.devices[usize::from(pose.device)];
                     device.last_pose_at = Duration::from_micros(self.table.now_us());
                     device.tracking_state = u8::try_from(sample.tracking_status).unwrap_or(u8::MAX);
+                    self.tracker_button =
+                        sample.power_button_pressed().map(|pressed| TrackerButton {
+                            tracker: u32::from(pose.device),
+                            at: Duration::from_micros(received_us),
+                            pressed,
+                        });
                 }
                 let sample = pose.as_ref().zip(raw.flatten()).map(|(bridge_pose, pose)| {
                     (
@@ -282,12 +299,14 @@ impl Pipeline {
 
     /// A redacted record can still identify an incoming tracker report.
     pub fn receive_omitted(&mut self, at_us: u64, label: TrackerLabel) -> Vec<Packet> {
+        self.tracker_button = None;
         let changes = self.table.receive_omitted(at_us, label);
         self.observe_link_changes(&changes);
         self.device_list(false).into_iter().collect()
     }
 
     pub fn advance_to(&mut self, now_us: u64) -> Vec<Packet> {
+        self.tracker_button = None;
         let changes = self.table.advance(now_us);
         self.observe_link_changes(&changes);
         self.device_list(false).into_iter().collect()
@@ -295,6 +314,11 @@ impl Pipeline {
 
     pub fn stats(&self) -> PipelineStats {
         self.stats
+    }
+
+    /// Consumes at most one value per report. Battery-bearing poses do not imply a release.
+    pub fn take_tracker_button(&mut self) -> Option<TrackerButton> {
+        self.tracker_button.take()
     }
 
     /// Returns true once per run, after the first pose rejected due to device capacity.
