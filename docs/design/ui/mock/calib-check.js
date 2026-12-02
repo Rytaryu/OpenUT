@@ -54,7 +54,14 @@ add("機器の列: 灰色の絵の中の線と点 / 絵", "図形", t.panel, t.m
 // The steps before the start (calib.md 1.7).
 add("手順の文字 / 枠", "文字", t.ink, t.panel, 4.5);
 add("手順の絵 / 枠", "図形", t.ink, t.panel, 3);
-add("手順の絵の青（ボタン、レーザー）/ 枠", "図形", t.wait, t.panel, 3);
+add("手順の絵の青（押す印、レーザー）/ 枠", "図形", t.wait, t.panel, 3);
+// The second step when only the page's button starts the run (calib.md 1.7, #316): this page in small, on the panel.
+add("手順の絵（画面）: 画面の縁 / 枠", "図形", t.idle, t.panel, 3);
+add("手順の絵（画面）: 見出しの線 / 画面", "図形", t.ink2, t.bg, 3);
+add("手順の絵（画面）: することの線 / 画面", "図形", t.idle, t.bg, 3);
+add("手順の絵（画面）: ボタン / 画面", "図形", t.ink, t.bg, 3);
+add("手順の絵（画面）: レーザー / 画面", "図形", t.wait, t.bg, 3);
+add("手順の絵（画面）: レーザーの点の縁 / ボタン", "図形", t.bg, t.ink, 3);
 add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
 // The framed step on a failed page (calib.md 1.9): the frame of the devices row, on the middle panel.
 add("失敗の枠の段: 文字 / 枠の段", "文字", t.ink, t.panel2, 4.5);
@@ -175,6 +182,20 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Needed: start も devices もない", { status: "Needed" }, "chips", "0"],
       ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.hold.press)],
       ["Failed(Small): start がない", { status: "Failed", reason: "Small" }, "step", C.steps.laser],
+      // Only the page's button starts the run (LaserOnly, calib.md 1.7, #316): the line names that button in 「」 with
+      // the very words on it, the second step is the page's button, drawn as this page in small; the tracker's button
+      // start draws the tracker. The failure of the owner's run on 12/2 frames the first step and keeps the second.
+      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "a", flat(C.hold.laser)],
+      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "named", "あり"],
+      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "step", C.steps.laser],
+      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "pict", "画面"],
+      ["NeedsRecalibration: start が LaserOnly", { status: "NeedsRecalibration", start: "LaserOnly" }, "named", "あり"],
+      ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "step", C.steps.press],
+      ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "pict", "トラッカー"],
+      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "on", "1つめ"],
+      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "step", C.steps.laser],
+      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "pict", "画面"],
+      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "btn", "fill"],
       ["Failed(Small)", { status: "Failed", reason: "Small", start: "ByButton" }, "on", "3つめ"],
       ["Failed(NoMotion)", { status: "Failed", reason: "NoMotion", start: "ByButton" }, "on", "3つめ"],
       ["Failed(Uncorrelated)", { status: "Failed", reason: "Uncorrelated", start: "ByButton" }, "on", "1つめ"],
@@ -274,6 +295,13 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
           : what === "pct" ? (box.querySelector(".pct") ? box.querySelector(".pct").textContent : "なし")
           : what === "bar" ? (box.querySelector(".bar") ? "あり" : "なし")
           : what === "steps" ? String(box.querySelectorAll(".step").length)
+          // Whether the line names the button under it by its words, in 「」 (the LaserOnly line, calib.md 1.1).
+          : what === "named" ? (c.btn && flat(c.a).includes(`「${c.btn[0]}」`) ? "あり" : "なし")
+          // What the second step's picture shows: this page in small (screen) or the tracker (press).
+          : what === "pict" ? (() => {
+            const svg = box.querySelectorAll(".step")[1]?.querySelector("svg.pict");
+            return !svg ? "なし" : svg.classList.contains("screen") ? "画面" : svg.classList.contains("press") ? "トラッカー" : "ほか";
+          })()
           : [...box.querySelectorAll(".step p")].map((p) => p.textContent)[1];
       } catch (e) { got = "例外: " + e.message; }
       return [k, what, want, got];
@@ -347,7 +375,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     console.log(`| ${ms} ms | ${from.toFixed(2)} 秒 | ${ticks.map((t) => t.toFixed(2)).join("、")} | ${at.map(deg).join("、")} | ` +
       `${half.map(deg).join("、")} | ${beatOK(row) ? "OK" : "NG"} |`);
   }
-  const what = { h: "見出し", a: "すること", btn: "ボタン", btnText: "ボタンの名前", chips: "機器の列のカードの数", step: "手順の 2 つめ", framed: "枠のカード",
+  const what = { h: "見出し", a: "すること", btn: "ボタン", btnText: "ボタンの名前", chips: "機器の列のカードの数", step: "手順の 2 つめ", pict: "手順の 2 つめの絵", named: "することの 1 行のボタンの名前", framed: "枠のカード",
     dim: "灰色のカード", dot: "八の字の点", on: "枠の段", pct: "%", bar: "棒", steps: "手順の段の数" };
   console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
   console.log("|---|---|---|---|---|");

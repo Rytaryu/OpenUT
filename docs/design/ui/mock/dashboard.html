@@ -157,9 +157,10 @@
     return svg.replace("<svg ", '<svg class="e8" ');
   }
 
-  // The steps before the start (calib.md 1.7). start: "press" (the tracker's button starts the run) or "laser" (only
-  // the page's button does). The small eight: 220 x 92, line 4.5, the guide's dot. on: the index of the step a
-  // failure's line is about (calib.md 1.9), framed; none frames no step.
+  // The steps before the start (calib.md 1.7). start: "press" (the tracker's button starts the run: the tracker with
+  // the sign of a press) or "laser" (only the page's button does: this page in small, the laser on its button). The
+  // small eight: 220 x 92, line 4.5, the guide's dot. on: the index of the step a failure's line is about (calib.md
+  // 1.9), framed; none frames no step.
   function steps(start, on) {
     const cells = [
       [K.holdPict(1.6), C.steps.hold],
@@ -295,6 +296,7 @@
   const scenes = {
     needed: { status: "Needed", start: "ByButton", hover: true, devices: base },
     // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4). Left controller off.
+    // While VIVE Hub runs next to OpenUT (before K4) every start is this one (walkthrough.md 4.3.8 3).
     laser: { status: "Needed", start: "LaserOnly", devices: withDev({ L: { state: "none" } }) },
     // Five trackers: the third not tracking, the fifth not connected, the right controller and the fourth tracker moving.
     five: { status: "Needed", start: "ByButton", devices: five },
@@ -347,6 +349,9 @@
     // A reason the table does not know (here the TimedOut of the flow as it is now): a plain retry, no step framed (D-76).
     failother: { status: "Failed", reason: "TimedOut", start: "ByButton", devices: base },
     save: { status: "Failed", reason: "SaveFailed", has: true, devices: base },
+    // The same failure as the owner's on 12/2 (#316), started with the page's button (LaserOnly): the tracker and the
+    // controller did not move together, so the step of holding both is framed; the second step is the page's button.
+    faillaser: { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: base },
   };
 
   // The storyboard (calib.md 4.1): [view, what set it off, what changed]. Frames 1 to 9 are times of the scripted

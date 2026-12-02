@@ -9,13 +9,17 @@
     tab: "OpenUT",
     // Before the start. press: the tracker's button starts the run (start ByButton, the first choice, calib.md 2.4);
     // laser: only the button on the page does (LaserOnly: the tracker's button cannot be read, or start is not known
-    // yet, calib.md 3.2).
+    // yet, calib.md 3.2). Both lines say what to press: the tracker's button, or the page's button by its own name in
+    // 「」 (the words of the start button below), so the two starts are not taken for each other (calib.md 1.1, #316).
+    // The laser line opens with the words of the first step, so it reads as the first two steps in one sentence.
     hold: {
       press: "コントローラーに|重ねて|持った|トラッカーの|ボタンを|押してください",
-      laser: "トラッカー1台と|コントローラーを、|片手で|重ねて|持ってください",
+      laser: "片手で|重ねて|持ち、|「キャリブレーションを始める」を|押してください",
     },
-    // The three steps under the line (calib.md 1.7), in the order the user does them.
-    steps: { hold: "片手で重ねて持つ", press: "トラッカーのボタンを押す", laser: "下のボタンを押す", eight: "八の字を描く" },
+    // The three steps under the line (calib.md 1.7), in the order the user does them. The second step names whose
+    // button it is: the tracker's, or the page's (laser; until #316 it was "下のボタン", which read as a button on the
+    // underside of the tracker).
+    steps: { hold: "片手で重ねて持つ", press: "トラッカーのボタンを押す", laser: "画面のボタンを押す", eight: "八の字を描く" },
     start: "キャリブレーションを始める",
     again: "やり直す",
     stop: "やめる",
@@ -206,16 +210,27 @@
       const a0 = (-100 * Math.PI) / 180, a1 = (-10 * Math.PI) / 180, cx = 60, cy = 14;
       return `<path d="M${(cx + r * Math.cos(a0)).toFixed(1)} ${(cy + r * Math.sin(a0)).toFixed(1)} A${r} ${r} 0 0 1 ${(cx + r * Math.cos(a1)).toFixed(1)} ${(cy + r * Math.sin(a1)).toFixed(1)}" fill="none" stroke="var(--wait)" stroke-width="3" stroke-linecap="round"/>`;
     };
-    return `<svg class="pict" width="${80 * s}" height="${60 * s}" viewBox="0 0 80 60" aria-hidden="true">` +
+    return `<svg class="pict press" width="${80 * s}" height="${60 * s}" viewBox="0 0 80 60" aria-hidden="true">` +
       trackerShape("on", 4, 12) + `<circle cx="60" cy="14" r="4" fill="var(--wait)"/>` + arc(10) + arc(17) + `</svg>`;
   }
-  // Step 2 when only the page's button starts the run: a button hit by the laser. Grid 80 x 60.
+  // Step 2 when only the page's button starts the run (calib.md 1.7, #316): this page in small, the laser on its
+  // button. A landscape screen (bg, a 2.5 idle outline, corners 5) with the headline (ink_2) and the line (idle) as two
+  // bars at its top and the start button at its bottom left, filled ink like the real one on this page (LaserOnly
+  // fills it, calib.md 1.1), where the real one sits. The laser (wait) comes in from the top right, from outside the
+  // screen, passes clear of the two bars, and ends in a dot near the middle of the button (at its end the dot and the
+  // button read as a toggle switch), cut from the button by a 2 wide bg edge (blue on ink is 2.3:1; the edge also
+  // covers the bit of the laser that crosses the button). No tracker in the picture: nothing of the tracker is
+  // pressed. The screen is wider than tall and its corners are small, so it does not read as the tracker (48 x 40,
+  // corners 15). Grid 80 x 60.
   function laserPict(k) {
     const s = k || 1;
-    return `<svg class="pict" width="${80 * s}" height="${60 * s}" viewBox="0 0 80 60" aria-hidden="true">` +
-      `<rect x="14" y="30" width="56" height="22" rx="6" fill="none" stroke="var(--ink)" stroke-width="3"/>` +
-      `<line x1="6" y1="6" x2="46" y2="40" stroke="var(--wait)" stroke-width="3" stroke-linecap="round"/>` +
-      `<circle cx="46" cy="40" r="5" fill="var(--wait)"/></svg>`;
+    return `<svg class="pict screen" width="${80 * s}" height="${60 * s}" viewBox="0 0 80 60" aria-hidden="true">` +
+      `<rect x="2" y="7" width="62" height="46" rx="5" fill="var(--bg)" stroke="var(--idle)" stroke-width="2.5"/>` +
+      `<rect x="8.5" y="14" width="26" height="4.5" rx="2.25" fill="var(--ink-2)"/>` +
+      `<rect x="8.5" y="22" width="34" height="3" rx="1.5" fill="var(--idle)"/>` +
+      `<rect x="8.5" y="35" width="34" height="11" rx="3.5" fill="var(--ink)"/>` +
+      `<line x1="72" y1="2" x2="25.5" y2="39" stroke="var(--wait)" stroke-width="3" stroke-linecap="round"/>` +
+      `<circle cx="25.5" cy="39" r="6.5" fill="var(--bg)"/><circle cx="25.5" cy="39" r="4.5" fill="var(--wait)"/></svg>`;
   }
 
   // Motion (calib.md 1.6, 2.3, D-69 3): a device that moves rocks its own pictogram, and nothing is drawn outside it.
