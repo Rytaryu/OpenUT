@@ -18,6 +18,15 @@ use serde::{Deserialize, Serialize};
 use crate::calib_flow::ControllerHand;
 use crate::calib_flow::devices::ControllerDevice;
 
+pub use super::image_path::ImagePath;
+
+/// The image path actually used and the duration of its native upload calls.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ImageUpload {
+    pub path: ImagePath,
+    pub elapsed: Duration,
+}
+
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
 const EVENT_INTERVAL: Duration = Duration::from_millis(500);
 const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
@@ -49,6 +58,11 @@ pub trait Backend {
     }
     fn fingerprint(&mut self) -> Option<SpaceFingerprint>;
     fn overlay(&mut self, command: OverlayCommand) -> OverlayResult;
+    /// Consumed immediately after `overlay`, including failed image uploads.
+    /// Native backends exclude initialization and other overlay work from this duration.
+    fn take_image_upload(&mut self) -> Option<ImageUpload> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,9 +201,10 @@ pub struct OverlayHandles {
 pub enum CreatedOverlay {
     Dashboard(OverlayHandles),
     Notice(u64),
-    /// Time spent executing the dashboard upload, without queueing or rasterization.
+    /// The dashboard's actual image path and upload time, without queueing or rasterization.
     ImageUploaded {
         elapsed: Duration,
+        path: ImagePath,
     },
 }
 
@@ -241,18 +256,26 @@ pub enum OverlayCommand {
 pub type OverlayResult = Result<Option<CreatedOverlay>, String>;
 
 /// Completed dashboard uploads during an attempt, including its final status image.
-/// Timings cover the backend call, without queueing or CPU rasterization time.
+/// Native timings cover only image upload calls; other backends use their overlay call.
+/// Queueing and CPU rasterization are excluded.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct DashboardUploadDiagnostics {
     pub uploads: u64,
     pub failed: u64,
+    pub texture_uploads: u64,
+    pub raw_uploads: u64,
     pub total_elapsed: Duration,
     pub max_elapsed: Duration,
 }
 
 impl DashboardUploadDiagnostics {
-    fn record(&mut self, elapsed: Duration, failed: bool) {
+    fn record(&mut self, upload: ImageUpload, failed: bool) {
         self.uploads = self.uploads.saturating_add(1);
+        match upload.path {
+            ImagePath::Texture => self.texture_uploads = self.texture_uploads.saturating_add(1),
+            ImagePath::Raw => self.raw_uploads = self.raw_uploads.saturating_add(1),
+        }
+        let elapsed = upload.elapsed;
         self.failed = self.failed.saturating_add(u64::from(failed));
         self.total_elapsed = self.total_elapsed.saturating_add(elapsed);
         self.max_elapsed = self.max_elapsed.max(elapsed);
@@ -282,9 +305,9 @@ impl DashboardUploads {
         self.diagnostics = DashboardUploadDiagnostics::default();
     }
 
-    fn record(&mut self, trial: u64, elapsed: Duration, failed: bool) {
+    fn record(&mut self, trial: u64, upload: ImageUpload, failed: bool) {
         if self.trial == Some(trial) {
-            self.diagnostics.record(elapsed, failed);
+            self.diagnostics.record(upload, failed);
         }
     }
 
@@ -1126,15 +1149,24 @@ impl<B: Backend> Worker<B> {
             let started = Instant::now();
             let result = self.backend.overlay(request.command);
             let elapsed = started.elapsed();
+            let image_upload = self.backend.take_image_upload().unwrap_or(ImageUpload {
+                path: ImagePath::Texture,
+                elapsed,
+            });
             if let Some(trial) = dashboard_trial {
                 control
                     .dashboard_uploads
                     .lock()
                     .expect("SteamVR dashboard upload lock")
-                    .record(trial, elapsed, result.is_err());
+                    .record(trial, image_upload, result.is_err());
             }
             if dashboard_image {
-                result.map(|_| Some(CreatedOverlay::ImageUploaded { elapsed }))
+                result.map(|_| {
+                    Some(CreatedOverlay::ImageUploaded {
+                        elapsed: image_upload.elapsed,
+                        path: image_upload.path,
+                    })
+                })
             } else {
                 result
             }

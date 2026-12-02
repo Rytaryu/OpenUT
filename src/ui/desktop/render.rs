@@ -6,6 +6,8 @@ use eframe::egui::{
 use openut_core::state::Connection;
 #[cfg(feature = "unverified-commands")]
 use openut_runtime::pairing::PairingAction;
+#[cfg(feature = "unverified-commands")]
+use openut_runtime::power::{PowerAction, PowerView};
 
 use crate::ui::style;
 use crate::ui::view::{ActionText, DeviceTone, DeviceView, WindowView, overall_name};
@@ -14,6 +16,8 @@ use super::fonts;
 
 #[cfg(feature = "unverified-commands")]
 pub(super) mod pairing;
+#[cfg(feature = "unverified-commands")]
+pub(super) mod power;
 mod settings;
 pub(super) use settings::settings;
 
@@ -36,12 +40,20 @@ pub(super) enum Action {
     Pairing(PairingAction),
     #[cfg(feature = "unverified-commands")]
     Setup,
+    #[cfg(feature = "unverified-commands")]
+    Power(PowerAction),
 }
 
 #[cfg(feature = "unverified-commands")]
 pub(super) struct PairingControls<'a> {
     pub(super) open_available: bool,
     pub(super) unpair_actions: &'a [Option<PairingAction>],
+}
+
+#[cfg(feature = "unverified-commands")]
+pub(super) struct PowerControls<'a> {
+    pub(super) view: &'a PowerView,
+    pub(super) row_actions: &'a [Option<PowerAction>],
 }
 
 pub(super) fn visuals() -> egui::Visuals {
@@ -65,6 +77,7 @@ pub(super) fn draw(
     operation_error: Option<&str>,
     #[cfg(feature = "unverified-commands")] pairing: Option<PairingControls<'_>>,
     #[cfg(feature = "unverified-commands")] setup_mode: bool,
+    #[cfg(feature = "unverified-commands")] power: Option<PowerControls<'_>>,
 ) -> Option<Action> {
     #[cfg(feature = "unverified-commands")]
     let (pairing_mode, open_available) = (
@@ -75,6 +88,10 @@ pub(super) fn draw(
     );
     #[cfg(not(feature = "unverified-commands"))]
     let (pairing_mode, open_available, setup_mode) = (false, false, false);
+    #[cfg(feature = "unverified-commands")]
+    let power_visible = power.is_some();
+    #[cfg(not(feature = "unverified-commands"))]
+    let power_visible = false;
     let mut action = None;
     let frame = egui::Frame::NONE
         .fill(BG)
@@ -96,22 +113,47 @@ pub(super) fn draw(
                     notice_row(ui, notice, view.greyed);
                 }
             }
+            #[cfg(feature = "unverified-commands")]
+            if let Some(controls) = &power {
+                let mut first_notice = view.notices.is_empty();
+                for (index, device) in view.devices.iter().enumerate() {
+                    let row_action = controls.row_actions.get(index).copied().flatten();
+                    if let Some(notice) =
+                        crate::ui::power::failure_notice(device, row_action, controls.view)
+                    {
+                        if first_notice {
+                            ui.add_space(4.0);
+                            first_notice = false;
+                        }
+                        ui.add_space(8.0);
+                        notice_row(ui, &notice, false);
+                    }
+                }
+            }
             ui.add_space(12.0);
             if let Some(clicked) = operations(ui, pairing_mode, open_available, setup_mode) {
                 action = Some(clicked);
             }
-            let count_height = if let Some(count) = &view.count {
+            let count_height = if view.count.is_some() || power_visible {
                 ui.add_space(16.0);
                 let (count_box, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-                label(
-                    ui.painter(),
-                    count_box.left_center(),
-                    count,
-                    14.0,
-                    false,
-                    INK_2,
-                );
+                if let Some(count) = &view.count {
+                    label(
+                        ui.painter(),
+                        count_box.left_center(),
+                        count,
+                        14.0,
+                        false,
+                        INK_2,
+                    );
+                }
+                #[cfg(feature = "unverified-commands")]
+                if let Some(controls) = &power
+                    && power::all_off(ui, count_box, controls.view)
+                {
+                    action = Some(Action::Power(PowerAction::AllOff));
+                }
                 8.0
             } else {
                 16.0
@@ -122,6 +164,8 @@ pub(super) fn draw(
                 view,
                 #[cfg(feature = "unverified-commands")]
                 pairing.as_ref().map(|controls| controls.unpair_actions),
+                #[cfg(feature = "unverified-commands")]
+                power.as_ref(),
             ) {
                 action = Some(clicked);
             }
@@ -411,9 +455,11 @@ fn table(
     ui: &mut egui::Ui,
     view: &WindowView<'_>,
     #[cfg(feature = "unverified-commands")] pairing_actions: Option<&[Option<PairingAction>]>,
+    #[cfg(feature = "unverified-commands")] power: Option<&PowerControls<'_>>,
 ) -> Option<Action> {
     #[cfg(feature = "unverified-commands")]
-    let has_actions = pairing_actions.is_some_and(|actions| actions.iter().any(Option::is_some));
+    let has_actions = power.is_some()
+        || pairing_actions.is_some_and(|actions| actions.iter().any(Option::is_some));
     #[cfg(not(feature = "unverified-commands"))]
     let has_actions = false;
     let frame = egui::Frame::NONE
@@ -423,7 +469,7 @@ fn table(
     frame
         .show(ui, |ui| {
             let width = ui.available_width();
-            let name_width = width - 416.0 - if has_actions { 56.0 } else { 0.0 };
+            let name_width = width - 416.0 - if has_actions { 96.0 } else { 0.0 };
             let (heading, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
             for (x, text) in [
                 (0.0, "PCトラッカー"),
@@ -435,6 +481,16 @@ fn table(
                     ui.painter(),
                     heading.left_center() + vec2(x, 0.0),
                     text,
+                    13.0,
+                    false,
+                    INK_2,
+                );
+            }
+            if has_actions {
+                label(
+                    ui.painter(),
+                    heading.left_center() + vec2(name_width + 416.0, 0.0),
+                    "アクション",
                     13.0,
                     false,
                     INK_2,
@@ -461,10 +517,25 @@ fn table(
                 #[cfg(not(feature = "unverified-commands"))]
                 let _ = row;
                 #[cfg(feature = "unverified-commands")]
+                if let Some(controls) = power {
+                    let row_action = controls.row_actions.get(row_index).copied().flatten();
+                    if power::row(
+                        ui,
+                        row,
+                        row_index,
+                        device.connection,
+                        row_action,
+                        controls.view,
+                    ) && let Some(row_action) = row_action
+                    {
+                        action = Some(Action::Power(row_action));
+                    }
+                }
+                #[cfg(feature = "unverified-commands")]
                 if let Some(unpair @ PairingAction::Unpair { slot, rev, .. }) = pairing_actions
                     .and_then(|actions| actions.get(row_index))
                     .and_then(Option::as_ref)
-                    && unpair_menu(ui, row, (row_index, slot.index(), rev.0))
+                    && unpair_menu(ui, row, power.is_some(), (row_index, slot.index(), rev.0))
                 {
                     action = Some(Action::Pairing(unpair.clone()));
                 }
@@ -480,8 +551,13 @@ fn table(
 }
 
 #[cfg(feature = "unverified-commands")]
-fn unpair_menu(ui: &mut egui::Ui, row: Rect, identity: (usize, usize, u64)) -> bool {
-    let left_top = row.right_center() - vec2(56.0, 14.0);
+fn unpair_menu(
+    ui: &mut egui::Ui,
+    row: Rect,
+    power_visible: bool,
+    identity: (usize, usize, u64),
+) -> bool {
+    let left_top = row.right_center() - vec2(if power_visible { 60.0 } else { 96.0 }, 14.0);
     let bounds = Rect::from_min_size(left_top, vec2(32.0, 28.0));
     let mut clicked = false;
     ui.scope_builder(

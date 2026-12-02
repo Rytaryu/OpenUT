@@ -118,6 +118,7 @@ impl fmt::Debug for WifiSecret<'_> {
 
 #[derive(Debug)]
 pub enum TrackerCommand<'a> {
+    PowerOff,
     TrackingMode(TrackingRole),
     AssignNumber(u8),
     SyncClock(u64),
@@ -132,6 +133,7 @@ pub enum TrackerCommand<'a> {
 impl TrackerCommand<'_> {
     pub const fn id(&self) -> CommandId {
         match self {
+            Self::PowerOff => CommandId::Tc41,
             Self::TrackingMode(_) => CommandId::Tc02,
             Self::AssignNumber(_) => CommandId::Tc05,
             Self::SyncClock(_) => CommandId::Tc06,
@@ -157,6 +159,7 @@ impl TrackerBuilder {
         }
 
         let report = match command {
+            TrackerCommand::PowerOff => assemble_text_report(target, "APF", "")?,
             TrackerCommand::TrackingMode(TrackingRole::Host) => {
                 assemble_text_report(target, "ATM21", "")?
             }

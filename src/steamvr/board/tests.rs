@@ -127,6 +127,7 @@ impl MockOverlay {
             && matches!(self.last().1, OverlayCommand::SetTextureImage { .. })
         {
             Ok(Some(CreatedOverlay::ImageUploaded {
+                path: ImagePath::Texture,
                 elapsed: Duration::from_millis(5),
             }))
         } else {
@@ -537,10 +538,21 @@ fn moving_view() -> CalibrationView {
 }
 
 fn upload_cycle(vr: &mut MockOverlay, board: &mut BoardOverlay, current: CalibrationView, ms: u64) {
+    upload_cycle_with_path(vr, board, current, ms, ImagePath::Texture);
+}
+
+fn upload_cycle_with_path(
+    vr: &mut MockOverlay,
+    board: &mut BoardOverlay,
+    current: CalibrationView,
+    ms: u64,
+    path: ImagePath,
+) {
     let at = vr.now + board.pacing.rate.minimum_interval();
     vr.tick_at(board, at, true, connected(1), current).unwrap();
     assert!(vr.reply.is_some(), "the frame is due");
     vr.respond(Ok(Some(CreatedOverlay::ImageUploaded {
+        path,
         elapsed: Duration::from_millis(ms),
     })));
     vr.tick_at(
@@ -569,6 +581,7 @@ fn moving_icons_draw_at_ten_hz_with_one_upload_in_flight_and_ordered_frames() {
         .unwrap();
         if vr.reply.is_some() {
             vr.respond(Ok(Some(CreatedOverlay::ImageUploaded {
+                path: ImagePath::Texture,
                 elapsed: Duration::from_millis(5),
             })));
         }
@@ -952,6 +965,7 @@ fn diagnostics_are_finite_bounded_and_include_the_last_acknowledged_upload() {
         .unwrap();
     assert_eq!(board.diagnostics.uploads.count, 0);
     vr.respond(Ok(Some(CreatedOverlay::ImageUploaded {
+        path: ImagePath::Texture,
         elapsed: Duration::from_millis(7),
     })));
     vr.tick_at(
@@ -965,6 +979,8 @@ fn diagnostics_are_finite_bounded_and_include_the_last_acknowledged_upload() {
     let diagnostics = board.diagnostics.take();
     assert_eq!(diagnostics.draws, 1);
     assert_eq!(diagnostics.uploads, 1);
+    assert_eq!(diagnostics.texture_uploads, 1);
+    assert_eq!(diagnostics.raw_uploads, 0);
     assert_eq!(diagnostics.upload_median_ms, 7.0);
     assert_eq!(diagnostics.upload_max_ms, 7.0);
     assert!(
@@ -992,6 +1008,8 @@ fn performance_log_contains_only_counts_and_milliseconds() {
     let statistics = DashboardDiagnostics {
         draws: 100,
         uploads: 99,
+        texture_uploads: 70,
+        raw_uploads: 29,
         upload_median_ms: 5.0,
         upload_max_ms: 7.0,
         draw_median_ms: 3.0,
@@ -1000,7 +1018,7 @@ fn performance_log_contains_only_counts_and_milliseconds() {
     };
     assert_eq!(
         statistics_text(&statistics),
-        "calibration dashboard draws=100 uploads=99 upload_median_ms=5.000 upload_max_ms=7.000 draw_median_ms=3.000 draw_max_ms=4.000"
+        "calibration dashboard draws=100 uploads=99 texture_uploads=70 raw_uploads=29 upload_median_ms=5.000 upload_max_ms=7.000 draw_median_ms=3.000 draw_max_ms=4.000"
     );
 }
 
@@ -1049,7 +1067,10 @@ fn resetting_diagnostics_rejects_an_old_hover_upload_for_start_and_save_retry() 
         let before_reset = board.take_diagnostics();
         assert_eq!(before_reset.draws, 2);
         assert_eq!(before_reset.uploads, 1);
+        assert_eq!(before_reset.texture_uploads, 1);
+        assert_eq!(before_reset.raw_uploads, 0);
         vr.respond(Ok(Some(CreatedOverlay::ImageUploaded {
+            path: ImagePath::Raw,
             elapsed: Duration::from_millis(7),
         })));
         vr.tick_at(
@@ -1062,11 +1083,15 @@ fn resetting_diagnostics_rejects_an_old_hover_upload_for_start_and_save_retry() 
         .unwrap();
         assert_eq!(board.diagnostics.draws.count, 0);
         assert_eq!(board.diagnostics.uploads.count, 0);
+        assert_eq!(board.diagnostics.texture_uploads, 0);
+        assert_eq!(board.diagnostics.raw_uploads, 0);
         assert_eq!(board.shown, Some(previous));
         assert_eq!(
             board.log_window.uploads.count, 2,
             "the connection performance sample is still useful"
         );
+        assert_eq!(board.log_window.texture_uploads, 1);
+        assert_eq!(board.log_window.raw_uploads, 1);
         vr.tick_at(
             &mut board,
             Duration::from_millis(200),
@@ -1086,5 +1111,53 @@ fn resetting_diagnostics_rejects_an_old_hover_upload_for_start_and_save_retry() 
         .unwrap();
         assert_eq!(board.diagnostics.draws.count, 1);
         assert_eq!(board.diagnostics.uploads.count, 1);
+        assert_eq!(board.diagnostics.texture_uploads, 1);
+        assert_eq!(board.diagnostics.raw_uploads, 0);
     }
+}
+
+#[test]
+fn mixed_image_paths_are_counted_in_the_attempt_and_connection_log_then_reset() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let current = moving_view();
+    for path in [ImagePath::Texture, ImagePath::Raw, ImagePath::Raw] {
+        upload_cycle_with_path(&mut vr, &mut board, current, 5, path);
+    }
+    let attempt = board.take_diagnostics();
+    assert_eq!(attempt.uploads, 3);
+    assert_eq!(attempt.texture_uploads, 1);
+    assert_eq!(attempt.raw_uploads, 2);
+    assert_eq!(board.take_diagnostics(), DashboardDiagnostics::default());
+
+    let window = board.log_window.take();
+    assert_eq!(window.uploads, 3);
+    assert_eq!(window.texture_uploads, 1);
+    assert_eq!(window.raw_uploads, 2);
+    assert!(statistics_text(&window).contains("uploads=3 texture_uploads=1 raw_uploads=2"));
+    assert_eq!(board.log_window.take(), DashboardDiagnostics::default());
+
+    upload_cycle_with_path(&mut vr, &mut board, current, 6, ImagePath::Raw);
+    let next = board.take_diagnostics();
+    assert_eq!(next.uploads, 1);
+    assert_eq!(next.texture_uploads, 0);
+    assert_eq!(next.raw_uploads, 1);
+    assert_eq!(board.log_window.raw_uploads, 1);
+}
+
+#[test]
+fn a_failed_image_reply_does_not_count_as_either_successful_path() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let current = moving_view();
+    vr.tick(&mut board, connected(1), current).unwrap();
+    vr.respond(Err("synthetic image upload failure".into()));
+    assert!(vr.tick(&mut board, connected(1), current).is_err());
+    let attempt = board.take_diagnostics();
+    assert_eq!(attempt.uploads, 0);
+    assert_eq!(attempt.texture_uploads, 0);
+    assert_eq!(attempt.raw_uploads, 0);
+    assert_eq!(board.log_window.uploads.count, 0);
+    assert_eq!(board.log_window.texture_uploads, 0);
+    assert_eq!(board.log_window.raw_uploads, 0);
 }

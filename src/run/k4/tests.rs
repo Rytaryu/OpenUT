@@ -10,7 +10,11 @@ use super::*;
 use crate::dongle_send::queue::LogAction;
 
 #[cfg(feature = "unverified-commands")]
+mod frequency;
+#[cfg(feature = "unverified-commands")]
 mod pairing;
+#[cfg(feature = "unverified-commands")]
+mod power;
 #[cfg(feature = "unverified-commands")]
 mod setup;
 

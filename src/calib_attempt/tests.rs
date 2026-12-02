@@ -352,6 +352,8 @@ fn dashboard_aggregates_round_trip_replay_and_accept_older_traces_without_them()
     input.dashboard = Some(DashboardDiagnostics {
         draws: 23,
         uploads: 22,
+        texture_uploads: 20,
+        raw_uploads: 2,
         upload_median_ms: 5.125,
         upload_max_ms: 9.5,
         draw_median_ms: 2.25,
@@ -369,8 +371,23 @@ fn dashboard_aggregates_round_trip_replay_and_accept_older_traces_without_them()
     let report = String::from_utf8(report).unwrap();
     assert!(report.contains("描画 23 回（中央値 2.250 ms、最大 4.500 ms）"));
     assert!(report.contains("受け渡し 22 回（中央値 5.125 ms、最大 9.500 ms）"));
+    assert!(report.contains("Texture 20 回、Raw 2 回"));
     assert!(report.contains("間隔の引き下げ 1"));
     let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    // Traces written before path counts were added still load, without claiming a path.
+    let dashboard = saved["dashboard"].as_object_mut().unwrap();
+    dashboard.remove("texture_uploads");
+    dashboard.remove("raw_uploads");
+    fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let legacy = read(path).unwrap();
+    let legacy_stats = legacy.dashboard.as_ref().unwrap();
+    assert_eq!(legacy_stats.texture_uploads, 0);
+    assert_eq!(legacy_stats.raw_uploads, 0);
+    let mut report = Vec::new();
+    crate::calib_attempt_report::write_dashboard_summary(&mut report, legacy_stats).unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(report.contains("渡し方未記録"));
+    assert!(!report.contains("テクスチャー"));
     saved.as_object_mut().unwrap().remove("dashboard");
     fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
     assert!(read(path).unwrap().dashboard.is_none());

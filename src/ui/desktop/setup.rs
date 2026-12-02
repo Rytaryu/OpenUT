@@ -9,6 +9,7 @@ use openut::run::setup_io::{SetupAction, SetupSnapshot, SetupStartError, SetupUi
 use openut_core::display::{DeviceRow, DisplayModel};
 use openut_runtime::setup::Stage;
 
+use super::settings::SettingsWindow;
 use super::{fonts, render, shell, windows_motion};
 use crate::ui::setup::{self, HostHeader, SetupUi, audio::SetupAudio, model};
 use crate::ui::view;
@@ -17,18 +18,29 @@ const TRACKING_WAIT_S: u64 = 60;
 
 pub(in crate::ui) fn run(options: RunOptions) -> Result<(), String> {
     let audio = SetupAudio::new();
+    let settings_path = options.config_path.clone();
     let session = Rc::new(SetupUiSession::spawn(options, audio.sender())?);
+    let settings = SettingsWindow::new(settings_path.as_deref(), session.frequency());
     let drawing = Rc::clone(&session);
     let refreshing = Rc::clone(&session);
     let finished = Rc::clone(&session);
-    let window = Rc::new(RefCell::new(Window::default()));
+    let window = Rc::new(RefCell::new(Window {
+        settings: Some(settings),
+        ..Window::default()
+    }));
     let refresh_window = Rc::clone(&window);
     let result = shell::run_until(
         "OpenUT",
         egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([1000.0, 600.0]),
-        move |ui, _| window.borrow_mut().draw(ui, &drawing),
+        move |ui, openings| {
+            let mut window = window.borrow_mut();
+            if let Some(settings) = &mut window.settings {
+                settings.observe_openings(openings);
+            }
+            window.draw(ui, &drawing);
+        },
         Some(Box::new(move || {
             refresh_window.borrow_mut().refresh(&refreshing)
         })),
@@ -41,6 +53,7 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<(), String> {
 }
 
 struct Window {
+    settings: Option<SettingsWindow>,
     snapshot: Option<SetupSnapshot>,
     waiting: DisplayModel,
     host: Option<DeviceRow>,
@@ -59,6 +72,7 @@ impl Default for Window {
     fn default() -> Self {
         let waiting = view::waiting();
         Self {
+            settings: None,
             tray: view::tray(&waiting, TRACKING_WAIT_S),
             waiting,
             snapshot: None,
@@ -77,7 +91,11 @@ impl Default for Window {
 
 impl Window {
     fn refresh(&mut self, session: &SetupUiSession) -> Option<shell::Refresh> {
-        let changed = self.observe(session);
+        let settings_changed = self
+            .settings
+            .as_mut()
+            .is_some_and(SettingsWindow::poll_changed);
+        let changed = self.observe(session) || settings_changed;
         let open_window = std::mem::take(&mut self.first_refresh);
         let tray = view::tray(self.display(), TRACKING_WAIT_S);
         let tray_changed = tray.overall != self.tray.overall || tray.tooltip != self.tray.tooltip;
@@ -129,6 +147,9 @@ impl Window {
     }
 
     fn enter_setup(&mut self) {
+        if let Some(settings) = &mut self.settings {
+            settings.close();
+        }
         self.open = true;
         self.setup = SetupUi::default();
         self.blocked = None;
@@ -190,13 +211,25 @@ impl Window {
             return;
         }
 
+        if self
+            .settings
+            .as_mut()
+            .is_some_and(|settings| settings.draw_if_open(ui))
+        {
+            return;
+        }
         let view = view::window(self.display(), TRACKING_WAIT_S);
-        let action = render::draw(ui, &view, None, self.error.as_deref(), None, true);
+        let action = render::draw(ui, &view, None, self.error.as_deref(), None, true, None);
         if let Some(message) = self.blocked {
             if blocked_dialog(ui, message, std::mem::take(&mut self.focus_blocked)) {
                 self.blocked = None;
                 ui.ctx().request_repaint();
             }
+        } else if matches!(action, Some(render::Action::Settings)) {
+            if let Some(settings) = &mut self.settings {
+                settings.open();
+            }
+            ui.ctx().request_repaint();
         } else if matches!(action, Some(render::Action::Setup)) && self.snapshot.is_some() {
             self.start(session);
             ui.ctx().request_repaint();

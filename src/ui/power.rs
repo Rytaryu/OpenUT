@@ -1,0 +1,211 @@
+//! Presents power-operation results without changing the tracker or overall state.
+
+use openut_core::display::Overall;
+use openut_core::state::Connection;
+use openut_runtime::power::{PowerAction, PowerBlock, PowerState, PowerView};
+
+use super::view::{ActionText, DeviceView};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum RowControl {
+    Enabled,
+    Busy,
+    Disabled,
+}
+
+pub(super) fn row_control(
+    connection: Connection,
+    action: Option<PowerAction>,
+    view: &PowerView,
+) -> RowControl {
+    if connection != Connection::Dongle {
+        return RowControl::Disabled;
+    }
+    match action {
+        Some(PowerAction::Off { slot, .. }) if view.slots[slot.index()] == PowerState::Busy => {
+            RowControl::Busy
+        }
+        Some(PowerAction::Off { .. }) => RowControl::Enabled,
+        Some(PowerAction::AllOff) | None => RowControl::Disabled,
+    }
+}
+
+pub(super) fn failure_notice(
+    device: &DeviceView<'_>,
+    action: Option<PowerAction>,
+    view: &PowerView,
+) -> Option<ActionText> {
+    let PowerAction::Off { slot, .. } = action? else {
+        return None;
+    };
+    if device.connection != Connection::Dongle || !view.failures[slot.index()] {
+        return None;
+    }
+    let number = device
+        .name
+        .strip_prefix("VIVE Ultimate Tracker ")
+        .unwrap_or("");
+    let tail = device.serial.map_or("", |(_, tail)| tail);
+    let name = if tail.is_empty() {
+        format!("トラッカー{number}")
+    } else {
+        format!("トラッカー{number}（…{tail}）")
+    };
+    Some(ActionText {
+        headline: format!("{name}の電源を切れませんでした"),
+        action: Some("トラッカーの電源ボタンで切ってください".to_owned()),
+        tone: Some(Overall::Fault),
+    })
+}
+
+pub(super) const fn reason(block: PowerBlock) -> (&'static str, &'static str) {
+    match block {
+        PowerBlock::HubRunning => (
+            "VIVE Hubが起動しています",
+            "VIVE Hubを終了してから、やり直してください",
+        ),
+        PowerBlock::DongleMissing => (
+            "ドングルが接続されていません",
+            "ドングルをPCに接続してから、やり直してください",
+        ),
+        PowerBlock::TrialDisabled => (
+            "--try W14を付けずに起動しています",
+            "openut run --try W14で起動し直してください",
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openut_runtime::{ConnId, Slot};
+
+    use super::*;
+    use crate::ui::view::DeviceTone;
+
+    fn action() -> PowerAction {
+        PowerAction::Off {
+            slot: Slot::new(2).unwrap(),
+            conn: ConnId(41),
+        }
+    }
+
+    fn view() -> PowerView {
+        PowerView {
+            slots: [PowerState::Idle; Slot::COUNT],
+            all_off_enabled: true,
+            failures: [false; Slot::COUNT],
+            blocked: None,
+        }
+    }
+
+    fn device() -> DeviceView<'static> {
+        DeviceView {
+            name: "VIVE Ultimate Tracker 3".to_owned(),
+            serial: Some(("SYNTHETIC-", "0003")),
+            host: false,
+            status: "接続済み",
+            tone: DeviceTone::Ok,
+            connection: Connection::Dongle,
+            battery: None,
+            firmware: None,
+        }
+    }
+
+    #[test]
+    fn only_connected_action_is_enabled_and_busy_uses_the_action_slot() {
+        let mut view = view();
+        view.slots[0] = PowerState::Busy;
+        assert_eq!(
+            row_control(Connection::Dongle, Some(action()), &view),
+            RowControl::Enabled
+        );
+        view.slots[2] = PowerState::Busy;
+        assert_eq!(
+            row_control(Connection::Dongle, Some(action()), &view),
+            RowControl::Busy
+        );
+        view.slots[2] = PowerState::Failed;
+        assert_eq!(
+            row_control(Connection::Dongle, Some(action()), &view),
+            RowControl::Enabled
+        );
+        for connection in [Connection::Usb, Connection::Disconnected] {
+            assert_eq!(
+                row_control(connection, Some(action()), &view),
+                RowControl::Disabled
+            );
+        }
+        for action in [None, Some(PowerAction::AllOff)] {
+            assert_eq!(
+                row_control(Connection::Dongle, action, &view),
+                RowControl::Disabled
+            );
+        }
+    }
+
+    #[test]
+    fn failure_guidance_uses_current_short_name_and_never_the_serial_prefix() {
+        let mut view = view();
+        let mut device = device();
+        assert!(failure_notice(&device, Some(action()), &view).is_none());
+        view.failures[2] = true;
+        let notice = failure_notice(&device, Some(action()), &view).unwrap();
+        assert_eq!(
+            notice.headline,
+            "トラッカー3（…0003）の電源を切れませんでした"
+        );
+        assert_eq!(
+            notice.action.as_deref(),
+            Some("トラッカーの電源ボタンで切ってください")
+        );
+        assert_eq!(notice.tone, Some(Overall::Fault));
+        assert!(!notice.headline.contains("SYNTHETIC"));
+        device.name = "VIVE Ultimate Tracker 4".to_owned();
+        device.serial = Some(("SYNTHETIC-", "0004"));
+        assert_eq!(
+            failure_notice(&device, Some(action()), &view)
+                .unwrap()
+                .headline,
+            "トラッカー4（…0004）の電源を切れませんでした"
+        );
+        device.name = "VIVE Ultimate Tracker".to_owned();
+        device.serial = None;
+        assert_eq!(
+            failure_notice(&device, Some(action()), &view)
+                .unwrap()
+                .headline,
+            "トラッカーの電源を切れませんでした"
+        );
+        device.connection = Connection::Disconnected;
+        assert!(failure_notice(&device, Some(action()), &view).is_none());
+        device.connection = Connection::Usb;
+        assert!(failure_notice(&device, Some(action()), &view).is_none());
+        assert!(failure_notice(&device, Some(PowerAction::AllOff), &view).is_none());
+        assert!(failure_notice(&device, None, &view).is_none());
+    }
+
+    #[test]
+    fn reasons_use_the_operation_specific_trial_name() {
+        assert_eq!(
+            reason(PowerBlock::HubRunning),
+            (
+                "VIVE Hubが起動しています",
+                "VIVE Hubを終了してから、やり直してください"
+            )
+        );
+        assert_eq!(
+            reason(PowerBlock::DongleMissing),
+            (
+                "ドングルが接続されていません",
+                "ドングルをPCに接続してから、やり直してください"
+            )
+        );
+        assert_eq!(
+            reason(PowerBlock::TrialDisabled),
+            (
+                "--try W14を付けずに起動しています",
+                "openut run --try W14で起動し直してください"
+            )
+        );
+    }
+}

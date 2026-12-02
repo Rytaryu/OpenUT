@@ -153,9 +153,17 @@ pub fn write_dashboard_summary(
     out: &mut impl Write,
     stats: &crate::calib_attempt::DashboardDiagnostics,
 ) -> io::Result<()> {
+    let paths = if stats.uploads != 0 && stats.texture_uploads == 0 && stats.raw_uploads == 0 {
+        "渡し方未記録".to_owned()
+    } else {
+        format!(
+            "Texture {} 回、Raw {} 回",
+            stats.texture_uploads, stats.raw_uploads
+        )
+    };
     writeln!(
         out,
-        "キャリブレーションの画面: 描画 {} 回（中央値 {:.3} ms、最大 {:.3} ms）、受け渡し {} 回（中央値 {:.3} ms、最大 {:.3} ms）、テクスチャー、間隔の引き下げ {}",
+        "キャリブレーションの画面: 描画 {} 回（中央値 {:.3} ms、最大 {:.3} ms）、受け渡し {} 回（中央値 {:.3} ms、最大 {:.3} ms）、{paths}、間隔の引き下げ {}",
         stats.draws,
         stats.draw_median_ms,
         stats.draw_max_ms,

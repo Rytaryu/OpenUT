@@ -27,6 +27,11 @@ const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub struct DashboardDiagnostics {
     pub draws: u64,
     pub uploads: u64,
+    /// Successful image replies from each path; older traces did not record these counts.
+    #[serde(default)]
+    pub texture_uploads: u64,
+    #[serde(default)]
+    pub raw_uploads: u64,
     pub upload_median_ms: f64,
     pub upload_max_ms: f64,
     pub draw_median_ms: f64,

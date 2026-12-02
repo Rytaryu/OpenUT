@@ -12,7 +12,11 @@ mod console;
 pub(super) mod fonts;
 #[cfg(feature = "unverified-commands")]
 mod pairing;
+#[cfg(feature = "unverified-commands")]
+mod power;
 pub(super) mod render;
+#[cfg(feature = "unverified-commands")]
+mod settings;
 #[cfg(feature = "unverified-commands")]
 mod setup;
 pub(super) mod shell;
@@ -21,6 +25,8 @@ mod windows_motion;
 
 #[cfg(feature = "unverified-commands")]
 pub(super) use pairing::run as run_pairing;
+#[cfg(feature = "unverified-commands")]
+pub(super) use power::run as run_power;
 #[cfg(feature = "unverified-commands")]
 pub(super) use setup::run as run_setup;
 
@@ -61,7 +67,9 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                     &mut selected_autostart,
                     &version,
                     settings_rows,
-                );
+                    None,
+                )
+                .closed;
                 use view::settings::SettingRow;
                 for row in [
                     SettingRow::SteamVrNotification,
@@ -75,7 +83,7 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                         SettingRow::DesktopNotification => {
                             requested.desktop = selected_notify.desktop
                         }
-                        SettingRow::Startup => continue,
+                        SettingRow::Startup | SettingRow::PowerFrequency => continue,
                     }
                     if requested != window_session.notify() {
                         settings.save_result(row, window_session.set_notify(requested));
@@ -108,6 +116,8 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                     None,
                     #[cfg(feature = "unverified-commands")]
                     false,
+                    #[cfg(feature = "unverified-commands")]
+                    None,
                 )
             };
             match clicked {
@@ -129,6 +139,8 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                 Some(render::Action::Pairing(_)) => {}
                 #[cfg(feature = "unverified-commands")]
                 Some(render::Action::Setup) => {}
+                #[cfg(feature = "unverified-commands")]
+                Some(render::Action::Power(_)) => {}
                 None => {}
             }
         },

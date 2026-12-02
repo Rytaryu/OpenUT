@@ -11,7 +11,7 @@ use pixels::DashboardFont as Font;
 use crate::calib_flow::{CalibrationFailure, CalibrationStatus, CalibrationView};
 
 use super::client::{
-    Client, ClientState, CreatedOverlay, MouseEvent, MouseEventKind, OverlayCommand,
+    Client, ClientState, CreatedOverlay, ImagePath, MouseEvent, MouseEventKind, OverlayCommand,
     OverlayHandles, OverlayResult,
 };
 
@@ -204,15 +204,28 @@ impl Samples {
 struct Measurements {
     draws: Samples,
     uploads: Samples,
+    texture_uploads: u64,
+    raw_uploads: u64,
     lowered: bool,
 }
 
 impl Measurements {
+    fn uploaded(&mut self, elapsed: Duration, path: ImagePath) {
+        self.uploads.record(elapsed);
+        let count = match path {
+            ImagePath::Texture => &mut self.texture_uploads,
+            ImagePath::Raw => &mut self.raw_uploads,
+        };
+        *count = count.saturating_add(1);
+    }
+
     fn take(&mut self) -> DashboardDiagnostics {
         let value = std::mem::take(self);
         DashboardDiagnostics {
             draws: value.draws.count,
             uploads: value.uploads.count,
+            texture_uploads: value.texture_uploads,
+            raw_uploads: value.raw_uploads,
             upload_median_ms: value.uploads.median_ms(),
             upload_max_ms: value.uploads.max.as_secs_f64() * 1_000.0,
             draw_median_ms: value.draws.median_ms(),
@@ -601,11 +614,11 @@ impl BoardOverlay {
             Stage::Thumbnail => Stage::Ready,
             Stage::Paint(view) => {
                 self.shown = Some(view);
-                if let Some(CreatedOverlay::ImageUploaded { elapsed }) = response {
+                if let Some(CreatedOverlay::ImageUploaded { elapsed, path }) = response {
                     if self.pending_diagnostics_generation == Some(self.diagnostics_generation) {
-                        self.diagnostics.uploads.record(elapsed);
+                        self.diagnostics.uploaded(elapsed, path);
                     }
-                    self.log_window.uploads.record(elapsed);
+                    self.log_window.uploaded(elapsed, path);
                     if let Some(median_ms) = self.pacing.uploaded(elapsed) {
                         self.diagnostics.lowered = true;
                         self.log_window.lowered = true;
@@ -707,9 +720,11 @@ impl BoardOverlay {
 
 fn statistics_text(statistics: &DashboardDiagnostics) -> String {
     format!(
-        "calibration dashboard draws={} uploads={} upload_median_ms={:.3} upload_max_ms={:.3} draw_median_ms={:.3} draw_max_ms={:.3}",
+        "calibration dashboard draws={} uploads={} texture_uploads={} raw_uploads={} upload_median_ms={:.3} upload_max_ms={:.3} draw_median_ms={:.3} draw_max_ms={:.3}",
         statistics.draws,
         statistics.uploads,
+        statistics.texture_uploads,
+        statistics.raw_uploads,
         statistics.upload_median_ms,
         statistics.upload_max_ms,
         statistics.draw_median_ms,

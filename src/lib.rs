@@ -11,6 +11,7 @@ pub mod config;
 pub mod discover;
 pub mod dongle_send;
 pub mod driver_reg;
+pub mod hub_camera_rate;
 pub mod hub_process;
 pub mod notify;
 pub mod paths;

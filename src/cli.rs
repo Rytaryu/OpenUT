@@ -28,7 +28,7 @@ mod watcher;
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
 const DESKTOP_USAGE: &str = "openut [--autostart]";
-const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K5|K6]";
+const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K5|K6|W14]";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
@@ -154,6 +154,10 @@ fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
 
 fn dispatch_run(options: run::RunOptions) -> Result<(), String> {
     #[cfg(all(windows, feature = "unverified-commands"))]
+    if options.trial == Some(run::Trial::W14) {
+        return crate::ui::run_power(options);
+    }
+    #[cfg(all(windows, feature = "unverified-commands"))]
     if options.trial == Some(run::Trial::K5) {
         return crate::ui::run_pairing(options);
     }
@@ -191,7 +195,8 @@ fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOpti
                     Some("K4") => run::Trial::K4,
                     Some("K5") => run::Trial::K5,
                     Some("K6") => run::Trial::K6,
-                    _ => return Err("この版で試せるのは K4、K5、K6 です。".to_owned()),
+                    Some("W14") => run::Trial::W14,
+                    _ => return Err("この版で試せるのは K4、K5、K6、W14 です。".to_owned()),
                 });
             }
             _ => return Err(RUN_USAGE.to_owned()),
@@ -670,7 +675,7 @@ mod command_tests {
         );
         assert!(auto.peek().is_none());
 
-        for trial in ["K4", "K5", "K6"] {
+        for trial in ["K4", "K5", "K6", "W14"] {
             let mut combined = ["--autostart", "--try", trial]
                 .map(OsString::from)
                 .into_iter()
@@ -726,7 +731,7 @@ mod command_tests {
         let args = ["run", "--try", "K7"].into_iter().map(OsString::from);
         assert_eq!(
             dispatch(args),
-            Err("この版で試せるのは K4、K5、K6 です。".to_owned())
+            Err("この版で試せるのは K4、K5、K6、W14 です。".to_owned())
         );
     }
 
@@ -737,11 +742,35 @@ mod command_tests {
             .unwrap();
         assert_eq!(k5.trial, Some(run::Trial::K5));
         assert!(k5.record);
-        for other_trial in ["K4", "K6"] {
+        for other_trial in ["K4", "K6", "W14"] {
             let both = ["--try", "K5", "--try", other_trial]
                 .into_iter()
                 .map(OsString::from);
             assert!(parse_run(both).is_err());
+        }
+    }
+
+    #[test]
+    fn w14_is_explicit_and_preserves_recording_and_config() {
+        let options = parse_run(
+            ["--try", "W14", "--config", "run.toml", "--record"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(options.trial, Some(run::Trial::W14));
+        assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
+        assert!(options.record);
+        for other in ["K4", "K5", "K6", "W14"] {
+            assert!(
+                parse_run(
+                    ["--try", "W14", "--try", other]
+                        .map(OsString::from)
+                        .into_iter()
+                )
+                .is_err()
+            );
         }
     }
 
@@ -752,6 +781,7 @@ mod command_tests {
             ("K4", run::TRIAL_UNAVAILABLE),
             ("K5", run::PAIRING_TRIAL_UNAVAILABLE),
             ("K6", run::SETUP_TRIAL_UNAVAILABLE),
+            ("W14", run::POWER_TRIAL_UNAVAILABLE),
         ] {
             let args = ["run", "--try", trial, "--record"]
                 .into_iter()
