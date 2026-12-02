@@ -181,6 +181,10 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Failed(ScaleOutOfRange)", { status: "Failed", reason: "ScaleOutOfRange", start: "ByButton" }, "on", "1つめ"],
       ["Failed(GripSlipped)", { status: "Failed", reason: "GripSlipped", start: "LaserOnly" }, "on", "1つめ"],
       ["Failed(AxisMismatch)", { status: "Failed", reason: "AxisMismatch", start: "ByButton" }, "on", "なし"],
+      // The fit disagreed with the known axis group (walkthrough.md 4.3.4): its own line, the three steps, no frame.
+      ["Failed(AxisConflict)", { status: "Failed", reason: "AxisConflict", start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.reason.AxisConflict)],
+      ["Failed(AxisConflict)", { status: "Failed", reason: "AxisConflict", start: "ByButton", devices: dv("ok", "ok", "ok") }, "steps", "3"],
+      ["Failed(AxisConflict)", { status: "Failed", reason: "AxisConflict", start: "ByButton", devices: dv("ok", "ok", "ok") }, "on", "なし"],
       ["Failed(SpaceChanged)", { status: "Failed", reason: "SpaceChanged", start: "ByButton" }, "on", "なし"],
       ["Failed(SpaceUnavailable)", { status: "Failed", reason: "SpaceUnavailable", start: "ByButton" }, "steps", "0"],
       // Reasons the table does not know (D-76): the TimedOut and MoreRotation of the flow as it is now, the fit's
