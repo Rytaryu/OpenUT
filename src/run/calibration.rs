@@ -384,8 +384,10 @@ fn write_upload_report(client: Option<&Client>, log: &mut AppLog) {
         .map(Client::take_dashboard_upload_diagnostics)
         .unwrap_or_default();
     log.write(format_args!(
-        "キャリブレーションの画面の送信 {} 回（失敗 {} 回、1 回の時間: 平均 {:.3} ms、最大 {:.3} ms）。",
+        "キャリブレーションの画面の送信 {} 回（Texture {} 回、Raw {} 回、失敗 {} 回、1 回の時間: 平均 {:.3} ms、最大 {:.3} ms）。",
         uploads.uploads,
+        uploads.texture_uploads,
+        uploads.raw_uploads,
         uploads.failed,
         uploads.average_ms(),
         uploads.max_elapsed.as_secs_f64() * 1_000.0
