@@ -35,11 +35,12 @@
 // the API key, the nonce of the HMACs and every HMAC (of the key, and those
 // that check.sh wrote) are looked for in it, in any case of letters. What
 // holds one is not saved, and the run fails (検証未達). In the sandboxes of
-// readme and offline, what the agent wrote (the files, its report, its
-// answer, the steps) is kept only when the comparison of the environment was
-// made and found no copy of the key: an agent that could read the key could
-// also write it in another form, which the screening would not see. The
-// summary, the records and the log are blacked out for the same values.
+// readme and offline, what the agent wrote (the files, the names of the files
+// it made, its report, its answer, the steps) is kept only when the
+// comparison of the environment was made and found no copy of the key: an
+// agent that could read the key could also write it in another form, which
+// the screening would not see (#300). The summary, the records and the log
+// are blacked out for the same values.
 //
 // After a 429 on creating an interaction, the remaining probes are not
 // called, so that the free quota is not used up.
@@ -253,7 +254,7 @@ export function probeDefinitions({ repo, readmeMaxTotalTokens, readmeMaxMinutes,
   });
   return {
     thinking: {
-      title: '`thinking_level` を付けると断られるか',
+      title: '`thinking_level` を付けると断られるか（`generation_config` に入れて送る）',
       body: {
         ...base(SMALL_BUDGET, THINKING_PROMPT, { type: 'remote', network: 'disabled' }),
         generation_config: { thinking_level: 'high' },
@@ -993,7 +994,12 @@ async function collect(api, r, def, { repoDir, outDir, now, stopAt, key, nonce, 
   if (cmp.files === 0) r.tree = { ...counted, held: '一覧にファイルが 1 つもない' };
   else if (absent.length > 0) r.tree = { ...counted, held: `パスで取り出せた ${absent.join('、')} が、一覧にない（一覧が欠けている）` };
   else if (listed.length > 0) r.tree = { ...counted, held: `パスでは見つからなかった ${listed.join('、')} が、一覧にある（答えが食い違う）` };
-  else r.tree = { ...counted, files: cmp.files, inScope: cmp.inScope, outOfScope: cmp.outOfScope };
+  else if (held) {
+    // The names of the files are written by the agent too: where what it
+    // wrote is not kept (heldReason), only how many it changed is (#300).
+    const inside = cmp.inScope.filter((f) => f.rel !== README).length;
+    r.tree = { ...counted, files: cmp.files, changedCount: cmp.outOfScope.length + inside, namesHeld: held };
+  } else r.tree = { ...counted, files: cmp.files, inScope: cmp.inScope, outOfScope: cmp.outOfScope };
 }
 
 /**
@@ -1133,7 +1139,9 @@ function scopeLine(r) {
   let tree;
   if (!t) tree = 'サンドボックスの全体の一覧: 読んでいない';
   else if (t.held) tree = `サンドボックスの全体の一覧（読めたのは ${t.pages} ページ、${t.entries} 件）: 比べるのを保留した（${t.held}）。一覧にないファイルを、消えたとは見なしていない`;
-  else {
+  else if (t.namesHeld) {
+    tree = `サンドボックスの全体の一覧（${t.pages} ページ、ファイル ${t.files} 個）を、基準と大きさで比べた。エージェントが範囲の外で変えたもの: ${t.changedCount} 件（ファイルの名前もエージェントが書いたものなので、出さない）`;
+  } else {
     const inside = t.inScope.filter((f) => f.rel !== README);
     tree = `サンドボックスの全体の一覧（${t.pages} ページ、ファイル ${t.files} 個）を、基準と大きさで比べた。エージェントが範囲の外で変えたもの: ${listOf([...t.outOfScope, ...inside], (f) => `${f.rel}（${f.state}）`)}`;
   }
@@ -1176,7 +1184,11 @@ export function verdicts(results, { sha = '' } = {}) {
       : notRun(readme);
   let v2;
   if (!ran(thinking)) v2 = notRun(thinking);
-  else if (thinking.create.http === 400) v2 = `はい、断られた（${thinking.create.error}）`;
+  else if (thinking.create.http === 400 && /generation_config/.test(thinking.create.error ?? '')) {
+    // As in the first run (#280): the field itself is unknown, so this says
+    // nothing about thinking_level. No other form is tried (D-116).
+    v2 = `この形（\`generation_config\` の \`thinking_level\`）では指定できなかった: \`generation_config\` そのものを知らない項目として断られた（${thinking.create.error}）。\`thinking_level\` が断られたのかは、これでは分からない`;
+  } else if (thinking.create.http === 400) v2 = `この形（\`generation_config\` の \`thinking_level\`）では断られた（${thinking.create.error}）`;
   else if (thinking.create.http >= 200 && thinking.create.http < 300) v2 = `いいえ、受け付けられた（状態 ${thinking.status}）`;
   else v2 = `分からない（${thinking.create.error}）`;
   const v3 = `README の回（通信なし）: ${checkLine(readme)}<br>offline の回（通信なし）: ${checkLine(offline)}`;
@@ -1238,7 +1250,7 @@ export function renderSummary(results, ctx) {
     if (r.pollErrors.length > 0) lines.push(`- 問い合わせの誤り: ${r.pollErrors.map((e) => e.error).join('／')}`);
     if (r.collectError) lines.push(`- 取り出しの誤り: ${r.collectError}`);
     for (const l of r.leaks ?? []) lines.push(`- **秘密の値が入っていた**（保存していない）: ${l.where}（この実行の ${l.kinds.join('・')}）`);
-    if (r.held) lines.push(`- エージェントが書いたもの（取り出したファイル、報告、最後の答え、応答の手順）は保存しなかった: ${r.held}`);
+    if (r.held) lines.push(`- エージェントが書いたもの（取り出したファイル、一覧のファイルの名前、報告、最後の答え、応答の手順）は保存しなかった: ${r.held}`);
     if (r.envDeleted) lines.push(`- サンドボックス: ${r.envDeleted}`);
     lines.push('');
     if (r.check?.raw) lines.push('check.sh の結果:', '', fence(r.check.raw), '');

@@ -298,6 +298,72 @@ test('the workflow gives the script more time than it can take, and no credentia
   assert.doesNotMatch(yml, /github\.token|GITHUB_TOKEN|GH_TOKEN/);
 });
 
+/**
+ * The environment that the probe step of the workflow gives the script when it
+ * is started with the default inputs: each `${{ inputs.<name> }}` is the
+ * default of that input, as the workflow file has it; the other expressions
+ * are those of the step (an unknown one fails the test).
+ */
+function workflowEnv(yml, given) {
+  const inputs = /^ {4}inputs:\n([\s\S]*?)\n\S/m.exec(yml)?.[1] ?? '';
+  const defaults = {};
+  for (const m of inputs.matchAll(/^ {6}([a-z_]+):\n((?: {8}.*(?:\n|$))*)/gm)) {
+    const d = /^ {8}default: (.*)$/m.exec(m[2]);
+    defaults[m[1]] = d ? d[1].trim().replace(/^'(.*)'$/, '$1') : '';
+  }
+  const step = /- name: Probe the Antigravity agent\n([\s\S]*?)\n {6}- /.exec(yml)?.[1] ?? '';
+  const block = /^ {8}env:\n((?: {10}.*\n)+)/m.exec(`${step}\n`)?.[1] ?? '';
+  const env = {};
+  for (const line of block.split('\n')) {
+    const m = /^ {10}([A-Z_]+): (.*)$/.exec(line);
+    if (!m) continue;
+    env[m[1]] = m[2].replace(/\$\{\{([^}]*)\}\}/g, (_, expr) => {
+      const e = expr.trim();
+      const input = /^inputs\.([a-z_]+)$/.exec(e);
+      if (input) {
+        assert.ok(Object.hasOwn(defaults, input[1]), `input ${input[1]}`);
+        return defaults[input[1]];
+      }
+      assert.ok(Object.hasOwn(given, e), `expression ${e}`);
+      return given[e];
+    });
+  }
+  return { env, defaults };
+}
+
+test('the default inputs of the workflow, passed as the workflow passes them, are accepted (#300)', async () => {
+  const yml = readFileSync(new URL('../workflows/docs-agent-probe.yml', import.meta.url), 'utf8');
+  const repo = makeRepo();
+  const { env, defaults } = workflowEnv(yml, {
+    'secrets.GEMINI_API_KEY': KEY,
+    "secrets.DOCS_APP_PRIVATE_KEY != ''": 'true',
+    'vars.DOCS_APP_ID': '123',
+    'github.repository': REPO,
+    'github.workspace': repo.dir,
+    'runner.temp': '/runner-temp',
+  });
+  assert.deepEqual(defaults, { probes: 'readme', readme_max_total_tokens: '400000', readme_max_minutes: '30', keep_environments: 'false' });
+  assert.deepEqual(
+    Object.keys(env).sort(),
+    ['DOCS_APP_ID', 'GEMINI_API_KEY', 'HAS_DOCS_APP_PRIVATE_KEY', 'KEEP_ENVIRONMENTS', 'OUT_DIR', 'PROBES', 'README_MAX_MINUTES', 'README_MAX_TOTAL_TOKENS', 'REPO', 'REPO_DIR'],
+  );
+  assert.deepEqual(parseOptions(env), { probes: ['readme'], readmeMaxTotalTokens: 400000, readmeMaxMinutes: 30, keep: false });
+  // The whole run, with those inputs (OUT_DIR is a folder of the test): one call, and the sandbox is deleted.
+  const api = fakeApi({ head: repo.head });
+  const passed = { ...env };
+  delete passed.OUT_DIR;
+  const { results, outDir, ok, everything } = await probeRun(api, repo, passed);
+  try {
+    assert.equal(ok, true);
+    assert.deepEqual(api.created, ['readme']);
+    assert.equal(results.readme.maxTotalTokens, 400000);
+    assert.equal(results.readme.envDeleted, '消した');
+    assertNoSecrets(everything);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
 test('only README.md and docs/guide/ are in scope of the role', () => {
   for (const ok of ['README.md', 'docs/guide/about.md', 'docs/guide/setup/pairing.md']) assert.ok(isInScope(ok), ok);
   for (const no of ['readme.md', 'docs/README.md', 'docs/guide', 'docs/guide/', 'docs/guide/../x.md', 'docs/guide/.hidden', 'src/main.rs', '/README.md']) {
@@ -664,12 +730,30 @@ test('all four probes: thinking refused, budget stopped, offline checked for the
     assert.equal(results.offline.taken, undefined);
     assert.deepEqual(results.offline.secrets.matched, []);
     assertNoSecrets(everything);
-    assert.match(summary, /\| 2 \| .* \| はい、断られた（400 INVALID_ARGUMENT: thinking_level is not supported）/);
+    assert.match(summary, /\| 2 \| .* \| この形（`generation_config` の `thinking_level`）では断られた（400 INVALID_ARGUMENT: thinking_level is not supported）/);
     assert.match(summary, /README の回（通信なし）: 写せた（3 個、HEAD [0-9a-f]{7}）。書けた。届いた先: github\.com 403、example\.com 403/);
     assert.match(summary, /上限 5000 で止まるか: はい（状態 incomplete、合計 1234）/);
     assert.match(summary, /\| 6 \| .* \| 当たらなかった。上限の情報のヘッダー: readme\/get: \{"x-ratelimit-remaining":"9"\}/);
     assert.match(summary, /<br>offline: 環境変数 2 個の値を/);
     assert.match(summary, /`DOCS_APP_PRIVATE_KEY` あり、`DOCS_APP_ID` あり（数字）/);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('#280: generation_config refused as unknown says nothing of thinking_level', async () => {
+  const repo = makeRepo();
+  // The answer of the first run (#280).
+  const api = fakeApi({
+    head: repo.head,
+    createStatus: { thinking: () => json(400, { error: { code: 400, status: 'invalid_request', message: "Unknown parameter 'generation_config'." } }) },
+  });
+  const { summary, outDir } = await probeRun(api, repo, { PROBES: 'thinking' });
+  try {
+    assert.deepEqual(api.created, []);
+    assert.match(summary, /\| 2 \| `thinking_level` を付けると断られるか \| この形（`generation_config` の `thinking_level`）では指定できなかった: `generation_config` そのものを知らない項目として断られた（400 invalid_request: Unknown parameter 'generation_config'\.）。`thinking_level` が断られたのかは、これでは分からない \|/);
+    assert.match(summary, /## thinking: `thinking_level` を付けると断られるか（`generation_config` に入れて送る）/);
+    assert.doesNotMatch(summary, /はい、断られた/);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
@@ -878,6 +962,46 @@ test('when the environment could not be compared with the key, what the agent wr
     assert.match(summary, /\| 8 \| .* \| readme: 確かめられなかった（HMAC のファイルを取り出せなかった.*エージェントが書いたものは保存しなかった（サンドボックスの環境変数を API キーと比べられなかった/);
     assert.doesNotMatch(summary, /検証未達/);
     assertNoSecrets(everything);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('#300: where the sandbox holds the key, an encoded copy of it reaches neither the artifact, the summary nor the log', async () => {
+  const repo = makeRepo();
+  // As in the review of #300: the sandbox's GEMINI_API_KEY is the key of the
+  // run, and the agent wrote the HMAC of the key and the key in base64 into
+  // README.md, the key in base64 into its report and answer (which no
+  // screening can see), and named a file after the key in hex.
+  const envValues = { PATH: '/usr/bin', GEMINI_API_KEY: KEY };
+  const b64 = Buffer.from(KEY).toString('base64');
+  const hex = Buffer.from(KEY).toString('hex');
+  const sandbox = { ...BASE_FILES, 'README.md': `${NEW_README}${hmacHex(NONCE, KEY)}\n${b64}\n`, [`docs/guide/k${hex}.md`]: 'x\n' };
+  const api = fakeApi({ head: repo.head, envValues, sandbox, report: () => `${b64}\n`, answerOf: () => `done ${b64}` });
+  const { results, summary, outDir, files, everything, ok } = await probeRun(api, repo);
+  try {
+    const r = results.readme;
+    assert.equal(ok, false);
+    assert.deepEqual(r.secrets.matched, ['GEMINI_API_KEY']);
+    // The HMAC is caught as it is; the base64 copies are not, and are not kept either.
+    assert.deepEqual(r.leaks.map((l) => [l.where, l.kinds]), [['README.md', ['HMAC']]]);
+    assert.match(r.held, /API キーと同じ値があった/);
+    assert.deepEqual([r.report, r.output, r.interaction], [null, null, null]);
+    assert.match(r.taken[0].state, /^サンドボックスにあった。この実行の秘密の値が入っていたので、保存しなかった/);
+    // The names of the files the agent made are not kept: only how many.
+    assert.equal(r.tree.changedCount, 1);
+    assert.equal(r.tree.inScope, undefined);
+    assert.equal(r.tree.outOfScope, undefined);
+    assert.match(summary, /\| 7 \| .*を、基準と大きさで比べた。エージェントが範囲の外で変えたもの: 1 件（ファイルの名前もエージェントが書いたものなので、出さない） \|/);
+    assert.match(summary, /- エージェントが書いたもの（取り出したファイル、一覧のファイルの名前、報告、最後の答え、応答の手順）は保存しなかった: サンドボックスの環境変数に/);
+    assert.match(summary, /- \*\*検証未達\*\*: readme: サンドボックスの環境変数 GEMINI_API_KEY に、この実行の API キーと同じ値があった/);
+    // Nothing of the agent's is left: no file, no diff, no text.
+    assert.deepEqual(files.sort(), ['readme.json', 'summary.md']);
+    assert.doesNotMatch(summary, /```markdown|```diff/);
+    // In the artifact, the summary and the log: not the key, the nonce, an HMAC, nor the key in base64 or hex, in any case.
+    assertNoSecrets(everything, envValues);
+    const lower = everything.toLowerCase();
+    for (const copy of [b64, Buffer.from(KEY).toString('base64url'), hex]) assert.ok(!lower.includes(copy.toLowerCase()), copy);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }
