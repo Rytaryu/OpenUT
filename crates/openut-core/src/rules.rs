@@ -231,6 +231,15 @@ impl Rules {
         self.r4.remember_notice(tracker, at, order_at, &cfg.r4);
     }
 
+    pub(crate) fn remember_user_power_off(
+        &mut self,
+        tracker: TrackerKey,
+        at: LogTime,
+        order_at: LogTime,
+    ) {
+        self.r4.remember_user_power_off(tracker, at, order_at);
+    }
+
     fn earliest(&self) -> Option<Timer> {
         [
             self.r1.deadline().map(|at| (at, RuleId::R1, None)),
