@@ -28,6 +28,8 @@ permissions:
   pull-requests: write
   issues: write
   actions: write
+  # The job's OIDC token is how the hand-off events server knows the sender.
+  id-token: write
 
 jobs:
   sweep:
@@ -58,8 +60,10 @@ jobs:
       - name: Merge approved PRs, close completed Issues, release the backlog
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          WAKE_TOKEN: ${{ secrets.WAKE_TOKEN }}
           REPO: ${{ github.repository }}
+          # The roles that ChatGPT runs are started by reporting their label here (D-105).
+          EVENTS_URL: https://openut-handoff-events.ryou79pd.workers.dev
+          # The former wake PR: no sweep touches it.
           WAKE_PR: '1'
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: node .github/scripts/handoff.mjs

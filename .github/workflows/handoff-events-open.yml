@@ -1,0 +1,43 @@
+name: handoff-events-open
+# Opens the hand-off events server (tools/handoff-events) to one new
+# subscription of a role, for 15 minutes (D-115). Start it by hand just before
+# making (or making again) that role's ChatGPT task: the server takes a new
+# subscription only while its role is open, and the first one closes the role
+# again (it replaces the role's earlier subscription). Refreshes of the
+# subscriptions on record need no opening.
+#
+# Only a writer of the repository can start a workflow_dispatch; the server
+# accepts the job's OIDC token only from this file on the main branch, started
+# by hand. No AI and no secret is involved, and no code is checked out.
+on:
+  workflow_dispatch:
+    inputs:
+      role:
+        description: 新しい購読を受ける担当（ChatGPT のタスクを作る担当）
+        type: choice
+        options: [impl, review]
+        required: true
+
+permissions:
+  id-token: write
+
+jobs:
+  open:
+    if: github.repository == 'Rytaryu/OpenUT' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Open the role to a new subscription
+        env:
+          EVENTS_URL: https://openut-handoff-events.ryou79pd.workers.dev
+          ROLE: ${{ inputs.role }}
+        run: |
+          set -euo pipefail
+          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?the job needs the permission id-token: write}" "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?}"
+          token=$(curl -fsS --retry 3 --max-time 20 \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=openut-handoff-events" | jq -er .value)
+          curl -sS --fail-with-body --retry 3 --retry-all-errors --max-time 30 -X POST "$EVENTS_URL/open" \
+            -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+            --data "$(jq -nc --arg role "$ROLE" '{role: $role}')"
+          echo

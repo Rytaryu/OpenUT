@@ -48,7 +48,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - run: node --test .github/scripts/*.test.mjs
+      - run: node --test .github/scripts/*.test.mjs tools/handoff-events/*.test.mjs
 
   ui-probe:
     name: Windows UI probe artifact
