@@ -32,7 +32,7 @@ export const DEFAULT_CONFIG = {
   // Host names (or ".suffix") that a callback URL may use.
   callbackHosts: ['.openai.com', '.chatgpt.com'],
   // A subscriber gets at most one event per cool-down.
-  cooldownMs: 5 * 60_000,
+  cooldownMs: 10 * 60_000,
   // After a failed delivery, the subscriber is tried again after retryMs,
   // doubled after each further failure, up to maxRetryMs.
   retryMs: 2 * 60_000,
