@@ -233,7 +233,11 @@ fn summary_prints_only_safe_timeline_changes_in_each_trackers_record_order() {
     let input = scratch.0.join("k6-timeline.jsonl");
     write_test_recording(&input, &rows);
 
-    let output = run([OsStr::new("summary"), input.as_os_str()]);
+    let output = run([
+        OsStr::new("summary"),
+        input.as_os_str(),
+        OsStr::new("--setup-timeline"),
+    ]);
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
     let report = std::str::from_utf8(&output.stdout).unwrap();
@@ -365,7 +369,11 @@ fn summary_uses_export_pose_checks_before_recording_byte_changes() {
     assert!(export_log.contains("0x28 を 2 件省略しました（値が検査に不合格）"));
 
     for recording in [&input, &sanitized] {
-        let output = run([OsStr::new("summary"), recording.as_os_str()]);
+        let output = run([
+            OsStr::new("summary"),
+            recording.as_os_str(),
+            OsStr::new("--setup-timeline"),
+        ]);
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
         let report = std::str::from_utf8(&output.stdout).unwrap();
@@ -442,7 +450,11 @@ fn summary_opt_in_only_reports_changes_to_unshared_pose_bytes() {
     write_test_recording(&input, &rows);
 
     let run_summary = |path: &Path, raw: bool| {
-        let args = [OsStr::new("summary"), path.as_os_str()];
+        let args = [
+            OsStr::new("summary"),
+            path.as_os_str(),
+            OsStr::new("--setup-timeline"),
+        ];
         let output = run(args
             .into_iter()
             .chain(raw.then_some(OsStr::new("--raw-pose-bytes"))));
@@ -513,6 +525,7 @@ fn summary_opt_in_only_reports_changes_to_unshared_pose_bytes() {
         OsStr::new("--out"),
         saved.as_os_str(),
         OsStr::new("--raw-pose-bytes"),
+        OsStr::new("--setup-timeline"),
     ]);
     assert!(output.status.success(), "{:?}", output.stderr);
     assert!(output.stdout.is_empty());
