@@ -1,5 +1,7 @@
 #[cfg(windows)]
 mod desktop;
+#[cfg(any(windows, test))]
+mod licenses;
 #[cfg(all(any(windows, test), feature = "unverified-commands"))]
 mod pairing;
 #[cfg(all(windows, feature = "ui-probe"))]

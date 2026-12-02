@@ -1,12 +1,12 @@
-# Windows UI probe notices
+# Windows artifact notices
 
-The UI probe CI job copies the license and notice files from the crates used by its locked Windows build. The package includes the OpenUT and OpenVR SDK notices and the Rust standard library copyright report and licenses from the pinned toolchain. The Windows build uses the Rust-native HIDAPI backend and loads Japanese fonts from the system at runtime.
+The release workflow and UI probe CI job copy the license and notice files from the crates used by its locked Windows build. The package includes the OpenUT and OpenVR SDK notices and the Rust standard library copyright report and licenses from the pinned toolchain. The Windows build uses the Rust-native HIDAPI backend and loads Japanese fonts from the system at runtime.
 
 These crates do not ship the relevant texts in their registry archives. The collector uses these copies for the pinned versions.
 
 | Crates | Source |
 | --- | --- |
-| `accesskit` 0.25.2 | [AccessKit, published source revision](https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0) |
+| `accesskit` 0.25.2, `accesskit_consumer` 0.39.2, `accesskit_windows` 0.35.2, `accesskit_winit` 0.34.2 (Apache-2.0 only for winit) | [AccessKit, published source revision](https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0) |
 | `ecolor`, `eframe`, `egui`, `egui-winit`, `egui_glow`, `emath`, `epaint` 0.37.0 | [egui, 0.37.0 release](https://github.com/emilk/egui/tree/841a328ba2dd8f6996beb7189ebb7fc00e668a2a) |
 | `profiling` 1.0.18 | [profiling, published source revision](https://github.com/aclysma/profiling/tree/8271551172eb6fa4cba47369aedd93790c623df9) |
 | `gl_generator` 0.14.0 | [gl-rs, published source revision](https://github.com/rust-windowing/gl-rs/tree/ea503e8d5fb6d73c6030e6191ce738cd3bf3433e) |

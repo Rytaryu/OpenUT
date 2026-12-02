@@ -182,7 +182,7 @@ fn switches<const N: usize>(ui: &mut egui::Ui, rows: [(&str, &mut bool); N]) {
 }
 
 fn version_information(ui: &mut egui::Ui) {
-    let (panel, _) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::hover());
+    let (panel, _) = ui.allocate_exact_size(vec2(ui.available_width(), 156.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(panel, 8, PANEL);
     let left = panel.left() + 20.0;
@@ -198,9 +198,25 @@ fn version_information(ui: &mut egui::Ui) {
     );
     p.hline(panel.x_range(), top + 52.0, Stroke::new(1.0, LINE));
     label(p, pos2(left, top + 78.0), "使い方", 14.0, false, INK);
+    p.hline(panel.x_range(), top + 104.0, Stroke::new(1.0, LINE));
+    label(p, pos2(left, top + 130.0), "ライセンス", 14.0, false, INK);
     let button = Rect::from_min_size(pos2(right - 132.0, top + 61.0), vec2(132.0, 34.0));
     if pill(ui, button, "GitHubで開く", true, false) {
         ui.ctx()
             .open_url(egui::OpenUrl::new_tab("https://github.com/Rytaryu/OpenUT"));
+    }
+
+    let error_id = ui.make_persistent_id("licenses-open-error");
+    let button = Rect::from_min_size(pos2(right - 132.0, top + 113.0), vec2(132.0, 34.0));
+    if pill(ui, button, "表示する", true, false) {
+        let error = crate::ui::licenses::open().err();
+        ui.ctx().data_mut(|data| data.insert_temp(error_id, error));
+    }
+    if let Some(error) = ui
+        .ctx()
+        .data(|data| data.get_temp::<Option<&'static str>>(error_id).flatten())
+    {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(error).size(14.0).color(super::FAULT));
     }
 }
