@@ -32,6 +32,8 @@ struct MockBackend {
     controller_hands: BTreeMap<u32, ControllerHand>,
     dashboard_created: bool,
     notice_created: bool,
+    upload_receipts: VecDeque<Option<ImageUpload>>,
+    image_upload: Option<ImageUpload>,
 }
 
 impl Backend for MockBackend {
@@ -73,6 +75,7 @@ impl Backend for MockBackend {
     }
 
     fn overlay(&mut self, command: OverlayCommand) -> OverlayResult {
+        self.image_upload = self.upload_receipts.pop_front().flatten();
         match command {
             OverlayCommand::CreateDashboard { .. } => {
                 self.dashboard_created = true;
@@ -103,6 +106,10 @@ impl Backend for MockBackend {
             }
             _ => Err("unexpected overlay request".to_owned()),
         }
+    }
+
+    fn take_image_upload(&mut self) -> Option<ImageUpload> {
+        self.image_upload.take()
     }
 }
 
@@ -1213,24 +1220,37 @@ fn texture_upload(handle: u64) -> OverlayCommand {
 
 #[test]
 fn dashboard_upload_durations_include_failures_and_reset_after_a_report() {
+    let texture = |elapsed| ImageUpload {
+        path: ImagePath::Texture,
+        elapsed,
+    };
     let mut uploads = DashboardUploads::default();
     uploads.start();
-    uploads.record(1, Duration::from_micros(100), false);
-    uploads.record(1, Duration::from_micros(300), true);
-    uploads.record(99, Duration::from_secs(10), false);
+    uploads.record(1, texture(Duration::from_micros(100)), false);
+    uploads.record(
+        1,
+        ImageUpload {
+            path: ImagePath::Raw,
+            elapsed: Duration::from_micros(300),
+        },
+        true,
+    );
+    uploads.record(99, texture(Duration::from_secs(10)), false);
     let report = uploads.take();
     assert_eq!(report.uploads, 2);
     assert_eq!(report.failed, 1);
+    assert_eq!(report.texture_uploads, 1);
+    assert_eq!(report.raw_uploads, 1);
     assert_eq!(report.total_elapsed, Duration::from_micros(400));
     assert_eq!(report.max_elapsed, Duration::from_micros(300));
     assert_eq!(report.average_ms(), 0.2);
 
     // A late backend completion belongs to the closed report, not the next one.
-    uploads.record(1, Duration::from_millis(2), false);
+    uploads.record(1, texture(Duration::from_millis(2)), false);
     assert_eq!(uploads.take(), DashboardUploadDiagnostics::default());
     uploads.start();
-    uploads.record(1, Duration::from_millis(2), false);
-    uploads.record(2, Duration::from_micros(50), false);
+    uploads.record(1, texture(Duration::from_millis(2)), false);
+    uploads.record(2, texture(Duration::from_micros(50)), false);
     assert_eq!(uploads.take().uploads, 1);
     assert_eq!(uploads.take().average_ms(), 0.0);
 }
@@ -1292,6 +1312,8 @@ fn dashboard_metrics_count_only_executed_texture_uploads_from_the_current_attemp
     let report = client.take_dashboard_upload_diagnostics();
     assert_eq!(report.uploads, 2);
     assert_eq!(report.failed, 1);
+    assert_eq!(report.texture_uploads, 2);
+    assert_eq!(report.raw_uploads, 0);
     assert!(report.total_elapsed >= report.max_elapsed);
     assert!(report.average_ms().is_finite());
 
@@ -1302,4 +1324,72 @@ fn dashboard_metrics_count_only_executed_texture_uploads_from_the_current_attemp
         client.take_dashboard_upload_diagnostics(),
         DashboardUploadDiagnostics::default()
     );
+}
+
+#[test]
+fn dashboard_metrics_use_exact_native_durations_and_actual_fallback_paths() {
+    let now = Instant::now();
+    let (client, outbox, requests) = detached_client();
+    let upload = |path, micros| {
+        Some(ImageUpload {
+            path,
+            elapsed: Duration::from_micros(micros),
+        })
+    };
+    let mut worker = Worker::new(
+        MockBackend {
+            dashboard_created: true,
+            upload_receipts: VecDeque::from([
+                upload(ImagePath::Texture, 500_000), // Prior attempt, received late.
+                upload(ImagePath::Texture, 2_000),
+                upload(ImagePath::Raw, 3_000), // Texture request fell back to raw.
+                upload(ImagePath::Raw, 4_000), // A failed raw upload still has a duration.
+                upload(ImagePath::Raw, 900_000), // Thumbnail; drained, never counted.
+            ]),
+            ..Default::default()
+        },
+        now,
+        now,
+    );
+    poll(&mut worker, now, &client.control, &outbox);
+    client.set_calibration(true);
+    let old = client.overlay(texture_upload(1)).unwrap();
+    client.set_calibration(false);
+    client.set_calibration(true);
+    worker.overlay(
+        requests.recv_timeout(TEST_TIMEOUT).unwrap(),
+        &client.control,
+    );
+    assert_eq!(old.recv_timeout(TEST_TIMEOUT).unwrap(), Ok(None));
+
+    for command in [
+        texture_upload(1),
+        texture_upload(1),
+        texture_upload(99),
+        OverlayCommand::SetImage {
+            handle: 2,
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        },
+    ] {
+        let response = client.overlay(command).unwrap();
+        worker.overlay(
+            requests.recv_timeout(TEST_TIMEOUT).unwrap(),
+            &client.control,
+        );
+        let _ = response.recv_timeout(TEST_TIMEOUT).unwrap();
+        assert!(
+            worker.backend.take_image_upload().is_none(),
+            "each backend receipt is drained immediately"
+        );
+    }
+    let report = client.take_dashboard_upload_diagnostics();
+    assert_eq!(report.uploads, 3);
+    assert_eq!(report.texture_uploads, 1);
+    assert_eq!(report.raw_uploads, 2);
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.total_elapsed, Duration::from_millis(9));
+    assert_eq!(report.max_elapsed, Duration::from_millis(4));
+    assert_eq!(report.average_ms(), 3.0);
 }

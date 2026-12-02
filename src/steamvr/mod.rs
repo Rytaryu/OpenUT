@@ -5,6 +5,7 @@ pub mod board;
 pub mod client;
 #[cfg(any(windows, test))]
 pub(crate) mod font;
+pub(crate) mod image_path;
 
 #[cfg(windows)]
 mod ffi;

@@ -15,9 +15,12 @@ use crate::calib_flow::ControllerHand;
 use crate::hub_process::HubProcess;
 
 use super::client::{
-    Backend, CreatedOverlay, MouseEvent, MouseEventKind, OverlayCommand, OverlayHandles,
-    OverlayResult, SteamVrEvent, TRACKING_RUNNING_OK, TrackedDeviceClass, TrackedPose,
+    Backend, CreatedOverlay, ImageUpload, MouseEvent, MouseEventKind, OverlayCommand,
+    OverlayHandles, OverlayResult, SteamVrEvent, TRACKING_RUNNING_OK, TrackedDeviceClass,
+    TrackedPose,
 };
+
+use super::image_path::{ImageKind, ImagePath, ImagePaths, ImageSink};
 
 // These names identify the exact FnTable layouts shipped by openvr_sys 2.1.4.
 const SYSTEM_VERSION: &CStr = c"FnTable:IVRSystem_026";
@@ -97,6 +100,10 @@ impl Backend for OpenVrBackend {
         self.session.as_ref()?.fingerprint()
     }
 
+    fn take_image_upload(&mut self) -> Option<ImageUpload> {
+        self.session.as_mut()?.last_image_upload.take()
+    }
+
     fn overlay(&mut self, command: OverlayCommand) -> OverlayResult {
         self.session
             .as_mut()
@@ -160,6 +167,8 @@ struct Session {
     dashboards: BTreeMap<u64, u64>,
     notices: BTreeSet<u64>,
     texture_images: Option<texture::Images>,
+    image_paths: ImagePaths,
+    last_image_upload: Option<ImageUpload>,
     _runtime: Runtime,
 }
 
@@ -181,6 +190,8 @@ impl Session {
             dashboards: BTreeMap::new(),
             notices: BTreeSet::new(),
             texture_images: None,
+            image_paths: ImagePaths::default(),
+            last_image_upload: None,
             _runtime: runtime,
         })
     }
@@ -340,6 +351,7 @@ impl Session {
     }
 
     fn command(&mut self, command: OverlayCommand) -> OverlayResult {
+        self.last_image_upload = None;
         match command {
             OverlayCommand::CreateDashboard { key, name } => {
                 return self
@@ -362,16 +374,16 @@ impl Session {
                 handle,
                 width,
                 height,
-                rgba,
+                mut rgba,
             } => {
-                self.set_image(handle, width, height, rgba)?;
+                self.set_image(handle, width, height, &mut rgba)?;
             }
             OverlayCommand::SetTextureImage {
                 handle,
                 width,
                 height,
-                rgba,
-            } => self.set_texture_image(handle, width, height, &rgba)?,
+                mut rgba,
+            } => self.set_texture_image(handle, width, height, &mut rgba)?,
             OverlayCommand::SetWidth { handle, meters } => {
                 self.set_width(handle, meters)?;
             }
@@ -473,17 +485,22 @@ impl Session {
     }
 
     fn set_image(
-        &self,
+        &mut self,
         handle: u64,
         width: u32,
         height: u32,
-        mut rgba: Vec<u8>,
+        rgba: &mut [u8],
     ) -> Result<(), String> {
         self.require_overlay(handle)?;
-        validate_rgba(width, height, &rgba)?;
+        validate_rgba(width, height, rgba)?;
+        self.last_image_upload = Some(ImageUpload {
+            path: ImagePath::Raw,
+            elapsed: Duration::ZERO,
+        });
         let set = interface_method(self.overlay().SetOverlayRaw)?;
-        // SAFETY: The owned buffer contains exactly width × height × 4 writable bytes
-        // and stays live throughout the synchronous upload.
+        // SAFETY: The exclusively borrowed buffer contains exactly width × height × 4
+        // writable bytes and stays live throughout the synchronous upload.
+        let started = Instant::now();
         let result = unsafe {
             set(
                 handle,
@@ -493,6 +510,10 @@ impl Session {
                 RGBA_BYTES_PER_PIXEL,
             )
         };
+        self.last_image_upload = Some(ImageUpload {
+            path: ImagePath::Raw,
+            elapsed: started.elapsed(),
+        });
         overlay_result("upload RGBA image", result)
     }
 
@@ -501,37 +522,89 @@ impl Session {
         handle: u64,
         width: u32,
         height: u32,
-        rgba: &[u8],
+        rgba: &mut [u8],
     ) -> Result<(), String> {
         self.require_overlay(handle)?;
         validate_rgba(width, height, rgba)?;
-        let set = interface_method(self.overlay().SetOverlayTexture)?;
+        let kind = if self.dashboards.contains_key(&handle) {
+            ImageKind::Dashboard
+        } else if self
+            .dashboards
+            .values()
+            .any(|thumbnail| *thumbnail == handle)
+        {
+            ImageKind::Thumbnail
+        } else {
+            ImageKind::Notice
+        };
+        // The sink borrows this session, so move its tiny policy state out for one call.
+        // OpenVR runs synchronously on this one worker; the policy cannot be re-entered.
+        let mut paths = std::mem::take(&mut self.image_paths);
+        let result = paths.send(
+            kind,
+            &mut NativeImage {
+                session: self,
+                handle,
+                width,
+                height,
+                rgba,
+            },
+        );
+        self.image_paths = paths;
+        result.map(|_| ())
+    }
+
+    fn upload_texture(
+        &mut self,
+        handle: u64,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        let set = self
+            .overlay()
+            .SetOverlayTexture
+            .ok_or_else(|| graphics_error("SetOverlayTexture method", -2_147_467_262))?;
         if self.texture_images.is_none() {
-            let read = interface_method(self.system().GetDXGIOutputInfo)?;
-            let mut adapter = -1;
-            // SAFETY: The live system table writes one adapter index. A negative
-            // result is rejected rather than silently choosing another GPU.
-            unsafe { read(&mut adapter) };
-            let adapter = u32::try_from(adapter)
-                .map_err(|_| "SteamVR graphics adapter is unavailable".to_owned())?;
-            self.texture_images = Some(texture::Images::new(adapter)?);
+            let read = self
+                .system()
+                .GetOutputDevice
+                .ok_or_else(|| graphics_error("GetOutputDevice method", -2_147_467_262))?;
+            let mut luid = 0_u64;
+            // SAFETY: The live system table writes a u64 LUID. DirectX has no Vulkan instance.
+            unsafe {
+                read(
+                    &mut luid,
+                    vr::ETextureType_TextureType_DirectX,
+                    std::ptr::null_mut(),
+                )
+            };
+            self.texture_images = Some(texture::Images::new(luid)?);
         }
         let images = self
             .texture_images
             .as_mut()
-            .ok_or("Dashboard texture storage is unavailable")?;
-        let pointer = images.upload(handle, width, height, rgba)?;
+            .ok_or_else(|| graphics_error("device", -2_147_467_261))?;
+        let (pointer, started) = images.upload(handle, width, height, rgba)?;
         let mut texture = vr::Texture_t {
             handle: pointer,
             eType: vr::ETextureType_TextureType_DirectX,
-            eColorSpace: vr::EColorSpace_ColorSpace_Gamma,
+            eColorSpace: vr::EColorSpace_ColorSpace_Auto,
         };
-        // SAFETY: The retained D3D11 texture is on SteamVR's adapter and remains
-        // live until this overlay is destroyed. OpenVR copies changed pixels on
-        // every call; no raw upload, texture clear, or overlay hide occurs here.
+        // SAFETY: This worker retains the D3D11 texture through overlay destruction.
+        // OpenVR copies changed pixels on every submission.
         let result = unsafe { set(handle, &mut texture) };
         images.flush();
-        overlay_result("submit dashboard texture", result)
+        self.last_image_upload = Some(ImageUpload {
+            path: ImagePath::Texture,
+            elapsed: started.elapsed(),
+        });
+        // The removed-device query is deliberately outside UpdateSubresource→Flush timing.
+        let device = images.device_status();
+        if result != vr::EVROverlayError_VROverlayError_None {
+            return Err(graphics_error("SetOverlayTexture", i64::from(result)));
+        }
+        device
     }
 
     fn set_width(&self, handle: u64, meters: f32) -> Result<(), String> {
@@ -628,7 +701,43 @@ impl Drop for Session {
                 unsafe { destroy(handle) };
             }
         }
+        // Even if an overlay could not be destroyed, retain its texture until this final
+        // teardown point. Release all D3D resources before _runtime shuts OpenVR down.
+        self.texture_images = None;
     }
+}
+
+struct NativeImage<'a> {
+    session: &'a mut Session,
+    handle: u64,
+    width: u32,
+    height: u32,
+    rgba: &'a mut [u8],
+}
+
+impl ImageSink for NativeImage<'_> {
+    type Error = String;
+
+    fn texture(&mut self) -> Result<(), String> {
+        self.session
+            .upload_texture(self.handle, self.width, self.height, self.rgba)
+    }
+
+    fn raw(&mut self) -> Result<(), String> {
+        self.session
+            .set_image(self.handle, self.width, self.height, self.rgba)
+    }
+
+    fn fallback(&mut self, error: String) {
+        // Failures contain only a fixed stage and numeric SDK/HRESULT code, never a GPU name.
+        crate::run::AppLog::open().write(format_args!(
+            "キャリブレーションの画像を raw に戻します（{error}）。"
+        ));
+    }
+}
+
+fn graphics_error(stage: &str, code: i64) -> String {
+    format!("stage={stage}, code={code}")
 }
 
 fn interface_method<T>(method: Option<T>) -> Result<T, String> {
@@ -750,7 +859,8 @@ mod texture {
     use std::collections::BTreeMap;
     use std::ffi::c_void;
 
-    use windows::Win32::Foundation::HMODULE;
+    use std::time::Instant;
+    use windows::Win32::Foundation::{HMODULE, LUID};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
     use windows::Win32::Graphics::Direct3D11::{
         D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION,
@@ -758,7 +868,7 @@ mod texture {
         ID3D11DeviceContext, ID3D11Texture2D,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
-    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
     use windows::core::Interface;
 
     pub(super) struct Images {
@@ -774,14 +884,24 @@ mod texture {
     }
 
     impl Images {
-        pub(super) fn new(adapter_index: u32) -> Result<Self, String> {
+        pub(super) fn new(luid: u64) -> Result<Self, String> {
+            if luid == 0 {
+                return Err(super::graphics_error("GetOutputDevice", 0));
+            }
             // SAFETY: The requested COM type is a DXGI factory interface. The returned
             // objects remain owned by this worker, and no COM pointers cross threads.
-            let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }
-                .map_err(|error| format!("Create D3D11 DXGI factory: {error}"))?;
-            // SAFETY: The factory is live; the adapter index is provided by OpenVR.
-            let adapter = unsafe { factory.EnumAdapters1(adapter_index) }
-                .map_err(|error| format!("Find SteamVR graphics adapter: {error}"))?;
+            let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }.map_err(|error| {
+                super::graphics_error("CreateDXGIFactory1", i64::from(error.code().0))
+            })?;
+            let luid = LUID {
+                LowPart: luid as u32,
+                HighPart: (luid >> 32) as u32 as i32,
+            };
+            // SAFETY: The factory is live and the exact adapter LUID comes from OpenVR.
+            let adapter: IDXGIAdapter =
+                unsafe { factory.EnumAdapterByLuid(luid) }.map_err(|error| {
+                    super::graphics_error("EnumAdapterByLuid", i64::from(error.code().0))
+                })?;
             let (mut device, mut context) = (None, None);
             // SAFETY: The adapter is live, the output pointers are distinct and writable,
             // and UNKNOWN is required when supplying an explicit adapter.
@@ -798,7 +918,9 @@ mod texture {
                     Some(&mut context),
                 )
             }
-            .map_err(|error| format!("Create SteamVR D3D11 device: {error}"))?;
+            .map_err(|error| {
+                super::graphics_error("D3D11CreateDevice", i64::from(error.code().0))
+            })?;
             Self::from_device(device, context)
         }
 
@@ -807,8 +929,10 @@ mod texture {
             context: Option<ID3D11DeviceContext>,
         ) -> Result<Self, String> {
             Ok(Self {
-                device: device.ok_or("D3D11 did not return a device")?,
-                context: context.ok_or("D3D11 did not return an immediate context")?,
+                device: device
+                    .ok_or_else(|| super::graphics_error("D3D11 device", -2_147_467_261))?,
+                context: context
+                    .ok_or_else(|| super::graphics_error("D3D11 context", -2_147_467_261))?,
                 images: BTreeMap::new(),
             })
         }
@@ -819,8 +943,9 @@ mod texture {
             width: u32,
             height: u32,
             rgba: &[u8],
-        ) -> Result<*mut c_void, String> {
-            super::validate_rgba(width, height, rgba)?;
+        ) -> Result<(*mut c_void, Instant), String> {
+            super::validate_rgba(width, height, rgba)
+                .map_err(|_| super::graphics_error("texture dimensions", -2_147_024_809))?;
             if !self
                 .images
                 .get(&handle)
@@ -847,26 +972,31 @@ mod texture {
                     self.device
                         .CreateTexture2D(&descriptor, None, Some(&mut texture))
                 }
-                .map_err(|error| format!("Create dashboard texture: {error}"))?;
+                .map_err(|error| {
+                    super::graphics_error("CreateTexture2D", i64::from(error.code().0))
+                })?;
                 self.images.insert(
                     handle,
                     Image {
                         width,
                         height,
-                        texture: texture.ok_or("D3D11 did not return a texture")?,
+                        texture: texture.ok_or_else(|| {
+                            super::graphics_error("D3D11 texture", -2_147_467_261)
+                        })?,
                     },
                 );
             }
             let image = self
                 .images
                 .get(&handle)
-                .ok_or("Dashboard texture is unavailable")?;
+                .ok_or_else(|| super::graphics_error("texture", -2_147_467_261))?;
             let pitch = width
                 .checked_mul(4)
-                .ok_or("Dashboard texture row is too wide")?;
+                .ok_or_else(|| super::graphics_error("texture dimensions", -2_147_024_809))?;
             // SAFETY: validate_rgba checked the complete buffer size; pitch is checked.
             // UpdateSubresource snapshots the CPU bytes before returning. The default
             // texture and immediate context are used only by this owning worker.
+            let started = Instant::now();
             unsafe {
                 self.context.UpdateSubresource(
                     &image.texture,
@@ -877,13 +1007,20 @@ mod texture {
                     0,
                 );
             }
-            Ok(image.texture.as_raw())
+            Ok((image.texture.as_raw(), started))
         }
 
         pub(super) fn flush(&self) {
             // SAFETY: This is the owning worker's live immediate context. Flush submits
             // the update and OpenVR's texture copy; it does not wait for GPU completion.
             unsafe { self.context.Flush() };
+        }
+
+        pub(super) fn device_status(&self) -> Result<(), String> {
+            // SAFETY: This is the same device as the live worker-owned immediate context.
+            unsafe { self.device.GetDeviceRemovedReason() }.map_err(|error| {
+                super::graphics_error("GetDeviceRemovedReason", i64::from(error.code().0))
+            })
         }
 
         pub(super) fn remove(&mut self, handle: u64) {
@@ -895,6 +1032,12 @@ mod texture {
     mod tests {
         use super::*;
         use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+
+        #[test]
+        fn a_zero_luid_is_rejected_before_creating_any_graphics_device() {
+            let error = Images::new(0).err().expect("zero LUID must fail");
+            assert_eq!(error, "stage=GetOutputDevice, code=0");
+        }
 
         #[test]
         fn updates_reuse_a_texture_until_size_or_overlay_changes() {
@@ -916,15 +1059,16 @@ mod texture {
             }
             .expect("Windows WARP device");
             let mut images = Images::from_device(device, context).unwrap();
-            let first = images.upload(1, 4, 4, &[0; 64]).unwrap();
-            let changed = images.upload(1, 4, 4, &[255; 64]).unwrap();
+            let first = images.upload(1, 4, 4, &[0; 64]).unwrap().0;
+            let changed = images.upload(1, 4, 4, &[255; 64]).unwrap().0;
             assert_eq!(first, changed, "changed pixels retain the GPU allocation");
-            let second = images.upload(2, 4, 4, &[0; 64]).unwrap();
+            let second = images.upload(2, 4, 4, &[0; 64]).unwrap().0;
             assert_ne!(first, second, "overlays own separate live textures");
             assert!(images.upload(1, 4, 4, &[0; 63]).is_err());
-            let resized = images.upload(1, 8, 4, &[0; 128]).unwrap();
+            let resized = images.upload(1, 8, 4, &[0; 128]).unwrap().0;
             assert_ne!(resized, first, "resizing replaces the live texture");
             images.flush();
+            images.device_status().unwrap();
             images.remove(1);
             assert!(!images.images.contains_key(&1));
             assert!(images.images.contains_key(&2));
