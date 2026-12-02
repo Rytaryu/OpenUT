@@ -683,3 +683,54 @@ test('the late answer of a send whose lease ran out is not applied', async () =>
   assert.equal(await g.report('impl', 2), 'cooldown');
   assert.equal(g.events().length, 2);
 });
+
+test('a stop between the writes that record a delivery never sends its reports again under another id', async () => {
+  // The storage as it was after each write that followed the callback's 2xx
+  // (the instance stops there), then a new instance on it: the timers run
+  // past the lease and the cool-down, and a new report comes in.
+  const h = await harness();
+  await h.subscribe('impl');
+  const snapshots = [];
+  let recording = false;
+  const { put, delete: remove } = h.store;
+  const snap = () => recording && snapshots.push(structuredClone(h.store.data));
+  h.store.put = async (key, value) => {
+    await put(key, value);
+    snap();
+  };
+  h.store.delete = async (key) => {
+    const out = await remove(key);
+    snap();
+    return out;
+  };
+  h.state.statusFor = (_url, body) => {
+    if (body.type !== 'verification') recording = true;
+    return null;
+  };
+  assert.equal(await h.report('impl', 1), 'delivered');
+  recording = false;
+  const [sent] = h.events();
+  assert.ok(snapshots.length >= 4, 'the delivery is recorded in several writes');
+
+  for (const [n, data] of snapshots.entries()) {
+    const g = await harness();
+    g.store.data.clear();
+    for (const [key, value] of data) g.store.data.set(key, value);
+    g.state.now = h.state.now + h.config.sendLeaseMs + h.config.cooldownMs;
+    await g.app.flushAll();
+    await g.report('impl', 2);
+    g.state.now += h.config.cooldownMs;
+    await g.app.flushAll();
+    for (const e of g.events()) {
+      if (e.body.data.items.some((i) => i.number === 1)) {
+        assert.equal(e.id, sent.id, `stop after write ${n + 1}: report 1 is sent again only under its own id`);
+        assert.deepEqual(e.body, sent.body, `stop after write ${n + 1}: the same event`);
+      }
+    }
+    assert.ok(
+      g.events().some((e) => e.body.data.items.some((i) => i.number === 2)),
+      `stop after write ${n + 1}: the next report is delivered`,
+    );
+    assert.deepEqual((await g.app.status()).roles.impl.pending, [], `stop after write ${n + 1}: nothing is left`);
+  }
+});

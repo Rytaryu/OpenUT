@@ -213,7 +213,8 @@ export function createApp(deps) {
   //                   eventId and keys of earlier versions are not read).
   //                   outbox: {eventId, keys, body}, the event it is being
   //                   sent, stored before the first send and kept until it is
-  //                   known to have arrived; every send of it is the same.
+  //                   known to have arrived (removed after its reports are
+  //                   marked in pending); every send of it is the same.
   //   pending:<role>  the reports waiting for the role, oldest first:
   //                   [{number, kind, title, url, at, sentTo?: [subscription id]}].
   //                   A report leaves when every subscriber of the role has it.
@@ -439,6 +440,15 @@ export function createApp(deps) {
    * revision the send started with: one that was subscribed again meanwhile
    * has answered a newer request, so it keeps its state (and its outbox) and
    * gets the event again at its next turn.
+   *
+   * The writes are ordered so that a stop between any two of them never
+   * sends a report that arrived again under another event id: the reports
+   * are marked as received first, and a subscriber forgets its outbox (and
+   * starts its cool-down) last. A stop before the marks leaves the outbox,
+   * which is sent again unchanged; a stop after them leaves an outbox none of
+   * whose reports is needed, which is never sent and is replaced by the next
+   * event (eventFor). Such a stop may let the next event come before the end
+   * of the cool-down, or send an event twice under its own id (D-112).
    */
   async function commit(plan, outcomes) {
     const { role, at } = plan;
@@ -452,22 +462,17 @@ export function createApp(deps) {
     }
     await store.delete(`sending:${role}`);
 
-    const reached = new Map(); // subscription id -> the keys of the reports it got
+    const reached = new Map(); // subscription id -> {eventId, keys} of the event it got
     for (const [n, { sub, event }] of plan.targets.entries()) {
       const outcome = outcomes[n];
       const id8 = sub.id.slice(0, 8);
       const what = numbers(event.keys);
-      const current = await store.get(`sub:${sub.id}`);
       if (outcome === 'delivered') {
-        reached.set(sub.id, new Set(event.keys));
-        if (current) {
-          const { retry: _done, outbox, ...kept } = current;
-          if (outbox && outbox.eventId !== event.eventId) kept.outbox = outbox;
-          await store.put(`sub:${sub.id}`, { ...kept, lastAt: at });
-        }
+        reached.set(sub.id, { eventId: event.eventId, keys: new Set(event.keys) });
         await note(`${role}: delivered ${what} to ${id8}`);
         continue;
       }
+      const current = await store.get(`sub:${sub.id}`);
       if (!current || current.rev !== sub.rev) {
         await note(`${role}: ${outcome} for ${what} to ${id8}, which changed while sending; not applied`);
         continue;
@@ -487,12 +492,21 @@ export function createApp(deps) {
     const ids = new Set(subs.map((s) => s.id));
     const items = ((await store.get(`pending:${role}`)) ?? []).map((item) => {
       const sentTo = new Set((item.sentTo ?? []).filter((id) => ids.has(id)));
-      for (const [id, keys] of reached) if (ids.has(id) && keys.has(itemKey(item))) sentTo.add(id);
+      for (const [id, { keys }] of reached) if (ids.has(id) && keys.has(itemKey(item))) sentTo.add(id);
       return sentTo.size > 0 ? { ...item, sentTo: [...sentTo] } : publicItem(item);
     });
     // Without a subscriber, everything waits for one.
     await savePending(role, subs.length === 0 ? items : items.filter((i) => !subs.every((s) => has(i, s))));
     if (reached.size > 0) await store.put(`last:${role}`, at);
+
+    // Last: a subscriber that got its event forgets it and starts its cool-down.
+    for (const [id, { eventId }] of reached) {
+      const current = await store.get(`sub:${id}`);
+      if (!current) continue;
+      const { retry: _done, outbox, ...kept } = current;
+      if (outbox && outbox.eventId !== eventId) kept.outbox = outbox;
+      await store.put(`sub:${id}`, { ...kept, lastAt: at });
+    }
     return reached.size > 0 ? 'delivered' : 'failed';
   }
 
