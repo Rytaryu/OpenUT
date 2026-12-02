@@ -90,13 +90,28 @@ async function harness(overrides = {}) {
     );
     return res.json();
   };
-  const subscribe = (role = 'impl', extra = {}) =>
+  // Opens a role to a new subscription, as the open workflow does (D-115).
+  const openWorkflowRef = `${config.repo}/.github/workflows/${config.openWorkflow}@refs/heads/main`;
+  const open = async (role, claims = {}) =>
+    app.handle(
+      new Request('https://x.example/open', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await token({ job_workflow_ref: openWorkflowRef, event_name: 'workflow_dispatch', ...claims })}` },
+        body: JSON.stringify({ role }),
+      }),
+    );
+  // events/subscribe as it comes; subscribe() opens the role first.
+  const subscribeClosed = (role = 'impl', extra = {}) =>
     rpc('events/subscribe', {
       name: EVENT_NAME,
       arguments: { role },
       delivery: { mode: 'webhook', url: CALLBACK, secret: SECRET },
       ...extra,
     });
+  const subscribe = async (role = 'impl', extra = {}) => {
+    assert.equal((await open(role)).status, 200);
+    return subscribeClosed(role, extra);
+  };
   const notify = (body, bearer) =>
     app.handle(
       new Request('https://x.example/notify', {
@@ -128,7 +143,7 @@ async function harness(overrides = {}) {
     while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 2));
     assert.ok(cond(), 'the condition was not reached');
   };
-  return { app, store, state, token, rpc, subscribe, notify, report, events, hold, until, config, restart };
+  return { app, store, state, token, rpc, open, subscribe, subscribeClosed, notify, report, events, hold, until, config, restart };
 }
 
 test('canonical JSON sorts keys', () => {
@@ -308,13 +323,135 @@ test('unsubscribe, expiry and the hourly limit stop deliveries', async () => {
   assert.equal(await h.report('impl', 6), 'no-subscriber');
 });
 
-test('the number of subscriptions is limited', async () => {
-  const h = await harness({ maxSubscriptions: 2 });
-  const at = (n) => ({ delivery: { mode: 'webhook', url: `${CALLBACK}${n}`, secret: SECRET } });
-  assert.ok((await h.subscribe('impl', at(1))).result);
-  assert.ok((await h.subscribe('impl', at(2))).result);
-  assert.equal((await h.subscribe('impl', at(3))).error.code, -32000);
-  assert.ok((await h.subscribe('impl', at(1))).result, 'a refresh is still accepted');
+test('a new subscription is taken only while a writer has opened its role (D-115)', async () => {
+  const h = await harness();
+  const at = (url, secret = SECRET) => ({ delivery: { mode: 'webhook', url, secret } });
+  const refused = async (role, extra) => {
+    const res = await h.subscribeClosed(role, extra);
+    assert.equal(res.error?.code, -32000);
+    assert.equal(res.error.data.reason, 'closed');
+  };
+
+  // Closed: refused before the callback is called, and written in the log.
+  await refused('impl');
+  assert.equal(h.state.calls.length, 0, 'no challenge is sent');
+  let status = await h.app.status();
+  assert.equal(status.roles.impl.subscribers, 0);
+  assert.equal(status.roles.impl.openUntil, null);
+  assert.match(status.log[0], /impl: refused new subscription \S+ \(closed\)$/);
+
+  // Only the open workflow of the main branch, started by hand, opens a role.
+  const tries = { method: 'POST', body: JSON.stringify({ role: 'impl' }) };
+  assert.equal((await h.app.handle(new Request('https://x.example/open', tries))).status, 401);
+  const label = await h.token({ event_name: 'workflow_dispatch' }); // handoff-events.yml
+  assert.equal((await h.app.handle(new Request('https://x.example/open', { ...tries, headers: { authorization: `Bearer ${label}` } }))).status, 401);
+  assert.equal((await h.open('impl', { event_name: 'push' })).status, 401);
+  assert.equal((await h.open('impl', { event_name: undefined })).status, 401);
+  const branch = `${h.config.repo}/.github/workflows/${h.config.openWorkflow}@refs/heads/feature`;
+  assert.equal((await h.open('impl', { job_workflow_ref: branch })).status, 401);
+  assert.equal((await h.open('impl', { repository: 'someone/else' })).status, 401);
+  assert.equal((await h.open('design')).status, 400, 'only impl and review are subscribed');
+  // The token of the open workflow reports no label.
+  const opener = await h.token({ job_workflow_ref: `${h.config.repo}/.github/workflows/${h.config.openWorkflow}@refs/heads/main`, event_name: 'workflow_dispatch' });
+  assert.equal((await h.notify({ role: 'role:impl', number: 1 }, opener)).status, 401);
+  assert.equal((await h.app.status()).roles.impl.openUntil, null);
+
+  // Open: one role, for openMs, and only until its first new subscription.
+  const opened = await h.open('impl');
+  assert.equal(opened.status, 200);
+  const until = new Date(h.state.now + h.config.openMs).toISOString();
+  assert.equal((await opened.json()).openUntil, until);
+  assert.equal((await h.app.status()).roles.impl.openUntil, until);
+  await refused('review');
+  assert.ok((await h.subscribeClosed('impl')).result);
+  status = await h.app.status();
+  assert.equal(status.roles.impl.subscribers, 1);
+  assert.equal(status.roles.impl.openUntil, null, 'the first new subscription closes the role');
+  await refused('impl', at(`${CALLBACK}2`));
+
+  // A refresh is taken while closed: the same secret, and a new one (verified again).
+  h.state.calls.length = 0;
+  assert.ok((await h.subscribeClosed('impl')).result);
+  assert.equal(h.state.calls.length, 0);
+  const renewed = `whsec_${btoa('fedcba9876543210fedcba9876543210')}`;
+  assert.ok((await h.subscribeClosed('impl', at(CALLBACK, renewed))).result);
+  assert.equal(h.state.calls.length, 1, 'a new secret is verified with a challenge');
+  h.state.echo = false;
+  assert.equal((await h.subscribeClosed('impl', at(CALLBACK, SECRET))).error.code, -32015);
+  h.state.echo = true;
+
+  // Unsubscribing needs no opening (it names the callback URL).
+  await h.rpc('events/unsubscribe', { name: EVENT_NAME, arguments: { role: 'impl' }, delivery: { mode: 'webhook', url: CALLBACK } });
+  assert.equal((await h.app.status()).roles.impl.subscribers, 0);
+  await refused('impl');
+
+  // The opening ends by itself.
+  assert.equal((await h.open('review')).status, 200);
+  h.state.now += h.config.openMs;
+  await refused('review');
+  assert.equal((await h.app.status()).roles.review.openUntil, null);
+  // An expired subscription is gone: it comes back only as a new one.
+  assert.equal((await h.open('review')).status, 200);
+  assert.ok((await h.subscribeClosed('review', { ttlMs: h.config.minTtlMs })).result);
+  h.state.now += h.config.minTtlMs;
+  await refused('review');
+
+  // events/list offers the roles that can be subscribed.
+  const list = await h.rpc('events/list');
+  assert.deepEqual(list.result.events[0].inputSchema.properties.role.enum, ['impl', 'review']);
+});
+
+test('a role has one subscription; a new one replaces it, and gets what waits', async () => {
+  const h = await harness();
+  const OLD = `${CALLBACK}old`;
+  const NEW = `${CALLBACK}new`;
+  const at = (url) => ({ delivery: { mode: 'webhook', url, secret: SECRET } });
+  await h.subscribe('impl', at(OLD));
+  await h.subscribe('review', at(OLD));
+  h.state.status = 503;
+  assert.equal(await h.report('impl', 7), 'failed');
+  h.state.status = 200;
+
+  await h.subscribe('impl', at(NEW));
+  let status = await h.app.status();
+  assert.equal(status.roles.impl.subscribers, 1);
+  assert.equal(status.roles.review.subscribers, 1, 'the other role keeps its subscription');
+  assert.match(status.log[0], /impl: subscribed \S+ \(replaces \S+\)$/);
+  assert.deepEqual(status.roles.impl.pending.map((i) => [i.number, i.reached]), [[7, 0]]);
+
+  // What waited goes to the new subscription, without waiting for the retry of the old one.
+  await h.app.flushAll();
+  assert.deepEqual(h.events(NEW).map((e) => e.body.data.items.map((i) => i.number)), [[7]]);
+  status = await h.app.status();
+  assert.deepEqual(status.roles.impl.pending, []);
+  assert.equal(status.roles.impl.retryAt, null);
+
+  // Two new subscriptions at once: both answer the challenge, the first one
+  // closes the role, and the other is refused.
+  assert.equal((await h.open('review')).status, 200);
+  h.state.calls.length = 0;
+  h.state.bodies.length = 0;
+  const both = await Promise.all([h.subscribeClosed('review', at(`${CALLBACK}x`)), h.subscribeClosed('review', at(`${CALLBACK}y`))]);
+  assert.equal(h.state.calls.length, 2, 'both were open when they came in');
+  assert.equal(both.filter((r) => r.result).length, 1);
+  assert.equal(both.filter((r) => r.error?.data?.reason === 'closed').length, 1);
+  status = await h.app.status();
+  assert.equal(status.roles.review.subscribers, 1);
+  assert.equal(status.roles.review.openUntil, null);
+});
+
+test('the subscriptions written before D-115 are refreshed while closed', async () => {
+  // As on the server: written by the earlier version (no rev, no outbox), and nothing opened.
+  const h = await harness();
+  const id = await subscriptionId(CALLBACK, EVENT_NAME, { role: 'impl' });
+  const created = h.state.now - 3600_000;
+  h.store.data.set(`sub:${id}`, { id, role: 'impl', url: CALLBACK, secret: SECRET, createdAt: created, expiresAt: h.state.now + 3600_000 });
+  const refreshed = await h.subscribeClosed('impl');
+  assert.equal(refreshed.result.id, id);
+  assert.equal(h.state.calls.length, 0, 'the same secret: no challenge');
+  assert.equal((await h.app.status()).roles.impl.subscribers, 1);
+  assert.equal(h.store.data.get(`sub:${id}`).createdAt, created);
+  assert.equal(await h.report('impl', 1), 'delivered');
 });
 
 test('the 2026-07-28 revision: server/discover, complete results, and its own errors', async () => {
@@ -440,7 +577,7 @@ test('roles that are sent at the same time share the hourly limit', async () => 
 });
 
 test('a subscriber whose delivery failed gets the reports later, and only it', async () => {
-  const h = await harness();
+  const h = await harness({ maxSubscriptionsPerRole: 2 });
   const A = `${CALLBACK}a`;
   const B = `${CALLBACK}b`;
   const at = (url) => ({ delivery: { mode: 'webhook', url, secret: SECRET } });

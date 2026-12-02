@@ -4,7 +4,9 @@
 // subscribes through MCP Events and receives a signed webhook.
 //
 // No secret is configured on this server. Senders are checked with GitHub's
-// OIDC signing keys, and subscribers must answer a signed challenge.
+// OIDC signing keys, and subscribers must answer a signed challenge. A new
+// subscription is taken only while a writer of the repository has opened its
+// role with a main-branch workflow started by hand (D-115).
 //
 // This module has no platform code: storage, fetch, the clock and the timer
 // are passed in (src/worker.mjs supplies Cloudflare's, the tests supply fakes).
@@ -18,6 +20,15 @@ export const DEFAULT_CONFIG = {
   oidcIssuer: 'https://token.actions.githubusercontent.com',
   // Workflow files of the repository's main branch that may report labels.
   workflows: ['handoff.yml', 'handoff-events.yml', 'owner-reply.yml'],
+  // The main-branch workflow that a writer of the repository starts by hand
+  // (workflow_dispatch) to open a role to a new subscription (D-115).
+  openWorkflow: 'handoff-events-open.yml',
+  // How long a role stays open; its first new subscription closes it earlier.
+  openMs: 15 * 60_000,
+  // The roles that can be subscribed, and how many subscriptions each may
+  // have: a new one replaces the oldest.
+  subscriptionRoles: ['impl', 'review'],
+  maxSubscriptionsPerRole: 1,
   // Host names (or ".suffix") that a callback URL may use.
   callbackHosts: ['.openai.com', '.chatgpt.com'],
   // A subscriber gets at most one event per cool-down.
@@ -26,7 +37,6 @@ export const DEFAULT_CONFIG = {
   // doubled after each further failure, up to maxRetryMs.
   retryMs: 2 * 60_000,
   maxRetryMs: 30 * 60_000,
-  maxSubscriptions: 8,
   // Deliveries of all roles together (ChatGPT starts at most 30 tasks an hour).
   maxDeliveriesPerHour: 20,
   // An event lists the newest reports only; count says how many it covers.
@@ -168,10 +178,10 @@ export function createApp(deps) {
     );
   }
 
-  /** Accepts only a token that GitHub issued to a main-branch workflow of the repository. */
-  async function verifyActionsToken(token) {
+  /** The claims of a token that GitHub issued to one of the given main-branch workflows of the repository, or null. */
+  async function verifyActionsToken(token, workflows) {
     const parts = token.split('.');
-    if (parts.length !== 3) return false;
+    if (parts.length !== 3) return null;
     let header;
     let claims;
     let signature;
@@ -180,26 +190,28 @@ export function createApp(deps) {
       claims = JSON.parse(new TextDecoder().decode(unb64(parts[1])));
       signature = unb64(parts[2]);
     } catch {
-      return false;
+      return null;
     }
-    if (header?.alg !== 'RS256' || typeof header.kid !== 'string' || !claims) return false;
+    if (header?.alg !== 'RS256' || typeof header.kid !== 'string' || !claims) return null;
     const key = await signingKey(header.kid);
-    if (!key) return false;
+    if (!key) return null;
     const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, signature, enc.encode(`${parts[0]}.${parts[1]}`));
-    if (!ok) return false;
+    if (!ok) return null;
     const now = deps.now() / 1000;
     const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
     const workflowRef = String(claims.job_workflow_ref ?? '');
-    return (
+    const valid =
       claims.iss === config.oidcIssuer &&
       audiences.includes(config.audience) &&
       typeof claims.exp === 'number' &&
       claims.exp > now - 60 &&
       (typeof claims.nbf !== 'number' || claims.nbf < now + 60) &&
       claims.repository === config.repo &&
-      config.workflows.some((w) => workflowRef === `${config.repo}/.github/workflows/${w}@refs/heads/main`)
-    );
+      workflows.some((w) => workflowRef === `${config.repo}/.github/workflows/${w}@refs/heads/main`);
+    return valid ? claims : null;
   }
+
+  const bearer = (req) => (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
 
   // ---- storage -------------------------------------------------------------
   //
@@ -219,6 +231,9 @@ export function createApp(deps) {
   //                   [{number, kind, title, url, at, sentTo?: [subscription id]}].
   //                   A report leaves when every subscriber of the role has it.
   //   last:<role>     when the role last received an event (for the status)
+  //   open:<role>     {until} after a writer opened the role (D-115): until
+  //                   then, a new subscription of the role is taken; the first
+  //                   one removes it. Refreshes need no opening.
   //   sending:<role>  {id, at, until} while an event for the role is being sent;
   //                   the timer is set to until, in case the send never comes
   //                   back. Only the send that holds it records its answers.
@@ -263,6 +278,14 @@ export function createApp(deps) {
   async function trace(text) {
     const lines = [`${new Date(deps.now()).toISOString()} ${text}`, ...((await store.get('mcplog')) ?? [])];
     await store.put('mcplog', lines.slice(0, 40));
+  }
+
+  /** Whether a stored subscription is still in force (an expired one is no more than a new one). */
+  const live = (sub) => Boolean(sub) && (sub.expiresAt === null || sub.expiresAt > deps.now());
+
+  async function openUntil(role) {
+    const opened = await store.get(`open:${role}`);
+    return opened && opened.until > deps.now() ? opened.until : null;
   }
 
   async function deliveriesInLastHour() {
@@ -559,11 +582,12 @@ export function createApp(deps) {
     description:
       `A role label (role:<role>) was put on an Issue or pull request of ${config.repo}: ` +
       'work is waiting for that role. Labels put on within a few minutes arrive as one event. ' +
-      `count is the number of reports the event covers; items lists the newest ${config.maxItemsPerEvent} of them.`,
+      `count is the number of reports the event covers; items lists the newest ${config.maxItemsPerEvent} of them. ` +
+      'A new subscription is taken only for a short time after a maintainer of the repository opens its role; refreshes are always taken.',
     delivery: ['webhook'],
     inputSchema: {
       type: 'object',
-      properties: { role: { type: 'string', enum: ROLES, description: 'The role to watch.' } },
+      properties: { role: { type: 'string', enum: config.subscriptionRoles, description: 'The role to watch.' } },
       required: ['role'],
       additionalProperties: false,
     },
@@ -612,8 +636,11 @@ export function createApp(deps) {
       const own = subs.filter((s) => s.role === role);
       const retries = own.filter((s) => s.retry).map((s) => s.retry.at);
       const lease = await store.get(`sending:${role}`);
+      const until = await openUntil(role);
       roles[role] = {
         subscribers: own.length,
+        // Until when a new subscription is taken (D-115), or null: closed.
+        openUntil: until === null ? null : new Date(until).toISOString(),
         // How many subscribers each report reached (the subscription ids are not shown).
         pending: ((await store.get(`pending:${role}`)) ?? []).map((i) => ({
           ...publicItem(i),
@@ -685,9 +712,17 @@ export function createApp(deps) {
         const secret = delivery.secret;
         if (!secretBytes(secret)) throw new RpcError(-32602, 'invalid secret');
         const id = await subscriptionId(url, EVENT_NAME, args);
-        const full = async (existing) => !existing && (await subscriptions()).length >= config.maxSubscriptions;
-        const existing = await store.get(`sub:${id}`);
-        if (await full(existing)) throw new RpcError(-32000, 'too many subscriptions');
+        // A refresh (a subscription on record for this callback URL and these
+        // arguments) is always taken. A new subscription needs its role to be
+        // open (D-115), and is refused before its callback is called.
+        const closed = async (current) => {
+          if (current || (await openUntil(role)) !== null) return;
+          await note(`${role}: refused new subscription ${id.slice(0, 8)} (closed)`);
+          throw new RpcError(-32000, 'new subscriptions are closed', { reason: 'closed' });
+        };
+        const stored = await store.get(`sub:${id}`);
+        const existing = live(stored) ? stored : null;
+        await closed(existing);
         let expiresAt = deps.now() + config.defaultTtlMs;
         if (params.ttlMs === null) expiresAt = null;
         else if (typeof params.ttlMs === 'number' && params.ttlMs > 0) {
@@ -696,19 +731,37 @@ export function createApp(deps) {
         const sub = { id, role, url, secret, createdAt: existing?.createdAt ?? deps.now(), expiresAt, rev: randomId('rev_') };
         const verified = !existing || existing.secret !== secret;
         if (verified) await verifyCallback(sub);
-        await locked(async () => {
+        const { renewed, replaced } = await locked(async () => {
           // Keep what the deliveries recorded meanwhile, and the event the
           // callback may already have (it is sent again with its id). A
           // callback that has just answered the challenge is tried again
           // without waiting.
-          const current = await store.get(`sub:${id}`);
-          if (await full(current)) throw new RpcError(-32000, 'too many subscriptions');
+          const found = await store.get(`sub:${id}`);
+          const current = live(found) ? found : null;
+          await closed(current); // the role may have closed meanwhile
+          const replaced = [];
+          if (!current) {
+            // One new subscription per opening. It takes the place of the
+            // role's oldest subscriptions beyond the limit (a task made again
+            // replaces the one it follows).
+            await store.delete(`open:${role}`);
+            const others = (await subscriptions())
+              .filter((s) => s.role === role && s.id !== id)
+              .sort((a, b) => a.createdAt - b.createdAt);
+            for (const old of others.slice(0, Math.max(0, others.length + 1 - config.maxSubscriptionsPerRole))) {
+              await store.delete(`sub:${old.id}`);
+              replaced.push(old.id.slice(0, 8));
+            }
+            if (found) sub.createdAt = deps.now(); // an expired record is not continued
+          }
           if (current?.lastAt !== undefined) sub.lastAt = current.lastAt;
           if (current?.retry && !verified) sub.retry = current.retry;
           if (current?.outbox) sub.outbox = current.outbox;
           await store.put(`sub:${id}`, sub);
+          return { renewed: Boolean(current), replaced };
         });
-        await note(`${role}: ${existing ? 'refreshed' : 'subscribed'} ${id.slice(0, 8)}`);
+        const instead = replaced.length > 0 ? ` (replaces ${replaced.join(', ')})` : '';
+        await note(`${role}: ${renewed ? 'refreshed' : 'subscribed'} ${id.slice(0, 8)}${instead}`);
         await locked(reschedule); // what was waiting for a subscriber goes out soon
         return {
           id,
@@ -781,8 +834,7 @@ export function createApp(deps) {
   // ---- label reports from GitHub Actions ------------------------------------
 
   async function notify(req) {
-    const token = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '');
-    if (!token || !(await verifyActionsToken(token))) return json({ error: 'unauthorized' }, 401);
+    if (!(await verifyActionsToken(bearer(req), config.workflows))) return json({ error: 'unauthorized' }, 401);
     let body;
     try {
       body = await req.json();
@@ -813,6 +865,33 @@ export function createApp(deps) {
     await note(`${role}: #${number} reported (${outcome})`);
     await locked(reschedule);
     return json({ ok: true, outcome });
+  }
+
+  // ---- opening a role to a new subscription (D-115) -------------------------
+
+  /**
+   * A writer of the repository starts the open workflow by hand (only a
+   * writer can start a workflow_dispatch); its token opens one role for
+   * openMs. Opening again extends the time.
+   */
+  async function open(req) {
+    const claims = await verifyActionsToken(bearer(req), [config.openWorkflow]);
+    if (!claims || claims.event_name !== 'workflow_dispatch') return json({ error: 'unauthorized' }, 401);
+    let body;
+    try {
+      body = await req.json();
+    } catch {
+      return json({ error: 'invalid json' }, 400);
+    }
+    const role = String(body?.role ?? '').replace(/^role:/, '');
+    if (!config.subscriptionRoles.includes(role)) {
+      return json({ error: `role must be one of ${config.subscriptionRoles.join(', ')}` }, 400);
+    }
+    const until = deps.now() + config.openMs;
+    await locked(() => store.put(`open:${role}`, { until }));
+    const at = new Date(until).toISOString();
+    await note(`${role}: open to a new subscription until ${at} (run ${String(claims.run_id ?? '-').slice(0, 20)})`);
+    return json({ ok: true, role, openUntil: at });
   }
 
   async function handle(req) {
@@ -857,6 +936,7 @@ export function createApp(deps) {
       return reply ? json(reply, http) : new Response(null, { status: 202 });
     }
     if (pathname === '/notify' && req.method === 'POST') return notify(req);
+    if (pathname === '/open' && req.method === 'POST') return open(req);
     if (pathname === '/status' && req.method === 'GET') return json(await status());
     if (pathname === '/' && req.method === 'GET') {
       return new Response(
