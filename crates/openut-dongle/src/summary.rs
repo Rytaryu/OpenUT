@@ -18,6 +18,15 @@ use crate::view::{elapsed_text, map_text, tracking_text};
 const RAW_POSE_WARNING: &str = "この出力には、意味を確かめていないバイトの値が入っています。PC の中だけで使い、ほかの人に渡したり、レポジトリや Issue に貼ったりしないでください。";
 // The two unknown bytes are absent from the shareable pose.
 const RAW_UNKNOWN_34_35: std::ops::Range<usize> = 34..36;
+const LONG_LOSS_US: u64 = 5_000_000;
+
+/// Detailed timelines are opt-in; unknown pose bytes remain a separate local-only option.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SummaryOptions {
+    pub setup_timeline: bool,
+    pub tracking_timeline: bool,
+    pub raw_pose_bytes: bool,
+}
 
 /// Parse a signed UTC offset such as +9, -05 or +09:30.
 pub fn parse_utc_offset(text: &str) -> Option<UtcOffset> {
@@ -49,7 +58,7 @@ pub fn write_summary(
     output: impl Write,
     offset: Option<UtcOffset>,
 ) -> Result<(), ReadError> {
-    summarize(input, output, offset, false)
+    write_summary_with_options(input, output, offset, SummaryOptions::default())
 }
 
 /// Replay a local recording and include changes in unshared pose bytes.
@@ -58,19 +67,28 @@ pub fn write_summary_with_raw_pose_bytes(
     output: impl Write,
     offset: Option<UtcOffset>,
 ) -> Result<(), ReadError> {
-    summarize(input, output, offset, true)
+    write_summary_with_options(
+        input,
+        output,
+        offset,
+        SummaryOptions {
+            raw_pose_bytes: true,
+            ..SummaryOptions::default()
+        },
+    )
 }
 
-fn summarize(
+/// Replay a recording with independently selected safe and local-only detail.
+pub fn write_summary_with_options(
     input: impl BufRead,
     mut output: impl Write,
     offset: Option<UtcOffset>,
-    raw_pose_bytes: bool,
+    options: SummaryOptions,
 ) -> Result<(), ReadError> {
     let mut replay = Replay::new(input)?;
-    let mut local_poses = (raw_pose_bytes && !replay.header().anonymized)
+    let mut local_poses = (options.raw_pose_bytes && !replay.header().anonymized)
         .then(BTreeMap::<(char, usize), Vec<u8>>::new);
-    if raw_pose_bytes {
+    if options.raw_pose_bytes {
         writeln!(output, "{RAW_POSE_WARNING}").map_err(ReadError::Io)?;
     }
     let mut summary = Summary {
@@ -79,6 +97,7 @@ fn summarize(
             wall: Some(LogTime(replay.header().started_wall_ms)),
         },
         trackers: BTreeMap::new(),
+        options,
     };
     // Export aliases can change whether a Wi-Fi field consists of digits.
     let inspect_wifi_fields = !replay.header().anonymized;
@@ -205,11 +224,24 @@ impl Stamp {
 struct Summary {
     last: Stamp,
     trackers: BTreeMap<char, TrackerSummary>,
+    options: SummaryOptions,
 }
 
 impl Summary {
+    fn tracker(&mut self, label: TrackerLabel) -> &mut TrackerSummary {
+        self.trackers
+            .entry(label.0)
+            .or_insert_with(|| TrackerSummary {
+                setup: SetupTimeline {
+                    keep_entries: self.options.setup_timeline,
+                    ..SetupTimeline::default()
+                },
+                ..TrackerSummary::default()
+            })
+    }
+
     fn observe_wifi_fields(&mut self, tracker: TrackerLabel, fields: Vec<WifiFieldShape>) {
-        let tracker = self.trackers.entry(tracker.0).or_default();
+        let tracker = self.tracker(tracker);
         let count = tracker.wifi_fields.entry(fields).or_default();
         *count = count.saturating_add(1);
     }
@@ -224,7 +256,7 @@ impl Summary {
         };
         self.last = now;
         for transition in &step.transitions {
-            let tracker = self.trackers.entry(transition.tracker.0).or_default();
+            let tracker = self.tracker(transition.tracker);
             if transition.to == Link::Unpaired
                 && matches!(&step.event, Some(DongleEvent::Text { tracker, .. }) if *tracker == transition.tracker)
                 && let Some(interval) = &mut tracker.receiving
@@ -236,7 +268,7 @@ impl Summary {
 
         match &step.event {
             Some(DongleEvent::Pair { tracker, .. }) => {
-                let tracker = self.trackers.entry(tracker.0).or_default();
+                let tracker = self.tracker(*tracker);
                 tracker.saw_pair = true;
                 tracker.seen_at(now);
             }
@@ -290,7 +322,7 @@ impl Summary {
     }
 
     fn tracker_data(&mut self, label: TrackerLabel, now: Stamp) -> &mut TrackerSummary {
-        let tracker = self.trackers.entry(label.0).or_default();
+        let tracker = self.tracker(label);
         tracker.saw_tracker_data = true;
         tracker.seen_at(now);
         tracker
@@ -336,7 +368,7 @@ impl Summary {
 
         for (&label, tracker) in &self.trackers {
             writeln!(out, "トラッカー {label}")?;
-            tracker.write(&mut out, self.last, offset)?;
+            tracker.write(&mut out, self.last, offset, self.options)?;
             if let Some(view) = table.view(TrackerLabel(label)) {
                 writeln!(out, "  {}", map_text(view))?;
             }
@@ -391,6 +423,7 @@ impl TrackerSummary {
         out: &mut impl Write,
         recording_end: Stamp,
         offset: Option<UtcOffset>,
+        options: SummaryOptions,
     ) -> io::Result<()> {
         if let (Some(first), Some(last)) = (self.first, self.last) {
             writeln!(
@@ -406,7 +439,13 @@ impl TrackerSummary {
         if let Some(interval) = &self.receiving {
             interval.write(out, recording_end, offset, "（記録終了時も受信中）")?;
         }
-        self.pose_status.write(out, "姿勢", offset)?;
+        self.pose_status.write(
+            out,
+            "姿勢",
+            offset,
+            recording_end,
+            options.tracking_timeline,
+        )?;
         if !self.pose_flags.is_empty() {
             let counts: Vec<_> = self
                 .pose_flags
@@ -421,7 +460,13 @@ impl TrackerSummary {
         if self.power_button_pressed.is_some() {
             writeln!(out, "  電源ボタン押下: {} 回", self.power_button_presses)?;
         }
-        self.slam_status.write(out, "P61:6", offset)?;
+        self.slam_status.write(
+            out,
+            "P61:6",
+            offset,
+            recording_end,
+            options.tracking_timeline,
+        )?;
         for (fields, count) in &self.wifi_fields {
             let details: Vec<_> = fields
                 .iter()
@@ -451,12 +496,25 @@ impl TrackerSummary {
 
 #[derive(Default)]
 struct SetupTimeline {
+    keep_entries: bool,
     previous_pose: Option<[u8; POSE_SIZE]>,
     entries: Vec<(Stamp, SetupObservation)>,
+    count: u64,
+    first: Option<Stamp>,
+    last: Option<Stamp>,
     sensitive_counts: BTreeMap<&'static str, u64>,
 }
 
 impl SetupTimeline {
+    fn observe(&mut self, now: Stamp, observation: SetupObservation) {
+        self.count = self.count.saturating_add(1);
+        self.first.get_or_insert(now);
+        self.last = Some(now);
+        if self.keep_entries {
+            self.entries.push((now, observation));
+        }
+    }
+
     fn observe_pose(&mut self, now: Stamp, bytes: [u8; POSE_SIZE]) {
         let changed = match self.previous_pose.replace(bytes) {
             None => SHAREABLE_POSE_MASK,
@@ -469,15 +527,14 @@ impl SetupTimeline {
                 }),
         };
         if changed != 0 {
-            self.entries
-                .push((now, SetupObservation::Pose { bytes, changed }));
+            self.observe(now, SetupObservation::Pose { bytes, changed });
         }
     }
 
     fn observe_text(&mut self, now: Stamp, message: &TrackerMessage) {
         match text_kind(message) {
             Some(TextKind::Timed(kind)) => {
-                self.entries.push((now, SetupObservation::Text(kind)));
+                self.observe(now, SetupObservation::Text(kind));
             }
             Some(TextKind::Counted(kind)) => {
                 *self.sensitive_counts.entry(kind).or_default() += 1;
@@ -487,11 +544,23 @@ impl SetupTimeline {
     }
 
     fn tracking_change(&mut self, now: Stamp, source: &'static str, status: i64) {
-        self.entries
-            .push((now, SetupObservation::Tracking { source, status }));
+        self.observe(now, SetupObservation::Tracking { source, status });
     }
 
     fn write(&self, out: &mut impl Write, offset: Option<UtcOffset>) -> io::Result<()> {
+        if !self.keep_entries {
+            if let (Some(first), Some(last)) = (self.first, self.last) {
+                writeln!(
+                    out,
+                    "  セットアップ用の時系列: {} 件（{} 〜 {}）。詳細: --setup-timeline",
+                    self.count,
+                    first.text(offset),
+                    last.text(offset),
+                )?;
+            } else {
+                writeln!(out, "  セットアップ用の時系列: 0 件")?;
+            }
+        }
         if !self.entries.is_empty() {
             writeln!(out, "  セットアップ用の時系列:")?;
         }
@@ -631,6 +700,8 @@ impl TrackingStats {
         out: &mut impl Write,
         source: &str,
         offset: Option<UtcOffset>,
+        recording_end: Stamp,
+        detailed: bool,
     ) -> io::Result<()> {
         if self.counts.is_empty() {
             return Ok(());
@@ -641,11 +712,71 @@ impl TrackingStats {
             .map(|(&status, count)| format!("{} {count} 件", tracking_text(status)))
             .collect();
         writeln!(out, "  追跡の状態（{source}）: {}", counts.join("、"))?;
-        for (at, status) in &self.changes {
-            writeln!(out, "    {} {}", at.text(offset), tracking_text(*status))?;
+        // Hold the last reported status until its next change or the recording end.
+        let mut durations = BTreeMap::<i64, u64>::new();
+        for (index, &(at, status)) in self.changes.iter().enumerate() {
+            let end = self
+                .changes
+                .get(index + 1)
+                .map_or(recording_end.mono_us, |(at, _)| at.mono_us);
+            *durations.entry(status).or_default() += end.saturating_sub(at.mono_us);
+        }
+        let durations: Vec<_> = durations
+            .iter()
+            .map(|(&status, &micros)| {
+                format!("{} {} 秒", tracking_text(status), elapsed_text(micros))
+            })
+            .collect();
+        writeln!(
+            out,
+            "  状態の合計時間（{source}）: {}",
+            durations.join("、")
+        )?;
+        writeln!(
+            out,
+            "  状態の切り替わり（{source}）: {} 回。詳細: --tracking-timeline",
+            self.changes.len().saturating_sub(1),
+        )?;
+        let mut loss = None;
+        for &(at, status) in &self.changes {
+            if status == 2 {
+                if let Some(from) = loss.take() {
+                    write_long_loss(out, source, from, at, offset)?;
+                }
+            } else {
+                loss.get_or_insert(at);
+            }
+        }
+        if let Some(from) = loss {
+            write_long_loss(out, source, from, recording_end, offset)?;
+        }
+        if detailed {
+            for (at, status) in &self.changes {
+                writeln!(out, "    {} {}", at.text(offset), tracking_text(*status))?;
+            }
         }
         Ok(())
     }
+}
+
+fn write_long_loss(
+    out: &mut impl Write,
+    source: &str,
+    from: Stamp,
+    end: Stamp,
+    offset: Option<UtcOffset>,
+) -> io::Result<()> {
+    let elapsed = end.mono_us.saturating_sub(from.mono_us);
+    if elapsed >= LONG_LOSS_US {
+        writeln!(
+            out,
+            "  追跡なし（{source}、5 秒以上）: {} 〜 {}（{} 秒）",
+            from.text(offset),
+            end.text(offset),
+            elapsed_text(elapsed),
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
