@@ -111,8 +111,8 @@ pub struct PoseSample {
     pub buttons_raw: u8,             // byte 1 as received: buttons if the top bit is set, battery otherwise (protocol 4.4)
     pub position_m: [f32; 3],
     pub rotation_wxyz: [f32; 4],     // reordered from the wire order x, y, z, w (protocol 4.4, D-101)
-    pub velocity: [f32; 3],          // expected: same axes as position, m/s; not confirmed (protocol 4.4, U-43)
-    pub angular_velocity: [f32; 3],  // rad/s expected; frame not confirmed (U-43)
+    pub velocity: [f32; 3],          // m/s in the map frame, same axes as position (protocol 4.4, U-43)
+    pub angular_velocity: [f32; 3],  // rad/s in the tracker body frame (protocol 4.4, U-43)
     pub raw_34: [u8; 2],             // bytes 34..=35 as received; format and meaning unknown (U-5)
     pub tracking_status: i8,         // low 4 bits of byte 36; 0xFF stays -1 (protocol 4.4, D-102)
     pub status_flags: u8,            // upper 4 bits of byte 36 (0x10 seen, U-42); 0 for 0xFF
