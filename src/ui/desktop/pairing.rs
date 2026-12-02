@@ -142,6 +142,7 @@ impl Window {
                 unpair_actions: &actions,
             }),
             false,
+            None,
         );
         if matches!(action, Some(render::Action::Settings))
             && !self.dialog.admission

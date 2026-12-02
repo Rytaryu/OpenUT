@@ -219,7 +219,7 @@ impl Window {
             return;
         }
         let view = view::window(self.display(), TRACKING_WAIT_S);
-        let action = render::draw(ui, &view, None, self.error.as_deref(), None, true);
+        let action = render::draw(ui, &view, None, self.error.as_deref(), None, true, None);
         if let Some(message) = self.blocked {
             if blocked_dialog(ui, message, std::mem::take(&mut self.focus_blocked)) {
                 self.blocked = None;

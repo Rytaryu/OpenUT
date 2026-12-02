@@ -14,6 +14,8 @@ mod frequency;
 #[cfg(feature = "unverified-commands")]
 mod pairing;
 #[cfg(feature = "unverified-commands")]
+mod power;
+#[cfg(feature = "unverified-commands")]
 mod setup;
 
 const RECORDING: &str =
