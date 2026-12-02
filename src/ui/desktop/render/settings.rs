@@ -57,16 +57,18 @@ pub(in crate::ui::desktop) fn settings(
                 }
             });
             egui::ScrollArea::vertical().show(ui, |ui| {
-                match page {
-                    SettingsPage::General => {
-                        general_settings(ui, notify, autostart, autostart_error)
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    match page {
+                        SettingsPage::General => {
+                            general_settings(ui, notify, autostart, autostart_error)
+                        }
+                        SettingsPage::Version => version_information(ui),
                     }
-                    SettingsPage::Version => version_information(ui),
-                }
-                if let Some(error) = error {
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new(error).size(14.0).color(super::FAULT));
-                }
+                    if let Some(error) = error {
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new(error).size(14.0).color(super::FAULT));
+                    }
+                });
             });
         });
     });
@@ -218,5 +220,130 @@ fn version_information(ui: &mut egui::Ui) {
     {
         ui.add_space(8.0);
         ui.label(egui::RichText::new(error).size(14.0).color(super::FAULT));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::{Pos2, Shape};
+
+    use super::*;
+
+    fn paint(width: f32, page: SettingsPage, errors: bool) -> Vec<egui::epaint::ClippedShape> {
+        let ctx = egui::Context::default();
+        let mut page = page;
+        let mut notify = NotifyConfig::default();
+        let mut autostart = true;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                settings(
+                    ui,
+                    &mut page,
+                    &mut notify,
+                    &mut autostart,
+                    errors.then_some("起動時の設定を保存できませんでした"),
+                    errors.then_some("通知の設定を保存できませんでした"),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output.shapes
+    }
+
+    fn text_rect(shapes: &[egui::epaint::ClippedShape], text: &str) -> Rect {
+        shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) if shape.galley.text() == text => {
+                    assert_eq!(shape.galley.rows.len(), 1, "{text}");
+                    let rect = Rect::from_min_size(shape.pos, shape.galley.size());
+                    assert!(clipped.clip_rect.contains_rect(rect), "{text}: {rect:?}");
+                    Some(rect)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing text: {text}"))
+    }
+
+    #[test]
+    fn general_cards_contain_their_labels_and_switches_at_supported_widths() {
+        for width in [1_109.0, 1_000.0] {
+            for errors in [false, true] {
+                let shapes = paint(width, SettingsPage::General, errors);
+                let cards: Vec<_> = shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        Shape::Rect(shape)
+                            if shape.fill == PANEL
+                                && [52.0, 104.0].contains(&shape.rect.height()) =>
+                        {
+                            assert!(clipped.clip_rect.contains_rect(shape.rect));
+                            Some(shape.rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(cards.len(), 2, "width={width}, errors={errors}");
+                assert!(cards[0].bottom() < cards[1].top());
+                assert_eq!(cards[0].x_range(), cards[1].x_range());
+                let names = [
+                    "Windowsの起動時にOpenUTを起動する",
+                    "VRの中に通知を表示する",
+                    "デスクトップに通知を表示する",
+                ];
+                let switches: Vec<_> = shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        Shape::Rect(shape)
+                            if shape.fill == INK && shape.rect.size() == vec2(40.0, 20.0) =>
+                        {
+                            Some(shape.rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(switches.len(), 3);
+                for (index, (name, switch)) in names.into_iter().zip(switches).enumerate() {
+                    let card = cards[usize::from(index > 0)];
+                    let label = text_rect(&shapes, name);
+                    assert!(card.contains_rect(label), "{name}: {label:?} in {card:?}");
+                    assert!(card.contains_rect(switch));
+                    assert!(label.right() < switch.left());
+                    assert!((label.center().y - switch.center().y).abs() < 1.0);
+                }
+                if errors {
+                    let autostart = text_rect(&shapes, "起動時の設定を保存できませんでした");
+                    let notification = text_rect(&shapes, "通知の設定を保存できませんでした");
+                    assert!(cards[0].bottom() < autostart.top());
+                    assert!(autostart.bottom() < cards[1].top());
+                    assert!(cards[1].bottom() < notification.top());
+                    assert_eq!(autostart.left(), cards[0].left());
+                    assert_eq!(notification.left(), cards[0].left());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn version_error_appears_below_the_card_at_supported_widths() {
+        for width in [1_109.0, 1_000.0] {
+            let shapes = paint(width, SettingsPage::Version, true);
+            let card = shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Rect(shape) if shape.fill == PANEL && shape.rect.height() == 156.0 => {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .expect("version card");
+            let error = text_rect(&shapes, "通知の設定を保存できませんでした");
+            assert!(card.bottom() < error.top());
+            assert_eq!(card.left(), error.left());
+        }
     }
 }
