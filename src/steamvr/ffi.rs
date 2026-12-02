@@ -159,6 +159,7 @@ struct Session {
     /// Each dashboard owns its thumbnail in SteamVR.
     dashboards: BTreeMap<u64, u64>,
     notices: BTreeSet<u64>,
+    texture_images: Option<texture::Images>,
     _runtime: Runtime,
 }
 
@@ -179,6 +180,7 @@ impl Session {
             overlay,
             dashboards: BTreeMap::new(),
             notices: BTreeSet::new(),
+            texture_images: None,
             _runtime: runtime,
         })
     }
@@ -355,6 +357,12 @@ impl Session {
             } => {
                 self.set_image(handle, width, height, rgba)?;
             }
+            OverlayCommand::SetTextureImage {
+                handle,
+                width,
+                height,
+                rgba,
+            } => self.set_texture_image(handle, width, height, &rgba)?,
             OverlayCommand::SetWidth { handle, meters } => {
                 self.set_width(handle, meters)?;
             }
@@ -463,14 +471,7 @@ impl Session {
         mut rgba: Vec<u8>,
     ) -> Result<(), String> {
         self.require_overlay(handle)?;
-        let size = usize::try_from(width)
-            .ok()
-            .zip(usize::try_from(height).ok())
-            .and_then(|(width, height)| width.checked_mul(height))
-            .and_then(|pixels| pixels.checked_mul(RGBA_BYTES_PER_PIXEL as usize));
-        if rgba.is_empty() || size != Some(rgba.len()) {
-            return Err("Invalid OpenVR RGBA image dimensions or byte count".to_owned());
-        }
+        validate_rgba(width, height, &rgba)?;
         let set = interface_method(self.overlay().SetOverlayRaw)?;
         // SAFETY: The owned buffer contains exactly width × height × 4 writable bytes
         // and stays live throughout the synchronous upload.
@@ -484,6 +485,44 @@ impl Session {
             )
         };
         overlay_result("upload RGBA image", result)
+    }
+
+    fn set_texture_image(
+        &mut self,
+        handle: u64,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), String> {
+        self.require_overlay(handle)?;
+        validate_rgba(width, height, rgba)?;
+        let set = interface_method(self.overlay().SetOverlayTexture)?;
+        if self.texture_images.is_none() {
+            let read = interface_method(self.system().GetDXGIOutputInfo)?;
+            let mut adapter = -1;
+            // SAFETY: The live system table writes one adapter index. A negative
+            // result is rejected rather than silently choosing another GPU.
+            unsafe { read(&mut adapter) };
+            let adapter = u32::try_from(adapter)
+                .map_err(|_| "SteamVR graphics adapter is unavailable".to_owned())?;
+            self.texture_images = Some(texture::Images::new(adapter)?);
+        }
+        let images = self
+            .texture_images
+            .as_mut()
+            .ok_or("Dashboard texture storage is unavailable")?;
+        let pointer = images.upload(handle, width, height, rgba)?;
+        let mut texture = vr::Texture_t {
+            handle: pointer,
+            eType: vr::ETextureType_TextureType_DirectX,
+            eColorSpace: vr::EColorSpace_ColorSpace_Gamma,
+        };
+        // SAFETY: The retained D3D11 texture is on SteamVR's adapter and remains
+        // live until this overlay is destroyed. OpenVR copies changed pixels on
+        // every call; no raw upload, texture clear, or overlay hide occurs here.
+        let result = unsafe { set(handle, &mut texture) };
+        images.flush();
+        overlay_result("submit dashboard texture", result)
     }
 
     fn set_width(&self, handle: u64, meters: f32) -> Result<(), String> {
@@ -547,8 +586,27 @@ impl Session {
         let destroy = interface_method(self.overlay().DestroyOverlay)?;
         // SAFETY: The live session owns the notice or dashboard, including any dashboard thumbnail.
         overlay_result("destroy overlay", unsafe { destroy(handle) })?;
-        self.dashboards.remove(&handle);
+        let thumbnail = self.dashboards.remove(&handle);
         self.notices.remove(&handle);
+        if let Some(images) = &mut self.texture_images {
+            images.remove(handle);
+            if let Some(thumbnail) = thumbnail {
+                images.remove(thumbnail);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+    let size = usize::try_from(width)
+        .ok()
+        .zip(usize::try_from(height).ok())
+        .and_then(|(width, height)| width.checked_mul(height))
+        .and_then(|pixels| pixels.checked_mul(RGBA_BYTES_PER_PIXEL as usize));
+    if rgba.is_empty() || size != Some(rgba.len()) {
+        Err("Invalid OpenVR RGBA image dimensions or byte count".to_owned())
+    } else {
         Ok(())
     }
 }
@@ -674,5 +732,193 @@ mod tests {
             ])
             .is_none()
         );
+    }
+}
+
+/// Persistent D3D11 images, confined to the owning SteamVR worker.
+mod texture {
+
+    use std::collections::BTreeMap;
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION,
+        D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11CreateDevice, ID3D11Device,
+        ID3D11DeviceContext, ID3D11Texture2D,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    use windows::core::Interface;
+
+    pub(super) struct Images {
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        images: BTreeMap<u64, Image>,
+    }
+
+    struct Image {
+        width: u32,
+        height: u32,
+        texture: ID3D11Texture2D,
+    }
+
+    impl Images {
+        pub(super) fn new(adapter_index: u32) -> Result<Self, String> {
+            // SAFETY: The requested COM type is a DXGI factory interface. The returned
+            // objects remain owned by this worker, and no COM pointers cross threads.
+            let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }
+                .map_err(|error| format!("Create D3D11 DXGI factory: {error}"))?;
+            // SAFETY: The factory is live; the adapter index is provided by OpenVR.
+            let adapter = unsafe { factory.EnumAdapters1(adapter_index) }
+                .map_err(|error| format!("Find SteamVR graphics adapter: {error}"))?;
+            let (mut device, mut context) = (None, None);
+            // SAFETY: The adapter is live, the output pointers are distinct and writable,
+            // and UNKNOWN is required when supplying an explicit adapter.
+            unsafe {
+                D3D11CreateDevice(
+                    &adapter,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_FLAG(0),
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            }
+            .map_err(|error| format!("Create SteamVR D3D11 device: {error}"))?;
+            Self::from_device(device, context)
+        }
+
+        fn from_device(
+            device: Option<ID3D11Device>,
+            context: Option<ID3D11DeviceContext>,
+        ) -> Result<Self, String> {
+            Ok(Self {
+                device: device.ok_or("D3D11 did not return a device")?,
+                context: context.ok_or("D3D11 did not return an immediate context")?,
+                images: BTreeMap::new(),
+            })
+        }
+
+        pub(super) fn upload(
+            &mut self,
+            handle: u64,
+            width: u32,
+            height: u32,
+            rgba: &[u8],
+        ) -> Result<*mut c_void, String> {
+            super::validate_rgba(width, height, rgba)?;
+            if !self
+                .images
+                .get(&handle)
+                .is_some_and(|image| image.width == width && image.height == height)
+            {
+                let descriptor = D3D11_TEXTURE2D_DESC {
+                    Width: width,
+                    Height: height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    ..Default::default()
+                };
+                let mut texture = None;
+                // SAFETY: The descriptor is a single-sampled RGBA8 texture with one mip.
+                // The output is writable; no initial-data pointer is supplied.
+                unsafe {
+                    self.device
+                        .CreateTexture2D(&descriptor, None, Some(&mut texture))
+                }
+                .map_err(|error| format!("Create dashboard texture: {error}"))?;
+                self.images.insert(
+                    handle,
+                    Image {
+                        width,
+                        height,
+                        texture: texture.ok_or("D3D11 did not return a texture")?,
+                    },
+                );
+            }
+            let image = self
+                .images
+                .get(&handle)
+                .ok_or("Dashboard texture is unavailable")?;
+            let pitch = width
+                .checked_mul(4)
+                .ok_or("Dashboard texture row is too wide")?;
+            // SAFETY: validate_rgba checked the complete buffer size; pitch is checked.
+            // UpdateSubresource snapshots the CPU bytes before returning. The default
+            // texture and immediate context are used only by this owning worker.
+            unsafe {
+                self.context.UpdateSubresource(
+                    &image.texture,
+                    0,
+                    None,
+                    rgba.as_ptr().cast(),
+                    pitch,
+                    0,
+                );
+            }
+            Ok(image.texture.as_raw())
+        }
+
+        pub(super) fn flush(&self) {
+            // SAFETY: This is the owning worker's live immediate context. Flush submits
+            // the update and OpenVR's texture copy; it does not wait for GPU completion.
+            unsafe { self.context.Flush() };
+        }
+
+        pub(super) fn remove(&mut self, handle: u64) {
+            self.images.remove(&handle);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+
+        #[test]
+        fn updates_reuse_a_texture_until_size_or_overlay_changes() {
+            let (mut device, mut context) = (None, None);
+            // SAFETY: WARP is the Windows software adapter, so this test needs neither
+            // SteamVR nor a physical GPU. Both output pointers are writable.
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_FLAG(0),
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            }
+            .expect("Windows WARP device");
+            let mut images = Images::from_device(device, context).unwrap();
+            let first = images.upload(1, 4, 4, &[0; 64]).unwrap();
+            let changed = images.upload(1, 4, 4, &[255; 64]).unwrap();
+            assert_eq!(first, changed, "changed pixels retain the GPU allocation");
+            let second = images.upload(2, 4, 4, &[0; 64]).unwrap();
+            assert_ne!(first, second, "overlays own separate live textures");
+            assert!(images.upload(1, 4, 4, &[0; 63]).is_err());
+            let resized = images.upload(1, 8, 4, &[0; 128]).unwrap();
+            assert_ne!(resized, first, "resizing replaces the live texture");
+            images.flush();
+            images.remove(1);
+            assert!(!images.images.contains_key(&1));
+            assert!(images.images.contains_key(&2));
+        }
     }
 }

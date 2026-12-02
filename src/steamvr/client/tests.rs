@@ -86,6 +86,7 @@ impl Backend for MockBackend {
                 Ok(Some(CreatedOverlay::Notice(3)))
             }
             OverlayCommand::SetImage { handle: 1 | 2, .. } if self.dashboard_created => Ok(None),
+            OverlayCommand::SetTextureImage { handle: 1, .. } if self.dashboard_created => Ok(None),
             OverlayCommand::SetImage { handle: 3, .. } if self.notice_created => {
                 self.pending
                     .push_back(SteamVrEvent::OverlayImageFailed { handle: 3 });
@@ -1069,4 +1070,106 @@ fn dashboard_and_notice_commands_share_one_connected_worker() {
     );
     client.shutdown();
     assert!(!client.state().connected);
+}
+
+fn texture_upload(handle: u64) -> OverlayCommand {
+    OverlayCommand::SetTextureImage {
+        handle,
+        width: 1,
+        height: 1,
+        rgba: vec![0, 0, 0, 255],
+    }
+}
+
+#[test]
+fn dashboard_upload_durations_include_failures_and_reset_after_a_report() {
+    let mut uploads = DashboardUploads::default();
+    uploads.start(1);
+    uploads.record(1, Duration::from_micros(100), false);
+    uploads.record(1, Duration::from_micros(300), true);
+    uploads.record(99, Duration::from_secs(10), false);
+    let report = uploads.take();
+    assert_eq!(report.uploads, 2);
+    assert_eq!(report.failed, 1);
+    assert_eq!(report.total_elapsed, Duration::from_micros(400));
+    assert_eq!(report.max_elapsed, Duration::from_micros(300));
+    assert_eq!(report.average_ms(), 0.2);
+
+    // A late backend completion belongs to the closed report, not the next one.
+    uploads.record(1, Duration::from_millis(2), false);
+    assert_eq!(uploads.take(), DashboardUploadDiagnostics::default());
+    uploads.start(2);
+    uploads.record(1, Duration::from_millis(2), false);
+    uploads.record(2, Duration::from_micros(50), false);
+    assert_eq!(uploads.take().uploads, 1);
+    assert_eq!(uploads.take().average_ms(), 0.0);
+}
+
+#[test]
+fn dashboard_metrics_count_only_executed_texture_uploads_from_the_current_attempt() {
+    let now = Instant::now();
+    let (client, outbox, requests) = detached_client();
+    let mut worker = Worker::new(
+        MockBackend {
+            dashboard_created: true,
+            ..Default::default()
+        },
+        now,
+        now,
+    );
+    poll(&mut worker, now, &client.control, &outbox);
+
+    // Initial setup outside an attempt is deliberately excluded.
+    let initial = client.overlay(texture_upload(1)).unwrap();
+    worker.overlay(
+        requests.recv_timeout(TEST_TIMEOUT).unwrap(),
+        &client.control,
+    );
+    assert_eq!(initial.recv_timeout(TEST_TIMEOUT).unwrap(), Ok(None));
+    assert_eq!(
+        client.take_dashboard_upload_diagnostics(),
+        DashboardUploadDiagnostics::default()
+    );
+
+    client.set_calibration(true);
+    let queued_old = client.overlay(texture_upload(1)).unwrap();
+    client.set_calibration(false);
+    client.set_calibration(true);
+    worker.overlay(
+        requests.recv_timeout(TEST_TIMEOUT).unwrap(),
+        &client.control,
+    );
+    assert_eq!(queued_old.recv_timeout(TEST_TIMEOUT).unwrap(), Ok(None));
+
+    for command in [
+        texture_upload(1),
+        texture_upload(99),
+        OverlayCommand::SetImage {
+            handle: 2,
+            width: 1,
+            height: 1,
+            rgba: vec![0, 0, 0, 255],
+        },
+    ] {
+        let response = client.overlay(command).unwrap();
+        worker.overlay(
+            requests.recv_timeout(TEST_TIMEOUT).unwrap(),
+            &client.control,
+        );
+        let _ = response.recv_timeout(TEST_TIMEOUT).unwrap();
+    }
+    client.set_calibration(false);
+    let report = client.take_dashboard_upload_diagnostics();
+    assert_eq!(report.uploads, 2);
+    assert_eq!(report.failed, 1);
+    assert!(report.total_elapsed >= report.max_elapsed);
+    assert!(report.average_ms().is_finite());
+
+    // A cancelled attempt that has not uploaded anything still has a zero report.
+    client.set_calibration(true);
+    client.set_calibration(false);
+    assert_eq!(
+        client.take_dashboard_upload_diagnostics(),
+        DashboardUploadDiagnostics::default()
+    );
 }

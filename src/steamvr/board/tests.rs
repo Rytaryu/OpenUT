@@ -130,7 +130,7 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
             OverlayCommand::SetWidth { handle: 41, .. },
             OverlayCommand::SetMouseScale { handle: 41, .. },
             OverlayCommand::SetImage { handle: 42, .. },
-            OverlayCommand::SetImage { handle: 41, .. },
+            OverlayCommand::SetTextureImage { handle: 41, .. },
         ]
     ));
     assert_eq!(
@@ -177,7 +177,7 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
     vr.tick(&mut board, state, collecting).unwrap();
     assert!(matches!(
         vr.last().1,
-        OverlayCommand::SetImage { handle: 41, .. }
+        OverlayCommand::SetTextureImage { handle: 41, .. }
     ));
     vr.respond(Ok(None));
     vr.tick(&mut board, state, collecting).unwrap();
@@ -206,6 +206,134 @@ fn reconnection_recreates_the_board_without_sending_an_old_handle_to_the_new_epo
     assert_eq!(board.press(connected(2), mouse()), None);
     vr.tick(&mut board, connected(2), needed).unwrap();
     assert_eq!(vr.attempts.len(), 6, "waits for the in-flight request");
+}
+
+#[test]
+fn ten_seconds_of_changes_use_the_texture_path_and_preserve_terminal_states() {
+    let mut board = BoardOverlay::default();
+    let mut vr = MockOverlay::default();
+    let state = connected(1);
+    vr.show(&mut board, state, view(CalibrationStatus::Needed));
+
+    // Replay ten seconds at 60 Hz. Acknowledging each upload on the next tick
+    // exercises the same single-in-flight command path as the real worker.
+    for frame in 0..600 {
+        let progress = ((frame * 99) / 600) as u8;
+        let remaining_s = 10 - frame as u64 / 60;
+        vr.tick(
+            &mut board,
+            state,
+            collecting_view(progress, remaining_s, None),
+        )
+        .unwrap();
+        if vr.reply.is_some() {
+            vr.respond(Ok(None));
+        }
+    }
+    for terminal in [
+        collecting_view(99, 0, None),
+        view(CalibrationStatus::Saving),
+        view(CalibrationStatus::Completed {
+            position_rms_m: 0.01,
+            sample_count: 100,
+        }),
+        view(CalibrationStatus::Failed(CalibrationFailure::Small)),
+    ] {
+        vr.tick(&mut board, state, terminal).unwrap();
+        assert!(
+            !board.uploads_settled(terminal),
+            "wait for the final GPU upload reply"
+        );
+        assert!(matches!(
+            vr.last().1,
+            OverlayCommand::SetTextureImage { handle: 41, .. }
+        ));
+        vr.respond(Ok(None));
+        vr.tick(&mut board, state, terminal).unwrap();
+        assert_eq!(board.shown, Some(terminal));
+        assert!(board.uploads_settled(terminal));
+    }
+    assert!(vr.attempts.iter().all(|(_, command)| !matches!(
+        command,
+        OverlayCommand::SetImage { handle: 41, .. }
+            | OverlayCommand::Hide { .. }
+            | OverlayCommand::Destroy { .. }
+    )));
+    let before = vr.attempts.len();
+    let unchanged = view(CalibrationStatus::Failed(CalibrationFailure::Small));
+    for _ in 0..60 {
+        vr.tick(&mut board, state, unchanged).unwrap();
+    }
+    assert_eq!(
+        vr.attempts.len(),
+        before,
+        "unchanged images are not resubmitted"
+    );
+}
+
+#[test]
+fn slow_uploads_preserve_99_saving_and_both_terminal_outcomes_in_order() {
+    for finished in [
+        view(CalibrationStatus::Completed {
+            position_rms_m: 0.01,
+            sample_count: 100,
+        }),
+        view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed)),
+    ] {
+        let mut board = BoardOverlay::default();
+        let mut vr = MockOverlay::default();
+        let state = connected(1);
+        vr.show(&mut board, state, view(CalibrationStatus::Needed));
+        vr.tick(&mut board, state, collecting_view(98, 1, None))
+            .unwrap();
+        let milestones = [
+            collecting_view(99, 0, None),
+            view(CalibrationStatus::Saving),
+            finished,
+        ];
+        for next in milestones {
+            vr.tick(&mut board, state, next).unwrap();
+        }
+        assert_eq!(board.required.len(), 3);
+        assert_eq!(vr.attempts.len(), 6, "one upload remains in flight");
+        vr.respond(Ok(None));
+        for expected in milestones {
+            vr.tick(&mut board, state, finished).unwrap();
+            assert!(matches!(board.stage, Stage::Paint(paint) if paint == expected));
+            assert!(!board.uploads_settled(finished));
+            vr.respond(Ok(None));
+        }
+        vr.tick(&mut board, state, finished).unwrap();
+        assert_eq!(board.shown, Some(finished));
+        assert!(board.required.is_empty());
+        assert!(board.uploads_settled(finished));
+    }
+}
+
+#[test]
+fn a_new_attempt_discards_queued_milestones_from_the_previous_attempt() {
+    let mut board = BoardOverlay::default();
+    let mut vr = MockOverlay::default();
+    let state = connected(1);
+    vr.show(&mut board, state, view(CalibrationStatus::Needed));
+    vr.tick(&mut board, state, collecting_view(98, 1, None))
+        .unwrap();
+    vr.tick(&mut board, state, collecting_view(99, 0, None))
+        .unwrap();
+    vr.tick(&mut board, state, view(CalibrationStatus::Saving))
+        .unwrap();
+    vr.tick(
+        &mut board,
+        state,
+        view(CalibrationStatus::Failed(CalibrationFailure::Small)),
+    )
+    .unwrap();
+    let restarted = collecting_view(0, 20, None);
+    vr.tick(&mut board, state, restarted).unwrap();
+    assert!(board.required.is_empty());
+    vr.respond(Ok(None));
+    vr.tick(&mut board, state, restarted).unwrap();
+    assert!(matches!(board.stage, Stage::Paint(paint) if paint == restarted));
 }
 
 #[test]
