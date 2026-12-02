@@ -173,7 +173,8 @@
       chev(384) + chev(768) + `</div>`;
   }
 
-  // One chip of the devices row (calib.md 1.6), 96 x 100. d: { kind: L | R | T, id, state: ok | wait | fault | none,
+  // One chip of the devices row (calib.md 1.6), 96 x 100. d: { kind: L | R | T, id (the card's identifier: a
+  // tracker's device number, a controller's SteamVR device index; never drawn), state: ok | wait | fault | none,
   // move: 0 | 1 }. role: "pair" (framed), "dim" (some chips are framed and this is not), or "". The pictogram is the
   // 60 x 48 grid at 1.25 (75 x 60), its centre at (48, 36); a moving device rocks it (calib.js rockAngle; beat: the
   // dashboard's beat { k, ms } at the redraw, none for a still picture). The state mark, 24, sits under it at (36, 70).
@@ -190,7 +191,7 @@
       `${I.state(markKind, 24, markColor)}</div>`;
   }
   // framed: which devices get the frame, or null when none does; then no chip is dimmed. It is a function of the
-  // device: true (framed), false (dimmed) or null (neither: a controller when the pair's hand is not known). When it
+  // device: true (framed), false (dimmed) or null (neither: a controller when the pair's controller has no chip). When it
   // frames no tracker of the row (a pair whose tracker the row does not hold), nothing is framed or dimmed: a
   // controller is never framed alone (calib.md 1.6).
   // devices not known yet (calib.md 3.2): the row's place is kept empty.
@@ -205,12 +206,18 @@
       return chip(d, role, first, beat);
     }).join("")}</div>`;
   }
-  // The pair in use (calib.md 3.1 pair: the tracker, and the controller's hand when SteamVR tells it) as a test on a
-  // device. Without the hand (walkthrough.md 4.3.5 5: empty when the role cannot be read), only the tracker is framed
-  // and neither controller is dimmed, since either may be the one in use. No tracker: no pair.
-  const HANDS = ["L", "R"];
-  const inPair = (pair) => (pair && pair.t != null
-    ? (d) => (d.kind === "T" ? d.id === pair.t : HANDS.includes(pair.c) ? d.kind === pair.c : null) : null);
+  // The pair in use (calib.md 3.1 pair: the tracker's device number, and the controller's SteamVR device index) as a
+  // test on a device, matched kind by kind to the chip with the same identifier (walkthrough.md 4.3.8 5; the two
+  // numbers are counted apart, so a tracker's number is never compared with a controller's). When no controller chip
+  // has the pair's index (a controller whose role SteamVR does not tell, the second controller of one role, or no
+  // controller chosen yet after a button start), only the tracker is framed and neither controller is dimmed, since
+  // either may be the one in use. No tracker: no pair.
+  const inPair = (pair, devices) => {
+    if (!pair || pair.t == null) return null;
+    const cards = Array.isArray(devices) ? devices.filter((d) => d && d.kind !== "T") : [];
+    const hasC = pair.c != null && cards.some((d) => d.id === pair.c);
+    return (d) => (d.kind === "T" ? d.id === pair.t : hasC ? d.id === pair.c : null);
+  };
 
   // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..99), left
   // (whole seconds), counting, countedMs, hint and pair; the save after the fit is its own status (Saving). Every
@@ -237,12 +244,13 @@
       const known = Number.isFinite(v.progress);
       return { mark: "wait", h: C.collecting.headline, a: K.hintLine(v.hint),
         mid: !known ? "guide" : v.counting ? "counting" : "paused", prog: { ...v, progress: known ? v.progress : null },
-        framed: inPair(v.pair), btn: [C.stop, false] };
+        framed: inPair(v.pair, v.devices), btn: [C.stop, false] };
     }
     // Saving: 100%, no eight, no seconds and no button (the save cannot be stopped).
     if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null },
-      framed: inPair(v.pair), btn: null };
-    if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.start, true] };
+      framed: inPair(v.pair, v.devices), btn: null };
+    // The save did not succeed: the flow keeps the result, and the filled button saves it again (walkthrough.md 4.3.8 2).
+    if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.saveAgain, true] };
     // A failure says what to do next (calib.md 1.1) and frames the step that line is about (1.9). A reason not in the
     // table (TimedOut, MoreRotation, Unsolved, an unknown name, none) gets the line of a plain retry and frames no step
     // (D-76).
@@ -275,13 +283,15 @@
   // some (keyed by L, R or the tracker's id).
   const base = K.DEVICES.map((d) => ({ ...d, state: "ok", move: 0 }));
   const withDev = (ch) => base.map((d) => ({ ...d, ...(ch[d.kind === "T" ? d.id : d.kind] || {}) }));
+  const H = K.HAND_ID;
   const five = [
-    { kind: "L", state: "ok", move: 0 }, { kind: "R", state: "ok", move: 1 },
+    { kind: "L", id: H.L, state: "ok", move: 0 }, { kind: "R", id: H.R, state: "ok", move: 1 },
     { kind: "T", id: 1, state: "ok", move: 0 }, { kind: "T", id: 2, state: "ok", move: 0 },
     { kind: "T", id: 3, state: "wait", move: 0 }, { kind: "T", id: 4, state: "ok", move: 1 },
     { kind: "T", id: 5, state: "none", move: 0 },
   ];
-  const pair = { c: "R", t: 2 };
+  // The pair: the right controller (its SteamVR device index) and the second tracker (its device number).
+  const pair = { c: H.R, t: 2 };
   const scenes = {
     needed: { status: "Needed", start: "ByButton", hover: true, devices: base },
     // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4). Left controller off.
@@ -290,8 +300,14 @@
     five: { status: "Needed", start: "ByButton", devices: five },
     // Before start and devices are known (calib.md 3.2): LaserOnly, and the row's place left empty.
     bare: { status: "Needed" },
-    // Just after the start: the pair is raised (both pictograms rock), but that is not the eight, so 0% (D-71).
+    // Just after the start with the page's button: the pair is raised (both pictograms rock), but that is not the
+    // eight, so 0% (D-71). No pair yet: no frame.
     start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null,
+             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
+    // Just after the start with the second tracker's button (ByButton, walkthrough.md 4.3.8 3 4): the pressed tracker
+    // is the pair's tracker from the press on, so its chip is framed at once; the controller is chosen later, and until
+    // then neither controller chip is framed or dimmed.
+    press: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: { t: 2, c: null },
              devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     count: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair,
              devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
@@ -306,9 +322,9 @@
     // line asks for a bigger eight. 3 s into the stage, the run fails (AxisMismatch).
     full: { status: "Collecting", progress: 99, left: 6, counting: false, countedMs: 8000, hint: "Small", pair,
             devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
-    // The pair's hand is not known (SteamVR does not tell the controller's role): only the tracker is framed, and
-    // neither controller is dimmed (calib.md 1.6).
-    nohand: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair: { t: 2 },
+    // The pair's controller has no chip (a controller whose role SteamVR does not tell, or the second controller of
+    // one role; walkthrough.md 4.3.8 5): only the tracker is framed, and neither controller is dimmed (calib.md 1.6).
+    nohand: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair: { t: 2, c: 7 },
               devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     // Before progress, counting and countedMs are known (calib.md 3.2): the eight as the guide, no % and no bar, no pair.
     interim: { status: "Collecting", left: 14, hint: null, devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
@@ -337,8 +353,8 @@
   const flow = [
     [at(0.5), "ダッシュボードでOpenUTを開く", "つながっているコントローラーとトラッカーが並ぶ。3つめのトラッカーは待機中"],
     [at(2.4), "右コントローラーを振る", "振った機器の絵が揺れる"],
-    [at(4.5), "重ねて持ち、2つめのトラッカーのボタンを押して持ち上げる", "0%、残り20秒。持ち上げただけでは進まず、点は輪のまま"],
-    [at(7.0), "八の字を描く", "組が見つかると青い枠になる。描きはじめて少しすると、点が進み、%と棒が増える"],
+    [at(4.5), "重ねて持ち、2つめのトラッカーのボタンを押して持ち上げる", "0%、残り20秒。押したトラッカーが青い枠になる。持ち上げただけでは進まず、点は輪のまま"],
+    [at(7.0), "八の字を描く", "一緒に動くコントローラーも青い枠になる。少しすると点が進み、%と棒が増える"],
     [at(10.8), "小さく描く（数に入らない）", "点が止まり、0.5秒で輪になる。1.5秒続くと、することの1行が替わる"],
     [at(17.7), "大きく描く", "点がまた進み、1行は元に戻る。%は98まで進み、足りたらすぐに計算する"],
     [at(18.4), "計算が成り立つ", "100%、保存中。八の字、残りの秒数、ボタンが消える"],

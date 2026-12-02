@@ -19,9 +19,11 @@ pub mod pipeline;
 mod recording;
 #[cfg(any(all(windows, feature = "unverified-commands"), test))]
 mod send_safety;
+#[cfg(feature = "unverified-commands")]
+pub mod setup_cue;
 #[cfg(all(any(windows, test), feature = "unverified-commands"))]
 #[cfg_attr(not(windows), allow(dead_code))]
-mod setup_io;
+pub mod setup_io;
 #[cfg(windows)]
 mod stop_windows;
 #[cfg(windows)]
@@ -103,7 +105,11 @@ mod windows {
     use openut_dongle::run::{Clock, Stamp};
     use openut_dongle::source_windows::DeviceList;
     #[cfg(feature = "unverified-commands")]
+    use openut_dongle::source_windows::HidReportSource;
+    #[cfg(feature = "unverified-commands")]
     use openut_runtime::pairing::{PairingBlock, PairingInput};
+    #[cfg(feature = "unverified-commands")]
+    use openut_runtime::setup::Failure;
 
     use super::Trial;
     use super::calibration::CalibrationRuntime;
@@ -118,7 +124,10 @@ mod windows {
     #[cfg(feature = "unverified-commands")]
     use super::send_safety::{SafetyReason, SendSafety, monitor};
     #[cfg(feature = "unverified-commands")]
-    use super::setup_io::SetupRuntime;
+    use super::setup_io::{
+        SetupAction, SetupRuntime, SetupSnapshot, SetupStartError, SetupUiRuntime, probe_source,
+        waiting_for_tracker,
+    };
     use super::stop_windows::ConsoleStop;
     use crate::bridge_out::BridgeOut;
     use crate::config::{K4Settings, RunConfig};
@@ -126,6 +135,8 @@ mod windows {
 
     const IDLE_POLL: Duration = Duration::from_millis(100);
     const SEND_POLL_MS: u64 = 10;
+    #[cfg(feature = "unverified-commands")]
+    const SETUP_RECOVERY_WAIT_MS: u64 = 2_000;
     const CONSOLE_INTERVAL_US: u64 = 1_000_000;
     const LOG_INTERVAL_US: u64 = 10_000_000;
     const TRACKER_NAMES_SAVE_NOTICE: &str = "トラッカーの名前の表を保存できませんでした。この起動では、新しいトラッカーには届いた順の名前を使います。";
@@ -138,6 +149,8 @@ mod windows {
             options,
             #[cfg(feature = "unverified-commands")]
             None,
+            #[cfg(feature = "unverified-commands")]
+            None,
         )
     }
 
@@ -146,12 +159,21 @@ mod windows {
         options: super::RunOptions,
         runtime: PairingRuntime,
     ) -> Result<(), String> {
-        start_internal(options, Some(runtime))
+        start_internal(options, Some(runtime), None)
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn start_setup_ui(
+        options: super::RunOptions,
+        runtime: SetupUiRuntime,
+    ) -> Result<(), String> {
+        start_internal(options, None, Some(runtime))
     }
 
     fn start_internal(
         options: super::RunOptions,
         #[cfg(feature = "unverified-commands")] pairing: Option<PairingRuntime>,
+        #[cfg(feature = "unverified-commands")] setup_ui: Option<SetupUiRuntime>,
     ) -> Result<(), String> {
         let paths = AppPaths::resolve(options.config_path.as_deref(), None);
         let mut log = AppLog::open();
@@ -189,6 +211,8 @@ mod windows {
             &mut log,
             #[cfg(feature = "unverified-commands")]
             pairing,
+            #[cfg(feature = "unverified-commands")]
+            setup_ui,
         );
         match &result {
             Ok(()) => log.write(format_args!("OpenUT を終了しました。")),
@@ -204,17 +228,46 @@ mod windows {
         mut names_file: TrackerNamesFile,
         log: &mut AppLog,
         #[cfg(feature = "unverified-commands")] mut pairing: Option<PairingRuntime>,
+        #[cfg(feature = "unverified-commands")] setup_ui: Option<SetupUiRuntime>,
     ) -> Result<(), String> {
-        let mut runtime_clock = RuntimeClock(Instant::now());
         let guard = ServerGuard::default();
         let mut processes =
             ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
         let initially_running = processes.server_running(&guard);
+        let console_stop = create_console_stop()?;
+        #[cfg(feature = "unverified-commands")]
+        let (initially_running, setup_source, recovered_start) = if let Some(ui) = &setup_ui {
+            let probe = |hub_running, log: &mut AppLog| {
+                probe_source(hub_running, || {
+                    DeviceList::new()
+                        .and_then(|devices| devices.open_dongle().map(|source| (devices, source)))
+                        .inspect_err(|error| log.write(format_args!("{error}")))
+                        .ok()
+                })
+            };
+            let (source, recovered_start) = match probe(initially_running, log) {
+                Ok(source) => (source, false),
+                Err(block) => {
+                    let Some(source) =
+                        wait_for_setup_source(ui, config.setup, block, &console_stop, || {
+                            probe(processes.server_running(&guard), log)
+                        })
+                    else {
+                        return Ok(());
+                    };
+                    (source, true)
+                }
+            };
+            (false, Some(source), recovered_start)
+        } else {
+            (initially_running, None, false)
+        };
         if let Some(trial @ (Trial::K4 | Trial::K6)) = trial_mode
             && initially_running
         {
             return Err(hub_already_running(trial));
         }
+        let mut runtime_clock = RuntimeClock(Instant::now());
         let mut hub = HubStatus::new(initially_running, Instant::now());
         let physical = trial_mode.is_some() && !initially_running;
         let startup = match (trial_mode, physical) {
@@ -235,6 +288,10 @@ mod windows {
             .then(|| SetupRuntime::open(config.setup))
             .transpose()
             .map_err(|_| "K6 の試験には入力できるコンソールが必要です。".to_owned())?;
+        #[cfg(feature = "unverified-commands")]
+        if let Some((setup, ui)) = setup.as_mut().zip(setup_ui.as_ref()) {
+            setup.attach_ui(ui);
+        }
         let (names, name_load_notice) = names_file.load();
         if let Some(notice) = name_load_notice {
             if notice == TrackerNamesLoadNotice::Busy {
@@ -244,17 +301,16 @@ mod windows {
         }
         let mut bridge = BridgeOut::bind(config.port)
             .map_err(|error| format!("SteamVR への送信を準備できません（{}）。", error.kind()))?;
-        let devices = DeviceList::new().map_err(|error| error.to_string())?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let console_stop = ConsoleStop::install().map_err(|error| {
-            format!(
-                "Ctrl+C で終了する準備ができませんでした（{}）。",
-                error.kind()
-            )
-        })?;
+        #[cfg(feature = "unverified-commands")]
+        let stop = setup_ui.as_ref().map(SetupUiRuntime::stop_flag);
+        #[cfg(not(feature = "unverified-commands"))]
+        let stop: Option<Arc<AtomicBool>> = None;
+        let stop = stop.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
         let pairing_trial = trial_mode == Some(Trial::K5);
         if pairing_trial {
             println!("終了するには、トレイの「終了」を選ぶか、Ctrl+C を押してください。");
+        } else if trial_mode == Some(Trial::K6) {
+            println!("終了するには、Ctrl+C を押してください。");
         } else {
             install_console_stop(&stop)?;
         }
@@ -266,7 +322,17 @@ mod windows {
         if pairing.is_some() {
             tracking.enable_pairing();
         }
-        let source = match devices.open_dongle() {
+        #[cfg(not(feature = "unverified-commands"))]
+        let setup_source: Option<(DeviceList, _)> = None;
+        let (devices, source) = match setup_source {
+            Some((devices, source)) => (devices, Ok(source)),
+            None => {
+                let devices = DeviceList::new().map_err(|error| error.to_string())?;
+                let source = devices.open_dongle();
+                (devices, source)
+            }
+        };
+        let source = match source {
             Ok(source) => source,
             Err(error) => {
                 #[cfg(feature = "unverified-commands")]
@@ -308,7 +374,10 @@ mod windows {
         #[cfg(feature = "unverified-commands")]
         let source = PairingSource::new(
             source,
-            pairing.as_ref().and(safety.as_ref()).cloned(),
+            safety
+                .as_ref()
+                .filter(|_| pairing.is_some() || setup_ui.is_some())
+                .cloned(),
             move || runtime_clock.mono_us() / 1_000,
         );
         let mut recording = if record {
@@ -364,6 +433,11 @@ mod windows {
                 let mut pending_capture = None;
                 #[cfg(feature = "unverified-commands")]
                 let mut observed_stop = false;
+                // A fresh read handle needs time to receive tracker reports after a startup retry.
+                #[cfg(feature = "unverified-commands")]
+                let mut recovery_deadline = recovered_start.then(|| {
+                    (runtime_clock.mono_us() / 1_000).saturating_add(SETUP_RECOVERY_WAIT_MS)
+                });
                 let interrupted =
                     || stop.load(Ordering::Relaxed) || (!pairing_trial && console_stop.requested());
                 let run: Result<(), String> = (|| loop {
@@ -470,19 +544,50 @@ mod windows {
                         use openut_runtime::setup::{SetupGate, SetupInput};
 
                         let notice = safety.as_ref().and_then(|safety| safety.notice());
-                        setup.set_gate(
-                            now_ms,
-                            SetupGate {
-                                trial_enabled: was_active && notice.is_none(),
-                                dongle_present: true,
-                                hub_running: notice.is_some_and(|notice| {
-                                    notice.reason == SafetyReason::HubAppeared
-                                }),
-                            },
-                        );
+                        let gate = SetupGate {
+                            trial_enabled: was_active && notice.is_none(),
+                            dongle_present: !notice
+                                .is_some_and(|notice| notice.reason == SafetyReason::DongleRemoved),
+                            hub_running: notice
+                                .is_some_and(|notice| notice.reason == SafetyReason::HubAppeared),
+                        };
+                        setup.set_gate(now_ms, gate);
                         setup.update_connections(now_ms, &tracking);
+                        let action = setup_ui.as_ref().and_then(SetupUiRuntime::next_action);
+                        if action == Some(SetupAction::Cancel) {
+                            recovery_deadline = None;
+                            setup.apply(now_ms, SetupInput::Cancel);
+                        }
                         if let Some(input) = setup_observation {
                             setup.apply(now_ms, input);
+                        }
+                        let start = action == Some(SetupAction::Start)
+                            || recovery_deadline.is_some_and(|deadline| {
+                                !waiting_for_tracker(now_ms, deadline, setup.flow().start_block())
+                            });
+                        if start && let Some(ui) = &setup_ui {
+                            recovery_deadline = None;
+                            if let Some(safety) = &safety
+                                && notice.is_none()
+                                && processes.server_running(&guard)
+                            {
+                                safety.trip(now_ms, SafetyReason::HubAppeared);
+                                setup.set_gate(
+                                    now_ms,
+                                    SetupGate {
+                                        trial_enabled: false,
+                                        hub_running: true,
+                                        ..gate
+                                    },
+                                );
+                            }
+                            let reply = match setup_restart_required(safety.as_deref(), was_active)
+                            {
+                                // A safety trip remains latched until OpenUT restarts.
+                                Some(reason) => Err(SetupStartError::RestartRequired(reason)),
+                                None => setup.start_from_ui(now_ms),
+                            };
+                            ui.reply_to_start(reply);
                         }
                         if let Some(host) = setup.poll_control(now_ms) {
                             match setup.prepare_selected_host(now_ms, || {
@@ -660,6 +765,16 @@ mod windows {
                     if let Some(pairing) = pairing.as_mut() {
                         publish_display(pairing, progress.display.model(), tracking.pairing_view());
                     }
+                    #[cfg(feature = "unverified-commands")]
+                    if let Some((ui, setup)) = setup_ui.as_ref().zip(setup.as_ref()) {
+                        publish_setup(
+                            ui,
+                            setup,
+                            &progress.display,
+                            config.setup,
+                            setup_restart_required(safety.as_deref(), transport.active()),
+                        );
+                    }
                     progress
                         .update(
                             at,
@@ -674,16 +789,27 @@ mod windows {
                 let stopped_at = runtime_clock.mono_us() / 1_000;
                 #[cfg(feature = "unverified-commands")]
                 if let Some(setup) = setup.as_mut() {
-                    use openut_runtime::setup::{SetupGate, SetupInput, StartSent};
+                    use openut_runtime::setup::{SetupGate, SetupInput, Stage, StartSent};
 
                     setup.set_gate(stopped_at, SetupGate::default());
                     transport.stop_with_setup(stopped_at, &mut tracking, setup);
                     let _ =
                         transport.step_with_setup(stopped_at, 0, &mut tracking, Vec::new(), setup);
+                    let dongle_removed = safety
+                        .as_ref()
+                        .and_then(|state| state.notice())
+                        .is_some_and(|notice| notice.reason == SafetyReason::DongleRemoved);
                     if setup.flow().view().start_sent == StartSent::Pending {
                         // A send whose worker result is still outstanding can have reached the device.
                         setup.apply(
                             stopped_at.saturating_add(config.setup.start_wait_ms),
+                            SetupInput::Tick,
+                        );
+                    }
+                    if dongle_removed && setup.flow().view().stage == Stage::Saving {
+                        // Further save evidence cannot arrive on the lost connection.
+                        setup.apply(
+                            stopped_at.saturating_add(config.setup.save_wait_ms),
                             SetupInput::Tick,
                         );
                     }
@@ -696,6 +822,23 @@ mod windows {
                         &mut progress.display,
                         log,
                     );
+                    if let Some(ui) = &setup_ui
+                        && dongle_removed
+                    {
+                        note_dongle_removed(&mut progress.display, stopped_at);
+                        progress.display.update_map_and_calibration(
+                            tracking.host_map(),
+                            calibration.usable_for_current_space(),
+                            Some(setup.flow()),
+                        );
+                        publish_setup(
+                            ui,
+                            setup,
+                            &progress.display,
+                            config.setup,
+                            setup_restart_required(safety.as_deref(), transport.active()),
+                        );
+                    }
                 } else {
                     transport.stop(stopped_at, &mut tracking);
                 }
@@ -743,6 +886,24 @@ mod windows {
             log,
         );
         #[cfg(feature = "unverified-commands")]
+        if let Some(ui) = &setup_ui
+            && safety
+                .as_ref()
+                .and_then(|state| state.notice())
+                .is_some_and(|notice| notice.reason == SafetyReason::DongleRemoved)
+        {
+            finish?;
+            if let Err(error) = result {
+                log.write(format_args!("{error}"));
+            }
+            wait_for_setup_quit(
+                ui,
+                openut_runtime::setup::Failure::DongleRemoved,
+                &console_stop,
+            );
+            return Ok(());
+        }
+        #[cfg(feature = "unverified-commands")]
         if let Some(pairing) = pairing.as_mut()
             && safety
                 .as_ref()
@@ -765,6 +926,99 @@ mod windows {
             );
         }
         result.and(finish)
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    fn publish_setup(
+        ui: &SetupUiRuntime,
+        setup: &SetupRuntime,
+        tracking: &TrackingDisplay,
+        config: openut_runtime::setup::SetupConfig,
+        restart_required: Option<Failure>,
+    ) {
+        let display = tracking.model();
+        let host = setup
+            .host_slot()
+            .and_then(|slot| tracking.device_in_slot(&display, slot));
+        ui.publish(SetupSnapshot {
+            display,
+            view: setup.flow().view(),
+            restart_required,
+            host,
+            reach_tol_deg: config.scan.reach_tol_deg(),
+        });
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    fn note_dongle_removed(display: &mut TrackingDisplay, at_ms: u64) {
+        display.apply(
+            at_ms,
+            [openut_runtime::Output::Event(
+                openut_core::event::Event::DongleRemoved,
+            )],
+        );
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    fn setup_restart_required(safety: Option<&SendSafety>, active: bool) -> Option<Failure> {
+        safety
+            .and_then(SendSafety::notice)
+            .map(|notice| match notice.reason {
+                SafetyReason::HubAppeared => Failure::HubRunning,
+                SafetyReason::DongleRemoved => Failure::DongleRemoved,
+                SafetyReason::CaptureOverflow => Failure::SendingDisabled,
+            })
+            .or((!active).then_some(Failure::SendingDisabled))
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    fn wait_for_setup_source(
+        ui: &SetupUiRuntime,
+        config: openut_runtime::setup::SetupConfig,
+        mut failure: Failure,
+        console_stop: &ConsoleStop,
+        mut probe: impl FnMut() -> Result<(DeviceList, HidReportSource), Failure>,
+    ) -> Option<(DeviceList, HidReportSource)> {
+        let view = openut_runtime::setup::Setup::new(config).view();
+        loop {
+            let mut display = TrackingDisplay::new();
+            if failure == Failure::DongleRemoved {
+                note_dongle_removed(&mut display, 0);
+            }
+            ui.publish(SetupSnapshot {
+                display: display.model(),
+                view,
+                restart_required: None,
+                host: None,
+                reach_tol_deg: config.scan.reach_tol_deg(),
+            });
+            while !ui.quit_requested() && !console_stop.requested() {
+                if ui.next_action() == Some(SetupAction::Start) {
+                    break;
+                }
+                thread::sleep(IDLE_POLL);
+            }
+            if ui.quit_requested() || console_stop.requested() {
+                return None;
+            }
+            match probe() {
+                Ok(source) => return Some(source),
+                Err(block) => {
+                    failure = block;
+                    ui.reply_to_start(Err(SetupStartError::Blocked(block)));
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    fn wait_for_setup_quit(ui: &SetupUiRuntime, failure: Failure, console_stop: &ConsoleStop) {
+        while !ui.quit_requested() && !console_stop.requested() {
+            if ui.next_action() == Some(SetupAction::Start) {
+                ui.reply_to_start(Err(SetupStartError::RestartRequired(failure)));
+            }
+            thread::sleep(IDLE_POLL);
+        }
     }
 
     #[cfg(feature = "unverified-commands")]
@@ -947,6 +1201,15 @@ mod windows {
 
     fn stop_requested(stop: &AtomicBool, console_stop: &ConsoleStop) -> bool {
         console_stop.requested() || stop.load(Ordering::Relaxed)
+    }
+
+    fn create_console_stop() -> Result<ConsoleStop, String> {
+        ConsoleStop::install().map_err(|error| {
+            format!(
+                "Ctrl+C で終了する準備ができませんでした（{}）。",
+                error.kind()
+            )
+        })
     }
 
     fn record_item(

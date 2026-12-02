@@ -98,6 +98,27 @@ impl TrackingDisplay {
         self.display_model(&self.engine.snapshot())
     }
 
+    #[cfg(all(windows, feature = "unverified-commands"))]
+    pub(super) fn device_in_slot(
+        &self,
+        model: &DisplayModel,
+        slot: openut_runtime::Slot,
+    ) -> Option<display::DeviceRow> {
+        let key = openut_core::tracker::TrackerKey(u16::from(slot.number()));
+        let snapshot = self.engine.snapshot();
+        let serial = snapshot
+            .devices
+            .iter()
+            .find(|device| device.key == Some(key))?
+            .serial
+            .as_ref()?;
+        model
+            .devices
+            .iter()
+            .find(|row| row.serial.as_ref() == Some(serial))
+            .cloned()
+    }
+
     pub(super) fn lines(&self) -> Vec<String> {
         let snapshot = self.engine.snapshot();
         let model = self.display_model(&snapshot);

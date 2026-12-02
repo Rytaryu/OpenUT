@@ -34,6 +34,8 @@ pub(super) enum Action {
     Settings,
     #[cfg(feature = "unverified-commands")]
     Pairing(PairingAction),
+    #[cfg(feature = "unverified-commands")]
+    Setup,
 }
 
 #[cfg(feature = "unverified-commands")]
@@ -62,6 +64,7 @@ pub(super) fn draw(
     watch_error: Option<&str>,
     operation_error: Option<&str>,
     #[cfg(feature = "unverified-commands")] pairing: Option<PairingControls<'_>>,
+    #[cfg(feature = "unverified-commands")] setup_mode: bool,
 ) -> Option<Action> {
     #[cfg(feature = "unverified-commands")]
     let (pairing_mode, open_available) = (
@@ -71,7 +74,7 @@ pub(super) fn draw(
             .is_some_and(|controls| controls.open_available),
     );
     #[cfg(not(feature = "unverified-commands"))]
-    let (pairing_mode, open_available) = (false, false);
+    let (pairing_mode, open_available, setup_mode) = (false, false, false);
     let mut action = None;
     let frame = egui::Frame::NONE
         .fill(BG)
@@ -94,7 +97,7 @@ pub(super) fn draw(
                 }
             }
             ui.add_space(12.0);
-            if let Some(clicked) = operations(ui, pairing_mode, open_available) {
+            if let Some(clicked) = operations(ui, pairing_mode, open_available, setup_mode) {
                 action = Some(clicked);
             }
             let count_height = if let Some(count) = &view.count {
@@ -269,11 +272,16 @@ fn notice_row(ui: &mut egui::Ui, notice: &ActionText, greyed: bool) {
     }
 }
 
-fn operations(ui: &mut egui::Ui, pairing_mode: bool, open_available: bool) -> Option<Action> {
+fn operations(
+    ui: &mut egui::Ui,
+    pairing_mode: bool,
+    open_available: bool,
+    setup_mode: bool,
+) -> Option<Action> {
     let width = ui.available_width();
     let (row, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
     let card_width = (width - 76.0) / 2.0;
-    let mut pairing_clicked = false;
+    let mut clicked = None;
     for (i, (description, button)) in [
         ("トラッカーのペアリング", "新規ペアリング"),
         ("トラッカーのセットアップ", "設定の開始"),
@@ -296,19 +304,27 @@ fn operations(ui: &mut egui::Ui, pairing_mode: bool, open_available: bool) -> Op
             pos2(card.right() - 141.0, card.top() + 9.0),
             vec2(132.0, 34.0),
         );
-        if i == 0 && !pairing_mode {
-            continue;
+        let (visible, enabled) = if i == 0 {
+            (pairing_mode, open_available)
+        } else {
+            (setup_mode, setup_mode)
+        };
+        if visible && pill(ui, bounds, button, enabled, false) {
+            clicked = Some(i);
         }
-        pairing_clicked |= pill(ui, bounds, button, i == 0 && open_available, false);
     }
     #[cfg(feature = "unverified-commands")]
-    if pairing_clicked {
-        return Some(Action::Pairing(PairingAction::Open));
+    if let Some(index) = clicked {
+        return Some(if index == 0 {
+            Action::Pairing(PairingAction::Open)
+        } else {
+            Action::Setup
+        });
     }
     #[cfg(not(feature = "unverified-commands"))]
-    let _ = pairing_clicked;
+    let _ = clicked;
     // The watcher owns the notification preferences; this session runs the tracker runtime.
-    if pairing_mode {
+    if pairing_mode || setup_mode {
         return None;
     }
     let settings = Rect::from_min_size(row.right_top() - vec2(52.0, 0.0), vec2(52.0, 52.0));
@@ -340,7 +356,13 @@ fn operations(ui: &mut egui::Ui, pairing_mode: bool, open_available: bool) -> Op
     response.clicked().then_some(Action::Settings)
 }
 
-fn pill(ui: &mut egui::Ui, rect: Rect, text: &str, enabled: bool, filled: bool) -> bool {
+pub(in crate::ui) fn pill(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    text: &str,
+    enabled: bool,
+    filled: bool,
+) -> bool {
     let response = ui.interact(
         rect,
         ui.scope_id().with(text),
@@ -624,7 +646,7 @@ fn focus_ring(p: &Painter, rect: Rect, focused: bool) {
     }
 }
 
-fn mark(p: &Painter, center: Pos2, size: f32, kind: &DeviceTone, color: Color32) {
+pub(in crate::ui) fn mark(p: &Painter, center: Pos2, size: f32, kind: &DeviceTone, color: Color32) {
     let radius = size * 0.42;
     match kind {
         DeviceTone::Ok => {
@@ -669,7 +691,13 @@ fn draw_tracker(p: &Painter, origin: Pos2, fill: Color32, detail: Color32) {
     draw_tracker_scaled(p, origin, fill, detail, 1.0);
 }
 
-fn draw_tracker_scaled(p: &Painter, origin: Pos2, fill: Color32, detail: Color32, scale: f32) {
+pub(in crate::ui) fn draw_tracker_scaled(
+    p: &Painter,
+    origin: Pos2,
+    fill: Color32,
+    detail: Color32,
+    scale: f32,
+) {
     let body = Rect::from_min_size(origin + vec2(4.5, 3.0) * scale, vec2(36.0, 30.0) * scale);
     let outline = if fill == DARK_BODY {
         Stroke::new(1.125 * scale, IDLE)

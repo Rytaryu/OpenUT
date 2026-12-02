@@ -82,7 +82,6 @@ if found "the application source ($app_source)" -rF -- "$marker_const" "$app_sou
   cp -r "$default_dir" "$trial_dir"
   cp "$trial_exe" "$trial_dir/$(basename "$trial_exe")"
   cp "$readme" "$trial_dir/README-TRIAL.txt"
-  find "$trial_dir" -type f | sort
   trial_package=true
 else
   echo "::warning::The application does not refer to $marker_const yet, so the marker cannot be in the trial executable. No trial package was assembled."

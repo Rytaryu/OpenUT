@@ -472,15 +472,7 @@ impl Setup {
         {
             return;
         }
-        let start_failure = self.gate.failure().or_else(|| {
-            (!self
-                .trackers
-                .iter()
-                .flatten()
-                .any(|tracker| tracker.pose.is_some()))
-            .then_some(Failure::NoTrackers)
-        });
-        if let Some(reason) = start_failure {
+        if let Some(reason) = self.start_block() {
             if self.attempt.stage == Stage::Idle {
                 self.attempt.failure = Some(reason);
             }
@@ -495,6 +487,18 @@ impl Setup {
         self.next_identify_ms = self.now_ms;
         self.set_suppression(false, out);
         self.enter(Stage::Identify);
+    }
+
+    /// Why the current connection and send gate cannot admit a new setup.
+    pub fn start_block(&self) -> Option<Failure> {
+        self.gate.failure().or_else(|| {
+            (!self
+                .trackers
+                .iter()
+                .flatten()
+                .any(|tracker| tracker.pose.is_some()))
+            .then_some(Failure::NoTrackers)
+        })
     }
 
     fn cancel(&mut self, out: &mut Vec<SetupOutput>) {
