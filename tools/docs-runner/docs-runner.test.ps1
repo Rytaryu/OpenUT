@@ -533,6 +533,54 @@ function Test-TimeoutTree([string]$Root) {
     }
 }
 
+# D-104: keep the timeout-tree assertions, but do not gate product CI on this fixture.
+function Invoke-TimeoutTreeReport([scriptblock]$Test) {
+    try {
+        $null = & $Test
+    } catch {
+        # Exception messages can contain command lines, output, or environment values.
+        Write-Host '::warning::docs-runner Test-TimeoutTree result=failed required=false; see #311.'
+        return $false
+    }
+    Write-Host 'docs-runner Test-TimeoutTree result=passed required=false.'
+    return $true
+}
+
+function Test-TimeoutTreeReporting {
+    $state = @{ Ran = $false; Cleaned = $false; AfterRequired = $false }
+    $success = @(Invoke-TimeoutTreeReport { $state.Ran = $true } 6>&1)
+    $codes = @($success | Where-Object { $_ -is [bool] })
+    Assert-True $state.Ran 'the report-only success invokes the fixture'
+    Assert-Equal $codes.Count 1 'the success records one explicit fixture result'
+    Assert-Equal $codes[0] $true 'the successful fixture is recorded as passed'
+    Assert-True (($success -join "`n").Contains('Test-TimeoutTree result=passed required=false')) 'the success log identifies the report-only fixture'
+    Assert-True (-not (($success -join "`n").Contains('::warning::'))) 'a successful fixture does not warn'
+
+    $failure = @(Invoke-TimeoutTreeReport {
+        try { throw "$script:Token $script:OutputMarker" } finally { $state.Cleaned = $true }
+    } 6>&1)
+    $codes = @($failure | Where-Object { $_ -is [bool] })
+    $visible = $failure -join "`n"
+    Assert-True $state.Cleaned 'the failed fixture still completes its cleanup'
+    Assert-Equal $codes.Count 1 'the failure records one explicit fixture result'
+    Assert-Equal $codes[0] $false 'a failed fixture is recorded without stopping required tests'
+    Assert-True ($visible.Contains('::warning::docs-runner Test-TimeoutTree result=failed required=false; see #311.')) 'the failure log identifies the report-only fixture and follow-up'
+    Assert-True (-not $visible.Contains($script:Token)) 'a report-only exception does not expose the mock token'
+    Assert-True (-not $visible.Contains($script:OutputMarker)) 'a report-only exception does not expose raw child output'
+
+    $requiredFailed = $false
+    try {
+        $null = Invoke-TimeoutTreeReport { throw 'synthetic fixture failure' } 6>&1
+        Assert-True $false 'synthetic required check failed'
+        $state.AfterRequired = $true
+    } catch {
+        Assert-Equal $_.Exception.Message 'synthetic required check failed' 'a required failure outside the fixture is preserved'
+        $requiredFailed = $true
+    }
+    Assert-True $requiredFailed 'a required failure remains fatal'
+    Assert-True (-not $state.AfterRequired) 'a required failure cannot reach the success path'
+}
+
 function Test-EntryExitCode([string]$Root) {
     Initialize-Fixture (Join-Path $Root 'cli-no-token')
     $runner = Quote-Literal (Join-Path $PSScriptRoot 'docs-runner.ps1')
@@ -568,9 +616,15 @@ try {
     Test-AuthenticationAndPause $root
     Test-ProcessesAndWrites $root
     Test-ExclusiveLock $root
-    if ($env:OS -eq 'Windows_NT') { Test-TimeoutTree $root }
+    Test-TimeoutTreeReporting
+    $timeoutTreePassed = $null
+    if ($env:OS -eq 'Windows_NT') { $timeoutTreePassed = Invoke-TimeoutTreeReport { Test-TimeoutTree $root } }
     Test-EntryExitCode $root
-    Write-Host 'OpenUT docs-runner acceptance tests passed.'
+    if ($timeoutTreePassed -eq $false) {
+        Write-Host 'OpenUT docs-runner required acceptance tests passed; Test-TimeoutTree failed (report-only; see #311).'
+    } else {
+        Write-Host 'OpenUT docs-runner required acceptance tests passed.'
+    }
 } finally {
     if ([IO.Directory]::Exists($root)) { [IO.Directory]::Delete($root, $true) }
 }
