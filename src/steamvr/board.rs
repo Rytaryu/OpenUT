@@ -3,24 +3,27 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use fontdue::Font;
+pub use crate::calib_attempt::DashboardDiagnostics;
+use pixels::DashboardFont as Font;
 
 use crate::calib_flow::{CalibrationFailure, CalibrationStatus, CalibrationView};
 
 use super::client::{
-    Client, ClientState, CreatedOverlay, MouseEvent, MouseEventKind, OverlayCommand,
+    Client, ClientState, CreatedOverlay, ImagePath, MouseEvent, MouseEventKind, OverlayCommand,
     OverlayHandles, OverlayResult,
 };
 
+mod layout;
+mod model;
 mod pixels;
 
 #[cfg(test)]
 mod tests;
 
 const KEY: &str = "openut.calibration";
-const WIDTH_M: f32 = 1.15;
+const WIDTH_M: f32 = 2.5;
 const LEFT_BUTTON: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -50,8 +53,12 @@ pub enum BoardError {
 impl fmt::Display for BoardError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::FontUnavailable => f.write_str("SteamVR の板に使う日本語書体が見つかりません。"),
-            Self::Overlay(message) => write!(f, "SteamVR の板を表示できません。{message}"),
+            Self::FontUnavailable => {
+                f.write_str("SteamVR のオーバーレイに使う日本語書体が見つかりません。")
+            }
+            Self::Overlay(message) => {
+                write!(f, "SteamVR のオーバーレイを表示できません。{message}")
+            }
         }
     }
 }
@@ -61,6 +68,7 @@ impl std::error::Error for BoardError {}
 pub struct Dashboard {
     font: Font,
     overlay: BoardOverlay,
+    origin: Instant,
 }
 
 impl Dashboard {
@@ -69,6 +77,7 @@ impl Dashboard {
         Ok(Self {
             font,
             overlay: BoardOverlay::default(),
+            origin: Instant::now(),
         })
     }
 
@@ -79,20 +88,33 @@ impl Dashboard {
         state: ClientState,
         view: &CalibrationView,
     ) -> Result<(), BoardError> {
-        self.overlay.update(
+        self.overlay
+            .refresh_hover(pixels::button_text_width(&self.font, *view));
+        self.overlay.update_at(
+            self.origin.elapsed(),
+            client.calibration_visible(),
             state,
             *view,
             |epoch, command| client.overlay_for_epoch(epoch, command),
-            |view| match view {
-                Some(view) => pixels::board(&self.font, view),
+            |view, frame, interval_ms, hovered| match view {
+                Some(view) => pixels::board(&self.font, view, frame, interval_ms, hovered),
                 None => pixels::thumbnail(&self.font),
             },
         )
     }
 
     /// Only the primary press on the app's current dashboard can act.
-    pub fn press(&self, state: ClientState, event: MouseEvent) -> Option<BoardAction> {
-        self.overlay.press(state, event)
+    pub fn press(&mut self, state: ClientState, event: MouseEvent) -> Option<BoardAction> {
+        let width = self
+            .overlay
+            .shown
+            .and_then(|view| pixels::button_text_width(&self.font, view));
+        self.overlay.press(state, event, width)
+    }
+
+    /// Drains this run's dashboard measurements after its final image has settled.
+    pub fn take_diagnostics(&mut self) -> DashboardDiagnostics {
+        self.overlay.take_diagnostics()
     }
 
     /// Reports only the first successful Saving image reply in each save phase.
@@ -132,6 +154,219 @@ struct BoardOverlay {
     saving_reply: bool,
     observed: Option<CalibrationView>,
     required: VecDeque<CalibrationView>,
+    pacing: RedrawSchedule,
+    diagnostics: Measurements,
+    diagnostics_generation: u64,
+    pending_diagnostics_generation: Option<u64>,
+    log_window: Measurements,
+    logged_at: Option<Duration>,
+    saving_generation: u64,
+    pending_saving_generation: Option<u64>,
+    hovered: bool,
+    pointer: Option<(f32, f32)>,
+}
+
+const MAX_DIAGNOSTIC_SAMPLES: usize = 512;
+
+#[derive(Default)]
+struct Samples {
+    count: u64,
+    values: VecDeque<Duration>,
+    max: Duration,
+}
+
+impl Samples {
+    fn record(&mut self, elapsed: Duration) {
+        self.count = self.count.saturating_add(1);
+        self.max = self.max.max(elapsed);
+        if self.values.len() == MAX_DIAGNOSTIC_SAMPLES {
+            self.values.pop_front();
+        }
+        self.values.push_back(elapsed);
+    }
+
+    fn median_ms(&self) -> f64 {
+        let mut values: Vec<_> = self
+            .values
+            .iter()
+            .map(|value| value.as_secs_f64() * 1_000.0)
+            .collect();
+        values.sort_by(f64::total_cmp);
+        match values.len() {
+            0 => 0.0,
+            length if length % 2 == 0 => (values[length / 2 - 1] + values[length / 2]) / 2.0,
+            length => values[length / 2],
+        }
+    }
+}
+
+#[derive(Default)]
+struct Measurements {
+    draws: Samples,
+    uploads: Samples,
+    texture_uploads: u64,
+    raw_uploads: u64,
+    lowered: bool,
+}
+
+impl Measurements {
+    fn uploaded(&mut self, elapsed: Duration, path: ImagePath) {
+        self.uploads.record(elapsed);
+        let count = match path {
+            ImagePath::Texture => &mut self.texture_uploads,
+            ImagePath::Raw => &mut self.raw_uploads,
+        };
+        *count = count.saturating_add(1);
+    }
+
+    fn take(&mut self) -> DashboardDiagnostics {
+        let value = std::mem::take(self);
+        DashboardDiagnostics {
+            draws: value.draws.count,
+            uploads: value.uploads.count,
+            texture_uploads: value.texture_uploads,
+            raw_uploads: value.raw_uploads,
+            upload_median_ms: value.uploads.median_ms(),
+            upload_max_ms: value.uploads.max.as_secs_f64() * 1_000.0,
+            draw_median_ms: value.draws.median_ms(),
+            draw_max_ms: value.draws.max.as_secs_f64() * 1_000.0,
+            lowered: value.lowered,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum RefreshRate {
+    #[default]
+    Ten,
+    Five,
+    Still,
+}
+
+impl RefreshRate {
+    fn interval_ms(self) -> u64 {
+        match self {
+            Self::Ten => 100,
+            Self::Five => 200,
+            Self::Still => 0,
+        }
+    }
+
+    fn minimum_interval(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::Ten => 100,
+            Self::Five | Self::Still => 200,
+        })
+    }
+}
+
+#[derive(Default)]
+struct RedrawSchedule {
+    rate: RefreshRate,
+    upload_samples: VecDeque<Duration>,
+    visible: bool,
+    moving: bool,
+    force: bool,
+    frame: u64,
+    next_frame: Option<Duration>,
+    last_image: Option<Duration>,
+}
+
+impl RedrawSchedule {
+    fn observe(&mut self, visible: bool, moving: bool) {
+        if !visible {
+            self.visible = false;
+            self.moving = false;
+            self.force = false;
+            self.next_frame = None;
+            return;
+        }
+        if !self.visible {
+            self.last_image = None;
+            self.force = true;
+            self.frame = 0;
+            self.next_frame = None;
+        } else if self.moving != moving {
+            self.force = true;
+            self.frame = 0;
+            self.next_frame = None;
+        }
+        self.visible = true;
+        self.moving = moving;
+    }
+
+    fn due(&self, now: Duration, changed: bool) -> bool {
+        if !self.visible {
+            return false;
+        }
+        if self.moving
+            && self.rate != RefreshRate::Still
+            && let Some(next) = self.next_frame
+        {
+            return now >= next;
+        }
+        self.last_image
+            .is_none_or(|last| now >= last.saturating_add(self.rate.minimum_interval()))
+            && (self.force || changed || (self.moving && self.rate != RefreshRate::Still))
+    }
+
+    fn frame_for(&self, now: Duration) -> u64 {
+        if self.moving
+            && self.rate != RefreshRate::Still
+            && let Some(next) = self.next_frame.filter(|next| now >= *next)
+        {
+            let ticks =
+                now.saturating_sub(next).as_millis() / u128::from(self.rate.interval_ms()) + 1;
+            self.frame
+                .saturating_add(u64::try_from(ticks).unwrap_or(u64::MAX))
+        } else {
+            self.frame
+        }
+    }
+
+    fn sent(&mut self, now: Duration, frame: u64) {
+        self.last_image = Some(now);
+        self.frame = frame;
+        self.force = false;
+        self.next_frame = if self.moving && self.rate != RefreshRate::Still {
+            let interval = self.rate.minimum_interval();
+            let remaining = self.next_frame.map_or(interval, |next| {
+                // The remainder is below one 100/200 ms interval, so it fits u64.
+                let remainder = now.saturating_sub(next).as_nanos() % interval.as_nanos();
+                interval.saturating_sub(Duration::from_nanos(remainder as u64))
+            });
+            Some(now.saturating_add(remaining))
+        } else {
+            None
+        };
+    }
+
+    fn uploaded(&mut self, elapsed: Duration) -> Option<f64> {
+        if self.upload_samples.len() == 10 {
+            self.upload_samples.pop_front();
+        }
+        self.upload_samples.push_back(elapsed);
+        if self.upload_samples.len() < 10 {
+            return None;
+        }
+        let mut values: Vec<_> = self.upload_samples.iter().copied().collect();
+        values.sort_unstable();
+        let median_ms = (values[4].as_secs_f64() + values[5].as_secs_f64()) * 500.0;
+        if median_ms <= 15.0 {
+            return None;
+        }
+        self.rate = match self.rate {
+            RefreshRate::Ten => RefreshRate::Five,
+            RefreshRate::Five => RefreshRate::Still,
+            RefreshRate::Still => return None,
+        };
+        // New performance measurements must come entirely from the reduced rate.
+        self.upload_samples.clear();
+        self.frame = 0;
+        self.force = true;
+        self.next_frame = None;
+        Some(median_ms)
+    }
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -167,6 +402,11 @@ enum Stage {
 }
 
 impl BoardOverlay {
+    fn take_diagnostics(&mut self) -> DashboardDiagnostics {
+        self.diagnostics_generation = self.diagnostics_generation.wrapping_add(1);
+        self.diagnostics.take()
+    }
+
     fn take_saving_shown(&mut self, at: Duration) -> Option<Duration> {
         std::mem::take(&mut self.saving_reply).then_some(at)
     }
@@ -205,36 +445,63 @@ impl BoardOverlay {
     fn uploads_settled(&self, view: CalibrationView) -> bool {
         self.pending.is_none()
             && (self.epoch.is_none()
+                || !self.pacing.visible
                 || matches!(self.stage, Stage::Unavailable)
                 || self
                     .shown
                     .is_some_and(|shown| pixels::same_content(shown, view)))
     }
 
-    fn update(
+    fn update_at(
         &mut self,
+        now: Duration,
+        visible: bool,
         state: ClientState,
         view: CalibrationView,
         mut submit: impl FnMut(u64, OverlayCommand) -> Result<Receiver<OverlayResult>, OverlayCommand>,
-        draw: impl FnOnce(Option<CalibrationView>) -> Vec<u8>,
+        draw: impl FnOnce(Option<CalibrationView>, u64, u64, bool) -> Vec<u8>,
     ) -> Result<(), BoardError> {
         let epoch = state.connected.then_some(state.connection_epoch);
         if self.epoch != epoch {
+            self.log_statistics();
+            let diagnostics = std::mem::take(&mut self.diagnostics);
+            let diagnostics_generation = self.diagnostics_generation;
             *self = Self {
                 epoch,
+                diagnostics,
+                diagnostics_generation,
                 ..Self::default()
             };
         }
         let Some(epoch) = epoch else {
             return Ok(());
         };
+        let was_visible = self.pacing.visible;
+        let moving = view
+            .devices
+            .controllers
+            .iter()
+            .chain(view.devices.trackers.iter().flatten())
+            .any(|device| device.moving);
+        self.pacing.observe(visible, moving);
+        if !visible {
+            self.hovered = false;
+            self.pointer = None;
+        }
         let saving = matches!(view.status, CalibrationStatus::Saving);
         if saving && !self.saving_phase {
+            self.saving_generation = self.saving_generation.wrapping_add(1);
             self.saving_acknowledged = false;
             self.saving_reply = false;
         }
         self.saving_phase = saving;
-        self.remember_required(view);
+        if visible && was_visible {
+            self.remember_required(view);
+        } else {
+            // Reopening shows the current state, never obsolete hidden milestones.
+            self.required.clear();
+            self.observed = Some(view);
+        }
         if let Some(reply) = self.pending.as_ref() {
             let result = match reply.try_recv() {
                 Ok(result) => result,
@@ -250,21 +517,34 @@ impl BoardOverlay {
                 return Err(error);
             }
         }
+        if self
+            .logged_at
+            .is_some_and(|last| now >= last.saturating_add(Duration::from_secs(10)))
+        {
+            self.log_statistics();
+            self.logged_at = Some(now);
+        }
         if matches!(self.stage, Stage::Unavailable) {
             self.remove_overlay(epoch, &mut submit);
             return Ok(());
         }
         if matches!(self.stage, Stage::Ready | Stage::Paint(_)) {
+            if !visible {
+                self.stage = Stage::Ready;
+                return Ok(());
+            }
             let view = self.required.front().copied().unwrap_or(view);
-            self.stage = if self
+            let changed = self
                 .shown
-                .is_some_and(|shown| pixels::same_content(shown, view))
-            {
-                Stage::Ready
-            } else {
+                .is_none_or(|shown| !pixels::same_content(shown, view));
+            self.stage = if self.pacing.due(now, changed) {
                 Stage::Paint(view)
+            } else {
+                Stage::Ready
             };
         }
+        let frame = self.pacing.frame_for(now);
+        let interval_ms = self.pacing.rate.interval_ms();
         let command = match (self.stage, self.handles) {
             (Stage::Create, _) => OverlayCommand::CreateDashboard {
                 key: KEY.into(),
@@ -283,17 +563,37 @@ impl BoardOverlay {
                 handle: handles.thumbnail,
                 width: pixels::THUMBNAIL,
                 height: pixels::THUMBNAIL,
-                rgba: draw(None),
+                rgba: draw(None, 0, 0, false),
             },
-            (Stage::Paint(rendered), Some(handles)) => OverlayCommand::SetTextureImage {
-                handle: handles.dashboard,
-                width: pixels::WIDTH,
-                height: pixels::HEIGHT,
-                rgba: draw(Some(rendered)),
-            },
+            (Stage::Paint(rendered), Some(handles)) => {
+                let started = Instant::now();
+                let rgba = draw(Some(rendered), frame, interval_ms, self.hovered);
+                let elapsed = started.elapsed();
+                self.diagnostics.draws.record(elapsed);
+                self.log_window.draws.record(elapsed);
+                self.logged_at.get_or_insert(now);
+                OverlayCommand::SetTextureImage {
+                    handle: handles.dashboard,
+                    width: pixels::WIDTH,
+                    height: pixels::HEIGHT,
+                    rgba,
+                }
+            }
             _ => return Ok(()),
         };
         self.pending = submit(epoch, command).ok();
+        if self.pending.is_some() && matches!(self.stage, Stage::Paint(_)) {
+            self.pacing.sent(now, frame);
+            self.pending_diagnostics_generation = Some(self.diagnostics_generation);
+            self.pending_saving_generation = matches!(
+                self.stage,
+                Stage::Paint(CalibrationView {
+                    status: CalibrationStatus::Saving,
+                    ..
+                })
+            )
+            .then_some(self.saving_generation);
+        }
         Ok(())
     }
 
@@ -303,7 +603,7 @@ impl BoardOverlay {
             Stage::Create => {
                 let Some(CreatedOverlay::Dashboard(handles)) = response else {
                     return Err(BoardError::Overlay(
-                        "板のハンドルを受け取れませんでした。".into(),
+                        "オーバーレイのハンドルを受け取れませんでした。".into(),
                     ));
                 };
                 self.handles = Some(handles);
@@ -314,7 +614,21 @@ impl BoardOverlay {
             Stage::Thumbnail => Stage::Ready,
             Stage::Paint(view) => {
                 self.shown = Some(view);
-                if matches!(view.status, CalibrationStatus::Saving) && !self.saving_acknowledged {
+                if let Some(CreatedOverlay::ImageUploaded { elapsed, path }) = response {
+                    if self.pending_diagnostics_generation == Some(self.diagnostics_generation) {
+                        self.diagnostics.uploaded(elapsed, path);
+                    }
+                    self.log_window.uploaded(elapsed, path);
+                    if let Some(median_ms) = self.pacing.uploaded(elapsed) {
+                        self.diagnostics.lowered = true;
+                        self.log_window.lowered = true;
+                        log_degradation(median_ms, self.pacing.rate.interval_ms());
+                    }
+                }
+                if matches!(view.status, CalibrationStatus::Saving)
+                    && !self.saving_acknowledged
+                    && self.pending_saving_generation == Some(self.saving_generation)
+                {
                     self.saving_acknowledged = true;
                     self.saving_reply = true;
                 }
@@ -351,20 +665,78 @@ impl BoardOverlay {
         }
     }
 
-    fn press(&self, state: ClientState, event: MouseEvent) -> Option<BoardAction> {
+    fn log_statistics(&mut self) {
+        let statistics = self.log_window.take();
+        let text = statistics_text(&statistics);
+        #[cfg(windows)]
+        if statistics.draws != 0 || statistics.uploads != 0 {
+            crate::run::AppLog::open().write(format_args!("{text}"));
+        }
+        #[cfg(not(windows))]
+        let _ = text;
+    }
+
+    fn refresh_hover(&mut self, label_width: Option<f32>) {
+        let hovered = self.pacing.visible
+            && self.pointer.is_some_and(|(x, y)| {
+                label_width.is_some_and(|width| layout::button_rect(width).contains(x, y))
+            });
+        if self.hovered != hovered {
+            self.hovered = hovered;
+            self.pacing.force = true;
+        }
+    }
+
+    fn press(
+        &mut self,
+        state: ClientState,
+        event: MouseEvent,
+        label_width: Option<f32>,
+    ) -> Option<BoardAction> {
         let owns_handle = self
             .handles
             .is_some_and(|handles| handles.dashboard == event.handle);
-        if state.connected
-            && self.epoch == Some(state.connection_epoch)
-            && owns_handle
+        let owns_event =
+            state.connected && self.epoch == Some(state.connection_epoch) && owns_handle;
+        if owns_event {
+            self.pointer = (event.kind != MouseEventKind::Leave)
+                .then_some((event.x, pixels::HEIGHT as f32 - event.y));
+            self.refresh_hover(label_width);
+        }
+        if owns_event
             && event.kind == MouseEventKind::ButtonDown
             && event.button == LEFT_BUTTON
-            && pixels::button_contains(event.x, pixels::HEIGHT as f32 - event.y)
+            && self.pacing.visible
+            && label_width.is_some_and(|width| {
+                layout::button_rect(width).contains(event.x, pixels::HEIGHT as f32 - event.y)
+            })
         {
             self.shown.and_then(BoardAction::for_view)
         } else {
             None
         }
     }
+}
+
+fn statistics_text(statistics: &DashboardDiagnostics) -> String {
+    format!(
+        "calibration dashboard draws={} uploads={} texture_uploads={} raw_uploads={} upload_median_ms={:.3} upload_max_ms={:.3} draw_median_ms={:.3} draw_max_ms={:.3}",
+        statistics.draws,
+        statistics.uploads,
+        statistics.texture_uploads,
+        statistics.raw_uploads,
+        statistics.upload_median_ms,
+        statistics.upload_max_ms,
+        statistics.draw_median_ms,
+        statistics.draw_max_ms,
+    )
+}
+
+fn log_degradation(median_ms: f64, interval_ms: u64) {
+    #[cfg(windows)]
+    crate::run::AppLog::open().write(format_args!(
+        "calibration dashboard upload_median_ms={median_ms:.3} interval_ms={interval_ms}"
+    ));
+    #[cfg(not(windows))]
+    let _ = (median_ms, interval_ms);
 }

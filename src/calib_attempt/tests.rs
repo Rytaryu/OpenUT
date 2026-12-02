@@ -13,6 +13,7 @@ fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
         end: AttemptEnd::Cancelled,
         diagnostics: None,
         steamvr: None,
+        dashboard: None,
     }
 }
 
@@ -343,4 +344,84 @@ fn saves_and_reports_steamvr_rejections_without_identifiers() {
     assert!(output.contains("未接続 2　行列が無効 2　対象外のクラス 2"));
     assert!(output.contains("{200: 2, 201: 2}"));
     assert!(output.contains("キュー送信失敗 2　接続の世代違い 2　試行の時間外 1"));
+}
+
+#[test]
+fn dashboard_aggregates_round_trip_replay_and_accept_older_traces_without_them() {
+    let directory = TestDirectory::new().unwrap();
+    let mut input = trace(321, Duration::from_secs(2));
+    input.button_start = Some(ButtonStart {
+        tracker: 0,
+        pressed_at: Duration::from_millis(42_000),
+        released_at: Duration::from_millis(42_100),
+    });
+    input.dashboard = Some(DashboardDiagnostics {
+        draws: 23,
+        uploads: 22,
+        texture_uploads: 20,
+        raw_uploads: 2,
+        upload_median_ms: 5.125,
+        upload_max_ms: 9.5,
+        draw_median_ms: 2.25,
+        draw_max_ms: 4.5,
+        lowered: true,
+    });
+    write(&directory.0, &input).unwrap();
+    let path = &attempt_files(&directory.0).unwrap()[0].1;
+    let decoded = read(path).unwrap();
+    assert_eq!(decoded, input);
+    let replayed = crate::calib_flow::replay_attempt(&decoded, decoded.config.clone()).unwrap();
+    assert_eq!(replayed.trace.button_start, input.button_start);
+    assert_eq!(replayed.trace.dashboard, input.dashboard);
+    let mut report = Vec::new();
+    crate::calib_attempt_report::write_summary(&mut report, &replayed).unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(report.contains("描画 23 回（中央値 2.250 ms、最大 4.500 ms）"));
+    assert!(report.contains("受け渡し 22 回（中央値 5.125 ms、最大 9.500 ms）"));
+    assert!(report.contains("Texture 20 回、Raw 2 回"));
+    assert!(report.contains("間隔の引き下げ 1"));
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    // Traces written before path counts were added still load, without claiming a path.
+    let dashboard = saved["dashboard"].as_object_mut().unwrap();
+    dashboard.remove("texture_uploads");
+    dashboard.remove("raw_uploads");
+    fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let legacy = read(path).unwrap();
+    let legacy_stats = legacy.dashboard.as_ref().unwrap();
+    assert_eq!(legacy_stats.texture_uploads, 0);
+    assert_eq!(legacy_stats.raw_uploads, 0);
+    let mut report = Vec::new();
+    crate::calib_attempt_report::write_dashboard_summary(&mut report, legacy_stats).unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(report.contains("渡し方未記録"));
+    assert!(!report.contains("テクスチャー"));
+    saved.as_object_mut().unwrap().remove("dashboard");
+    fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert!(read(path).unwrap().dashboard.is_none());
+}
+
+#[test]
+fn dashboard_aggregates_reject_negative_and_nonfinite_timings() {
+    for value in [-1.0, f64::NAN, f64::INFINITY] {
+        let directory = TestDirectory::new().unwrap();
+        let mut input = trace(322, Duration::ZERO);
+        input.dashboard = Some(DashboardDiagnostics {
+            upload_median_ms: value,
+            ..Default::default()
+        });
+        assert_eq!(
+            write(&directory.0, &input).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(attempt_files(&directory.0).unwrap().is_empty());
+    }
+    let directory = TestDirectory::new().unwrap();
+    let mut input = trace(323, Duration::ZERO);
+    input.dashboard = Some(DashboardDiagnostics::default());
+    write(&directory.0, &input).unwrap();
+    let path = &attempt_files(&directory.0).unwrap()[0].1;
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    saved["dashboard"]["draw_max_ms"] = serde_json::json!(-1.0);
+    fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert_eq!(read(path).unwrap_err().kind(), io::ErrorKind::InvalidData);
 }

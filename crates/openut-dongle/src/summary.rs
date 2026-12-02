@@ -19,6 +19,7 @@ const RAW_POSE_WARNING: &str = "この出力には、意味を確かめていな
 // The two unknown bytes are absent from the shareable pose.
 const RAW_UNKNOWN_34_35: std::ops::Range<usize> = 34..36;
 const LONG_LOSS_US: u64 = 5_000_000;
+const LONG_LOSS_LIMIT: usize = 20;
 
 /// Detailed timelines are opt-in; unknown pose bytes remain a separate local-only option.
 #[derive(Clone, Copy, Debug, Default)]
@@ -414,7 +415,10 @@ impl TrackerSummary {
             } else {
                 now
             };
-            self.completed.push((interval, anchor.at(transition.at_us)));
+            let end = anchor.at(transition.at_us);
+            self.pose_status.close(end);
+            self.slam_status.close(end);
+            self.completed.push((interval, end));
         }
     }
 
@@ -682,17 +686,54 @@ struct TrackingStats {
     last: Option<i64>,
     counts: BTreeMap<i64, u64>,
     changes: Vec<(Stamp, i64)>,
+    active: Option<(Stamp, i64)>,
+    durations: BTreeMap<i64, u64>,
+    loss: Option<Stamp>,
+    losses: Vec<LongLoss>,
 }
 
 impl TrackingStats {
     fn observe(&mut self, status: i64, now: Stamp) -> bool {
         *self.counts.entry(status).or_default() += 1;
+        self.durations.entry(status).or_default();
+        if self.active.is_none_or(|(_, previous)| previous != status) {
+            self.close_state(now);
+            self.active = Some((now, status));
+        }
+        if status == 2 {
+            self.close_loss(now, LossEnd::TrackedAgain);
+        } else {
+            self.loss.get_or_insert(now);
+        }
         if self.last == Some(status) {
             return false;
         }
         self.changes.push((now, status));
         self.last = Some(status);
         true
+    }
+
+    fn close_state(&mut self, end: Stamp) {
+        if let Some((from, status)) = self.active.take() {
+            let duration = self.durations.entry(status).or_default();
+            *duration = duration.saturating_add(end.mono_us.saturating_sub(from.mono_us));
+        }
+    }
+
+    fn close_loss(&mut self, end: Stamp, reason: LossEnd) {
+        if let Some(from) = self.loss.take() {
+            let loss = LongLoss { from, end, reason };
+            if loss.duration() >= LONG_LOSS_US {
+                self.losses.push(loss);
+            }
+        }
+    }
+
+    /// Use exactly the same boundary as the receiving interval, and forget its
+    /// active states until this source reports again. Global changes stay intact.
+    fn close(&mut self, end: Stamp) {
+        self.close_state(end);
+        self.close_loss(end, LossEnd::ReceptionEnded);
     }
 
     fn write(
@@ -712,14 +753,10 @@ impl TrackingStats {
             .map(|(&status, count)| format!("{} {count} 件", tracking_text(status)))
             .collect();
         writeln!(out, "  追跡の状態（{source}）: {}", counts.join("、"))?;
-        // Hold the last reported status until its next change or the recording end.
-        let mut durations = BTreeMap::<i64, u64>::new();
-        for (index, &(at, status)) in self.changes.iter().enumerate() {
-            let end = self
-                .changes
-                .get(index + 1)
-                .map_or(recording_end.mono_us, |(at, _)| at.mono_us);
-            *durations.entry(status).or_default() += end.saturating_sub(at.mono_us);
+        let mut durations = self.durations.clone();
+        if let Some((from, status)) = self.active {
+            let duration = durations.entry(status).or_default();
+            *duration = duration.saturating_add(recording_end.mono_us.saturating_sub(from.mono_us));
         }
         let durations: Vec<_> = durations
             .iter()
@@ -737,18 +774,35 @@ impl TrackingStats {
             "  状態の切り替わり（{source}）: {} 回。詳細: --tracking-timeline",
             self.changes.len().saturating_sub(1),
         )?;
-        let mut loss = None;
-        for &(at, status) in &self.changes {
-            if status == 2 {
-                if let Some(from) = loss.take() {
-                    write_long_loss(out, source, from, at, offset)?;
-                }
-            } else {
-                loss.get_or_insert(at);
+        let mut losses = self.losses.clone();
+        if let Some(from) = self.loss {
+            let loss = LongLoss {
+                from,
+                end: recording_end,
+                reason: LossEnd::RecordingEnd,
+            };
+            if loss.duration() >= LONG_LOSS_US {
+                losses.push(loss);
             }
         }
-        if let Some(from) = loss {
-            write_long_loss(out, source, from, recording_end, offset)?;
+        losses.sort_by_key(|loss| (std::cmp::Reverse(loss.duration()), loss.from.mono_us));
+        let remaining = losses.len().saturating_sub(LONG_LOSS_LIMIT);
+        let remaining_us = losses
+            .iter()
+            .skip(LONG_LOSS_LIMIT)
+            .fold(0_u64, |total, loss| total.saturating_add(loss.duration()));
+        losses.truncate(LONG_LOSS_LIMIT);
+        losses.sort_by_key(|loss| loss.from.mono_us);
+        for loss in losses {
+            write_long_loss(out, source, loss, offset)?;
+        }
+        if remaining != 0 {
+            writeln!(
+                out,
+                "  追跡なし（{source}、{} 秒以上）の残り: {remaining} 区間、合計 {} 秒",
+                LONG_LOSS_US / 1_000_000,
+                elapsed_text(remaining_us)
+            )?;
         }
         if detailed {
             for (at, status) in &self.changes {
@@ -759,24 +813,51 @@ impl TrackingStats {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LossEnd {
+    TrackedAgain,
+    ReceptionEnded,
+    RecordingEnd,
+}
+
+impl LossEnd {
+    fn text(self) -> &'static str {
+        match self {
+            Self::TrackedAgain => "追跡中に戻った",
+            Self::ReceptionEnded => "受信が終わった",
+            Self::RecordingEnd => "記録の終わり",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LongLoss {
+    from: Stamp,
+    end: Stamp,
+    reason: LossEnd,
+}
+
+impl LongLoss {
+    fn duration(self) -> u64 {
+        self.end.mono_us.saturating_sub(self.from.mono_us)
+    }
+}
+
 fn write_long_loss(
     out: &mut impl Write,
     source: &str,
-    from: Stamp,
-    end: Stamp,
+    loss: LongLoss,
     offset: Option<UtcOffset>,
 ) -> io::Result<()> {
-    let elapsed = end.mono_us.saturating_sub(from.mono_us);
-    if elapsed >= LONG_LOSS_US {
-        writeln!(
-            out,
-            "  追跡なし（{source}、5 秒以上）: {} 〜 {}（{} 秒）",
-            from.text(offset),
-            end.text(offset),
-            elapsed_text(elapsed),
-        )?;
-    }
-    Ok(())
+    writeln!(
+        out,
+        "  追跡なし（{source}、{} 秒以上）: {} 〜 {}（{} 秒、{}）",
+        LONG_LOSS_US / 1_000_000,
+        loss.from.text(offset),
+        loss.end.text(offset),
+        elapsed_text(loss.duration()),
+        loss.reason.text(),
+    )
 }
 
 #[cfg(test)]

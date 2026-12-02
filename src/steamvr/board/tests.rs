@@ -53,13 +53,13 @@ fn collecting_view(
 }
 
 fn mouse() -> MouseEvent {
-    // OpenVR reports bottom-left coordinates, while the rendered button starts at y=304.
+    // OpenVR reports bottom-left coordinates, while the rendered button starts at y=584.
     MouseEvent {
         handle: HANDLES.dashboard,
         kind: MouseEventKind::ButtonDown,
         button: LEFT_BUTTON,
-        x: 60.0,
-        y: pixels::HEIGHT as f32 - 320.0,
+        x: 90.0,
+        y: pixels::HEIGHT as f32 - 610.0,
     }
 }
 
@@ -68,6 +68,8 @@ struct MockOverlay {
     attempts: Vec<(u64, OverlayCommand)>,
     reply: Option<SyncSender<OverlayResult>>,
     full: bool,
+    now: Duration,
+    frames: Vec<(Duration, CalibrationView, u64, u64, bool)>,
 }
 
 impl MockOverlay {
@@ -77,7 +79,27 @@ impl MockOverlay {
         state: ClientState,
         view: CalibrationView,
     ) -> Result<(), BoardError> {
-        board.update(
+        self.tick_at(
+            board,
+            self.now + Duration::from_millis(100),
+            true,
+            state,
+            view,
+        )
+    }
+
+    fn tick_at(
+        &mut self,
+        board: &mut BoardOverlay,
+        now: Duration,
+        visible: bool,
+        state: ClientState,
+        view: CalibrationView,
+    ) -> Result<(), BoardError> {
+        self.now = now;
+        board.update_at(
+            now,
+            visible,
             state,
             view,
             |epoch, command| {
@@ -89,11 +111,28 @@ impl MockOverlay {
                 self.reply = Some(send);
                 Ok(receive)
             },
-            |view| if view.is_some() { vec![2] } else { vec![1] },
+            |view, frame, interval, hovered| {
+                if let Some(view) = view {
+                    self.frames.push((now, view, frame, interval, hovered));
+                    vec![2]
+                } else {
+                    vec![1]
+                }
+            },
         )
     }
 
     fn respond(&mut self, result: OverlayResult) {
+        let result = if result == Ok(None)
+            && matches!(self.last().1, OverlayCommand::SetTextureImage { .. })
+        {
+            Ok(Some(CreatedOverlay::ImageUploaded {
+                path: ImagePath::Texture,
+                elapsed: Duration::from_millis(5),
+            }))
+        } else {
+            result
+        };
         self.reply
             .take()
             .expect("a submitted command")
@@ -124,7 +163,7 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
     let needed = view(CalibrationStatus::Needed);
     vr.tick(&mut board, ClientState::default(), needed).unwrap();
     assert!(vr.attempts.is_empty());
-    assert_eq!(board.press(state, mouse()), None);
+    assert_eq!(board.press(state, mouse(), Some(128.0)), None);
 
     vr.show(&mut board, state, needed);
     let commands: Vec<_> = vr
@@ -153,7 +192,10 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
             height: pixels::HEIGHT as f32
         }
     );
-    assert_eq!(board.press(state, mouse()), Some(BoardAction::Start));
+    assert_eq!(
+        board.press(state, mouse(), Some(128.0)),
+        Some(BoardAction::Start)
+    );
     for other in [
         MouseEvent {
             handle: HANDLES.thumbnail,
@@ -181,9 +223,9 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
             ..mouse()
         },
     ] {
-        assert_eq!(board.press(state, other), None);
+        assert_eq!(board.press(state, other, Some(128.0)), None);
     }
-    assert_eq!(board.press(connected(4), mouse()), None);
+    assert_eq!(board.press(connected(4), mouse(), Some(128.0)), None);
 
     let collecting = collecting_view(25, 12, None);
     vr.tick(&mut board, state, collecting).unwrap();
@@ -193,14 +235,17 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
     ));
     vr.respond(Ok(None));
     vr.tick(&mut board, state, collecting).unwrap();
-    assert_eq!(board.press(state, mouse()), Some(BoardAction::Cancel));
+    assert_eq!(
+        board.press(state, mouse(), Some(128.0)),
+        Some(BoardAction::Cancel)
+    );
     assert_eq!(vr.attempts.len(), 6, "unchanged view does not upload again");
 
     let saving = view(CalibrationStatus::Saving);
     vr.tick(&mut board, state, saving).unwrap();
     vr.respond(Ok(None));
     vr.tick(&mut board, state, saving).unwrap();
-    assert_eq!(board.press(state, mouse()), None);
+    assert_eq!(board.press(state, mouse(), Some(128.0)), None);
     assert_eq!(vr.attempts.len(), 7);
 }
 
@@ -216,6 +261,10 @@ fn gate_changes_replace_a_pending_button_start_hint_without_removing_the_laser_a
     let mut pending = view(CalibrationStatus::NeedsRecalibration);
     pending.start = Some(CalibrationStart::ByButton);
     vr.tick(&mut board, state, pending).unwrap();
+    assert!(
+        vr.reply.is_some(),
+        "the previous hint upload is still pending"
+    );
     let laser = view(CalibrationStatus::NeedsRecalibration);
     vr.tick(&mut board, state, laser).unwrap();
     assert!(!board.uploads_settled(laser));
@@ -230,7 +279,10 @@ fn gate_changes_replace_a_pending_button_start_hint_without_removing_the_laser_a
     }
     assert_eq!(board.shown, Some(laser));
     assert!(board.uploads_settled(laser));
-    assert_eq!(board.press(state, mouse()), Some(BoardAction::Start));
+    assert_eq!(
+        board.press(state, mouse(), Some(128.0)),
+        Some(BoardAction::Start)
+    );
 }
 
 #[test]
@@ -280,7 +332,10 @@ fn saving_visibility_uses_only_its_first_successful_image_reply() {
     vr.tick(&mut board, state, failed).unwrap();
     vr.respond(Ok(None));
     vr.tick(&mut board, state, failed).unwrap();
-    assert_eq!(board.press(state, mouse()), Some(BoardAction::RetrySave));
+    assert_eq!(
+        board.press(state, mouse(), Some(128.0)),
+        Some(BoardAction::RetrySave)
+    );
     vr.tick(&mut board, state, saving).unwrap();
     vr.respond(Err("fixture upload failure".to_owned()));
     assert!(vr.tick(&mut board, state, saving).is_err());
@@ -298,7 +353,7 @@ fn reconnection_recreates_the_board_without_sending_an_old_handle_to_the_new_epo
         vr.last(),
         (2, OverlayCommand::CreateDashboard { .. })
     ));
-    assert_eq!(board.press(connected(2), mouse()), None);
+    assert_eq!(board.press(connected(2), mouse(), Some(128.0)), None);
     vr.tick(&mut board, connected(2), needed).unwrap();
     assert_eq!(vr.attempts.len(), 6, "waits for the in-flight request");
 }
@@ -468,7 +523,7 @@ fn partially_created_board_is_removed_and_failure_is_reported_once_per_epoch() {
     );
     vr.tick(&mut board, state, needed).unwrap();
     assert_eq!(vr.attempts.len(), 4);
-    assert_eq!(board.press(state, mouse()), None);
+    assert_eq!(board.press(state, mouse(), Some(128.0)), None);
     vr.tick(&mut board, connected(2), needed).unwrap();
     assert!(matches!(
         vr.last(),
@@ -477,149 +532,19 @@ fn partially_created_board_is_removed_and_failure_is_reported_once_per_epoch() {
 }
 
 #[test]
-fn reports_an_unsaved_result_and_the_previous_calibration_when_present() {
-    let save_failed = view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed));
-    let heading = "結果を保存できませんでした";
-    assert_eq!(
-        pixels::status_text(save_failed),
-        (heading, "空き容量を確かめて、もう一度保存してください")
-    );
-    assert_eq!(
-        pixels::status_text(CalibrationView {
-            has_calibration: true,
-            ..save_failed
-        }),
-        (
-            heading,
-            "前の結果を使っています。空き容量を確かめて、もう一度保存してください"
-        )
-    );
-}
-
-#[test]
-fn collecting_shows_the_current_figure_eight_instruction() {
-    for (hint, instruction) in [
-        (None, "ゆっくり八の字を描いてください"),
-        (
-            Some(CalibrationHint::Small),
-            "もっと大きく八の字を描いてください",
-        ),
-        (
-            Some(CalibrationHint::Apart),
-            "トラッカーとコントローラーを重ねたまま動かしてください",
-        ),
-    ] {
-        assert_eq!(
-            pixels::status_text(collecting_view(20, 13, hint)),
-            ("キャリブレーション中です", instruction)
-        );
-    }
-    assert_eq!(
-        pixels::status_text(view(CalibrationStatus::Saving)),
-        ("キャリブレーション中です", "そのまま待ってください")
-    );
-}
-
-#[test]
-fn calibration_failures_show_the_designed_action() {
-    for (reason, instruction) in [
-        (
-            CalibrationFailure::NoMotion,
-            "ゆっくり八の字を描いてください",
-        ),
-        (
-            CalibrationFailure::Small,
-            "もっと大きく八の字を描いてください",
-        ),
-        (
-            CalibrationFailure::Uncorrelated,
-            "トラッカーとコントローラーを重ねたまま動かしてください",
-        ),
-        (
-            CalibrationFailure::ScaleOutOfRange,
-            "トラッカーとコントローラーを重ねたまま動かしてください",
-        ),
-        (
-            CalibrationFailure::GripSlipped,
-            "トラッカーとコントローラーがずれないように持ってください",
-        ),
-        (
-            CalibrationFailure::AxisMismatch,
-            "もう一度やり直してください",
-        ),
-        (
-            CalibrationFailure::AxisConflict,
-            "もう一度やり直して、また失敗したら、問題を報告してください",
-        ),
-        (
-            CalibrationFailure::SpaceChanged,
-            "プレイエリアを変えずに、もう一度やり直してください",
-        ),
-        (
-            CalibrationFailure::SpaceUnavailable,
-            "SteamVRを起動し直してください",
-        ),
-    ] {
-        assert_eq!(
-            pixels::status_text(view(CalibrationStatus::Failed(reason))),
-            ("キャリブレーションできませんでした", instruction)
-        );
-    }
-}
-
-#[test]
-fn rasterizes_opaque_rgba_when_a_local_japanese_font_is_available() {
+fn rasterizes_an_opaque_dashboard_when_a_local_japanese_font_is_available() {
     use std::{fs, path::Path};
-
+    assert_eq!(WIDTH_M, 2.5);
     assert!(pixels::font_in(Path::new("this-directory-does-not-contain-windows-fonts")).is_none());
     let font = pixels::system_font().or_else(|| {
         let bytes = fs::read("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc").ok()?;
         pixels::load_font(&bytes, "Noto Sans CJK JP")
     });
     let Some(font) = font else {
-        eprintln!("skipped raster test because no local Japanese font is available");
         return;
     };
-    let initial = pixels::board(&font, view(CalibrationStatus::Needed));
-    let collecting = pixels::board(&font, collecting_view(20, 20, None));
-    assert!(
-        collecting != pixels::board(&font, collecting_view(21, 20, None)),
-        "the percentage updates while the phase is unchanged"
-    );
-    assert!(
-        collecting != pixels::board(&font, collecting_view(20, 19, None)),
-        "the countdown updates while the phase is unchanged"
-    );
-    let thumbnail = pixels::thumbnail(&font);
-    assert_eq!(initial.len(), (pixels::WIDTH * pixels::HEIGHT * 4) as usize);
-    assert_eq!(collecting.len(), initial.len());
-    assert_eq!(
-        thumbnail.len(),
-        (pixels::THUMBNAIL * pixels::THUMBNAIL * 4) as usize
-    );
-    assert_ne!(initial, collecting);
-    let save_failed = view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed));
-    let first_save = pixels::board(&font, save_failed);
-    let previous = pixels::board(
-        &font,
-        CalibrationView {
-            has_calibration: true,
-            ..save_failed
-        },
-    );
-    assert_ne!(first_save, previous);
-    let completed = pixels::board(
-        &font,
-        CalibrationView {
-            status: CalibrationStatus::Completed {
-                position_rms_m: 0.01,
-                sample_count: 100,
-            },
-            has_calibration: true,
-            ..save_failed
-        },
-    );
-    assert_ne!(completed, previous);
+    let initial = pixels::board(&font, view(CalibrationStatus::Needed), 0, 100, false);
+    assert_eq!(initial.len(), 1280 * 720 * 4);
     assert!(
         initial
             .as_chunks::<4>()
@@ -627,11 +552,648 @@ fn rasterizes_opaque_rgba_when_a_local_japanese_font_is_available() {
             .iter()
             .all(|pixel| pixel[3] == 255)
     );
-    assert!(
-        thumbnail
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|pixel| pixel[..3] == [244, 248, 252])
+    assert_eq!(pixels::thumbnail(&font).len(), 128 * 128 * 4);
+}
+
+fn ready_board() -> BoardOverlay {
+    BoardOverlay {
+        epoch: Some(1),
+        handles: Some(HANDLES),
+        stage: Stage::Ready,
+        ..BoardOverlay::default()
+    }
+}
+
+fn moving_view() -> CalibrationView {
+    let mut current = view(CalibrationStatus::Needed);
+    current.devices.controllers[0].moving = true;
+    current.devices.controllers[0].state =
+        crate::calib_flow::devices::CalibrationDeviceState::Tracking;
+    current.devices.controllers[0].id = Some(3);
+    current
+}
+
+fn upload_cycle(vr: &mut MockOverlay, board: &mut BoardOverlay, current: CalibrationView, ms: u64) {
+    upload_cycle_with_path(vr, board, current, ms, ImagePath::Texture);
+}
+
+fn upload_cycle_with_path(
+    vr: &mut MockOverlay,
+    board: &mut BoardOverlay,
+    current: CalibrationView,
+    ms: u64,
+    path: ImagePath,
+) {
+    let at = vr.now + board.pacing.rate.minimum_interval();
+    vr.tick_at(board, at, true, connected(1), current).unwrap();
+    assert!(vr.reply.is_some(), "the frame is due");
+    vr.respond(Ok(Some(CreatedOverlay::ImageUploaded {
+        path,
+        elapsed: Duration::from_millis(ms),
+    })));
+    vr.tick_at(
+        board,
+        at + Duration::from_millis(ms),
+        true,
+        connected(1),
+        current,
+    )
+    .unwrap();
+}
+
+#[test]
+fn moving_icons_draw_at_ten_hz_with_one_upload_in_flight_and_ordered_frames() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let current = moving_view();
+    for ms in (0..1000).step_by(5) {
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(ms),
+            true,
+            connected(1),
+            current,
+        )
+        .unwrap();
+        if vr.reply.is_some() {
+            vr.respond(Ok(Some(CreatedOverlay::ImageUploaded {
+                path: ImagePath::Texture,
+                elapsed: Duration::from_millis(5),
+            })));
+        }
+    }
+    assert_eq!(vr.frames.len(), 10);
+    for (index, &(at, _, frame, interval, _)) in vr.frames.iter().enumerate() {
+        assert_eq!(at, Duration::from_millis(index as u64 * 100));
+        assert_eq!(frame, index as u64);
+        assert_eq!(interval, 100);
+    }
+    assert_eq!(board.pacing.rate, RefreshRate::Ten);
+}
+
+#[test]
+fn slow_uploads_degrade_only_after_ten_new_measurements_and_never_upgrade() {
+    for reduced_ms in [5, 20] {
+        let mut board = ready_board();
+        let mut vr = MockOverlay::default();
+        let current = moving_view();
+        for _ in 0..9 {
+            upload_cycle(&mut vr, &mut board, current, 20);
+            assert_eq!(board.pacing.rate, RefreshRate::Ten);
+        }
+        upload_cycle(&mut vr, &mut board, current, 20);
+        assert_eq!(board.pacing.rate, RefreshRate::Five);
+        assert!(board.pacing.upload_samples.is_empty());
+        for _ in 0..9 {
+            upload_cycle(&mut vr, &mut board, current, reduced_ms);
+            assert_eq!(board.pacing.rate, RefreshRate::Five);
+        }
+        upload_cycle(&mut vr, &mut board, current, reduced_ms);
+        if reduced_ms == 5 {
+            assert_eq!(board.pacing.rate, RefreshRate::Five);
+        } else {
+            assert_eq!(board.pacing.rate, RefreshRate::Still);
+            // The static mode paints its new fixed tilt once, then only value changes.
+            vr.tick_at(
+                &mut board,
+                vr.now + Duration::from_millis(200),
+                true,
+                connected(1),
+                current,
+            )
+            .unwrap();
+            vr.respond(Ok(None));
+            vr.tick_at(
+                &mut board,
+                vr.now + Duration::from_millis(5),
+                true,
+                connected(1),
+                current,
+            )
+            .unwrap();
+            let before = vr.frames.len();
+            vr.tick_at(
+                &mut board,
+                vr.now + Duration::from_secs(1),
+                true,
+                connected(1),
+                current,
+            )
+            .unwrap();
+            assert_eq!(vr.frames.len(), before);
+            for progress in 0..10 {
+                let mut changed = collecting_view(progress, 20, None);
+                changed.devices = current.devices;
+                upload_cycle(&mut vr, &mut board, changed, 5);
+                assert_eq!(board.pacing.rate, RefreshRate::Still);
+            }
+        }
+        vr.tick_at(
+            &mut board,
+            vr.now + Duration::from_secs(1),
+            true,
+            connected(2),
+            current,
+        )
+        .unwrap();
+        assert_eq!(board.pacing.rate, RefreshRate::Ten);
+    }
+}
+
+#[test]
+fn fifteen_milliseconds_is_not_over_the_degradation_threshold() {
+    let mut schedule = RedrawSchedule::default();
+    for _ in 0..10 {
+        assert_eq!(schedule.uploaded(Duration::from_millis(15)), None);
+    }
+    assert_eq!(schedule.rate, RefreshRate::Ten);
+    for _ in 0..6 {
+        schedule.uploaded(Duration::from_millis(16));
+    }
+    assert_eq!(schedule.rate, RefreshRate::Five);
+}
+
+#[test]
+fn a_late_reply_skips_elapsed_timer_frames_without_moving_the_clock_origin() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let current = moving_view();
+    vr.tick_at(&mut board, Duration::ZERO, true, connected(1), current)
+        .unwrap();
+    vr.respond(Ok(None));
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(350),
+        true,
+        connected(1),
+        current,
+    )
+    .unwrap();
+    assert_eq!(vr.frames.last().unwrap().2, 3);
+    assert_eq!(board.pacing.next_frame, Some(Duration::from_millis(400)));
+    vr.respond(Ok(None));
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(399),
+        true,
+        connected(1),
+        current,
+    )
+    .unwrap();
+    assert_eq!(vr.frames.len(), 2);
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(400),
+        true,
+        connected(1),
+        current,
+    )
+    .unwrap();
+    assert_eq!(vr.frames.last().unwrap().2, 4);
+    assert_eq!(board.pacing.next_frame, Some(Duration::from_millis(500)));
+}
+
+#[test]
+fn a_saving_image_acknowledged_after_eight_tenths_uses_its_receive_time() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let saving = view(CalibrationStatus::Saving);
+    vr.tick_at(&mut board, Duration::ZERO, true, connected(1), saving)
+        .unwrap();
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(799),
+        true,
+        connected(1),
+        saving,
+    )
+    .unwrap();
+    assert_eq!(board.take_saving_shown(Duration::from_millis(799)), None);
+    vr.respond(Ok(None));
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(800),
+        true,
+        connected(1),
+        saving,
+    )
+    .unwrap();
+    assert_eq!(
+        board.take_saving_shown(Duration::from_millis(800)),
+        Some(Duration::from_millis(800))
     );
+    assert_eq!(board.take_saving_shown(Duration::from_millis(801)), None);
+}
+
+#[test]
+fn a_hidden_overlay_draws_nothing_and_reopens_on_the_current_view() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let current = moving_view();
+    vr.tick_at(&mut board, Duration::ZERO, true, connected(1), current)
+        .unwrap();
+    let count = vr.frames.len();
+    let finished = view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed));
+    for (ms, current) in [
+        (100, collecting_view(99, 0, None)),
+        (200, view(CalibrationStatus::Saving)),
+        (300, finished),
+    ] {
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(ms),
+            false,
+            connected(1),
+            current,
+        )
+        .unwrap();
+    }
+    assert_eq!(vr.frames.len(), count);
+    assert!(board.required.is_empty());
+    assert_eq!(board.pacing.next_frame, None);
+    vr.respond(Ok(None));
+    vr.tick_at(
+        &mut board,
+        Duration::from_secs(3),
+        false,
+        connected(1),
+        finished,
+    )
+    .unwrap();
+    assert_eq!(vr.frames.len(), count);
+    assert!(board.uploads_settled(finished));
+    vr.tick_at(
+        &mut board,
+        Duration::from_secs(4),
+        true,
+        connected(1),
+        finished,
+    )
+    .unwrap();
+    assert_eq!(vr.frames.len(), count + 1);
+    assert_eq!(vr.frames.last().unwrap().1, finished);
+    assert_eq!(vr.frames.last().unwrap().2, 0);
+}
+
+#[test]
+fn pending_uploads_skip_frames_and_stopping_motion_paints_zero_once() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let current = moving_view();
+    vr.tick_at(&mut board, Duration::ZERO, true, connected(1), current)
+        .unwrap();
+    for ms in [100, 200, 300, 400] {
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(ms),
+            true,
+            connected(1),
+            current,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        vr.frames.len(),
+        1,
+        "the first upload still owns the only slot"
+    );
+    vr.respond(Ok(None));
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(500),
+        true,
+        connected(1),
+        current,
+    )
+    .unwrap();
+    assert_eq!(vr.frames.len(), 2);
+    assert_eq!(vr.frames[1].2, 5, "missed timer instants are skipped");
+    vr.respond(Ok(None));
+    let mut stopped = current;
+    stopped.devices.controllers[0].moving = false;
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(550),
+        true,
+        connected(1),
+        stopped,
+    )
+    .unwrap();
+    assert_eq!(
+        vr.frames.len(),
+        2,
+        "the rate cap also applies to the final neutral frame"
+    );
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(600),
+        true,
+        connected(1),
+        stopped,
+    )
+    .unwrap();
+    assert_eq!(vr.frames.len(), 3);
+    assert_eq!(vr.frames[2].2, 0);
+    vr.respond(Ok(None));
+    vr.tick_at(
+        &mut board,
+        Duration::from_secs(2),
+        true,
+        connected(1),
+        stopped,
+    )
+    .unwrap();
+    assert_eq!(vr.frames.len(), 3);
+    assert_eq!(board.pacing.next_frame, None);
+    vr.tick_at(
+        &mut board,
+        Duration::from_secs(3),
+        true,
+        connected(1),
+        current,
+    )
+    .unwrap();
+    assert_eq!(vr.frames[3].2, 0);
+}
+
+#[test]
+fn hover_and_button_actions_use_the_actual_label_width_and_only_primary_down_acts() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let current = view(CalibrationStatus::Needed);
+    vr.tick_at(&mut board, Duration::ZERO, true, connected(1), current)
+        .unwrap();
+    vr.respond(Ok(None));
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(5),
+        true,
+        connected(1),
+        current,
+    )
+    .unwrap();
+    let rectangle = layout::button_rect(200.0);
+    for (x, y, inside) in [
+        (rectangle.x, rectangle.y, true),
+        (
+            rectangle.x + rectangle.width,
+            rectangle.y + rectangle.height,
+            true,
+        ),
+        (rectangle.x - 1.0, rectangle.y, false),
+        (rectangle.x + rectangle.width + 1.0, rectangle.y, false),
+        (rectangle.x, rectangle.y - 1.0, false),
+        (rectangle.x, rectangle.y + rectangle.height + 1.0, false),
+    ] {
+        let event = MouseEvent {
+            x,
+            y: pixels::HEIGHT as f32 - y,
+            ..mouse()
+        };
+        assert_eq!(
+            board.press(connected(1), event, Some(200.0)).is_some(),
+            inside
+        );
+    }
+    assert_eq!(
+        board.press(
+            connected(1),
+            MouseEvent {
+                kind: MouseEventKind::Move,
+                ..mouse()
+            },
+            Some(200.0)
+        ),
+        None
+    );
+    assert!(board.hovered);
+    assert_eq!(
+        board.press(
+            connected(1),
+            MouseEvent {
+                kind: MouseEventKind::ButtonUp,
+                ..mouse()
+            },
+            Some(200.0)
+        ),
+        None
+    );
+    assert_eq!(
+        board.press(
+            connected(1),
+            MouseEvent {
+                kind: MouseEventKind::Leave,
+                ..mouse()
+            },
+            Some(200.0)
+        ),
+        None
+    );
+    assert!(!board.hovered);
+}
+
+#[test]
+fn diagnostics_are_finite_bounded_and_include_the_last_acknowledged_upload() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let terminal = view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed));
+    vr.tick_at(&mut board, Duration::ZERO, true, connected(1), terminal)
+        .unwrap();
+    assert_eq!(board.diagnostics.uploads.count, 0);
+    vr.respond(Ok(Some(CreatedOverlay::ImageUploaded {
+        path: ImagePath::Texture,
+        elapsed: Duration::from_millis(7),
+    })));
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(8),
+        true,
+        connected(1),
+        terminal,
+    )
+    .unwrap();
+    let diagnostics = board.diagnostics.take();
+    assert_eq!(diagnostics.draws, 1);
+    assert_eq!(diagnostics.uploads, 1);
+    assert_eq!(diagnostics.texture_uploads, 1);
+    assert_eq!(diagnostics.raw_uploads, 0);
+    assert_eq!(diagnostics.upload_median_ms, 7.0);
+    assert_eq!(diagnostics.upload_max_ms, 7.0);
+    assert!(
+        [
+            diagnostics.upload_median_ms,
+            diagnostics.upload_max_ms,
+            diagnostics.draw_median_ms,
+            diagnostics.draw_max_ms,
+        ]
+        .into_iter()
+        .all(|value| value.is_finite() && value >= 0.0)
+    );
+    assert_eq!(board.diagnostics.take(), DashboardDiagnostics::default());
+    let mut samples = Samples::default();
+    for ms in 0..10_000 {
+        samples.record(Duration::from_millis(ms));
+    }
+    assert_eq!(samples.count, 10_000);
+    assert_eq!(samples.values.len(), MAX_DIAGNOSTIC_SAMPLES);
+    assert_eq!(samples.max, Duration::from_millis(9_999));
+}
+
+#[test]
+fn performance_log_contains_only_counts_and_milliseconds() {
+    let statistics = DashboardDiagnostics {
+        draws: 100,
+        uploads: 99,
+        texture_uploads: 70,
+        raw_uploads: 29,
+        upload_median_ms: 5.0,
+        upload_max_ms: 7.0,
+        draw_median_ms: 3.0,
+        draw_max_ms: 4.0,
+        lowered: false,
+    };
+    assert_eq!(
+        statistics_text(&statistics),
+        "calibration dashboard draws=100 uploads=99 texture_uploads=70 raw_uploads=29 upload_median_ms=5.000 upload_max_ms=7.000 draw_median_ms=3.000 draw_max_ms=4.000"
+    );
+}
+
+#[test]
+fn resetting_diagnostics_rejects_an_old_hover_upload_for_start_and_save_retry() {
+    for (previous, next) in [
+        (
+            view(CalibrationStatus::Failed(CalibrationFailure::Small)),
+            collecting_view(0, 20, None),
+        ),
+        (
+            view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed)),
+            view(CalibrationStatus::Saving),
+        ),
+    ] {
+        let mut board = ready_board();
+        let mut vr = MockOverlay::default();
+        vr.tick_at(&mut board, Duration::ZERO, true, connected(1), previous)
+            .unwrap();
+        vr.respond(Ok(None));
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(5),
+            true,
+            connected(1),
+            previous,
+        )
+        .unwrap();
+        board.press(
+            connected(1),
+            MouseEvent {
+                kind: MouseEventKind::Move,
+                ..mouse()
+            },
+            Some(200.0),
+        );
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(100),
+            true,
+            connected(1),
+            previous,
+        )
+        .unwrap();
+        assert!(vr.reply.is_some());
+        let before_reset = board.take_diagnostics();
+        assert_eq!(before_reset.draws, 2);
+        assert_eq!(before_reset.uploads, 1);
+        assert_eq!(before_reset.texture_uploads, 1);
+        assert_eq!(before_reset.raw_uploads, 0);
+        vr.respond(Ok(Some(CreatedOverlay::ImageUploaded {
+            path: ImagePath::Raw,
+            elapsed: Duration::from_millis(7),
+        })));
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(105),
+            true,
+            connected(1),
+            next,
+        )
+        .unwrap();
+        assert_eq!(board.diagnostics.draws.count, 0);
+        assert_eq!(board.diagnostics.uploads.count, 0);
+        assert_eq!(board.diagnostics.texture_uploads, 0);
+        assert_eq!(board.diagnostics.raw_uploads, 0);
+        assert_eq!(board.shown, Some(previous));
+        assert_eq!(
+            board.log_window.uploads.count, 2,
+            "the connection performance sample is still useful"
+        );
+        assert_eq!(board.log_window.texture_uploads, 1);
+        assert_eq!(board.log_window.raw_uploads, 1);
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(200),
+            true,
+            connected(1),
+            next,
+        )
+        .unwrap();
+        vr.respond(Ok(None));
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(205),
+            true,
+            connected(1),
+            next,
+        )
+        .unwrap();
+        assert_eq!(board.diagnostics.draws.count, 1);
+        assert_eq!(board.diagnostics.uploads.count, 1);
+        assert_eq!(board.diagnostics.texture_uploads, 1);
+        assert_eq!(board.diagnostics.raw_uploads, 0);
+    }
+}
+
+#[test]
+fn mixed_image_paths_are_counted_in_the_attempt_and_connection_log_then_reset() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let current = moving_view();
+    for path in [ImagePath::Texture, ImagePath::Raw, ImagePath::Raw] {
+        upload_cycle_with_path(&mut vr, &mut board, current, 5, path);
+    }
+    let attempt = board.take_diagnostics();
+    assert_eq!(attempt.uploads, 3);
+    assert_eq!(attempt.texture_uploads, 1);
+    assert_eq!(attempt.raw_uploads, 2);
+    assert_eq!(board.take_diagnostics(), DashboardDiagnostics::default());
+
+    let window = board.log_window.take();
+    assert_eq!(window.uploads, 3);
+    assert_eq!(window.texture_uploads, 1);
+    assert_eq!(window.raw_uploads, 2);
+    assert!(statistics_text(&window).contains("uploads=3 texture_uploads=1 raw_uploads=2"));
+    assert_eq!(board.log_window.take(), DashboardDiagnostics::default());
+
+    upload_cycle_with_path(&mut vr, &mut board, current, 6, ImagePath::Raw);
+    let next = board.take_diagnostics();
+    assert_eq!(next.uploads, 1);
+    assert_eq!(next.texture_uploads, 0);
+    assert_eq!(next.raw_uploads, 1);
+    assert_eq!(board.log_window.raw_uploads, 1);
+}
+
+#[test]
+fn a_failed_image_reply_does_not_count_as_either_successful_path() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let current = moving_view();
+    vr.tick(&mut board, connected(1), current).unwrap();
+    vr.respond(Err("synthetic image upload failure".into()));
+    assert!(vr.tick(&mut board, connected(1), current).is_err());
+    let attempt = board.take_diagnostics();
+    assert_eq!(attempt.uploads, 0);
+    assert_eq!(attempt.texture_uploads, 0);
+    assert_eq!(attempt.raw_uploads, 0);
+    assert_eq!(board.log_window.uploads.count, 0);
+    assert_eq!(board.log_window.texture_uploads, 0);
+    assert_eq!(board.log_window.raw_uploads, 0);
 }

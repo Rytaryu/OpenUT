@@ -218,7 +218,7 @@ impl Attempt {
             return grace_elapsed.then_some(CalibrationHint::Small);
         }
         let tracker_present = self.collector.tracker_observed_since(since, now);
-        (tracker_present
+        ((self.button_start.is_some() || tracker_present)
             && controller_motion
                 .values()
                 .any(|&(motion, paired)| !paired && motion >= config.hint_min_motion))
@@ -300,6 +300,7 @@ impl Attempt {
                 events: self.events,
                 end,
                 steamvr: None,
+                dashboard: None,
                 diagnostics: Some(AttemptDiagnostics {
                     progress: CountProgress {
                         last_counted: self.progress.last_counted.map(relative),
@@ -501,6 +502,7 @@ impl CalibrationFlow {
                     events: Vec::new(),
                     end: AttemptEnd::Failed(failure),
                     steamvr: None,
+                    dashboard: None,
                     diagnostics: Some(AttemptDiagnostics::default()),
                 },
             });
@@ -1219,6 +1221,7 @@ pub fn replay_attempt(
     }
     let mut attempt = flow.take_attempts().pop()?;
     attempt.trace.steamvr.clone_from(&trace.steamvr);
+    attempt.trace.dashboard.clone_from(&trace.dashboard);
     if let (Some(recorded), Some(replayed)) = (&trace.diagnostics, &mut attempt.trace.diagnostics) {
         // Disk writes are external events; pose replay cannot reproduce their count.
         replayed.save_retries = recorded.save_retries;
@@ -1834,6 +1837,7 @@ mod tests {
                 end: AttemptEnd::Completed,
                 diagnostics: Some(AttemptDiagnostics::default()),
                 steamvr: None,
+                dashboard: None,
             },
         });
         (flow, candidate)
