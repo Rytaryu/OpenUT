@@ -178,8 +178,10 @@ fn pose_event(raw: Pose) -> DongleEvent {
             ]
             .map(|v| v as f32),
             buttons_raw: 0,
-            acceleration: [0.0; 3],
-            angular_velocity: [0.0; 4],
+            velocity_m_s: [0.0; 3],
+            angular_velocity_rad_s: [0.0; 3],
+            unknown_34_35: [0; 2],
+            tracking_flags: 0,
             extra: Vec::new(),
         },
     }

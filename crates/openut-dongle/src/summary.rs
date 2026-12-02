@@ -16,8 +16,8 @@ use crate::tracker::{Link, TrackerTable, Transition};
 use crate::view::{elapsed_text, map_text, tracking_text};
 
 const RAW_POSE_WARNING: &str = "この出力には、意味を確かめていないバイトの値が入っています。PC の中だけで使い、ほかの人に渡したり、レポジトリや Issue に貼ったりしないでください。";
-// The fourth angular-velocity component is absent from the shareable pose.
-const RAW_ANGULAR_VELOCITY: std::ops::Range<usize> = 34..36;
+// The two unknown bytes are absent from the shareable pose.
+const RAW_UNKNOWN_34_35: std::ops::Range<usize> = 34..36;
 
 /// Parse a signed UTC offset such as +9, -05 or +09:30.
 pub fn parse_utc_offset(text: &str) -> Option<UtcOffset> {
@@ -91,7 +91,7 @@ fn summarize(
                     if let Some(payload) = pose_payload(bytes) {
                         pose = shareable_pose(payload, event).ok();
                         if local_poses.is_some() && checked_known_pose(payload, event).is_ok() {
-                            let private_bytes: Vec<_> = payload[RAW_ANGULAR_VELOCITY]
+                            let private_bytes: Vec<_> = payload[RAW_UNKNOWN_34_35]
                                 .iter()
                                 .chain(&payload[POSE_SIZE..])
                                 .copied()
@@ -147,7 +147,7 @@ fn write_raw_pose_changes(
     current: &[u8],
 ) -> io::Result<()> {
     // The first report of this size has no previous values.
-    let mut changes = RAW_ANGULAR_VELOCITY
+    let mut changes = RAW_UNKNOWN_34_35
         .chain(POSE_SIZE..)
         .zip(previous.iter().zip(current))
         .filter_map(|(index, (old, new))| (old != new).then_some((index, new)))
@@ -249,6 +249,19 @@ impl Summary {
                 if tracker.pose_status.observe(status, now) {
                     tracker.setup.tracking_change(now, "姿勢", status);
                 }
+                if sample.tracking_flags != 0 {
+                    *tracker.pose_flags.entry(sample.tracking_flags).or_default() += 1;
+                }
+                if let Some(percent) = sample.battery_percent() {
+                    tracker.battery_percent = Some(percent);
+                }
+                if let Some(pressed) = sample.power_button_pressed() {
+                    if pressed && tracker.power_button_pressed != Some(true) {
+                        tracker.power_button_presses =
+                            tracker.power_button_presses.saturating_add(1);
+                    }
+                    tracker.power_button_pressed = Some(pressed);
+                }
                 if let Some(interval) = &mut tracker.receiving {
                     interval.poses += 1;
                 }
@@ -341,6 +354,10 @@ struct TrackerSummary {
     receiving: Option<Interval>,
     completed: Vec<(Interval, Stamp)>,
     pose_status: TrackingStats,
+    pose_flags: BTreeMap<u8, u64>,
+    battery_percent: Option<u8>,
+    power_button_pressed: Option<bool>,
+    power_button_presses: u64,
     slam_status: TrackingStats,
     wifi_fields: BTreeMap<Vec<WifiFieldShape>, u64>,
     setup: SetupTimeline,
@@ -390,6 +407,20 @@ impl TrackerSummary {
             interval.write(out, recording_end, offset, "（記録終了時も受信中）")?;
         }
         self.pose_status.write(out, "姿勢", offset)?;
+        if !self.pose_flags.is_empty() {
+            let counts: Vec<_> = self
+                .pose_flags
+                .iter()
+                .map(|(flags, count)| format!("0x{flags:02X} {count} 件"))
+                .collect();
+            writeln!(out, "  追跡の印（姿勢）: {}", counts.join("、"))?;
+        }
+        if let Some(percent) = self.battery_percent {
+            writeln!(out, "  電池（最後の値）: {percent}%")?;
+        }
+        if self.power_button_pressed.is_some() {
+            writeln!(out, "  電源ボタン押下: {} 回", self.power_button_presses)?;
+        }
         self.slam_status.write(out, "P61:6", offset)?;
         for (fields, count) in &self.wifi_fields {
             let details: Vec<_> = fields

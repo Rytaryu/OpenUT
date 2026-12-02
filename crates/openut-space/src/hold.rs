@@ -28,6 +28,7 @@ pub struct PoseHold {
 impl PoseHold {
     /// Converts a raw dongle tracking status according to walkthrough §1.6.
     pub fn apply(&mut self, tracking_status: i8, pose: Pose) -> HeldPose {
+        let tracking_status = base_tracking_status(tracking_status);
         match tracking_status {
             2 => {
                 self.last_tracked_position = Some(pose.position);
@@ -39,5 +40,13 @@ impl PoseHold {
             },
             _ => HeldPose::Invalid,
         }
+    }
+}
+
+fn base_tracking_status(raw: i8) -> i8 {
+    if raw == -1 {
+        raw
+    } else {
+        (raw as u8 & 0x0f) as i8
     }
 }

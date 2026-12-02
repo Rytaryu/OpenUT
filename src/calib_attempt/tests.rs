@@ -59,9 +59,67 @@ fn preserves_original_sample_order_and_float_bits_without_identity_fields() {
         assert!(!json.contains(key));
     }
     let data: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(data["version"], VERSION);
     assert_eq!(data["events"][0]["device"], 1);
     assert_eq!(data["events"][1]["kind"], "tick");
     assert_eq!(data["events"][2]["device"], 4);
+}
+
+#[test]
+fn migrates_only_tracker_rotations_from_version_two() {
+    let directory = TestDirectory::new().unwrap();
+    let position = Vec3::new(1.0, 2.0, 3.0);
+    let rotation = Quat::new(0.1, 0.2, 0.3, 0.4);
+    let tracker = TimedSample {
+        at: Duration::from_millis(10),
+        pose: Pose { position, rotation },
+    };
+    let controller = TimedSample {
+        at: Duration::from_millis(20),
+        pose: Pose { position, rotation },
+    };
+    let mut input = trace(100, Duration::from_secs(1));
+    input.events = vec![
+        AttemptEvent::Tracker {
+            device: 3,
+            sample: tracker,
+        },
+        AttemptEvent::Tick {
+            at: Duration::from_millis(15),
+        },
+        AttemptEvent::Controller {
+            device: 4,
+            sample: controller,
+        },
+    ];
+    write(&directory.0, &input).unwrap();
+    let path = &attempt_files(&directory.0).unwrap()[0].1;
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    saved["version"] = serde_json::json!(2);
+    fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let decoded = read(path).unwrap();
+    assert_eq!(decoded.events.len(), 3);
+    assert!(matches!(
+        decoded.events[0],
+        AttemptEvent::Tracker { device: 3, sample }
+            if sample.at == tracker.at
+                && sample.pose.position == tracker.pose.position
+                && sample.pose.rotation == Quat::new(0.2, 0.1, 0.4, 0.3)
+    ));
+    assert_eq!(
+        decoded.events[1],
+        AttemptEvent::Tick {
+            at: Duration::from_millis(15)
+        }
+    );
+    assert_eq!(
+        decoded.events[2],
+        AttemptEvent::Controller {
+            device: 4,
+            sample: controller
+        }
+    );
 }
 
 #[test]
@@ -161,8 +219,10 @@ fn replays_version_one_traces_and_ignores_unknown_record_kinds() {
         "elapsed": { "secs": 1, "nanos": 0 },
         "events": [
             {"kind": "future_diagnostic", "value": 7},
+            {"kind": "tracker", "device": 3, "at": {"secs": 0, "nanos": 50000000},
+                "position_m": [0.0, 2.0, 3.0], "rotation_wxyz": [0.0, 0.0, 0.0, 1.0]},
             {"kind": "controller", "device": 4, "at": {"secs": 0, "nanos": 100000000},
-                "position_m": [1.0, 0.0, 0.0], "rotation_wxyz": [1.0, 0.0, 0.0, 0.0]},
+                "position_m": [1.0, 0.0, 0.0], "rotation_wxyz": [0.1, 0.2, 0.3, 0.4]},
             {"kind": "tick", "at": {"secs": 1, "nanos": 0}}
         ],
         "end": "cancelled"
@@ -173,10 +233,20 @@ fn replays_version_one_traces_and_ignores_unknown_record_kinds() {
     assert_eq!(decoded.started_at_unix_ms, 10);
     assert_eq!(decoded.config.fit.min_correlation, 0.82);
     assert_eq!(decoded.config.fit.count, CountConfig::default());
-    assert_eq!(decoded.events.len(), 2);
+    assert_eq!(decoded.events.len(), 3);
     assert!(matches!(
         decoded.events[0],
-        AttemptEvent::Controller { device: 4, .. }
+        AttemptEvent::Tracker { device: 3, sample }
+            if sample.at == Duration::from_millis(50)
+                && sample.pose.position == Vec3::new(0.0, 2.0, 3.0)
+                && sample.pose.rotation == Quat::new(0.0, 0.0, 1.0, 0.0)
+    ));
+    assert!(matches!(
+        decoded.events[1],
+        AttemptEvent::Controller { device: 4, sample }
+            if sample.at == Duration::from_millis(100)
+                && sample.pose.position == Vec3::new(1.0, 0.0, 0.0)
+                && sample.pose.rotation == Quat::new(0.1, 0.2, 0.3, 0.4)
     ));
     assert_eq!(decoded.end, AttemptEnd::Cancelled);
     assert!(decoded.diagnostics.is_none());
@@ -184,10 +254,17 @@ fn replays_version_one_traces_and_ignores_unknown_record_kinds() {
     let replayed = crate::calib_flow::replay_attempt(&decoded, decoded.config.clone()).unwrap();
     assert!(matches!(
         replayed.trace.events[0],
+        AttemptEvent::Tracker { device: 0, sample }
+            if sample.at == Duration::from_millis(50)
+                && sample.pose.position == Vec3::new(0.0, 2.0, 3.0)
+                && sample.pose.rotation == Quat::new(0.0, 0.0, 1.0, 0.0)
+    ));
+    assert!(matches!(
+        replayed.trace.events[1],
         AttemptEvent::Controller { device: 0, sample }
             if sample.at == Duration::from_millis(100)
     ));
-    assert_eq!(replayed.trace.events[1], decoded.events[1]);
+    assert_eq!(replayed.trace.events[2], decoded.events[2]);
     assert_eq!(replayed.trace.end, decoded.end);
     assert!(replayed.trace.diagnostics.is_some());
 

@@ -272,7 +272,7 @@ mod tests {
         adapter.start(0);
         let mut sample = pose(10, 2, 1, 14, 2);
         // Half-precision unit w in the raw pose quaternion.
-        sample.bytes[26..28].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        sample.bytes[32..34].copy_from_slice(&0x3c00_u16.to_le_bytes());
         let (_, observation) = adapter.report_with_setup(&sample);
         let first = adapter.setup_connections()[2].unwrap();
         assert_eq!(

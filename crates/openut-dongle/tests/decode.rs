@@ -29,15 +29,14 @@ fn append_half(payload: &mut Vec<u8>, bits: [u16; 4]) {
 fn reads_pose_fields_and_reorders_rotation() {
     let mut payload = vec![255, 0xa9];
     payload.extend([1.25_f32, -2.5, 4.0].into_iter().flat_map(f32::to_le_bytes));
-    // w, z, y, x on the wire, with distinct values to catch ordering errors.
+    // x, y, z, w on the wire, with distinct values to catch ordering errors.
     append_half(&mut payload, [0x3c00, 0xc000, 0x4200, 0x4400]);
-    payload.extend(
-        [0x3800_u16, 0xb800, 0x3c00]
-            .into_iter()
-            .flat_map(u16::to_le_bytes),
-    );
-    append_half(&mut payload, [0x4000, 0xc200, 0x4400, 0x4500]);
-    payload.extend_from_slice(&[0xff, 0xa3, 0xd4]);
+    // Bytes 22..33 are one anonymized row from the investigation capture.
+    let velocity_bits = [0x2cd3_u16, 0x26e0, 0x244a];
+    payload.extend(velocity_bits.into_iter().flat_map(u16::to_le_bytes));
+    let angular_velocity_bits = [0x2d55_u16, 0x2e79, 0xad50];
+    payload.extend(angular_velocity_bits.into_iter().flat_map(u16::to_le_bytes));
+    payload.extend_from_slice(&[0x0f, 0x7e, 0xff, 0xa3, 0xd4]);
     let mut report = tracker_report(ADDRESS, 0x0110, &payload);
     report.extend_from_slice(&[0x12, 0x34]); // Report padding is outside the declared payload.
 
@@ -48,13 +47,82 @@ fn reads_pose_fields_and_reorders_rotation() {
     assert_eq!(tracker, TrackerLabel('A'));
     assert_eq!(sample.sequence, 255);
     assert_eq!(sample.buttons_raw, 0xa9);
+    assert_eq!(sample.power_button_pressed(), Some(true));
+    assert_eq!(sample.battery_percent(), None);
     assert_eq!(sample.position_m, [1.25, -2.5, 4.0]);
-    assert_eq!(sample.rotation_wxyz, [1.0, 4.0, 3.0, -2.0]);
-    assert_eq!(sample.acceleration, [0.5, -0.5, 1.0]);
-    assert_eq!(sample.angular_velocity, [2.0, -3.0, 4.0, 5.0]);
+    assert_eq!(sample.rotation_wxyz, [4.0, 1.0, -2.0, 3.0]);
+    assert_eq!(sample.velocity_m_s, velocity_bits.map(to_f32));
+    assert_eq!(
+        sample.angular_velocity_rad_s,
+        angular_velocity_bits.map(to_f32)
+    );
+    assert_eq!(sample.unknown_34_35, [0x0f, 0x7e]);
     assert_eq!(sample.tracking_status, -1);
+    assert_eq!(sample.tracking_flags, 0);
     assert_eq!(sample.extra, [0xa3, 0xd4]);
     assert!(!format!("{sample:?}").contains("[163, 212]"));
+}
+
+#[test]
+fn matches_vive_hub_xyzw_rotation_order() {
+    let mut payload = vec![0, 0x80];
+    payload.extend([0.0_f32; 3].into_iter().flat_map(f32::to_le_bytes));
+    append_half(&mut payload, [0xb9bd, 0x303f, 0xa962, 0x3976]);
+    payload.resize(37, 0);
+    payload[36] = 2;
+
+    let DongleEvent::Pose { sample, .. } =
+        Decoder::default().decode(&tracker_report(ADDRESS, 0x0110, &payload))
+    else {
+        panic!("expected a pose");
+    };
+    assert_eq!(
+        sample.rotation_wxyz,
+        [0.682_617_2, -0.717_285_16, 0.132_690_43, -0.042_053_223]
+    );
+}
+
+#[test]
+fn distinguishes_button_and_battery_reports() {
+    for (raw, button, battery) in [
+        (0x80, Some(false), None),
+        (0x81, Some(true), None),
+        (0x31, None, Some(98)),
+    ] {
+        let mut payload = [0; 37];
+        payload[1] = raw;
+        payload[20..22].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        payload[36] = 2;
+        let DongleEvent::Pose { sample, .. } =
+            Decoder::default().decode(&tracker_report(ADDRESS, 0x0110, &payload))
+        else {
+            panic!("expected a pose");
+        };
+        assert_eq!(sample.power_button_pressed(), button);
+        assert_eq!(sample.battery_percent(), battery);
+    }
+}
+
+#[test]
+fn separates_tracking_status_from_unknown_high_bits() {
+    for (raw, status, flags) in [
+        (2, 2, 0),
+        (18, 2, 0x10),
+        (19, 3, 0x10),
+        (0x82, 2, 0x80),
+        (255, -1, 0),
+    ] {
+        let mut payload = [0; 37];
+        payload[20..22].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        payload[36] = raw;
+        let DongleEvent::Pose { sample, .. } =
+            Decoder::default().decode(&tracker_report(ADDRESS, 0x0110, &payload))
+        else {
+            panic!("expected a pose");
+        };
+        assert_eq!(sample.tracking_status, status);
+        assert_eq!(sample.tracking_flags, flags);
+    }
 }
 
 #[test]

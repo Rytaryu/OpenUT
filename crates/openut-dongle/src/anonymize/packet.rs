@@ -123,10 +123,7 @@ pub(crate) fn shareable_pose(
     payload: &[u8],
     event: &DongleEvent,
 ) -> Result<[u8; POSE_SIZE], OmittedReason> {
-    let sample = checked_known_pose(payload, event)?;
-    if !sample.angular_velocity[3].is_finite() {
-        return Err(OmittedReason::CheckFailed);
-    }
+    checked_known_pose(payload, event)?;
     let mut pose = [0; POSE_SIZE];
     pose[..SAFE_POSE_PREFIX_LEN].copy_from_slice(&payload[..SAFE_POSE_PREFIX_LEN]);
     pose[TRACKING_STATUS_OFFSET] = payload[TRACKING_STATUS_OFFSET];
@@ -164,9 +161,9 @@ fn valid_pose_fields(sample: &PoseSample) -> bool {
         && ((0.9_f64.powi(2)..=1.1_f64.powi(2)).contains(&rotation)
             || (position == 0.0 && rotation == 0.0))
         && sample
-            .acceleration
+            .velocity_m_s
             .iter()
-            .chain(&sample.angular_velocity[..3])
+            .chain(&sample.angular_velocity_rad_s)
             .all(|value| value.is_finite())
 }
 
@@ -369,7 +366,6 @@ mod tests {
             (2, &f32::INFINITY.to_le_bytes()[..]),
             (2, &101.0_f32.to_le_bytes()[..]),
             (14, &[0, 0][..]),
-            (34, &[0, 0x7c][..]),
             (36, &[5][..]),
         ] {
             let mut pose = source;
@@ -380,6 +376,19 @@ mod tests {
             );
         }
         assert!(masked(&report(TRACKER_POSE, &[0; 37], &[])).is_ok());
+    }
+
+    #[test]
+    fn accepts_unknown_motion_bytes_and_tracking_flags_without_sharing_them() {
+        for status in [18, 19] {
+            let mut pose = synthetic_pose();
+            pose[34..36].copy_from_slice(&[0x0f, 0x7e]);
+            pose[36] = status;
+            let rebuilt = masked(&report(TRACKER_POSE, &pose, &[])).expect("allowed pose");
+            let payload = &rebuilt[TRACKER_HEADER_LEN..];
+            assert_eq!(&payload[34..36], &[0, 0]);
+            assert_eq!(payload[36], status);
+        }
     }
 
     #[test]
