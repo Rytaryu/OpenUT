@@ -96,7 +96,7 @@ fn recorded_report_stream_produces_the_expected_lists_poses_and_space() {
         .filter_map(|(at, packet)| match &packet.payload {
             Payload::Pose(pose) => {
                 assert_eq!(pose.position, [-3.0, 1.0, 2.0]);
-                assert!((pose.rotation[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+                assert!((pose.rotation[0] + std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
                 assert!((pose.rotation[2] + std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
                 assert_eq!(pose.rotation[1], 0.0);
                 assert_eq!(pose.rotation[3], 0.0);
@@ -186,8 +186,10 @@ fn pose(
             position_m: position,
             rotation_wxyz: rotation,
             buttons_raw: 0,
-            acceleration: [5.0; 3],
-            angular_velocity: [6.0; 4],
+            velocity_m_s: [5.0; 3],
+            angular_velocity_rad_s: [6.0; 3],
+            unknown_34_35: [0; 2],
+            tracking_flags: 0,
             extra: Vec::new(),
         },
     }
@@ -218,6 +220,18 @@ fn tracker_report(at_us: u64, endpoint: u8, sequence: u8, position: [f32; 3]) ->
         wall_ms: 0,
         bytes,
     }
+}
+
+fn tracker_report_with_status(
+    at_us: u64,
+    endpoint: u8,
+    sequence: u8,
+    position: [f32; 3],
+    status: u8,
+) -> RawReport {
+    let mut report = tracker_report(at_us, endpoint, sequence, position);
+    *report.bytes.last_mut().expect("pose status byte") = status;
+    report
 }
 
 fn pair_report(at_us: u64, endpoint: u8, unpaired: bool) -> RawReport {
@@ -950,6 +964,41 @@ fn recalibration_reprojects_held_raw_positions_without_collecting_rotation_only(
     let (packets, sample) = pipeline.apply_event_with_sample(3, 3, &invalid);
     assert!(sample.is_none());
     assert_eq!(last_pose(&packets).state, TrackingState::Invalid);
+}
+
+#[test]
+fn raw_flagged_statuses_drive_the_pipeline_by_their_lower_nibble() {
+    let mut pipeline = pipeline();
+
+    let initial_loss = tracker_report_with_status(1, 1, 0, [f32::NAN; 3], 19);
+    let (packets, sample) = pipeline.report_with_sample(&initial_loss, 1);
+    assert!(sample.is_none());
+    assert_eq!(last_pose(&packets).state, TrackingState::Invalid);
+
+    let tracked = tracker_report_with_status(2, 1, 1, [1.0, 2.0, 3.0], 18);
+    let (packets, sample) = pipeline.report_with_sample(&tracked, 2);
+    assert!(sample.is_some());
+    let pose = last_pose(&packets);
+    assert_eq!(pose.state, TrackingState::Tracked);
+    assert_eq!(pose.position, [1.0, 2.0, 3.0]);
+    assert_eq!(pose.velocity, [0.0; 3]);
+    assert_eq!(pose.angular_velocity, [0.0; 3]);
+
+    let loss = tracker_report_with_status(3, 1, 2, [f32::NAN; 3], 19);
+    let (packets, sample) = pipeline.report_with_sample(&loss, 3);
+    assert!(sample.is_none());
+    let pose = last_pose(&packets);
+    assert_eq!(pose.state, TrackingState::RotationOnly);
+    assert_eq!(pose.position, [1.0, 2.0, 3.0]);
+
+    for (sequence, status) in [(3, 255), (4, 0), (5, 1)] {
+        let at_us = 4 + u64::from(sequence);
+        let report = tracker_report_with_status(at_us, 1, sequence, [9.0; 3], status);
+        assert_eq!(
+            last_pose(&pipeline.report(&report, at_us)).state,
+            TrackingState::Invalid
+        );
+    }
 }
 
 #[test]

@@ -18,7 +18,7 @@ use crate::calib_flow::{
 };
 use crate::steamvr::client::PoseDiagnostics;
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const RETAINED_ATTEMPTS: usize = 20;
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -536,7 +536,7 @@ where
     C: Into<CalibrationFlowConfig>,
     E: Into<AttemptEnd>,
 {
-    fn into_trace(self) -> AttemptTrace {
+    fn into_trace(self, migrate_version_two_tracker_rotation: bool) -> AttemptTrace {
         AttemptTrace {
             started_at_unix_ms: self.started_at_unix_ms,
             config: self.config.into(),
@@ -544,7 +544,7 @@ where
             events: self
                 .events
                 .into_iter()
-                .filter_map(SavedEvent::into_event)
+                .filter_map(|event| event.into_event(migrate_version_two_tracker_rotation))
                 .collect(),
             end: self.end.into(),
             diagnostics: self.diagnostics.map(|value| value.0),
@@ -634,12 +634,18 @@ impl From<AttemptEvent> for SavedEvent {
 }
 
 impl SavedEvent {
-    fn into_event(self) -> Option<AttemptEvent> {
+    fn into_event(self, migrate_version_two_tracker_rotation: bool) -> Option<AttemptEvent> {
         Some(match self {
-            Self::Tracker { device, sample } => AttemptEvent::Tracker {
-                device,
-                sample: sample.into(),
-            },
+            Self::Tracker { device, mut sample } => {
+                if migrate_version_two_tracker_rotation {
+                    let [a, b, c, d] = sample.rotation_wxyz;
+                    sample.rotation_wxyz = [b, a, d, c];
+                }
+                AttemptEvent::Tracker {
+                    device,
+                    sample: sample.into(),
+                }
+            }
             Self::Controller { device, sample } => AttemptEvent::Controller {
                 device,
                 sample: sample.into(),
@@ -666,10 +672,13 @@ pub fn read(path: &Path) -> io::Result<AttemptTrace> {
     let Header { version } = serde_json::from_slice(&bytes).map_err(invalid_read)?;
     match version {
         VERSION => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(&bytes)
-            .map(SavedTrace::into_trace)
+            .map(|trace| trace.into_trace(false))
+            .map_err(invalid_read),
+        2 => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(&bytes)
+            .map(|trace| trace.into_trace(true))
             .map_err(invalid_read),
         1 => serde_json::from_slice::<SavedTrace<LegacyConfig, LegacyEnd>>(&bytes)
-            .map(SavedTrace::into_trace)
+            .map(|trace| trace.into_trace(false))
             .map_err(invalid_read),
         _ => Err(io::ErrorKind::InvalidData.into()),
     }

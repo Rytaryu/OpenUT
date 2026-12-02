@@ -86,6 +86,65 @@ fn summary_prints_receiving_intervals_and_pairing_only_count() {
     }
 }
 
+#[test]
+fn summary_counts_flagged_pose_statuses_by_their_lower_nibble() {
+    // Locally administered fixture address unrelated to any hardware.
+    let address = [0x02, 0xf1, 0xe2, 0xd3, 0xc4, 0xa1];
+    let pose = |status| {
+        let mut payload = [0; 37];
+        payload[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        payload[36] = status;
+        payload
+    };
+    let rows = [
+        tracker_report(1_000, address, 0x0110, &pose(18)),
+        tracker_report(1_008, address, 0x0110, &pose(19)),
+    ];
+    let scratch = TempDir::new();
+    let input = scratch.0.join("flagged-pose-statuses.jsonl");
+    write_test_recording(&input, &rows);
+
+    let output = run([OsStr::new("summary"), input.as_os_str()]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let report = String::from_utf8(output.stdout).expect("summary is UTF-8");
+    assert!(report.contains("追跡の状態（姿勢）: 2 (追跡中) 1 件、3 (喪失、向きだけ有効) 1 件"));
+    assert!(report.contains("追跡の印（姿勢）: 0x10 2 件"));
+}
+
+#[test]
+fn summary_retains_latest_battery_and_counts_button_reports() {
+    // Locally administered fixture address unrelated to any hardware.
+    let address = [0x02, 0xf1, 0xe2, 0xd3, 0xc4, 0xa1];
+    let pose = |buttons_raw| {
+        let mut payload = [0; 37];
+        payload[1] = buttons_raw;
+        payload[14..16].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        payload[36] = 2;
+        payload
+    };
+    let rows: Vec<_> = [0x31, 0x80, 0x81, 0x81, 0x30, 0x80, 0x81]
+        .into_iter()
+        .enumerate()
+        .map(|(index, buttons_raw)| {
+            tracker_report(
+                1_000 + u64::try_from(index).unwrap() * 8,
+                address,
+                0x0110,
+                &pose(buttons_raw),
+            )
+        })
+        .collect();
+    let scratch = TempDir::new();
+    let input = scratch.0.join("battery-button-summary.jsonl");
+    write_test_recording(&input, &rows);
+
+    let output = run([OsStr::new("summary"), input.as_os_str()]);
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let report = String::from_utf8(output.stdout).expect("summary is UTF-8");
+    assert!(report.contains("電池（最後の値）: 96%"));
+    assert!(report.contains("電源ボタン押下: 3 回"));
+}
+
 fn tracker_report(millis: u64, address: [u8; 6], kind: u16, payload: &[u8]) -> Record {
     let mut bytes = vec![0, 0x28, 0, 0];
     bytes.extend(address);
@@ -412,7 +471,7 @@ fn summary_opt_in_only_reports_changes_to_unshared_pose_bytes() {
         ],
     );
     assert!(local.contains("姿勢バイト: 残り [1]=0x55"));
-    assert!(!shared.contains("[1]=0x56"));
+    assert!(shared.contains("[1]=0x56"));
     let lowercase = local.to_ascii_lowercase();
     for forbidden in [
         "fixture-name",
@@ -432,7 +491,7 @@ fn summary_opt_in_only_reports_changes_to_unshared_pose_bytes() {
     ]);
     assert!(exported.status.success(), "{:?}", exported.stderr);
     let export_log = std::str::from_utf8(&exported.stdout).unwrap();
-    assert!(export_log.contains("0x28 を 6 件省略しました（値が検査に不合格）"));
+    assert!(export_log.contains("0x28 を 4 件省略しました（値が検査に不合格）"));
     let shared_export = run_summary(&sanitized, true);
     assert_eq!(shared_export.lines().next(), Some(warning));
     assert!(!shared_export.contains("姿勢バイト差分"));

@@ -19,11 +19,14 @@ pub fn event_json(mono_us: u64, wall_ms: Option<i64>, event: &DongleEvent) -> Va
             "tracker": tracker,
             "sequence": sample.sequence,
             "buttons_raw": sample.buttons_raw,
+            "power_button_pressed": sample.power_button_pressed(),
+            "battery_percent": sample.battery_percent(),
             "position_m": sample.position_m,
             "rotation_wxyz": sample.rotation_wxyz,
-            "acceleration": sample.acceleration,
-            "angular_velocity": &sample.angular_velocity[..3],
+            "velocity_m_s": sample.velocity_m_s,
+            "angular_velocity_rad_s": sample.angular_velocity_rad_s,
             "tracking_status": sample.tracking_status,
+            "tracking_flags": sample.tracking_flags,
         }),
         DongleEvent::RfStatus { slots } => json!({
             "type": "rf_status",
@@ -122,7 +125,16 @@ pub fn tracker_line(view: &TrackerView, slot_hint: Option<u8>) -> String {
         {
             fields.push(format!("位置 ({x:.2}, {y:.2}, {z:.2}) m"));
         }
-        fields.push(format!("電池・ボタン {:02X}", pose.buttons_raw));
+    }
+    if let Some(percent) = view.battery_percent {
+        fields.push(format!("電池 {percent}%"));
+    }
+    if let Some(pressed) = view.power_button_pressed {
+        fields.push(format!(
+            "電源ボタン {}（押下 {} 回）",
+            if pressed { "押下" } else { "未押下" },
+            view.power_button_presses,
+        ));
     }
     fields.push(format!("姿勢 {:.0} 件/秒", view.pose_rate_hz));
     fields.push(map_text(view));

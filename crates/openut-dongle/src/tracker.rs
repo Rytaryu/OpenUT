@@ -38,6 +38,12 @@ pub struct TrackerView {
     pub role_id: Option<String>,
     pub wifi_connected_to_host: Option<bool>,
     pub firmware: Option<String>,
+    /// Most recent battery report, retained across intervening button reports.
+    pub battery_percent: Option<u8>,
+    /// Most recent power-button report, retained across intervening battery reports.
+    pub power_button_pressed: Option<bool>,
+    /// Number of pose reports that said the power button was pressed.
+    pub power_button_presses: u64,
     pub last_pose: Option<PoseSample>,
     pub pose_rate_hz: f32,
     pub last_error: Option<u32>,
@@ -186,6 +192,9 @@ impl TrackerState {
                 role_id: None,
                 wifi_connected_to_host: None,
                 firmware: None,
+                battery_percent: None,
+                power_button_pressed: None,
+                power_button_presses: 0,
                 last_pose: None,
                 pose_rate_hz: 0.0,
                 last_error: None,
@@ -211,6 +220,15 @@ impl TrackerState {
     }
 
     fn add_pose(&mut self, now_us: u64, sample: &PoseSample) {
+        if let Some(percent) = sample.battery_percent() {
+            self.view.battery_percent = Some(percent);
+        }
+        if let Some(pressed) = sample.power_button_pressed() {
+            if pressed {
+                self.view.power_button_presses = self.view.power_button_presses.saturating_add(1);
+            }
+            self.view.power_button_pressed = Some(pressed);
+        }
         self.view.last_pose = Some(sample.clone());
         self.view.tracking_status = Some(sample.tracking_status);
         self.pose_times.push_back(now_us);
@@ -329,9 +347,11 @@ mod tests {
             buttons_raw: 0,
             position_m: [0.0; 3],
             rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
-            acceleration: [0.0; 3],
-            angular_velocity: [0.0; 4],
+            velocity_m_s: [0.0; 3],
+            angular_velocity_rad_s: [0.0; 3],
+            unknown_34_35: [0; 2],
             tracking_status: 3,
+            tracking_flags: 0,
             extra: Vec::new(),
         };
         let tracker = TrackerLabel('A');
@@ -343,6 +363,45 @@ mod tests {
         assert_eq!(state.pose_rate_hz, 0.0);
         assert_eq!(state.tracking_status, Some(3));
         assert_eq!(state.link, Link::Receiving);
+    }
+
+    #[test]
+    fn retains_battery_and_counts_power_button_reports() {
+        let mut table = TrackerTable::default();
+        let tracker = TrackerLabel('A');
+        let sample = |buttons_raw| PoseSample {
+            sequence: 0,
+            buttons_raw,
+            position_m: [0.0; 3],
+            rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
+            velocity_m_s: [0.0; 3],
+            angular_velocity_rad_s: [0.0; 3],
+            unknown_34_35: [0; 2],
+            tracking_status: 2,
+            tracking_flags: 0,
+            extra: Vec::new(),
+        };
+
+        for (at, buttons_raw) in [0x31, 0x80, 0x81, 0x81, 0x30, 0x80, 0x81]
+            .into_iter()
+            .enumerate()
+        {
+            table.apply(
+                at as u64,
+                &DongleEvent::Pose {
+                    tracker,
+                    sample: sample(buttons_raw),
+                },
+            );
+        }
+
+        let view = table.view(tracker).expect("tracker A");
+        assert_eq!(view.battery_percent, Some(96));
+        assert_eq!(view.power_button_pressed, Some(true));
+        assert_eq!(view.power_button_presses, 3);
+        let line = crate::view::tracker_line(view, None);
+        assert!(line.contains("電池 96%"));
+        assert!(line.contains("押下 3 回"));
     }
 
     #[test]

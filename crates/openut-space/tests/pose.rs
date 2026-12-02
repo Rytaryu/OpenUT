@@ -35,7 +35,7 @@ fn calibration_scales_rotates_and_translates_position_and_premultiplies_yaw() {
 fn first_loss_is_invalid_until_a_tracked_position_is_available() {
     let mut hold = PoseHold::default();
     let sample = pose(Vec3::new(1.0, 2.0, 3.0), Quat::IDENTITY);
-    for status in [-1, 0, 1, 3, 4, 5, i8::MAX] {
+    for status in [-1, 0, 1, 3, 4, 5, 19, 20, i8::MAX] {
         let result = hold.apply(status, sample);
         assert_eq!(result, HeldPose::Invalid);
         assert_eq!(result.state(), 2);
@@ -52,7 +52,7 @@ fn loss_holds_the_last_tracked_position_and_recovery_replaces_it() {
 
     let next_rotation = Quat::yaw(FRAC_PI_2);
     let loss = pose(Vec3::new(50.0, 60.0, 70.0), next_rotation);
-    for status in [3, 4] {
+    for status in [3, 4, 19, 20] {
         let result = hold.apply(status, loss);
         assert_eq!(
             result,
@@ -63,10 +63,15 @@ fn loss_holds_the_last_tracked_position_and_recovery_replaces_it() {
     assert_eq!(hold.apply(1, loss), HeldPose::Invalid);
 
     let recovered = pose(Vec3::new(2.0, 3.0, 4.0), next_rotation);
-    assert_eq!(hold.apply(2, recovered), HeldPose::Tracked(recovered));
+    assert_eq!(hold.apply(18, recovered), HeldPose::Tracked(recovered));
+    let all_upper_flags = i8::from_le_bytes([0x82]);
     assert_eq!(
-        hold.apply(3, loss),
+        hold.apply(all_upper_flags, recovered),
+        HeldPose::Tracked(recovered)
+    );
+    assert_eq!(
+        hold.apply(19, loss),
         HeldPose::RotationOnly(pose(recovered.position, next_rotation))
     );
-    assert_eq!(PoseHold::default().apply(3, loss), HeldPose::Invalid);
+    assert_eq!(PoseHold::default().apply(19, loss), HeldPose::Invalid);
 }

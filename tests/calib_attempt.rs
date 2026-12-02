@@ -300,6 +300,56 @@ fn replaying_a_flat_figure_eight_with_a_known_group_resolves_the_ambiguity() {
     );
 }
 
+#[test]
+fn version_two_real_attempts_migrate_and_replay_with_correct_rotations() {
+    let cases = [
+        // Replaying the saved event and tick boundaries gives 7.528 degrees here;
+        // the 13-degree estimate in the fixture README was resampled at 30 Hz.
+        ("2026-12-01-scale-out-of-range.json", 7.528, 0.951),
+        ("2026-12-01-grip-slipped.json", 8.790, 1.017),
+    ];
+
+    for (file_name, expected_yaw_degrees, expected_scale) in cases {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-attempts")
+            .join(file_name);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["version"].as_u64(), Some(2), "{file_name}");
+
+        let trace = calib_attempt::read(&path).unwrap();
+        assert!(trace.config.fit.known_axis_group.is_none(), "{file_name}");
+        let replayed = replay_attempt(&trace, trace.config.clone()).unwrap();
+        assert_eq!(replayed.trace.end, AttemptEnd::Completed, "{file_name}");
+
+        let diagnostics = replayed.trace.diagnostics.as_ref().unwrap();
+        assert_eq!(diagnostics.fit_error, None, "{file_name}");
+        let fit = diagnostics.fit.as_ref().unwrap().fit.unwrap();
+        assert_eq!(fit.axis_map, AxisMap::IDENTITY, "{file_name}");
+        assert!((0.9..=1.1).contains(&fit.calibration.scale), "{file_name}");
+        assert!(
+            (fit.calibration.scale - expected_scale).abs() <= 0.02,
+            "{file_name}: scale {}",
+            fit.calibration.scale,
+        );
+        assert!(
+            (fit.calibration.yaw_rad.to_degrees() - expected_yaw_degrees).abs() <= 1.0,
+            "{file_name}: yaw {} degrees",
+            fit.calibration.yaw_rad.to_degrees(),
+        );
+        assert!(
+            fit.position_rms_m <= 0.02,
+            "{file_name}: position RMS {} m",
+            fit.position_rms_m,
+        );
+        assert!(
+            fit.orientation_spread_rad.to_degrees() <= 3.0,
+            "{file_name}: orientation spread {} degrees",
+            fit.orientation_spread_rad.to_degrees(),
+        );
+    }
+}
+
 fn replay_with(attempt: &CalibrationAttempt, flags: &[&str]) -> String {
     let scratch = Scratch::new();
     calib_attempt::write(scratch.dir(), &attempt.trace).unwrap();

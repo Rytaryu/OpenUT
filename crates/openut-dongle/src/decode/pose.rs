@@ -11,9 +11,13 @@ pub struct PoseSample {
     pub buttons_raw: u8,
     pub position_m: [f32; 3],
     pub rotation_wxyz: [f32; 4],
-    pub acceleration: [f32; 3],
-    pub angular_velocity: [f32; 4],
+    pub velocity_m_s: [f32; 3],
+    pub angular_velocity_rad_s: [f32; 3],
+    /// Undocumented bytes at offsets 34 and 35, kept without interpreting them as a float.
+    pub unknown_34_35: [u8; 2],
     pub tracking_status: i8,
+    /// Unidentified high bits from the raw tracking status byte.
+    pub tracking_flags: u8,
     /// Undocumented bytes following the documented pose fields.
     pub extra: Vec<u8>,
 }
@@ -25,11 +29,29 @@ impl fmt::Debug for PoseSample {
             .field("buttons_raw", &self.buttons_raw)
             .field("position_m", &self.position_m)
             .field("rotation_wxyz", &self.rotation_wxyz)
-            .field("acceleration", &self.acceleration)
-            .field("angular_velocity", &self.angular_velocity)
+            .field("velocity_m_s", &self.velocity_m_s)
+            .field("angular_velocity_rad_s", &self.angular_velocity_rad_s)
+            .field("unknown_34_35", &self.unknown_34_35)
             .field("tracking_status", &self.tracking_status)
+            .field("tracking_flags", &self.tracking_flags)
             .field("extra_len", &self.extra.len())
             .finish()
+    }
+}
+
+impl PoseSample {
+    /// Returns the reported power-button state when byte 1 contains a button report.
+    pub fn power_button_pressed(&self) -> Option<bool> {
+        (self.buttons_raw & 0x80 != 0).then_some(self.buttons_raw & 0x01 != 0)
+    }
+
+    /// Returns the reported battery percentage when byte 1 contains a battery report.
+    pub fn battery_percent(&self) -> Option<u8> {
+        if self.buttons_raw & 0x80 == 0 {
+            Some(self.buttons_raw * 2)
+        } else {
+            None
+        }
     }
 }
 
@@ -38,7 +60,16 @@ pub(super) fn decode(bytes: &[u8]) -> Result<PoseSample, &'static str> {
         .split_first_chunk::<POSE_SIZE>()
         .ok_or("short pose payload")?;
 
-    let [w, z, y, x] = read_halves(pose, 14);
+    let [x, y, z, w] = read_halves(pose, 14);
+    let raw_tracking_status = pose[36];
+    let (tracking_status, tracking_flags) = if raw_tracking_status == u8::MAX {
+        (-1, 0)
+    } else {
+        (
+            (raw_tracking_status & 0x0f) as i8,
+            raw_tracking_status & 0xf0,
+        )
+    };
     Ok(PoseSample {
         sequence: pose[0],
         buttons_raw: pose[1],
@@ -47,9 +78,11 @@ pub(super) fn decode(bytes: &[u8]) -> Result<PoseSample, &'static str> {
             f32::from_le_bytes([pose[at], pose[at + 1], pose[at + 2], pose[at + 3]])
         }),
         rotation_wxyz: [w, x, y, z],
-        acceleration: read_halves(pose, 22),
-        angular_velocity: read_halves(pose, 28),
-        tracking_status: i8::from_le_bytes([pose[36]]),
+        velocity_m_s: read_halves(pose, 22),
+        angular_velocity_rad_s: read_halves(pose, 28),
+        unknown_34_35: [pose[34], pose[35]],
+        tracking_status,
+        tracking_flags,
         extra: extra.to_vec(),
     })
 }
