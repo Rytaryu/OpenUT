@@ -571,6 +571,17 @@ mod windows {
                         && !setup.as_ref().is_some_and(SetupRuntime::blocks_calibration);
                     #[cfg(not(feature = "unverified-commands"))]
                     let calibration_allowed = true;
+                    let button_start_allowed = calibration_allowed && !hub.running();
+                    #[cfg(feature = "unverified-commands")]
+                    let button_start_allowed = button_start_allowed
+                        && !setup
+                            .as_ref()
+                            .is_some_and(|setup| setup.flow().view().identify_blinking)
+                        && !safety
+                            .as_ref()
+                            .and_then(|state| state.notice())
+                            .is_some_and(|notice| notice.reason == SafetyReason::HubAppeared);
+                    calibration.set_button_start_allowed(button_start_allowed, log);
                     if calibration_allowed {
                         calibration
                             .poll(&mut pipeline, &mut console, log)
@@ -880,6 +891,9 @@ mod windows {
                         Some(CaptureItem::Report(report)) => {
                             let (packets, sample) =
                                 pipeline.report_with_sample(&report, runtime_clock.mono_us());
+                            if let Some(button) = pipeline.take_tracker_button() {
+                                calibration.add_button(button.tracker, button.at, button.pressed);
+                            }
                             if let Some((tracker, sample)) = sample {
                                 calibration.add_tracker(tracker, sample);
                             }

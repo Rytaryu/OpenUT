@@ -6,6 +6,7 @@ use super::*;
 fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
     AttemptTrace {
         started_at_unix_ms: start_ms,
+        button_start: None,
         config: CalibrationFlowConfig::default(),
         elapsed,
         events: Vec::new(),
@@ -349,6 +350,11 @@ fn saves_and_reports_steamvr_rejections_without_identifiers() {
 fn dashboard_aggregates_round_trip_replay_and_accept_older_traces_without_them() {
     let directory = TestDirectory::new().unwrap();
     let mut input = trace(321, Duration::from_secs(2));
+    input.button_start = Some(ButtonStart {
+        tracker: 0,
+        pressed_at: Duration::from_millis(42_000),
+        released_at: Duration::from_millis(42_100),
+    });
     input.dashboard = Some(DashboardDiagnostics {
         draws: 23,
         uploads: 22,
@@ -365,6 +371,7 @@ fn dashboard_aggregates_round_trip_replay_and_accept_older_traces_without_them()
     let decoded = read(path).unwrap();
     assert_eq!(decoded, input);
     let replayed = crate::calib_flow::replay_attempt(&decoded, decoded.config.clone()).unwrap();
+    assert_eq!(replayed.trace.button_start, input.button_start);
     assert_eq!(replayed.trace.dashboard, input.dashboard);
     let mut report = Vec::new();
     crate::calib_attempt_report::write_summary(&mut report, &replayed).unwrap();

@@ -11,9 +11,10 @@ use openut_space::calib::{
 use openut_space::fingerprint::{SpaceChange, SpaceFingerprint};
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
 
-use crate::calib_attempt::{AttemptEnd, AttemptEvent, AttemptTrace};
+use crate::calib_attempt::{AttemptEnd, AttemptEvent, AttemptTrace, ButtonStart};
 use crate::steamvr::client::PoseDiagnostics;
 
+mod button;
 pub mod devices;
 
 pub use devices::CalibrationDevices;
@@ -90,7 +91,7 @@ pub enum ControllerHand {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CalibrationPair {
     pub tracker: u32,
-    pub controller: u32,
+    pub controller: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -138,6 +139,7 @@ pub struct CalibrationView {
 }
 
 struct Attempt {
+    button_start: Option<ButtonStart>,
     collector: FigureEightCollector,
     fingerprint: SpaceFingerprint,
     started_at: Duration,
@@ -216,7 +218,7 @@ impl Attempt {
             return grace_elapsed.then_some(CalibrationHint::Small);
         }
         let tracker_present = self.collector.tracker_observed_since(since, now);
-        (tracker_present
+        ((self.button_start.is_some() || tracker_present)
             && controller_motion
                 .values()
                 .any(|&(motion, paired)| !paired && motion >= config.hint_min_motion))
@@ -261,7 +263,11 @@ impl Attempt {
         end: AttemptEnd,
     ) -> CalibrationAttempt {
         let relative = |at: Duration| at.saturating_sub(self.started_at);
-        let pair = anonymize_device_slots(&mut self.events, self.collector.pair());
+        let pair = anonymize_device_slots(
+            &mut self.events,
+            self.collector.pair(),
+            &mut self.button_start,
+        );
         let observations = self.collector.observations();
         let paired_samples = observations
             .iter()
@@ -288,6 +294,7 @@ impl Attempt {
         CalibrationAttempt {
             trace: AttemptTrace {
                 started_at_unix_ms: self.started_at_unix_ms,
+                button_start: self.button_start,
                 config: config.clone(),
                 elapsed: relative(now),
                 events: self.events,
@@ -324,8 +331,12 @@ fn ratio(value: f64, required: f64) -> f64 {
 fn anonymize_device_slots(
     events: &mut [AttemptEvent],
     pair: Option<MatchedPair>,
+    button_start: &mut Option<ButtonStart>,
 ) -> Option<MatchedPair> {
     let mut trackers = Vec::new();
+    if let Some(start) = button_start {
+        trackers.push(start.tracker);
+    }
     let mut controllers = Vec::new();
     for event in events.iter() {
         match *event {
@@ -340,6 +351,9 @@ fn anonymize_device_slots(
         slots.dedup();
     }
     let slot = |ids: &[u32], device| ids.partition_point(|&id| id < device) as u32;
+    if let Some(start) = button_start {
+        start.tracker = slot(&trackers, start.tracker);
+    }
     for event in events {
         match event {
             AttemptEvent::Tracker { device, .. } => *device = slot(&trackers, *device),
@@ -402,6 +416,7 @@ pub struct CalibrationFlow {
     retained_attempt: Option<CalibrationAttempt>,
     devices: CalibrationDevices,
     overlay_visible: bool,
+    buttons: button::ButtonStarts,
     completed_seen: bool,
 }
 
@@ -424,6 +439,7 @@ impl CalibrationFlow {
             retained_attempt: None,
             devices: CalibrationDevices::default(),
             overlay_visible: false,
+            buttons: button::ButtonStarts::default(),
             completed_seen: false,
         }
     }
@@ -460,6 +476,15 @@ impl CalibrationFlow {
 
     /// Starts collecting and associates the attempt with its wall-clock start.
     pub fn start_at(&mut self, now: Duration, started_at_unix_ms: u64) -> bool {
+        self.start_attempt(now, started_at_unix_ms, None)
+    }
+
+    fn start_attempt(
+        &mut self,
+        now: Duration,
+        started_at_unix_ms: u64,
+        button_start: Option<ButtonStart>,
+    ) -> bool {
         if matches!(self.state, State::Collecting(_) | State::Saving(_))
             || self.retained_save.is_some()
         {
@@ -471,6 +496,7 @@ impl CalibrationFlow {
             self.finished_attempts.push(CalibrationAttempt {
                 trace: AttemptTrace {
                     started_at_unix_ms,
+                    button_start,
                     config: self.config.clone(),
                     elapsed: Duration::ZERO,
                     events: Vec::new(),
@@ -480,9 +506,11 @@ impl CalibrationFlow {
                     diagnostics: Some(AttemptDiagnostics::default()),
                 },
             });
+            self.refresh_button_context(now);
             return false;
         };
         self.state = State::Collecting(Box::new(Attempt {
+            button_start,
             collector: FigureEightCollector::new(now),
             fingerprint,
             started_at: now,
@@ -499,7 +527,93 @@ impl CalibrationFlow {
             last_fit_error: None,
         }));
         self.completed_seen = false;
+        self.refresh_button_context(now);
         true
+    }
+
+    fn refresh_button_context(&mut self, now: Duration) {
+        self.buttons.context(now, self.view().status);
+    }
+
+    pub fn set_button_start_allowed(&mut self, allowed: bool, now: Duration) {
+        self.refresh_button_context(now);
+        self.buttons.set_allowed(allowed);
+    }
+
+    pub fn observe_button(&mut self, tracker: u32, at: Duration, pressed: bool) {
+        self.refresh_button_context(at);
+        self.buttons.observe(tracker, at, pressed);
+    }
+
+    /// Merge only button values and stamped visibility changes. Missing
+    /// transitions apply the latest snapshot conservatively before any button.
+    pub fn apply_button_updates(
+        &mut self,
+        buttons: Vec<(u32, Duration, bool)>,
+        visibility: Vec<(bool, Duration)>,
+        latest: (bool, Duration, u64),
+    ) {
+        let generation = self.buttons.generation();
+        if generation.wrapping_add(visibility.len() as u64) != latest.2 {
+            self.buttons.invalidate();
+            self.set_overlay_visible_at(latest.0, latest.1, latest.2);
+            for (tracker, at, pressed) in buttons {
+                self.observe_button(tracker, at, pressed);
+            }
+            return;
+        }
+        enum Input {
+            Visibility(bool, u64),
+            Button(u32, bool),
+        }
+        let mut inputs: Vec<_> = visibility
+            .into_iter()
+            .enumerate()
+            .map(|(i, (visible, at))| {
+                (
+                    at,
+                    0,
+                    Input::Visibility(visible, generation.wrapping_add(i as u64 + 1)),
+                )
+            })
+            .chain(
+                buttons
+                    .into_iter()
+                    .map(|(tracker, at, pressed)| (at, 1, Input::Button(tracker, pressed))),
+            )
+            .collect();
+        inputs.sort_by_key(|(at, priority, _)| (*at, *priority));
+        for (at, _, input) in inputs {
+            match input {
+                Input::Visibility(visible, generation) => {
+                    self.set_overlay_visible_at(visible, at, generation)
+                }
+                Input::Button(tracker, pressed) => self.observe_button(tracker, at, pressed),
+            }
+        }
+        self.set_overlay_visible_at(latest.0, latest.1, latest.2);
+    }
+
+    /// Select one eligible release in this tick, with device order breaking ties.
+    pub fn start_button_at(&mut self, now: Duration, unix_ms: u64) -> bool {
+        self.refresh_button_context(now);
+        let Some(start) = self.buttons.take() else {
+            return false;
+        };
+        let elapsed_ms =
+            u64::try_from(now.saturating_sub(start.released_at).as_millis()).unwrap_or(u64::MAX);
+        self.start_attempt(
+            start.released_at,
+            unix_ms.saturating_sub(elapsed_ms),
+            Some(start),
+        )
+    }
+
+    pub fn ignored_button_releases(&self) -> u64 {
+        self.buttons.ignored()
+    }
+    pub fn button_start_allowed(&self) -> bool {
+        self.buttons.allowed()
     }
 
     pub fn cancel(&mut self) {
@@ -533,6 +647,7 @@ impl CalibrationFlow {
         self.retained_save = None;
         self.retained_attempt = None;
         self.completed_seen = false;
+        self.refresh_button_context(now);
     }
 
     /// Supplies current space evidence. Pass `None` on disconnect or when the
@@ -546,6 +661,13 @@ impl CalibrationFlow {
     }
 
     pub fn set_fingerprint_at(&mut self, fingerprint: Option<SpaceFingerprint>, now: Duration) {
+        if self
+            .fingerprint
+            .zip(fingerprint)
+            .is_some_and(|(old, new)| old.compare(&new) == SpaceChange::Changed)
+        {
+            self.buttons.invalidate();
+        }
         self.fingerprint = fingerprint;
         if let Some(current) = fingerprint {
             self.needs_recalibration = self
@@ -578,10 +700,14 @@ impl CalibrationFlow {
                 self.fail_attempt(now, failure);
             }
         }
+        self.refresh_button_context(now);
     }
 
     pub fn add_tracker(&mut self, device: u32, sample: TimedSample) {
         if let State::Collecting(attempt) = &mut self.state
+            && attempt
+                .button_start
+                .is_none_or(|start| start.tracker == device)
             && sample.at <= attempt.deadline
             && attempt.collector.add_tracker(device, sample)
         {
@@ -618,7 +744,9 @@ impl CalibrationFlow {
     /// Returns a fitted record once for the caller to save before applying it.
     pub fn tick(&mut self, now: Duration, unix_s: u64) -> Option<CalibrationRecord> {
         self.advance_saved(now);
-        self.tick_with_fitter(now, unix_s, FigureEightCollector::fit)
+        let record = self.tick_with_fitter(now, unix_s, FigureEightCollector::fit);
+        self.refresh_button_context(now);
+        record
     }
 
     fn tick_with_fitter(
@@ -707,7 +835,7 @@ impl CalibrationFlow {
         };
         let pair = attempt.collector.pair().map(|pair| CalibrationPair {
             tracker: pair.tracker,
-            controller: pair.controller,
+            controller: Some(pair.controller),
         });
         if let State::Collecting(attempt) = std::mem::replace(
             &mut self.state,
@@ -893,6 +1021,16 @@ impl CalibrationFlow {
 
     /// A Completed result remains until it has been visible and then hidden.
     pub fn set_overlay_visible(&mut self, visible: bool) {
+        let at = self.buttons.now();
+        let generation = self
+            .buttons
+            .generation()
+            .saturating_add(u64::from(visible != self.overlay_visible));
+        self.set_overlay_visible_at(visible, at, generation);
+    }
+
+    pub fn set_overlay_visible_at(&mut self, visible: bool, at: Duration, generation: u64) {
+        self.buttons.visibility(visible, at, generation);
         let was_visible = std::mem::replace(&mut self.overlay_visible, visible);
         if matches!(self.state, State::Completed) {
             self.completed_seen |= visible;
@@ -903,6 +1041,7 @@ impl CalibrationFlow {
             // A successful write need not wait for an image nobody can see.
             self.advance_saved(Duration::ZERO);
         }
+        self.refresh_button_context(at);
     }
 
     fn finish_pending_attempt(&mut self, end: AttemptEnd) {
@@ -944,14 +1083,24 @@ impl CalibrationFlow {
             self.finished_attempts
                 .push(attempt.finish(now, &self.config, end));
         }
+        self.refresh_button_context(now);
     }
 
     pub fn view(&self) -> CalibrationView {
         let pair = match &self.state {
-            State::Collecting(attempt) => attempt.collector.pair().map(|pair| CalibrationPair {
-                tracker: pair.tracker,
-                controller: pair.controller,
-            }),
+            State::Collecting(attempt) => attempt
+                .collector
+                .pair()
+                .map(|pair| CalibrationPair {
+                    tracker: pair.tracker,
+                    controller: Some(pair.controller),
+                })
+                .or_else(|| {
+                    attempt.button_start.map(|start| CalibrationPair {
+                        tracker: start.tracker,
+                        controller: None,
+                    })
+                }),
             State::Saving(save) => save.pair,
             State::Failed(CalibrationFailure::SaveFailed) => {
                 self.retained_save.and_then(|save| save.pair)
@@ -988,7 +1137,11 @@ impl CalibrationFlow {
                     | CalibrationStatus::NeedsRecalibration
                     | CalibrationStatus::Failed(_)
             )
-            .then_some(CalibrationStart::LaserOnly),
+            .then_some(if self.buttons.available(status) {
+                CalibrationStart::ByButton
+            } else {
+                CalibrationStart::LaserOnly
+            }),
             pair,
         }
     }
@@ -1020,7 +1173,7 @@ pub fn replay_attempt(
     };
     let mut flow = CalibrationFlow::new(config, AxisMap::IDENTITY, None);
     flow.set_fingerprint(SpaceFingerprint::new(1, REPLAY_ORIGIN, None));
-    flow.start_at(Duration::ZERO, trace.started_at_unix_ms);
+    flow.start_attempt(Duration::ZERO, trace.started_at_unix_ms, trace.button_start);
     for event in &trace.events {
         match *event {
             AttemptEvent::Tracker { device, sample } => flow.add_tracker(device, sample),
@@ -1244,7 +1397,7 @@ mod tests {
                     CalibrationStatus::Collecting {
                         pair: Some(CalibrationPair {
                             tracker: 1,
-                            controller: 2
+                            controller: Some(2)
                         }),
                         ..
                     }
@@ -1670,13 +1823,14 @@ mod tests {
             candidate,
             Some(CalibrationPair {
                 tracker: 1,
-                controller: 5,
+                controller: Some(5),
             }),
             Duration::ZERO,
         )));
         flow.pending_attempt = Some(CalibrationAttempt {
             trace: AttemptTrace {
                 started_at_unix_ms: 0,
+                button_start: None,
                 config: CalibrationFlowConfig::default(),
                 elapsed: Duration::ZERO,
                 events: vec![],
@@ -2046,7 +2200,7 @@ mod tests {
             pair,
             Some(CalibrationPair {
                 tracker: 1,
-                controller: 5
+                controller: Some(5)
             })
         );
     }

@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use openut::calib_attempt::{self, AttemptEnd, AttemptEvent};
+use openut::calib_attempt::{self, AttemptEnd, AttemptEvent, ButtonStart};
 use openut::calib_attempt_report;
 use openut::calib_flow::{
     CalibrationAttempt, CalibrationFailure, CalibrationFlow, CalibrationFlowConfig,
@@ -156,6 +156,7 @@ fn assert_roundtrip(attempt: &CalibrationAttempt) -> String {
 
     let loaded = calib_attempt::read(&path).unwrap();
     assert_eq!(loaded.started_at_unix_ms, STARTED_AT_UNIX_MS);
+    assert_eq!(loaded.button_start, attempt.trace.button_start);
     assert_eq!(loaded.config, attempt.trace.config);
     assert_eq!(loaded.elapsed, attempt.trace.elapsed);
     assert_eq!(loaded.end, attempt.trace.end);
@@ -334,6 +335,7 @@ fn version_two_real_attempts_migrate_and_replay_with_correct_rotations() {
         assert_eq!(saved["version"].as_u64(), Some(2), "{file_name}");
 
         let trace = calib_attempt::read(&path).unwrap();
+        assert_eq!(trace.button_start, None, "{file_name}");
         assert!(trace.config.fit.known_axis_group.is_none(), "{file_name}");
         for known in [None, Some(AxisMap::IDENTITY.group())] {
             let mut config = trace.config.clone();
@@ -525,4 +527,62 @@ fn cancelling_keeps_the_already_collected_samples() {
         AttemptEvent::Tracker { device: 0, sample } if sample.at == at
     )));
     assert!(assert_roundtrip(&attempt).contains("終了 中止"));
+}
+
+#[test]
+fn button_start_roundtrips_original_monotonic_times_before_the_attempt_origin() {
+    let mut flow = flow(config(false));
+    flow.cancel_at(START + Duration::from_secs(1));
+    let mut trace = one_attempt(&mut flow).trace;
+    trace.button_start = Some(ButtonStart {
+        tracker: TRACKER,
+        pressed_at: START - Duration::from_millis(500),
+        released_at: START,
+    });
+    let scratch = Scratch::new();
+    calib_attempt::write(scratch.dir(), &trace).unwrap();
+    let path = std::fs::read_dir(scratch.dir())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let loaded = calib_attempt::read(&path).unwrap();
+    assert_eq!(loaded, trace);
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(json["version"], 3);
+    assert_eq!(
+        json["button_start"],
+        serde_json::json!({
+            "tracker": TRACKER,
+            "pressed_at": { "secs": 9, "nanos": 500_000_000 },
+            "released_at": { "secs": 10, "nanos": 0 },
+        })
+    );
+    assert_eq!(json["button_start"].as_object().unwrap().len(), 3);
+}
+
+#[test]
+fn traces_without_button_start_keep_the_version_two_and_three_file_contract() {
+    let mut flow = flow(config(false));
+    flow.cancel_at(START + Duration::from_secs(1));
+    let trace = one_attempt(&mut flow).trace;
+    assert_eq!(trace.button_start, None);
+    let scratch = Scratch::new();
+    calib_attempt::write(scratch.dir(), &trace).unwrap();
+    let path = std::fs::read_dir(scratch.dir())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(json["version"], 3);
+    assert!(json.get("button_start").is_none());
+    for version in [2, 3] {
+        json["version"] = serde_json::json!(version);
+        std::fs::write(&path, serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_eq!(calib_attempt::read(&path).unwrap(), trace);
+    }
 }

@@ -40,6 +40,9 @@ pub(super) struct CalibrationRuntime {
     connection_epoch: Option<u64>,
     sampling: Option<SamplingDiagnostics>,
     pending_attempt: Option<crate::calib_flow::CalibrationAttempt>,
+    pending_buttons: Vec<(u32, Duration, bool)>,
+    button_start_allowed: bool,
+    button_refresh_pending: bool,
     #[cfg(feature = "unverified-commands")]
     setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
@@ -97,6 +100,9 @@ impl CalibrationRuntime {
             connection_epoch: None,
             sampling: None,
             pending_attempt: None,
+            pending_buttons: Vec::new(),
+            button_start_allowed: false,
+            button_refresh_pending: false,
             #[cfg(feature = "unverified-commands")]
             setup_invalidation: None,
             next_poll: Duration::ZERO,
@@ -169,6 +175,42 @@ impl CalibrationRuntime {
         }
     }
 
+    pub(super) fn set_button_start_allowed(&mut self, allowed: bool, log: &mut AppLog) {
+        self.button_refresh_pending |=
+            std::mem::replace(&mut self.button_start_allowed, allowed) != allowed;
+        self.flow
+            .set_button_start_allowed(allowed, self.origin.elapsed());
+        if !allowed {
+            for (tracker, at, pressed) in self.pending_buttons.drain(..) {
+                self.flow.observe_button(tracker, at, pressed);
+            }
+        }
+        // Setup blocks collection polling, but must not leave a ByButton image visible.
+        if self.button_refresh_pending {
+            if let (Some(client), Some(board)) = (&self.client, &mut self.board) {
+                let view = self.flow.view();
+                if let Err(error) = board.update(client, client.state(), &view) {
+                    log.write(format_args!(
+                        "SteamVR のダッシュボードを表示できません（{error}）。"
+                    ));
+                    self.button_refresh_pending = false;
+                } else {
+                    self.button_refresh_pending = !board.uploads_settled(view);
+                }
+            } else {
+                self.button_refresh_pending = false;
+            }
+        }
+    }
+
+    pub(super) fn add_button(&mut self, tracker: u32, at: Duration, pressed: bool) {
+        if self.flow.button_start_allowed() && self.client.is_some() {
+            self.pending_buttons.push((tracker, at, pressed));
+        } else {
+            self.flow.observe_button(tracker, at, pressed);
+        }
+    }
+
     pub(super) fn poll(
         &mut self,
         pipeline: &mut Pipeline,
@@ -198,13 +240,15 @@ impl CalibrationRuntime {
                 now,
             ));
             sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            let mut visibility = Vec::new();
             for event in client.events() {
                 let event = match event {
                     ClientEvent::CalibrationVisibility {
                         visible,
+                        at,
                         connection_epoch,
                     } if Some(connection_epoch) == epoch => {
-                        self.flow.set_overlay_visible(visible);
+                        visibility.push((visible, at));
                         continue;
                     }
                     ClientEvent::Mouse(event) => event,
@@ -246,7 +290,24 @@ impl CalibrationRuntime {
             }
             // Preserve event order, then recover the latest value if its event
             // was dropped because the notification queue was full.
-            self.flow.set_overlay_visible(client.calibration_visible());
+            self.flow.apply_button_updates(
+                std::mem::take(&mut self.pending_buttons),
+                visibility,
+                client.calibration_visibility(),
+            );
+            if self.flow.start_button_at(now, unix_now_ms()) {
+                // The button path starts the flow before enabling its new sampling trial.
+                // Flush the previous trace and board measurements first, as for laser Start.
+                if write_pending_attempt(
+                    self.pending_attempt.take(),
+                    self.board.as_mut(),
+                    self.attempts_path.as_deref(),
+                    log,
+                ) {
+                    write_upload_report(Some(client), log);
+                }
+                sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            }
             if let Some(sampling) = &mut self.sampling {
                 for batch in client.samples() {
                     if Some(batch.connection_epoch) != epoch {

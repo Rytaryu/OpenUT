@@ -351,7 +351,7 @@ fn pair_view() -> CalibrationView {
         None,
         Some(CalibrationPair {
             tracker: 1,
-            controller: 5,
+            controller: Some(5),
         }),
     );
     input.devices.controllers = [
@@ -411,12 +411,46 @@ fn pair_frames_match_kind_and_identifier_in_collecting_and_saving() {
 }
 
 #[test]
+fn a_pressed_tracker_is_framed_before_a_controller_is_selected_without_dimming_controllers() {
+    for ids in [[None, None], [Some(3), None], [Some(3), Some(5)]] {
+        for saving in [false, true] {
+            let mut input = pair_view();
+            input.pair = Some(CalibrationPair {
+                tracker: 1,
+                controller: None,
+            });
+            input.start = Some(CalibrationStart::ByButton);
+            if saving {
+                input.status = CalibrationStatus::Saving;
+            }
+            for (controller, id) in input.devices.controllers.iter_mut().zip(ids) {
+                controller.id = id;
+                if id.is_none() {
+                    controller.state = CalibrationDeviceState::Disconnected;
+                }
+            }
+            let shown = cards(input);
+            assert_eq!(
+                shown.iter().map(|card| card.outlined).collect::<Vec<_>>(),
+                [false, false, true, false],
+                "controller ids={ids:?}, saving={saving}"
+            );
+            assert_eq!(
+                shown.iter().map(|card| card.dimmed).collect::<Vec<_>>(),
+                [false, false, false, true],
+                "controller ids={ids:?}, saving={saving}"
+            );
+        }
+    }
+}
+
+#[test]
 fn an_unlisted_controller_only_frames_the_tracker_and_keeps_controllers_undimmed() {
     for controller in [9, u32::MAX] {
         let mut input = pair_view();
         input.pair = Some(CalibrationPair {
             tracker: 1,
-            controller,
+            controller: Some(controller),
         });
         let shown = cards(input);
         assert_eq!(
@@ -445,15 +479,17 @@ fn an_unlisted_controller_only_frames_the_tracker_and_keeps_controllers_undimmed
 #[test]
 fn absent_tracker_or_pair_never_frames_or_dims_any_card() {
     let mut input = pair_view();
-    input.pair = Some(CalibrationPair {
-        tracker: 7,
-        controller: 5,
-    });
-    assert!(
-        cards(input)
-            .iter()
-            .all(|card| !card.outlined && !card.dimmed)
-    );
+    for controller in [None, Some(5)] {
+        input.pair = Some(CalibrationPair {
+            tracker: 7,
+            controller,
+        });
+        assert!(
+            cards(input)
+                .iter()
+                .all(|card| !card.outlined && !card.dimmed)
+        );
+    }
     input = collecting(None, None);
     input.devices = pair_view().devices;
     assert!(

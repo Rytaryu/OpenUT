@@ -327,6 +327,7 @@ pub enum ClientEvent {
     Fingerprint(Option<SpaceFingerprint>),
     CalibrationVisibility {
         visible: bool,
+        at: Duration,
         connection_epoch: u64,
     },
     Mouse(MouseEvent),
@@ -450,6 +451,8 @@ impl MotionDetector {
 #[derive(Default)]
 struct CalibrationMotion {
     visible: bool,
+    visible_since: Duration,
+    visibility_generation: u64,
     controllers: BTreeMap<u32, MotionDetector>,
     trackers: [MotionDetector; MAX_DEVICES],
 }
@@ -583,10 +586,16 @@ impl Control {
     }
 
     fn calibration_visible(&self) -> bool {
-        self.motion
-            .lock()
-            .expect("SteamVR calibration motion lock")
-            .visible
+        self.calibration_visibility().0
+    }
+
+    fn calibration_visibility(&self) -> (bool, Duration, u64) {
+        let motion = self.motion.lock().expect("SteamVR calibration motion lock");
+        (
+            motion.visible,
+            motion.visible_since,
+            motion.visibility_generation,
+        )
     }
 
     fn controller_moving(&self, device: u32, now: Duration) -> bool {
@@ -598,14 +607,19 @@ impl Control {
             .is_some_and(|controller| controller.moving_at(now))
     }
 
-    fn set_calibration_visible(&self, visible: bool) {
+    fn set_calibration_visible(&self, visible: bool, at: Duration) -> bool {
         let mut motion = self.motion.lock().expect("SteamVR calibration motion lock");
-        if motion.visible != visible {
-            *motion = CalibrationMotion {
-                visible,
-                ..CalibrationMotion::default()
-            };
+        if motion.visible == visible {
+            return false;
         }
+        let visibility_generation = motion.visibility_generation.wrapping_add(1);
+        *motion = CalibrationMotion {
+            visible,
+            visible_since: at,
+            visibility_generation,
+            ..CalibrationMotion::default()
+        };
+        true
     }
 }
 
@@ -672,7 +686,7 @@ impl Client {
                     let trial = worker_control.calibration_trial();
                     thread::park_timeout(worker.wait(Instant::now(), trial));
                 }
-                worker.disconnect(&worker_control);
+                worker.disconnect(Instant::now(), &worker_control);
             })?;
         Ok(Self {
             control,
@@ -798,6 +812,12 @@ impl Client {
     /// Most recently observed visibility of the OpenUT dashboard.
     pub fn calibration_visible(&self) -> bool {
         self.control.calibration_visible()
+    }
+
+    /// Latest visibility, its shared-clock transition time, and transition generation.
+    /// Retained even when a visibility notification cannot enter the event queue.
+    pub fn calibration_visibility(&self) -> (bool, Duration, u64) {
+        self.control.calibration_visibility()
     }
 
     /// Latest slot flags, including disconnected and temporarily invalid controllers.
@@ -961,7 +981,7 @@ impl<B: Backend> Worker<B> {
                 match self.backend.poll_event() {
                     None => break,
                     Some(SteamVrEvent::Quit) => {
-                        self.disconnect(control);
+                        self.disconnect(clock(), control);
                         self.next_connect = clock() + RECONNECT_INTERVAL;
                         let _ = outbox.events.try_send(ClientEvent::Disconnected);
                         return;
@@ -981,7 +1001,12 @@ impl<B: Backend> Worker<B> {
                         });
                     }
                     Some(SteamVrEvent::CalibrationVisibility(is_visible)) => {
-                        Self::publish_calibration_visibility(is_visible, control, outbox);
+                        Self::publish_calibration_visibility(
+                            is_visible,
+                            clock().saturating_duration_since(self.origin),
+                            control,
+                            outbox,
+                        );
                         visible = Some(is_visible);
                     }
                     Some(SteamVrEvent::Other) => {}
@@ -996,7 +1021,7 @@ impl<B: Backend> Worker<B> {
                 Self::publish_fingerprint(Some(fingerprint), control, outbox);
             }
             if visible.is_none() {
-                visible = Some(self.update_calibration_visibility(control, outbox));
+                visible = Some(self.update_calibration_visibility(&clock, control, outbox));
             }
         }
         let now = clock();
@@ -1010,8 +1035,8 @@ impl<B: Backend> Worker<B> {
             .is_none_or(|deadline| now >= deadline)
             && !control.stopping.load(Ordering::Acquire)
         {
-            let visible =
-                visible.unwrap_or_else(|| self.update_calibration_visibility(control, outbox));
+            let visible = visible
+                .unwrap_or_else(|| self.update_calibration_visibility(&clock, control, outbox));
             self.next_sample =
                 (visible || trial.is_some()).then_some((trial, now + SAMPLE_INTERVAL));
             if !visible && trial.is_none() {
@@ -1093,18 +1118,32 @@ impl<B: Backend> Worker<B> {
             .and_then(|(scheduled_trial, deadline)| (scheduled_trial == trial).then_some(deadline))
     }
 
-    fn update_calibration_visibility(&mut self, control: &Control, outbox: &Outbox) -> bool {
+    fn update_calibration_visibility(
+        &mut self,
+        clock: impl Fn() -> Instant,
+        control: &Control,
+        outbox: &Outbox,
+    ) -> bool {
         let visible = self.backend.calibration_visible();
-        Self::publish_calibration_visibility(visible, control, outbox);
+        Self::publish_calibration_visibility(
+            visible,
+            clock().saturating_duration_since(self.origin),
+            control,
+            outbox,
+        );
         visible
     }
 
-    fn publish_calibration_visibility(visible: bool, control: &Control, outbox: &Outbox) {
-        let changed = control.calibration_visible() != visible;
-        control.set_calibration_visible(visible);
-        if changed {
+    fn publish_calibration_visibility(
+        visible: bool,
+        at: Duration,
+        control: &Control,
+        outbox: &Outbox,
+    ) {
+        if control.set_calibration_visible(visible, at) {
             let _ = outbox.events.try_send(ClientEvent::CalibrationVisibility {
                 visible,
+                at,
                 connection_epoch: control.state().connection_epoch,
             });
         }
@@ -1174,10 +1213,10 @@ impl<B: Backend> Worker<B> {
         let _ = request.reply.try_send(result);
     }
 
-    fn disconnect(&mut self, control: &Control) {
+    fn disconnect(&mut self, now: Instant, control: &Control) {
         if std::mem::take(&mut self.connected) {
             self.next_sample = None;
-            control.set_calibration_visible(false);
+            control.set_calibration_visible(false, now.saturating_duration_since(self.origin));
             control
                 .controller_devices
                 .lock()

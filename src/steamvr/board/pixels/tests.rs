@@ -55,7 +55,7 @@ fn view(status: CalibrationStatus) -> CalibrationView {
 fn collecting(progress: u8, counting: bool, hint: Option<CalibrationHint>) -> CalibrationView {
     let pair = Some(CalibrationPair {
         tracker: 2,
-        controller: 4,
+        controller: Some(4),
     });
     let mut view = view(CalibrationStatus::Collecting {
         progress,
@@ -85,7 +85,7 @@ fn scenes() -> Vec<(&'static str, CalibrationView)> {
     let mut saving = view(CalibrationStatus::Saving);
     saving.pair = Some(CalibrationPair {
         tracker: 2,
-        controller: 4,
+        controller: Some(4),
     });
     let mut save_failed = view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed));
     save_failed.has_calibration = true;

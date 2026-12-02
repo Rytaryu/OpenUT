@@ -343,16 +343,17 @@ fn outline_pair(cards: &mut [Card], pair: Option<CalibrationPair>) {
     }) {
         return;
     }
-    let controller_present = cards.iter().any(|card| {
-        card.device.kind != CalibrationDeviceKind::Tracker
-            && card.device.id == Some(pair.controller)
+    let controller_present = pair.controller.is_some_and(|controller| {
+        cards.iter().any(|card| {
+            card.device.kind != CalibrationDeviceKind::Tracker && card.device.id == Some(controller)
+        })
     });
     for card in cards {
         if card.device.kind == CalibrationDeviceKind::Tracker {
             card.outlined = card.device.id == Some(pair.tracker);
             card.dimmed = !card.outlined;
         } else if controller_present {
-            card.outlined = card.device.id == Some(pair.controller);
+            card.outlined = card.device.id == pair.controller;
             card.dimmed = !card.outlined;
         }
     }

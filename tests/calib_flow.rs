@@ -333,7 +333,7 @@ fn solve(
             assert_eq!(progress, 0, "the lift should not count");
         }
         if let Some(CalibrationPair { controller, .. }) = pair {
-            assert_eq!(controller, CONTROLLER);
+            assert_eq!(controller, Some(CONTROLLER));
         }
         previous_progress = progress;
         previous_counted = counted_ms;
@@ -786,7 +786,7 @@ fn a_better_pair_waits_before_switching_and_must_rebuild_its_coverage() {
             };
             assert!(progress >= previous.0 && counted_ms >= previous.1);
             if let Some(pair) = pair {
-                assert_eq!(pair.controller, CONTROLLER);
+                assert_eq!(pair.controller, Some(CONTROLLER));
                 if pair.tracker == TRACKER + 1 {
                     assert!(selected_initial_pair);
                     assert!((30..99).contains(&previous.0));
@@ -1079,7 +1079,7 @@ fn chosen_controller_uses_steamvr_slot_even_for_duplicate_or_unknown_roles() {
                     view.pair,
                     Some(CalibrationPair {
                         tracker: 1,
-                        controller: winning
+                        controller: Some(winning)
                     })
                 );
                 assert_eq!(view.devices.controllers[0].id, Some(3));
@@ -1118,4 +1118,70 @@ fn replay_preserves_shutdown_during_an_unwritten_save_and_external_retry_count()
     let replayed = openut::calib_flow::replay_attempt(&trace, trace.config.clone()).unwrap();
     assert_eq!(replayed.trace.end, AttemptEnd::Cancelled);
     assert_eq!(replayed.trace.diagnostics.unwrap().save_retries, 4);
+}
+
+#[test]
+fn button_start_locks_the_tracker_while_correlation_selects_the_controller() {
+    let rig = Rig::new(AxisMap::IDENTITY);
+    let mut flow = CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+    flow.set_fingerprint(Some(fingerprint(1)));
+    flow.set_button_start_allowed(true, Duration::ZERO);
+    flow.set_overlay_visible_at(true, Duration::from_secs(1), 1);
+    flow.observe_button(8, Duration::from_secs(2), false);
+    flow.observe_button(8, START - Duration::from_millis(100), true);
+    flow.observe_button(8, START, false);
+    assert!(flow.start_button_at(START, TIMESTAMP * 1_000));
+    assert_eq!(
+        flow.view().pair,
+        Some(CalibrationPair {
+            tracker: 8,
+            controller: None
+        })
+    );
+    let mut solved = false;
+    for frame in 0..=600 {
+        let elapsed = frame_time(frame);
+        let at = START + elapsed;
+        let raw = FigureEight::default().raw_pose(rig, elapsed.as_secs_f64());
+        flow.add_tracker(8, TimedSample { at, pose: raw });
+        // A lower-numbered tracker is a tempting identical match, but cannot replace 8.
+        flow.add_tracker(1, TimedSample { at, pose: raw });
+        flow.add_controller(
+            5,
+            TimedSample {
+                at,
+                pose: rig.controller_pose(raw, Vec3::ZERO),
+            },
+        );
+        flow.add_controller(
+            3,
+            TimedSample {
+                at,
+                pose: Pose {
+                    position: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                },
+            },
+        );
+        if flow.tick(at, TIMESTAMP).is_some() {
+            assert_eq!(
+                flow.view().pair,
+                Some(CalibrationPair {
+                    tracker: 8,
+                    controller: Some(5)
+                })
+            );
+            solved = true;
+            break;
+        }
+    }
+    assert!(solved);
+    flow.finish_save(true);
+    let trace = flow.take_attempts().pop().unwrap().trace;
+    assert_eq!(trace.button_start.unwrap().tracker, 0);
+    assert!(trace.events.iter().all(|event| !matches!(event, openut::calib_attempt::AttemptEvent::Tracker { device, .. } if *device != 0)));
+    let replayed = openut::calib_flow::replay_attempt(&trace, trace.config.clone()).unwrap();
+    assert_eq!(replayed.trace.button_start, trace.button_start);
+    assert_eq!(replayed.trace.end, trace.end);
+    assert_eq!(replayed.trace.diagnostics.unwrap().pair.unwrap().tracker, 0);
 }

@@ -42,6 +42,7 @@ pub struct DashboardDiagnostics {
 #[derive(Clone, Debug, PartialEq)]
 pub struct AttemptTrace {
     pub started_at_unix_ms: u64,
+    pub button_start: Option<ButtonStart>,
     pub config: CalibrationFlowConfig,
     pub elapsed: Duration,
     /// Input order is significant even when successive samples have older timestamps.
@@ -50,6 +51,15 @@ pub struct AttemptTrace {
     pub diagnostics: Option<AttemptDiagnostics>,
     pub steamvr: Option<PoseDiagnostics>,
     pub dashboard: Option<DashboardDiagnostics>,
+}
+
+/// The anonymous tracker number and the original shared monotonic button timestamps.
+/// The press precedes the attempt origin, so these times are not attempt-relative.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub struct ButtonStart {
+    pub tracker: u32,
+    pub pressed_at: Duration,
+    pub released_at: Duration,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -543,6 +553,8 @@ saved_vec!(
 struct SavedTrace<C, E> {
     version: u32,
     started_at_unix_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    button_start: Option<ButtonStart>,
     config: C,
     elapsed: Duration,
     events: Vec<SavedEvent>,
@@ -563,6 +575,7 @@ where
     fn into_trace(self, migrate_legacy_tracker_rotation: bool) -> AttemptTrace {
         AttemptTrace {
             started_at_unix_ms: self.started_at_unix_ms,
+            button_start: self.button_start,
             config: self.config.into(),
             elapsed: self.elapsed,
             events: self
@@ -725,6 +738,7 @@ pub fn write(directory: &Path, trace: &AttemptTrace) -> io::Result<()> {
     let saved = SavedTrace {
         version: VERSION,
         started_at_unix_ms: trace.started_at_unix_ms,
+        button_start: trace.button_start,
         config: TraceConfig(trace.config.clone()),
         elapsed: trace.elapsed,
         events: trace.events.iter().copied().map(SavedEvent::from).collect(),
