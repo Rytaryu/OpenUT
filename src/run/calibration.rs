@@ -39,6 +39,7 @@ pub(super) struct CalibrationRuntime {
     connection_epoch: Option<u64>,
     sampling: Option<SamplingDiagnostics>,
     pending_save: Option<CalibrationRecord>,
+    upload_report_pending: bool,
     #[cfg(feature = "unverified-commands")]
     setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
@@ -96,6 +97,7 @@ impl CalibrationRuntime {
             connection_epoch: None,
             sampling: None,
             pending_save: None,
+            upload_report_pending: false,
             #[cfg(feature = "unverified-commands")]
             setup_invalidation: None,
             next_poll: Duration::ZERO,
@@ -199,6 +201,9 @@ impl CalibrationRuntime {
                     .and_then(|board| board.press(state, event));
                 match action {
                     Some(BoardAction::Start) => {
+                        if std::mem::take(&mut self.upload_report_pending) {
+                            write_upload_report(Some(client), log);
+                        }
                         self.flow.start_at(now, unix_now_ms());
                     }
                     Some(BoardAction::Cancel) => self.flow.cancel_at(now),
@@ -255,6 +260,15 @@ impl CalibrationRuntime {
             }
         }
         self.record_attempts(log);
+        if self.upload_report_pending
+            && self
+                .board
+                .as_ref()
+                .is_none_or(|board| board.uploads_settled(self.flow.view()))
+        {
+            self.upload_report_pending = false;
+            write_upload_report(self.client.as_ref(), log);
+        }
         let view = self.flow.view();
         let notice = if view.needs_recalibration {
             Some("SteamVR の空間が変わりました。キャリブレーションをやり直してください。")
@@ -295,10 +309,14 @@ impl CalibrationRuntime {
             sync_sampling(client, &mut self.sampling, &mut self.flow, now);
         }
         self.record_attempts(log);
+        if std::mem::take(&mut self.upload_report_pending) {
+            write_upload_report(self.client.as_ref(), log);
+        }
     }
 
     fn record_attempts(&mut self, log: &mut AppLog) {
         for attempt in self.flow.take_attempts() {
+            self.upload_report_pending = true;
             let mut report = Vec::new();
             if calib_attempt_report::write_summary(&mut report, &attempt).is_ok() {
                 for line in String::from_utf8_lossy(&report).lines() {
@@ -320,6 +338,19 @@ impl CalibrationRuntime {
             }
         }
     }
+}
+
+fn write_upload_report(client: Option<&Client>, log: &mut AppLog) {
+    let uploads = client
+        .map(Client::take_dashboard_upload_diagnostics)
+        .unwrap_or_default();
+    log.write(format_args!(
+        "キャリブレーションの画面の送信 {} 回（失敗 {} 回、1 回の時間: 平均 {:.3} ms、最大 {:.3} ms）。",
+        uploads.uploads,
+        uploads.failed,
+        uploads.average_ms(),
+        uploads.max_elapsed.as_secs_f64() * 1_000.0
+    ));
 }
 
 fn save_record(

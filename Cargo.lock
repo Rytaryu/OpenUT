@@ -2073,6 +2073,7 @@ dependencies = [
  "toml",
  "tray-icon",
  "ttf-parser",
+ "windows",
  "windows-registry",
  "windows-sys 0.61.2",
  "winit",

@@ -203,6 +203,13 @@ pub enum OverlayCommand {
         height: u32,
         rgba: Vec<u8>,
     },
+    /// Updates a dashboard's persistent GPU texture instead of recreating a raw image.
+    SetTextureImage {
+        handle: u64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
     SetWidth {
         handle: u64,
         meters: f32,
@@ -224,6 +231,59 @@ pub enum OverlayCommand {
 }
 
 pub type OverlayResult = Result<Option<CreatedOverlay>, String>;
+
+/// Completed dashboard uploads during an attempt, including its final status image.
+/// Timings cover the backend call, without queueing or CPU rasterization time.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct DashboardUploadDiagnostics {
+    pub uploads: u64,
+    pub failed: u64,
+    pub total_elapsed: Duration,
+    pub max_elapsed: Duration,
+}
+
+impl DashboardUploadDiagnostics {
+    fn record(&mut self, elapsed: Duration, failed: bool) {
+        self.uploads = self.uploads.saturating_add(1);
+        self.failed = self.failed.saturating_add(u64::from(failed));
+        self.total_elapsed = self.total_elapsed.saturating_add(elapsed);
+        self.max_elapsed = self.max_elapsed.max(elapsed);
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn average_ms(self) -> f64 {
+        if self.uploads == 0 {
+            0.0
+        } else {
+            self.total_elapsed.as_secs_f64() * 1_000.0 / self.uploads as f64
+        }
+    }
+}
+
+#[derive(Default)]
+struct DashboardUploads {
+    trial: Option<u64>,
+    diagnostics: DashboardUploadDiagnostics,
+}
+
+impl DashboardUploads {
+    fn start(&mut self, trial: u64) {
+        self.trial = Some(trial);
+        self.diagnostics = DashboardUploadDiagnostics::default();
+    }
+
+    fn record(&mut self, trial: u64, elapsed: Duration, failed: bool) {
+        if self.trial == Some(trial) {
+            self.diagnostics.record(elapsed, failed);
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn take(&mut self) -> DashboardUploadDiagnostics {
+        self.trial = None;
+        std::mem::take(&mut self.diagnostics)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClientEvent {
@@ -457,6 +517,7 @@ struct Control {
     calibration: Mutex<Calibration>,
     motion: Mutex<CalibrationMotion>,
     state: Mutex<ClientState>,
+    dashboard_uploads: Mutex<DashboardUploads>,
 }
 
 impl Control {
@@ -470,6 +531,10 @@ impl Control {
             calibration.trial = calibration.trial.wrapping_add(1);
             calibration.devices.clear();
             calibration.diagnostics = PoseDiagnostics::default();
+            self.dashboard_uploads
+                .lock()
+                .expect("SteamVR dashboard upload lock")
+                .start(calibration.trial);
         }
         calibration.enabled = enabled;
     }
@@ -508,6 +573,7 @@ impl Control {
 
 struct OverlayRequest {
     connection_epoch: u64,
+    dashboard_trial: Option<u64>,
     command: OverlayCommand,
     reply: SyncSender<OverlayResult>,
 }
@@ -642,6 +708,12 @@ impl Client {
         let (reply, response) = mpsc::sync_channel(1);
         let request = OverlayRequest {
             connection_epoch,
+            dashboard_trial: self
+                .control
+                .dashboard_uploads
+                .lock()
+                .expect("SteamVR dashboard upload lock")
+                .trial,
             command,
             reply,
         };
@@ -662,6 +734,17 @@ impl Client {
 
     pub fn state(&self) -> ClientState {
         self.control.state()
+    }
+
+    /// Drains completed uploads for the attempt, rejecting any later stale replies.
+    /// Call after the dashboard has acknowledged the attempt's final status image.
+    #[cfg(any(windows, test))]
+    pub(crate) fn take_dashboard_upload_diagnostics(&self) -> DashboardUploadDiagnostics {
+        self.control
+            .dashboard_uploads
+            .lock()
+            .expect("SteamVR dashboard upload lock")
+            .take()
     }
 
     /// Most recently observed visibility of the OpenUT dashboard.
@@ -963,7 +1046,19 @@ impl<B: Backend> Worker<B> {
         } else if request.connection_epoch != state.connection_epoch {
             Err("SteamVR の接続が変わりました。".to_owned())
         } else {
-            self.backend.overlay(request.command)
+            let dashboard_trial = matches!(request.command, OverlayCommand::SetTextureImage { .. })
+                .then_some(request.dashboard_trial)
+                .flatten();
+            let started = Instant::now();
+            let result = self.backend.overlay(request.command);
+            if let Some(trial) = dashboard_trial {
+                control
+                    .dashboard_uploads
+                    .lock()
+                    .expect("SteamVR dashboard upload lock")
+                    .record(trial, started.elapsed(), result.is_err());
+            }
+            result
         };
         let _ = request.reply.try_send(result);
     }

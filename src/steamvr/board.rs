@@ -1,5 +1,6 @@
 //! Calibration dashboard on the app's existing SteamVR client connection.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
@@ -91,6 +92,12 @@ impl Dashboard {
         self.overlay.press(state, event)
     }
 
+    /// A terminal image has been acknowledged, or the overlay cannot display it.
+    #[cfg(windows)]
+    pub(crate) fn uploads_settled(&self, view: CalibrationView) -> bool {
+        self.overlay.uploads_settled(view)
+    }
+
     pub fn shutdown(&mut self, client: &Client) {
         if let (Some(epoch), Some(handles)) = (self.overlay.epoch, self.overlay.handles) {
             let _ = client.overlay_for_epoch(
@@ -112,6 +119,28 @@ struct BoardOverlay {
     stage: Stage,
     pending: Option<Receiver<OverlayResult>>,
     shown: Option<CalibrationView>,
+    observed: Option<CalibrationView>,
+    required: VecDeque<CalibrationView>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Milestone {
+    Fit,
+    Saving,
+    Finished,
+}
+
+impl Milestone {
+    fn for_view(view: CalibrationView) -> Option<Self> {
+        match view.status {
+            CalibrationStatus::Collecting { progress: 99, .. } => Some(Self::Fit),
+            CalibrationStatus::Saving => Some(Self::Saving),
+            CalibrationStatus::Completed { .. } | CalibrationStatus::Failed(_) => {
+                Some(Self::Finished)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -127,6 +156,46 @@ enum Stage {
 }
 
 impl BoardOverlay {
+    fn remember_required(&mut self, view: CalibrationView) {
+        let new_attempt = matches!(view.status, CalibrationStatus::Collecting { .. })
+            && self.observed.is_some_and(|previous| {
+                !matches!(previous.status, CalibrationStatus::Collecting { .. })
+            });
+        if new_attempt || matches!(view.status, CalibrationStatus::Needed) {
+            self.required.clear();
+        }
+        self.observed = Some(view);
+        let Some(kind) = Milestone::for_view(view) else {
+            return;
+        };
+        if self
+            .shown
+            .is_some_and(|shown| pixels::same_content(shown, view))
+            || matches!(self.stage, Stage::Paint(pending) if pixels::same_content(pending, view))
+        {
+            return;
+        }
+        if let Some(queued) = self
+            .required
+            .iter_mut()
+            .find(|queued| Milestone::for_view(**queued) == Some(kind))
+        {
+            *queued = view;
+        } else {
+            // One entry per milestone: progress frames can never grow this queue.
+            self.required.push_back(view);
+        }
+    }
+
+    fn uploads_settled(&self, view: CalibrationView) -> bool {
+        self.pending.is_none()
+            && (self.epoch.is_none()
+                || matches!(self.stage, Stage::Unavailable)
+                || self
+                    .shown
+                    .is_some_and(|shown| pixels::same_content(shown, view)))
+    }
+
     fn update(
         &mut self,
         state: ClientState,
@@ -144,6 +213,7 @@ impl BoardOverlay {
         let Some(epoch) = epoch else {
             return Ok(());
         };
+        self.remember_required(view);
         if let Some(reply) = self.pending.as_ref() {
             let result = match reply.try_recv() {
                 Ok(result) => result,
@@ -164,6 +234,7 @@ impl BoardOverlay {
             return Ok(());
         }
         if matches!(self.stage, Stage::Ready | Stage::Paint(_)) {
+            let view = self.required.front().copied().unwrap_or(view);
             self.stage = if self
                 .shown
                 .is_some_and(|shown| pixels::same_content(shown, view))
@@ -193,7 +264,7 @@ impl BoardOverlay {
                 height: pixels::THUMBNAIL,
                 rgba: draw(None),
             },
-            (Stage::Paint(rendered), Some(handles)) => OverlayCommand::SetImage {
+            (Stage::Paint(rendered), Some(handles)) => OverlayCommand::SetTextureImage {
                 handle: handles.dashboard,
                 width: pixels::WIDTH,
                 height: pixels::HEIGHT,
@@ -222,6 +293,13 @@ impl BoardOverlay {
             Stage::Thumbnail => Stage::Ready,
             Stage::Paint(view) => {
                 self.shown = Some(view);
+                if self
+                    .required
+                    .front()
+                    .is_some_and(|queued| pixels::same_content(*queued, view))
+                {
+                    self.required.pop_front();
+                }
                 Stage::Ready
             }
             stage => stage,
