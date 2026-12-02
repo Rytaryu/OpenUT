@@ -58,8 +58,8 @@
 
 | タスク | 起動のきっかけ | モデル・思考量 | 手順書 | 状態 |
 |---|---|---|---|---|
-| OpenUT 実装（依頼で起動） | イベントのサーバーの `handoff.requested`（`role` = `impl`）。Issue・PR に `role:impl` が付いた時に出る | GPT-6.2 Sol・ウルトラ | `roles/impl.md` | 12/2 に切り替え中（下の「切り替えの順番」） |
-| OpenUT レビュー（依頼で起動） | イベントのサーバーの `handoff.requested`（`role` = `review`）。PR に `role:review` が付いた時に出る | GPT-6.2 Astra・マックス | `roles/review.md` | 12/2 に切り替え中 |
+| OpenUT 実装（イベントで起動） | イベントのサーバーの `handoff.requested`（`role` = `impl`）。Issue・PR に `role:impl` が付いた時に出る | GPT-6.2 Sol・ウルトラ | `roles/impl.md` | 設定済み（12/2。サーバーの `/status` で購読を確かめた） |
+| OpenUT レビュー（イベントで起動） | イベントのサーバーの `handoff.requested`（`role` = `review`）。PR に `role:review` が付いた時に出る | GPT-6.2 Astra・マックス | `roles/review.md` | 設定済み（12/2。同上） |
 
 - **しくみ**（D-105）: Issue・PR に `role:impl`・`role:review` が付くと、GitHub Actions（`handoff-events.yml`）が、イベントのサーバー（`tools/handoff-events`。Cloudflare Workers。`https://openut-handoff-events.ryou79pd.workers.dev`）に知らせる。サーバーは MCP Events のサーバーで、ChatGPT のタスクが購読している `handoff.requested` を、その担当あてに 1 回だけ届ける。**担当ごとに別のイベントなので、自分あてでない起動は起きない。**
 - **呼び出しの数を抑える決まり**（サーバーの側で守る）: 同じ担当あての知らせは、前の起動から 5 分たつまでまとめる。1 時間に届けるのは、合わせて 20 回まで（ChatGPT のイベント起動の上限は、1 時間に 30 回）。超えた分は捨てずに、次に届けられる時刻まで待つ。
@@ -69,25 +69,39 @@
 
 ### 切り替えの順番（12/2）
 
-1. サーバーを Cloudflare Workers にデプロイする（12/2）。
-2. ChatGPT で、サーバーをプラグイン（MCP サーバー）として登録し、下の指示文で、実装とレビューのタスクを新しく作る（12:58 の制限が明けてから）。
+1. サーバーを Cloudflare Workers にデプロイする（済み。12/2）。
+2. ChatGPT で、サーバーをプラグイン（MCP サーバー）として登録し、下の指示文で、実装とレビューのタスクを新しく作る（済み。12/2 13 時すぎ。どちらのタスクも購読できている）。
 3. この変更の PR がレビューを通って main に入る（ワークフローのファイルを変えるので、PM かオーナーがマージする）。ここから、ラベルで起動する。
 4. PR #1 で起動する古いタスクを消し、PR #1 を閉じる。Cloudflare のビルドの対象のブランチを main に戻す。
 
-3 が済むまでは、古いタスク（PR #1 のコメントで起動）を残しておく。
+3 が済むまでは、古いタスク（「OpenUT 実装（依頼で起動）」「OpenUT レビュー（依頼で起動）」。PR #1 のコメントで起動）を残しておく。**イベントが ChatGPT に届いてタスクが起動するところは、3 のあと、最初にラベルが付いた時に初めて確かめられる**（サーバーに知らせられるのは、main のワークフローだけのため）。届かなかったときは、サーバーの `/status` の `log` に失敗が残る。
 
 ### 指示文と設定（ChatGPT 側）
 
-サーバーは、ChatGPT の「プラグイン」に、認証なしの MCP サーバーとして登録する（URL は `https://openut-handoff-events.ryou79pd.workers.dev/mcp`）。サーバーが持つのは、状態を返すツール（`handoff_status`）と、イベント（`handoff.requested`。引数は `role`）だけで、GitHub には触らない。タスクは、GitHub プラグインと、このプラグインを付けたチャットで作る。作ったあと、「スケジュール」の一覧からタスクの「編集」を開いて設定を確かめ、「詳細設定」でモデルと思考量を選んで保存する（作った直後は「デフォルトのモデル」になっている）。
+**プラグインの登録**（12/2 に行った）: ChatGPT の「プラグイン」→「追加」→「カスタム MCP サーバーを追加」。
 
-| 設定 | 値 |
+| 項目 | 値 |
 |---|---|
-| トリガー | プラグインのイベント（OpenUT handoff events の `handoff.requested`） |
-| イベントの引数 | 実装は `role` = `impl`、レビューは `role` = `review` |
+| 名前 | OpenUT handoff events |
+| 接続タイプ | サーバー URL: `https://openut-handoff-events.ryou79pd.workers.dev/mcp` |
+| 認証 | 認証なし |
+
+「理解したうえで続けます」に印を付けて「プラグインとして作成」を押し、続けて「OpenUT handoff events に接続」を押す。サーバーが持つのは、状態を返すツール（`handoff_status`）と、イベント（`handoff.requested`。引数は `role`）だけで、GitHub には触らない。ChatGPT は、MCP の 2026-07-28 の版で話す（`server/discover` → `tools/list` → `events/list`。`initialize` は呼ばない）。サーバーの側でイベントやツールを変えたときは、プラグインのページで読み込み直す。
+
+**タスクの作り方**: イベントで起動するタスクは、「スケジュール」の「新規タスク」の画面からは作れない（時刻の指定しかない）。Work のチャットで、「プラグイン」から **OpenUT handoff events と GitHub の両方**を付けて、次のように頼む（実行先は、そのチャットになる）。モデル・思考量・実行先は、頼む文に書かない（「その欄がない」と断られるため）。
+
+```
+スケジュールのタスクを 1 つ作ってください。確認の質問は要りません。 名前: OpenUT 実装（イベントで起動） 。 きっかけ: プラグイン「OpenUT handoff events」のイベント handoff.requested を、引数 role = impl で購読し、そのイベントが届くたびに実行する（時刻では起動しない。GitHub のイベントでもない）。 指示文（次の「」の中を、そのまま使う）: 「<下の指示文>」
+```
+
+1 分ほどで「登録しました」と返る。サーバーの `/status` で、その担当の `subscribers` が 1 になり、`log` に `impl: subscribed …` が出れば、つながっている。作ったあと、「スケジュール」の一覧でタスクの「…」→「編集」を開き、「詳細設定」でモデルと思考量を選んで保存する（作った直後は「デフォルトのモデル」・「中」になっている）。
+
+| 設定（「タスクの編集」の画面） | 値 |
+|---|---|
+| トリガー | OpenUT handoff events |
+| イベント | handoff.requested（引数の `role` は、この画面には出ない。サーバーの `/status` で確かめる） |
 | 実行先 | 毎回の実行で同じチャットを使用 |
 | モデル・思考量 | 実装は GPT-6.2 Sol・ウルトラ、レビューは GPT-6.2 Astra・マックス |
-
-画面の項目の名前は、設定した時に確かめて、この表を直す（12/2 の時点では、まだ設定していない）。
 
 指示文は、Solfege で動いているものと同じ組み立てにしてある。手順 1（対象は、届いたイベントではなく、GitHub のラベルを自分で調べて決める）と手順 4（GitHub への書き込みは仕事そのもの）は、Solfege で担当が何も書かずに終わる原因になった点なので、削らない。
 
