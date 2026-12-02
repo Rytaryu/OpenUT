@@ -85,6 +85,11 @@ pub enum Event {
     PowerOffNotice {
         tracker: TrackerKey,
     },
+    /// Marks exactly the connection ending at this event's content time as user-powered off.
+    /// The source order time determines whether it arrived before the R4 decision deadline.
+    UserPowerOff {
+        tracker: TrackerKey,
+    },
     /// A PC command. An absent tracker denotes a command for all trackers.
     PcCommand {
         tracker: Option<TrackerKey>,

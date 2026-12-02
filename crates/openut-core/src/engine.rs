@@ -217,6 +217,11 @@ impl Engine {
 
     /// Applies an event with the order time assigned by its source stream.
     pub fn apply_ordered(&mut self, mut timed: Timed, order_at: LogTime) {
+        if let Event::UserPowerOff { tracker } = timed.event {
+            self.rules
+                .remember_user_power_off(tracker, timed.at, order_at);
+            return;
+        }
         if let Event::PowerOffNotice { tracker } = timed.event {
             self.record_driver_record(Some((timed.at, timed.offset)), None, Some(order_at), None);
             self.rules
