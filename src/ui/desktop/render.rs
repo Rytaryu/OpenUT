@@ -15,7 +15,7 @@ use super::fonts;
 #[cfg(feature = "unverified-commands")]
 pub(super) mod pairing;
 mod settings;
-pub(super) use settings::{SettingsPage, settings};
+pub(super) use settings::settings;
 
 const BG: Color32 = Color32::from_rgb(0x14, 0x18, 0x21);
 const PANEL: Color32 = Color32::from_rgb(0x1c, 0x21, 0x2b);

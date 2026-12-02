@@ -210,6 +210,9 @@ fn failure_text(reason: CalibrationFailure) -> &'static str {
             "トラッカーとコントローラーがずれないように持ってください"
         }
         CalibrationFailure::AxisMismatch => "もう一度やり直してください",
+        CalibrationFailure::AxisConflict => {
+            "もう一度やり直して、また失敗したら、問題を報告してください"
+        }
         CalibrationFailure::SpaceChanged => "プレイエリアを変えずに、もう一度やり直してください",
         CalibrationFailure::SpaceUnavailable => "SteamVRを起動し直してください",
         CalibrationFailure::SaveFailed => "OpenUTを起動し直してください",

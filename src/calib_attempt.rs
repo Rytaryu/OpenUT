@@ -69,6 +69,7 @@ enum SavedFailure {
     Uncorrelated,
     GripSlipped,
     AxisMismatch,
+    AxisConflict,
     ScaleOutOfRange,
     SpaceUnavailable,
     SpaceChanged,
@@ -338,6 +339,7 @@ struct SavedPair {
 enum SavedFitError {
     Unsolved,
     AxisMismatch,
+    AxisConflict,
     GripSlipped,
     ScaleOutOfRange,
 }

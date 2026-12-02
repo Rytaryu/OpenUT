@@ -3,19 +3,15 @@ use openut::config::NotifyConfig;
 
 use super::{BG, IDLE, INK, INK_2, LINE, PANEL, PANEL_2, focus_ring, font, label, pill};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::ui::desktop) enum SettingsPage {
-    General,
-    Version,
-}
+use crate::ui::view::settings::{SAVE_ERROR_TEXT, SettingRow, SettingsPage, SettingsState, pages};
 
 pub(in crate::ui::desktop) fn settings(
     ui: &mut egui::Ui,
-    page: &mut SettingsPage,
+    state: &mut SettingsState,
     notify: &mut NotifyConfig,
     autostart: &mut bool,
-    autostart_error: Option<&str>,
-    error: Option<&str>,
+    version: &str,
+    rows: &[SettingRow],
 ) -> bool {
     let mut close =
         ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -47,26 +43,23 @@ pub(in crate::ui::desktop) fn settings(
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = vec2(20.0, 2.0);
             ui.vertical(|ui| {
-                for (label, option) in [
-                    ("全般", SettingsPage::General),
-                    ("バージョン情報", SettingsPage::Version),
-                ] {
-                    if tab(ui, label, *page == option) {
-                        *page = option;
+                for option in pages() {
+                    let name = match option {
+                        SettingsPage::General => "全般",
+                        SettingsPage::Version => "バージョン情報",
+                    };
+                    if tab(ui, name, state.page == option) {
+                        state.change_page(option);
                     }
                 }
             });
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    match page {
+                    match state.page {
                         SettingsPage::General => {
-                            general_settings(ui, notify, autostart, autostart_error)
+                            general_settings(ui, notify, autostart, rows, state.save_error)
                         }
-                        SettingsPage::Version => version_information(ui),
-                    }
-                    if let Some(error) = error {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(error).size(14.0).color(super::FAULT));
+                        SettingsPage::Version => version_information(ui, version, state),
                     }
                 });
             });
@@ -106,39 +99,66 @@ fn general_settings(
     ui: &mut egui::Ui,
     notify: &mut NotifyConfig,
     autostart: &mut bool,
-    autostart_error: Option<&str>,
+    rows: &[SettingRow],
+    save_error: Option<SettingRow>,
 ) {
-    switches(ui, [("Windowsの起動時にOpenUTを起動する", autostart)]);
-    if let Some(error) = autostart_error {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(error).size(14.0).color(super::FAULT));
+    if rows.contains(&SettingRow::Startup) {
+        switches(
+            ui,
+            [(
+                SettingRow::Startup,
+                "Windowsの起動時にOpenUTを起動する",
+                autostart,
+            )],
+            save_error,
+        );
+        ui.add_space(12.0);
     }
-    ui.add_space(12.0);
-    switches(
-        ui,
-        [
-            ("VRの中に通知を表示する", &mut notify.steamvr),
-            ("デスクトップに通知を表示する", &mut notify.desktop),
-        ],
-    );
+    let mut notifications = Vec::new();
+    if rows.contains(&SettingRow::SteamVrNotification) {
+        notifications.push((
+            SettingRow::SteamVrNotification,
+            "VRの中に通知を表示する",
+            &mut notify.steamvr,
+        ));
+    }
+    if rows.contains(&SettingRow::DesktopNotification) {
+        notifications.push((
+            SettingRow::DesktopNotification,
+            "デスクトップに通知を表示する",
+            &mut notify.desktop,
+        ));
+    }
+    switches(ui, notifications, save_error);
 }
 
-fn switches<const N: usize>(ui: &mut egui::Ui, rows: [(&str, &mut bool); N]) {
+fn switches<'a>(
+    ui: &mut egui::Ui,
+    rows: impl IntoIterator<Item = (SettingRow, &'static str, &'a mut bool)>,
+    save_error: Option<SettingRow>,
+) {
+    let rows: Vec<_> = rows.into_iter().collect();
+    if rows.is_empty() {
+        return;
+    }
+    let extra = if rows.iter().any(|(row, _, _)| Some(*row) == save_error) {
+        28.0
+    } else {
+        0.0
+    };
     let width = ui.available_width();
-    let (panel, _) = ui.allocate_exact_size(vec2(width, N as f32 * 52.0), Sense::hover());
+    let (panel, _) = ui.allocate_exact_size(
+        vec2(width, rows.len() as f32 * 52.0 + extra),
+        Sense::hover(),
+    );
     ui.painter().rect_filled(panel, 8, PANEL);
-    for (index, (name, value)) in rows.into_iter().enumerate() {
+    let mut top = panel.top();
+    for (index, (kind, name, value)) in rows.into_iter().enumerate() {
         if index > 0 {
-            ui.painter().hline(
-                panel.x_range(),
-                panel.top() + index as f32 * 52.0,
-                Stroke::new(1.0, LINE),
-            );
+            ui.painter()
+                .hline(panel.x_range(), top, Stroke::new(1.0, LINE));
         }
-        let row = Rect::from_min_size(
-            panel.min + vec2(0.0, index as f32 * 52.0),
-            vec2(width, 52.0),
-        );
+        let row = Rect::from_min_size(pos2(panel.left(), top), vec2(width, 52.0));
         let toggle = Rect::from_min_size(row.right_center() - vec2(56.0, 10.0), vec2(40.0, 20.0));
         let response = ui
             .interact(row.shrink(3.0), ui.scope_id().with(name), Sense::click())
@@ -180,11 +200,18 @@ fn switches<const N: usize>(ui: &mut egui::Ui, rows: [(&str, &mut bool); N]) {
             p.circle_filled(toggle.left_center() + vec2(10.0, 0.0), 6.0, color);
         }
         focus_ring(p, toggle, response.has_focus());
+        top += 52.0;
+        if save_error == Some(kind) {
+            inline_error(ui, row, SAVE_ERROR_TEXT);
+            top += 28.0;
+        }
     }
 }
 
-fn version_information(ui: &mut egui::Ui) {
-    let (panel, _) = ui.allocate_exact_size(vec2(ui.available_width(), 156.0), Sense::hover());
+fn version_information(ui: &mut egui::Ui, version: &str, state: &mut SettingsState) {
+    let license_error = state.license_error;
+    let height = 156.0 + if license_error.is_some() { 28.0 } else { 0.0 };
+    let (panel, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let p = ui.painter();
     p.rect_filled(panel, 8, PANEL);
     let left = panel.left() + 20.0;
@@ -194,7 +221,7 @@ fn version_information(ui: &mut egui::Ui) {
     p.text(
         pos2(right, top + 26.0),
         Align2::RIGHT_CENTER,
-        openut::VERSION,
+        version,
         font(14.0, false),
         INK_2,
     );
@@ -208,19 +235,33 @@ fn version_information(ui: &mut egui::Ui) {
             .open_url(egui::OpenUrl::new_tab("https://github.com/Rytaryu/OpenUT"));
     }
 
-    let error_id = ui.make_persistent_id("licenses-open-error");
     let button = Rect::from_min_size(pos2(right - 132.0, top + 113.0), vec2(132.0, 34.0));
-    if pill(ui, button, "表示する", true, false) {
-        let error = crate::ui::licenses::open().err();
-        ui.ctx().data_mut(|data| data.insert_temp(error_id, error));
+    if pill(ui, button, "フォルダーを開く", true, false) {
+        state.license_result(crate::ui::licenses::open());
+        ui.ctx().request_repaint();
     }
-    if let Some(error) = ui
-        .ctx()
-        .data(|data| data.get_temp::<Option<&'static str>>(error_id).flatten())
-    {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(error).size(14.0).color(super::FAULT));
+    if let Some(error) = license_error {
+        let row = Rect::from_min_size(pos2(panel.left(), top + 104.0), vec2(panel.width(), 52.0));
+        inline_error(ui, row, error);
     }
+}
+
+fn inline_error(ui: &egui::Ui, row: Rect, text: &str) {
+    let top = row.bottom() - 6.0;
+    super::mark(
+        ui.painter(),
+        pos2(row.left() + 28.0, top + 10.0),
+        16.0,
+        &crate::ui::view::DeviceTone::Fault,
+        INK_2,
+    );
+    ui.painter().text(
+        pos2(row.left() + 44.0, top),
+        Align2::LEFT_TOP,
+        text,
+        font(14.0, false),
+        INK_2,
+    );
 }
 
 #[cfg(test)]
@@ -228,10 +269,10 @@ mod tests {
     use eframe::egui::{Pos2, Shape};
 
     use super::*;
+    use crate::ui::view::settings::{general_rows, version_text};
 
-    fn paint(width: f32, page: SettingsPage, errors: bool) -> Vec<egui::epaint::ClippedShape> {
+    fn paint(width: f32, mut state: SettingsState, trial: bool) -> Vec<egui::epaint::ClippedShape> {
         let ctx = egui::Context::default();
-        let mut page = page;
         let mut notify = NotifyConfig::default();
         let mut autostart = true;
         let mut output = ctx.run_ui(
@@ -242,11 +283,11 @@ mod tests {
             |ui| {
                 settings(
                     ui,
-                    &mut page,
+                    &mut state,
                     &mut notify,
                     &mut autostart,
-                    errors.then_some("起動時の設定を保存できませんでした"),
-                    errors.then_some("通知の設定を保存できませんでした"),
+                    &version_text("0.1.0", trial),
+                    general_rows(trial, false, false),
                 );
             },
         );
@@ -269,27 +310,67 @@ mod tests {
             .unwrap_or_else(|| panic!("missing text: {text}"))
     }
 
+    fn cards(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
+        shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Rect(shape) if shape.fill == PANEL && shape.rect.height() > 40.0 => {
+                    assert!(clipped.clip_rect.contains_rect(shape.rect));
+                    Some(shape.rect)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn text_count(shapes: &[egui::epaint::ClippedShape], text: &str) -> usize {
+        shapes
+            .iter()
+            .filter(|clipped| {
+                matches!(&clipped.shape,
+            Shape::Text(shape) if shape.galley.text() == text)
+            })
+            .count()
+    }
+
     #[test]
-    fn general_cards_contain_their_labels_and_switches_at_supported_widths() {
+    fn general_cards_keep_rows_and_one_inline_error_inside_at_supported_widths() {
         for width in [1_109.0, 1_000.0] {
-            for errors in [false, true] {
-                let shapes = paint(width, SettingsPage::General, errors);
-                let cards: Vec<_> = shapes
-                    .iter()
-                    .filter_map(|clipped| match &clipped.shape {
-                        Shape::Rect(shape)
-                            if shape.fill == PANEL
-                                && [52.0, 104.0].contains(&shape.rect.height()) =>
-                        {
-                            assert!(clipped.clip_rect.contains_rect(shape.rect));
-                            Some(shape.rect)
+            for error_row in [
+                None,
+                Some(SettingRow::Startup),
+                Some(SettingRow::SteamVrNotification),
+                Some(SettingRow::DesktopNotification),
+            ] {
+                let state = SettingsState {
+                    save_error: error_row,
+                    ..Default::default()
+                };
+                let shapes = paint(width, state, false);
+                let panels = cards(&shapes);
+                assert_eq!(panels.len(), 2);
+                assert_eq!(
+                    panels[0].height(),
+                    52.0 + if error_row == Some(SettingRow::Startup) {
+                        28.0
+                    } else {
+                        0.0
+                    }
+                );
+                assert_eq!(
+                    panels[1].height(),
+                    104.0
+                        + if matches!(
+                            error_row,
+                            Some(SettingRow::SteamVrNotification | SettingRow::DesktopNotification)
+                        ) {
+                            28.0
+                        } else {
+                            0.0
                         }
-                        _ => None,
-                    })
-                    .collect();
-                assert_eq!(cards.len(), 2, "width={width}, errors={errors}");
-                assert!(cards[0].bottom() < cards[1].top());
-                assert_eq!(cards[0].x_range(), cards[1].x_range());
+                );
+                assert!(panels[0].bottom() < panels[1].top());
+                assert_eq!(panels[0].x_range(), panels[1].x_range());
                 let names = [
                     "Windowsの起動時にOpenUTを起動する",
                     "VRの中に通知を表示する",
@@ -308,42 +389,84 @@ mod tests {
                     .collect();
                 assert_eq!(switches.len(), 3);
                 for (index, (name, switch)) in names.into_iter().zip(switches).enumerate() {
-                    let card = cards[usize::from(index > 0)];
+                    let panel = panels[usize::from(index > 0)];
                     let label = text_rect(&shapes, name);
-                    assert!(card.contains_rect(label), "{name}: {label:?} in {card:?}");
-                    assert!(card.contains_rect(switch));
-                    assert!(label.right() < switch.left());
+                    assert!(panel.contains_rect(label));
+                    assert!(panel.contains_rect(switch));
+                    assert!(label.right() + 24.0 < switch.left());
                     assert!((label.center().y - switch.center().y).abs() < 1.0);
                 }
-                if errors {
-                    let autostart = text_rect(&shapes, "起動時の設定を保存できませんでした");
-                    let notification = text_rect(&shapes, "通知の設定を保存できませんでした");
-                    assert!(cards[0].bottom() < autostart.top());
-                    assert!(autostart.bottom() < cards[1].top());
-                    assert!(cards[1].bottom() < notification.top());
-                    assert_eq!(autostart.left(), cards[0].left());
-                    assert_eq!(notification.left(), cards[0].left());
+                assert_eq!(
+                    text_count(&shapes, SAVE_ERROR_TEXT),
+                    usize::from(error_row.is_some())
+                );
+                assert_eq!(text_count(&shapes, "問題の報告"), 0);
+                assert_eq!(text_count(&shapes, "電源周波数"), 0);
+                if let Some(row) = error_row {
+                    let error = text_rect(&shapes, SAVE_ERROR_TEXT);
+                    let index = general_rows(false, false, false)
+                        .iter()
+                        .position(|candidate| *candidate == row)
+                        .unwrap();
+                    let panel = panels[usize::from(index > 0)];
+                    assert!(panel.contains_rect(error));
+                    assert_eq!(error.left(), panel.left() + 44.0);
+                    let row_label = text_rect(&shapes, names[index]);
+                    assert!(row_label.bottom() < error.top());
+                    if row == SettingRow::SteamVrNotification {
+                        assert!(error.bottom() < text_rect(&shapes, names[2]).top());
+                    }
+                    assert!(shapes.iter().any(|clipped| matches!(&clipped.shape,
+                        Shape::Path(shape) if shape.fill == INK_2 && shape.points.len() == 3)));
                 }
             }
         }
     }
 
     #[test]
-    fn version_error_appears_below_the_card_at_supported_widths() {
+    fn version_value_and_license_results_stay_inside_their_card() {
         for width in [1_109.0, 1_000.0] {
-            let shapes = paint(width, SettingsPage::Version, true);
-            let card = shapes
-                .iter()
-                .find_map(|clipped| match &clipped.shape {
-                    Shape::Rect(shape) if shape.fill == PANEL && shape.rect.height() == 156.0 => {
-                        Some(shape.rect)
+            for trial in [false, true] {
+                for error in [
+                    None,
+                    Some("ライセンスのファイルが見つかりません"),
+                    Some("ライセンスのフォルダーを開けませんでした"),
+                ] {
+                    let shapes = paint(
+                        width,
+                        SettingsState {
+                            page: SettingsPage::Version,
+                            save_error: Some(SettingRow::Startup),
+                            license_error: error,
+                        },
+                        trial,
+                    );
+                    let panels = cards(&shapes);
+                    assert_eq!(panels.len(), 1);
+                    let panel = panels[0];
+                    assert_eq!(
+                        panel.height(),
+                        156.0 + if error.is_some() { 28.0 } else { 0.0 }
+                    );
+                    for text in [
+                        "OpenUT",
+                        "使い方",
+                        "ライセンス",
+                        "GitHubで開く",
+                        "フォルダーを開く",
+                        &version_text("0.1.0", trial),
+                    ] {
+                        assert!(panel.contains_rect(text_rect(&shapes, text)), "{text}");
                     }
-                    _ => None,
-                })
-                .expect("version card");
-            let error = text_rect(&shapes, "通知の設定を保存できませんでした");
-            assert!(card.bottom() < error.top());
-            assert_eq!(card.left(), error.left());
+                    assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), 0);
+                    if let Some(error) = error {
+                        let rect = text_rect(&shapes, error);
+                        assert!(panel.contains_rect(rect));
+                        assert_eq!(rect.left(), panel.left() + 44.0);
+                        assert!(rect.top() > text_rect(&shapes, "ライセンス").bottom());
+                    }
+                }
+            }
         }
     }
 }

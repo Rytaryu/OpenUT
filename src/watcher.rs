@@ -24,7 +24,7 @@ mod runtime;
 #[cfg(test)]
 mod tests;
 
-pub use runtime::{WatchSession, watch};
+pub use runtime::{WatchSession, log_ui_failure, watch};
 
 const SUMMARY_INTERVAL_MS: i64 = 60_000;
 const STALLED_AFTER_MS: i64 = 600_000;

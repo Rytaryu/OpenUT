@@ -32,7 +32,11 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
     let window_display = Rc::clone(&display);
     let mut autostart = AutostartSettings::start(launch);
     let mut settings_open = false;
-    let mut settings_page = render::SettingsPage::General;
+    let mut settings = view::settings::SettingsState::default();
+    let trial = cfg!(feature = "unverified-commands");
+    let settings_rows = view::settings::general_rows(trial, false, false);
+    let version = view::settings::version_text(openut::VERSION, trial);
+    let mut previous_openings = 0;
     let mut operation_error = None;
 
     shell::run(
@@ -40,29 +44,54 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
         egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([1000.0, 600.0]),
-        move |ui, _| {
+        move |ui, openings| {
+            // Hidden windows are not drawn. Clear before the first frame after reopening.
+            if previous_openings != openings {
+                settings.hidden();
+                previous_openings = openings;
+            }
             if settings_open {
-                let current = window_display.borrow();
                 let current_notify = window_session.notify();
                 let mut selected_notify = current_notify;
                 let mut selected_autostart = autostart.enabled();
                 settings_open = !render::settings(
                     ui,
-                    &mut settings_page,
+                    &mut settings,
                     &mut selected_notify,
                     &mut selected_autostart,
-                    autostart.error(),
-                    operation_error.as_deref().or(current.error.as_deref()),
+                    &version,
+                    settings_rows,
                 );
-                if current_notify != selected_notify {
-                    operation_error = window_session.set_notify(selected_notify).err();
-                    ui.ctx().request_repaint();
+                use view::settings::SettingRow;
+                for row in [
+                    SettingRow::SteamVrNotification,
+                    SettingRow::DesktopNotification,
+                ] {
+                    let mut requested = window_session.notify();
+                    match row {
+                        SettingRow::SteamVrNotification => {
+                            requested.steamvr = selected_notify.steamvr
+                        }
+                        SettingRow::DesktopNotification => {
+                            requested.desktop = selected_notify.desktop
+                        }
+                        SettingRow::Startup => continue,
+                    }
+                    if requested != window_session.notify() {
+                        settings.save_result(row, window_session.set_notify(requested));
+                        ui.ctx().request_repaint();
+                    }
                 }
                 if autostart.enabled() != selected_autostart {
                     autostart.set(selected_autostart);
+                    let result = autostart
+                        .error()
+                        .map_or(Ok(()), |error| Err(error.to_owned()));
+                    settings.save_result(SettingRow::Startup, result);
                     ui.ctx().request_repaint();
                 }
                 if !settings_open {
+                    settings.closed();
                     ui.ctx().request_repaint();
                 }
                 return;
