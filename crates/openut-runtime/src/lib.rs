@@ -7,6 +7,7 @@ mod slot;
 mod validity;
 
 pub mod pairing;
+pub mod power;
 
 pub use events::{
     Input, LogKind, Output, RuntimeLog, Send, SendKind, SendOutcome, SendReason, SendSeq,

@@ -1,0 +1,656 @@
+use openut_command::CommandId;
+use openut_core::event::Event;
+use openut_core::tracker::TrackerKey;
+use openut_dongle::record::TrackerLabel;
+use openut_runtime::power::{
+    Power, PowerAction, PowerBlock, PowerConfig, PowerInput, PowerLogKind, PowerOutput, PowerSend,
+    PowerState,
+};
+use openut_runtime::{ConnId, Current, DropReason, SendOutcome, SendSeq, Slot, Target, Validity};
+
+const A: ConnId = ConnId(10);
+const B: ConnId = ConnId(20);
+
+fn slot(number: u8) -> Slot {
+    Slot::new(number).expect("synthetic slot")
+}
+
+fn target(number: u8) -> Target {
+    Target {
+        slot: slot(number),
+        label: TrackerLabel(char::from(b'A' + number)),
+    }
+}
+
+fn apply(power: &mut Power, at_ms: u64, input: PowerInput) -> Vec<PowerOutput> {
+    power.apply(at_ms, input, Ok(()))
+}
+
+fn connect(power: &mut Power, number: u8, conn: ConnId, host: bool, usb: bool) {
+    let output = apply(
+        power,
+        0,
+        PowerInput::Connected {
+            target: target(number),
+            conn,
+            host,
+            usb,
+        },
+    );
+    assert_no_effects(&output);
+}
+
+fn connected() -> Power {
+    let mut power = Power::new(PowerConfig::default());
+    connect(&mut power, 0, A, false, false);
+    power
+}
+
+fn action(power: &mut Power, at_ms: u64, action: PowerAction) -> Vec<PowerOutput> {
+    apply(power, at_ms, PowerInput::Action(action))
+}
+
+fn sends(output: &[PowerOutput]) -> Vec<PowerSend> {
+    output
+        .iter()
+        .filter_map(|item| match item {
+            PowerOutput::Send(send) => Some(*send),
+            _ => None,
+        })
+        .collect()
+}
+
+fn one_send(output: &[PowerOutput], number: u8, conn: ConnId, at_ms: u64) -> PowerSend {
+    let sends = sends(output);
+    assert_eq!(sends.len(), 1, "{output:?}");
+    let send = sends[0];
+    assert_eq!(send.id(), CommandId::Tc41);
+    assert_eq!(send.target, target(number));
+    assert_eq!(send.conn, conn);
+    assert_eq!(send.at_ms, at_ms);
+    let logged = output
+        .iter()
+        .find_map(|item| match item {
+            PowerOutput::Log(log) if log.seq == send.seq && log.kind == PowerLogKind::Queued => {
+                Some(log)
+            }
+            _ => None,
+        })
+        .expect("each issued command has an anonymous app log entry");
+    assert_eq!(logged.at_ms, at_ms);
+    assert_eq!(logged.target, send.target);
+    let line = logged.to_string();
+    assert!(line.contains(&format!("{at_ms} ms TC-41")));
+    assert!(line.contains(&format!("枠 {}（{}）", number, send.target.label.0)));
+    send
+}
+
+fn press(power: &mut Power, at_ms: u64) -> PowerSend {
+    let output = action(
+        power,
+        at_ms,
+        PowerAction::Off {
+            slot: slot(0),
+            conn: A,
+        },
+    );
+    let send = one_send(&output, 0, A, at_ms);
+    assert_eq!(power.view().slots[0], PowerState::Busy);
+    assert!(!power.view().all_off_enabled);
+    send
+}
+
+fn outcome(
+    power: &mut Power,
+    at_ms: u64,
+    send: PowerSend,
+    outcome: SendOutcome,
+) -> Vec<PowerOutput> {
+    let output = apply(power, at_ms, PowerInput::SendOutcome { send, outcome });
+    assert!(output.iter().any(|item| matches!(item,
+        PowerOutput::Log(log) if log.seq == send.seq && log.at_ms == at_ms
+            && log.target == send.target
+            && matches!(log.kind, PowerLogKind::SendOutcome { outcome: logged, .. } if logged == outcome)
+    )), "each result is logged even after the attempt is no longer current");
+    output
+}
+
+fn disconnect(power: &mut Power, at_ms: u64, number: u8, conn: ConnId) -> Vec<PowerOutput> {
+    apply(
+        power,
+        at_ms,
+        PowerInput::Disconnected {
+            slot: slot(number),
+            conn,
+        },
+    )
+}
+
+fn marks(output: &[PowerOutput]) -> Vec<(Slot, ConnId, u64, u64)> {
+    output
+        .iter()
+        .filter_map(|item| match item {
+            PowerOutput::UserPowerOff(mark) => {
+                assert_eq!(
+                    mark.event(),
+                    Event::UserPowerOff {
+                        tracker: TrackerKey(u16::from(mark.slot.number()))
+                    },
+                );
+                Some((mark.slot, mark.conn, mark.at_ms, mark.ordered_at_ms))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn blocks(output: &[PowerOutput]) -> Vec<PowerBlock> {
+    output
+        .iter()
+        .filter_map(|item| match item {
+            PowerOutput::Blocked(reason) => Some(*reason),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_no_effects(output: &[PowerOutput]) {
+    assert!(sends(output).is_empty(), "{output:?}");
+    assert!(marks(output).is_empty(), "{output:?}");
+    assert!(blocks(output).is_empty(), "{output:?}");
+}
+
+fn assert_idle(power: &Power, number: usize) {
+    assert_eq!(power.view().slots[number], PowerState::Idle);
+    assert!(!power.view().failures[number]);
+}
+
+#[test]
+fn sent_and_failed_results_reconcile_with_disconnects_in_either_order_once() {
+    for result in [SendOutcome::Sent, SendOutcome::Failed] {
+        for cut_first in [false, true] {
+            let mut power = connected();
+            let send = press(&mut power, 120_000);
+            let output = if cut_first {
+                assert_no_effects(&disconnect(&mut power, 120_045, 0, A));
+                assert_eq!(power.view().slots[0], PowerState::Busy);
+                outcome(&mut power, 120_060, send, result)
+            } else {
+                assert_no_effects(&outcome(&mut power, 120_010, send, result));
+                assert_eq!(power.view().slots[0], PowerState::Busy);
+                disconnect(&mut power, 120_045, 0, A)
+            };
+            let ordered_at_ms = if cut_first { 120_060 } else { 120_045 };
+            assert_eq!(marks(&output), [(slot(0), A, 120_045, ordered_at_ms)]);
+            assert!(sends(&output).is_empty());
+            assert_idle(&power, 0);
+            assert!(!power.view().all_off_enabled);
+            assert_no_effects(&outcome(&mut power, 120_100, send, result));
+            assert_no_effects(&disconnect(&mut power, 120_101, 0, A));
+            assert_no_effects(&apply(&mut power, 200_000, PowerInput::Tick));
+        }
+    }
+}
+
+#[test]
+fn a_dropped_send_never_marks_a_disconnect_or_shows_a_connection_change_dialog() {
+    for cut_first in [false, true] {
+        let mut power = connected();
+        let send = press(&mut power, 120_000);
+        let dropped = SendOutcome::Dropped(DropReason::Disconnected);
+        if cut_first {
+            assert_no_effects(&disconnect(&mut power, 120_045, 0, A));
+            assert_eq!(power.view().slots[0], PowerState::Busy);
+            assert_no_effects(&outcome(&mut power, 120_060, send, dropped));
+        } else {
+            assert_no_effects(&outcome(&mut power, 120_010, send, dropped));
+            assert_no_effects(&disconnect(&mut power, 120_045, 0, A));
+        }
+        assert_idle(&power, 0);
+        assert_eq!(power.view().blocked, None);
+    }
+}
+
+#[test]
+fn the_wait_window_includes_its_last_millisecond_in_both_arrival_orders() {
+    for result in [SendOutcome::Sent, SendOutcome::Failed] {
+        for cut_first in [false, true] {
+            for late in [false, true] {
+                let mut power = connected();
+                let send = press(&mut power, 120_000);
+                let output = if cut_first {
+                    assert_no_effects(&disconnect(&mut power, 120_045, 0, A));
+                    assert_no_effects(&apply(&mut power, 123_045, PowerInput::Tick));
+                    assert_eq!(power.view().slots[0], PowerState::Busy);
+                    outcome(&mut power, 123_045 + u64::from(late), send, result)
+                } else {
+                    assert_no_effects(&outcome(&mut power, 120_010, send, result));
+                    assert_no_effects(&apply(&mut power, 123_010, PowerInput::Tick));
+                    assert_eq!(power.view().slots[0], PowerState::Busy);
+                    disconnect(&mut power, 123_010 + u64::from(late), 0, A)
+                };
+                let (cut_at, ordered_at) = if cut_first {
+                    (120_045, 123_045)
+                } else {
+                    (123_010, 123_010)
+                };
+                let expected = if late {
+                    Vec::new()
+                } else {
+                    vec![(slot(0), A, cut_at, ordered_at)]
+                };
+                assert_eq!(marks(&output), expected);
+                assert!(sends(&output).is_empty());
+                assert_idle(&power, 0);
+                assert_no_effects(&outcome(&mut power, 130_000, send, result));
+            }
+        }
+    }
+}
+
+#[test]
+fn failure_rows_expire_or_clear_on_disconnect_without_any_automatic_retry() {
+    for result in [SendOutcome::Sent, SendOutcome::Failed] {
+        for eventually_disconnects in [false, true] {
+            let mut power = connected();
+            let send = press(&mut power, 120_000);
+            assert_no_effects(&outcome(&mut power, 120_010, send, result));
+            assert!(!power.view().failures[0]);
+            assert_no_effects(&apply(&mut power, 123_011, PowerInput::Tick));
+            assert_eq!(power.view().slots[0], PowerState::Failed);
+            assert!(power.view().failures[0]);
+            assert!(power.view().all_off_enabled);
+            assert_no_effects(&apply(&mut power, 129_999, PowerInput::Tick));
+            if eventually_disconnects {
+                assert_no_effects(&disconnect(&mut power, 130_000, 0, A));
+                assert!(!power.view().all_off_enabled);
+            } else {
+                assert_no_effects(&apply(&mut power, 183_011, PowerInput::Tick));
+                assert!(power.view().all_off_enabled);
+            }
+            assert_idle(&power, 0);
+            assert_no_effects(&apply(&mut power, 300_000, PowerInput::Tick));
+        }
+    }
+}
+
+#[test]
+fn a_missing_result_waits_only_while_connected_or_within_the_cut_window() {
+    let mut power = connected();
+    let send = press(&mut power, 120_000);
+    assert_no_effects(&apply(&mut power, 600_000, PowerInput::Tick));
+    assert_eq!(power.view().slots[0], PowerState::Busy);
+    assert!(!power.view().failures[0]);
+    assert_no_effects(&disconnect(&mut power, 600_045, 0, A));
+    assert_no_effects(&apply(&mut power, 603_045, PowerInput::Tick));
+    assert_eq!(power.view().slots[0], PowerState::Busy);
+    assert_no_effects(&apply(&mut power, 603_046, PowerInput::Tick));
+    assert_idle(&power, 0);
+    let late = outcome(&mut power, 604_000, send, SendOutcome::Sent);
+    assert_no_effects(&late);
+    assert!(late.iter().any(|item| matches!(item, PowerOutput::Log(_))));
+    assert_idle(&power, 0);
+}
+
+#[test]
+fn retrying_starts_a_new_attempt_and_cannot_extend_the_previous_wait_window() {
+    for next_result in [
+        Some(SendOutcome::Sent),
+        Some(SendOutcome::Dropped(DropReason::Disconnected)),
+        None,
+    ] {
+        let mut power = connected();
+        let first = press(&mut power, 120_000);
+        assert_no_effects(&outcome(&mut power, 120_010, first, SendOutcome::Sent));
+        assert_no_effects(&apply(&mut power, 123_011, PowerInput::Tick));
+        assert_eq!(power.view().slots[0], PowerState::Failed);
+        let retry = press(&mut power, 130_000);
+        assert_ne!(retry.seq, first.seq);
+        assert!(!power.view().failures[0]);
+        assert_no_effects(&outcome(&mut power, 130_005, first, SendOutcome::Sent));
+        assert_eq!(power.view().slots[0], PowerState::Busy);
+        match next_result {
+            Some(SendOutcome::Sent) => {
+                assert_no_effects(&outcome(&mut power, 130_010, retry, SendOutcome::Sent));
+                assert_eq!(
+                    marks(&disconnect(&mut power, 130_045, 0, A)),
+                    [(slot(0), A, 130_045, 130_045)]
+                );
+            }
+            Some(result) => {
+                assert_no_effects(&disconnect(&mut power, 130_020, 0, A));
+                assert_no_effects(&outcome(&mut power, 130_030, retry, result));
+            }
+            None => {
+                assert_no_effects(&disconnect(&mut power, 130_020, 0, A));
+                assert_no_effects(&apply(&mut power, 133_021, PowerInput::Tick));
+            }
+        }
+        assert_idle(&power, 0);
+    }
+}
+
+#[test]
+fn marks_are_bound_to_the_selected_connection_and_the_matching_sequence() {
+    let mut power = connected();
+    connect(&mut power, 1, B, false, false);
+    assert_no_effects(&action(
+        &mut power,
+        119_000,
+        PowerAction::Off {
+            slot: slot(0),
+            conn: B,
+        },
+    ));
+    assert_idle(&power, 0);
+    let send = press(&mut power, 120_000);
+    let unrelated = PowerSend {
+        seq: SendSeq(send.seq.0 + 100),
+        ..send
+    };
+    let unmatched = outcome(&mut power, 120_010, unrelated, SendOutcome::Sent);
+    assert_no_effects(&unmatched);
+    assert!(
+        unmatched
+            .iter()
+            .any(|item| matches!(item, PowerOutput::Log(_)))
+    );
+    assert_eq!(power.view().slots[0], PowerState::Busy);
+    assert_no_effects(&disconnect(&mut power, 120_020, 1, B));
+    assert_no_effects(&disconnect(&mut power, 120_030, 0, B));
+    assert_eq!(power.view().slots[0], PowerState::Busy);
+    assert_no_effects(&outcome(&mut power, 120_040, send, SendOutcome::Sent));
+    assert_eq!(
+        marks(&disconnect(&mut power, 120_045, 0, A)),
+        [(slot(0), A, 120_045, 120_045)]
+    );
+    assert_idle(&power, 0);
+    assert_no_effects(&apply(
+        &mut power,
+        120_050,
+        PowerInput::Connected {
+            target: target(0),
+            conn: B,
+            host: false,
+            usb: false,
+        },
+    ));
+    assert_no_effects(&disconnect(&mut power, 120_060, 0, B));
+    assert_no_effects(&outcome(&mut power, 120_070, send, SendOutcome::Sent));
+
+    // A new connection may already occupy the slot when the old send's result arrives.
+    let mut power = connected();
+    let old = press(&mut power, 120_000);
+    assert_no_effects(&disconnect(&mut power, 120_045, 0, A));
+    assert_no_effects(&apply(
+        &mut power,
+        120_050,
+        PowerInput::Connected {
+            target: target(0),
+            conn: B,
+            host: false,
+            usb: false,
+        },
+    ));
+    assert_eq!(
+        marks(&outcome(&mut power, 120_060, old, SendOutcome::Sent)),
+        [(slot(0), A, 120_045, 120_060)]
+    );
+    assert!(power.view().all_off_enabled);
+    assert_no_effects(&disconnect(&mut power, 120_070, 0, B));
+}
+
+#[test]
+fn all_off_sends_clients_before_the_host_at_one_hundred_millisecond_intervals() {
+    let mut power = Power::new(PowerConfig::default());
+    connect(&mut power, 0, A, true, false);
+    connect(&mut power, 1, B, false, false);
+    connect(&mut power, 2, ConnId(30), false, false);
+    connect(&mut power, 3, ConnId(40), false, true);
+    assert!(power.view().all_off_enabled);
+    let first = one_send(
+        &action(&mut power, 120_000, PowerAction::AllOff),
+        1,
+        B,
+        120_000,
+    );
+    assert_eq!(
+        power.view().slots,
+        [
+            PowerState::Busy,
+            PowerState::Busy,
+            PowerState::Busy,
+            PowerState::Idle,
+            PowerState::Idle
+        ]
+    );
+    assert!(!power.view().all_off_enabled);
+    assert_no_effects(&action(
+        &mut power,
+        120_001,
+        PowerAction::Off {
+            slot: slot(1),
+            conn: B,
+        },
+    ));
+    assert_no_effects(&apply(&mut power, 120_099, PowerInput::Tick));
+    let second = one_send(
+        &apply(&mut power, 120_100, PowerInput::Tick),
+        2,
+        ConnId(30),
+        120_100,
+    );
+    assert_no_effects(&apply(&mut power, 120_199, PowerInput::Tick));
+    let host = one_send(&apply(&mut power, 120_200, PowerInput::Tick), 0, A, 120_200);
+    let all = [first, second, host];
+    for (index, send) in all.into_iter().enumerate() {
+        let received_at = 120_300 + index as u64 * 100;
+        assert_no_effects(&outcome(&mut power, received_at, send, SendOutcome::Sent));
+        assert_eq!(
+            marks(&disconnect(
+                &mut power,
+                received_at + 45,
+                send.target.slot.number(),
+                send.conn
+            )),
+            [(
+                send.target.slot,
+                send.conn,
+                received_at + 45,
+                received_at + 45
+            )]
+        );
+    }
+    assert_eq!(power.view().slots, [PowerState::Idle; 5]);
+    assert!(!power.view().all_off_enabled);
+    assert_no_effects(&action(
+        &mut power,
+        121_000,
+        PowerAction::Off {
+            slot: slot(3),
+            conn: ConnId(40),
+        },
+    ));
+    assert_no_effects(&action(
+        &mut power,
+        121_001,
+        PowerAction::Off {
+            slot: slot(4),
+            conn: ConnId(50),
+        },
+    ));
+}
+
+#[test]
+fn a_late_tick_does_not_bunch_overdue_all_off_commands_into_a_single_burst() {
+    let mut power = connected();
+    connect(&mut power, 1, B, true, false);
+    connect(&mut power, 2, ConnId(30), false, false);
+    one_send(
+        &action(&mut power, 120_000, PowerAction::AllOff),
+        0,
+        A,
+        120_000,
+    );
+    one_send(
+        &apply(&mut power, 120_250, PowerInput::Tick),
+        2,
+        ConnId(30),
+        120_250,
+    );
+    assert_no_effects(&apply(&mut power, 120_349, PowerInput::Tick));
+    one_send(&apply(&mut power, 120_350, PowerInput::Tick), 1, B, 120_350);
+}
+
+#[test]
+fn all_off_skips_a_busy_slot_and_does_not_replace_its_pending_send() {
+    let mut power = connected();
+    connect(&mut power, 1, B, true, false);
+    connect(&mut power, 2, ConnId(30), false, false);
+    let pending = press(&mut power, 120_000);
+    let client = one_send(
+        &action(&mut power, 120_010, PowerAction::AllOff),
+        2,
+        ConnId(30),
+        120_010,
+    );
+    assert_ne!(client.seq, pending.seq);
+    let host = one_send(&apply(&mut power, 120_110, PowerInput::Tick), 1, B, 120_110);
+    assert_ne!(host.seq, pending.seq);
+    assert_no_effects(&outcome(&mut power, 120_120, pending, SendOutcome::Sent));
+    assert_eq!(
+        marks(&disconnect(&mut power, 120_145, 0, A)),
+        [(slot(0), A, 120_145, 120_145)]
+    );
+}
+
+#[test]
+fn gates_block_actions_and_report_multiple_dropped_sends_only_once() {
+    for reason in [
+        PowerBlock::HubRunning,
+        PowerBlock::DongleMissing,
+        PowerBlock::TrialDisabled,
+    ] {
+        for all_off in [false, true] {
+            let mut power = connected();
+            let action = if all_off {
+                PowerAction::AllOff
+            } else {
+                PowerAction::Off {
+                    slot: slot(0),
+                    conn: A,
+                }
+            };
+            let output = power.apply(120_000, PowerInput::Action(action), Err(reason));
+            assert!(sends(&output).is_empty());
+            assert!(marks(&output).is_empty());
+            assert_eq!(blocks(&output), [reason]);
+            assert_eq!(power.view().blocked, Some(reason));
+            assert_idle(&power, 0);
+        }
+    }
+    for reason in [PowerBlock::HubRunning, PowerBlock::DongleMissing] {
+        let mut power = connected();
+        connect(&mut power, 1, B, true, false);
+        connect(&mut power, 2, ConnId(30), false, false);
+        let mut pending = sends(&action(&mut power, 120_000, PowerAction::AllOff));
+        pending.extend(sends(&apply(&mut power, 120_100, PowerInput::Tick)));
+        pending.extend(sends(&apply(&mut power, 120_200, PowerInput::Tick)));
+        assert_eq!(pending.len(), 3);
+        let mut reasons = Vec::new();
+        for (index, send) in pending.into_iter().enumerate() {
+            let output = power.apply(
+                120_300 + index as u64,
+                PowerInput::SendOutcome {
+                    send,
+                    outcome: SendOutcome::Dropped(DropReason::GateBroken),
+                },
+                Err(reason),
+            );
+            assert!(sends(&output).is_empty());
+            assert!(marks(&output).is_empty());
+            reasons.extend(blocks(&output));
+        }
+        assert_eq!(reasons, [reason]);
+        assert_eq!(power.view().slots, [PowerState::Idle; 5]);
+        assert_eq!(power.view().blocked, Some(reason));
+    }
+}
+
+#[test]
+fn lifecycle_inputs_cancel_an_all_off_queue_before_a_due_send() {
+    for (input, reason) in [
+        (PowerInput::HubAppeared, Some(PowerBlock::HubRunning)),
+        (PowerInput::DongleRemoved, Some(PowerBlock::DongleMissing)),
+        (PowerInput::Stopped, None),
+    ] {
+        let mut power = connected();
+        connect(&mut power, 1, B, true, false);
+        connect(&mut power, 2, ConnId(30), false, false);
+        let first = one_send(
+            &action(&mut power, 120_000, PowerAction::AllOff),
+            0,
+            A,
+            120_000,
+        );
+        let cancelled = apply(&mut power, 120_100, input);
+        assert!(sends(&cancelled).is_empty());
+        assert!(marks(&cancelled).is_empty());
+        assert_eq!(blocks(&cancelled), reason.into_iter().collect::<Vec<_>>());
+        assert_eq!(power.view().slots, [PowerState::Idle; 5]);
+        assert_no_effects(&apply(&mut power, 200_000, PowerInput::Tick));
+        assert_no_effects(&outcome(&mut power, 200_010, first, SendOutcome::Sent));
+        assert_no_effects(&disconnect(&mut power, 200_045, 0, A));
+    }
+}
+
+#[test]
+fn send_validity_cannot_survive_a_reused_slot_or_depend_on_host_and_wifi_changes() {
+    let mut power = connected();
+    let send = press(&mut power, 120_000);
+    assert_eq!(
+        send.validity(),
+        Validity::Connection {
+            conn: A,
+            host: None,
+            wifi: None
+        }
+    );
+    let mut current = Current::default();
+    current.connections[0] = Some(A);
+    assert_eq!(send.validity().check(send.target, &current), Ok(()));
+    current.host.0 = 999;
+    current.wifi.0 = 999;
+    assert_eq!(send.validity().check(send.target, &current), Ok(()));
+    current.connections[0] = Some(B);
+    assert_eq!(
+        send.validity().check(send.target, &current),
+        Err(DropReason::Disconnected)
+    );
+    current.connections[0] = None;
+    assert_eq!(
+        send.validity().check(send.target, &current),
+        Err(DropReason::Disconnected)
+    );
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn a_power_intent_builds_only_one_addressed_apf_report_offline() {
+    use openut_command::{Risk, TrackerAddress};
+
+    let mut power = connected();
+    let send = press(&mut power, 120_000);
+    assert_eq!(send.id().spec().risk, Risk::UserActionOnly);
+    // Explicitly synthetic, never obtained from a tracker or an external log.
+    let fake_address = [1, 2, 3, 4, 5];
+    let reports = send
+        .build(TrackerAddress::from_bytes(fake_address))
+        .unwrap();
+    assert_eq!(reports.len(), 1);
+    let bytes = reports[0].as_bytes_for_transport();
+    assert_eq!(&bytes[..4], &[0x18, 15, 0x03, 0x23]);
+    assert_eq!(&bytes[4..9], &fake_address);
+    assert_eq!(&bytes[9..15], &[0, 1, 3, b'A', b'P', b'F']);
+    assert!(bytes[15..].iter().all(|byte| *byte == 0));
+}

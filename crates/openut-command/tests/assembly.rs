@@ -38,6 +38,7 @@ fn assert_frame(report: &Report, payload: &[u8]) {
 #[test]
 fn tracker_commands_match_all_64_bytes_for_the_k4_variants() {
     for (command, text) in [
+        (TrackerCommand::PowerOff, "APF"),
         (TrackerCommand::TrackingMode(TrackingRole::Host), "ATM21"),
         (TrackerCommand::TrackingMode(TrackingRole::Client), "ATM11"),
         (TrackerCommand::AssignNumber(0), "ANI0"),
