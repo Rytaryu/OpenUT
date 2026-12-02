@@ -8,6 +8,7 @@ mod calibration;
 mod capture;
 #[cfg(any(windows, test))]
 mod display;
+pub mod frequency;
 #[cfg(any(windows, test))]
 mod hub_status;
 #[cfg(any(windows, test))]
@@ -115,6 +116,7 @@ mod windows {
     use super::calibration::CalibrationRuntime;
     use super::capture::{CaptureItem, capture, drain_after_stop};
     use super::display::{TrackingDisplay, input::TrackerEvents};
+    use super::frequency::FrequencySettings;
     use super::hub_status::HubStatus;
     use super::k4::K4Transport;
     #[cfg(feature = "unverified-commands")]
@@ -140,6 +142,11 @@ mod windows {
     const CONSOLE_INTERVAL_US: u64 = 1_000_000;
     const LOG_INTERVAL_US: u64 = 10_000_000;
     const TRACKER_NAMES_SAVE_NOTICE: &str = "トラッカーの名前の表を保存できませんでした。この起動では、新しいトラッカーには届いた順の名前を使います。";
+
+    struct RunSettings {
+        config: RunConfig,
+        frequency: FrequencySettings,
+    }
 
     pub fn start(options: super::RunOptions) -> Result<(), String> {
         if options.trial == Some(Trial::K5) {
@@ -176,6 +183,15 @@ mod windows {
         #[cfg(feature = "unverified-commands")] setup_ui: Option<SetupUiRuntime>,
     ) -> Result<(), String> {
         let paths = AppPaths::resolve(options.config_path.as_deref(), None);
+        #[cfg(feature = "unverified-commands")]
+        let frequency = pairing
+            .as_ref()
+            .map(PairingRuntime::frequency)
+            .or_else(|| setup_ui.as_ref().map(SetupUiRuntime::frequency));
+        #[cfg(not(feature = "unverified-commands"))]
+        let frequency: Option<FrequencySettings> = None;
+        let frequency =
+            frequency.unwrap_or_else(|| FrequencySettings::open(paths.config.as_deref()));
         let mut log = AppLog::open();
         #[cfg(feature = "unverified-commands")]
         {
@@ -204,7 +220,7 @@ mod windows {
             report_notice(notice, &mut io::stdout().lock(), &mut log)?;
         }
         let result = run_with(
-            config,
+            RunSettings { config, frequency },
             options.trial,
             options.record,
             TrackerNamesFile::new(paths.tracker_names),
@@ -222,7 +238,7 @@ mod windows {
     }
 
     fn run_with(
-        config: RunConfig,
+        settings: RunSettings,
         trial_mode: Option<Trial>,
         record: bool,
         mut names_file: TrackerNamesFile,
@@ -230,6 +246,7 @@ mod windows {
         #[cfg(feature = "unverified-commands")] mut pairing: Option<PairingRuntime>,
         #[cfg(feature = "unverified-commands")] setup_ui: Option<SetupUiRuntime>,
     ) -> Result<(), String> {
+        let RunSettings { config, frequency } = settings;
         let guard = ServerGuard::default();
         let mut processes =
             ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
@@ -355,7 +372,14 @@ mod windows {
                 return Err(error.to_string());
             }
         };
-        let mut transport = open_transport(config.k4, physical, &devices, tracking.current())?;
+        let mut transport = open_transport(
+            config.k4,
+            frequency.snapshot().rate,
+            physical,
+            &devices,
+            tracking.current(),
+        )?
+        .with_frequency(frequency);
         #[cfg(feature = "unverified-commands")]
         let safety = physical.then(|| Arc::new(SendSafety::new(transport.safety_gate())));
         #[cfg(feature = "unverified-commands")]
@@ -1094,6 +1118,7 @@ mod windows {
 
     fn open_transport(
         config: K4Settings,
+        camera_rate: crate::hub_camera_rate::CameraRate,
         trial: bool,
         devices: &DeviceList,
         current: openut_runtime::Current,
@@ -1107,10 +1132,9 @@ mod windows {
             let gate = Arc::new(SendGate::new(current));
             let worker = spawn_windows_worker(Arc::clone(&gate), endpoint.to_owned())
                 .map_err(|_| "ドングルの送り口を開けませんでした。".to_owned())?;
-            let rate = if config.camera_fps == 60 {
-                CameraRate::Hz60
-            } else {
-                CameraRate::Hz50
+            let rate = match camera_rate {
+                crate::hub_camera_rate::CameraRate::Hz50 => CameraRate::Hz50,
+                crate::hub_camera_rate::CameraRate::Hz60 => CameraRate::Hz60,
             };
             return Ok(K4Transport::with_worker(
                 config.send_gap_ms,
@@ -1120,7 +1144,7 @@ mod windows {
                 config.wifi_country,
             ));
         }
-        let _ = (trial, devices);
+        let _ = (trial, devices, camera_rate);
         Ok(K4Transport::shadow(config.send_gap_ms, current))
     }
 

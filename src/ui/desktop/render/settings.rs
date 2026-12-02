@@ -3,7 +3,15 @@ use openut::config::NotifyConfig;
 
 use super::{BG, IDLE, INK, INK_2, LINE, PANEL, PANEL_2, focus_ring, font, label, pill};
 
-use crate::ui::view::settings::{SAVE_ERROR_TEXT, SettingRow, SettingsPage, SettingsState, pages};
+use crate::ui::view::settings::{
+    FrequencyView, SAVE_ERROR_TEXT, SettingRow, SettingsPage, SettingsState, pages,
+};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in crate::ui::desktop) struct SettingsResponse {
+    pub(in crate::ui::desktop) closed: bool,
+    pub(in crate::ui::desktop) frequency: Option<u8>,
+}
 
 pub(in crate::ui::desktop) fn settings(
     ui: &mut egui::Ui,
@@ -12,9 +20,12 @@ pub(in crate::ui::desktop) fn settings(
     autostart: &mut bool,
     version: &str,
     rows: &[SettingRow],
-) -> bool {
-    let mut close =
-        ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    frequency: Option<FrequencyView>,
+) -> SettingsResponse {
+    let mut result = SettingsResponse {
+        closed: ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)),
+        ..Default::default()
+    };
     let frame = egui::Frame::NONE
         .fill(BG)
         .inner_margin(egui::Margin::symmetric(20, 16));
@@ -37,7 +48,7 @@ pub(in crate::ui::desktop) fn settings(
                 .line_segment([center - delta, center + delta], Stroke::new(1.6, INK_2));
         }
         focus_ring(ui.painter(), close_rect, button.has_focus());
-        close |= button.clicked();
+        result.closed |= button.clicked();
 
         ui.add_space(12.0);
         ui.horizontal_top(|ui| {
@@ -57,7 +68,14 @@ pub(in crate::ui::desktop) fn settings(
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     match state.page {
                         SettingsPage::General => {
-                            general_settings(ui, notify, autostart, rows, state.save_error)
+                            result.frequency = general_settings(
+                                ui,
+                                notify,
+                                autostart,
+                                rows,
+                                state.save_error,
+                                frequency,
+                            );
                         }
                         SettingsPage::Version => version_information(ui, version, state),
                     }
@@ -65,7 +83,7 @@ pub(in crate::ui::desktop) fn settings(
             });
         });
     });
-    close
+    result
 }
 
 fn tab(ui: &mut egui::Ui, name: &str, selected: bool) -> bool {
@@ -101,7 +119,8 @@ fn general_settings(
     autostart: &mut bool,
     rows: &[SettingRow],
     save_error: Option<SettingRow>,
-) {
+    frequency: Option<FrequencyView>,
+) -> Option<u8> {
     if rows.contains(&SettingRow::Startup) {
         switches(
             ui,
@@ -130,6 +149,139 @@ fn general_settings(
         ));
     }
     switches(ui, notifications, save_error);
+    if rows.contains(&SettingRow::PowerFrequency) {
+        ui.add_space(12.0);
+        frequency_row(
+            ui,
+            frequency.unwrap_or(FrequencyView {
+                hz: 60,
+                pending: false,
+            }),
+            save_error == Some(SettingRow::PowerFrequency),
+        )
+    } else {
+        None
+    }
+}
+
+fn frequency_row(ui: &mut egui::Ui, frequency: FrequencyView, save_error: bool) -> Option<u8> {
+    let lines = usize::from(save_error) + usize::from(frequency.pending);
+    let (panel, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 52.0 + lines as f32 * 28.0),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(panel, 8, PANEL);
+    let row = Rect::from_min_size(panel.min, vec2(panel.width(), 52.0));
+    label(
+        ui.painter(),
+        row.left_center() + vec2(20.0, 0.0),
+        "電源周波数",
+        14.0,
+        false,
+        INK,
+    );
+    let choices = Rect::from_min_size(row.right_center() - vec2(144.0, 17.0), vec2(128.0, 34.0));
+    let selected_hz = if frequency.hz == 50 { 50 } else { 60 };
+    let group = ui.interact(
+        choices,
+        ui.scope_id().with("frequency_group"),
+        Sense::focusable_noninteractive(),
+    );
+    group.widget_info(|| egui::WidgetInfo::labeled(egui::Role::RadioGroup, true, "電源周波数"));
+    let ids = [
+        ui.scope_id().with(("frequency", 50_u8)),
+        ui.scope_id().with(("frequency", 60_u8)),
+    ];
+    let mut selected = None;
+    for (index, hz) in [50_u8, 60_u8].into_iter().enumerate() {
+        let rect = Rect::from_min_size(
+            choices.min + vec2(index as f32 * 64.0, 0.0),
+            vec2(64.0, 34.0),
+        );
+        let response = ui
+            .interact(rect, ids[index], Sense::CLICK)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let text = if hz == 50 { "50Hz" } else { "60Hz" };
+        let active = hz == selected_hz;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, text)
+        });
+        let corners = if index == 0 {
+            egui::CornerRadius {
+                nw: 6,
+                ne: 0,
+                sw: 6,
+                se: 0,
+            }
+        } else {
+            egui::CornerRadius {
+                nw: 0,
+                ne: 6,
+                sw: 0,
+                se: 6,
+            }
+        };
+        if active || response.hovered() {
+            ui.painter()
+                .rect_filled(rect, corners, if active { INK } else { PANEL_2 });
+        }
+        ui.painter().text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            font(14.0, true),
+            if active {
+                Color32::from_rgb(0x10, 0x13, 0x1a)
+            } else {
+                INK
+            },
+        );
+        if response.clicked()
+            && (!response.clicked_by(egui::PointerButton::Primary)
+                || response
+                    .interact_pointer_pos()
+                    .is_some_and(|point| rect.contains(point)))
+        {
+            selected = Some(hz);
+        }
+        if response.clicked() || response.is_pointer_button_down_on() {
+            group.request_focus();
+        }
+    }
+    ui.painter()
+        .rect_stroke(choices, 6, Stroke::new(1.0, IDLE), StrokeKind::Inside);
+    ui.painter().vline(
+        choices.center().x,
+        choices.y_range(),
+        Stroke::new(1.0, IDLE),
+    );
+    focus_ring(ui.painter(), choices, group.has_focus());
+    if group.has_focus() {
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                group.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft)) {
+            selected = Some(50);
+        }
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)) {
+            selected = Some(60);
+        }
+    }
+    let mut note_row = row;
+    if save_error {
+        inline_error(ui, note_row, SAVE_ERROR_TEXT);
+        note_row = note_row.translate(vec2(0.0, 28.0));
+    }
+    if let Some(text) = frequency.pending_notice() {
+        inline_notice(ui, note_row, text, crate::ui::view::DeviceTone::Waiting);
+    }
+    selected
 }
 
 fn switches<'a>(
@@ -247,12 +399,16 @@ fn version_information(ui: &mut egui::Ui, version: &str, state: &mut SettingsSta
 }
 
 fn inline_error(ui: &egui::Ui, row: Rect, text: &str) {
+    inline_notice(ui, row, text, crate::ui::view::DeviceTone::Fault);
+}
+
+fn inline_notice(ui: &egui::Ui, row: Rect, text: &str, tone: crate::ui::view::DeviceTone) {
     let top = row.bottom() - 6.0;
     super::mark(
         ui.painter(),
         pos2(row.left() + 28.0, top + 10.0),
         16.0,
-        &crate::ui::view::DeviceTone::Fault,
+        &tone,
         INK_2,
     );
     ui.painter().text(
@@ -269,7 +425,7 @@ mod tests {
     use eframe::egui::{Pos2, Shape};
 
     use super::*;
-    use crate::ui::view::settings::{general_rows, version_text};
+    use crate::ui::view::settings::{FREQUENCY_PENDING_TEXT, general_rows, version_text};
 
     fn paint(width: f32, mut state: SettingsState, trial: bool) -> Vec<egui::epaint::ClippedShape> {
         let ctx = egui::Context::default();
@@ -288,6 +444,7 @@ mod tests {
                     &mut autostart,
                     &version_text("0.1.0", trial),
                     general_rows(trial, false, false),
+                    None,
                 );
             },
         );
@@ -331,6 +488,218 @@ mod tests {
             Shape::Text(shape) if shape.galley.text() == text)
             })
             .count()
+    }
+
+    fn frequency_frame(
+        ctx: &egui::Context,
+        width: f32,
+        state: &mut SettingsState,
+        frequency: FrequencyView,
+        events: Vec<egui::Event>,
+    ) -> (SettingsResponse, Vec<egui::epaint::ClippedShape>) {
+        let mut result = SettingsResponse::default();
+        let mut notify = NotifyConfig::default();
+        let mut autostart = false;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                result = settings(
+                    ui,
+                    state,
+                    &mut notify,
+                    &mut autostart,
+                    "0.1.0（試し用）",
+                    general_rows(true, true, true),
+                    Some(frequency),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        (result, output.shapes)
+    }
+
+    #[test]
+    fn frequency_choices_and_independent_notices_stay_inside_their_card() {
+        for width in [1_109.0, 1_000.0] {
+            for hz in [50, 60] {
+                for pending in [false, true] {
+                    for error_row in [
+                        None,
+                        Some(SettingRow::Startup),
+                        Some(SettingRow::PowerFrequency),
+                    ] {
+                        let mut state = SettingsState {
+                            save_error: error_row,
+                            ..Default::default()
+                        };
+                        let (_, shapes) = frequency_frame(
+                            &egui::Context::default(),
+                            width,
+                            &mut state,
+                            FrequencyView { hz, pending },
+                            Vec::new(),
+                        );
+                        let panels = cards(&shapes);
+                        assert_eq!(panels.len(), 3);
+                        let panel = panels[2];
+                        assert_eq!(
+                            panel.height(),
+                            52.0 + 28.0
+                                * (usize::from(pending)
+                                    + usize::from(error_row == Some(SettingRow::PowerFrequency)))
+                                    as f32
+                        );
+                        assert!(panels[1].bottom() < panel.top());
+                        let label = text_rect(&shapes, "電源周波数");
+                        assert_eq!(label.left(), panel.left() + 20.0);
+                        let choices: Vec<_> = shapes
+                            .iter()
+                            .filter_map(|clipped| match &clipped.shape {
+                                Shape::Rect(shape)
+                                    if shape.fill == INK
+                                        && shape.rect.size() == vec2(64.0, 34.0) =>
+                                {
+                                    Some(shape.rect)
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        assert_eq!(choices.len(), 1);
+                        assert_eq!(
+                            choices[0].right(),
+                            panel.right() - if hz == 60 { 16.0 } else { 80.0 }
+                        );
+                        for text in ["50Hz", "60Hz"] {
+                            assert!(panel.contains_rect(text_rect(&shapes, text)));
+                        }
+                        assert!(label.right() + 24.0 < text_rect(&shapes, "50Hz").left());
+                        assert_eq!(
+                            text_count(&shapes, FREQUENCY_PENDING_TEXT),
+                            usize::from(pending)
+                        );
+                        assert_eq!(
+                            text_count(&shapes, SAVE_ERROR_TEXT),
+                            usize::from(error_row.is_some())
+                        );
+                        if pending {
+                            let notice = text_rect(&shapes, FREQUENCY_PENDING_TEXT);
+                            assert!(panel.contains_rect(notice));
+                            assert_eq!(notice.left(), panel.left() + 44.0);
+                            assert!(shapes.iter().any(|clipped| matches!(&clipped.shape,
+                                Shape::Path(shape) if shape.fill == INK_2 && shape.points.len() == 13)));
+                        }
+                        if error_row == Some(SettingRow::PowerFrequency) {
+                            let error = text_rect(&shapes, SAVE_ERROR_TEXT);
+                            assert!(panel.contains_rect(error));
+                            if pending {
+                                assert!(
+                                    error.bottom()
+                                        < text_rect(&shapes, FREQUENCY_PENDING_TEXT).top()
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn pointer(pos: Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    #[test]
+    fn clicking_the_selected_frequency_still_requests_a_save_and_arrows_choose_either_side() {
+        let ctx = egui::Context::default();
+        let mut state = SettingsState::default();
+        let frequency = FrequencyView {
+            hz: 60,
+            pending: false,
+        };
+        let (_, shapes) = frequency_frame(&ctx, 1000.0, &mut state, frequency, Vec::new());
+        let sixty = text_rect(&shapes, "60Hz").center();
+        let (pressed, _) =
+            frequency_frame(&ctx, 1000.0, &mut state, frequency, pointer(sixty, true));
+        assert_eq!(pressed.frequency, None);
+        let (released, _) =
+            frequency_frame(&ctx, 1000.0, &mut state, frequency, pointer(sixty, false));
+        assert_eq!(released.frequency, Some(60));
+        let (left, shapes) = frequency_frame(
+            &ctx,
+            1000.0,
+            &mut state,
+            frequency,
+            key(egui::Key::ArrowLeft),
+        );
+        assert_eq!(left.frequency, Some(50));
+        assert!(shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Rect(shape) if shape.rect.size() == vec2(132.0, 38.0)
+                && shape.stroke.width == 2.0 && shape.stroke.color == INK)));
+        let (right, _) = frequency_frame(
+            &ctx,
+            1000.0,
+            &mut state,
+            FrequencyView {
+                hz: 50,
+                pending: false,
+            },
+            key(egui::Key::ArrowRight),
+        );
+        assert_eq!(right.frequency, Some(60));
+    }
+
+    #[test]
+    fn clicking_outside_frequency_choices_does_not_request_a_save() {
+        let ctx = egui::Context::default();
+        let mut state = SettingsState::default();
+        let frequency = FrequencyView {
+            hz: 50,
+            pending: true,
+        };
+        let (_, shapes) = frequency_frame(&ctx, 1000.0, &mut state, frequency, Vec::new());
+        let name = text_rect(&shapes, "電源周波数").center();
+        let choices = shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Rect(shape)
+                    if shape.rect.size() == vec2(128.0, 34.0)
+                        && shape.stroke.width == 1.0
+                        && shape.stroke.color == IDLE =>
+                {
+                    Some(shape.rect)
+                }
+                _ => None,
+            })
+            .unwrap();
+        for outside in [name, pos2(choices.right() + 1.0, choices.center().y)] {
+            frequency_frame(&ctx, 1000.0, &mut state, frequency, pointer(outside, true));
+            let (result, _) =
+                frequency_frame(&ctx, 1000.0, &mut state, frequency, pointer(outside, false));
+            assert_eq!(result.frequency, None);
+            assert!(!result.closed);
+        }
     }
 
     #[test]

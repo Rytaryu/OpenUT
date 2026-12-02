@@ -12,25 +12,48 @@ pub(crate) enum SettingRow {
     Startup,
     SteamVrNotification,
     DesktopNotification,
+    PowerFrequency,
 }
 
 pub(crate) const SAVE_ERROR_TEXT: &str = "設定を保存できませんでした";
+pub(crate) const FREQUENCY_PENDING_TEXT: &str = "トラッカーの電源を入れ直すと切り替わります";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FrequencyView {
+    pub(crate) hz: u8,
+    pub(crate) pending: bool,
+}
+
+impl FrequencyView {
+    pub(crate) fn pending_notice(self) -> Option<&'static str> {
+        self.pending.then_some(FREQUENCY_PENDING_TEXT)
+    }
+}
 
 pub(crate) fn pages() -> [SettingsPage; 2] {
     [SettingsPage::General, SettingsPage::Version]
 }
 
-/// S-1 has the same rows in every session. S-4 adds the conditional TC-07 row.
+/// The caller supplies whether TC-07 is permitted in the current build and session.
 pub(crate) fn general_rows(
     _trial: bool,
-    _tracking: bool,
-    _tc07_allowed: bool,
+    tracking: bool,
+    tc07_allowed: bool,
 ) -> &'static [SettingRow] {
-    &[
-        SettingRow::Startup,
-        SettingRow::SteamVrNotification,
-        SettingRow::DesktopNotification,
-    ]
+    if tracking && tc07_allowed {
+        &[
+            SettingRow::Startup,
+            SettingRow::SteamVrNotification,
+            SettingRow::DesktopNotification,
+            SettingRow::PowerFrequency,
+        ]
+    } else {
+        &[
+            SettingRow::Startup,
+            SettingRow::SteamVrNotification,
+            SettingRow::DesktopNotification,
+        ]
+    }
 }
 
 pub(crate) fn version_text(version: &str, trial: bool) -> String {
@@ -83,22 +106,49 @@ mod tests {
     const LICENSE_OPEN_FAILED: &str = "ライセンスのフォルダーを開けませんでした";
 
     #[test]
-    fn settings_pages_and_rows_are_available_in_every_build_and_session() {
+    fn frequency_row_requires_tracking_and_permission_in_each_build() {
         assert_eq!(pages(), [SettingsPage::General, SettingsPage::Version]);
         for trial in [false, true] {
             for tracking in [false, true] {
                 for tc07_allowed in [false, true] {
-                    assert_eq!(
-                        general_rows(trial, tracking, tc07_allowed),
-                        [
+                    let expected = if tracking && tc07_allowed {
+                        &[
                             SettingRow::Startup,
                             SettingRow::SteamVrNotification,
                             SettingRow::DesktopNotification,
-                        ],
+                            SettingRow::PowerFrequency,
+                        ][..]
+                    } else {
+                        &[
+                            SettingRow::Startup,
+                            SettingRow::SteamVrNotification,
+                            SettingRow::DesktopNotification,
+                        ][..]
+                    };
+                    assert_eq!(
+                        general_rows(trial, tracking, tc07_allowed),
+                        expected,
                         "trial={trial}, tracking={tracking}, tc07_allowed={tc07_allowed}"
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn pending_notice_is_independent_of_the_selected_frequency() {
+        for hz in [50, 60] {
+            let current = FrequencyView { hz, pending: false };
+            assert_eq!(current.pending_notice(), None);
+            let waiting = FrequencyView {
+                pending: true,
+                ..current
+            };
+            assert_eq!(waiting.hz, hz);
+            assert_eq!(
+                waiting.pending_notice(),
+                Some("トラッカーの電源を入れ直すと切り替わります")
+            );
         }
     }
 
@@ -115,7 +165,7 @@ mod tests {
 
     #[test]
     fn every_save_result_replaces_the_previous_result_even_on_another_row() {
-        let rows = general_rows(false, false, false);
+        let rows = general_rows(true, true, true);
         for &previous in rows {
             for &next in rows {
                 let mut state = SettingsState::default();

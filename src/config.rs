@@ -47,7 +47,8 @@ pub struct K4Settings {
     pub runtime: RuntimeConfig,
     pub send_gap_ms: u64,
     pub hub_check_ms: u64,
-    pub camera_fps: u8,
+    /// An explicit user setting; absent or invalid values defer to the Hub log.
+    pub camera_fps: Option<u8>,
     pub wifi_country: [u8; 2],
 }
 
@@ -57,7 +58,7 @@ impl Default for K4Settings {
             runtime: RuntimeConfig::default(),
             send_gap_ms: 10,
             hub_check_ms: 250,
-            camera_fps: 50,
+            camera_fps: None,
             wifi_country: *b"FR",
         }
     }
@@ -71,6 +72,7 @@ pub enum ConfigWarning {
     AxisMap,
     BodyRotation,
     K4Option,
+    CameraRate,
     SetupOption,
     SetupScanAngles,
     WatchOption,
@@ -90,6 +92,9 @@ impl ConfigWarning {
             }
             Self::BodyRotation => "space.body_rotation を読み取れません。既定値を使います。",
             Self::K4Option => "K4 の設定値が不正なため、既定値を使います。",
+            Self::CameraRate => {
+                "tracker.camera_fps は 50 か 60 にしてください。VIVE Hub のログか既定値を使います。"
+            }
             Self::SetupOption => "セットアップの設定値が不正なため、既定値を使います。",
             Self::SetupScanAngles => {
                 "セットアップの正面・目標・旋回の角度が判定の条件を満たさないため、その 3 つに既定値を使います。"
@@ -149,7 +154,16 @@ struct K4File {
 
 #[derive(Default, Deserialize)]
 struct TrackerFile {
-    camera_fps: Option<u8>,
+    camera_fps: Option<Value>,
+}
+
+fn configured_camera_fps(value: Option<&Value>) -> Option<u8> {
+    let value = value?.as_integer()?;
+    match value {
+        50 => Some(50),
+        60 => Some(60),
+        _ => None,
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -195,7 +209,7 @@ impl K4Settings {
         };
         let send_gap_ms = k4.send_gap_ms.unwrap_or(defaults.send_gap_ms);
         let hub_check_ms = k4.hub_check_ms.unwrap_or(defaults.hub_check_ms);
-        let camera_fps = tracker.camera_fps.unwrap_or(defaults.camera_fps);
+        let camera_fps = configured_camera_fps(tracker.camera_fps.as_ref());
         let wifi_country = match k4.wifi_country {
             Some(country) => <[u8; 2]>::try_from(country.as_bytes())
                 .ok()
@@ -212,7 +226,6 @@ impl K4Settings {
             hub_check_ms,
         ]
         .contains(&0)
-            || !matches!(camera_fps, 50 | 60)
         {
             return Err(ConfigWarning::K4Option);
         }
@@ -341,6 +354,8 @@ impl RunConfig {
             .unwrap_or_else(|| "+x+y+z".to_owned())
             .parse()
             .map_err(|_| ConfigWarning::BodyRotation)?;
+        let invalid_camera_fps = config.tracker.camera_fps.is_some()
+            && configured_camera_fps(config.tracker.camera_fps.as_ref()).is_none();
         let (setup, warning) = config.setup.into_config()?;
         Ok((
             Self {
@@ -351,7 +366,9 @@ impl RunConfig {
                 k4: K4Settings::from_file(config.k4, config.tracker)?,
                 setup,
             },
-            warning,
+            invalid_camera_fps
+                .then_some(ConfigWarning::CameraRate)
+                .or(warning),
         ))
     }
 
@@ -371,6 +388,26 @@ impl RunConfig {
             Ok(config) => config,
             Err(warning) => (Self::default(), Some(warning)),
         }
+    }
+
+    /// Persists an explicit frequency choice without changing unrelated settings.
+    pub fn save_camera_rate(path: &Path, fps: u8) -> io::Result<()> {
+        if !matches!(fps, 50 | 60) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let mut table: Table = match fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text).map_err(|_| invalid_config())?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Table::new(),
+            Err(error) => return Err(error),
+        };
+        let tracker = table
+            .entry("tracker".to_owned())
+            .or_insert_with(|| Value::Table(Table::new()))
+            .as_table_mut()
+            .ok_or_else(invalid_config)?;
+        tracker.insert("camera_fps".to_owned(), Value::Integer(i64::from(fps)));
+        let text = toml::to_string_pretty(&table).map_err(|_| invalid_config())?;
+        crate::paths::replace_file(path, text.as_bytes())
     }
 }
 
@@ -653,6 +690,101 @@ mod tests {
     use crate::paths::TestDirectory;
 
     #[test]
+    fn invalid_camera_rate_is_ignored_without_discarding_other_run_settings() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for value in [
+            "55",
+            "300",
+            "1000",
+            "-1",
+            "'synthetic-private-value'",
+            "true",
+            "[]",
+        ] {
+            fs::write(
+                &path,
+                format!(
+                    "[bridge]\nport = 32167\n[k4]\nsend_gap_ms = 17\nwifi_country = 'JP'\n[tracker]\ncamera_fps = {value}\n"
+                ),
+            )?;
+            let (config, warning) = RunConfig::read(Some(&path));
+            assert_eq!(warning, Some(ConfigWarning::CameraRate));
+            assert_eq!(config.port, 32_167);
+            assert_eq!(config.k4.send_gap_ms, 17);
+            assert_eq!(config.k4.wifi_country, *b"JP");
+            assert_eq!(config.k4.camera_fps, None);
+            assert!(
+                !warning
+                    .unwrap()
+                    .message()
+                    .contains("synthetic-private-value")
+            );
+        }
+        assert_eq!(RunConfig::parse("").unwrap().k4.camera_fps, None);
+        assert_eq!(
+            RunConfig::parse("[tracker]\ncamera_fps = 50")
+                .unwrap()
+                .k4
+                .camera_fps,
+            Some(50)
+        );
+        assert_eq!(
+            RunConfig::parse("[tracker]\ncamera_fps = 60")
+                .unwrap()
+                .k4
+                .camera_fps,
+            Some(60)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn saving_frequency_changes_only_the_explicit_tracker_value()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        let original = "log_dir = 'synthetic logs'\n[notify]\nsteamvr = false\ndesktop = true\n[k4]\nsend_gap_ms = 17\n[tracker]\ncamera_fps = 50\ncustom = 'keep'\n[future]\noption = 123\n";
+        fs::write(&path, original)?;
+        let mut expected: Table = toml::from_str(original)?;
+        for rate in [60, 60, 50] {
+            RunConfig::save_camera_rate(&path, rate)?;
+            expected["tracker"]["camera_fps"] = Value::Integer(i64::from(rate));
+            let saved: Table = toml::from_str(&fs::read_to_string(&path)?)?;
+            assert_eq!(saved, expected);
+        }
+        let saved = fs::read_to_string(&path)?;
+        assert_eq!(
+            RunConfig::save_camera_rate(&path, 55).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::read_to_string(&path)?, saved);
+        Ok(())
+    }
+
+    #[test]
+    fn choosing_a_rate_creates_only_tracker_preferences_and_rejects_malformed_files()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        RunConfig::save_camera_rate(&path, 50)?;
+        let saved: Table = toml::from_str(&fs::read_to_string(&path)?)?;
+        assert_eq!(
+            saved,
+            toml::from_str::<Table>("[tracker]\ncamera_fps = 50")?
+        );
+        for original in ["[broken", "tracker = 'not a table'"] {
+            fs::write(&path, original)?;
+            assert_eq!(
+                RunConfig::save_camera_rate(&path, 60).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+            assert_eq!(fs::read_to_string(&path)?, original);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn shared_config_has_defaults_and_accepts_proper_rotations() {
         assert_eq!(RunConfig::parse(""), Ok(RunConfig::default()));
         let config = RunConfig::parse(concat!(
@@ -679,7 +811,7 @@ mod tests {
                 },
                 send_gap_ms: 10,
                 hub_check_ms: 250,
-                camera_fps: 50,
+                camera_fps: None,
                 wifi_country: *b"FR",
             }
         );
@@ -700,7 +832,7 @@ mod tests {
                 },
                 send_gap_ms: 16,
                 hub_check_ms: 160,
-                camera_fps: 60,
+                camera_fps: Some(60),
                 wifi_country: *b"JP",
             }
         );
@@ -841,10 +973,6 @@ mod tests {
                 Err(ConfigWarning::K4Option),
             );
         }
-        assert_eq!(
-            RunConfig::parse("[tracker]\ncamera_fps = 55"),
-            Err(ConfigWarning::K4Option)
-        );
         assert_eq!(
             RunConfig::parse("[k4]\nhub_check_ms = -1"),
             Err(ConfigWarning::Syntax)

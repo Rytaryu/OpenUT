@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use openut_core::display::{DeviceRow, DisplayModel};
 use openut_runtime::setup::{Failure, SetupView};
 
+use crate::run::frequency::FrequencySettings;
 use crate::run::{RunOptions, Trial, setup_cue::SetupCue};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -40,6 +41,7 @@ struct Latest {
 
 pub struct SetupUiSession {
     actions: SyncSender<SetupAction>,
+    frequency: FrequencySettings,
     latest: Arc<Mutex<Latest>>,
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
@@ -52,11 +54,13 @@ impl SetupUiSession {
             return Err("セットアップの試験には --try K6 が必要です。".to_owned());
         }
         let (actions, incoming) = mpsc::sync_channel(4);
+        let frequency = FrequencySettings::open(options.config_path.as_deref());
         let latest = Arc::new(Mutex::new(Latest::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let quit = Arc::new(AtomicBool::new(false));
         let runtime = SetupUiRuntime {
             incoming,
+            frequency: frequency.clone(),
             latest: Arc::clone(&latest),
             stop: Arc::clone(&stop),
             quit: Arc::clone(&quit),
@@ -68,6 +72,7 @@ impl SetupUiSession {
             .map_err(|_| "セットアップの試験を開始できませんでした。".to_owned())?;
         Ok(Self {
             actions,
+            frequency,
             latest,
             stop,
             quit,
@@ -77,6 +82,10 @@ impl SetupUiSession {
 
     pub fn snapshot(&self) -> Option<SetupSnapshot> {
         self.latest.lock().ok()?.snapshot.clone()
+    }
+
+    pub fn frequency(&self) -> FrequencySettings {
+        self.frequency.clone()
     }
 
     pub fn take_start_reply(&self) -> Option<Result<(), SetupStartError>> {
@@ -104,6 +113,7 @@ impl SetupUiSession {
 
 pub(in crate::run) struct SetupUiRuntime {
     incoming: Receiver<SetupAction>,
+    frequency: FrequencySettings,
     latest: Arc<Mutex<Latest>>,
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
@@ -111,6 +121,10 @@ pub(in crate::run) struct SetupUiRuntime {
 }
 
 impl SetupUiRuntime {
+    pub(in crate::run) fn frequency(&self) -> FrequencySettings {
+        self.frequency.clone()
+    }
+
     pub(in crate::run) fn stop_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.stop)
     }
