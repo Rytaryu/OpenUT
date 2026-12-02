@@ -27,8 +27,9 @@ async function harness(overrides = {}) {
     ['sign', 'verify'],
   );
   const jwk = await crypto.subtle.exportKey('jwk', keys.publicKey);
-  // statusFor(url) overrides status for one callback; while hold is set, an
-  // event (not a challenge) waits for it, as a slow callback would.
+  // statusFor(url, body) overrides status for one callback or kind of message;
+  // while hold is set, an event (not a challenge) waits for it, as a slow
+  // callback would.
   const state = {
     now: Date.parse('2026-12-02T04:00:00Z'),
     calls: [],
@@ -46,7 +47,7 @@ async function harness(overrides = {}) {
     state.calls.push(req);
     state.bodies.push(body);
     const parsed = JSON.parse(body);
-    const status = state.statusFor?.(req.url) ?? state.status;
+    const status = state.statusFor?.(req.url, parsed) ?? state.status;
     if (parsed.type === 'verification') {
       return Response.json({ challenge: state.echo ? parsed.challenge : 'wrong' }, { status });
     }
@@ -55,14 +56,17 @@ async function harness(overrides = {}) {
   };
   const config = { ...DEFAULT_CONFIG, ...overrides };
   const store = memoryStore();
-  const app = createApp({
+  const deps = {
     store,
     fetch: fakeFetch,
     now: () => state.now,
     schedule: async (at) => void state.alarms.push(at),
     sleep: async () => {},
     config,
-  });
+  };
+  const app = createApp(deps);
+  // A new instance on the same storage, as after a restart of the Durable Object.
+  const restart = () => createApp(deps);
   const token = async (claims = {}) => {
     const header = b64url(text(JSON.stringify({ alg: 'RS256', kid: 'k1', typ: 'JWT' })));
     const payload = b64url(
@@ -124,7 +128,7 @@ async function harness(overrides = {}) {
     while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 2));
     assert.ok(cond(), 'the condition was not reached');
   };
-  return { app, store, state, token, rpc, subscribe, notify, report, events, hold, until, config };
+  return { app, store, state, token, rpc, subscribe, notify, report, events, hold, until, config, restart };
 }
 
 test('canonical JSON sorts keys', () => {
@@ -520,4 +524,84 @@ test('no report is dropped; an event lists the newest ones and counts them all',
   assert.equal(event.data.items.length, h.config.maxItemsPerEvent);
   assert.equal(event.data.items[0].number, 11);
   assert.deepEqual((await h.app.status()).roles.impl.pending, [], 'the event covers all of them');
+});
+
+test('the answer to a send that started before the subscription was renewed is not applied to it', async () => {
+  const h = await harness();
+  await h.subscribe('impl');
+  const renewed = `whsec_${btoa('abcdef0123456789abcdef0123456789')}`;
+  const renew = (secret) => h.subscribe('impl', { delivery: { mode: 'webhook', url: CALLBACK, secret } });
+  // The callback answers challenges; its answer to events is set per step.
+  const events = (status) => {
+    h.state.statusFor = (url, body) => (body.type === 'verification' ? 200 : status);
+  };
+
+  // A 410 to the earlier revision does not remove the renewed subscription.
+  events(410);
+  let release = h.hold();
+  const gone = h.report('impl', 1);
+  await h.until(() => h.events().length === 1);
+  assert.ok((await renew(renewed)).result, 'renewed (and verified) while the event is being sent');
+  release();
+  assert.equal(await gone, 'failed');
+  let status = await h.app.status();
+  assert.equal(status.roles.impl.subscribers, 1);
+  assert.deepEqual(status.roles.impl.pending.map((i) => [i.number, i.reached]), [[1, 0]]);
+  assert.equal(status.roles.impl.retryAt, null);
+  assert.equal(status.roles.impl.sending, false);
+  assert.equal(status.deliveriesLastHour, 0, 'the reserved delivery is given back');
+  assert.equal(await h.app.nextFlushAt(), h.state.now + 1000, 'the renewed subscription gets the report soon');
+  events(204);
+  h.state.now = h.state.alarms.at(-1);
+  await h.app.flushAll();
+  const sent = h.state.calls.at(-1);
+  const id = sent.headers.get('webhook-id');
+  const ts = Number(sent.headers.get('webhook-timestamp'));
+  assert.equal(sent.headers.get('webhook-signature'), await sign(renewed, id, ts, h.state.bodies.at(-1)), 'signed for the renewed one');
+  assert.deepEqual(h.events().at(-1).body.data.items.map((i) => i.number), [1]);
+  assert.deepEqual((await h.app.status()).roles.impl.pending, []);
+
+  // A failure of the earlier revision sets no retry time on the renewed one.
+  h.state.now += h.config.cooldownMs;
+  events(503);
+  release = h.hold();
+  const failed = h.report('impl', 2);
+  const before = h.events().length;
+  await h.until(() => h.events().length === before + 1);
+  assert.ok((await renew(SECRET)).result);
+  release();
+  assert.equal(await failed, 'failed');
+  status = await h.app.status();
+  assert.equal(status.roles.impl.retryAt, null);
+  assert.deepEqual(status.roles.impl.pending.map((i) => i.number), [2]);
+  assert.equal(await h.app.nextFlushAt(), h.state.now + 1000);
+
+  // A 410 to the current revision removes it.
+  events(410);
+  assert.equal(await h.report('impl', 3), 'failed');
+  status = await h.app.status();
+  assert.equal(status.roles.impl.subscribers, 0);
+  assert.deepEqual(status.roles.impl.pending.map((i) => i.number), [2, 3], 'the reports wait for a new subscriber');
+});
+
+test('a send that never comes back is sent again when its lease ends', async () => {
+  const h = await harness();
+  await h.subscribe('impl');
+  const start = h.state.now;
+  h.hold(); // never released: the instance stops while it sends
+  void h.report('impl', 1);
+  await h.until(() => h.events().length === 1);
+  h.state.hold = null;
+  assert.equal(h.state.alarms.at(-1), start + h.config.sendLeaseMs, 'the claim set the timer to the end of its lease');
+  assert.equal((await h.app.status()).roles.impl.sending, true);
+
+  const app = h.restart();
+  h.state.now = h.state.alarms.at(-1);
+  await app.flushAll();
+  assert.equal(h.events().length, 2);
+  assert.deepEqual(h.events()[1].body.data.items.map((i) => i.number), [1]);
+  const status = await app.status();
+  assert.deepEqual(status.roles.impl.pending, []);
+  assert.equal(status.roles.impl.sending, false);
+  assert.equal(await app.nextFlushAt(), null);
 });

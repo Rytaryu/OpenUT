@@ -206,13 +206,16 @@ export function createApp(deps) {
   // Keys (the subscriptions written by earlier versions stay valid; the
   // failed:<role> of the first version is no longer read):
   //   sub:<id>        a subscription {id, role, url, secret, createdAt, expiresAt,
-  //                   lastAt?, retry?}. lastAt: when it last received an event.
+  //                   rev?, lastAt?, retry?}. rev: new at each events/subscribe
+  //                   (a send judges only the revision it started with).
+  //                   lastAt: when it last received an event.
   //                   retry: {at, failures, eventId, keys} after a failed delivery.
   //   pending:<role>  the reports waiting for the role, oldest first:
   //                   [{number, kind, title, url, at, sentTo?: [subscription id]}].
   //                   A report leaves when every subscriber of the role has it.
   //   last:<role>     when the role last received an event (for the status)
-  //   sending:<role>  {at, until} while an event for the role is being sent
+  //   sending:<role>  {at, until} while an event for the role is being sent; the
+  //                   timer is set to until, in case the send never comes back
   //   deliveries      the times of the deliveries in the last hour, including
   //                   those being sent (they are reserved before sending)
   //   log, mcplog     what happened, newest first
@@ -310,9 +313,9 @@ export function createApp(deps) {
   }
 
   /**
-   * Under the lock, with no I/O but the storage: decides what goes out now and
-   * reserves it (the role, and one delivery of the hour per subscriber).
-   * Returns the plan, or why nothing goes out.
+   * Under the lock, with no I/O but the storage and the timer: decides what
+   * goes out now and reserves it (the role, and one delivery of the hour per
+   * subscriber). Returns the plan, or why nothing goes out.
    */
   async function claim(role) {
     const items = (await store.get(`pending:${role}`)) ?? [];
@@ -345,6 +348,10 @@ export function createApp(deps) {
     const targets = due.slice(0, room); // the others wait for room
     await store.put('deliveries', [...recent, ...targets.map(() => now)]);
     await store.put(`sending:${role}`, { at: now, until: now + config.sendLeaseMs });
+    // If the instance stops while sending, nothing commits: the timer then
+    // comes at the end of the lease and sends again what was not recorded.
+    // (The reserved deliveries are not given back; they leave with the hour.)
+    await reschedule();
     return { role, at: now, targets };
   }
 
@@ -381,7 +388,10 @@ export function createApp(deps) {
   /**
    * Under the lock: records which subscriber got which reports, schedules a
    * retry for each one that did not, and gives back their reserved deliveries.
-   * Reports that came in while sending stay for the next event.
+   * Reports that came in while sending stay for the next event. A failure or
+   * a 410 changes a subscription only if it is still the revision the send
+   * started with: one that was subscribed again meanwhile has answered a newer
+   * request, so it keeps its state and gets the reports at its next turn.
    */
   async function commit(plan, results) {
     const { role, at } = plan;
@@ -402,6 +412,10 @@ export function createApp(deps) {
         continue;
       }
       given++;
+      if (!current || current.rev !== sub.rev) {
+        await note(`${role}: ${result.outcome} for ${items.length} item(s) to ${id8}, which changed while sending; not applied`);
+        continue;
+      }
       if (result.outcome === 'gone') {
         await store.delete(`sub:${sub.id}`);
         await note(`${role}: delivery failed for ${items.length} item(s); ${id8} is gone`);
@@ -435,7 +449,8 @@ export function createApp(deps) {
       await store.put('deliveries', times);
     }
     if (reached.size > 0) await store.put(`last:${role}`, at);
-    await store.delete(`sending:${role}`);
+    // A lease that a later claim took (after this one ran out) stays.
+    if ((await store.get(`sending:${role}`))?.at === at) await store.delete(`sending:${role}`);
     return reached.size > 0 ? 'delivered' : 'failed';
   }
 
@@ -624,7 +639,7 @@ export function createApp(deps) {
         else if (typeof params.ttlMs === 'number' && params.ttlMs > 0) {
           expiresAt = deps.now() + Math.max(config.minTtlMs, Math.min(params.ttlMs, config.defaultTtlMs));
         }
-        const sub = { id, role, url, secret, createdAt: existing?.createdAt ?? deps.now(), expiresAt };
+        const sub = { id, role, url, secret, createdAt: existing?.createdAt ?? deps.now(), expiresAt, rev: randomId('rev_') };
         const verified = !existing || existing.secret !== secret;
         if (verified) await verifyCallback(sub);
         await locked(async () => {
