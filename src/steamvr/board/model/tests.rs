@@ -1,0 +1,464 @@
+use super::*;
+
+fn view(status: CalibrationStatus) -> CalibrationView {
+    CalibrationView {
+        status,
+        has_calibration: false,
+        needs_recalibration: false,
+        devices: Default::default(),
+        start: None,
+        pair: None,
+    }
+}
+
+fn collecting(hint: Option<CalibrationHint>, pair: Option<CalibrationPair>) -> CalibrationView {
+    CalibrationView {
+        pair,
+        ..view(CalibrationStatus::Collecting {
+            progress: 35,
+            counting: true,
+            counted_ms: 2_000,
+            hint,
+            remaining_s: 15,
+            pair,
+        })
+    }
+}
+
+fn device(
+    kind: CalibrationDeviceKind,
+    id: Option<u32>,
+    state: CalibrationDeviceState,
+) -> CalibrationDevice {
+    CalibrationDevice {
+        kind,
+        id,
+        state,
+        moving: false,
+    }
+}
+
+#[test]
+fn needed_and_recalibration_use_the_available_start_method() {
+    for (status, headline) in [
+        (CalibrationStatus::Needed, "キャリブレーションが必要です"),
+        (
+            CalibrationStatus::NeedsRecalibration,
+            "キャリブレーションのやり直しが必要です",
+        ),
+    ] {
+        for start in [
+            None,
+            Some(CalibrationStart::LaserOnly),
+            Some(CalibrationStart::ByButton),
+        ] {
+            let shown = screen(CalibrationView {
+                start,
+                ..view(status)
+            });
+            let by_button = start == Some(CalibrationStart::ByButton);
+            assert_eq!(shown.mark, Mark::Waiting);
+            assert_eq!(shown.headline, headline);
+            assert_eq!(shown.center, Center::Steps);
+            assert_eq!(shown.highlighted_step, None);
+            assert_eq!(
+                shown.action,
+                if by_button {
+                    "コントローラーに重ねて持ったトラッカーのボタンを押してください"
+                } else {
+                    "トラッカー1台とコントローラーを、片手で重ねて持ってください"
+                }
+            );
+            assert_eq!(
+                shown.button,
+                Some(Button {
+                    label: START,
+                    filled: !by_button,
+                    action: ButtonAction::Start
+                })
+            );
+            assert_eq!(
+                shown.step_labels,
+                [
+                    "片手で重ねて持つ",
+                    if by_button {
+                        "トラッカーのボタンを押す"
+                    } else {
+                        "下のボタンを押す"
+                    },
+                    "八の字を描く",
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn collecting_only_changes_the_hint_line_and_offers_cancel() {
+    for (hint, action) in [
+        (None, MOVE),
+        (Some(CalibrationHint::Small), SMALL),
+        (Some(CalibrationHint::Apart), APART),
+    ] {
+        let shown = screen(collecting(hint, None));
+        assert_eq!(shown.mark, Mark::Waiting);
+        assert_eq!(shown.headline, "キャリブレーション中です");
+        assert_eq!(shown.action, action);
+        assert_eq!(shown.center, Center::Figure);
+        assert_eq!(shown.highlighted_step, None);
+        assert_eq!(
+            shown.button,
+            Some(Button {
+                label: "やめる",
+                filled: false,
+                action: ButtonAction::Cancel
+            })
+        );
+    }
+    for hint in [None, Some("Small"), Some("Apart"), Some("Other"), Some("")] {
+        assert_eq!(
+            hint_line(hint),
+            match hint {
+                Some("Small") => SMALL,
+                Some("Apart") => APART,
+                _ => MOVE,
+            }
+        );
+    }
+}
+
+#[test]
+fn saving_and_calibrated_have_no_steps_or_failure_emphasis() {
+    let saving = screen(view(CalibrationStatus::Saving));
+    assert_eq!(saving.mark, Mark::Waiting);
+    assert_eq!(saving.headline, "キャリブレーション中です");
+    assert_eq!(saving.action, "そのまま待ってください");
+    assert_eq!(saving.center, Center::Progress);
+    assert_eq!(saving.button, None);
+    assert_eq!(saving.highlighted_step, None);
+
+    let calibrated = screen(view(CalibrationStatus::Calibrated));
+    assert_eq!(calibrated.mark, Mark::Ok);
+    assert_eq!(calibrated.headline, "キャリブレーション済みです");
+    assert_eq!(calibrated.action, "位置がずれたら、やり直してください");
+    assert_eq!(calibrated.center, Center::None);
+    assert_eq!(
+        calibrated.button,
+        Some(Button {
+            label: "やり直す",
+            filled: false,
+            action: ButtonAction::Start
+        })
+    );
+}
+
+#[test]
+fn every_current_failure_uses_the_approved_action_and_step() {
+    for (reason, action, step, center) in [
+        (CalibrationFailure::NoMotion, MOVE, Some(2), Center::Steps),
+        (CalibrationFailure::Small, SMALL, Some(2), Center::Steps),
+        (
+            CalibrationFailure::Uncorrelated,
+            APART,
+            Some(0),
+            Center::Steps,
+        ),
+        (
+            CalibrationFailure::ScaleOutOfRange,
+            APART,
+            Some(0),
+            Center::Steps,
+        ),
+        (
+            CalibrationFailure::GripSlipped,
+            "トラッカーとコントローラーがずれないように持ってください",
+            Some(0),
+            Center::Steps,
+        ),
+        (
+            CalibrationFailure::AxisMismatch,
+            "もう一度やり直してください",
+            None,
+            Center::Steps,
+        ),
+        (
+            CalibrationFailure::AxisConflict,
+            "もう一度やり直して、また失敗したら、問題を報告してください",
+            None,
+            Center::Steps,
+        ),
+        (
+            CalibrationFailure::SpaceChanged,
+            "プレイエリアを変えずに、もう一度やり直してください",
+            None,
+            Center::Steps,
+        ),
+        (
+            CalibrationFailure::SpaceUnavailable,
+            "SteamVRを起動し直してください",
+            None,
+            Center::None,
+        ),
+    ] {
+        for start in [
+            None,
+            Some(CalibrationStart::LaserOnly),
+            Some(CalibrationStart::ByButton),
+        ] {
+            let shown = screen(CalibrationView {
+                start,
+                ..view(CalibrationStatus::Failed(reason))
+            });
+            assert_eq!(shown.mark, Mark::Fault, "{reason:?}");
+            assert_eq!(shown.headline, "キャリブレーションできませんでした");
+            assert_eq!(shown.action, action, "{reason:?}");
+            assert_eq!(shown.highlighted_step, step, "{reason:?}");
+            assert_eq!(shown.center, center, "{reason:?}");
+            assert_eq!(shown.button, Some(start_button(start)));
+        }
+    }
+}
+
+#[test]
+fn save_failure_preserves_previous_result_copy_and_retries_the_save_only() {
+    for has_calibration in [false, true] {
+        let shown = screen(CalibrationView {
+            has_calibration,
+            ..view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed))
+        });
+        assert_eq!(shown.mark, Mark::Fault);
+        assert_eq!(shown.headline, "結果を保存できませんでした");
+        assert_eq!(
+            shown.action,
+            if has_calibration {
+                "前の結果を使っています。空き容量を確かめて、もう一度保存してください"
+            } else {
+                "空き容量を確かめて、もう一度保存してください"
+            }
+        );
+        assert_eq!(shown.center, Center::None);
+        assert_eq!(shown.highlighted_step, None);
+        assert_eq!(
+            shown.button,
+            Some(Button {
+                label: "もう一度保存する",
+                filled: true,
+                action: ButtonAction::RetrySave
+            })
+        );
+    }
+}
+
+#[test]
+fn unknown_failure_names_and_missing_reason_show_retry_steps_without_a_frame() {
+    for reason in [
+        None,
+        Some("TimedOut"),
+        Some("MoreRotation"),
+        Some("Unsolved"),
+        Some("unknown"),
+        Some(""),
+        Some("constructor"),
+    ] {
+        let shown = failure(reason, true, Some(CalibrationStart::ByButton));
+        assert_eq!(shown.mark, Mark::Fault);
+        assert_eq!(shown.headline, "キャリブレーションできませんでした");
+        assert_eq!(shown.action, "もう一度、ゆっくり八の字を描いてください");
+        assert_eq!(shown.center, Center::Steps);
+        assert_eq!(shown.highlighted_step, None);
+        assert_eq!(
+            shown.button,
+            Some(start_button(Some(CalibrationStart::ByButton)))
+        );
+    }
+}
+
+#[test]
+fn completion_uses_waiting_then_fault_then_ready_and_ignores_disconnected_trackers() {
+    use CalibrationDeviceState::{Disconnected, Fault, Tracking, Waiting};
+    for (states, mark, headline, action, framed) in [
+        (
+            vec![],
+            Mark::Waiting,
+            "キャリブレーションが完了しました",
+            CHECK_POSITION,
+            vec![],
+        ),
+        (
+            vec![Disconnected],
+            Mark::Waiting,
+            "キャリブレーションが完了しました",
+            CHECK_POSITION,
+            vec![],
+        ),
+        (
+            vec![Tracking, Disconnected],
+            Mark::Ok,
+            "準備ができました",
+            CHECK_POSITION,
+            vec![],
+        ),
+        (
+            vec![Tracking, Tracking],
+            Mark::Ok,
+            "準備ができました",
+            CHECK_POSITION,
+            vec![],
+        ),
+        (
+            vec![Fault, Waiting, Tracking, Disconnected, Waiting],
+            Mark::Waiting,
+            "キャリブレーションが完了しました",
+            "枠で囲んだトラッカーを、カメラを外向きにして、胸の前に持ってください",
+            vec![1, 4],
+        ),
+        (
+            vec![Tracking, Fault, Disconnected, Fault],
+            Mark::Waiting,
+            "キャリブレーションが完了しました",
+            "枠で囲んだトラッカーの案内を、メインウィンドウで確かめてください",
+            vec![1, 3],
+        ),
+    ] {
+        let mut input = view(CalibrationStatus::Completed {
+            position_rms_m: 0.01,
+            sample_count: 100,
+        });
+        for (index, state) in states.into_iter().enumerate() {
+            input.devices.trackers[index] = Some(device(
+                CalibrationDeviceKind::Tracker,
+                Some(index as u32),
+                state,
+            ));
+        }
+        let shown = screen(input);
+        assert_eq!(
+            (shown.mark, shown.headline, shown.action),
+            (mark, headline, action)
+        );
+        assert_eq!(shown.center, Center::None);
+        assert_eq!(shown.button, Some(restart_button()));
+        for (index, card) in cards(input).into_iter().enumerate() {
+            let outlined = index >= 2 && framed.contains(&(index - 2));
+            assert_eq!(card.outlined, outlined);
+            assert_eq!(card.dimmed, !framed.is_empty() && !outlined);
+        }
+    }
+}
+
+fn pair_view() -> CalibrationView {
+    let mut input = collecting(
+        None,
+        Some(CalibrationPair {
+            tracker: 1,
+            controller: 5,
+        }),
+    );
+    input.devices.controllers = [
+        device(
+            CalibrationDeviceKind::LeftController,
+            Some(3),
+            CalibrationDeviceState::Tracking,
+        ),
+        device(
+            CalibrationDeviceKind::RightController,
+            Some(5),
+            CalibrationDeviceState::Tracking,
+        ),
+    ];
+    input.devices.trackers[0] = Some(device(
+        CalibrationDeviceKind::Tracker,
+        Some(1),
+        CalibrationDeviceState::Tracking,
+    ));
+    input.devices.trackers[1] = Some(device(
+        CalibrationDeviceKind::Tracker,
+        Some(5),
+        CalibrationDeviceState::Waiting,
+    ));
+    input
+}
+
+#[test]
+fn pair_frames_match_kind_and_identifier_in_collecting_and_saving() {
+    let mut input = pair_view();
+    for saving in [false, true] {
+        if saving {
+            input.status = CalibrationStatus::Saving;
+        }
+        let shown = cards(input);
+        assert_eq!(
+            shown.iter().map(|card| card.outlined).collect::<Vec<_>>(),
+            [false, true, true, false]
+        );
+        assert_eq!(
+            shown.iter().map(|card| card.dimmed).collect::<Vec<_>>(),
+            [true, false, false, true]
+        );
+        assert_eq!(
+            shown
+                .iter()
+                .map(|card| card.device.kind)
+                .collect::<Vec<_>>(),
+            [
+                CalibrationDeviceKind::LeftController,
+                CalibrationDeviceKind::RightController,
+                CalibrationDeviceKind::Tracker,
+                CalibrationDeviceKind::Tracker,
+            ]
+        );
+    }
+}
+
+#[test]
+fn an_unlisted_controller_only_frames_the_tracker_and_keeps_controllers_undimmed() {
+    for controller in [9, u32::MAX] {
+        let mut input = pair_view();
+        input.pair = Some(CalibrationPair {
+            tracker: 1,
+            controller,
+        });
+        let shown = cards(input);
+        assert_eq!(
+            shown.iter().map(|card| card.outlined).collect::<Vec<_>>(),
+            [false, false, true, false]
+        );
+        assert_eq!(
+            shown.iter().map(|card| card.dimmed).collect::<Vec<_>>(),
+            [false, false, false, true]
+        );
+    }
+    let mut input = pair_view();
+    input.devices.controllers[1].id = None;
+    input.devices.controllers[1].state = CalibrationDeviceState::Disconnected;
+    let shown = cards(input);
+    assert_eq!(
+        shown.iter().map(|card| card.outlined).collect::<Vec<_>>(),
+        [false, false, true, false]
+    );
+    assert_eq!(
+        shown.iter().map(|card| card.dimmed).collect::<Vec<_>>(),
+        [false, false, false, true]
+    );
+}
+
+#[test]
+fn absent_tracker_or_pair_never_frames_or_dims_any_card() {
+    let mut input = pair_view();
+    input.pair = Some(CalibrationPair {
+        tracker: 7,
+        controller: 5,
+    });
+    assert!(
+        cards(input)
+            .iter()
+            .all(|card| !card.outlined && !card.dimmed)
+    );
+    input = collecting(None, None);
+    input.devices = pair_view().devices;
+    assert!(
+        cards(input)
+            .iter()
+            .all(|card| !card.outlined && !card.dimmed)
+    );
+}

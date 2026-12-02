@@ -792,7 +792,18 @@ fn standing_pose_in_raw_space(raw_to_standing: [[f32; 4]; 3]) -> Option<Pose> {
 }
 
 fn mouse_event(handle: u64, event: &vr::VREvent_t) -> SteamVrEvent {
-    let kind = match event.eventType as vr::EVREventType {
+    let event_type = event.eventType as vr::EVREventType;
+    if event_type == vr::EVREventType_VREvent_FocusLeave {
+        // Focus events do not carry the mouse union payload.
+        return SteamVrEvent::Mouse(MouseEvent {
+            handle,
+            kind: MouseEventKind::Leave,
+            x: 0.0,
+            y: 0.0,
+            button: 0,
+        });
+    }
+    let kind = match event_type {
         vr::EVREventType_VREvent_MouseMove => MouseEventKind::Move,
         vr::EVREventType_VREvent_MouseButtonDown => MouseEventKind::ButtonDown,
         vr::EVREventType_VREvent_MouseButtonUp => MouseEventKind::ButtonUp,
@@ -815,6 +826,32 @@ fn mouse_event(handle: u64, event: &vr::VREvent_t) -> SteamVrEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_dashboard_focus_clears_hover_without_reading_a_mouse_payload() {
+        let mut event = vr::VREvent_t {
+            eventType: vr::EVREventType_VREvent_FocusLeave as u32,
+            ..Default::default()
+        };
+        // FocusLeave has a different union payload. Non-finite mouse bytes must not
+        // prevent it from clearing hover, or leak into the returned coordinates.
+        event.data.mouse = vr::VREvent_Mouse_t {
+            x: f32::NAN,
+            y: f32::NAN,
+            button: u32::MAX,
+            cursorIndex: u32::MAX,
+        };
+        assert_eq!(
+            mouse_event(41, &event),
+            SteamVrEvent::Mouse(MouseEvent {
+                handle: 41,
+                kind: MouseEventKind::Leave,
+                x: 0.0,
+                y: 0.0,
+                button: 0,
+            })
+        );
+    }
 
     #[test]
     fn standing_origin_is_expressed_in_raw_coordinates() {

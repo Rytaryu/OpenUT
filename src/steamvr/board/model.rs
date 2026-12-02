@@ -1,0 +1,359 @@
+//! Calibration dashboard content and card emphasis without rendering or I/O.
+
+use crate::calib_flow::devices::{
+    CalibrationDevice, CalibrationDeviceKind, CalibrationDeviceState,
+};
+use crate::calib_flow::{
+    CalibrationFailure, CalibrationHint, CalibrationPair, CalibrationStart, CalibrationStatus,
+    CalibrationView,
+};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Mark {
+    Ok,
+    Waiting,
+    Fault,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Center {
+    None,
+    Steps,
+    Figure,
+    Progress,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ButtonAction {
+    Start,
+    Cancel,
+    RetrySave,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Button {
+    pub(super) label: &'static str,
+    pub(super) filled: bool,
+    pub(super) action: ButtonAction,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Screen {
+    pub(super) mark: Mark,
+    pub(super) headline: &'static str,
+    pub(super) action: &'static str,
+    pub(super) center: Center,
+    pub(super) button: Option<Button>,
+    pub(super) highlighted_step: Option<usize>,
+    pub(super) step_labels: [&'static str; 3],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Card {
+    pub(super) device: CalibrationDevice,
+    pub(super) outlined: bool,
+    pub(super) dimmed: bool,
+}
+
+const START: &str = "キャリブレーションを始める";
+const MOVE: &str = "ゆっくり八の字を描いてください";
+const APART: &str = "トラッカーとコントローラーを重ねたまま動かしてください";
+const SMALL: &str = "もっと大きく八の字を描いてください";
+const RETRY: &str = "もう一度、ゆっくり八の字を描いてください";
+const CHECK_POSITION: &str = "ダッシュボードを閉じて、トラッカーの位置を確かめてください";
+
+pub(super) fn screen(view: CalibrationView) -> Screen {
+    let mut screen = Screen {
+        mark: Mark::Waiting,
+        headline: "キャリブレーション中です",
+        action: MOVE,
+        center: Center::None,
+        button: None,
+        highlighted_step: None,
+        step_labels: step_labels(view.start),
+    };
+    match view.status {
+        CalibrationStatus::Needed | CalibrationStatus::NeedsRecalibration => {
+            screen.headline = if matches!(view.status, CalibrationStatus::Needed) {
+                "キャリブレーションが必要です"
+            } else {
+                "キャリブレーションのやり直しが必要です"
+            };
+            screen.action = if view.start == Some(CalibrationStart::ByButton) {
+                "コントローラーに重ねて持ったトラッカーのボタンを押してください"
+            } else {
+                "トラッカー1台とコントローラーを、片手で重ねて持ってください"
+            };
+            screen.center = Center::Steps;
+            screen.button = Some(start_button(view.start));
+        }
+        CalibrationStatus::Collecting { hint, .. } => {
+            screen.action = hint_line(hint_name(hint));
+            screen.center = Center::Figure;
+            screen.button = Some(Button {
+                label: "やめる",
+                filled: false,
+                action: ButtonAction::Cancel,
+            });
+        }
+        CalibrationStatus::Saving => {
+            screen.action = "そのまま待ってください";
+            screen.center = Center::Progress;
+        }
+        CalibrationStatus::Completed { .. } => {
+            screen.headline = "キャリブレーションが完了しました";
+            screen.action = CHECK_POSITION;
+            match completion(view) {
+                Completion::Ready => {
+                    screen.mark = Mark::Ok;
+                    screen.headline = "準備ができました";
+                }
+                Completion::Waiting => {
+                    screen.action =
+                        "枠で囲んだトラッカーを、カメラを外向きにして、胸の前に持ってください";
+                }
+                Completion::Fault => {
+                    screen.action =
+                        "枠で囲んだトラッカーの案内を、メインウィンドウで確かめてください";
+                }
+                Completion::Unknown => {}
+            }
+            screen.button = Some(restart_button());
+        }
+        CalibrationStatus::Calibrated => {
+            screen.mark = Mark::Ok;
+            screen.headline = "キャリブレーション済みです";
+            screen.action = "位置がずれたら、やり直してください";
+            screen.button = Some(restart_button());
+        }
+        CalibrationStatus::Failed(reason) => {
+            return failure(failure_name(reason), view.has_calibration, view.start);
+        }
+    }
+    screen
+}
+
+fn start_button(start: Option<CalibrationStart>) -> Button {
+    Button {
+        label: START,
+        filled: start != Some(CalibrationStart::ByButton),
+        action: ButtonAction::Start,
+    }
+}
+
+fn restart_button() -> Button {
+    Button {
+        label: "やり直す",
+        filled: false,
+        action: ButtonAction::Start,
+    }
+}
+
+fn step_labels(start: Option<CalibrationStart>) -> [&'static str; 3] {
+    [
+        "片手で重ねて持つ",
+        if start == Some(CalibrationStart::ByButton) {
+            "トラッカーのボタンを押す"
+        } else {
+            "下のボタンを押す"
+        },
+        "八の字を描く",
+    ]
+}
+
+/// Unrecognised or absent names deliberately use the approved retry guidance.
+pub(super) fn failure(
+    reason: Option<&str>,
+    has_calibration: bool,
+    start: Option<CalibrationStart>,
+) -> Screen {
+    let mut screen = Screen {
+        mark: Mark::Fault,
+        headline: "キャリブレーションできませんでした",
+        action: RETRY,
+        center: Center::Steps,
+        button: Some(start_button(start)),
+        highlighted_step: None,
+        step_labels: step_labels(start),
+    };
+    match reason {
+        Some("NoMotion") => {
+            screen.action = MOVE;
+            screen.highlighted_step = Some(2);
+        }
+        Some("Small") => {
+            screen.action = SMALL;
+            screen.highlighted_step = Some(2);
+        }
+        Some("Uncorrelated" | "ScaleOutOfRange") => {
+            screen.action = APART;
+            screen.highlighted_step = Some(0);
+        }
+        Some("GripSlipped") => {
+            screen.action = "トラッカーとコントローラーがずれないように持ってください";
+            screen.highlighted_step = Some(0);
+        }
+        Some("AxisMismatch") => screen.action = "もう一度やり直してください",
+        Some("AxisConflict") => {
+            screen.action = "もう一度やり直して、また失敗したら、問題を報告してください";
+        }
+        Some("SpaceChanged") => {
+            screen.action = "プレイエリアを変えずに、もう一度やり直してください";
+        }
+        Some("SpaceUnavailable") => {
+            screen.action = "SteamVRを起動し直してください";
+            screen.center = Center::None;
+        }
+        Some("SaveFailed") => {
+            screen.headline = "結果を保存できませんでした";
+            screen.action = if has_calibration {
+                "前の結果を使っています。空き容量を確かめて、もう一度保存してください"
+            } else {
+                "空き容量を確かめて、もう一度保存してください"
+            };
+            screen.center = Center::None;
+            screen.button = Some(Button {
+                label: "もう一度保存する",
+                filled: true,
+                action: ButtonAction::RetrySave,
+            });
+        }
+        _ => {}
+    }
+    screen
+}
+
+pub(super) fn hint_line(hint: Option<&str>) -> &'static str {
+    match hint {
+        Some("Small") => SMALL,
+        Some("Apart") => APART,
+        _ => MOVE,
+    }
+}
+
+fn hint_name(hint: Option<CalibrationHint>) -> Option<&'static str> {
+    #[allow(unreachable_patterns)]
+    // New flow hints keep the ordinary line until their UI is specified.
+    match hint {
+        Some(CalibrationHint::Small) => Some("Small"),
+        Some(CalibrationHint::Apart) => Some("Apart"),
+        _ => None,
+    }
+}
+
+fn failure_name(reason: CalibrationFailure) -> Option<&'static str> {
+    #[allow(unreachable_patterns)]
+    // Future flow reasons must render a retry, never block the dashboard.
+    match reason {
+        CalibrationFailure::NoMotion => Some("NoMotion"),
+        CalibrationFailure::Small => Some("Small"),
+        CalibrationFailure::Uncorrelated => Some("Uncorrelated"),
+        CalibrationFailure::GripSlipped => Some("GripSlipped"),
+        CalibrationFailure::AxisMismatch => Some("AxisMismatch"),
+        CalibrationFailure::AxisConflict => Some("AxisConflict"),
+        CalibrationFailure::ScaleOutOfRange => Some("ScaleOutOfRange"),
+        CalibrationFailure::SpaceUnavailable => Some("SpaceUnavailable"),
+        CalibrationFailure::SpaceChanged => Some("SpaceChanged"),
+        CalibrationFailure::SaveFailed => Some("SaveFailed"),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Completion {
+    Ready,
+    Waiting,
+    Fault,
+    Unknown,
+}
+
+fn completion(view: CalibrationView) -> Completion {
+    let connected: Vec<_> = view
+        .devices
+        .trackers
+        .iter()
+        .flatten()
+        .filter(|card| card.state != CalibrationDeviceState::Disconnected)
+        .collect();
+    if connected.is_empty() {
+        Completion::Unknown
+    } else if connected
+        .iter()
+        .any(|card| card.state == CalibrationDeviceState::Waiting)
+    {
+        Completion::Waiting
+    } else if connected
+        .iter()
+        .any(|card| card.state == CalibrationDeviceState::Fault)
+    {
+        Completion::Fault
+    } else if connected
+        .iter()
+        .all(|card| card.state == CalibrationDeviceState::Tracking)
+    {
+        Completion::Ready
+    } else {
+        Completion::Unknown
+    }
+}
+
+pub(super) fn cards(view: CalibrationView) -> Vec<Card> {
+    let mut cards: Vec<_> = view
+        .devices
+        .controllers
+        .iter()
+        .chain(view.devices.trackers.iter().flatten())
+        .map(|&device| Card {
+            device,
+            outlined: false,
+            dimmed: false,
+        })
+        .collect();
+    match view.status {
+        CalibrationStatus::Collecting { pair, .. } => {
+            outline_pair(&mut cards, view.pair.or(pair));
+        }
+        CalibrationStatus::Saving => outline_pair(&mut cards, view.pair),
+        CalibrationStatus::Completed { .. } => {
+            let target = match completion(view) {
+                Completion::Waiting => Some(CalibrationDeviceState::Waiting),
+                Completion::Fault => Some(CalibrationDeviceState::Fault),
+                _ => None,
+            };
+            if let Some(target) = target {
+                for card in &mut cards {
+                    card.outlined = card.device.kind == CalibrationDeviceKind::Tracker
+                        && card.device.state == target;
+                    card.dimmed = !card.outlined;
+                }
+            }
+        }
+        _ => {}
+    }
+    cards
+}
+
+fn outline_pair(cards: &mut [Card], pair: Option<CalibrationPair>) {
+    let Some(pair) = pair else { return };
+    if !cards.iter().any(|card| {
+        card.device.kind == CalibrationDeviceKind::Tracker && card.device.id == Some(pair.tracker)
+    }) {
+        return;
+    }
+    let controller_present = cards.iter().any(|card| {
+        card.device.kind != CalibrationDeviceKind::Tracker
+            && card.device.id == Some(pair.controller)
+    });
+    for card in cards {
+        if card.device.kind == CalibrationDeviceKind::Tracker {
+            card.outlined = card.device.id == Some(pair.tracker);
+            card.dimmed = !card.outlined;
+        } else if controller_present {
+            card.outlined = card.device.id == Some(pair.controller);
+            card.dimmed = !card.outlined;
+        }
+    }
+}

@@ -188,6 +188,7 @@ pub enum MouseEventKind {
     Move,
     ButtonDown,
     ButtonUp,
+    Leave,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -200,6 +201,11 @@ pub struct OverlayHandles {
 pub enum CreatedOverlay {
     Dashboard(OverlayHandles),
     Notice(u64),
+    /// The dashboard's actual image path and upload time, without queueing or rasterization.
+    ImageUploaded {
+        elapsed: Duration,
+        path: ImagePath,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1138,28 +1144,32 @@ impl<B: Backend> Worker<B> {
         } else if request.connection_epoch != state.connection_epoch {
             Err("SteamVR の接続が変わりました。".to_owned())
         } else {
-            let dashboard_trial = matches!(request.command, OverlayCommand::SetTextureImage { .. })
-                .then_some(request.dashboard_trial)
-                .flatten();
+            let dashboard_image = matches!(request.command, OverlayCommand::SetTextureImage { .. });
+            let dashboard_trial = dashboard_image.then_some(request.dashboard_trial).flatten();
             let started = Instant::now();
             let result = self.backend.overlay(request.command);
             let elapsed = started.elapsed();
-            let image_upload = self.backend.take_image_upload();
+            let image_upload = self.backend.take_image_upload().unwrap_or(ImageUpload {
+                path: ImagePath::Texture,
+                elapsed,
+            });
             if let Some(trial) = dashboard_trial {
                 control
                     .dashboard_uploads
                     .lock()
                     .expect("SteamVR dashboard upload lock")
-                    .record(
-                        trial,
-                        image_upload.unwrap_or(ImageUpload {
-                            path: ImagePath::Texture,
-                            elapsed,
-                        }),
-                        result.is_err(),
-                    );
+                    .record(trial, image_upload, result.is_err());
             }
-            result
+            if dashboard_image {
+                result.map(|_| {
+                    Some(CreatedOverlay::ImageUploaded {
+                        elapsed: image_upload.elapsed,
+                        path: image_upload.path,
+                    })
+                })
+            } else {
+                result
+            }
         };
         let _ = request.reply.try_send(result);
     }

@@ -1275,7 +1275,10 @@ fn dashboard_metrics_count_only_executed_texture_uploads_from_the_current_attemp
         requests.recv_timeout(TEST_TIMEOUT).unwrap(),
         &client.control,
     );
-    assert_eq!(initial.recv_timeout(TEST_TIMEOUT).unwrap(), Ok(None));
+    assert!(matches!(
+        initial.recv_timeout(TEST_TIMEOUT).unwrap(),
+        Ok(Some(CreatedOverlay::ImageUploaded { .. }))
+    ));
     assert_eq!(
         client.take_dashboard_upload_diagnostics(),
         DashboardUploadDiagnostics::default()
@@ -1289,7 +1292,10 @@ fn dashboard_metrics_count_only_executed_texture_uploads_from_the_current_attemp
         requests.recv_timeout(TEST_TIMEOUT).unwrap(),
         &client.control,
     );
-    assert_eq!(queued_old.recv_timeout(TEST_TIMEOUT).unwrap(), Ok(None));
+    assert!(matches!(
+        queued_old.recv_timeout(TEST_TIMEOUT).unwrap(),
+        Ok(Some(CreatedOverlay::ImageUploaded { .. }))
+    ));
 
     for command in [
         texture_upload(1),
@@ -1327,6 +1333,40 @@ fn dashboard_metrics_count_only_executed_texture_uploads_from_the_current_attemp
 }
 
 #[test]
+fn dashboard_reply_and_diagnostics_share_the_executed_backend_duration() {
+    let now = Instant::now();
+    let (client, outbox, requests) = detached_client();
+    let mut worker = Worker::new(
+        MockBackend {
+            dashboard_created: true,
+            ..Default::default()
+        },
+        now,
+        now,
+    );
+    poll(&mut worker, now, &client.control, &outbox);
+    client.set_calibration(true);
+    let response = client.overlay(texture_upload(1)).unwrap();
+    worker.overlay(
+        requests.recv_timeout(TEST_TIMEOUT).unwrap(),
+        &client.control,
+    );
+    let Ok(Some(CreatedOverlay::ImageUploaded { elapsed, path })) =
+        response.recv_timeout(TEST_TIMEOUT).unwrap()
+    else {
+        panic!("a successful dashboard reply includes its backend duration");
+    };
+    let report = client.take_dashboard_upload_diagnostics();
+    assert_eq!(report.uploads, 1);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.total_elapsed, elapsed);
+    assert_eq!(report.max_elapsed, elapsed);
+    assert_eq!(path, ImagePath::Texture);
+    assert_eq!(report.texture_uploads, 1);
+    assert_eq!(report.raw_uploads, 0);
+}
+
+#[test]
 fn dashboard_metrics_use_exact_native_durations_and_actual_fallback_paths() {
     let now = Instant::now();
     let (client, outbox, requests) = detached_client();
@@ -1360,25 +1400,49 @@ fn dashboard_metrics_use_exact_native_durations_and_actual_fallback_paths() {
         requests.recv_timeout(TEST_TIMEOUT).unwrap(),
         &client.control,
     );
-    assert_eq!(old.recv_timeout(TEST_TIMEOUT).unwrap(), Ok(None));
+    assert_eq!(
+        old.recv_timeout(TEST_TIMEOUT).unwrap(),
+        Ok(Some(CreatedOverlay::ImageUploaded {
+            elapsed: Duration::from_millis(500),
+            path: ImagePath::Texture,
+        }))
+    );
 
-    for command in [
-        texture_upload(1),
-        texture_upload(1),
-        texture_upload(99),
-        OverlayCommand::SetImage {
-            handle: 2,
-            width: 1,
-            height: 1,
-            rgba: vec![0, 0, 0, 255],
-        },
+    for (command, expected) in [
+        (
+            texture_upload(1),
+            Ok(Some(CreatedOverlay::ImageUploaded {
+                elapsed: Duration::from_millis(2),
+                path: ImagePath::Texture,
+            })),
+        ),
+        (
+            texture_upload(1),
+            Ok(Some(CreatedOverlay::ImageUploaded {
+                elapsed: Duration::from_millis(3),
+                path: ImagePath::Raw,
+            })),
+        ),
+        (
+            texture_upload(99),
+            Err("unexpected overlay request".to_owned()),
+        ),
+        (
+            OverlayCommand::SetImage {
+                handle: 2,
+                width: 1,
+                height: 1,
+                rgba: vec![0, 0, 0, 255],
+            },
+            Ok(None),
+        ),
     ] {
         let response = client.overlay(command).unwrap();
         worker.overlay(
             requests.recv_timeout(TEST_TIMEOUT).unwrap(),
             &client.control,
         );
-        let _ = response.recv_timeout(TEST_TIMEOUT).unwrap();
+        assert_eq!(response.recv_timeout(TEST_TIMEOUT).unwrap(), expected);
         assert!(
             worker.backend.take_image_upload().is_none(),
             "each backend receipt is drained immediately"
