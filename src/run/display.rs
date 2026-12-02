@@ -63,6 +63,31 @@ impl TrackingDisplay {
             .collect()
     }
 
+    /// The mark describes the original disconnect but is processed when its receipt arrives.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn apply_power_mark(&mut self, mark: openut_runtime::power::PowerOffMark) {
+        let at = LogTime(i64::try_from(mark.at_ms).unwrap_or(i64::MAX));
+        let order = LogTime(i64::try_from(mark.ordered_at_ms).unwrap_or(i64::MAX));
+        self.engine.apply_ordered(
+            Timed {
+                event: mark.event(),
+                at,
+                offset: UtcOffset(0),
+            },
+            order,
+        );
+    }
+
+    #[cfg(all(test, feature = "unverified-commands"))]
+    pub(super) fn stats(&self) -> &openut_core::engine::EngineStats {
+        self.engine.stats()
+    }
+
+    #[cfg(all(test, feature = "unverified-commands"))]
+    pub(super) fn summaries(&self) -> Vec<openut_core::summary::Summary> {
+        self.engine.open_summaries()
+    }
+
     /// Project the current runtime inputs. Setup owns the transient overrides.
     pub(super) fn update_map_and_calibration(
         &mut self,

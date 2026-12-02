@@ -187,7 +187,7 @@ impl TrackerEvents {
                     .build(target_address, TrackerCommand::Wifi(&wifi))
                     .ok();
             }
-            SendKind::Setup(_) => return None,
+            SendKind::Setup(_) | SendKind::Power(_) => return None,
         };
         builder.build(target_address, command).ok()
     }

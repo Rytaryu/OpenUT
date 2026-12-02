@@ -7,6 +7,7 @@ use openut_core::event::{Event, PoseStatus};
 use openut_core::tracker::Serial;
 
 use crate::pairing::PairingSend;
+use crate::power::PowerSend;
 use crate::validity::{DropReason, Slot, Target, Validity};
 
 #[derive(Clone, Eq, PartialEq)]
@@ -54,6 +55,7 @@ pub enum SendKind {
     Fw1,
     Pairing(PairingSend),
     Setup(SetupIntent),
+    Power(PowerSend),
 }
 
 impl SendKind {
@@ -70,6 +72,7 @@ impl SendKind {
             Self::ShareWifi => CommandId::Tc12,
             Self::Pairing(send) => send.id,
             Self::Setup(intent) => intent.id(),
+            Self::Power(send) => send.id(),
         }
     }
 }
@@ -83,6 +86,7 @@ pub enum SendReason {
     WifiRequested,
     RoleRevalidated,
     UserPairing,
+    UserPower,
     Setup,
 }
 

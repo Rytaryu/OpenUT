@@ -40,7 +40,10 @@ pub struct SendLog {
 impl fmt::Display for SendLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ms {}", self.at_ms, self.id.as_str())?;
-        if self.reason != Some(SendReason::UserPairing) {
+        if !matches!(
+            self.reason,
+            Some(SendReason::UserPairing | SendReason::UserPower)
+        ) {
             let label = self.target.label.0;
             let alias = if label.is_ascii_uppercase() {
                 label
