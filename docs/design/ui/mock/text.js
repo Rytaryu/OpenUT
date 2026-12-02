@@ -119,9 +119,12 @@
       // freqPending: some connected tracker still runs at the old frequency (settings-power.md 3.3).
       // saveFailed: the change was not saved and the row is back to the saved value (settings-power.md 2.2, 2.3).
       // licenseMissing: the licenses folder is not next to openut.exe (settings-power.md 2.6).
+      // licenseCannotOpen: the folder may be there, but Explorer could not be started or the folder could not be read
+      // (settings-power.md 2.6, #269). Same verb as the button, so the line answers the press.
       freqPending: "トラッカーの電源を入れ直すと切り替わります",
       saveFailed: "設定を保存できませんでした",
       licenseMissing: "ライセンスのファイルが見つかりません",
+      licenseCannotOpen: "ライセンスのフォルダーを開けませんでした",
     },
 
     // Dialogs over the main window (screens.md 3.4): why an operation did not start. One line to say what to do, as everywhere.

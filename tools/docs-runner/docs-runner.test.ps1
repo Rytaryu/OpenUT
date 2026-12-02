@@ -170,7 +170,8 @@ function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingD
     }
     if ($script:Test.TimeoutTree) {
         $code = New-TimeoutFixtureCommand $script:Test.State
-        $childExit = Invoke-FixtureChild 'child-timeout' $code $WorkingDirectory $Environment 20
+        # Leave room for two cold PowerShell 5.1 starts before timing out the live tree.
+        $childExit = Invoke-FixtureChild 'child-timeout' $code $WorkingDirectory $Environment 40
         $script:Test.LockHeldAfterTimeout = Test-StateLockHeld $script:Test.State
         $descendant = Get-TimeoutDescendant $script:Test.State
         $script:Test.DescendantAliveAfterTimeout = $null -ne $descendant
@@ -462,9 +463,10 @@ function Test-ExclusiveLock([string]$Root) {
 }
 
 function Get-TimeoutDescendant([string]$State) {
-    $pidPath = Join-Path $State 'descendant.pid'
-    if (-not [IO.File]::Exists($pidPath)) { return }
-    $identity = [IO.File]::ReadAllLines($pidPath)
+    $identityPath = Join-Path $State 'descendant.identity'
+    if (-not [IO.File]::Exists($identityPath)) { return }
+    $identity = [IO.File]::ReadAllLines($identityPath)
+    if ($identity.Count -ne 2) { return }
     $descendant = Get-Process -Id ([int]$identity[0]) -ErrorAction SilentlyContinue
     if (-not $descendant) { return }
     # The PID can be reused after successful cleanup. Match the creation time too.
@@ -489,9 +491,14 @@ function New-TimeoutFixtureCommand([string]$State) {
         $start.CreateNoWindow = $true
         $child = [Diagnostics.Process]::Start($start)
         try {
+            # Publish the PID before readiness probes so a timeout still records the spawn.
+            [IO.File]::WriteAllText((Join-Path $State 'descendant.pid'), [string]$child.Id)
             if ($child.WaitForExit(300)) { exit 1 }
             [string[]]$identity = @([string]$child.Id, [string]$child.StartTime.ToUniversalTime().Ticks)
-            [IO.File]::WriteAllLines((Join-Path $State 'descendant.pid'), $identity)
+            $identityPath = Join-Path $State 'descendant.identity'
+            $identityTemp = "$identityPath.tmp"
+            [IO.File]::WriteAllLines($identityTemp, $identity)
+            [IO.File]::Move($identityTemp, $identityPath)
             [IO.File]::WriteAllText((Join-Path $State 'launcher.locked'), [string](Test-StateLockHeld $State))
         } finally {
             $child.Dispose()
@@ -509,7 +516,8 @@ function Test-TimeoutTree([string]$Root) {
     try {
         Run-Fixture 5 'agy-exit-failed'
         Assert-True ((Read-Logs) -match 'agy-exit-failed numbers=53 exit=124') 'an exited launcher with a live descendant must time out'
-        Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.pid'))) 'the launcher verified the descendant was alive'
+        Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.pid'))) 'the launcher recorded the descendant PID'
+        Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.identity'))) 'the launcher verified the descendant was alive'
         $witness = Join-Path $state 'launcher.locked'
         Assert-True ([IO.File]::Exists($witness)) 'the launcher completed the lock check'
         Assert-Equal ([IO.File]::ReadAllText($witness)) 'True' 'the launcher observed the lock while its descendant was alive'
@@ -560,16 +568,7 @@ try {
     Test-AuthenticationAndPause $root
     Test-ProcessesAndWrites $root
     Test-ExclusiveLock $root
-    if ($env:OS -eq 'Windows_NT') {
-        # D-104: this timing-sensitive test stops gating CI until #244 makes it stable.
-        # Set OPENUT_DOCS_RUNNER_STRICT=1 to make its failure fatal again.
-        try {
-            Test-TimeoutTree $root
-        } catch {
-            if ($env:OPENUT_DOCS_RUNNER_STRICT -eq '1') { throw }
-            Write-Host "::warning::docs-runner Test-TimeoutTree failed (not gating; see #244): $($_.Exception.Message)"
-        }
-    }
+    if ($env:OS -eq 'Windows_NT') { Test-TimeoutTree $root }
     Test-EntryExitCode $root
     Write-Host 'OpenUT docs-runner acceptance tests passed.'
 } finally {
