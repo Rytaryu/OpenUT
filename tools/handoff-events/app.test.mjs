@@ -234,9 +234,11 @@ test('a label report needs a token from a main-branch workflow of the repository
 
 test('reports are delivered once per cool-down and waiting ones are combined', async () => {
   const h = await harness();
+  assert.equal(h.config.cooldownMs, 10 * 60_000, 'the default cool-down is ten minutes');
   await h.subscribe('impl');
   h.state.calls.length = 0;
   h.state.bodies.length = 0;
+  const start = h.state.now;
 
   const first = await h.notify({ role: 'role:impl', number: 245, kind: 'issue', title: 'first' }, await h.token());
   assert.equal((await first.json()).outcome, 'delivered');
@@ -258,13 +260,42 @@ test('reports are delivered once per cool-down and waiting ones are combined', a
   assert.equal(h.state.calls.length, 1);
   assert.equal(h.state.alarms.at(-1), h.state.now - 60_000 + h.config.cooldownMs, 'the timer is set to the end of the cool-down');
 
-  h.state.now = h.state.alarms.at(-1);
+  h.state.now = start + 10 * 60_000 - 1;
   await h.app.flushAll();
-  assert.equal(h.state.calls.length, 2);
+  assert.equal(h.state.calls.length, 1, 'one millisecond before ten minutes is still in the cool-down');
+  h.state.now++;
+  await h.app.flushAll();
+  assert.equal(h.state.calls.length, 2, 'the combined event is sent at exactly ten minutes');
   assert.deepEqual(JSON.parse(h.state.bodies[1]).data.items.map((i) => i.number), [247, 246]);
   await h.app.flushAll();
   assert.equal(h.state.calls.length, 2, 'nothing is waiting any more');
   assert.equal(await h.app.nextFlushAt(), null, 'a report without a subscriber sets no timer');
+});
+
+test('each role has its own ten-minute cool-down from its first immediate delivery', async () => {
+  const h = await harness();
+  await h.subscribe('impl');
+  await h.subscribe('review');
+  const start = h.state.now;
+  assert.equal(await h.report('impl', 1), 'delivered');
+  h.state.now = start + 60_000;
+  assert.equal(await h.report('review', 2), 'delivered', 'impl does not delay the first review delivery');
+  assert.equal(await h.report('impl', 3), 'cooldown');
+  assert.equal(await h.report('review', 4), 'cooldown');
+
+  h.state.now = start + 10 * 60_000;
+  await h.app.flushAll();
+  assert.deepEqual(h.events().map((e) => [e.body.data.role, e.body.data.items.map((i) => i.number)]), [
+    ['impl', [1]], ['review', [2]], ['impl', [3]],
+  ]);
+  h.state.now = start + 11 * 60_000 - 1;
+  await h.app.flushAll();
+  assert.equal(h.events().length, 3, 'review waits for its own cool-down');
+  h.state.now++;
+  await h.app.flushAll();
+  assert.equal(h.events().length, 4);
+  assert.equal(h.events()[3].body.data.role, 'review');
+  assert.deepEqual(h.events()[3].body.data.items.map((i) => i.number), [4]);
 });
 
 test('what waited for a subscriber is sent after somebody subscribes', async () => {
@@ -577,7 +608,8 @@ test('roles that are sent at the same time share the hourly limit', async () => 
 });
 
 test('a subscriber whose delivery failed gets the reports later, and only it', async () => {
-  const h = await harness({ maxSubscriptionsPerRole: 2 });
+  // Keep this retry-isolation scenario's five-minute ordering explicit.
+  const h = await harness({ maxSubscriptionsPerRole: 2, cooldownMs: 5 * 60_000 });
   const A = `${CALLBACK}a`;
   const B = `${CALLBACK}b`;
   const at = (url) => ({ delivery: { mode: 'webhook', url, secret: SECRET } });
