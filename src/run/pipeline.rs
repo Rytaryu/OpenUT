@@ -8,14 +8,18 @@ use openut_dongle::decode::{Decoder, DongleEvent, PoseSample};
 use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_dongle::tracker::{Link, TrackerTable, Transition};
 use openut_space::calib::TimedSample;
-use openut_space::{AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3};
+use openut_space::{
+    AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3, body_angular_velocity,
+};
 
 use crate::calib_flow::devices::TrackerDevice;
+use crate::config::AngularVelocity;
 use crate::tracker_names::TrackerNames;
 
 const DEVICE_LIST_INTERVAL_US: u64 = 1_000_000;
 const DONGLE_SLOT_COUNT: u8 = 5;
 const MAX_VELOCITY_M_S: f64 = 10.0;
+const MAX_ANGULAR_VELOCITY_RAD_S: f64 = 20.0;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PipelineStats {
@@ -27,6 +31,8 @@ pub struct PipelineStats {
     pub invalid_pose_samples: u64,
     /// Eligible velocity vectors replaced with zero by the finite/speed checks.
     pub zeroed_velocity_samples: u64,
+    /// Eligible angular velocity vectors replaced with zero by the finite/speed checks.
+    pub zeroed_angular_velocity_samples: u64,
 }
 
 /// A decoded button value stamped on the same clock as tracker poses.
@@ -107,6 +113,7 @@ pub struct Pipeline {
     mapping: (AxisMap, Calibration),
     body_rotation: BodyRotation,
     send_velocity: bool,
+    angular_velocity: AngularVelocity,
     extra_prediction_us: u64,
     devices: Vec<Device>,
     names: Option<PersistentNames>,
@@ -133,6 +140,7 @@ impl Pipeline {
             mapping: (axis_map, Calibration::IDENTITY),
             body_rotation,
             send_velocity: false,
+            angular_velocity: AngularVelocity::Off,
             extra_prediction_us: 0,
             devices: Vec::new(),
             names: None,
@@ -143,7 +151,7 @@ impl Pipeline {
         }
     }
 
-    /// Configure prediction before routing reports. Angular velocity stays disabled.
+    /// Configure linear prediction before routing reports.
     pub fn with_prediction(mut self, send_velocity: bool, extra_prediction_ms: u8) -> Self {
         self.send_velocity = send_velocity;
         self.extra_prediction_us = if extra_prediction_ms <= 50 {
@@ -151,6 +159,12 @@ impl Pipeline {
         } else {
             0
         };
+        self
+    }
+
+    /// Configure body-frame angular velocity before routing reports.
+    pub fn with_angular_velocity(mut self, mode: AngularVelocity) -> Self {
+        self.angular_velocity = mode;
         self
     }
 
@@ -439,6 +453,26 @@ impl Pipeline {
                             value.rotation.y as f32,
                             value.rotation.z as f32,
                         ];
+                        if self.angular_velocity == AngularVelocity::Body {
+                            let [x, y, z] = sample.angular_velocity_rad_s.map(f64::from);
+                            let body_angular = Vec3::new(x, y, z);
+                            let angular =
+                                body_angular_velocity(map, calibration, raw.rotation, body_angular);
+                            // These orthogonal transforms preserve speed. Check the raw
+                            // norm so roundoff cannot reject an exact 20 rad/s sample.
+                            if [x, y, z].into_iter().all(f64::is_finite)
+                                && body_angular.norm() <= MAX_ANGULAR_VELOCITY_RAD_S
+                                && [angular.x, angular.y, angular.z]
+                                    .into_iter()
+                                    .all(f64::is_finite)
+                            {
+                                pose.angular_velocity =
+                                    [angular.x as f32, angular.y as f32, angular.z as f32];
+                            } else {
+                                self.stats.zeroed_angular_velocity_samples =
+                                    self.stats.zeroed_angular_velocity_samples.saturating_add(1);
+                            }
+                        }
                     }
                     HeldPose::Invalid => {}
                 }

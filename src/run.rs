@@ -532,6 +532,7 @@ mod windows {
                             config.bridge.send_velocity,
                             config.bridge.extra_prediction_ms,
                         )
+                        .with_angular_velocity(config.bridge.angular_velocity)
                         .with_tracker_names(names, move |bytes| names_file.save(bytes));
                 let mut calibration = CalibrationRuntime::start(runtime_clock.0, config, log);
                 calibration.apply_to(&mut pipeline);
@@ -1740,7 +1741,7 @@ mod windows {
                 .malformed_reports
                 .saturating_add(pipeline_stats.routing_capacity_poses);
             let counts = format!(
-                "送信 {} 件 / 送信の破棄 {} 件 / 読み取りの破棄 {} 件 / 変換前に除外 {} 件（形式不正の報告 {} 件、デバイス上限 {} 件） / 無効な姿勢のサンプル {} 件 / 速度の検査で 0 にした姿勢 {} 件 / SteamVR に渡すデバイス {} 個",
+                "送信 {} 件 / 送信の破棄 {} 件 / 読み取りの破棄 {} 件 / 変換前に除外 {} 件（形式不正の報告 {} 件、デバイス上限 {} 件） / 無効な姿勢のサンプル {} 件 / 速度の検査で 0 にした姿勢 {} 件 / 角速度の検査で 0 にした姿勢 {} 件 / SteamVR に渡すデバイス {} 個",
                 stats.sent,
                 stats.dropped,
                 reader_dropped,
@@ -1749,6 +1750,7 @@ mod windows {
                 pipeline_stats.routing_capacity_poses,
                 pipeline_stats.invalid_pose_samples,
                 pipeline_stats.zeroed_velocity_samples,
+                pipeline_stats.zeroed_angular_velocity_samples,
                 pipeline.device_count(),
             );
             let trackers = pipeline.status();
