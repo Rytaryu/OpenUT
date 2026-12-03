@@ -97,7 +97,7 @@ fn recorded_trackers_move_from_waiting_to_syncing_and_connected() {
     let mut replay = Replay::new();
     let waiting = replay.display.lines().join("\n");
     assert!(waiting.contains("待機中"));
-    assert!(waiting.contains("トラッカーの電源を入れ直し"));
+    assert!(!waiting.contains("トラッカーの電源を入れ直し"));
     assert!(!waiting.contains("新規ペアリング"));
 
     for mut report in recording() {

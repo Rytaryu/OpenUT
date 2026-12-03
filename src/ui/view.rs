@@ -1,4 +1,4 @@
-//! Presents only the data in the watcher's display model.
+//! Presents only the data in the supplied display model.
 
 use openut::notify::{NoticeText, fault_text};
 use openut_core::display::{
@@ -89,6 +89,7 @@ pub(super) fn waiting() -> DisplayModel {
         pick_folder: false,
         map: MapView::Unknown,
         calibration: CalibrationView::Unknown,
+        connection_advice: None,
     }
 }
 
@@ -144,7 +145,7 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         })
     };
     let shown = selected.and_then(|row| display.faults.iter().position(|fault| fault == row));
-    let notices = display
+    let mut notices: Vec<_> = display
         .faults
         .iter()
         .enumerate()
@@ -154,6 +155,13 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         })
         .filter_map(|(_, row)| format_fault(row, tracking_wait_s))
         .collect();
+    if let Some(advice) = display.connection_advice {
+        notices.push(ActionText {
+            headline: advice.message().to_owned(),
+            action: None,
+            tone: Some(Overall::Waiting),
+        });
+    }
 
     WindowView {
         overall: visible_overall(display),

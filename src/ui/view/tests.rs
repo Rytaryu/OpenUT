@@ -1,4 +1,5 @@
 use super::*;
+use openut_core::display::ConnectionAdvice;
 use openut_core::tracker::{Serial, TrackerLabel};
 
 fn row(connection: Connection, state: Option<UserState>) -> DeviceRow {
@@ -25,6 +26,104 @@ fn fault(rule: RuleId, step: Step) -> FaultRow {
         host: None,
         repetitions: 1,
     }
+}
+
+#[test]
+fn typed_connection_advice_preserves_the_requested_action_without_device_details() {
+    let mut display = waiting();
+    assert!(display.connection_advice.is_none());
+    assert!(window(&display, 60).notices.is_empty());
+    let mut retained = row(Connection::Disconnected, None);
+    retained.serial = Some(Serial("SYNTHETIC-PRIVATE-SERIAL".into()));
+    retained.label.serial_tail = Some("PRIVATE-SERIAL".into());
+    retained.firmware = Some("SYNTHETIC-PRIVATE-FIRMWARE".into());
+    display.devices.push(retained);
+
+    for advice in [
+        ConnectionAdvice::Reconnect,
+        ConnectionAdvice::Pair,
+        ConnectionAdvice::UnknownHost,
+    ] {
+        display.connection_advice = Some(advice);
+        let view = window(&display, 60);
+        assert!(view.line.is_none());
+        assert_eq!(view.notices.len(), 1);
+        let notice = &view.notices[0];
+        assert_eq!(notice.headline, advice.message());
+        assert_eq!(notice.tone, Some(Overall::Waiting));
+        assert_eq!(
+            crate::ui::style::notice(notice.tone, false),
+            (
+                DeviceTone::Waiting,
+                crate::ui::style::indicator(DeviceTone::Waiting),
+                crate::ui::style::INK
+            )
+        );
+        assert!(notice.action.is_none());
+        assert!(!notice.headline.contains("PRIVATE"));
+        assert!(!notice.headline.contains("SYNTHETIC"));
+        assert_eq!(tray(&display, 60).tooltip, "待機中");
+        match advice {
+            ConnectionAdvice::Reconnect => {
+                assert_eq!(notice.headline, "トラッカーの電源を入れ直してください");
+                assert!(!notice.headline.contains("ペアリング"));
+                assert!(!notice.headline.contains("2秒"));
+            }
+            ConnectionAdvice::Pair => {
+                let open = notice.headline.find("新規ペアリングを開いてから").unwrap();
+                let press = notice
+                    .headline
+                    .find("電源ボタンを2秒押してください")
+                    .unwrap();
+                assert!(open < press);
+            }
+            ConnectionAdvice::UnknownHost => {
+                assert!(notice.headline.contains("OpenUTの起動より前から"));
+                assert!(notice.headline.contains("トラッキングを始められません"));
+                assert!(
+                    notice
+                        .headline
+                        .contains("すべてのトラッカーの電源を入れ直してください")
+                );
+                assert!(!notice.headline.contains("ペアリング"));
+            }
+        }
+    }
+    display.connection_advice = None;
+    assert!(window(&display, 60).notices.is_empty());
+}
+
+#[test]
+fn connection_advice_follows_existing_faults_without_replacing_or_duplicating_them() {
+    let mut display = waiting();
+    display.overall = Overall::Fault;
+    let selected = fault(RuleId::R1, Step::Raised);
+    let secondary = fault(RuleId::R4, Step::Raised);
+    display.line = Some(Line::Fault(selected.clone()));
+    display.faults = vec![selected, secondary];
+    let before = window(&display, 60);
+    let headline = before.line.unwrap().headline;
+    let other_fault = before.notices[0].headline.clone();
+    let tooltip = tray(&display, 60).tooltip;
+
+    display.connection_advice = Some(ConnectionAdvice::UnknownHost);
+    let view = window(&display, 60);
+    assert_eq!(view.overall, Overall::Fault);
+    assert_eq!(view.line.unwrap().headline, headline);
+    assert_eq!(view.notices.len(), 2);
+    assert_eq!(view.notices[0].headline, other_fault);
+    assert_eq!(
+        view.notices[1].headline,
+        ConnectionAdvice::UnknownHost.message()
+    );
+    assert_eq!(tray(&display, 60).tooltip, tooltip);
+    assert_eq!(window(&display, 60).notices.len(), 2);
+
+    display.connection_advice = None;
+    let restored = window(&display, 60);
+    assert_eq!(restored.line.unwrap().headline, headline);
+    assert_eq!(restored.notices.len(), 1);
+    assert_eq!(restored.notices[0].headline, other_fault);
 }
 
 #[test]

@@ -55,6 +55,27 @@ pub enum CalibrationView {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectionAdvice {
+    Reconnect,
+    Pair,
+    UnknownHost,
+}
+
+impl ConnectionAdvice {
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::Reconnect => "トラッカーの電源を入れ直してください",
+            Self::Pair => {
+                "トラッカーがつながらないときは、新規ペアリングを開いてから、トラッカーの電源ボタンを2秒押してください"
+            }
+            Self::UnknownHost => {
+                "OpenUTの起動より前からつながっていたトラッカーがあるため、トラッキングを始められません。すべてのトラッカーの電源を入れ直してください"
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Line {
     Fault(FaultRow),
@@ -83,6 +104,7 @@ pub struct DisplayModel {
     pub pick_folder: bool,
     pub map: MapView,
     pub calibration: CalibrationView,
+    pub connection_advice: Option<ConnectionAdvice>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -229,6 +251,7 @@ pub fn view(
         pick_folder: health == WatchHealth::NotFound,
         map,
         calibration,
+        connection_advice: None,
     }
 }
 

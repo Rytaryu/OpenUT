@@ -497,6 +497,10 @@ mod windows {
         // Prepare the output consumer before the reader can fill its bounded
         // queue. SteamVR and dashboard startup can take longer than that queue.
         let mut progress = Progress::new();
+        progress.display.configure_connection_advice(
+            config.k4.reconnect_hint_s.saturating_mul(1_000),
+            trial_mode.is_some_and(|trial| trial.scope().operation_scope().pairing),
+        );
         let mut console = io::stdout().lock();
         let mut events = tracking.start(0);
         #[cfg(feature = "unverified-commands")]
@@ -935,6 +939,9 @@ mod windows {
                         stop_message
                     };
                     log_transport(&mut transport, log);
+                    for status in tracking.take_rf_status_logs() {
+                        log.write(format_args!("{status}"));
+                    }
                     #[cfg(feature = "unverified-commands")]
                     if let Some(power) = power.as_mut() {
                         apply_power_effects(power, &mut progress.display, power_ui.as_ref(), log);
@@ -1014,6 +1021,13 @@ mod windows {
                     for notice in progress.display.apply(now_ms, outputs) {
                         writeln!(console, "{notice}").map_err(console_error)?;
                     }
+                    let (connected, unknown_host_wifi) = tracking.connection_advice_state();
+                    progress.display.update_connection_advice(
+                        now_ms,
+                        hub.running(),
+                        connected,
+                        unknown_host_wifi,
+                    );
                     #[cfg(feature = "unverified-commands")]
                     let setup_flow = setup.as_ref().map(SetupRuntime::flow);
                     #[cfg(not(feature = "unverified-commands"))]

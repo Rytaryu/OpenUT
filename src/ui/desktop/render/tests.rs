@@ -68,6 +68,79 @@ fn text_bounds(shapes: &[egui::epaint::ClippedShape], text: &str) -> Rect {
 }
 
 #[test]
+fn connection_advice_wraps_below_faults_at_minimum_and_normal_window_sizes() {
+    use crate::ui::view;
+    use openut_core::display::{ConnectionAdvice, FaultRow, Line, Overall};
+    use openut_core::rules::{RuleId, Step};
+    use openut_core::tracker::{HubNumber, TrackerLabel};
+
+    for advice in [
+        ConnectionAdvice::Reconnect,
+        ConnectionAdvice::Pair,
+        ConnectionAdvice::UnknownHost,
+    ] {
+        for (width, height) in [(1000.0, 600.0), (1120.0, 640.0)] {
+            let context = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+            fonts.families.insert(super::fonts::bold_family(), regular);
+            context.set_fonts(fonts);
+            context.set_visuals(visuals());
+            let fault = |rule| FaultRow {
+                rule,
+                step: Step::Raised,
+                target: TrackerLabel {
+                    hub_number: Some(HubNumber(2)),
+                    serial_tail: Some("A001".into()),
+                    host: false,
+                },
+                host: None,
+                repetitions: 1,
+            };
+            let mut display = view::waiting();
+            display.overall = Overall::Fault;
+            display.line = Some(Line::Fault(fault(RuleId::R1)));
+            display.faults = vec![fault(RuleId::R1), fault(RuleId::R4)];
+            display.connection_advice = Some(advice);
+            let view = view::window(&display, 60);
+            let mut shapes = Vec::new();
+            for frame in 0..2 {
+                let mut output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
+                        time: Some(frame as f64),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        draw(ui, &view, None, None, None, false, None);
+                    },
+                );
+                output.textures_delta.clear();
+                shapes = output.shapes;
+            }
+            let primary = text_bounds(&shapes, &view.line.as_ref().unwrap().headline);
+            let secondary = text_bounds(&shapes, &view.notices[0].headline);
+            let advice = text_bounds(&shapes, &view.notices[1].headline);
+            assert!(primary.bottom() < secondary.top());
+            assert!(secondary.bottom() < advice.top());
+            assert!(advice.left() >= 64.0 && advice.right() <= width - 20.0);
+            assert!(advice.bottom() < height);
+            assert_eq!(
+                shapes
+                    .iter()
+                    .filter(|clipped| matches!(
+                        &clipped.shape,
+                        Shape::Text(shape) if shape.galley.text() == view.notices[1].headline
+                    ))
+                    .count(),
+                1
+            );
+            assert!(!context.tessellate(shapes, 1.0).is_empty());
+        }
+    }
+}
+
+#[test]
 fn three_tracker_rows_keep_text_and_dividers_apart_with_pairing_actions() {
     for width in [1000.0, 1120.0] {
         let context = egui::Context::default();

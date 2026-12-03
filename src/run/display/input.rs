@@ -1,5 +1,6 @@
 //! Adapts received dongle reports for the tracking runtime and display.
 
+use super::rf_status::{RfStatusChanges, RfStatusLog};
 use openut_core::display::MapView;
 use openut_core::event::{Event, PoseStatus};
 use openut_core::tracker::Serial;
@@ -30,6 +31,8 @@ pub(crate) struct TrackerEvents {
     // Decoder labels distinguish identities. Slot hints only address Runtime slots.
     slots: [Option<SlotObservation>; Slot::COUNT],
     runtime: Runtime<WifiObservation>,
+    rf_status_changes: RfStatusChanges,
+    rf_status_logs: Vec<RfStatusLog>,
     #[cfg(feature = "unverified-commands")]
     pairing: Option<pairing::PairingTracking>,
     #[cfg(feature = "unverified-commands")]
@@ -47,6 +50,8 @@ impl TrackerEvents {
             decoder: Decoder::default(),
             slots: std::array::from_fn(|_| None),
             runtime: Runtime::new(config),
+            rf_status_changes: RfStatusChanges::default(),
+            rf_status_logs: Vec::new(),
             #[cfg(feature = "unverified-commands")]
             pairing: None,
             #[cfg(feature = "unverified-commands")]
@@ -59,6 +64,8 @@ impl TrackerEvents {
         if !output.is_empty() {
             self.decoder = Decoder::default();
             self.slots.fill_with(|| None);
+            self.rf_status_changes = RfStatusChanges::default();
+            self.rf_status_logs.clear();
             output.extend(self.runtime.apply(at_ms, Input::DongleAdded));
         }
         output
@@ -139,6 +146,30 @@ impl TrackerEvents {
         self.runtime.current()
     }
 
+    pub(in crate::run) fn connection_advice_state(&self) -> (bool, bool) {
+        let view = self.runtime.snapshot();
+        (
+            self.current().connections.iter().any(Option::is_some),
+            view.host.is_none()
+                && view
+                    .slots
+                    .contains(&openut_runtime::SlotPhase::WaitingForWifi),
+        )
+    }
+
+    pub(in crate::run) fn take_rf_status_logs(&mut self) -> Vec<RfStatusLog> {
+        std::mem::take(&mut self.rf_status_logs)
+    }
+
+    fn observe_rf_status(
+        &mut self,
+        at_ms: u64,
+        slots: [openut_dongle::decode::SlotStatus; Slot::COUNT],
+    ) {
+        self.rf_status_logs
+            .extend(self.rf_status_changes.observe(at_ms, slots));
+    }
+
     #[cfg(feature = "unverified-commands")]
     pub(crate) fn has_attached(&self) -> bool {
         self.runtime.has_attached()
@@ -199,6 +230,9 @@ impl TrackerEvents {
         event: DongleEvent,
         wifi: Option<WifiObservation>,
     ) -> Vec<Output> {
+        if let DongleEvent::RfStatus { slots } = &event {
+            self.observe_rf_status(at_ms, *slots);
+        }
         #[cfg(feature = "unverified-commands")]
         if let DongleEvent::RfStatus { slots } = event {
             return self.pairing_input(at_ms, openut_runtime::pairing::PairingInput::Slots(slots));
@@ -465,6 +499,8 @@ mod tests {
 
     use super::super::TrackingDisplay;
     use super::*;
+
+    mod connection;
 
     fn fixture_report(at_ms: u64, bytes: Vec<u8>) -> RawReport {
         RawReport {
