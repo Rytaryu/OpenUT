@@ -2058,6 +2058,7 @@ dependencies = [
  "hidapi",
  "openut-anonymize",
  "openut-bridge",
+ "openut-bundle",
  "openut-command",
  "openut-core",
  "openut-dongle",

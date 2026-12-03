@@ -1,0 +1,1028 @@
+//! Read-only adapters for tracker bundle analysis.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+
+use openut_bundle::join::{FileInfo, JoinConfig, JoinError, JoinReport, JoinedRow, join_files};
+use openut_bundle::loss::{
+    Kind, LossAnalyzer, LossConfig, LossReport, OtherTrackers, Runaway, WindowValues,
+};
+use openut_bundle::{Column, Columns, CsvReader, Date, TimeBase, TimeConfig, Timestamp, Unit};
+use openut_core::time::{LogTime, UtcOffset};
+use serde_json::{Value, json};
+
+pub(super) const USAGE: &str = "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
+const MAX_SETTINGS_BYTES: usize = 128 * 1024;
+const CHUNK_BYTES: usize = 8192;
+
+#[derive(Clone, Copy, Default)]
+enum Format {
+    Json,
+    #[default]
+    Text,
+}
+
+struct OtherInput {
+    path: PathBuf,
+    offset_us: Option<i64>,
+}
+
+struct Options {
+    input: PathBuf,
+    others: Vec<OtherInput>,
+    columns: Option<PathBuf>,
+    config: Option<PathBuf>,
+    date: Option<Date>,
+    offset_us: i64,
+    utc_minutes: i16,
+    one_boot: bool,
+    format: Format,
+}
+
+fn usage() -> String {
+    USAGE.to_owned()
+}
+
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
+    if args.next().as_deref() != Some(OsStr::new("losses")) {
+        return Err(usage());
+    }
+    let mut input = None;
+    let mut others = Vec::new();
+    let mut columns = None;
+    let mut config = None;
+    let mut date = None;
+    let mut offset_us = 0;
+    let mut utc_minutes = 0;
+    let mut one_boot = false;
+    let mut format = Format::Text;
+    let mut seen = BTreeSet::new();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--help" | "-h") if input.is_none() && seen.is_empty() && others.is_empty() => {
+                return if args.next().is_none() {
+                    Ok(None)
+                } else {
+                    Err(usage())
+                };
+            }
+            Some("--") => {
+                let path = args.next().ok_or_else(usage)?;
+                if input.replace(PathBuf::from(path)).is_some() || args.next().is_some() {
+                    return Err(usage());
+                }
+                break;
+            }
+            Some("--with") => {
+                let value = args.next().ok_or_else(usage)?;
+                let value = value.to_str().ok_or_else(usage)?;
+                let (path, offset_us) = if let Some((path, offset)) = value.rsplit_once(",offset=")
+                {
+                    (path, Some(seconds_to_micros(offset).ok_or_else(usage)?))
+                } else {
+                    (value, None)
+                };
+                if path.is_empty() {
+                    return Err(usage());
+                }
+                others.push(OtherInput {
+                    path: path.into(),
+                    offset_us,
+                });
+            }
+            Some(
+                flag @ ("--columns" | "--config" | "--date" | "--clock-offset-s" | "--utc-offset"
+                | "--format"),
+            ) => {
+                if !seen.insert(flag.to_owned()) {
+                    return Err(usage());
+                }
+                let value = args.next().ok_or_else(usage)?;
+                match flag {
+                    "--columns" => columns = Some(value.into()),
+                    "--config" => config = Some(value.into()),
+                    "--date" => {
+                        date =
+                            Some(parse_date(value.to_str().ok_or_else(usage)?).ok_or_else(usage)?)
+                    }
+                    "--clock-offset-s" => {
+                        offset_us = seconds_to_micros(value.to_str().ok_or_else(usage)?)
+                            .ok_or_else(usage)?
+                    }
+                    "--utc-offset" => {
+                        utc_minutes =
+                            parse_utc(value.to_str().ok_or_else(usage)?).ok_or_else(usage)?
+                    }
+                    "--format" => {
+                        format = match value.to_str() {
+                            Some("json") => Format::Json,
+                            Some("text") => Format::Text,
+                            _ => return Err(usage()),
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Some("--one-boot") if !one_boot => one_boot = true,
+            Some(flag) if flag.starts_with('-') => return Err(usage()),
+            _ => {
+                if input.replace(arg.into()).is_some() {
+                    return Err(usage());
+                }
+            }
+        }
+    }
+    Ok(Some(Options {
+        input: input
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or_else(usage)?,
+        others,
+        columns,
+        config,
+        date,
+        offset_us,
+        utc_minutes,
+        one_boot,
+        format,
+    }))
+}
+
+fn seconds_to_micros(text: &str) -> Option<i64> {
+    let seconds: f64 = text.parse().ok()?;
+    let micros = seconds * 1_000_000.0;
+    (micros.is_finite() && micros >= i64::MIN as f64 && micros < i64::MAX as f64)
+        .then(|| micros.round() as i64)
+}
+
+fn parse_date(text: &str) -> Option<Date> {
+    if text.len() != 10
+        || text.bytes().enumerate().any(|(index, byte)| {
+            if matches!(index, 4 | 7) {
+                byte != b'-'
+            } else {
+                !byte.is_ascii_digit()
+            }
+        })
+    {
+        return None;
+    }
+    let parts: Vec<_> = text.split('-').collect();
+    if parts.len() != 3 || parts[0].len() != 4 || parts[1].len() != 2 || parts[2].len() != 2 {
+        return None;
+    }
+    Date::new(
+        parts[0].parse().ok()?,
+        parts[1].parse().ok()?,
+        parts[2].parse().ok()?,
+    )
+}
+
+fn parse_utc(text: &str) -> Option<i16> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 6
+        || !matches!(bytes[0], b'+' | b'-')
+        || bytes[3] != b':'
+        || [1, 2, 4, 5]
+            .into_iter()
+            .any(|index| !bytes[index].is_ascii_digit())
+    {
+        return None;
+    }
+    let hours: i16 = text.get(1..3)?.parse().ok()?;
+    let minutes: i16 = text.get(4..6)?.parse().ok()?;
+    if !(0..=23).contains(&hours) || !(0..=59).contains(&minutes) {
+        return None;
+    }
+    Some((hours * 60 + minutes) * if bytes[0] == b'-' { -1 } else { 1 })
+}
+
+fn today() -> Result<Date, String> {
+    #[cfg(windows)]
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-Date -Format 'yyyy-MM-dd'",
+        ])
+        .output();
+    #[cfg(not(windows))]
+    let output = Command::new("date").arg("+%F").env("LC_ALL", "C").output();
+    output
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            std::str::from_utf8(&output.stdout)
+                .ok()
+                .and_then(|text| parse_date(text.trim()))
+        })
+        .ok_or_else(|| {
+            "今日の日付を取得できませんでした。--date YYYY-MM-DD を指定してください。".to_owned()
+        })
+}
+
+#[derive(Clone)]
+struct Source {
+    paths: Vec<PathBuf>,
+    files: Vec<FileInfo>,
+    columns: Columns,
+    time: TimeConfig,
+    join: JoinConfig,
+}
+
+fn source(
+    path: &Path,
+    columns: Columns,
+    time: TimeConfig,
+    join: JoinConfig,
+) -> Result<Source, String> {
+    let metadata = fs::metadata(path).map_err(read_error)?;
+    let mut groups = Vec::new();
+    if metadata.is_file() {
+        groups.push(vec![path.to_owned()]);
+    } else if metadata.is_dir() {
+        let current = path.join("tracking_log");
+        let backup = path.join("tracking_log_backup");
+        if current.is_dir() || backup.is_dir() {
+            for directory in [backup, current] {
+                if directory.is_dir() {
+                    groups.push(debug_files(&directory)?);
+                }
+            }
+        } else {
+            groups.push(debug_files(path)?);
+        }
+    } else {
+        return Err("入力はフォルダーか通常のファイルで指定してください。".to_owned());
+    }
+    let mut paths = Vec::new();
+    let mut files = Vec::new();
+    for (folder, group) in groups.into_iter().enumerate() {
+        for path in group {
+            files.push(FileInfo {
+                folder: u32::try_from(folder).map_err(|_| usage())?,
+            });
+            paths.push(path);
+        }
+    }
+    if paths.is_empty() {
+        return Err("読み取れる debug CSV がありません。".to_owned());
+    }
+    Ok(Source {
+        paths,
+        files,
+        columns,
+        time,
+        join,
+    })
+}
+
+fn debug_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(directory).map_err(read_error)? {
+        let entry = entry.map_err(read_error)?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with("debug") && name.ends_with(".csv"))
+            && entry.file_type().map_err(read_error)?.is_file()
+        {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+
+fn read_error(error: io::Error) -> String {
+    format!("束の入力を読み取れませんでした（{}）。", error.kind())
+}
+
+struct FileChunks {
+    file: Option<File>,
+    failed: Rc<Cell<Option<io::ErrorKind>>>,
+}
+
+impl FileChunks {
+    fn new(path: &Path, failed: Rc<Cell<Option<io::ErrorKind>>>) -> Self {
+        let file = match File::open(path) {
+            Ok(file) => Some(file),
+            Err(error) => {
+                failed.set(Some(error.kind()));
+                None
+            }
+        };
+        Self { file, failed }
+    }
+}
+
+impl Iterator for FileChunks {
+    type Item = Vec<u8>;
+    fn next(&mut self) -> Option<Self::Item> {
+        let file = self.file.as_mut()?;
+        let mut bytes = vec![0; CHUNK_BYTES];
+        match file.read(&mut bytes) {
+            Ok(0) => {
+                self.file = None;
+                None
+            }
+            Ok(length) => {
+                bytes.truncate(length);
+                Some(bytes)
+            }
+            Err(error) => {
+                self.failed.set(Some(error.kind()));
+                self.file = None;
+                None
+            }
+        }
+    }
+}
+
+impl Source {
+    fn read(&self, mut emit: impl FnMut(JoinedRow)) -> Result<JoinReport, String> {
+        let failed = Rc::new(Cell::new(None));
+        let report = join_files(
+            &self.files,
+            self.join,
+            |file| {
+                CsvReader::new(
+                    FileChunks::new(&self.paths[file], failed.clone()),
+                    self.columns.clone(),
+                    self.time,
+                )
+            },
+            &mut emit,
+        );
+        if let Some(kind) = failed.get() {
+            return Err(format!("束の入力を読み取れませんでした（{kind}）。"));
+        }
+        report.map_err(|error| match error {
+            JoinError::Read { file, .. } => format!("入力 {file} の時刻か列を読み取れませんでした。"),
+            JoinError::RelativeFiles { count } => format!("相対時刻のファイルが {count} 個あります。同じ起動と確認できる場合だけ --one-boot を指定してください。"),
+            other => format!("束の記録を結合できませんでした（{other}）。"),
+        })
+    }
+}
+
+fn read_settings(path: &Path) -> Result<toml::Table, String> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .map_err(read_error)?
+        .take(MAX_SETTINGS_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    if bytes.len() > MAX_SETTINGS_BYTES {
+        return Err("設定ファイルが大きすぎます。".to_owned());
+    }
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| "設定は UTF-8 で保存してください。".to_owned())?;
+    text.parse::<toml::Table>()
+        .map_err(|_| "設定の TOML を読み取れませんでした。".to_owned())
+}
+
+fn columns(path: Option<&Path>) -> Result<Columns, String> {
+    let mut columns = Columns::default();
+    let Some(path) = path else {
+        return Ok(columns);
+    };
+    let mut table = read_settings(path)?;
+    let table = table
+        .remove("columns")
+        .and_then(|value| value.as_table().cloned())
+        .filter(|_| table.is_empty())
+        .ok_or_else(|| "列の設定は [columns] に書いてください。".to_owned())?;
+    for (name, value) in table {
+        let column = Column::ALL
+            .into_iter()
+            .find(|column| column.as_str() == name)
+            .ok_or_else(|| "列の設定に不明な論理名があります。".to_owned())?;
+        let (names, unit) = if let Some(table) = value.as_table() {
+            if table
+                .keys()
+                .any(|key| !matches!(key.as_str(), "names" | "unit"))
+            {
+                return Err("列の設定に不明な項目があります。".to_owned());
+            }
+            let unit = table
+                .get("unit")
+                .map(|unit| {
+                    unit.as_str()
+                        .ok_or_else(|| "列の単位は文字列で指定してください。".to_owned())
+                })
+                .transpose()?;
+            (table.get("names"), unit)
+        } else {
+            (Some(&value), None)
+        };
+        if let Some(names) = names {
+            let names = if let Some(name) = names.as_str() {
+                vec![name.to_owned()]
+            } else {
+                names
+                    .as_array()
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .map(|item| item.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .ok_or_else(|| "列の名前を文字列か配列で指定してください。".to_owned())?
+            };
+            columns
+                .set_names(column, names)
+                .map_err(|_| "列の名前の数が論理名に合いません。".to_owned())?;
+        }
+        if let Some(unit) = unit {
+            let unit = match unit {
+                "mm" => Unit::Millimetres,
+                "m" => Unit::Metres,
+                "deg" => Unit::Degrees,
+                "rad" => Unit::Radians,
+                "unitless" => Unit::Unitless,
+                _ => return Err("列の単位を読み取れませんでした。".to_owned()),
+            };
+            columns
+                .set_unit(column, unit)
+                .map_err(|_| "列と単位の組み合わせが合いません。".to_owned())?;
+        }
+    }
+    Ok(columns)
+}
+
+fn config_error() -> String {
+    "喪失の設定に不明な項目か不正な値があります。".to_owned()
+}
+
+fn loss_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig), String> {
+    let mut loss = LossConfig::default();
+    let mut join = JoinConfig::default();
+    let Some(path) = path else {
+        return Ok((loss, join));
+    };
+    let mut table = read_settings(path)?;
+    let loss_table = table
+        .remove("loss")
+        .and_then(|value| value.as_table().cloned())
+        .filter(|_| table.is_empty())
+        .ok_or_else(config_error)?;
+    fn apply(
+        prefix: &str,
+        table: &toml::Table,
+        loss: &mut LossConfig,
+        join: &mut JoinConfig,
+    ) -> Result<(), String> {
+        for (key, value) in table {
+            let key = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            if let Some(table) = value.as_table() {
+                if !matches!(
+                    key.as_str(),
+                    "inlier"
+                        | "window"
+                        | "chain"
+                        | "runaway"
+                        | "dark"
+                        | "fov"
+                        | "drift"
+                        | "crash"
+                        | "session"
+                        | "join"
+                ) {
+                    return Err(config_error());
+                }
+                apply(&key, table, loss, join)?;
+                continue;
+            }
+            let number = || {
+                value
+                    .as_float()
+                    .or_else(|| value.as_integer().map(|value| value as f64))
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(config_error)
+            };
+            match key.as_str() {
+                "inlier.ok" => loss.inlier_ok = number()?,
+                "inlier.low" => loss.inlier_low = number()?,
+                "window.base_start_s" => loss.window_base_start_s = number()?,
+                "window.base_end_s" => loss.window_base_end_s = number()?,
+                "window.pre_s" => loss.window_pre_s = number()?,
+                "window.post_s" => loss.window_post_s = number()?,
+                "window.min_rows" => {
+                    loss.window_min_rows = value
+                        .as_integer()
+                        .and_then(|value| usize::try_from(value).ok())
+                        .filter(|value| *value > 0)
+                        .ok_or_else(config_error)?
+                }
+                "chain.gap_s" => loss.chain_gap_s = number()?,
+                "chain.min_good_s" => loss.chain_min_good_s = number()?,
+                "runaway.window_s" => loss.runaway_window_s = number()?,
+                "runaway.bin_s" => loss.runaway_bin_s = number()?,
+                "runaway.min_bin_m" => loss.runaway_min_bin_m = number()?,
+                "runaway.cos" => loss.runaway_cos = number()?,
+                "runaway.min_m" => loss.runaway_min_m = number()?,
+                "runaway.accel" => loss.runaway_accel = number()?,
+                "runaway.max_turn_deg" => loss.runaway_max_turn_deg = number()?,
+                "runaway.others_max_m" => loss.runaway_others_max_m = number()?,
+                "runaway.pose" => {
+                    loss.runaway_pose = match value.as_str() {
+                        Some("imu") => Column::ImuPos,
+                        Some("cv") => Column::CvPos,
+                        _ => return Err(config_error()),
+                    }
+                }
+                "dark.luma_ratio" => loss.dark_luma_ratio = number()?,
+                "dark.sat_ratio" => loss.dark_sat_ratio = number()?,
+                "dark.gain_max" => loss.dark_gain_max = Some(number()?),
+                "dark.exp_max" => loss.dark_exp_max = Some(number()?),
+                "fov.keep_ratio" => loss.fov_keep_ratio = number()?,
+                "fov.drop_ratio" => loss.fov_drop_ratio = number()?,
+                "visual_split" => loss.visual_split = value.as_bool().ok_or_else(config_error)?,
+                "frame_gap_s" => loss.frame_gap_s = number()?,
+                "drift.min_m" => loss.drift_min_m = number()?,
+                "crash.window_s" => loss.crash_window_s = number()?,
+                "session.gap_s" => {
+                    join.gap_us = seconds_to_micros(&number()?.to_string())
+                        .filter(|value| *value > 0)
+                        .ok_or_else(config_error)?
+                }
+                "join.back_s" => {
+                    join.back_us = seconds_to_micros(&number()?.to_string())
+                        .filter(|value| *value > 0)
+                        .ok_or_else(config_error)?
+                }
+                _ => return Err(config_error()),
+            }
+        }
+        Ok(())
+    }
+    apply("", &loss_table, &mut loss, &mut join)?;
+    LossAnalyzer::new(loss.clone()).map_err(|_| config_error())?;
+    Ok((loss, join))
+}
+
+fn config_json(loss: &LossConfig, join: JoinConfig) -> Value {
+    json!({
+        "inlier.ok":loss.inlier_ok,"inlier.low":loss.inlier_low,
+        "window.base_start_s":loss.window_base_start_s,"window.base_end_s":loss.window_base_end_s,
+        "window.pre_s":loss.window_pre_s,"window.post_s":loss.window_post_s,"window.min_rows":loss.window_min_rows,
+        "chain.gap_s":loss.chain_gap_s,"chain.min_good_s":loss.chain_min_good_s,
+        "runaway.window_s":loss.runaway_window_s,"runaway.bin_s":loss.runaway_bin_s,
+        "runaway.min_bin_m":loss.runaway_min_bin_m,"runaway.cos":loss.runaway_cos,
+        "runaway.min_m":loss.runaway_min_m,"runaway.accel":loss.runaway_accel,
+        "runaway.max_turn_deg":loss.runaway_max_turn_deg,"runaway.others_max_m":loss.runaway_others_max_m,
+        "runaway.pose":if loss.runaway_pose==Column::CvPos {"cv"}else{"imu"},
+        "dark.luma_ratio":loss.dark_luma_ratio,"dark.sat_ratio":loss.dark_sat_ratio,
+        "dark.gain_max":loss.dark_gain_max,"dark.exp_max":loss.dark_exp_max,
+        "fov.keep_ratio":loss.fov_keep_ratio,"fov.drop_ratio":loss.fov_drop_ratio,"visual_split":loss.visual_split,
+        "frame_gap_s":loss.frame_gap_s,"drift.min_m":loss.drift_min_m,"crash.window_s":loss.crash_window_s,
+        "session.gap_s":join.gap_us as f64/1_000_000.0,"join.back_s":join.back_us as f64/1_000_000.0,
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Query {
+    start: Timestamp,
+    end: Timestamp,
+    pose: Column,
+}
+
+#[derive(Default)]
+struct QueryCollector(BTreeSet<Query>);
+
+impl OtherTrackers for QueryCollector {
+    fn max_displacement(&mut self, start: Timestamp, end: Timestamp, pose: Column) -> Option<f64> {
+        self.0.insert(Query { start, end, pose });
+        Some(0.0)
+    }
+}
+
+#[derive(Default)]
+struct QueryResults(BTreeMap<Query, Option<f64>>);
+
+impl OtherTrackers for QueryResults {
+    fn max_displacement(&mut self, start: Timestamp, end: Timestamp, pose: Column) -> Option<f64> {
+        self.0.get(&Query { start, end, pose }).copied().flatten()
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+enum Point {
+    #[default]
+    Unknown,
+    Known {
+        session: u64,
+        position: [f64; 3],
+    },
+    Unavailable,
+}
+
+impl Point {
+    fn record(&mut self, value: Option<(u64, [f64; 3])>) {
+        *self = match (*self, value) {
+            (Self::Unknown, Some((session, position))) => Self::Known { session, position },
+            (Self::Known { session, position }, Some((new_session, new_position)))
+                if session == new_session && position == new_position =>
+            {
+                Self::Known { session, position }
+            }
+            _ => Self::Unavailable,
+        };
+    }
+}
+
+#[derive(Default)]
+struct StreamMeta {
+    first: Option<Timestamp>,
+    last: Option<Timestamp>,
+    previous: Option<(u64, Timestamp)>,
+    overlapping_sessions: bool,
+}
+
+impl StreamMeta {
+    fn observe(&mut self, session: u64, timestamp: Timestamp) {
+        if self.previous.is_some_and(|(previous_session, previous)| {
+            previous_session != session && timestamp.micros <= previous.micros
+        }) {
+            self.overlapping_sessions = true;
+        }
+        self.previous = Some((session, timestamp));
+        if self
+            .first
+            .is_none_or(|first| timestamp.micros < first.micros)
+        {
+            self.first = Some(timestamp);
+        }
+        if self.last.is_none_or(|last| timestamp.micros > last.micros) {
+            self.last = Some(timestamp);
+        }
+    }
+}
+
+fn analyze(
+    source: &Source,
+    config: &LossConfig,
+    others: Option<&mut dyn OtherTrackers>,
+) -> Result<(LossReport, JoinReport, StreamMeta), String> {
+    let mut analyzer = LossAnalyzer::new(config.clone()).map_err(|_| config_error())?;
+    if let Some(others) = others {
+        analyzer = analyzer.with_others(others);
+    }
+    let mut failed = None;
+    let mut meta = StreamMeta::default();
+    let input = source.read(|row| {
+        meta.observe(row.session, row.row.time);
+        if failed.is_none() {
+            failed = analyzer.push(row).err();
+        }
+    })?;
+    if failed.is_some() {
+        return Err("喪失の入力を時刻順に読めませんでした。".to_owned());
+    }
+    Ok((analyzer.finish(), input, meta))
+}
+
+fn resolve_other(
+    source: &Source,
+    queries: &BTreeSet<Query>,
+    target_base: Option<TimeBase>,
+    offset_us: Option<i64>,
+) -> Result<BTreeMap<Query, Option<f64>>, String> {
+    let mut points: BTreeMap<(i64, Column), Point> = BTreeMap::new();
+    for query in queries {
+        points.entry((query.start.micros, query.pose)).or_default();
+        points.entry((query.end.micros, query.pose)).or_default();
+    }
+    let mut previous = None::<JoinedRow>;
+    let mut other_base = None;
+    let mut overflow = false;
+    source.read(|row| {
+        other_base = Some(row.row.time.base);
+        let Some(at) = row.row.time.micros.checked_add(offset_us.unwrap_or(0)) else {
+            overflow = true;
+            return;
+        };
+        let previous_row = previous
+            .as_ref()
+            .filter(|previous| previous.session == row.session);
+        let before = previous_row
+            .and_then(|previous| previous.row.time.micros.checked_add(offset_us.unwrap_or(0)))
+            .unwrap_or(at);
+        // A new boot may reset its clock; each session visits its own matching
+        // endpoint range. Endpoints shared by two boots become unavailable.
+        for ((time, column), point) in
+            points.range_mut((before.min(at), Column::Time)..=(at, Column::MapStable))
+        {
+            let current = row.row.vector(*column);
+            let position = if *time == at {
+                current
+            } else if *time == before {
+                previous_row.and_then(|previous| previous.row.vector(*column))
+            } else if let (Some(previous), Some(current)) = (previous_row, current) {
+                previous.row.vector(*column).map(|position| {
+                    let fraction = (*time - before) as f64 / (at - before) as f64;
+                    std::array::from_fn(|index| {
+                        position[index] + fraction * (current[index] - position[index])
+                    })
+                })
+            } else {
+                None
+            };
+            point.record(
+                position
+                    .filter(|position| position.iter().all(|value| value.is_finite()))
+                    .map(|position| (row.session, position)),
+            );
+        }
+        previous = Some(row);
+    })?;
+    if overflow {
+        return Err("ほかのトラッカーの時計のずれが大きすぎます。".to_owned());
+    }
+    if offset_us.is_none()
+        && (target_base == Some(TimeBase::Relative) || other_base == Some(TimeBase::Relative))
+    {
+        return Err("相対時刻の束を --with で比べるときは、offset を指定してください（0 秒でも明記してください）。".to_owned());
+    }
+    Ok(queries
+        .iter()
+        .copied()
+        .map(|query| {
+            let distance = match (
+                points[&(query.start.micros, query.pose)],
+                points[&(query.end.micros, query.pose)],
+            ) {
+                (
+                    Point::Known {
+                        session: first_session,
+                        position: first,
+                    },
+                    Point::Known {
+                        session: last_session,
+                        position: last,
+                    },
+                ) if first_session == last_session => {
+                    let distance = (first[0] - last[0])
+                        .hypot(first[1] - last[1])
+                        .hypot(first[2] - last[2]);
+                    distance.is_finite().then_some(distance)
+                }
+                _ => None,
+            };
+            (query, distance)
+        })
+        .collect())
+}
+
+fn resolve_others(
+    others: &[(Source, Option<i64>)],
+    queries: &BTreeSet<Query>,
+    target_base: Option<TimeBase>,
+) -> Result<QueryResults, String> {
+    let mut result = QueryResults(
+        queries
+            .iter()
+            .copied()
+            .map(|query| (query, Some(0.0)))
+            .collect(),
+    );
+    for (source, offset) in others {
+        let distances = resolve_other(source, queries, target_base, *offset)?;
+        for (query, value) in &mut result.0 {
+            *value = match (*value, distances[query]) {
+                (Some(previous), Some(current)) => Some(previous.max(current)),
+                _ => None,
+            };
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Clone, Copy)]
+struct Clock {
+    offset_us: i64,
+    utc_minutes: i16,
+}
+
+impl Clock {
+    fn text(self, timestamp: Timestamp) -> String {
+        let total = i128::from(timestamp.micros) + i128::from(self.offset_us);
+        if timestamp.base == TimeBase::Relative {
+            let magnitude = total.unsigned_abs();
+            return format!(
+                "{}{}.{:06}",
+                if total < 0 { "-" } else { "" },
+                magnitude / 1_000_000,
+                magnitude % 1_000_000
+            );
+        }
+        // Two i64 microsecond values divided by 1000 always fit in i64 millis.
+        let (date, clock) =
+            LogTime(total.div_euclid(1000) as i64).to_local(UtcOffset(self.utc_minutes));
+        let micros = total.rem_euclid(1_000_000);
+        let fraction = if micros % 1000 == 0 {
+            format!("{:03}", micros / 1000)
+        } else {
+            format!("{micros:06}")
+        };
+        format!(
+            "{date} {:02}:{:02}:{:02}.{fraction}",
+            clock.hour, clock.minute, clock.second
+        )
+    }
+}
+
+fn runaway_json(runaway: &Runaway, clock: Clock) -> Value {
+    json!({"start":clock.text(runaway.start),"end":clock.text(runaway.end),"path_m":runaway.path_m,
+        "net_m":runaway.net_m,"first_bin_m":runaway.first_bin_m,"last_bin_m":runaway.last_bin_m,
+        "turn_deg":runaway.turn_deg,"inlier_first":runaway.inlier_first,
+        "others_checked":runaway.others_checked,"others_max_m":runaway.others_max_m})
+}
+
+fn window_json(window: Option<&WindowValues>) -> Value {
+    let Some(window) = window else {
+        return Value::Null;
+    };
+    let values: serde_json::Map<_, _> = window
+        .values
+        .iter()
+        .map(|(column, value)| (column.as_str().to_owned(), json!(value)))
+        .collect();
+    Value::Object(values)
+}
+
+fn report_json(
+    report: &LossReport,
+    input: &JoinReport,
+    meta: &StreamMeta,
+    config: &LossConfig,
+    source: &Source,
+    clock: Clock,
+) -> Value {
+    let stats = input.input;
+    json!({
+        "schema":1,"tool":format!("openut {}",openut::VERSION),
+        "input":{"files":stats.files,"folders":stats.folders,"rows":stats.rows,"unparsed":stats.unparsed,
+            "out_of_order":stats.out_of_order,"same_time":stats.same_time,"duplicate":stats.duplicate,"sessions":stats.sessions,
+            "boots_by_status":stats.boots_by_status,"empty_files":stats.empty_files,
+            "time_base":meta.first.map(|time|if time.base==TimeBase::Relative {"relative"}else{"unix_us"}),
+            "first":meta.first.map(|time|clock.text(time)),"last":meta.last.map(|time|clock.text(time)),"date":source.time.date.to_string(),
+            "clock_offset_s":clock.offset_us as f64/1_000_000.0,"utc_offset_minutes":clock.utc_minutes,
+            "columns":{"found":input.columns.found.iter().map(|column|column.as_str()).collect::<Vec<_>>(),
+                "missing":input.columns.missing.iter().map(|column|column.as_str()).collect::<Vec<_>>() }},
+        "config":config_json(config,source.join),
+        "startup":report.startup.iter().map(|startup|json!({"session":startup.session,"start":clock.text(startup.start),
+            "duration_s":startup.duration_s,"unfinished":startup.unfinished,"reloc_time_max":startup.reloc_time_max,
+            "reloc_rejected_max":startup.reloc_rejected_max,"inlier":startup.inlier})).collect::<Vec<_>>(),
+        "losses":report.losses.iter().map(|loss|json!({
+            "id":loss.id,"session":loss.session,"start":clock.text(loss.start),"end":clock.text(loss.end),
+            "duration_s":loss.duration_s,"frames":loss.frames,"unfinished":loss.unfinished,"kind":loss.kind.as_str(),
+            "chain":loss.chain,"in_chain":loss.in_chain,"checks":loss.checks,"unchecked":loss.unchecked,
+            "reason":{"base_inlier":loss.reason.base_inlier,"pre_inlier":loss.reason.pre_inlier,
+                "base_luma":loss.reason.base_luma,"pre_luma":loss.reason.pre_luma,"gap_s":loss.reason.gap_s,
+                "rotation":loss.reason.rotation,"dark_checked":loss.reason.dark_checked,"reloc_success":loss.reason.reloc_success},
+            "drift_m":loss.drift_m,"drift":loss.drift,"drift_max_at":loss.drift_max_at.map(|time|clock.text(time)),
+            "drift_end_m":loss.drift_end_m,"weak_recovery":loss.weak_recovery,"post_inlier":loss.post_inlier,"jump_m":loss.jump_m,
+            "values":{"base":window_json(loss.values.base.as_ref()),"pre":window_json(loss.values.pre.as_ref()),
+                "loss":window_json(loss.values.loss.as_ref()),"post":window_json(loss.values.post.as_ref())},
+            "runaway":loss.runaway.as_ref().map(|runaway|runaway_json(runaway,clock)),
+        })).collect::<Vec<_>>(),
+        "chains":report.chains.iter().map(|chain|json!({"id":chain.id,"session":chain.session,"start":clock.text(chain.start),
+            "end":clock.text(chain.end),"losses":chain.losses,"lost_s":chain.lost_s,"kind":chain.kind.as_str()})).collect::<Vec<_>>(),
+        "runaway_candidates":report.runaway_candidates.iter().map(|candidate|{
+            let mut value=runaway_json(&candidate.runaway,clock);
+            value["session"]=json!(candidate.session);value["lost"]=json!(candidate.lost);value
+        }).collect::<Vec<_>>(),
+        "totals":{"tracking_s":report.totals.tracking_s,"lost_s":report.totals.lost_s,
+            "losses":report.totals.losses,"by_kind":report.totals.by_kind},
+    })
+}
+
+fn kind_text(kind: Kind) -> &'static str {
+    match kind {
+        Kind::FrameGap => "記録の途切れ",
+        Kind::Runaway => "推定の暴走",
+        Kind::VisualDark => "視界: 暗い",
+        Kind::VisualFeatures => "視界: 特徴点の減少",
+        Kind::VisualBlocked => "視界: ふさがれた",
+        Kind::VisualUnmapped => "視界: 地図にない向き",
+        Kind::Unknown => "分からない",
+    }
+}
+
+fn write_text(out: &mut impl Write, report: &LossReport, clock: Clock) -> io::Result<()> {
+    for startup in &report.startup {
+        writeln!(
+            out,
+            "{}  {:.3}s  起動の位置合わせ{}",
+            clock.text(startup.start),
+            startup.duration_s,
+            if startup.unfinished {
+                "（終了まで追跡せず）"
+            } else {
+                ""
+            }
+        )?;
+    }
+    for loss in &report.losses {
+        write!(
+            out,
+            "{}  {:.3}s  {}（チェーン {}{}）",
+            clock.text(loss.start),
+            loss.duration_s,
+            kind_text(loss.kind),
+            loss.chain,
+            if loss.in_chain { " の続き" } else { "" }
+        )?;
+        if let Some(value) = loss.reason.gap_s {
+            write!(out, "  gap_s {value:.3}")?;
+        }
+        if let Some(value) = loss.reason.rotation {
+            write!(out, "  rotation {value}")?;
+        }
+        if let (Some(base), Some(pre)) = (loss.reason.base_inlier, loss.reason.pre_inlier) {
+            write!(out, "  inlier {base:.3}→{pre:.3}")?;
+        }
+        if let Some(value) = loss.drift_m {
+            write!(out, "  飛び {value:.3} m")?;
+        }
+        if let Some(value) = loss.reason.reloc_success {
+            write!(out, "  reloc_success {value:.0}")?;
+        }
+        if loss.unfinished {
+            write!(out, "  終了まで復帰せず")?;
+        }
+        writeln!(out)?;
+    }
+    if report.startup.is_empty() && report.losses.is_empty() {
+        writeln!(out, "喪失なし")?;
+    }
+    Ok(())
+}
+
+pub(super) fn run(
+    args: impl Iterator<Item = OsString>,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let Some(options) = parse(args)? else {
+        return writeln!(out, "{USAGE}").map_err(read_error);
+    };
+    let columns = columns(options.columns.as_deref())?;
+    let (config, mut join) = loss_config(options.config.as_deref())?;
+    join.one_boot = options.one_boot;
+    let time = TimeConfig {
+        date: match options.date {
+            Some(date) => date,
+            None => today()?,
+        },
+        utc_offset_minutes: options.utc_minutes,
+    };
+    let target = source(&options.input, columns.clone(), time, join)?;
+    let mut others = Vec::new();
+    for other in &options.others {
+        others.push((
+            source(&other.path, columns.clone(), time, join)?,
+            other.offset_us,
+        ));
+    }
+    let (report, input, meta) = if others.is_empty() {
+        analyze(&target, &config, None)?
+    } else {
+        let mut collector = QueryCollector::default();
+        let (_, _, meta) = analyze(&target, &config, Some(&mut collector))?;
+        let mut resolved = resolve_others(&others, &collector.0, meta.first.map(|time| time.base))?;
+        // Overlapping clock ranges cannot identify the queried boot with
+        // one constant offset. A monotonic gap alone is still alignable.
+        if meta.overlapping_sessions {
+            for value in resolved.0.values_mut() {
+                *value = None;
+            }
+        }
+        analyze(&target, &config, Some(&mut resolved))?
+    };
+    let clock = Clock {
+        offset_us: options.offset_us,
+        utc_minutes: options.utc_minutes,
+    };
+    match options.format {
+        Format::Json => serde_json::to_writer_pretty(
+            &mut *out,
+            &report_json(&report, &input, &meta, &config, &target, clock),
+        )
+        .map_err(|_| "集計を出力できませんでした。".to_owned())
+        .and_then(|()| writeln!(out).map_err(|_| "集計を出力できませんでした。".to_owned())),
+        Format::Text => {
+            write_text(out, &report, clock).map_err(|_| "集計を出力できませんでした。".to_owned())
+        }
+    }
+}

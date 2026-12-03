@@ -23,6 +23,8 @@ use openut_anonymize::{Batch, anonymize};
 use openut_hublog::decode::decode_utf16le_text;
 use openut_space::{AxisMap, calib::FigureEightConfig};
 
+#[path = "bundle_cli.rs"]
+mod bundle_cli;
 mod watcher;
 
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
@@ -78,6 +80,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
         Some("watch") => watcher::watch(args),
         Some("replay") => watcher::replay(args),
         Some("calib-replay") => run_calib_replay(args, &mut io::stdout().lock()),
+        Some("bundle") => bundle_cli::run(args, &mut io::stdout().lock()),
         Some("summarize") => watcher::summarize(args),
         #[cfg(feature = "ui-probe")]
         Some("ui-probe") => match args.next().as_deref() {
@@ -109,6 +112,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             );
             #[cfg(feature = "ui-probe")]
             println!("{UI_PROBE_USAGE}");
+            println!("{}", bundle_cli::USAGE);
             println!("openut --version");
             Ok(())
         }
