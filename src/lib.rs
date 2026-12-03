@@ -16,6 +16,7 @@ pub mod hub_camera_rate;
 pub mod hub_process;
 pub mod notify;
 pub mod paths;
+pub mod pose_compare;
 pub mod replay;
 pub mod run;
 pub mod source_fs;

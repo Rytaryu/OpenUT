@@ -10,6 +10,12 @@ pub(crate) mod image_path;
 #[cfg(windows)]
 mod ffi;
 
+/// Opens only the read-only background interface used by pose comparison.
+#[cfg(windows)]
+pub(crate) fn pose_compare_backend() -> Result<impl crate::pose_compare::sample::Backend, String> {
+    ffi::ComparisonBackend::connect()
+}
+
 /// Joins an already running SteamVR instance, retrying while it is absent.
 /// The origin must match the tracker clock.
 #[cfg(windows)]
