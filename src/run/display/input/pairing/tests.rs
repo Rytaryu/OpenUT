@@ -286,6 +286,25 @@ fn a_fresh_pair_after_attached_wifi_wait_restores_trusted_identity() {
 }
 
 #[test]
+fn pairing_keeps_actions_for_short_serials_without_displaying_them() {
+    let mut tracker = tracker();
+    let report = b"NADSX8QZ";
+    let serial = std::str::from_utf8(&report[4..]).expect("synthetic serial is ASCII");
+    tracker.report(&pair(1, 2, 1, false));
+    tracker.report(&text(2, 2, 1, report));
+    tracker.report(&pair(3, 3, 3, false));
+    tracker.report(&text(4, 3, 3, b"NADSsynthetic-longer-X8QZ"));
+    let view = tracker.pairing_view();
+    let slot = &view.slots[TRACKER_SLOT];
+    assert_eq!(slot.unpair, UnpairEntry::Named);
+    assert!(slot.unpair_action().is_some());
+    assert!(slot.serial_tail.is_none());
+    assert_eq!(view.slots[3].unpair, UnpairEntry::Named);
+    assert!(view.slots[3].serial_tail.is_none());
+    assert!(!format!("{view:?}").contains(serial));
+}
+
+#[test]
 fn an_attached_row_keeps_its_connection_for_explicit_power_off() {
     use openut_runtime::power::{PowerAction, PowerConfig};
 

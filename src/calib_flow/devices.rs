@@ -59,6 +59,7 @@ pub struct ControllerDevice {
 pub struct TrackerDevice {
     pub device: u32,
     pub name_number: u64,
+    pub connected: bool,
     pub last_pose_at: Duration,
     pub tracking_state: u8,
     pub moving: bool,
@@ -123,9 +124,10 @@ impl CalibrationDevices {
             .collect();
         sorted.sort_unstable_by_key(|tracker| (tracker.name_number, tracker.device));
         for (index, tracker) in sorted.into_iter().enumerate() {
-            let connected = now
-                .checked_sub(tracker.last_pose_at)
-                .is_some_and(|age| age <= TRACKER_DISCONNECT_AFTER);
+            let connected = tracker.connected
+                && now
+                    .checked_sub(tracker.last_pose_at)
+                    .is_some_and(|age| age <= TRACKER_DISCONNECT_AFTER);
             let state = if !connected {
                 CalibrationDeviceState::Disconnected
             } else if tracker.tracking_state == 2 {
@@ -210,6 +212,7 @@ mod tests {
             TrackerDevice {
                 device: 0,
                 name_number: 12,
+                connected: true,
                 last_pose_at: Duration::from_secs(7),
                 tracking_state: 2,
                 moving: true,
@@ -217,6 +220,7 @@ mod tests {
             TrackerDevice {
                 device: 1,
                 name_number: 2,
+                connected: true,
                 last_pose_at: now,
                 tracking_state: 3,
                 moving: true,

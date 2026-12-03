@@ -56,6 +56,7 @@ mod tests {
     use std::sync::mpsc::{self, Receiver};
 
     use openut_bridge::Payload;
+    use openut_dongle::decode::{Decoder, DongleEvent};
     use openut_dongle::record::{Record, RecordReader};
     use openut_dongle::run::{ReadOutcome, ReportSource, SystemClock};
     use openut_space::{AxisMap, BodyRotation};
@@ -110,6 +111,7 @@ mod tests {
             "../../tests/fixtures/dongle/m2-3-three-trackers.jsonl"
         )))
         .unwrap();
+        let mut decoder = Decoder::default();
         let (send_report, receive_report) = mpsc::channel();
         let mut pipeline = Pipeline::new(
             NonZeroU32::MIN,
@@ -128,11 +130,9 @@ mod tests {
             |_| {},
             |stream, _| {
                 let steps = [
-                    (true, None, None),
-                    (true, None, Some(0)),
-                    (false, Some("動いていません"), Some(1)),
-                    (false, None, None),
-                    (true, Some("動いています"), Some(2)),
+                    (true, None, 0),
+                    (false, Some("動いていません"), 1),
+                    (true, Some("動いています"), 2),
                 ];
                 for (step, (running, expected_notice, expected_device)) in (1..).zip(steps) {
                     let notice = hub.poll(start + CHECK_INTERVAL * step, || running);
@@ -140,8 +140,17 @@ mod tests {
                         Some(expected) => assert!(notice.unwrap().contains(expected)),
                         None => assert!(notice.is_none()),
                     }
-                    let Some(Record::Input(report)) = recording.read_record().unwrap() else {
-                        panic!("expected a synthetic HID input report");
+                    // Simulate already-connected trackers; pairing/identification is
+                    // tested separately from changes in the Hub process status.
+                    let report = loop {
+                        let Some(record) = recording.read_record().unwrap() else {
+                            panic!("expected a synthetic HID pose report");
+                        };
+                        if let Record::Input(report) = record
+                            && matches!(decoder.decode(&report.bytes), DongleEvent::Pose { .. })
+                        {
+                            break report;
+                        }
                     };
                     send_report.send(report.bytes).unwrap();
                     let report = loop {
@@ -157,7 +166,7 @@ mod tests {
                             Payload::Pose(pose) => Some(pose.device),
                             Payload::DeviceList(_) => None,
                         });
-                    assert_eq!(actual_device, expected_device);
+                    assert_eq!(actual_device, Some(expected_device));
                 }
                 Ok(())
             },

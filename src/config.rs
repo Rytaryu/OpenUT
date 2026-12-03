@@ -17,6 +17,7 @@ use serde::Deserialize;
 use toml::{Table, Value};
 
 pub const DEFAULT_BRIDGE_PORT: u16 = 27_316;
+pub const DEFAULT_BRIDGE_IDENTIFY_WAIT_MS: u64 = 10_000;
 pub const DEFAULT_HUB_PROCESS: &str = "ViveTrackerServer.exe";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,11 +45,23 @@ impl Default for RunConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BridgeSettings {
     pub send_velocity: bool,
     pub angular_velocity: AngularVelocity,
     pub extra_prediction_ms: u8,
+    pub identify_wait_ms: u64,
+}
+
+impl Default for BridgeSettings {
+    fn default() -> Self {
+        Self {
+            send_velocity: false,
+            angular_velocity: AngularVelocity::default(),
+            extra_prediction_ms: 0,
+            identify_wait_ms: DEFAULT_BRIDGE_IDENTIFY_WAIT_MS,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,6 +99,7 @@ pub enum ConfigWarning {
     Syntax,
     Port,
     BridgeMotion,
+    BridgeIdentifyWait,
     AxisMap,
     BodyRotation,
     K4Option,
@@ -106,6 +120,9 @@ impl ConfigWarning {
             Self::Port => "bridge.port は 1〜65535 にしてください。既定値を使います。",
             Self::BridgeMotion => {
                 "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ false、'off'、0 を使います。"
+            }
+            Self::BridgeIdentifyWait => {
+                "bridge.identify_wait_ms は 1,000〜30,000 の整数にしてください。既定値の 10,000 ms を使います。"
             }
             Self::AxisMap => {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
@@ -150,11 +167,12 @@ struct BridgeConfig {
     send_velocity: Option<Value>,
     angular_velocity: Option<Value>,
     extra_prediction_ms: Option<Value>,
+    identify_wait_ms: Option<Value>,
 }
 
 impl BridgeConfig {
     fn into_settings(self) -> (BridgeSettings, Option<ConfigWarning>) {
-        // Keep a mistyped motion option local to that option, rather than rejecting the file.
+        // Keep a mistyped bridge option local to that option, rather than rejecting the file.
         let send_velocity = self.send_velocity.as_ref().and_then(Value::as_bool);
         let angular_velocity = self
             .angular_velocity
@@ -171,16 +189,26 @@ impl BridgeConfig {
             .and_then(Value::as_integer)
             .and_then(|value| u8::try_from(value).ok())
             .filter(|value| *value <= 50);
-        let invalid = (self.send_velocity.is_some() && send_velocity.is_none())
+        let identify_wait_ms = self
+            .identify_wait_ms
+            .as_ref()
+            .and_then(Value::as_integer)
+            .and_then(|value| u64::try_from(value).ok())
+            .filter(|value| (1_000..=30_000).contains(value));
+        let invalid_motion = (self.send_velocity.is_some() && send_velocity.is_none())
             || (self.angular_velocity.is_some() && angular_velocity.is_none())
             || (self.extra_prediction_ms.is_some() && extra_prediction_ms.is_none());
+        let invalid_identify_wait = self.identify_wait_ms.is_some() && identify_wait_ms.is_none();
         (
             BridgeSettings {
                 send_velocity: send_velocity.unwrap_or_default(),
                 angular_velocity: angular_velocity.unwrap_or_default(),
                 extra_prediction_ms: extra_prediction_ms.unwrap_or_default(),
+                identify_wait_ms: identify_wait_ms.unwrap_or(DEFAULT_BRIDGE_IDENTIFY_WAIT_MS),
             },
-            invalid.then_some(ConfigWarning::BridgeMotion),
+            invalid_motion
+                .then_some(ConfigWarning::BridgeMotion)
+                .or(invalid_identify_wait.then_some(ConfigWarning::BridgeIdentifyWait)),
         )
     }
 }
@@ -868,6 +896,7 @@ mod tests {
                 send_velocity: false,
                 angular_velocity: AngularVelocity::Off,
                 extra_prediction_ms: 0,
+                identify_wait_ms: 10_000,
             }
         );
         assert_eq!(RunConfig::read(None), (RunConfig::default(), None));
@@ -888,6 +917,7 @@ mod tests {
                             send_velocity,
                             angular_velocity,
                             extra_prediction_ms,
+                            ..BridgeSettings::default()
                         },
                         ..RunConfig::default()
                     };
@@ -898,6 +928,33 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn bridge_identify_wait_rejects_invalid_values_without_changing_other_settings() {
+        let settings = |identify_wait| {
+            format!(
+                "[bridge]\nport = 32167\nsend_velocity = true\nidentify_wait_ms = {identify_wait}\n[k4]\nidentify_wait_ms = 2400\n"
+            )
+        };
+        let (baseline, warning) = RunConfig::parse_with_warning(&settings("1000")).unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(baseline.bridge.identify_wait_ms, 1_000);
+        assert_eq!(baseline.k4.runtime.identify_wait_ms, 2_400);
+
+        let (config, warning) = RunConfig::parse_with_warning(&settings("30000")).unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(config.bridge.identify_wait_ms, 30_000);
+
+        let mut expected = baseline;
+        expected.bridge.identify_wait_ms = 10_000;
+        for value in ["-1", "999", "30001", "1000.0", "'1000'", "true", "[]"] {
+            assert_eq!(
+                RunConfig::parse_with_warning(&settings(value)),
+                Ok((expected, Some(ConfigWarning::BridgeIdentifyWait))),
+                "bridge.identify_wait_ms = {value}"
+            );
+        }
     }
 
     #[test]

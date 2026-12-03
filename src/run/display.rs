@@ -120,7 +120,24 @@ impl TrackingDisplay {
 
     #[cfg(any(test, all(windows, feature = "unverified-commands")))]
     pub(super) fn model(&self) -> DisplayModel {
-        self.display_model(&self.engine.snapshot())
+        let snapshot = self.engine.snapshot();
+        let mut model = self.display_model(&snapshot);
+        for row in &mut model.devices {
+            sanitize_tail(&mut row.label, &snapshot, row.serial.as_ref());
+        }
+        let sanitize_fault = |row: &mut display::FaultRow| {
+            sanitize_tail(&mut row.target, &snapshot, None);
+            if let Some(host) = &mut row.host {
+                sanitize_tail(host, &snapshot, None);
+            }
+        };
+        if let Some(display::Line::Fault(row)) = &mut model.line {
+            sanitize_fault(row);
+        }
+        for row in &mut model.faults {
+            sanitize_fault(row);
+        }
+        model
     }
 
     #[cfg(all(windows, feature = "unverified-commands"))]
@@ -228,6 +245,10 @@ fn device_line(tracker: &DeviceRow, snapshot: &Snapshot) -> String {
 
 fn sanitize_label(label: &mut TrackerLabel, snapshot: &Snapshot, serial: Option<&Serial>) {
     label.hub_number = None;
+    sanitize_tail(label, snapshot, serial);
+}
+
+fn sanitize_tail(label: &mut TrackerLabel, snapshot: &Snapshot, serial: Option<&Serial>) {
     if safe_tail(label.serial_tail.as_deref(), serial, snapshot).is_none() {
         label.serial_tail = None;
     }
@@ -481,6 +502,24 @@ mod tests {
                 "★ VIVE Ultimate Tracker 異常",
                 "VIVE Ultimate Tracker 同期中"
             ],
+        );
+        let model = display.model();
+        assert_eq!(model.devices.len(), 2);
+        assert!(
+            model
+                .devices
+                .iter()
+                .all(|row| row.label.serial_tail.is_none())
+        );
+        let Some(display::Line::Fault(fault)) = model.line else {
+            panic!("expected a fault in the public display");
+        };
+        assert!(fault.target.serial_tail.is_none());
+        assert!(
+            model
+                .faults
+                .iter()
+                .all(|row| row.target.serial_tail.is_none())
         );
     }
 
