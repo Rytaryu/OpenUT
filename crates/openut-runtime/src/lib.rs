@@ -215,6 +215,20 @@ impl<W> Runtime<W> {
         self.host_wifi.as_ref()
     }
 
+    /// A data-only connection remains adopted until a fresh connection notice.
+    pub fn is_attached(&self, slot: Slot) -> bool {
+        self.slots[slot.index()]
+            .as_ref()
+            .is_some_and(|state| !state.connection_observed)
+    }
+
+    pub fn has_attached(&self) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .any(|state| !state.connection_observed)
+    }
+
     pub fn snapshot(&self) -> RuntimeView {
         RuntimeView {
             slots: self
@@ -281,7 +295,7 @@ impl<W> Runtime<W> {
             }
             Input::HostClaim { slot, host } => {
                 if let Some(state) = &mut self.slots[slot.index()]
-                    && state.phase != SlotPhase::Attached
+                    && state.connection_observed
                 {
                     state.claims_host = host;
                 }
@@ -355,6 +369,11 @@ impl<W> Runtime<W> {
             usb: false,
         }));
         Self::log(output, at_ms, Some(target), LogKind::Attached);
+        if self.host.is_none() && self.pick_until_ms.is_some() {
+            // Newly discovered adopted connections close an ordinary selection
+            // window before it can start a second host.
+            self.finish_host_pick(at_ms, output);
+        }
     }
 
     fn disconnect(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {

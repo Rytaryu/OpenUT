@@ -79,6 +79,7 @@ pub struct SetupConnection {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SetupInput {
     Gate(SetupGate),
+    AttachedTrackers(bool),
     Connected(SetupConnection),
     Disconnected(SetupConnection),
     CurrentHost(Option<SetupConnection>),
@@ -169,6 +170,7 @@ pub enum Failure {
     SaveFailed,
     SendingDisabled,
     NoTrackers,
+    AttachedTrackers,
 }
 
 #[derive(Clone, Copy)]
@@ -237,6 +239,7 @@ pub struct Setup {
     config: SetupConfig,
     now_ms: u64,
     gate: SetupGate,
+    attached_trackers: bool,
     trackers: [Option<Tracker>; Slot::COUNT],
     last_connections: [Option<ConnId>; Slot::COUNT],
     current_host: Option<SetupConnection>,
@@ -254,6 +257,7 @@ impl Setup {
             config,
             now_ms: 0,
             gate: SetupGate::default(),
+            attached_trackers: false,
             trackers: [None; Slot::COUNT],
             last_connections: [None; Slot::COUNT],
             current_host: None,
@@ -330,6 +334,7 @@ impl Setup {
         self.expire_mapping(&mut out);
         match input {
             SetupInput::Gate(gate) => self.apply_gate(gate, &mut out),
+            SetupInput::AttachedTrackers(present) => self.attached_trackers = present,
             SetupInput::Connected(connection) => self.connect(connection, &mut out),
             SetupInput::Disconnected(connection) => self.disconnect(connection, &mut out),
             SetupInput::CurrentHost(host) => {
@@ -494,6 +499,9 @@ impl Setup {
     /// Why the current connection and send gate cannot admit a new setup.
     pub fn start_block(&self) -> Option<Failure> {
         self.gate.failure().or_else(|| {
+            if self.attached_trackers {
+                return Some(Failure::AttachedTrackers);
+            }
             (!self
                 .trackers
                 .iter()
@@ -517,6 +525,9 @@ impl Setup {
 
     fn button(&mut self, connection: SetupConnection, out: &mut Vec<SetupOutput>) {
         if self.attempt.stopped() || !self.can_send(connection) {
+            return;
+        }
+        if self.attempt.stage == Stage::Identify && self.attached_trackers {
             return;
         }
         match self.attempt.stage {

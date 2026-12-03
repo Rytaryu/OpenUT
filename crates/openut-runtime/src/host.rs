@@ -55,6 +55,7 @@ impl<W> Runtime<W> {
     pub fn prepare_setup_host(&mut self, at_ms: u64, connection: SetupConnection) {
         let slot = connection.target.slot;
         if !self.running
+            || self.has_attached()
             || self.pending_setup_host == Some(connection)
             || self.setup_connection(slot) != Some(connection)
         {
@@ -97,6 +98,7 @@ impl<W> Runtime<W> {
     pub fn select_setup_host(&mut self, at_ms: u64, connection: SetupConnection) -> Vec<Output> {
         let slot = connection.target.slot;
         if self.pending_setup_host != Some(connection)
+            || self.has_attached()
             || self.setup_connection(slot) != Some(connection)
         {
             return Vec::new();
@@ -161,14 +163,37 @@ impl<W> Runtime<W> {
             Some(HostWifi::Failed) => {}
             Some(_) => self.initialize_client(slot, at_ms, output),
             None => {
-                self.pick_until_ms
-                    .get_or_insert(at_ms.saturating_add(self.config.host_pick_ms));
+                if self.has_attached() {
+                    self.finish_host_pick(at_ms, output);
+                } else {
+                    self.pick_until_ms
+                        .get_or_insert(at_ms.saturating_add(self.config.host_pick_ms));
+                }
             }
         }
     }
 
     pub(crate) fn finish_host_pick(&mut self, at_ms: u64, output: &mut Vec<Output>) {
         self.pick_until_ms = None;
+        if self.has_attached() {
+            // Only a fresh connection explicitly reporting its previous host
+            // role can resolve the unknown host. Missing claims stay clients.
+            let host = self
+                .slots
+                .iter()
+                .flatten()
+                .find(|state| {
+                    state.connection_observed
+                        && state.phase == SlotPhase::ChoosingHost
+                        && state.claims_host
+                })
+                .map(|state| state.target.slot);
+            if let Some(host) = host {
+                self.select_host(host, at_ms, SendReason::HostSelected, output);
+            }
+            self.initialize_waiting_clients(at_ms, output);
+            return;
+        }
         let host = self
             .slots
             .iter()
@@ -199,7 +224,7 @@ impl<W> Runtime<W> {
             .slots
             .iter()
             .flatten()
-            .filter(|state| state.phase.is_client())
+            .filter(|state| state.connection_observed && state.phase.is_client())
             .min_by_key(|state| {
                 (
                     state.phase != SlotPhase::Tracking,
@@ -216,7 +241,11 @@ impl<W> Runtime<W> {
             .flatten()
             .any(|state| state.phase == SlotPhase::ChoosingHost)
         {
-            self.pick_until_ms = Some(at_ms.saturating_add(self.config.host_pick_ms));
+            if self.has_attached() {
+                self.finish_host_pick(at_ms, output);
+            } else {
+                self.pick_until_ms = Some(at_ms.saturating_add(self.config.host_pick_ms));
+            }
         }
     }
 
@@ -236,7 +265,10 @@ impl<W> Runtime<W> {
         reason: SendReason,
         output: &mut Vec<Output>,
     ) {
-        let Some(state) = &mut self.slots[slot.index()] else {
+        let Some(state) = self.slots[slot.index()]
+            .as_mut()
+            .filter(|state| state.connection_observed)
+        else {
             return;
         };
         let was_initialized = state.phase.is_client();
@@ -273,7 +305,9 @@ impl<W> Runtime<W> {
     }
 
     fn initialize_client(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
-        if let Some(state) = &mut self.slots[slot.index()] {
+        if let Some(state) = &mut self.slots[slot.index()]
+            && state.connection_observed
+        {
             state.phase = SlotPhase::StartingClient;
             self.emit(
                 slot,
@@ -360,6 +394,7 @@ impl<W> Runtime<W> {
         }));
         for index in 0..self.slots.len() {
             if let Some(state) = &self.slots[index]
+                && state.connection_observed
                 && state.wifi_requested
             {
                 self.emit_wifi(state.target.slot, at_ms, output);
@@ -374,14 +409,20 @@ impl<W> Runtime<W> {
         let Some(state) = &mut self.slots[slot.index()] else {
             return;
         };
-        if state.phase == SlotPhase::Attached {
-            state.phase = SlotPhase::WaitingForWifi;
-            Self::log(
-                output,
-                at_ms,
-                Some(state.target),
-                LogKind::AttachedWifiRequested,
-            );
+        if !state.connection_observed {
+            if state.phase != SlotPhase::WaitingForWifi {
+                state.phase = SlotPhase::WaitingForWifi;
+                Self::log(
+                    output,
+                    at_ms,
+                    Some(state.target),
+                    LogKind::AttachedWifiRequested,
+                );
+            }
+            output.push(Output::Event(Event::WifiRequestUnanswered {
+                tracker: Some(slot.tracker_key()),
+            }));
+            return;
         }
         if !state.phase.is_client() {
             return;
@@ -392,12 +433,19 @@ impl<W> Runtime<W> {
         }
         if self.host_wifi.is_some() {
             self.emit_wifi(slot, at_ms, output);
-        } else {
+        } else if self.host.is_some() {
             self.restart_host(at_ms, output);
+        } else {
+            output.push(Output::Event(Event::WifiRequestUnanswered {
+                tracker: Some(slot.tracker_key()),
+            }));
         }
     }
 
     fn emit_wifi(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
+        if self.is_attached(slot) {
+            return;
+        }
         self.emit(
             slot,
             &WIFI_COMMANDS,
@@ -441,7 +489,10 @@ impl<W> Runtime<W> {
     }
 
     fn emit_role(&mut self, slot: Slot, at_ms: u64, reason: SendReason, output: &mut Vec<Output>) {
-        let Some(state) = &mut self.slots[slot.index()] else {
+        let Some(state) = self.slots[slot.index()]
+            .as_mut()
+            .filter(|state| state.connection_observed)
+        else {
             return;
         };
         state.role_generation = Some(self.host_generation);

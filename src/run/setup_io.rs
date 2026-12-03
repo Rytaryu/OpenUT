@@ -156,6 +156,7 @@ impl SetupRuntime {
     }
 
     pub(super) fn update_connections(&mut self, at_ms: u64, tracking: &TrackerEvents) {
+        self.apply(at_ms, SetupInput::AttachedTrackers(tracking.has_attached()));
         let connections = tracking.setup_connections();
         for (previous, new) in self.connections.into_iter().zip(connections) {
             if previous == new {
@@ -388,6 +389,7 @@ fn status(view: SetupView) -> &'static str {
                 "ドングルへの送信が停止しています"
             }
             Failure::NoTrackers => "つながっているトラッカーがありません",
+            Failure::AttachedTrackers => "OpenUTの起動前につながったトラッカーがあります",
         };
     }
     if view.cancelled {
@@ -426,6 +428,82 @@ mod tests {
     use openut_space::Quat;
 
     use super::*;
+
+    #[test]
+    fn attached_connections_block_the_real_console_start_until_all_are_fresh() {
+        use openut_dongle::record::RawReport;
+
+        let mut tracking = TrackerEvents::trial();
+        tracking.start(0);
+        let mut bytes = vec![0x28, 0, 0, 0, 0xa0, 0, 0, 0, 1, 0x10, 1, 37];
+        let mut pose = [0; 37];
+        pose[36] = 2;
+        bytes.extend_from_slice(&pose);
+        tracking.report(&RawReport {
+            mono_us: 1_000,
+            wall_ms: 0,
+            bytes,
+        });
+        assert!(tracking.has_attached());
+        let (_sender, console) = mpsc::sync_channel(1);
+        let mut setup = SetupRuntime::with_console(SetupConfig::default(), console);
+        setup.set_gate(
+            1,
+            SetupGate {
+                trial_enabled: true,
+                dongle_present: true,
+                hub_running: false,
+            },
+        );
+        setup.update_connections(1, &tracking);
+        let connection = setup.connections[0].unwrap();
+        setup.apply(
+            1,
+            SetupInput::Pose {
+                connection,
+                status: PoseStatus::Ok,
+                orientation: Some(Quat::IDENTITY),
+            },
+        );
+        assert_eq!(setup.flow.start_block(), Some(Failure::AttachedTrackers));
+        setup.control(2, Control::Start);
+        assert_eq!(setup.flow.view().stage, Stage::Idle);
+        assert!(setup.sends.is_empty());
+
+        // A WS changes the visible phase, but not the adopted connection policy.
+        let bytes = vec![0x28, 0, 0, 0, 0xa0, 0, 0, 0, 1, 1, 1, 2, b'W', b'S'];
+        tracking.report(&RawReport {
+            mono_us: 3_000,
+            wall_ms: 0,
+            bytes,
+        });
+        setup.update_connections(3, &tracking);
+        assert_eq!(setup.flow.start_block(), Some(Failure::AttachedTrackers));
+        setup.control(4, Control::Start);
+        assert!(setup.sends.is_empty());
+
+        // A real 0x18 connection notice replaces the adopted epoch.
+        let bytes = vec![0x18, 12, 0, 0, 0, 0, 0, 0xa0, 0, 0, 0, 1];
+        tracking.report(&RawReport {
+            mono_us: 5_000,
+            wall_ms: 0,
+            bytes,
+        });
+        setup.update_connections(5, &tracking);
+        assert!(!tracking.has_attached());
+        let connection = setup.connections[0].unwrap();
+        setup.apply(
+            5,
+            SetupInput::Pose {
+                connection,
+                status: PoseStatus::Ok,
+                orientation: Some(Quat::IDENTITY),
+            },
+        );
+        assert_eq!(setup.flow.start_block(), None);
+        setup.control(6, Control::Start);
+        assert_eq!(setup.flow.view().stage, Stage::Identify);
+    }
 
     fn start_scan(progress: ProgressMode) -> (SetupRuntime, SyncSender<Control>, SetupConnection) {
         let config = SetupConfig {

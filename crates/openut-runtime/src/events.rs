@@ -147,10 +147,7 @@ impl fmt::Display for RuntimeLog {
         };
         write!(f, "{} ms", self.at_ms)?;
         if let Some(target) = self.target {
-            if matches!(
-                self.kind,
-                LogKind::Attached | LogKind::AttachedWifiRequested
-            ) {
+            if self.kind == LogKind::AttachedWifiRequested {
                 write!(f, " 枠 {}", target.slot.number())?;
             } else {
                 write!(f, " 枠 {}（{}）", target.slot.number(), target.label.0)?;
