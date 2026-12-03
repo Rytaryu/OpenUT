@@ -23,7 +23,7 @@ pub use count::{CountConfig, CountProgress, SampleConditions};
 pub use diagnostics::{
     AxisChoice, AxisScore, CalibrationStage, CollectionDiagnostics, ControllerDiagnostic,
     FigureEightDiagnostics, FigureEightFit, FitDiagnostic, FitDiagnostics, FitError,
-    PairDiagnostic, ScaleMode, TrackerDiagnostic,
+    PairDiagnostic, RefinementDiagnostics, ScaleMode, TrackerDiagnostic,
 };
 pub use pair::{MatchedPair, PairConfig};
 pub use solve::off_pivot_rms_m;
@@ -41,6 +41,12 @@ pub struct FigureEightConfig {
     pub timeout: Duration,
     pub max_offset_ms: i32,
     pub offset_step_ms: i32,
+    /// Orientation term in the final yaw objective; zero keeps position-only yaw.
+    pub theta_orientation_weight: f64,
+    /// Half-width around the selected coarse position offset, sampled every 1 ms.
+    pub fine_offset_ms: i32,
+    /// Half-width around the refined position offset for orientation alignment.
+    pub orientation_offset_ms: i32,
     pub min_correlation: f64,
     pub max_sample_gap: Duration,
     pub pair: PairConfig,
@@ -68,6 +74,9 @@ impl Default for FigureEightConfig {
             timeout: Duration::from_secs(20),
             max_offset_ms: 150,
             offset_step_ms: 5,
+            theta_orientation_weight: 3.0,
+            fine_offset_ms: 4,
+            orientation_offset_ms: 15,
             min_correlation: 0.8,
             max_sample_gap: Duration::from_millis(50),
             pair: PairConfig::default(),

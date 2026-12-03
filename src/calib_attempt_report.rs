@@ -91,6 +91,26 @@ pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::
         if let Some(value) = diagnostics.off_pivot_rms_m {
             writeln!(out, "off_pivot_rms_m {value:.6} m")?;
         }
+        if let Some(refinement) = diagnostics.refinement {
+            writeln!(
+                out,
+                "仕上げ　位置の時刻差 δ_p {} ms　向きの時刻差 δ_o {} ms　theta_orientation_weight {:.6}　位置だけの θ {:.6} 度",
+                refinement.position_offset_ms,
+                refinement.orientation_offset_ms,
+                refinement.theta_orientation_weight,
+                refinement.position_only_yaw_rad.to_degrees(),
+            )?;
+            if let Some(fit) = diagnostics.fit {
+                let config = &attempt.trace.config.fit;
+                let residual = (fit.position_rms_m / config.axis_position_unit_m)
+                    .hypot(fit.orientation_spread_rad / config.axis_orientation_unit_rad);
+                writeln!(
+                    out,
+                    "仕上げの θ {:.6} 度　仕上げの J {residual:.6}",
+                    fit.calibration.yaw_rad.to_degrees(),
+                )?;
+            }
+        }
         if let Some(fit) = diagnostics.fit {
             writeln!(
                 out,

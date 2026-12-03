@@ -38,6 +38,7 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --min-correlation --max-offset-ms --offset-step-ms --max-sample-gap-ms
   --speed-window-ms --correlation-window-ms --reevaluate-interval-ms
   --switch-after-ms --refine-window-ms
+  --fine-offset-ms --orientation-offset-ms
 八の字
   --min-moving-speed-m-s --paired-base-m-s --paired-speed-fraction
   --turn-window-ms --min-turn-deg --min-turn-second-std-m --max-sample-interval-ms
@@ -49,7 +50,7 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --timeout-ms --fit-grace-ms --fit-retry-interval-ms
   --known-axis-group (+x+y+z などの軸の並べ替え、または none)
   --min-axis-residual-ratio --axis-residual-floor --axis-position-unit-m
-  --axis-orientation-unit-deg --min-pivot-ratio
+  --axis-orientation-unit-deg --theta-orientation-weight --min-pivot-ratio
   --max-position-rms-m --max-orientation-spread-deg --lever-regularization
   --scale-observability-min-m --min-scale --max-scale --fix-scale (true または false)";
 
@@ -287,6 +288,9 @@ fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
         "--min-correlation" => set!(number(-1.0..=1.0)?, fit.min_correlation),
         "--max-offset-ms" => set!(offset()?, fit.max_offset_ms),
         "--offset-step-ms" => set!(offset().filter(|value| *value > 0)?, fit.offset_step_ms),
+        "--fine-offset-ms" => set!(offset()?, fit.fine_offset_ms),
+        "--orientation-offset-ms" => set!(offset()?, fit.orientation_offset_ms),
+        "--theta-orientation-weight" => set!(nonnegative()?, fit.theta_orientation_weight),
         "--max-sample-gap-ms" => set!(positive_millis()?, fit.max_sample_gap),
         "--speed-window-ms" => set!(positive_millis()?, fit.pair.speed_window),
         "--correlation-window-ms" => set!(positive_millis()?, fit.pair.correlation_window),
@@ -346,12 +350,20 @@ fn run_calib_replay(
         return writeln!(out, "{CALIB_REPLAY_USAGE}\n{CALIB_REPLAY_OPTIONS}")
             .map_err(calib_output_error);
     };
-    let trace = calib_attempt::read(&options.path).map_err(|error| {
-        format!(
-            "キャリブレーションの試行を読み込めませんでした（{}）。",
-            error.kind()
+    let (trace, used_defaults) = calib_attempt::read_with_refinement_defaults(&options.path)
+        .map_err(|error| {
+            format!(
+                "キャリブレーションの試行を読み込めませんでした（{}）。",
+                error.kind()
+            )
+        })?;
+    if used_defaults {
+        writeln!(
+            out,
+            "仕上げの設定が未記録のため、その項目には現在の既定値を使います（コマンドの指定があれば優先）。"
         )
-    })?;
+        .map_err(calib_output_error)?;
+    }
     let mut config = trace.config.clone();
     for change in options.overrides {
         change(&mut config);
@@ -803,6 +815,11 @@ mod command_tests {
             vec!["synthetic.json", "--max-position-rms-m", "inf"],
             vec!["synthetic.json", "--known-axis-group", "+x+x+z"],
             vec!["synthetic.json", "--scale-observability-min-m", "-0.01"],
+            vec!["synthetic.json", "--theta-orientation-weight", "-1"],
+            vec!["synthetic.json", "--theta-orientation-weight", "NaN"],
+            vec!["synthetic.json", "--theta-orientation-weight", "inf"],
+            vec!["synthetic.json", "--fine-offset-ms", "-1"],
+            vec!["synthetic.json", "--orientation-offset-ms", "0.5"],
             vec!["synthetic.json", "--required-duration-ms", "0"],
             vec!["synthetic.json", "--speed-window-ms", "-1"],
             vec!["synthetic.json", "--timeout-ms", "18446744073709551616"],
@@ -843,6 +860,12 @@ mod command_tests {
                 "0",
                 "--required-duration-ms",
                 "2500",
+                "--theta-orientation-weight",
+                "0",
+                "--fine-offset-ms",
+                "2",
+                "--orientation-offset-ms",
+                "7",
             ]
             .into_iter()
             .map(OsString::from),
@@ -858,6 +881,9 @@ mod command_tests {
         assert_eq!(config.fit.max_position_rms_m, 0.025);
         assert_eq!(config.fit.known_axis_group, Some(AxisMap::IDENTITY.group()));
         assert_eq!(config.fit.scale_observability_min_m, 0.0);
+        assert_eq!(config.fit.theta_orientation_weight, 0.0);
+        assert_eq!(config.fit.fine_offset_ms, 2);
+        assert_eq!(config.fit.orientation_offset_ms, 7);
         assert_eq!(
             config.fit.count.required_duration,
             Duration::from_millis(2500)

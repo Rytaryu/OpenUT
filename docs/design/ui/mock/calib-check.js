@@ -54,12 +54,12 @@ add("機器の列: 灰色の絵の中の線と点 / 絵", "図形", t.panel, t.m
 // The steps before the start (calib.md 1.7).
 add("手順の文字 / 枠", "文字", t.ink, t.panel, 4.5);
 add("手順の絵 / 枠", "図形", t.ink, t.panel, 3);
-add("手順の絵の青（ボタン、レーザー）/ 枠", "図形", t.wait, t.panel, 3);
+add("手順の絵の青（押す印）/ 枠", "図形", t.wait, t.panel, 3);
 add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
 // The framed step on a failed page (calib.md 1.9): the frame of the devices row, on the middle panel.
 add("失敗の枠の段: 文字 / 枠の段", "文字", t.ink, t.panel2, 4.5);
 add("失敗の枠の段: 絵 / 枠の段", "図形", t.ink, t.panel2, 3);
-add("失敗の枠の段: 絵の青（押す印、レーザー）/ 枠の段", "図形", t.wait, t.panel2, 3);
+add("失敗の枠の段: 絵の青（押す印）/ 枠の段", "図形", t.wait, t.panel2, 3);
 add("失敗の枠の段: 八の字の線 / 枠の段", "図形", t.idle, t.panel2, 3);
 add("失敗の枠の段: 八の字の見本の点 / 枠の段", "図形", t.ink2, t.panel2, 3);
 add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
@@ -154,6 +154,8 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     // drawn with dashboard.html's own content() and dash(); a view that throws fails.
     const { content, dash } = window.OpenUTDash;
     const flat = (s) => (s || "").replace(/\|/g, "");
+    // The words of the steps a start shows, in their order (calib.md 1.7).
+    const steps = (...keys) => keys.map((k) => C.steps[k]).join(" › ");
     // Controllers carry their SteamVR device index (3 and 4), trackers their device number (1, 2, ...).
     const H = K.HAND_ID;
     const dv = (L, R, ...ts) => [{ kind: "L", id: H.L, state: L, move: 0 }, { kind: "R", id: H.R, state: R, move: 0 },
@@ -174,12 +176,31 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Needed: start も devices もない", { status: "Needed" }, "btn", "fill"],
       ["Needed: start も devices もない", { status: "Needed" }, "chips", "0"],
       ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.hold.press)],
-      ["Failed(Small): start がない", { status: "Failed", reason: "Small" }, "step", C.steps.laser],
-      ["Failed(Small)", { status: "Failed", reason: "Small", start: "ByButton" }, "on", "3つめ"],
-      ["Failed(NoMotion)", { status: "Failed", reason: "NoMotion", start: "ByButton" }, "on", "3つめ"],
-      ["Failed(Uncorrelated)", { status: "Failed", reason: "Uncorrelated", start: "ByButton" }, "on", "1つめ"],
-      ["Failed(ScaleOutOfRange)", { status: "Failed", reason: "ScaleOutOfRange", start: "ByButton" }, "on", "1つめ"],
-      ["Failed(GripSlipped)", { status: "Failed", reason: "GripSlipped", start: "LaserOnly" }, "on", "1つめ"],
+      // Only the page's button starts the run (LaserOnly, calib.md 1.1, 1.7, #321): two steps, hold and the eight, and
+      // neither the line nor a step asks for a press; the filled button is the one thing to press. The tracker's button
+      // start keeps its three steps and its line. A failure frames the step by its name, so the eight is the second
+      // step of the one start and the third of the other.
+      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "a", flat(C.hold.laser)],
+      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "texts", steps("hold", "eight")],
+      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "push", "なし"],
+      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "btn", "fill"],
+      ["NeedsRecalibration: start が LaserOnly", { status: "NeedsRecalibration", start: "LaserOnly" }, "texts", steps("hold", "eight")],
+      ["NeedsRecalibration: start が LaserOnly", { status: "NeedsRecalibration", start: "LaserOnly" }, "push", "なし"],
+      ["Needed: start も devices もない", { status: "Needed" }, "texts", steps("hold", "eight")],
+      ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "texts", steps("hold", "press", "eight")],
+      ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "push", "あり"],
+      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "on", C.steps.hold],
+      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "texts", steps("hold", "eight")],
+      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "push", "なし"],
+      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "btn", "fill"],
+      ["Failed(Small): start が LaserOnly", { status: "Failed", reason: "Small", start: "LaserOnly" }, "on", C.steps.eight],
+      ["Failed(Small): start がない", { status: "Failed", reason: "Small" }, "on", C.steps.eight],
+      ["Failed(Small): start がない", { status: "Failed", reason: "Small" }, "texts", steps("hold", "eight")],
+      ["Failed(Small)", { status: "Failed", reason: "Small", start: "ByButton" }, "on", C.steps.eight],
+      ["Failed(NoMotion)", { status: "Failed", reason: "NoMotion", start: "ByButton" }, "on", C.steps.eight],
+      ["Failed(Uncorrelated)", { status: "Failed", reason: "Uncorrelated", start: "ByButton" }, "on", C.steps.hold],
+      ["Failed(ScaleOutOfRange)", { status: "Failed", reason: "ScaleOutOfRange", start: "ByButton" }, "on", C.steps.hold],
+      ["Failed(GripSlipped)", { status: "Failed", reason: "GripSlipped", start: "LaserOnly" }, "on", C.steps.hold],
       ["Failed(AxisMismatch)", { status: "Failed", reason: "AxisMismatch", start: "ByButton" }, "on", "なし"],
       // The fit disagreed with the known axis group (walkthrough.md 4.3.4): its own line, the three steps, no frame.
       ["Failed(AxisConflict)", { status: "Failed", reason: "AxisConflict", start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.reason.AxisConflict)],
@@ -267,14 +288,15 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
             if (!dot) return "なし";
             return dot.hasAttribute("stroke") ? "輪" : dot.getAttribute("fill") === "var(--wait)" ? "塗り" : "見本";
           })()
-          : what === "on" ? (() => {
-            const i = [...box.querySelectorAll(".step")].findIndex((el) => el.classList.contains("on"));
-            return i < 0 ? "なし" : `${i + 1}つめ`;
-          })()
+          // The framed step, by its words (calib.md 1.9).
+          : what === "on" ? (box.querySelector(".step.on p") ? box.querySelector(".step.on p").textContent : "なし")
           : what === "pct" ? (box.querySelector(".pct") ? box.querySelector(".pct").textContent : "なし")
           : what === "bar" ? (box.querySelector(".bar") ? "あり" : "なし")
           : what === "steps" ? String(box.querySelectorAll(".step").length)
-          : [...box.querySelectorAll(".step p")].map((p) => p.textContent)[1];
+          : what === "texts" ? [...box.querySelectorAll(".step p")].map((p) => p.textContent).join(" › ")
+          // Whether the line or a step asks for a press (押), of whatever button (calib.md 1.1, 1.7, #321).
+          : what === "push" ? ([flat(c.a), ...[...box.querySelectorAll(".step p")].map((p) => p.textContent)].some((w) => w.includes("押")) ? "あり" : "なし")
+          : "見るものが分からない";
       } catch (e) { got = "例外: " + e.message; }
       return [k, what, want, got];
     });
@@ -347,7 +369,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     console.log(`| ${ms} ms | ${from.toFixed(2)} 秒 | ${ticks.map((t) => t.toFixed(2)).join("、")} | ${at.map(deg).join("、")} | ` +
       `${half.map(deg).join("、")} | ${beatOK(row) ? "OK" : "NG"} |`);
   }
-  const what = { h: "見出し", a: "すること", btn: "ボタン", btnText: "ボタンの名前", chips: "機器の列のカードの数", step: "手順の 2 つめ", framed: "枠のカード",
+  const what = { h: "見出し", a: "すること", btn: "ボタン", btnText: "ボタンの名前", chips: "機器の列のカードの数", texts: "手順の段", push: "することの 1 行と手順の、押す指示", framed: "枠のカード",
     dim: "灰色のカード", dot: "八の字の点", on: "枠の段", pct: "%", bar: "棒", steps: "手順の段の数" };
   console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
   console.log("|---|---|---|---|---|");

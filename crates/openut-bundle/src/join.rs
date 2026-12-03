@@ -260,7 +260,14 @@ where
     for session in sessions {
         input.sessions += 1;
         input.boots_by_status += u64::from(session.status_start);
-        merge_session(session, input.sessions, &mut open, &mut emit, &mut input)?;
+        merge_session(
+            session,
+            input.sessions,
+            config.back_us,
+            &mut open,
+            &mut emit,
+            &mut input,
+        )?;
     }
     Ok(JoinReport {
         input,
@@ -393,6 +400,7 @@ where
     segment: Segment,
     head: Option<Row>,
     previous: Option<i64>,
+    back_us: i64,
     rows: u64,
 }
 
@@ -400,12 +408,13 @@ impl<I: Iterator> Cursor<I>
 where
     I::Item: AsRef<[u8]>,
 {
-    fn new(reader: CsvReader<I>, segment: Segment) -> Result<Self, JoinError> {
+    fn new(reader: CsvReader<I>, segment: Segment, back_us: i64) -> Result<Self, JoinError> {
         let mut cursor = Self {
             reader,
             segment,
             head: None,
             previous: None,
+            back_us,
             rows: 0,
         };
         cursor.advance()?;
@@ -425,16 +434,22 @@ where
             if row.line > self.segment.end_line {
                 break;
             }
+            if let Some(previous) = self.previous {
+                let delta = i128::from(row.time.micros) - i128::from(previous);
+                if delta < 0 {
+                    if -delta < i128::from(self.back_us) {
+                        continue;
+                    }
+                    // The scan would have started a new segment here.
+                    return Err(JoinError::SourceChanged {
+                        file: self.segment.file,
+                    });
+                }
+            }
             if !(self.segment.first..=self.segment.last).contains(&row.time.micros) {
                 return Err(JoinError::SourceChanged {
                     file: self.segment.file,
                 });
-            }
-            if self
-                .previous
-                .is_some_and(|previous| row.time.micros < previous)
-            {
-                continue;
             }
             self.previous = Some(row.time.micros);
             self.rows += 1;
@@ -453,6 +468,7 @@ where
 fn merge_session<F, I>(
     session: Session,
     number: u64,
+    back_us: i64,
     open: &mut F,
     emit: &mut impl FnMut(JoinedRow),
     stats: &mut InputStats,
@@ -465,7 +481,7 @@ where
     let mut cursors: Vec<_> = session
         .segments
         .into_iter()
-        .map(|segment| Cursor::new(open(segment.file), segment))
+        .map(|segment| Cursor::new(open(segment.file), segment, back_us))
         .collect::<Result<_, _>>()?;
     while let Some(time) = cursors
         .iter()

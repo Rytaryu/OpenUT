@@ -18,3 +18,17 @@ pub struct Pose {
     pub position: Vec3,
     pub rotation: Quat,
 }
+
+/// Maps body angular velocity into the same world space as the outgoing pose.
+/// `rotation` is the raw unit orientation of this sample, before axis remapping.
+/// Angular velocity is axial, so reflections reverse its sign. Calibration
+/// scale/translation and the fixed body rotation do not affect it.
+pub fn body_angular_velocity(
+    map: AxisMap,
+    calibration: Calibration,
+    rotation: Quat,
+    angular_velocity: Vec3,
+) -> Vec3 {
+    Quat::yaw(calibration.yaw_rad).rotate(map.apply_position(rotation.rotate(angular_velocity)))
+        * map.matrix().determinant()
+}

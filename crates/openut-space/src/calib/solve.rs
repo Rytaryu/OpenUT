@@ -1,4 +1,4 @@
-//! Estimate yaw from the position path for a single axis group.
+//! Estimate yaw from positions, then refine it with rigid orientation evidence.
 
 use std::f64::consts::{PI, TAU};
 
@@ -48,6 +48,44 @@ fn fit<const N: usize>(
     samples: &[SamplePair],
     config: &FigureEightConfig,
 ) -> Result<Candidate, CandidateError> {
+    fit_with_orientations::<N>(samples, samples, 0.0, config)
+}
+
+/// Refits only an already selected group using separately aligned orientation samples.
+pub(super) fn refine(
+    positions: &[SamplePair],
+    orientations: &[SamplePair],
+    axis: AxisMap,
+    mode: ScaleMode,
+    config: &FigureEightConfig,
+) -> Result<Candidate, CandidateError> {
+    let positions = map_samples(positions, axis).ok_or(CandidateError::Unsolved)?;
+    let orientations = map_samples(orientations, axis).ok_or(CandidateError::Unsolved)?;
+    match mode {
+        ScaleMode::Estimated => fit_with_orientations::<7>(
+            &positions,
+            &orientations,
+            config.theta_orientation_weight,
+            config,
+        ),
+        ScaleMode::FixedUnobservable | ScaleMode::FixedByConfig => fit_with_orientations::<6>(
+            &positions,
+            &orientations,
+            config.theta_orientation_weight,
+            config,
+        ),
+    }
+}
+
+fn fit_with_orientations<const N: usize>(
+    samples: &[SamplePair],
+    orientations: &[SamplePair],
+    weight: f64,
+    config: &FigureEightConfig,
+) -> Result<Candidate, CandidateError> {
+    if samples.len() < 3 || orientations.len() < 3 {
+        return Err(CandidateError::Unsolved);
+    }
     let n = samples.len() as f64;
     let mean = |position: fn(&SamplePair) -> Vec3| {
         samples.iter().map(position).fold(Vec3::ZERO, |a, b| a + b) * n.recip()
@@ -56,9 +94,16 @@ fn fit<const N: usize>(
     let controller_mean = mean(|sample| sample.controller.position);
     let positions = PositionFit::<N>::prepare(samples, tracker_mean, controller_mean, config)
         .ok_or(CandidateError::Unsolved)?;
-    let angle = positions
-        .best_angle()
-        .ok_or(CandidateError::NonPositiveScale)?;
+    let angle = if weight == 0.0 {
+        positions.best_angle()
+    } else {
+        let orientation = OrientationFit::prepare(orientations).ok_or(CandidateError::Unsolved)?;
+        best_angle(|theta| {
+            positions.cost(theta) / (n * config.axis_position_unit_m.powi(2))
+                + weight * orientation.cost(theta) / config.axis_orientation_unit_rad.powi(2)
+        })
+    }
+    .ok_or(CandidateError::NonPositiveScale)?;
     let solved = positions.solution(angle);
     let yaw = Quat::yaw(angle);
     let scale = solved.get(SCALE).copied().unwrap_or(1.0);
@@ -77,7 +122,7 @@ fn fit<const N: usize>(
         / n)
         .sqrt();
     let orientation_spread_rad =
-        orientation_spread(samples, yaw).ok_or(CandidateError::Unsolved)?;
+        orientation_spread(orientations, yaw).ok_or(CandidateError::Unsolved)?;
     let world_translation = controller_mean + yaw.rotate(translation - tracker_mean * scale);
     let lever_arm_m = lever * scale.recip();
     let lever_se_m = positions.lever_variance.sqrt() * position_rms_m / scale;
@@ -102,6 +147,93 @@ fn fit<const N: usize>(
         lever_arm_m,
         lever_se_m,
     })
+}
+
+/// Three accumulated matrices make each orientation-cost evaluation independent
+/// of the sample count. The determinant correction constrains Q to SO(3).
+struct OrientationFit {
+    matrices: [Mat3; 3],
+    count: f64,
+}
+
+impl OrientationFit {
+    fn prepare(samples: &[SamplePair]) -> Option<Self> {
+        if samples.is_empty() {
+            return None;
+        }
+        let bases = [
+            Mat3::new([[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]),
+            Mat3::new([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+            Mat3::new([[0.0, 0.0, -1.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]),
+        ];
+        let mut matrices = [Mat3::new([[0.0; 3]; 3]); 3];
+        for sample in samples {
+            let tracker = sample
+                .tracker
+                .rotation
+                .normalized()?
+                .to_matrix()
+                .transpose();
+            let controller = sample.controller.rotation.normalized()?.to_matrix();
+            for (sum, basis) in matrices.iter_mut().zip(bases) {
+                let term = tracker * basis * controller;
+                for (row, values) in sum.rows.iter_mut().zip(term.rows) {
+                    for (entry, value) in row.iter_mut().zip(values) {
+                        *entry += value;
+                    }
+                }
+            }
+        }
+        Some(Self {
+            matrices,
+            count: samples.len() as f64,
+        })
+    }
+
+    fn matrix(&self, theta: f64) -> Mat3 {
+        let (sin, cos) = theta.sin_cos();
+        let [a, b, c] = self.matrices;
+        Mat3::new(std::array::from_fn(|row| {
+            std::array::from_fn(|column| {
+                (a.rows[row][column] + cos * b.rows[row][column] + sin * c.rows[row][column])
+                    / self.count
+            })
+        }))
+    }
+
+    fn cost(&self, theta: f64) -> f64 {
+        let matrix = self.matrix(theta);
+        let gram = matrix.transpose() * matrix;
+        let singular = symmetric_eigen(gram.rows)
+            .0
+            .map(|value| value.max(0.0).sqrt());
+        if !singular.into_iter().all(f64::is_finite) {
+            return f64::INFINITY;
+        }
+        let sign = if matrix.determinant() < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let residual = 3.0 - (singular[0] + singular[1] + sign * singular[2]);
+        // Suppress roundoff on constant orientations: their zero cost must not
+        // introduce an artificial preference for a yaw or an offset.
+        if residual.abs() <= 64.0 * f64::EPSILON {
+            0.0
+        } else {
+            residual.clamp(0.0, 3.0)
+        }
+    }
+}
+
+pub(super) fn orientation_minimum(samples: &[SamplePair], axis: AxisMap) -> Option<f64> {
+    let samples = map_samples(samples, axis)?;
+    if samples.len() < 3 {
+        return None;
+    }
+    let fit = OrientationFit::prepare(&samples)?;
+    let theta = best_angle(|theta| fit.cost(theta))?;
+    Some(fit.cost(theta))
 }
 
 fn vector(values: &[f64]) -> Vec3 {
@@ -194,51 +326,55 @@ impl<const N: usize> PositionFit<N> {
     }
 
     fn best_angle(&self) -> Option<f64> {
-        let mut best = (f64::INFINITY, 0.0);
-        let mut probe = |theta: f64| {
-            let theta = wrap_yaw(theta);
-            let cost = self.cost(theta);
-            if cost.is_finite() && (cost, theta) < best {
-                best = (cost, theta);
-            }
-            cost
-        };
-        let coarse = (-179..=180)
-            .map(|degrees| f64::from(degrees).to_radians())
-            .map(|theta| (probe(theta), theta))
-            .filter(|(cost, _)| cost.is_finite())
-            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))?
-            .1;
-
-        // Refine one degree on both sides of the coarse point, including across ±π.
-        const GOLDEN: f64 = 0.618_033_988_749_894_9;
-        let (mut left, mut right) = (coarse - 1.0_f64.to_radians(), coarse + 1.0_f64.to_radians());
-        let (mut low, mut high) = (
-            right - GOLDEN * (right - left),
-            left + GOLDEN * (right - left),
-        );
-        let (mut low_cost, mut high_cost) = (probe(low), probe(high));
-        while right - left >= 1e-8 {
-            if !low_cost.is_finite() && !high_cost.is_finite() {
-                (left, right) = (low, high);
-                (low, high) = (
-                    right - GOLDEN * (right - left),
-                    left + GOLDEN * (right - left),
-                );
-                (low_cost, high_cost) = (probe(low), probe(high));
-            } else if low_cost <= high_cost {
-                (right, high, high_cost) = (high, low, low_cost);
-                low = right - GOLDEN * (right - left);
-                low_cost = probe(low);
-            } else {
-                (left, low, low_cost) = (low, high, high_cost);
-                high = left + GOLDEN * (right - left);
-                high_cost = probe(high);
-            }
-        }
-        probe((left + right) * 0.5);
-        Some(best.1)
+        best_angle(|theta| self.cost(theta))
     }
+}
+
+fn best_angle(mut cost: impl FnMut(f64) -> f64) -> Option<f64> {
+    let mut best = (f64::INFINITY, 0.0);
+    let mut probe = |theta: f64| {
+        let theta = wrap_yaw(theta);
+        let cost = cost(theta);
+        if cost.is_finite() && (cost, theta) < best {
+            best = (cost, theta);
+        }
+        cost
+    };
+    let coarse = (-179..=180)
+        .map(|degrees| f64::from(degrees).to_radians())
+        .map(|theta| (probe(theta), theta))
+        .filter(|(cost, _)| cost.is_finite())
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)))?
+        .1;
+
+    // Refine one degree on both sides of the coarse point, including across ±π.
+    const GOLDEN: f64 = 0.618_033_988_749_894_9;
+    let (mut left, mut right) = (coarse - 1.0_f64.to_radians(), coarse + 1.0_f64.to_radians());
+    let (mut low, mut high) = (
+        right - GOLDEN * (right - left),
+        left + GOLDEN * (right - left),
+    );
+    let (mut low_cost, mut high_cost) = (probe(low), probe(high));
+    while right - left >= 1e-8 {
+        if !low_cost.is_finite() && !high_cost.is_finite() {
+            (left, right) = (low, high);
+            (low, high) = (
+                right - GOLDEN * (right - left),
+                left + GOLDEN * (right - left),
+            );
+            (low_cost, high_cost) = (probe(low), probe(high));
+        } else if low_cost <= high_cost {
+            (right, high, high_cost) = (high, low, low_cost);
+            low = right - GOLDEN * (right - left);
+            low_cost = probe(low);
+        } else {
+            (left, low, low_cost) = (low, high, high_cost);
+            high = left + GOLDEN * (right - left);
+            high_cost = probe(high);
+        }
+    }
+    probe((left + right) * 0.5);
+    Some(best.1)
 }
 
 fn wrap_yaw(theta: f64) -> f64 {
@@ -494,3 +630,7 @@ mod tests {
         assert_eq!(off_pivot_rms_m(&[]), None);
     }
 }
+
+#[cfg(test)]
+#[path = "solve/orientation_tests.rs"]
+mod orientation_tests;

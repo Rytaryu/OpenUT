@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use openut_space::calib::{
     AxisScore, CountConfig, CountProgress, FigureEightConfig, FigureEightDiagnostics,
-    FigureEightFit, FitError, MatchedPair, PairConfig, SampleConditions, ScaleMode, TimedSample,
+    FigureEightFit, FitError, MatchedPair, PairConfig, RefinementDiagnostics, SampleConditions,
+    ScaleMode, TimedSample,
 };
 use openut_space::{AxisGroup, AxisMap, Calibration, Pose, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -184,6 +185,18 @@ struct LegacyConfig {
     fix_scale: bool,
 }
 
+fn default_theta_orientation_weight() -> f64 {
+    FigureEightConfig::default().theta_orientation_weight
+}
+
+fn default_fine_offset_ms() -> i32 {
+    FigureEightConfig::default().fine_offset_ms
+}
+
+fn default_orientation_offset_ms() -> i32 {
+    FigureEightConfig::default().orientation_offset_ms
+}
+
 impl From<LegacyConfig> for CalibrationFlowConfig {
     fn from(config: LegacyConfig) -> Self {
         let fit = FigureEightConfig {
@@ -232,6 +245,12 @@ struct SavedFitConfig {
     timeout: Duration,
     max_offset_ms: i32,
     offset_step_ms: i32,
+    #[serde(default = "default_theta_orientation_weight")]
+    theta_orientation_weight: f64,
+    #[serde(default = "default_fine_offset_ms")]
+    fine_offset_ms: i32,
+    #[serde(default = "default_orientation_offset_ms")]
+    orientation_offset_ms: i32,
     min_correlation: f64,
     max_sample_gap: Duration,
     #[serde(with = "SavedPairConfig")]
@@ -398,6 +417,22 @@ struct SavedFitDiagnostics {
     )]
     scale_mode: Option<ScaleMode>,
     off_pivot_rms_m: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_refinement",
+        deserialize_with = "deserialize_refinement"
+    )]
+    refinement: Option<RefinementDiagnostics>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "RefinementDiagnostics")]
+struct SavedRefinement {
+    position_offset_ms: i32,
+    orientation_offset_ms: i32,
+    theta_orientation_weight: f64,
+    position_only_yaw_rad: f64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -530,6 +565,12 @@ saved_option!(
 );
 saved_option!(serialize_pair, deserialize_pair, MatchedPair, "SavedPair");
 saved_option!(serialize_fit, deserialize_fit, FigureEightFit, "SavedFit");
+saved_option!(
+    serialize_refinement,
+    deserialize_refinement,
+    RefinementDiagnostics,
+    "SavedRefinement"
+);
 saved_option!(
     serialize_scale_mode,
     deserialize_scale_mode,
@@ -696,6 +737,11 @@ impl SavedEvent {
 
 /// Reads a complete trace from disk without reordering events or normalizing poses.
 pub fn read(path: &Path) -> io::Result<AttemptTrace> {
+    read_with_refinement_defaults(path).map(|(trace, _)| trace)
+}
+
+/// Also identifies older traces that need current defaults for refinement settings.
+pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, bool)> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_FILE_BYTES as u64 + 1)
@@ -706,8 +752,26 @@ pub fn read(path: &Path) -> io::Result<AttemptTrace> {
     #[derive(Deserialize)]
     struct Header {
         version: u32,
+        #[serde(default)]
+        config: SettingsHeader,
     }
-    let Header { version } = serde_json::from_slice(&bytes).map_err(invalid_read)?;
+    #[derive(Default, Deserialize)]
+    struct SettingsHeader {
+        #[serde(default)]
+        fit: Option<RefinementHeader>,
+    }
+    #[derive(Deserialize)]
+    struct RefinementHeader {
+        theta_orientation_weight: Option<f64>,
+        fine_offset_ms: Option<i32>,
+        orientation_offset_ms: Option<i32>,
+    }
+    let Header { version, config } = serde_json::from_slice(&bytes).map_err(invalid_read)?;
+    let used_defaults = config.fit.is_none_or(|fit| {
+        fit.theta_orientation_weight.is_none()
+            || fit.fine_offset_ms.is_none()
+            || fit.orientation_offset_ms.is_none()
+    });
     let trace = match version {
         VERSION => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(&bytes)
             .map(|trace| trace.into_trace(false))
@@ -727,7 +791,7 @@ pub fn read(path: &Path) -> io::Result<AttemptTrace> {
     {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    Ok(trace)
+    Ok((trace, used_defaults))
 }
 
 /// Commits a complete trace to its own file and keeps the 20 newest attempts.
@@ -778,6 +842,7 @@ fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
     let config = &trace.config.fit;
     [
         config.min_correlation,
+        config.theta_orientation_weight,
         config.lever_regularization,
         config.scale_observability_min_m,
         config.axis_position_unit_m,
@@ -860,6 +925,10 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
         && diagnostics.fit.as_ref().is_none_or(|fit| {
             fit.residual_ratio.is_none_or(f64::is_finite)
                 && fit.off_pivot_rms_m.is_none_or(f64::is_finite)
+                && fit.refinement.is_none_or(|refinement| {
+                    refinement.theta_orientation_weight.is_finite()
+                        && refinement.position_only_yaw_rad.is_finite()
+                })
                 && fit
                     .axis_scores
                     .iter()
