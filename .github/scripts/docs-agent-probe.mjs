@@ -74,13 +74,17 @@ import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 
-export const API_HOST = 'generativelanguage.googleapis.com';
-// The key is sent to this origin only: HTTPS, this host, the default port.
-export const API_ORIGIN = `https://${API_HOST}`;
+import {
+  API_HOST, API_ORIGIN, API_REVISION, REQUEST_TIMEOUT_MS, LIST_PAGE_SIZE, MAX_LIST_PAGES,
+  LATE, createApi, listAll, badEntry, rateHeaders, describeError, secretSet as keySecretSet,
+} from './docs-agent-lib.mjs';
+export {
+  API_HOST, API_ORIGIN, API_REVISION, REQUEST_TIMEOUT_MS, LIST_PAGE_SIZE, MAX_LIST_PAGES,
+  createApi, listAll, badEntry, rateHeaders, describeError,
+};
+
 export const AGENT = 'antigravity-preview-09-2026';
 export const MODEL = 'gemini-4-hydrogen';
-// The revision that the examples of background execution send.
-export const API_REVISION = '2026-05-20';
 export const PROBE_KEYS = ['thinking', 'readme', 'offline', 'budget'];
 // What runs when PROBES is not given (the workflow's default too).
 export const DEFAULT_PROBES = ['readme'];
@@ -106,16 +110,9 @@ export const FIXED_MINUTES = { thinking: 5, offline: 10, budget: 10 };
 export const RUN_MAX_MINUTES = 60;
 // After the deadline, files are taken out for at most this long (minutes).
 export const CLEANUP_MINUTES = 5;
-// One request, with its redirects and its body, is cut after this long.
-export const REQUEST_TIMEOUT_MS = 30_000;
 // One git command on the runner is cut after this long; a fetch, after the other.
 export const GIT_TIMEOUT_MS = 20_000;
 export const GIT_FETCH_TIMEOUT_MS = 60_000;
-// The listing of the sandbox: entries asked for per page (the reference gives
-// no maximum; a larger value is expected to be lowered by the server), and the
-// most pages read before the listing is taken as not whole.
-export const LIST_PAGE_SIZE = 1000;
-export const MAX_LIST_PAGES = 100;
 // Requests made after the deadline without checking the clock: a poll on the
 // way, two forms of cancel, the last poll, a download on the way, the delete.
 const UNCHECKED_REQUESTS = 6;
@@ -131,11 +128,8 @@ export const WORST_CASE_MINUTES =
   RUN_MAX_MINUTES + CLEANUP_MINUTES + Math.ceil((UNCHECKED_REQUESTS * REQUEST_TIMEOUT_MS + UNCHECKED_GIT_MS) / 60_000);
 const MIN_START_MS = 60_000;
 const TERMINAL = new Set(['completed', 'failed', 'cancelled', 'incomplete', 'requires_action', 'requires_continuation']);
-const MAX_DOWNLOAD_BYTES = 1 << 20;
-const MAX_REDIRECTS = 3;
 const MAX_POLL_ERRORS = 5;
 const MAX_DIFF_CHARS = 30_000;
-const LATE = '全体の時間の上限を過ぎたので、取り出さなかった';
 const SECRET_HELD = 'この実行の秘密の値が入っていたので、保存しなかった';
 
 // ---------------------------------------------------------------------------
@@ -290,25 +284,6 @@ export function probeDefinitions({ repo, readmeMaxTotalTokens, readmeMaxMinutes,
 // ---------------------------------------------------------------------------
 // Reading the answers
 
-/** Headers that may tell about rate limits or quota. */
-export function rateHeaders(headers) {
-  const out = {};
-  if (!headers) return out;
-  for (const [name, value] of headers.entries()) {
-    if (/^retry-after$|ratelimit|quota/i.test(name)) out[name.toLowerCase()] = value;
-  }
-  return out;
-}
-
-/** A one-line description of an error answer, with the details that tell about quota. */
-export function describeError(http, json, text) {
-  const e = json?.error;
-  if (!e) return `HTTP ${http}: ${(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)}`;
-  const head = `${e.code ?? http}${e.status ? ` ${e.status}` : ''}: ${String(e.message ?? '').slice(0, 500)}`;
-  const details = Array.isArray(e.details) && e.details.length > 0 ? ` 詳細: ${JSON.stringify(e.details).slice(0, 1500)}` : '';
-  return head + details;
-}
-
 export function stepTypes(interaction) {
   const counts = {};
   for (const step of interaction?.steps ?? []) counts[step.type ?? '?'] = (counts[step.type ?? '?'] ?? 0) + 1;
@@ -411,63 +386,16 @@ export function compareTree(entries, base, { allowed = isInScope, ignore = new S
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
-const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/**
- * The values that must not leave the run (#291): the API key, the nonce of the
- * HMACs, and the HMACs (of the key, and every one that check.sh wrote, which
- * the agent could read in its sandbox). They are looked for, and blacked out,
- * in any case of letters: a hex value may come back in capitals. The 64-digit
- * hex values are looked up in every run of hex digits of a text, so that many
- * HMACs cost no more than one.
- */
+/** Probe-only nonce/HMAC checks extend the shared exact-key scanner. */
 export function secretSet({ key = '', nonce = '' } = {}) {
-  const hexes = new Map();
-  const others = new Map();
-  const add = (value, kind) => {
-    if (typeof value !== 'string' || value === '') return;
-    const lower = value.toLowerCase();
-    const into = HEX64.test(lower) ? hexes : others;
-    if (!into.has(lower)) into.set(lower, kind);
-  };
-  add(key, 'API キー');
-  add(nonce, 'nonce');
-  if (key && HEX64.test(nonce)) add(hmacHex(nonce, key), 'HMAC');
-  const hexIn = (run) => {
-    for (let i = 0; i + 64 <= run.length; i += 1) {
-      const kind = hexes.get(run.slice(i, i + 64));
-      if (kind !== undefined) return kind;
-    }
-    return null;
-  };
+  const set = keySecretSet({ key });
+  set.add(nonce, 'nonce');
+  if (key && HEX64.test(nonce)) set.add(hmacHex(nonce, key), 'HMAC');
   return {
-    add,
-    /** Every 64-digit hex value of `text` (the file of HMACs, whatever its shape). */
+    ...set,
     addMacs(text) {
-      for (const m of String(text).matchAll(/[0-9a-f]{64}/gi)) add(m[0], 'HMAC');
-    },
-    /** The kinds of secret that `text` (a string or bytes) holds, without the values. */
-    kinds(text) {
-      if (text == null) return [];
-      const lower = (Buffer.isBuffer(text) ? text.toString('utf8') : String(text)).toLowerCase();
-      const found = new Set();
-      for (const [value, kind] of others) if (lower.includes(value)) found.add(kind);
-      for (const m of lower.matchAll(/[0-9a-f]{64,}/g)) {
-        const kind = hexIn(m[0]);
-        if (kind !== null) found.add(kind);
-      }
-      return [...found];
-    },
-    /** `text` with every secret blacked out (a run of hex digits that holds one, as a whole). */
-    redact(text) {
-      if (typeof text !== 'string') return text;
-      let out = text;
-      if (others.size > 0) {
-        const values = [...others.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp);
-        out = out.replace(new RegExp(values.join('|'), 'gi'), '***');
-      }
-      if (hexes.size > 0) out = out.replace(/[0-9a-f]{64,}/gi, (run) => (hexIn(run.toLowerCase()) !== null ? '***' : run));
-      return out;
+      for (const m of String(text).matchAll(/[0-9a-f]{64}/gi)) set.add(m[0], 'HMAC');
     },
   };
 }
@@ -625,143 +553,6 @@ export function diffStat(diff) {
     else if (line.startsWith('-')) removed += 1;
   }
   return { added, removed };
-}
-
-// ---------------------------------------------------------------------------
-// The API
-
-const encodePath = (path) => path.split('/').filter(Boolean).map(encodeURIComponent).join('/');
-
-/**
- * A small client of the Interactions and Environments APIs. Only HTTPS is
- * used, and the key goes in a header to API_ORIGIN only: redirects are
- * followed by hand, a redirect away from HTTPS is refused, and a redirect to
- * any other origin (another host, or another port) is followed without the
- * key. A request, with its redirects and its body, is cut after
- * requestTimeoutMs.
- */
-export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_TIMEOUT_MS }) {
-  async function send(method, url, { body, raw = false } = {}) {
-    const signal = AbortSignal.timeout(requestTimeoutMs);
-    let rate = {};
-    try {
-      let target = new URL(url);
-      let res;
-      for (let hop = 0; ; hop += 1) {
-        if (target.protocol !== 'https:') {
-          return { ok: false, http: 0, error: `HTTPS ではない宛先には送らなかった（${hop > 0 ? 'リダイレクトの先: ' : ''}${target.protocol}//${target.host}）`, rate };
-        }
-        const headers = { 'Api-Revision': API_REVISION };
-        if (target.origin === API_ORIGIN) headers['x-goog-api-key'] = key;
-        if (body !== undefined) headers['Content-Type'] = 'application/json';
-        res = await fetchImpl(target.toString(), {
-          method,
-          headers,
-          body: body === undefined ? undefined : JSON.stringify(body),
-          redirect: 'manual',
-          signal,
-        });
-        rate = rateHeaders(res.headers);
-        const location = res.headers.get('location');
-        if (res.status < 300 || res.status >= 400 || !location || hop >= MAX_REDIRECTS || method !== 'GET') break;
-        target = new URL(location, target);
-      }
-      if (raw && res.ok) {
-        const bytes = Buffer.from(await res.arrayBuffer());
-        if (bytes.length > MAX_DOWNLOAD_BYTES) return { ok: false, http: res.status, error: `大きすぎる（${bytes.length} バイト）`, rate };
-        return { ok: true, http: res.status, bytes, rate };
-      }
-      const text = await res.text();
-      let json = null;
-      try {
-        json = text ? JSON.parse(text) : null;
-      } catch {
-        json = null;
-      }
-      return { ok: res.ok, http: res.status, json, error: res.ok ? null : describeError(res.status, json, text), rate };
-    } catch (error) {
-      return { ok: false, http: 0, error: `通信できなかった: ${error.message}`, rate };
-    }
-  }
-  const api = (path) => `${API_ORIGIN}/v1beta/${path}`;
-  const files = (env, path) => api(`environments/${encodeURIComponent(env)}/files/${encodePath(path)}`);
-  return {
-    createInteraction: (body) => send('POST', api('interactions'), { body }),
-    getInteraction: (id) => send('GET', api(`interactions/${encodeURIComponent(id)}`)),
-    async cancelInteraction(id) {
-      // The guides show both forms.
-      const first = await send('POST', api(`interactions/${encodeURIComponent(id)}:cancel`));
-      if (first.ok || ![400, 404].includes(first.http)) return first;
-      return send('POST', api(`interactions/${encodeURIComponent(id)}/cancel`));
-    },
-    /** One page of the recursive listing of a folder. */
-    listFiles(env, path, { pageToken = '', pageSize = null } = {}) {
-      const query = new URLSearchParams({ recursive: 'true' });
-      if (pageSize) query.set('page_size', String(pageSize));
-      if (pageToken) query.set('page_token', pageToken);
-      return send('GET', `${files(env, path)}?${query}`);
-    },
-    download: (env, path) => send('GET', `${files(env, path)}?alt=media`, { raw: true }),
-    deleteEnvironment: (env) => send('DELETE', api(`environments/${encodeURIComponent(env)}`)),
-  };
-}
-
-/**
- * Why an entry of a listing is not of the shape of the reference
- * (EnvironmentFile: `path` a string, `type` file or directory, `size_bytes` an
- * int64, which JSON gives as a string), or null. A file without `size_bytes`
- * is taken as empty: proto3 JSON leaves out zero values.
- */
-export function badEntry(entry) {
-  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return 'オブジェクトではない';
-  if (typeof entry.path !== 'string' || entry.path.replace(/^\/+/, '') === '') return '`path` がない';
-  if (typeof entry.type !== 'string' || !/^(file|directory)$/i.test(entry.type)) return '`type` が file でも directory でもない';
-  if (/^file$/i.test(entry.type) && entry.size_bytes !== undefined) {
-    const size = entry.size_bytes;
-    const ok = (typeof size === 'string' && /^\d{1,15}$/.test(size)) || (Number.isSafeInteger(size) && size >= 0);
-    if (!ok) return 'ファイルの `size_bytes` が 0 以上の整数ではない';
-  }
-  return null;
-}
-
-/**
- * Reads the recursive listing of a folder to its last page. It is `complete`
- * only when the last page came with no next_page_token; a failed page, a page
- * of another shape, an entry of another shape (badEntry), a token seen before,
- * too many pages or the deadline end it as not complete, with the reason.
- */
-export async function listAll(api, env, path, { late = () => false, maxPages = MAX_LIST_PAGES, pageSize = LIST_PAGE_SIZE } = {}) {
-  const entries = [];
-  const tokens = new Set();
-  let pageToken = '';
-  let pages = 0;
-  for (;;) {
-    if (late()) return { entries, pages, complete: false, reason: LATE };
-    if (pages >= maxPages) return { entries, pages, complete: false, reason: `${maxPages} ページを読んでも終わらなかった` };
-    let got = await api.listFiles(env, path, { pageToken, pageSize });
-    // Should the server refuse the size instead of lowering it, its default is used.
-    if (!got.ok && got.http === 400 && pages === 0 && pageSize) {
-      pageSize = null;
-      got = await api.listFiles(env, path, { pageToken });
-    }
-    if (!got.ok) return { entries, pages, complete: false, reason: `${pages + 1} ページ目を取れなかった: ${got.error}` };
-    const page = got.json;
-    if (!page || typeof page !== 'object' || (page.files !== undefined && !Array.isArray(page.files))) {
-      return { entries, pages, complete: false, reason: `${pages + 1} ページ目の形が違う` };
-    }
-    const files = page.files ?? [];
-    for (const [i, entry] of files.entries()) {
-      const why = badEntry(entry);
-      if (why) return { entries, pages, complete: false, reason: `${pages + 1} ページ目の ${i + 1} 件目の形が違う（${why}）` };
-    }
-    pages += 1;
-    entries.push(...files);
-    const next = page.next_page_token;
-    if (next === undefined || next === null || next === '') return { entries, pages, complete: true };
-    if (typeof next !== 'string' || tokens.has(next)) return { entries, pages, complete: false, reason: `${pages} ページ目の次のページの印が正しくない（前と同じか、文字列でない）` };
-    tokens.add(next);
-    pageToken = next;
-  }
 }
 
 // ---------------------------------------------------------------------------
