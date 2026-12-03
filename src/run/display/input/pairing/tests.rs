@@ -151,7 +151,7 @@ fn attached_text_and_pose_immediately_offer_only_unnamed_unpairing() {
 }
 
 #[test]
-fn a_fresh_pair_after_attachment_restores_pending_then_named_identity() {
+fn a_fresh_pair_after_attached_wifi_wait_restores_trusted_identity() {
     let mut tracker = tracker();
     let mut trace = tracker.report(&text(1, 2, 1, EARLY_IDENTITY));
     let attached = tracker.current().connections[TRACKER_SLOT];
@@ -160,15 +160,47 @@ fn a_fresh_pair_after_attachment_restores_pending_then_named_identity() {
         UnpairEntry::Unnamed
     );
 
-    trace.extend(tracker.report(&pair(2, 2, 1, false)));
+    trace.extend(tracker.report(&text(2, 2, 1, b"WS")));
+    let slot = Slot::new(2).unwrap();
+    assert_eq!(tracker.current().connections[TRACKER_SLOT], attached);
+    assert!(!tracker.runtime.is_attached(slot));
+    assert!(!tracker.runtime.has_connection_notice(slot));
+    assert_eq!(
+        tracker.runtime.snapshot().slots[TRACKER_SLOT],
+        openut_runtime::SlotPhase::WaitingForWifi
+    );
+    let serial = tracker.report(&text(3, 2, 1, KNOWN_IDENTITY));
+    assert!(serial.iter().any(|output| matches!(
+        output,
+        Output::Event(Event::SerialKnown { tracker, serial, firmware: None, .. })
+            if *tracker == TrackerKey(2) && serial.0 == "synthetic-known"
+    )));
+    trace.extend(serial);
+    let firmware = tracker.report(&text(4, 2, 1, b"NAV11.2.3"));
+    assert!(firmware.iter().any(|output| matches!(
+        output,
+        Output::Event(Event::SerialKnown { tracker, serial, firmware: Some(version), .. })
+            if *tracker == TrackerKey(2)
+                && serial.0 == "synthetic-known"
+                && version == "1.2.3"
+    )));
+    trace.extend(firmware);
+    trace.extend(tracker.report(&text(5, 2, 1, b"NAZZ")));
+    let view = tracker.pairing_view();
+    assert_eq!(view.slots[TRACKER_SLOT].unpair, UnpairEntry::Unnamed);
+    assert!(view.slots[TRACKER_SLOT].serial_tail.is_none());
+    assert_eq!(tracker.current().connections[TRACKER_SLOT], attached);
+
+    trace.extend(tracker.report(&pair(6, 2, 1, false)));
     let fresh = tracker.current().connections[TRACKER_SLOT];
     assert!(fresh.is_some());
     assert_ne!(fresh, attached);
+    assert!(tracker.runtime.has_connection_notice(slot));
     assert_eq!(
         tracker.pairing_view().slots[TRACKER_SLOT].unpair,
         UnpairEntry::None
     );
-    trace.extend(tracker.report(&text(3, 2, 1, KNOWN_IDENTITY)));
+    trace.extend(tracker.report(&text(7, 2, 1, KNOWN_IDENTITY)));
     let view = tracker.pairing_view();
     assert_eq!(view.slots[TRACKER_SLOT].unpair, UnpairEntry::Named);
     assert_eq!(

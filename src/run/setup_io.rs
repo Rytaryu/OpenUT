@@ -430,7 +430,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn attached_connections_block_the_real_console_start_until_all_are_fresh() {
+    fn attached_connections_block_the_real_console_start_until_all_request_wifi() {
         use openut_dongle::record::RawReport;
 
         let mut tracking = TrackerEvents::trial();
@@ -439,10 +439,18 @@ mod tests {
         let mut pose = [0; 37];
         pose[36] = 2;
         bytes.extend_from_slice(&pose);
+        let mut second = bytes.clone();
+        second[4] = 0xa1;
+        second[8] = 2;
         tracking.report(&RawReport {
             mono_us: 1_000,
             wall_ms: 0,
             bytes,
+        });
+        tracking.report(&RawReport {
+            mono_us: 1_000,
+            wall_ms: 0,
+            bytes: second,
         });
         assert!(tracking.has_attached());
         let (_sender, console) = mpsc::sync_channel(1);
@@ -470,7 +478,7 @@ mod tests {
         assert_eq!(setup.flow.view().stage, Stage::Idle);
         assert!(setup.sends.is_empty());
 
-        // A WS changes the visible phase, but not the adopted connection policy.
+        // One WS leaves the other tracker in Attached, so setup is still blocked.
         let bytes = vec![0x28, 0, 0, 0, 0xa0, 0, 0, 0, 1, 1, 1, 2, b'W', b'S'];
         tracking.report(&RawReport {
             mono_us: 3_000,
@@ -482,8 +490,8 @@ mod tests {
         setup.control(4, Control::Start);
         assert!(setup.sends.is_empty());
 
-        // A real 0x18 connection notice replaces the adopted epoch.
-        let bytes = vec![0x18, 12, 0, 0, 0, 0, 0, 0xa0, 0, 0, 0, 1];
+        // All adoption has ended after the second WS, without replacing either epoch.
+        let bytes = vec![0x28, 0, 0, 0, 0xa1, 0, 0, 0, 2, 1, 1, 2, b'W', b'S'];
         tracking.report(&RawReport {
             mono_us: 5_000,
             wall_ms: 0,
@@ -491,15 +499,7 @@ mod tests {
         });
         setup.update_connections(5, &tracking);
         assert!(!tracking.has_attached());
-        let connection = setup.connections[0].unwrap();
-        setup.apply(
-            5,
-            SetupInput::Pose {
-                connection,
-                status: PoseStatus::Ok,
-                orientation: Some(Quat::IDENTITY),
-            },
-        );
+        assert_eq!(setup.connections[0], Some(connection));
         assert_eq!(setup.flow.start_block(), None);
         setup.control(6, Control::Start);
         assert_eq!(setup.flow.view().stage, Stage::Identify);

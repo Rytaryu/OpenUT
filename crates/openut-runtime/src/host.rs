@@ -108,6 +108,7 @@ impl<W> Runtime<W> {
         let at_ms = at_ms.max(self.now_ms);
         self.now_ms = at_ms;
         self.pick_until_ms = None;
+        self.pick_claims_only = false;
         let previous = self.host;
         let unchanged = previous.is_some_and(|host| host.slot == slot);
         if !unchanged {
@@ -163,11 +164,14 @@ impl<W> Runtime<W> {
             Some(HostWifi::Failed) => {}
             Some(_) => self.initialize_client(slot, at_ms, output),
             None => {
+                if self.pick_until_ms.is_some() {
+                    return;
+                }
                 if self.has_attached() {
                     self.finish_host_pick(at_ms, output);
                 } else {
-                    self.pick_until_ms
-                        .get_or_insert(at_ms.saturating_add(self.config.host_pick_ms));
+                    self.pick_claims_only = false;
+                    self.pick_until_ms = Some(at_ms.saturating_add(self.config.host_pick_ms));
                 }
             }
         }
@@ -175,18 +179,15 @@ impl<W> Runtime<W> {
 
     pub(crate) fn finish_host_pick(&mut self, at_ms: u64, output: &mut Vec<Output>) {
         self.pick_until_ms = None;
-        if self.has_attached() {
+        let claims_only = std::mem::take(&mut self.pick_claims_only);
+        if self.has_attached() || claims_only {
             // Only a fresh connection explicitly reporting its previous host
             // role can resolve the unknown host. Missing claims stay clients.
             let host = self
                 .slots
                 .iter()
                 .flatten()
-                .find(|state| {
-                    state.connection_observed
-                        && state.phase == SlotPhase::ChoosingHost
-                        && state.claims_host
-                })
+                .find(|state| state.phase == SlotPhase::ChoosingHost && state.claims_host)
                 .map(|state| state.target.slot);
             if let Some(host) = host {
                 self.select_host(host, at_ms, SendReason::HostSelected, output);
@@ -224,7 +225,7 @@ impl<W> Runtime<W> {
             .slots
             .iter()
             .flatten()
-            .filter(|state| state.connection_observed && state.phase.is_client())
+            .filter(|state| state.phase.is_client())
             .min_by_key(|state| {
                 (
                     state.phase != SlotPhase::Tracking,
@@ -244,6 +245,7 @@ impl<W> Runtime<W> {
             if self.has_attached() {
                 self.finish_host_pick(at_ms, output);
             } else {
+                self.pick_claims_only = false;
                 self.pick_until_ms = Some(at_ms.saturating_add(self.config.host_pick_ms));
             }
         }
@@ -267,7 +269,7 @@ impl<W> Runtime<W> {
     ) {
         let Some(state) = self.slots[slot.index()]
             .as_mut()
-            .filter(|state| state.connection_observed)
+            .filter(|state| state.phase != SlotPhase::Attached)
         else {
             return;
         };
@@ -306,7 +308,7 @@ impl<W> Runtime<W> {
 
     fn initialize_client(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
         if let Some(state) = &mut self.slots[slot.index()]
-            && state.connection_observed
+            && state.phase != SlotPhase::Attached
         {
             state.phase = SlotPhase::StartingClient;
             self.emit(
@@ -394,7 +396,7 @@ impl<W> Runtime<W> {
         }));
         for index in 0..self.slots.len() {
             if let Some(state) = &self.slots[index]
-                && state.connection_observed
+                && state.phase != SlotPhase::Attached
                 && state.wifi_requested
             {
                 self.emit_wifi(state.target.slot, at_ms, output);
@@ -409,20 +411,14 @@ impl<W> Runtime<W> {
         let Some(state) = &mut self.slots[slot.index()] else {
             return;
         };
-        if !state.connection_observed {
-            if state.phase != SlotPhase::WaitingForWifi {
-                state.phase = SlotPhase::WaitingForWifi;
-                Self::log(
-                    output,
-                    at_ms,
-                    Some(state.target),
-                    LogKind::AttachedWifiRequested,
-                );
-            }
-            output.push(Output::Event(Event::WifiRequestUnanswered {
-                tracker: Some(slot.tracker_key()),
-            }));
-            return;
+        if state.phase == SlotPhase::Attached {
+            state.phase = SlotPhase::WaitingForWifi;
+            Self::log(
+                output,
+                at_ms,
+                Some(state.target),
+                LogKind::AttachedWifiRequested,
+            );
         }
         if !state.phase.is_client() {
             return;
@@ -491,7 +487,7 @@ impl<W> Runtime<W> {
     fn emit_role(&mut self, slot: Slot, at_ms: u64, reason: SendReason, output: &mut Vec<Output>) {
         let Some(state) = self.slots[slot.index()]
             .as_mut()
-            .filter(|state| state.connection_observed)
+            .filter(|state| state.phase != SlotPhase::Attached)
         else {
             return;
         };

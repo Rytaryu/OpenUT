@@ -128,7 +128,8 @@ fn adopted_and_fresh_clients_wait_without_promoting_an_unknown_host() {
     let waiting = runtime.apply(10, Input::WifiRequest(target(1).slot));
     assert!(commands(&waiting).is_empty());
     assert_eq!(runtime.snapshot().slots[1], SlotPhase::WaitingForWifi);
-    assert!(runtime.is_attached(target(1).slot));
+    assert!(!runtime.is_attached(target(1).slot));
+    assert!(!runtime.has_connection_notice(target(1).slot));
     assert!(runtime.has_attached());
     assert_eq!(runtime.next_deadline_ms(), None);
     assert!(waiting.iter().any(|output| matches!(output,
@@ -170,31 +171,35 @@ fn adopted_and_fresh_clients_wait_without_promoting_an_unknown_host() {
     let wifi = runtime.apply(100_021, Input::HostWifi(target(0).slot, ()));
     assert_eq!(
         commands(&wifi),
-        [(3, SendKind::ShareWifi), (3, SendKind::Fw1)]
+        [
+            (1, SendKind::ShareWifi),
+            (1, SendKind::Fw1),
+            (3, SendKind::ShareWifi),
+            (3, SendKind::Fw1)
+        ]
     );
-    // Even with a known host and Wi-Fi, adoption itself never receives commands.
+    // WS leaves adoption, so a known host supplies only Wi-Fi, not initialization.
     let repeated = runtime.apply(100_022, Input::WifiRequest(target(1).slot));
-    assert!(commands(&repeated).is_empty());
+    assert_eq!(
+        commands(&repeated),
+        [(1, SendKind::ShareWifi), (1, SendKind::Fw1)]
+    );
     assert!(
         !repeated
             .iter()
             .any(|output| matches!(output, Output::Log(_)))
     );
     let available = runtime.apply(100_023, Input::WifiRequest(target(2).slot));
-    assert!(commands(&available).is_empty());
-    assert!(runtime.has_attached());
+    assert_eq!(
+        commands(&available),
+        [(2, SendKind::ShareWifi), (2, SendKind::Fw1)]
+    );
+    assert!(!runtime.has_attached());
 }
 
 #[test]
-fn attached_slots_are_never_host_replacement_candidates() {
+fn wifi_waiters_leave_adoption_and_can_replace_a_known_host_but_untouched_slots_cannot() {
     let mut runtime = attached();
-    runtime.apply(
-        10,
-        Input::HostClaim {
-            slot: target(0).slot,
-            host: true,
-        },
-    );
     runtime.apply(20, Input::Connected(target(2)));
     runtime.apply(
         29,
@@ -204,18 +209,42 @@ fn attached_slots_are_never_host_replacement_candidates() {
         },
     );
     runtime.apply(30, Input::IdentityComplete(target(2).slot));
-    runtime.apply(31, Input::WifiRequest(target(0).slot));
-    runtime.advance_to(1_031);
     assert_eq!(runtime.snapshot().host, Some(target(2).slot));
-    let removed = runtime.apply(1_040, Input::Disconnected(target(2).slot));
-    assert!(commands(&removed).is_empty());
-    assert!(commands(&runtime.advance_to(20_000)).is_empty());
-    assert_eq!(runtime.snapshot().host, None);
-    assert_eq!(runtime.next_deadline_ms(), None);
+    let conn = runtime.current().connections[0];
+    // The known host has not sent WH yet: only that host is restarted once.
+    let requested = runtime.apply(31, Input::WifiRequest(target(0).slot));
     assert_eq!(
-        runtime.snapshot().slots[..2],
-        [SlotPhase::WaitingForWifi, SlotPhase::Attached]
+        commands(&requested),
+        [
+            (2, SendKind::Fw2),
+            (2, SendKind::StartHost),
+            (2, SendKind::DisableAutoSleep)
+        ]
     );
+    assert!(!runtime.is_attached(target(0).slot));
+    assert_eq!(runtime.current().connections[0], conn);
+    assert!(commands(&runtime.apply(32, Input::WifiRequest(target(0).slot))).is_empty());
+    let wifi = runtime.apply(33, Input::HostWifi(target(2).slot, ()));
+    assert_eq!(
+        commands(&wifi),
+        [(0, SendKind::ShareWifi), (0, SendKind::Fw1)]
+    );
+    let removed = runtime.apply(34, Input::Disconnected(target(2).slot));
+    assert_eq!(
+        commands(&removed),
+        [
+            (0, SendKind::Fw2),
+            (0, SendKind::StartHost),
+            (0, SendKind::DisableAutoSleep)
+        ]
+    );
+    assert_eq!(runtime.snapshot().host, Some(target(0).slot));
+    assert_eq!(runtime.snapshot().slots[1], SlotPhase::Attached);
+    assert!(runtime.is_attached(target(1).slot));
+    // Removing untouched adoption itself never hands off the host.
+    let untouched_removed = runtime.apply(35, Input::Disconnected(target(1).slot));
+    assert!(commands(&untouched_removed).is_empty());
+    assert_eq!(runtime.snapshot().host, Some(target(0).slot));
 }
 
 #[test]
@@ -328,40 +357,114 @@ fn setup_adoption_gate_preserves_existing_gate_priority_and_does_not_reset_an_at
 }
 
 #[test]
-fn discovery_during_host_pick_closes_the_window_and_disconnect_does_not_promote_clients() {
-    for claim in [None, Some(false), Some(true)] {
-        let mut runtime = Runtime::<()>::new(Config::default());
-        runtime.start(0);
-        runtime.apply(1, Input::Connected(target(0)));
-        if let Some(host) = claim {
+fn discovery_keeps_the_original_pick_deadline_and_chooses_only_the_smallest_host_claim() {
+    for claimed in [vec![], vec![2u8, 1], vec![2, 1, 0]] {
+        for exit in [0, 1, 2] {
+            let mut runtime = Runtime::<()>::new(Config::default());
+            runtime.start(0);
+            runtime.apply(1, Input::Connected(target(2)));
             runtime.apply(
                 2,
                 Input::HostClaim {
-                    slot: target(0).slot,
-                    host,
+                    slot: target(2).slot,
+                    host: claimed.contains(&2),
                 },
             );
-        }
-        runtime.apply(10, Input::IdentityComplete(target(0).slot));
-        assert_eq!(runtime.next_deadline_ms(), Some(1_010));
-        let discovered = runtime.apply(1_010, Input::Attached(target(1)));
-        let actual = commands(&discovered);
-        assert_eq!(actual.len(), 8);
-        assert!(actual.contains(&(
-            0,
-            if claim == Some(true) {
-                SendKind::StartHost
-            } else {
-                SendKind::StartClient
+            runtime.apply(10, Input::IdentityComplete(target(2).slot));
+            assert_eq!(runtime.next_deadline_ms(), Some(1_010));
+            let discovered = runtime.apply(500, Input::Attached(target(4)));
+            assert!(commands(&discovered).is_empty());
+            assert_eq!(runtime.next_deadline_ms(), Some(1_010));
+            runtime.apply(600, Input::Connected(target(1)));
+            runtime.apply(
+                601,
+                Input::HostClaim {
+                    slot: target(1).slot,
+                    host: claimed.contains(&1),
+                },
+            );
+            // Adoption can disappear before the window ends; its window policy persists.
+            match exit {
+                1 => {
+                    assert!(
+                        commands(&runtime.apply(700, Input::WifiRequest(target(4).slot)))
+                            .is_empty()
+                    );
+                }
+                2 => {
+                    assert!(
+                        commands(&runtime.apply(700, Input::Disconnected(target(4).slot)))
+                            .is_empty()
+                    );
+                }
+                _ => {}
             }
-        )));
-        assert!(actual.iter().all(|(slot, _)| *slot == 0));
-        let removed = runtime.apply(1_011, Input::Disconnected(target(1).slot));
-        assert!(commands(&removed).is_empty());
-        assert!(!runtime.has_attached());
-        if claim != Some(true) {
-            assert_eq!(runtime.snapshot().host, None);
-            assert!(commands(&runtime.advance_to(100_000)).is_empty());
+            runtime.apply(800, Input::Connected(target(0)));
+            runtime.apply(
+                801,
+                Input::HostClaim {
+                    slot: target(0).slot,
+                    host: claimed.contains(&0),
+                },
+            );
+            assert!(
+                commands(&runtime.apply(1_009, Input::IdentityComplete(target(1).slot))).is_empty()
+            );
+            assert!(
+                commands(&runtime.apply(1_010, Input::IdentityComplete(target(0).slot))).is_empty()
+            );
+            assert!(commands(&runtime.advance_to(1_010)).is_empty());
+            let selected = runtime.advance_to(1_011);
+            let actual = commands(&selected);
+            assert_eq!(actual.len(), 24);
+            let hosts: Vec<_> = actual
+                .iter()
+                .filter_map(|(slot, kind)| (*kind == SendKind::StartHost).then_some(*slot))
+                .collect();
+            assert_eq!(
+                hosts,
+                claimed
+                    .iter()
+                    .min()
+                    .copied()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+            assert!(actual.iter().all(|(slot, _)| *slot < 3));
+            assert!(
+                selected
+                    .iter()
+                    .all(|output| !matches!(output, Output::Send(send) if send.at_ms != 1_010))
+            );
+            let removed = runtime.apply(1_012, Input::Disconnected(target(4).slot));
+            assert!(commands(&removed).is_empty());
+            if claimed.is_empty() {
+                assert_eq!(runtime.snapshot().host, None);
+                assert!(commands(&runtime.advance_to(100_000)).is_empty());
+            }
         }
     }
+}
+
+#[test]
+fn a_fresh_connection_without_a_claim_times_out_directly_to_client_while_host_is_unknown() {
+    let mut runtime = attached();
+    runtime.apply(10, Input::Connected(target(3)));
+    assert!(commands(&runtime.advance_to(2_010)).is_empty());
+    let completed = runtime.advance_to(2_011);
+    assert_eq!(commands(&completed).len(), 8);
+    assert!(commands(&completed).contains(&(3, SendKind::StartClient)));
+    assert!(
+        !commands(&completed)
+            .iter()
+            .any(|(_, kind)| *kind == SendKind::StartHost)
+    );
+    assert_eq!(runtime.next_deadline_ms(), None);
+    let requested = runtime.apply(2_012, Input::WifiRequest(target(3).slot));
+    assert!(commands(&requested).is_empty());
+    assert!(
+        requested
+            .iter()
+            .any(|output| matches!(output, Output::Event(Event::WifiRequestUnanswered { .. })))
+    );
 }

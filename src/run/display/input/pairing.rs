@@ -308,16 +308,17 @@ impl TrackerEvents {
         }
         let connections = self.runtime.current().connections;
         let input = match input {
-            Input::Serial { slot, serial } if !self.runtime.is_attached(*slot) => {
+            Input::Serial { slot, serial } if self.runtime.has_connection_notice(*slot) => {
                 connections[slot.index()].map(|conn| PairingInput::Serial {
                     slot: *slot,
                     conn,
                     serial: serial.clone(),
                 })
             }
-            Input::IdentityComplete(slot) if !self.runtime.is_attached(*slot) => connections
-                [slot.index()]
-            .map(|conn| PairingInput::IdentityComplete { slot: *slot, conn }),
+            Input::IdentityComplete(slot) if self.runtime.has_connection_notice(*slot) => {
+                connections[slot.index()]
+                    .map(|conn| PairingInput::IdentityComplete { slot: *slot, conn })
+            }
             _ => None,
         };
         input.map_or_else(Vec::new, |input| self.pairing_input(at_ms, input))
