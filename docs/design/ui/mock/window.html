@@ -257,7 +257,7 @@
       `<div class="ops">` +
         ["pair", "setup"].map((k) => `<div class="op"><span>${W.ops[k].name}</span><span class="btn">${W.ops[k].button}</span></div>`).join("") +
         `<div class="gearbtn" title="${W.settings}">${I.gear()}</div></div>` +
-      `<div class="listhead">${countHtml}<span class="btn small${sc.allOffBusy ? " dis" : ""}">${W.allOff}</span></div>` +
+      `<div class="listhead">${countHtml}<span class="btn small${sc.allOffBusy || sc.allOffNone ? " dis" : ""}">${W.allOff}</span></div>` +
       `<div class="table"><div class="tr th"><span>${W.cols.tracker}</span><span>${W.cols.state}</span><span>${W.cols.battery}</span>` +
         `<span>${W.cols.firmware}</span><span>${W.cols.actions}</span></div>${rows}</div>` +
     `</div></div>`;
