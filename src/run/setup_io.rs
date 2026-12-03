@@ -22,23 +22,35 @@ mod calibration_tests;
 mod operation_reason;
 #[cfg(any(windows, test))]
 mod readiness;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod ui;
 
 #[cfg(windows)]
 use super::setup_cue::{self, SetupCue};
 #[cfg(windows)]
-pub(super) use readiness::{probe_source, waiting_for_tracker};
+pub(super) use readiness::probe_source;
 #[cfg(windows)]
-pub(super) use ui::SetupUiRuntime;
-#[cfg(windows)]
-pub use ui::{SetupAction, SetupSnapshot, SetupUiSession};
+pub(in crate::run) use ui::SetupUiRuntime;
+#[cfg(any(windows, test))]
+pub use ui::{SetupAction, SetupSnapshot};
+#[cfg(any(windows, test))]
+pub(in crate::run) use ui::{SetupUiControl, channel};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupStartError {
     Blocked(Failure),
     RestartRequired(Failure),
     AwaitingOutcome,
+}
+
+pub(super) fn start_error(reason: openut_runtime::operations::BlockReason) -> SetupStartError {
+    use openut_runtime::operations::BlockReason;
+    let failure = super::send_safety::setup_block(reason);
+    if matches!(reason, BlockReason::HubRunning | BlockReason::Stopped(_)) {
+        SetupStartError::RestartRequired(failure)
+    } else {
+        SetupStartError::Blocked(failure)
+    }
 }
 
 pub(super) const CONSOLE_GUIDE: &str = "セットアップの操作: start（開始）、select <表示された枠の番号>（ホストを選ぶ）、center（中心を決める）、cancel（取り消す）。ホストを選ぶと、現在のトラッカーマップが消えます。";
@@ -87,6 +99,11 @@ pub(super) struct SetupRuntime {
 }
 
 impl SetupRuntime {
+    pub(in crate::run) fn new(config: SetupConfig) -> Self {
+        let (_sender, console) = mpsc::channel();
+        Self::with_console(config, console)
+    }
+
     pub(super) fn open(config: SetupConfig) -> io::Result<Self> {
         let stdin = io::stdin();
         if !stdin.is_terminal() {
@@ -289,20 +306,11 @@ impl SetupRuntime {
         operations: openut_runtime::operations::Operations,
         gate: openut_runtime::operations::Gate,
     ) -> Result<(), SetupStartError> {
-        use openut_runtime::operations::{BlockReason, Decision, Operation};
+        use openut_runtime::operations::{Decision, Operation};
         match operations.decide(Operation::Setup, gate) {
             Decision::Allow => self.start_from_ui(at_ms),
             Decision::Ignore => Ok(()),
-            Decision::Block(reason) => {
-                let failure = super::send_safety::setup_block(reason);
-                Err(
-                    if matches!(reason, BlockReason::HubRunning | BlockReason::Stopped(_)) {
-                        SetupStartError::RestartRequired(failure)
-                    } else {
-                        SetupStartError::Blocked(failure)
-                    },
-                )
-            }
+            Decision::Block(reason) => Err(start_error(reason)),
         }
     }
 
@@ -451,9 +459,8 @@ fn status(view: SetupView) -> &'static str {
             Failure::NotTracking => "トラッカーが位置を出せませんでした",
             Failure::TimedOut => "時間内に完了できませんでした",
             Failure::SaveFailed => "トラッカーマップを保存できませんでした",
-            Failure::SendingDisabled | Failure::CaptureOverflow => {
-                "ドングルへの送信が停止しています"
-            }
+            Failure::SendingDisabled => operation_reason::TRIAL_DISABLED.0,
+            Failure::CaptureOverflow => "ドングルへの送信が停止しています",
             Failure::NoTrackers => "つながっているトラッカーがありません",
             Failure::AttachedTrackers => "OpenUTの起動前につながったトラッカーがあります",
         };
