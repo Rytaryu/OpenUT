@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -374,6 +374,67 @@ const approved = (number, extra = {}) => {
 };
 const issue = (number, body, labels = ['backlog'], state = 'open', extra = {}) => ({ number, state, title: `Issue ${number}`, body, labels, comments: [], ...extra });
 const sweep = (world, extra = {}) => run({ gh: world.gh, repo: REPO, wakePr: WAKE_PR, log: () => {}, sleep: async () => {}, ...extra });
+
+// Keep the sweep's existing fake API, but exercise the real wake transport.
+// Every fetch is local; a docs dispatch must never fall back to a wake comment.
+function docsTransport(world, failures = 0, withEvents = true) {
+  const calls = [];
+  const gh = createClient({
+    repo: REPO,
+    token: 'job-token',
+    wakeToken: 'unused-owner-token',
+    events: withEvents ? { url: 'https://events.example' } : undefined,
+    fetchImpl: async (url, options) => {
+      assert.equal(url, `https://api.github.com/repos/${REPO}/actions/workflows/docs-agent.yml/dispatches`);
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers.authorization, 'Bearer job-token');
+      const failed = failures-- > 0;
+      calls.push({ body: JSON.parse(options.body), failed });
+      return { ok: !failed, status: failed ? 500 : 204, text: async () => failed ? '{"message":"synthetic dispatch failure"}' : '' };
+    },
+  });
+  world.gh.wake = gh.wake;
+  return calls;
+}
+
+for (const origin of ['backlog', 'failed CI']) {
+  test(`a docs ${origin} hand-off dispatches the docs workflow exactly once`, async () => {
+    const target = origin === 'backlog'
+      ? issue(12, '担当: role:docs\n着手の条件: なし')
+      : approved(12, { files: ['README.md'], ci: 'failure', labels: [] });
+    const world = fakeGitHub(origin === 'backlog' ? { issues: [target] } : { pulls: [target] });
+    const calls = docsTransport(world, 0, origin !== 'backlog');
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(calls, [{ body: { ref: 'main', inputs: { number: '12' } }, failed: false }]);
+    assert.deepEqual(target.labels, ['role:docs']);
+    assert.deepEqual(world.state.wakes, []);
+    const notices = target.comments.filter((entry) => /担当に渡しました|CI が通っていません/.test(entry.body));
+    assert.equal(notices.length, 1);
+    assert.equal(target.events.filter((entry) => entry.label.name === 'role:docs').length, 1);
+  });
+
+  test(`a failed docs dispatch leaves the ${origin} hand-off unfinished until the next sweep`, async () => {
+    const target = origin === 'backlog'
+      ? issue(12, '担当: role:docs\n着手の条件: なし')
+      : approved(12, { files: ['README.md'], ci: 'failure', labels: [] });
+    const world = fakeGitHub(origin === 'backlog' ? { issues: [target] } : { pulls: [target] });
+    const calls = docsTransport(world, 1);
+    await assert.rejects(sweep(world), /500/);
+    assert.deepEqual(target.labels, origin === 'backlog' ? ['backlog', 'role:docs'] : ['role:docs']);
+    assert.equal(target.comments.filter((entry) => /担当に渡しました|CI が通っていません/.test(entry.body)).length, 0);
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(calls, [
+      { body: { ref: 'main', inputs: { number: '12' } }, failed: true },
+      { body: { ref: 'main', inputs: { number: '12' } }, failed: false },
+    ]);
+    assert.deepEqual(target.labels, ['role:docs']);
+    assert.equal(target.comments.filter((entry) => /担当に渡しました|CI が通っていません/.test(entry.body)).length, 1);
+    assert.equal(target.events.filter((entry) => entry.label.name === 'role:docs').length, 1);
+    assert.deepEqual(world.state.wakes, []);
+  });
+}
 
 test('the number of the wake PR is required', async () => {
   await assert.rejects(run({ gh: fakeGitHub().gh, repo: REPO, wakePr: NaN, log: () => {} }), /wakePr/);
@@ -1013,6 +1074,83 @@ test('with an events server, a wake reports the label with the job\'s OIDC token
   state.notify = 401;
   await assert.rejects(gh.wake(1, 'WAKE role:review #252'), /POST \/notify -> 401 refused/);
   await assert.rejects(async () => gh.wake(1, 'hello'), /not a wake line/);
+});
+
+test('implementation and review wakes keep their OIDC event transport without a docs dispatch', async () => {
+  const notifications = [];
+  const client = createClient({
+    repo: REPO,
+    token: 'unused-job-token',
+    events: {
+      url: 'https://events.example',
+      idTokenUrl: 'https://token.example/id?x=1',
+      idTokenRequestToken: 'synthetic-request-token',
+    },
+    fetchImpl: async (url, options = {}) => {
+      if (url.startsWith('https://token.example/'))
+        return { ok: true, status: 200, json: async () => ({ value: 'synthetic-oidc' }) };
+      assert.equal(url, 'https://events.example/notify');
+      assert.equal(options.headers.authorization, 'Bearer synthetic-oidc');
+      notifications.push(JSON.parse(options.body));
+      return { ok: true, status: 200, text: async () => '' };
+    },
+  });
+  await client.wake(1, 'WAKE role:impl #12');
+  await client.wake(1, 'WAKE role:review #13');
+  assert.deepEqual(notifications, [{ role: 'role:impl', number: 12 }, { role: 'role:review', number: 13 }]);
+});
+
+function workflowJob(workflow, name) {
+  const job = workflow.match(new RegExp(`^  ${name}:\\n[\\s\\S]*?(?=^  [a-zA-Z0-9_-]+:\\n|(?![\\s\\S]))`, 'm'))?.[0];
+  assert.ok(job, `missing workflow job ${name}`);
+  return job.trimEnd();
+}
+
+test('the docs relay has only actions write permission and leaves existing handoff events and notify unchanged', () => {
+  const workflow = readFileSync(new URL('../workflows/handoff-events.yml', import.meta.url), 'utf8');
+  const originalEvents = [
+    'on:',
+    '  issues:',
+    '    types: [labeled]',
+    '  pull_request_target:',
+    '    types: [labeled]',
+  ].join('\n');
+  assert.equal(workflow.match(/^on:\n[\s\S]*?(?=^\S)/m)?.[0].trimEnd(), originalEvents);
+  // This job is the established ChatGPT relay; DA-4 adds a separate job.
+  const originalNotify = [
+    '  notify:',
+    '    if: >-',
+    "      github.repository == 'Rytaryu/OpenUT' &&",
+    "      (github.event.label.name == 'role:impl' || github.event.label.name == 'role:review')",
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 3',
+    '    steps:',
+    "      # Always the default branch: this job never runs a PR's code.",
+    '      - uses: actions/checkout@v7',
+    '        with:',
+    '          ref: ${{ github.event.repository.default_branch }}',
+    '          sparse-checkout: .github/scripts',
+    '      - name: Report the label',
+    '        env:',
+    '          EVENTS_URL: https://openut-handoff-events.ryou79pd.workers.dev',
+    '          ROLE: ${{ github.event.label.name }}',
+    '          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}',
+    "          KIND: ${{ github.event.pull_request && 'pull_request' || 'issue' }}",
+    '          TITLE: ${{ github.event.issue.title || github.event.pull_request.title }}',
+    '        run: .github/scripts/notify-events.sh',
+  ].join('\n');
+  assert.equal(workflowJob(workflow, 'notify'), originalNotify);
+  const docs = workflowJob(workflow, 'docs');
+  assert.match(docs, /github\.event\.label\.name\s*==\s*['"]role:docs['"]/);
+  assert.doesNotMatch(docs, /role:impl|role:review/);
+  const permissions = docs.match(/^    permissions:\n((?:^      [^\n]*(?:\n|$))*)/m)?.[1];
+  assert.ok(permissions);
+  assert.deepEqual(permissions.trim().split('\n').map((line) => line.trim()), ['actions: write']);
+  assert.doesNotMatch(docs, /actions\/checkout|secrets\./);
+  assert.match(docs, /actions\/workflows\/docs-agent\.yml\/dispatches/);
+  assert.match(docs, /ref=main/);
+  assert.match(docs, /inputs\[number\]/);
+  assert.match(docs, /github\.event\.issue\.number \|\| github\.event\.pull_request\.number/);
 });
 
 test('wakes that cannot be posted do not stop the sweep; the owner and the PM are told once, and the run fails', async () => {

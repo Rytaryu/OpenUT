@@ -70,6 +70,11 @@ if (path.endsWith('/contents/docs/project/PAUSED')) {
   emit(200, '{}');
   process.exit(0);
 }
+if (method === 'POST' && path === 'repos/example/openut/actions/workflows/docs-agent.yml/dispatches') {
+  save();
+  emit(204, '');
+  process.exit(0);
+}
 const matched = path.match(/^repos\/example\/openut\/issues\/(\d+)(?:\/(.*))?$/);
 if (!matched) throw new Error('Unexpected fake endpoint: ' + path);
 const number = matched[1];
@@ -146,6 +151,7 @@ function harness(
   const issues = {
     [source]: issue(body, labels),
     [wakePr]: { ...issue('Wake comments only', ['wake']), locked: wakeLocked },
+    12: issue('Documentation work', ['enhancement', 'backlog', 'role:impl']),
     14: issue('UX work', ['backlog']),
     41: issue('Unrelated review', ['role:review', 'enhancement']),
   };
@@ -263,6 +269,52 @@ test('routes an allowed role to a different target and wakes it before clearing 
   assert.deepEqual(state.issues[wakePr].comments, [
     'WAKE role:review #55',
   ]);
+  assertCompletionFlagLast(state);
+});
+
+test('routes a docs reply to #12 and dispatches main without an event notification or wake comment', (t) => {
+  const fixture = harness(t, {
+    body: '返事の行き先: role:docs #12',
+    eventsUrl: 'https://events.example',
+    notifyExit: 99,
+  });
+  succeeded(fixture.run());
+  const state = fixture.read();
+  assert.deepEqual(labels(state, 12), ['enhancement', 'role:docs']);
+  assert.deepEqual(labels(state, source), ['question']);
+  assert.equal(state.issues[12].comments.length, 1);
+  assert.match(state.issues[12].comments[0], /オーナーが #27 に返事しました/);
+  assert.deepEqual(fixture.notified(), []);
+  assert.deepEqual(state.issues[wakePr].comments, []);
+  const dispatches = mutations(state).filter(({ path }) => path.endsWith('/actions/workflows/docs-agent.yml/dispatches'));
+  assert.equal(dispatches.length, 1);
+  assert.equal(dispatches[0].method, 'POST');
+  assert.deepEqual(dispatches[0].fields, { ref: 'main', 'inputs[number]': '12' });
+  assert.equal(mutations(state).at(-2), dispatches[0]);
+  assertCompletionFlagLast(state);
+});
+
+test('a failed docs dispatch retains needs-human and is retried by the next owner-reply run', (t) => {
+  const path = `${base}/actions/workflows/docs-agent.yml/dispatches`;
+  const fixture = harness(t, {
+    body: '返事の行き先: role:docs #12',
+    failures: [{ method: 'POST', path, remaining: 1, status: 500 }],
+  });
+  const failed = fixture.run();
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /HTTP 500/);
+  const pending = fixture.read();
+  assert.ok(labels(pending, source).includes('needs-human'));
+  assert.equal(pending.calls.some((call) => call.method === 'DELETE' && call.path.endsWith('/labels/needs-human')), false);
+  succeeded(fixture.run());
+  const state = fixture.read();
+  assert.deepEqual(labels(state, 12), ['enhancement', 'role:docs']);
+  assert.deepEqual(labels(state, source), ['question']);
+  const attempts = state.calls.filter((call) => call.path === path);
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].failed, 500);
+  assert.equal(attempts[1].failed, undefined);
+  assert.deepEqual(attempts[1].fields, { ref: 'main', 'inputs[number]': '12' });
   assertCompletionFlagLast(state);
 });
 
@@ -480,4 +532,11 @@ test('the owner\'s token writes to the locked wake PR as it is', (t) => {
   assert.equal(state.issues[wakePr].locked, true);
   assert.equal(state.calls.some(({ path }) => path.endsWith('/lock')), false);
   assert.equal(state.issues[source].labels.includes('needs-human'), false);
+});
+
+test('the owner-reply workflow may dispatch a docs run with its job token', () => {
+  const workflow = readFileSync(new URL('../workflows/owner-reply.yml', import.meta.url), 'utf8');
+  const permissions = workflow.match(/^permissions:\n([\s\S]*?)(?=^\S)/m)?.[1];
+  assert.ok(permissions);
+  assert.match(permissions, /^  actions: write$/m);
 });
