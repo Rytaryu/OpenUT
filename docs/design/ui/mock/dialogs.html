@@ -133,6 +133,8 @@
     stopdata: { bg: "a", html: blockedDlg(W.dlg.stopData) },
     // Setup cannot start: no tracker can be read (setup.md 2.3; design k6-setup.md 3.2).
     nt: { bg: "d", html: blockedDlg(W.setup.noTracker) },
+    // Setup cannot start: a tracker connected before OpenUT started is still connected (setup.md 2.3; #415).
+    ad: { bg: "o", html: blockedDlg(W.setup.adopted) },
     pa: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null]) },
     pb: { bg: "p", html: pairDlg([{ d: p[1] }, { d: p[0] }, { d: p[2] }, { d: p[3], isNew: true }, "wait"]) },
     pc: { bg: "c", html: pairDlg([c[1], c[0], c[2], c[3], c[4]].map((d) => ({ d })), true) },

@@ -52,6 +52,11 @@ const path = require("path");
     // Step 3 has the longest sentence (it says where to stand) and may show the hint; it has no room picture.
     const c3 = wrap(U.center, F(700, 30), MIN.left).length;
     add(`左の列の高さ（手順 3。いますること ${c3} 行 ＋ ヒント）`, c3 * 42 + 24 + 50, MIN.ih);
+    // The reasons setup did not start (2.3): the dialog of screens.md 1.4, 440 wide, 24 inside, so 392 for the words.
+    for (const [k, t] of Object.entries({ noTracker: U.noTracker, adopted: U.adopted })) {
+      add(`始められない ${k} の題（16 Bold）`, m(700, 16, t.title), 440 - 48);
+      add(`始められない ${k} の 1 行（14）`, m(400, 14, t.body), 440 - 48);
+    }
 
     // Lines of each sentence at the two widths.
     const lines = [];

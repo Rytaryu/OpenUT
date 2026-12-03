@@ -223,6 +223,10 @@
       retry: "やり直す",
       // The reason it did not start (screens.md 3.4), added for setup (design 3.2).
       noTracker: { title: "トラッカーが接続されていません", body: "トラッカーの電源を入れてから、やり直してください", ok: "閉じる" },
+      // Trackers that were connected before OpenUT started (adopted: mvp-integrated.md 2.4.2 5, 1.4, 1.5). Setup does
+      // not start while one is connected. Power cycling them clears the reason without starting OpenUT again, so the
+      // line ends with "やり直してください" like the reasons above (screens.md 3.4).
+      adopted: { title: "OpenUTの起動前につながったトラッカーがあります", body: "トラッカーの電源を入れ直してから、やり直してください", ok: "閉じる" },
     },
   };
   // The tracker map under the dongle (m1.md 2.3) while the save is being confirmed (design 8, Unconfirmed).
