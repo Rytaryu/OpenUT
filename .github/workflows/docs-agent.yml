@@ -1,0 +1,188 @@
+name: docs-agent
+# All executable code comes from the main commit that starts this run.
+on:
+  workflow_dispatch:
+    inputs:
+      number:
+        description: 起動のきっかけになった Issue または PR の番号（対象はラベルから選ぶ）
+        type: string
+        required: false
+      dry_run:
+        description: 変更せず、選んだ対象と行うことをジョブの要約に出す
+        type: boolean
+        default: false
+  schedule:
+    - cron: '17 * * * *'
+
+permissions: {}
+
+concurrency:
+  group: docs-agent
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' &&
+        (github.triggering_actor == 'Rytaryu' || github.triggering_actor == 'github-actions[bot]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      gate: ${{ steps.gate.outputs.gate }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OUT_DIR: ${{ runner.temp }}/docs-agent-gate
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: node .github/scripts/docs-agent-gate.mjs
+      # start has no Contents permission. Carry only these trusted main scripts
+      # beside gate.json; the agent artifact never supplies executable code.
+      - name: Keep the main scripts with the gate plan
+        if: inputs.dry_run != true
+        env:
+          OUT_DIR: ${{ runner.temp }}/docs-agent-gate
+        run: cp -R .github/scripts "$OUT_DIR/scripts"
+      - uses: actions/upload-artifact@v7
+        if: inputs.dry_run != true
+        with:
+          name: docs-agent-gate
+          path: ${{ runner.temp }}/docs-agent-gate
+          if-no-files-found: error
+          retention-days: 7
+
+  start:
+    needs: gate
+    if: >-
+      github.ref == 'refs/heads/main' && needs.gate.result == 'success' && inputs.dry_run != true &&
+      (fromJSON(needs.gate.outputs.gate).selected != null || fromJSON(needs.gate.outputs.gate).actions[0] != null)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: docs-agent-gate
+          path: ${{ runner.temp }}/docs-agent-gate
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - id: app
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          app-id: ${{ vars.DOCS_APP_ID }}
+          private-key: ${{ secrets.DOCS_APP_PRIVATE_KEY }}
+          repositories: OpenUT
+          permission-issues: write
+          permission-pull-requests: write
+      - name: Write the gate actions
+        env:
+          MODE: start
+          GATE_FILE: ${{ runner.temp }}/docs-agent-gate/gate.json
+          DOCS_APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          DOCS_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: node "$RUNNER_TEMP/docs-agent-gate/scripts/docs-agent-publish.mjs"
+
+  agent:
+    needs: [gate, start]
+    if: github.ref == 'refs/heads/main' && needs.start.result == 'success' && fromJSON(needs.gate.outputs.gate).selected != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          name: docs-agent-gate
+          path: ${{ runner.temp }}/docs-agent-gate
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Run the documentation agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REPO_DIR: ${{ github.workspace }}
+          GATE_FILE: ${{ runner.temp }}/docs-agent-gate/gate.json
+          OUT_DIR: ${{ runner.temp }}/docs-agent-result
+        run: node .github/scripts/docs-agent-run.mjs
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: docs-agent-result
+          path: ${{ runner.temp }}/docs-agent-result
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    needs: [gate, start, agent]
+    if: always() && needs.start.result == 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: docs-agent-gate
+          path: ${{ runner.temp }}/docs-agent-gate
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: docs-agent-result
+          path: ${{ runner.temp }}/docs-agent-result
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - id: app
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          app-id: ${{ vars.DOCS_APP_ID }}
+          private-key: ${{ secrets.DOCS_APP_PRIVATE_KEY }}
+          repositories: OpenUT
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+      - name: Publish the checked result
+        env:
+          MODE: publish
+          GATE_FILE: ${{ runner.temp }}/docs-agent-gate/gate.json
+          RESULT_DIR: ${{ runner.temp }}/docs-agent-result
+          PUBLISH_STATE: ${{ runner.temp }}/docs-agent-publish-state.json
+          DOCS_APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          DOCS_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          AGENT_RESULT: ${{ needs.agent.result }}
+        run: node "$RUNNER_TEMP/docs-agent-gate/scripts/docs-agent-publish.mjs"
+      - name: Report an interrupted publish
+        if: failure() && steps.app.outputs.token != ''
+        env:
+          MODE: recover
+          GATE_FILE: ${{ runner.temp }}/docs-agent-gate/gate.json
+          PUBLISH_STATE: ${{ runner.temp }}/docs-agent-publish-state.json
+          DOCS_APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          DOCS_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: node "$RUNNER_TEMP/docs-agent-gate/scripts/docs-agent-publish.mjs"
