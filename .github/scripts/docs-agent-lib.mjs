@@ -297,12 +297,18 @@ const CLOSING = /(?<![\w-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?=[\s:：*_
 export function sanitize(text, { kind = 'comment' } = {}) {
   if (!['comment', 'pr'].includes(kind)) throw new Error('文の種類が不正です。');
   let value = String(text ?? '').replace(CLOSING, 'Refs').replaceAll('<!--', '&lt;!--').replace(/@(?=[A-Za-z0-9])/g, '＠');
-  // Preserve each separator while checking every JavaScript multiline boundary.
-  value = value.split(/(\r\n|[\n\r\u2028\u2029])/).map((line) => {
-    if (!CONTROL_LINE.test(line)) return line;
-    const runs = [...line.matchAll(/`+/g)].map((match) => match[0].length);
+  const fenceControl = (line) => {
+    // Handoff removes CR before reading controls; fences must survive that too.
+    const normalized = line.replaceAll('\r', '');
+    if (!CONTROL_LINE.test(normalized)) return line;
+    const runs = [...normalized.matchAll(/`+/g)].map((match) => match[0].length);
     const fence = '`'.repeat(Math.max(1, ...runs.map((length) => length + 1)));
     return `${fence} ${line} ${fence}`;
+  };
+  // Preserve separators, checking both the downstream view and lone-CR fragments.
+  value = value.split(/(\r\n|[\n\u2028\u2029])/).map((line) => {
+    const fenced = fenceControl(line);
+    return fenced === line ? line.split(/(\r)/).map(fenceControl).join('') : fenced;
   }).join('');
   const max = kind === 'pr' ? 60_000 : 30_000;
   const notice = '\n（長いため、ここで省略しました。）';

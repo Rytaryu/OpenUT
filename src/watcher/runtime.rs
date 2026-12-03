@@ -32,7 +32,11 @@ use crate::summary_io::SummaryWriter;
 
 use super::{ProcessCheck, SummarySink, SummaryWrite, WatchRound, Watcher};
 
+#[cfg(any(windows, test))]
+mod hmd_distance;
 mod session;
+#[cfg(windows)]
+use hmd_distance::HmdDistanceLog;
 use session::DesktopState;
 pub use session::WatchSession;
 
@@ -152,7 +156,7 @@ fn run_watch(
             #[cfg(windows)]
             let (client, overlay) = match &mut vr {
                 Some(vr) => (
-                    Some(&vr.client),
+                    (!config.notify.steamvr || vr.sink.is_some()).then_some(&vr.client),
                     vr.sink.as_mut().map(|sink| sink as &mut dyn NoticeSink),
                 ),
                 None => (None, None),
@@ -220,12 +224,12 @@ fn run_watch(
 
 #[cfg(windows)]
 fn stop_vr_notices(vr: &mut Option<VrNotices>) {
-    if let Some(VrNotices {
-        client,
-        sink: Some(sink),
-    }) = vr
-    {
-        sink.shutdown(client);
+    if let Some(vr) = vr {
+        vr.distance.service(&vr.client);
+        vr.client.set_hmd_distance(false);
+        if let Some(sink) = &mut vr.sink {
+            sink.shutdown(&vr.client);
+        }
     }
 }
 
@@ -279,6 +283,7 @@ impl NoticeOutlets<'_> {
 struct VrNotices {
     client: Client,
     sink: Option<SteamVrNotice>,
+    distance: HmdDistanceLog,
 }
 
 #[cfg(windows)]
@@ -289,15 +294,29 @@ impl VrNotices {
                 Some(sink) => Some(sink),
                 None => {
                     log.write(now, "VR 内の通知に使う日本語フォントが見つかりません。");
-                    return None;
+                    if !config.hmd_distance {
+                        return None;
+                    }
+                    None
                 }
             }
         } else {
             // A connected client still routes battery notices to the disabled outlet.
             None
         };
-        match steamvr::start_watcher(Instant::now()) {
-            Ok(client) => Some(Self { client, sink }),
+        let origin = Instant::now();
+        let distance_origin = wall_time();
+        match steamvr::start_watcher(origin) {
+            Ok(client) => {
+                let distance =
+                    HmdDistanceLog::new(config.hmd_distance, log.root.clone(), distance_origin);
+                client.set_hmd_distance(config.hmd_distance);
+                Some(Self {
+                    client,
+                    sink,
+                    distance,
+                })
+            }
             Err(error) => {
                 log.write(
                     now,
@@ -309,6 +328,7 @@ impl VrNotices {
     }
 
     fn service(&mut self, now: LogTime, log: &mut AppLog) {
+        self.distance.service(&self.client);
         for event in self.client.events() {
             if let ClientEvent::OverlayImageFailed {
                 handle,
@@ -330,7 +350,11 @@ impl VrNotices {
     }
 
     fn next_service_in(&self) -> Option<Duration> {
-        self.sink.as_ref()?.next_service_in(Instant::now())
+        self.distance.next_service_in(
+            self.sink
+                .as_ref()
+                .and_then(|sink| sink.next_service_in(Instant::now())),
+        )
     }
 }
 
@@ -561,14 +585,23 @@ fn log_ui_failure_in(root: Option<PathBuf>, operation: &str, reason: io::ErrorKi
 struct AppLog {
     root: Option<PathBuf>,
     open: Option<(LogDate, File)>,
+    prefix: &'static str,
 }
 
 impl AppLog {
     fn new(root: Option<PathBuf>, now: LogTime) -> Self {
+        Self::with_prefix(root, now, "openut-")
+    }
+
+    fn with_prefix(root: Option<PathBuf>, now: LogTime, prefix: &'static str) -> Self {
         if let Some(folder) = root.as_deref() {
             expire_old_logs(folder, now.to_local(UtcOffset(0)).0);
         }
-        Self { root, open: None }
+        Self {
+            root,
+            open: None,
+            prefix,
+        }
     }
 
     fn write(&mut self, now: LogTime, text: &str) {
@@ -577,8 +610,8 @@ impl AppLog {
             self.open = self.root.as_deref().and_then(|folder| {
                 fs::create_dir_all(folder).ok()?;
                 let file = folder.join(format!(
-                    "openut-{:04}{:02}{:02}.log",
-                    date.year, date.month, date.day
+                    "{}{:04}{:02}{:02}.log",
+                    self.prefix, date.year, date.month, date.day
                 ));
                 let file = OpenOptions::new()
                     .create(true)
@@ -612,7 +645,10 @@ fn expire_old_logs(folder: &Path, today: LogDate) {
 }
 
 fn log_day(name: &str) -> Option<i64> {
-    let date = name.strip_prefix("openut-")?.strip_suffix(".log")?;
+    let date = name
+        .strip_prefix("openut-")
+        .or_else(|| name.strip_prefix("hmd-distance-"))?
+        .strip_suffix(".log")?;
     if date.len() != 8 || !date.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
