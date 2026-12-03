@@ -9,13 +9,16 @@
     tab: "OpenUT",
     // Before the start. press: the tracker's button starts the run (start ByButton, the first choice, calib.md 2.4);
     // laser: only the button on the page does (LaserOnly: the tracker's button cannot be read, or start is not known
-    // yet, calib.md 3.2).
+    // yet, calib.md 3.2). The laser line asks for no press (calib.md 1.1, #321): the run starts only from the filled
+    // button, which is the one thing to press on the page, and a "press the button" read on this page was taken for
+    // the tracker's button, the way VIVE Hub starts its calibration (#316).
     hold: {
       press: "コントローラーに|重ねて|持った|トラッカーの|ボタンを|押してください",
       laser: "トラッカー1台と|コントローラーを、|片手で|重ねて|持ってください",
     },
-    // The three steps under the line (calib.md 1.7), in the order the user does them.
-    steps: { hold: "片手で重ねて持つ", press: "トラッカーのボタンを押す", laser: "下のボタンを押す", eight: "八の字を描く" },
+    // The steps under the line (calib.md 1.7), in the order the user does them. Which of them a start shows is
+    // stepKeys below.
+    steps: { hold: "片手で重ねて持つ", press: "トラッカーのボタンを押す", eight: "八の字を描く" },
     start: "キャリブレーションを始める",
     again: "やり直す",
     stop: "やめる",
@@ -84,9 +87,12 @@
     saveAgain: "もう一度保存する",
   };
 
-  // The step of the three (calib.md 1.7: 0 hold, 1 press, 2 the eight) that a failure's line is about: its column
-  // gets the frame on the failed page (calib.md 1.9). Reasons not listed frame no step.
-  const failStep = { NoMotion: 2, Small: 2, Uncorrelated: 0, ScaleOutOfRange: 0, GripSlipped: 0 };
+  // The steps a start shows (calib.md 1.7), by their keys in words.steps. press: hold, press the tracker's button,
+  // the eight. laser: hold, the eight; no step of pressing a button (#321).
+  const stepKeys = (start) => (start === "press" ? ["hold", "press", "eight"] : ["hold", "eight"]);
+  // The step a failure's line is about, by its key (calib.md 1.1, 1.7): its column gets the frame on the failed page
+  // (calib.md 1.9), whichever start drew the steps. Reasons not listed frame no step.
+  const failStep = { NoMotion: "eight", Small: "eight", Uncorrelated: "hold", ScaleOutOfRange: "hold", GripSlipped: "hold" };
 
   // Lookups that never fail on a value the page does not know (calib.md 1.1, 3.1, D-76). Only the table's own keys
   // count: a name such as "constructor" or "toString", a non-string or no value takes the fallback, not a property of
@@ -209,15 +215,6 @@
     return `<svg class="pict" width="${80 * s}" height="${60 * s}" viewBox="0 0 80 60" aria-hidden="true">` +
       trackerShape("on", 4, 12) + `<circle cx="60" cy="14" r="4" fill="var(--wait)"/>` + arc(10) + arc(17) + `</svg>`;
   }
-  // Step 2 when only the page's button starts the run: a button hit by the laser. Grid 80 x 60.
-  function laserPict(k) {
-    const s = k || 1;
-    return `<svg class="pict" width="${80 * s}" height="${60 * s}" viewBox="0 0 80 60" aria-hidden="true">` +
-      `<rect x="14" y="30" width="56" height="22" rx="6" fill="none" stroke="var(--ink)" stroke-width="3"/>` +
-      `<line x1="6" y1="6" x2="46" y2="40" stroke="var(--wait)" stroke-width="3" stroke-linecap="round"/>` +
-      `<circle cx="46" cy="40" r="5" fill="var(--wait)"/></svg>`;
-  }
-
   // Motion (calib.md 1.6, 2.3, D-69 3): a device that moves rocks its own pictogram, and nothing is drawn outside it.
   // The pose follows the dashboard's own beat, not the hand and not the time of a redraw. While some device moves, a
   // clock ticks every BEATS[0] ms (BEATS[1] if 10 redraws a second are too heavy, calib.md 7.3); each tick counts the
@@ -373,7 +370,7 @@
   }
 
   window.OpenUTCalib = {
-    words, failStep, reasonLine, reasonStep, hintLine, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES, HAND_ID,
-    controllerShape, trackerShape, holdPict, pressPict, laserPict, rockAngle, beatAt, ROCK, BEATS,
+    words, stepKeys, failStep, reasonLine, reasonStep, hintLine, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES, HAND_ID,
+    controllerShape, trackerShape, holdPict, pressPict, rockAngle, beatAt, ROCK, BEATS,
   };
 })();
