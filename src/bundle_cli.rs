@@ -13,9 +13,13 @@ use openut_bundle::join::{FileInfo, JoinConfig, JoinError, JoinReport, JoinedRow
 use openut_bundle::loss::{
     Kind, LossAnalyzer, LossConfig, LossReport, OtherTrackers, Runaway, WindowValues,
 };
+use openut_bundle::night::{
+    DaySummary, DayTracker, HubMapInterval, MapState, NightConfig, NightDevice, NightRow,
+    TimeInterval, day_rows, night_rows,
+};
 use openut_bundle::{
     Column, Columns, CsvReader, Date, MapAliases, MapRole, MapSession, SlamParser, TimeBase,
-    TimeConfig, Timestamp, Unit,
+    TimeConfig, TimeParser, Timestamp, Unit,
 };
 use openut_core::time::{LogTime, UtcOffset};
 use serde_json::{Value, json};
@@ -23,9 +27,11 @@ use serde_json::{Value, json};
 const LOSSES_USAGE: &str = "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
 const MAPS_USAGE: &str =
     "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]";
+const NIGHT_USAGE: &str = "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM]";
 pub(super) const USAGE: &str = concat!(
     "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]\n",
-    "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]"
+    "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]\n",
+    "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM]"
 );
 const MAX_SETTINGS_BYTES: usize = 128 * 1024;
 const CHUNK_BYTES: usize = 8192;
@@ -470,10 +476,16 @@ fn config_error() -> String {
 }
 
 fn loss_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig), String> {
+    let (loss, join, _) = bundle_config(path)?;
+    Ok((loss, join))
+}
+
+fn bundle_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig, f64), String> {
     let mut loss = LossConfig::default();
     let mut join = JoinConfig::default();
+    let mut map_match_s = 900.0;
     let Some(path) = path else {
-        return Ok((loss, join));
+        return Ok((loss, join, map_match_s));
     };
     let mut table = read_settings(path)?;
     let loss_table = table
@@ -486,6 +498,7 @@ fn loss_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig), String> 
         table: &toml::Table,
         loss: &mut LossConfig,
         join: &mut JoinConfig,
+        map_match_s: &mut f64,
     ) -> Result<(), String> {
         for (key, value) in table {
             let key = if prefix.is_empty() {
@@ -506,10 +519,11 @@ fn loss_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig), String> 
                         | "crash"
                         | "session"
                         | "join"
+                        | "night"
                 ) {
                     return Err(config_error());
                 }
-                apply(&key, table, loss, join)?;
+                apply(&key, table, loss, join, map_match_s)?;
                 continue;
             }
             let number = || {
@@ -560,6 +574,13 @@ fn loss_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig), String> 
                 "frame_gap_s" => loss.frame_gap_s = number()?,
                 "drift.min_m" => loss.drift_min_m = number()?,
                 "crash.window_s" => loss.crash_window_s = number()?,
+                "night.map_match_s" => {
+                    let value = number()?;
+                    if value < 0.0 || seconds_to_micros(&value.to_string()).is_none() {
+                        return Err(config_error());
+                    }
+                    *map_match_s = value;
+                }
                 "session.gap_s" => {
                     join.gap_us = seconds_to_micros(&number()?.to_string())
                         .filter(|value| *value > 0)
@@ -575,9 +596,9 @@ fn loss_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig), String> 
         }
         Ok(())
     }
-    apply("", &loss_table, &mut loss, &mut join)?;
+    apply("", &loss_table, &mut loss, &mut join, &mut map_match_s)?;
     LossAnalyzer::new(loss.clone()).map_err(|_| config_error())?;
-    Ok((loss, join))
+    Ok((loss, join, map_match_s))
 }
 
 fn config_json(loss: &LossConfig, join: JoinConfig) -> Value {
@@ -989,6 +1010,10 @@ pub(super) fn run(
             args.next();
             run_maps(args, out)
         }
+        Some("night") => {
+            args.next();
+            run_night(args, out)
+        }
         Some("--help" | "-h") => {
             args.next();
             if args.next().is_some() {
@@ -1247,7 +1272,27 @@ fn run_maps(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Resul
     };
     let files = slam_files(&options.input)?;
     let mut aliases = MapAliases::new();
-    let mut parser = SlamParser::new(date, options.device_index, &mut aliases);
+    let records = read_maps(&files, date, options.device_index, &mut aliases)?;
+    match options.format {
+        Format::Json => serde_json::to_writer_pretty(
+            &mut *out,
+            &records.iter().map(map_json).collect::<Vec<_>>(),
+        )
+        .map_err(|_| "集計を出力できませんでした。".to_owned())
+        .and_then(|()| writeln!(out).map_err(|_| "集計を出力できませんでした。".to_owned())),
+        Format::Text => {
+            maps_text(out, &records).map_err(|_| "集計を出力できませんでした。".to_owned())
+        }
+    }
+}
+
+fn read_maps(
+    files: &[PathBuf],
+    date: Date,
+    device_index: u32,
+    aliases: &mut MapAliases,
+) -> Result<Vec<MapSession>, String> {
+    let mut parser = SlamParser::new(date, device_index, aliases);
     let mut records = Vec::new();
     for path in files {
         let mut file = File::open(path).map_err(read_error)?;
@@ -1262,15 +1307,472 @@ fn run_maps(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Resul
         parser.finish_file(|record| records.push(record));
     }
     parser.finish(|record| records.push(record));
-    match options.format {
-        Format::Json => serde_json::to_writer_pretty(
-            &mut *out,
-            &records.iter().map(map_json).collect::<Vec<_>>(),
-        )
-        .map_err(|_| "集計を出力できませんでした。".to_owned())
-        .and_then(|()| writeln!(out).map_err(|_| "集計を出力できませんでした。".to_owned())),
-        Format::Text => {
-            maps_text(out, &records).map_err(|_| "集計を出力できませんでした。".to_owned())
+    Ok(records)
+}
+
+struct NightInput {
+    path: PathBuf,
+    device_index: u32,
+}
+
+struct NightOptions {
+    day: bool,
+    date: Date,
+    summaries: PathBuf,
+    inputs: Vec<NightInput>,
+    columns: Option<PathBuf>,
+    config: Option<PathBuf>,
+    extraction_date: Option<Date>,
+    offset_us: i64,
+    utc_minutes: i16,
+    one_boot: bool,
+}
+
+fn night_usage() -> String {
+    NIGHT_USAGE.to_owned()
+}
+
+fn parse_night(mut args: impl Iterator<Item = OsString>) -> Result<Option<NightOptions>, String> {
+    let mut mode = None;
+    let mut summaries = None;
+    let mut paths = Vec::new();
+    let mut columns = None;
+    let mut config = None;
+    let mut extraction_date = None;
+    let mut offset_us = 0;
+    let mut utc_minutes = 0;
+    let mut one_boot = false;
+    let mut seen = BTreeSet::new();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--help" | "-h") if paths.is_empty() && seen.is_empty() => {
+                return if args.next().is_none() {
+                    Ok(None)
+                } else {
+                    Err(night_usage())
+                };
+            }
+            Some("--") => {
+                paths.extend(args);
+                break;
+            }
+            Some("--one-boot") => {
+                if !seen.insert("--one-boot".to_owned()) {
+                    return Err(night_usage());
+                }
+                one_boot = true;
+            }
+            Some(
+                flag @ ("--night" | "--day" | "--summaries" | "--columns" | "--config" | "--date"
+                | "--clock-offset-s" | "--utc-offset"),
+            ) => {
+                if !seen.insert(flag.to_owned()) {
+                    return Err(night_usage());
+                }
+                let value = args.next().ok_or_else(night_usage)?;
+                match flag {
+                    "--night" | "--day" => {
+                        let date = value
+                            .to_str()
+                            .and_then(parse_date)
+                            .ok_or_else(night_usage)?;
+                        if mode.replace((flag == "--day", date)).is_some() {
+                            return Err(night_usage());
+                        }
+                    }
+                    "--summaries" => summaries = Some(PathBuf::from(value)),
+                    "--columns" => columns = Some(PathBuf::from(value)),
+                    "--config" => config = Some(PathBuf::from(value)),
+                    "--date" => {
+                        extraction_date = Some(
+                            value
+                                .to_str()
+                                .and_then(parse_date)
+                                .ok_or_else(night_usage)?,
+                        );
+                    }
+                    "--clock-offset-s" => {
+                        offset_us = value
+                            .to_str()
+                            .and_then(seconds_to_micros)
+                            .ok_or_else(night_usage)?;
+                    }
+                    "--utc-offset" => {
+                        utc_minutes = value.to_str().and_then(parse_utc).ok_or_else(night_usage)?;
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Some(value) if value.starts_with('-') => return Err(night_usage()),
+            _ => paths.push(arg),
         }
     }
+    let (day, date) = mode.ok_or_else(night_usage)?;
+    let summaries = summaries
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(night_usage)?;
+    if day != paths.is_empty() {
+        return Err(night_usage());
+    }
+    let mut inputs = Vec::new();
+    let mut indices = BTreeSet::new();
+    for (index, path) in paths.into_iter().enumerate() {
+        let mut device_index = u32::try_from(index).map_err(|_| night_usage())?;
+        let path = if let Some((path, value)) = path
+            .to_str()
+            .and_then(|text| text.rsplit_once(",device_index="))
+        {
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(night_usage());
+            }
+            device_index = value.parse().map_err(|_| night_usage())?;
+            PathBuf::from(path)
+        } else {
+            PathBuf::from(path)
+        };
+        if path.as_os_str().is_empty() || !indices.insert(device_index) {
+            return Err(night_usage());
+        }
+        inputs.push(NightInput { path, device_index });
+    }
+    Ok(Some(NightOptions {
+        day,
+        date,
+        summaries,
+        inputs,
+        columns,
+        config,
+        extraction_date,
+        offset_us,
+        utc_minutes,
+        one_boot,
+    }))
+}
+
+fn summary_error() -> String {
+    "日ごとの集計に不正な値があります。".to_owned()
+}
+
+fn summary_time(value: &Value, time: TimeConfig) -> Result<i64, String> {
+    let value = value.as_str().ok_or_else(summary_error)?;
+    // Only documented full local timestamps may reach the output. Do not
+    // reinterpret numeric IDs or arbitrary strings as relative timestamps.
+    if value.len() < 19 || value.get(..10).and_then(parse_date).is_none() {
+        return Err(summary_error());
+    }
+    TimeParser::new(time)
+        .parse(value)
+        .ok()
+        .filter(|at| at.base == TimeBase::Absolute)
+        .map(|at| at.micros)
+        .ok_or_else(summary_error)
+}
+
+fn optional_summary_time(value: &Value, time: TimeConfig) -> Result<Option<i64>, String> {
+    if value.is_null() {
+        Ok(None)
+    } else {
+        summary_time(value, time).map(Some)
+    }
+}
+
+fn nonnegative(value: &Value) -> Result<f64, String> {
+    value
+        .as_f64()
+        .filter(|value| value.is_finite() && *value >= 0.0)
+        .ok_or_else(summary_error)
+}
+
+fn read_day_summary(
+    folder: &Path,
+    date: Date,
+    utc_minutes: i16,
+) -> Result<Option<DaySummary>, String> {
+    const MAX_SUMMARY_BYTES: u64 = 8 * 1024 * 1024;
+    let file = match File::open(folder.join(format!("{date}.json"))) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(read_error(error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_SUMMARY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    if bytes.len() as u64 > MAX_SUMMARY_BYTES {
+        return Err(summary_error());
+    }
+    let data: Value = serde_json::from_slice(&bytes).map_err(|_| summary_error())?;
+    if data["schema"].as_u64() != Some(2) || data["date"].as_str() != Some(&date.to_string()) {
+        return Err(summary_error());
+    }
+    let time = TimeConfig {
+        date,
+        utc_offset_minutes: utc_minutes,
+    };
+    let observed_until = summary_time(&data["observed_until"], time)?;
+    let intervals = data["map"]["intervals"]
+        .as_array()
+        .ok_or_else(summary_error)?;
+    let mut map_intervals = Vec::new();
+    for (index, interval) in intervals.iter().enumerate() {
+        let from = summary_time(&interval["from"], time)?;
+        let to = intervals
+            .get(index + 1)
+            .map(|next| summary_time(&next["from"], time))
+            .transpose()?
+            .unwrap_or(observed_until);
+        let state = match interval["state"].as_str() {
+            Some("ready") => MapState::Ready,
+            Some("building") => MapState::Building,
+            Some("none") => MapState::None,
+            Some("unknown") => MapState::Unknown,
+            _ => return Err(summary_error()),
+        };
+        let created_at = optional_summary_time(&interval["created_at"], time)?;
+        map_intervals.push(HubMapInterval {
+            from,
+            to,
+            state,
+            created_at,
+        });
+    }
+    let mut trackers = Vec::new();
+    for tracker in data["trackers"].as_array().ok_or_else(summary_error)? {
+        let slots = tracker["slots"]
+            .as_array()
+            .ok_or_else(summary_error)?
+            .iter()
+            .map(|slot| {
+                slot.as_u64()
+                    .and_then(|slot| u32::try_from(slot).ok())
+                    .ok_or_else(summary_error)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        trackers.push(DayTracker {
+            slots,
+            tracking_s: nonnegative(&tracker["tracking_s"])?,
+            lost_s: nonnegative(&tracker["lost_s"])?,
+            losses: tracker["losses"].as_u64().ok_or_else(summary_error)?,
+        });
+    }
+    let map_age_days = if data["map"]["age_days"].is_null() {
+        None
+    } else {
+        Some(data["map"]["age_days"].as_i64().ok_or_else(summary_error)?)
+    };
+    Ok(Some(DaySummary {
+        date,
+        observed_until,
+        map_age_days,
+        map_intervals,
+        trackers,
+    }))
+}
+
+fn next_date(date: Date) -> Result<Date, String> {
+    Date::new(date.year, date.month, date.day + 1)
+        .or_else(|| Date::new(date.year, date.month + 1, 1))
+        .or_else(|| {
+            date.year
+                .checked_add(1)
+                .and_then(|year| Date::new(year, 1, 1))
+        })
+        .ok_or_else(night_usage)
+}
+
+fn night_metadata(source: &Source) -> Result<Vec<TimeInterval>, String> {
+    let mut tracking: Vec<TimeInterval> = Vec::new();
+    let mut previous = None;
+    let mut relative = false;
+    source.read(|input| {
+        let at = input.row.time;
+        relative |= at.base != TimeBase::Absolute;
+        if let Some((session, time, status)) = previous
+            && session == input.session
+            && status == 200
+            && at.micros > time
+        {
+            if let Some(last) = tracking.last_mut().filter(|last| last.to == time) {
+                last.to = at.micros;
+            } else {
+                tracking.push(TimeInterval {
+                    from: time,
+                    to: at.micros,
+                });
+            }
+        }
+        previous = Some((input.session, at.micros, input.row.status()));
+    })?;
+    if relative {
+        return Err("夜ごとの集計には絶対時刻の CSV が必要です。".to_owned());
+    }
+    Ok(tracking)
+}
+
+fn night_maps(
+    source: &Source,
+    device_index: u32,
+    aliases: &mut MapAliases,
+) -> Result<Vec<MapSession>, String> {
+    let mut directories = BTreeSet::new();
+    let mut files = Vec::new();
+    for path in &source.paths {
+        let Some(directory) = path
+            .parent()
+            .filter(|directory| directories.insert(directory.to_path_buf()))
+        else {
+            continue;
+        };
+        let mut group = Vec::new();
+        for entry in fs::read_dir(directory).map_err(read_error)? {
+            let entry = entry.map_err(read_error)?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("slam.log"))
+                && entry.file_type().map_err(read_error)?.is_file()
+            {
+                group.push(entry.path());
+            }
+        }
+        group.sort();
+        files.extend(group);
+    }
+    read_maps(&files, source.time.date, device_index, aliases)
+}
+
+fn night_time(at: i64, utc_minutes: i16) -> String {
+    let text = Clock {
+        offset_us: 0,
+        utc_minutes,
+    }
+    .text(Timestamp {
+        micros: at,
+        base: TimeBase::Absolute,
+    });
+    text.strip_suffix(".000").unwrap_or(&text).to_owned()
+}
+
+fn night_json(row: &NightRow, utc_minutes: i16) -> Value {
+    let text = |at| night_time(at, utc_minutes);
+    let mut value = json!({
+        "basis": row.basis.as_str(),
+        "from": text(row.from), "to": text(row.to),
+        "role": map_role(row.role),
+        "map_state": row.map_state.as_str(),
+        "map_created_hub": row.map_created_hub.map(text),
+        "map_age_days": row.map_age_days,
+        "map_check": row.map_check.as_str(),
+        "map_created_tracker": row.map_created_tracker.map(text),
+        "comparable": row.comparable,
+        "excluded": row.excluded.map(|excluded| excluded.as_str()),
+        "kf_loaded": row.kf_loaded, "mp_loaded": row.mp_loaded,
+        "kf_saved": row.kf_saved, "mp_saved": row.mp_saved,
+        "fov_first": row.fov_first, "fov_last": row.fov_last,
+        "tracking_s": row.tracking_s, "lost_s": row.lost_s,
+        "lost_per_hour_s": row.lost_per_hour_s,
+        "losses": row.losses, "by_kind": row.by_kind,
+        "longest_chain_s": row.longest_chain_s,
+    });
+    value[row.basis.as_str()] = json!(row.date.to_string());
+    if let Some(device_index) = row.device_index {
+        value["device_index"] = json!(device_index);
+    } else {
+        value["slots"] = json!(row.slots);
+    }
+    value
+}
+
+fn run_night(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Result<(), String> {
+    let Some(options) = parse_night(args)? else {
+        return writeln!(out, "{NIGHT_USAGE}").map_err(read_error);
+    };
+    let (loss, mut join, map_match_s) = bundle_config(options.config.as_deref())?;
+    let columns = columns(options.columns.as_deref())?;
+    join.one_boot = options.one_boot;
+    if !fs::metadata(&options.summaries)
+        .map_err(read_error)?
+        .is_dir()
+    {
+        return Err("集計の入力はフォルダーで指定してください。".to_owned());
+    }
+    let first = read_day_summary(&options.summaries, options.date, options.utc_minutes)?;
+    let rows = if options.day {
+        let summary = first.ok_or_else(|| "指定した日の集計がありません。".to_owned())?;
+        day_rows(options.date, options.utc_minutes, &summary).map_err(|_| summary_error())?
+    } else {
+        let second = read_day_summary(
+            &options.summaries,
+            next_date(options.date)?,
+            options.utc_minutes,
+        )?;
+        let summaries = [first, second].into_iter().flatten().collect::<Vec<_>>();
+        let time = TimeConfig {
+            date: match options.extraction_date {
+                Some(date) => date,
+                None => today()?,
+            },
+            utc_offset_minutes: options.utc_minutes,
+        };
+        let sources = options
+            .inputs
+            .iter()
+            .map(|input| {
+                if !fs::metadata(&input.path).map_err(read_error)?.is_dir() {
+                    return Err("束の入力はフォルダーで指定してください。".to_owned());
+                }
+                source(&input.path, columns.clone(), time, join)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut aliases = MapAliases::new();
+        let mut devices = Vec::new();
+        for (index, target) in sources.iter().enumerate() {
+            let tracking = night_metadata(target)?;
+            let report = if sources.len() == 1 {
+                analyze(target, &loss, None)?.0
+            } else {
+                let mut collector = QueryCollector::default();
+                let (_, _, meta) = analyze(target, &loss, Some(&mut collector))?;
+                let others = sources
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| *other != index)
+                    .map(|(_, source)| (source.clone(), Some(0)))
+                    .collect::<Vec<_>>();
+                let mut resolved = resolve_others(&others, &collector.0, Some(TimeBase::Absolute))?;
+                if meta.overlapping_sessions {
+                    for value in resolved.0.values_mut() {
+                        *value = None;
+                    }
+                }
+                analyze(target, &loss, Some(&mut resolved))?.0
+            };
+            let device_index = options.inputs[index].device_index;
+            let maps = night_maps(target, device_index, &mut aliases)?;
+            devices.push(NightDevice {
+                device_index,
+                report,
+                tracking,
+                maps,
+            });
+        }
+        night_rows(
+            NightConfig {
+                date: options.date,
+                utc_offset_minutes: options.utc_minutes,
+                clock_offset_s: options.offset_us as f64 / 1_000_000.0,
+                map_match_s,
+            },
+            &summaries,
+            &devices,
+        )
+        .map_err(|_| "夜ごとの集計の時刻か区間に不正な値があります。".to_owned())?
+    };
+    let rows = rows
+        .iter()
+        .map(|row| night_json(row, options.utc_minutes))
+        .collect::<Vec<_>>();
+    serde_json::to_writer_pretty(&mut *out, &rows)
+        .map_err(|_| "集計を出力できませんでした。".to_owned())?;
+    writeln!(out).map_err(|_| "集計を出力できませんでした。".to_owned())
 }
