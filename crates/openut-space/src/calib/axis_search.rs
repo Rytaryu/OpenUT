@@ -5,7 +5,7 @@ use crate::{AxisGroup, AxisMap};
 use super::solve::{self, Candidate, CandidateError};
 use super::{
     AxisChoice, AxisScore, FigureEightConfig, FigureEightDiagnostics, FigureEightFit, FitError,
-    SamplePair, ScaleMode,
+    RefinementDiagnostics, SamplePair, ScaleMode,
 };
 
 /// Selects an axis group from normalized, unclipped residuals and fitted scales.
@@ -166,6 +166,106 @@ pub(super) fn figure_eight(
         FitError::Unsolved
     };
     (Err(error), diagnostics)
+}
+
+/// Refines only after the original coarse search has selected an axis group.
+/// Its candidate scores, residual ratio, and axis rejection remain unchanged.
+pub(super) fn figure_eight_refined(
+    center_samples: &[SamplePair],
+    offsets: impl IntoIterator<Item = (i32, Vec<SamplePair>)>,
+    aligned: impl Fn(i32) -> Vec<SamplePair>,
+    config: &FigureEightConfig,
+) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
+    let (outcome, mut diagnostics) = figure_eight(center_samples, offsets, config);
+    if matches!(
+        outcome,
+        Err(FitError::AxisConflict | FitError::AxisMismatch | FitError::Unsolved)
+    ) {
+        return (outcome, diagnostics);
+    }
+    let Some(mut fit) = diagnostics.fit else {
+        return (outcome, diagnostics);
+    };
+    if !(config.theta_orientation_weight.is_finite()
+        && config.theta_orientation_weight >= 0.0
+        && config.axis_position_unit_m.is_finite()
+        && config.axis_position_unit_m > 0.0
+        && config.axis_orientation_unit_rad.is_finite()
+        && config.axis_orientation_unit_rad > 0.0
+        && config.fine_offset_ms >= 0
+        && config.orientation_offset_ms >= 0)
+    {
+        return (Err(FitError::Unsolved), diagnostics);
+    }
+    let coarse_offset = fit.offset_ms;
+    let mut position_best = None;
+    for offset in neighborhood(coarse_offset, config.fine_offset_ms) {
+        let samples = aligned(offset);
+        let Ok(candidate) = solve::solve(&samples, fit.axis_map, fit.scale_mode, config) else {
+            continue;
+        };
+        let rank = (
+            candidate.position_rms_m,
+            offset.abs_diff(coarse_offset),
+            offset,
+        );
+        if position_best
+            .as_ref()
+            .is_none_or(|(best, _, _)| rank < *best)
+        {
+            position_best = Some((rank, samples, candidate));
+        }
+    }
+    let Some(((.., position_offset), positions, position_candidate)) = position_best else {
+        return (Err(FitError::Unsolved), diagnostics);
+    };
+    let mut orientation_best = None;
+    for offset in neighborhood(position_offset, config.orientation_offset_ms) {
+        let samples = aligned(offset);
+        let Some(cost) = solve::orientation_minimum(&samples, fit.axis_map) else {
+            continue;
+        };
+        let rank = (cost, offset.abs_diff(position_offset), offset);
+        if orientation_best
+            .as_ref()
+            .is_none_or(|(best, _)| rank < *best)
+        {
+            orientation_best = Some((rank, samples));
+        }
+    }
+    let Some(((.., orientation_offset), orientations)) = orientation_best else {
+        return (Err(FitError::Unsolved), diagnostics);
+    };
+    let candidate = match solve::refine(
+        &positions,
+        &orientations,
+        fit.axis_map,
+        fit.scale_mode,
+        config,
+    ) {
+        Ok(candidate) => candidate,
+        Err(_) => return (Err(FitError::Unsolved), diagnostics),
+    };
+    fit.calibration = candidate.calibration;
+    fit.offset_ms = position_offset;
+    fit.sample_count = positions.len();
+    fit.position_rms_m = candidate.position_rms_m;
+    fit.orientation_spread_rad = candidate.orientation_spread_rad;
+    fit.lever_arm_m = candidate.lever_arm_m;
+    fit.lever_m = candidate.lever_arm_m.norm();
+    fit.lever_se_m = candidate.lever_se_m;
+    diagnostics.fit = Some(fit);
+    diagnostics.refinement = Some(RefinementDiagnostics {
+        position_offset_ms: position_offset,
+        orientation_offset_ms: orientation_offset,
+        theta_orientation_weight: config.theta_orientation_weight,
+        position_only_yaw_rad: position_candidate.calibration.yaw_rad,
+    });
+    (check_quality(fit, config), diagnostics)
+}
+
+fn neighborhood(center: i32, width: i32) -> std::ops::RangeInclusive<i32> {
+    center.saturating_sub(width)..=center.saturating_add(width)
 }
 
 struct OffsetCandidate {
