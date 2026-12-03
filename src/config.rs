@@ -55,6 +55,7 @@ pub struct BridgeSettings {
 pub enum AngularVelocity {
     #[default]
     Off,
+    Body,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,7 +105,7 @@ impl ConfigWarning {
             Self::Syntax => "設定の形式が違うため、既定値を使います。",
             Self::Port => "bridge.port は 1〜65535 にしてください。既定値を使います。",
             Self::BridgeMotion => {
-                "bridge.send_velocity は true または false、angular_velocity は 'off'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ false、'off'、0 を使います。"
+                "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ false、'off'、0 を使います。"
             }
             Self::AxisMap => {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
@@ -159,7 +160,11 @@ impl BridgeConfig {
             .angular_velocity
             .as_ref()
             .and_then(Value::as_str)
-            .filter(|value| *value == "off");
+            .and_then(|value| match value {
+                "off" => Some(AngularVelocity::Off),
+                "body" => Some(AngularVelocity::Body),
+                _ => None,
+            });
         let extra_prediction_ms = self
             .extra_prediction_ms
             .as_ref()
@@ -172,7 +177,7 @@ impl BridgeConfig {
         (
             BridgeSettings {
                 send_velocity: send_velocity.unwrap_or_default(),
-                angular_velocity: AngularVelocity::Off,
+                angular_velocity: angular_velocity.unwrap_or_default(),
                 extra_prediction_ms: extra_prediction_ms.unwrap_or_default(),
             },
             invalid.then_some(ConfigWarning::BridgeMotion),
@@ -865,22 +870,27 @@ mod tests {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
         for send_velocity in [false, true] {
-            for extra_prediction_ms in [0, 1, 50] {
-                let text = format!(
-                    "[bridge]\nport = 32167\nsend_velocity = {send_velocity}\nangular_velocity = 'off'\nextra_prediction_ms = {extra_prediction_ms}\n"
-                );
-                let expected = RunConfig {
-                    port: 32_167,
-                    bridge: BridgeSettings {
-                        send_velocity,
-                        angular_velocity: AngularVelocity::Off,
-                        extra_prediction_ms,
-                    },
-                    ..RunConfig::default()
-                };
-                assert_eq!(RunConfig::parse_with_warning(&text), Ok((expected, None)));
-                fs::write(&path, text)?;
-                assert_eq!(RunConfig::read(Some(&path)), (expected, None));
+            for (name, angular_velocity) in [
+                ("off", AngularVelocity::Off),
+                ("body", AngularVelocity::Body),
+            ] {
+                for extra_prediction_ms in [0, 1, 50] {
+                    let text = format!(
+                        "[bridge]\nport = 32167\nsend_velocity = {send_velocity}\nangular_velocity = '{name}'\nextra_prediction_ms = {extra_prediction_ms}\n"
+                    );
+                    let expected = RunConfig {
+                        port: 32_167,
+                        bridge: BridgeSettings {
+                            send_velocity,
+                            angular_velocity,
+                            extra_prediction_ms,
+                        },
+                        ..RunConfig::default()
+                    };
+                    assert_eq!(RunConfig::parse_with_warning(&text), Ok((expected, None)));
+                    fs::write(&path, text)?;
+                    assert_eq!(RunConfig::read(Some(&path)), (expected, None));
+                }
             }
         }
         Ok(())
@@ -894,7 +904,7 @@ mod tests {
             "[tracker]\ncamera_fps = 60\n[setup]\nintro_s = 5\n",
         );
         let baseline = RunConfig::parse(&format!(
-            "[bridge]\nport = 32167\nsend_velocity = true\nangular_velocity = 'off'\nextra_prediction_ms = 25\n{unrelated}"
+            "[bridge]\nport = 32167\nsend_velocity = true\nangular_velocity = 'body'\nextra_prediction_ms = 25\n{unrelated}"
         )).unwrap();
         let invalid: [(&str, &[&str]); 3] = [
             (
@@ -905,7 +915,8 @@ mod tests {
                 "angular_velocity",
                 &[
                     "'world'",
-                    "'body'",
+                    "'BODY'",
+                    "'body '",
                     "'synthetic-private-value'",
                     "'OFF'",
                     "'off '",
@@ -925,9 +936,9 @@ mod tests {
         for (field, values) in invalid {
             for value in values {
                 let (send, angular, prediction) = match field {
-                    "send_velocity" => (*value, "'off'", "25"),
+                    "send_velocity" => (*value, "'body'", "25"),
                     "angular_velocity" => ("true", *value, "25"),
-                    "extra_prediction_ms" => ("true", "'off'", *value),
+                    "extra_prediction_ms" => ("true", "'body'", *value),
                     _ => unreachable!("only the three bridge motion fields are in this matrix"),
                 };
                 let text = format!(
@@ -937,7 +948,8 @@ mod tests {
                 match field {
                     "send_velocity" => expected.bridge.send_velocity = false,
                     "extra_prediction_ms" => expected.bridge.extra_prediction_ms = 0,
-                    _ => {}
+                    "angular_velocity" => expected.bridge.angular_velocity = AngularVelocity::Off,
+                    _ => unreachable!("only the three bridge motion fields are in this matrix"),
                 }
                 assert_eq!(
                     RunConfig::parse_with_warning(&text),
