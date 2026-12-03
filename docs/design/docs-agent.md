@@ -1,6 +1,6 @@
 # ドキュメント担当のクラウド実行（docs-agent）
 
-ドキュメント担当（Gemini 4 Hydrogen。D-84）を、GitHub Actions から Gemini API の Antigravity agent で動かし、書いたものを PR にする仕組みの設計。最終更新: 2026-12-03（#342。最初の版）。
+ドキュメント担当（Gemini 4 Hydrogen。D-84）を、GitHub Actions から Gemini API の Antigravity agent で動かし、書いたものを PR にする仕組みの設計。最終更新: 2026-12-03（#342。最初の版。PR #345 のレビュー〔1 回目〕の指摘で、6.5 の 2 の閉じる言葉の認識の範囲を、全角のコロン・全角の空白・改行を含め、`handoff.mjs` の `closingIssues` を含む形にし、6.5 の 6〔PR の説明の最後の確かめ〕を足した）。
 
 検証（#280、#291。`.github/workflows/docs-agent-probe.yml`）で、次が分かっている（#280 と #224 の 12/3 11:04 のコメント）。この設計は、その結果の上に立つ。
 
@@ -222,7 +222,7 @@ agent のジョブが持つ秘密は `GEMINI_API_KEY` だけ（`GITHUB_TOKEN` �
 
 ### 6.3 PR の説明
 
-`OPERATING.md` の 4 章の書式。エージェントの文（`pr.md`）は、6.5 の無害化を通してから入れる。題は `docs: <Issue の題>（#<Issue>）`。
+`OPERATING.md` の 4 章の書式。エージェントの文（`pr.md`）は、6.5 の無害化を通してから入れ、組み立てた説明は 6.5 の 6 で確かめてから書く。題は `docs: <Issue の題>（#<Issue>）`。
 
 ```
 ## 目的
@@ -282,10 +282,14 @@ Closes #<Issue>
 エージェントの文（`pr.md`、`report.md`、`reply.md`、落としたファイルのパス、失敗のときの応答の誤りの文）は、アプリの名前で公開の場所に書かれ、仕組み（`handoff.mjs`、gate、PM）が読む行と同じ形を含みうる。書く前に、コードで次を行う（テストで確かめる）。
 
 1. 行頭（空白と `>` を除いたあと）が `REVIEW:`、`マージの条件`、`NEXT:`、`着手:`、`着手の条件`、`担当:`、`返事の行き先`、`WAKE ` の行は、行の全体をインラインのコード（`` ` ``）で囲む（行頭がその語でなくなる）。
-2. Issue を閉じる言葉（`close`・`closes`・`closed`・`fix`・`fixes`・`fixed`・`resolve`・`resolves`・`resolved`。大文字小文字を問わない。後ろに `:` があってもよい）のあとに Issue の参照（`#N`、`owner/repo#N`、Issue の URL）が続くものは、言葉を `Refs` に置き換える。`Closes #<Issue>` は、仕組みが 1 か所にだけ書く。
+2. **Issue を閉じる言葉**: 言葉（`close`・`closes`・`closed`・`fix`・`fixes`・`fixed`・`resolve`・`resolves`・`resolved`。大文字小文字を問わない。直前が英数字・`_`・`-` でないもの）と Issue の参照（`#N`、`owner/repo#N`、Issue と PR の URL）のあいだに、区切りの文字だけが 0 文字以上あるものは、言葉を `Refs` に置き換える。区切りの文字は、空白（改行、タブ、全角の空白を含む。JavaScript の `\s`）、半角の `:`、全角の `：`、Markdown の記号（`*`、`_`、`` ` ``）。
+   - **認識の範囲は、仕組みが閉じる Issue を読む関数を含む**: `handoff.mjs` の `closingIssues`（2026-12-03 の main）は、言葉のあとに `[:：]?\s+` を挟んだ `#N` を読む。全角のコロン（`Fixes： #9` → 9、`Resolved： #8` → 8）、全角の空白（`Fixes　#9` → 9）、改行（`Fixes` と改行と `#2` → 2）を挟んだものも読む（設計担当が関数を動かして確かめた。PR #345 のレビュー〔1 回目〕の指摘）。上の区切りの文字は `[:：]?\s+` をすべて含み、直前の条件も `closingIssues` と同じなので、`closingIssues` が読む形は、すべて置き換わる。GitHub が自分で Issue を閉じるときの形も、言葉と参照の組なので、この範囲に入る（GitHub が全角の `：` や URL を読むかは未確認。読んでも読まなくても置き換わる）。
+   - 置き換わる例: `Fixes: #3`、`Fixes： #9`、`Fixes：#9`、`Resolved： #8`、`Fixes　#9`、`Fixes` と改行と `#2`、`**Fixes** #6`、`closes owner/repo#3`、`Fixes https://github.com/Rytaryu/OpenUT/issues/4`。変わらない例: `fix the bug in #9`（あいだに英字がある）、`prefixes #9`（直前が英字）。
+   - `Closes #<Issue>` は、仕組みが 1 か所にだけ書く。
 3. `<!--` は `&lt;!--` に置き換える（印をまねられないように）。
 4. `@` のあとに英数字が続くもの（メンション）は、`@` を全角の `＠` にする（通知を飛ばさない）。
 5. 長さは、PR の説明が 60,000 字、コメントが 30,000 字まで（超えた分は切り、切ったことを書く）。
+6. **最後の確かめ（PR の説明）**: 1〜5 のあとで、`Closes #<Issue>` を入れて組み立て終えた PR の説明の全体を、`handoff.mjs` の `closingIssues` に渡す（`import` で読み込み、正規表現を写さない。`handoff.mjs` は、読み込んだだけでは動かない）。結果が `[<Issue>]` でなければ、何も書かずに失敗する（`invalid_output`。7 章）。`closingIssues` が、あとで読む形を広げ、2 が追いつかなくても、対象外の Issue を閉じる PR は作られない。コメントは、仕組みも GitHub も Issue を閉じるのに使わないので、この確かめをしない（1〜5 は行う）。
 
 ## 7. 失敗・取り消し・上限の扱い
 
@@ -301,7 +305,7 @@ Closes #<Issue>
 | `api_error` | 作成・問い合わせ・取り出しの誤り | HTTP の番号と誤りの文 | 試し直す |
 | `rate_limited` | 作成が 429 | 無料枠の回数の上限に当たりました（`retry-after` などのヘッダーがあれば、その値） | 試し直す |
 | `listing_incomplete` | 一覧を最後まで読めなかった | 理由 | 試し直す |
-| `invalid_output` | 範囲のファイルが検査に通らない（大きさ、数、文字コード） | どの決まりか | 試し直す |
+| `invalid_output` | 範囲のファイルが検査に通らない（大きさ、数、文字コード）。または、無害化のあとの PR の説明から、`closingIssues` が対象の Issue のほかの番号を読む（6.5 の 6。何も書く前に止まる） | どの決まりか | 試し直す |
 | `job_failed` | agent のジョブが、成果物を残さずに終わった（ジョブの時間切れ、Actions の誤り） | ジョブの結果 | 試し直す |
 | `publish_error` | GitHub への書き込みの誤りで、まだ何も書いていない | 操作と HTTP の番号 | 試し直す |
 | `lost` | 前の回が結果を書かずに終わった（gate が決め、start が書く。3.3 の 2） | 前の回が、結果を書かずに終わりました | 試し直す |
