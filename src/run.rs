@@ -13,6 +13,8 @@ pub mod frequency;
 mod hub_status;
 #[cfg(any(windows, test))]
 mod k4;
+#[cfg(any(windows, test))]
+mod latency;
 #[cfg(any(test, all(windows, feature = "unverified-commands")))]
 pub mod pairing_io;
 pub mod pipeline;
@@ -104,6 +106,23 @@ pub fn run_with_options(options: RunOptions) -> Result<(), String> {
         let _ = options;
         Err("openut run は Windows で利用できます。".to_owned())
     }
+}
+
+/// Preserve the bridge's single send attempt and measure only accepted pose packets.
+#[cfg(any(windows, test))]
+fn send_measured_packet<S: crate::bridge_out::DatagramSink>(
+    bridge: &mut crate::bridge_out::BridgeOut<S>,
+    packet: &openut_bridge::Packet,
+    at_us: u64,
+    pipeline: &pipeline::Pipeline,
+    latency: &mut latency::PoseLatency,
+) -> Option<latency::LatencySummary> {
+    if bridge.send(packet)
+        && let openut_bridge::Payload::Pose(pose) = &packet.payload
+    {
+        return latency.observe(at_us, pipeline.measured_pose_age_us(pose));
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -528,6 +547,7 @@ mod windows {
                 Ok((pipeline, calibration, startup_log))
             },
             |(mut pipeline, mut calibration, log), stream, dropped| {
+                let mut pose_latency = super::latency::PoseLatency::new(runtime_clock.mono_us());
                 let mut resume_shadow = false;
                 let mut pending_capture = None;
                 #[cfg(feature = "unverified-commands")]
@@ -1000,12 +1020,23 @@ mod windows {
                                 pipeline.update_pose_age(pose, at, runtime_clock.mono_us());
                             }
                         }
-                        if !interrupted() {
-                            bridge.send(&packet);
+                        if !interrupted()
+                            && let Some(summary) = super::send_measured_packet(
+                                &mut bridge,
+                                &packet,
+                                runtime_clock.mono_us(),
+                                &pipeline,
+                                &mut pose_latency,
+                            )
+                        {
+                            log.write(format_args!("{summary}"));
                         }
                     }
                     if interrupted() {
                         break Ok(());
+                    }
+                    if let Some(summary) = pose_latency.advance(runtime_clock.mono_us()) {
+                        log.write(format_args!("{summary}"));
                     }
                     #[cfg(feature = "unverified-commands")]
                     if let Some(setup) = setup.as_mut() {
