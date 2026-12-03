@@ -6,6 +6,7 @@ use crate::decode::{
     Decoder, DongleEvent, PAIRING, POSE_SIZE, PoseSample, TRACKER_DATA, TRACKER_POSE, TRACKER_TEXT,
     addr::report_address_range, declared_report, normalize,
 };
+use crate::projection::pose_failures;
 use crate::record::{OmittedReason, TrackerLabel};
 
 const TRACKER_HEADER_LEN: usize = 12;
@@ -141,30 +142,10 @@ pub(crate) fn checked_known_pose<'a>(
     let DongleEvent::Pose { sample, .. } = event else {
         return Err(OmittedReason::Malformed);
     };
-    if !valid_pose_fields(sample) {
+    if pose_failures(payload.len(), Some(sample)).any() {
         return Err(OmittedReason::CheckFailed);
     }
     Ok(sample)
-}
-
-fn valid_pose_fields(sample: &PoseSample) -> bool {
-    let norm_squared = |values: &[f32]| {
-        values
-            .iter()
-            .map(|&value| f64::from(value).powi(2))
-            .sum::<f64>()
-    };
-    let position = norm_squared(&sample.position_m);
-    let rotation = norm_squared(&sample.rotation_wxyz);
-    (-1..=4).contains(&sample.tracking_status)
-        && position <= 100.0_f64.powi(2)
-        && ((0.9_f64.powi(2)..=1.1_f64.powi(2)).contains(&rotation)
-            || (position == 0.0 && rotation == 0.0))
-        && sample
-            .velocity_m_s
-            .iter()
-            .chain(&sample.angular_velocity_rad_s)
-            .all(|value| value.is_finite())
 }
 
 fn rebuild_text(

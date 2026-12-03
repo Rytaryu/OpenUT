@@ -4,11 +4,15 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 
+use openut_bundle::align::{
+    AlignConfig, AlignSecond, Alignment, BundleSample, ByteCorrelation, ByteSample, ByteSource,
+    OmittedSample, PoseSample, RawRange, estimate_offset, public_table, raw_correlate, raw_range,
+};
 use openut_bundle::join::{FileInfo, JoinConfig, JoinError, JoinReport, JoinedRow, join_files};
 use openut_bundle::loss::{
     Kind, LossAnalyzer, LossConfig, LossReport, OtherTrackers, Runaway, WindowValues,
@@ -22,16 +26,20 @@ use openut_bundle::{
     TimeConfig, TimeParser, Timestamp, Unit,
 };
 use openut_core::time::{LogTime, UtcOffset};
+use openut_dongle::projection::{RecordingDecoder, ReportProjection};
+use openut_dongle::record::{OmittedReason, Record, RecordReader, TrackerLabel};
 use serde_json::{Value, json};
 
 const LOSSES_USAGE: &str = "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
 const MAPS_USAGE: &str =
     "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]";
 const NIGHT_USAGE: &str = "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM]";
+const ALIGN_USAGE: &str = "openut bundle align [--raw-correlate|--raw-range] --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
 pub(super) const USAGE: &str = concat!(
     "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]\n",
     "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]\n",
-    "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM]"
+    "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM]\n",
+    "openut bundle align [--raw-correlate|--raw-range] --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]"
 );
 const MAX_SETTINGS_BYTES: usize = 128 * 1024;
 const CHUNK_BYTES: usize = 8192;
@@ -1014,6 +1022,10 @@ pub(super) fn run(
             args.next();
             run_night(args, out)
         }
+        Some("align") => {
+            args.next();
+            run_align(args, out)
+        }
         Some("--help" | "-h") => {
             args.next();
             if args.next().is_some() {
@@ -1775,4 +1787,386 @@ fn run_night(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Resu
     serde_json::to_writer_pretty(&mut *out, &rows)
         .map_err(|_| "集計を出力できませんでした。".to_owned())?;
     writeln!(out).map_err(|_| "集計を出力できませんでした。".to_owned())
+}
+
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum AlignMode {
+    #[default]
+    Public,
+    Correlate,
+    Range,
+}
+
+impl AlignMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Correlate => "raw_correlate",
+            Self::Range => "raw_range",
+        }
+    }
+}
+
+struct AlignOptions {
+    recording: PathBuf,
+    tracker: TrackerLabel,
+    mode: AlignMode,
+    common: Options,
+}
+
+fn align_usage() -> String {
+    ALIGN_USAGE.to_owned()
+}
+
+fn parse_align(mut args: impl Iterator<Item = OsString>) -> Result<Option<AlignOptions>, String> {
+    let mut paths = Vec::new();
+    let mut tracker = None;
+    let mut mode = None;
+    let mut common = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--help" | "-h")
+                if paths.is_empty() && tracker.is_none() && mode.is_none() && common.is_empty() =>
+            {
+                return if args.next().is_none() {
+                    Ok(None)
+                } else {
+                    Err(align_usage())
+                };
+            }
+            Some("--") => {
+                paths.extend(args);
+                break;
+            }
+            Some(flag @ ("--raw-correlate" | "--raw-range")) => {
+                let value = if flag == "--raw-correlate" {
+                    AlignMode::Correlate
+                } else {
+                    AlignMode::Range
+                };
+                if mode.replace(value).is_some() {
+                    return Err(align_usage());
+                }
+            }
+            Some("--tracker") => {
+                let value = args.next().ok_or_else(align_usage)?;
+                let bytes = value
+                    .to_str()
+                    .map(str::as_bytes)
+                    .filter(|bytes| bytes.len() == 1 && bytes[0].is_ascii_uppercase())
+                    .ok_or_else(align_usage)?;
+                if tracker
+                    .replace(TrackerLabel(char::from(bytes[0])))
+                    .is_some()
+                {
+                    return Err(align_usage());
+                }
+            }
+            Some("--one-boot") => common.push(arg),
+            Some(
+                "--columns" | "--config" | "--date" | "--clock-offset-s" | "--utc-offset"
+                | "--format",
+            ) => {
+                common.push(arg);
+                common.push(args.next().ok_or_else(align_usage)?);
+            }
+            Some(value) if value.starts_with('-') => return Err(align_usage()),
+            _ => paths.push(arg),
+        }
+    }
+    if paths.len() != 2 {
+        return Err(align_usage());
+    }
+    let tracker = tracker.ok_or_else(align_usage)?;
+    let mut paths = paths.into_iter();
+    let recording = PathBuf::from(paths.next().ok_or_else(align_usage)?);
+    if recording.as_os_str().is_empty() {
+        return Err(align_usage());
+    }
+    // Common bundle flags have exactly the same validation and defaults as
+    // losses. The explicit delimiter also accepts a path beginning with '-'.
+    let common = parse(
+        std::iter::once(OsString::from("losses"))
+            .chain(common)
+            .chain([OsString::from("--"), paths.next().ok_or_else(align_usage)?]),
+    )
+    .map_err(|_| align_usage())?
+    .ok_or_else(align_usage)?;
+    Ok(Some(AlignOptions {
+        recording,
+        tracker,
+        mode: mode.unwrap_or_default(),
+        common,
+    }))
+}
+
+fn recording_error() -> String {
+    "ドングルの記録を読み取れませんでした。".to_owned()
+}
+
+fn align_time_error() -> String {
+    "照合の入力には絶対時刻が必要です。時刻と時計の差を確かめてください。".to_owned()
+}
+
+fn wall_micros(wall_ms: i64) -> Result<i64, String> {
+    wall_ms.checked_mul(1000).ok_or_else(align_time_error)
+}
+
+#[derive(Default)]
+struct AlignRecording {
+    poses: Vec<PoseSample>,
+    omitted: Vec<OmittedSample>,
+    bytes: Vec<ByteSample>,
+}
+
+fn align_recording(
+    mut reader: RecordReader<BufReader<File>>,
+    tracker: TrackerLabel,
+    mode: AlignMode,
+) -> Result<AlignRecording, String> {
+    let mut decoder = RecordingDecoder::new(reader.header().anonymized);
+    let mut output = AlignRecording::default();
+    while let Some(record) = reader.read_record().map_err(|_| recording_error())? {
+        match record {
+            Record::Input(report) => {
+                let at = wall_micros(report.wall_ms)?;
+                // Consume every report before filtering so alias assignment
+                // agrees with export, including malformed headers and text.
+                match decoder.decode(&report.bytes) {
+                    ReportProjection::Pose(pose) if pose.tracker == Some(tracker) => {
+                        if mode == AlignMode::Correlate {
+                            for (offset, &value) in pose.tail().iter().enumerate() {
+                                output.bytes.push(ByteSample {
+                                    at,
+                                    source: ByteSource::Pose,
+                                    offset: 37 + offset,
+                                    value,
+                                });
+                            }
+                        }
+                        output.poses.push(PoseSample {
+                            at,
+                            position: pose.position_m,
+                            state: pose.tracking_status,
+                            high_flags: pose.tracking_flags,
+                            rotation_invalid: pose.failures.rotation,
+                            other_invalid: pose.failures.other,
+                        });
+                    }
+                    ReportProjection::Unclassified(body) if mode == AlignMode::Correlate => {
+                        for (offset, &value) in body.as_bytes().iter().enumerate() {
+                            output.bytes.push(ByteSample {
+                                at,
+                                source: ByteSource::Report29,
+                                offset,
+                                value,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Record::Omitted {
+                wall_ms,
+                report_type: 0x28,
+                tracker: Some(label),
+                reason: OmittedReason::CheckFailed,
+                ..
+            } if mode == AlignMode::Public && label == tracker => {
+                output.omitted.push(OmittedSample {
+                    at: wall_micros(wall_ms)?,
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(output)
+}
+
+fn align_bundle(source: &Source) -> Result<Vec<BundleSample>, String> {
+    let mut samples = Vec::new();
+    let mut failed = false;
+    source.read(|input| {
+        if input.row.time.base == TimeBase::Absolute {
+            samples.push(BundleSample {
+                at: input.row.time,
+                session: input.session,
+                status: input.row.status(),
+                imu_position: input.row.vector(Column::ImuPos),
+                inlier: input.row.number(Column::Inlier),
+            });
+        } else {
+            failed = true;
+        }
+    })?;
+    if failed {
+        return Err(align_time_error());
+    }
+    Ok(samples)
+}
+
+fn align_second_json(row: &AlignSecond, clock: Clock) -> Value {
+    json!({
+        "at": clock.text(Timestamp { micros: row.at, base: TimeBase::Absolute }),
+        "dongle_states": row.dongle_states,
+        "dongle_last_state": row.dongle_last_state,
+        "high_flag_poses": row.high_flag_poses,
+        "dongle_distance_m": row.dongle_distance_m,
+        "omitted": row.omitted,
+        "bundle_statuses": row.bundle_statuses,
+        "imu_distance_m": row.imu_distance_m,
+        "inlier_median": row.inlier_median,
+    })
+}
+
+fn correlation_json(row: &ByteCorrelation) -> Value {
+    json!({"source": row.source.as_str(), "offset": row.offset,
+        "correlation": row.correlation, "pairs": row.pairs,
+        "distinct_values": row.distinct_values})
+}
+
+fn range_json(row: &RawRange, clock: Clock) -> Value {
+    json!({"loss": row.loss, "session": row.session,
+        "start": clock.text(row.start), "end": clock.text(row.end),
+        "poses": row.poses, "max_distance_m": row.max_distance_m,
+        "end_distance_m": row.end_distance_m, "over_100m": row.over_100m,
+        "rotation": row.rotation, "other": row.other})
+}
+
+fn align_text(
+    out: &mut impl Write,
+    mode: AlignMode,
+    alignment: Alignment,
+    rows: &[Value],
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "offset_s={:.6}\tpaired_displacements={}\tsquared_error={}",
+        alignment.offset_s, alignment.paired_displacements, alignment.squared_error
+    )?;
+    let fields: &[&str] = match mode {
+        AlignMode::Public => &[
+            "at",
+            "dongle_states",
+            "dongle_last_state",
+            "high_flag_poses",
+            "dongle_distance_m",
+            "omitted",
+            "bundle_statuses",
+            "imu_distance_m",
+            "inlier_median",
+        ],
+        AlignMode::Correlate => &[
+            "source",
+            "offset",
+            "correlation",
+            "pairs",
+            "distinct_values",
+        ],
+        AlignMode::Range => &[
+            "loss",
+            "session",
+            "start",
+            "end",
+            "poses",
+            "max_distance_m",
+            "end_distance_m",
+            "over_100m",
+            "rotation",
+            "other",
+        ],
+    };
+    writeln!(out, "{}", fields.join("\t"))?;
+    for row in rows {
+        for (index, field) in fields.iter().enumerate() {
+            if index != 0 {
+                write!(out, "\t")?;
+            }
+            let value = &row[*field];
+            match value {
+                Value::Null => write!(out, "-")?,
+                Value::String(text) => write!(out, "{text}")?,
+                other => write!(out, "{other}")?,
+            }
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}
+
+fn run_align(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Result<(), String> {
+    let Some(options) = parse_align(args)? else {
+        return writeln!(out, "{ALIGN_USAGE}").map_err(read_error);
+    };
+    let reader = RecordReader::new(BufReader::new(
+        File::open(&options.recording).map_err(|_| recording_error())?,
+    ))
+    .map_err(|_| recording_error())?;
+    match (options.mode, reader.header().anonymized) {
+        (AlignMode::Public, false) => {
+            return Err("通常の照合には匿名化した書き出しを指定してください。".to_owned());
+        }
+        (AlignMode::Correlate | AlignMode::Range, true) => {
+            return Err("この集計には匿名化前の元の記録を指定してください。".to_owned());
+        }
+        _ => {}
+    }
+    let common = &options.common;
+    let (config, mut join) = loss_config(common.config.as_deref())?;
+    join.one_boot = common.one_boot;
+    let time = TimeConfig {
+        date: match common.date {
+            Some(date) => date,
+            None => today()?,
+        },
+        utc_offset_minutes: common.utc_minutes,
+    };
+    let source = source(
+        &common.input,
+        columns(common.columns.as_deref())?,
+        time,
+        join,
+    )?;
+    let bundle = align_bundle(&source)?;
+    let recording = align_recording(reader, options.tracker, options.mode)?;
+    let alignment = estimate_offset(&bundle, &recording.poses, AlignConfig::default())
+        .map_err(|_| "記録と束の時計の差を決められませんでした。".to_owned())?;
+    // Alignment/classification use the tracker clock. The common output offset
+    // changes only displayed timestamps (loss-kinds 2.3, unlike night clipping).
+    let clock = Clock {
+        offset_us: common.offset_us,
+        utc_minutes: common.utc_minutes,
+    };
+    let rows = match options.mode {
+        AlignMode::Public => public_table(&bundle, &recording.poses, &recording.omitted, alignment)
+            .map_err(|_| align_time_error())?
+            .iter()
+            .map(|row| align_second_json(row, clock))
+            .collect::<Vec<_>>(),
+        AlignMode::Correlate => raw_correlate(&bundle, &recording.bytes, alignment)
+            .map_err(|_| align_time_error())?
+            .iter()
+            .map(correlation_json)
+            .collect(),
+        AlignMode::Range => {
+            let report = analyze(&source, &config, None)?.0;
+            raw_range(&report, &recording.poses, alignment)
+                .map_err(|_| align_time_error())?
+                .iter()
+                .map(|row| range_json(row, clock))
+                .collect()
+        }
+    };
+    match common.format {
+        Format::Json => {
+            let report = json!({"mode": options.mode.as_str(), "offset_s": alignment.offset_s,
+                "paired_displacements": alignment.paired_displacements,
+                "squared_error": alignment.squared_error, "rows": rows});
+            serde_json::to_writer_pretty(&mut *out, &report)
+                .map_err(|_| "集計を出力できませんでした。".to_owned())?;
+            writeln!(out).map_err(|_| "集計を出力できませんでした。".to_owned())
+        }
+        Format::Text => align_text(out, options.mode, alignment, &rows)
+            .map_err(|_| "集計を出力できませんでした。".to_owned()),
+    }
 }
