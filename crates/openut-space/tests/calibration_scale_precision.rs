@@ -137,6 +137,8 @@ fn replay(motion: Motion, config: &FigureEightConfig) -> FigureEightCollector {
 fn config() -> FigureEightConfig {
     FigureEightConfig {
         max_offset_ms: 50,
+        // These tests retain CA-2's discrete precision fallback as a regression.
+        scale_prior_sd: 0.0,
         ..FigureEightConfig::default()
     }
 }

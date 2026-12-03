@@ -30,15 +30,26 @@ pub(super) fn solve(
     mode: ScaleMode,
     config: &FigureEightConfig,
 ) -> Result<Candidate, CandidateError> {
+    solve_at_scale(samples, axis, mode, 1.0, config)
+}
+
+pub(super) fn solve_at_scale(
+    samples: &[SamplePair],
+    axis: AxisMap,
+    mode: ScaleMode,
+    fixed_scale: f64,
+    config: &FigureEightConfig,
+) -> Result<Candidate, CandidateError> {
     if samples.len() < 3 {
         return Err(CandidateError::Unsolved);
     }
     let samples = map_samples(samples, axis).ok_or(CandidateError::Unsolved)?;
     match mode {
-        ScaleMode::Estimated => fit::<7>(&samples, config),
-        ScaleMode::FixedUnobservable | ScaleMode::FixedByConfig | ScaleMode::FixedImprecise => {
-            fit::<6>(&samples, config)
-        }
+        ScaleMode::Estimated => fit::<7>(&samples, 1.0, config),
+        ScaleMode::FixedUnobservable
+        | ScaleMode::FixedByConfig
+        | ScaleMode::FixedImprecise
+        | ScaleMode::Shrunk => fit::<6>(&samples, fixed_scale, config),
     }
 }
 
@@ -48,9 +59,10 @@ const SCALE: usize = 6;
 
 fn fit<const N: usize>(
     samples: &[SamplePair],
+    fixed_scale: f64,
     config: &FigureEightConfig,
 ) -> Result<Candidate, CandidateError> {
-    fit_with_orientations::<N>(samples, samples, 0.0, config)
+    fit_with_orientations::<N>(samples, samples, 0.0, fixed_scale, config)
 }
 
 /// Refits only an already selected group using separately aligned orientation samples.
@@ -61,6 +73,17 @@ pub(super) fn refine(
     mode: ScaleMode,
     config: &FigureEightConfig,
 ) -> Result<Candidate, CandidateError> {
+    refine_at_scale(positions, orientations, axis, mode, 1.0, config)
+}
+
+pub(super) fn refine_at_scale(
+    positions: &[SamplePair],
+    orientations: &[SamplePair],
+    axis: AxisMap,
+    mode: ScaleMode,
+    fixed_scale: f64,
+    config: &FigureEightConfig,
+) -> Result<Candidate, CandidateError> {
     let positions = map_samples(positions, axis).ok_or(CandidateError::Unsolved)?;
     let orientations = map_samples(orientations, axis).ok_or(CandidateError::Unsolved)?;
     match mode {
@@ -68,16 +91,19 @@ pub(super) fn refine(
             &positions,
             &orientations,
             config.theta_orientation_weight,
+            1.0,
             config,
         ),
-        ScaleMode::FixedUnobservable | ScaleMode::FixedByConfig | ScaleMode::FixedImprecise => {
-            fit_with_orientations::<6>(
-                &positions,
-                &orientations,
-                config.theta_orientation_weight,
-                config,
-            )
-        }
+        ScaleMode::FixedUnobservable
+        | ScaleMode::FixedByConfig
+        | ScaleMode::FixedImprecise
+        | ScaleMode::Shrunk => fit_with_orientations::<6>(
+            &positions,
+            &orientations,
+            config.theta_orientation_weight,
+            fixed_scale,
+            config,
+        ),
     }
 }
 
@@ -85,9 +111,13 @@ fn fit_with_orientations<const N: usize>(
     samples: &[SamplePair],
     orientations: &[SamplePair],
     weight: f64,
+    fixed_scale: f64,
     config: &FigureEightConfig,
 ) -> Result<Candidate, CandidateError> {
-    if samples.len() < 3 || orientations.len() < 3 {
+    if samples.len() < 3
+        || orientations.len() < 3
+        || !(fixed_scale.is_finite() && fixed_scale > 0.0)
+    {
         return Err(CandidateError::Unsolved);
     }
     let n = samples.len() as f64;
@@ -96,8 +126,9 @@ fn fit_with_orientations<const N: usize>(
     };
     let tracker_mean = mean(|sample| sample.tracker.position);
     let controller_mean = mean(|sample| sample.controller.position);
-    let positions = PositionFit::<N>::prepare(samples, tracker_mean, controller_mean, config)
-        .ok_or(CandidateError::Unsolved)?;
+    let positions =
+        PositionFit::<N>::prepare(samples, tracker_mean, controller_mean, fixed_scale, config)
+            .ok_or(CandidateError::Unsolved)?;
     let angle = if weight == 0.0 {
         positions.best_angle()
     } else {
@@ -110,7 +141,7 @@ fn fit_with_orientations<const N: usize>(
     .ok_or(CandidateError::NonPositiveScale)?;
     let solved = positions.solution(angle);
     let yaw = Quat::yaw(angle);
-    let scale = solved.get(SCALE).copied().unwrap_or(1.0);
+    let scale = solved.get(SCALE).copied().unwrap_or(fixed_scale);
     let translation = vector(&solved[TRANSLATION]);
     let lever = vector(&solved[LEVER]);
     let position_rms_m = (samples
@@ -151,6 +182,93 @@ fn fit_with_orientations<const N: usize>(
         lever_arm_m,
         lever_se_m,
     })
+}
+
+/// Scale influence at the completed free fit, with the same centered equations
+/// and lever ridge used by the position solver. Ridge rows are not observations.
+pub(super) fn scale_se_hac(
+    samples: &[SamplePair],
+    axis: AxisMap,
+    theta: f64,
+    config: &FigureEightConfig,
+) -> Option<f64> {
+    let samples = map_samples(samples, axis)?;
+    if samples.len() < 3 || !theta.is_finite() {
+        return None;
+    }
+    let n = samples.len() as f64;
+    let tracker_mean = samples
+        .iter()
+        .map(|sample| sample.tracker.position)
+        .fold(Vec3::ZERO, |a, b| a + b)
+        * n.recip();
+    let controller_mean = samples
+        .iter()
+        .map(|sample| sample.controller.position)
+        .fold(Vec3::ZERO, |a, b| a + b)
+        * n.recip();
+    let (sin, cos) = theta.sin_cos();
+    let target_at_theta = |targets: [f64; 3]| targets[0] + cos * targets[1] + sin * targets[2];
+    let mut equations = NormalEquations::<7>::new();
+    visit_rows(
+        &samples,
+        tracker_mean,
+        controller_mean,
+        1.0,
+        |row, targets| {
+            equations.add_row(row, target_at_theta(targets));
+        },
+    );
+    let ridge = config.lever_regularization.sqrt();
+    for axis in LEVER {
+        let mut row = [0.0; 7];
+        row[axis] = ridge;
+        equations.add_row(row, 0.0);
+    }
+    let solved = equations.solve(config.min_pivot_ratio)?;
+    let mut basis = [0.0; 7];
+    basis[SCALE] = 1.0;
+    let scale_column = equations.solve_with_rhs(basis, config.min_pivot_ratio)?;
+    let mut influences = Vec::with_capacity(samples.len());
+    for sample in &samples {
+        let mut influence = 0.0;
+        visit_rows(
+            std::slice::from_ref(sample),
+            tracker_mean,
+            controller_mean,
+            1.0,
+            |row, targets| {
+                let residual = target_at_theta(targets) - dot(row, solved);
+                influence += dot(row, scale_column) * residual;
+            },
+        );
+        influences.push((sample.controller_at, influence));
+    }
+    hac_error(&mut influences, config.scale_hac_lag)
+}
+
+fn hac_error(influences: &mut [(std::time::Duration, f64)], lag: usize) -> Option<f64> {
+    if influences.is_empty() || !influences.iter().all(|(_, value)| value.is_finite()) {
+        return None;
+    }
+    influences.sort_by_key(|(at, _)| *at);
+    let mut variance = influences
+        .iter()
+        .map(|(_, value)| value * value)
+        .sum::<f64>();
+    for offset in 1..=lag.min(influences.len() - 1) {
+        let covariance = influences
+            .iter()
+            .zip(&influences[offset..])
+            .map(|((_, a), (_, b))| a * b)
+            .sum::<f64>();
+        variance += 2.0 * (1.0 - offset as f64 / (lag as f64 + 1.0)) * covariance;
+    }
+    nonnegative_root(variance)
+}
+
+fn nonnegative_root(variance: f64) -> Option<f64> {
+    variance.is_finite().then(|| variance.max(0.0).sqrt())
 }
 
 /// Three accumulated matrices make each orientation-cost evaluation independent
@@ -257,6 +375,7 @@ impl<const N: usize> PositionFit<N> {
         samples: &[SamplePair],
         tracker_mean: Vec3,
         controller_mean: Vec3,
+        fixed_scale: f64,
         config: &FigureEightConfig,
     ) -> Option<Self> {
         let mut equations = [NormalEquations::<N>::new(); 3];
@@ -265,7 +384,7 @@ impl<const N: usize> PositionFit<N> {
                 equation.add_row(row, target);
             }
         };
-        visit_rows(samples, tracker_mean, controller_mean, rhs);
+        visit_rows(samples, tracker_mean, controller_mean, fixed_scale, rhs);
 
         let ridge = config.lever_regularization.sqrt();
         for axis in LEVER {
@@ -291,10 +410,17 @@ impl<const N: usize> PositionFit<N> {
         }
 
         let mut residuals = [[0.0; 3]; 3];
-        visit_rows(samples, tracker_mean, controller_mean, |row, targets| {
-            let error = std::array::from_fn(|part| targets[part] - dot(row, coefficients[part]));
-            add_outer_product(&mut residuals, error);
-        });
+        visit_rows(
+            samples,
+            tracker_mean,
+            controller_mean,
+            fixed_scale,
+            |row, targets| {
+                let error =
+                    std::array::from_fn(|part| targets[part] - dot(row, coefficients[part]));
+                add_outer_product(&mut residuals, error);
+            },
+        );
         for axis in LEVER {
             add_outer_product(&mut residuals, coefficients.map(|part| ridge * part[axis]));
         }
@@ -395,6 +521,7 @@ fn visit_rows<const N: usize>(
     samples: &[SamplePair],
     tracker_mean: Vec3,
     controller_mean: Vec3,
+    fixed_scale: f64,
     mut visit: impl FnMut([f64; N], [f64; 3]),
 ) {
     for sample in samples {
@@ -418,7 +545,7 @@ fn visit_rows<const N: usize>(
             });
             let mut target = rotated_target[axis];
             if N == SCALE {
-                target[0] -= positions[axis];
+                target[0] -= fixed_scale * positions[axis];
             }
             visit(row, target);
         }
@@ -517,6 +644,53 @@ pub fn off_pivot_rms_m(trackers: &[Pose]) -> Option<f64> {
 mod tests {
     use super::*;
 
+    fn influences(values: &[f64]) -> Vec<(std::time::Duration, f64)> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(index, &value)| (std::time::Duration::from_secs(index as u64), value))
+            .collect()
+    }
+
+    #[test]
+    fn bartlett_hac_matches_independent_errors_and_detects_serial_sign() {
+        let mut paired = influences(&[0.1, 0.1, -0.2, -0.2]);
+        let independent = hac_error(&mut paired, 0).unwrap();
+        assert!((independent - 0.1_f64.sqrt()).abs() < 1e-15);
+        assert!(hac_error(&mut paired, 1).unwrap() > independent);
+        let mut alternating = influences(&[0.1, -0.1, 0.1, -0.1]);
+        assert!(hac_error(&mut alternating, 1).unwrap() < hac_error(&mut alternating, 0).unwrap());
+    }
+
+    #[test]
+    fn hac_is_chronological_and_does_not_count_missing_time_slots() {
+        let mut ordered = influences(&[0.1, 0.1, -0.2, -0.2]);
+        ordered[2].0 = std::time::Duration::from_secs(1_000);
+        ordered[3].0 = std::time::Duration::from_secs(9_000);
+        let expected = hac_error(&mut ordered, 1).unwrap();
+        ordered.swap(0, 3);
+        ordered.swap(1, 2);
+        assert_eq!(hac_error(&mut ordered, 1), Some(expected));
+        assert_eq!(
+            hac_error(&mut influences(&[0.1, 0.1, -0.2, -0.2]), 1),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn hac_clamps_negative_variance_and_bounds_lag_work_without_changing_weights() {
+        assert_eq!(nonnegative_root(-1e-20), Some(0.0));
+        assert_eq!(nonnegative_root(f64::NAN), None);
+        assert_eq!(nonnegative_root(f64::INFINITY), None);
+        assert_eq!(hac_error(&mut [], 1), None);
+        assert_eq!(hac_error(&mut influences(&[f64::NAN]), 0), None);
+        assert_eq!(hac_error(&mut influences(&[f64::MAX]), 0), None);
+        assert!((hac_error(&mut influences(&[1.0, 2.0]), usize::MAX).unwrap() - 3.0).abs() < 1e-15);
+        assert!(
+            (hac_error(&mut influences(&[1.0, 2.0]), 1).unwrap() - 7.0_f64.sqrt()).abs() < 1e-15
+        );
+    }
+
     fn rotation(axis: Vec3, angle: f64) -> Quat {
         let (sin, cos) = (angle * 0.5).sin_cos();
         let v = axis * (sin / axis.norm());
@@ -565,22 +739,26 @@ mod tests {
                     }
                 })
                 .collect();
-            let fitted = solve(&samples, axis, ScaleMode::Estimated, &config).unwrap();
-            let yaw_difference = wrap_yaw(fitted.calibration.yaw_rad - angle.to_radians());
-            assert!(yaw_difference.abs() < 0.001_f64.to_radians(), "{fitted:?}");
-            assert!(
-                (fitted.calibration.scale - scale).abs() < 1e-6,
-                "{fitted:?}"
-            );
-            assert!(
-                (fitted.calibration.translation - translation).norm() < 0.00001,
-                "{fitted:?}"
-            );
-            assert!(
-                ((fitted.lever_arm_m - lever) * scale).norm() < 0.00001,
-                "{fitted:?}"
-            );
-            assert!(fitted.lever_se_m.is_finite());
+            for fitted in [
+                solve(&samples, axis, ScaleMode::Estimated, &config).unwrap(),
+                solve_at_scale(&samples, axis, ScaleMode::Shrunk, scale, &config).unwrap(),
+            ] {
+                let yaw_difference = wrap_yaw(fitted.calibration.yaw_rad - angle.to_radians());
+                assert!(yaw_difference.abs() < 0.001_f64.to_radians(), "{fitted:?}");
+                assert!(
+                    (fitted.calibration.scale - scale).abs() < 1e-6,
+                    "{fitted:?}"
+                );
+                assert!(
+                    (fitted.calibration.translation - translation).norm() < 0.00001,
+                    "{fitted:?}"
+                );
+                assert!(
+                    ((fitted.lever_arm_m - lever) * scale).norm() < 0.00001,
+                    "{fitted:?}"
+                );
+                assert!(fitted.lever_se_m.is_finite());
+            }
         }
     }
 

@@ -196,7 +196,13 @@ pub(super) fn figure_eight_refined(
         && config.orientation_offset_ms >= 0
         && config.scale_se_max.is_finite()
         && config.scale_se_max >= 0.0
-        && config.scale_jackknife_blocks >= 2)
+        && config.scale_jackknife_blocks >= 2
+        && config.scale_prior_sd.is_finite()
+        && config.scale_prior_sd >= 0.0
+        && config.scale_se_inflation.is_finite()
+        && config.scale_se_inflation >= 1.0
+        && config.scale_se_floor.is_finite()
+        && config.scale_se_floor >= 0.0)
     {
         return (Err(FitError::Unsolved), diagnostics);
     }
@@ -206,12 +212,37 @@ pub(super) fn figure_eight_refined(
     if coarse.scale_mode == ScaleMode::Estimated {
         let scale_se = jackknife_scale_se(&refined, &aligned, config);
         diagnostics.scale_se = scale_se;
-        if imprecise_scale(scale_se, config.scale_se_max) {
+        let redo = if config.scale_prior_sd == 0.0 {
+            imprecise_scale(scale_se, config.scale_se_max)
+                .then_some((ScaleMode::FixedImprecise, 1.0))
+        } else {
+            diagnostics.scale_se_hac = solve::scale_se_hac(
+                &refined.positions,
+                refined.fit.axis_map,
+                refined.fit.calibration.yaw_rad,
+                config,
+            );
+            let posterior = scale_se
+                .zip(diagnostics.scale_se_hac)
+                .and_then(|(jackknife, hac)| {
+                    shrink_scale(refined.fit.calibration.scale, jackknife, hac, config)
+                });
+            if let Some(posterior) = posterior {
+                diagnostics.scale_se_used = Some(posterior.error);
+                diagnostics.scale_weight = Some(posterior.weight);
+                diagnostics.scale_post_sd = Some(posterior.sd);
+                Some((ScaleMode::Shrunk, posterior.scale))
+            } else {
+                Some((ScaleMode::FixedImprecise, 1.0))
+            }
+        };
+        if let Some((scale_mode, scale)) = redo {
             diagnostics.estimated_scale = Some(refined.fit.calibration.scale);
-            let fixed = FigureEightFit {
-                scale_mode: ScaleMode::FixedImprecise,
-                ..coarse
-            };
+            // The posterior is determined once from the free fit. Refinement
+            // changes offsets/yaw using this fixed value, never its evidence.
+            let mut fixed = coarse;
+            fixed.scale_mode = scale_mode;
+            fixed.calibration.scale = scale;
             let Some(fixed) = refine_selected(fixed, &aligned, config) else {
                 return (Err(FitError::Unsolved), diagnostics);
             };
@@ -231,14 +262,64 @@ struct RefinedFit {
     orientations: Vec<SamplePair>,
 }
 
+struct ScalePosterior {
+    scale: f64,
+    error: f64,
+    weight: f64,
+    sd: f64,
+}
+
+fn shrink_scale(
+    estimated: f64,
+    jackknife: f64,
+    hac: f64,
+    config: &FigureEightConfig,
+) -> Option<ScalePosterior> {
+    if !(estimated.is_finite()
+        && estimated > 0.0
+        && jackknife.is_finite()
+        && jackknife >= 0.0
+        && hac.is_finite()
+        && hac >= 0.0)
+    {
+        return None;
+    }
+    let tau = config.scale_prior_sd;
+    let error = (config.scale_se_inflation * jackknife.max(hac)).hypot(config.scale_se_floor);
+    let magnitude = tau.max(error);
+    if !error.is_finite() || magnitude <= 0.0 {
+        return None;
+    }
+    let prior = tau / magnitude;
+    let total = prior.hypot(error / magnitude);
+    let weight = (prior / total).powi(2);
+    let scale = 1.0 + weight * (estimated - 1.0);
+    let sd = tau.min(error) / total;
+    [error, weight, scale, sd]
+        .into_iter()
+        .all(f64::is_finite)
+        .then_some(ScalePosterior {
+            scale,
+            error,
+            weight,
+            sd,
+        })
+}
+
 fn refine_selected(
     coarse: FigureEightFit,
     aligned: &impl Fn(i32) -> Vec<SamplePair>,
     config: &FigureEightConfig,
 ) -> Option<RefinedFit> {
+    let fixed_scale = if coarse.scale_mode == ScaleMode::Shrunk {
+        coarse.calibration.scale
+    } else {
+        1.0
+    };
     let (position_offset, positions, position_candidate) = best_position(
         coarse.axis_map,
         coarse.scale_mode,
+        fixed_scale,
         coarse.offset_ms,
         config.fine_offset_ms,
         aligned,
@@ -259,11 +340,12 @@ fn refine_selected(
         }
     }
     let ((.., orientation_offset), orientations) = orientation_best?;
-    let candidate = solve::refine(
+    let candidate = solve::refine_at_scale(
         &positions,
         &orientations,
         coarse.axis_map,
         coarse.scale_mode,
+        fixed_scale,
         config,
     )
     .ok()?;
@@ -283,6 +365,7 @@ fn refine_selected(
 fn best_position(
     axis: AxisMap,
     mode: ScaleMode,
+    fixed_scale: f64,
     center: i32,
     width: i32,
     aligned: &impl Fn(i32) -> Vec<SamplePair>,
@@ -291,7 +374,7 @@ fn best_position(
     let mut best = None;
     for offset in neighborhood(center, width) {
         let samples = aligned(offset);
-        let Ok(candidate) = solve::solve(&samples, axis, mode, config) else {
+        let Ok(candidate) = solve::solve_at_scale(&samples, axis, mode, fixed_scale, config) else {
             continue;
         };
         let rank = (candidate.position_rms_m, offset.abs_diff(center), offset);
@@ -360,6 +443,7 @@ fn jackknife_scale_se(
         let (.., positions, _) = best_position(
             full.fit.axis_map,
             ScaleMode::Estimated,
+            1.0,
             full.fit.offset_ms,
             2,
             &positions_at,
@@ -488,7 +572,7 @@ fn check_quality(
     {
         return Err(FitError::GripSlipped);
     }
-    if fit.scale_mode == ScaleMode::Estimated
+    if matches!(fit.scale_mode, ScaleMode::Estimated | ScaleMode::Shrunk)
         && !(config.min_scale..=config.max_scale).contains(&fit.calibration.scale)
     {
         return Err(FitError::ScaleOutOfRange);
@@ -680,6 +764,47 @@ mod tests {
             &config,
         );
         assert_eq!(choice.decision, Ok(known));
+    }
+
+    #[test]
+    fn posterior_uses_both_standard_errors_inflation_and_floor_once() {
+        let config = FigureEightConfig::default();
+        let posterior = shrink_scale(0.939735, 0.045509, 0.03071, &config).unwrap();
+        let error = (1.25_f64 * 0.045509).hypot(0.01);
+        let weight = 0.03_f64.powi(2) / (0.03_f64.powi(2) + error.powi(2));
+        assert!((posterior.error - error).abs() < 1e-15);
+        assert!((posterior.weight - weight).abs() < 1e-15);
+        assert_eq!(posterior.scale, 1.0 + posterior.weight * (0.939735 - 1.0));
+        assert!((posterior.sd - 0.03 * error / 0.03_f64.hypot(error)).abs() < 1e-15);
+        let swapped = shrink_scale(0.939735, 0.03071, 0.045509, &config).unwrap();
+        assert_eq!(posterior.scale, swapped.scale);
+        let above = shrink_scale(1.060265, 0.045509, 0.03071, &config).unwrap();
+        assert!((above.scale + posterior.scale - 2.0).abs() < 1e-15);
+    }
+
+    #[test]
+    fn posterior_handles_zero_error_and_large_finite_prior_without_overflow() {
+        let exact = FigureEightConfig {
+            scale_se_floor: 0.0,
+            ..FigureEightConfig::default()
+        };
+        let posterior = shrink_scale(0.95, 0.0, 0.0, &exact).unwrap();
+        assert_eq!(
+            (posterior.scale, posterior.weight, posterior.sd),
+            (0.95, 1.0, 0.0)
+        );
+        let huge = FigureEightConfig {
+            scale_prior_sd: 1.7e308,
+            scale_se_floor: 1.7e308,
+            ..exact
+        };
+        let posterior = shrink_scale(0.95, 0.04, 0.03, &huge).unwrap();
+        assert!((posterior.weight - 0.5).abs() < 1e-15);
+        assert!((posterior.scale - 0.975).abs() < 1e-15);
+        assert!((posterior.sd / 1.7e308 - 2.0_f64.sqrt().recip()).abs() < 1e-15);
+        for invalid in [f64::NAN, f64::INFINITY, -0.01] {
+            assert!(shrink_scale(0.95, invalid, 0.01, &huge).is_none());
+        }
     }
 }
 

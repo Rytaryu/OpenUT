@@ -45,6 +45,15 @@ pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::
         outcome,
         attempt.trace.elapsed.as_secs_f64(),
     )?;
+    let config = &attempt.trace.config.fit;
+    writeln!(
+        out,
+        "scale_prior_sd {:.6}　scale_se_inflation {:.6}　scale_se_floor {:.6}　scale_hac_lag {}",
+        config.scale_prior_sd,
+        config.scale_se_inflation,
+        config.scale_se_floor,
+        config.scale_hac_lag,
+    )?;
     if let Some(steamvr) = &attempt.trace.steamvr {
         write_steamvr_diagnostics(out, steamvr)?;
     }
@@ -103,6 +112,16 @@ pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::
         }
         if let Some(value) = diagnostics.estimated_scale {
             writeln!(out, "estimated_scale {value:.6}")?;
+        }
+        for (name, value) in [
+            ("scale_se_hac", diagnostics.scale_se_hac),
+            ("scale_se_used", diagnostics.scale_se_used),
+            ("scale_weight", diagnostics.scale_weight),
+            ("scale_post_sd", diagnostics.scale_post_sd),
+        ] {
+            if let Some(value) = value {
+                writeln!(out, "{name} {value:.6}")?;
+            }
         }
         if let Some(refinement) = diagnostics.refinement {
             writeln!(
@@ -253,6 +272,7 @@ fn fit_error_name(error: FitError) -> &'static str {
 fn scale_mode_name(mode: ScaleMode) -> &'static str {
     match mode {
         ScaleMode::Estimated => "Estimated",
+        ScaleMode::Shrunk => "Shrunk",
         ScaleMode::FixedUnobservable => "FixedUnobservable",
         ScaleMode::FixedByConfig => "FixedByConfig",
         ScaleMode::FixedImprecise => "FixedImprecise",

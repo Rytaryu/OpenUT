@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { planGate, LOST_MS } from './docs-agent-gate.mjs';
 import { parseMarkers } from './docs-agent-lib.mjs';
@@ -491,4 +493,151 @@ test('the publish CLI accepts the gate artifact and reports a missing agent resu
     GITHUB_RUN_NUMBER: RUN_NUMBER, AGENT_RESULT: 'failure' }, argv: [], gh: f.gh, dispatchGh: f.dispatchGh });
   assert.equal(result.outcome, 'job_failed');
   assert.match(comments(f).at(-1).body.body, /outcome=job_failed/);
+});
+
+function subprocessCli(t, options) {
+  const f = fixture(t, options);
+  const gatePath = join(f.directory, 'gate.json');
+  const statePath = join(f.directory, 'publish-state.json');
+  const logPath = join(f.directory, 'http.jsonl');
+  const scenarioPath = join(f.directory, 'http-scenario.json');
+  const preload = join(f.directory, 'fake github.mjs');
+  writeFileSync(gatePath, JSON.stringify(f.gate));
+  writeFileSync(scenarioPath, JSON.stringify({ repo: REPO, target: f.target, base: SHA,
+    tree: TREE, commit: COMMIT, logPath, failTarget: Boolean(options.failTarget) }));
+  // Exercise the real entry point and both real REST clients. This preload is
+  // the entire HTTP transport: no request can fall back to the network.
+  writeFileSync(preload, `
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+const config = JSON.parse(readFileSync(process.env.SYNTHETIC_SCENARIO, 'utf8'));
+const readCalls = () => existsSync(config.logPath)
+  ? readFileSync(config.logPath, 'utf8').trim().split('\\n').filter(Boolean).map(JSON.parse) : [];
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(input);
+  const root = '/repos/' + config.repo;
+  if (url.origin !== 'https://api.github.com' || !url.pathname.startsWith(root + '/')) {
+    throw new Error('unexpected external request');
+  }
+  const path = url.pathname.slice(root.length);
+  const method = init.method ?? 'GET';
+  const body = init.body ? JSON.parse(init.body) : null;
+  const token = init.headers?.Authorization ?? '';
+  let data = {};
+  let status = 200;
+  if (method === 'POST' && path === '/actions/workflows/docs-agent.yml/dispatches') {
+    status = 503;
+    data = { error: 'SYNTHETIC_DISPATCH_ERROR_BODY' };
+  } else if (method === 'GET' && path === '/issues/' + config.target.number) data = config.target;
+  else if (method === 'GET' && path === '/pulls/' + config.target.number) data = config.target;
+  else if (method === 'GET' && path === '/git/commits/' + config.base) data = { tree: { sha: config.tree } };
+  else if (method === 'GET' && path.startsWith('/git/ref/heads/')) status = 404;
+  else if (method === 'GET' && /^\\/issues\\/\\d+\\/comments$/.test(path)) data = [];
+  else if (method === 'POST' && path === '/git/blobs') data = { sha: 'e'.repeat(40) };
+  else if (method === 'POST' && path === '/git/trees') data = { sha: 'f'.repeat(40) };
+  else if (method === 'POST' && path === '/git/commits') data = { sha: config.commit };
+  else if (method === 'POST' && path === '/git/refs') data = { ref: body.ref, object: { sha: body.sha } };
+  else if (method === 'PATCH' && path.startsWith('/git/refs/heads/')) data = { object: { sha: body.sha } };
+  else if (method === 'POST' && path === '/pulls') data = { number: 88, html_url: 'https://github.com/' + config.repo + '/pull/88' };
+  else if ((method === 'POST' && /^\\/issues\\/\\d+\\/(comments|labels)$/.test(path))
+    || (method === 'DELETE' && /^\\/issues\\/\\d+\\/labels\\//.test(path))) {
+    if (config.failTarget && method === 'POST' && path === '/issues/88/labels') status = 503;
+    // Make publication actually fail after the visible ref/PR, so a separate
+    // recover process must use the persisted partial state, not a happy path.
+    if (config.failTarget && method === 'POST' && path === '/issues/55/comments'
+      && !readCalls().some((call) => call.method === method && call.path === path)) status = 503;
+  } else throw new Error('unexpected synthetic GitHub route');
+  appendFileSync(config.logPath, JSON.stringify({ method, path, body, token, status }) + '\\n');
+  return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+};
+`);
+  const env = { ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+    SYNTHETIC_SCENARIO: scenarioPath, GATE_FILE: gatePath, RESULT_DIR: f.resultDir,
+    PUBLISH_STATE: statePath, DOCS_APP_SLUG: APP, DOCS_TOKEN: 'synthetic-docs-token-384',
+    GITHUB_TOKEN: 'synthetic-actions-token-384', REPO, GITHUB_RUN_ID: RUN,
+    GITHUB_RUN_NUMBER: RUN_NUMBER, AGENT_RESULT: 'success' };
+  const invoke = (mode) => spawnSync(process.execPath, ['--import', pathToFileURL(preload).href,
+    fileURLToPath(new URL('./docs-agent-publish.mjs', import.meta.url)), mode], {
+    env, encoding: 'utf8', timeout: 10_000, maxBuffer: 1_000_000,
+  });
+  const calls = () => existsSync(logPath)
+    ? readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [];
+  const posted = () => calls().filter((call) => call.status === 200 && call.method === 'POST' && call.path.endsWith('/comments'));
+  const resultMarkers = () => posted().flatMap((call) => parseMarkers({ user: { login: BOT }, body: call.body.body }));
+  const labels = () => {
+    const byNumber = new Map([[55, new Set(['role:docs'])], [56, new Set(['role:docs'])], [88, new Set()]]);
+    for (const call of calls().filter((entry) => entry.status === 200)) {
+      const match = /^\/issues\/(\d+)\/labels(?:\/(.*))?$/.exec(call.path);
+      if (!match) continue;
+      const current = byNumber.get(Number(match[1]));
+      if (call.method === 'POST') for (const label of call.body.labels) current.add(label);
+      if (call.method === 'DELETE') current.delete(decodeURIComponent(match[2]));
+    }
+    return byNumber;
+  };
+  return { ...f, invoke, calls, posted, resultMarkers, labels, statePath };
+}
+
+test('actual publish and recover CLIs preserve completed results when only the next dispatch returns 503', async (t) => {
+  for (const options of [
+    { outcome: 'pr', kind: 'issue' },
+    { outcome: 'answered', kind: 'pr', changes: [] },
+    { outcome: 'timeout', kind: 'issue', changes: [] },
+  ]) {
+    await t.test(options.outcome, (caseT) => {
+      const f = subprocessCli(caseT, { ...options, remaining: true });
+      const publish = f.invoke('publish');
+      assert.equal(publish.error, undefined);
+      assert.equal(publish.status, 0, publish.stderr);
+      assert.match(publish.stdout + publish.stderr, /::warning::/);
+      const dispatches = f.calls().filter((call) => call.path.endsWith('/dispatches'));
+      assert.equal(dispatches.length, 1);
+      assert.equal(dispatches[0].status, 503);
+      assert.deepEqual(dispatches[0].body, { ref: 'main' });
+      assert.equal(dispatches[0].token, 'Bearer synthetic-actions-token-384');
+      assert.ok(f.calls().filter((call) => !call.path.endsWith('/dispatches'))
+        .every((call) => call.token === 'Bearer synthetic-docs-token-384'));
+      assert.deepEqual(f.resultMarkers(), [{ kind: 'result', run: RUN, outcome: options.outcome }]);
+      const byNumber = f.labels();
+      if (options.outcome === 'pr') {
+        assert.deepEqual([...byNumber.get(55)], []);
+        assert.deepEqual([...byNumber.get(88)], ['role:review']);
+      } else if (options.outcome === 'answered') {
+        assert.deepEqual([...byNumber.get(56)], ['role:review']);
+      } else {
+        assert.deepEqual([...byNumber.get(55)], ['role:docs']);
+        assert.match(f.posted()[0].body.body, /1\/3 回目/);
+      }
+      assert.ok([...byNumber.values()].every((set) => !set.has('role:pm')));
+      assert.ok(existsSync(f.statePath));
+      const beforeRecover = f.calls();
+      // The workflow no longer needs recovery after dispatch-only failure. A
+      // manual/repeated recover must still honor the already completed result.
+      const recover = f.invoke('recover');
+      assert.equal(recover.error, undefined);
+      assert.equal(recover.status, 0, recover.stderr);
+      assert.deepEqual(f.calls(), beforeRecover);
+      for (const privateText of ['synthetic-docs-token-384', 'synthetic-actions-token-384', 'SYNTHETIC_DISPATCH_ERROR_BODY']) {
+        assert.ok(!(publish.stdout + publish.stderr + recover.stdout + recover.stderr).includes(privateText));
+      }
+    });
+  }
+});
+
+test('actual recover still reports a genuinely interrupted target publication as partial and hands it to PM', (t) => {
+  const f = subprocessCli(t, { outcome: 'pr', kind: 'issue', remaining: true, failTarget: true });
+  const publish = f.invoke('publish');
+  assert.equal(publish.error, undefined);
+  assert.equal(publish.status, 1, publish.stderr);
+  assert.ok(f.calls().some((call) => call.path === '/pulls' && call.status === 200));
+  assert.ok(f.calls().some((call) => call.path === '/issues/88/labels' && call.status === 503));
+  assert.ok(f.calls().some((call) => call.path === '/issues/55/comments' && call.status === 503));
+  assert.ok(!f.calls().some((call) => call.path.endsWith('/dispatches')));
+  const recover = f.invoke('recover');
+  assert.equal(recover.error, undefined);
+  assert.equal(recover.status, 0, recover.stderr);
+  assert.deepEqual(f.resultMarkers(), [
+    { kind: 'result', run: RUN, outcome: 'partial' }, { kind: 'handback' },
+  ]);
+  assert.deepEqual([...f.labels().get(55)], ['role:pm']);
+  assert.match(f.posted()[0].body.body, /88/);
 });

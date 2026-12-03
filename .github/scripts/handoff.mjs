@@ -257,8 +257,13 @@ export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch
     // With an events server (D-105) nothing is written to the wake PR: the
     // label is reported to the server instead.
     wake: (wakePr, line) => {
-      if (!events) return must('POST', `/issues/${wakePr}/comments`, { body: line }, wakeToken || token);
       const m = /^WAKE (role:[a-z]+) #(\d+)$/.exec(line);
+      if (m?.[1] === 'role:docs') {
+        return must('POST', '/actions/workflows/docs-agent.yml/dispatches', {
+          ref: 'main', inputs: { number: m[2] },
+        });
+      }
+      if (!events) return must('POST', `/issues/${wakePr}/comments`, { body: line }, wakeToken || token);
       if (!m) throw new Error(`not a wake line: ${line}`);
       return notifyEvents({ events, role: m[1], number: Number(m[2]), fetchImpl });
     },
@@ -722,10 +727,12 @@ export async function run({
   // of runs. A locked wake PR needs the owner's token; anything else (an
   // error of the API) is tried again by the next sweep without any setting.
   if (blocked.length > 0) {
-    const line = (w) => `WAKE ${w.role} #${w.n}`;
+    const docsBlocked = blocked.some((w) => w.role === 'role:docs');
+    const line = (w) => w.role === 'role:docs' ? `docs-agent.yml #${w.n}` : `WAKE ${w.role} #${w.n}`;
     const byLock = blocked.filter((w) => /\b403\b.*locked/i.test(w.message));
-    const cause =
-      byLock.length > 0
+    const cause = docsBlocked
+      ? `ドキュメント担当は Actions の \`docs-agent.yml\` で起動します。次の回に仕組みがやり直します。何回も続くときは、PM が Actions の記録を見てください。`
+      : byLock.length > 0
         ? `起動用の PR は、外から担当を起こされないようにロックしてあります。仕組み（GitHub Actions）のアカウントは、ロックした会話に書けません。**オーナーのトークンを \`WAKE_TOKEN\` という名前で Actions の Secrets に入れると、ロックしたまま書けるようになります**（fine-grained のトークン。このレポジトリだけ、Issues と Pull requests の書き込みだけ。値は、Issue にもチャットにも書かないでください）。仕組みが PR のロックを外すことはありません。`
         : `ロックが理由ではありません（上のエラー）。一時的な失敗なら、次の回に仕組みがやり直します。設定を変える必要はありません。何回も続くときは、PM が Actions の記録を見てください。`;
     const list = (ws) => ws.map((w) => `- \`${line(w)}\``).join('\n');
@@ -733,17 +740,24 @@ export async function run({
       (i) => trusted(i.user) && (i.body ?? '').includes('<!-- handoff:wake-blocked '),
     );
     if (!open) {
+      const introduction = docsBlocked
+        ? '受け渡しの仕組みが担当を起動できませんでした。'
+        : `受け渡しの仕組みが、起動用の PR（#${wakePr}）に合図を書けませんでした。`;
+      const followup = docsBlocked
+        ? 'ラベルの付け替えは済んでいます。起動できるようになった次の回に、仕組みが続きを行います。起動できない対象が増えたときは、この Issue のコメントに足します。起動できるようになったら、PM がこの Issue を閉じます。'
+        : 'ラベルの付け替えは済んでいます。合図が書けるようになった次の回に、仕組みが続きを行います。それまでは、PM か担当が、起動用の PR に上の行を書いてください。合図が増えたときは、この Issue のコメントに足します。合図が書けるようになったら、PM がこの Issue を閉じます。';
+      const heading = docsBlocked ? '起動できなかった対象' : '書けなかった合図';
       await gh.must('POST', '/issues', {
-        title: '受け渡しの仕組みが、起動の合図を書けません',
+        title: docsBlocked ? '受け渡しの仕組みが担当を起動できません' : '受け渡しの仕組みが、起動の合図を書けません',
         labels: ['needs-human'],
-        body: `返事の行き先: role:pm\n\n受け渡しの仕組みが、起動用の PR（#${wakePr}）に合図を書けませんでした。\n\n\`${blocked[0].message.slice(0, 300)}\`\n\n${cause}\n\n書けなかった合図:\n\n${list(blocked)}\n\nラベルの付け替えは済んでいます。合図が書けるようになった次の回に、仕組みが続きを行います。それまでは、PM か担当が、起動用の PR に上の行を書いてください。合図が増えたときは、この Issue のコメントに足します。合図が書けるようになったら、PM がこの Issue を閉じます。\n\n${SIGN}\n${marker('wake-blocked', wakePr)}`,
+        body: `返事の行き先: role:pm\n\n${introduction}\n\n\`${blocked[0].message.slice(0, 300)}\`\n\n${cause}\n\n${heading}:\n\n${list(blocked)}\n\n${followup}\n\n${SIGN}\n${marker('wake-blocked', wakePr)}`,
       });
     } else {
       const known = [open.body ?? '', ...(await gh.list(`/issues/${open.number}/comments`)).filter((c) => trusted(c.user)).map((c) => c.body ?? '')].join('\n');
       const fresh = blocked.filter((w) => !known.includes(`\`${line(w)}\``));
       if (fresh.length > 0) {
         await gh.must('POST', `/issues/${open.number}/comments`, {
-          body: `書けなかった合図が増えました:\n\n${list(fresh)}\n\n\`${fresh[0].message.slice(0, 300)}\`\n\n${cause}\n\n${SIGN}`,
+          body: `${docsBlocked ? '起動できなかった対象' : '書けなかった合図'}が増えました:\n\n${list(fresh)}\n\n\`${fresh[0].message.slice(0, 300)}\`\n\n${cause}\n\n${SIGN}`,
         });
       }
     }

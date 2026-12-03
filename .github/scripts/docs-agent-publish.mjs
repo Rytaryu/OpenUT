@@ -404,11 +404,19 @@ export async function runPublish({ gate, resultDir, gh, dispatchGh = gh, appSlug
     onProgress(state);
     await reportFailure({ gh, selected, result: loaded.result, outcome, repo, runId, url, sanitizeText, state, onProgress });
   }
+  // The target is complete even if waking the remaining backlog fails.
+  state.completedOutcome = outcome;
+  onProgress(state);
   const answer = { outcome, ...(state.prNumber ? { prNumber: state.prNumber } : {}),
     ...(state.commitSha ? { commitSha: state.commitSha } : {}), dispatched: false };
   if (gate.remaining) {
-    await write(dispatchGh, 'POST', '/actions/workflows/docs-agent.yml/dispatches', { ref: 'main' }, '次の回を起こす');
-    answer.dispatched = true;
+    try {
+      await write(dispatchGh, 'POST', '/actions/workflows/docs-agent.yml/dispatches', { ref: 'main' }, '次の回を起こす');
+      answer.dispatched = true;
+    } catch {
+      answer.dispatchFailed = true;
+      console.warn('::warning::次の回を起動できませんでした。残りの仕事は1時間ごとの定期実行で確認します。');
+    }
   }
   return answer;
 }
@@ -428,6 +436,7 @@ export async function runPublishCli({ env = process.env, argv = [], fetchImpl = 
     if (!selected) return { outcome: 'no_work' };
     let state = {};
     try { state = JSON.parse(readFileSync(env.PUBLISH_STATE, 'utf8')); } catch { /* No visible write was recorded. */ }
+    if (OUTCOMES.includes(state.completedOutcome)) return { outcome: state.completedOutcome };
     const outcome = state.visible ? 'partial' : 'publish_error';
     await reportFailure({ ...common, selected, result: {}, outcome, url: runLink(repo, env.GITHUB_RUN_ID), sanitizeText: sanitize, state });
     return { outcome };

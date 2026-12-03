@@ -12,7 +12,8 @@ set -euo pipefail
 : "${EVENTS_URL:?}" "${ROLE:?}" "${NUMBER:?}"
 
 # Only the ChatGPT-side roles are started by an event. The Claude-side roles
-# start on the label itself, and the PM and the docs role look for their labels.
+# start on the label itself. The PM looks for its labels; documentation is
+# dispatched separately to docs-agent.yml.
 case "$ROLE" in
   role:impl | role:review) ;;
   *)
