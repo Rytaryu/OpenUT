@@ -100,6 +100,81 @@ impl FeatureSink for CaptureSink {
 }
 
 #[test]
+fn an_out_of_scope_power_intent_cannot_use_either_transport_entry() {
+    struct UnbuildablePower(TestPower);
+
+    impl PowerSender for UnbuildablePower {
+        fn take_sends(&mut self) -> Vec<PowerSend> {
+            self.0.take_sends()
+        }
+
+        fn is_current(&self, send: PowerSend) -> bool {
+            self.0.is_current(send)
+        }
+
+        fn assemble(&self, _: PowerSend, _: &TrackerEvents) -> Result<Vec<Report>, DropReason> {
+            panic!("scope rejection must precede power report assembly")
+        }
+
+        fn outcome(&mut self, at_ms: u64, send: PowerSend, outcome: SendOutcome) {
+            self.0.outcome(at_ms, send, outcome);
+        }
+    }
+
+    for generic_entry in [false, true] {
+        let (mut tracker, intent) = connected();
+        assert_eq!(
+            intent.validity().check(intent.target, &tracker.current()),
+            Ok(())
+        );
+        let mut power = UnbuildablePower(TestPower::new(intent));
+        let outputs = if generic_entry {
+            power.0.pending.clear();
+            vec![Output::Send(Send {
+                seq: intent.seq,
+                kind: SendKind::Power(intent),
+                reason: SendReason::UserPower,
+                target: intent.target,
+                valid: intent.validity(),
+                at_ms: intent.at_ms,
+            })]
+        } else {
+            Vec::new()
+        };
+        let gate = Arc::new(SendGate::new(tracker.current()));
+        let (reports, observed) = mpsc::channel();
+        let worker = SendWorker::spawn(Arc::clone(&gate), move || {
+            Some(CaptureSink {
+                reports,
+                succeeds: true,
+            })
+        })
+        .unwrap();
+        let mut transport =
+            K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K6.scope());
+        transport.step_with_power(100, 0, &mut tracker, outputs, &mut power);
+        assert!(!transport.needs_tick());
+        assert_eq!(
+            power.0.receipts,
+            [(intent, SendOutcome::Dropped(DropReason::CommandNotAllowed))]
+        );
+        assert!(observed.try_iter().next().is_none());
+        let logs = transport.take_logs();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].id, CommandId::Tc41);
+        assert_eq!(
+            logs[0].action,
+            LogAction::Dropped {
+                reason: DropReason::CommandNotAllowed,
+                site: crate::dongle_send::queue::CheckSite::Queue,
+            }
+        );
+        assert!(logs[0].to_string().contains("許していない命令"));
+        transport.stop_with_power(101, &mut tracker, &mut power);
+    }
+}
+
+#[test]
 fn power_receipt_retains_its_original_intent_when_runtime_sequences_overlap() {
     for succeeds in [true, false] {
         let (mut tracker, intent) = connected();
@@ -110,7 +185,14 @@ fn power_receipt_retains_its_original_intent_when_runtime_sequences_overlap() {
             Some(CaptureSink { reports, succeeds })
         })
         .unwrap();
-        let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+        let mut transport = K4Transport::with_worker(
+            0,
+            gate,
+            worker,
+            CameraRate::Hz50,
+            *b"FR",
+            Trial::W14.scope(),
+        );
         // Power's logical sequence starts at zero independently of K4. Typed routing
         // must not mistake an ordinary receipt for the user's power operation.
         let ordinary = Send {
@@ -162,7 +244,7 @@ fn power_receipt_retains_its_original_intent_when_runtime_sequences_overlap() {
 fn shadow_and_obsolete_power_intents_are_dropped_without_hid_or_success() {
     let (mut tracker, intent) = connected();
     let mut power = TestPower::new(intent);
-    let mut shadow = K4Transport::shadow(0, tracker.current());
+    let mut shadow = K4Transport::shadow(0, tracker.current(), Trial::W14.scope());
     shadow.step_with_power(100, 0, &mut tracker, Vec::new(), &mut power);
     assert_eq!(
         power.receipts,
@@ -197,7 +279,14 @@ fn shadow_and_obsolete_power_intents_are_dropped_without_hid_or_success() {
         })
     })
     .unwrap();
-    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+    let mut transport = K4Transport::with_worker(
+        0,
+        gate,
+        worker,
+        CameraRate::Hz50,
+        *b"FR",
+        Trial::W14.scope(),
+    );
     transport.step_with_power(100, 0, &mut tracker, Vec::new(), &mut power);
     finish(&mut transport, &mut tracker, &mut power);
     assert_eq!(
@@ -278,7 +367,14 @@ fn safety_stop_distinguishes_unstarted_power_from_possibly_delivered_power() {
         })
         .unwrap();
         let safety = SendSafety::new(Arc::clone(&gate));
-        let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+        let mut transport = K4Transport::with_worker(
+            0,
+            gate,
+            worker,
+            CameraRate::Hz50,
+            *b"FR",
+            Trial::W14.scope(),
+        );
         transport.step_with_power(100, 0, &mut tracker, Vec::new(), &mut power);
         entered.recv_timeout(LIMIT).unwrap();
         safety.trip(101, SafetyReason::HubAppeared);
@@ -331,8 +427,14 @@ fn reconnected_slot_cannot_receive_the_previous_connections_power_intent() {
         move || Some(HeldSink { calls, pause: None })
     })
     .unwrap();
-    let mut transport =
-        K4Transport::with_worker(0, Arc::clone(&gate), worker, CameraRate::Hz50, *b"FR");
+    let mut transport = K4Transport::with_worker(
+        0,
+        Arc::clone(&gate),
+        worker,
+        CameraRate::Hz50,
+        *b"FR",
+        Trial::W14.scope(),
+    );
     transport.step_with_power(100, 0, &mut tracker, Vec::new(), &mut power);
     entered.recv_timeout(LIMIT).unwrap();
     let mut replacement = tracker.current();
@@ -414,7 +516,14 @@ fn stopping_an_all_off_queue_returns_one_dropped_receipt_for_every_original_targ
         move || Some(HeldSink { calls, pause: None })
     })
     .unwrap();
-    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+    let mut transport = K4Transport::with_worker(
+        0,
+        gate,
+        worker,
+        CameraRate::Hz50,
+        *b"FR",
+        Trial::W14.scope(),
+    );
     transport.step_with_power(2_000, 0, &mut tracker, Vec::new(), &mut power);
     entered.recv_timeout(LIMIT).unwrap();
     transport.stop_with_power(2_001, &mut tracker, &mut power);
@@ -464,7 +573,14 @@ fn real_power_adapter_sends_apf_once_and_matches_disconnect_before_receipt() {
         })
     })
     .unwrap();
-    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+    let mut transport = K4Transport::with_worker(
+        0,
+        gate,
+        worker,
+        CameraRate::Hz50,
+        *b"FR",
+        Trial::W14.scope(),
+    );
     transport.step_with_power(100, 0, &mut tracker, Vec::new(), &mut power);
     assert_eq!(observed.recv_timeout(LIMIT).unwrap(), b"APF");
 
@@ -540,8 +656,15 @@ fn a_power_receipt_cannot_consume_a_queued_camera_rates_matching_logical_sequenc
         Some(HeldPowerSink { reports, resume })
     })
     .unwrap();
-    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR")
-        .with_frequency(frequency.clone());
+    let mut transport = K4Transport::with_worker(
+        0,
+        gate,
+        worker,
+        CameraRate::Hz50,
+        *b"FR",
+        Trial::W14.scope(),
+    )
+    .with_frequency(frequency.clone());
     transport.step_with_power(100, 0, &mut tracker, Vec::new(), &mut power);
     assert_eq!(observed.recv_timeout(LIMIT).unwrap(), b"APF");
     let camera = Send {

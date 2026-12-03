@@ -141,7 +141,7 @@ fn exercise(boundary: Boundary, expect_started: bool, expect_calls: usize) {
         _ => {}
     }));
 
-    let mut queue = SendQueue::new(10, Mode::Device);
+    let mut queue = SendQueue::new(10, Mode::Device, crate::run::Trial::K4.scope());
     let first = intent(1);
     let second = intent(2);
     assert_eq!(queue.enqueue(first, 0), None);

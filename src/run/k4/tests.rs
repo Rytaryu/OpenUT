@@ -8,6 +8,7 @@ use openut_dongle::record::{RawReport, Record, RecordReader};
 
 use super::*;
 use crate::dongle_send::queue::LogAction;
+use crate::run::Trial;
 
 #[cfg(feature = "unverified-commands")]
 mod frequency;
@@ -154,7 +155,8 @@ fn trial_recording_keeps_private_fields_out_of_console_logs_and_shared_output() 
     let mut tracker = TrackerEvents::trial();
     let gate = Arc::new(SendGate::new(tracker.current()));
     let worker = SendWorker::spawn(Arc::clone(&gate), || Some(FakeSink)).unwrap();
-    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+    let mut transport =
+        K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K4.scope());
     let mut display = TrackingDisplay::new();
     let mut console = Vec::new();
     let (_, logs) = replay_reports(&mut tracker, &mut transport, reports, |at, raw, batch| {
@@ -256,7 +258,7 @@ fn expected_commands() -> Vec<CommandId> {
 #[test]
 fn shadow_replays_the_command_order_without_a_transport_or_physical_wifi_event() {
     let mut tracker = TrackerEvents::new();
-    let mut transport = K4Transport::shadow(0, tracker.current());
+    let mut transport = K4Transport::shadow(0, tracker.current(), Trial::K4.scope());
     assert!(!transport.active());
     let (outputs, logs) = replay(&mut tracker, &mut transport);
     assert_eq!(commands(&logs, Mode::Shadow), expected_commands());
@@ -299,7 +301,8 @@ fn trial_replays_the_same_logical_order_and_the_real_physical_reports() {
     let (report_tx, report_rx) = mpsc::channel();
     let worker = SendWorker::spawn(Arc::clone(&gate), move || Some(RecordingSink(report_tx)))
         .expect("create synthetic sender");
-    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+    let mut transport =
+        K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K4.scope());
     assert!(transport.active());
     let (outputs, logs) = replay(&mut tracker, &mut transport);
     assert_eq!(commands(&logs, Mode::Device), expected_commands());
@@ -388,7 +391,8 @@ fn rejected_wifi_shape_logs_only_a_reason_and_does_not_send_the_wifi_tail() {
         let (report_tx, report_rx) = mpsc::channel();
         let worker = SendWorker::spawn(Arc::clone(&gate), move || Some(RecordingSink(report_tx)))
             .expect("create synthetic sender");
-        let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+        let mut transport =
+            K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K4.scope());
         let (outputs, logs) = replay_reports(
             &mut tracker,
             &mut transport,
@@ -533,8 +537,14 @@ fn check_saved_stop_boundary(phase: StopPhase) {
         })
     })
     .unwrap();
-    let mut transport =
-        K4Transport::with_worker(0, Arc::clone(&gate), worker, CameraRate::Hz50, *b"FR");
+    let mut transport = K4Transport::with_worker(
+        0,
+        Arc::clone(&gate),
+        worker,
+        CameraRate::Hz50,
+        *b"FR",
+        Trial::K4.scope(),
+    );
     let initial = tracker.start(0);
     transport.step(0, 1234, &mut tracker, initial);
     for report in fixture().into_iter().take(2) {

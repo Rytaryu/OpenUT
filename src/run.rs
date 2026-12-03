@@ -16,6 +16,8 @@ mod k4;
 #[cfg(any(test, all(windows, feature = "unverified-commands")))]
 pub mod pairing_io;
 pub mod pipeline;
+pub mod trial_scope;
+pub use trial_scope::{Trial, TrialScope};
 #[cfg(all(any(windows, test), feature = "unverified-commands"))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod power_io;
@@ -40,27 +42,13 @@ pub struct RunOptions {
     pub trial: Option<Trial>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Trial {
-    K4,
-    K5,
-    K6,
-    W14,
-}
-
 #[cfg(any(windows, test))]
 fn effective_settings_line(
     bridge: crate::config::BridgeSettings,
     trial: Option<Trial>,
     camera_rate: crate::hub_camera_rate::CameraRate,
 ) -> String {
-    let trial = match trial {
-        Some(Trial::K4) => "K4",
-        Some(Trial::K5) => "K5",
-        Some(Trial::K6) => "K6",
-        Some(Trial::W14) => "W14",
-        None => "off",
-    };
+    let trial = trial.map_or("off", Trial::as_str);
     let angular_velocity = match bridge.angular_velocity {
         crate::config::AngularVelocity::Off => "off",
         crate::config::AngularVelocity::Body => "body",
@@ -270,16 +258,10 @@ mod windows {
             println!("{marker}　試し用の版");
             log.write(format_args!("{marker}　試し用の版"));
             if let Some(trial) = options.trial {
-                println!("試す命令　TC-05、TC-08、TC-07、TC-06、TC-11、TC-09、TC-02、TC-10、TC-12");
-                if trial == Trial::K6 {
-                    println!("セットアップの命令　TC-50、TC-09、TC-11、TC-02m、TC-34、TC-33");
+                for line in trial.scope().startup_lines() {
+                    println!("{line}");
+                    log.write(format_args!("{line}"));
                 }
-            }
-            if options.trial == Some(Trial::K5) {
-                println!("ペアリングを操作したときに送る命令　DC-04、DC-03a、DC-03c、DC-03e");
-            }
-            if options.trial == Some(Trial::W14) {
-                println!("電源のボタンを操作したときだけ送る命令　TC-41（APF）");
             }
         }
         log.write(format_args!("OpenUT を起動します。"));
@@ -489,6 +471,7 @@ mod windows {
             config.k4,
             camera_rate,
             physical,
+            trial_mode.unwrap_or(Trial::K4).scope(),
             &devices,
             tracking.current(),
         )?
@@ -930,7 +913,11 @@ mod windows {
                         report_notice(message, &mut console, log)?;
                     }
                     if resume_shadow && !transport.needs_tick() {
-                        transport = K4Transport::shadow(config.k4.send_gap_ms, tracking.current());
+                        transport = K4Transport::shadow(
+                            config.k4.send_gap_ms,
+                            tracking.current(),
+                            trial_mode.unwrap_or(Trial::K4).scope(),
+                        );
                         resume_shadow = false;
                     }
                     let item = pending_capture.take();
@@ -1378,6 +1365,7 @@ mod windows {
         config: K4Settings,
         camera_rate: crate::hub_camera_rate::CameraRate,
         trial: bool,
+        scope: super::TrialScope,
         devices: &DeviceList,
         current: openut_runtime::Current,
     ) -> Result<K4Transport, String> {
@@ -1400,10 +1388,11 @@ mod windows {
                 worker,
                 rate,
                 config.wifi_country,
+                scope,
             ));
         }
         let _ = (trial, devices, camera_rate);
-        Ok(K4Transport::shadow(config.send_gap_ms, current))
+        Ok(K4Transport::shadow(config.send_gap_ms, current, scope))
     }
 
     #[cfg(feature = "unverified-commands")]
