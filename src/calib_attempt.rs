@@ -205,6 +205,22 @@ fn default_scale_jackknife_blocks() -> usize {
     FigureEightConfig::default().scale_jackknife_blocks
 }
 
+fn default_scale_prior_sd() -> f64 {
+    FigureEightConfig::default().scale_prior_sd
+}
+
+fn default_scale_se_inflation() -> f64 {
+    FigureEightConfig::default().scale_se_inflation
+}
+
+fn default_scale_se_floor() -> f64 {
+    FigureEightConfig::default().scale_se_floor
+}
+
+fn default_scale_hac_lag() -> usize {
+    FigureEightConfig::default().scale_hac_lag
+}
+
 impl From<LegacyConfig> for CalibrationFlowConfig {
     fn from(config: LegacyConfig) -> Self {
         let fit = FigureEightConfig {
@@ -263,6 +279,14 @@ struct SavedFitConfig {
     scale_se_max: f64,
     #[serde(default = "default_scale_jackknife_blocks")]
     scale_jackknife_blocks: usize,
+    #[serde(default = "default_scale_prior_sd")]
+    scale_prior_sd: f64,
+    #[serde(default = "default_scale_se_inflation")]
+    scale_se_inflation: f64,
+    #[serde(default = "default_scale_se_floor")]
+    scale_se_floor: f64,
+    #[serde(default = "default_scale_hac_lag")]
+    scale_hac_lag: usize,
     min_correlation: f64,
     max_sample_gap: Duration,
     #[serde(with = "SavedPairConfig")]
@@ -407,6 +431,7 @@ enum SavedFitError {
 #[serde(remote = "ScaleMode", rename_all = "snake_case")]
 enum SavedScaleMode {
     Estimated,
+    Shrunk,
     FixedUnobservable,
     FixedByConfig,
     FixedImprecise,
@@ -434,6 +459,14 @@ struct SavedFitDiagnostics {
     scale_se: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     estimated_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale_se_hac: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale_se_used: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale_weight: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale_post_sd: Option<f64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -784,6 +817,10 @@ pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, b
         orientation_offset_ms: Option<i32>,
         scale_se_max: Option<f64>,
         scale_jackknife_blocks: Option<usize>,
+        scale_prior_sd: Option<f64>,
+        scale_se_inflation: Option<f64>,
+        scale_se_floor: Option<f64>,
+        scale_hac_lag: Option<usize>,
     }
     let Header { version, config } = serde_json::from_slice(&bytes).map_err(invalid_read)?;
     let used_defaults = config.fit.is_none_or(|fit| {
@@ -792,6 +829,10 @@ pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, b
             || fit.orientation_offset_ms.is_none()
             || fit.scale_se_max.is_none()
             || fit.scale_jackknife_blocks.is_none()
+            || fit.scale_prior_sd.is_none()
+            || fit.scale_se_inflation.is_none()
+            || fit.scale_se_floor.is_none()
+            || fit.scale_hac_lag.is_none()
     });
     let trace = match version {
         VERSION => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(&bytes)
@@ -865,6 +906,9 @@ fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
         config.min_correlation,
         config.theta_orientation_weight,
         config.scale_se_max,
+        config.scale_prior_sd,
+        config.scale_se_inflation,
+        config.scale_se_floor,
         config.lever_regularization,
         config.scale_observability_min_m,
         config.axis_position_unit_m,
@@ -949,6 +993,10 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
                 && fit.off_pivot_rms_m.is_none_or(f64::is_finite)
                 && fit.scale_se.is_none_or(f64::is_finite)
                 && fit.estimated_scale.is_none_or(f64::is_finite)
+                && fit.scale_se_hac.is_none_or(f64::is_finite)
+                && fit.scale_se_used.is_none_or(f64::is_finite)
+                && fit.scale_weight.is_none_or(f64::is_finite)
+                && fit.scale_post_sd.is_none_or(f64::is_finite)
                 && fit.refinement.is_none_or(|refinement| {
                     refinement.theta_orientation_weight.is_finite()
                         && refinement.position_only_yaw_rad.is_finite()

@@ -942,6 +942,7 @@ mod figure_eight {
     #[test]
     fn fits_noisy_horizontal_and_vertical_figure_eights_and_recovers_the_delay() {
         let config = FigureEightConfig {
+            scale_prior_sd: 0.0,
             known_axis_group: None,
             ..FigureEightConfig::default()
         };
@@ -988,7 +989,10 @@ mod figure_eight {
 
     #[test]
     fn fits_yaw_across_the_half_turn_boundary_without_a_rotation_requirement() {
-        let config = FigureEightConfig::default();
+        let config = FigureEightConfig {
+            scale_prior_sd: 0.0,
+            ..FigureEightConfig::default()
+        };
         let motion = Motion {
             follow: 0.5,
             ..Motion::default()
@@ -1042,7 +1046,10 @@ mod figure_eight {
             wobble: 0.0,
             ..Motion::default()
         };
-        let config = FigureEightConfig::default();
+        let config = FigureEightConfig {
+            scale_prior_sd: 0.0,
+            ..FigureEightConfig::default()
+        };
         let mut replay = replay(rig, motion, &config, None, false, END_MS);
         let result = fit(&mut replay, &config);
         assert_eq!(result.scale_mode, ScaleMode::Estimated);
@@ -1130,6 +1137,7 @@ mod figure_eight {
     #[test]
     fn fixes_scale_for_a_motion_around_one_pivot_and_keeps_configured_scale_reproducible() {
         let config = FigureEightConfig {
+            scale_prior_sd: 0.0,
             known_axis_group: None,
             ..FigureEightConfig::default()
         };

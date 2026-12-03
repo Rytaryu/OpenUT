@@ -242,7 +242,10 @@ fn a_successful_attempt_roundtrips_through_file_and_replay() {
         assert!(report.contains(field), "{field}");
     }
 
-    let forced = replay_with(&attempt, &["--scale-observability-min-m", "0"]);
+    let forced = replay_with(
+        &attempt,
+        &["--scale-observability-min-m", "0", "--scale-prior-sd", "0"],
+    );
     assert!(forced.contains("scale_mode Estimated"));
 }
 
@@ -342,6 +345,7 @@ fn version_two_real_attempts_migrate_and_replay_with_correct_rotations() {
             config.fit.known_axis_group = known;
             // This migration regression preserves the pre-CA-2 estimated fit.
             config.fit.scale_se_max = f64::MAX;
+            config.fit.scale_prior_sd = 0.0;
             let replayed = replay_attempt(&trace, config).unwrap();
             assert_eq!(replayed.trace.end, AttemptEnd::Completed, "{file_name}");
 
@@ -396,9 +400,10 @@ fn refined_real_attempts_agree_and_keep_position_and_orientation_offsets_separat
             .join(file_name);
         let (trace, used_defaults) = calib_attempt::read_with_refinement_defaults(&path).unwrap();
         assert!(used_defaults);
-        // Keep CA-1's offset/yaw evidence separate from CA-2's scale decision.
+        // Keep CA-1's offset/yaw evidence separate from later scale decisions.
         let mut refinement_config = trace.config.clone();
         refinement_config.fit.scale_se_max = f64::MAX;
+        refinement_config.fit.scale_prior_sd = 0.0;
         let refined = replay_attempt(&trace, refinement_config).unwrap();
         assert_eq!(refined.trace.end, AttemptEnd::Completed, "{file_name}");
         let fit_diagnostics = refined
@@ -422,6 +427,7 @@ fn refined_real_attempts_agree_and_keep_position_and_orientation_offsets_separat
         let mut position_only = trace.config.clone();
         position_only.fit.theta_orientation_weight = 0.0;
         position_only.fit.scale_se_max = f64::MAX;
+        position_only.fit.scale_prior_sd = 0.0;
         let position_only = replay_attempt(&trace, position_only).unwrap();
         let position_fit = position_only
             .trace
@@ -492,7 +498,7 @@ fn refined_real_attempts_agree_and_keep_position_and_orientation_offsets_separat
 }
 
 #[test]
-fn real_attempts_fix_imprecise_scale_and_preserve_the_jackknife_evidence_on_roundtrip() {
+fn real_attempts_roundtrip_the_shrunk_scale_and_its_original_precision_evidence() {
     let mut yaws = Vec::new();
     for (file_name, expected_samples) in [
         ("2026-12-01-scale-out-of-range.json", 185),
@@ -506,6 +512,10 @@ fn real_attempts_fix_imprecise_scale_and_preserve_the_jackknife_evidence_on_roun
         assert!(used_defaults);
         assert_eq!(trace.config.fit.scale_se_max, 0.015);
         assert_eq!(trace.config.fit.scale_jackknife_blocks, 6);
+        assert_eq!(trace.config.fit.scale_prior_sd, 0.03);
+        assert_eq!(trace.config.fit.scale_se_inflation, 1.25);
+        assert_eq!(trace.config.fit.scale_se_floor, 0.01);
+        assert_eq!(trace.config.fit.scale_hac_lag, 10);
         let replayed = replay_attempt(&trace, trace.config.clone()).unwrap();
         assert_eq!(replayed.trace.end, AttemptEnd::Completed, "{file_name}");
         let diagnostics = replayed.trace.diagnostics.as_ref().unwrap();
@@ -513,9 +523,8 @@ fn real_attempts_fix_imprecise_scale_and_preserve_the_jackknife_evidence_on_roun
         let evidence = diagnostics.fit.as_ref().unwrap();
         let fit = evidence.fit.unwrap();
         assert_eq!(fit.sample_count, expected_samples, "{file_name}");
-        assert_eq!(fit.scale_mode, ScaleMode::FixedImprecise);
-        assert_eq!(evidence.scale_mode, Some(ScaleMode::FixedImprecise));
-        assert_eq!(fit.calibration.scale, 1.0);
+        assert_eq!(fit.scale_mode, ScaleMode::Shrunk);
+        assert_eq!(evidence.scale_mode, Some(ScaleMode::Shrunk));
         assert_eq!(fit.axis_map, AxisMap::IDENTITY);
         let scale_se = evidence
             .scale_se
@@ -526,10 +535,24 @@ fn real_attempts_fix_imprecise_scale_and_preserve_the_jackknife_evidence_on_roun
         );
         let estimated_scale = evidence
             .estimated_scale
-            .expect("keep the estimated scale before fixing");
+            .expect("keep the estimated scale before shrinking");
         assert!(estimated_scale.is_finite() && estimated_scale > 0.0);
+        let hac = evidence.scale_se_hac.expect("HAC is retained");
+        let used_se = evidence.scale_se_used.expect("the used SE is retained");
+        let weight = evidence
+            .scale_weight
+            .expect("the shrinkage weight is retained");
+        let post_sd = evidence
+            .scale_post_sd
+            .expect("the posterior SD is retained");
+        assert!(hac.is_finite() && hac >= 0.0);
+        assert!(used_se.is_finite() && used_se >= scale_se);
+        assert!(weight.is_finite() && (0.0..1.0).contains(&weight));
+        assert!(post_sd.is_finite() && post_sd > 0.0);
+        assert!((fit.calibration.scale - (1.0 + weight * (estimated_scale - 1.0))).abs() < 1e-9);
         let mut unfixed_config = trace.config.clone();
         unfixed_config.fit.scale_se_max = f64::MAX;
+        unfixed_config.fit.scale_prior_sd = 0.0;
         let unfixed = replay_attempt(&trace, unfixed_config).unwrap();
         let unfixed_fit = unfixed
             .trace
@@ -544,7 +567,7 @@ fn real_attempts_fix_imprecise_scale_and_preserve_the_jackknife_evidence_on_roun
         assert_eq!(unfixed_fit.scale_mode, ScaleMode::Estimated);
         assert_eq!(
             estimated_scale, unfixed_fit.calibration.scale,
-            "the saved estimate must be the fit before replacing it with one"
+            "the saved estimate must be the initial free fit before shrinking"
         );
         yaws.push(fit.calibration.yaw_rad.to_degrees());
 
@@ -565,20 +588,33 @@ fn real_attempts_fix_imprecise_scale_and_preserve_the_jackknife_evidence_on_roun
         assert_eq!(saved_json["version"], 3);
         assert_eq!(saved_json["config"]["fit"]["scale_se_max"], 0.015);
         assert_eq!(saved_json["config"]["fit"]["scale_jackknife_blocks"], 6);
-        assert_eq!(
-            saved_json["diagnostics"]["fit"]["scale_mode"],
-            "fixed_imprecise"
-        );
+        assert_eq!(saved_json["config"]["fit"]["scale_prior_sd"], 0.03);
+        assert_eq!(saved_json["config"]["fit"]["scale_se_inflation"], 1.25);
+        assert_eq!(saved_json["config"]["fit"]["scale_se_floor"], 0.01);
+        assert_eq!(saved_json["config"]["fit"]["scale_hac_lag"], 10);
+        assert_eq!(saved_json["diagnostics"]["fit"]["scale_mode"], "shrunk");
         assert_eq!(saved_json["diagnostics"]["fit"]["scale_se"], scale_se);
         assert_eq!(
             saved_json["diagnostics"]["fit"]["estimated_scale"],
             estimated_scale
         );
+        assert_eq!(saved_json["diagnostics"]["fit"]["scale_se_hac"], hac);
+        assert_eq!(saved_json["diagnostics"]["fit"]["scale_se_used"], used_se);
+        assert_eq!(saved_json["diagnostics"]["fit"]["scale_weight"], weight);
+        assert_eq!(saved_json["diagnostics"]["fit"]["scale_post_sd"], post_sd);
         let report = render(&replayed);
         for field in [
-            "scale_mode FixedImprecise",
+            "scale_mode Shrunk",
             "scale_se ",
             "estimated_scale ",
+            "scale_se_hac ",
+            "scale_se_used ",
+            "scale_weight ",
+            "scale_post_sd ",
+            "scale_prior_sd 0.030000",
+            "scale_se_inflation 1.250000",
+            "scale_se_floor 0.010000",
+            "scale_hac_lag 10",
             "scale_se_max 0.015000",
             "scale_jackknife_blocks 6",
         ] {
@@ -595,7 +631,7 @@ fn real_attempts_fix_imprecise_scale_and_preserve_the_jackknife_evidence_on_roun
     }
     assert!(
         (yaws[0] - yaws[1]).abs() <= 0.5,
-        "fixed yaw values: {yaws:?}"
+        "shrunk yaw values: {yaws:?}"
     );
 }
 

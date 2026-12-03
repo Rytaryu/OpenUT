@@ -496,7 +496,18 @@ fn scale_precision_evidence_roundtrips_and_older_traces_default_only_missing_set
 #[test]
 fn nonfinite_scale_precision_evidence_is_rejected_without_writing_a_partial_attempt() {
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        for field in ["scale_se", "estimated_scale", "scale_se_max"] {
+        for field in [
+            "scale_se",
+            "estimated_scale",
+            "scale_se_max",
+            "scale_se_hac",
+            "scale_se_used",
+            "scale_weight",
+            "scale_post_sd",
+            "scale_prior_sd",
+            "scale_se_inflation",
+            "scale_se_floor",
+        ] {
             let directory = TestDirectory::new().unwrap();
             let mut input = trace(325, Duration::ZERO);
             let mut fit = FigureEightDiagnostics {
@@ -509,6 +520,13 @@ fn nonfinite_scale_precision_evidence_is_rejected_without_writing_a_partial_atte
                 "scale_se" => fit.scale_se = Some(value),
                 "estimated_scale" => fit.estimated_scale = Some(value),
                 "scale_se_max" => input.config.fit.scale_se_max = value,
+                "scale_se_hac" => fit.scale_se_hac = Some(value),
+                "scale_se_used" => fit.scale_se_used = Some(value),
+                "scale_weight" => fit.scale_weight = Some(value),
+                "scale_post_sd" => fit.scale_post_sd = Some(value),
+                "scale_prior_sd" => input.config.fit.scale_prior_sd = value,
+                "scale_se_inflation" => input.config.fit.scale_se_inflation = value,
+                "scale_se_floor" => input.config.fit.scale_se_floor = value,
                 _ => unreachable!(),
             }
             input.diagnostics = Some(AttemptDiagnostics {
@@ -522,5 +540,173 @@ fn nonfinite_scale_precision_evidence_is_rejected_without_writing_a_partial_atte
             assert!(attempt_files(&directory.0).unwrap().is_empty());
             assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
         }
+    }
+}
+
+#[test]
+fn shrunk_evidence_roundtrips_without_changing_the_record_version_and_reaches_live_logs() {
+    let directory = TestDirectory::new().unwrap();
+    let mut input = trace(326, Duration::from_secs(2));
+    input.config.fit.scale_prior_sd = 0.04;
+    input.config.fit.scale_se_inflation = 1.5;
+    input.config.fit.scale_se_floor = 0.015;
+    input.config.fit.scale_hac_lag = 4;
+    input.diagnostics = Some(AttemptDiagnostics {
+        fit: Some(FigureEightDiagnostics {
+            scale_mode: Some(ScaleMode::Shrunk),
+            scale_se: Some(0.046),
+            estimated_scale: Some(0.94),
+            scale_se_hac: Some(0.031),
+            scale_se_used: Some(0.058),
+            scale_weight: Some(0.2125),
+            scale_post_sd: Some(0.0266),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    write(&directory.0, &input).unwrap();
+    let path = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    let (decoded, defaults) = read_with_refinement_defaults(&path).unwrap();
+    assert!(!defaults);
+    assert_eq!(decoded, input);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["diagnostics"]["fit"]["scale_mode"], "shrunk");
+    let mut summary = Vec::new();
+    crate::calib_attempt_report::write_summary(
+        &mut summary,
+        &crate::calib_flow::CalibrationAttempt {
+            trace: decoded.clone(),
+        },
+    )
+    .unwrap();
+    let summary = String::from_utf8(summary).unwrap();
+    for field in [
+        "scale_mode Shrunk",
+        "estimated_scale 0.940000",
+        "scale_se 0.046000",
+        "scale_se_hac 0.031000",
+        "scale_se_used 0.058000",
+        "scale_weight 0.212500",
+        "scale_post_sd 0.026600",
+        "scale_prior_sd 0.040000",
+        "scale_se_inflation 1.500000",
+        "scale_se_floor 0.015000",
+        "scale_hac_lag 4",
+    ] {
+        assert!(summary.contains(field), "{field}: {summary}");
+    }
+
+    // Settings are part of the live log even when an attempt ends before fitting.
+    let mut unfinished = decoded;
+    unfinished.diagnostics = None;
+    let mut log = Vec::new();
+    crate::calib_attempt_report::write_summary(
+        &mut log,
+        &crate::calib_flow::CalibrationAttempt { trace: unfinished },
+    )
+    .unwrap();
+    assert!(String::from_utf8(log).unwrap().contains("scale_hac_lag 4"));
+}
+
+#[test]
+fn older_attempts_default_only_missing_shrinkage_settings_and_omit_optional_evidence() {
+    let directory = TestDirectory::new().unwrap();
+    let mut input = trace(327, Duration::from_secs(1));
+    input.config.fit.scale_prior_sd = 0.04;
+    input.config.fit.scale_se_inflation = 1.5;
+    input.config.fit.scale_se_floor = 0.015;
+    input.config.fit.scale_hac_lag = 4;
+    input.diagnostics = Some(AttemptDiagnostics {
+        fit: Some(FigureEightDiagnostics {
+            scale_mode: Some(ScaleMode::Estimated),
+            estimated_scale: Some(0.94),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    write(&directory.0, &input).unwrap();
+    let path = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let fields = [
+        "scale_prior_sd",
+        "scale_se_inflation",
+        "scale_se_floor",
+        "scale_hac_lag",
+    ];
+    for field in [
+        "scale_se_hac",
+        "scale_se_used",
+        "scale_weight",
+        "scale_post_sd",
+    ] {
+        assert!(
+            !saved["diagnostics"]["fit"]
+                .as_object()
+                .unwrap()
+                .contains_key(field)
+        );
+    }
+    for removed in fields
+        .iter()
+        .map(|field| vec![*field])
+        .chain(std::iter::once(fields.to_vec()))
+    {
+        let mut legacy = saved.clone();
+        for field in &removed {
+            legacy["config"]["fit"]
+                .as_object_mut()
+                .unwrap()
+                .remove(*field);
+        }
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let (decoded, defaults) = read_with_refinement_defaults(&path).unwrap();
+        assert!(defaults);
+        assert_eq!(
+            decoded.config.fit.scale_prior_sd,
+            if removed.contains(&"scale_prior_sd") {
+                0.03
+            } else {
+                0.04
+            }
+        );
+        assert_eq!(
+            decoded.config.fit.scale_se_inflation,
+            if removed.contains(&"scale_se_inflation") {
+                1.25
+            } else {
+                1.5
+            }
+        );
+        assert_eq!(
+            decoded.config.fit.scale_se_floor,
+            if removed.contains(&"scale_se_floor") {
+                0.01
+            } else {
+                0.015
+            }
+        );
+        assert_eq!(
+            decoded.config.fit.scale_hac_lag,
+            if removed.contains(&"scale_hac_lag") {
+                10
+            } else {
+                4
+            }
+        );
+        let fit = decoded.diagnostics.unwrap().fit.unwrap();
+        assert_eq!(fit.estimated_scale, Some(0.94));
+        assert_eq!(fit.scale_mode, Some(ScaleMode::Estimated));
+        assert_eq!(
+            (
+                fit.scale_se_hac,
+                fit.scale_se_used,
+                fit.scale_weight,
+                fit.scale_post_sd
+            ),
+            (None, None, None, None)
+        );
+        assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
