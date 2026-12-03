@@ -244,7 +244,7 @@ struct PairingSlotData {
     latest_conn: Option<ConnId>,
     connected_conn: Option<ConnId>,
     // Repeated RF hints do not invalidate the same slot revision more than once.
-    last_rf_status: Option<u8>,
+    last_rf_status: Option<(u8, bool)>,
     recorded: bool,
     state: PairingSlotState,
 }
@@ -290,18 +290,12 @@ impl PairingSlotData {
         if self.latest_conn != Some(conn) {
             return self.connected(conn);
         }
-        if !self.recorded {
+        // RF hints cannot end a connection. If this epoch is no longer live,
+        // an explicit departure ended it; an old pose must not reopen it.
+        if self.connected_conn != Some(conn) {
             return false;
         }
-        if self.connected_conn == Some(conn) {
-            self.state = PairingSlotState::PairedConnected;
-            return true;
-        }
-        self.connected_conn = Some(conn);
-        self.last_rf_status = None;
-        self.recorded = true;
         self.state = PairingSlotState::PairedConnected;
-        self.bump();
         true
     }
 
@@ -333,33 +327,39 @@ impl PairingSlotData {
 
     fn status(&mut self, status: SlotStatus) {
         const WAITING: u8 = 1 << 2;
-        let recorded = status.flags & PAIRED_FLAG != 0;
+        let rf_recorded = status.flags & PAIRED_FLAG != 0;
+        let hint = (status.status, rf_recorded);
+        let changed_hint = self.last_rf_status != Some(hint);
+        let connected = self.connected_conn.is_some();
+        // RF hints describe registration and admission, never a live connection.
+        // A current coordinator connection also keeps this slot occupied.
+        let recorded = rf_recorded || connected;
         let missed_connection = self.connected_conn.is_none()
-            && self.last_rf_status != Some(status.status)
+            && changed_hint
             && (status.status == 8
                 || (status.status == 6 && self.state != PairingSlotState::Waiting));
         let disconnected = status.status == 5;
         let lost_pending = disconnected && matches!(self.identity, SlotIdentity::Pending { .. });
-        let cleared = !recorded && (self.recorded || self.connected_conn.is_some());
+        let cleared = !rf_recorded && self.recorded && changed_hint;
 
         if cleared || missed_connection || lost_pending {
             self.identity = SlotIdentity::Unknown;
         }
-        if !recorded || missed_connection || disconnected {
-            self.connected_conn = None;
-        }
-        if self.recorded != recorded || missed_connection || lost_pending {
+        if self.recorded != recorded || missed_connection || lost_pending || cleared {
             self.bump();
         }
 
         self.recorded = recorded;
-        self.last_rf_status = Some(status.status);
-        self.state = match status.status {
-            8 if recorded && self.connected_conn.is_some() => PairingSlotState::PairedConnected,
-            6 => PairingSlotState::Waiting,
-            _ if recorded => PairingSlotState::PairedDisconnected,
-            _ if status.flags & WAITING != 0 => PairingSlotState::Waiting,
-            _ => PairingSlotState::Empty,
+        self.last_rf_status = Some(hint);
+        self.state = if connected {
+            PairingSlotState::PairedConnected
+        } else {
+            match status.status {
+                6 => PairingSlotState::Waiting,
+                _ if recorded => PairingSlotState::PairedDisconnected,
+                _ if status.flags & WAITING != 0 => PairingSlotState::Waiting,
+                _ => PairingSlotState::Empty,
+            }
         };
     }
 
@@ -916,7 +916,11 @@ impl Pairing {
                         .and_then(|slots| slots[index])
                         .is_some_and(|slot| slot.status == 3 && slot.flags & PAIRED_FLAG == 0)
                     {
-                        // The status update already cleared the record and advanced the revision.
+                        // Only this matched user-unpair confirmation may end live presence.
+                        // Unsolicited RF hints leave the coordinator's connection intact.
+                        if self.slots[index].connected_conn.is_some() {
+                            self.slots[index].unpaired();
+                        }
                         self.unpair_succeeded();
                     } else {
                         self.notice = Some(PairingNotice::UnpairFailed);

@@ -14,6 +14,7 @@ use openut_runtime::{ConnId, Current, DropReason, Send, SendKind, SendOutcome, S
 use crate::dongle_send::gate::HookPoint;
 use crate::dongle_send::queue::{CheckSite, LogAction, Mode, QueuePoll};
 use crate::dongle_send::{FeatureSink, SendGate, SendQueue, SendWorker, WorkerResult};
+use crate::run::Trial;
 use crate::run::display::input::TrackerEvents;
 use crate::run::k4::K4Transport;
 
@@ -155,7 +156,7 @@ fn unpair_checks_live_slot_revision_at_the_worker_boundary() {
                 })
             })
             .unwrap();
-            let mut queue = SendQueue::new(0, Mode::Device);
+            let mut queue = SendQueue::new(0, Mode::Device, Trial::K5.scope());
             assert!(queue.enqueue(send, 3).is_none());
             let QueuePoll::Handoff(request) = queue.poll(&gate, current, 3, |send| {
                 let SendKind::Pairing(intent) = send.kind else {
@@ -272,8 +273,14 @@ fn pairing_feature_reply_completes_the_original_request_on_the_shared_worker() {
         })
     })
     .unwrap();
-    let mut transport =
-        K4Transport::with_worker(0, gate, worker, openut_command::CameraRate::Hz50, *b"FR");
+    let mut transport = K4Transport::with_worker(
+        0,
+        gate,
+        worker,
+        openut_command::CameraRate::Hz50,
+        *b"FR",
+        Trial::K5.scope(),
+    );
     let outputs = tracker.pairing_input(1, PairingInput::Action(PairingAction::Open));
     transport.step(1, 0, &mut tracker, outputs);
     let deadline = Instant::now() + WAIT;

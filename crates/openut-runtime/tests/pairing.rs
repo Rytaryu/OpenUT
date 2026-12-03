@@ -71,6 +71,8 @@ fn rf_registration_is_offline_until_a_pair_or_pose_is_observed_this_run() {
             PairingSlotState::PairedDisconnected
         );
         assert!(!pairing.view().slots[index].just_paired);
+        assert!(pairing.view().slots[index].serial_tail.is_none());
+        assert_eq!(pairing.view().slots[index].unpair, UnpairEntry::Unnamed);
     }
     assert!(apply(&mut pairing, 1, PairingInput::Slots(snapshot)).is_empty());
     assert_eq!(pairing.slot_revisions(), revisions);
@@ -121,6 +123,219 @@ fn registration_only_does_not_complete_an_open_pairing_window() {
 }
 
 #[test]
+fn unsolicited_rf_hints_never_replace_a_coordinators_live_pair_or_attached_pose() {
+    for attached_pose in [false, true] {
+        for hint in [
+            slot_status(5, 50),
+            slot_status(6, 54),
+            slot_status(3, 50),
+            slot_status(4, 50),
+            slot_status(8, 50),
+            slot_status(3, 0),
+            slot_status(6, 4),
+            slot_status(8, 0),
+        ] {
+            let mut runtime: Runtime = Runtime::new(Config::default());
+            runtime.start(0);
+            let target = Target {
+                slot: slot(2),
+                label: TrackerLabel('A'),
+            };
+            runtime.apply(
+                1,
+                if attached_pose {
+                    Input::Attached(target)
+                } else {
+                    Input::Connected(target)
+                },
+            );
+            let conn = runtime.current().connections[2].unwrap();
+            let input = if attached_pose {
+                PairingInput::Pose {
+                    slot: slot(2),
+                    conn,
+                }
+            } else {
+                PairingInput::Connected {
+                    slot: slot(2),
+                    conn,
+                }
+            };
+            assert!(apply(runtime.pairing_mut(), 2, input).is_empty());
+            assert!(apply(runtime.pairing_mut(), 3, with_slot_2(hint)).is_empty());
+            assert_eq!(runtime.current().connections[2], Some(conn));
+            assert_eq!(
+                runtime.pairing().view().slots[2].state,
+                PairingSlotState::PairedConnected
+            );
+            let revision = runtime.pairing().view().slots[2].rev;
+            assert!(apply(runtime.pairing_mut(), 4, with_slot_2(hint)).is_empty());
+            assert_eq!(runtime.pairing().view().slots[2].rev, revision);
+            assert_eq!(
+                runtime.pairing().view().slots[2].state,
+                PairingSlotState::PairedConnected
+            );
+            assert!(
+                apply(
+                    runtime.pairing_mut(),
+                    5,
+                    PairingInput::Disconnected {
+                        slot: slot(2),
+                        conn
+                    }
+                )
+                .is_empty()
+            );
+            runtime.apply(5, Input::Disconnected(slot(2)));
+            assert_eq!(runtime.current().connections[2], None);
+            assert_eq!(
+                runtime.pairing().view().slots[2].state,
+                PairingSlotState::PairedDisconnected
+            );
+        }
+    }
+}
+
+#[test]
+fn a_registration_contradiction_invalidates_identity_and_queued_unpair_but_not_presence() {
+    let target = Target {
+        slot: slot(2),
+        label: TrackerLabel('A'),
+    };
+    let mut runtime: Runtime = Runtime::new(Config::default());
+    runtime.start(0);
+    runtime.apply(1, Input::Connected(target));
+    identify_tracker(runtime.pairing_mut());
+    assert!(apply(runtime.pairing_mut(), 3, with_slot_2(CONNECTED)).is_empty());
+    let prior = runtime.current();
+    let click = offered_unpair(runtime.pairing());
+    let send = one_send(
+        action(runtime.pairing_mut(), 4, click.clone()),
+        CommandId::Dc03e,
+        SLOT_2_ONLY,
+    );
+    let validity = send.validity.unwrap();
+    assert_eq!(validity.check(target, &prior), Ok(()));
+    // Only the registration bit changes; the RF status remains 8.
+    let cleared = with_slot_2(slot_status(8, 0));
+    assert!(apply(runtime.pairing_mut(), 5, cleared.clone()).is_empty());
+    let view = runtime.pairing().view();
+    assert_eq!(view.slots[2].state, PairingSlotState::PairedConnected);
+    assert!(view.slots[2].serial_tail.is_none());
+    assert_eq!(view.slots[2].unpair, UnpairEntry::Unnamed);
+    assert!(view.slots[2].rev.0 > prior.slot_revisions[2].0);
+    let current = runtime.current();
+    assert_eq!(current.connections, prior.connections);
+    assert_eq!(
+        validity.check(target, &current),
+        Err(DropReason::SlotChanged)
+    );
+    assert!(apply(runtime.pairing_mut(), 6, cleared).is_empty());
+    assert_eq!(runtime.current().slot_revisions, current.slot_revisions);
+    assert!(
+        apply(
+            runtime.pairing_mut(),
+            7,
+            PairingInput::SendOutcome {
+                send,
+                outcome: SendOutcome::Dropped(DropReason::SlotChanged)
+            }
+        )
+        .is_empty()
+    );
+    assert_rejected(runtime.pairing_mut(), 8, click);
+}
+
+#[test]
+fn an_old_pose_cannot_reopen_an_explicitly_disconnected_or_unpaired_connection() {
+    for departure in [
+        PairingInput::Disconnected {
+            slot: slot(2),
+            conn: A,
+        },
+        PairingInput::Unpaired(slot(2)),
+    ] {
+        let mut pairing = Pairing::new(PairingConfig::default());
+        assert!(connect(&mut pairing, 1, slot(2), A).is_empty());
+        assert!(apply(&mut pairing, 2, departure).is_empty());
+        let old_pose = PairingInput::Pose {
+            slot: slot(2),
+            conn: A,
+        };
+        assert!(apply(&mut pairing, 3, old_pose.clone()).is_empty());
+        assert_ne!(
+            pairing.view().slots[2].state,
+            PairingSlotState::PairedConnected
+        );
+        assert!(apply(&mut pairing, 4, with_slot_2(slot_status(8, 50))).is_empty());
+        let revision = pairing.view().slots[2].rev;
+        assert!(apply(&mut pairing, 5, old_pose).is_empty());
+        assert_eq!(
+            pairing.view().slots[2].state,
+            PairingSlotState::PairedDisconnected
+        );
+        assert_eq!(pairing.view().slots[2].unpair, UnpairEntry::Unnamed);
+        assert!(pairing.view().slots[2].serial_tail.is_none());
+        assert_eq!(pairing.view().slots[2].rev, revision);
+        assert!(
+            apply(
+                &mut pairing,
+                6,
+                PairingInput::Pose {
+                    slot: slot(2),
+                    conn: C
+                }
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            pairing.view().slots[2].state,
+            PairingSlotState::PairedConnected
+        );
+    }
+}
+
+#[test]
+fn matching_user_unpair_verification_can_end_an_established_live_connection() {
+    let config = PairingConfig::default();
+    let mut pairing = known_tracker();
+    let click = offered_unpair(&pairing);
+    let send = one_send(
+        action(&mut pairing, 3, click),
+        CommandId::Dc03e,
+        SLOT_2_ONLY,
+    );
+    assert!(sends(&sent(&mut pairing, 4, send)).is_empty());
+    let at = 5 + config.unpair_wait_ms;
+    let verify = query(pairing.advance_to(at, Ok(())));
+    assert!(sent(&mut pairing, at, verify).is_empty());
+    assert!(
+        apply(
+            &mut pairing,
+            at + 1,
+            query_reply(verify, slot_2_snapshot(EMPTY))
+        )
+        .is_empty()
+    );
+    let view = pairing.view();
+    assert_eq!(view.notice, Some(PairingNotice::Unpaired));
+    assert_eq!(view.slots[2].state, PairingSlotState::Empty);
+    assert_eq!(view.slots[2].unpair, UnpairEntry::None);
+    assert!(
+        apply(
+            &mut pairing,
+            at + 2,
+            PairingInput::Pose {
+                slot: slot(2),
+                conn: A
+            }
+        )
+        .is_empty()
+    );
+    assert_eq!(pairing.view().slots[2].state, PairingSlotState::Empty);
+}
+
+#[test]
 fn rf_identity_invalidation_and_connection_generations_remain_effective() {
     let mut pairing = known_disconnected_tracker();
     let named_rev = pairing.view().slots[2].rev;
@@ -149,7 +364,7 @@ fn rf_identity_invalidation_and_connection_generations_remain_effective() {
     );
     assert_eq!(
         pairing.view().slots[2].state,
-        PairingSlotState::PairedConnected
+        PairingSlotState::PairedDisconnected
     );
     assert!(pairing.view().slots[2].serial_tail.is_none());
     assert!(connect(&mut pairing, 8, slot(2), C).is_empty());

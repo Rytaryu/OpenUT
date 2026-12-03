@@ -203,6 +203,101 @@ impl FeatureSink for FakeSink {
 }
 
 #[test]
+fn an_out_of_scope_setup_intent_cannot_use_either_transport_entry() {
+    struct UnbuildableSetup(TestSetup);
+
+    impl SetupSender for UnbuildableSetup {
+        fn take_sends(&mut self) -> Vec<SetupSend> {
+            self.0.take_sends()
+        }
+
+        fn is_current(&self, send: SetupSend) -> bool {
+            self.0.is_current(send)
+        }
+
+        fn assemble(
+            &self,
+            _: SetupSend,
+            _: &TrackerEvents,
+            _: [u8; 2],
+        ) -> Result<Vec<Report>, DropReason> {
+            panic!("scope rejection must precede setup report assembly")
+        }
+
+        fn outcome(&mut self, at_ms: u64, seq: IntentSeq, outcome: SendOutcome) {
+            self.0.outcome(at_ms, seq, outcome);
+        }
+    }
+
+    for generic_entry in [false, true] {
+        let mut tracker = TrackerEvents::trial();
+        tracker.start(0);
+        let host = fixture()
+            .iter()
+            .find_map(|report| {
+                tracker.report(report);
+                tracker
+                    .current()
+                    .connections
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, conn)| {
+                        Some(SetupConnection {
+                            target: Target {
+                                slot: Slot::new(index as u8)?,
+                                label: TrackerLabel('A'),
+                            },
+                            conn: (*conn)?,
+                        })
+                    })
+            })
+            .expect("synthetic tracker connection");
+        let mut setup = UnbuildableSetup(TestSetup::ready_to_save(host));
+        let intent = setup.0.pending[0];
+        assert!(setup.is_current(intent));
+        let send = crate::run::k4::setup_send(intent);
+        assert_eq!(send.valid.check(send.target, &tracker.current()), Ok(()));
+        let outputs = if generic_entry {
+            setup.0.pending.clear();
+            vec![Output::Send(send)]
+        } else {
+            Vec::new()
+        };
+        let calls = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(SendGate::new(tracker.current()));
+        let worker = SendWorker::spawn(Arc::clone(&gate), {
+            let sends = Arc::clone(&calls);
+            move || Some(FakeSink { sends, pause: None })
+        })
+        .unwrap();
+        let mut transport =
+            K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K5.scope());
+        transport.step_with_setup(SAVE_AT, 0, &mut tracker, outputs, &mut setup);
+        assert!(!transport.needs_tick());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            setup.0.receipts,
+            [(
+                intent.seq,
+                SendOutcome::Dropped(DropReason::CommandNotAllowed)
+            )]
+        );
+        let logs = transport.take_logs();
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].id, CommandId::Tc33);
+        assert_eq!(
+            logs[0].action,
+            LogAction::Dropped {
+                reason: DropReason::CommandNotAllowed,
+                site: crate::dongle_send::queue::CheckSite::Queue,
+            }
+        );
+        assert!(logs[0].to_string().contains("許していない命令"));
+        transport.stop_with_setup(SAVE_AT + 1, &mut tracker, &mut setup);
+    }
+}
+
+#[test]
 fn stops_at_the_save_gate_boundary_even_while_a_map_report_is_pending() {
     for boundary in [
         Boundary::BeforeGate,
@@ -262,7 +357,8 @@ fn stops_at_the_save_gate_boundary_even_while_a_map_report_is_pending() {
         })
         .unwrap();
         let safety = SendSafety::new(Arc::clone(&gate));
-        let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+        let mut transport =
+            K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K6.scope());
         transport.step_with_setup(SAVE_AT, 0, &mut tracker, Vec::new(), &mut setup);
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(

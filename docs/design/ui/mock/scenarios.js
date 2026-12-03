@@ -171,11 +171,32 @@
     devices: scenes.c.devices.slice(0, 3),
   };
 
+  // OpenUT was started again while three trackers stayed connected (adopted: mvp-integrated.md 2.4.2). They track, but
+  // they never tell their serial number, firmware or VIVE Hub number in this run, and no tracker shows the host star
+  // (2.4.2 4). Their rows are drawn as any row with no serial (m1.md 2.5). Behind the dialog of setup-dlg-adopt.
+  {
+    const a = () => dev({ serial: "", tail: "", state: "ok", fw: null });
+    scenes.o = {
+      title: "起動の前からつながっていたトラッカー（3 台）",
+      overall: "ok", line: null, faults: [], dongle: "on",
+      devices: [a(), a(), a()],
+    };
+  }
+
   // Behind the pairing dialog right after a fourth tracker paired (screens.md 4.3): its row is added, still syncing.
   scenes.p = {
     title: "ペアリングの直後（4 台目）",
     overall: "wait", line: null, faults: [], dongle: "on",
     devices: [t1, t2, t3, dev({ serial: S(4), tail: "0004", hub: 3, battery: 90, state: "wait" })],
+  };
+
+  // Right after `openut run` starts, before any tracker connects (screens.md 4.3; #398 6): the table has no row,
+  // because no tracker has told its serial number in this run. Behind the pairing dialog of pair-f.
+  // allOffNone: "すべてオフにする" cannot be pressed with no tracker connected (screens.md 3.1).
+  scenes.q = {
+    title: "起動の直後（つながっているトラッカーがない）",
+    overall: "wait", line: null, faults: [], dongle: "on",
+    devices: [], allOffNone: true,
   };
 
   window.OpenUTScenes = scenes;

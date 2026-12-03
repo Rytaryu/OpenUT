@@ -43,8 +43,9 @@ fn a_saved_choice_does_not_resend_and_each_new_connection_gets_its_queued_value(
     let gate = Arc::new(SendGate::new(tracker.current()));
     let (sender, received) = mpsc::channel();
     let worker = SendWorker::spawn(Arc::clone(&gate), move || Some(RecordingSink(sender))).unwrap();
-    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR")
-        .with_frequency(frequency.clone());
+    let mut transport =
+        K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K4.scope())
+            .with_frequency(frequency.clone());
     let initial = tracker.start(0);
     transport.step(0, 1234, &mut tracker, initial);
     for report in fixture().into_iter().take(2) {
@@ -144,7 +145,8 @@ fn shadow_camera_rate_completions_never_claim_a_tracker_received_a_preference() 
         Source::Default,
     );
     let mut tracker = TrackerEvents::new();
-    let mut transport = K4Transport::shadow(0, tracker.current()).with_frequency(frequency.clone());
+    let mut transport = K4Transport::shadow(0, tracker.current(), Trial::K4.scope())
+        .with_frequency(frequency.clone());
     let initial = tracker.start(0);
     transport.step(0, 1234, &mut tracker, initial);
     for report in fixture().into_iter().take(2) {
@@ -208,8 +210,9 @@ fn an_in_flight_camera_rate_receipt_cannot_apply_to_a_reused_slot() {
         })
     })
     .unwrap();
-    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz60, *b"FR")
-        .with_frequency(frequency.clone());
+    let mut transport =
+        K4Transport::with_worker(0, gate, worker, CameraRate::Hz60, *b"FR", Trial::K4.scope())
+            .with_frequency(frequency.clone());
     let initial = tracker.start(0);
     transport.step(0, 1234, &mut tracker, initial);
     for report in fixture().into_iter().take(2) {

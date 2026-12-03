@@ -19,6 +19,7 @@ use crate::dongle_send::queue::{Mode, PrepareError, QueuePoll, SendLog, SendResu
 use crate::dongle_send::{SendGate, SendQueue, SendSeq, SendWorker};
 use crate::hub_camera_rate::CameraRate as SelectedCameraRate;
 
+use super::TrialScope;
 use super::display::input::TrackerEvents;
 use super::frequency::FrequencySettings;
 #[cfg(feature = "unverified-commands")]
@@ -71,10 +72,10 @@ pub(super) struct K4Transport {
 }
 
 impl K4Transport {
-    pub(super) fn shadow(gap_ms: u64, current: Current) -> Self {
+    pub(super) fn shadow(gap_ms: u64, current: Current, scope: TrialScope) -> Self {
         Self {
             gate: Arc::new(SendGate::new(current)),
-            queue: SendQueue::new(gap_ms, Mode::Shadow),
+            queue: SendQueue::new(gap_ms, Mode::Shadow, scope),
             worker: None,
             in_flight: None,
             #[cfg(feature = "unverified-commands")]
@@ -96,10 +97,11 @@ impl K4Transport {
         worker: SendWorker,
         camera_rate: CameraRate,
         wifi_country: [u8; 2],
+        scope: TrialScope,
     ) -> Self {
         Self {
             gate,
-            queue: SendQueue::new(gap_ms, Mode::Device),
+            queue: SendQueue::new(gap_ms, Mode::Device, scope),
             worker: Some(worker),
             in_flight: None,
             setup_in_flight: None,

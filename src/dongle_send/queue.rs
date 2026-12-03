@@ -4,6 +4,7 @@ use openut_command::{AssemblyError, CommandId, Report};
 use openut_runtime::{Current, DropReason, Send, SendKind, SendOutcome, SendReason, Target};
 
 use super::gate::{Applied, GateBroken, Handed, SendGate, SendSeq, Started};
+use crate::run::TrialScope;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -41,7 +42,13 @@ pub struct SendLog {
 impl fmt::Display for SendLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ms {}", self.at_ms, self.id.as_str())?;
-        if !matches!(
+        if matches!(
+            self.action,
+            LogAction::Dropped {
+                reason: DropReason::CommandNotAllowed,
+                ..
+            }
+        ) || !matches!(
             self.reason,
             Some(SendReason::UserPairing | SendReason::UserPower)
         ) {
@@ -67,6 +74,10 @@ impl fmt::Display for SendLog {
             LogAction::AssemblyFailed => write!(f, " 組み立て失敗"),
             LogAction::AssemblyRejected(reason) => write!(f, " 組み立て失敗: {reason}"),
             LogAction::WorkerFailed => write!(f, " 送信失敗"),
+            LogAction::Dropped {
+                reason: DropReason::CommandNotAllowed,
+                ..
+            } => write!(f, " 破棄 許していない命令"),
             LogAction::Dropped { reason, site } => write!(f, " 破棄 {site:?} {reason:?}"),
             LogAction::StartedBeforeChange(reason) => write!(f, " 変更前に開始 {reason:?}"),
             LogAction::HandoffWhileStarted => write!(f, " 前の送信が残っているため停止"),
@@ -128,6 +139,7 @@ impl Batch {
 /// Main-thread scheduler. Only one report can be outstanding, including within TC-12.
 pub struct SendQueue {
     mode: Mode,
+    scope: TrialScope,
     gap_ms: u64,
     next_at_ms: u64,
     next_seq: u64,
@@ -141,9 +153,10 @@ pub struct SendQueue {
 }
 
 impl SendQueue {
-    pub fn new(gap_ms: u64, mode: Mode) -> Self {
+    pub fn new(gap_ms: u64, mode: Mode, scope: TrialScope) -> Self {
         Self {
             mode,
+            scope,
             gap_ms,
             next_at_ms: 0,
             next_seq: 0,
@@ -239,6 +252,15 @@ impl SendQueue {
             }
         };
         let send = batch.send;
+
+        if !self.scope.allows(send.id()) {
+            self.active = None;
+            return QueuePoll::Finished(vec![self.drop_queued(
+                send,
+                DropReason::CommandNotAllowed,
+                now_ms,
+            )]);
+        }
 
         if let Err(reason) = send.valid.check(send.target, &current) {
             self.active = None;
