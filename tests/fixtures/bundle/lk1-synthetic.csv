@@ -1,0 +1,3 @@
+SYS_ENQTS,pose_tracking_status,IMU_pose_x,IMU_pose_y,IMU_pose_z,inlier,MapState,IMU_Yaw,IMU_Pitch,IMU_Roll
+0,200,1234.5,2000,-3000,80,MAP_EXIST,0,90,0,
+0.039,301,1234.5,2000,-3000,70,MAP_REUSE_OK,0,90,0,
