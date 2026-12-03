@@ -148,6 +148,16 @@ fn lookup_only_exposes_approved_trial_tracker_builders_in_an_opt_in_build() {
     }
     assert_eq!(CommandId::Tc50.spec().risk, Risk::StateChanging);
     assert!(CommandId::Tc31.spec().risk.is_prohibited());
+    for (id, risk) in [
+        (CommandId::Dc04w, Risk::Query),
+        (CommandId::Dc03w, Risk::StateChanging),
+        (CommandId::Dc03b, Risk::StateChanging),
+    ] {
+        assert_eq!(id.spec().risk, risk);
+        assert_eq!(id.spec().confidence, Confidence::DeviceAnalysis);
+        assert!(id.spec().owner_confirmation.is_none());
+        assert!(tracker_builder(id).is_none());
+    }
 }
 
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -206,7 +216,7 @@ fn trial_report_assembly_is_behind_its_module_gate() {
 }
 
 #[test]
-fn only_documented_pairing_builders_are_exposed() {
+fn only_documented_pairing_and_startup_wake_builders_are_exposed() {
     let source = Path::new(CRATE_ROOT).join("src/unverified/dongle.rs");
     let rust = fs::read_to_string(source).expect("read trial dongle source");
     let exposed: BTreeSet<_> = rust
@@ -220,9 +230,35 @@ fn only_documented_pairing_builders_are_exposed() {
             "close_pairing",
             "open_pairing",
             "query_pairing_slots",
-            "unpair_slot"
+            "query_wake_slots",
+            "unpair_slot",
+            "wake_recorded_slots"
         ]),
     );
+}
+
+#[test]
+fn startup_wake_builders_are_called_only_in_the_wake_runtime() {
+    let workspace = Path::new(CRATE_ROOT).join("../..");
+    let runtime = workspace.join("crates/openut-runtime/src");
+    let wake = runtime.join("wake.rs");
+    let mut files = Vec::new();
+    rust_files(&workspace.join("src"), &mut files);
+    rust_files(&runtime, &mut files);
+    for path in files {
+        let source: String = fs::read_to_string(&path)
+            .expect("read Rust source")
+            .split_whitespace()
+            .collect();
+        for builder in ["query_wake_slots(", "wake_recorded_slots("] {
+            assert_eq!(
+                source.matches(builder).count(),
+                usize::from(path == wake),
+                "unexpected call sites for {builder} in {}",
+                path.display(),
+            );
+        }
+    }
 }
 
 #[test]

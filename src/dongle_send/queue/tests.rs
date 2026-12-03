@@ -53,6 +53,45 @@ fn finished(poll: QueuePoll) -> Vec<SendResult> {
 }
 
 #[test]
+fn startup_wake_command_lines_omit_the_dummy_target_for_sent_and_dropped_commands() {
+    for id in [CommandId::Dc04w, CommandId::Dc03w] {
+        for (action, suffix) in [
+            (LogAction::Sent, "送信"),
+            (
+                LogAction::Dropped {
+                    reason: DropReason::SlotConnected,
+                    site: CheckSite::Worker,
+                },
+                "破棄 Worker SlotConnected",
+            ),
+            (
+                LogAction::Dropped {
+                    reason: DropReason::CommandNotAllowed,
+                    site: CheckSite::Queue,
+                },
+                "破棄 許していない命令",
+            ),
+        ] {
+            let log = SendLog {
+                at_ms: 3_001,
+                id,
+                target: Target {
+                    slot: Slot::new(0).unwrap(),
+                    label: TrackerLabel('?'),
+                },
+                reason: Some(SendReason::StartupWake),
+                mode: Mode::Device,
+                action,
+            };
+            assert_eq!(
+                log.to_string(),
+                format!("3001 ms {} [実送信] {suffix}", id.as_str())
+            );
+        }
+    }
+}
+
+#[test]
 fn commands_outside_each_trial_scope_are_retired_before_assembly_or_handoff() {
     use openut_runtime::pairing::{Pairing, PairingAction, PairingInput, PairingOutput};
     use openut_runtime::power::PowerSend;

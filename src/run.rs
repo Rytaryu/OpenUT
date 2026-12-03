@@ -52,6 +52,7 @@ fn effective_settings_line(
     bridge: crate::config::BridgeSettings,
     trial: Option<Trial>,
     camera_rate: crate::hub_camera_rate::CameraRate,
+    wake: bool,
 ) -> String {
     let trial = trial.map_or("off", Trial::as_str);
     let angular_velocity = match bridge.angular_velocity {
@@ -59,7 +60,7 @@ fn effective_settings_line(
         crate::config::AngularVelocity::Body => "body",
     };
     format!(
-        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} identify_wait_ms={} --try={trial} camera_fps={} Hz",
+        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} identify_wait_ms={} --try={trial} camera_fps={} Hz wake={wake}",
         bridge.send_velocity,
         bridge.extra_prediction_ms,
         bridge.identify_wait_ms,
@@ -315,6 +316,8 @@ mod windows {
         let mut processes =
             ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
         let initially_running = processes.server_running(&guard);
+        #[cfg(feature = "unverified-commands")]
+        let startup_hub_running = initially_running;
         let console_stop = create_console_stop()?;
         #[cfg(feature = "unverified-commands")]
         let (initially_running, setup_source) = if let Some(pairing) = pairing.as_mut() {
@@ -444,7 +447,7 @@ mod windows {
         let camera_rate = frequency.snapshot().rate;
         log.write(format_args!(
             "{}",
-            super::effective_settings_line(config.bridge, trial_mode, camera_rate)
+            super::effective_settings_line(config.bridge, trial_mode, camera_rate, config.k4.wake)
         ));
         let mut transport = open_transport(
             config.k4,
@@ -453,6 +456,7 @@ mod windows {
             trial_mode.unwrap_or(Trial::K4).scope(),
             &devices,
             tracking.current(),
+            runtime_clock,
         )?
         .with_frequency(frequency);
         #[cfg(feature = "unverified-commands")]
@@ -553,6 +557,17 @@ mod windows {
                 Ok((pipeline, calibration, startup_log))
             },
             |(mut pipeline, mut calibration, log), stream, dropped| {
+                #[cfg(feature = "unverified-commands")]
+                if physical && trial_mode.is_some() && !startup_hub_running {
+                    transport = transport.with_wake(
+                        runtime_clock.mono_us() / 1_000,
+                        openut_runtime::wake::WakeConfig {
+                            enabled: config.k4.wake,
+                            watch_ms: config.k4.wake_watch_ms,
+                            reply_ms: config.k4.wake_reply_ms,
+                        },
+                    );
+                }
                 let mut pose_latency = super::latency::PoseLatency::new(runtime_clock.mono_us());
                 let mut resume_shadow = false;
                 let mut pending_capture = None;
@@ -610,6 +625,8 @@ mod windows {
                     match &pending_capture {
                         Some(CaptureItem::Report(report)) => {
                             #[cfg(feature = "unverified-commands")]
+                            transport.observe_wake_capture(report.mono_us);
+                            #[cfg(feature = "unverified-commands")]
                             if setup.is_some() {
                                 let (outputs, observation) = tracking.report_with_setup(report);
                                 events.extend(outputs);
@@ -621,6 +638,8 @@ mod windows {
                             events.extend(tracking.report(report));
                         }
                         Some(CaptureItem::Idle(at)) => {
+                            #[cfg(feature = "unverified-commands")]
+                            transport.observe_wake_capture(at.mono_us);
                             events.extend(tracking.advance_to(at.mono_us / 1_000))
                         }
                         None => {}
@@ -682,6 +701,9 @@ mod windows {
                                     ));
                                 }
                                 for action in actions {
+                                    if let PairingAction::Unpair { slot, .. } = &action {
+                                        transport.note_unpair(now_ms, *slot);
+                                    }
                                     let operation = match &action {
                                         PairingAction::Open => Some(Operation::Pair),
                                         PairingAction::Unpair { slot, .. } => {
@@ -1453,6 +1475,7 @@ mod windows {
         scope: super::TrialScope,
         devices: &DeviceList,
         current: openut_runtime::Current,
+        runtime_clock: RuntimeClock,
     ) -> Result<K4Transport, String> {
         #[cfg(feature = "unverified-commands")]
         if trial {
@@ -1461,8 +1484,10 @@ mod windows {
 
             let endpoint = devices.dongle_path().map_err(|error| error.to_string())?;
             let gate = Arc::new(SendGate::new(current));
-            let worker = spawn_windows_worker(Arc::clone(&gate), endpoint.to_owned())
-                .map_err(|_| "ドングルの送り口を開けませんでした。".to_owned())?;
+            let worker = spawn_windows_worker(Arc::clone(&gate), endpoint.to_owned(), move || {
+                runtime_clock.mono_us()
+            })
+            .map_err(|_| "ドングルの送り口を開けませんでした。".to_owned())?;
             let rate = match camera_rate {
                 crate::hub_camera_rate::CameraRate::Hz50 => CameraRate::Hz50,
                 crate::hub_camera_rate::CameraRate::Hz60 => CameraRate::Hz60,
@@ -1476,7 +1501,7 @@ mod windows {
                 scope,
             ));
         }
-        let _ = (trial, devices, camera_rate);
+        let _ = (trial, devices, camera_rate, runtime_clock);
         Ok(K4Transport::shadow(config.send_gap_ms, current, scope))
     }
 
@@ -1526,6 +1551,10 @@ mod windows {
 
     fn log_transport(transport: &mut K4Transport, log: &mut AppLog) {
         for line in transport.take_logs() {
+            log.write(format_args!("{line}"));
+        }
+        #[cfg(feature = "unverified-commands")]
+        for line in transport.take_wake_logs() {
             log.write(format_args!("{line}"));
         }
     }
@@ -1889,11 +1918,11 @@ mod startup_tests {
             (Some(Trial::W14), "W14"),
         ] {
             for rate in [CameraRate::Hz50, CameraRate::Hz60] {
-                let line = effective_settings_line(bridge, trial, rate);
+                let line = effective_settings_line(bridge, trial, rate, true);
                 assert_eq!(
                     line,
                     format!(
-                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 identify_wait_ms=12000 --try={name} camera_fps={} Hz",
+                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 identify_wait_ms=12000 --try={name} camera_fps={} Hz wake=true",
                         rate.fps()
                     )
                 );
@@ -1901,8 +1930,8 @@ mod startup_tests {
             }
         }
         assert_eq!(
-            effective_settings_line(BridgeSettings::default(), None, CameraRate::Hz60),
-            "起動時の設定　send_velocity=false angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 --try=off camera_fps=60 Hz"
+            effective_settings_line(BridgeSettings::default(), None, CameraRate::Hz60, false),
+            "起動時の設定　send_velocity=false angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 --try=off camera_fps=60 Hz wake=false"
         );
     }
 }

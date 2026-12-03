@@ -9,6 +9,7 @@ mod validity;
 pub mod operations;
 pub mod pairing;
 pub mod power;
+pub mod wake;
 
 pub use events::{
     Input, LogKind, Output, RuntimeLog, Send, SendKind, SendOutcome, SendReason, SendSeq,

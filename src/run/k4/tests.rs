@@ -20,6 +20,8 @@ mod pairing;
 mod power;
 #[cfg(feature = "unverified-commands")]
 mod setup;
+#[cfg(feature = "unverified-commands")]
+mod wake;
 
 const RECORDING: &str =
     include_str!("../../../crates/openut-runtime/tests/fixtures/k4-host-wifi/dongle.jsonl");

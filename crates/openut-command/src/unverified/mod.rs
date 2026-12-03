@@ -4,7 +4,8 @@ mod tracker;
 use crate::{AssemblyError, CommandId, TrackerBuilder};
 
 pub use dongle::{
-    EmptyPairingSlots, PairingSlot, close_pairing, open_pairing, query_pairing_slots, unpair_slot,
+    EmptyPairingSlots, PairingSlot, RecordedPairingSlots, close_pairing, open_pairing,
+    query_pairing_slots, query_wake_slots, unpair_slot, wake_recorded_slots,
 };
 pub(crate) use tracker::build_setup_intent;
 pub use tracker::{CameraRate, FwStage, SetupCommand, TrackerCommand, TrackingRole, WifiSecret};

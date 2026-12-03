@@ -42,16 +42,18 @@ pub struct SendLog {
 impl fmt::Display for SendLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ms {}", self.at_ms, self.id.as_str())?;
-        if matches!(
-            self.action,
-            LogAction::Dropped {
-                reason: DropReason::CommandNotAllowed,
-                ..
-            }
-        ) || !matches!(
-            self.reason,
-            Some(SendReason::UserPairing | SendReason::UserPower)
-        ) {
+        if self.reason != Some(SendReason::StartupWake)
+            && (matches!(
+                self.action,
+                LogAction::Dropped {
+                    reason: DropReason::CommandNotAllowed,
+                    ..
+                }
+            ) || !matches!(
+                self.reason,
+                Some(SendReason::UserPairing | SendReason::UserPower | SendReason::StartupWake)
+            ))
+        {
             let label = self.target.label.0;
             let alias = if label.is_ascii_uppercase() {
                 label
@@ -231,11 +233,23 @@ impl SendQueue {
         now_ms: u64,
         assemble: impl FnOnce(Send) -> Result<Vec<Report>, PrepareError>,
     ) -> QueuePoll {
+        self.poll_rechecked(gate, current, now_ms, Ok, assemble)
+    }
+
+    /// Refresh an intent at boundary A before checking its exact handoff validity.
+    pub(crate) fn poll_rechecked(
+        &mut self,
+        gate: &SendGate,
+        current: Current,
+        now_ms: u64,
+        recheck: impl FnOnce(Send) -> Result<Send, DropReason>,
+        assemble: impl FnOnce(Send) -> Result<Vec<Report>, PrepareError>,
+    ) -> QueuePoll {
         if self.stopped.is_some() || self.in_flight.is_some() || now_ms < self.next_at_ms {
             return QueuePoll::Waiting;
         }
 
-        let (batch, completed_wifi) = match self.active {
+        let (mut batch, completed_wifi) = match self.active {
             Some(batch) => (batch, None),
             None => {
                 let Some(send) = self.pending.pop_front() else {
@@ -261,6 +275,15 @@ impl SendQueue {
                 now_ms,
             )]);
         }
+
+        let send = match recheck(send) {
+            Ok(send) => send,
+            Err(reason) => {
+                self.active = None;
+                return QueuePoll::Finished(vec![self.drop_queued(send, reason, now_ms)]);
+            }
+        };
+        batch.send = send;
 
         if let Err(reason) = send.valid.check(send.target, &current) {
             self.active = None;

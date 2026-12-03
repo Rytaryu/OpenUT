@@ -3,6 +3,7 @@
 use openut_command::Report;
 use openut_dongle::decode::SlotStatus;
 use openut_runtime::Slot;
+use openut_runtime::wake::ReceivedSlots;
 
 pub mod gate;
 pub mod queue;
@@ -16,9 +17,18 @@ pub use worker::{SendWorker, SubmitError, WorkerClosed, WorkerResult, WorkerStar
 pub trait FeatureSink {
     fn send(&mut self, report: &Report) -> bool;
 
-    /// Read a response to the preceding, successfully sent DC-04 on this handle.
+    /// Read a response to a successful slot-status query on this handle.
     fn pairing_slots(&mut self) -> Option<[SlotStatus; Slot::COUNT]> {
         None
+    }
+
+    /// Read the status and mark when it arrived, on the reader's monotonic clock.
+    fn timed_pairing_slots(&mut self, now_us: &dyn Fn() -> u64) -> Option<ReceivedSlots> {
+        let slots = self.pairing_slots()?;
+        Some(ReceivedSlots {
+            received_at_us: now_us(),
+            slots,
+        })
     }
 }
 
@@ -28,10 +38,9 @@ mod windows {
     use std::sync::Arc;
 
     use hidapi::{HidApi, HidDevice};
-    use openut_dongle::decode::{Decoder, DongleEvent, SlotStatus};
-    use openut_runtime::Slot;
+    use openut_dongle::decode::{Decoder, DongleEvent};
 
-    use super::{FeatureSink, Report, SendGate, SendWorker, WorkerStartError};
+    use super::{FeatureSink, ReceivedSlots, Report, SendGate, SendWorker, WorkerStartError};
 
     struct WindowsSink(HidDevice);
 
@@ -40,21 +49,27 @@ mod windows {
             self.0.send_feature_report(&with_report_id(report)).is_ok()
         }
 
-        fn pairing_slots(&mut self) -> Option<[SlotStatus; Slot::COUNT]> {
-            read_pairing_slots(|buffer| self.0.get_feature_report(buffer).ok())
+        fn timed_pairing_slots(&mut self, now_us: &dyn Fn() -> u64) -> Option<ReceivedSlots> {
+            read_pairing_slots(|buffer| {
+                let len = self.0.get_feature_report(buffer).ok()?;
+                Some((len, now_us()))
+            })
         }
     }
 
     fn read_pairing_slots(
-        mut read: impl FnMut(&mut [u8; 65]) -> Option<usize>,
-    ) -> Option<[SlotStatus; Slot::COUNT]> {
+        mut read: impl FnMut(&mut [u8; 65]) -> Option<(usize, u64)>,
+    ) -> Option<ReceivedSlots> {
         let mut decoder = Decoder::default();
         // The report ID is 0. An unrelated or short reply cannot complete DC-04.
         for _ in 0..10 {
             let mut buffer = [0; 65];
-            let received = read(&mut buffer)?;
+            let (received, received_at_us) = read(&mut buffer)?;
             if let DongleEvent::RfStatus { slots } = decoder.decode(buffer.get(..received)?) {
-                return Some(slots);
+                return Some(ReceivedSlots {
+                    received_at_us,
+                    slots,
+                });
             }
         }
         None
@@ -71,8 +86,9 @@ mod windows {
     pub fn spawn_windows_worker(
         gate: Arc<SendGate>,
         device_path: CString,
+        now_us: impl Fn() -> u64 + Send + 'static,
     ) -> Result<SendWorker, WorkerStartError> {
-        SendWorker::spawn(gate, move || {
+        SendWorker::spawn_with_clock(gate, now_us, move || {
             let api = HidApi::new().ok()?;
             api.open_path(&device_path).ok().map(WindowsSink)
         })
@@ -114,13 +130,17 @@ mod windows {
             let lost = vec![0, 0x1d, 2];
             let short = vec![0, 0x1e, 29];
             let mut replies = [lost, short, status].into_iter();
-            let slots = read_pairing_slots(|buffer| {
+            let mut received_at_us = 0;
+            let reply = read_pairing_slots(|buffer| {
                 assert_eq!(buffer[0], 0);
                 let reply = replies.next().unwrap();
                 buffer[..reply.len()].copy_from_slice(&reply);
-                Some(reply.len())
+                received_at_us += 100;
+                Some((reply.len(), received_at_us))
             })
             .unwrap();
+            assert_eq!(reply.received_at_us, 300);
+            let slots = reply.slots;
             assert_eq!(slots[0].status, 3);
             assert_eq!(slots[2].status, 5);
             assert_eq!(slots[2].timeout_ms, 12);
@@ -130,7 +150,7 @@ mod windows {
             assert!(
                 read_pairing_slots(|_| {
                     reads += 1;
-                    Some(0)
+                    Some((0, 0))
                 })
                 .is_none()
             );
@@ -157,7 +177,7 @@ mod windows {
             let current = Current::default();
             let gate = Arc::new(SendGate::new(current));
             gate.publish(current, true).expect("stop sending");
-            let worker = spawn_windows_worker(gate, dongle.path().to_owned())
+            let worker = spawn_windows_worker(gate, dongle.path().to_owned(), || 0)
                 .expect("second HID handle could not be opened");
 
             drop(worker);
