@@ -214,11 +214,11 @@ impl crate::pose_compare::sample::DeviceProperties for ComparisonBackend {
     ) -> Option<String> {
         use crate::pose_compare::sample::StringProperty;
         const _: () = assert!(
-            StringProperty::TrackingSystemName as u32
+            StringProperty::TrackingSystemName as vr::ETrackedDeviceProperty
                 == vr::ETrackedDeviceProperty_Prop_TrackingSystemName_String
         );
         const _: () = assert!(
-            StringProperty::SerialNumber as u32
+            StringProperty::SerialNumber as vr::ETrackedDeviceProperty
                 == vr::ETrackedDeviceProperty_Prop_SerialNumber_String
         );
         if device >= POSE_COUNT as u32 {

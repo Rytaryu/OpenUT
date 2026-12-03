@@ -230,22 +230,30 @@ fn failures_preserve_the_stop_reason_without_making_a_map_claim() {
         (
             Failure::HostDisconnected,
             "トラッカー2（…TEST）の接続が切れました",
+            RESTART,
         ),
         (
             Failure::HubRunning,
             "VIVE Hubが起動したので、セットアップを止めました",
+            CLOSE,
         ),
         (
             Failure::DongleRemoved,
             "ドングルが外れたので、セットアップを止めました",
+            CLOSE,
         ),
-        (Failure::NotTracking, "トラッカーが位置を出せませんでした"),
+        (
+            Failure::NotTracking,
+            "トラッカーが位置を出せませんでした",
+            RESTART,
+        ),
         (
             Failure::TimedOut,
             "セットアップが時間内に終わりませんでした",
+            RESTART,
         ),
     ];
-    for (failure, heading) in cases {
+    for (failure, heading, buttons) in cases {
         for sent in [
             StartSent::NotYet,
             StartSent::Pending,
@@ -260,7 +268,15 @@ fn failures_preserve_the_stop_reason_without_making_a_map_claim() {
             assert_eq!(stopped.mark, Mark::Fault);
             assert_eq!(stopped.picture, Picture::Fault);
             assert_eq!(stopped.steps[3], StepState::Stopped);
-            assert_eq!(stopped.focus, Some(Action::Retry));
+            assert_eq!(stopped.buttons, buttons);
+            assert_eq!(
+                stopped.focus,
+                Some(if buttons == CLOSE {
+                    Action::Close
+                } else {
+                    Action::Retry
+                })
+            );
             assert_eq!(stopped.escape, Some(Action::Close));
             assert_eq!(stopped.room, None);
         }
@@ -304,14 +320,13 @@ fn blocked_starts_stay_off_the_setup_screen() {
 }
 
 #[test]
-fn operation_conflicts_and_dongle_stop_have_close_only_guidance() {
+fn operation_conflicts_and_attached_trackers_have_close_only_guidance() {
     use openut_runtime::operations::Conflict;
     for reason in [
         Failure::Conflict(Conflict::Pairing),
         Failure::Conflict(Conflict::Setup),
         Failure::Conflict(Conflict::Power),
         Failure::Conflict(Conflict::Unpair),
-        Failure::DongleStopped,
         Failure::AttachedTrackers,
     ] {
         let expected = blocked(reason);
@@ -331,36 +346,45 @@ fn operation_conflicts_and_dongle_stop_have_close_only_guidance() {
 }
 
 #[test]
-fn stopped_send_gate_explains_how_to_restart_openut() {
+fn stopped_reason_aliases_keep_the_same_setup_screen() {
     let mut view = snapshot(Stage::LowScan, 4);
-    for reason in [Failure::HubRunning, Failure::DongleRemoved] {
-        view.failure = Some(reason);
-        let stopped = present_with_restart(&view, None, Some(reason)).unwrap();
-        let blocked = restart_required(reason);
-        assert_eq!(stopped.detail, Some(blocked.detail));
-        assert!(blocked.detail.contains("OpenUTを起動し直してください"));
-        assert_ne!(present(&view, None).unwrap().detail, stopped.detail);
+    for (first, second) in [
+        (Failure::HubRunning, Failure::HubAppeared),
+        (Failure::DongleRemoved, Failure::DongleStopped),
+    ] {
+        view.failure = Some(first);
+        let first_screen = present(&view, None).unwrap();
+        view.failure = Some(second);
+        assert_eq!(present(&view, None).unwrap(), first_screen);
+        assert_eq!(first_screen.buttons, CLOSE);
     }
 }
 
-#[test]
-fn latched_stops_use_the_approved_copy_and_only_the_existing_close_action() {
-    for (reason, heading, detail) in [
+fn stop_cases() -> [(Failure, &'static str, &'static str); 3] {
+    [
         (
             Failure::HubAppeared,
-            "VIVE Hubが起動したので、操作を止めています",
+            "VIVE Hubが起動したので、セットアップを止めました",
             "VIVE Hubを終了してから、OpenUTを起動し直してください",
         ),
         (
+            Failure::DongleStopped,
+            "ドングルが外れたので、セットアップを止めました",
+            "ドングルをPCに接続し、OpenUTを起動し直してください",
+        ),
+        (
             Failure::CaptureOverflow,
-            "データを取りこぼしたので、操作を止めています",
+            "データを取りこぼしたので、セットアップを止めました",
             "OpenUTを起動し直してください",
         ),
-    ] {
-        let expected = Blocked { heading, detail };
-        assert_eq!(blocked(reason), expected);
-        assert_eq!(restart_required(reason), expected);
+    ]
+}
 
+#[test]
+fn latched_stops_use_setup_specific_headings_and_only_the_filled_close_action() {
+    for (reason, heading, detail) in stop_cases() {
+        assert_ne!(blocked(reason).heading, heading);
+        assert_eq!(restart_required(reason), blocked(reason));
         let mut view = snapshot(Stage::Idle, 0);
         view.failure = Some(reason);
         assert!(present(&view, None).is_none());
@@ -368,8 +392,11 @@ fn latched_stops_use_the_approved_copy_and_only_the_existing_close_action() {
         view.stage = Stage::LowScan;
         view.step = 4;
         let stopped = present_with_restart(&view, None, Some(reason)).unwrap();
-        assert_eq!(stopped.heading, heading);
-        assert_eq!(stopped.detail, Some(detail));
+        assert_eq!(stopped.heading.replace('|', ""), heading);
+        assert_eq!(
+            stopped.detail.map(|s| s.replace('|', "")),
+            Some(detail.to_owned())
+        );
         assert_eq!(stopped.mark, Mark::Fault);
         assert_eq!(stopped.picture, Picture::Fault);
         assert_eq!(stopped.steps[3], StepState::Stopped);
@@ -406,24 +433,95 @@ fn preexisting_restart_reasons_keep_their_original_generic_heading_and_details()
 
 #[test]
 fn latched_snapshot_cause_replaces_the_actual_gate_failure_screen_and_retry() {
-    for (gate_failure, latched) in [
-        (Failure::SendingDisabled, Failure::CaptureOverflow),
-        (Failure::HubRunning, Failure::HubAppeared),
-        (Failure::SendingDisabled, Failure::HubAppeared),
-        (Failure::SendingDisabled, Failure::DongleStopped),
+    for gate_failure in [
+        Failure::HostDisconnected,
+        Failure::NotTracking,
+        Failure::TimedOut,
+        Failure::SendingDisabled,
+    ] {
+        for (latched, heading, detail) in stop_cases() {
+            for (stage, step) in [
+                (Stage::Identify, 1),
+                (Stage::LowScan, 4),
+                (Stage::Saving, 6),
+            ] {
+                let mut view = snapshot(stage, step);
+                view.failure = Some(gate_failure);
+                assert_eq!(present(&view, None).unwrap().buttons, RESTART);
+                let stopped = present_with_restart(&view, None, Some(latched)).unwrap();
+                assert_eq!(stopped.heading.replace('|', ""), heading);
+                assert_eq!(
+                    stopped.detail.map(|s| s.replace('|', "")),
+                    Some(detail.to_owned())
+                );
+                assert_eq!(stopped.buttons, CLOSE);
+                assert_eq!(stopped.focus, Some(Action::Close));
+                assert_eq!(stopped.escape, Some(Action::Close));
+                assert_eq!(stopped.steps[usize::from(step - 1)], StepState::Stopped);
+                assert_eq!(view.failure, Some(gate_failure));
+            }
+        }
+    }
+}
+
+#[test]
+fn currently_running_hub_replaces_a_previous_stop_reason_on_the_stopped_screen() {
+    for first in [
+        Failure::HostDisconnected,
+        Failure::DongleRemoved,
+        Failure::DongleStopped,
+        Failure::CaptureOverflow,
     ] {
         let mut view = snapshot(Stage::LowScan, 4);
-        view.failure = Some(gate_failure);
-        assert_eq!(present(&view, None).unwrap().buttons, RESTART);
-        let stopped = present_with_restart(&view, None, Some(latched)).unwrap();
-        let expected = blocked(latched);
-        assert_eq!(stopped.heading, expected.heading);
-        assert_eq!(stopped.detail, Some(expected.detail));
-        assert_eq!(stopped.buttons, CLOSE);
-        assert_eq!(stopped.focus, Some(Action::Close));
-        assert_eq!(stopped.escape, Some(Action::Close));
-        assert_eq!(stopped.steps[3], StepState::Stopped);
-        assert_eq!(view.failure, Some(gate_failure));
+        view.failure = Some(first);
+        let shown = present_with_restart(&view, None, Some(Failure::HubAppeared)).unwrap();
+        assert_eq!(shown.heading.replace('|', ""), stop_cases()[0].1);
+        assert_eq!(
+            shown.detail.map(|s| s.replace('|', "")),
+            Some(stop_cases()[0].2.to_owned())
+        );
+        assert_eq!(shown.buttons, CLOSE);
+    }
+}
+
+#[test]
+fn late_latches_preserve_cancelled_and_saved_map_outcomes_including_stage_ten_save_failure() {
+    let mut cases = Vec::new();
+    for sent in [StartSent::Maybe, StartSent::Pending, StartSent::No] {
+        let mut view = snapshot(Stage::Starting, 2);
+        view.cancelled = true;
+        view.start_sent = sent;
+        cases.push(view);
+    }
+    let mut saved = snapshot(Stage::Done, 6);
+    saved.saving = Some(Saving::Saved);
+    cases.push(saved);
+    for saving in [Saving::Unconfirmed, Saving::Unknown] {
+        let mut view = snapshot(Stage::SaveUnconfirmed, 6);
+        view.saving = Some(saving);
+        cases.push(view);
+    }
+    let mut failed = snapshot(Stage::Saving, 6);
+    failed.saving = Some(Saving::Failed);
+    failed.failure = Some(Failure::SaveFailed);
+    cases.push(failed);
+    for view in cases {
+        let before = present(&view, None).unwrap();
+        for (latched, _, _) in stop_cases() {
+            assert_eq!(
+                present_with_restart(&view, None, Some(latched)).unwrap(),
+                before,
+                "{:?}/{:?}",
+                view.stage,
+                view.start_sent
+            );
+            assert_eq!(restart_required(latched), blocked(latched));
+            assert!(
+                restart_required(latched)
+                    .detail
+                    .contains("起動し直してください")
+            );
+        }
     }
 }
 
