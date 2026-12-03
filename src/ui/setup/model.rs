@@ -435,25 +435,11 @@ pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
 }
 
 pub(in crate::ui) fn restart_required(reason: Failure) -> Blocked {
-    if matches!(
-        reason,
-        Failure::HubAppeared
-            | Failure::CaptureOverflow
-            | Failure::DongleStopped
-            | Failure::Conflict(_)
-            | Failure::AttachedTrackers
-    ) {
-        return blocked(reason);
-    }
-    let detail = match reason {
-        Failure::HubRunning => "VIVE Hubを終了し、OpenUTを起動し直してください",
-        Failure::DongleRemoved => "ドングルをPCに接続し、OpenUTを起動し直してください",
-        _ => "OpenUTを起動し直してください",
-    };
-    Blocked {
-        heading: "セットアップをやり直すには再起動が必要です",
-        detail,
-    }
+    blocked(match reason {
+        Failure::HubRunning => Failure::HubAppeared,
+        Failure::DongleRemoved => Failure::DongleStopped,
+        _ => reason,
+    })
 }
 
 pub(in crate::ui) fn present_with_restart(
