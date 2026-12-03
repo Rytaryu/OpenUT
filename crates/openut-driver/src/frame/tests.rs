@@ -3,6 +3,8 @@ use crate::receiver::ReceivedPacket;
 use openut_bridge::{DeviceEntry, Packet, Payload, Pose as BridgePose, TrackingState};
 use std::sync::Weak;
 
+mod latency;
+
 const TIMEOUT: Duration = Duration::from_secs(2);
 const FIRST_INDEX: u32 = 40;
 
