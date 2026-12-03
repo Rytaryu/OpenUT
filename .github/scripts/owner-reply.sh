@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hands the owner's reply on a needs-human Issue/PR to the role named in its
 # "返事の行き先: role:<role> #<number>" line (docs/project/roles/README.md, section 8).
-# No AI is involved: it only moves labels and posts the wake comment.
+# No AI is involved: it only moves labels and requests the role's next run.
 #
 # Env: REPO (owner/name), ISSUE (the needs-human Issue/PR number),
 #      COMMENT_URL (optional, link to the owner's comment), WAKE_PR (the number of the wake PR),
@@ -9,7 +9,7 @@
 #      EVENTS_URL (optional; with it, notify-events.sh reports the label and no wake comment is written).
 set -euo pipefail
 : "${REPO:?}" "${ISSUE:?}" "${WAKE_PR:?}"
-ALLOWED=" role:impl role:review role:design role:ux role:pm "
+ALLOWED=" role:impl role:review role:design role:ux role:pm role:docs "
 SIGN="— 受け渡しの仕組み（GitHub Actions。README の 8 章）"
 
 uri() { jq -rn --arg s "$1" '$s|@uri'; }
@@ -74,8 +74,12 @@ gh api "repos/$REPO/issues/$ISSUE/comments" -f body="オーナーの返事（$sr
 
 $SIGN" >/dev/null
 
+# Documentation runs in Actions; it does not use the ChatGPT events server.
+if [[ "$role" == "role:docs" ]]; then
+  gh api -X POST "repos/$REPO/actions/workflows/docs-agent.yml/dispatches" \
+    -f ref=main -f "inputs[number]=$target" >/dev/null
 # The PM has no event trigger (daily run), so no wake comment for role:pm.
-if [[ "$role" != "role:pm" ]]; then
+elif [[ "$role" != "role:pm" ]]; then
   # Comments by the workflow's own bot do not start the ChatGPT tasks; the owner's token does.
   if [[ -n "${EVENTS_URL:-}" ]]; then
     # D-105: the label is reported to the hand-off events server (an MCP event
