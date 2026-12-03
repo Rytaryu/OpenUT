@@ -3,10 +3,11 @@
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
+use std::time::Instant;
 
 use openut_command::CommandId;
-use openut_dongle::decode::SlotStatus;
-use openut_runtime::{Send, SendKind, SendOutcome, Slot};
+use openut_runtime::wake::ReceivedSlots;
+use openut_runtime::{Send, SendKind, SendOutcome};
 
 use super::{FeatureSink, Handed, SendGate, SendSeq};
 
@@ -31,7 +32,8 @@ pub struct WorkerResult {
     pub seq: SendSeq,
     pub send: Send,
     pub outcome: SendOutcome,
-    pub pairing_slots: Option<[SlotStatus; Slot::COUNT]>,
+    pub wake_sent_at_us: Option<u64>,
+    pub pairing_slots: Option<ReceivedSlots>,
 }
 
 /// Dropping the worker closes its request channel without waiting for HID I/O.
@@ -45,6 +47,23 @@ impl SendWorker {
     /// Wait for startup to open the sink. The sink is created and dropped on the worker thread.
     pub fn spawn<S>(
         gate: Arc<SendGate>,
+        open: impl FnOnce() -> Option<S> + std::marker::Send + 'static,
+    ) -> Result<Self, WorkerStartError>
+    where
+        S: FeatureSink,
+    {
+        let origin = Instant::now();
+        Self::spawn_with_clock(
+            gate,
+            move || u64::try_from(origin.elapsed().as_micros()).unwrap_or(u64::MAX),
+            open,
+        )
+    }
+
+    /// The clock must have the same monotonic origin as the dongle reader.
+    pub fn spawn_with_clock<S>(
+        gate: Arc<SendGate>,
+        now_us: impl Fn() -> u64 + std::marker::Send + 'static,
         open: impl FnOnce() -> Option<S> + std::marker::Send + 'static,
     ) -> Result<Self, WorkerStartError>
     where
@@ -65,17 +84,23 @@ impl SendWorker {
                 while let Ok(handed) = incoming.recv() {
                     let seq = handed.seq;
                     let send = handed.send;
-                    let outcome = gate.send_checked(&mut sink, handed);
+                    let wake_query = matches!(send.kind, SendKind::Wake(intent) if intent.id() == CommandId::Dc04w);
+                    let mut wake_sent_at_us = None;
+                    let outcome = gate.send_checked_observing(&mut sink, handed, || {
+                        if wake_query {
+                            wake_sent_at_us = Some(now_us());
+                        }
+                    });
                     let pairing_slots = (outcome == SendOutcome::Sent
-                        && (matches!(send.kind, SendKind::Pairing(intent) if intent.id == CommandId::Dc04)
-                            || matches!(send.kind, SendKind::Wake(intent) if intent.id() == CommandId::Dc04w)))
-                    .then(|| sink.pairing_slots())
+                        && (wake_query || matches!(send.kind, SendKind::Pairing(intent) if intent.id == CommandId::Dc04)))
+                    .then(|| sink.timed_pairing_slots(&now_us))
                     .flatten();
                     if outgoing
                         .send(WorkerResult {
                             seq,
                             send,
                             outcome,
+                            wake_sent_at_us,
                             pairing_slots,
                         })
                         .is_err()
@@ -288,6 +313,7 @@ mod tests {
                     seq: SendSeq(1),
                     send: first_send,
                     outcome: SendOutcome::Failed,
+                    wake_sent_at_us: None,
                     pairing_slots: None,
                 }
             );

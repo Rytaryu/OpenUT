@@ -1,0 +1,228 @@
+//! Shareable scalar results. Capture positions and driver strings are never formatted.
+
+use std::fmt::Write;
+
+use super::{
+    analyze::{Analysis, DeviceAnalysis, Distribution},
+    sample::{Capture, Driver},
+};
+
+fn value(value: Option<f64>, places: usize) -> String {
+    value.filter(|value| value.is_finite()).map_or_else(
+        || "算出できず".to_owned(),
+        |value| format!("{value:.places$}"),
+    )
+}
+
+fn label(device: &DeviceAnalysis) -> String {
+    if device.openut {
+        device.name_number.map_or_else(
+            || format!("OpenUT の番号 {}", device.device),
+            |number| format!("OpenUT-tracker-{number}"),
+        )
+    } else {
+        format!("ほかの番号 {}", device.device)
+    }
+}
+
+fn percentiles(distribution: Option<&Distribution>, factor: f64) -> String {
+    distribution.map_or_else(
+        || "算出できず".to_owned(),
+        |stats| {
+            format!(
+                "中央値 {}、95% {}、最大 {}",
+                value(Some(stats.median * factor), 1),
+                value(Some(stats.p95 * factor), 1),
+                value(Some(stats.max * factor), 1)
+            )
+        },
+    )
+}
+
+pub fn format_summary(capture: &Capture, analysis: &Analysis) -> String {
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "pose-compare　{} 秒　読み取り {} 回（10 ms を超えた間隔 {} 回）",
+        capture.seconds, capture.reads, capture.long_gaps
+    );
+    if let Some(display) = capture.display {
+        let horizon = analysis.h_ms.as_ref().map_or_else(
+            || "算出できず（表示の時刻の読み取りなし）".to_owned(),
+            |stats| {
+                format!(
+                    "中央値 {} ms、95% {} ms",
+                    value(Some(stats.median), 1),
+                    value(Some(stats.p95), 1)
+                )
+            },
+        );
+        let _ = writeln!(
+            text,
+            "表示までの時間 H　{horizon}（表示 {} Hz、vsync から表示まで {} ms）",
+            value(Some(display.frequency_hz), 1),
+            value(Some(display.seconds_to_photons * 1_000.0), 1)
+        );
+    } else {
+        let _ = writeln!(
+            text,
+            "表示の情報を読めなかったため、表示の時刻の読み取りを省きました。"
+        );
+    }
+    let openut = analysis
+        .devices
+        .iter()
+        .filter(|device| device.openut)
+        .count();
+    let _ = writeln!(
+        text,
+        "デバイス　OpenUT {openut} 個、ほか {} 個",
+        analysis.devices.len() - openut
+    );
+    for (index, pair) in analysis.pairs.iter().enumerate() {
+        let Some(openut) = analysis
+            .devices
+            .iter()
+            .find(|device| device.device == pair.openut_device)
+        else {
+            continue;
+        };
+        let Some(other) = analysis
+            .devices
+            .iter()
+            .find(|device| device.device == pair.other_device)
+        else {
+            continue;
+        };
+        let _ = writeln!(
+            text,
+            "組 {}　{} と{}（相関 {}）",
+            index + 1,
+            label(openut),
+            label(other),
+            value(Some(pair.correlation), 2)
+        );
+        if pair.insufficient_motion {
+            let _ = writeln!(text, "  遅れ　動きが足りない");
+        } else {
+            let _ = writeln!(
+                text,
+                "  遅れ（OpenUT − ほか）　先読みなし {} ms、表示の時刻 {} ms",
+                value(pair.delay_0_ms, 2),
+                value(pair.delay_h_ms, 2)
+            );
+        }
+        if let Some(spatial) = &pair.spatial {
+            let angle = spatial.rotation_deg.map_or_else(
+                || "回転は決まらない（動きが 1 方向だけ）".to_owned(),
+                |angle| format!("回転 {}°", value(Some(angle), 2)),
+            );
+            let _ = writeln!(
+                text,
+                "  空間の違い（OpenUT → ほか）　{angle}、倍率 {}、合わせたあとの残り {} cm",
+                value(Some(spatial.scale), 4),
+                value(Some(spatial.residual_rms_m * 100.0), 2)
+            );
+        }
+        if let Some(separation) = &pair.separation {
+            let warning = if separation.spatial_mismatch {
+                "　参考（空間が合わない）"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                text,
+                "  動いているあいだの離れ方（表示の時刻。空間の違いを除く）　RMS {} cm、95% {} cm{warning}",
+                value(Some(separation.rms_m * 100.0), 2),
+                value(Some(separation.p95_m * 100.0), 2)
+            );
+        }
+    }
+    for device in &analysis.devices {
+        let _ = writeln!(text, "デバイスごとの数　{}", label(device));
+        let velocity = match device.velocity.provided {
+            Some(true) => format!(
+                "渡している（傾き {}、相関 {}）",
+                value(device.velocity.slope, 2),
+                value(device.velocity.correlation, 2)
+            ),
+            Some(false) => "渡していない".to_owned(),
+            None => "動きが足りない".to_owned(),
+        };
+        let _ = writeln!(text, "  速度　{velocity}");
+        let angular = match device.angular_velocity_provided {
+            Some(true) => "渡している",
+            Some(false) => "渡していない",
+            None => "動きが足りない",
+        };
+        let _ = writeln!(text, "  角速度　{angular}");
+        if let Some(overshoot) = &device.overshoot {
+            let _ = writeln!(
+                text,
+                "  止まるときの行き過ぎ（表示の時刻。中央値／最大）　{}／{} cm（{} 回）",
+                value(Some(overshoot.median_m * 100.0), 2),
+                value(Some(overshoot.max_m * 100.0), 2),
+                overshoot.count
+            );
+        } else {
+            let _ = writeln!(text, "  止まるときの行き過ぎ（表示の時刻）　算出できず");
+        }
+        if device.changes.observable {
+            let _ = writeln!(
+                text,
+                "  姿勢の値の変化（動いているあいだ。ドライバーが渡した回数の下限）　1 秒に {} 回（間隔 {} ms）",
+                value(device.changes.per_second, 1),
+                percentiles(device.changes.interval_ms.as_ref(), 1.0)
+            );
+        } else {
+            let _ = writeln!(
+                text,
+                "  姿勢の値の変化（ドライバーが渡した回数の下限）　変化が見えない（渡した回数は分からない）"
+            );
+        }
+    }
+    let unpaired: Vec<_> = analysis
+        .unpaired
+        .iter()
+        .filter_map(|index| {
+            analysis
+                .devices
+                .iter()
+                .find(|device| device.device == *index)
+        })
+        .map(label)
+        .collect();
+    let _ = writeln!(
+        text,
+        "組にならなかったデバイス　{}",
+        if unpaired.is_empty() {
+            "なし".to_owned()
+        } else {
+            unpaired.join("、")
+        }
+    );
+    let classified: std::collections::BTreeSet<_> = capture
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.device.index,
+                row.device.driver == Driver::OpenUt,
+                row.device.name_number,
+            )
+        })
+        .collect();
+    if classified
+        .iter()
+        .map(|(index, _, _)| index)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        < classified.len()
+    {
+        let _ = writeln!(
+            text,
+            "測定中に区分が変わったデバイスは、計算から除きました。"
+        );
+    }
+    text
+}

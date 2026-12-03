@@ -76,6 +76,8 @@ pub(super) struct K4Transport {
     #[cfg(feature = "unverified-commands")]
     wake: Option<Wake>,
     #[cfg(feature = "unverified-commands")]
+    wake_capture_us: Option<u64>,
+    #[cfg(feature = "unverified-commands")]
     wake_logs: Vec<WakeLog>,
     #[cfg(feature = "unverified-commands")]
     wake_unpairs: [Option<u64>; openut_runtime::Slot::COUNT],
@@ -101,6 +103,8 @@ impl K4Transport {
             wifi_country: *b"FR",
             #[cfg(feature = "unverified-commands")]
             wake: None,
+            #[cfg(feature = "unverified-commands")]
+            wake_capture_us: None,
             #[cfg(feature = "unverified-commands")]
             wake_logs: Vec::new(),
             #[cfg(feature = "unverified-commands")]
@@ -130,6 +134,7 @@ impl K4Transport {
             camera_rate,
             wifi_country,
             wake: None,
+            wake_capture_us: None,
             wake_logs: Vec::new(),
             wake_unpairs: [None; openut_runtime::Slot::COUNT],
         }
@@ -155,6 +160,11 @@ impl K4Transport {
     #[cfg(feature = "unverified-commands")]
     pub(super) fn take_wake_logs(&mut self) -> Vec<WakeLog> {
         std::mem::take(&mut self.wake_logs)
+    }
+
+    #[cfg(all(feature = "unverified-commands", any(windows, test)))]
+    pub(super) fn observe_wake_capture(&mut self, captured_through_us: u64) {
+        self.wake_capture_us = Some(captured_through_us);
     }
 
     #[cfg(feature = "unverified-commands")]
@@ -224,6 +234,23 @@ impl K4Transport {
         tracker: &mut TrackerEvents,
         outputs: Vec<Output>,
     ) -> Vec<Output> {
+        #[cfg(all(test, feature = "unverified-commands"))]
+        self.observe_wake_capture(at_ms.saturating_mul(1_000));
+        self.step_inner(at_ms, unix_s, tracker, outputs, None, None)
+    }
+
+    #[cfg(all(test, feature = "unverified-commands"))]
+    fn step_with_capture(
+        &mut self,
+        at_ms: u64,
+        unix_s: u64,
+        tracker: &mut TrackerEvents,
+        outputs: Vec<Output>,
+        captured_through_us: Option<u64>,
+    ) -> Vec<Output> {
+        if let Some(us) = captured_through_us {
+            self.observe_wake_capture(us);
+        }
         self.step_inner(at_ms, unix_s, tracker, outputs, None, None)
     }
 
@@ -303,10 +330,14 @@ impl K4Transport {
         results.extend(self.enqueue_outputs(at_ms, outputs, &mut display));
         #[cfg(feature = "unverified-commands")]
         {
-            if let Some((report_ms, slots)) = tracker.take_rf_status() {
-                results.extend(self.wake_input(report_ms, WakeInput::Statuses(slots), tracker));
+            if let Some(status) = tracker.take_rf_status() {
+                results.extend(self.wake_input(at_ms, WakeInput::Statuses(status), tracker));
             }
-            results.extend(self.wake_input(at_ms, WakeInput::Tick, tracker));
+            let tick = self
+                .wake_capture_us
+                .take()
+                .map_or(WakeInput::Tick, WakeInput::CapturedThrough);
+            results.extend(self.wake_input(at_ms, tick, tracker));
         }
         results.extend(self.enqueue_setup(at_ms, &mut setup));
         results.extend(self.enqueue_power(at_ms, &mut power));
@@ -330,16 +361,19 @@ impl K4Transport {
                     let _ = self.gate.set_setup_permit(None);
                 }
                 let done = self.queue.finish(result.seq, result.outcome, at_ms);
-                self.apply_results(at_ms, tracker, done, &mut display, &mut setup, &mut power);
                 #[cfg(feature = "unverified-commands")]
-                if let (SendKind::Wake(query), Some(slots)) =
-                    (result.send.kind, result.pairing_slots)
+                if let (SendKind::Wake(query), Some(sent_at_us)) =
+                    (result.send.kind, result.wake_sent_at_us)
+                    && done
+                        .as_ref()
+                        .is_some_and(|done| done.outcome == SendOutcome::Sent)
                 {
                     let results = self.wake_input(
                         at_ms,
-                        WakeInput::QueryReply {
+                        WakeInput::QuerySent {
                             seq: query.seq(),
-                            slots,
+                            sent_at_us,
+                            reply: result.pairing_slots,
                         },
                         tracker,
                     );
@@ -352,15 +386,16 @@ impl K4Transport {
                         &mut power,
                     );
                 }
+                self.apply_results(at_ms, tracker, done, &mut display, &mut setup, &mut power);
                 #[cfg(feature = "unverified-commands")]
-                if let (SendKind::Pairing(query), Some(slots)) =
+                if let (SendKind::Pairing(query), Some(reply)) =
                     (result.send.kind, result.pairing_slots)
                 {
                     let outputs = tracker.pairing_input(
                         at_ms,
                         PairingInput::QueryReply {
                             seq: query.seq,
-                            slots,
+                            slots: reply.slots,
                         },
                     );
                     let mut results =

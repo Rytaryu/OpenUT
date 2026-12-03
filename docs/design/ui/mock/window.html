@@ -194,20 +194,28 @@
       stCell + batCell + fwCell + actCell + popup + `</div>`;
   }
 
-  // Status panel line (2.3): a notice (headline + action), a problem on the side of the app, or VIVE Hub (G1).
+  // Connection advice (mvp-integrated.md 2.4.3; 2.3): it takes the line when nothing else is there (a notice,
+  // a problem on the side of the app, VIVE Hub). Otherwise it is the last card of the list, with the waiting mark.
+  const adv = sc.advice ? Object.assign({ wait: true }, X.advice[sc.advice]) : null;
+  if (adv && !sc.line) sc.line = { advice: adv };
+
+  // Status panel line (2.3): a notice (headline + action), a problem on the side of the app, VIVE Hub (G1),
+  // or the connection advice (headline + action).
   const lineW = ww - 40 - 168 - 296 - 2 - 40 - (sc.pickFolder ? 128 + 20 : 0);
   const wrapHtml = (s, font, width) => window.OpenUTWrap.wrap(s, font, width).map(esc).join("<br>");
   function lineHtml() {
     const l = sc.line;
     if (!l) return "";
-    if (l.fault)
-      return `<div class="head">${wrapHtml(l.fault.headline, `700 16px ${fam}`, lineW)}</div>` +
-             `<div class="act">${wrapHtml(l.fault.action, `400 14px ${fam}`, lineW)}</div>`;
+    const two = l.fault || l.advice;
+    if (two)
+      return `<div class="head">${wrapHtml(two.headline, `700 16px ${fam}`, lineW)}</div>` +
+             `<div class="act">${wrapHtml(two.action, `400 14px ${fam}`, lineW)}</div>`;
     return `<div class="one">${wrapHtml(l.hub ? X.hubLine : X.health[l.health], `400 16px ${fam}`, lineW)}</div>`;
   }
 
-  // Other live notices: all of faults except the one shown as the line (2.3).
-  const others = sc.faults.filter((f) => !(sc.line && sc.line.fault === f));
+  // Other live notices: all of faults except the one shown as the line (2.3), then the advice if it is not the line.
+  const others = sc.faults.filter((f) => !(sc.line && sc.line.fault === f))
+    .concat(adv && sc.line.advice !== adv ? [adv] : []);
   const rowW = ww - 40 - 32 - 16 - 12;
   function noticeText(f) {
     const HB = `700 14px ${fam}`, AR = `400 14px ${fam}`;
@@ -216,8 +224,9 @@
     return `<div class="t col"><b>${wrapHtml(f.headline, HB, rowW)}</b>${f.action ? `<span>${wrapHtml(f.action, AR, rowW)}</span>` : ""}</div>`;
   }
   const noticesHtml = others.length
-    ? `<div class="notices">${others.map((f) => `<div class="notice">${I.state(f.resolved ? "ok" : "fault", 16, grey ? "var(--muted)" : f.resolved ? "var(--ok)" : "var(--fault)")}` +
-        noticeText(f) + `</div>`).join("")}</div>`
+    ? `<div class="notices">${others.map((f) => { const k = f.wait ? "wait" : f.resolved ? "ok" : "fault";
+        return `<div class="notice">${I.state(k, 16, grey ? "var(--muted)" : col[k])}` +
+        noticeText(f) + `</div>`; }).join("")}</div>`
     : "";
 
   // Dongle, tracker map, calibration (2.3): the dongle's pictogram lit when it is connected, then one row each with

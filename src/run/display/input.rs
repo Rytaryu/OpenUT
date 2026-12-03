@@ -5,6 +5,8 @@ use openut_core::event::{Event, PoseStatus};
 use openut_core::tracker::Serial;
 use openut_dongle::decode::{Decoder, DeviceInfoField, DongleEvent, TrackerMessage};
 use openut_dongle::record::{RawReport, TrackerLabel};
+#[cfg(feature = "unverified-commands")]
+use openut_runtime::wake::ReceivedSlots;
 use openut_runtime::{Config, Current, Input, Output, Runtime, Send, SendOutcome, Slot, Target};
 
 #[cfg(feature = "unverified-commands")]
@@ -35,7 +37,7 @@ pub(crate) struct TrackerEvents {
     #[cfg(feature = "unverified-commands")]
     trial: bool,
     #[cfg(feature = "unverified-commands")]
-    rf_status: Option<(u64, [openut_dongle::decode::SlotStatus; Slot::COUNT])>,
+    rf_status: Option<ReceivedSlots>,
 }
 
 impl TrackerEvents {
@@ -82,7 +84,7 @@ impl TrackerEvents {
         let (event, wifi) = self.decode(raw);
         let observation = observe(&event);
         let previous_host = self.runtime.snapshot().host;
-        let mut report_output = self.apply_report(at_ms, event, wifi);
+        let mut report_output = self.apply_report(raw.mono_us, event, wifi);
         self.clear_tracking_on_host_change(previous_host);
         self.observe_output(at_ms, &mut report_output);
         self.suppress_passive_wifi_timeout(&mut report_output);
@@ -140,9 +142,7 @@ impl TrackerEvents {
     }
 
     #[cfg(feature = "unverified-commands")]
-    pub(in crate::run) fn take_rf_status(
-        &mut self,
-    ) -> Option<(u64, [openut_dongle::decode::SlotStatus; Slot::COUNT])> {
+    pub(in crate::run) fn take_rf_status(&mut self) -> Option<ReceivedSlots> {
         self.rf_status.take()
     }
 
@@ -206,13 +206,17 @@ impl TrackerEvents {
 
     fn apply_report(
         &mut self,
-        at_ms: u64,
+        received_at_us: u64,
         event: DongleEvent,
         wifi: Option<WifiObservation>,
     ) -> Vec<Output> {
+        let at_ms = received_at_us / 1_000;
         #[cfg(feature = "unverified-commands")]
         if let DongleEvent::RfStatus { slots } = event {
-            self.rf_status = Some((at_ms, slots));
+            self.rf_status = Some(ReceivedSlots {
+                received_at_us,
+                slots,
+            });
             return self.pairing_input(at_ms, openut_runtime::pairing::PairingInput::Slots(slots));
         }
         let tracker = match &event {

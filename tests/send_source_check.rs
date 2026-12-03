@@ -48,8 +48,11 @@ fn check_rust_files(path: &Path, adapter: &Path, feature_calls: &mut FeatureCall
             feature_calls.sends += source.matches(".send_feature_report(").count();
             feature_calls.pairing_reads += source.matches(".get_feature_report(").count();
             assert!(
-                source
-                    .contains("read_pairing_slots(|buffer|self.0.get_feature_report(buffer).ok())"),
+                source.contains(concat!(
+                    "read_pairing_slots(|buffer|{",
+                    "letlen=self.0.get_feature_report(buffer).ok()?;",
+                    "Some((len,now_us()))})",
+                )),
                 "feature reports are read only by the pairing reply adapter"
             );
         } else {

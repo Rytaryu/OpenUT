@@ -7,6 +7,8 @@ use openut_dongle::decode::SlotStatus;
 
 use crate::{Current, DropReason, SendOutcome, SendSeq, Slot};
 
+const MAX_EARLY_STATUSES: usize = 64;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WakeConfig {
     pub enabled: bool,
@@ -32,12 +34,21 @@ pub struct WakeFacts {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceivedSlots {
+    pub received_at_us: u64,
+    pub slots: [SlotStatus; Slot::COUNT],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WakeInput {
     Tick,
-    Statuses([SlotStatus; Slot::COUNT]),
-    QueryReply {
+    Statuses(ReceivedSlots),
+    /// All normal-reader input through this capture time has been processed.
+    CapturedThrough(u64),
+    QuerySent {
         seq: SendSeq,
-        slots: [SlotStatus; Slot::COUNT],
+        sent_at_us: u64,
+        reply: Option<ReceivedSlots>,
     },
     Outcome {
         send: WakeSend,
@@ -181,9 +192,9 @@ enum Phase {
         seq: SendSeq,
     },
     WaitingReply {
-        seq: SendSeq,
-        sent_at_ms: u64,
-        until_ms: u64,
+        sent_at_us: u64,
+        until_us: u64,
+        first: Option<ReceivedSlots>,
     },
     Done,
 }
@@ -191,7 +202,9 @@ enum Phase {
 pub struct Wake {
     reply_ms: u64,
     now_ms: u64,
+    captured_through_us: u64,
     phase: Phase,
+    early_statuses: Vec<ReceivedSlots>,
     cancelled: bool,
     disabled_log_pending: bool,
     pending_wake: Option<WakeSend>,
@@ -203,6 +216,7 @@ impl Wake {
         Self {
             reply_ms: config.reply_ms,
             now_ms: opened_ms,
+            captured_through_us: 0,
             phase: if config.enabled {
                 Phase::Watching {
                     until_ms: opened_ms.saturating_add(config.watch_ms),
@@ -210,6 +224,7 @@ impl Wake {
             } else {
                 Phase::Done
             },
+            early_statuses: Vec::new(),
             cancelled: false,
             disabled_log_pending: !config.enabled,
             pending_wake: None,
@@ -252,6 +267,7 @@ impl Wake {
         if matches!(input, WakeInput::Stop) || !facts.permitted {
             self.cancelled = true;
             self.phase = Phase::Done;
+            self.early_statuses.clear();
         }
         if self.cancelled {
             return output;
@@ -269,48 +285,82 @@ impl Wake {
             output.push(WakeOutput::Send(send));
         }
 
-        if let Phase::QueryQueued { seq } = self.phase
-            && let WakeInput::Outcome { send, outcome } = input
-            && send.seq == seq
-        {
-            self.phase = if outcome == SendOutcome::Sent {
-                Phase::WaitingReply {
-                    seq,
-                    sent_at_ms: at_ms,
-                    until_ms: at_ms.saturating_add(self.reply_ms),
+        match input {
+            WakeInput::CapturedThrough(us) => {
+                self.captured_through_us = self.captured_through_us.max(us);
+            }
+            WakeInput::Statuses(status) => {
+                self.captured_through_us = self.captured_through_us.max(status.received_at_us);
+                match &mut self.phase {
+                    Phase::QueryQueued { .. }
+                        if self.early_statuses.len() == MAX_EARLY_STATUSES =>
+                    {
+                        // Losing any of these could hide the first valid reply. Abandon this
+                        // one-shot wake rather than using a later status on a stalled receipt.
+                        self.early_statuses.clear();
+                        self.phase = Phase::Done;
+                    }
+                    Phase::QueryQueued { .. } => self.early_statuses.push(status),
+                    Phase::WaitingReply {
+                        sent_at_us,
+                        until_us,
+                        first,
+                    } => {
+                        keep_first(first, status, *sent_at_us, *until_us);
+                    }
+                    _ => {}
                 }
-            } else {
-                Phase::Done
-            };
+            }
+            WakeInput::QuerySent {
+                seq,
+                sent_at_us,
+                reply,
+            } if matches!(self.phase, Phase::QueryQueued { seq: query } if query == seq) => {
+                let until_us = sent_at_us.saturating_add(self.reply_ms.saturating_mul(1_000));
+                let mut first = None;
+                for status in std::mem::take(&mut self.early_statuses)
+                    .into_iter()
+                    .chain(reply)
+                {
+                    keep_first(&mut first, status, sent_at_us, until_us);
+                }
+                self.phase = Phase::WaitingReply {
+                    sent_at_us,
+                    until_us,
+                    first,
+                };
+            }
+            WakeInput::Outcome { send, .. } if matches!(self.phase, Phase::QueryQueued { seq } if seq == send.seq) =>
+            {
+                // A generic outcome without a successful, timed query cannot authorize wake.
+                self.early_statuses.clear();
+                self.phase = Phase::Done;
+            }
+            _ => {}
         }
 
         let Phase::WaitingReply {
-            seq,
-            sent_at_ms,
-            until_ms,
+            until_us, first, ..
         } = self.phase
         else {
             return output;
         };
 
-        if self.now_ms > until_ms {
-            self.phase = Phase::Done;
-            output.push(WakeOutput::Log(WakeLog::ReplyTimedOut));
+        // A feature reply may be handled ahead of an earlier report already in the reader queue.
+        let Some(reply) = first.filter(|reply| reply.received_at_us <= self.captured_through_us)
+        else {
+            if self.captured_through_us > until_us {
+                self.phase = Phase::Done;
+                output.push(WakeOutput::Log(WakeLog::ReplyTimedOut));
+            }
             return output;
-        }
-
-        let slots = match input {
-            // Use capture time here: an older queued report is not a query reply.
-            WakeInput::Statuses(slots) if at_ms >= sent_at_ms => slots,
-            WakeInput::QueryReply { seq: reply, slots } if reply == seq => slots,
-            _ => return output,
         };
         self.phase = Phase::Done;
         let send = WakeSend {
             seq: SendSeq(1),
-            at_ms,
+            at_ms: reply.received_at_us / 1_000,
             command: WakeCommand::Recorded {
-                slots,
+                slots: reply.slots,
                 excluded: std::array::from_fn(|index| {
                     facts.current.connections[index].is_some() || facts.unpairing[index]
                 }),
@@ -350,5 +400,19 @@ impl Wake {
                 send.selected().contains(&true).then_some(send)
             }
         }
+    }
+}
+
+fn keep_first(
+    first: &mut Option<ReceivedSlots>,
+    status: ReceivedSlots,
+    sent_at_us: u64,
+    until_us: u64,
+) {
+    let at = status.received_at_us;
+    if (sent_at_us..=until_us).contains(&at)
+        && first.is_none_or(|previous| at < previous.received_at_us)
+    {
+        *first = Some(status);
     }
 }

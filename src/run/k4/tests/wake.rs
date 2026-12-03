@@ -1,7 +1,7 @@
 //! Startup wake through the real decoder, shared queue, worker, and final send gate.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,6 +25,8 @@ use super::{K4Transport, START_IDS};
 const WAIT: Duration = Duration::from_secs(5);
 const PRIVATE_SERIAL: &str = "synthetic-wake-private-1001";
 
+type Slots = [SlotStatus; Slot::COUNT];
+
 fn p0() -> [SlotStatus; Slot::COUNT] {
     std::array::from_fn(|index| SlotStatus {
         status: if (1..=3).contains(&index) { 8 } else { 3 },
@@ -43,8 +45,34 @@ fn empty() -> [SlotStatus; Slot::COUNT] {
 
 struct FakeDongle {
     reports: Arc<Mutex<Vec<Vec<u8>>>>,
-    replies: Arc<Mutex<VecDeque<Option<[SlotStatus; Slot::COUNT]>>>>,
+    replies: Arc<Mutex<VecDeque<Option<Slots>>>>,
     queries: Arc<AtomicUsize>,
+    clock_us: Arc<AtomicU64>,
+    blocked_read: Arc<Mutex<Option<BlockedRead>>>,
+}
+
+struct BlockedRead {
+    entered: mpsc::Sender<()>,
+    release: mpsc::Receiver<(u64, Option<Slots>)>,
+}
+
+struct QueryRead {
+    entered: mpsc::Receiver<()>,
+    release: mpsc::Sender<(u64, Option<Slots>)>,
+}
+
+impl QueryRead {
+    fn wait_until_reading(&self) {
+        self.entered.recv_timeout(WAIT).unwrap();
+    }
+
+    fn complete(self, at_ms: u64, reply: Option<Slots>) {
+        self.complete_us(at_ms * 1_000, reply);
+    }
+
+    fn complete_us(self, at_us: u64, reply: Option<Slots>) {
+        self.release.send((at_us, reply)).unwrap();
+    }
 }
 
 impl FeatureSink for FakeDongle {
@@ -56,8 +84,15 @@ impl FeatureSink for FakeDongle {
         true
     }
 
-    fn pairing_slots(&mut self) -> Option<[SlotStatus; Slot::COUNT]> {
+    fn pairing_slots(&mut self) -> Option<Slots> {
         self.queries.fetch_add(1, Ordering::Relaxed);
+        let blocked_read = self.blocked_read.lock().unwrap().take();
+        if let Some(read) = blocked_read {
+            read.entered.send(()).unwrap();
+            let (received_us, reply) = read.release.recv_timeout(WAIT).unwrap();
+            self.clock_us.store(received_us, Ordering::Relaxed);
+            return reply;
+        }
         self.replies.lock().unwrap().pop_front().flatten()
     }
 }
@@ -67,8 +102,10 @@ struct Replay {
     transport: K4Transport,
     gate: Arc<SendGate>,
     reports: Arc<Mutex<Vec<Vec<u8>>>>,
-    replies: Arc<Mutex<VecDeque<Option<[SlotStatus; Slot::COUNT]>>>>,
+    replies: Arc<Mutex<VecDeque<Option<Slots>>>>,
     queries: Arc<AtomicUsize>,
+    clock_us: Arc<AtomicU64>,
+    blocked_read: Arc<Mutex<Option<BlockedRead>>>,
 }
 
 impl Replay {
@@ -96,16 +133,27 @@ impl Replay {
         let reports = Arc::new(Mutex::new(Vec::new()));
         let replies = Arc::new(Mutex::new(VecDeque::new()));
         let queries = Arc::new(AtomicUsize::new(0));
+        let clock_us = Arc::new(AtomicU64::new(opened_ms * 1_000));
+        let blocked_read = Arc::new(Mutex::new(None));
         let worker_reports = Arc::clone(&reports);
         let worker_replies = Arc::clone(&replies);
         let worker_queries = Arc::clone(&queries);
-        let worker = SendWorker::spawn(Arc::clone(&gate), move || {
-            Some(FakeDongle {
-                reports: worker_reports,
-                replies: worker_replies,
-                queries: worker_queries,
-            })
-        })
+        let worker_read = Arc::clone(&blocked_read);
+        let worker_clock = Arc::clone(&clock_us);
+        let sink_clock = Arc::clone(&clock_us);
+        let worker = SendWorker::spawn_with_clock(
+            Arc::clone(&gate),
+            move || worker_clock.load(Ordering::Relaxed),
+            move || {
+                Some(FakeDongle {
+                    reports: worker_reports,
+                    replies: worker_replies,
+                    queries: worker_queries,
+                    clock_us: sink_clock,
+                    blocked_read: worker_read,
+                })
+            },
+        )
         .unwrap();
         Self {
             transport: K4Transport::with_worker(
@@ -122,20 +170,53 @@ impl Replay {
             reports,
             replies,
             queries,
+            clock_us,
+            blocked_read,
         }
     }
 
+    fn block_next_query_read(&self) -> QueryRead {
+        let (entered, reading) = mpsc::channel();
+        let (complete, release) = mpsc::channel();
+        assert!(
+            self.blocked_read
+                .lock()
+                .unwrap()
+                .replace(BlockedRead { entered, release })
+                .is_none()
+        );
+        QueryRead {
+            entered: reading,
+            release: complete,
+        }
+    }
+
+    fn set_clock(&self, at_ms: u64) {
+        self.clock_us.store(at_ms * 1_000, Ordering::Relaxed);
+    }
+
     fn step(&mut self, at_ms: u64, output: Vec<Output>) {
+        self.set_clock(at_ms);
         self.transport.step(at_ms, 1234, &mut self.tracking, output);
     }
 
     fn settle(&mut self, at_ms: u64, output: Vec<Output>) {
-        self.step(at_ms, output);
+        self.set_clock(at_ms);
+        self.settle_with_capture(at_ms, output, Some(at_ms * 1_000));
+    }
+
+    fn step_with_capture(&mut self, at_ms: u64, output: Vec<Output>, captured_us: Option<u64>) {
+        self.transport
+            .step_with_capture(at_ms, 1234, &mut self.tracking, output, captured_us);
+    }
+
+    fn settle_with_capture(&mut self, at_ms: u64, output: Vec<Output>, captured_us: Option<u64>) {
+        self.step_with_capture(at_ms, output, captured_us);
         let deadline = Instant::now() + WAIT;
         // A future queued send is intentionally left pending; only finish the current handoff.
         while self.transport.in_flight.is_some() {
             assert!(Instant::now() < deadline, "synthetic wake writer stalled");
-            self.step(at_ms, Vec::new());
+            self.step_with_capture(at_ms, Vec::new(), captured_us);
             thread::yield_now();
         }
     }
@@ -232,6 +313,138 @@ fn assert_mask(report: &[u8], selected: [bool; Slot::COUNT]) {
         *field = u8::from(selected);
     }
     assert_eq!(report, expected);
+}
+
+const RECORDED: [bool; Slot::COUNT] = [false, true, true, true, false];
+
+fn last_slot_recorded() -> Slots {
+    let mut slots = empty();
+    slots[4].flags = 2;
+    slots
+}
+
+fn assert_wake_result(replay: &mut Replay, should_wake: bool) {
+    let frames = replay.frames();
+    assert_eq!(frames.len(), if should_wake { 2 } else { 1 });
+    assert_eq!(&frames[0][..2], &[0x1e, 1]);
+    let logs = replay.transport.take_wake_logs();
+    if should_wake {
+        assert_mask(&frames[1], RECORDED);
+        assert_eq!(logs, [WakeLog::Woke(RECORDED)]);
+    } else {
+        assert_eq!(logs, [WakeLog::ReplyTimedOut]);
+    }
+}
+
+#[test]
+fn synchronous_reply_deadline_uses_send_and_receive_times_even_when_main_is_late() {
+    for (received_us, handled_ms, should_wake) in [
+        (3_999_000, 3_999, true),
+        (4_000_000, 4_000, true),
+        (4_000_001, 4_001, false),
+        (4_001_000, 4_001, false),
+        (5_001_000, 5_001, false),
+        (3_999_000, 5_001, true),
+    ] {
+        let mut replay = Replay::new(Trial::K4, 0, 0, WakeConfig::default());
+        let read = replay.block_next_query_read();
+        replay.step(3_000, Vec::new());
+        read.wait_until_reading();
+        read.complete_us(received_us, Some(p0()));
+        replay.settle_with_capture(handled_ms, Vec::new(), Some(handled_ms * 1_000));
+        assert_wake_result(&mut replay, should_wake);
+    }
+}
+
+#[test]
+fn first_reader_reply_after_send_survives_until_query_completion() {
+    for synchronous in [None, Some(last_slot_recorded())] {
+        let mut replay = Replay::new(Trial::K4, 0, 0, WakeConfig::default());
+        let read = replay.block_next_query_read();
+        replay.step(3_000, Vec::new());
+        read.wait_until_reading();
+
+        let mut before_send = statuses(3_000, empty());
+        before_send.mono_us -= 1;
+        for report in [
+            before_send,
+            statuses(3_001, p0()),
+            statuses(3_002, last_slot_recorded()),
+        ] {
+            let output = replay.tracking.report(&report);
+            replay.step_with_capture(3_003, output, Some(report.mono_us));
+        }
+        read.complete(3_500, synchronous);
+        replay.settle_with_capture(3_500, Vec::new(), Some(3_500_000));
+        assert_wake_result(&mut replay, true);
+    }
+}
+
+#[test]
+fn reader_reports_outside_the_window_cannot_authorize_wake_while_read_is_blocked() {
+    let mut replay = Replay::new(Trial::K4, 0, 0, WakeConfig::default());
+    let read = replay.block_next_query_read();
+    replay.step(3_000, Vec::new());
+    read.wait_until_reading();
+
+    let mut before_send = statuses(3_000, p0());
+    before_send.mono_us -= 1;
+    for report in [before_send, statuses(4_001, p0())] {
+        let output = replay.tracking.report(&report);
+        replay.step_with_capture(4_002, output, Some(report.mono_us));
+    }
+    read.complete(5_001, None);
+    replay.settle_with_capture(5_001, Vec::new(), Some(5_001_000));
+    assert_wake_result(&mut replay, false);
+}
+
+#[test]
+fn worker_result_cannot_overtake_an_earlier_report_in_the_reader_queue() {
+    let mut replay = Replay::new(Trial::K4, 0, 0, WakeConfig::default());
+    let read = replay.block_next_query_read();
+    replay.step(3_000, Vec::new());
+    read.wait_until_reading();
+    read.complete(3_500, Some(last_slot_recorded()));
+
+    // Main has the worker receipt, but the reader queue has only been
+    // consumed through 3000 ms. An earlier response may still be pending.
+    replay.settle_with_capture(5_001, Vec::new(), Some(3_000_000));
+    assert_eq!(replay.frames().len(), 1);
+    assert!(replay.transport.take_wake_logs().is_empty());
+
+    let report = statuses(3_001, p0());
+    let output = replay.tracking.report(&report);
+    replay.settle_with_capture(5_002, output, Some(report.mono_us));
+    assert_wake_result(&mut replay, true);
+}
+
+#[test]
+fn time_queued_at_the_worker_gate_does_not_use_up_the_reply_window() {
+    let (paused, reached) = mpsc::channel();
+    let (resume, resumed) = mpsc::channel();
+    let resumed = Mutex::new(Some(resumed));
+    let gate = Arc::new(SendGate::with_hook(Default::default(), move |point| {
+        if point == HookPoint::BeforeCheckLock
+            && let Some(resumed) = resumed.lock().unwrap().take()
+        {
+            paused.send(()).unwrap();
+            resumed.recv_timeout(WAIT).unwrap();
+        }
+    }));
+    let mut replay = Replay::with_gate(Trial::K4, 0, 0, WakeConfig::default(), gate);
+    let read = replay.block_next_query_read();
+    replay.step(3_000, Vec::new());
+    reached.recv_timeout(WAIT).unwrap();
+    replay.step_with_capture(4_501, Vec::new(), Some(4_501_000));
+    assert!(replay.frames().is_empty());
+    assert!(replay.transport.take_wake_logs().is_empty());
+
+    replay.set_clock(5_000);
+    resume.send(()).unwrap();
+    read.wait_until_reading();
+    read.complete(5_999, Some(p0()));
+    replay.settle_with_capture(6_001, Vec::new(), Some(6_001_000));
+    assert_wake_result(&mut replay, true);
 }
 
 #[test]

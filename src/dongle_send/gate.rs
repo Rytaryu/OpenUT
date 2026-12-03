@@ -142,6 +142,15 @@ impl SendGate {
 
     /// Accept a single report, call the sink outside the lock, and clear the marker.
     pub fn send_checked<S: FeatureSink>(&self, sink: &mut S, handed: Handed) -> SendOutcome {
+        self.send_checked_observing(sink, handed, || {})
+    }
+
+    pub(super) fn send_checked_observing<S: FeatureSink>(
+        &self,
+        sink: &mut S,
+        handed: Handed,
+        observe_sent: impl FnOnce(),
+    ) -> SendOutcome {
         #[cfg(test)]
         self.pause(HookPoint::BeforeCheckLock);
         if let Err(reason) = self.accept(&handed) {
@@ -151,6 +160,9 @@ impl SendGate {
         #[cfg(test)]
         self.pause(HookPoint::AfterAccept);
         let sent = sink.send(&handed.report);
+        if sent {
+            observe_sent();
+        }
         #[cfg(test)]
         self.pause(HookPoint::AfterSink);
         // Preserve the physical result if another thread poisoned the gate during I/O.

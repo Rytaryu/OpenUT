@@ -2,7 +2,9 @@
 
 use openut_command::CommandId;
 use openut_dongle::decode::SlotStatus;
-use openut_runtime::wake::{Wake, WakeConfig, WakeFacts, WakeInput, WakeLog, WakeOutput, WakeSend};
+use openut_runtime::wake::{
+    ReceivedSlots, Wake, WakeConfig, WakeFacts, WakeInput, WakeLog, WakeOutput, WakeSend,
+};
 use openut_runtime::{ConnId, Current, DropReason, SendOutcome, SendSeq, Slot};
 
 fn facts() -> WakeFacts {
@@ -49,7 +51,25 @@ fn logs(output: Vec<WakeOutput>) -> Vec<WakeLog> {
         .collect()
 }
 
+fn statuses(at_ms: u64, slots: [SlotStatus; Slot::COUNT]) -> WakeInput {
+    WakeInput::Statuses(ReceivedSlots {
+        received_at_us: at_ms * 1_000,
+        slots,
+    })
+}
+
 fn sent(wake: &mut Wake, at_ms: u64, send: WakeSend, facts: WakeFacts) -> Vec<WakeOutput> {
+    if send.id() == CommandId::Dc04w {
+        return wake.apply(
+            at_ms,
+            WakeInput::QuerySent {
+                seq: send.seq(),
+                sent_at_us: at_ms * 1_000,
+                reply: None,
+            },
+            facts,
+        );
+    }
     wake.apply(
         at_ms,
         WakeInput::Outcome {
@@ -68,7 +88,7 @@ fn queried() -> (Wake, WakeSend) {
     );
     assert!(sent(&mut wake, 3_005, query, facts()).is_empty());
     let send = one(
-        wake.apply(3_006, WakeInput::Statuses(p0()), facts()),
+        wake.apply(3_006, statuses(3_006, p0()), facts()),
         CommandId::Dc03w,
     );
     (wake, send)
@@ -87,7 +107,7 @@ fn p0_wakes_recorded_slots_once_after_the_actual_source_open_watch() {
     assert_eq!(query.at_ms(), 11_000);
     assert!(sent(&mut wake, 11_005, query, facts()).is_empty());
     let send = one(
-        wake.apply(11_006, WakeInput::Statuses(p0()), facts()),
+        wake.apply(11_006, statuses(11_006, p0()), facts()),
         CommandId::Dc03w,
     );
     assert_eq!(send.selected(), [false, true, true, true, false]);
@@ -96,10 +116,7 @@ fn p0_wakes_recorded_slots_once_after_the_actual_source_open_watch() {
         [WakeLog::Woke(send.selected())]
     );
     for at_ms in [11_008, 15_000, 600_000] {
-        assert!(
-            wake.apply(at_ms, WakeInput::Statuses(p0()), facts())
-                .is_empty()
-        );
+        assert!(wake.apply(at_ms, statuses(at_ms, p0()), facts()).is_empty());
         assert!(wake.apply(at_ms, WakeInput::Tick, facts()).is_empty());
     }
 }
@@ -118,7 +135,7 @@ fn observed_live_connections_remove_attached_slots_and_all_connected_means_no_ta
             CommandId::Dc04w,
         );
         sent(&mut wake, 3_005, query, observed);
-        let output = wake.apply(3_006, WakeInput::Statuses(p0()), observed);
+        let output = wake.apply(3_006, statuses(3_006, p0()), observed);
         if indices.len() == 2 {
             assert_eq!(
                 one(output, CommandId::Dc03w).selected(),
@@ -138,63 +155,42 @@ fn observed_live_connections_remove_attached_slots_and_all_connected_means_no_ta
 #[test]
 fn an_old_snapshot_unsent_query_and_wrong_query_owner_cannot_authorize_a_wake() {
     let mut wake = Wake::new(WakeConfig::default(), 0);
-    assert!(
-        wake.apply(1_000, WakeInput::Statuses(p0()), facts())
-            .is_empty()
-    );
+    assert!(wake.apply(1_000, statuses(1_000, p0()), facts()).is_empty());
     let query = one(
         wake.apply(3_000, WakeInput::Tick, facts()),
         CommandId::Dc04w,
     );
-    assert!(
-        wake.apply(3_001, WakeInput::Statuses(p0()), facts())
-            .is_empty()
-    );
+    assert!(wake.apply(3_001, statuses(3_001, p0()), facts()).is_empty());
+    let received = ReceivedSlots {
+        received_at_us: 3_003_000,
+        slots: p0(),
+    };
     assert!(
         wake.apply(
-            3_002,
-            WakeInput::QueryReply {
-                seq: query.seq(),
-                slots: p0()
+            3_005,
+            WakeInput::QuerySent {
+                seq: SendSeq(query.seq().0 + 1),
+                sent_at_us: 3_002_000,
+                reply: Some(received),
             },
             facts()
         )
         .is_empty()
     );
-    sent(&mut wake, 3_005, query, facts());
+    assert!(sent(&mut wake, 3_005, query, facts()).is_empty());
     // A queued reader report can be processed after the receipt while retaining
     // a capture time from before the query was sent.
-    assert!(
-        wake.apply(2_999, WakeInput::Statuses(p0()), facts())
-            .is_empty()
-    );
-    assert!(
-        wake.apply(
-            3_006,
-            WakeInput::QueryReply {
-                seq: SendSeq(query.seq().0 + 1),
-                slots: p0()
-            },
-            facts()
-        )
-        .is_empty()
-    );
+    assert!(wake.apply(3_006, statuses(2_999, p0()), facts()).is_empty());
     let wake_send = one(
-        wake.apply(
-            3_007,
-            WakeInput::QueryReply {
-                seq: query.seq(),
-                slots: p0(),
-            },
-            facts(),
-        ),
+        wake.apply(3_007, statuses(3_007, p0()), facts()),
         CommandId::Dc03w,
     );
     assert_eq!(wake_send.selected(), [false, true, true, true, false]);
     assert!(
         wake.apply(
             3_008,
-            WakeInput::Statuses(
+            statuses(
+                3_008,
                 [SlotStatus {
                     status: 3,
                     timeout_ms: 0,
@@ -208,7 +204,7 @@ fn an_old_snapshot_unsent_query_and_wrong_query_owner_cannot_authorize_a_wake() 
 }
 
 #[test]
-fn reply_timeout_starts_at_the_sent_receipt_and_late_reports_never_retry() {
+fn reply_timeout_starts_at_actual_send_and_late_reports_never_retry() {
     let mut wake = Wake::new(WakeConfig::default(), 0);
     let query = one(
         wake.apply(3_000, WakeInput::Tick, facts()),
@@ -217,16 +213,16 @@ fn reply_timeout_starts_at_the_sent_receipt_and_late_reports_never_retry() {
     // A slow, serialized writer has not sent the query yet.
     assert!(wake.apply(8_000, WakeInput::Tick, facts()).is_empty());
     sent(&mut wake, 8_005, query, facts());
-    assert!(wake.apply(9_005, WakeInput::Tick, facts()).is_empty());
+    assert!(
+        wake.apply(9_005, WakeInput::CapturedThrough(9_005_000), facts())
+            .is_empty()
+    );
     assert_eq!(
-        logs(wake.apply(9_006, WakeInput::Tick, facts())),
+        logs(wake.apply(9_006, WakeInput::CapturedThrough(9_006_000), facts())),
         [WakeLog::ReplyTimedOut]
     );
     for at_ms in [9_007, 15_000, 600_000] {
-        assert!(
-            wake.apply(at_ms, WakeInput::Statuses(p0()), facts())
-                .is_empty()
-        );
+        assert!(wake.apply(at_ms, statuses(at_ms, p0()), facts()).is_empty());
         assert!(wake.apply(at_ms, WakeInput::Tick, facts()).is_empty());
     }
 }
@@ -241,7 +237,7 @@ fn the_first_reply_at_the_inclusive_deadline_is_still_usable() {
     sent(&mut wake, 3_005, query, facts());
     assert_eq!(
         one(
-            wake.apply(4_005, WakeInput::Statuses(p0()), facts()),
+            wake.apply(4_005, statuses(4_005, p0()), facts()),
             CommandId::Dc03w
         )
         .selected(),
@@ -287,7 +283,7 @@ fn only_records_not_current_state_sleep_or_connecting_bits_select_targets() {
         },
     ];
     let send = one(
-        wake.apply(3_006, WakeInput::Statuses(slots), observed),
+        wake.apply(3_006, statuses(3_006, slots), observed),
         CommandId::Dc03w,
     );
     assert_eq!(send.selected(), [false, false, false, true, true]);
@@ -303,7 +299,8 @@ fn empty_record_tables_finish_without_a_wake_and_without_later_rearming() {
     sent(&mut wake, 3_005, query, facts());
     let output = wake.apply(
         3_006,
-        WakeInput::Statuses(
+        statuses(
+            3_006,
             [SlotStatus {
                 status: 3,
                 timeout_ms: 0,
@@ -319,7 +316,7 @@ fn empty_record_tables_finish_without_a_wake_and_without_later_rearming() {
     );
     assert_eq!(logs(output), [WakeLog::NoTargets]);
     assert!(
-        wake.apply(10_000, WakeInput::Statuses(p0()), facts())
+        wake.apply(10_000, statuses(10_000, p0()), facts())
             .is_empty()
     );
     assert!(wake.apply(600_000, WakeInput::Tick, facts()).is_empty());
@@ -354,7 +351,7 @@ fn disabling_or_losing_permission_stops_the_sequence_for_the_whole_session() {
         let mut stopped = facts();
         stopped.permitted = false;
         assert!(sends(wake.apply(stop_at, WakeInput::Tick, stopped)).is_empty());
-        assert!(sends(wake.apply(10_000, WakeInput::Statuses(p0()), facts())).is_empty());
+        assert!(sends(wake.apply(10_000, statuses(10_000, p0()), facts())).is_empty());
         assert!(sends(wake.apply(600_000, WakeInput::Tick, facts())).is_empty());
     }
 }
@@ -397,7 +394,7 @@ fn main_thread_recheck_removes_connections_and_remembers_unpair_after_the_reply(
     assert!(wake.recheck(send, changed).is_none());
     assert!(sends(wake.apply(3_010, WakeInput::Tick, changed)).is_empty());
     assert!(
-        wake.apply(600_000, WakeInput::Statuses(p0()), facts())
+        wake.apply(600_000, statuses(600_000, p0()), facts())
             .is_empty()
     );
 }
@@ -445,7 +442,7 @@ fn failed_query_or_wake_never_retries() {
             .is_empty()
         );
         assert!(
-            wake.apply(10_000, WakeInput::Statuses(p0()), facts())
+            wake.apply(10_000, statuses(10_000, p0()), facts())
                 .is_empty()
         );
         assert!(wake.apply(600_000, WakeInput::Tick, facts()).is_empty());
@@ -459,4 +456,43 @@ fn failed_query_or_wake_never_retries() {
         );
         assert!(wake.apply(600_000, WakeInput::Tick, facts()).is_empty());
     }
+}
+
+#[test]
+fn too_many_statuses_before_the_query_receipt_abandon_wake_without_using_a_later_reply() {
+    let mut wake = Wake::new(WakeConfig::default(), 0);
+    let query = one(
+        wake.apply(3_000, WakeInput::Tick, facts()),
+        CommandId::Dc04w,
+    );
+    for received_at_us in 3_000_001..=3_000_065 {
+        assert!(
+            wake.apply(
+                3_001,
+                WakeInput::Statuses(ReceivedSlots {
+                    received_at_us,
+                    slots: p0(),
+                }),
+                facts()
+            )
+            .is_empty()
+        );
+    }
+    assert!(
+        wake.apply(
+            3_010,
+            WakeInput::QuerySent {
+                seq: query.seq(),
+                sent_at_us: 3_000_000,
+                reply: Some(ReceivedSlots {
+                    received_at_us: 3_010_000,
+                    slots: p0(),
+                }),
+            },
+            facts()
+        )
+        .is_empty()
+    );
+    assert!(wake.apply(3_011, statuses(3_011, p0()), facts()).is_empty());
+    assert!(wake.apply(5_000, WakeInput::Tick, facts()).is_empty());
 }
