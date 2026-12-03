@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use openut::calib_attempt::{self, AttemptEnd};
 use openut::calib_attempt_report;
 use openut::calib_flow::replay_attempt;
+use openut_space::Vec3;
 use openut_space::calib::ScaleMode;
 
 const CASES: [(&str, f64, f64, f64, f64, f64); 2] = [
@@ -79,6 +80,44 @@ fn frozen_real_attempts_shrink_once_and_tau_zero_preserves_the_previous_solution
         let fit = evidence.fit.unwrap();
         assert_eq!(fit.scale_mode, ScaleMode::Shrunk, "{name}: {evidence:#?}");
         assert_eq!(evidence.scale_mode, Some(ScaleMode::Shrunk));
+        // Frozen before CA-4 from main f604355 with the same original samples.
+        // These are the transform and quality values saved to calibration.json.
+        let (yaw, translation, scale, rms, offset, count) = if name == CASES[0].0 {
+            (
+                0.1390100091440984,
+                Vec3::new(
+                    -0.19078878963293408,
+                    1.1994486785193235,
+                    -0.12443419489215352,
+                ),
+                0.9871959112510083,
+                0.006741998870435739,
+                9,
+                185,
+            )
+        } else {
+            (
+                0.13991110380316898,
+                Vec3::new(
+                    -0.18757326057235052,
+                    1.1937471562427504,
+                    -0.12318286039788096,
+                ),
+                1.0040022953927528,
+                0.004966109592874968,
+                -2,
+                184,
+            )
+        };
+        assert!((fit.calibration.yaw_rad - yaw).abs() < 1e-10, "{name}");
+        assert!(
+            (fit.calibration.translation - translation).norm() < 1e-10,
+            "{name}"
+        );
+        assert!((fit.calibration.scale - scale).abs() < 1e-10, "{name}");
+        assert!((fit.position_rms_m - rms).abs() < 1e-10, "{name}");
+        assert_eq!(fit.offset_ms, offset, "{name}");
+        assert_eq!(fit.sample_count, count, "{name}");
         assert!(
             (fit.calibration.scale - expected_scale).abs() <= 0.003,
             "{name}: {evidence:#?}"
@@ -112,6 +151,25 @@ fn frozen_real_attempts_shrink_once_and_tau_zero_preserves_the_previous_solution
             "the fixed-scale redo must retain the posterior computed from the original estimate"
         );
         assert!((evidence.scale_post_sd.unwrap() - tau * used / tau.hypot(used)).abs() < 1e-12);
+        let (expected_tilt, expected_up_x, expected_corrected_scale) = if name == CASES[0].0 {
+            (0.44, -0.0076, 0.957)
+        } else {
+            (0.70, -0.0122, 1.020)
+        };
+        assert!(
+            (evidence.tilt_deg.unwrap() - expected_tilt).abs() <= 0.05,
+            "{name}: {evidence:#?}"
+        );
+        assert!(
+            (evidence.tilt_up_x.unwrap() - expected_up_x).abs() <= 0.001,
+            "{name}: {evidence:#?}"
+        );
+        assert!(evidence.tilt_up_z.unwrap().is_finite());
+        assert!(evidence.tilt_orientation_spread_rad.unwrap().is_finite());
+        assert!(
+            (evidence.scale_tilt_removed.unwrap() - expected_corrected_scale).abs() <= 0.005,
+            "{name}: {evidence:#?}"
+        );
         yaws.push(fit.calibration.yaw_rad.to_degrees());
 
         let mut legacy = config;
@@ -154,6 +212,11 @@ fn frozen_real_attempts_shrink_once_and_tau_zero_preserves_the_previous_solution
             "scale_se_used",
             "scale_weight",
             "scale_post_sd",
+            "tilt_deg",
+            "tilt_up_x",
+            "tilt_up_z",
+            "tilt_orientation_spread_rad",
+            "scale_tilt_removed",
         ] {
             assert!(
                 json["diagnostics"]["fit"][field].is_number(),
@@ -175,6 +238,11 @@ fn frozen_real_attempts_shrink_once_and_tau_zero_preserves_the_previous_solution
             "scale_se_inflation",
             "scale_se_floor",
             "scale_hac_lag",
+            "tilt_deg",
+            "tilt_up_x",
+            "tilt_up_z",
+            "tilt_orientation_spread_rad",
+            "scale_tilt_removed",
         ] {
             assert!(text.contains(field), "{name}: missing report field {field}");
         }
@@ -209,6 +277,11 @@ fn replay_cli_exposes_posterior_evidence_and_rejects_invalid_settings() {
         "scale_se_used",
         "scale_weight",
         "scale_post_sd",
+        "tilt_deg",
+        "tilt_up_x",
+        "tilt_up_z",
+        "tilt_orientation_spread_rad",
+        "scale_tilt_removed",
     ] {
         assert!(text.contains(field), "missing CLI field {field}");
     }

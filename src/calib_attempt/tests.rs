@@ -504,6 +504,11 @@ fn nonfinite_scale_precision_evidence_is_rejected_without_writing_a_partial_atte
             "scale_se_used",
             "scale_weight",
             "scale_post_sd",
+            "tilt_deg",
+            "tilt_up_x",
+            "tilt_up_z",
+            "tilt_orientation_spread_rad",
+            "scale_tilt_removed",
             "scale_prior_sd",
             "scale_se_inflation",
             "scale_se_floor",
@@ -524,6 +529,11 @@ fn nonfinite_scale_precision_evidence_is_rejected_without_writing_a_partial_atte
                 "scale_se_used" => fit.scale_se_used = Some(value),
                 "scale_weight" => fit.scale_weight = Some(value),
                 "scale_post_sd" => fit.scale_post_sd = Some(value),
+                "tilt_deg" => fit.tilt_deg = Some(value),
+                "tilt_up_x" => fit.tilt_up_x = Some(value),
+                "tilt_up_z" => fit.tilt_up_z = Some(value),
+                "tilt_orientation_spread_rad" => fit.tilt_orientation_spread_rad = Some(value),
+                "scale_tilt_removed" => fit.scale_tilt_removed = Some(value),
                 "scale_prior_sd" => input.config.fit.scale_prior_sd = value,
                 "scale_se_inflation" => input.config.fit.scale_se_inflation = value,
                 "scale_se_floor" => input.config.fit.scale_se_floor = value,
@@ -540,6 +550,91 @@ fn nonfinite_scale_precision_evidence_is_rejected_without_writing_a_partial_atte
             assert!(attempt_files(&directory.0).unwrap().is_empty());
             assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
         }
+    }
+}
+
+#[test]
+fn tilt_diagnostics_roundtrip_reach_reports_and_remain_optional_in_version_three() {
+    let directory = TestDirectory::new().unwrap();
+    let mut input = trace(328, Duration::from_secs(2));
+    input.diagnostics = Some(AttemptDiagnostics {
+        fit: Some(FigureEightDiagnostics {
+            tilt_deg: Some(0.7),
+            tilt_up_x: Some(-0.0122),
+            tilt_up_z: Some(-0.0015),
+            tilt_orientation_spread_rad: Some(0.009),
+            scale_tilt_removed: Some(1.02),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    write(&directory.0, &input).unwrap();
+    let path = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    let (decoded, defaults) = read_with_refinement_defaults(&path).unwrap();
+    assert_eq!(decoded, input);
+    assert!(!defaults);
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 3);
+    for (field, value) in [
+        ("tilt_deg", 0.7),
+        ("tilt_up_x", -0.0122),
+        ("tilt_up_z", -0.0015),
+        ("tilt_orientation_spread_rad", 0.009),
+        ("scale_tilt_removed", 1.02),
+    ] {
+        assert_eq!(saved["diagnostics"]["fit"][field].as_f64(), Some(value));
+    }
+    let mut report = Vec::new();
+    crate::calib_attempt_report::write_report(
+        &mut report,
+        &crate::calib_flow::CalibrationAttempt { trace: decoded },
+    )
+    .unwrap();
+    let report = String::from_utf8(report).unwrap();
+    for field in [
+        "tilt_deg 0.700000",
+        "tilt_up_x -0.012200",
+        "tilt_up_z -0.001500",
+        "tilt_orientation_spread_rad 0.009000",
+        "scale_tilt_removed 1.020000",
+    ] {
+        assert!(report.contains(field), "missing {field}");
+    }
+
+    // Earlier version-three records omitted every tilt diagnostic.
+    let fields = [
+        "tilt_deg",
+        "tilt_up_x",
+        "tilt_up_z",
+        "tilt_orientation_spread_rad",
+        "scale_tilt_removed",
+    ];
+    for field in fields {
+        saved["diagnostics"]["fit"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+    }
+    let legacy_bytes = serde_json::to_vec(&saved).unwrap();
+    fs::write(&path, &legacy_bytes).unwrap();
+    let (legacy, defaults) = read_with_refinement_defaults(&path).unwrap();
+    assert!(!defaults);
+    assert_eq!(
+        legacy.diagnostics.as_ref().unwrap().fit,
+        Some(FigureEightDiagnostics::default())
+    );
+    assert_eq!(fs::read(&path).unwrap(), legacy_bytes);
+    let rewritten = TestDirectory::new().unwrap();
+    write(&rewritten.0, &legacy).unwrap();
+    let path = attempt_files(&rewritten.0).unwrap().pop().unwrap().1;
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    for field in fields {
+        assert!(
+            !saved["diagnostics"]["fit"]
+                .as_object()
+                .unwrap()
+                .contains_key(field)
+        );
     }
 }
 

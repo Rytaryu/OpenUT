@@ -118,6 +118,14 @@ pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::
             ("scale_se_used", diagnostics.scale_se_used),
             ("scale_weight", diagnostics.scale_weight),
             ("scale_post_sd", diagnostics.scale_post_sd),
+            ("tilt_deg", diagnostics.tilt_deg),
+            ("tilt_up_x", diagnostics.tilt_up_x),
+            ("tilt_up_z", diagnostics.tilt_up_z),
+            (
+                "tilt_orientation_spread_rad",
+                diagnostics.tilt_orientation_spread_rad,
+            ),
+            ("scale_tilt_removed", diagnostics.scale_tilt_removed),
         ] {
             if let Some(value) = value {
                 writeln!(out, "{name} {value:.6}")?;

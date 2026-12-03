@@ -151,4 +151,11 @@ pub struct FigureEightDiagnostics {
     pub scale_post_sd: Option<f64>,
     /// Initial estimated scale before fixing or shrinking and refitting.
     pub estimated_scale: Option<f64>,
+    /// Tracker-map up direction in raw SteamVR space; never applied to the fit.
+    pub tilt_deg: Option<f64>,
+    pub tilt_up_x: Option<f64>,
+    pub tilt_up_z: Option<f64>,
+    pub tilt_orientation_spread_rad: Option<f64>,
+    /// Free scale refitted after removing the diagnostic world rotation.
+    pub scale_tilt_removed: Option<f64>,
 }
