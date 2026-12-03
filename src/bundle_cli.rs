@@ -13,11 +13,20 @@ use openut_bundle::join::{FileInfo, JoinConfig, JoinError, JoinReport, JoinedRow
 use openut_bundle::loss::{
     Kind, LossAnalyzer, LossConfig, LossReport, OtherTrackers, Runaway, WindowValues,
 };
-use openut_bundle::{Column, Columns, CsvReader, Date, TimeBase, TimeConfig, Timestamp, Unit};
+use openut_bundle::{
+    Column, Columns, CsvReader, Date, MapAliases, MapRole, MapSession, SlamParser, TimeBase,
+    TimeConfig, Timestamp, Unit,
+};
 use openut_core::time::{LogTime, UtcOffset};
 use serde_json::{Value, json};
 
-pub(super) const USAGE: &str = "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
+const LOSSES_USAGE: &str = "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
+const MAPS_USAGE: &str =
+    "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]";
+pub(super) const USAGE: &str = concat!(
+    "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]\n",
+    "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]"
+);
 const MAX_SETTINGS_BYTES: usize = 128 * 1024;
 const CHUNK_BYTES: usize = 8192;
 
@@ -46,7 +55,7 @@ struct Options {
 }
 
 fn usage() -> String {
-    USAGE.to_owned()
+    LOSSES_USAGE.to_owned()
 }
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
@@ -974,8 +983,26 @@ pub(super) fn run(
     args: impl Iterator<Item = OsString>,
     out: &mut impl Write,
 ) -> Result<(), String> {
+    let mut args = args.peekable();
+    match args.peek().and_then(|arg| arg.to_str()) {
+        Some("maps") => {
+            args.next();
+            run_maps(args, out)
+        }
+        Some("--help" | "-h") => {
+            args.next();
+            if args.next().is_some() {
+                return Err(USAGE.to_owned());
+            }
+            writeln!(out, "{USAGE}").map_err(read_error)
+        }
+        _ => run_losses(args, out),
+    }
+}
+
+fn run_losses(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Result<(), String> {
     let Some(options) = parse(args)? else {
-        return writeln!(out, "{USAGE}").map_err(read_error);
+        return writeln!(out, "{LOSSES_USAGE}").map_err(read_error);
     };
     let columns = columns(options.columns.as_deref())?;
     let (config, mut join) = loss_config(options.config.as_deref())?;
@@ -1023,6 +1050,227 @@ pub(super) fn run(
         .and_then(|()| writeln!(out).map_err(|_| "集計を出力できませんでした。".to_owned())),
         Format::Text => {
             write_text(out, &report, clock).map_err(|_| "集計を出力できませんでした。".to_owned())
+        }
+    }
+}
+
+struct MapsOptions {
+    input: PathBuf,
+    device_index: u32,
+    date: Option<Date>,
+    format: Format,
+}
+
+fn maps_usage() -> String {
+    MAPS_USAGE.to_owned()
+}
+
+fn parse_maps(mut args: impl Iterator<Item = OsString>) -> Result<Option<MapsOptions>, String> {
+    let mut input = None;
+    let mut device_index = 0;
+    let mut date = None;
+    let mut format = Format::Text;
+    let mut seen = BTreeSet::new();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--help" | "-h") if input.is_none() && seen.is_empty() => {
+                return if args.next().is_none() {
+                    Ok(None)
+                } else {
+                    Err(maps_usage())
+                };
+            }
+            Some("--") => {
+                let path = args.next().ok_or_else(maps_usage)?;
+                if input.replace(PathBuf::from(path)).is_some() || args.next().is_some() {
+                    return Err(maps_usage());
+                }
+                break;
+            }
+            Some(flag @ ("--device-index" | "--date" | "--format")) => {
+                if !seen.insert(flag.to_owned()) {
+                    return Err(maps_usage());
+                }
+                let value = args.next().ok_or_else(maps_usage)?;
+                let value = value.to_str().ok_or_else(maps_usage)?;
+                match flag {
+                    "--device-index" => {
+                        if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                            return Err(maps_usage());
+                        }
+                        device_index = value.parse().map_err(|_| maps_usage())?;
+                    }
+                    "--date" => date = Some(parse_date(value).ok_or_else(maps_usage)?),
+                    "--format" => {
+                        format = match value {
+                            "json" => Format::Json,
+                            "text" => Format::Text,
+                            _ => return Err(maps_usage()),
+                        };
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Some(value) if value.starts_with('-') => return Err(maps_usage()),
+            _ => {
+                if input.replace(PathBuf::from(arg)).is_some() {
+                    return Err(maps_usage());
+                }
+            }
+        }
+    }
+    Ok(Some(MapsOptions {
+        input: input
+            .filter(|path| !path.as_os_str().is_empty())
+            .ok_or_else(maps_usage)?,
+        device_index,
+        date,
+        format,
+    }))
+}
+
+fn slam_files(input: &Path) -> Result<Vec<PathBuf>, String> {
+    let metadata = fs::metadata(input).map_err(read_error)?;
+    if metadata.is_file() {
+        return Ok(vec![input.to_owned()]);
+    }
+    if !metadata.is_dir() {
+        return Err("入力はフォルダーか通常のファイルで指定してください。".to_owned());
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(input).map_err(read_error)? {
+        let entry = entry.map_err(read_error)?;
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("slam.log"))
+            && entry.file_type().map_err(read_error)?.is_file()
+        {
+            files.push(entry.path());
+        }
+    }
+    files.sort();
+    if files.is_empty() {
+        return Err("読み取れる SLAM ログがありません。".to_owned());
+    }
+    Ok(files)
+}
+
+fn map_role(role: Option<MapRole>) -> Option<&'static str> {
+    role.map(|role| match role {
+        MapRole::Host => "host",
+        MapRole::Client => "client",
+    })
+}
+
+fn map_json(record: &MapSession) -> Value {
+    json!({
+        "device_index": record.device_index,
+        "session": record.session,
+        "role": map_role(record.role),
+        "map": record.map,
+        "map_created": record.map_created,
+        "loaded": record.loaded.as_ref().map(|map| json!({
+            "kf": map.kf, "mp": map.mp, "at": map.at,
+        })),
+        "saved": record.saved.as_ref().map(|map| json!({
+            "kf": map.kf, "mp": map.mp, "at": map.at, "order": map.order,
+        })),
+        "fov_first": record.fov_first,
+        "fov_last": record.fov_last,
+        "matched_first": record.matched_first,
+        "matched_last": record.matched_last,
+    })
+}
+
+fn maps_text(out: &mut impl Write, records: &[MapSession]) -> io::Result<()> {
+    for record in records {
+        write!(
+            out,
+            "トラッカー {}  セッション {}  {}  role {}  作成 {}",
+            record.device_index,
+            record.session,
+            record.map.as_deref().unwrap_or("地図不明"),
+            map_role(record.role).unwrap_or("不明"),
+            record.map_created.as_deref().unwrap_or("不明"),
+        )?;
+        if let Some(map) = &record.loaded {
+            write!(
+                out,
+                "  読み込み kf={} mp={} at={}",
+                map.kf,
+                map.mp,
+                map.at.as_deref().unwrap_or("不明"),
+            )?;
+        } else {
+            write!(out, "  読み込み 不明")?;
+        }
+        if let Some(map) = &record.saved {
+            write!(
+                out,
+                "  保存 kf={} mp={} at=不明 order={}",
+                map.kf, map.mp, map.order
+            )?;
+        } else {
+            write!(out, "  保存 不明")?;
+        }
+        for (name, value) in [
+            ("fov_first", record.fov_first),
+            ("fov_last", record.fov_last),
+        ] {
+            if let Some(value) = value {
+                write!(out, "  {name}={value}")?;
+            } else {
+                write!(out, "  {name}=不明")?;
+            }
+        }
+        writeln!(
+            out,
+            "  matched_first={} matched_last={}",
+            record.matched_first.as_deref().unwrap_or("不明"),
+            record.matched_last.as_deref().unwrap_or("不明"),
+        )?;
+    }
+    if records.is_empty() {
+        writeln!(out, "地図の記録なし")?;
+    }
+    Ok(())
+}
+
+fn run_maps(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Result<(), String> {
+    let Some(options) = parse_maps(args)? else {
+        return writeln!(out, "{MAPS_USAGE}").map_err(read_error);
+    };
+    let date = match options.date {
+        Some(date) => date,
+        None => today()?,
+    };
+    let files = slam_files(&options.input)?;
+    let mut aliases = MapAliases::new();
+    let mut parser = SlamParser::new(date, options.device_index, &mut aliases);
+    let mut records = Vec::new();
+    for path in files {
+        let mut file = File::open(path).map_err(read_error)?;
+        let mut bytes = [0; CHUNK_BYTES];
+        loop {
+            let length = file.read(&mut bytes).map_err(read_error)?;
+            if length == 0 {
+                break;
+            }
+            parser.push(&bytes[..length], |record| records.push(record));
+        }
+        parser.finish_file(|record| records.push(record));
+    }
+    parser.finish(|record| records.push(record));
+    match options.format {
+        Format::Json => serde_json::to_writer_pretty(
+            &mut *out,
+            &records.iter().map(map_json).collect::<Vec<_>>(),
+        )
+        .map_err(|_| "集計を出力できませんでした。".to_owned())
+        .and_then(|()| writeln!(out).map_err(|_| "集計を出力できませんでした。".to_owned())),
+        Format::Text => {
+            maps_text(out, &records).map_err(|_| "集計を出力できませんでした。".to_owned())
         }
     }
 }
