@@ -340,6 +340,8 @@ fn version_two_real_attempts_migrate_and_replay_with_correct_rotations() {
         for known in [None, Some(AxisMap::IDENTITY.group())] {
             let mut config = trace.config.clone();
             config.fit.known_axis_group = known;
+            // This migration regression preserves the pre-CA-2 estimated fit.
+            config.fit.scale_se_max = f64::MAX;
             let replayed = replay_attempt(&trace, config).unwrap();
             assert_eq!(replayed.trace.end, AttemptEnd::Completed, "{file_name}");
 
@@ -394,7 +396,10 @@ fn refined_real_attempts_agree_and_keep_position_and_orientation_offsets_separat
             .join(file_name);
         let (trace, used_defaults) = calib_attempt::read_with_refinement_defaults(&path).unwrap();
         assert!(used_defaults);
-        let refined = replay_attempt(&trace, trace.config.clone()).unwrap();
+        // Keep CA-1's offset/yaw evidence separate from CA-2's scale decision.
+        let mut refinement_config = trace.config.clone();
+        refinement_config.fit.scale_se_max = f64::MAX;
+        let refined = replay_attempt(&trace, refinement_config).unwrap();
         assert_eq!(refined.trace.end, AttemptEnd::Completed, "{file_name}");
         let fit_diagnostics = refined
             .trace
@@ -416,6 +421,7 @@ fn refined_real_attempts_agree_and_keep_position_and_orientation_offsets_separat
 
         let mut position_only = trace.config.clone();
         position_only.fit.theta_orientation_weight = 0.0;
+        position_only.fit.scale_se_max = f64::MAX;
         let position_only = replay_attempt(&trace, position_only).unwrap();
         let position_fit = position_only
             .trace
@@ -483,6 +489,114 @@ fn refined_real_attempts_agree_and_keep_position_and_orientation_offsets_separat
     }
     assert!((yaws[0] - yaws[1]).abs() <= 0.5, "theta values: {yaws:?}");
     assert!((yaws[0] - yaws[1]).abs() < (position_yaws[0] - position_yaws[1]).abs());
+}
+
+#[test]
+fn real_attempts_fix_imprecise_scale_and_preserve_the_jackknife_evidence_on_roundtrip() {
+    let mut yaws = Vec::new();
+    for (file_name, expected_samples) in [
+        ("2026-12-01-scale-out-of-range.json", 185),
+        ("2026-12-01-grip-slipped.json", 184),
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-attempts")
+            .join(file_name);
+        let original = std::fs::read(&path).unwrap();
+        let (trace, used_defaults) = calib_attempt::read_with_refinement_defaults(&path).unwrap();
+        assert!(used_defaults);
+        assert_eq!(trace.config.fit.scale_se_max, 0.015);
+        assert_eq!(trace.config.fit.scale_jackknife_blocks, 6);
+        let replayed = replay_attempt(&trace, trace.config.clone()).unwrap();
+        assert_eq!(replayed.trace.end, AttemptEnd::Completed, "{file_name}");
+        let diagnostics = replayed.trace.diagnostics.as_ref().unwrap();
+        assert_eq!(diagnostics.fit_error, None);
+        let evidence = diagnostics.fit.as_ref().unwrap();
+        let fit = evidence.fit.unwrap();
+        assert_eq!(fit.sample_count, expected_samples, "{file_name}");
+        assert_eq!(fit.scale_mode, ScaleMode::FixedImprecise);
+        assert_eq!(evidence.scale_mode, Some(ScaleMode::FixedImprecise));
+        assert_eq!(fit.calibration.scale, 1.0);
+        assert_eq!(fit.axis_map, AxisMap::IDENTITY);
+        let scale_se = evidence
+            .scale_se
+            .expect("the real-attempt folds are solvable");
+        assert!(
+            scale_se.is_finite() && scale_se > 0.015,
+            "{file_name}: scale_se={scale_se}"
+        );
+        let estimated_scale = evidence
+            .estimated_scale
+            .expect("keep the estimated scale before fixing");
+        assert!(estimated_scale.is_finite() && estimated_scale > 0.0);
+        let mut unfixed_config = trace.config.clone();
+        unfixed_config.fit.scale_se_max = f64::MAX;
+        let unfixed = replay_attempt(&trace, unfixed_config).unwrap();
+        let unfixed_fit = unfixed
+            .trace
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .fit
+            .as_ref()
+            .unwrap()
+            .fit
+            .unwrap();
+        assert_eq!(unfixed_fit.scale_mode, ScaleMode::Estimated);
+        assert_eq!(
+            estimated_scale, unfixed_fit.calibration.scale,
+            "the saved estimate must be the fit before replacing it with one"
+        );
+        yaws.push(fit.calibration.yaw_rad.to_degrees());
+
+        let scratch = Scratch::new();
+        calib_attempt::write(scratch.dir(), &replayed.trace).unwrap();
+        let saved_path = std::fs::read_dir(scratch.dir())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let (saved, defaults) = calib_attempt::read_with_refinement_defaults(&saved_path).unwrap();
+        assert!(!defaults);
+        assert_eq!(saved.config, replayed.trace.config);
+        assert_eq!(saved.diagnostics, replayed.trace.diagnostics);
+        let saved_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&saved_path).unwrap()).unwrap();
+        assert_eq!(saved_json["version"], 3);
+        assert_eq!(saved_json["config"]["fit"]["scale_se_max"], 0.015);
+        assert_eq!(saved_json["config"]["fit"]["scale_jackknife_blocks"], 6);
+        assert_eq!(
+            saved_json["diagnostics"]["fit"]["scale_mode"],
+            "fixed_imprecise"
+        );
+        assert_eq!(saved_json["diagnostics"]["fit"]["scale_se"], scale_se);
+        assert_eq!(
+            saved_json["diagnostics"]["fit"]["estimated_scale"],
+            estimated_scale
+        );
+        let report = render(&replayed);
+        for field in [
+            "scale_mode FixedImprecise",
+            "scale_se ",
+            "estimated_scale ",
+            "scale_se_max 0.015000",
+            "scale_jackknife_blocks 6",
+        ] {
+            assert!(report.contains(field), "{file_name}: {field}");
+        }
+        let from_saved = replay_attempt(&saved, saved.config.clone()).unwrap();
+        assert_eq!(from_saved.trace.end, replayed.trace.end);
+        assert_eq!(from_saved.trace.diagnostics, replayed.trace.diagnostics);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            original,
+            "input fixture is never rewritten"
+        );
+    }
+    assert!(
+        (yaws[0] - yaws[1]).abs() <= 0.5,
+        "fixed yaw values: {yaws:?}"
+    );
 }
 
 #[test]

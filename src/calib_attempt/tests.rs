@@ -425,3 +425,102 @@ fn dashboard_aggregates_reject_negative_and_nonfinite_timings() {
     fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
     assert_eq!(read(path).unwrap_err().kind(), io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn scale_precision_evidence_roundtrips_and_older_traces_default_only_missing_settings() {
+    let directory = TestDirectory::new().unwrap();
+    let mut input = trace(324, Duration::from_secs(2));
+    input.config.fit.scale_se_max = 0.0123;
+    input.config.fit.scale_jackknife_blocks = 8;
+    input.diagnostics = Some(AttemptDiagnostics {
+        fit: Some(FigureEightDiagnostics {
+            scale_mode: Some(ScaleMode::FixedImprecise),
+            scale_se: Some(0.046),
+            estimated_scale: Some(0.94),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    write(&directory.0, &input).unwrap();
+    let path = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    let (decoded, defaults) = read_with_refinement_defaults(&path).unwrap();
+    assert!(!defaults);
+    assert_eq!(decoded, input);
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["diagnostics"]["fit"]["scale_mode"], "fixed_imprecise");
+    assert_eq!(saved["diagnostics"]["fit"]["scale_se"], 0.046);
+    assert_eq!(saved["diagnostics"]["fit"]["estimated_scale"], 0.94);
+
+    for removed in [
+        vec!["scale_se_max"],
+        vec!["scale_jackknife_blocks"],
+        vec!["scale_se_max", "scale_jackknife_blocks"],
+    ] {
+        let mut old = saved.clone();
+        for field in &removed {
+            old["config"]["fit"].as_object_mut().unwrap().remove(*field);
+        }
+        let fit = old["diagnostics"]["fit"].as_object_mut().unwrap();
+        fit.insert("scale_mode".into(), serde_json::json!("estimated"));
+        fit.remove("scale_se");
+        fit.remove("estimated_scale");
+        let bytes = serde_json::to_vec(&old).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let (legacy, defaults) = read_with_refinement_defaults(&path).unwrap();
+        assert!(defaults);
+        assert_eq!(
+            legacy.config.fit.scale_se_max,
+            if removed.contains(&"scale_se_max") {
+                0.015
+            } else {
+                0.0123
+            }
+        );
+        assert_eq!(
+            legacy.config.fit.scale_jackknife_blocks,
+            if removed.contains(&"scale_jackknife_blocks") {
+                6
+            } else {
+                8
+            }
+        );
+        let fit = legacy.diagnostics.unwrap().fit.unwrap();
+        assert_eq!(fit.scale_mode, Some(ScaleMode::Estimated));
+        assert_eq!(fit.scale_se, None);
+        assert_eq!(fit.estimated_scale, None);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn nonfinite_scale_precision_evidence_is_rejected_without_writing_a_partial_attempt() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for field in ["scale_se", "estimated_scale", "scale_se_max"] {
+            let directory = TestDirectory::new().unwrap();
+            let mut input = trace(325, Duration::ZERO);
+            let mut fit = FigureEightDiagnostics {
+                scale_mode: Some(ScaleMode::FixedImprecise),
+                scale_se: Some(0.046),
+                estimated_scale: Some(0.94),
+                ..Default::default()
+            };
+            match field {
+                "scale_se" => fit.scale_se = Some(value),
+                "estimated_scale" => fit.estimated_scale = Some(value),
+                "scale_se_max" => input.config.fit.scale_se_max = value,
+                _ => unreachable!(),
+            }
+            input.diagnostics = Some(AttemptDiagnostics {
+                fit: Some(fit),
+                ..Default::default()
+            });
+            assert_eq!(
+                write(&directory.0, &input).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert!(attempt_files(&directory.0).unwrap().is_empty());
+            assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+        }
+    }
+}

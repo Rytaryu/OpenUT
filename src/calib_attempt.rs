@@ -197,6 +197,14 @@ fn default_orientation_offset_ms() -> i32 {
     FigureEightConfig::default().orientation_offset_ms
 }
 
+fn default_scale_se_max() -> f64 {
+    FigureEightConfig::default().scale_se_max
+}
+
+fn default_scale_jackknife_blocks() -> usize {
+    FigureEightConfig::default().scale_jackknife_blocks
+}
+
 impl From<LegacyConfig> for CalibrationFlowConfig {
     fn from(config: LegacyConfig) -> Self {
         let fit = FigureEightConfig {
@@ -251,6 +259,10 @@ struct SavedFitConfig {
     fine_offset_ms: i32,
     #[serde(default = "default_orientation_offset_ms")]
     orientation_offset_ms: i32,
+    #[serde(default = "default_scale_se_max")]
+    scale_se_max: f64,
+    #[serde(default = "default_scale_jackknife_blocks")]
+    scale_jackknife_blocks: usize,
     min_correlation: f64,
     max_sample_gap: Duration,
     #[serde(with = "SavedPairConfig")]
@@ -397,6 +409,7 @@ enum SavedScaleMode {
     Estimated,
     FixedUnobservable,
     FixedByConfig,
+    FixedImprecise,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -417,6 +430,10 @@ struct SavedFitDiagnostics {
     )]
     scale_mode: Option<ScaleMode>,
     off_pivot_rms_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale_se: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    estimated_scale: Option<f64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -765,12 +782,16 @@ pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, b
         theta_orientation_weight: Option<f64>,
         fine_offset_ms: Option<i32>,
         orientation_offset_ms: Option<i32>,
+        scale_se_max: Option<f64>,
+        scale_jackknife_blocks: Option<usize>,
     }
     let Header { version, config } = serde_json::from_slice(&bytes).map_err(invalid_read)?;
     let used_defaults = config.fit.is_none_or(|fit| {
         fit.theta_orientation_weight.is_none()
             || fit.fine_offset_ms.is_none()
             || fit.orientation_offset_ms.is_none()
+            || fit.scale_se_max.is_none()
+            || fit.scale_jackknife_blocks.is_none()
     });
     let trace = match version {
         VERSION => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(&bytes)
@@ -843,6 +864,7 @@ fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
     [
         config.min_correlation,
         config.theta_orientation_weight,
+        config.scale_se_max,
         config.lever_regularization,
         config.scale_observability_min_m,
         config.axis_position_unit_m,
@@ -925,6 +947,8 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
         && diagnostics.fit.as_ref().is_none_or(|fit| {
             fit.residual_ratio.is_none_or(f64::is_finite)
                 && fit.off_pivot_rms_m.is_none_or(f64::is_finite)
+                && fit.scale_se.is_none_or(f64::is_finite)
+                && fit.estimated_scale.is_none_or(f64::is_finite)
                 && fit.refinement.is_none_or(|refinement| {
                     refinement.theta_orientation_weight.is_finite()
                         && refinement.position_only_yaw_rad.is_finite()

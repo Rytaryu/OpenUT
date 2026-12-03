@@ -159,6 +159,7 @@ impl FigureEightCollector {
                 .filter_map(|sample| {
                     let at = tracker_time(sample.at, offset_ms)?;
                     Some(SamplePair {
+                        controller_at: sample.at,
                         tracker: pose_at(tracker_poses, at, config.max_sample_gap)?,
                         controller: sample.pose,
                     })

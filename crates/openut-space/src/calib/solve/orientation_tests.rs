@@ -22,6 +22,7 @@ fn rigid_samples(noise_rad: f64) -> Vec<SamplePair> {
             };
             let sign = if index % 2 == 0 { 1.0 } else { -1.0 };
             samples.push(SamplePair {
+                controller_at: std::time::Duration::from_millis(index as u64),
                 tracker: Pose {
                     position: Vec3::ZERO,
                     rotation: tracker,
@@ -139,7 +140,8 @@ fn negative_determinant_still_fits_a_proper_rotation() {
     let mut checked = false;
     for _ in 0..128 {
         let samples: Vec<_> = (0..8)
-            .map(|_| SamplePair {
+            .map(|index| SamplePair {
+                controller_at: std::time::Duration::from_millis(index),
                 tracker: Pose {
                     position: Vec3::ZERO,
                     rotation: next_rotation(&mut state),

@@ -54,6 +54,10 @@ pub struct FigureEightConfig {
     pub known_axis_group: Option<AxisGroup>,
     pub lever_regularization: f64,
     pub scale_observability_min_m: f64,
+    /// Maximum absolute scale standard error accepted from block jackknife fits.
+    pub scale_se_max: f64,
+    /// Contiguous controller-time blocks used to estimate scale uncertainty.
+    pub scale_jackknife_blocks: usize,
     pub axis_position_unit_m: f64,
     pub axis_orientation_unit_rad: f64,
     pub axis_residual_floor: f64,
@@ -84,6 +88,8 @@ impl Default for FigureEightConfig {
             known_axis_group: KNOWN_AXIS_GROUP,
             lever_regularization: 0.0025,
             scale_observability_min_m: 0.01,
+            scale_se_max: 0.015,
+            scale_jackknife_blocks: 6,
             axis_position_unit_m: 0.01,
             axis_orientation_unit_rad: 3.0_f64.to_radians(),
             axis_residual_floor: 0.05,

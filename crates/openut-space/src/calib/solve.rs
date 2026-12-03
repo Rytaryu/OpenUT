@@ -36,7 +36,9 @@ pub(super) fn solve(
     let samples = map_samples(samples, axis).ok_or(CandidateError::Unsolved)?;
     match mode {
         ScaleMode::Estimated => fit::<7>(&samples, config),
-        ScaleMode::FixedUnobservable | ScaleMode::FixedByConfig => fit::<6>(&samples, config),
+        ScaleMode::FixedUnobservable | ScaleMode::FixedByConfig | ScaleMode::FixedImprecise => {
+            fit::<6>(&samples, config)
+        }
     }
 }
 
@@ -68,12 +70,14 @@ pub(super) fn refine(
             config.theta_orientation_weight,
             config,
         ),
-        ScaleMode::FixedUnobservable | ScaleMode::FixedByConfig => fit_with_orientations::<6>(
-            &positions,
-            &orientations,
-            config.theta_orientation_weight,
-            config,
-        ),
+        ScaleMode::FixedUnobservable | ScaleMode::FixedByConfig | ScaleMode::FixedImprecise => {
+            fit_with_orientations::<6>(
+                &positions,
+                &orientations,
+                config.theta_orientation_weight,
+                config,
+            )
+        }
     }
 }
 
@@ -547,6 +551,7 @@ mod tests {
                             * rotation(Vec3::new(0.0, 0.0, 1.0), (2.0 * t).sin() * 0.3),
                     };
                     SamplePair {
+                        controller_at: std::time::Duration::from_millis(index as u64),
                         tracker: Pose {
                             position: inverse.apply_position(mapped.position),
                             rotation: inverse.apply_rotation(mapped.rotation),

@@ -53,6 +53,7 @@ pub(super) fn map_samples(samples: &[SamplePair], axis: AxisMap) -> Option<Vec<S
         .iter()
         .map(|sample| {
             Some(SamplePair {
+                controller_at: sample.controller_at,
                 tracker: Pose {
                     position: axis.apply_position(sample.tracker.position),
                     rotation: axis.apply_rotation(sample.tracker.rotation.normalized()?),
@@ -299,6 +300,7 @@ mod tests {
                 let rz = rotation(Vec3::new(0.0, 0.0, 1.0), 0.7 * (1.7 * t).cos());
                 let tracker_orientation = Quat::yaw(0.65 * t.sin()) * rx * rz;
                 SamplePair {
+                    controller_at: std::time::Duration::from_millis(index as u64),
                     tracker: Pose {
                         position: undo_map.apply_position(position),
                         rotation: undo_map.apply_rotation(tracker_orientation),
