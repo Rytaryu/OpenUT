@@ -1,7 +1,7 @@
 use super::declared_report;
 
-const SLOTS_START: usize = 9;
-const SLOT_BYTES: usize = 4;
+pub(crate) const SLOTS_START: usize = 9;
+pub(crate) const SLOT_BYTES: usize = 4;
 const SLOT_COUNT: usize = 5;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

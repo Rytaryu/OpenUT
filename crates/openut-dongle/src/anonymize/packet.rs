@@ -3,8 +3,11 @@
 use openut_anonymize::Kind;
 
 use crate::decode::{
-    Decoder, DongleEvent, PAIRING, POSE_SIZE, PoseSample, TRACKER_DATA, TRACKER_POSE, TRACKER_TEXT,
-    addr::report_address_range, declared_report, normalize,
+    Decoder, DongleEvent, PAIRING, POSE_SIZE, PoseSample, RF_STATUS, TRACKER_DATA, TRACKER_POSE,
+    TRACKER_TEXT,
+    addr::report_address_range,
+    declared_report, normalize,
+    rf_status::{SLOT_BYTES, SLOTS_START},
 };
 use crate::projection::pose_failures;
 use crate::record::{OmittedReason, TrackerLabel};
@@ -64,6 +67,27 @@ pub(super) fn rebuild(
     let rebuilt = &mut output[bytes.len() - report.len()..];
 
     match report_type {
+        RF_STATUS => {
+            let DongleEvent::RfStatus { slots } = event else {
+                return Err(OmittedReason::Malformed);
+            };
+            let minimum = SLOTS_START + slots.len() * SLOT_BYTES;
+            let declared = declared_report(report).map_err(|_| OmittedReason::Malformed)?;
+            if declared.len() < minimum {
+                return Err(OmittedReason::Malformed);
+            }
+            if declared.len() > 64 {
+                return Err(OmittedReason::CheckFailed);
+            }
+            rebuilt[..2].copy_from_slice(&report[..2]);
+            for (index, slot) in slots.iter().enumerate() {
+                let start = SLOTS_START + index * SLOT_BYTES;
+                rebuilt[start] = slot.status;
+                rebuilt[start + SLOT_BYTES - 1] = slot.flags;
+            }
+            // RF status has no documented address field. Every other byte stays zero.
+            return Ok(output);
+        }
         PAIRING => {
             let DongleEvent::Pair { .. } = event else {
                 return Err(OmittedReason::Malformed);
@@ -430,6 +454,29 @@ mod tests {
     }
 
     #[test]
+    fn rf_status_rebuild_drops_unrecognized_identifiers_without_a_residual_scan() {
+        let identifier = [0x02, 0xc0, 0xff, 0xee, 0xa1];
+        let serial = b"SYNTH-SERIAL-431";
+        let mut source = vec![0xcc; 64];
+        source[..2].copy_from_slice(&[RF_STATUS, 64]);
+        source[2..7].copy_from_slice(&identifier);
+        source[29..29 + serial.len()].copy_from_slice(serial);
+        for (index, byte) in identifier.into_iter().enumerate() {
+            source[10 + index * 4..12 + index * 4].copy_from_slice(&[byte, b'Z']);
+        }
+        let rebuilt = masked(&source).expect("known RF layout");
+        assert!(
+            !rebuilt
+                .windows(identifier.len())
+                .any(|part| part == identifier)
+        );
+        assert!(!rebuilt.windows(serial.len()).any(|part| part == serial));
+        for index in 0..5 {
+            assert_eq!(&rebuilt[10 + index * 4..12 + index * 4], &[0, 0]);
+        }
+    }
+
+    #[test]
     fn keeps_private_message_kind_and_length_and_omits_unknown_reports() {
         for (text, masked_text) in [
             ("2NADSFAKE_SERIAL", "2NADSXXXXXXXXXXX"),
@@ -451,7 +498,7 @@ mod tests {
         let host = report(TRACKER_TEXT, b"WHFAKE_WIFI,FAKE_PASS,123", &[]);
         assert_eq!(private_values(&host), [b"FAKE_WIFI", b"FAKE_PASS"]);
 
-        for kind in [0x1e, 0x29, 0xee] {
+        for kind in [0x1d, 0x29, 0xee] {
             let mut source = vec![kind, 29, 0, 0];
             source.resize(29, 0xcc);
             assert_eq!(masked(&source), Err(OmittedReason::NotAllowed));

@@ -6,7 +6,7 @@ use crate::record::TrackerLabel;
 
 pub(crate) mod addr;
 mod pose;
-mod rf_status;
+pub(crate) mod rf_status;
 mod text;
 
 pub use addr::TrackerAddress;
@@ -18,7 +18,7 @@ pub use text::{DeviceInfoField, Redactable, TrackerMessage, WifiSecret};
 
 pub(crate) const PAIRING: u8 = 0x18;
 const SLOT_COMMAND_REPLY: u8 = 0x1d;
-const RF_STATUS: u8 = 0x1e;
+pub(crate) const RF_STATUS: u8 = 0x1e;
 pub(crate) const TRACKER_DATA: u8 = 0x28;
 const UNCLASSIFIED_REPORT: u8 = 0x29;
 pub(crate) const TRACKER_TEXT: u16 = 0x0101;
