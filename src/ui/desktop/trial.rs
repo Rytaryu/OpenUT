@@ -23,7 +23,7 @@ use crate::ui::{pairing::row_action, view};
 
 const TRACKING_WAIT_S: u64 = 60;
 
-pub(super) fn run(options: RunOptions) -> Result<(), String> {
+pub(in crate::ui) fn run(options: RunOptions) -> Result<(), String> {
     let settings_path = options.config_path.clone();
     let setup_enabled = options
         .trial
@@ -443,7 +443,7 @@ mod tests {
         use openut_core::tracker::{Serial, TrackerLabel};
         use openut_runtime::power::{PowerState, PowerView};
         use openut_runtime::{ConnId, Slot};
-        let row = |label| DeviceRow {
+        let row = |label: char| DeviceRow {
             label: TrackerLabel {
                 serial_tail: Some(label.to_string()),
                 ..TrackerLabel::default()
