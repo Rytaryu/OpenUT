@@ -190,6 +190,15 @@
     devices: [t1, t2, t3, dev({ serial: S(4), tail: "0004", hub: 3, battery: 90, state: "wait" })],
   };
 
+  // Right after `openut run` starts, before any tracker connects (screens.md 4.3; #398 6): the table has no row,
+  // because no tracker has told its serial number in this run. Behind the pairing dialog of pair-f.
+  // allOffNone: "すべてオフにする" cannot be pressed with no tracker connected (screens.md 3.1).
+  scenes.q = {
+    title: "起動の直後（つながっているトラッカーがない）",
+    overall: "wait", line: null, faults: [], dongle: "on",
+    devices: [], allOffNone: true,
+  };
+
   window.OpenUTScenes = scenes;
   // The two made-up serials of scene j, for vr.html and fit.js.
   window.OpenUTLong32 = ["A7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001", "B7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001"];

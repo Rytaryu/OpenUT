@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, trial, stophub, stopdata, nt, pa, pb, pc, pd, pe.
+  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, trial, stophub, stopdata, nt, pa, pb, pc, pd, pe, pf.
      The main window (window.html) is drawn behind, dimmed; the dialog sits in the middle of its client area. */
   body { padding: 24px; }
   #shot { position: relative; display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
@@ -95,6 +95,7 @@
   }
 
   // Pairing (4.2). slots: five entries: a device, "wait" (the next free slot while the dongle waits), or null (free).
+  // A device with no serial is a slot with no confirmed tracker in this run (k5-pairing.md 2.3): the serial line is left empty.
   // o.dim: draw the light of the waiting slot at the darkest point of its blink (4.4). o.noRemove: no remove button (3.5).
   const DIM = 0.65;
   function slotHtml(s, o) {
@@ -110,7 +111,7 @@
       (o.noRemove ? "" : `<span class="rm" title="${W.pair.remove}">${I.close()}</span>`) +
       `<div class="pw">${I.tracker(on ? "on" : "off", 1)}` +
         (on ? `<span class="dot">${I.state("ok", 12, "var(--ok)")}</span>` : "") + `</div>` +
-      `<div class="ser">${serialHtml(d.serial, d.tail, 104)}</div></div>`;
+      (d.serial ? `<div class="ser">${serialHtml(d.serial, d.tail, 104)}</div>` : "") + `</div>`;
   }
   function pairDlg(slots, full, o = {}) {
     const P = W.pair, F = o.noRemove ? P.fullNoRemove : P.full;
@@ -123,6 +124,8 @@
   }
 
   const a = S.a.devices, c = S.c.devices, p = S.p.devices;
+  // Paired in an earlier run, not connected, no serial known in this run (4.3; #398 6).
+  const unnamed = { d: { link: "none" } };
   const scenes = {
     hub: { bg: "a", html: blockedDlg(W.dlg.hub) },
     dongle: { bg: "a", html: blockedDlg(W.dlg.dongle) },
@@ -140,6 +143,9 @@
     pc: { bg: "c", html: pairDlg([c[1], c[0], c[2], c[3], c[4]].map((d) => ({ d })), true) },
     pd: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null], false, { dim: true }) },
     pe: { bg: "c", bgQuery: "&menu=0", html: pairDlg([c[1], c[0], c[2], c[3], c[4]].map((d) => ({ d })), true, { noRemove: true }) },
+    // Right after start, no tracker connected: slots 0, 1 and 3 were paired in an earlier run. The remove button of a
+    // slot with no name is left out (its look is not decided here: 3.2, 8 4).
+    pf: { bg: "q", html: pairDlg([unnamed, unnamed, "wait", unnamed, null], false, { noRemove: true }) },
   };
   const sc = scenes[key];
   const [ww, wh] = S[sc.bg].size || [1120, 640];
