@@ -76,6 +76,10 @@ pub enum JoinError {
         count: usize,
     },
     MixedTimeBases,
+    AmbiguousBoot {
+        file: usize,
+        time_us: i64,
+    },
     SourceChanged {
         file: usize,
     },
@@ -97,6 +101,9 @@ impl fmt::Display for JoinError {
             Self::Read { file, error } => write!(f, "file {}: {error}", file + 1),
             Self::RelativeFiles { count } => write!(f, "{count} relative-time files need one_boot"),
             Self::MixedTimeBases => f.write_str("absolute and relative times cannot be joined"),
+            Self::AmbiguousBoot { file, time_us } => {
+                write!(f, "ambiguous boot at {time_us} us in file {}", file + 1)
+            }
             Self::SourceChanged { file } => write!(f, "file {} changed between passes", file + 1),
             Self::Overlap {
                 file,
@@ -296,9 +303,27 @@ fn sessions(
                 .push(segment.start_line);
         }
     }
+    // A copied file may start exactly at another file's restart. It belongs
+    // after that boundary only when the recorded earlier boot ends before it.
+    // Coarse timestamps can otherwise make two boot assignments indistinguishable.
+    let mut certain = BTreeSet::new();
+    for (&folder, times) in &boundaries {
+        for (&time, files) in times {
+            if files.iter().all(|(&file, lines)| {
+                lines.len() == 1
+                    && segments
+                        .iter()
+                        .filter(|segment| segment.file == file && segment.end_line < lines[0])
+                        .all(|segment| segment.last < time)
+            }) {
+                certain.insert((folder, time));
+            }
+        }
+    }
     let mut ordered: Vec<_> = segments
         .drain(..)
         .map(|segment| {
+            let mut ambiguous = false;
             let era = boundaries.get(&segment.folder).map_or(0, |times| {
                 times
                     .iter()
@@ -309,15 +334,28 @@ fn sessions(
                             lines.partition_point(|line| *line <= segment.start_line)
                         } else if time < segment.first {
                             files.values().map(Vec::len).max().unwrap_or(0)
+                        } else if time == segment.first {
+                            if certain.contains(&(segment.folder, time)) {
+                                1
+                            } else {
+                                ambiguous = true;
+                                0
+                            }
                         } else {
                             0
                         }
                     })
                     .sum()
             });
-            ((segment.folder, era), segment)
+            if ambiguous {
+                return Err(JoinError::AmbiguousBoot {
+                    file: segment.file,
+                    time_us: segment.first,
+                });
+            }
+            Ok(((segment.folder, era), segment))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     ordered
         .sort_by_key(|(group, segment)| (*group, segment.first, segment.file, segment.start_line));
     let mut sessions: Vec<Session> = Vec::new();
