@@ -6,6 +6,7 @@ mod csv;
 pub mod join;
 mod kinds;
 pub mod loss;
+pub mod night;
 mod report;
 pub mod slamlog;
 mod time;
