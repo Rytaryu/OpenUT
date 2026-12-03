@@ -170,7 +170,9 @@ pub enum Failure {
     SaveFailed,
     SendingDisabled,
     NoTrackers,
+    DongleStopped,
     AttachedTrackers,
+    Conflict(crate::operations::Conflict),
 }
 
 #[derive(Clone, Copy)]
@@ -252,6 +254,22 @@ pub struct Setup {
 }
 
 impl Setup {
+    /// Setup occupies the operation arbiter only during stages 1 through 10.
+    pub fn operation_active(&self) -> bool {
+        !self.attempt.stopped()
+            && !matches!(
+                self.attempt.stage,
+                Stage::Idle | Stage::Done | Stage::SaveUnconfirmed
+            )
+    }
+
+    pub fn has_trackers(&self) -> bool {
+        self.trackers
+            .iter()
+            .flatten()
+            .any(|tracker| tracker.pose.is_some())
+    }
+
     pub fn new(config: SetupConfig) -> Self {
         Self {
             config,

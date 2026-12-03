@@ -70,7 +70,11 @@ fn the_first_cause_survives_later_requests() {
 
 #[test]
 fn prepared_output_and_later_validity_updates_do_not_reopen_a_safety_stop() {
-    for reason in [SafetyReason::CaptureOverflow, SafetyReason::HubAppeared] {
+    for reason in [
+        SafetyReason::CaptureOverflow,
+        SafetyReason::HubAppeared,
+        SafetyReason::DongleRemoved,
+    ] {
         let gate = Arc::new(SendGate::new(Current::default()));
         let safety = SendSafety::new(Arc::clone(&gate));
         safety.trip(10, reason);
@@ -105,6 +109,12 @@ fn latched_actions_keep_the_cause_ahead_of_generic_blocks_and_current_hub_wins()
             PairingBlock::HubAppeared,
             PowerBlock::HubAppeared,
             Failure::HubAppeared,
+        ),
+        (
+            SafetyReason::DongleRemoved,
+            PairingBlock::DongleStopped,
+            PowerBlock::DongleStopped,
+            Failure::DongleStopped,
         ),
     ] {
         let notice = Some(StopNotice {
@@ -385,5 +395,164 @@ mod transport {
             SendOutcome::Dropped(DropReason::Stopped)
         );
         assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn actual_scope_and_latched_stop_do_not_depend_on_transport_activity() {
+    use super::operation_gate;
+    use crate::run::Trial;
+    use openut_runtime::operations::{BlockReason, Decision, Operation, Operations};
+
+    let scope = Trial::W14.scope().operation_scope();
+    let slot = openut_runtime::Slot::new(0).unwrap();
+    let gate = operation_gate(scope, None, false, false, false, false);
+    assert_eq!(
+        Operations::default().decide(Operation::Power(slot), gate),
+        Decision::Block(BlockReason::DongleMissing)
+    );
+    let notice = Some(StopNotice {
+        at_ms: 10,
+        reason: SafetyReason::DongleRemoved,
+        started: None,
+    });
+    // Replugging and an otherwise open gate preserve the original typed cause.
+    for dongle_present in [false, true] {
+        let gate = operation_gate(scope, notice, false, dongle_present, true, false);
+        assert_eq!(
+            Operations::default().decide(Operation::Power(slot), gate),
+            Decision::Block(BlockReason::Stopped(SafetyReason::DongleRemoved))
+        );
+    }
+    let gate = operation_gate(
+        Trial::K4.scope().operation_scope(),
+        None,
+        false,
+        true,
+        true,
+        false,
+    );
+    assert_eq!(
+        Operations::default().decide(Operation::Power(slot), gate),
+        Decision::Block(BlockReason::OutsideScope)
+    );
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn pairing_admission_uses_the_live_snapshot_without_replacing_continuation_safety() {
+    use super::{operation_gate, operation_state};
+    use crate::run::Trial;
+    use crate::run::display::input::TrackerEvents;
+    use openut_runtime::operations::{Conflict, Decision, Operation};
+    use openut_runtime::pairing::{PairingAction, PairingBlock};
+
+    let mut tracker = TrackerEvents::trial();
+    tracker.enable_pairing();
+    tracker.start(0);
+    tracker.set_pairing_allowed(0, Ok(()));
+    assert!(!tracker.has_attached());
+    let gate = operation_gate(
+        Trial::K5.scope().operation_scope(),
+        None,
+        false,
+        true,
+        false,
+        tracker.has_attached(),
+    );
+    assert_eq!(
+        operation_state(&tracker, None, None).decide(Operation::Pair, gate),
+        Decision::Allow
+    );
+    assert!(
+        !tracker
+            .pairing_action(1, PairingAction::Open, Ok(()))
+            .is_empty()
+    );
+    let state = operation_state(&tracker, None, None);
+    assert!(state.pairing);
+    assert_eq!(state.decide(Operation::Pair, gate), Decision::Ignore);
+    // Rejection changes the notice, while the accepted opening remains active.
+    assert!(
+        tracker
+            .pairing_action(
+                2,
+                PairingAction::Open,
+                Err(PairingBlock::Conflict(Conflict::Setup))
+            )
+            .is_empty()
+    );
+    assert!(operation_state(&tracker, None, None).pairing);
+    tracker.pairing_action(3, PairingAction::Close, Ok(()));
+    assert_eq!(
+        tracker.pairing_view().state,
+        openut_runtime::pairing::PairingState::Closed
+    );
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn source_exit_wait_rechecks_live_hub_without_replacing_or_rearming_the_latched_stop() {
+    use openut_runtime::pairing::PairingBlock;
+    use openut_runtime::power::PowerBlock;
+    use openut_runtime::setup::Failure;
+
+    use super::{missing_dongle_reason, pairing_block, power_block, setup_block};
+
+    let gate = Arc::new(SendGate::new(Current::default()));
+    let safety = SendSafety::new(Arc::clone(&gate));
+    safety.trip(10, SafetyReason::DongleRemoved);
+    let original = safety.notice();
+    // The Hub appears after source loss, and then exits before a later press.
+    for hub_running in [false, true, false] {
+        let reason = missing_dongle_reason(safety.notice(), hub_running);
+        assert_eq!(
+            (
+                pairing_block(reason),
+                power_block(reason),
+                setup_block(reason)
+            ),
+            if hub_running {
+                (
+                    PairingBlock::HubAppeared,
+                    PowerBlock::HubAppeared,
+                    Failure::HubAppeared,
+                )
+            } else {
+                (
+                    PairingBlock::DongleStopped,
+                    PowerBlock::DongleStopped,
+                    Failure::DongleStopped,
+                )
+            }
+        );
+        assert_eq!(safety.notice(), original);
+        assert!(gate.publish(Current::default(), false).unwrap().was_stopped);
+    }
+
+    // An absent source at startup has not tripped a safety latch.
+    for hub_running in [false, true, false] {
+        let reason = missing_dongle_reason(None, hub_running);
+        assert_eq!(
+            (
+                pairing_block(reason),
+                power_block(reason),
+                setup_block(reason)
+            ),
+            if hub_running {
+                (
+                    PairingBlock::HubRunning,
+                    PowerBlock::HubRunning,
+                    Failure::HubRunning,
+                )
+            } else {
+                (
+                    PairingBlock::DongleMissing,
+                    PowerBlock::DongleMissing,
+                    Failure::DongleRemoved,
+                )
+            }
+        );
     }
 }

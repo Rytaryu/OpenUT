@@ -217,7 +217,9 @@ impl Dialogs {
             if pending != Some(Request::Unpair)
                 || matches!(
                     block,
-                    PairingBlock::HubAppeared | PairingBlock::CaptureOverflow
+                    PairingBlock::HubAppeared
+                        | PairingBlock::CaptureOverflow
+                        | PairingBlock::DongleStopped
                 )
             {
                 self.admission = false;
@@ -336,7 +338,11 @@ mod tests {
 
     #[test]
     fn a_latched_stop_closes_admission_even_when_an_unpair_request_is_pending() {
-        for block in [PairingBlock::CaptureOverflow, PairingBlock::HubAppeared] {
+        for block in [
+            PairingBlock::CaptureOverflow,
+            PairingBlock::HubAppeared,
+            PairingBlock::DongleStopped,
+        ] {
             let mut view = Pairing::new(PairingConfig::default()).view();
             view.state = PairingState::Open;
             let mut dialogs = Dialogs::default();

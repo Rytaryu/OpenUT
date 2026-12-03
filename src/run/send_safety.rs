@@ -6,13 +6,7 @@ use std::time::Duration;
 
 use crate::dongle_send::{SendGate, Started};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SafetyReason {
-    HubAppeared,
-    CaptureOverflow,
-    #[cfg(all(windows, feature = "unverified-commands"))]
-    DongleRemoved,
-}
+pub(super) use openut_runtime::operations::StopReason as SafetyReason;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct StopNotice {
@@ -57,14 +51,134 @@ impl SendSafety {
 }
 
 #[cfg(feature = "unverified-commands")]
-fn action_stop_reason(notice: Option<StopNotice>, hub_running: bool) -> Option<SafetyReason> {
-    notice.map(|notice| {
-        if hub_running {
-            SafetyReason::HubAppeared
-        } else {
-            notice.reason
+pub(super) fn operation_gate(
+    scope: openut_runtime::operations::Scope,
+    notice: Option<StopNotice>,
+    hub_running: bool,
+    dongle_present: bool,
+    has_trackers: bool,
+    has_attached: bool,
+) -> openut_runtime::operations::Gate {
+    openut_runtime::operations::Gate {
+        scope,
+        hub_running,
+        stopped: notice.map(|notice| notice.reason),
+        dongle_present,
+        has_trackers,
+        has_attached,
+    }
+}
+
+/// A missing source cannot recover in these exit waits; only the displayed reason changes.
+#[cfg(feature = "unverified-commands")]
+pub(super) fn missing_dongle_reason(
+    notice: Option<StopNotice>,
+    hub_running: bool,
+) -> openut_runtime::operations::BlockReason {
+    use openut_runtime::operations::{BlockReason, Decision, Operation, Operations, Scope};
+    let gate = operation_gate(Scope::default(), notice, hub_running, false, false, false);
+    match Operations::default().decide(Operation::Pair, gate) {
+        Decision::Block(reason) => reason,
+        // The missing source always blocks, even if admission rules are extended later.
+        Decision::Allow | Decision::Ignore => BlockReason::DongleMissing,
+    }
+}
+
+#[cfg(feature = "unverified-commands")]
+pub(super) fn operation_state(
+    tracking: &super::display::input::TrackerEvents,
+    setup: Option<&super::setup_io::SetupRuntime>,
+    power: Option<&super::power_io::PowerRuntime>,
+) -> openut_runtime::operations::Operations {
+    let (pairing, unpair) = tracking.pairing_operations();
+    openut_runtime::operations::Operations {
+        pairing,
+        unpair,
+        setup: setup.is_some_and(|setup| setup.flow().operation_active()),
+        power: power.map_or([false; openut_runtime::Slot::COUNT], |power| {
+            power.busy_slots()
+        }),
+    }
+}
+
+#[cfg(feature = "unverified-commands")]
+pub(super) fn pairing_block(
+    reason: openut_runtime::operations::BlockReason,
+) -> openut_runtime::pairing::PairingBlock {
+    use openut_runtime::operations::{BlockReason, Conflict, StopReason};
+    use openut_runtime::pairing::PairingBlock;
+    match reason {
+        BlockReason::HubRunning => PairingBlock::HubRunning,
+        BlockReason::Stopped(StopReason::HubAppeared) => PairingBlock::HubAppeared,
+        BlockReason::Stopped(StopReason::CaptureOverflow) => PairingBlock::CaptureOverflow,
+        BlockReason::Stopped(StopReason::DongleRemoved) => PairingBlock::DongleStopped,
+        BlockReason::DongleMissing => PairingBlock::DongleMissing,
+        BlockReason::OutsideScope => PairingBlock::TrialDisabled,
+        BlockReason::Conflict(reason) => PairingBlock::Conflict(reason),
+        // The core never produces setup-only conditions for a pairing action.
+        BlockReason::NoTrackers | BlockReason::AttachedTrackers => {
+            PairingBlock::Conflict(Conflict::Setup)
         }
-    })
+    }
+}
+
+#[cfg(feature = "unverified-commands")]
+pub(super) fn power_block(
+    reason: openut_runtime::operations::BlockReason,
+) -> openut_runtime::power::PowerBlock {
+    use openut_runtime::operations::{BlockReason, Conflict, StopReason};
+    use openut_runtime::power::PowerBlock;
+    match reason {
+        BlockReason::HubRunning => PowerBlock::HubRunning,
+        BlockReason::Stopped(StopReason::HubAppeared) => PowerBlock::HubAppeared,
+        BlockReason::Stopped(StopReason::CaptureOverflow) => PowerBlock::CaptureOverflow,
+        BlockReason::Stopped(StopReason::DongleRemoved) => PowerBlock::DongleStopped,
+        BlockReason::DongleMissing => PowerBlock::DongleMissing,
+        BlockReason::OutsideScope => PowerBlock::TrialDisabled,
+        BlockReason::Conflict(reason) => PowerBlock::Conflict(reason),
+        BlockReason::NoTrackers | BlockReason::AttachedTrackers => {
+            PowerBlock::Conflict(Conflict::Setup)
+        }
+    }
+}
+
+#[cfg(feature = "unverified-commands")]
+pub(super) fn setup_block(
+    reason: openut_runtime::operations::BlockReason,
+) -> openut_runtime::setup::Failure {
+    use openut_runtime::operations::{BlockReason, StopReason};
+    use openut_runtime::setup::Failure;
+    match reason {
+        BlockReason::HubRunning => Failure::HubRunning,
+        BlockReason::Stopped(StopReason::HubAppeared) => Failure::HubAppeared,
+        BlockReason::Stopped(StopReason::CaptureOverflow) => Failure::CaptureOverflow,
+        BlockReason::Stopped(StopReason::DongleRemoved) => Failure::DongleStopped,
+        BlockReason::DongleMissing => Failure::DongleRemoved,
+        BlockReason::OutsideScope => Failure::SendingDisabled,
+        BlockReason::NoTrackers => Failure::NoTrackers,
+        BlockReason::AttachedTrackers => Failure::AttachedTrackers,
+        BlockReason::Conflict(reason) => Failure::Conflict(reason),
+    }
+}
+
+#[cfg(feature = "unverified-commands")]
+fn continuation_gate(
+    notice: Option<StopNotice>,
+    hub_running: bool,
+    active: bool,
+) -> openut_runtime::operations::Gate {
+    operation_gate(
+        openut_runtime::operations::Scope {
+            pairing: active,
+            setup: active,
+            power: active,
+        },
+        notice,
+        hub_running,
+        true,
+        true,
+        false,
+    )
 }
 
 #[cfg(feature = "unverified-commands")]
@@ -73,15 +187,13 @@ pub(super) fn pairing_allowed(
     hub_running: bool,
     active: bool,
 ) -> Result<(), openut_runtime::pairing::PairingBlock> {
-    use openut_runtime::pairing::PairingBlock;
-    match action_stop_reason(notice, hub_running) {
-        Some(SafetyReason::HubAppeared) => Err(PairingBlock::HubAppeared),
-        Some(SafetyReason::CaptureOverflow) => Err(PairingBlock::CaptureOverflow),
-        #[cfg(windows)]
-        Some(SafetyReason::DongleRemoved) => Err(PairingBlock::DongleMissing),
-        None if hub_running => Err(PairingBlock::HubRunning),
-        None if active => Ok(()),
-        None => Err(PairingBlock::TrialDisabled),
+    use openut_runtime::operations::{Decision, Operation, Operations};
+    match Operations::default().decide(
+        Operation::Pair,
+        continuation_gate(notice, hub_running, active),
+    ) {
+        Decision::Allow | Decision::Ignore => Ok(()),
+        Decision::Block(reason) => Err(pairing_block(reason)),
     }
 }
 
@@ -91,16 +203,10 @@ pub(super) fn power_allowed(
     hub_running: bool,
     active: bool,
 ) -> Result<(), openut_runtime::power::PowerBlock> {
-    use openut_runtime::power::PowerBlock;
-    match action_stop_reason(notice, hub_running) {
-        Some(SafetyReason::HubAppeared) => Err(PowerBlock::HubAppeared),
-        Some(SafetyReason::CaptureOverflow) => Err(PowerBlock::CaptureOverflow),
-        #[cfg(windows)]
-        Some(SafetyReason::DongleRemoved) => Err(PowerBlock::DongleMissing),
-        None if hub_running => Err(PowerBlock::HubRunning),
-        None if active => Ok(()),
-        None => Err(PowerBlock::TrialDisabled),
-    }
+    openut_runtime::operations::Operations::default()
+        .power_targets(continuation_gate(notice, hub_running, active))
+        .map(|_| ())
+        .map_err(power_block)
 }
 
 #[cfg(feature = "unverified-commands")]
@@ -109,13 +215,13 @@ pub(super) fn setup_restart_required(
     hub_running: bool,
     active: bool,
 ) -> Option<openut_runtime::setup::Failure> {
-    use openut_runtime::setup::Failure;
-    match action_stop_reason(notice, hub_running) {
-        Some(SafetyReason::HubAppeared) => Some(Failure::HubAppeared),
-        Some(SafetyReason::CaptureOverflow) => Some(Failure::CaptureOverflow),
-        #[cfg(windows)]
-        Some(SafetyReason::DongleRemoved) => Some(Failure::DongleRemoved),
-        None => (!active).then_some(Failure::SendingDisabled),
+    use openut_runtime::operations::{Decision, Operation, Operations};
+    match Operations::default().decide(
+        Operation::Setup,
+        continuation_gate(notice, hub_running, active),
+    ) {
+        Decision::Allow | Decision::Ignore => None,
+        Decision::Block(reason) => Some(setup_block(reason)),
     }
 }
 

@@ -5,7 +5,8 @@ use openut_core::event::Event;
 use openut_core::tracker::TrackerKey;
 use openut_dongle::record::TrackerLabel;
 use openut_runtime::pairing::{
-    PairingBlock, PairingInput, PairingNotice, PairingOutput, PairingSend, PairingView,
+    PairingAction, PairingBlock, PairingInput, PairingNotice, PairingOutput, PairingSend,
+    PairingView,
 };
 use openut_runtime::{ConnId, Input, LogKind, Output, SendOutcome, Slot, Target};
 
@@ -13,7 +14,7 @@ use super::{TrackerEvents, WifiObservation};
 
 pub(super) struct PairingTracking {
     allowed: Result<(), PairingBlock>,
-    unpair: Option<PendingUnpair>,
+    unpair: [Option<PendingUnpair>; Slot::COUNT],
     departed: [Option<TrackerLabel>; Slot::COUNT],
 }
 
@@ -37,7 +38,7 @@ impl TrackerEvents {
         if self.pairing.is_none() {
             self.pairing = Some(PairingTracking {
                 allowed: Err(PairingBlock::DongleMissing),
-                unpair: None,
+                unpair: std::array::from_fn(|_| None),
                 departed: [None; Slot::COUNT],
             });
         }
@@ -45,6 +46,24 @@ impl TrackerEvents {
 
     pub(crate) fn pairing_view(&self) -> PairingView {
         self.runtime.pairing().view()
+    }
+
+    pub(in crate::run) fn pairing_operations(&self) -> (bool, [bool; Slot::COUNT]) {
+        let pairing = self.runtime.pairing();
+        (pairing.admission_active(), pairing.unpairing_slots())
+    }
+
+    pub(in crate::run) fn pairing_action(
+        &mut self,
+        at_ms: u64,
+        action: PairingAction,
+        allowed: Result<(), PairingBlock>,
+    ) -> Vec<Output> {
+        if let Err(reason) = allowed {
+            self.runtime.pairing_mut().reject_action(reason);
+            return Vec::new();
+        }
+        self.pairing_input(at_ms, PairingInput::Action(action))
     }
 
     pub(super) fn pairing_send_allowed(&self) -> bool {
@@ -76,14 +95,12 @@ impl TrackerEvents {
             Err(PairingBlock::HubRunning | PairingBlock::HubAppeared) => {
                 self.pairing_input(at_ms, PairingInput::HubAppeared)
             }
-            Err(PairingBlock::DongleMissing) => {
+            Err(PairingBlock::DongleMissing | PairingBlock::DongleStopped) => {
                 let mut output = self.pairing_input(at_ms, PairingInput::DongleRemoved);
-                if let Some(pending) = self
-                    .pairing
-                    .as_mut()
-                    .and_then(|state| state.unpair.as_mut())
-                {
-                    pending.replacement_events.clear();
+                if let Some(state) = &mut self.pairing {
+                    for pending in state.unpair.iter_mut().flatten() {
+                        pending.replacement_events.clear();
+                    }
                 }
                 self.slots.fill_with(|| None);
                 self.decoder = Default::default();
@@ -108,12 +125,13 @@ impl TrackerEvents {
             .pairing_mut()
             .apply(at_ms, input, state.allowed);
         let mut output = self.route_pairing(at_ms, events);
-        if let Some(state) = &mut self.pairing
-            && state
-                .unpair
+        if let Some(send) = failed_or_dropped
+            && let Some(slot) = send.slot
+            && let Some(state) = &mut self.pairing
+            && state.unpair[slot.index()]
                 .as_ref()
-                .is_some_and(|pending| Some(pending.send) == failed_or_dropped)
-            && let Some(mut pending) = state.unpair.take()
+                .is_some_and(|pending| pending.send == send)
+            && let Some(mut pending) = state.unpair[slot.index()].take()
         {
             pending.release_early_removal(&mut output);
         }
@@ -139,7 +157,7 @@ impl TrackerEvents {
                     if send.id == CommandId::Dc03e
                         && let Some(slot) = send.slot
                     {
-                        state.unpair = Some(PendingUnpair {
+                        state.unpair[slot.index()] = Some(PendingUnpair {
                             send,
                             conn: self.runtime.current().connections[slot.index()],
                             sent: false,
@@ -150,7 +168,7 @@ impl TrackerEvents {
                     output.push(Output::Send(send.into()));
                 }
                 PairingOutput::UserUnpaired { slot, conn } => {
-                    if let Some(pending) = &mut state.unpair
+                    if let Some(pending) = &mut state.unpair[slot.index()]
                         && pending.send.slot == Some(slot)
                         && conn.is_none_or(|conn| pending.conn == Some(conn))
                     {
@@ -163,11 +181,28 @@ impl TrackerEvents {
                 }
             }
         }
-        if state.unpair.as_ref().is_some_and(|pending| pending.sent) {
-            match self.runtime.pairing().notice() {
-                Some(PairingNotice::Unpaired) => output.extend(self.finish_confirmed_unpair(at_ms)),
-                Some(PairingNotice::UnpairFailed | PairingNotice::TrackerChanged) => {
-                    state.unpair = None;
+        let finished: Vec<_> = state
+            .unpair
+            .iter()
+            .flatten()
+            .filter(|pending| pending.sent)
+            .filter_map(|pending| {
+                let slot = pending.send.slot?;
+                self.runtime
+                    .pairing()
+                    .unpair_notice(slot)
+                    .map(|notice| (slot, notice))
+            })
+            .collect();
+        for (slot, notice) in finished {
+            match notice {
+                PairingNotice::Unpaired => {
+                    output.extend(self.finish_confirmed_unpair(at_ms, slot));
+                }
+                PairingNotice::UnpairFailed | PairingNotice::TrackerChanged => {
+                    if let Some(state) = &mut self.pairing {
+                        state.unpair[slot.index()] = None;
+                    }
                 }
                 _ => {}
             }
@@ -175,11 +210,12 @@ impl TrackerEvents {
         output
     }
 
-    fn finish_confirmed_unpair(&mut self, at_ms: u64) -> Vec<Output> {
-        let Some(pending) = self.pairing.as_mut().and_then(|state| state.unpair.take()) else {
-            return Vec::new();
-        };
-        let Some(slot) = pending.send.slot else {
+    fn finish_confirmed_unpair(&mut self, at_ms: u64, slot: Slot) -> Vec<Output> {
+        let Some(pending) = self
+            .pairing
+            .as_mut()
+            .and_then(|state| state.unpair[slot.index()].take())
+        else {
             return Vec::new();
         };
         if pending.conn.is_none()
@@ -237,7 +273,7 @@ impl TrackerEvents {
             if let Some(pending) = self
                 .pairing
                 .as_mut()
-                .and_then(|state| state.unpair.as_mut())
+                .and_then(|state| state.unpair[slot.index()].as_mut())
                 && pending.send.slot == Some(slot)
                 && pending.conn == conn
                 && let Some(index) = disconnected.iter().position(|output| {
@@ -259,27 +295,25 @@ impl TrackerEvents {
     }
 
     pub(super) fn defer_pairing_replacement_events(&mut self, output: &mut Vec<Output>) {
-        let Some(pending) = self
-            .pairing
-            .as_mut()
-            .and_then(|state| state.unpair.as_mut())
-        else {
+        let Some(state) = &mut self.pairing else {
             return;
         };
-        let Some(slot) = pending
-            .send
-            .slot
-            .filter(|_| pending.early_removal.is_some())
-        else {
-            return;
-        };
-        // Core events use the slot as the tracker key. A replacement becomes
-        // current for the send gate immediately, but its display events must
-        // follow the previous occupant's removal.
-        let tracker = TrackerKey(u16::from(slot.number()));
-        pending
-            .replacement_events
-            .extend(output.extract_if(.., |output| belongs_to(output, tracker)));
+        for pending in state.unpair.iter_mut().flatten() {
+            let Some(slot) = pending
+                .send
+                .slot
+                .filter(|_| pending.early_removal.is_some())
+            else {
+                continue;
+            };
+            // Core events use the slot as the tracker key. A replacement becomes
+            // current for the send gate immediately, but its display events must
+            // follow the previous occupant's removal.
+            let tracker = TrackerKey(u16::from(slot.number()));
+            pending
+                .replacement_events
+                .extend(output.extract_if(.., |output| belongs_to(output, tracker)));
+        }
     }
 
     fn detach_pairing_tracker(&mut self, at_ms: u64, slot: Slot) -> Vec<Output> {
