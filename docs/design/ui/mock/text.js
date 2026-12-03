@@ -49,6 +49,15 @@
   // The one line of the status bar when VIVE Hub is not running or its logs are not found (design 7.4, G1).
   const hubLine = "VIVE Hubを|起動してください";
 
+  // Advice when no tracker connects, or when trackers connected before OpenUT started keep a client from starting
+  // (mvp-integrated.md 2.4.3; m1.md 2.3, 3.2). A headline and an action, like a notice. Shown only: nothing is sent.
+  // pair: pairing is in range (mvp-integrated.md 1.2). reconnect: it is not. unknownHost: the second row of 2.4.3.
+  const advice = {
+    pair: { headline: "トラッカーが|つながっていません", action: "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください" },
+    reconnect: { headline: "トラッカーが|つながっていません", action: "トラッカーの|電源を|入れ直してください" },
+    unknownHost: { headline: "OpenUTの|起動前に|つながった|トラッカーが|あります", action: "すべての|トラッカーの|電源を|入れ直してください" },
+  };
+
   // Problems on the side of the app (design 7.4): the line only.
   const health = {
     Unreadable: "OpenUTを|起動し直してください",
@@ -260,5 +269,5 @@
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, health, cardWord, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, advice, health, cardWord, tracking, words, plain };
 })();
