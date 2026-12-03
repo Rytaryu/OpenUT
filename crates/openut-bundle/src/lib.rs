@@ -1,5 +1,6 @@
 //! Pure streaming parsing and joining of anonymous tracker bundle records.
 
+pub mod align;
 mod chain;
 mod columns;
 mod csv;

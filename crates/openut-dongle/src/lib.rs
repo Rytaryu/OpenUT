@@ -4,6 +4,7 @@ pub mod anonymize;
 pub mod decode;
 pub mod guard;
 pub mod half;
+pub mod projection;
 pub mod record;
 pub mod replay;
 pub mod run;
