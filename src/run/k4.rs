@@ -15,7 +15,7 @@ use openut_runtime::{
     Current, DropReason, Output, Send, SendKind, SendOutcome, SendReason, Validity,
 };
 
-use crate::dongle_send::queue::{Mode, QueuePoll, SendLog, SendResult};
+use crate::dongle_send::queue::{Mode, PrepareError, QueuePoll, SendLog, SendResult};
 use crate::dongle_send::{SendGate, SendQueue, SendSeq, SendWorker};
 use crate::hub_camera_rate::CameraRate as SelectedCameraRate;
 
@@ -279,20 +279,20 @@ impl K4Transport {
                         let context = setup.as_deref().ok_or(DropReason::Stopped)?;
                         let reports = context.assemble(intent, tracker, self.wifi_country)?;
                         if reports.len() != 1 {
-                            return Err(DropReason::Stopped);
+                            return Err(DropReason::Stopped.into());
                         }
-                        return Ok(Some(reports));
+                        return Ok(reports);
                     }
                     if let SendKind::Power(intent) = send.kind {
                         let context = power.as_deref().ok_or(DropReason::Stopped)?;
                         if !context.is_current(intent) {
-                            return Err(DropReason::Stopped);
+                            return Err(DropReason::Stopped.into());
                         }
                         let reports = context.assemble(intent, tracker)?;
                         if reports.len() != 1 {
-                            return Err(DropReason::Stopped);
+                            return Err(DropReason::Stopped.into());
                         }
-                        return Ok(Some(reports));
+                        return Ok(reports);
                     }
                     let camera_rate = self
                         .camera_rates
@@ -300,10 +300,14 @@ impl K4Transport {
                         .copied()
                         .map(command_camera_rate)
                         .unwrap_or(self.camera_rate);
-                    return Ok(tracker.assemble(send, unix_s, camera_rate, self.wifi_country));
+                    return tracker
+                        .assemble(send, unix_s, camera_rate, self.wifi_country)
+                        .map_err(PrepareError::from);
                 }
                 let _ = (send, unix_s);
-                Ok(None)
+                Err(PrepareError::Assembly(
+                    openut_command::AssemblyError::Unavailable,
+                ))
             });
         match next {
             QueuePoll::Waiting => {}

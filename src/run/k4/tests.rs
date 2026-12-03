@@ -32,16 +32,19 @@ const START_IDS: [CommandId; 8] = [
 ];
 
 fn fixture() -> Vec<RawReport> {
+    fixture_with_wifi(b"WHtest-network-xy,test-password,5170")
+}
+
+fn fixture_with_wifi(fields: &[u8]) -> Vec<RawReport> {
     let mut reader = RecordReader::new(Cursor::new(RECORDING)).expect("synthetic recording header");
     let mut reports = Vec::new();
     while let Some(Record::Input(mut report)) = reader.read_record().expect("synthetic input row") {
         if report.mono_us == 1_100_000 {
-            // U-23 is unresolved on hardware. Use an explicit fourth field here to exercise
-            // successful assembly and test the generated reports without guessing a value.
-            let wh = b"2WHtest-network,test-password,5170,05";
+            // D-155: the synthetic name spans Ws and its alphabetic Wt continuation.
             report.bytes.truncate(11);
-            report.bytes.push(u8::try_from(wh.len()).unwrap());
-            report.bytes.extend_from_slice(wh);
+            report.bytes.push(u8::try_from(fields.len() + 1).unwrap());
+            report.bytes.push(b'2');
+            report.bytes.extend_from_slice(fields);
         }
         reports.push(report);
     }
@@ -326,8 +329,8 @@ fn trial_replays_the_same_logical_order_and_the_real_physical_reports() {
         (1, "ATM11"),
         (1, "pAS_TS0"),
         (1, "Wf5170"),
-        (1, "Wstest-network"),
-        (1, "Wt05"),
+        (1, "Wstest-network-"),
+        (1, "Wtxy"),
         (1, "Wptest-password"),
         (1, "FW1"),
     ];
@@ -339,6 +342,116 @@ fn trial_replays_the_same_logical_order_and_the_real_physical_reports() {
     }
     transport.stop(1601, &mut tracker);
     assert!(!transport.active());
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn rejected_wifi_shape_logs_only_a_reason_and_does_not_send_the_wifi_tail() {
+    use std::sync::mpsc::{self, Sender};
+
+    use openut_command::{AssemblyError, Report};
+
+    use crate::dongle_send::FeatureSink;
+
+    struct RecordingSink(Sender<Vec<u8>>);
+    impl FeatureSink for RecordingSink {
+        fn send(&mut self, report: &Report) -> bool {
+            let bytes = report.as_bytes_for_transport();
+            self.0
+                .send(bytes[12..12 + usize::from(bytes[11])].to_vec())
+                .is_ok()
+        }
+    }
+
+    let cases = [
+        (
+            format!("WH{},test-password,5170", "N".repeat(13)),
+            AssemblyError::WifiNameLength,
+        ),
+        (
+            format!("WH{},test-password,5170", "N".repeat(27)),
+            AssemblyError::WifiNameLength,
+        ),
+        (
+            format!("WHtest-network-xy,{},5170", "P".repeat(14)),
+            AssemblyError::WifiPasswordLength,
+        ),
+        (
+            "WHtest-network-xy,test-password,5170,07".to_owned(),
+            AssemblyError::WifiFieldCount,
+        ),
+    ];
+    let mut name_failure_line = None;
+    for (fields, expected) in cases {
+        let mut tracker = TrackerEvents::trial();
+        let gate = Arc::new(SendGate::new(tracker.current()));
+        let (report_tx, report_rx) = mpsc::channel();
+        let worker = SendWorker::spawn(Arc::clone(&gate), move || Some(RecordingSink(report_tx)))
+            .expect("create synthetic sender");
+        let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+        let (outputs, logs) = replay_reports(
+            &mut tracker,
+            &mut transport,
+            fixture_with_wifi(fields.as_bytes()),
+            |_, _, _| {},
+        );
+        let wifi = logs
+            .iter()
+            .find(|entry| entry.id == CommandId::Tc12)
+            .expect("Wi-Fi assembly was attempted");
+        assert_eq!(wifi.action, LogAction::AssemblyRejected(expected));
+        let line = wifi.to_string();
+        assert!(line.contains(&expected.to_string()));
+        let reason = line
+            .split_once("組み立て失敗")
+            .expect("assembly failure is visible")
+            .1;
+        assert!(!reason.bytes().any(|byte| byte.is_ascii_digit()));
+        if expected == AssemblyError::WifiNameLength {
+            if let Some(previous) = &name_failure_line {
+                assert_eq!(&line, previous);
+            } else {
+                name_failure_line = Some(line);
+            }
+        }
+        assert!(logs.iter().any(|entry| {
+            entry.id == CommandId::Tc09
+                && matches!(
+                    entry.action,
+                    LogAction::Dropped {
+                        reason: DropReason::WifiNotSent,
+                        ..
+                    }
+                )
+        }));
+        assert!(
+            !outputs
+                .iter()
+                .any(|output| matches!(output, Output::Event(Event::WifiAssigned { .. })))
+        );
+        let actual: Vec<_> = report_rx.try_iter().collect();
+        assert_eq!(actual.len(), START_IDS.len() * 2);
+        assert!(actual.iter().all(|payload| {
+            payload != b"FW1"
+                && ![b"Wf", b"Ws", b"Wt", b"Wp"]
+                    .iter()
+                    .any(|prefix| payload.starts_with(*prefix))
+        }));
+        let public = format!(
+            "{outputs:?} {logs:?} {}",
+            logs.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+        .to_ascii_lowercase();
+        // Check the three private WH fields, not a malformed legacy auxiliary
+        // value whose short digits can also occur in public timestamps or IDs.
+        for value in fields.strip_prefix("WH").unwrap().split(',').take(3) {
+            assert!(!public.contains(&value.to_ascii_lowercase()));
+        }
+        transport.stop(1601, &mut tracker);
+    }
 }
 
 #[cfg(feature = "unverified-commands")]
