@@ -1,178 +1,8 @@
-//! Run the normal desktop shell around the explicitly requested K5 trial.
+//! Pairing dialogs shared by every trial scope.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
+use super::render::pairing;
 use eframe::egui;
-use openut::run::RunOptions;
-use openut::run::pairing_io::{PairingSnapshot, PairingUiSession};
-use openut_core::display::DisplayModel;
-use openut_runtime::pairing::{
-    PairingAction, PairingBlock, PairingNotice, PairingState, PairingView,
-};
-
-use super::render::{self, PairingControls, pairing};
-use super::settings::SettingsWindow;
-use super::shell;
-use crate::ui::{pairing::row_action, view};
-
-const TRACKING_WAIT_S: u64 = 60;
-
-pub(in crate::ui) fn run(options: RunOptions) -> Result<(), String> {
-    // Keep the console available for progress, --record and Ctrl+C.
-    let settings_path = options.config_path.clone();
-    let session = Rc::new(PairingUiSession::spawn(options)?);
-    let settings = SettingsWindow::new(settings_path.as_deref(), session.frequency());
-    let window_session = Rc::clone(&session);
-    let refresh_session = Rc::clone(&session);
-    let finished_session = Rc::clone(&session);
-    let window = Rc::new(RefCell::new(Window {
-        settings: Some(settings),
-        ..Window::default()
-    }));
-    let refresh_window = Rc::clone(&window);
-    let result = shell::run_until(
-        "OpenUT",
-        egui::ViewportBuilder::default()
-            .with_inner_size([1120.0, 640.0])
-            .with_min_inner_size([1000.0, 600.0]),
-        move |ui, openings| {
-            let mut window = window.borrow_mut();
-            if let Some(settings) = &mut window.settings {
-                settings.observe_openings(openings);
-            }
-            window.draw(ui, &window_session);
-        },
-        Some(Box::new(move || {
-            refresh_window
-                .borrow_mut()
-                .refresh(refresh_session.snapshot())
-        })),
-        Some(Box::new(move || finished_session.finished())),
-    );
-    let session = Rc::try_unwrap(session)
-        .map_err(|_| "ペアリングの処理を終了できませんでした。".to_owned())?;
-    let user_quit = matches!(result, Ok(shell::End::UserQuit));
-    let outcome = session.finish(user_quit);
-    result.map(|_| ()).and(outcome)
-}
-
-struct Window {
-    settings: Option<SettingsWindow>,
-    snapshot: Option<PairingSnapshot>,
-    waiting: DisplayModel,
-    first_refresh: bool,
-    dialog: Dialogs,
-    error: Option<String>,
-}
-
-impl Default for Window {
-    fn default() -> Self {
-        Self {
-            settings: None,
-            snapshot: None,
-            waiting: view::waiting(),
-            first_refresh: true,
-            dialog: Dialogs::default(),
-            error: None,
-        }
-    }
-}
-
-impl Window {
-    fn refresh(&mut self, next: Option<PairingSnapshot>) -> Option<shell::Refresh> {
-        let open_window = std::mem::take(&mut self.first_refresh);
-        let changed = next.is_some_and(|next| {
-            let changed = self.snapshot.as_ref().is_none_or(|previous| {
-                previous.display != next.display || previous.pairing != next.pairing
-            });
-            self.snapshot = Some(next);
-            changed
-        });
-        let settings_changed = self
-            .settings
-            .as_mut()
-            .is_some_and(SettingsWindow::poll_changed);
-        let dialogs_changed = self
-            .snapshot
-            .as_ref()
-            .is_some_and(|snapshot| self.dialog.observe(&snapshot.pairing));
-        if !(open_window || changed || dialogs_changed || settings_changed) {
-            return None;
-        }
-        let tray = view::tray(self.display(), TRACKING_WAIT_S);
-        Some(shell::Refresh {
-            overall: tray.overall,
-            tooltip: tray.tooltip,
-            open_window,
-        })
-    }
-
-    fn display(&self) -> &DisplayModel {
-        self.snapshot
-            .as_ref()
-            .map_or(&self.waiting, |snapshot| &snapshot.display)
-    }
-
-    fn draw(&mut self, ui: &mut egui::Ui, session: &PairingUiSession) {
-        if self
-            .settings
-            .as_mut()
-            .is_some_and(|settings| settings.draw_if_open(ui))
-        {
-            return;
-        }
-        let display = self.display();
-        let pairing = self.snapshot.as_ref().map(|snapshot| &snapshot.pairing);
-        let view = view::window(display, TRACKING_WAIT_S);
-        let actions = display
-            .devices
-            .iter()
-            .map(|row| pairing.and_then(|shown| row_action(shown, row.serial.as_ref())))
-            .collect::<Vec<_>>();
-        let action = render::draw(
-            ui,
-            &view,
-            self.error.as_deref(),
-            pairing.and_then(|shown| notice_text(shown.notice)),
-            Some(PairingControls {
-                open_available: pairing.is_some_and(|shown| {
-                    matches!(shown.state, PairingState::Closed | PairingState::Stopped)
-                }),
-                unpair_actions: &actions,
-            }),
-            false,
-            None,
-        );
-        if matches!(action, Some(render::Action::Settings))
-            && !self.dialog.admission
-            && self.dialog.reason.is_none()
-        {
-            if let Some(settings) = &mut self.settings {
-                settings.open();
-            }
-            ui.ctx().request_repaint();
-            return;
-        }
-        let action = if self.dialog.admission || self.dialog.reason.is_some() {
-            self.dialog.draw(ui, pairing)
-        } else if let Some(render::Action::Pairing(action)) = action {
-            Some(action)
-        } else {
-            None
-        };
-        if let Some(action) = action {
-            match session.action(action.clone()) {
-                Ok(()) => {
-                    self.dialog.request(&action);
-                    self.error = None;
-                }
-                Err(error) => self.error = Some(error),
-            }
-            ui.ctx().request_repaint();
-        }
-    }
-}
+use openut_runtime::pairing::{PairingAction, PairingBlock, PairingNotice, PairingView};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Request {
@@ -182,7 +12,7 @@ enum Request {
 }
 
 #[derive(Default)]
-struct Dialogs {
+pub(super) struct Dialogs {
     admission: bool,
     focus_admission: bool,
     reason: Option<pairing::Problem>,
@@ -193,7 +23,33 @@ struct Dialogs {
 }
 
 impl Dialogs {
-    fn request(&mut self, action: &PairingAction) {
+    pub(super) fn open_reply(&mut self, reply: Result<bool, PairingBlock>) -> bool {
+        match reply {
+            Ok(false) => return false,
+            Ok(true) => {
+                self.admission = true;
+                self.focus_admission = true;
+                self.reason = None;
+            }
+            Err(reason) => {
+                self.admission = false;
+                self.reason = Some(pairing::Problem::Blocked(reason));
+                self.focus_reason = true;
+            }
+        }
+        self.pending = None;
+        true
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        self.admission || self.reason.is_some()
+    }
+
+    pub(super) fn close(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn request(&mut self, action: &PairingAction) {
         self.pending = Some(match action {
             PairingAction::Open => {
                 self.admission = true;
@@ -208,7 +64,7 @@ impl Dialogs {
         });
     }
 
-    fn observe(&mut self, view: &PairingView) -> bool {
+    pub(super) fn observe(&mut self, view: &PairingView) -> bool {
         let pending = self.pending.take();
         let changed = if let Some(block) = view.blocked
             && (pending.is_some() || self.block != Some(block))
@@ -242,7 +98,11 @@ impl Dialogs {
         changed
     }
 
-    fn draw(&mut self, ui: &mut egui::Ui, view: Option<&PairingView>) -> Option<PairingAction> {
+    pub(super) fn draw(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: Option<&PairingView>,
+    ) -> Option<PairingAction> {
         let overlay = self.reason.is_some();
         let admission = if self.admission
             && let Some(view) = view
@@ -264,7 +124,7 @@ impl Dialogs {
     }
 }
 
-fn notice_text(notice: Option<PairingNotice>) -> Option<&'static str> {
+pub(super) fn notice_text(notice: Option<PairingNotice>) -> Option<&'static str> {
     match notice {
         Some(PairingNotice::CloseFailed) => Some("ペアリングの受け付けを停止できませんでした"),
         Some(PairingNotice::TrackerChanged) => Some("トラッカーが変わったかもしれません"),
@@ -275,10 +135,40 @@ fn notice_text(notice: Option<PairingNotice>) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use openut_runtime::pairing::{Pairing, PairingConfig, UnpairKind};
+    use openut_runtime::pairing::{Pairing, PairingConfig, PairingState, UnpairKind};
     use openut_runtime::{Slot, SlotRev};
 
     use super::*;
+
+    #[test]
+    fn ignored_open_does_not_reopen_a_closing_dialog_or_erase_an_allowed_reply() {
+        let mut dialogs = Dialogs::default();
+        assert!(dialogs.open_reply(Ok(true)));
+        assert!(dialogs.visible());
+        assert!(!dialogs.open_reply(Ok(false)));
+        assert!(dialogs.visible());
+        dialogs.request(&PairingAction::Close);
+        assert!(!dialogs.visible());
+        assert!(!dialogs.open_reply(Ok(false)));
+        assert!(!dialogs.visible());
+    }
+
+    #[test]
+    fn open_reply_uses_the_actual_decision_without_replaying_a_stale_blocked_snapshot() {
+        let mut view = Pairing::new(PairingConfig::default()).view();
+        view.blocked = Some(PairingBlock::TrialDisabled);
+        let mut dialogs = Dialogs::default();
+        assert!(!dialogs.observe(&view));
+        assert!(dialogs.open_reply(Ok(true)));
+        assert!(!dialogs.observe(&view));
+        assert!(dialogs.admission && dialogs.reason.is_none());
+        assert!(dialogs.open_reply(Err(PairingBlock::CaptureOverflow)));
+        assert!(!dialogs.admission);
+        assert!(matches!(
+            dialogs.reason,
+            Some(pairing::Problem::Blocked(PairingBlock::CaptureOverflow))
+        ));
+    }
 
     #[test]
     fn a_blocked_open_shows_the_reason_only_after_the_user_acts() {

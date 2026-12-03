@@ -13,6 +13,8 @@ use crate::run::Trial;
 #[cfg(feature = "unverified-commands")]
 mod frequency;
 #[cfg(feature = "unverified-commands")]
+mod mvp;
+#[cfg(feature = "unverified-commands")]
 mod pairing;
 #[cfg(feature = "unverified-commands")]
 mod power;

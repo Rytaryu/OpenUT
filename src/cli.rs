@@ -30,7 +30,7 @@ mod watcher;
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
 const DESKTOP_USAGE: &str = "openut [--autostart]";
-const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K5|K6|W14]";
+const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K5|K6|W14|MVP]";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
@@ -161,18 +161,25 @@ fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
 
 fn dispatch_run(options: run::RunOptions) -> Result<(), String> {
     #[cfg(all(windows, feature = "unverified-commands"))]
-    if options.trial == Some(run::Trial::W14) {
-        return crate::ui::run_power(options);
+    let trial_ui: Option<RunHandler> = Some(crate::ui::run_trial);
+    #[cfg(not(all(windows, feature = "unverified-commands")))]
+    let trial_ui = None;
+    dispatch_run_with(options, trial_ui, run::run_with_options)
+}
+
+type RunHandler = fn(run::RunOptions) -> Result<(), String>;
+
+fn dispatch_run_with(
+    options: run::RunOptions,
+    trial_ui: Option<RunHandler>,
+    fallback: RunHandler,
+) -> Result<(), String> {
+    if options.trial.is_some()
+        && let Some(trial_ui) = trial_ui
+    {
+        return trial_ui(options);
     }
-    #[cfg(all(windows, feature = "unverified-commands"))]
-    if options.trial == Some(run::Trial::K5) {
-        return crate::ui::run_pairing(options);
-    }
-    #[cfg(all(windows, feature = "unverified-commands"))]
-    if options.trial == Some(run::Trial::K6) {
-        return crate::ui::run_setup(options);
-    }
-    run::run_with_options(options)
+    fallback(options)
 }
 
 fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, String> {
@@ -203,7 +210,8 @@ fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOpti
                     Some("K5") => run::Trial::K5,
                     Some("K6") => run::Trial::K6,
                     Some("W14") => run::Trial::W14,
-                    _ => return Err("この版で試せるのは K4、K5、K6、W14 です。".to_owned()),
+                    Some("MVP") => run::Trial::Mvp,
+                    _ => return Err("この版で試せるのは K4、K5、K6、W14、MVP です。".to_owned()),
                 });
             }
             _ => return Err(RUN_USAGE.to_owned()),
@@ -710,7 +718,7 @@ mod command_tests {
         );
         assert!(auto.peek().is_none());
 
-        for trial in ["K4", "K5", "K6", "W14"] {
+        for trial in ["K4", "K5", "K6", "W14", "MVP"] {
             let mut combined = ["--autostart", "--try", trial]
                 .map(OsString::from)
                 .into_iter()
@@ -766,8 +774,88 @@ mod command_tests {
         let args = ["run", "--try", "K7"].into_iter().map(OsString::from);
         assert_eq!(
             dispatch(args),
-            Err("この版で試せるのは K4、K5、K6、W14 です。".to_owned())
+            Err("この版で試せるのは K4、K5、K6、W14、MVP です。".to_owned())
         );
+    }
+
+    #[test]
+    fn mvp_is_one_explicit_scope_and_every_second_trial_is_rejected() {
+        for args in [
+            ["--record", "--try", "MVP", "--config", "run.toml"],
+            ["--config", "run.toml", "--try", "MVP", "--record"],
+        ] {
+            let options = parse_run(args.map(OsString::from).into_iter())
+                .unwrap()
+                .unwrap();
+            assert_eq!(options.trial, Some(run::Trial::Mvp));
+            assert!(options.record);
+            assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
+        }
+        for first in ["K4", "K5", "K6", "W14", "MVP"] {
+            for second in ["K4", "K5", "K6", "W14", "MVP"] {
+                let result = parse_run(
+                    ["--try", first, "--try", second]
+                        .map(OsString::from)
+                        .into_iter(),
+                );
+                assert_eq!(
+                    result.err(),
+                    Some(RUN_USAGE.to_owned()),
+                    "{first} + {second}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_trial_uses_one_ui_callback_and_preserves_all_run_options() {
+        fn check_options(options: &run::RunOptions) {
+            assert!(options.record);
+            assert_eq!(
+                options.config_path,
+                Some(PathBuf::from("synthetic-run.toml"))
+            );
+        }
+        fn trial_ui(options: run::RunOptions) -> Result<(), String> {
+            check_options(&options);
+            Err(format!("ui:{}", options.trial.unwrap().as_str()))
+        }
+        fn fallback(options: run::RunOptions) -> Result<(), String> {
+            check_options(&options);
+            Err(format!(
+                "fallback:{}",
+                options.trial.map_or("off", run::Trial::as_str)
+            ))
+        }
+        for trial in [
+            Some(run::Trial::K4),
+            Some(run::Trial::K5),
+            Some(run::Trial::K6),
+            Some(run::Trial::W14),
+            Some(run::Trial::Mvp),
+            None,
+        ] {
+            let options = || run::RunOptions {
+                config_path: Some(PathBuf::from("synthetic-run.toml")),
+                record: true,
+                trial,
+            };
+            let expected = trial.map_or_else(
+                || "fallback:off".to_owned(),
+                |trial| format!("ui:{}", trial.as_str()),
+            );
+            assert_eq!(
+                dispatch_run_with(options(), Some(trial_ui), fallback),
+                Err(expected)
+            );
+            assert_eq!(
+                dispatch_run_with(options(), None, fallback),
+                Err(format!(
+                    "fallback:{}",
+                    trial.map_or("off", run::Trial::as_str)
+                )),
+            );
+        }
     }
 
     #[test]
@@ -777,7 +865,7 @@ mod command_tests {
             .unwrap();
         assert_eq!(k5.trial, Some(run::Trial::K5));
         assert!(k5.record);
-        for other_trial in ["K4", "K6", "W14"] {
+        for other_trial in ["K4", "K6", "W14", "MVP"] {
             let both = ["--try", "K5", "--try", other_trial]
                 .into_iter()
                 .map(OsString::from);
@@ -797,7 +885,7 @@ mod command_tests {
         assert_eq!(options.trial, Some(run::Trial::W14));
         assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
         assert!(options.record);
-        for other in ["K4", "K5", "K6", "W14"] {
+        for other in ["K4", "K5", "K6", "W14", "MVP"] {
             assert!(
                 parse_run(
                     ["--try", "W14", "--try", other]
@@ -817,6 +905,7 @@ mod command_tests {
             ("K5", run::PAIRING_TRIAL_UNAVAILABLE),
             ("K6", run::SETUP_TRIAL_UNAVAILABLE),
             ("W14", run::POWER_TRIAL_UNAVAILABLE),
+            ("MVP", run::MVP_TRIAL_UNAVAILABLE),
         ] {
             let args = ["run", "--try", trial, "--record"]
                 .into_iter()

@@ -4,13 +4,11 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
 
 use openut_core::display::DisplayModel;
 use openut_runtime::power::{PowerAction, PowerBlock, PowerView};
 
 use crate::run::frequency::FrequencySettings;
-use crate::run::{RunOptions, Trial};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PowerSnapshot {
@@ -26,76 +24,41 @@ struct Latest {
     blocked: VecDeque<PowerBlock>,
 }
 
-pub struct PowerUiSession {
-    frequency: FrequencySettings,
+pub(in crate::run) struct PowerUiControl {
     actions: SyncSender<PowerAction>,
     latest: Arc<Mutex<Latest>>,
-    stop: Arc<AtomicBool>,
-    quit: Arc<AtomicBool>,
-    worker: JoinHandle<Result<(), String>>,
 }
 
-impl PowerUiSession {
-    pub fn spawn(options: RunOptions) -> Result<Self, String> {
-        if options.trial != Some(Trial::W14) {
-            return Err("電源の試験には --try W14 が必要です。".to_owned());
-        }
-        let frequency = FrequencySettings::open(options.config_path.as_deref());
-        let (actions, incoming) = mpsc::sync_channel(4);
-        let latest = Arc::new(Mutex::new(Latest::default()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let quit = Arc::new(AtomicBool::new(false));
-        let runtime = PowerUiRuntime {
-            frequency: frequency.clone(),
-            incoming,
-            latest: Arc::clone(&latest),
-            stop: Arc::clone(&stop),
-            quit: Arc::clone(&quit),
-        };
-        let worker = thread::Builder::new()
-            .name("openut-power-runtime".to_owned())
-            .spawn(move || crate::run::windows::start_power(options, runtime))
-            .map_err(|_| "電源の試験を開始できませんでした。".to_owned())?;
-        Ok(Self {
-            frequency,
-            actions,
-            latest,
-            stop,
-            quit,
-            worker,
-        })
-    }
+pub(in crate::run) fn channel(
+    frequency: FrequencySettings,
+    stop: Arc<AtomicBool>,
+    quit: Arc<AtomicBool>,
+) -> (PowerUiControl, PowerUiRuntime) {
+    let (actions, incoming) = mpsc::sync_channel(4);
+    let latest = Arc::new(Mutex::new(Latest::default()));
+    let runtime = PowerUiRuntime {
+        frequency,
+        incoming,
+        latest: Arc::clone(&latest),
+        stop,
+        quit,
+    };
+    (PowerUiControl { actions, latest }, runtime)
+}
 
-    pub fn frequency(&self) -> FrequencySettings {
-        self.frequency.clone()
-    }
-
-    pub fn snapshot(&self) -> Option<PowerSnapshot> {
+impl PowerUiControl {
+    pub(in crate::run) fn snapshot(&self) -> Option<PowerSnapshot> {
         self.latest.lock().ok()?.snapshot.clone()
     }
 
-    pub fn take_blocked(&self) -> Option<PowerBlock> {
+    pub(in crate::run) fn take_blocked(&self) -> Option<PowerBlock> {
         self.latest.lock().ok()?.blocked.pop_front()
     }
 
-    pub fn action(&self, action: PowerAction) -> Result<(), String> {
+    pub(in crate::run) fn action(&self, action: PowerAction) -> Result<(), String> {
         self.actions
             .try_send(action)
             .map_err(|_| "電源の操作を受け付けられませんでした。".to_owned())
-    }
-
-    pub fn finished(&self) -> bool {
-        self.worker.is_finished()
-    }
-
-    pub fn finish(self, _user_quit: bool) -> Result<(), String> {
-        // Capture also owns `stop`; the separate quit request is never cleared by recovery.
-        // Quitting is deliberately not a power action.
-        self.quit.store(true, Ordering::Relaxed);
-        self.stop.store(true, Ordering::Relaxed);
-        self.worker
-            .join()
-            .map_err(|_| "電源の処理が中断されました。".to_owned())?
     }
 }
 
@@ -139,51 +102,38 @@ impl PowerUiRuntime {
 mod tests {
     use super::*;
     use crate::hub_camera_rate::{CameraRate, Source};
-    use std::time::Duration;
 
     #[test]
-    fn user_quit_joins_a_worker_already_stopped_by_dongle_removal_without_an_action() {
-        let (actions, incoming) = mpsc::sync_channel(4);
-        let latest = Arc::new(Mutex::new(Latest::default()));
+    fn a_shared_quit_stops_the_runtime_without_enqueuing_a_power_action() {
         let stop = Arc::new(AtomicBool::new(false));
         let quit = Arc::new(AtomicBool::new(false));
         let frequency = FrequencySettings::new(None, CameraRate::Hz60, Source::Default);
-        let runtime = PowerUiRuntime {
-            frequency: frequency.clone(),
-            incoming,
-            latest: Arc::clone(&latest),
-            stop: Arc::clone(&stop),
-            quit: Arc::clone(&quit),
-        };
-        let (ready, waiting) = mpsc::sync_channel(1);
-        let worker = thread::spawn(move || {
-            runtime.stop.store(true, Ordering::Relaxed);
-            ready.send(()).unwrap();
-            while !runtime.quit_requested() {
-                thread::yield_now();
-            }
-            assert!(
-                runtime.next_action().is_none(),
-                "quit cannot enqueue a power action"
-            );
-            Ok(())
-        });
-        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
-        let session = PowerUiSession {
-            frequency,
-            actions,
-            latest,
-            stop,
-            quit,
-            worker,
-        };
-        let (finished, completion) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            finished.send(session.finish(true)).unwrap();
-        });
-        assert_eq!(
-            completion.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Ok(())
+        let (_control, runtime) = channel(frequency, Arc::clone(&stop), Arc::clone(&quit));
+        assert!(!runtime.quit_requested());
+        quit.store(true, Ordering::Relaxed);
+        stop.store(true, Ordering::Relaxed);
+        assert!(runtime.quit_requested());
+        assert!(runtime.stop_flag().load(Ordering::Relaxed));
+        assert!(
+            runtime.next_action().is_none(),
+            "quit cannot enqueue PowerOff"
         );
+    }
+
+    #[test]
+    fn explicit_power_requests_and_blocked_replies_stay_on_their_channel() {
+        let frequency = FrequencySettings::new(None, CameraRate::Hz60, Source::Default);
+        let (control, runtime) = channel(
+            frequency,
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        control.action(PowerAction::AllOff).unwrap();
+        assert_eq!(runtime.next_action(), Some(PowerAction::AllOff));
+        assert!(runtime.next_action().is_none());
+        runtime.blocked(PowerBlock::CaptureOverflow);
+        runtime.blocked(PowerBlock::CaptureOverflow);
+        assert_eq!(control.take_blocked(), Some(PowerBlock::CaptureOverflow));
+        assert_eq!(control.take_blocked(), None);
     }
 }

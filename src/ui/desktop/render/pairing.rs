@@ -106,10 +106,9 @@ fn reason_text(problem: Problem) -> (&'static str, &'static str) {
             "VIVE Hubが起動したので、操作を止めています",
             "VIVE Hubを終了してから、OpenUTを起動し直してください",
         ),
-        Problem::Blocked(PairingBlock::TrialDisabled) => (
-            "ペアリングを始められません",
-            "試し用の版で、openut run --try K5 を付けて起動してください",
-        ),
+        Problem::Blocked(PairingBlock::TrialDisabled) => {
+            crate::ui::operation_reason::TRIAL_DISABLED
+        }
         Problem::OpenFailed => (
             "ペアリングを始められませんでした",
             "ドングルを差し直すか、OpenUTを起動し直してください",
@@ -422,7 +421,7 @@ mod tests {
         assert!(
             reason_text(Problem::Blocked(PairingBlock::TrialDisabled))
                 .1
-                .contains("--try K5")
+                .contains("--try MVP")
         );
         assert_eq!(
             reason_text(Problem::Blocked(PairingBlock::HubRunning)).1,

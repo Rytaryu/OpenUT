@@ -148,3 +148,153 @@ fn three_tracker_rows_keep_text_and_dividers_apart_with_pairing_actions() {
         assert!(!primitives.is_empty());
     }
 }
+
+#[test]
+fn integrated_trial_controls_follow_scope_and_dispatch_the_clicked_entry() {
+    use openut::run::Trial;
+    use openut_runtime::power::{PowerAction, PowerState, PowerView};
+    use openut_runtime::{ConnId, Slot};
+
+    for trial in [Trial::K4, Trial::K5, Trial::K6, Trial::W14, Trial::Mvp] {
+        for width in [1000.0, 1120.0] {
+            let context = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+            fonts.families.insert(super::fonts::bold_family(), regular);
+            context.set_fonts(fonts);
+            context.set_visuals(visuals());
+            let (window, unpair) = fixture();
+            let power = PowerView {
+                slots: [PowerState::Idle; 5],
+                all_off_enabled: true,
+                failures: [false; 5],
+                blocked: None,
+            };
+            let actions = (0..3)
+                .map(|slot| {
+                    Some(PowerAction::Off {
+                        slot: Slot::new(slot).unwrap(),
+                        conn: ConnId(slot as u64 + 1),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let power_visible = trial.scope().operation_scope().power;
+            let frame = |events| {
+                let mut action = None;
+                let mut output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        action = draw(
+                            ui,
+                            &window,
+                            None,
+                            None,
+                            Some(PairingControls {
+                                open_available: true,
+                                unpair_actions: &unpair,
+                            }),
+                            true,
+                            power_visible.then_some(PowerControls {
+                                view: &power,
+                                row_actions: &actions,
+                            }),
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                (action, output.shapes)
+            };
+            frame(vec![]);
+            let (_, shapes) = frame(vec![]);
+            let pair_at = text_bounds(&shapes, "新規ペアリング").center();
+            let setup_at = text_bounds(&shapes, "設定の開始").center();
+            let all_off = shapes.iter().find_map(|shape| match &shape.shape {
+                Shape::Text(t) if t.galley.text() == "すべてオフにする" => {
+                    Some(Rect::from_min_size(t.pos, t.galley.size()).center())
+                }
+                _ => None,
+            });
+            assert_eq!(all_off.is_some(), power_visible, "{trial:?}");
+            let mut dividers = shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::LineSegment { points, stroke }
+                        if points[0].y == points[1].y
+                            && points[1].x - points[0].x > 700.0
+                            && stroke.color == LINE =>
+                    {
+                        Some(points[0].y)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            dividers.sort_by(f32::total_cmp);
+            assert_eq!(dividers.len(), 3);
+            for index in 0..3 {
+                let name = text_bounds(&shapes, &format!("VIVE Ultimate Tracker {}", index + 1));
+                let serial = text_bounds(&shapes, &format!("SYNTHETIC-000{}", index + 1));
+                assert!(name.top() > dividers[index] && serial.top() >= name.bottom());
+                assert!(serial.bottom() < dividers.get(index + 1).copied().unwrap_or(600.0));
+            }
+            let click = |at| {
+                frame(vec![]);
+                let pointer = |pressed| {
+                    vec![
+                        egui::Event::PointerMoved(at),
+                        egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                };
+                frame(pointer(true));
+                frame(pointer(false))
+            };
+            assert!(matches!(
+                click(pair_at).0,
+                Some(Action::Pairing(PairingAction::Open))
+            ));
+            assert!(matches!(click(setup_at).0, Some(Action::Setup)));
+            assert!(matches!(
+                click(pos2(width - 46.0, pair_at.y)).0,
+                Some(Action::Settings)
+            ));
+            if let Some(at) = all_off {
+                assert!(matches!(
+                    click(at).0,
+                    Some(Action::Power(PowerAction::AllOff))
+                ));
+                let power_at = shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        Shape::LineSegment { points, stroke }
+                            if points[0].x == points[1].x
+                                && (points[1].y - points[0].y - 7.0).abs() < 0.01
+                                && (stroke.width - 1.7).abs() < 0.01 =>
+                        {
+                            Some(points[0])
+                        }
+                        _ => None,
+                    })
+                    .expect("row power button");
+                assert!(
+                    matches!(click(power_at).0,Some(Action::Power(PowerAction::Off{slot,..})) if slot.index()==0)
+                );
+            }
+            let menu_at = text_bounds(&shapes, "…").center();
+            click(menu_at);
+            let (_, menu) = frame(vec![]);
+            let unpair_at = text_bounds(&menu, "ペアリングを解除").center();
+            assert!(matches!(
+                click(unpair_at).0,
+                Some(Action::Pairing(PairingAction::Unpair { .. }))
+            ));
+        }
+    }
+}

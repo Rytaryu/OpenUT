@@ -1,0 +1,484 @@
+//! One desktop and one runtime worker for every explicit trial scope.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use eframe::egui;
+use openut::run::RunOptions;
+use openut::run::pairing_io::PairingSnapshot;
+use openut::run::power_io::PowerSnapshot;
+use openut::run::setup_io::{SetupAction, SetupSnapshot, SetupStartError};
+use openut::run::trial_io::TrialUiSession;
+use openut_core::display::{DeviceRow, DisplayModel};
+use openut_core::state::Connection;
+use openut_runtime::pairing::PairingAction;
+use openut_runtime::power::{PowerAction, PowerBlock};
+use openut_runtime::setup::Stage;
+
+use super::pairing::{Dialogs, notice_text};
+use super::settings::SettingsWindow;
+use super::{render, setup::blocked_dialog, shell, windows_motion};
+use crate::ui::setup::{self, HostHeader, SetupUi, audio::SetupAudio, model};
+use crate::ui::{pairing::row_action, view};
+
+const TRACKING_WAIT_S: u64 = 60;
+
+pub(in crate::ui) fn run(options: RunOptions) -> Result<(), String> {
+    let settings_path = options.config_path.clone();
+    let setup_enabled = options
+        .trial
+        .is_some_and(|trial| trial.scope().operation_scope().setup);
+    let audio = setup_enabled.then(SetupAudio::new);
+    let cues = audio
+        .as_ref()
+        .map_or_else(|| std::sync::mpsc::sync_channel(1).0, SetupAudio::sender);
+    let session = Rc::new(TrialUiSession::spawn(options, cues)?);
+    let settings = SettingsWindow::new(settings_path.as_deref(), session.frequency());
+    let drawing = Rc::clone(&session);
+    let refreshing = Rc::clone(&session);
+    let finished = Rc::clone(&session);
+    let window = Rc::new(RefCell::new(Window {
+        settings: Some(settings),
+        ..Window::default()
+    }));
+    let refresh_window = Rc::clone(&window);
+    let result = shell::run_until(
+        "OpenUT",
+        egui::ViewportBuilder::default()
+            .with_inner_size([1120.0, 640.0])
+            .with_min_inner_size([1000.0, 600.0]),
+        move |ui, openings| window.borrow_mut().draw(ui, openings, &drawing),
+        Some(Box::new(move || {
+            refresh_window.borrow_mut().refresh(&refreshing)
+        })),
+        Some(Box::new(move || finished.finished())),
+    );
+    let session =
+        Rc::try_unwrap(session).map_err(|_| "OpenUTの処理を終了できませんでした。".to_owned())?;
+    let outcome = session.finish(matches!(result, Ok(shell::End::UserQuit)));
+    result.map(|_| ()).and(outcome)
+}
+
+struct Window {
+    settings: Option<SettingsWindow>,
+    pairing: Option<PairingSnapshot>,
+    setup: Option<SetupSnapshot>,
+    power: Option<PowerSnapshot>,
+    waiting: DisplayModel,
+    first_refresh: bool,
+    dialog: Dialogs,
+    host: Option<DeviceRow>,
+    setup_open: bool,
+    starting: bool,
+    previous_stage: Stage,
+    setup_state: SetupUi,
+    blocked: Option<model::Blocked>,
+    focus_blocked: bool,
+    power_reason: Option<PowerBlock>,
+    focus_power_reason: bool,
+    error: Option<String>,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            settings: None,
+            pairing: None,
+            setup: None,
+            power: None,
+            waiting: view::waiting(),
+            first_refresh: true,
+            dialog: Dialogs::default(),
+            host: None,
+            setup_open: false,
+            starting: false,
+            previous_stage: Stage::Idle,
+            setup_state: SetupUi::default(),
+            blocked: None,
+            focus_blocked: false,
+            power_reason: None,
+            focus_power_reason: false,
+            error: None,
+        }
+    }
+}
+
+impl Window {
+    fn observe(&mut self, session: &TrialUiSession) -> bool {
+        let pairing = session.pairing_snapshot();
+        let mut changed = match (&self.pairing, &pairing) {
+            (Some(old), Some(next)) => old.display != next.display || old.pairing != next.pairing,
+            (None, None) => false,
+            _ => true,
+        };
+        self.pairing = pairing;
+        if let Some(pairing) = &self.pairing {
+            changed |= self.dialog.observe(&pairing.pairing);
+        }
+        while let Some(reply) = session.take_pairing_open_reply() {
+            changed |= self.dialog.open_reply(reply);
+        }
+        changed |= self.observe_setup(session.setup_snapshot(), session.take_start_reply());
+        let power = session.power_snapshot();
+        changed |= self.power != power;
+        self.power = power;
+        while let Some(reason) = session.take_power_blocked() {
+            self.power_reason = Some(reason);
+            self.focus_power_reason = true;
+            changed = true;
+        }
+        changed
+    }
+
+    fn observe_setup(
+        &mut self,
+        next: Option<SetupSnapshot>,
+        reply: Option<Result<(), SetupStartError>>,
+    ) -> bool {
+        let mut changed = self.setup != next;
+        if let Some(reply) = reply {
+            self.starting = false;
+            match reply {
+                Ok(()) => self.enter_setup(),
+                Err(SetupStartError::Blocked(reason)) => self.show_blocked(model::blocked(reason)),
+                Err(SetupStartError::RestartRequired(reason)) => {
+                    self.show_blocked(model::restart_required(reason));
+                }
+                Err(SetupStartError::AwaitingOutcome) => {}
+            }
+            changed = true;
+        }
+        if let Some(next) = &next {
+            if next.view.stage == Stage::Identify && self.previous_stage != Stage::Identify {
+                self.host = None;
+                self.enter_setup();
+            }
+            if next.view.stage == Stage::Idle && self.previous_stage == Stage::Identify {
+                self.setup_open = false;
+            }
+            self.previous_stage = next.view.stage;
+            if let Some(host) = &next.host {
+                self.host = Some(host.clone());
+            }
+        }
+        self.setup = next;
+        changed
+    }
+
+    fn refresh(&mut self, session: &TrialUiSession) -> Option<shell::Refresh> {
+        let changed = self.observe(session);
+        let settings_changed = self
+            .settings
+            .as_mut()
+            .is_some_and(SettingsWindow::poll_changed);
+        let open_window = std::mem::take(&mut self.first_refresh);
+        (open_window || changed || settings_changed).then(|| {
+            let tray = view::tray(self.display(), TRACKING_WAIT_S);
+            shell::Refresh {
+                overall: tray.overall,
+                tooltip: tray.tooltip,
+                open_window,
+            }
+        })
+    }
+
+    fn display(&self) -> &DisplayModel {
+        self.pairing
+            .as_ref()
+            .map_or(&self.waiting, |snapshot| &snapshot.display)
+    }
+
+    fn enter_setup(&mut self) {
+        if let Some(settings) = &mut self.settings {
+            settings.close();
+        }
+        self.dialog.close();
+        self.setup_open = true;
+        self.setup_state = SetupUi::default();
+        self.blocked = None;
+    }
+
+    fn show_blocked(&mut self, message: model::Blocked) {
+        self.setup_open = false;
+        self.blocked = Some(message);
+        self.focus_blocked = true;
+    }
+
+    fn start(&mut self, session: &TrialUiSession) {
+        if self.starting {
+            return;
+        }
+        match session.setup_action(SetupAction::Start) {
+            Ok(()) => {
+                self.starting = true;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn setup_command(&mut self, action: model::Action) -> Option<SetupAction> {
+        match action {
+            model::Action::Close => {
+                self.setup_open = false;
+                None
+            }
+            model::Action::Cancel => Some(SetupAction::Cancel),
+            model::Action::Retry => Some(SetupAction::Start),
+        }
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui, openings: u32, session: &TrialUiSession) {
+        self.observe(session);
+        if let Some(settings) = &mut self.settings {
+            settings.observe_openings(openings);
+        }
+        let stage_open = self.setup_open
+            && self
+                .setup
+                .as_ref()
+                .is_some_and(|s| s.view.stage != Stage::Idle);
+        setup::update_zoom(ui.ctx(), stage_open);
+        if stage_open && let Some(snapshot) = &self.setup {
+            let host = self.host.as_ref().map(view::device);
+            let action = setup::draw(
+                ui,
+                &snapshot.view,
+                host.as_ref().map(|host| HostHeader {
+                    name: &host.name,
+                    serial: host.serial,
+                }),
+                &mut self.setup_state,
+                windows_motion::animations_enabled(),
+                snapshot.reach_tol_deg,
+                snapshot.restart_required,
+            );
+            if let Some(action) = action {
+                match self.setup_command(action) {
+                    Some(SetupAction::Start) => self.start(session),
+                    Some(SetupAction::Cancel) => {
+                        self.error = session.setup_action(SetupAction::Cancel).err()
+                    }
+                    None => {}
+                }
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        let reason_visible =
+            self.dialog.visible() || self.blocked.is_some() || self.power_reason.is_some();
+        if !reason_visible && self.settings.as_mut().is_some_and(|s| s.draw_if_open(ui)) {
+            return;
+        }
+        let display = self.display();
+        let pairing = self.pairing.as_ref().map(|snapshot| &snapshot.pairing);
+        let window = view::window(display, TRACKING_WAIT_S);
+        let unpair_actions = display
+            .devices
+            .iter()
+            .map(|row| pairing.and_then(|shown| row_action(shown, row.serial.as_ref())))
+            .collect::<Vec<_>>();
+        let power_actions = self
+            .power
+            .as_ref()
+            .map(|snapshot| power_actions(display, snapshot));
+        let action = render::draw(
+            ui,
+            &window,
+            self.error.as_deref(),
+            pairing.and_then(|shown| notice_text(shown.notice)),
+            Some(render::PairingControls {
+                open_available: true,
+                unpair_actions: &unpair_actions,
+            }),
+            true,
+            self.power
+                .as_ref()
+                .zip(power_actions.as_ref())
+                .map(|(snapshot, actions)| render::PowerControls {
+                    view: &snapshot.power,
+                    row_actions: actions,
+                }),
+        );
+        if self.dialog.visible() {
+            if let Some(action) = self.dialog.draw(ui, pairing) {
+                self.send_pairing(ui, session, action);
+            }
+            return;
+        }
+        if let Some(message) = self.blocked {
+            if blocked_dialog(ui, message, std::mem::take(&mut self.focus_blocked)) {
+                self.blocked = None;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        if let Some(reason) = self.power_reason {
+            if render::power::reason(ui, reason, std::mem::take(&mut self.focus_power_reason)) {
+                self.power_reason = None;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        match action {
+            Some(render::Action::Pairing(action)) => self.send_pairing(ui, session, action),
+            Some(render::Action::Setup) => {
+                self.start(session);
+                ui.ctx().request_repaint();
+            }
+            Some(render::Action::Power(action)) => {
+                self.error = session.power_action(action).err();
+                ui.ctx().request_repaint();
+            }
+            Some(render::Action::Settings) => {
+                if let Some(settings) = &mut self.settings {
+                    settings.open();
+                }
+                ui.ctx().request_repaint();
+            }
+            Some(render::Action::Folder) | None => {}
+        }
+    }
+
+    fn send_pairing(&mut self, ui: &egui::Ui, session: &TrialUiSession, action: PairingAction) {
+        match session.pairing_action(action.clone()) {
+            Ok(()) => {
+                if action != PairingAction::Open {
+                    self.dialog.request(&action);
+                }
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+fn power_actions(display: &DisplayModel, snapshot: &PowerSnapshot) -> Vec<Option<PowerAction>> {
+    display
+        .devices
+        .iter()
+        .map(|row| {
+            snapshot
+                .display
+                .devices
+                .iter()
+                .position(|old| {
+                    old.label == row.label
+                        && old.serial == row.serial
+                        && old.connection == Connection::Dongle
+                        && row.connection == Connection::Dongle
+                })
+                .and_then(|index| snapshot.row_actions.get(index).copied().flatten())
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openut_runtime::setup::{Setup, SetupConfig};
+
+    fn snapshot(stage: Stage) -> SetupSnapshot {
+        let mut view = Setup::new(SetupConfig::default()).view();
+        view.stage = stage;
+        view.step = 1;
+        SetupSnapshot {
+            display: view::waiting(),
+            view,
+            restart_required: None,
+            host: None,
+            reach_tol_deg: 20.0,
+        }
+    }
+
+    #[test]
+    fn pairing_close_then_setup_and_result_close_use_the_same_window() {
+        let mut window = Window::default();
+        window.dialog.open_reply(Ok(true));
+        assert!(window.dialog.visible());
+        window.dialog.request(&PairingAction::Close);
+        assert!(!window.dialog.visible());
+        window.dialog.open_reply(Ok(false));
+        assert!(!window.dialog.visible());
+        assert!(window.observe_setup(Some(snapshot(Stage::Identify)), Some(Ok(()))));
+        assert!(window.setup_open && !window.dialog.visible());
+        assert_eq!(window.previous_stage, Stage::Identify);
+        window.observe_setup(Some(snapshot(Stage::Done)), None);
+        assert_eq!(window.setup_command(model::Action::Close), None);
+        assert!(!window.setup_open);
+        assert_eq!(window.setup.as_ref().unwrap().view.stage, Stage::Done);
+        assert_eq!(
+            window.setup_command(model::Action::Cancel),
+            Some(SetupAction::Cancel)
+        );
+        assert_eq!(
+            window.setup_command(model::Action::Retry),
+            Some(SetupAction::Start)
+        );
+    }
+
+    #[test]
+    fn unscoped_setup_reply_shows_mvp_guidance_without_opening_setup() {
+        let mut window = Window {
+            starting: true,
+            ..Window::default()
+        };
+        assert!(window.observe_setup(
+            None,
+            Some(Err(SetupStartError::Blocked(
+                openut_runtime::setup::Failure::SendingDisabled
+            )))
+        ));
+        assert!(!window.setup_open && !window.starting);
+        let blocked = window.blocked.unwrap();
+        assert_eq!(
+            (blocked.heading, blocked.detail),
+            crate::ui::operation_reason::TRIAL_DISABLED
+        );
+    }
+
+    #[test]
+    fn power_actions_follow_identity_when_snapshot_rows_arrive_in_a_different_order() {
+        use openut_core::tracker::{Serial, TrackerLabel};
+        use openut_runtime::power::{PowerState, PowerView};
+        use openut_runtime::{ConnId, Slot};
+        let row = |label: char| DeviceRow {
+            label: TrackerLabel {
+                serial_tail: Some(label.to_string()),
+                ..TrackerLabel::default()
+            },
+            serial: Some(Serial(format!("SYNTHETIC-{label}"))),
+            connection: Connection::Dongle,
+            battery: None,
+            state: None,
+            firmware: None,
+            host: false,
+        };
+        let mut old = view::waiting();
+        old.devices = vec![row('A'), row('B')];
+        let a = PowerAction::Off {
+            slot: Slot::new(0).unwrap(),
+            conn: ConnId(1),
+        };
+        let b = PowerAction::Off {
+            slot: Slot::new(1).unwrap(),
+            conn: ConnId(2),
+        };
+        let snapshot = PowerSnapshot {
+            display: old.clone(),
+            power: PowerView {
+                slots: [PowerState::Idle; 5],
+                all_off_enabled: true,
+                failures: [false; 5],
+                blocked: None,
+            },
+            row_actions: vec![Some(a), Some(b)],
+        };
+        old.devices.reverse();
+        assert_eq!(power_actions(&old, &snapshot), vec![Some(b), Some(a)]);
+        old.devices[0].serial = Some(Serial("SYNTHETIC-C".into()));
+        old.devices[1].connection = Connection::Disconnected;
+        assert_eq!(power_actions(&old, &snapshot), vec![None, None]);
+    }
+}

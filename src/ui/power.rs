@@ -78,10 +78,7 @@ pub(super) const fn reason(block: PowerBlock) -> (&'static str, &'static str) {
             "ドングルが接続されていません",
             "ドングルをPCに接続してから、やり直してください",
         ),
-        PowerBlock::TrialDisabled => (
-            "--try W14を付けずに起動しています",
-            "openut run --try W14で起動し直してください",
-        ),
+        PowerBlock::TrialDisabled => super::operation_reason::TRIAL_DISABLED,
     }
 }
 
@@ -195,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn reasons_use_the_operation_specific_trial_name() {
+    fn reasons_use_the_integrated_trial_name() {
         assert_eq!(
             reason(PowerBlock::HubRunning),
             (
@@ -213,8 +210,8 @@ mod tests {
         assert_eq!(
             reason(PowerBlock::TrialDisabled),
             (
-                "--try W14を付けずに起動しています",
-                "openut run --try W14で起動し直してください"
+                "--try MVPを付けずに起動しています",
+                "openut run --try MVPで起動し直してください"
             )
         );
     }

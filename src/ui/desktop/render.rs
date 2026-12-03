@@ -370,10 +370,6 @@ fn operations(
     }
     #[cfg(not(feature = "unverified-commands"))]
     let _ = clicked;
-    // The watcher owns the notification preferences; this session runs the tracker runtime.
-    if pairing_mode || setup_mode {
-        return None;
-    }
     let settings = Rect::from_min_size(row.right_top() - vec2(52.0, 0.0), vec2(52.0, 52.0));
     let response = ui
         .interact(settings, ui.scope_id().with("settings"), Sense::click())

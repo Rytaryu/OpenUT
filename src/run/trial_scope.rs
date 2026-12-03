@@ -8,6 +8,7 @@ pub enum Trial {
     K5,
     K6,
     W14,
+    Mvp,
 }
 
 struct TrialDefinition {
@@ -16,7 +17,7 @@ struct TrialDefinition {
 }
 
 // The rows follow Trial's discriminants; command lists belong to operations below.
-const TRIALS: [TrialDefinition; 4] = [
+const TRIALS: [TrialDefinition; 5] = [
     TrialDefinition {
         name: "K4",
         operations: &[TrialOperation::Tracking],
@@ -32,6 +33,15 @@ const TRIALS: [TrialDefinition; 4] = [
     TrialDefinition {
         name: "W14",
         operations: &[TrialOperation::Tracking, TrialOperation::Power],
+    },
+    TrialDefinition {
+        name: "MVP",
+        operations: &[
+            TrialOperation::Tracking,
+            TrialOperation::Pairing,
+            TrialOperation::Setup,
+            TrialOperation::Power,
+        ],
     },
 ];
 
@@ -136,11 +146,12 @@ mod tests {
 
     const COMMAND_DESIGN: &str = include_str!("../../docs/design/commands.md");
     const SCOPE_DESIGN: &str = include_str!("../../docs/design/mvp-integrated.md");
-    const TRIAL_NAMES: [(Trial, &str); 4] = [
+    const TRIAL_NAMES: [(Trial, &str); 5] = [
         (Trial::K4, "K4"),
         (Trial::K5, "K5"),
         (Trial::K6, "K6"),
         (Trial::W14, "W14"),
+        (Trial::Mvp, "MVP"),
     ];
 
     fn command_tokens(text: &str) -> Vec<&str> {
@@ -158,6 +169,13 @@ mod tests {
             .lines()
             .find(|line| line.starts_with(&format!("| `{name}` |")))
             .expect("each supported trial has a documented row");
+        if name == "MVP" {
+            assert!(row.contains("上の全部"));
+            return ["K4", "K5", "K6", "W14"]
+                .into_iter()
+                .flat_map(documented_scope)
+                .collect();
+        }
         let mut commands = BTreeSet::new();
         if name != "K4" {
             assert!(row.contains("K4 の並び"));
@@ -173,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn four_trial_scopes_match_the_documented_command_sets() {
+    fn five_trial_scopes_match_the_documented_command_sets() {
         for (trial, name) in TRIAL_NAMES {
             assert_eq!(trial.as_str(), name);
             let expected = documented_scope(name);
@@ -209,6 +227,17 @@ mod tests {
             Trial::K6.scope().operations(),
             &[TrialOperation::Tracking, TrialOperation::Setup],
         );
+        let mvp = Trial::Mvp.scope();
+        assert_eq!(mvp.commands().len(), 18);
+        assert_eq!(
+            mvp.operation_scope(),
+            openut_runtime::operations::Scope {
+                pairing: true,
+                setup: true,
+                power: true
+            },
+        );
+        assert_eq!(mvp.startup_lines().len(), 5);
     }
 
     #[test]

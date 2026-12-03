@@ -286,7 +286,7 @@ fn blocked_starts_stay_off_the_setup_screen() {
         ),
         (
             Failure::SendingDisabled,
-            "セットアップを開始できませんでした",
+            "--try MVPを付けずに起動しています",
         ),
     ] {
         view.failure = Some(reason);
