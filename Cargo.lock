@@ -2091,6 +2091,10 @@ name = "openut-bridge"
 version = "0.0.0"
 
 [[package]]
+name = "openut-bundle"
+version = "0.0.0"
+
+[[package]]
 name = "openut-command"
 version = "0.0.0"
 dependencies = [
