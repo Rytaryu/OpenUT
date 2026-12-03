@@ -1,11 +1,13 @@
 //! Pure streaming parsing and joining of anonymous tracker bundle records.
 
+pub mod align;
 mod chain;
 mod columns;
 mod csv;
 pub mod join;
 mod kinds;
 pub mod loss;
+pub mod night;
 mod report;
 pub mod slamlog;
 mod time;

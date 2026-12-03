@@ -140,6 +140,191 @@ fn poll(worker: &mut Worker<MockBackend>, now: Instant, control: &Control, outbo
     worker.poll(now, || now, control, outbox);
 }
 
+fn distance_pose(device: u32, class: TrackedDeviceClass, position: [f64; 3]) -> TrackedPose {
+    TrackedPose {
+        device,
+        class: Some(class),
+        connected: true,
+        valid: true,
+        tracking_result: TRACKING_RUNNING_OK,
+        matrix: MATRIX,
+        pose: Some(Pose {
+            position: Vec3::new(position[0], position[1], position[2]),
+            ..POSE
+        }),
+    }
+}
+
+#[test]
+fn watcher_distance_opt_in_reads_at_one_hz_and_only_retains_generic_tracker_metrics() {
+    let origin = Instant::now();
+    let (client, outbox, _requests) = detached_client();
+    let mut invalid = distance_pose(4, TrackedDeviceClass::GenericTracker, [0.0; 3]);
+    invalid.valid = false;
+    let mut worker = Worker::new(
+        MockBackend {
+            dashboard_hidden: true,
+            poses: vec![
+                distance_pose(0, TrackedDeviceClass::Hmd, [1.234567, 2.345678, -3.456789]),
+                distance_pose(1, TrackedDeviceClass::Controller, [0.0; 3]),
+                distance_pose(
+                    3,
+                    TrackedDeviceClass::GenericTracker,
+                    [1.534567, 1.145678, -3.056789],
+                ),
+                invalid,
+                distance_pose(5, TrackedDeviceClass::Other, [0.0; 3]),
+            ],
+            ..Default::default()
+        },
+        origin,
+        origin,
+    );
+    for seconds in 0..=3 {
+        poll(
+            &mut worker,
+            origin + Duration::from_secs(seconds),
+            &client.control,
+            &outbox,
+        );
+    }
+    assert_eq!(
+        worker.backend.pose_reads, 0,
+        "the default watcher never reads poses"
+    );
+    assert!(client.take_hmd_distances().is_none());
+    client.set_hmd_distance(true);
+    let enabled_at = origin + Duration::from_secs(3);
+    poll(&mut worker, enabled_at, &client.control, &outbox);
+    assert_eq!(worker.backend.pose_reads, 1);
+    for offset in [Duration::from_millis(999), Duration::from_micros(999_999)] {
+        poll(&mut worker, enabled_at + offset, &client.control, &outbox);
+        assert_eq!(worker.backend.pose_reads, 1);
+    }
+    poll(
+        &mut worker,
+        enabled_at + Duration::from_secs(1),
+        &client.control,
+        &outbox,
+    );
+    assert_eq!(worker.backend.pose_reads, 2);
+    let batch = client.take_hmd_distances().unwrap();
+    assert_eq!(batch.at, Duration::from_secs(4));
+    let lines: Vec<_> = batch.rows.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        lines,
+        [
+            "tracker=3 valid=true distance_m=1.30 horizontal_m=0.50 height_m=-1.20",
+            "tracker=4 valid=false",
+        ]
+    );
+    assert!(
+        client.take_hmd_distances().is_none(),
+        "a batch is delivered once"
+    );
+    client.set_hmd_distance(false);
+    poll(
+        &mut worker,
+        enabled_at + Duration::from_secs(2),
+        &client.control,
+        &outbox,
+    );
+    assert_eq!(worker.backend.pose_reads, 2);
+    assert!(client.take_hmd_distances().is_none());
+}
+
+#[test]
+fn invalid_hmd_and_connection_changes_cannot_replay_old_distance_rows() {
+    let origin = Instant::now();
+    let (client, outbox, _requests) = detached_client();
+    client.set_hmd_distance(true);
+    let mut worker = Worker::new(
+        MockBackend {
+            dashboard_hidden: true,
+            poses: vec![
+                distance_pose(0, TrackedDeviceClass::Hmd, [0.0; 3]),
+                distance_pose(3, TrackedDeviceClass::GenericTracker, [1.0, 0.0, 0.0]),
+            ],
+            ..Default::default()
+        },
+        origin,
+        origin,
+    );
+    poll(&mut worker, origin, &client.control, &outbox);
+    worker.backend.poses[0].valid = false;
+    poll(
+        &mut worker,
+        origin + Duration::from_secs(1),
+        &client.control,
+        &outbox,
+    );
+    assert!(client.take_hmd_distances().unwrap().rows.is_empty());
+    worker.backend.poses[0].valid = true;
+    poll(
+        &mut worker,
+        origin + Duration::from_secs(2),
+        &client.control,
+        &outbox,
+    );
+    worker.backend.pending.push_back(SteamVrEvent::Quit);
+    poll(
+        &mut worker,
+        origin + Duration::from_secs(3),
+        &client.control,
+        &outbox,
+    );
+    assert!(client.take_hmd_distances().is_none());
+    let reads = worker.backend.pose_reads;
+    poll(
+        &mut worker,
+        origin + Duration::from_secs(12),
+        &client.control,
+        &outbox,
+    );
+    assert_eq!(
+        worker.backend.pose_reads, reads,
+        "no reads while SteamVR is absent"
+    );
+    poll(
+        &mut worker,
+        origin + Duration::from_secs(13),
+        &client.control,
+        &outbox,
+    );
+    assert_eq!(worker.backend.pose_reads, reads + 1);
+    assert_eq!(
+        client.take_hmd_distances().unwrap().at,
+        Duration::from_secs(13)
+    );
+    poll(
+        &mut worker,
+        origin + Duration::from_secs(14),
+        &client.control,
+        &outbox,
+    );
+    client.set_hmd_distance(false);
+    assert!(
+        client.take_hmd_distances().is_none(),
+        "disabling clears a queued batch"
+    );
+    let mut diagnostics = Calibration::default();
+    assert!(
+        diagnostics
+            .accepted_pose(worker.backend.poses[1], Duration::ZERO)
+            .is_none()
+    );
+    assert_eq!(
+        diagnostics.diagnostics.classes[&TrackedDeviceClass::Other],
+        1
+    );
+    assert!(
+        !diagnostics
+            .diagnostics
+            .classes
+            .contains_key(&TrackedDeviceClass::GenericTracker)
+    );
+}
+
 #[test]
 fn retries_unavailable_runtime_every_ten_seconds() {
     let now = Instant::now();
