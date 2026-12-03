@@ -17,6 +17,12 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
+    pub fn pose_compare_dir(&self) -> Option<PathBuf> {
+        self.app_log_dir
+            .as_ref()
+            .map(|root| root.join("pose-compare"))
+    }
+
     pub fn resolve(config_override: Option<&Path>, data_override: Option<&Path>) -> Self {
         let app_data = env::var_os("APPDATA");
         let local_data = env::var_os("LOCALAPPDATA");

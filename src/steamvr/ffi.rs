@@ -116,7 +116,7 @@ static IN_USE: AtomicBool = AtomicBool::new(false);
 struct Runtime;
 
 impl Runtime {
-    fn start() -> Result<Self, String> {
+    fn start(application_type: vr::EVRApplicationType) -> Result<Self, String> {
         if IN_USE
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
@@ -126,7 +126,7 @@ impl Runtime {
 
         let mut error = vr::EVRInitError_VRInitError_None;
         // SAFETY: This thread exclusively owns the SDK context and error is a writable enum.
-        unsafe { vr::VR_InitInternal(&mut error, vr::EVRApplicationType_VRApplication_Overlay) };
+        unsafe { vr::VR_InitInternal(&mut error, application_type) };
         if error != vr::EVRInitError_VRInitError_None {
             IN_USE.store(false, Ordering::Release);
             return Err(format!("OpenVR overlay initialization failed ({error})"));
@@ -156,6 +156,193 @@ impl Drop for Runtime {
     }
 }
 
+/// A read-only background client, independent of the overlay worker's session.
+/// The command owns it on one thread until all samples have been read.
+pub(super) struct ComparisonBackend {
+    system: NonNull<vr::VR_IVRSystem_FnTable>,
+    devices: Vec<u32>,
+    _runtime: Runtime,
+}
+
+impl ComparisonBackend {
+    pub(super) fn connect() -> Result<Self, String> {
+        // Unlike Overlay initialization, Background is specified not to start SteamVR.
+        let runtime = Runtime::start(vr::EVRApplicationType_VRApplication_Background)
+            .map_err(|_| crate::pose_compare::STEAMVR_UNAVAILABLE.to_owned())?;
+        // SAFETY: SYSTEM_VERSION names the exact generated FnTable type, and runtime
+        // keeps the initialized SDK context alive until after this pointer is retired.
+        let system = unsafe { runtime.table::<vr::VR_IVRSystem_FnTable>(SYSTEM_VERSION) }
+            .map_err(|_| crate::pose_compare::STEAMVR_UNAVAILABLE.to_owned())?;
+        Ok(Self {
+            system,
+            devices: Vec::new(),
+            _runtime: runtime,
+        })
+    }
+
+    fn system(&self) -> &vr::VR_IVRSystem_FnTable {
+        // SAFETY: This matching FnTable belongs to the live, thread-owned Runtime.
+        unsafe { self.system.as_ref() }
+    }
+
+    fn float_property(&self, property: vr::ETrackedDeviceProperty) -> Option<f64> {
+        let read = self.system().GetFloatTrackedDeviceProperty?;
+        let mut error = vr::ETrackedPropertyError_TrackedProp_Success;
+        // SAFETY: The HMD index and property match this getter; error is writable.
+        let value = unsafe { read(vr::k_unTrackedDeviceIndex_Hmd, property, &mut error) };
+        (error == vr::ETrackedPropertyError_TrackedProp_Success && value.is_finite())
+            .then_some(f64::from(value))
+    }
+}
+
+impl crate::pose_compare::sample::DeviceProperties for ComparisonBackend {
+    fn is_tracker(&mut self, device: u32) -> bool {
+        if device >= POSE_COUNT as u32 {
+            return false;
+        }
+        let Some(class) = self.system().GetTrackedDeviceClass else {
+            return false;
+        };
+        // SAFETY: The index is within the SDK's fixed tracked-device array.
+        unsafe { class(device) == vr::ETrackedDeviceClass_TrackedDeviceClass_GenericTracker }
+    }
+
+    fn string_property(
+        &mut self,
+        device: u32,
+        property: crate::pose_compare::sample::StringProperty,
+    ) -> Option<String> {
+        use crate::pose_compare::sample::StringProperty;
+        const _: () = assert!(
+            StringProperty::TrackingSystemName as vr::ETrackedDeviceProperty
+                == vr::ETrackedDeviceProperty_Prop_TrackingSystemName_String
+        );
+        const _: () = assert!(
+            StringProperty::SerialNumber as vr::ETrackedDeviceProperty
+                == vr::ETrackedDeviceProperty_Prop_SerialNumber_String
+        );
+        if device >= POSE_COUNT as u32 {
+            return None;
+        }
+        let read = self.system().GetStringTrackedDeviceProperty?;
+        let mut error = vr::ETrackedPropertyError_TrackedProp_Success;
+        // Only the tracking-system name and OpenUT's synthetic name are needed.
+        // A longer or malformed value is rejected without retaining or reporting it.
+        let mut buffer = [0 as std::ffi::c_char; 256];
+        // SAFETY: The index is in range, the enum maps only to the two string
+        // properties above, and buffer/error remain writable throughout this call.
+        let length = unsafe {
+            read(
+                device,
+                property as vr::ETrackedDeviceProperty,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut error,
+            )
+        } as usize;
+        if error != vr::ETrackedPropertyError_TrackedProp_Success
+            || length == 0
+            || length > buffer.len()
+            || buffer[length - 1] != 0
+        {
+            return None;
+        }
+        String::from_utf8(
+            buffer[..length - 1]
+                .iter()
+                .map(|byte| *byte as u8)
+                .collect(),
+        )
+        .ok()
+    }
+}
+
+impl crate::pose_compare::sample::Backend for ComparisonBackend {
+    fn display_timing(&mut self) -> Option<crate::pose_compare::sample::DisplayTiming> {
+        let frequency_hz =
+            self.float_property(vr::ETrackedDeviceProperty_Prop_DisplayFrequency_Float)?;
+        let seconds_to_photons =
+            self.float_property(vr::ETrackedDeviceProperty_Prop_SecondsFromVsyncToPhotons_Float)?;
+        (frequency_hz > 0.0).then_some(crate::pose_compare::sample::DisplayTiming {
+            frequency_hz,
+            seconds_to_photons,
+        })
+    }
+
+    fn tracker_devices(&mut self) -> Vec<crate::pose_compare::sample::Device> {
+        let devices = crate::pose_compare::sample::discover_devices(self, POSE_COUNT as u32);
+        self.devices = devices.iter().map(|device| device.index).collect();
+        devices
+    }
+
+    fn vsync(&mut self) -> Option<(f64, u64)> {
+        let read = self.system().GetTimeSinceLastVsync?;
+        let mut seconds = 0.0;
+        let mut frame = 0;
+        // SAFETY: Both outputs are writable, nonoverlapping SDK scalar values.
+        let reported = unsafe { read(&mut seconds, &mut frame) };
+        (reported && seconds.is_finite() && seconds >= 0.0).then_some((f64::from(seconds), frame))
+    }
+
+    fn poses(&mut self, prediction_s: f32) -> Vec<crate::pose_compare::sample::DevicePose> {
+        if !prediction_s.is_finite() || !(0.0..=0.2).contains(&prediction_s) {
+            return Vec::new();
+        }
+        let Some(read) = self.system().GetDeviceToAbsoluteTrackingPose else {
+            return Vec::new();
+        };
+        let mut samples = [vr::TrackedDevicePose_t::default(); POSE_COUNT];
+        // SAFETY: The array holds POSE_COUNT writable SDK poses. Standing is the
+        // same universe for both zero-prediction and display-time reads; no state,
+        // events, settings, overlay, or hardware write API is called here.
+        unsafe {
+            read(
+                vr::ETrackingUniverseOrigin_TrackingUniverseStanding,
+                prediction_s,
+                samples.as_mut_ptr(),
+                POSE_COUNT as u32,
+            )
+        };
+        self.devices
+            .iter()
+            .map(|&device| comparison_pose(device, samples[device as usize]))
+            .collect()
+    }
+}
+
+fn comparison_pose(
+    device: u32,
+    sample: vr::TrackedDevicePose_t,
+) -> crate::pose_compare::sample::DevicePose {
+    let pose = matrix_pose(sample.mDeviceToAbsoluteTracking.m);
+    let [vx, vy, vz] = sample.vVelocity.v;
+    let [wx, wy, wz] = sample.vAngularVelocity.v;
+    let finite_velocity = [vx, vy, vz].into_iter().all(f32::is_finite);
+    let finite_angular_velocity = [wx, wy, wz].into_iter().all(f32::is_finite);
+    crate::pose_compare::sample::DevicePose {
+        device,
+        connected: sample.bDeviceIsConnected,
+        valid: sample.bPoseIsValid
+            && sample.bDeviceIsConnected
+            && pose.is_some()
+            && finite_velocity
+            && finite_angular_velocity,
+        result: i64::from(sample.eTrackingResult),
+        position: pose.map_or(Vec3::ZERO, |pose| pose.position),
+        rotation: pose.map_or(Quat::IDENTITY, |pose| pose.rotation),
+        velocity: if finite_velocity {
+            Vec3::new(f64::from(vx), f64::from(vy), f64::from(vz))
+        } else {
+            Vec3::ZERO
+        },
+        angular_velocity: if finite_angular_velocity {
+            Vec3::new(f64::from(wx), f64::from(wy), f64::from(wz))
+        } else {
+            Vec3::ZERO
+        },
+    }
+}
+
 struct Session {
     system: NonNull<vr::VR_IVRSystem_FnTable>,
     chaperone: Option<NonNull<vr::VR_IVRChaperone_FnTable>>,
@@ -171,7 +358,7 @@ struct Session {
 
 impl Session {
     fn connect() -> Result<Self, String> {
-        let runtime = Runtime::start()?;
+        let runtime = Runtime::start(vr::EVRApplicationType_VRApplication_Overlay)?;
         // SAFETY: Each requested version names the corresponding type in the pinned SDK.
         let (system, chaperone, overlay) = unsafe {
             (
@@ -826,6 +1013,54 @@ fn mouse_event(handle: u64, event: &vr::VREvent_t) -> SteamVrEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparison_projection_keeps_sdk_velocity_and_validity_without_a_live_runtime() {
+        let sample = vr::TrackedDevicePose_t {
+            mDeviceToAbsoluteTracking: vr::HmdMatrix34_t {
+                m: [
+                    [1.0, 0.0, 0.0, 1.0],
+                    [0.0, 1.0, 0.0, 2.0],
+                    [0.0, 0.0, 1.0, 3.0],
+                ],
+            },
+            vVelocity: vr::HmdVector3_t { v: [0.5, 1.0, 1.5] },
+            vAngularVelocity: vr::HmdVector3_t { v: [0.0, 2.0, 0.0] },
+            eTrackingResult: vr::ETrackingResult_TrackingResult_Running_OK,
+            bPoseIsValid: true,
+            bDeviceIsConnected: true,
+        };
+        let projected = comparison_pose(7, sample);
+        assert_eq!(projected.device, 7);
+        assert!(projected.connected && projected.valid);
+        assert_eq!(projected.result, TRACKING_RUNNING_OK);
+        assert_eq!(projected.position, Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(projected.rotation, Quat::IDENTITY);
+        assert_eq!(projected.velocity, Vec3::new(0.5, 1.0, 1.5));
+        assert_eq!(projected.angular_velocity, Vec3::new(0.0, 2.0, 0.0));
+    }
+
+    #[test]
+    fn comparison_projection_marks_nonfinite_inputs_invalid_and_outputs_finite_placeholders() {
+        let mut sample = vr::TrackedDevicePose_t {
+            bPoseIsValid: true,
+            bDeviceIsConnected: true,
+            vVelocity: vr::HmdVector3_t {
+                v: [f32::NAN, 0.0, 0.0],
+            },
+            vAngularVelocity: vr::HmdVector3_t {
+                v: [0.0, f32::INFINITY, 0.0],
+            },
+            ..Default::default()
+        };
+        sample.mDeviceToAbsoluteTracking.m[0][3] = f32::NAN;
+        let projected = comparison_pose(2, sample);
+        assert!(!projected.valid);
+        assert_eq!(projected.position, Vec3::ZERO);
+        assert_eq!(projected.rotation, Quat::IDENTITY);
+        assert_eq!(projected.velocity, Vec3::ZERO);
+        assert_eq!(projected.angular_velocity, Vec3::ZERO);
+    }
 
     #[test]
     fn leaving_dashboard_focus_clears_hover_without_reading_a_mouse_payload() {

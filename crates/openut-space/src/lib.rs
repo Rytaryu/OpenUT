@@ -2,6 +2,7 @@
 
 mod axis;
 pub mod calib;
+mod eigen;
 pub mod fingerprint;
 mod hold;
 mod linalg;
@@ -9,6 +10,7 @@ mod math;
 mod transform;
 
 pub use axis::{AxisGroup, AxisMap, BodyRotation, Handedness, ParseAxisError, SignedAxis};
+pub use eigen::symmetric_eigen;
 pub use hold::{HeldPose, PoseHold};
 pub use math::{Mat3, Quat, Vec3};
 pub use transform::Calibration;
