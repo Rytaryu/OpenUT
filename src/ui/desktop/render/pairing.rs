@@ -270,14 +270,6 @@ fn draw_slot(painter: &Painter, bounds: Rect, slot: &PairingSlotView, light_colo
                     font(13.0, true),
                     INK,
                 );
-            } else if !connected {
-                painter.text(
-                    bounds.center_top() + vec2(0.0, 83.0),
-                    Align2::CENTER_CENTER,
-                    "登録済み・未接続",
-                    font(13.0, false),
-                    INK_2,
-                );
             }
         }
     }
@@ -336,7 +328,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registered_offline_slots_have_a_label_and_no_connected_indicator() {
+    fn registered_offline_slots_leave_unknown_identity_blank_without_connected_indicator() {
         use openut_dongle::decode::SlotStatus;
         use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput};
 
@@ -371,9 +363,12 @@ mod tests {
                 },
             );
             output.textures_delta.clear();
-            assert_eq!(output.shapes.iter().filter(|clipped| matches!(
-                &clipped.shape, Shape::Text(shape) if shape.galley.text() == "登録済み・未接続"
-            )).count(), 3);
+            assert!(
+                !output
+                    .shapes
+                    .iter()
+                    .any(|clipped| matches!(&clipped.shape, Shape::Text(_)))
+            );
             assert!(!output.shapes.iter().any(|clipped| matches!(
                 &clipped.shape, Shape::Circle(shape) if shape.fill == OK
             )));
