@@ -402,6 +402,82 @@ fn multiple_bundles_use_default_or_explicit_device_indices_and_map_match_setting
 }
 
 #[test]
+fn one_saved_map_cannot_verify_two_distinct_hub_maps_with_overlapping_windows() {
+    let scratch = Scratch::new();
+    let path = scratch.write(
+        "tracker/debug.csv",
+        csv(&[("11-28 22:00:00.000", 200), ("11-28 22:10:00.000", 200)]),
+    );
+    scratch.write("tracker/slam.log", "[SaveMapsInMultiMap] id:private-map, kf:42, mp:4242, t:11-28 21:55:00.000, last_t:11-28 22:08:00.000, order:1\n");
+    for same_created in [false, true] {
+        let created = if same_created {
+            "2026-11-28 22:00:00"
+        } else {
+            "2026-11-28 22:06:00"
+        };
+        scratch.summary(
+            "2026-11-28",
+            "2026-11-29 00:00:00.000",
+            &[
+                (
+                    "2026-11-28 00:00:00.000",
+                    "ready",
+                    Some("2026-11-28 22:00:00"),
+                ),
+                ("2026-11-28 22:03:00.000", "building", None),
+                ("2026-11-28 22:06:00.000", "ready", Some(created)),
+            ],
+        );
+        scratch.summary(
+            "2026-11-29",
+            "2026-11-30 00:00:00.000",
+            &[("2026-11-29 00:00:00.000", "ready", Some(created))],
+        );
+        let output = output(
+            &scratch,
+            "--night",
+            "2026-11-28",
+            &[path.parent().unwrap()],
+            &[],
+        );
+        let rows = output.as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in [&rows[0], &rows[2]] {
+            assert_eq!(
+                row["map_check"],
+                if same_created { "matched" } else { "hub_only" }
+            );
+            assert_eq!(row["comparable"], same_created);
+            assert_eq!(
+                row["excluded"],
+                if same_created {
+                    Value::Null
+                } else {
+                    json!("unverified")
+                }
+            );
+            if same_created {
+                assert_eq!(row["map_created_tracker"], "2026-11-28 21:55:00");
+                assert_eq!(row["kf_saved"], 42);
+                assert_eq!(row["mp_saved"], 4242);
+            } else {
+                for field in [
+                    "map_created_tracker",
+                    "kf_loaded",
+                    "mp_loaded",
+                    "kf_saved",
+                    "mp_saved",
+                    "fov_first",
+                    "fov_last",
+                ] {
+                    assert!(row[field].is_null(), "{field}: {row}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn invalid_arguments_summary_and_relative_input_fail_privately_before_output() {
     let scratch = Scratch::new();
     scratch.ready_days();

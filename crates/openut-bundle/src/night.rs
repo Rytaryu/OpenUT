@@ -230,7 +230,7 @@ pub fn night_rows(
     let mut rows = Vec::new();
     for device in devices {
         validate_device(device, offset)?;
-        let records = place_maps(device, &segments, config, offset)?;
+        let records = place_maps(device, &segments, config, offset, map_match)?;
         let role = records
             .iter()
             .any(|record| record.map.role == Some(MapRole::Client))
@@ -574,6 +574,7 @@ struct PlacedMap<'a> {
     created: i64,
     loaded_at: Option<i64>,
     row: Option<usize>,
+    ambiguous: bool,
 }
 
 fn place_maps<'a>(
@@ -581,6 +582,7 @@ fn place_maps<'a>(
     segments: &[HubSegment],
     config: NightConfig,
     offset: i64,
+    tolerance: i64,
 ) -> Result<Vec<PlacedMap<'a>>, NightError> {
     // SLAM and CSV session numbers have unrelated boundaries. Only the record's
     // loaded.at assigns it to a row; timeless records follow the stable-night rule.
@@ -596,11 +598,11 @@ fn place_maps<'a>(
             segment.map.state == MapState::Ready && segment.map.created_at.is_some()
         })
         .collect();
-    let created: BTreeSet<_> = ready
+    let hub_created: BTreeSet<_> = ready
         .iter()
         .filter_map(|(_, segment)| segment.map.created_at)
         .collect();
-    let timeless_row = if !changed && created.len() == 1 {
+    let timeless_row = if !changed && hub_created.len() == 1 {
         ready.last().map(|(index, _)| *index)
     } else {
         None
@@ -640,6 +642,14 @@ fn place_maps<'a>(
             created,
             loaded_at,
             row,
+            // Placement does not disambiguate overlapping creation-time
+            // windows. Count distinct maps across this entire device/night.
+            ambiguous: hub_created
+                .iter()
+                .filter(|&&hub| map_matches(created, hub, tolerance))
+                .take(2)
+                .count()
+                > 1,
         });
     }
     Ok(records)
@@ -650,6 +660,10 @@ struct MapSelection<'a> {
     saved: Option<&'a MapSession>,
     created: Option<i64>,
     check: MapCheck,
+}
+
+fn map_matches(created: i64, hub: i64, tolerance: i64) -> bool {
+    created <= hub && i128::from(hub) - i128::from(created) <= i128::from(tolerance)
 }
 
 fn select_map<'a>(
@@ -667,21 +681,23 @@ fn select_map<'a>(
     let Some(hub) = hub else {
         return empty(MapCheck::HubOnly, None);
     };
-    let matches = |created: i64| {
-        created <= hub && i128::from(hub) - i128::from(created) <= i128::from(tolerance)
-    };
+    let matches = |created| map_matches(created, hub, tolerance);
     // A misplaced timed record excludes that row even if another record matches.
     // Unplaced records may confirm a map but cannot prove a mismatch.
     if let Some(bad) = records
         .iter()
-        .find(|record| record.row == Some(row) && !matches(record.created))
+        .filter(|record| record.row == Some(row) && !matches(record.created))
+        .map(|record| record.created)
+        .min()
     {
-        return empty(MapCheck::Mismatch, Some(bad.created));
+        return empty(MapCheck::Mismatch, Some(bad));
     }
     let matched: Vec<_> = records
         .iter()
         .filter(|record| {
-            (record.row == Some(row) || record.row.is_none()) && matches(record.created)
+            !record.ambiguous
+                && (record.row == Some(row) || record.row.is_none())
+                && matches(record.created)
         })
         .collect();
     let Some(created) = matched.iter().map(|record| record.created).max() else {
@@ -728,8 +744,26 @@ fn select_metadata<'a>(records: &[&PlacedMap<'a>], saved: bool) -> Option<&'a Ma
         .iter()
         .filter(|record| record.loaded_at == Some(time));
     let record = first.next()?;
-    // File rotation order is unknown, so equal timestamps do not break ties.
-    first.next().is_none().then_some(record.map)
+    // Equal selection times are usable only when all three output fields
+    // agree. Role, session IDs and the other metadata group are independent.
+    let values = metadata_values(record.map, saved);
+    first
+        .all(|record| metadata_values(record.map, saved) == values)
+        .then_some(record.map)
+}
+
+fn metadata_values(map: &MapSession, saved: bool) -> (Option<(u64, u64)>, Option<f64>) {
+    if saved {
+        (
+            map.saved.as_ref().map(|values| (values.kf, values.mp)),
+            map.fov_last.filter(|value| value.is_finite()),
+        )
+    } else {
+        (
+            map.loaded.as_ref().map(|values| (values.kf, values.mp)),
+            map.fov_first.filter(|value| value.is_finite()),
+        )
+    }
 }
 
 fn map_time(text: &str, config: NightConfig) -> Option<i64> {

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calib_flow::ControllerHand;
 use crate::calib_flow::devices::ControllerDevice;
+use crate::hmd_distance::{self, DistancePose, TrackerDistance};
 
 pub use super::image_path::ImagePath;
 
@@ -30,6 +31,7 @@ pub struct ImageUpload {
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
 const EVENT_INTERVAL: Duration = Duration::from_millis(500);
 const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
+const DISTANCE_INTERVAL: Duration = Duration::from_secs(1);
 const EVENT_CAPACITY: usize = 64;
 const SAMPLE_CAPACITY: usize = 64;
 const OVERLAY_CAPACITY: usize = 16;
@@ -99,7 +101,16 @@ impl TrackedPose {
 pub enum TrackedDeviceClass {
     Hmd,
     Controller,
+    GenericTracker,
     Other,
+}
+
+/// Coarse metrics only; no position, orientation or persistent identity crosses the worker.
+#[derive(Clone, Debug)]
+pub struct HmdDistanceBatch {
+    pub at: Duration,
+    pub rows: Vec<TrackerDistance>,
+    connection_epoch: u64,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -485,7 +496,11 @@ struct Calibration {
 
 impl Calibration {
     fn accepted_pose(&mut self, input: TrackedPose, at: Duration) -> Option<Pose> {
-        if let Some(class) = input.class
+        let diagnostic_class = input.class.map(|class| match class {
+            TrackedDeviceClass::GenericTracker => TrackedDeviceClass::Other,
+            class => class,
+        });
+        if let Some(class) = diagnostic_class
             && self.devices.insert((class, input.device))
         {
             *self.diagnostics.classes.entry(class).or_default() += 1;
@@ -554,6 +569,8 @@ impl Calibration {
 #[derive(Default)]
 struct Control {
     stopping: AtomicBool,
+    hmd_distance_enabled: AtomicBool,
+    hmd_distances: Mutex<Option<HmdDistanceBatch>>,
     calibration: Mutex<Calibration>,
     motion: Mutex<CalibrationMotion>,
     state: Mutex<ClientState>,
@@ -705,6 +722,36 @@ impl Client {
         } else {
             self.end_calibration();
         }
+    }
+
+    /// Opt-in used only by the Hub watcher; disabled clients make no distance reads.
+    pub fn set_hmd_distance(&self, enabled: bool) {
+        self.control
+            .hmd_distance_enabled
+            .store(enabled, Ordering::Release);
+        if !enabled {
+            self.control
+                .hmd_distances
+                .lock()
+                .expect("SteamVR distance lock")
+                .take();
+        }
+        self.wake();
+    }
+
+    /// Takes the latest batch only. A slow consumer cannot accumulate motion history.
+    pub fn take_hmd_distances(&self) -> Option<HmdDistanceBatch> {
+        let batch = self
+            .control
+            .hmd_distances
+            .lock()
+            .expect("SteamVR distance lock")
+            .take()?;
+        let state = self.state();
+        (self.control.hmd_distance_enabled.load(Ordering::Acquire)
+            && state.connected
+            && batch.connection_epoch == state.connection_epoch)
+            .then_some(batch)
     }
 
     /// Stops sample delivery and returns the diagnostics for this attempt.
@@ -915,6 +962,7 @@ struct Worker<B: Backend> {
     next_connect: Instant,
     next_event: Instant,
     next_sample: Option<(Option<u64>, Instant)>,
+    next_distance: Option<Instant>,
 }
 
 impl<B: Backend> Worker<B> {
@@ -926,6 +974,7 @@ impl<B: Backend> Worker<B> {
             next_connect: now,
             next_event: now,
             next_sample: None,
+            next_distance: None,
         }
     }
 
@@ -1025,6 +1074,7 @@ impl<B: Backend> Worker<B> {
             }
         }
         let now = clock();
+        self.sample_hmd_distances(now, &clock, control);
         let trial = control.calibration_trial();
         if trial.is_none() && !visible.unwrap_or_else(|| control.calibration_visible()) {
             self.next_sample = None;
@@ -1118,6 +1168,55 @@ impl<B: Backend> Worker<B> {
             .and_then(|(scheduled_trial, deadline)| (scheduled_trial == trial).then_some(deadline))
     }
 
+    fn sample_hmd_distances(
+        &mut self,
+        now: Instant,
+        clock: impl Fn() -> Instant,
+        control: &Control,
+    ) {
+        if !control.hmd_distance_enabled.load(Ordering::Acquire) {
+            self.next_distance = None;
+            return;
+        }
+        if self.next_distance.is_some_and(|deadline| now < deadline)
+            || control.stopping.load(Ordering::Acquire)
+        {
+            return;
+        }
+        self.next_distance = Some(now + DISTANCE_INTERVAL);
+        let at = clock().saturating_duration_since(self.origin);
+        let poses = self.backend.raw_poses();
+        let distance_pose = |input: &TrackedPose| DistancePose {
+            valid: input.connected && input.valid && input.pose.is_some(),
+            position: input.pose.map_or([0.0; 3], |pose| {
+                [pose.position.x, pose.position.y, pose.position.z]
+            }),
+        };
+        let rows = poses
+            .iter()
+            .find(|input| input.class == Some(TrackedDeviceClass::Hmd))
+            .map_or_else(Vec::new, |hmd| {
+                hmd_distance::measure(
+                    distance_pose(hmd),
+                    poses
+                        .iter()
+                        .filter(|input| input.class == Some(TrackedDeviceClass::GenericTracker))
+                        .map(|input| (input.device, distance_pose(input))),
+                )
+            });
+        if control.hmd_distance_enabled.load(Ordering::Acquire)
+            && !control.stopping.load(Ordering::Acquire)
+        {
+            let connection_epoch = control.state().connection_epoch;
+            *control.hmd_distances.lock().expect("SteamVR distance lock") =
+                Some(HmdDistanceBatch {
+                    at,
+                    rows,
+                    connection_epoch,
+                });
+        }
+    }
+
     fn update_calibration_visibility(
         &mut self,
         clock: impl Fn() -> Instant,
@@ -1157,6 +1256,12 @@ impl<B: Backend> Worker<B> {
                 .min(self.sample_deadline(trial).unwrap_or(now))
         } else {
             self.next_event
+        };
+        let deadline = if self.connected {
+            self.next_distance
+                .map_or(deadline, |distance| deadline.min(distance))
+        } else {
+            deadline
         };
         deadline.saturating_duration_since(now)
     }
@@ -1216,6 +1321,12 @@ impl<B: Backend> Worker<B> {
     fn disconnect(&mut self, now: Instant, control: &Control) {
         if std::mem::take(&mut self.connected) {
             self.next_sample = None;
+            self.next_distance = None;
+            control
+                .hmd_distances
+                .lock()
+                .expect("SteamVR distance lock")
+                .take();
             control.set_calibration_visible(false, now.saturating_duration_since(self.origin));
             control
                 .controller_devices

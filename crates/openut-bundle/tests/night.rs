@@ -875,19 +875,79 @@ fn unplaced_nonmatching_records_never_make_a_setup_row_mismatched() {
 }
 
 #[test]
-fn a_placed_bad_creation_time_wins_over_unplaced_matches_in_source_order() {
+fn the_earliest_placed_bad_creation_time_wins_independently_of_record_order() {
     let first_bad = "2026-11-25 21:45:04.000";
     let second_bad = "2026-11-25 22:00:05.001";
-    let output = setup_output(vec![
+    let mut maps = vec![
         map_record(Some(first_bad), Some("2026-11-28 23:30:00.000"), true),
         map_record(Some(second_bad), Some("2026-11-28 22:30:00.000"), true),
         map_record(Some(OLD_TRACKER), None, true),
-    ]);
+    ];
+    let output = setup_output(maps.clone());
     assert_eq!(output[0].map_check, MapCheck::Mismatch);
     assert_eq!(output[0].map_created_tracker, Some(at(first_bad)));
     assert_eq!(output[0].excluded, Some(Exclusion::MapMismatch));
     assert!(!output[0].comparable);
     no_map_metrics(&output[0]);
+    maps.reverse();
+    assert_eq!(setup_output(maps), output);
+}
+
+#[test]
+fn overlapping_map_windows_ignore_ambiguous_records_even_when_placed() {
+    let old_hub = "2026-11-28 22:00:00.000";
+    let new_hub = "2026-11-28 22:06:00.000";
+    let created = "2026-11-28 21:55:00.000";
+    for same_created in [false, true] {
+        let summary = summaries(&[
+            map_interval(
+                FIRST_DAY,
+                "2026-11-28 22:03:00.000",
+                MapState::Ready,
+                Some(old_hub),
+            ),
+            map_interval("2026-11-28 22:03:00.000", new_hub, MapState::Building, None),
+            map_interval(
+                new_hub,
+                LAST_DAY,
+                MapState::Ready,
+                Some(if same_created { old_hub } else { new_hub }),
+            ),
+        ]);
+        for loaded_at in [None, Some("2026-11-28 22:07:00.000")] {
+            let output = rows(
+                &summary,
+                device(
+                    old_hub,
+                    "2026-11-28 22:10:00.000",
+                    Vec::new(),
+                    vec![map_record(Some(created), loaded_at, true)],
+                ),
+            );
+            assert_eq!(output.len(), 3);
+            for index in [0, 2] {
+                let row = &output[index];
+                let matched = same_created && (loaded_at.is_none() || index == 2);
+                assert_eq!(
+                    row.map_check,
+                    if matched {
+                        MapCheck::Matched
+                    } else {
+                        MapCheck::HubOnly
+                    }
+                );
+                assert_eq!(row.comparable, matched);
+                assert_eq!(row.map_created_tracker, matched.then(|| at(created)));
+                assert_eq!(row.excluded, (!matched).then_some(Exclusion::Unverified));
+                if matched {
+                    assert_eq!(row.kf_saved, Some(112));
+                } else {
+                    no_map_metrics(row);
+                }
+            }
+            no_map_metrics(&output[1]);
+        }
+    }
 }
 
 #[test]
@@ -1025,41 +1085,84 @@ fn a_missing_read_time_nulls_only_its_own_metric_group() {
 #[test]
 fn tied_read_times_do_not_invent_a_metric_order() {
     for both_saved in [false, true] {
-        let first = map_record(Some(OLD_TRACKER), Some("2026-11-28 22:00:00.000"), true);
-        let mut second = first.clone();
-        second.loaded.as_mut().unwrap().kf = 999;
-        second.fov_first = Some(99.0);
-        second.fov_last = Some(99.0);
-        if both_saved {
-            second.saved.as_mut().unwrap().kf = 999;
-        } else {
-            second.saved = None;
-        }
-        let device = device(
-            "2026-11-28 22:00:00.000",
-            "2026-11-29 02:00:00.000",
-            Vec::new(),
-            vec![first, second],
-        );
-        let output = rows(&steady_summaries(), device);
-        assert_eq!(output[0].map_check, MapCheck::Matched);
-        assert_eq!(
-            (
-                output[0].kf_loaded,
-                output[0].mp_loaded,
-                output[0].fov_first
-            ),
-            (None, None, None)
-        );
-        if both_saved {
-            no_map_metrics(&output[0]);
-        } else {
-            assert_eq!(
-                (output[0].kf_saved, output[0].mp_saved, output[0].fov_last),
-                (Some(112), Some(854), Some(72.0))
+        for difference in ["count", "fov", "missing_fov"] {
+            let first = map_record(Some(OLD_TRACKER), Some("2026-11-28 22:00:00.000"), true);
+            let mut second = first.clone();
+            if difference == "count" {
+                second.loaded.as_mut().unwrap().kf = 999;
+                second.saved.as_mut().unwrap().kf = 999;
+            } else {
+                let fov = (difference == "fov").then_some(99.0);
+                second.fov_first = fov;
+                second.fov_last = fov;
+            }
+            if !both_saved {
+                second.saved = None;
+            }
+            let device = device(
+                "2026-11-28 22:00:00.000",
+                "2026-11-29 02:00:00.000",
+                Vec::new(),
+                vec![first, second],
             );
+            let output = rows(&steady_summaries(), device);
+            assert_eq!(output[0].map_check, MapCheck::Matched);
+            assert_eq!(
+                (
+                    output[0].kf_loaded,
+                    output[0].mp_loaded,
+                    output[0].fov_first
+                ),
+                (None, None, None)
+            );
+            if both_saved {
+                no_map_metrics(&output[0]);
+            } else {
+                assert_eq!(
+                    (output[0].kf_saved, output[0].mp_saved, output[0].fov_last),
+                    (Some(112), Some(854), Some(72.0))
+                );
+            }
         }
     }
+}
+
+#[test]
+fn tied_metric_values_are_used_despite_different_session_role_and_save_order() {
+    let first = map_record(Some(OLD_TRACKER), Some("2026-11-28 22:00:00.000"), true);
+    let mut second = first.clone();
+    second.session = 901;
+    second.role = Some(MapRole::Host);
+    second.saved.as_mut().unwrap().order = 999;
+    let mut maps = vec![first, second];
+    let make_rows = |maps| {
+        rows(
+            &steady_summaries(),
+            device(
+                "2026-11-28 22:00:00.000",
+                "2026-11-29 02:00:00.000",
+                Vec::new(),
+                maps,
+            ),
+        )
+    };
+    let output = make_rows(maps.clone());
+    assert_eq!(output[0].map_check, MapCheck::Matched);
+    assert_eq!(output[0].role, Some(MapRole::Client));
+    assert_eq!(
+        (
+            output[0].kf_loaded,
+            output[0].mp_loaded,
+            output[0].fov_first
+        ),
+        (Some(110), Some(865), Some(65.0))
+    );
+    assert_eq!(
+        (output[0].kf_saved, output[0].mp_saved, output[0].fov_last),
+        (Some(112), Some(854), Some(72.0))
+    );
+    maps.reverse();
+    assert_eq!(make_rows(maps), output);
 }
 
 #[test]
