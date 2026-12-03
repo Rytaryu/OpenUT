@@ -80,6 +80,15 @@ pub struct TrialScope {
 }
 
 impl TrialScope {
+    pub fn operation_scope(self) -> openut_runtime::operations::Scope {
+        let operations = self.operations();
+        openut_runtime::operations::Scope {
+            pairing: operations.contains(&TrialOperation::Pairing),
+            setup: operations.contains(&TrialOperation::Setup),
+            power: operations.contains(&TrialOperation::Power),
+        }
+    }
+
     pub fn operations(self) -> &'static [TrialOperation] {
         TRIALS[self.trial as usize].operations
     }

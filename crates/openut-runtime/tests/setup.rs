@@ -1102,3 +1102,85 @@ fn a_pose_after_the_timer_shows_area_completion_before_the_next_area() {
     assert!(!next.area_done);
     assert!(next.next_area_started);
 }
+
+#[test]
+fn operation_occupation_follows_the_replayed_setup_stages_through_completion() {
+    let idle = Harness::new(timer_config());
+    assert_eq!(idle.setup.view().stage, Stage::Idle);
+    assert!(!idle.setup.operation_active());
+    for (at_ms, stage) in [
+        (6, Stage::Identify),
+        (3_000, Stage::Starting),
+        (6_300, Stage::Center),
+        (6_304, Stage::LowIntro),
+        (11_304, Stage::LowScan),
+        (14_304, Stage::HighIntro),
+        (19_304, Stage::HighScan),
+        (22_304, Stage::Refining),
+        (22_501, Stage::Result),
+        (25_501, Stage::Saving),
+    ] {
+        let run = replay_trace_through(at_ms);
+        assert_eq!(run.setup.view().stage, stage);
+        assert!(run.setup.operation_active(), "setup must occupy {stage:?}");
+    }
+    let mut completed = replay_trace_through(u64::MAX);
+    assert_eq!(completed.setup.view().stage, Stage::Done);
+    assert!(!completed.setup.operation_active());
+    completed.after(1, Input::Start);
+    assert_eq!(completed.setup.view().stage, Stage::Identify);
+    assert!(completed.setup.operation_active());
+}
+
+#[test]
+fn save_confirmation_wait_releases_occupation_for_both_unconfirmed_and_unknown_outcomes() {
+    let (host, _) = demo_connections();
+    for confirmed_map in [true, false] {
+        let mut run = Harness::new(timer_config());
+        let save = run.reach_saving(host, confirmed_map);
+        assert!(run.setup.operation_active());
+        run.ack(1, save, SendOutcome::Sent);
+        if confirmed_map {
+            run.tick(30_000);
+            assert_eq!(run.setup.view().saving, Some(Saving::Unconfirmed));
+        } else {
+            run.after(1, map(host, MapReport::Status(1)));
+            assert_eq!(run.setup.view().saving, Some(Saving::Unknown));
+        }
+        assert_eq!(run.setup.view().stage, Stage::SaveUnconfirmed);
+        assert!(!run.setup.operation_active());
+        assert!(kinds(run.tick(1)).is_empty());
+        run.after(1, Input::Start);
+        assert_eq!(run.setup.view().stage, Stage::Identify);
+        assert!(run.setup.operation_active());
+    }
+}
+
+#[test]
+fn cancelled_and_failed_scans_release_occupation_while_retaining_their_progress_stage() {
+    for stopped_by in [
+        Input::Cancel,
+        Input::Gate(SetupGate {
+            hub_running: true,
+            ..TRIAL
+        }),
+    ] {
+        let mut run = replay_trace_through(11_304);
+        let progress = run.setup.view();
+        assert_eq!(progress.stage, Stage::LowScan);
+        assert!(run.setup.operation_active());
+        assert!(kinds(run.after(1, stopped_by)).is_empty());
+        let stopped = run.setup.view();
+        assert_eq!(stopped.stage, progress.stage);
+        assert_eq!(stopped.areas, progress.areas);
+        assert!(stopped.cancelled || stopped.failure == Some(Failure::HubRunning));
+        assert!(!run.setup.operation_active());
+        assert!(kinds(run.tick(1)).is_empty());
+        // Restoring the physical gate does not resume the cancelled/failed attempt.
+        run.after(1, Input::Gate(TRIAL));
+        assert!(!run.setup.operation_active());
+        run.after(1, Input::Start);
+        assert_eq!(run.setup.view().stage, Stage::Identify);
+        assert!(run.setup.operation_active());
+    }
+}

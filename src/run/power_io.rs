@@ -39,8 +39,15 @@ impl PowerRuntime {
     }
 
     pub(super) fn apply(&mut self, at_ms: u64, input: PowerInput) {
+        self.apply_selection(at_ms, input, [true; Slot::COUNT]);
+    }
+
+    fn apply_selection(&mut self, at_ms: u64, input: PowerInput, selected: [bool; Slot::COUNT]) {
         self.now_ms = self.effective_at(at_ms);
-        for output in self.flow.apply(self.now_ms, input, self.allowed) {
+        for output in self
+            .flow
+            .apply_with_selection(self.now_ms, input, self.allowed, selected)
+        {
             match output {
                 PowerOutput::Send(send) => self.sends.push(send),
                 _ => self.effects.push(output),
@@ -58,12 +65,15 @@ impl PowerRuntime {
             return;
         }
         self.allowed = allowed;
-        if allowed == Err(PowerBlock::DongleMissing) {
+        if matches!(
+            allowed,
+            Err(PowerBlock::DongleMissing | PowerBlock::DongleStopped)
+        ) {
             self.connections.fill(None);
         }
         let input = match allowed {
             Err(PowerBlock::HubRunning | PowerBlock::HubAppeared) => PowerInput::HubAppeared,
-            Err(PowerBlock::DongleMissing) => PowerInput::DongleRemoved,
+            Err(PowerBlock::DongleMissing | PowerBlock::DongleStopped) => PowerInput::DongleRemoved,
             _ => PowerInput::Tick,
         };
         self.apply(at_ms, input);
@@ -102,6 +112,47 @@ impl PowerRuntime {
 
     pub(super) fn action(&mut self, at_ms: u64, action: PowerAction) {
         self.apply(at_ms, PowerInput::Action(action));
+    }
+
+    /// Admission affects only this press, never an operation already in progress.
+    pub(super) fn action_checked(
+        &mut self,
+        at_ms: u64,
+        action: PowerAction,
+        operations: openut_runtime::operations::Operations,
+        gate: openut_runtime::operations::Gate,
+    ) {
+        use openut_runtime::operations::{Decision, Operation};
+        let selected = match action {
+            PowerAction::Off { slot, .. } => {
+                match operations.decide(Operation::Power(slot), gate) {
+                    Decision::Allow => [true; Slot::COUNT],
+                    Decision::Ignore => return,
+                    Decision::Block(reason) => {
+                        self.effects
+                            .push(PowerOutput::Blocked(super::send_safety::power_block(
+                                reason,
+                            )));
+                        return;
+                    }
+                }
+            }
+            PowerAction::AllOff => match operations.power_targets(gate) {
+                Ok(selected) => selected,
+                Err(reason) => {
+                    self.effects
+                        .push(PowerOutput::Blocked(super::send_safety::power_block(
+                            reason,
+                        )));
+                    return;
+                }
+            },
+        };
+        self.apply_selection(at_ms, PowerInput::Action(action), selected);
+    }
+
+    pub(super) fn busy_slots(&self) -> [bool; Slot::COUNT] {
+        self.flow.busy_slots()
     }
 
     pub(super) fn stop(&mut self, at_ms: u64, reason: Option<PowerBlock>) {

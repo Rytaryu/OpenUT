@@ -354,7 +354,11 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
             "VIVE Hubが|起動したので、|セットアップを|止めました".into(),
             HUB_RETRY,
         ),
-        Failure::HubAppeared | Failure::CaptureOverflow | Failure::AttachedTrackers => {
+        Failure::HubAppeared
+        | Failure::CaptureOverflow
+        | Failure::DongleStopped
+        | Failure::Conflict(_)
+        | Failure::AttachedTrackers => {
             let notice = blocked(reason);
             (notice.heading.into(), notice.detail)
         }
@@ -382,7 +386,14 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
     } else {
         Picture::Fault
     };
-    let buttons = if matches!(reason, Failure::HubAppeared | Failure::CaptureOverflow) {
+    let buttons = if matches!(
+        reason,
+        Failure::HubAppeared
+            | Failure::CaptureOverflow
+            | Failure::DongleStopped
+            | Failure::Conflict(_)
+            | Failure::AttachedTrackers
+    ) {
         CLOSE
     } else {
         RESTART
@@ -398,6 +409,12 @@ pub(in crate::ui) struct Blocked {
 
 pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
     let (heading, detail) = match reason {
+        Failure::Conflict(reason) => super::super::operation_reason::conflict(reason),
+        Failure::DongleStopped => super::super::operation_reason::DONGLE_STOPPED,
+        Failure::AttachedTrackers => (
+            "OpenUTの起動前につながったトラッカーがあります",
+            "トラッカーの電源を入れ直してから、やり直してください",
+        ),
         Failure::HubRunning => ("VIVE Hubが起動しています", HUB_RETRY),
         Failure::HubAppeared => (
             "VIVE Hubが起動したので、操作を止めています",
@@ -409,17 +426,20 @@ pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
         ),
         Failure::DongleRemoved => ("ドングルが接続されていません", DONGLE_RETRY),
         Failure::NoTrackers => ("トラッカーが接続されていません", TRACKER_RETRY),
-        Failure::AttachedTrackers => (
-            "OpenUTの起動前につながったトラッカーがあります",
-            "トラッカーの電源を入れ直してから、やり直してください",
-        ),
         _ => ("セットアップを開始できませんでした", RETRY),
     };
     Blocked { heading, detail }
 }
 
 pub(in crate::ui) fn restart_required(reason: Failure) -> Blocked {
-    if matches!(reason, Failure::HubAppeared | Failure::CaptureOverflow) {
+    if matches!(
+        reason,
+        Failure::HubAppeared
+            | Failure::CaptureOverflow
+            | Failure::DongleStopped
+            | Failure::Conflict(_)
+            | Failure::AttachedTrackers
+    ) {
         return blocked(reason);
     }
     let detail = match reason {
@@ -439,7 +459,11 @@ pub(in crate::ui) fn present_with_restart(
     restart: Option<Failure>,
 ) -> Option<Screen> {
     if let Some(reason) = restart.filter(|reason| {
-        view.failure.is_some() && matches!(reason, Failure::HubAppeared | Failure::CaptureOverflow)
+        view.failure.is_some()
+            && matches!(
+                reason,
+                Failure::HubAppeared | Failure::CaptureOverflow | Failure::DongleStopped
+            )
     }) {
         let mut stopped = *view;
         stopped.failure = Some(reason);

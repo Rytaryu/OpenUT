@@ -96,7 +96,6 @@ fn press(power: &mut Power, at_ms: u64) -> PowerSend {
     );
     let send = one_send(&output, 0, A, at_ms);
     assert_eq!(power.view().slots[0], PowerState::Busy);
-    assert!(!power.view().all_off_enabled);
     send
 }
 
@@ -525,13 +524,155 @@ fn all_off_skips_a_busy_slot_and_does_not_replace_its_pending_send() {
 }
 
 #[test]
+fn all_off_stays_enabled_while_another_wireless_slot_can_be_selected() {
+    let mut power = connected();
+    connect(&mut power, 1, B, true, false);
+    connect(&mut power, 2, ConnId(30), false, true);
+    one_send(
+        &action(
+            &mut power,
+            120_000,
+            PowerAction::Off {
+                slot: slot(0),
+                conn: A,
+            },
+        ),
+        0,
+        A,
+        120_000,
+    );
+    assert!(power.view().all_off_enabled);
+    one_send(
+        &action(&mut power, 120_010, PowerAction::AllOff),
+        1,
+        B,
+        120_010,
+    );
+    assert_eq!(power.busy_slots(), [true, true, false, false, false]);
+    // The remaining USB connection is never a power-off target.
+    assert!(!power.view().all_off_enabled);
+}
+
+#[test]
+fn an_all_off_selection_excludes_unpairing_slots_without_changing_order_or_busy_work() {
+    let mut power = Power::new(PowerConfig::default());
+    connect(&mut power, 0, A, true, false);
+    connect(&mut power, 1, B, false, false);
+    connect(&mut power, 2, ConnId(30), false, false);
+    connect(&mut power, 3, ConnId(40), false, false);
+    connect(&mut power, 4, ConnId(50), false, true);
+    let earlier = one_send(
+        &action(
+            &mut power,
+            120_000,
+            PowerAction::Off {
+                slot: slot(3),
+                conn: ConnId(40),
+            },
+        ),
+        3,
+        ConnId(40),
+        120_000,
+    );
+    let output = power.apply_with_selection(
+        120_010,
+        PowerInput::Action(PowerAction::AllOff),
+        Ok(()),
+        [true, false, true, true, true],
+    );
+    let client = one_send(&output, 2, ConnId(30), 120_010);
+    let pressed: Vec<_> = output
+        .iter()
+        .filter_map(|item| match item {
+            PowerOutput::Log(log) if log.kind == PowerLogKind::Pressed => Some(log.target.slot),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pressed, [slot(2), slot(0)]);
+    assert_eq!(power.busy_slots(), [true, false, true, true, false]);
+    assert_no_effects(&outcome(&mut power, 120_020, earlier, SendOutcome::Sent));
+    assert_eq!(power.busy_slots(), [true, false, true, true, false]);
+    assert_no_effects(&apply(&mut power, 120_109, PowerInput::Tick));
+
+    // A later admission snapshot cannot cancel the already accepted host send.
+    let host = one_send(
+        &power.apply_with_selection(120_110, PowerInput::Tick, Ok(()), [false; Slot::COUNT]),
+        0,
+        A,
+        120_110,
+    );
+    assert_ne!(client.seq, earlier.seq);
+    assert_ne!(host.seq, earlier.seq);
+    assert_idle(&power, 1);
+    assert_idle(&power, 4);
+
+    // Once the other operation ends, an ordinary action can select its slot again.
+    one_send(
+        &action(
+            &mut power,
+            120_120,
+            PowerAction::Off {
+                slot: slot(1),
+                conn: B,
+            },
+        ),
+        1,
+        B,
+        120_120,
+    );
+}
+
+#[test]
+fn excluded_individual_actions_are_noops_but_the_send_gate_still_reports_its_reason() {
+    let mut power = connected();
+    let action = PowerInput::Action(PowerAction::Off {
+        slot: slot(0),
+        conn: A,
+    });
+    assert_no_effects(&power.apply_with_selection(120_000, action, Ok(()), [false; Slot::COUNT]));
+    assert_eq!(power.busy_slots(), [false; Slot::COUNT]);
+    let output = power.apply_with_selection(
+        120_001,
+        action,
+        Err(PowerBlock::DongleStopped),
+        [false; Slot::COUNT],
+    );
+    assert!(sends(&output).is_empty());
+    assert_eq!(blocks(&output), [PowerBlock::DongleStopped]);
+    assert_idle(&power, 0);
+}
+
+#[test]
+fn a_latched_dongle_stop_cancels_work_without_becoming_a_reconnect_only_reason() {
+    let mut power = connected();
+    connect(&mut power, 1, B, true, false);
+    one_send(
+        &action(&mut power, 120_000, PowerAction::AllOff),
+        0,
+        A,
+        120_000,
+    );
+    let stopped = power.apply(
+        120_100,
+        PowerInput::DongleRemoved,
+        Err(PowerBlock::DongleStopped),
+    );
+    assert!(sends(&stopped).is_empty());
+    assert_eq!(blocks(&stopped), [PowerBlock::DongleStopped]);
+    assert_eq!(power.busy_slots(), [false; Slot::COUNT]);
+    assert_no_effects(&apply(&mut power, 120_200, PowerInput::Tick));
+}
+
+#[test]
 fn gates_block_actions_and_report_multiple_dropped_sends_only_once() {
     for reason in [
         PowerBlock::HubRunning,
         PowerBlock::HubAppeared,
         PowerBlock::CaptureOverflow,
+        PowerBlock::DongleStopped,
         PowerBlock::DongleMissing,
         PowerBlock::TrialDisabled,
+        PowerBlock::Conflict(openut_runtime::operations::Conflict::Unpair),
     ] {
         for all_off in [false, true] {
             let mut power = connected();

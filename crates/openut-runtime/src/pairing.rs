@@ -55,6 +55,8 @@ pub enum PairingBlock {
     CaptureOverflow,
     DongleMissing,
     TrialDisabled,
+    DongleStopped,
+    Conflict(crate::operations::Conflict),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -398,7 +400,7 @@ enum QueryPurpose {
     Open,
     Close,
     Refresh,
-    VerifyUnpair(SendSeq),
+    VerifyUnpair { slot: Slot, seq: SendSeq },
     Discard,
 }
 
@@ -447,7 +449,8 @@ pub struct Pairing {
     query: Option<Query>,
     admission_send: Option<AdmissionSend>,
     refresh: bool,
-    unpair: Option<UnpairAttempt>,
+    unpair: [Option<UnpairAttempt>; Slot::COUNT],
+    unpair_notices: [Option<PairingNotice>; Slot::COUNT],
     unpair_enabled: bool,
     blocked: Option<PairingBlock>,
     notice: Option<PairingNotice>,
@@ -467,7 +470,8 @@ impl Pairing {
             query: None,
             admission_send: None,
             refresh: false,
-            unpair: None,
+            unpair: std::array::from_fn(|_| None),
+            unpair_notices: [None; Slot::COUNT],
             unpair_enabled: false,
             blocked: None,
             notice: None,
@@ -480,6 +484,31 @@ impl Pairing {
 
     pub fn notice(&self) -> Option<PairingNotice> {
         self.notice
+    }
+
+    pub fn unpair_notice(&self, slot: Slot) -> Option<PairingNotice> {
+        self.unpair_notices[slot.index()]
+    }
+
+    pub fn admission_active(&self) -> bool {
+        matches!(
+            self.state,
+            PairingState::Opening | PairingState::Open | PairingState::Full | PairingState::Closing
+        )
+    }
+
+    pub fn unpairing_slots(&self) -> SlotMask {
+        self.unpair.each_ref().map(|attempt| {
+            attempt
+                .as_ref()
+                .is_some_and(|attempt| !matches!(attempt.stage, UnpairStage::Cancelled))
+        })
+    }
+
+    /// Reject a new user action without cancelling another in-flight operation.
+    pub fn reject_action(&mut self, reason: PairingBlock) {
+        self.blocked = Some(reason);
+        self.notice = None;
     }
 
     /// Check that a queued intent still belongs to the active operation.
@@ -496,7 +525,7 @@ impl Pairing {
                         || (!self.slots[index].recorded
                             && self.slots[index].rev == admission.revisions[index])
                 })
-        }) || self.unpair.as_ref().is_some_and(|attempt| {
+        }) || self.unpair.iter().flatten().any(|attempt| {
             attempt.send == *send && matches!(attempt.stage, UnpairStage::Queued { .. })
         })
     }
@@ -513,7 +542,12 @@ impl Pairing {
             let is_first_waiting = state == PairingSlotState::Waiting && first_waiting;
             first_waiting &= state != PairingSlotState::Waiting;
 
-            let kind = self.unpair_enabled.then(|| slot.unpair_kind()).flatten();
+            let busy = self.unpair[index]
+                .as_ref()
+                .is_some_and(|attempt| !matches!(attempt.stage, UnpairStage::Cancelled));
+            let kind = (self.unpair_enabled && !busy)
+                .then(|| slot.unpair_kind())
+                .flatten();
             let unpair = match &kind {
                 Some(UnpairKind::Named(_)) => UnpairEntry::Named,
                 Some(UnpairKind::Unnamed) => UnpairEntry::Unnamed,
@@ -573,7 +607,12 @@ impl Pairing {
                 for slot in &mut self.slots {
                     slot.unpaired();
                 }
-                self.stop_if_active(PairingBlock::DongleMissing);
+                let reason = if allowed == Err(PairingBlock::DongleStopped) {
+                    PairingBlock::DongleStopped
+                } else {
+                    PairingBlock::DongleMissing
+                };
+                self.stop_if_active(reason);
                 return Vec::new();
             }
             _ => {}
@@ -696,14 +735,17 @@ impl Pairing {
             self.finish_admission(PairingState::Stopped);
             self.blocked = Some(reason);
         }
-        if let Some(attempt) = &mut self.unpair {
+        for pending in &mut self.unpair {
+            let Some(attempt) = pending else {
+                continue;
+            };
             match attempt.stage {
                 UnpairStage::Queued { .. } => {
                     attempt.stage = UnpairStage::Cancelled;
                     self.blocked = Some(reason);
                 }
                 UnpairStage::WaitForDetach { .. } | UnpairStage::Verify => {
-                    self.unpair = None;
+                    *pending = None;
                     self.blocked = Some(reason);
                 }
                 UnpairStage::Cancelled => {}
@@ -719,6 +761,10 @@ impl Pairing {
         allowed: Result<(), PairingBlock>,
         output: &mut Vec<PairingOutput>,
     ) {
+        if matches!(&action, PairingAction::Unpair { slot, .. } if self.unpair[slot.index()].is_some())
+        {
+            return;
+        }
         if !matches!((&action, allowed), (PairingAction::Close, Err(_))) {
             self.notice = None;
             self.blocked = None;
@@ -764,9 +810,6 @@ impl Pairing {
                     self.notice = Some(PairingNotice::TrackerChanged);
                     return;
                 }
-                if self.unpair.is_some() {
-                    return;
-                }
                 let conn = data.connected_conn;
                 let send = self.emit(
                     CommandId::Dc03e,
@@ -774,7 +817,8 @@ impl Pairing {
                     Some((slot, rev)),
                     output,
                 );
-                self.unpair = Some(UnpairAttempt {
+                self.unpair_notices[slot.index()] = None;
+                self.unpair[slot.index()] = Some(UnpairAttempt {
                     stage: UnpairStage::Queued { detached: false },
                     send,
                     slot,
@@ -797,17 +841,12 @@ impl Pairing {
                 QueryPurpose::Refresh
             }
             _ => {
-                let Some(attempt) = &mut self.unpair else {
-                    return;
-                };
-                if !matches!(
-                    attempt.stage,
-                    UnpairStage::WaitForDetach { deadline } if deadline < self.now_ms
-                ) {
-                    return;
-                }
+                let Some(attempt) = self.unpair.iter_mut().flatten().find(|attempt| matches!(attempt.stage, UnpairStage::WaitForDetach { deadline } if deadline < self.now_ms)) else { return; };
                 attempt.stage = UnpairStage::Verify;
-                QueryPurpose::VerifyUnpair(attempt.send.seq)
+                QueryPurpose::VerifyUnpair {
+                    slot: attempt.slot,
+                    seq: attempt.send.seq,
+                }
             }
         };
         let send = self.emit(CommandId::Dc04, [None; Slot::COUNT], None, output);
@@ -904,14 +943,13 @@ impl Pairing {
                     self.emit_admission(CommandId::Dc03a, slots, output);
                 }
             }
-            (QueryPurpose::VerifyUnpair(seq), _) => {
-                if let Some(attempt) = self
-                    .unpair
+            (QueryPurpose::VerifyUnpair { slot, seq }, _) => {
+                if let Some(attempt) = self.unpair[slot.index()]
                     .as_ref()
                     .filter(|attempt| attempt.send.seq == seq)
                 {
                     let index = attempt.slot.index();
-                    self.unpair = None;
+                    self.unpair[index] = None;
                     if status
                         .and_then(|slots| slots[index])
                         .is_some_and(|slot| slot.status == 3 && slot.flags & PAIRED_FLAG == 0)
@@ -921,8 +959,10 @@ impl Pairing {
                         if self.slots[index].connected_conn.is_some() {
                             self.slots[index].unpaired();
                         }
+                        self.unpair_notices[index] = Some(PairingNotice::Unpaired);
                         self.unpair_succeeded();
                     } else {
+                        self.unpair_notices[index] = Some(PairingNotice::UnpairFailed);
                         self.notice = Some(PairingNotice::UnpairFailed);
                     }
                 }
@@ -943,20 +983,23 @@ impl Pairing {
         let index = slot.index();
         self.observe_query_slot(index);
         self.slots[index].unpaired();
-        let Some(attempt) = self.unpair.as_mut().filter(|attempt| attempt.slot == slot) else {
+        let Some(attempt) = self.unpair[index].as_mut() else {
             return;
         };
         match &mut attempt.stage {
             UnpairStage::Queued { detached } => *detached = true,
             UnpairStage::WaitForDetach { .. } | UnpairStage::Verify => {
-                if let Some(query) = self
-                    .query
-                    .as_mut()
-                    .filter(|query| query.purpose == QueryPurpose::VerifyUnpair(attempt.send.seq))
-                {
+                if let Some(query) = self.query.as_mut().filter(|query| {
+                    query.purpose
+                        == (QueryPurpose::VerifyUnpair {
+                            slot,
+                            seq: attempt.send.seq,
+                        })
+                }) {
                     query.purpose = QueryPurpose::Discard;
                 }
-                self.unpair = None;
+                self.unpair[index] = None;
+                self.unpair_notices[index] = Some(PairingNotice::Unpaired);
                 self.unpair_succeeded();
             }
             UnpairStage::Cancelled => {}
@@ -1037,7 +1080,13 @@ impl Pairing {
             }
             return;
         }
-        let Some(attempt) = self.unpair.as_mut().filter(|attempt| attempt.send == send) else {
+        let Some(index) = send.slot.map(Slot::index) else {
+            return;
+        };
+        let Some(attempt) = self.unpair[index]
+            .as_mut()
+            .filter(|attempt| attempt.send == send)
+        else {
             return;
         };
         let detached = match attempt.stage {
@@ -1049,7 +1098,7 @@ impl Pairing {
                         conn: attempt.conn,
                     });
                 }
-                self.unpair = None;
+                self.unpair[index] = None;
                 return;
             }
             _ => return,
@@ -1061,7 +1110,8 @@ impl Pairing {
                     conn: attempt.conn,
                 });
                 if detached {
-                    self.unpair = None;
+                    self.unpair[index] = None;
+                    self.unpair_notices[index] = Some(PairingNotice::Unpaired);
                     self.unpair_succeeded();
                 } else {
                     attempt.stage = UnpairStage::WaitForDetach {
@@ -1070,11 +1120,13 @@ impl Pairing {
                 }
             }
             SendOutcome::Dropped(DropReason::SlotChanged) => {
-                self.unpair = None;
+                self.unpair[index] = None;
+                self.unpair_notices[index] = Some(PairingNotice::TrackerChanged);
                 self.notice = Some(PairingNotice::TrackerChanged);
             }
             _ => {
-                self.unpair = None;
+                self.unpair[index] = None;
+                self.unpair_notices[index] = Some(PairingNotice::UnpairFailed);
                 self.notice = Some(PairingNotice::UnpairFailed);
             }
         }

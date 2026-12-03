@@ -587,3 +587,105 @@ fn buffered_cut_uses_the_same_monotonic_time_for_the_power_mark_and_engine_conne
         );
     }
 }
+
+fn admission_gate() -> openut_runtime::operations::Gate {
+    use openut_runtime::operations::{Gate, Scope};
+    Gate {
+        scope: Scope {
+            power: true,
+            ..Scope::default()
+        },
+        dongle_present: true,
+        ..Gate::default()
+    }
+}
+
+#[test]
+fn conflicting_press_does_not_revoke_the_accepted_power_request() {
+    use openut_runtime::operations::{Conflict, Operations};
+    let mut replay = Replay::connected();
+    replay.runtime.connections[slot().index()] = Some(SetupConnection {
+        target: target(),
+        conn: CONNECTION,
+    });
+    let action = PowerAction::Off {
+        slot: slot(),
+        conn: CONNECTION,
+    };
+    replay
+        .runtime
+        .action_checked(1, action, Operations::default(), admission_gate());
+    replay.effects(1);
+    assert_eq!(replay.sender.sent.len(), 1);
+    let view = replay.runtime.view();
+    let operations = Operations {
+        power: replay.runtime.busy_slots(),
+        ..Operations::default()
+    };
+    replay
+        .runtime
+        .action_checked(2, action, operations, admission_gate());
+    assert_eq!(replay.runtime.view(), view);
+    assert!(replay.runtime.take_sends().is_empty());
+    assert!(replay.runtime.take_effects().is_empty());
+
+    replay.runtime.action_checked(
+        3,
+        action,
+        Operations {
+            setup: true,
+            ..Operations::default()
+        },
+        admission_gate(),
+    );
+    assert_eq!(
+        replay.runtime.take_effects(),
+        [PowerOutput::Blocked(PowerBlock::Conflict(Conflict::Setup))]
+    );
+    assert_eq!(replay.runtime.view(), view);
+    // The first send remains current and accepts its real receipt after rejection.
+    assert!(replay.runtime.is_current(replay.sender.sent[0]));
+    replay.outcome(4, SendOutcome::Sent);
+    replay.disconnect(5, true);
+    assert_eq!(replay.marks.len(), 1);
+}
+
+#[test]
+fn all_off_excludes_unpair_slots_and_keeps_the_remaining_host_last_gap() {
+    use openut_runtime::operations::Operations;
+    let mut power = PowerRuntime::new(PowerConfig::default());
+    power.set_allowed(0, Ok(()));
+    for index in 0..3 {
+        power.apply(
+            0,
+            PowerInput::Connected {
+                target: Target {
+                    slot: Slot::new(index).unwrap(),
+                    label: TrackerLabel(char::from(b'A' + index)),
+                },
+                conn: ConnId(u64::from(index) + 1),
+                host: index == 0,
+                usb: false,
+            },
+        );
+    }
+    let mut operations = Operations::default();
+    operations.unpair[1] = true;
+    power.action_checked(1, PowerAction::AllOff, operations, admission_gate());
+    let first = power.take_sends();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].target.slot.number(), 2);
+    assert!(!power.busy_slots()[1]);
+    power.apply(100, PowerInput::Tick);
+    assert!(power.take_sends().is_empty());
+    power.apply(101, PowerInput::Tick);
+    let host = power.take_sends();
+    assert_eq!(host.len(), 1);
+    assert_eq!(host[0].target.slot.number(), 0);
+    assert!(
+        power
+            .take_effects()
+            .iter()
+            .all(|effect| !matches!(effect, PowerOutput::Blocked(_)))
+    );
+}

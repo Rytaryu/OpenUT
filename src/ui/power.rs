@@ -60,6 +60,8 @@ pub(super) fn failure_notice(
 
 pub(super) const fn reason(block: PowerBlock) -> (&'static str, &'static str) {
     match block {
+        PowerBlock::Conflict(reason) => super::operation_reason::conflict(reason),
+        PowerBlock::DongleStopped => super::operation_reason::DONGLE_STOPPED,
         PowerBlock::HubRunning => (
             "VIVE Hubが起動しています",
             "VIVE Hubを終了してから、やり直してください",
@@ -214,6 +216,26 @@ mod tests {
                 "--try W14を付けずに起動しています",
                 "openut run --try W14で起動し直してください"
             )
+        );
+    }
+
+    #[test]
+    fn shared_operation_reasons_do_not_recommend_enabling_a_trial() {
+        use openut_runtime::operations::Conflict;
+        for conflict in [
+            Conflict::Pairing,
+            Conflict::Setup,
+            Conflict::Power,
+            Conflict::Unpair,
+        ] {
+            assert_eq!(
+                reason(PowerBlock::Conflict(conflict)),
+                super::super::operation_reason::conflict(conflict)
+            );
+        }
+        assert_eq!(
+            reason(PowerBlock::DongleStopped),
+            super::super::operation_reason::DONGLE_STOPPED
         );
     }
 
