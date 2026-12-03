@@ -408,26 +408,35 @@ fn latched_stops_use_setup_specific_headings_and_only_the_filled_close_action() 
 }
 
 #[test]
-fn preexisting_restart_reasons_keep_their_original_generic_heading_and_details() {
-    for (reason, detail) in [
+fn restart_dialogs_use_the_approved_reason_specific_heading_and_details() {
+    for (reason, mapped, heading, detail) in [
         (
             Failure::HubRunning,
-            "VIVE Hubを終了し、OpenUTを起動し直してください",
+            Failure::HubAppeared,
+            "VIVE Hubが起動したので、操作を止めています",
+            "VIVE Hubを終了してから、OpenUTを起動し直してください",
         ),
         (
             Failure::DongleRemoved,
+            Failure::DongleStopped,
+            "ドングルが外れたので、操作を止めています",
             "ドングルをPCに接続し、OpenUTを起動し直してください",
         ),
-        (Failure::SendingDisabled, "OpenUTを起動し直してください"),
-        (Failure::NoTrackers, "OpenUTを起動し直してください"),
     ] {
-        assert_eq!(
-            restart_required(reason),
-            Blocked {
-                heading: "セットアップをやり直すには再起動が必要です",
-                detail,
-            }
-        );
+        assert_eq!(restart_required(reason), blocked(mapped));
+        assert_eq!(restart_required(reason), Blocked { heading, detail });
+    }
+    for reason in [
+        Failure::SendingDisabled,
+        Failure::NoTrackers,
+        Failure::HubAppeared,
+        Failure::CaptureOverflow,
+        Failure::DongleStopped,
+        Failure::HostDisconnected,
+        Failure::NotTracking,
+        Failure::TimedOut,
+    ] {
+        assert_eq!(restart_required(reason), blocked(reason));
     }
 }
 
