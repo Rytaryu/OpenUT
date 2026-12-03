@@ -32,8 +32,9 @@ const path = require("path");
     for (const s of [T.freqPending, T.saveFailed, T.licenseMissing, T.licenseCannotOpen]) add(`設定の行の下の 1 行「${s}」（20 ＋ 印 16 ＋ 8 ＋ 14 ＋ 16）`, 20 + 16 + 8 + m(400, 14, s) + 16, PAGE);
     // Dialogs (3.4): 440 wide, 24 inside, so 392 for the words.
     const IN = 440 - 48;
-    // The trial dialog with each --try name (k5-pairing.md 5: K5; k6-setup.md: K6; settings-power.md 4.8: W14).
-    const dlgs = { ...W.dlg, "trial（K6）": W.trialFor("K6"), "trial（W14）": W.trialFor("W14") };
+    // The trial dialog with each --try name (k5-pairing.md 5: K5; k6-setup.md: K6; settings-power.md 4.8: W14;
+    // mvp-integrated.md 1.5: MVP for every operation once that name is in).
+    const dlgs = { ...W.dlg, "trial（K6）": W.trialFor("K6"), "trial（W14）": W.trialFor("W14"), "trial（MVP）": W.trialFor("MVP") };
     for (const [k, t] of Object.entries(dlgs)) {
       add(`ダイアログ ${k} の題（16 Bold）`, m(700, 16, t.title), IN);
       add(`ダイアログ ${k} の 1 行（14）`, m(400, 14, t.body), IN);
