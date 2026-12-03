@@ -2,6 +2,7 @@ use openut_dongle::record::TrackerLabel;
 use openut_runtime::{ConnId, HostGen, SendSeq as IntentSeq, Slot, Validity, WifiGen};
 
 use super::*;
+use crate::run::Trial;
 
 fn current() -> Current {
     Current {
@@ -52,8 +53,94 @@ fn finished(poll: QueuePoll) -> Vec<SendResult> {
 }
 
 #[test]
+fn commands_outside_each_trial_scope_are_retired_before_assembly_or_handoff() {
+    use openut_runtime::pairing::{Pairing, PairingAction, PairingInput, PairingOutput};
+    use openut_runtime::power::PowerSend;
+    use openut_runtime::setup::SetupSendKind;
+
+    let mut pairing = Pairing::new(Default::default());
+    let query = pairing
+        .apply(0, PairingInput::Action(PairingAction::Open), Ok(()))
+        .into_iter()
+        .find_map(|output| match output {
+            PairingOutput::Send(send) => Some(send),
+            _ => None,
+        })
+        .expect("a user opening pairing first requests the live slot table");
+    let seed = intent(1, SendKind::Atw);
+    let pair = Send {
+        target: seed.target,
+        ..query.into()
+    };
+    let setup = Send {
+        kind: SendKind::Setup(SetupSendKind::SaveMap),
+        reason: SendReason::Setup,
+        ..seed
+    };
+    let power = Send {
+        kind: SendKind::Power(PowerSend {
+            seq: seed.seq,
+            at_ms: seed.at_ms,
+            target: seed.target,
+            conn: ConnId(7),
+        }),
+        reason: SendReason::UserPower,
+        ..seed
+    };
+
+    for (trial, send) in [(Trial::K4, pair), (Trial::K5, setup), (Trial::K6, power)] {
+        for mode in [Mode::Device, Mode::Shadow] {
+            let facts = current();
+            assert_eq!(send.valid.check(send.target, &facts), Ok(()));
+            let gate = SendGate::new(facts);
+            let mut queue = SendQueue::new(0, mode, trial.scope());
+            assert_eq!(queue.enqueue(send, 0), None);
+            let mut handoffs = 0;
+            let results = match queue.poll(&gate, facts, 0, no_reports) {
+                QueuePoll::Finished(results) => results,
+                QueuePoll::Handoff(_) => {
+                    handoffs += 1;
+                    Vec::new()
+                }
+                QueuePoll::Waiting => panic!("a forbidden command must finish immediately"),
+            };
+            assert_eq!(handoffs, 0, "no report may reach a physical sender");
+            assert_eq!(
+                results,
+                [SendResult {
+                    send,
+                    outcome: SendOutcome::Dropped(DropReason::CommandNotAllowed),
+                }]
+            );
+            assert!(!queue.has_work());
+            assert!(!queue.is_stopped());
+            let logs = queue.take_logs();
+            assert_eq!(logs.len(), 1);
+            assert_eq!(
+                logs[0],
+                SendLog {
+                    at_ms: 0,
+                    id: send.id(),
+                    target: send.target,
+                    reason: Some(send.reason),
+                    mode,
+                    action: LogAction::Dropped {
+                        reason: DropReason::CommandNotAllowed,
+                        site: CheckSite::Queue,
+                    },
+                }
+            );
+            let line = logs[0].to_string();
+            assert!(line.contains(send.id().as_str()));
+            assert!(line.contains("枠 0 (A)"));
+            assert!(line.contains("許していない命令"));
+        }
+    }
+}
+
+#[test]
 fn shadow_paces_wifi_packets_and_discards_stale_intents_without_assembly() {
-    let mut queue = SendQueue::new(10, Mode::Shadow);
+    let mut queue = SendQueue::new(10, Mode::Shadow, Trial::K4.scope());
     let mut facts = current();
     let gate = SendGate::new(facts);
     let wifi = intent(1, SendKind::ShareWifi);
@@ -110,7 +197,7 @@ fn shadow_paces_wifi_packets_and_discards_stale_intents_without_assembly() {
 
 #[test]
 fn stop_cancels_waiting_and_future_intents() {
-    let mut queue = SendQueue::new(5, Mode::Shadow);
+    let mut queue = SendQueue::new(5, Mode::Shadow, Trial::K4.scope());
     let facts = current();
     let gate = SendGate::new(facts);
     let wifi = intent(1, SendKind::ShareWifi);
@@ -137,7 +224,7 @@ fn stop_cancels_waiting_and_future_intents() {
 
 #[test]
 fn shadow_requires_the_immediately_preceding_wifi_request() {
-    let mut queue = SendQueue::new(10, Mode::Shadow);
+    let mut queue = SendQueue::new(10, Mode::Shadow, Trial::K4.scope());
     let facts = current();
     let gate = SendGate::new(facts);
     let wifi = intent(3, SendKind::ShareWifi);
@@ -279,7 +366,7 @@ mod device {
 
     #[test]
     fn fifo_waits_for_the_matching_worker_result_and_enforces_the_gap() {
-        let mut queue = SendQueue::new(10, Mode::Device);
+        let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
         let facts = current();
         let gate = SendGate::new(facts);
         let first = intent(1, SendKind::Atw);
@@ -328,7 +415,7 @@ mod device {
 
     #[test]
     fn stale_wifi_is_dropped_before_assembly_and_after_handoff() {
-        let mut queue = SendQueue::new(10, Mode::Device);
+        let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
         let mut facts = current();
         let gate = SendGate::new(facts);
         let stale = intent(1, SendKind::ShareWifi);
@@ -408,7 +495,7 @@ mod device {
 
     #[test]
     fn stale_wifi_is_checked_again_by_the_queue_between_reports() {
-        let mut queue = SendQueue::new(10, Mode::Device);
+        let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
         let mut facts = current();
         let gate = SendGate::new(facts);
         let send = intent(1, SendKind::ShareWifi);
@@ -442,7 +529,7 @@ mod device {
 
     #[test]
     fn stopping_after_handoff_discards_one_logical_command() {
-        let mut queue = SendQueue::new(10, Mode::Device);
+        let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
         let facts = current();
         let gate = SendGate::new(facts);
         let send = intent(1, SendKind::ShareWifi);
@@ -477,7 +564,7 @@ mod device {
 
     #[test]
     fn missing_report_fails_without_retry() {
-        let mut queue = SendQueue::new(10, Mode::Device);
+        let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
         let facts = current();
         let gate = SendGate::new(facts);
         let send = intent(1, SendKind::Atw);
@@ -495,7 +582,7 @@ mod device {
 
     #[test]
     fn fw1_waits_for_all_four_wifi_reports_and_the_send_gap() {
-        let mut queue = SendQueue::new(10, Mode::Device);
+        let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
         let facts = current();
         let gate = SendGate::new(facts);
         let wifi = intent(1, SendKind::ShareWifi);
@@ -545,7 +632,7 @@ mod device {
     #[test]
     fn wifi_failure_discards_only_its_fw1_and_allows_a_later_request() {
         for build_fails in [false, true] {
-            let mut queue = SendQueue::new(10, Mode::Device);
+            let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
             let facts = current();
             let gate = SendGate::new(facts);
             let wifi = intent(1, SendKind::ShareWifi);
@@ -606,8 +693,8 @@ mod device {
 
     #[test]
     fn shadow_and_device_logs_distinguish_mode_and_preserve_trace_metadata() {
-        let mut device = SendQueue::new(10, Mode::Device);
-        let mut shadow = SendQueue::new(10, Mode::Shadow);
+        let mut device = SendQueue::new(10, Mode::Device, Trial::K4.scope());
+        let mut shadow = SendQueue::new(10, Mode::Shadow, Trial::K4.scope());
         let facts = current();
         let real_gate = SendGate::new(facts);
         let shadow_gate = SendGate::new(facts);
@@ -666,7 +753,7 @@ mod device {
 
     #[test]
     fn stopping_while_sink_is_blocked_logs_one_started_send_and_drains_the_tail() {
-        let mut queue = SendQueue::new(10, Mode::Device);
+        let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
         let mut facts = current();
         let gate = SendGate::new(facts);
         let wifi = intent(1, SendKind::ShareWifi);
@@ -728,7 +815,7 @@ mod device {
 
     #[test]
     fn latched_gate_retires_a_queued_command_without_building_a_report() {
-        let mut queue = SendQueue::new(10, Mode::Device);
+        let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
         let facts = current();
         let gate = SendGate::new(facts);
         let send = intent(1, SendKind::Atw);
@@ -747,7 +834,7 @@ mod device {
 
     #[test]
     fn an_untracked_started_report_blocks_the_next_handoff_and_stops_the_gate() {
-        let mut queue = SendQueue::new(10, Mode::Device);
+        let mut queue = SendQueue::new(10, Mode::Device, Trial::K4.scope());
         let facts = current();
         let gate = SendGate::new(facts);
         let started_send = intent(1, SendKind::Atw);

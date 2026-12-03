@@ -75,6 +75,7 @@ pub enum Validity {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DropReason {
+    CommandNotAllowed,
     Stopped,
     Disconnected,
     HostChanged,
