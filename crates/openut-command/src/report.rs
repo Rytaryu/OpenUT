@@ -54,6 +54,12 @@ pub enum AssemblyError {
     SlotOutOfRange,
     InvalidCountry,
     InvalidWifiAuxiliary,
+    Unavailable,
+    WifiFieldCount,
+    WifiNameLength,
+    WifiPasswordLength,
+    WifiFrequency,
+    WifiText,
 }
 
 impl fmt::Display for AssemblyError {
@@ -64,7 +70,13 @@ impl fmt::Display for AssemblyError {
             Self::NonPrintableAscii => "命令の文字列には表示できる ASCII 文字を使ってください",
             Self::SlotOutOfRange => "トラッカーの枠は 0 から 4 までです",
             Self::InvalidCountry => "Wi-Fi の国は英字 2 文字で指定してください",
-            Self::InvalidWifiAuxiliary => "Wi-Fi の Wt の値は数字 2 桁で指定してください",
+            Self::InvalidWifiAuxiliary => "Wi-Fi の名前の続きが不正です",
+            Self::Unavailable => "組み立てに必要な情報がありません",
+            Self::WifiFieldCount => "Wi-Fi 情報の欄数が不正です",
+            Self::WifiNameLength => "Wi-Fi の名前の長さが範囲外です",
+            Self::WifiPasswordLength => "Wi-Fi のパスワードの長さが範囲外です",
+            Self::WifiFrequency => "Wi-Fi の周波数が不正です",
+            Self::WifiText => "Wi-Fi 情報の文字が不正です",
         };
         f.write_str(message)
     }
