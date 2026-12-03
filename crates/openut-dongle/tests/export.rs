@@ -72,6 +72,54 @@ fn anonymized_replay_keeps_every_pose_across_sequence_wraparound() {
 }
 
 #[test]
+fn alphabetic_wifi_name_continuations_stay_private_in_shared_reports() {
+    let suffixes = ["q", "Qx", "Qxy", "ABCDEFGHIJKLM"];
+    let mut input = rows(RECORD);
+    input.truncate(1);
+    for (index, suffix) in suffixes.iter().enumerate() {
+        let body = format!("3Wt{suffix}");
+        let mut bytes = vec![
+            0x28,
+            0,
+            0,
+            0,
+            3,
+            0,
+            0,
+            0,
+            1,
+            1,
+            1,
+            u8::try_from(body.len()).unwrap(),
+        ];
+        bytes.extend_from_slice(body.as_bytes());
+        let event = openut_dongle::decode::Decoder::default().decode(&bytes);
+        assert!(format!("{event:?}").contains("[redacted]"));
+        input.push(
+            serde_json::to_value(Record::Input(RawReport {
+                mono_us: index as u64 * 8_000,
+                wall_ms: 1_764_288_000_000 + index as i64 * 8,
+                bytes,
+            }))
+            .unwrap(),
+        );
+    }
+    let export = anonymize_recording(Cursor::new(jsonl(&input)), None).unwrap();
+    let mut reader = RecordReader::new(Cursor::new(export.as_bytes())).unwrap();
+    assert!(reader.header().anonymized);
+    let mut reports = 0;
+    while let Some(record) = reader.read_record().unwrap() {
+        if let Record::Input(report) = record {
+            let payload = &report.bytes[12..12 + usize::from(report.bytes[11])];
+            assert_eq!(&payload[..3], b"3Wt");
+            assert_ne!(&payload[3..], suffixes[reports].as_bytes());
+            reports += 1;
+        }
+    }
+    assert_eq!(reports, suffixes.len());
+}
+
+#[test]
 fn reconstructs_the_record_and_preserves_activity_across_omissions() {
     let mut input = rows(RECORD);
     input.insert(

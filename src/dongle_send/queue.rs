@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, fmt};
 
-use openut_command::{CommandId, Report};
+use openut_command::{AssemblyError, CommandId, Report};
 use openut_runtime::{Current, DropReason, Send, SendKind, SendOutcome, SendReason, Target};
 
 use super::gate::{Applied, GateBroken, Handed, SendGate, SendSeq, Started};
@@ -21,6 +21,7 @@ pub enum CheckSite {
 pub enum LogAction {
     Sent,
     AssemblyFailed,
+    AssemblyRejected(AssemblyError),
     WorkerFailed,
     Dropped { reason: DropReason, site: CheckSite },
     StartedBeforeChange(DropReason),
@@ -64,6 +65,7 @@ impl fmt::Display for SendLog {
             LogAction::Sent if self.mode == Mode::Shadow => write!(f, " 送信候補"),
             LogAction::Sent => write!(f, " 送信"),
             LogAction::AssemblyFailed => write!(f, " 組み立て失敗"),
+            LogAction::AssemblyRejected(reason) => write!(f, " 組み立て失敗: {reason}"),
             LogAction::WorkerFailed => write!(f, " 送信失敗"),
             LogAction::Dropped { reason, site } => write!(f, " 破棄 {site:?} {reason:?}"),
             LogAction::StartedBeforeChange(reason) => write!(f, " 変更前に開始 {reason:?}"),
@@ -82,6 +84,24 @@ pub enum QueuePoll {
     Waiting,
     Handoff(Box<Handed>),
     Finished(Vec<SendResult>),
+}
+
+/// Distinguishes stale authorization from a static, data-free assembly reason.
+pub(crate) enum PrepareError {
+    Dropped(DropReason),
+    Assembly(AssemblyError),
+}
+
+impl From<DropReason> for PrepareError {
+    fn from(reason: DropReason) -> Self {
+        Self::Dropped(reason)
+    }
+}
+
+impl From<AssemblyError> for PrepareError {
+    fn from(reason: AssemblyError) -> Self {
+        Self::Assembly(reason)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -185,7 +205,9 @@ impl SendQueue {
         now_ms: u64,
         assemble: impl FnOnce(Send) -> Option<Vec<Report>>,
     ) -> QueuePoll {
-        self.poll_prechecked(gate, current, now_ms, |send| Ok(assemble(send)))
+        self.poll_prechecked(gate, current, now_ms, |send| {
+            assemble(send).ok_or_else(|| AssemblyError::Unavailable.into())
+        })
     }
 
     /// Distinguishes a rejection before the worker gate from an assembly failure.
@@ -194,7 +216,7 @@ impl SendQueue {
         gate: &SendGate,
         current: Current,
         now_ms: u64,
-        assemble: impl FnOnce(Send) -> Result<Option<Vec<Report>>, DropReason>,
+        assemble: impl FnOnce(Send) -> Result<Vec<Report>, PrepareError>,
     ) -> QueuePoll {
         if self.stopped.is_some() || self.in_flight.is_some() || now_ms < self.next_at_ms {
             return QueuePoll::Waiting;
@@ -253,13 +275,29 @@ impl SendQueue {
         };
         let reports = match assemble(send) {
             Ok(reports) => reports,
-            Err(reason) => {
+            Err(PrepareError::Dropped(reason)) => {
                 self.active = None;
                 return QueuePoll::Finished(vec![self.drop_queued(send, reason, now_ms)]);
             }
+            Err(PrepareError::Assembly(reason)) => {
+                self.active = None;
+                self.log(
+                    send,
+                    now_ms,
+                    if reason == AssemblyError::Unavailable {
+                        LogAction::AssemblyFailed
+                    } else {
+                        LogAction::AssemblyRejected(reason)
+                    },
+                );
+                return QueuePoll::Finished(vec![SendResult {
+                    send,
+                    outcome: SendOutcome::Failed,
+                }]);
+            }
         };
-        let Some(report) = reports
-            .filter(|reports| reports.len() == batch.report_count())
+        let Some(report) = (reports.len() == batch.report_count())
+            .then_some(reports)
             .and_then(|reports| reports.into_iter().nth(batch.next_report))
         else {
             self.active = None;

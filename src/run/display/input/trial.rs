@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use openut_command::{
-    CameraRate, FwStage, Report, TrackerAddress, TrackerCommand, TrackingRole,
+    AssemblyError, CameraRate, FwStage, Report, TrackerAddress, TrackerCommand, TrackingRole,
     WifiSecret as CommandWifi, tracker_builder,
 };
 use openut_core::event::PoseStatus;
@@ -151,25 +151,33 @@ impl TrackerEvents {
         unix_s: u64,
         camera_rate: CameraRate,
         wifi_country: [u8; 2],
-    ) -> Option<Vec<Report>> {
+    ) -> Result<Vec<Report>, AssemblyError> {
         if let SendKind::Pairing(intent) = send.kind {
             return (self.pairing_send_allowed() && self.runtime.pairing().is_current(&intent))
                 .then(|| intent.build())
                 .flatten()
-                .map(|report| vec![report]);
+                .map(|report| vec![report])
+                .ok_or(AssemblyError::Unavailable);
         }
         if !self.trial || !self.runtime.is_current(&send) {
-            return None;
+            return Err(AssemblyError::Unavailable);
         }
         let target = send.target;
-        let observation = self.slots[target.slot.index()].as_ref()?;
+        let observation = self.slots[target.slot.index()]
+            .as_ref()
+            .ok_or(AssemblyError::Unavailable)?;
         if observation.label != target.label {
-            return None;
+            return Err(AssemblyError::Unavailable);
         }
-        let target_address = TrackerAddress::from_bytes(*observation.address?.as_bytes());
-        let builder = tracker_builder(send.id())?;
+        let target_address = TrackerAddress::from_bytes(
+            *observation
+                .address
+                .ok_or(AssemblyError::Unavailable)?
+                .as_bytes(),
+        );
+        let builder = tracker_builder(send.id()).ok_or(AssemblyError::Unavailable)?;
         let command = match send.kind {
-            SendKind::Pairing(_) => return None,
+            SendKind::Pairing(_) => return Err(AssemblyError::Unavailable),
             SendKind::AssignNumber => TrackerCommand::AssignNumber(target.slot.number()),
             SendKind::Atw => TrackerCommand::Atw,
             SendKind::CameraRate => TrackerCommand::CameraRate(camera_rate),
@@ -181,15 +189,19 @@ impl TrackerEvents {
             SendKind::DisableAutoSleep => TrackerCommand::DisableAutoSleep,
             SendKind::Fw1 => TrackerCommand::FwStage(FwStage::AfterWifi),
             SendKind::ShareWifi => {
-                let source = self.runtime.host_wifi()?.0.borrow();
-                let wifi = explicit_wifi_fields(source.as_ref()?)?;
-                return builder
-                    .build(target_address, TrackerCommand::Wifi(&wifi))
-                    .ok();
+                let source = self
+                    .runtime
+                    .host_wifi()
+                    .ok_or(AssemblyError::Unavailable)?
+                    .0
+                    .borrow();
+                let wifi =
+                    explicit_wifi_fields(source.as_ref().ok_or(AssemblyError::Unavailable)?)?;
+                return builder.build(target_address, TrackerCommand::Wifi(&wifi));
             }
-            SendKind::Setup(_) | SendKind::Power(_) => return None,
+            SendKind::Setup(_) | SendKind::Power(_) => return Err(AssemblyError::Unavailable),
         };
-        builder.build(target_address, command).ok()
+        builder.build(target_address, command)
     }
 }
 
@@ -220,25 +232,37 @@ fn setup_observation(event: &DongleEvent) -> Option<(TrackerLabel, SetupObservat
     }
 }
 
-fn explicit_wifi_fields(source: &WifiSecret) -> Option<CommandWifi<'_>> {
+fn explicit_wifi_fields(source: &WifiSecret) -> Result<CommandWifi<'_>, AssemblyError> {
     let mut fields = source.fields();
-    let network = fields.next()?;
-    let password = fields.next()?;
-    let frequency = fields.next()?;
-    // U-23 is unresolved on hardware. A three-field WH has no explicit Wt.
-    // Accept only the trial shape with a separate two-digit fourth field.
-    let auxiliary = fields.next()?;
-    if fields.next().is_some()
-        || network.is_empty()
-        || password.is_empty()
-        || !frequency.bytes().all(|byte| byte.is_ascii_digit())
-        || auxiliary.len() != 2
-        || !auxiliary.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
+    let network = fields.next().ok_or(AssemblyError::WifiFieldCount)?;
+    let password = fields.next().ok_or(AssemblyError::WifiFieldCount)?;
+    let frequency = fields.next().ok_or(AssemblyError::WifiFieldCount)?;
+    if fields.next().is_some() {
+        return Err(AssemblyError::WifiFieldCount);
     }
-    let frequency = frequency.parse().ok()?;
-    Some(CommandWifi::new(frequency, network, auxiliary, password))
+    if !network
+        .bytes()
+        .chain(password.bytes())
+        .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+    {
+        return Err(AssemblyError::WifiText);
+    }
+    if !(14..=26).contains(&network.len()) {
+        return Err(AssemblyError::WifiNameLength);
+    }
+    if password.is_empty() || password.len() > 13 {
+        return Err(AssemblyError::WifiPasswordLength);
+    }
+    if frequency.is_empty() || !frequency.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(AssemblyError::WifiFrequency);
+    }
+    let frequency = frequency
+        .parse()
+        .map_err(|_| AssemblyError::WifiFrequency)?;
+    // D-155: trial-only provisional interpretation of U-23. ASCII validation
+    // precedes the byte split; no raw field or its length enters diagnostics.
+    let (prefix, suffix) = network.split_at(13);
+    Ok(CommandWifi::new(frequency, prefix, suffix, password))
 }
 
 #[cfg(test)]
@@ -251,12 +275,108 @@ mod tests {
     use super::*;
 
     fn compile(input: &TrackerEvents, send: Send) -> Option<Vec<Report>> {
-        input.assemble(send, 1_800_000_000, CameraRate::Hz60, *b"JP")
+        input
+            .assemble(send, 1_800_000_000, CameraRate::Hz60, *b"JP")
+            .ok()
     }
 
     fn payload(report: &Report) -> &[u8] {
         let bytes = report.as_bytes_for_transport();
         &bytes[12..12 + usize::from(bytes[11])]
+    }
+
+    fn wifi_reports(body: &str) -> Result<Vec<Report>, AssemblyError> {
+        let raw = text(0, 0, 1, format!("WH{body}").as_bytes());
+        let secret = openut_dongle::decode::Decoder::default()
+            .decode_with_secrets(&raw.bytes)
+            .wifi_secret
+            .expect("printable synthetic WH");
+        let wifi = explicit_wifi_fields(&secret)?;
+        tracker_builder(openut_command::CommandId::Tc12)
+            .unwrap()
+            .build(
+                TrackerAddress::from_bytes([0, 0, 0, 0, 1]),
+                TrackerCommand::Wifi(&wifi),
+            )
+    }
+
+    #[test]
+    fn three_field_wifi_splits_only_supported_name_lengths() {
+        for length in [14, 15, 26] {
+            let name = "N".repeat(length);
+            let password = "P".repeat(13);
+            let reports = wifi_reports(&format!("{name},{password},5975")).unwrap();
+            assert_eq!(reports.len(), 4);
+            assert_eq!(payload(&reports[0]), b"Wf5975");
+            assert_eq!(
+                payload(&reports[1]),
+                format!("Ws{}", &name[..13]).as_bytes()
+            );
+            assert_eq!(
+                payload(&reports[2]),
+                format!("Wt{}", &name[13..]).as_bytes()
+            );
+            assert_eq!(payload(&reports[3]), format!("Wp{password}").as_bytes());
+            assert!(
+                reports
+                    .iter()
+                    .all(|report| format!("{report:?}") == "Report(<redacted>)")
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_wifi_shapes_have_static_reasons_without_values_or_lengths() {
+        let name = "ABCDEFGHIJKLMNO";
+        let cases = [
+            (format!("{name},SECRET"), AssemblyError::WifiFieldCount),
+            (
+                format!("{name},SECRET,5975,07"),
+                AssemblyError::WifiFieldCount,
+            ),
+            (
+                format!("{},SECRET,5975", "N".repeat(13)),
+                AssemblyError::WifiNameLength,
+            ),
+            (
+                format!("{},SECRET,5975", "N".repeat(27)),
+                AssemblyError::WifiNameLength,
+            ),
+            (
+                format!("{name},{},5975", "P".repeat(14)),
+                AssemblyError::WifiPasswordLength,
+            ),
+            (format!("{name},,5975"), AssemblyError::WifiPasswordLength),
+            (format!("{name},SECRET,"), AssemblyError::WifiFrequency),
+            (format!("{name},SECRET,59x5"), AssemblyError::WifiFrequency),
+            (format!("{name},SECRET,65536"), AssemblyError::WifiFrequency),
+        ];
+        for (body, expected) in cases {
+            let error = wifi_reports(&body).unwrap_err();
+            assert_eq!(error, expected);
+            let diagnostic = format!("{error:?}: {error}");
+            assert!(!diagnostic.bytes().any(|byte| byte.is_ascii_digit()));
+            for field in body.split(',').filter(|field| !field.is_empty()) {
+                assert!(!diagnostic.contains(field));
+            }
+        }
+    }
+
+    #[test]
+    fn non_ascii_or_control_wifi_never_reaches_the_byte_split() {
+        for body in [
+            "WHABCDEFGHIJKLéNO,SECRET,5975",
+            "WHABCDEFGHIJKLMNO,SEC\nRET,5975",
+            "WHABCDEFGHIJKLMNO,SECRET,5975\0",
+        ] {
+            let raw = text(0, 0, 1, body.as_bytes());
+            assert!(
+                openut_dongle::decode::Decoder::default()
+                    .decode_with_secrets(&raw.bytes)
+                    .wifi_secret
+                    .is_none()
+            );
+        }
     }
 
     fn sends(outputs: Vec<Output>) -> impl Iterator<Item = Send> {
@@ -489,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn trial_builds_ordered_wifi_reports_only_with_an_explicit_auxiliary_field() {
+    fn trial_builds_ordered_wifi_reports_from_three_fields_and_discards_stale_credentials() {
         let mut adapter = TrackerEvents::trial();
         start_host(&mut adapter);
         adapter.report(&text(1_060, 2, 1, b"WHtest-net,test-pass,5975"));
@@ -508,13 +628,18 @@ mod tests {
                 .expect("Wi-Fi assignment intent")
         };
         let invalid = wifi(&mut adapter, 1_200, b"WHtest-net,test-pass,5975");
-        // Refuse the three-field wire shape rather than reusing frequency digits for Wt.
+        // Short names have no verified continuation policy, so they remain unsent.
         assert!(compile(&adapter, invalid).is_none());
-        let stale = wifi(&mut adapter, 1_210, b"WHtest-net,test-pass,5975,07");
-        let reports = compile(&adapter, stale).expect("fully specified synthetic credentials");
+        let stale = wifi(&mut adapter, 1_210, b"WHABCDEFGHIJKLMNO,test-pass,5975");
+        let reports = compile(&adapter, stale).expect("three synthetic Wi-Fi fields");
         assert_eq!(
             reports.iter().map(payload).collect::<Vec<_>>(),
-            [b"Wf5975".as_slice(), b"Wstest-net", b"Wt07", b"Wptest-pass",]
+            [
+                b"Wf5975".as_slice(),
+                b"WsABCDEFGHIJKLM",
+                b"WtNO",
+                b"Wptest-pass",
+            ]
         );
         assert!(
             reports
@@ -522,7 +647,7 @@ mod tests {
                 .all(|report| format!("{report:?}") == "Report(<redacted>)")
         );
 
-        let malformed = wifi(&mut adapter, 1_220, b"WHtest-net,test-pass,5975,0x");
+        let malformed = wifi(&mut adapter, 1_220, b"WHABCDEFGHIJKLMNO,test-pass,5975,07");
         assert!(compile(&adapter, stale).is_none());
         assert!(compile(&adapter, malformed).is_none());
         assert!(
@@ -561,7 +686,7 @@ mod tests {
             adapter.report(&text(20, 1, 1, b"NAZZ"));
             adapter.report(&pair(30, 2, 2, false));
             adapter.report(&text(40, 2, 2, b"NAZZ"));
-            adapter.report(&text(90, 2, 2, b"WHtest-net,test-pass,5975,07"));
+            adapter.report(&text(90, 2, 2, b"WHABCDEFGHIJKLMNO,test-pass,5975"));
             adapter
         };
 
@@ -597,7 +722,12 @@ mod tests {
         let reports = compile(&coarse, send).expect("cached synthetic Wi-Fi can be assembled");
         assert_eq!(
             reports.iter().map(payload).collect::<Vec<_>>(),
-            [b"Wf5975".as_slice(), b"Wstest-net", b"Wt07", b"Wptest-pass"],
+            [
+                b"Wf5975".as_slice(),
+                b"WsABCDEFGHIJKLM",
+                b"WtNO",
+                b"Wptest-pass"
+            ],
         );
     }
 
@@ -607,7 +737,7 @@ mod tests {
         adapter.start(0);
         adapter.report(&pair(10, 2, 1, false));
         adapter.report(&text(20, 2, 1, b"NAZZ"));
-        adapter.report(&text(25, 2, 1, b"WHtest-net,test-pass,5975,07"));
+        adapter.report(&text(25, 2, 1, b"WHABCDEFGHIJKLMNO,test-pass,5975"));
         adapter.downgrade();
 
         let output = adapter.advance_to(1_021);

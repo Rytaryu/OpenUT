@@ -103,13 +103,13 @@ fn tracking_and_map_creation_modes_have_distinct_builders() {
 
 #[test]
 fn wifi_reports_use_the_specified_order_and_redact_all_values_from_debug() {
-    let secret = WifiSecret::new(5975, "TEST-WIFI-XY", "07", "TEST-KEY-ABCD");
+    let secret = WifiSecret::new(5975, "TEST-WIFI-ABC", "xy", "TEST-KEY-ABCD");
     let reports = build(TrackerCommand::Wifi(&secret)).expect("build Wi-Fi reports");
     assert_eq!(reports.len(), 4);
     for (report, payload) in reports.iter().zip([
         b"Wf5975".as_slice(),
-        b"WsTEST-WIFI-XY",
-        b"Wt07",
+        b"WsTEST-WIFI-ABC",
+        b"Wtxy",
         b"WpTEST-KEY-ABCD",
     ]) {
         assert_frame(report, payload);
@@ -121,6 +121,51 @@ fn wifi_reports_use_the_specified_order_and_redact_all_values_from_debug() {
             .iter()
             .all(|report| format!("{report:?}") == "Report(<redacted>)")
     );
+}
+
+#[test]
+fn wifi_name_continuation_accepts_the_wire_boundaries_without_a_digit_requirement() {
+    for suffix in ["x", "xy", "ABCDEFGHIJKLM"] {
+        let secret = WifiSecret::new(5180, "TEST-WIFI-ABC", suffix, "TEST-KEY-ABCD");
+        let reports = build(TrackerCommand::Wifi(&secret)).expect("synthetic name continuation");
+        assert_eq!(reports.len(), 4);
+        assert_frame(&reports[0], b"Wf5180");
+        assert_frame(&reports[1], b"WsTEST-WIFI-ABC");
+        assert_frame(&reports[2], format!("Wt{suffix}").as_bytes());
+        assert_frame(&reports[3], b"WpTEST-KEY-ABCD");
+        assert_eq!(format!("{secret:?}"), "WifiSecret(<redacted>)");
+    }
+    let too_long = WifiSecret::new(5180, "TEST-WIFI-ABC", "ABCDEFGHIJKLMN", "TEST-KEY-ABCD");
+    let error = build(TrackerCommand::Wifi(&too_long)).unwrap_err();
+    assert_eq!(error, AssemblyError::TextTooLong);
+    assert!(!format!("{error} {error:?}").contains("ABCDEFGHIJKLMN"));
+}
+
+#[test]
+fn wifi_name_continuation_rejects_nonprintable_or_nonascii_text() {
+    for suffix in ["a\nB", "a\tB", "a\0B", "\u{7f}", "é"] {
+        let secret = WifiSecret::new(5180, "TEST-WIFI-ABC", suffix, "TEST-KEY-ABCD");
+        let error = build(TrackerCommand::Wifi(&secret)).unwrap_err();
+        assert_eq!(error, AssemblyError::NonPrintableAscii);
+        assert!(!format!("{error} {error:?}").contains(suffix));
+    }
+}
+
+#[test]
+fn wifi_assembly_failure_reasons_are_static_and_contain_no_numeric_lengths() {
+    for error in [
+        AssemblyError::Unavailable,
+        AssemblyError::WifiFieldCount,
+        AssemblyError::WifiNameLength,
+        AssemblyError::WifiPasswordLength,
+        AssemblyError::WifiFrequency,
+        AssemblyError::WifiText,
+        AssemblyError::InvalidWifiAuxiliary,
+    ] {
+        let displayed = error.to_string();
+        assert!(!displayed.is_empty());
+        assert!(!displayed.chars().any(|value| value.is_ascii_digit()));
+    }
 }
 
 #[test]
@@ -166,7 +211,7 @@ fn rejects_wrong_variant_and_unsupported_field_formats() {
         build(TrackerCommand::Wifi(&invalid_ascii)).unwrap_err(),
         AssemblyError::NonPrintableAscii
     );
-    let invalid_aux = WifiSecret::new(5975, "TEST", "7a", "TEST");
+    let invalid_aux = WifiSecret::new(5975, "TEST", "", "TEST");
     assert_eq!(
         build(TrackerCommand::Wifi(&invalid_aux)).unwrap_err(),
         AssemblyError::InvalidWifiAuxiliary
