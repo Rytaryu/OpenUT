@@ -71,6 +71,14 @@ const path = require("path");
       lines.push({ what: `ステータスパネル ${r}（見出し 16 Bold ＋ すること 14。末尾 13 文字、ほか 99 件）`,
         n: wrap(n.headline, `700 16px ${fam}`, lineW(MIN_W)).length + wrap(n.action, `400 14px ${fam}`, lineW(MIN_W)).length, text: "" });
     }
+    // Connection advice (2.3, 3.2): in the line (headline 16 Bold + action 14), or, when the line is taken, one card
+    // of the list (headline 14 Bold + 16 + action 14 on one line).
+    const ADV = { pair: "ペアリングが範囲にある", reconnect: "ペアリングが範囲にない", unknownHost: "起動前につながったトラッカー" };
+    for (const k of Object.keys(X.advice)) {
+      const a = X.advice[k], hl = wrap(a.headline, `700 16px ${fam}`, lineW(MIN_W)), ac = wrap(a.action, `400 14px ${fam}`, lineW(MIN_W));
+      lines.push({ what: `ステータスパネルの案内（見出し 16 Bold ＋ すること 14。${ADV[k]}）`, n: hl.length + ac.length, text: hl.concat(ac).join(" / ") });
+      add(`案内の一覧の案内（14 Bold ＋ 16 ＋ 14。${ADV[k]}。1 行）`, m(700, 14, X.plain(a.headline)) + 16 + m(400, 14, X.plain(a.action)), MIN_W - 40 - 32 - 16 - 12);
+    }
     for (const [k, S] of [["見本 j", SA], ["W だけ", SW]]) {
       const r1 = X.notice("R1", "Raised", "", X.label({ hub: 99, tail: S }));
       L(`ステータスパネルのすること R1（14。末尾 32 文字、${k}）`, r1.action, `400 14px ${fam}`, lineW(MIN_W));
