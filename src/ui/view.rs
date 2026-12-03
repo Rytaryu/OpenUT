@@ -1,9 +1,9 @@
-//! Presents only the data in the watcher's display model.
+//! Presents only the data in the supplied display model.
 
 use openut::notify::{NoticeText, fault_text};
 use openut_core::display::{
-    CalibrationView, DeviceRow, DisplayModel, FaultRow, Line, MapView, Overall, UserState,
-    WatchHealth,
+    CalibrationView, ConnectionAdvice, DeviceRow, DisplayModel, FaultRow, Line, MapView, Overall,
+    UserState, WatchHealth,
 };
 use openut_core::event::Battery;
 use openut_core::rules::{RuleId, Step};
@@ -89,6 +89,7 @@ pub(super) fn waiting() -> DisplayModel {
         pick_folder: false,
         map: MapView::Unknown,
         calibration: CalibrationView::Unknown,
+        connection_advice: None,
     }
 }
 
@@ -111,6 +112,11 @@ pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
     };
     let tooltip = if let Some(description) = description {
         format!("{name}：{description}")
+    } else if let Some(advice) = display
+        .connection_advice
+        .filter(|_| !panel_occupied(display))
+    {
+        format!("待機中：{}", advice.headline())
     } else {
         let connected = display
             .devices
@@ -134,7 +140,7 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         Line::Fault(row) if active_fault(row) => Some(row),
         _ => None,
     });
-    let line = if let Some(row) = selected {
+    let mut line = if let Some(row) = selected {
         format_fault(row, tracking_wait_s)
     } else {
         status_action(display.line.as_ref()).map(|headline| ActionText {
@@ -144,7 +150,7 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         })
     };
     let shown = selected.and_then(|row| display.faults.iter().position(|fault| fault == row));
-    let notices = display
+    let mut notices: Vec<_> = display
         .faults
         .iter()
         .enumerate()
@@ -154,6 +160,14 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         })
         .filter_map(|(_, row)| format_fault(row, tracking_wait_s))
         .collect();
+    if let Some(advice) = display.connection_advice {
+        let advice = format_advice(advice);
+        if line.is_none() {
+            line = Some(advice);
+        } else {
+            notices.push(advice);
+        }
+    }
 
     WindowView {
         overall: visible_overall(display),
@@ -188,6 +202,21 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         }),
         greyed: display.greyed,
         pick_folder: display.pick_folder,
+    }
+}
+
+fn panel_occupied(display: &DisplayModel) -> bool {
+    display.line.as_ref().is_some_and(|line| match line {
+        Line::Fault(row) => active_fault(row),
+        _ => status_action(Some(line)).is_some(),
+    })
+}
+
+fn format_advice(advice: ConnectionAdvice) -> ActionText {
+    ActionText {
+        headline: advice.headline().to_owned(),
+        action: Some(advice.action().to_owned()),
+        tone: Some(Overall::Waiting),
     }
 }
 

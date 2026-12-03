@@ -695,6 +695,23 @@ fn wrap(
     bold: bool,
     color: Color32,
 ) -> std::sync::Arc<egui::Galley> {
+    if text.contains('|') {
+        let font = font(size, bold);
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        for segment in text.split('|') {
+            let candidate = format!("{line}{segment}");
+            let measured = p.layout_no_wrap(candidate.clone(), font.clone(), color);
+            if !line.is_empty() && measured.size().x > width {
+                lines.push(line);
+                line = segment.to_owned();
+            } else {
+                line = candidate;
+            }
+        }
+        lines.push(line);
+        return p.layout_no_wrap(lines.join("\n"), font, color);
+    }
     p.layout(text.to_owned(), font(size, bold), color, width)
 }
 

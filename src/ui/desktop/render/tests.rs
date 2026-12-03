@@ -67,6 +67,169 @@ fn text_bounds(shapes: &[egui::epaint::ClippedShape], text: &str) -> Rect {
         .unwrap_or_else(|| panic!("missing {text}"))
 }
 
+fn advice_shapes(
+    display: &openut_core::display::DisplayModel,
+    width: f32,
+    height: f32,
+) -> Vec<egui::epaint::ClippedShape> {
+    use crate::ui::view;
+
+    let context = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+    fonts.families.insert(super::fonts::bold_family(), regular);
+    context.set_fonts(fonts);
+    context.set_visuals(visuals());
+    let view = view::window(display, 60);
+    let mut shapes = Vec::new();
+    for frame in 0..2 {
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))),
+                time: Some(frame as f64),
+                ..Default::default()
+            },
+            |ui| {
+                draw(ui, &view, None, None, None, false, None);
+            },
+        );
+        output.textures_delta.clear();
+        shapes = output.shapes;
+    }
+    assert!(!context.tessellate(shapes.clone(), 1.0).is_empty());
+    shapes
+}
+
+fn advice_text<'a>(
+    shapes: &'a [egui::epaint::ClippedShape],
+    text: &str,
+) -> &'a egui::epaint::TextShape {
+    let text = text.replace('|', "");
+    let matches = shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Text(shape) if shape.galley.text().replace('\n', "") == text => {
+                let bounds = Rect::from_min_size(shape.pos, shape.galley.size());
+                assert!(clipped.clip_rect.contains_rect(bounds), "clipped {text}");
+                Some(shape)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(matches.len(), 1, "advice must appear once: {text}");
+    matches[0]
+}
+
+fn assert_advice_breakpoints(shape: &egui::epaint::TextShape, source: &str) {
+    let ends = source
+        .split('|')
+        .scan(0, |total, segment| {
+            *total += segment.len();
+            Some(*total)
+        })
+        .collect::<Vec<_>>();
+    let mut end = 0;
+    for line in shape.galley.text().split('\n') {
+        end += line.len();
+        assert!(
+            ends.contains(&end),
+            "wrapped inside an advice segment: {line}"
+        );
+    }
+    assert!(!shape.galley.text().contains('|'));
+}
+
+#[test]
+fn connection_advice_uses_the_panel_and_only_approved_breakpoints_at_supported_sizes() {
+    use crate::ui::view;
+    use openut_core::display::ConnectionAdvice;
+
+    for advice in [
+        ConnectionAdvice::Reconnect,
+        ConnectionAdvice::Pair,
+        ConnectionAdvice::UnknownHost,
+    ] {
+        for (width, height) in [(1000.0, 600.0), (1120.0, 640.0)] {
+            let mut display = view::waiting();
+            display.connection_advice = Some(advice);
+            let view = view::window(&display, 60);
+            assert!(view.line.is_some());
+            assert!(view.notices.is_empty());
+            let shapes = advice_shapes(&display, width, height);
+            let headline = advice_text(&shapes, advice.headline());
+            let action = advice_text(&shapes, advice.action());
+            assert_advice_breakpoints(headline, advice.headline());
+            assert_advice_breakpoints(action, advice.action());
+            let headline_bounds = Rect::from_min_size(headline.pos, headline.galley.size());
+            let action_bounds = Rect::from_min_size(action.pos, action.galley.size());
+            assert!(headline_bounds.bottom() < action_bounds.top());
+            for bounds in [headline_bounds, action_bounds] {
+                assert!(bounds.left() >= 208.0 && bounds.right() <= width - 338.0);
+                assert!(bounds.top() >= 30.0 && bounds.bottom() <= 98.0);
+            }
+            let heading_font = &headline.galley.job.sections[0].format.font_id;
+            let action_font = &action.galley.job.sections[0].format.font_id;
+            assert_eq!(heading_font.size, 16.0);
+            assert_eq!(heading_font.family, super::fonts::bold_family());
+            assert_eq!(action_font.size, 14.0);
+            assert_eq!(action_font.family, egui::FontFamily::Proportional);
+            if advice == ConnectionAdvice::Pair {
+                assert!(
+                    action
+                        .galley
+                        .text()
+                        .split('\n')
+                        .any(|line| line.contains("電源ボタンを2秒長押ししてください"))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn connection_advice_with_r4_keeps_the_fault_panel_and_one_last_waiting_notice() {
+    use crate::ui::view;
+    use openut_core::display::{ConnectionAdvice, FaultRow, Line, Overall};
+    use openut_core::rules::{RuleId, Step};
+    use openut_core::tracker::TrackerLabel;
+
+    for (width, height) in [(1000.0, 600.0), (1120.0, 640.0)] {
+        let mut display = view::waiting();
+        let fault = FaultRow {
+            rule: RuleId::R4,
+            step: Step::Raised,
+            target: TrackerLabel::default(),
+            host: None,
+            repetitions: 1,
+        };
+        display.overall = Overall::Fault;
+        display.line = Some(Line::Fault(fault.clone()));
+        display.faults = vec![fault];
+        display.connection_advice = Some(ConnectionAdvice::UnknownHost);
+        let view = view::window(&display, 60);
+        assert_eq!(view.notices.len(), 1);
+        assert_eq!(view.notices[0].tone, Some(Overall::Waiting));
+        let shapes = advice_shapes(&display, width, height);
+        let fault = text_bounds(&shapes, &view.line.as_ref().unwrap().headline);
+        let headline = advice_text(&shapes, ConnectionAdvice::UnknownHost.headline());
+        let action = advice_text(&shapes, ConnectionAdvice::UnknownHost.action());
+        let headline_bounds = Rect::from_min_size(headline.pos, headline.galley.size());
+        let action_bounds = Rect::from_min_size(action.pos, action.galley.size());
+        assert!(fault.bottom() < headline_bounds.top());
+        assert!(headline_bounds.left() >= 64.0);
+        assert!(action_bounds.right() <= width - 20.0);
+        assert_eq!(headline_bounds.top(), action_bounds.top());
+        assert_eq!(headline.galley.job.sections[0].format.font_id.size, 14.0);
+        assert_eq!(action.galley.job.sections[0].format.font_id.size, 14.0);
+        assert_eq!(
+            style::notice(view.notices[0].tone, false).0,
+            DeviceTone::Waiting
+        );
+        assert_advice_breakpoints(headline, ConnectionAdvice::UnknownHost.headline());
+        assert_advice_breakpoints(action, ConnectionAdvice::UnknownHost.action());
+    }
+}
+
 #[test]
 fn three_tracker_rows_keep_text_and_dividers_apart_with_pairing_actions() {
     for width in [1000.0, 1120.0] {

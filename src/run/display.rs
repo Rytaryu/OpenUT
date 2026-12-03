@@ -15,17 +15,20 @@ use openut_runtime::setup::Setup;
 
 use crate::notify::notice_line;
 
+mod connection;
 pub(super) mod input;
+mod rf_status;
 
 #[cfg(test)]
 mod replay_tests;
 
-const WAITING: &str = "待機中です。トラッカーの電源を入れ直してください。";
+const WAITING: &str = "待機中です。";
 
 pub(super) struct TrackingDisplay {
     engine: Engine,
     map: MapView,
     calibration: CalibrationView,
+    connection: connection::ConnectionGuidance,
 }
 
 impl TrackingDisplay {
@@ -34,7 +37,31 @@ impl TrackingDisplay {
             engine: Engine::new(EngineConfig::default()),
             map: MapView::Unknown,
             calibration: CalibrationView::Unknown,
+            connection: connection::ConnectionGuidance::new(30_000, false),
         }
+    }
+
+    pub(super) fn configure_connection_advice(&mut self, delay_ms: u64, pairing: bool) {
+        self.connection = connection::ConnectionGuidance::new(delay_ms, pairing);
+    }
+
+    pub(super) fn update_connection_advice(
+        &mut self,
+        at_ms: u64,
+        hub_running: bool,
+        connected: bool,
+        unknown_host_wifi: bool,
+    ) {
+        self.connection.update(
+            at_ms,
+            connection::ConnectionFacts {
+                dongle_present: self.engine.snapshot().dongle
+                    == openut_core::state::DongleState::Connected,
+                hub_running,
+                connected,
+                unknown_host_wifi,
+            },
+        );
     }
 
     pub(super) fn apply(
@@ -45,6 +72,15 @@ impl TrackingDisplay {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         for output in outputs {
             if let Output::Event(event) = output {
+                // Runtime emits this only when no host is known. Its connection
+                // advice owns that case; M1's repeated-request R1 does not apply.
+                // Actual exhausted host retries still use HostWifiTimedOut.
+                if matches!(
+                    event,
+                    openut_core::event::Event::WifiRequestUnanswered { .. }
+                ) {
+                    continue;
+                }
                 self.engine.apply(Timed {
                     event,
                     at,
@@ -115,6 +151,9 @@ impl TrackingDisplay {
         );
         model.map = self.map;
         model.calibration = self.calibration;
+        model.connection_advice = (snapshot.dongle == openut_core::state::DongleState::Connected)
+            .then_some(self.connection.advice)
+            .flatten();
         model
     }
 
@@ -155,6 +194,7 @@ impl TrackingDisplay {
         {
             lines.push(WAITING.to_owned());
         }
+        lines.extend(model.connection_advice.map(|advice| advice.message()));
         lines.extend(model.devices.iter().map(|row| device_line(row, &snapshot)));
         lines.extend(map_line(model.map).map(str::to_owned));
         lines.extend(calibration_line(model.calibration).map(str::to_owned));

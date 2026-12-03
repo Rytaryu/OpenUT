@@ -1,4 +1,5 @@
 use super::*;
+use openut_core::display::ConnectionAdvice;
 use openut_core::tracker::{Serial, TrackerLabel};
 
 fn row(connection: Connection, state: Option<UserState>) -> DeviceRow {
@@ -25,6 +26,170 @@ fn fault(rule: RuleId, step: Step) -> FaultRow {
         host: None,
         repetitions: 1,
     }
+}
+
+#[test]
+fn typed_connection_advice_preserves_the_requested_action_without_device_details() {
+    let mut display = waiting();
+    assert!(display.connection_advice.is_none());
+    assert!(window(&display, 60).line.is_none());
+    assert!(window(&display, 60).notices.is_empty());
+    let mut retained = row(Connection::Disconnected, None);
+    retained.serial = Some(Serial("SYNTHETIC-PRIVATE-SERIAL".into()));
+    retained.label.serial_tail = Some("PRIVATE-SERIAL".into());
+    retained.firmware = Some("SYNTHETIC-PRIVATE-FIRMWARE".into());
+    display.devices.push(retained);
+
+    for (advice, headline, action) in [
+        (
+            ConnectionAdvice::Reconnect,
+            "トラッカーが|つながっていません",
+            "トラッカーの|電源を|入れ直してください",
+        ),
+        (
+            ConnectionAdvice::Pair,
+            "トラッカーが|つながっていません",
+            "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください",
+        ),
+        (
+            ConnectionAdvice::UnknownHost,
+            "OpenUTの|起動前に|つながった|トラッカーが|あります",
+            "すべての|トラッカーの|電源を|入れ直してください",
+        ),
+    ] {
+        display.connection_advice = Some(advice);
+        let view = window(&display, 60);
+        assert!(view.notices.is_empty());
+        let line = view.line.unwrap();
+        assert_eq!(advice.headline(), headline);
+        assert_eq!(advice.action(), action);
+        assert_eq!(line.headline, headline);
+        assert_eq!(line.action.as_deref(), Some(action));
+        assert_eq!(line.tone, Some(Overall::Waiting));
+        assert_eq!(
+            crate::ui::style::notice(line.tone, false),
+            (
+                DeviceTone::Waiting,
+                crate::ui::style::indicator(DeviceTone::Waiting),
+                crate::ui::style::INK
+            )
+        );
+        for text in [&line.headline, line.action.as_ref().unwrap()] {
+            assert!(!text.contains("PRIVATE"));
+            assert!(!text.contains("SYNTHETIC"));
+        }
+        let plain_headline = headline.replace('|', "");
+        let plain_action = action.replace('|', "");
+        assert_eq!(
+            advice.message(),
+            format!("{plain_headline}。{plain_action}")
+        );
+        assert_eq!(
+            tray(&display, 60).tooltip,
+            format!("待機中：{plain_headline}")
+        );
+        match advice {
+            ConnectionAdvice::Reconnect => {
+                assert!(!plain_action.contains("ペアリング"));
+                assert!(!plain_action.contains("2秒"));
+            }
+            ConnectionAdvice::Pair => {
+                let open = plain_action.find("新規ペアリングを開いてから").unwrap();
+                let press = plain_action
+                    .find("電源ボタンを2秒長押ししてください")
+                    .unwrap();
+                assert!(open < press);
+            }
+            ConnectionAdvice::UnknownHost => {
+                assert!(plain_headline.contains("OpenUTの起動前につながった"));
+                assert!(plain_action.contains("すべてのトラッカーの電源を入れ直してください"));
+                assert!(!plain_action.contains("ペアリング"));
+            }
+        }
+    }
+    display.connection_advice = None;
+    assert!(window(&display, 60).line.is_none());
+    assert!(window(&display, 60).notices.is_empty());
+    assert_eq!(tray(&display, 60).tooltip, "待機中");
+}
+
+#[test]
+fn connection_advice_follows_existing_faults_without_replacing_or_duplicating_them() {
+    let mut display = waiting();
+    display.overall = Overall::Fault;
+    let selected = FaultRow {
+        target: TrackerLabel::default(),
+        ..fault(RuleId::R4, Step::Raised)
+    };
+    display.line = Some(Line::Fault(selected.clone()));
+    display.faults = vec![selected];
+    let before = window(&display, 60);
+    let headline = before.line.unwrap().headline;
+    assert!(before.notices.is_empty());
+    let tooltip = tray(&display, 60).tooltip;
+
+    display.connection_advice = Some(ConnectionAdvice::UnknownHost);
+    let view = window(&display, 60);
+    assert_eq!(view.overall, Overall::Fault);
+    assert_eq!(view.line.unwrap().headline, headline);
+    assert_eq!(view.notices.len(), 1);
+    assert_eq!(
+        view.notices[0].headline,
+        ConnectionAdvice::UnknownHost.headline()
+    );
+    assert_eq!(
+        view.notices[0].action.as_deref(),
+        Some(ConnectionAdvice::UnknownHost.action())
+    );
+    assert_eq!(view.notices[0].tone, Some(Overall::Waiting));
+    assert_eq!(
+        crate::ui::style::notice(view.notices[0].tone, false).0,
+        DeviceTone::Waiting
+    );
+    assert_eq!(tray(&display, 60).tooltip, tooltip);
+    assert_eq!(window(&display, 60).notices.len(), 1);
+
+    display.connection_advice = None;
+    let restored = window(&display, 60);
+    assert_eq!(restored.line.unwrap().headline, headline);
+    assert!(restored.notices.is_empty());
+}
+
+#[test]
+fn connection_advice_keeps_health_and_hub_guidance_in_the_panel_and_tray() {
+    for line in [
+        Line::HubStopped,
+        Line::Health(WatchHealth::NotFound),
+        Line::Health(WatchHealth::Unreadable),
+        Line::Health(WatchHealth::Stalled),
+        Line::Health(WatchHealth::FormatMismatch),
+    ] {
+        let mut display = waiting();
+        display.line = Some(line);
+        let before = window(&display, 60).line.unwrap().headline;
+        let tooltip = tray(&display, 60).tooltip;
+        display.connection_advice = Some(ConnectionAdvice::Pair);
+        let view = window(&display, 60);
+        assert_eq!(view.line.unwrap().headline, before);
+        assert_eq!(view.notices.len(), 1);
+        assert_eq!(view.notices[0].headline, ConnectionAdvice::Pair.headline());
+        assert_eq!(
+            view.notices[0].action.as_deref(),
+            Some(ConnectionAdvice::Pair.action())
+        );
+        assert_eq!(view.notices[0].tone, Some(Overall::Waiting));
+        assert_eq!(tray(&display, 60).tooltip, tooltip);
+    }
+
+    let mut display = waiting();
+    display.line = Some(Line::Health(WatchHealth::Ok));
+    display.connection_advice = Some(ConnectionAdvice::Pair);
+    let view = window(&display, 60);
+    assert_eq!(
+        view.line.unwrap().headline,
+        ConnectionAdvice::Pair.headline()
+    );
+    assert!(view.notices.is_empty());
 }
 
 #[test]

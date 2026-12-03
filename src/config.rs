@@ -63,6 +63,7 @@ pub struct K4Settings {
     pub runtime: RuntimeConfig,
     pub send_gap_ms: u64,
     pub hub_check_ms: u64,
+    pub reconnect_hint_s: u64,
     /// An explicit user setting; absent or invalid values defer to the Hub log.
     pub camera_fps: Option<u8>,
     pub wifi_country: [u8; 2],
@@ -74,6 +75,7 @@ impl Default for K4Settings {
             runtime: RuntimeConfig::default(),
             send_gap_ms: 10,
             hub_check_ms: 250,
+            reconnect_hint_s: 30,
             camera_fps: None,
             wifi_country: *b"FR",
         }
@@ -205,6 +207,7 @@ struct K4File {
     restart_wait_ms: Option<u64>,
     send_gap_ms: Option<u64>,
     hub_check_ms: Option<u64>,
+    reconnect_hint_s: Option<Value>,
     wifi_country: Option<String>,
 }
 
@@ -265,6 +268,14 @@ impl K4Settings {
         };
         let send_gap_ms = k4.send_gap_ms.unwrap_or(defaults.send_gap_ms);
         let hub_check_ms = k4.hub_check_ms.unwrap_or(defaults.hub_check_ms);
+        let reconnect_hint_s = match k4.reconnect_hint_s {
+            None => defaults.reconnect_hint_s,
+            Some(Value::Integer(seconds)) => u64::try_from(seconds)
+                .ok()
+                .filter(|seconds| seconds.checked_mul(1_000).is_some())
+                .ok_or(ConfigWarning::K4Option)?,
+            _ => return Err(ConfigWarning::K4Option),
+        };
         let camera_fps = configured_camera_fps(tracker.camera_fps.as_ref());
         let wifi_country = match k4.wifi_country {
             Some(country) => <[u8; 2]>::try_from(country.as_bytes())
@@ -280,6 +291,7 @@ impl K4Settings {
             runtime.restart_wait_ms,
             send_gap_ms,
             hub_check_ms,
+            reconnect_hint_s,
         ]
         .contains(&0)
         {
@@ -289,6 +301,7 @@ impl K4Settings {
             runtime,
             send_gap_ms,
             hub_check_ms,
+            reconnect_hint_s,
             camera_fps,
             wifi_country,
         })
@@ -1005,6 +1018,7 @@ mod tests {
                 },
                 send_gap_ms: 10,
                 hub_check_ms: 250,
+                reconnect_hint_s: 30,
                 camera_fps: None,
                 wifi_country: *b"FR",
             }
@@ -1026,6 +1040,7 @@ mod tests {
                 },
                 send_gap_ms: 16,
                 hub_check_ms: 160,
+                reconnect_hint_s: 30,
                 camera_fps: Some(60),
                 wifi_country: *b"JP",
             }
@@ -1037,6 +1052,31 @@ mod tests {
                 ..K4Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn reconnect_hint_defaults_to_thirty_seconds_and_accepts_positive_whole_seconds() {
+        assert_eq!(RunConfig::default().k4.reconnect_hint_s, 30);
+        assert_eq!(
+            RunConfig::parse("[k4]\nreconnect_hint_s = 7\n")
+                .unwrap()
+                .k4
+                .reconnect_hint_s,
+            7
+        );
+        for value in [
+            "0",
+            "-1",
+            "1.5",
+            "true",
+            "'synthetic-private-value'",
+            "9223372036854775807",
+        ] {
+            assert_eq!(
+                RunConfig::parse(&format!("[k4]\nreconnect_hint_s = {value}\n")),
+                Err(ConfigWarning::K4Option),
+            );
+        }
     }
 
     #[test]
