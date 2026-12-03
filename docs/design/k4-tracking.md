@@ -26,7 +26,7 @@ VIVE Hub を起動せずに、電源を入れたトラッカーのトラッキ�
   | 調停役の内部の出来事（`Output::Event`。`openut-core` のエンジンと画面に渡す。2.5） | 置かない | 置かない | `SerialKnown` にだけ置く（画面の呼び名に使う。M1 の `SerialKnown` と同じ。SteamVR に渡す名前には使わない。D-81） |
   | 送る命令の指示（`Output::Send`）と、メインスレッドの送る列（4 章） | 置かない（TC-12 の値は、送る直前に `Report` を作るときに、`WifiSecret` から入れる） | 置かない（宛先は枠の番号） | 置かない |
   | **生の記録**（`openut-dongle record`、`openut run --record`。M2 の形） | **入りうる** | **入りうる** | **入りうる** |
-  | SteamVR に渡す名前の表（`%LOCALAPPDATA%\OpenUT\tracker-names.json`。`walkthrough.md` の 1.5。#160 で足した） | 置かない | **置く**（名前の番号を配る鍵。`logs\` の下に置かない） | 置かない（K4 からも、鍵は識別子のまま。D-81。鍵をシリアル番号に替えるときは、`walkthrough.md` の 1.5 のとおり `role:design` で出し直す） |
+  | SteamVR に渡す名前の表（`%LOCALAPPDATA%\OpenUT\tracker-names.json`。`walkthrough.md` の 1.5。#160 で足した） | 置かない | **置く**（名前の番号を配る鍵。`logs\` の下に置かない） | **置く**（#423 の 2 で、鍵をシリアル番号に替えた。識別子は、シリアル番号が届かないときの手がかりとして行に残す。`tracker-identity.md` の 2.1・2.6。SteamVR に渡す名前には入れない。D-81 の「名前にシリアル番号を入れない」は変えない） |
   | 共有用の書き出し（`export --anonymize`）、`openut-dongle summary` の出力 | 置かない | 置かない | 置かない |
   | アプリのログ（`Output::Log`、送り口の記録の行）、コンソール、画面、`Debug` の表示、テストの出力 | 置かない | 置かない | 置かない（画面とコンソールの呼び名は、シリアル番号の末尾だけ。`m1-watcher.md` の 3.2） |
 
