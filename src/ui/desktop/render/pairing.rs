@@ -70,24 +70,7 @@ pub(in crate::ui::desktop) fn admission(
 }
 
 pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus: bool) -> bool {
-    let (title, body) = match problem {
-        Problem::Blocked(PairingBlock::HubRunning) => (
-            "VIVE Hubが起動しています",
-            "VIVE Hubを終了してから、やり直してください",
-        ),
-        Problem::Blocked(PairingBlock::DongleMissing) => (
-            "ドングルが接続されていません",
-            "ドングルをPCに接続してから、やり直してください",
-        ),
-        Problem::Blocked(PairingBlock::TrialDisabled) => (
-            "ペアリングを始められません",
-            "試し用の版で、openut run --try K5 を付けて起動してください",
-        ),
-        Problem::OpenFailed => (
-            "ペアリングを始められませんでした",
-            "ドングルを差し直すか、OpenUTを起動し直してください",
-        ),
-    };
+    let (title, body) = reason_text(problem);
     let response = modal(Id::unique("pairing-reason"), Margin::same(24)).show(ui.ctx(), |ui| {
         ui.set_width(392.0);
         ui.label(RichText::new(title).font(font(16.0, true)).color(INK));
@@ -97,6 +80,35 @@ pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus:
         primary(ui, CLOSE, 88.0, focus)
     });
     response.inner || wants_escape(ui, response.is_top_modal, response.any_popup_open)
+}
+
+fn reason_text(problem: Problem) -> (&'static str, &'static str) {
+    match problem {
+        Problem::Blocked(PairingBlock::HubRunning) => (
+            "VIVE Hubが起動しています",
+            "VIVE Hubを終了してから、やり直してください",
+        ),
+        Problem::Blocked(PairingBlock::DongleMissing) => (
+            "ドングルが接続されていません",
+            "ドングルをPCに接続してから、やり直してください",
+        ),
+        Problem::Blocked(PairingBlock::CaptureOverflow) => (
+            "データを取りこぼしたので、操作を止めています",
+            "OpenUTを起動し直してください",
+        ),
+        Problem::Blocked(PairingBlock::HubAppeared) => (
+            "VIVE Hubが起動したので、操作を止めています",
+            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+        ),
+        Problem::Blocked(PairingBlock::TrialDisabled) => (
+            "ペアリングを始められません",
+            "試し用の版で、openut run --try K5 を付けて起動してください",
+        ),
+        Problem::OpenFailed => (
+            "ペアリングを始められませんでした",
+            "ドングルを差し直すか、OpenUTを起動し直してください",
+        ),
+    }
 }
 
 fn wants_escape(ui: &egui::Ui, top_modal: bool, popup_open: bool) -> bool {
@@ -308,5 +320,87 @@ fn light(painter: &Painter, center: Pos2, size: f32, blinking: bool, color: Colo
                 Stroke::new((size * 0.09).max(1.4), color),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registered_offline_slots_leave_unknown_identity_blank_without_connected_indicator() {
+        use openut_dongle::decode::SlotStatus;
+        use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput};
+
+        let mut pairing = Pairing::new(PairingConfig::default());
+        let mut snapshot = [SlotStatus {
+            status: 3,
+            timeout_ms: 0,
+            flags: 0,
+        }; 5];
+        for index in [0, 1, 3] {
+            snapshot[index] = SlotStatus {
+                status: 8,
+                timeout_ms: 0,
+                flags: 50,
+            };
+        }
+        assert!(
+            pairing
+                .apply(0, PairingInput::Slots(snapshot), Ok(()))
+                .is_empty()
+        );
+        let view = pairing.view();
+        let context = egui::Context::default();
+        for _ in 0..2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    slots(ui, &view);
+                },
+            );
+            output.textures_delta.clear();
+            assert!(
+                !output
+                    .shapes
+                    .iter()
+                    .any(|clipped| matches!(&clipped.shape, Shape::Text(_)))
+            );
+            assert!(!output.shapes.iter().any(|clipped| matches!(
+                &clipped.shape, Shape::Circle(shape) if shape.fill == OK
+            )));
+        }
+    }
+
+    #[test]
+    fn latched_safety_reasons_explain_the_cause_and_restart_instead_of_trial_flags() {
+        for block in [PairingBlock::CaptureOverflow, PairingBlock::HubAppeared] {
+            let (title, body) = reason_text(Problem::Blocked(block));
+            assert!(title.contains("操作を止めています"));
+            assert!(body.contains("OpenUT") && body.contains("起動し直してください"));
+            assert!(!body.contains("--try"));
+        }
+        assert!(
+            reason_text(Problem::Blocked(PairingBlock::CaptureOverflow))
+                .0
+                .contains("データを取りこぼしたので")
+        );
+        assert!(
+            reason_text(Problem::Blocked(PairingBlock::HubAppeared))
+                .1
+                .contains("VIVE Hubを終了")
+        );
+        assert!(
+            reason_text(Problem::Blocked(PairingBlock::TrialDisabled))
+                .1
+                .contains("--try K5")
+        );
+        assert_eq!(
+            reason_text(Problem::Blocked(PairingBlock::HubRunning)).1,
+            "VIVE Hubを終了してから、やり直してください"
+        );
     }
 }

@@ -140,6 +140,128 @@ fn poll(worker: &mut Worker<MockBackend>, now: Instant, control: &Control, outbo
     worker.poll(now, || now, control, outbox);
 }
 
+#[derive(Default)]
+struct RunningOnlyBackend {
+    server_running: Option<bool>,
+    initializations: usize,
+    disconnects: usize,
+}
+
+impl Backend for RunningOnlyBackend {
+    fn connect(&mut self) -> Result<(), String> {
+        crate::steamvr::connect_running(self.server_running, || {
+            // This stands in for OpenVR initialization, which could launch SteamVR.
+            self.initializations += 1;
+            Ok(())
+        })
+    }
+
+    fn disconnect(&mut self) {
+        self.disconnects += 1;
+    }
+
+    fn poll_event(&mut self) -> Option<SteamVrEvent> {
+        (self.server_running == Some(false)).then_some(SteamVrEvent::Quit)
+    }
+
+    fn raw_poses(&mut self) -> Vec<TrackedPose> {
+        Vec::new()
+    }
+
+    fn fingerprint(&mut self) -> Option<SpaceFingerprint> {
+        None
+    }
+
+    fn overlay(&mut self, _command: OverlayCommand) -> OverlayResult {
+        Ok(None)
+    }
+}
+
+#[test]
+fn running_only_retries_user_start_exit_and_restart_without_initializing_while_absent() {
+    let origin = Instant::now();
+    let control = Control::default();
+    let (outbox, events, _samples) = outbox(EVENT_CAPACITY);
+    let mut worker = Worker::new(
+        RunningOnlyBackend {
+            server_running: Some(false),
+            ..Default::default()
+        },
+        origin,
+        origin,
+    );
+    let poll = |worker: &mut Worker<RunningOnlyBackend>, at: Duration| {
+        let now = origin + at;
+        worker.poll(now, || now, &control, &outbox);
+    };
+
+    poll(&mut worker, Duration::ZERO);
+    assert_eq!(worker.backend.initializations, 0);
+    assert!(!control.state().connected);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(ClientEvent::ConnectionFailed(_))
+    ));
+
+    // The user starts SteamVR later; the existing retry deadline still applies.
+    worker.backend.server_running = Some(true);
+    poll(&mut worker, RECONNECT_INTERVAL - Duration::from_millis(1));
+    assert_eq!(worker.backend.initializations, 0);
+    poll(&mut worker, RECONNECT_INTERVAL);
+    assert!(control.state().connected);
+    assert_eq!(worker.backend.initializations, 1);
+
+    // A user exit or lost server disconnects the session. Retries cannot launch it.
+    let quit_at = RECONNECT_INTERVAL + EVENT_INTERVAL;
+    worker.backend.server_running = Some(false);
+    poll(&mut worker, quit_at);
+    assert!(!control.state().connected);
+    assert_eq!(worker.backend.disconnects, 1);
+    poll(&mut worker, quit_at + RECONNECT_INTERVAL);
+    assert_eq!(worker.backend.initializations, 1);
+    assert!(!control.state().connected);
+
+    // A failed process check is also closed, even after a previous connection.
+    worker.backend.server_running = None;
+    poll(&mut worker, quit_at + RECONNECT_INTERVAL * 2);
+    assert_eq!(worker.backend.initializations, 1);
+    assert!(!control.state().connected);
+
+    worker.backend.server_running = Some(true);
+    poll(&mut worker, quit_at + RECONNECT_INTERVAL * 3);
+    assert!(control.state().connected);
+    assert_eq!(control.state().connection_epoch, 2);
+    assert_eq!(worker.backend.initializations, 2);
+    assert_eq!(
+        events
+            .try_iter()
+            .filter(|event| matches!(event, ClientEvent::Connected))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn running_only_does_not_initialize_when_the_initial_process_check_fails() {
+    let mut initializations = 0;
+    for status in [Some(false), None] {
+        assert!(
+            crate::steamvr::connect_running(status, || {
+                initializations += 1;
+                Ok(())
+            })
+            .is_err()
+        );
+    }
+    assert_eq!(initializations, 0);
+    let error = crate::steamvr::connect_running(Some(true), || {
+        initializations += 1;
+        Err::<(), _>("initialization failed".to_owned())
+    });
+    assert_eq!(error, Err("initialization failed".to_owned()));
+    assert_eq!(initializations, 1);
+}
+
 fn distance_pose(device: u32, class: TrackedDeviceClass, position: [f64; 3]) -> TrackedPose {
     TrackedPose {
         device,

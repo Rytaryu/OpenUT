@@ -374,6 +374,15 @@ impl<W> Runtime<W> {
         let Some(state) = &mut self.slots[slot.index()] else {
             return;
         };
+        if state.phase == SlotPhase::Attached {
+            state.phase = SlotPhase::WaitingForWifi;
+            Self::log(
+                output,
+                at_ms,
+                Some(state.target),
+                LogKind::AttachedWifiRequested,
+            );
+        }
         if !state.phase.is_client() {
             return;
         }

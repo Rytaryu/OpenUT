@@ -354,6 +354,10 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
             "VIVE Hubが|起動したので、|セットアップを|止めました".into(),
             HUB_RETRY,
         ),
+        Failure::HubAppeared | Failure::CaptureOverflow => {
+            let notice = blocked(reason);
+            (notice.heading.into(), notice.detail)
+        }
         Failure::DongleRemoved => (
             "ドングルが|外れたので、|セットアップを|止めました".into(),
             DONGLE_RETRY,
@@ -378,7 +382,12 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
     } else {
         Picture::Fault
     };
-    Screen::new(heading, picture).status(Mark::Fault, detail, RESTART)
+    let buttons = if matches!(reason, Failure::HubAppeared | Failure::CaptureOverflow) {
+        CLOSE
+    } else {
+        RESTART
+    };
+    Screen::new(heading, picture).status(Mark::Fault, detail, buttons)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -390,6 +399,14 @@ pub(in crate::ui) struct Blocked {
 pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
     let (heading, detail) = match reason {
         Failure::HubRunning => ("VIVE Hubが起動しています", HUB_RETRY),
+        Failure::HubAppeared => (
+            "VIVE Hubが起動したので、操作を止めています",
+            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+        ),
+        Failure::CaptureOverflow => (
+            "データを取りこぼしたので、操作を止めています",
+            "OpenUTを起動し直してください",
+        ),
         Failure::DongleRemoved => ("ドングルが接続されていません", DONGLE_RETRY),
         Failure::NoTrackers => ("トラッカーが接続されていません", TRACKER_RETRY),
         _ => ("セットアップを開始できませんでした", RETRY),
@@ -398,6 +415,9 @@ pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
 }
 
 pub(in crate::ui) fn restart_required(reason: Failure) -> Blocked {
+    if matches!(reason, Failure::HubAppeared | Failure::CaptureOverflow) {
+        return blocked(reason);
+    }
     let detail = match reason {
         Failure::HubRunning => "VIVE Hubを終了し、OpenUTを起動し直してください",
         Failure::DongleRemoved => "ドングルをPCに接続し、OpenUTを起動し直してください",
@@ -414,6 +434,13 @@ pub(in crate::ui) fn present_with_restart(
     failed_tracker: Option<&str>,
     restart: Option<Failure>,
 ) -> Option<Screen> {
+    if let Some(reason) = restart.filter(|reason| {
+        view.failure.is_some() && matches!(reason, Failure::HubAppeared | Failure::CaptureOverflow)
+    }) {
+        let mut stopped = *view;
+        stopped.failure = Some(reason);
+        return present(&stopped, failed_tracker);
+    }
     let mut screen = present(view, failed_tracker)?;
     if let Some(reason) = restart.filter(|_| view.failure.is_some()) {
         screen.detail = Some(restart_required(reason).detail);

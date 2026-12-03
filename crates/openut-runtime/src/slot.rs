@@ -8,6 +8,7 @@ use crate::{ConnId, HostGen, Target};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SlotPhase {
     Empty,
+    Attached,
     Identifying,
     ChoosingHost,
     StartingHost,
@@ -35,7 +36,8 @@ pub(crate) struct SlotState {
     pub(crate) target: Target,
     pub(crate) connection: ConnId,
     pub(crate) phase: SlotPhase,
-    pub(crate) identify_until_ms: u64,
+    pub(crate) connection_observed: bool,
+    pub(crate) identify_until_ms: Option<u64>,
     pub(crate) claims_host: bool,
     pub(crate) map_ready: bool,
     pub(crate) wifi_requested: bool,
@@ -50,13 +52,23 @@ impl SlotState {
             target,
             connection,
             phase: SlotPhase::Identifying,
-            identify_until_ms,
+            connection_observed: true,
+            identify_until_ms: Some(identify_until_ms),
             claims_host: false,
             map_ready: false,
             wifi_requested: false,
             role_generation: None,
             serial: None,
             firmware: None,
+        }
+    }
+
+    pub(crate) fn attached(target: Target, connection: ConnId) -> Self {
+        Self {
+            phase: SlotPhase::Attached,
+            connection_observed: false,
+            identify_until_ms: None,
+            ..Self::new(target, connection, 0)
         }
     }
 

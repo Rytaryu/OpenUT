@@ -64,6 +64,14 @@ pub(super) const fn reason(block: PowerBlock) -> (&'static str, &'static str) {
             "VIVE Hubが起動しています",
             "VIVE Hubを終了してから、やり直してください",
         ),
+        PowerBlock::HubAppeared => (
+            "VIVE Hubが起動したので、操作を止めています",
+            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+        ),
+        PowerBlock::CaptureOverflow => (
+            "データを取りこぼしたので、操作を止めています",
+            "OpenUTを起動し直してください",
+        ),
         PowerBlock::DongleMissing => (
             "ドングルが接続されていません",
             "ドングルをPCに接続してから、やり直してください",
@@ -206,6 +214,28 @@ mod tests {
                 "--try W14を付けずに起動しています",
                 "openut run --try W14で起動し直してください"
             )
+        );
+    }
+
+    #[test]
+    fn latched_stop_reasons_keep_the_approved_distinct_restart_guidance() {
+        assert_eq!(
+            reason(PowerBlock::HubAppeared),
+            (
+                "VIVE Hubが起動したので、操作を止めています",
+                "VIVE Hubを終了してから、OpenUTを起動し直してください"
+            )
+        );
+        assert_eq!(
+            reason(PowerBlock::CaptureOverflow),
+            (
+                "データを取りこぼしたので、操作を止めています",
+                "OpenUTを起動し直してください"
+            )
+        );
+        assert_ne!(
+            reason(PowerBlock::HubAppeared),
+            reason(PowerBlock::HubRunning)
         );
     }
 }

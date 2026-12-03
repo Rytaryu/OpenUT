@@ -528,6 +528,8 @@ fn all_off_skips_a_busy_slot_and_does_not_replace_its_pending_send() {
 fn gates_block_actions_and_report_multiple_dropped_sends_only_once() {
     for reason in [
         PowerBlock::HubRunning,
+        PowerBlock::HubAppeared,
+        PowerBlock::CaptureOverflow,
         PowerBlock::DongleMissing,
         PowerBlock::TrialDisabled,
     ] {

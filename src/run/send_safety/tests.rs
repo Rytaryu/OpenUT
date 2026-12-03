@@ -68,6 +68,89 @@ fn the_first_cause_survives_later_requests() {
     );
 }
 
+#[test]
+fn prepared_output_and_later_validity_updates_do_not_reopen_a_safety_stop() {
+    for reason in [SafetyReason::CaptureOverflow, SafetyReason::HubAppeared] {
+        let gate = Arc::new(SendGate::new(Current::default()));
+        let safety = SendSafety::new(Arc::clone(&gate));
+        safety.trip(10, reason);
+        let stopped = safety.notice();
+        // Receiving again, completing consumer preparation, and a later Hub
+        // check may publish fresh validity facts, but cannot rearm this gate.
+        assert!(gate.publish(Current::default(), false).unwrap().was_stopped);
+        assert!(gate.publish(Current::default(), false).unwrap().was_stopped);
+        assert_eq!(safety.notice(), stopped);
+        assert_eq!(safety.notice().unwrap().reason, reason);
+    }
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn latched_actions_keep_the_cause_ahead_of_generic_blocks_and_current_hub_wins() {
+    use openut_runtime::pairing::PairingBlock;
+    use openut_runtime::power::PowerBlock;
+    use openut_runtime::setup::Failure;
+
+    use super::{pairing_allowed, power_allowed, setup_restart_required};
+
+    for (reason, pairing, power, setup) in [
+        (
+            SafetyReason::CaptureOverflow,
+            PairingBlock::CaptureOverflow,
+            PowerBlock::CaptureOverflow,
+            Failure::CaptureOverflow,
+        ),
+        (
+            SafetyReason::HubAppeared,
+            PairingBlock::HubAppeared,
+            PowerBlock::HubAppeared,
+            Failure::HubAppeared,
+        ),
+    ] {
+        let notice = Some(StopNotice {
+            at_ms: 7,
+            reason,
+            started: None,
+        });
+        for active in [false, true] {
+            assert_eq!(pairing_allowed(notice, false, active), Err(pairing));
+            assert_eq!(power_allowed(notice, false, active), Err(power));
+            assert_eq!(setup_restart_required(notice, false, active), Some(setup));
+            assert_eq!(
+                pairing_allowed(notice, true, active),
+                Err(PairingBlock::HubAppeared)
+            );
+            assert_eq!(
+                power_allowed(notice, true, active),
+                Err(PowerBlock::HubAppeared)
+            );
+            assert_eq!(
+                setup_restart_required(notice, true, active),
+                Some(Failure::HubAppeared)
+            );
+        }
+    }
+    assert_eq!(
+        pairing_allowed(None, true, false),
+        Err(PairingBlock::HubRunning)
+    );
+    assert_eq!(
+        power_allowed(None, true, false),
+        Err(PowerBlock::HubRunning)
+    );
+    assert_eq!(
+        pairing_allowed(None, false, false),
+        Err(PairingBlock::TrialDisabled)
+    );
+    assert_eq!(
+        power_allowed(None, false, false),
+        Err(PowerBlock::TrialDisabled)
+    );
+    assert_eq!(pairing_allowed(None, false, true), Ok(()));
+    assert_eq!(power_allowed(None, false, true), Ok(()));
+    assert_eq!(setup_restart_required(None, false, true), None);
+}
+
 #[cfg(feature = "unverified-commands")]
 mod transport {
     use std::io::{self, Write};

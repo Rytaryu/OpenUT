@@ -14,6 +14,9 @@ use crate::ui::view::{ActionText, DeviceTone, DeviceView, WindowView, overall_na
 
 use super::fonts;
 
+#[cfg(all(test, feature = "unverified-commands"))]
+mod tests;
+
 #[cfg(feature = "unverified-commands")]
 pub(super) mod pairing;
 #[cfg(feature = "unverified-commands")]
@@ -560,21 +563,16 @@ fn unpair_menu(
     let left_top = row.right_center() - vec2(if power_visible { 60.0 } else { 96.0 }, 14.0);
     let bounds = Rect::from_min_size(left_top, vec2(32.0, 28.0));
     let mut clicked = false;
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(bounds).id_salt(identity),
-        |ui| {
-            let menu = ui.menu_button("…", |ui| {
-                if ui.button("ペアリングを解除").clicked() {
-                    clicked = true;
-                    ui.close();
-                }
-            });
-            menu.response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, "その他の操作")
-            });
-            menu.response.on_hover_text("その他の操作");
-        },
-    );
+    let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(bounds).id_salt(identity));
+    let menu = menu_ui.menu_button("…", |ui| {
+        if ui.button("ペアリングを解除").clicked() {
+            clicked = true;
+            ui.close();
+        }
+    });
+    menu.response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "その他の操作"));
+    menu.response.on_hover_text("その他の操作");
     clicked
 }
 
@@ -611,7 +609,8 @@ fn tracker_row(
         false,
         name_ink,
     );
-    let height = 60.0_f32.max(20.0 + (22.0 + serial.size().y).max(firmware.size().y));
+    let content_height = (22.0 + serial.size().y).max(firmware.size().y).max(32.0);
+    let height = 60.0_f32.max(20.0 + content_height);
     let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let p = ui.painter();
     divider(p, row);

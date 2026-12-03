@@ -10,16 +10,29 @@ pub(crate) mod image_path;
 #[cfg(windows)]
 mod ffi;
 
-/// Starts the native SteamVR client. The origin must match the tracker clock.
+/// Joins an already running SteamVR instance, retrying while it is absent.
+/// The origin must match the tracker clock.
 #[cfg(windows)]
 pub fn start(origin: std::time::Instant) -> std::io::Result<client::Client> {
-    client::Client::start(origin, ffi::OpenVrBackend::default)
+    client::Client::start(origin, ffi::OpenVrBackend::running_only)
 }
 
 /// Connects the log watcher only to an already running SteamVR instance.
 #[cfg(windows)]
 pub(crate) fn start_watcher(origin: std::time::Instant) -> std::io::Result<client::Client> {
     client::Client::start(origin, ffi::OpenVrBackend::running_only)
+}
+
+/// Keep runtime initialization behind the same check on every connection attempt.
+#[cfg(any(windows, test))]
+fn connect_running<T>(
+    server_running: Option<bool>,
+    initialize: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    if server_running != Some(true) {
+        return Err("SteamVR server is not running or could not be checked".to_owned());
+    }
+    initialize()
 }
 
 #[cfg(all(windows, test))]

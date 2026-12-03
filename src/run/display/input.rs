@@ -247,7 +247,7 @@ impl TrackerEvents {
         }
         let mut output = match bound {
             Some(label) if label == tracker => Vec::new(),
-            None if !departure_notice => self.connect(at_ms, target),
+            None if !departure_notice => self.bind(at_ms, target, true),
             _ => return Vec::new(),
         };
 
@@ -279,6 +279,8 @@ impl TrackerEvents {
                 text_input(slot, message)
             }
             DongleEvent::Pose { sample, .. } => {
+                #[cfg(feature = "unverified-commands")]
+                output.extend(self.observe_pairing_pose(at_ms, slot));
                 let status = pose_status(sample.tracking_status);
                 if status == PoseStatus::Ok
                     && let Some(observation) = &mut self.slots[slot.index()]
@@ -302,10 +304,22 @@ impl TrackerEvents {
     }
 
     fn connect(&mut self, at_ms: u64, target: Target) -> Vec<Output> {
+        self.bind(at_ms, target, false)
+    }
+
+    fn bind(&mut self, at_ms: u64, target: Target, attached: bool) -> Vec<Output> {
         let index = target.slot.index();
+        let previous = self.runtime.current().connections[index];
+        let input = if attached {
+            Input::Attached(target)
+        } else {
+            Input::Connected(target)
+        };
+        let output = self.runtime.apply(at_ms, input);
         if self.slots[index]
             .as_ref()
             .is_none_or(|observation| observation.label != target.label)
+            || previous != self.runtime.current().connections[index]
         {
             self.slots[index] = Some(SlotObservation {
                 label: target.label,
@@ -318,7 +332,7 @@ impl TrackerEvents {
         }
         #[cfg(feature = "unverified-commands")]
         self.observe_address(target.slot, false);
-        self.runtime.apply(at_ms, Input::Connected(target))
+        output
     }
 
     fn observe_output(&mut self, at_ms: u64, output: &mut Vec<Output>) {
@@ -505,6 +519,127 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn assert_pose_only_attachment(mut adapter: TrackerEvents) {
+        let mut display = TrackingDisplay::new();
+        let mut trace = adapter.start(0);
+        display.apply(0, trace.iter().cloned());
+        for at_ms in [1, 2_001, 3_001, 10_001, 11_000] {
+            for index in 0..3 {
+                let output = adapter.report(&pose(at_ms, index, index + 1, 1, 2));
+                display.apply(at_ms, output.iter().cloned());
+                trace.extend(output);
+            }
+        }
+        assert!(!trace.iter().any(|output| matches!(output, Output::Send(_))));
+        assert!(!trace.iter().any(|output| matches!(
+            output,
+            Output::Event(Event::HostAssigned { .. })
+                | Output::Log(openut_runtime::RuntimeLog {
+                    kind: openut_runtime::LogKind::IdentifyTimedOut,
+                    ..
+                })
+        )));
+        assert_eq!(adapter.runtime.next_deadline_ms(), None);
+        assert_eq!(
+            adapter.runtime.snapshot().slots[..3],
+            [openut_runtime::SlotPhase::Attached; 3]
+        );
+        let model = display.model();
+        assert_eq!(model.devices.len(), 3);
+        assert!(
+            model
+                .devices
+                .iter()
+                .all(|row| !row.host && row.connection == openut_core::state::Connection::Dongle)
+        );
+        assert!(display.lines().iter().all(|line| !line.contains('★')));
+        assert_eq!(
+            trace
+                .iter()
+                .filter(|output| matches!(output,
+                    Output::Log(log) if log.kind == openut_runtime::LogKind::Attached
+                ))
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn passive_pose_only_startup_has_three_connected_rows_and_no_shadow_commands() {
+        assert_pose_only_attachment(TrackerEvents::new());
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    #[test]
+    fn trial_pose_only_startup_has_three_connected_rows_and_no_commands() {
+        assert_pose_only_attachment(TrackerEvents::trial());
+    }
+
+    #[test]
+    fn attached_raw_reports_require_a_new_connection_before_initialization() {
+        let mut adapter = TrackerEvents::new();
+        adapter.start(0);
+        for index in 0..3 {
+            adapter.report(&pose(1, index, index + 1, 1, 2));
+        }
+        adapter.report(&text(2, 0, 1, b"NADSsynthetic-serial"));
+        adapter.report(&text(3, 0, 1, b"NAV11.2.3"));
+        adapter.report(&text(4, 0, 1, b"NAZZ"));
+        adapter.report(&text(5, 0, 1, b"WHsynthetic-network,synthetic-key,5975"));
+        assert!(adapter.advance_to(11_000).is_empty());
+        assert_eq!(adapter.runtime.snapshot().host, None);
+        let waiting = adapter.report(&text(11_001, 1, 2, b"WS"));
+        assert!(
+            !waiting
+                .iter()
+                .any(|output| matches!(output, Output::Send(_)))
+        );
+        let previous = adapter.current().connections[0];
+        adapter.report(&pair(11_010, 0, 1, false));
+        assert_ne!(adapter.current().connections[0], previous);
+        adapter.report(&text(11_020, 0, 1, b"NAZZ"));
+        let initialized = adapter.advance_to(12_021);
+        let commands: Vec<_> = initialized
+            .iter()
+            .filter_map(|output| match output {
+                Output::Send(send) => Some(send),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(commands.len(), 8);
+        assert!(commands.iter().all(|send| send.target.slot.number() == 0));
+        assert!(
+            !initialized
+                .iter()
+                .any(|output| matches!(output, Output::Event(Event::HostWifiObtained { .. }))),
+            "a fresh connection must not reuse the attached connection's cached WH"
+        );
+        let wifi = adapter.report(&text(
+            12_030,
+            0,
+            1,
+            b"WHsynthetic-network,synthetic-key,5975",
+        ));
+        let commands: Vec<_> = wifi
+            .iter()
+            .filter_map(|output| match output {
+                Output::Send(send) => Some((send.target.slot.number(), send.kind)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                (1, openut_runtime::SendKind::ShareWifi),
+                (1, openut_runtime::SendKind::Fw1),
+            ]
+        );
+        assert_eq!(
+            adapter.runtime.snapshot().slots[2],
+            openut_runtime::SlotPhase::Attached
+        );
     }
 
     #[test]
@@ -809,17 +944,16 @@ mod tests {
         );
         assert_eq!(display.lines(), ["VIVE Ultimate Tracker 接続済み"]);
 
-        // The final Wi-Fi deadline is 9,000 ms for a connection inferred
-        // from pose data without an identity-completion report.
+        // Attached trackers have no identity or Wi-Fi deadline and no host star.
         for at_ms in [3_001, 6_001] {
             assert!(display.apply(at_ms, adapter.advance_to(at_ms)).is_empty());
         }
         for (at_ms, sequence, status, expected) in [
-            (8_900, 254, 2, "★ VIVE Ultimate Tracker 接続済み"),
-            (9_000, 255, 3, "★ VIVE Ultimate Tracker 同期中"),
-            (9_100, 0, 4, "★ VIVE Ultimate Tracker 同期中"),
-            (9_200, 1, 3, "★ VIVE Ultimate Tracker 同期中"),
-            (9_300, 2, 2, "★ VIVE Ultimate Tracker 接続済み"),
+            (8_900, 254, 2, "VIVE Ultimate Tracker 接続済み"),
+            (9_000, 255, 3, "VIVE Ultimate Tracker 同期中"),
+            (9_100, 0, 4, "VIVE Ultimate Tracker 同期中"),
+            (9_200, 1, 3, "VIVE Ultimate Tracker 同期中"),
+            (9_300, 2, 2, "VIVE Ultimate Tracker 接続済み"),
         ] {
             let output = adapter.report(&pose(at_ms, 1, 1, sequence, status));
             assert!(

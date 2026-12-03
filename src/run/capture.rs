@@ -14,6 +14,21 @@ pub(super) enum CaptureItem {
     Idle(Stamp),
 }
 
+/// No report is read until all consumer startup work has succeeded.
+pub(super) fn capture_prepared<State>(
+    source: impl ReportSource + Send,
+    clock: impl Clock + Send,
+    stop: &AtomicBool,
+    on_overflow: impl FnMut(Stamp) + Send,
+    prepare: impl FnOnce() -> Result<State, String>,
+    consume: impl FnOnce(State, Receiver<CaptureItem>, &AtomicU64) -> Result<(), String>,
+) -> Result<(), String> {
+    let prepared = prepare()?;
+    capture(source, clock, stop, on_overflow, |stream, dropped| {
+        consume(prepared, stream, dropped)
+    })
+}
+
 /// Stop accepting new reads and consume the queued items in reader order.
 pub(super) fn drain_after_stop(
     stop: &AtomicBool,
@@ -154,6 +169,102 @@ mod tests {
     struct StalledWriter {
         entered: mpsc::Sender<()>,
         release: Receiver<()>,
+    }
+
+    #[test]
+    fn consumer_preparation_finishes_before_an_immediate_400_hz_stream_is_read() {
+        struct PacedReports {
+            prepared: Arc<AtomicBool>,
+            reports: Arc<AtomicUsize>,
+        }
+
+        impl ReportSource for PacedReports {
+            fn read_timeout(&mut self, _: Duration) -> ReadOutcome {
+                assert!(
+                    self.prepared.load(Ordering::Acquire),
+                    "read before consumer preparation"
+                );
+                if self.reports.load(Ordering::Relaxed) >= 400 {
+                    thread::sleep(Duration::from_millis(1));
+                    return ReadOutcome::Idle;
+                }
+                // 400 reports per second, starting with the first read.
+                thread::sleep(Duration::from_micros(2500));
+                self.reports.fetch_add(1, Ordering::Relaxed);
+                ReadOutcome::Report(Vec::new())
+            }
+        }
+
+        struct ReportClock(u64);
+        impl Clock for ReportClock {
+            fn now(&mut self) -> Stamp {
+                self.0 += 2500;
+                Stamp {
+                    mono_us: self.0,
+                    wall_ms: i64::try_from(self.0 / 1000).unwrap(),
+                }
+            }
+        }
+
+        let prepared = Arc::new(AtomicBool::new(false));
+        let reports = Arc::new(AtomicUsize::new(0));
+        let source = PacedReports {
+            prepared: Arc::clone(&prepared),
+            reports: Arc::clone(&reports),
+        };
+        let stop = AtomicBool::new(false);
+        capture_prepared(
+            source,
+            ReportClock(0),
+            &stop,
+            |_| panic!("a ready consumer must keep up with the startup stream"),
+            || {
+                // At 400 Hz, this delay would exceed the 64-item queue if the
+                // reader were started before SteamVR/output preparation.
+                thread::sleep(Duration::from_millis(200));
+                assert_eq!(reports.load(Ordering::Relaxed), 0);
+                prepared.store(true, Ordering::Release);
+                Ok(400)
+            },
+            |count, stream, dropped| {
+                for index in 1..=count {
+                    let CaptureItem::Report(report) = stream.recv_timeout(TIMEOUT).unwrap() else {
+                        panic!("expected a report")
+                    };
+                    assert_eq!(report.mono_us, index * 2500);
+                }
+                stop.store(true, Ordering::Relaxed);
+                assert_eq!(dropped.load(Ordering::Relaxed), 0);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(reports.load(Ordering::Relaxed), 400);
+    }
+
+    #[test]
+    fn failed_consumer_preparation_does_not_start_the_reader() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let (closed, handle_closed) = mpsc::channel();
+        let source = FakeSource {
+            fail_after: None,
+            idle_at: None,
+            wait_for_writer: None,
+            reads: Arc::clone(&reads),
+            closed,
+        };
+        let error = capture_prepared(
+            source,
+            SystemClock::new(),
+            &AtomicBool::new(false),
+            |_| {},
+            || Err::<(), _>("synthetic preparation failed".to_owned()),
+            |(), _, _| panic!("consumer must not run after failed preparation"),
+        )
+        .unwrap_err();
+        assert_eq!(error, "synthetic preparation failed");
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        handle_closed.recv_timeout(TIMEOUT).unwrap();
     }
 
     impl Write for StalledWriter {

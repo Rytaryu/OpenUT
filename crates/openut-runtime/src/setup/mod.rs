@@ -160,6 +160,8 @@ impl Stage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
     HubRunning,
+    HubAppeared,
+    CaptureOverflow,
     DongleRemoved,
     HostDisconnected,
     NotTracking,

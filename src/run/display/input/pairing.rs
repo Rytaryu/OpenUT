@@ -73,7 +73,9 @@ impl TrackerEvents {
         }
         state.allowed = allowed;
         match allowed {
-            Err(PairingBlock::HubRunning) => self.pairing_input(at_ms, PairingInput::HubAppeared),
+            Err(PairingBlock::HubRunning | PairingBlock::HubAppeared) => {
+                self.pairing_input(at_ms, PairingInput::HubAppeared)
+            }
             Err(PairingBlock::DongleMissing) => {
                 let mut output = self.pairing_input(at_ms, PairingInput::DongleRemoved);
                 if let Some(pending) = self
@@ -318,6 +320,12 @@ impl TrackerEvents {
             _ => None,
         };
         input.map_or_else(Vec::new, |input| self.pairing_input(at_ms, input))
+    }
+
+    pub(super) fn observe_pairing_pose(&mut self, at_ms: u64, slot: Slot) -> Vec<Output> {
+        self.runtime.current().connections[slot.index()].map_or_else(Vec::new, |conn| {
+            self.pairing_input(at_ms, PairingInput::Pose { slot, conn })
+        })
     }
 
     pub(super) fn observe_pairing_departure(&mut self, at_ms: u64, target: Target) -> Vec<Output> {

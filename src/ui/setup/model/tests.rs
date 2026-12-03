@@ -307,6 +307,89 @@ fn stopped_send_gate_explains_how_to_restart_openut() {
 }
 
 #[test]
+fn latched_stops_use_the_approved_copy_and_only_the_existing_close_action() {
+    for (reason, heading, detail) in [
+        (
+            Failure::HubAppeared,
+            "VIVE Hubが起動したので、操作を止めています",
+            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+        ),
+        (
+            Failure::CaptureOverflow,
+            "データを取りこぼしたので、操作を止めています",
+            "OpenUTを起動し直してください",
+        ),
+    ] {
+        let expected = Blocked { heading, detail };
+        assert_eq!(blocked(reason), expected);
+        assert_eq!(restart_required(reason), expected);
+
+        let mut view = snapshot(Stage::Idle, 0);
+        view.failure = Some(reason);
+        assert!(present(&view, None).is_none());
+
+        view.stage = Stage::LowScan;
+        view.step = 4;
+        let stopped = present_with_restart(&view, None, Some(reason)).unwrap();
+        assert_eq!(stopped.heading, heading);
+        assert_eq!(stopped.detail, Some(detail));
+        assert_eq!(stopped.mark, Mark::Fault);
+        assert_eq!(stopped.picture, Picture::Fault);
+        assert_eq!(stopped.steps[3], StepState::Stopped);
+        assert_eq!(stopped.buttons, CLOSE);
+        assert_eq!(stopped.buttons[0].action.label(), "閉じる");
+        assert_eq!(stopped.focus, Some(Action::Close));
+        assert_eq!(stopped.escape, Some(Action::Close));
+    }
+}
+
+#[test]
+fn preexisting_restart_reasons_keep_their_original_generic_heading_and_details() {
+    for (reason, detail) in [
+        (
+            Failure::HubRunning,
+            "VIVE Hubを終了し、OpenUTを起動し直してください",
+        ),
+        (
+            Failure::DongleRemoved,
+            "ドングルをPCに接続し、OpenUTを起動し直してください",
+        ),
+        (Failure::SendingDisabled, "OpenUTを起動し直してください"),
+        (Failure::NoTrackers, "OpenUTを起動し直してください"),
+    ] {
+        assert_eq!(
+            restart_required(reason),
+            Blocked {
+                heading: "セットアップをやり直すには再起動が必要です",
+                detail,
+            }
+        );
+    }
+}
+
+#[test]
+fn latched_snapshot_cause_replaces_the_actual_gate_failure_screen_and_retry() {
+    for (gate_failure, latched) in [
+        (Failure::SendingDisabled, Failure::CaptureOverflow),
+        (Failure::HubRunning, Failure::HubAppeared),
+        (Failure::SendingDisabled, Failure::HubAppeared),
+    ] {
+        let mut view = snapshot(Stage::LowScan, 4);
+        view.failure = Some(gate_failure);
+        assert_eq!(present(&view, None).unwrap().buttons, RESTART);
+        let stopped = present_with_restart(&view, None, Some(latched)).unwrap();
+        let expected = blocked(latched);
+        assert_eq!(stopped.heading, expected.heading);
+        assert_eq!(stopped.detail, Some(expected.detail));
+        assert_eq!(stopped.buttons, CLOSE);
+        assert_eq!(stopped.focus, Some(Action::Close));
+        assert_eq!(stopped.escape, Some(Action::Close));
+        assert_eq!(stopped.steps[3], StepState::Stopped);
+        assert_eq!(view.failure, Some(gate_failure));
+    }
+}
+
+#[test]
 fn scan_instructions_follow_arming_and_area_transitions() {
     let mut view = snapshot(Stage::HighIntro, 5);
     view.area = Some(area(3)); // The preceding scanner area can remain during the intro.

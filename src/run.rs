@@ -48,6 +48,31 @@ pub enum Trial {
     W14,
 }
 
+#[cfg(any(windows, test))]
+fn effective_settings_line(
+    bridge: crate::config::BridgeSettings,
+    trial: Option<Trial>,
+    camera_rate: crate::hub_camera_rate::CameraRate,
+) -> String {
+    let trial = match trial {
+        Some(Trial::K4) => "K4",
+        Some(Trial::K5) => "K5",
+        Some(Trial::K6) => "K6",
+        Some(Trial::W14) => "W14",
+        None => "off",
+    };
+    let angular_velocity = match bridge.angular_velocity {
+        crate::config::AngularVelocity::Off => "off",
+        crate::config::AngularVelocity::Body => "body",
+    };
+    format!(
+        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} --try={trial} camera_fps={} Hz",
+        bridge.send_velocity,
+        bridge.extra_prediction_ms,
+        camera_rate.fps(),
+    )
+}
+
 pub const TRIAL_UNAVAILABLE: &str =
     "この版には、確かめる前の命令が入っていないため、K4 を試せません。";
 pub const PAIRING_TRIAL_UNAVAILABLE: &str =
@@ -121,7 +146,7 @@ mod windows {
 
     use super::Trial;
     use super::calibration::CalibrationRuntime;
-    use super::capture::{CaptureItem, capture, drain_after_stop};
+    use super::capture::{CaptureItem, capture_prepared, drain_after_stop};
     use super::display::{TrackingDisplay, input::TrackerEvents};
     use super::frequency::FrequencySettings;
     use super::hub_status::HubStatus;
@@ -133,7 +158,9 @@ mod windows {
     use super::power_io::{PowerRuntime, PowerSnapshot, PowerUiRuntime};
     use super::recording::{PRIVATE_RECORDING_NOTICE, RECORDING_LIMIT_NOTICE, Recording};
     #[cfg(feature = "unverified-commands")]
-    use super::send_safety::{SafetyReason, SendSafety, monitor};
+    use super::send_safety::{
+        SafetyReason, SendSafety, monitor, pairing_allowed, power_allowed, setup_restart_required,
+    };
     #[cfg(feature = "unverified-commands")]
     use super::setup_io::{
         SetupAction, SetupRuntime, SetupSnapshot, SetupStartError, SetupUiRuntime, probe_source,
@@ -453,9 +480,14 @@ mod windows {
                 return Err(error.to_string());
             }
         };
+        let camera_rate = frequency.snapshot().rate;
+        log.write(format_args!(
+            "{}",
+            super::effective_settings_line(config.bridge, trial_mode, camera_rate)
+        ));
         let mut transport = open_transport(
             config.k4,
-            frequency.snapshot().rate,
+            camera_rate,
             physical,
             &devices,
             tracking.current(),
@@ -520,12 +552,26 @@ mod windows {
             }
         };
 
-        let result = capture(
+        // Prepare the output consumer before the reader can fill its bounded
+        // queue. SteamVR and dashboard startup can take longer than that queue.
+        let mut progress = Progress::new();
+        let mut console = io::stdout().lock();
+        let mut events = tracking.start(0);
+        #[cfg(feature = "unverified-commands")]
+        if power.is_some() {
+            for notice in progress.display.apply(0, events.iter().cloned()) {
+                writeln!(console, "{notice}").map_err(console_error)?;
+            }
+            events.retain(|output| !matches!(output, openut_runtime::Output::Event(_)));
+        }
+        let calibration_origin = runtime_clock.0;
+        let startup_log = &mut *log;
+        let result = capture_prepared(
             source,
             runtime_clock,
             &stop,
             on_overflow,
-            |stream, dropped| {
+            || {
                 let mut pipeline =
                     Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation)
                         .with_prediction(
@@ -534,18 +580,12 @@ mod windows {
                         )
                         .with_angular_velocity(config.bridge.angular_velocity)
                         .with_tracker_names(names, move |bytes| names_file.save(bytes));
-                let mut calibration = CalibrationRuntime::start(runtime_clock.0, config, log);
+                let calibration =
+                    CalibrationRuntime::start(calibration_origin, config, startup_log);
                 calibration.apply_to(&mut pipeline);
-                let mut progress = Progress::new();
-                let mut console = io::stdout().lock();
-                let mut events = tracking.start(0);
-                #[cfg(feature = "unverified-commands")]
-                if power.is_some() {
-                    for notice in progress.display.apply(0, events.iter().cloned()) {
-                        writeln!(console, "{notice}").map_err(console_error)?;
-                    }
-                    events.retain(|output| !matches!(output, openut_runtime::Output::Event(_)));
-                }
+                Ok((pipeline, calibration, startup_log))
+            },
+            |(mut pipeline, mut calibration, log), stream, dropped| {
                 let mut resume_shadow = false;
                 let mut pending_capture = None;
                 #[cfg(feature = "unverified-commands")]
@@ -648,18 +688,11 @@ mod windows {
                     let unix_s = u64::try_from(now.wall_ms).unwrap_or(0) / 1_000;
                     #[cfg(feature = "unverified-commands")]
                     if let Some(pairing) = pairing.as_mut() {
-                        let allowed = match safety.as_ref().and_then(|state| state.notice()) {
-                            Some(notice) if notice.reason == SafetyReason::DongleRemoved => {
-                                Err(PairingBlock::DongleMissing)
-                            }
-                            Some(notice) if notice.reason == SafetyReason::HubAppeared => {
-                                Err(PairingBlock::HubRunning)
-                            }
-                            Some(_) => Err(PairingBlock::TrialDisabled),
-                            _ if hub.running() => Err(PairingBlock::HubRunning),
-                            _ if transport.active() => Ok(()),
-                            _ => Err(PairingBlock::TrialDisabled),
-                        };
+                        let allowed = pairing_allowed(
+                            safety.as_ref().and_then(|state| state.notice()),
+                            hub.running(),
+                            transport.active(),
+                        );
                         events.extend(tracking.set_pairing_allowed(now_ms, allowed));
                         match pairing.tick(
                             now_ms,
@@ -667,6 +700,24 @@ mod windows {
                             console_stop.requested(),
                         ) {
                             Tick::Actions(actions) => {
+                                if !actions.is_empty() {
+                                    let hub_running =
+                                        hub.running() || processes.server_running(&guard);
+                                    if hub_running
+                                        && let Some(safety) = &safety
+                                        && safety.notice().is_none()
+                                    {
+                                        safety.trip(now_ms, SafetyReason::HubAppeared);
+                                    }
+                                    events.extend(tracking.set_pairing_allowed(
+                                        now_ms,
+                                        pairing_allowed(
+                                            safety.as_ref().and_then(|state| state.notice()),
+                                            hub_running,
+                                            transport.active(),
+                                        ),
+                                    ));
+                                }
                                 for action in actions {
                                     events.extend(
                                         tracking
@@ -735,9 +786,10 @@ mod windows {
                             });
                         if start && let Some(ui) = &setup_ui {
                             recovery_deadline = None;
+                            let hub_running = hub.running() || processes.server_running(&guard);
                             if let Some(safety) = &safety
                                 && notice.is_none()
-                                && processes.server_running(&guard)
+                                && hub_running
                             {
                                 safety.trip(now_ms, SafetyReason::HubAppeared);
                                 setup.set_gate(
@@ -749,8 +801,11 @@ mod windows {
                                     },
                                 );
                             }
-                            let reply = match setup_restart_required(safety.as_deref(), was_active)
-                            {
+                            let reply = match setup_restart_required(
+                                safety.as_ref().and_then(|state| state.notice()),
+                                hub_running,
+                                was_active,
+                            ) {
                                 // A safety trip remains latched until OpenUT restarts.
                                 Some(reason) => Err(SetupStartError::RestartRequired(reason)),
                                 None => setup.start_from_ui(now_ms),
@@ -961,7 +1016,11 @@ mod windows {
                             setup,
                             &progress.display,
                             config.setup,
-                            setup_restart_required(safety.as_deref(), transport.active()),
+                            setup_restart_required(
+                                safety.as_ref().and_then(|state| state.notice()),
+                                hub.running(),
+                                transport.active(),
+                            ),
                         );
                     }
                     #[cfg(feature = "unverified-commands")]
@@ -1029,7 +1088,11 @@ mod windows {
                             setup,
                             &progress.display,
                             config.setup,
-                            setup_restart_required(safety.as_deref(), transport.active()),
+                            setup_restart_required(
+                                safety.as_ref().and_then(|state| state.notice()),
+                                hub.running(),
+                                transport.active(),
+                            ),
                         );
                     }
                 } else if let Some(power) = power.as_mut() {
@@ -1188,18 +1251,6 @@ mod windows {
                 openut_core::event::Event::DongleRemoved,
             )],
         );
-    }
-
-    #[cfg(feature = "unverified-commands")]
-    fn setup_restart_required(safety: Option<&SendSafety>, active: bool) -> Option<Failure> {
-        safety
-            .and_then(SendSafety::notice)
-            .map(|notice| match notice.reason {
-                SafetyReason::HubAppeared => Failure::HubRunning,
-                SafetyReason::DongleRemoved => Failure::DongleRemoved,
-                SafetyReason::CaptureOverflow => Failure::SendingDisabled,
-            })
-            .or((!active).then_some(Failure::SendingDisabled))
     }
 
     #[cfg(feature = "unverified-commands")]
@@ -1384,23 +1435,6 @@ mod windows {
     }
 
     #[cfg(feature = "unverified-commands")]
-    fn power_allowed(
-        notice: Option<super::send_safety::StopNotice>,
-        hub_running: bool,
-        active: bool,
-    ) -> Result<(), PowerBlock> {
-        if hub_running || notice.is_some_and(|notice| notice.reason == SafetyReason::HubAppeared) {
-            Err(PowerBlock::HubRunning)
-        } else if notice.is_some_and(|notice| notice.reason == SafetyReason::DongleRemoved) {
-            Err(PowerBlock::DongleMissing)
-        } else if !active || notice.is_some() {
-            Err(PowerBlock::TrialDisabled)
-        } else {
-            Ok(())
-        }
-    }
-
-    #[cfg(feature = "unverified-commands")]
     fn apply_power_effects(
         power: &mut PowerRuntime,
         display: &mut TrackingDisplay,
@@ -1510,10 +1544,10 @@ mod windows {
     fn safety_stop_message(reason: SafetyReason) -> &'static str {
         match reason {
             SafetyReason::HubAppeared => {
-                "VIVE Hub が動き始めたため、K4 の送信を停止し、読み取りを続けます。"
+                "VIVE Hub が動き始めたため、命令の送信を停止し、読み取りを続けます。VIVE Hub を終了してから、OpenUT を起動し直してください。"
             }
             SafetyReason::CaptureOverflow => {
-                "受信報告が欠けたため、K4 の送信を停止し、読み取りを続けます。"
+                "受信報告が欠けたため、命令の送信を停止し、読み取りを続けます。送信を再開するには OpenUT を起動し直してください。"
             }
             SafetyReason::DongleRemoved => "ドングルとの接続が切れたため、送信を停止しました。",
         }
@@ -1780,5 +1814,44 @@ mod windows {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use crate::config::{AngularVelocity, BridgeSettings};
+    use crate::hub_camera_rate::CameraRate;
+
+    #[test]
+    fn startup_settings_report_the_resolved_values_on_one_line() {
+        let bridge = BridgeSettings {
+            send_velocity: true,
+            angular_velocity: AngularVelocity::Body,
+            extra_prediction_ms: 37,
+        };
+        for (trial, name) in [
+            (None, "off"),
+            (Some(Trial::K4), "K4"),
+            (Some(Trial::K5), "K5"),
+            (Some(Trial::K6), "K6"),
+            (Some(Trial::W14), "W14"),
+        ] {
+            for rate in [CameraRate::Hz50, CameraRate::Hz60] {
+                let line = effective_settings_line(bridge, trial, rate);
+                assert_eq!(
+                    line,
+                    format!(
+                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 --try={name} camera_fps={} Hz",
+                        rate.fps()
+                    )
+                );
+                assert_eq!(line.lines().count(), 1);
+            }
+        }
+        assert_eq!(
+            effective_settings_line(BridgeSettings::default(), None, CameraRate::Hz60),
+            "起動時の設定　send_velocity=false angular_velocity=off extra_prediction_ms=0 --try=off camera_fps=60 Hz"
+        );
     }
 }

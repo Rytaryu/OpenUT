@@ -28,6 +28,8 @@ impl Default for PowerConfig {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PowerBlock {
     HubRunning,
+    HubAppeared,
+    CaptureOverflow,
     DongleMissing,
     TrialDisabled,
 }
@@ -249,7 +251,7 @@ impl Power {
                 if active && input != PowerInput::Stopped {
                     self.block(
                         if input == PowerInput::HubAppeared {
-                            PowerBlock::HubRunning
+                            allowed.err().unwrap_or(PowerBlock::HubRunning)
                         } else {
                             PowerBlock::DongleMissing
                         },
