@@ -8,6 +8,7 @@ mod diagnostics;
 mod legacy_axis_search;
 #[path = "legacy/solve.rs"]
 mod legacy_solve;
+mod motion;
 mod pair;
 mod solve;
 mod tilt;
@@ -26,6 +27,7 @@ pub use diagnostics::{
     FigureEightDiagnostics, FigureEightFit, FitDiagnostic, FitDiagnostics, FitError,
     PairDiagnostic, RefinementDiagnostics, ScaleMode, TrackerDiagnostic,
 };
+pub use motion::{MotionComparison, MotionDiagnostics, MotionFit};
 pub use pair::{MatchedPair, PairConfig};
 pub use solve::off_pivot_rms_m;
 

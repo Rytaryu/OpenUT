@@ -172,6 +172,63 @@ impl FigureEightCollector {
         axis_search::figure_eight_refined(&center, offsets, aligned, config)
     }
 
+    /// Optional replay analysis of the final selected pair and position offset.
+    /// This method does not change fitting, counting, or any persisted record.
+    pub fn motion_diagnostics(
+        &self,
+        config: &FigureEightConfig,
+        diagnostics: &FigureEightDiagnostics,
+    ) -> Option<crate::calib::MotionDiagnostics> {
+        let fit = diagnostics.fit?;
+        let refinement = diagnostics.refinement?;
+        let pair = self.pair().filter(|_| self.locked)?;
+        let tracker_poses = through(self.samples.trackers.get(&pair.tracker)?, self.sample_limit);
+        let intervals: BTreeMap<_, _> = self
+            .observations
+            .iter()
+            .filter(|observation| {
+                observation.controller == pair.controller
+                    && observation.conditions.figure_eight()
+                    && observation.pair.is_some_and(|observed| {
+                        observed.tracker == pair.tracker && observed.controller == pair.controller
+                    })
+            })
+            .map(|observation| {
+                (
+                    observation.at,
+                    observation.interval.min(config.count.max_sample_interval),
+                )
+            })
+            .collect();
+        let mut samples = Vec::with_capacity(self.fit_samples.len());
+        for sample in &self.fit_samples {
+            let Some(at) = tracker_time(sample.at, refinement.position_offset_ms) else {
+                continue;
+            };
+            let Some(tracker) = pose_at(tracker_poses, at, config.max_sample_gap) else {
+                continue;
+            };
+            samples.push((
+                SamplePair {
+                    controller_at: sample.at,
+                    tracker,
+                    controller: sample.pose,
+                },
+                *intervals.get(&sample.at)?,
+            ));
+        }
+        let controllers = through(
+            self.samples.controllers.get(&pair.controller)?,
+            self.sample_limit,
+        );
+        Some(crate::calib::motion::analyze(
+            &samples,
+            controllers,
+            fit.axis_map,
+            config,
+        ))
+    }
+
     fn observe(
         &mut self,
         until: Duration,
