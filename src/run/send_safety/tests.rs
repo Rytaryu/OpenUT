@@ -68,6 +68,22 @@ fn the_first_cause_survives_later_requests() {
     );
 }
 
+#[test]
+fn prepared_output_and_later_validity_updates_do_not_reopen_a_safety_stop() {
+    for reason in [SafetyReason::CaptureOverflow, SafetyReason::HubAppeared] {
+        let gate = Arc::new(SendGate::new(Current::default()));
+        let safety = SendSafety::new(Arc::clone(&gate));
+        safety.trip(10, reason);
+        let stopped = safety.notice();
+        // Receiving again, completing consumer preparation, and a later Hub
+        // check may publish fresh validity facts, but cannot rearm this gate.
+        assert!(gate.publish(Current::default(), false).unwrap().was_stopped);
+        assert!(gate.publish(Current::default(), false).unwrap().was_stopped);
+        assert_eq!(safety.notice(), stopped);
+        assert_eq!(safety.notice().unwrap().reason, reason);
+    }
+}
+
 #[cfg(feature = "unverified-commands")]
 mod transport {
     use std::io::{self, Write};

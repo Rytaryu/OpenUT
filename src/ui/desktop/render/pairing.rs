@@ -70,24 +70,7 @@ pub(in crate::ui::desktop) fn admission(
 }
 
 pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus: bool) -> bool {
-    let (title, body) = match problem {
-        Problem::Blocked(PairingBlock::HubRunning) => (
-            "VIVE Hubが起動しています",
-            "VIVE Hubを終了してから、やり直してください",
-        ),
-        Problem::Blocked(PairingBlock::DongleMissing) => (
-            "ドングルが接続されていません",
-            "ドングルをPCに接続してから、やり直してください",
-        ),
-        Problem::Blocked(PairingBlock::TrialDisabled) => (
-            "ペアリングを始められません",
-            "試し用の版で、openut run --try K5 を付けて起動してください",
-        ),
-        Problem::OpenFailed => (
-            "ペアリングを始められませんでした",
-            "ドングルを差し直すか、OpenUTを起動し直してください",
-        ),
-    };
+    let (title, body) = reason_text(problem);
     let response = modal(Id::unique("pairing-reason"), Margin::same(24)).show(ui.ctx(), |ui| {
         ui.set_width(392.0);
         ui.label(RichText::new(title).font(font(16.0, true)).color(INK));
@@ -97,6 +80,35 @@ pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus:
         primary(ui, CLOSE, 88.0, focus)
     });
     response.inner || wants_escape(ui, response.is_top_modal, response.any_popup_open)
+}
+
+fn reason_text(problem: Problem) -> (&'static str, &'static str) {
+    match problem {
+        Problem::Blocked(PairingBlock::HubRunning) => (
+            "VIVE Hubが起動しています",
+            "VIVE Hubを終了してから、やり直してください",
+        ),
+        Problem::Blocked(PairingBlock::DongleMissing) => (
+            "ドングルが接続されていません",
+            "ドングルをPCに接続してから、やり直してください",
+        ),
+        Problem::Blocked(PairingBlock::CaptureOverflow) => (
+            "受信報告が欠けたため、送信を停止しました",
+            "OpenUTを終了して、起動し直してください",
+        ),
+        Problem::Blocked(PairingBlock::HubAppeared) => (
+            "VIVE Hubが起動したため、送信を停止しました",
+            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+        ),
+        Problem::Blocked(PairingBlock::TrialDisabled) => (
+            "ペアリングを始められません",
+            "試し用の版で、openut run --try K5 を付けて起動してください",
+        ),
+        Problem::OpenFailed => (
+            "ペアリングを始められませんでした",
+            "ドングルを差し直すか、OpenUTを起動し直してください",
+        ),
+    }
 }
 
 fn wants_escape(ui: &egui::Ui, top_modal: bool, popup_open: bool) -> bool {
@@ -308,5 +320,39 @@ fn light(painter: &Painter, center: Pos2, size: f32, blinking: bool, color: Colo
                 Stroke::new((size * 0.09).max(1.4), color),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latched_safety_reasons_explain_the_cause_and_restart_instead_of_trial_flags() {
+        for block in [PairingBlock::CaptureOverflow, PairingBlock::HubAppeared] {
+            let (title, body) = reason_text(Problem::Blocked(block));
+            assert!(title.contains("送信を停止しました"));
+            assert!(body.contains("OpenUT") && body.contains("起動し直してください"));
+            assert!(!body.contains("--try"));
+        }
+        assert!(
+            reason_text(Problem::Blocked(PairingBlock::CaptureOverflow))
+                .0
+                .contains("受信報告")
+        );
+        assert!(
+            reason_text(Problem::Blocked(PairingBlock::HubAppeared))
+                .1
+                .contains("VIVE Hubを終了")
+        );
+        assert!(
+            reason_text(Problem::Blocked(PairingBlock::TrialDisabled))
+                .1
+                .contains("--try K5")
+        );
+        assert_eq!(
+            reason_text(Problem::Blocked(PairingBlock::HubRunning)).1,
+            "VIVE Hubを終了してから、やり直してください"
+        );
     }
 }

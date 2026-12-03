@@ -73,7 +73,9 @@ impl TrackerEvents {
         }
         state.allowed = allowed;
         match allowed {
-            Err(PairingBlock::HubRunning) => self.pairing_input(at_ms, PairingInput::HubAppeared),
+            Err(PairingBlock::HubRunning | PairingBlock::HubAppeared) => {
+                self.pairing_input(at_ms, PairingInput::HubAppeared)
+            }
             Err(PairingBlock::DongleMissing) => {
                 let mut output = self.pairing_input(at_ms, PairingInput::DongleRemoved);
                 if let Some(pending) = self

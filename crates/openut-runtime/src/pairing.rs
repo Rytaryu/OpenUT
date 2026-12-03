@@ -51,6 +51,8 @@ pub enum PairingState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PairingBlock {
     HubRunning,
+    HubAppeared,
+    CaptureOverflow,
     DongleMissing,
     TrialDisabled,
 }
@@ -529,7 +531,15 @@ impl Pairing {
                         slot.invalidate();
                     }
                 }
-                self.stop_if_active(PairingBlock::HubRunning);
+                let reason = if allowed == Err(PairingBlock::HubAppeared) {
+                    PairingBlock::HubAppeared
+                } else {
+                    PairingBlock::HubRunning
+                };
+                if reason == PairingBlock::HubAppeared {
+                    self.unpair_enabled = false;
+                }
+                self.stop_if_active(reason);
                 return Vec::new();
             }
             PairingInput::DongleRemoved => {
@@ -615,7 +625,12 @@ impl Pairing {
         match allowed {
             Ok(()) => self.unpair_enabled = true,
             Err(reason) => {
-                if reason == PairingBlock::TrialDisabled {
+                if matches!(
+                    reason,
+                    PairingBlock::TrialDisabled
+                        | PairingBlock::HubAppeared
+                        | PairingBlock::CaptureOverflow
+                ) {
                     self.unpair_enabled = false;
                 }
                 self.stop_if_active(reason);

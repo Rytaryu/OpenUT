@@ -374,3 +374,43 @@ fn hub_appearance_and_read_only_mode_do_not_emit_pairing_commands() {
         Some(PairingBlock::HubRunning)
     );
 }
+
+#[test]
+fn latched_safety_stops_keep_the_specific_pairing_reason_and_emit_no_commands() {
+    for reason in [PairingBlock::CaptureOverflow, PairingBlock::HubAppeared] {
+        let mut tracker = tracker();
+        tracker.report(&pair(1, 2, 1, false));
+        tracker.report(&text(2, 2, 1, KNOWN_IDENTITY));
+        assert!(
+            tracker.pairing_view().slots[TRACKER_SLOT]
+                .unpair_action()
+                .is_some()
+        );
+        tracker.pairing_input(3, PairingInput::Action(PairingAction::Open));
+        let outputs = tracker.set_pairing_allowed(4, Err(reason));
+        assert!(
+            outputs
+                .iter()
+                .all(|output| !matches!(output, Output::Send(_)))
+        );
+        assert_eq!(tracker.pairing_view().state, PairingState::Stopped);
+        assert_eq!(tracker.pairing_view().blocked, Some(reason));
+        assert!(!tracker.pairing_send_allowed());
+        assert!(
+            tracker
+                .pairing_view()
+                .slots
+                .iter()
+                .all(|slot| slot.unpair_action().is_none())
+        );
+        for at in [5, 10_000] {
+            let output = tracker.pairing_input(at, PairingInput::Action(PairingAction::Open));
+            assert!(
+                output
+                    .iter()
+                    .all(|output| !matches!(output, Output::Send(_)))
+            );
+            assert_eq!(tracker.pairing_view().blocked, Some(reason));
+        }
+    }
+}
