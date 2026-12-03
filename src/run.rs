@@ -128,7 +128,9 @@ mod windows {
     #[cfg(feature = "unverified-commands")]
     use openut_dongle::source_windows::HidReportSource;
     #[cfg(feature = "unverified-commands")]
-    use openut_runtime::pairing::{PairingBlock, PairingInput};
+    use openut_runtime::operations::{Decision, Operation};
+    #[cfg(feature = "unverified-commands")]
+    use openut_runtime::pairing::{PairingAction, PairingBlock, PairingInput};
     #[cfg(feature = "unverified-commands")]
     use openut_runtime::setup::Failure;
 
@@ -147,7 +149,9 @@ mod windows {
     use super::recording::{PRIVATE_RECORDING_NOTICE, RECORDING_LIMIT_NOTICE, Recording};
     #[cfg(feature = "unverified-commands")]
     use super::send_safety::{
-        SafetyReason, SendSafety, monitor, pairing_allowed, power_allowed, setup_restart_required,
+        SafetyReason, SendSafety, missing_dongle_reason, monitor, operation_gate, operation_state,
+        pairing_allowed, pairing_block, power_allowed, power_block, setup_block,
+        setup_restart_required,
     };
     #[cfg(feature = "unverified-commands")]
     use super::setup_io::{
@@ -350,6 +354,10 @@ mod windows {
         let mut runtime_clock = RuntimeClock(Instant::now());
         let mut hub = HubStatus::new(initially_running, Instant::now());
         let physical = trial_mode.is_some() && !initially_running;
+        #[cfg(feature = "unverified-commands")]
+        let operation_scope = trial_mode
+            .map(|trial| trial.scope().operation_scope())
+            .unwrap_or_default();
         let startup = match (trial_mode, physical) {
             (Some(Trial::K4), true) => {
                 "VIVE Hub のサーバーが停止しています。K4 の試験送信を準備します。"
@@ -427,15 +435,15 @@ mod windows {
                 #[cfg(feature = "unverified-commands")]
                 if let Some(pairing) = pairing.as_mut() {
                     log.write(format_args!("{error}"));
-                    let reason = if initially_running {
-                        PairingBlock::HubRunning
-                    } else {
-                        PairingBlock::DongleMissing
-                    };
                     return wait_for_pairing_exit(
                         pairing,
                         &mut tracking,
-                        reason,
+                        || {
+                            pairing_block(missing_dongle_reason(
+                                None,
+                                processes.server_running(&guard),
+                            ))
+                        },
                         runtime_clock,
                         &stop,
                         &console_stop,
@@ -444,16 +452,16 @@ mod windows {
                 #[cfg(feature = "unverified-commands")]
                 if let Some((ui, power)) = power_ui.as_ref().zip(power.as_mut()) {
                     log.write(format_args!("{error}"));
-                    let reason = if initially_running {
-                        PowerBlock::HubRunning
-                    } else {
-                        PowerBlock::DongleMissing
-                    };
                     return wait_for_power_exit(
                         ui,
                         power,
                         TrackingDisplay::new(),
-                        reason,
+                        || {
+                            power_block(missing_dongle_reason(
+                                None,
+                                processes.server_running(&guard),
+                            ))
+                        },
                         runtime_clock,
                         &console_stop,
                         log,
@@ -683,9 +691,9 @@ mod windows {
                             console_stop.requested(),
                         ) {
                             Tick::Actions(actions) => {
+                                let hub_running = hub.running()
+                                    || !actions.is_empty() && processes.server_running(&guard);
                                 if !actions.is_empty() {
-                                    let hub_running =
-                                        hub.running() || processes.server_running(&guard);
                                     if hub_running
                                         && let Some(safety) = &safety
                                         && safety.notice().is_none()
@@ -702,10 +710,36 @@ mod windows {
                                     ));
                                 }
                                 for action in actions {
-                                    events.extend(
-                                        tracking
-                                            .pairing_input(now_ms, PairingInput::Action(action)),
-                                    );
+                                    let operation = match &action {
+                                        PairingAction::Open => Some(Operation::Pair),
+                                        PairingAction::Unpair { slot, .. } => {
+                                            Some(Operation::Unpair(*slot))
+                                        }
+                                        // Closing an accepted window is its continuation.
+                                        PairingAction::Close => None,
+                                    };
+                                    let decision = operation.map_or(Decision::Allow, |operation| {
+                                        operation_state(&tracking, setup.as_ref(), power.as_ref())
+                                            .decide(
+                                                operation,
+                                                operation_gate(
+                                                    operation_scope,
+                                                    safety
+                                                        .as_ref()
+                                                        .and_then(|state| state.notice()),
+                                                    hub_running,
+                                                    true,
+                                                    false,
+                                                    tracking.has_attached(),
+                                                ),
+                                            )
+                                    });
+                                    let allowed = match decision {
+                                        Decision::Allow => Ok(()),
+                                        Decision::Ignore => continue,
+                                        Decision::Block(reason) => Err(pairing_block(reason)),
+                                    };
+                                    events.extend(tracking.pairing_action(now_ms, action, allowed));
                                 }
                             }
                             Tick::Stop => break Ok(()),
@@ -736,7 +770,17 @@ mod windows {
                             power_allowed(notice, hub_running, transport.active()),
                         );
                         while let Some(next) = action {
-                            power.action(now_ms, next);
+                            let operations =
+                                operation_state(&tracking, setup.as_ref(), Some(power));
+                            let gate = operation_gate(
+                                operation_scope,
+                                notice,
+                                hub_running,
+                                true,
+                                false,
+                                tracking.has_attached(),
+                            );
+                            power.action_checked(now_ms, next, operations, gate);
                             action = power_ui.as_ref().and_then(PowerUiRuntime::next_action);
                         }
                         power.apply(now_ms, PowerInput::Tick);
@@ -784,18 +828,37 @@ mod windows {
                                     },
                                 );
                             }
-                            let reply = match setup_restart_required(
+                            let operations =
+                                operation_state(&tracking, Some(setup), power.as_ref());
+                            let gate = operation_gate(
+                                operation_scope,
                                 safety.as_ref().and_then(|state| state.notice()),
                                 hub_running,
-                                was_active,
-                            ) {
-                                // A safety trip remains latched until OpenUT restarts.
-                                Some(reason) => Err(SetupStartError::RestartRequired(reason)),
-                                None => setup.start_from_ui(now_ms),
-                            };
-                            ui.reply_to_start(reply);
+                                true,
+                                setup.flow().has_trackers(),
+                                tracking.has_attached(),
+                            );
+                            ui.reply_to_start(setup.start_checked(now_ms, operations, gate));
                         }
-                        if let Some(host) = setup.poll_control(now_ms) {
+                        let operations = operation_state(&tracking, Some(setup), power.as_ref());
+                        let has_trackers = setup.flow().has_trackers();
+                        if let Some(host) = setup.poll_control_checked(now_ms, operations, || {
+                            let hub_running = hub.running() || processes.server_running(&guard);
+                            if hub_running
+                                && let Some(safety) = &safety
+                                && safety.notice().is_none()
+                            {
+                                safety.trip(now_ms, SafetyReason::HubAppeared);
+                            }
+                            operation_gate(
+                                operation_scope,
+                                safety.as_ref().and_then(|state| state.notice()),
+                                hub_running,
+                                true,
+                                has_trackers,
+                                tracking.has_attached(),
+                            )
+                        }) {
                             match setup.prepare_selected_host(now_ms, || {
                                 calibration.prepare_setup_invalidation()
                             }) {
@@ -1160,7 +1223,12 @@ mod windows {
                 ui,
                 power,
                 TrackingDisplay::new(),
-                PowerBlock::DongleMissing,
+                || {
+                    power_block(missing_dongle_reason(
+                        safety.as_ref().and_then(|state| state.notice()),
+                        processes.server_running(&guard),
+                    ))
+                },
                 runtime_clock,
                 &console_stop,
                 log,
@@ -1179,7 +1247,12 @@ mod windows {
             }
             wait_for_setup_quit(
                 ui,
-                openut_runtime::setup::Failure::DongleRemoved,
+                || {
+                    setup_block(missing_dongle_reason(
+                        safety.as_ref().and_then(|state| state.notice()),
+                        processes.server_running(&guard),
+                    ))
+                },
                 &console_stop,
             );
             return Ok(());
@@ -1200,7 +1273,12 @@ mod windows {
             return wait_for_pairing_exit(
                 pairing,
                 &mut tracking,
-                PairingBlock::DongleMissing,
+                || {
+                    pairing_block(missing_dongle_reason(
+                        safety.as_ref().and_then(|state| state.notice()),
+                        processes.server_running(&guard),
+                    ))
+                },
                 runtime_clock,
                 &stop,
                 &console_stop,
@@ -1281,10 +1359,14 @@ mod windows {
     }
 
     #[cfg(feature = "unverified-commands")]
-    fn wait_for_setup_quit(ui: &SetupUiRuntime, failure: Failure, console_stop: &ConsoleStop) {
+    fn wait_for_setup_quit(
+        ui: &SetupUiRuntime,
+        mut blocking_reason: impl FnMut() -> Failure,
+        console_stop: &ConsoleStop,
+    ) {
         while !ui.quit_requested() && !console_stop.requested() {
             if ui.next_action() == Some(SetupAction::Start) {
-                ui.reply_to_start(Err(SetupStartError::RestartRequired(failure)));
+                ui.reply_to_start(Err(SetupStartError::RestartRequired(blocking_reason())));
             }
             thread::sleep(IDLE_POLL);
         }
@@ -1294,7 +1376,7 @@ mod windows {
     fn wait_for_pairing_exit(
         pairing: &mut PairingRuntime,
         tracking: &mut TrackerEvents,
-        reason: PairingBlock,
+        mut blocking_reason: impl FnMut() -> PairingBlock,
         mut clock: RuntimeClock,
         stop: &AtomicBool,
         console_stop: &ConsoleStop,
@@ -1304,11 +1386,15 @@ mod windows {
         started.push(openut_runtime::Output::Event(
             openut_core::event::Event::DongleRemoved,
         ));
+        started
+            .extend(tracking.set_pairing_allowed(clock.mono_us() / 1_000, Err(blocking_reason())));
         while !stop_requested(stop, console_stop) {
             let at_ms = clock.now().mono_us / 1_000;
-            started.extend(tracking.set_pairing_allowed(at_ms, Err(reason)));
             match pairing.tick(at_ms, &tracking.pairing_view(), false) {
                 Tick::Actions(actions) => {
+                    if !actions.is_empty() {
+                        started.extend(tracking.set_pairing_allowed(at_ms, Err(blocking_reason())));
+                    }
                     for action in actions {
                         started.extend(tracking.pairing_input(at_ms, PairingInput::Action(action)));
                     }
@@ -1400,19 +1486,24 @@ mod windows {
         ui: &PowerUiRuntime,
         power: &mut PowerRuntime,
         mut display: TrackingDisplay,
-        reason: PowerBlock,
+        mut blocking_reason: impl FnMut() -> PowerBlock,
         clock: RuntimeClock,
         console_stop: &ConsoleStop,
         log: &mut AppLog,
     ) -> Result<(), String> {
         let at_ms = clock.mono_us() / 1_000;
-        if reason == PowerBlock::DongleMissing {
+        let reason = blocking_reason();
+        if matches!(
+            reason,
+            PowerBlock::DongleMissing | PowerBlock::DongleStopped
+        ) {
             note_dongle_removed(&mut display, at_ms);
         }
         power.set_allowed(at_ms, Err(reason));
         while !ui.quit_requested() && !console_stop.requested() {
             let at_ms = clock.mono_us() / 1_000;
             while let Some(action) = ui.next_action() {
+                power.set_allowed(at_ms, Err(blocking_reason()));
                 power.action(at_ms, action);
             }
             power.apply(at_ms, PowerInput::Tick);

@@ -84,6 +84,12 @@ pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus:
 
 fn reason_text(problem: Problem) -> (&'static str, &'static str) {
     match problem {
+        Problem::Blocked(PairingBlock::Conflict(reason)) => {
+            crate::ui::operation_reason::conflict(reason)
+        }
+        Problem::Blocked(PairingBlock::DongleStopped) => {
+            crate::ui::operation_reason::DONGLE_STOPPED
+        }
         Problem::Blocked(PairingBlock::HubRunning) => (
             "VIVE Hubが起動しています",
             "VIVE Hubを終了してから、やり直してください",
@@ -326,6 +332,26 @@ fn light(painter: &Painter, center: Pos2, size: f32, blinking: bool, color: Colo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operation_conflicts_and_dongle_stop_use_shared_reason_text() {
+        use openut_runtime::operations::Conflict;
+        for conflict in [
+            Conflict::Pairing,
+            Conflict::Setup,
+            Conflict::Power,
+            Conflict::Unpair,
+        ] {
+            assert_eq!(
+                reason_text(Problem::Blocked(PairingBlock::Conflict(conflict))),
+                crate::ui::operation_reason::conflict(conflict)
+            );
+        }
+        assert_eq!(
+            reason_text(Problem::Blocked(PairingBlock::DongleStopped)),
+            crate::ui::operation_reason::DONGLE_STOPPED
+        );
+    }
 
     #[test]
     fn registered_offline_slots_leave_unknown_identity_blank_without_connected_indicator() {

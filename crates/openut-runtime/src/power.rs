@@ -30,8 +30,10 @@ pub enum PowerBlock {
     HubRunning,
     HubAppeared,
     CaptureOverflow,
+    DongleStopped,
     DongleMissing,
     TrialDisabled,
+    Conflict(crate::operations::Conflict),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -232,6 +234,17 @@ impl Power {
         input: PowerInput,
         allowed: Result<(), PowerBlock>,
     ) -> Vec<PowerOutput> {
+        self.apply_with_selection(at_ms, input, allowed, [true; Slot::COUNT])
+    }
+
+    /// Restrict only the targets of this user action, without revoking earlier actions.
+    pub fn apply_with_selection(
+        &mut self,
+        at_ms: u64,
+        input: PowerInput,
+        allowed: Result<(), PowerBlock>,
+        selection: [bool; Slot::COUNT],
+    ) -> Vec<PowerOutput> {
         let at_ms = self.now_ms.max(at_ms);
         self.now_ms = at_ms;
         let mut output = Vec::new();
@@ -252,6 +265,8 @@ impl Power {
                     self.block(
                         if input == PowerInput::HubAppeared {
                             allowed.err().unwrap_or(PowerBlock::HubRunning)
+                        } else if allowed == Err(PowerBlock::DongleStopped) {
+                            PowerBlock::DongleStopped
                         } else {
                             PowerBlock::DongleMissing
                         },
@@ -303,7 +318,7 @@ impl Power {
                 if let Err(reason) = allowed {
                     self.block(reason, &mut output);
                 } else {
-                    self.action(action, at_ms, &mut output);
+                    self.action(action, at_ms, selection, &mut output);
                 }
             }
             PowerInput::Tick => {}
@@ -319,13 +334,19 @@ impl Power {
             all_off_enabled: self
                 .connections
                 .iter()
-                .flatten()
-                .any(|connection| !connection.usb)
-                && !slots.contains(&PowerState::Busy),
+                .enumerate()
+                .any(|(index, connection)| {
+                    connection.is_some_and(|connection| !connection.usb)
+                        && slots[index] != PowerState::Busy
+                }),
             failures: slots.map(|state| state == PowerState::Failed),
             slots,
             blocked: self.blocked,
         }
+    }
+
+    pub fn busy_slots(&self) -> [bool; Slot::COUNT] {
+        self.phases.map(|phase| phase.view() == PowerState::Busy)
     }
 
     fn block(&mut self, reason: PowerBlock, output: &mut Vec<PowerOutput>) {
@@ -335,17 +356,25 @@ impl Power {
         self.blocked = Some(reason);
     }
 
-    fn action(&mut self, action: PowerAction, at_ms: u64, output: &mut Vec<PowerOutput>) {
+    fn action(
+        &mut self,
+        action: PowerAction,
+        at_ms: u64,
+        selection: [bool; Slot::COUNT],
+        output: &mut Vec<PowerOutput>,
+    ) {
         let mut selected = match action {
             PowerAction::Off { slot, conn } => self.connections[slot.index()]
-                .filter(|connection| connection.conn == conn && !connection.usb)
+                .filter(|connection| {
+                    selection[slot.index()] && connection.conn == conn && !connection.usb
+                })
                 .into_iter()
                 .collect::<Vec<_>>(),
             PowerAction::AllOff => self
                 .connections
                 .iter()
                 .flatten()
-                .filter(|connection| !connection.usb)
+                .filter(|connection| selection[connection.target.slot.index()] && !connection.usb)
                 .copied()
                 .collect(),
         };

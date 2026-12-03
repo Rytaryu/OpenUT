@@ -222,7 +222,7 @@ fn a_registration_contradiction_invalidates_identity_and_queued_unpair_but_not_p
     let view = runtime.pairing().view();
     assert_eq!(view.slots[2].state, PairingSlotState::PairedConnected);
     assert!(view.slots[2].serial_tail.is_none());
-    assert_eq!(view.slots[2].unpair, UnpairEntry::Unnamed);
+    assert_eq!(view.slots[2].unpair, UnpairEntry::None);
     assert!(view.slots[2].rev.0 > prior.slot_revisions[2].0);
     let current = runtime.current();
     assert_eq!(current.connections, prior.connections);
@@ -242,6 +242,10 @@ fn a_registration_contradiction_invalidates_identity_and_queued_unpair_but_not_p
             }
         )
         .is_empty()
+    );
+    assert_eq!(
+        runtime.pairing().view().slots[2].unpair,
+        UnpairEntry::Unnamed
     );
     assert_rejected(runtime.pairing_mut(), 8, click);
 }
@@ -880,7 +884,7 @@ fn unpair_confirms_by_matching_notice_or_status_and_reports_failed_confirmation(
         );
         assert!(sends(&sent(&mut pairing, 5, send)).is_empty());
         assert!(apply(&mut pairing, 6, PairingInput::Unpaired(slot(1))).is_empty());
-        assert_eq!(pairing.view().slots[2].unpair, UnpairEntry::Named);
+        assert_eq!(pairing.view().slots[2].unpair, UnpairEntry::None);
 
         if let Some(status) = outcome {
             let query_at = 6 + config.unpair_wait_ms;
@@ -1525,4 +1529,213 @@ fn closing_a_pending_dialog_preserves_an_existing_unpair_query() {
         .is_empty()
     );
     assert_eq!(pairing.view().notice, Some(PairingNotice::Unpaired));
+}
+
+#[test]
+fn distinct_slots_unpair_independently_and_same_slot_clicks_are_noops() {
+    use openut_runtime::operations::Conflict;
+
+    let mut pairing = Pairing::new(PairingConfig::default());
+    apply(&mut pairing, 0, PairingInput::Slots([PAIRED; 5]));
+    let first = pairing.view().slots[2].unpair_action().unwrap();
+    let second = pairing.view().slots[4].unpair_action().unwrap();
+    let first_send = one_send(
+        action(&mut pairing, 1, first.clone()),
+        CommandId::Dc03e,
+        SLOT_2_ONLY,
+    );
+    let busy_view = pairing.view();
+    assert!(action(&mut pairing, 1, first).is_empty());
+    assert_eq!(pairing.view(), busy_view);
+    assert!(pairing.view().slots[2].unpair_action().is_none());
+    let second_send = one_send(
+        action(&mut pairing, 2, second),
+        CommandId::Dc03e,
+        SLOT_4_ONLY,
+    );
+    assert_eq!(pairing.unpairing_slots(), [false, false, true, false, true]);
+    pairing.reject_action(PairingBlock::Conflict(Conflict::Setup));
+    assert!(pairing.is_current(&first_send));
+    assert!(pairing.is_current(&second_send));
+    assert_eq!(pairing.unpairing_slots(), [false, false, true, false, true]);
+    assert_eq!(
+        pairing.view().blocked,
+        Some(PairingBlock::Conflict(Conflict::Setup))
+    );
+    sent(&mut pairing, 3, second_send);
+    apply(&mut pairing, 4, PairingInput::Unpaired(slot(4)));
+    assert_eq!(
+        pairing.unpair_notice(slot(4)),
+        Some(PairingNotice::Unpaired)
+    );
+    assert_eq!(pairing.unpair_notice(slot(2)), None);
+    assert_eq!(pairing.unpairing_slots(), SLOT_2_ONLY);
+    apply(
+        &mut pairing,
+        5,
+        PairingInput::SendOutcome {
+            send: first_send,
+            outcome: SendOutcome::Failed,
+        },
+    );
+    assert_eq!(
+        pairing.unpair_notice(slot(2)),
+        Some(PairingNotice::UnpairFailed)
+    );
+    assert_eq!(
+        pairing.unpair_notice(slot(4)),
+        Some(PairingNotice::Unpaired)
+    );
+    assert_eq!(pairing.unpairing_slots(), [false; 5]);
+}
+
+#[test]
+fn parallel_unpairs_serialize_verification_and_ignore_another_slots_late_query_reply() {
+    let config = PairingConfig::default();
+    let mut pairing = Pairing::new(config);
+    apply(&mut pairing, 0, PairingInput::Slots([PAIRED; 5]));
+    let first_action = pairing.view().slots[2].unpair_action().unwrap();
+    let second_action = pairing.view().slots[4].unpair_action().unwrap();
+    let first = one_send(
+        action(&mut pairing, 1, first_action),
+        CommandId::Dc03e,
+        SLOT_2_ONLY,
+    );
+    let second = one_send(
+        action(&mut pairing, 2, second_action),
+        CommandId::Dc03e,
+        SLOT_4_ONLY,
+    );
+    sent(&mut pairing, 3, first);
+    sent(&mut pairing, 4, second);
+    let verify_at = 4 + config.unpair_wait_ms;
+    let first_query = query(pairing.advance_to(verify_at, Ok(())));
+    assert!(pairing.advance_to(verify_at + 1, Ok(())).is_empty());
+    sent(&mut pairing, verify_at + 1, first_query);
+    let mut status = [PAIRED; 5];
+    status[2] = EMPTY;
+    let second_query = query(apply(
+        &mut pairing,
+        verify_at + 2,
+        query_reply(first_query, status),
+    ));
+    assert_eq!(
+        pairing.unpair_notice(slot(2)),
+        Some(PairingNotice::Unpaired)
+    );
+    assert_eq!(pairing.unpair_notice(slot(4)), None);
+    assert_eq!(pairing.unpairing_slots(), SLOT_4_ONLY);
+    assert_ne!(first_query.seq, second_query.seq);
+    sent(&mut pairing, verify_at + 3, second_query);
+    assert!(
+        apply(
+            &mut pairing,
+            verify_at + 4,
+            query_reply(first_query, [EMPTY; 5])
+        )
+        .is_empty()
+    );
+    assert_eq!(pairing.unpair_notice(slot(4)), None);
+    assert_eq!(pairing.unpairing_slots(), SLOT_4_ONLY);
+    assert!(
+        apply(
+            &mut pairing,
+            verify_at + 5,
+            query_reply(second_query, status)
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        pairing.unpair_notice(slot(4)),
+        Some(PairingNotice::UnpairFailed)
+    );
+    assert_eq!(
+        pairing.unpair_notice(slot(2)),
+        Some(PairingNotice::Unpaired)
+    );
+    assert_eq!(pairing.unpairing_slots(), [false; 5]);
+}
+
+#[test]
+fn a_safety_stop_cancels_both_slots_without_losing_a_late_physical_receipt() {
+    let mut pairing = Pairing::new(PairingConfig::default());
+    apply(&mut pairing, 0, PairingInput::Slots([PAIRED; 5]));
+    let first_action = pairing.view().slots[2].unpair_action().unwrap();
+    let second_action = pairing.view().slots[4].unpair_action().unwrap();
+    let first = one_send(
+        action(&mut pairing, 1, first_action),
+        CommandId::Dc03e,
+        SLOT_2_ONLY,
+    );
+    let second = one_send(
+        action(&mut pairing, 2, second_action),
+        CommandId::Dc03e,
+        SLOT_4_ONLY,
+    );
+    let gate = Err(PairingBlock::CaptureOverflow);
+    assert!(pairing.advance_to(3, gate).is_empty());
+    assert_eq!(pairing.unpairing_slots(), [false; 5]);
+    assert!(!pairing.is_current(&first));
+    assert!(!pairing.is_current(&second));
+    let late = pairing.apply(
+        4,
+        PairingInput::SendOutcome {
+            send: second,
+            outcome: SendOutcome::Sent,
+        },
+        gate,
+    );
+    assert!(
+        matches!(late.as_slice(), [PairingOutput::UserUnpaired { slot: which, .. }] if *which == slot(4))
+    );
+    assert!(
+        pairing
+            .apply(
+                5,
+                PairingInput::SendOutcome {
+                    send: first,
+                    outcome: SendOutcome::Dropped(DropReason::Stopped)
+                },
+                gate
+            )
+            .is_empty()
+    );
+    assert!(pairing.advance_to(100_000, gate).is_empty());
+    assert_eq!(pairing.unpairing_slots(), [false; 5]);
+    assert_eq!(pairing.view().blocked, Some(PairingBlock::CaptureOverflow));
+}
+
+#[test]
+fn admission_activity_is_only_opening_open_full_and_closing() {
+    let mut pairing = Pairing::new(PairingConfig::default());
+    assert!(!pairing.admission_active());
+    let request = query(action(&mut pairing, 0, PairingAction::Open));
+    assert!(pairing.admission_active());
+    sent(&mut pairing, 1, request);
+    apply(&mut pairing, 2, query_reply(request, [PAIRED; 5]));
+    assert_eq!(pairing.view().state, PairingState::Full);
+    assert!(pairing.admission_active());
+    action(&mut pairing, 3, PairingAction::Close);
+    assert!(!pairing.admission_active());
+    let request = query(action(&mut pairing, 4, PairingAction::Open));
+    sent(&mut pairing, 5, request);
+    let admission = one_send(
+        apply(&mut pairing, 6, query_reply(request, TWO_EMPTY)),
+        CommandId::Dc03a,
+        TWO_SLOTS,
+    );
+    sent(&mut pairing, 7, admission);
+    assert_eq!(pairing.view().state, PairingState::Open);
+    assert!(pairing.admission_active());
+    let closing = query(action(&mut pairing, 8, PairingAction::Close));
+    assert_eq!(pairing.view().state, PairingState::Closing);
+    assert!(pairing.admission_active());
+    sent(&mut pairing, 9, closing);
+    let close = one_send(
+        apply(&mut pairing, 10, query_reply(closing, TWO_EMPTY)),
+        CommandId::Dc03c,
+        TWO_SLOTS,
+    );
+    sent(&mut pairing, 11, close);
+    assert!(!pairing.admission_active());
 }

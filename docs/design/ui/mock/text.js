@@ -142,6 +142,19 @@
       stopHub: { title: "VIVE Hubが起動したので、操作を止めています", body: "VIVE Hubを終了してから、OpenUTを起動し直してください", ok: "閉じる" },
       // stopData: the stop reason is CaptureOverflow (OpenUT could not take every report the dongle sent).
       stopData: { title: "データを取りこぼしたので、操作を止めています", body: "OpenUTを起動し直してください", ok: "閉じる" },
+      // stopDongle: the stop reason is DongleRemoved, and the VIVE Hub server is not running now (mvp-integrated.md 1.5, 2;
+      // #420). Reconnecting the dongle does not lift the stop, so the line says to connect it and then start OpenUT again,
+      // in that order. "接続し、" and not "接続してから、" (the form of stopHub's line): that one needs 415 of the 392.
+      stopDongle: { title: "ドングルが外れたので、操作を止めています", body: "ドングルをPCに接続し、OpenUTを起動し直してください", ok: "閉じる" },
+      // Another operation is running (mvp-integrated.md 1.4, 1.5, 5; #420). It ends by itself or by the user, and then
+      // the press works, so the line ends with "やり直してください" like hub and dongle. The verb is intransitive
+      // ("終わってから"): the pairing reason is mostly met right after the dialog was closed (Closing, k5-pairing.md 2.1),
+      // when there is nothing left for the user to end.
+      busyPair: { title: "ペアリングの途中です", body: "ペアリングが終わってから、やり直してください", ok: "閉じる" },
+      busySetup: { title: "セットアップの途中です", body: "セットアップが終わってから、やり直してください", ok: "閉じる" },
+      // A tracker is being switched off (Busy, settings-power.md 4.3). Its row shows the spinner (screens.md 3.1).
+      busyPower: { title: "トラッカーの電源を切っています", body: "電源が切れてから、やり直してください", ok: "閉じる" },
+      busyUnpair: { title: "ペアリングを解除しています", body: "解除が終わってから、やり直してください", ok: "閉じる" },
     },
     trialFor: (name) => ({ title: `--try ${name}を付けずに起動しています`, body: `openut run --try ${name}で起動し直してください`, ok: "閉じる" }),
 
@@ -204,17 +217,23 @@
       cancelledPending: "トラッカーマップが|残っているかを|確かめています",
       cancelledKept: "トラッカーマップは、|始める前のままです",
       // Stopped (design 6.2). T: the label of the tracker that makes the map (label()).
+      // hub, dongle and data: the send gate's stop flag is up for the rest of this run (HubAppeared, DongleRemoved,
+      // CaptureOverflow; mvp-integrated.md 1.5, 2). Retrying cannot start setup again, so the screen has no retry
+      // button and the next line says to start OpenUT again (setup.md 2.2; #424). These lines are the same words as the
+      // dialog of screens.md 3.4 (words.dlg.stopHub, stopDongle, stopData), which the user meets if they press again.
       fail: {
         host: (T) => `${(T || "").replace("（", "|（")}の|接続が|切れました`,
         hub: "VIVE Hubが|起動したので、|セットアップを|止めました",
         dongle: "ドングルが|外れたので、|セットアップを|止めました",
+        data: "データを|取りこぼしたので、|セットアップを|止めました",
         noPose: "トラッカーが|位置を|出せませんでした",
         timeout: "セットアップが|時間内に|終わりませんでした",
       },
       failNext: {
         host: "もう一度|セットアップしてください",
-        hub: "VIVE Hubを|終了してから、|やり直してください",
-        dongle: "ドングルを|PCに|接続してから、|やり直してください",
+        hub: "VIVE Hubを|終了してから、|OpenUTを|起動し直してください",
+        dongle: "ドングルを|PCに|接続し、|OpenUTを|起動し直してください",
+        data: "OpenUTを|起動し直してください",
         noPose: "カメラを|部屋に|向けて、|もう一度|やり直してください",
         timeout: "もう一度|セットアップしてください",
       },

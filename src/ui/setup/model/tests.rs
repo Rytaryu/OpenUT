@@ -304,6 +304,33 @@ fn blocked_starts_stay_off_the_setup_screen() {
 }
 
 #[test]
+fn operation_conflicts_and_dongle_stop_have_close_only_guidance() {
+    use openut_runtime::operations::Conflict;
+    for reason in [
+        Failure::Conflict(Conflict::Pairing),
+        Failure::Conflict(Conflict::Setup),
+        Failure::Conflict(Conflict::Power),
+        Failure::Conflict(Conflict::Unpair),
+        Failure::DongleStopped,
+        Failure::AttachedTrackers,
+    ] {
+        let expected = blocked(reason);
+        assert_eq!(restart_required(reason), expected);
+        let mut view = snapshot(Stage::Idle, 0);
+        view.failure = Some(reason);
+        assert!(present(&view, None).is_none());
+        view.stage = Stage::LowScan;
+        view.step = 4;
+        let stopped = present_with_restart(&view, None, Some(reason)).unwrap();
+        assert_eq!(stopped.heading, expected.heading);
+        assert_eq!(stopped.detail, Some(expected.detail));
+        assert_eq!(stopped.buttons, CLOSE);
+        assert_eq!(stopped.focus, Some(Action::Close));
+        assert_eq!(stopped.escape, Some(Action::Close));
+    }
+}
+
+#[test]
 fn stopped_send_gate_explains_how_to_restart_openut() {
     let mut view = snapshot(Stage::LowScan, 4);
     for reason in [Failure::HubRunning, Failure::DongleRemoved] {
@@ -383,6 +410,7 @@ fn latched_snapshot_cause_replaces_the_actual_gate_failure_screen_and_retry() {
         (Failure::SendingDisabled, Failure::CaptureOverflow),
         (Failure::HubRunning, Failure::HubAppeared),
         (Failure::SendingDisabled, Failure::HubAppeared),
+        (Failure::SendingDisabled, Failure::DongleStopped),
     ] {
         let mut view = snapshot(Stage::LowScan, 4);
         view.failure = Some(gate_failure);

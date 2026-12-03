@@ -86,10 +86,7 @@ pub(super) fn all_off(ui: &mut egui::Ui, row: Rect, view: &PowerView) -> bool {
         .x
         + 28.0;
     let rect = Rect::from_min_size(row.right_center() - vec2(width, 15.0), vec2(width, 30.0));
-    let enabled = view.all_off_enabled
-        && !view
-            .slots
-            .contains(&openut_runtime::power::PowerState::Busy);
+    let enabled = view.all_off_enabled;
     let response = ui.interact(
         rect,
         ui.scope_id().with("power-all-off"),
@@ -279,11 +276,12 @@ mod tests {
     }
 
     #[test]
-    fn all_off_is_30_pixels_and_disables_for_busy_or_no_connected_tracker() {
+    fn all_off_is_30_pixels_and_uses_runtime_admission_with_busy_slots() {
         for (available, busy, enabled) in [
             (true, false, true),
-            (true, true, false),
+            (true, true, true),
             (false, false, false),
+            (false, true, false),
         ] {
             let context = egui::Context::default();
             let mut view = view();

@@ -32,6 +32,22 @@ fn admitted(tracker: &mut TrackerEvents) -> Send {
     )
 }
 
+fn admitted_two_slots(tracker: &mut TrackerEvents) -> [Send; 2] {
+    tracker.report(&pair(1, 1, 1, false));
+    tracker.report(&text(2, 1, 1, b"NADSsynthetic-first-1111"));
+    tracker.report(&pair(3, 2, 2, false));
+    tracker.report(&text(4, 2, 2, b"NADSsynthetic-second-2222"));
+    [(5, 1), (6, 2)].map(|(at_ms, index)| {
+        let action = tracker.pairing_view().slots[index]
+            .unpair_action()
+            .expect("known synthetic tracker has an action");
+        pairing_send(
+            tracker.pairing_input(at_ms, PairingInput::Action(action)),
+            CommandId::Dc03e,
+        )
+    })
+}
+
 fn pairing_send(outputs: Vec<Output>, id: CommandId) -> Send {
     outputs
         .into_iter()
@@ -369,6 +385,133 @@ fn input_status_does_not_supply_an_unidentified_feature_query_reply() {
 }
 
 #[test]
+fn parallel_unpairs_confirm_only_the_slot_whose_reply_finished() {
+    let mut tracker = tracker();
+    let [first, second] = admitted_two_slots(&mut tracker);
+    let first_conn = tracker.current().connections[1];
+    assert!(first_conn.is_some());
+    assert!(tracker.outcome(7, &first, SendOutcome::Sent).is_empty());
+    assert!(tracker.outcome(8, &second, SendOutcome::Sent).is_empty());
+
+    // Completing slot 2 must not apply its result to slot 1's sent command.
+    let detached = tracker.report(&pair(9, 2, 2, true));
+    assert_eq!(
+        detached,
+        [
+            unpair_evidence(Slot::new(2).unwrap()),
+            Output::Event(Event::TrackerRemoved {
+                tracker: TrackerKey(2),
+                usb: false,
+            }),
+        ]
+    );
+    assert_eq!(tracker.current().connections[1], first_conn);
+    assert!(tracker.current().connections[2].is_none());
+
+    // The remaining slot can still finish through its own serialized query.
+    let query = pairing_send(tracker.advance_to(1_008), CommandId::Dc04);
+    let SendKind::Pairing(intent) = query.kind else {
+        panic!("pairing query");
+    };
+    assert!(tracker.outcome(1_009, &query, SendOutcome::Sent).is_empty());
+    let confirmed = tracker.pairing_input(
+        1_010,
+        PairingInput::QueryReply {
+            seq: intent.seq,
+            slots: empty_slots(),
+        },
+    );
+    assert_eq!(
+        confirmed,
+        [
+            unpair_evidence(Slot::new(1).unwrap()),
+            Output::Event(Event::TrackerRemoved {
+                tracker: TrackerKey(1),
+                usb: false,
+            }),
+        ]
+    );
+    assert!(tracker.current().connections[1].is_none());
+    assert!(
+        tracker
+            .outcome(1_011, &second, SendOutcome::Sent)
+            .is_empty()
+    );
+}
+
+#[test]
+fn parallel_early_detaches_and_replacements_follow_only_their_own_receipt() {
+    let mut tracker = tracker();
+    let [first, second] = admitted_two_slots(&mut tracker);
+    let previous = tracker.current().connections;
+    for report in [pair(7, 1, 1, true), pair(8, 2, 2, true)] {
+        assert!(tracker.report(&report).iter().all(|output| {
+            !belongs_to(output, TrackerKey(1)) && !belongs_to(output, TrackerKey(2))
+        }));
+    }
+    for report in [
+        pair(9, 1, 3, false),
+        text(10, 1, 3, b"NADSsynthetic-replacement-3333"),
+        pair(11, 2, 4, false),
+        text(12, 2, 4, b"NADSsynthetic-replacement-4444"),
+    ] {
+        assert!(tracker.report(&report).iter().all(|output| {
+            !belongs_to(output, TrackerKey(1)) && !belongs_to(output, TrackerKey(2))
+        }));
+    }
+    let replacements = tracker.current().connections;
+    for index in [1, 2] {
+        assert!(replacements[index].is_some());
+        assert_ne!(replacements[index], previous[index]);
+    }
+
+    let dropped = tracker.outcome(13, &second, SendOutcome::Dropped(DropReason::SlotChanged));
+    assert!(matches!(
+        dropped.as_slice(),
+        [
+            Output::Event(Event::TrackerRemoved {
+                tracker: TrackerKey(2),
+                ..
+            }),
+            Output::Event(Event::TrackerAdded {
+                tracker: TrackerKey(2),
+                ..
+            }),
+            Output::Event(Event::SerialKnown {
+                tracker: TrackerKey(2),
+                ..
+            }),
+        ]
+    ));
+    let sent = tracker.outcome(14, &first, SendOutcome::Sent);
+    assert_eq!(sent.first(), Some(&unpair_evidence(Slot::new(1).unwrap())));
+    assert!(matches!(
+        &sent[1..],
+        [
+            Output::Event(Event::TrackerRemoved {
+                tracker: TrackerKey(1),
+                ..
+            }),
+            Output::Event(Event::TrackerAdded {
+                tracker: TrackerKey(1),
+                ..
+            }),
+            Output::Event(Event::SerialKnown {
+                tracker: TrackerKey(1),
+                ..
+            }),
+        ]
+    ));
+    assert_eq!(tracker.current().connections, replacements);
+    for report in [pair(15, 1, 1, true), pair(16, 2, 2, true)] {
+        assert!(tracker.report(&report).is_empty());
+    }
+    assert!(tracker.outcome(17, &first, SendOutcome::Sent).is_empty());
+    assert!(tracker.outcome(18, &second, SendOutcome::Sent).is_empty());
+    assert_eq!(tracker.current().connections, replacements);
+}
+
+#[test]
 fn early_raw_detach_invalidates_the_slot_before_the_send_receipt() {
     for (outcome, user_caused) in [
         (SendOutcome::Sent, true),
@@ -607,6 +750,40 @@ fn hub_appearance_and_read_only_mode_do_not_emit_pairing_commands() {
         hub_at_launch.pairing_view().blocked,
         Some(PairingBlock::HubRunning)
     );
+}
+
+#[test]
+fn latched_dongle_removal_clears_both_pending_unpair_connections_and_decoder() {
+    let mut tracker = tracker();
+    let _commands = admitted_two_slots(&mut tracker);
+    let labels = [1, 2].map(|index| tracker.slots[index].as_ref().unwrap().label);
+    assert_eq!(tracker.decoder.slot_hint(labels[0]), Some(1));
+    assert_eq!(tracker.decoder.slot_hint(labels[1]), Some(2));
+    assert_eq!(
+        tracker.pairing_operations().1,
+        [false, true, true, false, false]
+    );
+
+    let output = tracker.set_pairing_allowed(7, Err(PairingBlock::DongleStopped));
+    assert!(output.contains(&Output::Event(Event::DongleRemoved)));
+    assert!(
+        !output
+            .iter()
+            .any(|output| matches!(output, Output::Send(_)))
+    );
+    assert!(!tracker.pairing_send_allowed());
+    for at_ms in [8, 10_000] {
+        assert!(tracker.advance_to(at_ms).is_empty());
+        assert_eq!(
+            tracker.pairing_view().blocked,
+            Some(PairingBlock::DongleStopped)
+        );
+        assert!(tracker.current().connections.iter().all(Option::is_none));
+        assert!(tracker.slots.iter().all(Option::is_none));
+        for label in labels {
+            assert_eq!(tracker.decoder.slot_hint(label), None);
+        }
+    }
 }
 
 #[test]

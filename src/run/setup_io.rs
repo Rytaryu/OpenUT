@@ -18,6 +18,8 @@ use super::k4::SetupSender;
 
 #[cfg(test)]
 mod calibration_tests;
+#[path = "../ui/operation_reason.rs"]
+mod operation_reason;
 #[cfg(any(windows, test))]
 mod readiness;
 #[cfg(windows)]
@@ -30,7 +32,14 @@ pub(super) use readiness::{probe_source, waiting_for_tracker};
 #[cfg(windows)]
 pub(super) use ui::SetupUiRuntime;
 #[cfg(windows)]
-pub use ui::{SetupAction, SetupSnapshot, SetupStartError, SetupUiSession};
+pub use ui::{SetupAction, SetupSnapshot, SetupUiSession};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupStartError {
+    Blocked(Failure),
+    RestartRequired(Failure),
+    AwaitingOutcome,
+}
 
 pub(super) const CONSOLE_GUIDE: &str = "セットアップの操作: start（開始）、select <表示された枠の番号>（ホストを選ぶ）、center（中心を決める）、cancel（取り消す）。ホストを選ぶと、現在のトラッカーマップが消えます。";
 
@@ -72,6 +81,7 @@ pub(super) struct SetupRuntime {
     next_display_ms: u64,
     show_help: bool,
     show_pending_start: bool,
+    start_blocked: Option<Failure>,
     #[cfg(windows)]
     cue_sender: Option<mpsc::SyncSender<SetupCue>>,
 }
@@ -109,6 +119,7 @@ impl SetupRuntime {
             next_display_ms: 0,
             show_help: true,
             show_pending_start: false,
+            start_blocked: None,
             #[cfg(windows)]
             cue_sender: None,
         }
@@ -186,11 +197,37 @@ impl SetupRuntime {
 
     /// Reads explicit console actions until the physical button report is verified.
     /// Returns the connection selected as creation host on the first button action.
+    #[cfg(test)]
     pub(super) fn poll_control(&mut self, at_ms: u64) -> Option<SetupConnection> {
         let Ok(control) = self.console.try_recv() else {
             return None;
         };
         self.control(at_ms, control)
+    }
+
+    pub(super) fn poll_control_checked(
+        &mut self,
+        at_ms: u64,
+        operations: openut_runtime::operations::Operations,
+        gate: impl FnOnce() -> openut_runtime::operations::Gate,
+    ) -> Option<SetupConnection> {
+        let Ok(control) = self.console.try_recv() else {
+            return None;
+        };
+        if control == Control::Start {
+            match self.start_checked(at_ms, operations, gate()) {
+                Ok(()) => {}
+                Err(SetupStartError::AwaitingOutcome) => self.show_pending_start = true,
+                Err(
+                    SetupStartError::Blocked(reason) | SetupStartError::RestartRequired(reason),
+                ) => {
+                    self.start_blocked = Some(reason);
+                }
+            }
+            None
+        } else {
+            self.control(at_ms, control)
+        }
     }
 
     fn control(&mut self, at_ms: u64, control: Control) -> Option<SetupConnection> {
@@ -235,7 +272,6 @@ impl SetupRuntime {
         self.cue_sender = Some(ui.cue_sender());
     }
 
-    #[cfg(windows)]
     pub(super) fn start_from_ui(&mut self, at_ms: u64) -> Result<(), SetupStartError> {
         if let Some(reason) = self.flow.start_block() {
             return Err(SetupStartError::Blocked(reason));
@@ -245,6 +281,29 @@ impl SetupRuntime {
         }
         self.apply(at_ms, SetupInput::Start);
         Ok(())
+    }
+
+    pub(super) fn start_checked(
+        &mut self,
+        at_ms: u64,
+        operations: openut_runtime::operations::Operations,
+        gate: openut_runtime::operations::Gate,
+    ) -> Result<(), SetupStartError> {
+        use openut_runtime::operations::{BlockReason, Decision, Operation};
+        match operations.decide(Operation::Setup, gate) {
+            Decision::Allow => self.start_from_ui(at_ms),
+            Decision::Ignore => Ok(()),
+            Decision::Block(reason) => {
+                let failure = super::send_safety::setup_block(reason);
+                Err(
+                    if matches!(reason, BlockReason::HubRunning | BlockReason::Stopped(_)) {
+                        SetupStartError::RestartRequired(failure)
+                    } else {
+                        SetupStartError::Blocked(failure)
+                    },
+                )
+            }
+        }
     }
 
     #[cfg(windows)]
@@ -318,6 +377,11 @@ impl SetupRuntime {
         if std::mem::take(&mut self.show_pending_start) {
             writeln!(out, "前回のセットアップの送信結果を確認しています。")?;
         }
+        if let Some(reason) = self.start_blocked.take() {
+            let mut view = self.flow.view();
+            view.failure = Some(reason);
+            writeln!(out, "セットアップ 手順 {}: {}", view.step, status(view))?;
+        }
         if at_ms < self.next_display_ms {
             return Ok(());
         }
@@ -379,6 +443,8 @@ impl SetupSender for SetupRuntime {
 fn status(view: SetupView) -> &'static str {
     if let Some(failure) = view.failure {
         return match failure {
+            Failure::Conflict(reason) => operation_reason::conflict(reason).0,
+            Failure::DongleStopped => operation_reason::DONGLE_STOPPED.0,
             Failure::HubRunning | Failure::HubAppeared => "VIVE Hub が動いています",
             Failure::DongleRemoved => "ドングルが接続されていません",
             Failure::HostDisconnected => "ホストとの接続が切れました",
@@ -453,7 +519,25 @@ mod tests {
             bytes: second,
         });
         assert!(tracking.has_attached());
-        let (_sender, console) = mpsc::sync_channel(1);
+        fn console_start(
+            setup: &mut SetupRuntime,
+            tracking: &TrackerEvents,
+            sender: &SyncSender<Control>,
+            at_ms: u64,
+        ) {
+            let operations = crate::run::send_safety::operation_state(tracking, Some(setup), None);
+            let gate = crate::run::send_safety::operation_gate(
+                crate::run::Trial::K6.scope().operation_scope(),
+                None,
+                false,
+                true,
+                setup.flow().has_trackers(),
+                tracking.has_attached(),
+            );
+            sender.send(Control::Start).unwrap();
+            assert_eq!(setup.poll_control_checked(at_ms, operations, || gate), None);
+        }
+        let (sender, console) = mpsc::sync_channel(1);
         let mut setup = SetupRuntime::with_console(SetupConfig::default(), console);
         setup.set_gate(
             1,
@@ -474,7 +558,7 @@ mod tests {
             },
         );
         assert_eq!(setup.flow.start_block(), Some(Failure::AttachedTrackers));
-        setup.control(2, Control::Start);
+        console_start(&mut setup, &tracking, &sender, 2);
         assert_eq!(setup.flow.view().stage, Stage::Idle);
         assert!(setup.sends.is_empty());
 
@@ -487,7 +571,7 @@ mod tests {
         });
         setup.update_connections(3, &tracking);
         assert_eq!(setup.flow.start_block(), Some(Failure::AttachedTrackers));
-        setup.control(4, Control::Start);
+        console_start(&mut setup, &tracking, &sender, 4);
         assert!(setup.sends.is_empty());
 
         // All adoption has ended after the second WS, without replacing either epoch.
@@ -501,11 +585,13 @@ mod tests {
         assert!(!tracking.has_attached());
         assert_eq!(setup.connections[0], Some(connection));
         assert_eq!(setup.flow.start_block(), None);
-        setup.control(6, Control::Start);
+        console_start(&mut setup, &tracking, &sender, 6);
         assert_eq!(setup.flow.view().stage, Stage::Identify);
     }
 
-    fn start_scan(progress: ProgressMode) -> (SetupRuntime, SyncSender<Control>, SetupConnection) {
+    pub(super) fn start_scan(
+        progress: ProgressMode,
+    ) -> (SetupRuntime, SyncSender<Control>, SetupConnection) {
         let config = SetupConfig {
             scan: ScanConfig::try_from(ScanSettings {
                 progress,
@@ -695,5 +781,85 @@ mod tests {
                 assert!(!output.contains("保存を確かめています"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use openut_runtime::operations::{Conflict, Gate, Operations, Scope, StopReason};
+
+    fn gate() -> Gate {
+        Gate {
+            scope: Scope {
+                setup: true,
+                ..Scope::default()
+            },
+            dongle_present: true,
+            has_trackers: true,
+            ..Gate::default()
+        }
+    }
+
+    #[test]
+    fn console_and_ui_start_share_reason_priority_without_mutating_the_attempt() {
+        let (sender, console) = mpsc::sync_channel(1);
+        let mut setup = SetupRuntime::with_console(SetupConfig::default(), console);
+        let initial = setup.flow().view();
+        let busy = Operations {
+            pairing: true,
+            ..Operations::default()
+        };
+        assert_eq!(
+            setup.start_checked(1, busy, gate()),
+            Err(SetupStartError::Blocked(Failure::Conflict(
+                Conflict::Pairing
+            )))
+        );
+        sender.send(Control::Start).unwrap();
+        assert!(setup.poll_control_checked(2, busy, gate).is_none());
+        assert_eq!(
+            setup.start_blocked,
+            Some(Failure::Conflict(Conflict::Pairing))
+        );
+        assert_eq!(setup.flow().view(), initial);
+        assert!(setup.take_sends().is_empty());
+
+        let stopped = Gate {
+            stopped: Some(StopReason::DongleRemoved),
+            dongle_present: false,
+            ..gate()
+        };
+        assert_eq!(
+            setup.start_checked(3, busy, stopped),
+            Err(SetupStartError::RestartRequired(Failure::DongleStopped))
+        );
+        assert_eq!(setup.flow().view(), initial);
+        assert!(setup.take_sends().is_empty());
+        let attached = Gate {
+            has_attached: true,
+            ..gate()
+        };
+        assert_eq!(
+            setup.start_checked(4, Operations::default(), attached),
+            Err(SetupStartError::Blocked(Failure::AttachedTrackers))
+        );
+    }
+
+    #[test]
+    fn repeated_start_is_ignored_and_cancel_releases_setup_occupation() {
+        let (mut setup, _sender, _) = super::tests::start_scan(ProgressMode::Button);
+        assert!(setup.flow().operation_active());
+        setup.take_sends();
+        let view = setup.flow().view();
+        let operations = Operations {
+            setup: setup.flow().operation_active(),
+            ..Operations::default()
+        };
+        assert_eq!(setup.start_checked(100, operations, gate()), Ok(()));
+        assert_eq!(setup.flow().view(), view);
+        assert!(setup.take_sends().is_empty());
+        setup.apply(101, SetupInput::Cancel);
+        assert!(!setup.flow().operation_active());
     }
 }

@@ -8,6 +8,7 @@ use std::thread::{self, JoinHandle};
 use openut_core::display::{DeviceRow, DisplayModel};
 use openut_runtime::setup::{Failure, SetupView};
 
+use super::SetupStartError;
 use crate::run::frequency::FrequencySettings;
 use crate::run::{RunOptions, Trial, setup_cue::SetupCue};
 
@@ -15,13 +16,6 @@ use crate::run::{RunOptions, Trial, setup_cue::SetupCue};
 pub enum SetupAction {
     Start,
     Cancel,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SetupStartError {
-    Blocked(Failure),
-    RestartRequired(Failure),
-    AwaitingOutcome,
 }
 
 #[derive(Clone, Debug, PartialEq)]

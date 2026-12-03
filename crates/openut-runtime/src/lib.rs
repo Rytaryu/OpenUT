@@ -6,6 +6,7 @@ pub mod setup;
 mod slot;
 mod validity;
 
+pub mod operations;
 pub mod pairing;
 pub mod power;
 
