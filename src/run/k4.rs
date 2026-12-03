@@ -61,6 +61,8 @@ pub(super) struct K4Transport {
     worker: Option<SendWorker>,
     in_flight: Option<SendSeq>,
     #[cfg(feature = "unverified-commands")]
+    exiting: bool,
+    #[cfg(feature = "unverified-commands")]
     setup_in_flight: Option<SetupSend>,
     mode: Mode,
     frequency: Option<FrequencySettings>,
@@ -78,6 +80,8 @@ impl K4Transport {
             queue: SendQueue::new(gap_ms, Mode::Shadow, scope),
             worker: None,
             in_flight: None,
+            #[cfg(feature = "unverified-commands")]
+            exiting: false,
             #[cfg(feature = "unverified-commands")]
             setup_in_flight: None,
             mode: Mode::Shadow,
@@ -104,6 +108,7 @@ impl K4Transport {
             queue: SendQueue::new(gap_ms, Mode::Device, scope),
             worker: Some(worker),
             in_flight: None,
+            exiting: false,
             setup_in_flight: None,
             mode: Mode::Device,
             frequency: None,
@@ -122,6 +127,12 @@ impl K4Transport {
         self.worker.is_some() && !self.queue.is_stopped()
     }
 
+    /// Preserve close confirmation while refusing any other new device report.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn begin_exit(&mut self) {
+        self.exiting = true;
+    }
+
     pub(super) fn needs_tick(&self) -> bool {
         self.in_flight.is_some() || self.queue.has_work()
     }
@@ -132,6 +143,7 @@ impl K4Transport {
     }
 
     /// Publish facts from the current input before consuming a receipt or attempting a handoff.
+    #[cfg(any(test, not(feature = "unverified-commands")))]
     pub(super) fn step(
         &mut self,
         at_ms: u64,
@@ -143,6 +155,19 @@ impl K4Transport {
     }
 
     #[cfg(feature = "unverified-commands")]
+    pub(super) fn step_with_operations(
+        &mut self,
+        at_ms: u64,
+        unix_s: u64,
+        tracker: &mut TrackerEvents,
+        outputs: Vec<Output>,
+        setup: Option<&mut dyn SetupSender>,
+        power: Option<&mut dyn PowerSender>,
+    ) -> Vec<Output> {
+        self.step_inner(at_ms, unix_s, tracker, outputs, setup, power)
+    }
+
+    #[cfg(all(test, feature = "unverified-commands"))]
     pub(super) fn step_with_setup(
         &mut self,
         at_ms: u64,
@@ -154,7 +179,7 @@ impl K4Transport {
         self.step_inner(at_ms, unix_s, tracker, outputs, Some(setup), None)
     }
 
-    #[cfg(feature = "unverified-commands")]
+    #[cfg(all(test, feature = "unverified-commands"))]
     pub(super) fn step_with_power(
         &mut self,
         at_ms: u64,
@@ -276,6 +301,13 @@ impl K4Transport {
             .queue
             .poll_prechecked(&self.gate, tracker.current(), at_ms, |send| {
                 #[cfg(feature = "unverified-commands")]
+                if self.exiting
+                    && !matches!(send.kind, SendKind::Pairing(intent)
+                        if matches!(intent.id, openut_command::CommandId::Dc04 | openut_command::CommandId::Dc03c))
+                {
+                    return Err(DropReason::Stopped.into());
+                }
+                #[cfg(feature = "unverified-commands")]
                 if self.worker.is_some() {
                     if let Some(intent) = setup_intent(send) {
                         let context = setup.as_deref().ok_or(DropReason::Stopped)?;
@@ -377,11 +409,12 @@ impl K4Transport {
 
     /// Establish the stopped gate and downgrade immediately. Keep an outstanding receipt
     /// available for later nonblocking `step` calls. Dropping the transport never waits.
+    #[cfg(any(test, not(feature = "unverified-commands")))]
     pub(super) fn stop(&mut self, at_ms: u64, tracker: &mut TrackerEvents) {
         self.stop_inner(at_ms, tracker, &mut None, &mut None);
     }
 
-    #[cfg(feature = "unverified-commands")]
+    #[cfg(all(test, feature = "unverified-commands"))]
     pub(super) fn stop_with_setup(
         &mut self,
         at_ms: u64,
@@ -391,7 +424,7 @@ impl K4Transport {
         self.stop_inner(at_ms, tracker, &mut Some(setup), &mut None);
     }
 
-    #[cfg(feature = "unverified-commands")]
+    #[cfg(all(test, feature = "unverified-commands"))]
     pub(super) fn stop_with_power(
         &mut self,
         at_ms: u64,
@@ -399,6 +432,30 @@ impl K4Transport {
         power: &mut impl PowerSender,
     ) {
         self.stop_inner(at_ms, tracker, &mut None, &mut Some(power));
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn stop_with_operations(
+        &mut self,
+        at_ms: u64,
+        tracker: &mut TrackerEvents,
+        mut setup: Option<&mut dyn SetupSender>,
+        mut power: Option<&mut dyn PowerSender>,
+    ) {
+        self.stop_inner(at_ms, tracker, &mut setup, &mut power);
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn stop_after_notice_with_operations(
+        &mut self,
+        at_ms: u64,
+        tracker: &mut TrackerEvents,
+        notice: StopNotice,
+        setup: Option<&mut dyn SetupSender>,
+        power: Option<&mut dyn PowerSender>,
+    ) {
+        self.record_stop_notice(notice);
+        self.stop_with_operations(at_ms, tracker, setup, power);
     }
 
     fn stop_inner(
@@ -424,7 +481,7 @@ impl K4Transport {
     }
 
     /// Keep the original boundary observation when the safety thread stopped the gate first.
-    #[cfg(feature = "unverified-commands")]
+    #[cfg(all(test, feature = "unverified-commands"))]
     pub(super) fn stop_after_notice(
         &mut self,
         now_ms: u64,
@@ -435,7 +492,7 @@ impl K4Transport {
         self.stop(now_ms, tracker);
     }
 
-    #[cfg(feature = "unverified-commands")]
+    #[cfg(all(test, feature = "unverified-commands"))]
     pub(super) fn stop_after_notice_with_setup(
         &mut self,
         now_ms: u64,
@@ -447,7 +504,7 @@ impl K4Transport {
         self.stop_with_setup(now_ms, tracker, setup);
     }
 
-    #[cfg(feature = "unverified-commands")]
+    #[cfg(all(test, feature = "unverified-commands"))]
     pub(super) fn stop_after_notice_with_power(
         &mut self,
         now_ms: u64,

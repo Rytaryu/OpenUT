@@ -10,12 +10,14 @@ use super::display::input::TrackerEvents;
 
 #[cfg(test)]
 mod tests;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod ui;
+#[cfg(any(windows, test))]
+pub use ui::PowerSnapshot;
 #[cfg(windows)]
-pub(super) use ui::PowerUiRuntime;
-#[cfg(windows)]
-pub use ui::{PowerSnapshot, PowerUiSession};
+pub(in crate::run) use ui::PowerUiRuntime;
+#[cfg(any(windows, test))]
+pub(in crate::run) use ui::{PowerUiControl, channel};
 
 pub(super) struct PowerRuntime {
     flow: Power,
@@ -110,6 +112,7 @@ impl PowerRuntime {
         self.connections = connections;
     }
 
+    #[cfg(test)]
     pub(super) fn action(&mut self, at_ms: u64, action: PowerAction) {
         self.apply(at_ms, PowerInput::Action(action));
     }

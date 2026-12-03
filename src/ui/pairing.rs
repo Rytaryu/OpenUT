@@ -107,4 +107,27 @@ mod tests {
         assert_eq!(view.slots[2].unpair, UnpairEntry::None);
         assert_eq!(row_action(&view, Some(&serial)), None);
     }
+
+    #[test]
+    fn scope_rejection_preserves_observed_row_metadata_for_another_explicit_attempt() {
+        use openut_runtime::pairing::PairingBlock;
+        let mut pairing = Pairing::new(PairingConfig::default());
+        let slot = Slot::new(2).unwrap();
+        let conn = ConnId(1);
+        let serial = Serial("SYNTHETIC-0001".to_owned());
+        pairing.apply(0, PairingInput::Connected { slot, conn }, Ok(()));
+        pairing.apply(
+            1,
+            PairingInput::Serial {
+                slot,
+                conn,
+                serial: serial.clone(),
+            },
+            Ok(()),
+        );
+        let shown = row_action(&pairing.view(), Some(&serial)).expect("observed named row");
+        pairing.reject_action(PairingBlock::TrialDisabled);
+        assert_eq!(pairing.view().blocked, Some(PairingBlock::TrialDisabled));
+        assert_eq!(row_action(&pairing.view(), Some(&serial)), Some(shown));
+    }
 }

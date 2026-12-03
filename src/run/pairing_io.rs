@@ -50,11 +50,12 @@ impl Exit {
     }
 }
 
-#[cfg(all(windows, feature = "unverified-commands"))]
+#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod windows {
+    use std::collections::VecDeque;
     use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
     use std::sync::{Arc, Mutex};
-    use std::thread::{self, JoinHandle};
     use std::time::Duration;
 
     use openut_core::display::DisplayModel;
@@ -66,7 +67,6 @@ mod windows {
 
     use super::{Exit, ExitStep, PairingAction, PairingState};
     use crate::run::frequency::FrequencySettings;
-    use crate::run::{RunOptions, Trial};
 
     #[derive(Clone)]
     pub struct PairingSnapshot {
@@ -79,65 +79,53 @@ mod windows {
         Quit { user_quit: bool },
     }
 
-    type Latest = Arc<Mutex<Option<PairingSnapshot>>>;
-
-    pub struct PairingUiSession {
-        requests: Sender<Request>,
-        frequency: FrequencySettings,
-        latest: Latest,
-        worker: JoinHandle<Result<(), String>>,
+    #[derive(Default)]
+    struct PairingLatest {
+        snapshot: Option<PairingSnapshot>,
+        open_replies: VecDeque<Result<bool, openut_runtime::pairing::PairingBlock>>,
     }
 
-    impl PairingUiSession {
-        pub fn spawn(options: RunOptions) -> Result<Self, String> {
-            if options.trial != Some(Trial::K5) {
-                return Err("ペアリングの試験には --try K5 が必要です。".to_owned());
-            }
-            let (requests, incoming) = mpsc::channel();
-            let frequency = FrequencySettings::open(options.config_path.as_deref());
-            let latest = Latest::default();
-            let runtime = PairingRuntime {
-                incoming,
-                frequency: frequency.clone(),
-                latest: Arc::clone(&latest),
-                exit: Exit::default(),
-                halted: false,
-            };
-            let worker = thread::Builder::new()
-                .name("openut-pairing-runtime".to_owned())
-                .spawn(move || crate::run::windows::start_pairing(options, runtime))
-                .map_err(|_| "ペアリングの試験を開始できませんでした。".to_owned())?;
-            Ok(Self {
-                requests,
-                frequency,
-                latest,
-                worker,
-            })
+    type Latest = Arc<Mutex<PairingLatest>>;
+
+    pub(in crate::run) struct PairingUiControl {
+        requests: Sender<Request>,
+        latest: Latest,
+    }
+
+    pub(in crate::run) fn channel(
+        frequency: FrequencySettings,
+    ) -> (PairingUiControl, PairingRuntime) {
+        let (requests, incoming) = mpsc::channel();
+        let latest = Latest::default();
+        let runtime = PairingRuntime {
+            incoming,
+            frequency,
+            latest: Arc::clone(&latest),
+            exit: Exit::default(),
+            halted: false,
+        };
+        (PairingUiControl { requests, latest }, runtime)
+    }
+
+    impl PairingUiControl {
+        pub(in crate::run) fn snapshot(&self) -> Option<PairingSnapshot> {
+            self.latest.lock().ok()?.snapshot.clone()
         }
 
-        pub fn snapshot(&self) -> Option<PairingSnapshot> {
-            self.latest.lock().ok()?.clone()
+        pub(in crate::run) fn take_open_reply(
+            &self,
+        ) -> Option<Result<bool, openut_runtime::pairing::PairingBlock>> {
+            self.latest.lock().ok()?.open_replies.pop_front()
         }
 
-        pub fn frequency(&self) -> FrequencySettings {
-            self.frequency.clone()
-        }
-
-        pub fn action(&self, action: PairingAction) -> Result<(), String> {
+        pub(in crate::run) fn action(&self, action: PairingAction) -> Result<(), String> {
             self.requests
                 .send(Request::Action(action))
                 .map_err(|_| "ペアリングの試験は終了しました。".to_owned())
         }
 
-        pub fn finished(&self) -> bool {
-            self.worker.is_finished()
-        }
-
-        pub fn finish(self, user_quit: bool) -> Result<(), String> {
+        pub(in crate::run) fn quit(&self, user_quit: bool) {
             let _ = self.requests.send(Request::Quit { user_quit });
-            self.worker
-                .join()
-                .map_err(|_| "ペアリングの試験が中断されました。".to_owned())?
         }
     }
 
@@ -156,13 +144,49 @@ mod windows {
     }
 
     impl PairingRuntime {
+        pub(in crate::run) fn exiting(&self) -> bool {
+            self.exit.deadline.is_some()
+        }
+
         pub(in crate::run) fn frequency(&self) -> FrequencySettings {
             self.frequency.clone()
         }
 
+        fn reply_to_open(&self, decision: openut_runtime::operations::Decision) {
+            use openut_runtime::operations::Decision;
+            let reply = match decision {
+                Decision::Allow => Ok(true),
+                Decision::Ignore => Ok(false),
+                Decision::Block(reason) => Err(crate::run::send_safety::pairing_block(reason)),
+            };
+            if let Ok(mut latest) = self.latest.lock() {
+                latest.open_replies.push_back(reply);
+            }
+        }
+
+        /// Deliver this admission decision without changing continuation safety.
+        pub(in crate::run) fn apply_action(
+            &self,
+            at_ms: u64,
+            action: PairingAction,
+            decision: openut_runtime::operations::Decision,
+            tracking: &mut crate::run::display::input::TrackerEvents,
+        ) -> Vec<openut_runtime::Output> {
+            use openut_runtime::operations::Decision;
+            if matches!(&action, PairingAction::Open) {
+                self.reply_to_open(decision);
+            }
+            let allowed = match decision {
+                Decision::Allow => Ok(()),
+                Decision::Ignore => return Vec::new(),
+                Decision::Block(reason) => Err(crate::run::send_safety::pairing_block(reason)),
+            };
+            tracking.pairing_action(at_ms, action, allowed)
+        }
+
         pub(in crate::run) fn publish(&self, display: DisplayModel, pairing: PairingView) {
             if let Ok(mut latest) = self.latest.lock() {
-                *latest = Some(PairingSnapshot { display, pairing });
+                latest.snapshot = Some(PairingSnapshot { display, pairing });
             }
         }
 
@@ -271,10 +295,12 @@ mod windows {
     }
 }
 
+#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+pub use windows::PairingSnapshot;
 #[cfg(all(windows, feature = "unverified-commands"))]
-pub(in crate::run) use windows::{PairingRuntime, PairingSource, Tick, publish_display};
-#[cfg(all(windows, feature = "unverified-commands"))]
-pub use windows::{PairingSnapshot, PairingUiSession};
+pub(in crate::run) use windows::{PairingRuntime, PairingSource, publish_display};
+#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+pub(in crate::run) use windows::{PairingUiControl, Tick, channel};
 
 #[cfg(test)]
 mod tests {
@@ -405,4 +431,71 @@ mod tests {
             ExitStep::Stop
         );
     }
+}
+
+#[cfg(all(test, feature = "unverified-commands"))]
+#[test]
+fn open_replies_preserve_allow_ignore_and_typed_blocks_without_snapshot_races() {
+    use crate::hub_camera_rate::{CameraRate, Source};
+    use crate::run::display::input::TrackerEvents;
+    use openut_runtime::operations::{BlockReason, Decision, StopReason};
+    use openut_runtime::pairing::PairingBlock;
+    let frequency =
+        crate::run::frequency::FrequencySettings::new(None, CameraRate::Hz60, Source::Default);
+    let (control, runtime) = channel(frequency);
+    let mut tracking = TrackerEvents::trial();
+    tracking.enable_pairing();
+    tracking.start(0);
+    tracking.set_pairing_allowed(0, Ok(()));
+    assert!(
+        !runtime
+            .apply_action(1, PairingAction::Open, Decision::Allow, &mut tracking)
+            .is_empty()
+    );
+    let accepted = tracking.pairing_view();
+    assert!(
+        runtime
+            .apply_action(2, PairingAction::Open, Decision::Ignore, &mut tracking)
+            .is_empty()
+    );
+    assert_eq!(tracking.pairing_view(), accepted);
+    for (reason, blocked) in [
+        (BlockReason::OutsideScope, PairingBlock::TrialDisabled),
+        (
+            BlockReason::Stopped(StopReason::CaptureOverflow),
+            PairingBlock::CaptureOverflow,
+        ),
+        (
+            BlockReason::Stopped(StopReason::DongleRemoved),
+            PairingBlock::DongleStopped,
+        ),
+        (BlockReason::HubRunning, PairingBlock::HubRunning),
+    ] {
+        if matches!(reason, BlockReason::Stopped(_)) {
+            tracking.set_pairing_allowed(3, Err(blocked));
+            assert_eq!(tracking.pairing_view().state, PairingState::Stopped);
+        }
+        assert!(
+            runtime
+                .apply_action(
+                    3,
+                    PairingAction::Open,
+                    Decision::Block(reason),
+                    &mut tracking
+                )
+                .is_empty()
+        );
+        assert_eq!(tracking.pairing_view().blocked, Some(blocked));
+    }
+    assert_eq!(control.take_open_reply(), Some(Ok(true)));
+    assert_eq!(control.take_open_reply(), Some(Ok(false)));
+    for reason in [
+        PairingBlock::TrialDisabled,
+        PairingBlock::CaptureOverflow,
+        PairingBlock::DongleStopped,
+        PairingBlock::HubRunning,
+    ] {
+        assert_eq!(control.take_open_reply(), Some(Err(reason)));
+    }
+    assert_eq!(control.take_open_reply(), None);
 }

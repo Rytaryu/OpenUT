@@ -12,8 +12,6 @@ mod console;
 pub(super) mod fonts;
 #[cfg(feature = "unverified-commands")]
 mod pairing;
-#[cfg(feature = "unverified-commands")]
-mod power;
 pub(super) mod render;
 #[cfg(feature = "unverified-commands")]
 mod settings;
@@ -21,14 +19,12 @@ mod settings;
 mod setup;
 pub(super) mod shell;
 #[cfg(feature = "unverified-commands")]
+mod trial;
+#[cfg(feature = "unverified-commands")]
 mod windows_motion;
 
 #[cfg(feature = "unverified-commands")]
-pub(super) use pairing::run as run_pairing;
-#[cfg(feature = "unverified-commands")]
-pub(super) use power::run as run_power;
-#[cfg(feature = "unverified-commands")]
-pub(super) use setup::run as run_setup;
+pub(super) use trial::run as run_trial;
 
 pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
     console::detach();

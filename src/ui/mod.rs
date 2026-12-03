@@ -25,18 +25,8 @@ pub(crate) fn run_desktop(launch: openut::autostart::DesktopLaunch) -> Result<()
 }
 
 #[cfg(all(windows, feature = "unverified-commands"))]
-pub(crate) fn run_pairing(options: openut::run::RunOptions) -> Result<(), String> {
-    desktop::run_pairing(options)
-}
-
-#[cfg(all(windows, feature = "unverified-commands"))]
-pub(crate) fn run_setup(options: openut::run::RunOptions) -> Result<(), String> {
-    desktop::run_setup(options)
-}
-
-#[cfg(all(windows, feature = "unverified-commands"))]
-pub(crate) fn run_power(options: openut::run::RunOptions) -> Result<(), String> {
-    desktop::run_power(options)
+pub(crate) fn run_trial(options: openut::run::RunOptions) -> Result<(), String> {
+    desktop::run_trial(options)
 }
 
 #[cfg(feature = "ui-probe")]

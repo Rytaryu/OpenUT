@@ -3,14 +3,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle};
 
 use openut_core::display::{DeviceRow, DisplayModel};
 use openut_runtime::setup::{Failure, SetupView};
 
 use super::SetupStartError;
 use crate::run::frequency::FrequencySettings;
-use crate::run::{RunOptions, Trial, setup_cue::SetupCue};
+use crate::run::setup_cue::SetupCue;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SetupAction {
@@ -33,75 +32,43 @@ struct Latest {
     start_reply: Option<Result<(), SetupStartError>>,
 }
 
-pub struct SetupUiSession {
+pub(in crate::run) struct SetupUiControl {
     actions: SyncSender<SetupAction>,
-    frequency: FrequencySettings,
     latest: Arc<Mutex<Latest>>,
-    stop: Arc<AtomicBool>,
-    quit: Arc<AtomicBool>,
-    worker: JoinHandle<Result<(), String>>,
 }
 
-impl SetupUiSession {
-    pub fn spawn(options: RunOptions, cues: SyncSender<SetupCue>) -> Result<Self, String> {
-        if options.trial != Some(Trial::K6) {
-            return Err("セットアップの試験には --try K6 が必要です。".to_owned());
-        }
-        let (actions, incoming) = mpsc::sync_channel(4);
-        let frequency = FrequencySettings::open(options.config_path.as_deref());
-        let latest = Arc::new(Mutex::new(Latest::default()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let quit = Arc::new(AtomicBool::new(false));
-        let runtime = SetupUiRuntime {
-            incoming,
-            frequency: frequency.clone(),
-            latest: Arc::clone(&latest),
-            stop: Arc::clone(&stop),
-            quit: Arc::clone(&quit),
-            cues,
-        };
-        let worker = thread::Builder::new()
-            .name("openut-setup-runtime".to_owned())
-            .spawn(move || crate::run::windows::start_setup_ui(options, runtime))
-            .map_err(|_| "セットアップの試験を開始できませんでした。".to_owned())?;
-        Ok(Self {
-            actions,
-            frequency,
-            latest,
-            stop,
-            quit,
-            worker,
-        })
-    }
+pub(in crate::run) fn channel(
+    frequency: FrequencySettings,
+    stop: Arc<AtomicBool>,
+    quit: Arc<AtomicBool>,
+    cues: SyncSender<SetupCue>,
+) -> (SetupUiControl, SetupUiRuntime) {
+    let (actions, incoming) = mpsc::sync_channel(4);
+    let latest = Arc::new(Mutex::new(Latest::default()));
+    let runtime = SetupUiRuntime {
+        incoming,
+        frequency,
+        latest: Arc::clone(&latest),
+        stop,
+        quit,
+        cues,
+    };
+    (SetupUiControl { actions, latest }, runtime)
+}
 
-    pub fn snapshot(&self) -> Option<SetupSnapshot> {
+impl SetupUiControl {
+    pub(in crate::run) fn snapshot(&self) -> Option<SetupSnapshot> {
         self.latest.lock().ok()?.snapshot.clone()
     }
 
-    pub fn frequency(&self) -> FrequencySettings {
-        self.frequency.clone()
-    }
-
-    pub fn take_start_reply(&self) -> Option<Result<(), SetupStartError>> {
+    pub(in crate::run) fn take_start_reply(&self) -> Option<Result<(), SetupStartError>> {
         self.latest.lock().ok()?.start_reply.take()
     }
 
-    pub fn action(&self, action: SetupAction) -> Result<(), String> {
+    pub(in crate::run) fn action(&self, action: SetupAction) -> Result<(), String> {
         self.actions
             .try_send(action)
             .map_err(|_| "セットアップの操作を受け付けられませんでした。".to_owned())
-    }
-
-    pub fn finished(&self) -> bool {
-        self.worker.is_finished()
-    }
-
-    pub fn finish(self) -> Result<(), String> {
-        self.quit.store(true, Ordering::Relaxed);
-        self.stop.store(true, Ordering::Relaxed);
-        self.worker
-            .join()
-            .map_err(|_| "セットアップの処理が中断されました。".to_owned())?
     }
 }
 
