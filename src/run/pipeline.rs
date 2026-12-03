@@ -173,6 +173,11 @@ impl Pipeline {
         pose.age_us = self.pose_age_us(now_us.saturating_sub(received_us));
     }
 
+    /// Remove configured prediction from a sent wire age, without changing the pose.
+    pub fn measured_pose_age_us(&self, pose: &BridgePose) -> u64 {
+        u64::from(pose.age_us).saturating_sub(self.extra_prediction_us)
+    }
+
     fn pose_age_us(&self, age_us: u64) -> u32 {
         u32::try_from(age_us.saturating_add(self.extra_prediction_us)).unwrap_or(u32::MAX)
     }

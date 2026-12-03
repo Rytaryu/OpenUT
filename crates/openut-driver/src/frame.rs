@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::abi::{device::Device, in_tracker_add, with_tracker_add};
 use crate::gate::{CheckedIndex, FrameGate, FrameOpen};
+use crate::latency::Latency;
 use crate::pose::Pose;
 use crate::receiver::{Inbox, Worker};
 use crate::slots::Slots;
@@ -84,6 +85,8 @@ pub(crate) struct Frame {
     preserve_allocations: AtomicBool,
     dropped_actions: AtomicU64,
     last_receiver_report: Mutex<Option<ReceiverReport>>,
+    latency_origin: Instant,
+    latency: Mutex<Latency>,
 }
 
 impl Frame {
@@ -103,6 +106,8 @@ impl Frame {
             preserve_allocations: AtomicBool::new(false),
             dropped_actions: AtomicU64::new(0),
             last_receiver_report: Mutex::new(None),
+            latency_origin: Instant::now(),
+            latency: Mutex::new(Latency::default()),
         }
     }
 
@@ -151,6 +156,11 @@ impl Frame {
         };
         let packets = inbox.take_packets();
         let mut logs = inbox.take_logs();
+        if let Some(summary) =
+            lock(&self.latency).frame(micros(now.saturating_duration_since(self.latency_origin)))
+        {
+            logs.push_back(summary.line());
+        }
         let mut actions = Vec::new();
         {
             let mut table = lock(&self.table);
@@ -190,7 +200,12 @@ impl Frame {
                         self.drop_action();
                     }
                 }
-                Action::Pose { slot, index, pose } => {
+                Action::Pose {
+                    slot,
+                    index,
+                    pose,
+                    sample_wait,
+                } => {
                     let device = lock(&self.slots).get(slot);
                     let sent = device
                         .as_ref()
@@ -201,6 +216,8 @@ impl Frame {
                         });
                     if sent.is_none() {
                         self.drop_action();
+                    } else if let Some(wait) = sample_wait {
+                        lock(&self.latency).pose(micros(wait));
                     }
                 }
                 Action::Log { message } => logs.push_back(message),
@@ -450,6 +467,10 @@ fn cleanup_record(
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

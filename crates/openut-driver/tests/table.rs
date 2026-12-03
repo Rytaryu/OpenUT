@@ -55,7 +55,12 @@ fn finish(table: &mut Table, at: Instant) -> Vec<Action> {
 }
 
 fn one_pose(actions: &[Action], expected_slot: usize, expected_index: u32) -> Pose {
-    let [Action::Pose { slot, index, pose }] = actions else {
+    let [
+        Action::Pose {
+            slot, index, pose, ..
+        },
+    ] = actions
+    else {
         panic!("expected one pose, got {actions:?}");
     };
     assert_eq!(*slot, expected_slot);

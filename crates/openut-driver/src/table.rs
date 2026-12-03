@@ -21,9 +21,19 @@ pub enum Callback {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    Add { slot: usize, name: String },
-    Pose { slot: usize, index: u32, pose: Pose },
-    Log { message: String },
+    Add {
+        slot: usize,
+        name: String,
+    },
+    Pose {
+        slot: usize,
+        index: u32,
+        pose: Pose,
+        sample_wait: Option<Duration>,
+    },
+    Log {
+        message: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,20 +89,26 @@ impl Tracker {
         let latest = self
             .latest
             .filter(|sample| recent(at, sample.received_at, pose_timeout));
-        let (published, pose) = match (list_fresh, latest) {
-            (false, _) => (Published::Disconnected, Pose::invalid(false)),
-            (true, None) => (Published::Stale, Pose::invalid(true)),
-            (true, Some(sample)) => (
-                Published::Sample,
-                Pose::from_packet(
-                    sample.pose,
-                    at.saturating_duration_since(sample.received_at),
-                ),
-            ),
+        let (published, pose, sample_wait) = match (list_fresh, latest) {
+            (false, _) => (Published::Disconnected, Pose::invalid(false), None),
+            (true, None) => (Published::Stale, Pose::invalid(true), None),
+            (true, Some(sample)) => {
+                let wait = at.saturating_duration_since(sample.received_at);
+                (
+                    Published::Sample,
+                    Pose::from_packet(sample.pose, wait),
+                    Some(wait),
+                )
+            }
         };
         if self.published != Some(published) {
             self.published = Some(published);
-            actions.push(Action::Pose { slot, index, pose });
+            actions.push(Action::Pose {
+                slot,
+                index,
+                pose,
+                sample_wait,
+            });
         }
     }
 }
