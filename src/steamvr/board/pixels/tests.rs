@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use crate::calib_flow::devices::{
     CalibrationDevice, CalibrationDeviceKind, CalibrationDeviceState,
 };
-use crate::calib_flow::{CalibrationFailure, CalibrationHint, CalibrationPair};
+use crate::calib_flow::{CalibrationFailure, CalibrationHint, CalibrationPair, CalibrationStart};
 
 use super::*;
 
@@ -92,6 +92,14 @@ fn scenes() -> Vec<(&'static str, CalibrationView)> {
     let mut scenes = vec![
         ("needed", needed),
         ("laser", view(CalibrationStatus::Needed)),
+        (
+            "unknown",
+            CalibrationView {
+                start: None,
+                devices: Default::default(),
+                ..view(CalibrationStatus::Needed)
+            },
+        ),
         ("count", collecting(35, true, None)),
         ("small", collecting(35, false, Some(CalibrationHint::Small))),
         ("apart", collecting(35, false, Some(CalibrationHint::Apart))),
@@ -142,7 +150,7 @@ fn all_states_rasterize_opaque_rgba_and_all_lines_fit_the_approved_boxes() {
         }
         for text in [screen.headline, screen.action]
             .into_iter()
-            .chain(screen.step_labels)
+            .chain(screen.step_labels.iter().copied())
         {
             assert!(
                 text.chars()
@@ -166,7 +174,17 @@ fn all_states_rasterize_opaque_rgba_and_all_lines_fit_the_approved_boxes() {
         );
         if let Some(directory) = std::env::var_os("OPENUT_CALIB_PREVIEW_DIR")
             && [
-                "needed", "laser", "count", "small", "saving", "save", "done", "grip", "conflict",
+                "needed",
+                "laser",
+                "count",
+                "small",
+                "saving",
+                "save",
+                "done",
+                "grip",
+                "conflict",
+                "unknown",
+                "no-motion",
             ]
             .contains(&name)
         {

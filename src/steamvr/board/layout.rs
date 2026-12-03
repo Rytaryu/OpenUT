@@ -55,13 +55,16 @@ pub(super) fn device_row_width(tracker_count: usize) -> f32 {
     }
 }
 
-pub(super) fn step_column(index: usize) -> Option<Rect> {
-    (index < 3).then(|| Rect::new(64.0 + index as f32 * 384.0, 314.0, 384.0, 214.0))
+pub(super) fn step_column(index: usize, count: usize) -> Option<Rect> {
+    (matches!(count, 2 | 3) && index < count).then(|| {
+        let left = 64.0 + (3 - count) as f32 * 192.0;
+        Rect::new(left + index as f32 * 384.0, 314.0, 384.0, 214.0)
+    })
 }
 
-pub(super) fn step_picture(index: usize) -> Option<Rect> {
-    step_column(index).map(|column| {
-        if index == 2 {
+pub(super) fn step_picture(index: usize, count: usize) -> Option<Rect> {
+    step_column(index, count).map(|column| {
+        if index + 1 == count {
             Rect::new(column.x + 82.0, 342.0, 220.0, 92.0)
         } else {
             Rect::new(column.x + 128.0, 340.0, 128.0, 96.0)
@@ -69,16 +72,18 @@ pub(super) fn step_picture(index: usize) -> Option<Rect> {
     })
 }
 
-pub(super) fn step_text(index: usize) -> Option<Rect> {
-    step_column(index).map(|column| Rect::new(column.x + 12.0, 454.0, 360.0, 40.0))
+pub(super) fn step_text(index: usize, count: usize) -> Option<Rect> {
+    step_column(index, count).map(|column| Rect::new(column.x + 12.0, 454.0, 360.0, 40.0))
 }
 
-pub(super) fn step_frame(index: usize) -> Option<Rect> {
-    step_column(index).map(|column| Rect::new(column.x + 12.0, 324.0, 360.0, 194.0))
+pub(super) fn step_frame(index: usize, count: usize) -> Option<Rect> {
+    step_column(index, count).map(|column| Rect::new(column.x + 12.0, 324.0, 360.0, 194.0))
 }
 
-pub(super) fn chevron(index: usize) -> Option<Rect> {
-    (index < 2).then(|| Rect::new(439.0 + index as f32 * 384.0, 374.0, 18.0, 32.0))
+pub(super) fn chevron(index: usize, count: usize) -> Option<Rect> {
+    step_column(index, count)
+        .filter(|_| index + 1 < count)
+        .map(|column| Rect::new(column.x + 375.0, 374.0, 18.0, 32.0))
 }
 
 pub(super) fn button_rect(measured_label_width: f32) -> Rect {
@@ -230,26 +235,66 @@ mod tests {
     fn step_pictures_text_frames_and_chevrons_match_the_three_columns() {
         for index in 0..3 {
             let x = 64.0 + index as f32 * 384.0;
-            assert_eq!(step_column(index), Some(Rect::new(x, 314.0, 384.0, 214.0)));
             assert_eq!(
-                step_frame(index),
+                step_column(index, 3),
+                Some(Rect::new(x, 314.0, 384.0, 214.0))
+            );
+            assert_eq!(
+                step_frame(index, 3),
                 Some(Rect::new(x + 12.0, 324.0, 360.0, 194.0))
             );
             assert_eq!(
-                step_text(index),
+                step_text(index, 3),
                 Some(Rect::new(x + 12.0, 454.0, 360.0, 40.0))
             );
-            let picture = step_picture(index).unwrap();
+            let picture = step_picture(index, 3).unwrap();
             assert_eq!(picture.x + picture.width / 2.0, x + 192.0);
             assert_eq!(picture.y + picture.height / 2.0, 388.0);
         }
-        assert_eq!(step_picture(0), Some(Rect::new(192.0, 340.0, 128.0, 96.0)));
-        assert_eq!(step_picture(2), Some(Rect::new(914.0, 342.0, 220.0, 92.0)));
-        assert_eq!(chevron(0), Some(Rect::new(439.0, 374.0, 18.0, 32.0)));
-        assert_eq!(chevron(1), Some(Rect::new(823.0, 374.0, 18.0, 32.0)));
-        assert_eq!(step_frame(3), None);
-        assert_eq!(step_column(usize::MAX), None);
-        assert_eq!(chevron(2), None);
+        assert_eq!(
+            step_picture(0, 3),
+            Some(Rect::new(192.0, 340.0, 128.0, 96.0))
+        );
+        assert_eq!(
+            step_picture(2, 3),
+            Some(Rect::new(914.0, 342.0, 220.0, 92.0))
+        );
+        assert_eq!(chevron(0, 3), Some(Rect::new(439.0, 374.0, 18.0, 32.0)));
+        assert_eq!(chevron(1, 3), Some(Rect::new(823.0, 374.0, 18.0, 32.0)));
+        assert_eq!(step_frame(3, 3), None);
+        assert_eq!(step_column(usize::MAX, 3), None);
+        assert_eq!(chevron(2, 3), None);
+    }
+
+    #[test]
+    fn two_steps_keep_the_column_sizes_and_are_centered_with_one_chevron() {
+        assert_eq!(
+            step_column(0, 2),
+            Some(Rect::new(256.0, 314.0, 384.0, 214.0))
+        );
+        assert_eq!(
+            step_column(1, 2),
+            Some(Rect::new(640.0, 314.0, 384.0, 214.0))
+        );
+        assert_eq!(
+            step_picture(0, 2),
+            Some(Rect::new(384.0, 340.0, 128.0, 96.0))
+        );
+        assert_eq!(
+            step_picture(1, 2),
+            Some(Rect::new(722.0, 342.0, 220.0, 92.0))
+        );
+        assert_eq!(
+            step_frame(0, 2),
+            Some(Rect::new(268.0, 324.0, 360.0, 194.0))
+        );
+        assert_eq!(step_text(1, 2), Some(Rect::new(652.0, 454.0, 360.0, 40.0)));
+        assert_eq!(chevron(0, 2), Some(Rect::new(631.0, 374.0, 18.0, 32.0)));
+        assert_eq!(chevron(1, 2), None);
+        for count in [0, 1, 4, usize::MAX] {
+            assert_eq!(step_column(0, count), None);
+        }
+        assert_eq!(step_column(2, 2), None);
     }
 
     #[test]
