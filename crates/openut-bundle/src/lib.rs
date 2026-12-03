@@ -7,8 +7,11 @@ pub mod join;
 mod kinds;
 pub mod loss;
 mod report;
+pub mod slamlog;
 mod time;
 mod window;
+
+pub use slamlog::{MapAliases, MapCounts, MapRole, MapSession, SavedMap, SlamParser, SlamStats};
 
 use std::collections::BTreeMap;
 use std::fmt;
