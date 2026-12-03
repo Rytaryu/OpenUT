@@ -102,6 +102,8 @@ pub fn write_summary_with_options(
     };
     // Export aliases can change whether a Wi-Fi field consists of digits.
     let inspect_wifi_fields = !replay.header().anonymized;
+    let mut previous_rf_status = None;
+    let mut rf_status_reports = 0_u64;
     loop {
         let mut pose = None;
         let mut local_pose = None;
@@ -135,6 +137,16 @@ pub fn write_summary_with_options(
             break;
         };
         summary.observe(&step, pose);
+        if let Some(DongleEvent::RfStatus { slots }) = &step.event {
+            rf_status_reports = rf_status_reports.saturating_add(1);
+            // Only the known state and flag bytes are safe to compare or display.
+            let current = slots.map(|slot| (slot.status, slot.flags));
+            if previous_rf_status != Some(current) {
+                write_rf_status(&mut output, summary.last, offset, current)
+                    .map_err(ReadError::Io)?;
+                previous_rf_status = Some(current);
+            }
+        }
         if let Some(prev) = &mut local_poses
             && let Some((tracker, size, current)) = local_pose
         {
@@ -153,9 +165,23 @@ pub fn write_summary_with_options(
         }
     }
 
+    writeln!(output, "ドングルの枠の状態: {rf_status_reports} 件").map_err(ReadError::Io)?;
     summary
         .write(output, offset, replay.table(), replay.stats())
         .map_err(ReadError::Io)
+}
+
+fn write_rf_status(
+    out: &mut impl Write,
+    at: Stamp,
+    offset: Option<UtcOffset>,
+    slots: [(u8, u8); 5],
+) -> io::Result<()> {
+    write!(out, "{}  枠の状態:", at.text(offset))?;
+    for (slot, (status, flags)) in slots.into_iter().enumerate() {
+        write!(out, " 枠{slot} 状態{status}・ビット0x{flags:02X}")?;
+    }
+    writeln!(out)
 }
 
 fn write_raw_pose_changes(
