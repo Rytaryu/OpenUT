@@ -62,6 +62,8 @@ pub struct Runtime<W = ()> {
     host_generation: HostGen,
     wifi_generation: WifiGen,
     pick_until_ms: Option<u64>,
+    // Discovery during a window changes its policy without shortening it.
+    pick_claims_only: bool,
     pending_setup_host: Option<setup::SetupConnection>,
     pairing: Pairing,
 }
@@ -86,6 +88,7 @@ impl<W> Runtime<W> {
             host_generation: HostGen(0),
             wifi_generation: WifiGen(0),
             pick_until_ms: None,
+            pick_claims_only: false,
             pending_setup_host: None,
             pairing: Pairing::new(pairing::PairingConfig::default()),
         }
@@ -213,6 +216,27 @@ impl<W> Runtime<W> {
     /// First validate the queued command against `current()`.
     pub fn host_wifi(&self) -> Option<&W> {
         self.host_wifi.as_ref()
+    }
+
+    /// Whether the tracker is currently adopted, before its first Wi-Fi request.
+    pub fn is_attached(&self, slot: Slot) -> bool {
+        self.slots[slot.index()]
+            .as_ref()
+            .is_some_and(|state| state.phase == SlotPhase::Attached)
+    }
+
+    /// Identity verification still requires an actual connection notice after WS.
+    pub fn has_connection_notice(&self, slot: Slot) -> bool {
+        self.slots[slot.index()]
+            .as_ref()
+            .is_some_and(|state| state.connection_observed)
+    }
+
+    pub fn has_attached(&self) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .any(|state| state.phase == SlotPhase::Attached)
     }
 
     pub fn snapshot(&self) -> RuntimeView {
@@ -355,6 +379,11 @@ impl<W> Runtime<W> {
             usb: false,
         }));
         Self::log(output, at_ms, Some(target), LogKind::Attached);
+        if self.host.is_none() && self.pick_until_ms.is_some() {
+            // Keep the original candidate window, but never infer a second host.
+            // The policy lasts for this window even if adoption ends before it.
+            self.pick_claims_only = true;
+        }
     }
 
     fn disconnect(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
@@ -381,6 +410,7 @@ impl<W> Runtime<W> {
             .any(|s| s.phase == SlotPhase::ChoosingHost)
         {
             self.pick_until_ms = None;
+            self.pick_claims_only = false;
         }
     }
 
@@ -388,6 +418,7 @@ impl<W> Runtime<W> {
         self.slots.fill_with(|| None);
         self.clear_host();
         self.pick_until_ms = None;
+        self.pick_claims_only = false;
         self.pending_setup_host = None;
     }
 

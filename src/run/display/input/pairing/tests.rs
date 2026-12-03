@@ -1,6 +1,6 @@
 use openut_dongle::decode::SlotStatus;
 use openut_dongle::record::RawReport;
-use openut_runtime::pairing::{PairingAction, PairingState, UnpairEntry};
+use openut_runtime::pairing::{PairingAction, PairingState, UnpairEntry, UnpairKind};
 use openut_runtime::{DropReason, Send, SendKind};
 
 use crate::run::display::TrackingDisplay;
@@ -65,7 +65,7 @@ fn rf_status(at_ms: u64, slots: [SlotStatus; Slot::COUNT]) -> RawReport {
 }
 
 #[test]
-fn registration_snapshot_needs_a_live_pair_or_pose_before_showing_connected() {
+fn registration_snapshot_needs_a_live_report_before_showing_connected() {
     use crate::run::display::input::tests::pose;
 
     let mut tracker = tracker();
@@ -87,7 +87,7 @@ fn registration_snapshot_needs_a_live_pair_or_pose_before_showing_connected() {
     tracker.report(&text(2, 1, 2, b"NADSsynthetic-text-only"));
     assert_eq!(
         tracker.pairing_view().slots[1].state,
-        openut_runtime::pairing::PairingSlotState::PairedDisconnected
+        openut_runtime::pairing::PairingSlotState::PairedConnected
     );
     tracker.report(&pair(3, 0, 1, false));
     tracker.report(&pose(4, 1, 2, 1, 2));
@@ -160,6 +160,142 @@ fn unsolicited_rf_reports_do_not_disconnect_a_live_pair_or_attached_pose() {
             PairingSlotState::PairedDisconnected
         );
     }
+}
+
+#[test]
+fn attached_text_and_pose_immediately_offer_only_unnamed_unpairing() {
+    use crate::run::display::input::tests::pose;
+
+    for first in [text(1, 2, 1, EARLY_IDENTITY), pose(1, 2, 1, 200, 2)] {
+        let mut tracker = tracker();
+        let mut trace = tracker.report(&first);
+        let connection = tracker.current().connections[TRACKER_SLOT];
+        assert!(connection.is_some());
+        assert!(trace.iter().any(|output| matches!(
+            output,
+            Output::Event(Event::TrackerAdded { tracker, .. }) if *tracker == TrackerKey(2)
+        )));
+        let view = tracker.pairing_view();
+        let row = &view.slots[TRACKER_SLOT];
+        assert_eq!(row.unpair, UnpairEntry::Unnamed);
+        assert!(matches!(
+            row.unpair_action(),
+            Some(PairingAction::Unpair {
+                kind: UnpairKind::Unnamed,
+                ..
+            })
+        ));
+        assert!(row.serial_tail.is_none());
+
+        trace.extend(tracker.report(&text(2, 2, 1, KNOWN_IDENTITY)));
+        trace.extend(tracker.report(&text(3, 2, 1, b"NAZZ")));
+        trace.extend(tracker.report(&pose(4, 2, 1, 201, 2)));
+        trace.extend(tracker.advance_to(5_000));
+        assert_eq!(tracker.current().connections[TRACKER_SLOT], connection);
+        let view = tracker.pairing_view();
+        assert_eq!(view.slots[TRACKER_SLOT].unpair, UnpairEntry::Unnamed);
+        assert!(view.slots[TRACKER_SLOT].serial_tail.is_none());
+        assert!(!trace.iter().any(|output| matches!(output, Output::Send(_))));
+
+        let action = view.slots[TRACKER_SLOT].unpair_action().unwrap();
+        let send = pairing_send(
+            tracker.pairing_input(5_001, PairingInput::Action(action)),
+            CommandId::Dc03e,
+        );
+        assert!(matches!(
+            send.kind,
+            SendKind::Pairing(intent) if intent.slot == Some(Slot::new(2).unwrap())
+        ));
+    }
+}
+
+#[test]
+fn a_fresh_pair_after_attached_wifi_wait_restores_trusted_identity() {
+    let mut tracker = tracker();
+    let mut trace = tracker.report(&text(1, 2, 1, EARLY_IDENTITY));
+    let attached = tracker.current().connections[TRACKER_SLOT];
+    assert_eq!(
+        tracker.pairing_view().slots[TRACKER_SLOT].unpair,
+        UnpairEntry::Unnamed
+    );
+
+    trace.extend(tracker.report(&text(2, 2, 1, b"WS")));
+    let slot = Slot::new(2).unwrap();
+    assert_eq!(tracker.current().connections[TRACKER_SLOT], attached);
+    assert!(!tracker.runtime.is_attached(slot));
+    assert!(!tracker.runtime.has_connection_notice(slot));
+    assert_eq!(
+        tracker.runtime.snapshot().slots[TRACKER_SLOT],
+        openut_runtime::SlotPhase::WaitingForWifi
+    );
+    let serial = tracker.report(&text(3, 2, 1, KNOWN_IDENTITY));
+    assert!(serial.iter().any(|output| matches!(
+        output,
+        Output::Event(Event::SerialKnown { tracker, serial, firmware: None, .. })
+            if *tracker == TrackerKey(2) && serial.0 == "synthetic-known"
+    )));
+    trace.extend(serial);
+    let firmware = tracker.report(&text(4, 2, 1, b"NAV11.2.3"));
+    assert!(firmware.iter().any(|output| matches!(
+        output,
+        Output::Event(Event::SerialKnown { tracker, serial, firmware: Some(version), .. })
+            if *tracker == TrackerKey(2)
+                && serial.0 == "synthetic-known"
+                && version == "1.2.3"
+    )));
+    trace.extend(firmware);
+    trace.extend(tracker.report(&text(5, 2, 1, b"NAZZ")));
+    let view = tracker.pairing_view();
+    assert_eq!(view.slots[TRACKER_SLOT].unpair, UnpairEntry::Unnamed);
+    assert!(view.slots[TRACKER_SLOT].serial_tail.is_none());
+    assert_eq!(tracker.current().connections[TRACKER_SLOT], attached);
+
+    trace.extend(tracker.report(&pair(6, 2, 1, false)));
+    let fresh = tracker.current().connections[TRACKER_SLOT];
+    assert!(fresh.is_some());
+    assert_ne!(fresh, attached);
+    assert!(tracker.runtime.has_connection_notice(slot));
+    assert_eq!(
+        tracker.pairing_view().slots[TRACKER_SLOT].unpair,
+        UnpairEntry::None
+    );
+    trace.extend(tracker.report(&text(7, 2, 1, KNOWN_IDENTITY)));
+    let view = tracker.pairing_view();
+    assert_eq!(view.slots[TRACKER_SLOT].unpair, UnpairEntry::Named);
+    assert_eq!(
+        view.slots[TRACKER_SLOT].serial_tail.as_deref(),
+        Some("nown")
+    );
+    assert!(!trace.iter().any(|output| matches!(output, Output::Send(_))));
+}
+
+#[test]
+fn an_attached_row_keeps_its_connection_for_explicit_power_off() {
+    use openut_runtime::power::{PowerAction, PowerConfig};
+
+    use crate::run::power_io::PowerRuntime;
+
+    let mut tracker = tracker();
+    let trace = tracker.report(&text(1, 2, 1, EARLY_IDENTITY));
+    assert!(!trace.iter().any(|output| matches!(output, Output::Send(_))));
+    let slot = Slot::new(2).unwrap();
+    let connection = tracker.setup_connections()[TRACKER_SLOT].unwrap();
+    let mut power = PowerRuntime::new(PowerConfig::default());
+    power.set_allowed(2, Ok(()));
+    power.update_connections(2, &tracker);
+    assert!(power.take_sends().is_empty());
+    power.action(
+        3,
+        PowerAction::Off {
+            slot,
+            conn: connection.conn,
+        },
+    );
+    let sends = power.take_sends();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].id(), CommandId::Tc41);
+    assert_eq!(sends[0].target, connection.target);
+    assert_eq!(sends[0].conn, connection.conn);
 }
 
 #[test]

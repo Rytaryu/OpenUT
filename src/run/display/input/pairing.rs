@@ -308,18 +308,34 @@ impl TrackerEvents {
         }
         let connections = self.runtime.current().connections;
         let input = match input {
-            Input::Serial { slot, serial } => {
+            Input::Serial { slot, serial } if self.runtime.has_connection_notice(*slot) => {
                 connections[slot.index()].map(|conn| PairingInput::Serial {
                     slot: *slot,
                     conn,
                     serial: serial.clone(),
                 })
             }
-            Input::IdentityComplete(slot) => connections[slot.index()]
-                .map(|conn| PairingInput::IdentityComplete { slot: *slot, conn }),
+            Input::IdentityComplete(slot) if self.runtime.has_connection_notice(*slot) => {
+                connections[slot.index()]
+                    .map(|conn| PairingInput::IdentityComplete { slot: *slot, conn })
+            }
             _ => None,
         };
         input.map_or_else(Vec::new, |input| self.pairing_input(at_ms, input))
+    }
+
+    pub(super) fn observe_pairing_attachment(&mut self, at_ms: u64, slot: Slot) -> Vec<Output> {
+        if !self.runtime.is_attached(slot) {
+            return Vec::new();
+        }
+        let Some(conn) = self.runtime.current().connections[slot.index()] else {
+            return Vec::new();
+        };
+        // Data proves a live connection, but only a fresh pairing notification
+        // can establish a trusted identity. Do not wait for a missing announcement.
+        let mut output = self.pairing_input(at_ms, PairingInput::Pose { slot, conn });
+        output.extend(self.pairing_input(at_ms, PairingInput::IdentityComplete { slot, conn }));
+        output
     }
 
     pub(super) fn observe_pairing_pose(&mut self, at_ms: u64, slot: Slot) -> Vec<Output> {

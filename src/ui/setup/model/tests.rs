@@ -281,6 +281,10 @@ fn blocked_starts_stay_off_the_setup_screen() {
         (Failure::DongleRemoved, "ドングルが接続されていません"),
         (Failure::NoTrackers, "トラッカーが接続されていません"),
         (
+            Failure::AttachedTrackers,
+            "OpenUTの起動前につながったトラッカーがあります",
+        ),
+        (
             Failure::SendingDisabled,
             "セットアップを開始できませんでした",
         ),
@@ -290,6 +294,12 @@ fn blocked_starts_stay_off_the_setup_screen() {
         let dialog = blocked(reason);
         assert_eq!(dialog.heading.replace('|', ""), heading);
         assert!(!dialog.detail.is_empty());
+        if reason == Failure::AttachedTrackers {
+            assert_eq!(
+                dialog.detail,
+                "トラッカーの電源を入れ直してから、やり直してください"
+            );
+        }
     }
 }
 

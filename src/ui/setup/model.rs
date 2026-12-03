@@ -354,7 +354,7 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
             "VIVE Hubが|起動したので、|セットアップを|止めました".into(),
             HUB_RETRY,
         ),
-        Failure::HubAppeared | Failure::CaptureOverflow => {
+        Failure::HubAppeared | Failure::CaptureOverflow | Failure::AttachedTrackers => {
             let notice = blocked(reason);
             (notice.heading.into(), notice.detail)
         }
@@ -409,6 +409,10 @@ pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
         ),
         Failure::DongleRemoved => ("ドングルが接続されていません", DONGLE_RETRY),
         Failure::NoTrackers => ("トラッカーが接続されていません", TRACKER_RETRY),
+        Failure::AttachedTrackers => (
+            "OpenUTの起動前につながったトラッカーがあります",
+            "トラッカーの電源を入れ直してから、やり直してください",
+        ),
         _ => ("セットアップを開始できませんでした", RETRY),
     };
     Blocked { heading, detail }

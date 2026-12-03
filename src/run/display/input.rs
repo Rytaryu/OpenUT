@@ -139,6 +139,11 @@ impl TrackerEvents {
         self.runtime.current()
     }
 
+    #[cfg(feature = "unverified-commands")]
+    pub(crate) fn has_attached(&self) -> bool {
+        self.runtime.has_attached()
+    }
+
     pub(in crate::run) fn host_map(&self) -> MapView {
         self.runtime
             .snapshot()
@@ -245,9 +250,10 @@ impl TrackerEvents {
         if self.ignore_pairing_departure(target) {
             return Vec::new();
         }
+        let can_attach = matches!(&event, DongleEvent::Text { .. } | DongleEvent::Pose { .. });
         let mut output = match bound {
             Some(label) if label == tracker => Vec::new(),
-            None if !departure_notice => self.bind(at_ms, target, true),
+            None if !departure_notice && can_attach => self.bind(at_ms, target, true),
             _ => return Vec::new(),
         };
 
@@ -332,6 +338,14 @@ impl TrackerEvents {
         }
         #[cfg(feature = "unverified-commands")]
         self.observe_address(target.slot, false);
+        #[cfg(feature = "unverified-commands")]
+        let output = {
+            let mut output = output;
+            if attached {
+                output.extend(self.observe_pairing_attachment(at_ms, target.slot));
+            }
+            output
+        };
         output
     }
 
@@ -599,8 +613,8 @@ mod tests {
         let previous = adapter.current().connections[0];
         adapter.report(&pair(11_010, 0, 1, false));
         assert_ne!(adapter.current().connections[0], previous);
-        adapter.report(&text(11_020, 0, 1, b"NAZZ"));
-        let initialized = adapter.advance_to(12_021);
+        let initialized = adapter.report(&text(11_020, 0, 1, b"NAZZ"));
+        assert!(adapter.advance_to(12_021).is_empty());
         let commands: Vec<_> = initialized
             .iter()
             .filter_map(|output| match output {
@@ -610,6 +624,12 @@ mod tests {
             .collect();
         assert_eq!(commands.len(), 8);
         assert!(commands.iter().all(|send| send.target.slot.number() == 0));
+        assert!(
+            commands
+                .iter()
+                .any(|send| send.kind == openut_runtime::SendKind::StartClient)
+        );
+        assert_eq!(adapter.runtime.snapshot().host, None);
         assert!(
             !initialized
                 .iter()
@@ -629,17 +649,30 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            commands,
-            [
-                (1, openut_runtime::SendKind::ShareWifi),
-                (1, openut_runtime::SendKind::Fw1),
-            ]
-        );
+        assert!(commands.is_empty());
         assert_eq!(
             adapter.runtime.snapshot().slots[2],
             openut_runtime::SlotPhase::Attached
         );
+    }
+
+    #[test]
+    fn unknown_tracker_data_does_not_adopt_a_slot_or_prevent_normal_host_selection() {
+        let mut adapter = TrackerEvents::new();
+        adapter.start(0);
+        assert!(
+            adapter
+                .report(&data(1, 0, 1, 0x7f, b"synthetic"))
+                .is_empty()
+        );
+        assert!(adapter.current().connections.iter().all(Option::is_none));
+        assert!(!adapter.runtime.has_attached());
+        adapter.report(&pair(2, 0, 1, false));
+        adapter.report(&text(3, 0, 1, b"NAZZ"));
+        let started = adapter.advance_to(1_004);
+        assert!(started.iter().any(|output| matches!(output,
+            Output::Send(send) if send.kind == openut_runtime::SendKind::StartHost
+        )));
     }
 
     #[test]

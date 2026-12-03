@@ -609,6 +609,74 @@ mod tests {
     }
 
     #[test]
+    fn an_attached_wifi_waiter_assembles_wifi_on_its_original_connection() {
+        let mut adapter = TrackerEvents::trial();
+        adapter.start(0);
+        let client_slot = openut_runtime::Slot::new(1).unwrap();
+        let mut before_host = adapter.report(&pose(1, 1, 1, 200, 2));
+        // Keep one untouched attachment while the other becomes a current-run client.
+        before_host.extend(adapter.report(&pose(1, 0, 3, 201, 2)));
+        let client_conn = adapter.current().connections[1].unwrap();
+        before_host.extend(adapter.report(&text(2, 1, 1, b"WS")));
+        assert!(sends(before_host).next().is_none());
+        assert_eq!(adapter.current().connections[1], Some(client_conn));
+        assert!(!adapter.runtime.is_attached(client_slot));
+        assert!(!adapter.runtime.has_connection_notice(client_slot));
+
+        assert!(
+            sends(adapter.report(&pair(3, 2, 2, false)))
+                .next()
+                .is_none()
+        );
+        assert!(
+            sends(adapter.report(&text(4, 2, 2, b"WHABCDEFGHIJKLMNO,test-pass,5975")))
+                .next()
+                .is_none()
+        );
+        let started: Vec<_> = sends(adapter.report(&text(5, 2, 2, b"NAZZ"))).collect();
+        assert!(started.iter().all(|send| send.target.slot.number() != 0));
+        let wifi: Vec<_> = started
+            .into_iter()
+            .filter(|send| send.target.slot == client_slot)
+            .collect();
+        assert_eq!(
+            wifi.iter().map(|send| send.kind).collect::<Vec<_>>(),
+            [SendKind::ShareWifi, SendKind::Fw1]
+        );
+        let current = adapter.current();
+        assert_eq!(current.connections[1], Some(client_conn));
+        assert!(!adapter.runtime.has_connection_notice(client_slot));
+        let mut reports = Vec::new();
+        for send in wifi {
+            assert_eq!(
+                send.valid,
+                openut_runtime::Validity::Connection {
+                    conn: client_conn,
+                    host: Some(current.host),
+                    wifi: Some(current.wifi),
+                }
+            );
+            assert!(send.valid.holds(send.target, &current));
+            reports.extend(compile(&adapter, send).expect("current synthetic Wi-Fi intent"));
+        }
+        assert_eq!(
+            reports.iter().map(payload).collect::<Vec<_>>(),
+            [
+                b"Wf5975".as_slice(),
+                b"WsABCDEFGHIJKLM",
+                b"WtNO",
+                b"Wptest-pass",
+                b"FW1",
+            ]
+        );
+        assert!(
+            reports
+                .iter()
+                .all(|report| { report.as_bytes_for_transport()[4..9] == [0xa1, 0, 0, 0, 1] })
+        );
+    }
+
+    #[test]
     fn trial_builds_ordered_wifi_reports_from_three_fields_and_discards_stale_credentials() {
         let mut adapter = TrackerEvents::trial();
         start_host(&mut adapter);
