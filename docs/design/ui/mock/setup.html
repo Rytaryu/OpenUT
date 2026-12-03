@@ -466,8 +466,10 @@
            buttons: [{ t: U.close }, { t: U.retry }] },
     sck: { title: "取り消した（開始の命令を 3 つとも送っていない。No）", step: 2, stopped: true, host: HOST, now: U.cancelledKept, buttons: [B.close, { t: U.retry }] },
     sf: { title: "止まった（トラッカーの接続が切れた）", step: 5, stopped: true, host: HOST, mark: "fault", now: U.fail.host(T), next: U.failNext.host, pic: "fault", buttons: [B.closeO, B.retry] },
-    sh: { title: "止まった（VIVE Hub）", step: 4, stopped: true, host: HOST, mark: "fault", now: U.fail.hub, next: U.failNext.hub, pic: "fault", buttons: [B.closeO, B.retry] },
-    sd: { title: "止まった（ドングル）", step: 3, stopped: true, host: HOST, mark: "fault", now: U.fail.dongle, next: U.failNext.dongle, pic: "fault", buttons: [B.closeO, B.retry] },
+    // The stop flag of the send gate is up (setup.md 2.2): only Close, filled and selected. No retry.
+    sh: { title: "止まった（VIVE Hub。OpenUTの起動し直しが要る）", step: 4, stopped: true, host: HOST, mark: "fault", now: U.fail.hub, next: U.failNext.hub, pic: "fault", buttons: [B.close] },
+    sd: { title: "止まった（ドングル。OpenUTの起動し直しが要る）", step: 3, stopped: true, host: HOST, mark: "fault", now: U.fail.dongle, next: U.failNext.dongle, pic: "fault", buttons: [B.close] },
+    so: { title: "止まった（データを取りこぼした。OpenUTの起動し直しが要る）", step: 5, stopped: true, host: HOST, mark: "fault", now: U.fail.data, next: U.failNext.data, pic: "fault", buttons: [B.close] },
     sn: { title: "止まった（位置を出せない）", step: 2, stopped: true, host: HOST, mark: "fault", now: U.fail.noPose, next: U.failNext.noPose, pic: "fault", buttons: [B.closeO, B.retry] },
     st: { title: "止まった（時間切れ）", step: 5, stopped: true, host: HOST, mark: "fault", now: U.fail.timeout, next: U.failNext.timeout, pic: "fault", buttons: [B.closeO, B.retry] },
     sm: Object.assign({ title: "最小の大きさ（1000 × 600）。キーボードで取り消すを選んだ", size: [1000, 600], host: LONG, now: U.scan, pic: "aim", buttons: [{ t: U.cancel, focus: true }] }, scan2),
