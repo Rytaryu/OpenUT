@@ -13,8 +13,8 @@ use std::time::Duration;
 use openut::autostart::DesktopLaunch;
 use openut::{
     calib_attempt,
-    calib_attempt_report::write_report,
-    calib_flow::{CalibrationFlowConfig, replay_attempt},
+    calib_attempt_report::{write_motion_report, write_report},
+    calib_flow::{CalibrationFlowConfig, replay_attempt_with_motion},
     driver_reg::{self, DriverAction},
     run,
     steamvr_settings::HubToggle,
@@ -393,9 +393,10 @@ fn run_calib_replay(
     if config.fit.min_scale > config.fit.max_scale {
         return Err("キャリブレーションの倍率の下限が上限を超えています。".to_owned());
     }
-    let attempt = replay_attempt(&trace, config)
+    let (attempt, motion) = replay_attempt_with_motion(&trace, config)
         .ok_or_else(|| "記録されたキャリブレーションの試行を再生できませんでした。".to_owned())?;
-    write_report(out, &attempt).map_err(calib_output_error)
+    write_report(out, &attempt).map_err(calib_output_error)?;
+    write_motion_report(out, motion.as_ref()).map_err(calib_output_error)
 }
 
 fn calib_output_error(error: io::Error) -> String {

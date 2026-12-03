@@ -147,6 +147,15 @@ fn render(attempt: &CalibrationAttempt) -> String {
     String::from_utf8(buffer).unwrap()
 }
 
+fn assert_cli_preserves_normal_report(stdout: &[u8], expected: &str) {
+    let text = std::str::from_utf8(stdout).unwrap();
+    let (normal, motion) = text
+        .split_once("速さの診断（再生のみ。推定の結果には使いません）\n")
+        .expect("the CLI appends replay-only motion analysis");
+    assert_eq!(normal, expected);
+    assert!(!motion.is_empty());
+}
+
 fn assert_roundtrip(attempt: &CalibrationAttempt) -> String {
     let scratch = Scratch::new();
     calib_attempt::write(scratch.dir(), &attempt.trace).unwrap();
@@ -181,7 +190,7 @@ fn assert_roundtrip(attempt: &CalibrationAttempt) -> String {
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(run.stdout, report.as_bytes());
+    assert_cli_preserves_normal_report(&run.stdout, &report);
 
     let json = std::fs::read_to_string(&path).unwrap();
     let universe = SYNTHETIC_UNIVERSE.to_string();
@@ -732,7 +741,7 @@ fn inverse_legacy_rotation_order_reports_and_roundtrips_axis_conflicts() {
             .unwrap();
         assert!(output.status.success(), "{:?}", output.stderr);
         let report = render(&conflict);
-        assert_eq!(output.stdout, report.as_bytes());
+        assert_cli_preserves_normal_report(&output.stdout, &report);
         assert!(report.contains("終了 既知の組と食い違う"));
         let conflict_line = report
             .lines()

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use openut_space::calib::{
     CountProgress, FigureEightCollector, FigureEightConfig, FigureEightDiagnostics, FigureEightFit,
-    FitError, MatchedPair, SampleConditions, TimedSample,
+    FitError, MatchedPair, MotionDiagnostics, SampleConditions, TimedSample,
 };
 use openut_space::fingerprint::{SpaceChange, SpaceFingerprint};
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
@@ -743,8 +743,21 @@ impl CalibrationFlow {
 
     /// Returns a fitted record once for the caller to save before applying it.
     pub fn tick(&mut self, now: Duration, unix_s: u64) -> Option<CalibrationRecord> {
+        self.tick_observed(now, unix_s, |_, _, _| {})
+    }
+
+    fn tick_observed(
+        &mut self,
+        now: Duration,
+        unix_s: u64,
+        observe: impl FnOnce(&FigureEightCollector, &FigureEightConfig, &FigureEightDiagnostics),
+    ) -> Option<CalibrationRecord> {
         self.advance_saved(now);
-        let record = self.tick_with_fitter(now, unix_s, FigureEightCollector::fit);
+        let record = self.tick_with_fitter(now, unix_s, |collector, config| {
+            let outcome = collector.fit(config);
+            observe(collector, config, &outcome.1);
+            outcome
+        });
         self.refresh_button_context(now);
         record
     }
@@ -1167,6 +1180,27 @@ pub fn replay_attempt(
     trace: &AttemptTrace,
     config: CalibrationFlowConfig,
 ) -> Option<CalibrationAttempt> {
+    replay_attempt_observed(trace, config, |_, _, _| {})
+}
+
+/// Adds replay-only motion analysis from the same selected and counted collector samples.
+pub fn replay_attempt_with_motion(
+    trace: &AttemptTrace,
+    config: CalibrationFlowConfig,
+) -> Option<(CalibrationAttempt, Option<MotionDiagnostics>)> {
+    let mut motion = None;
+    let attempt = replay_attempt_observed(trace, config, |collector, config, diagnostics| {
+        // Replace even with None: an earlier retry must not supply stale diagnostics.
+        motion = collector.motion_diagnostics(config, diagnostics);
+    })?;
+    Some((attempt, motion))
+}
+
+fn replay_attempt_observed(
+    trace: &AttemptTrace,
+    config: CalibrationFlowConfig,
+    mut observe: impl FnMut(&FigureEightCollector, &FigureEightConfig, &FigureEightDiagnostics),
+) -> Option<CalibrationAttempt> {
     const REPLAY_ORIGIN: Pose = Pose {
         position: Vec3::ZERO,
         rotation: Quat::IDENTITY,
@@ -1181,7 +1215,10 @@ pub fn replay_attempt(
                 flow.add_controller(device, sample);
             }
             AttemptEvent::Tick { at } => {
-                if flow.tick(at, trace.started_at_unix_ms / 1_000).is_some() {
+                if flow
+                    .tick_observed(at, trace.started_at_unix_ms / 1_000, &mut observe)
+                    .is_some()
+                {
                     match trace.end {
                         AttemptEnd::Cancelled => flow.shutdown_at(trace.elapsed),
                         AttemptEnd::Failed(CalibrationFailure::SpaceUnavailable) => {

@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use openut_space::calib::{FitError, ScaleMode};
+use openut_space::calib::{FitError, MotionComparison, MotionDiagnostics, ScaleMode};
 
 use crate::calib_attempt::AttemptEnd;
 use crate::calib_flow::{CalibrationAttempt, CalibrationFailure};
@@ -27,6 +27,115 @@ pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::R
             u8::from(conditions.c4),
             u8::from(conditions.counted),
         )?;
+    }
+    Ok(())
+}
+
+/// Writes experimental motion diagnostics only when explicitly requested by pose replay.
+pub fn write_motion_report(
+    out: &mut impl Write,
+    diagnostics: Option<&MotionDiagnostics>,
+) -> io::Result<()> {
+    writeln!(out, "速さの診断（再生のみ。推定の結果には使いません）")?;
+    let Some(diagnostics) = diagnostics else {
+        return writeln!(out, "速さの診断に使える見本がありません。");
+    };
+    writeln!(
+        out,
+        "residual_velocity_matrix_axes rows=SteamVR_position_residual_xyz columns=SteamVR_controller_velocity_xyz",
+    )?;
+    writeln!(
+        out,
+        "joint_velocity_matrix_axes rows=SteamVR_position_xyz columns=SteamVR_controller_velocity_xyz",
+    )?;
+    if let Some(matrix) = diagnostics.residual_velocity_matrix_s {
+        for (name, row) in ["row_x", "row_y", "row_z"].into_iter().zip(matrix.rows) {
+            writeln!(
+                out,
+                "residual_velocity_matrix_mm_per_m_s {name} {:.6} {:.6} {:.6}",
+                row[0] * 1000.0,
+                row[1] * 1000.0,
+                row[2] * 1000.0,
+            )?;
+        }
+    } else {
+        writeln!(out, "residual_velocity_matrix_mm_per_m_s 算出できず")?;
+    }
+    if let Some(value) = diagnostics.held_out_r_squared {
+        writeln!(out, "held_out_r_squared {value:.6}")?;
+    } else {
+        writeln!(out, "held_out_r_squared 算出できず")?;
+    }
+    if let Some(value) = diagnostics.controller_rms_velocity_m_s {
+        writeln!(
+            out,
+            "controller_rms_velocity_m_s x {:.6} y {:.6} z {:.6}",
+            value.x, value.y, value.z,
+        )?;
+        writeln!(out, "controller_rms_speed_m_s {:.6}", value.norm())?;
+    } else {
+        writeln!(out, "controller_rms_velocity_m_s 算出できず")?;
+        writeln!(out, "controller_rms_speed_m_s 算出できず")?;
+    }
+    for (name, comparison) in [
+        ("full", &diagnostics.full),
+        ("first_four_seconds", &diagnostics.first_four_seconds),
+        ("first_six_seconds", &diagnostics.first_six_seconds),
+    ] {
+        write_motion_comparison(out, name, comparison)?;
+    }
+    Ok(())
+}
+
+fn write_motion_comparison(
+    out: &mut impl Write,
+    name: &str,
+    comparison: &MotionComparison,
+) -> io::Result<()> {
+    writeln!(
+        out,
+        "motion_comparison {name} counted_seconds {:.6} admitted_sample_count {} velocity_sample_count {}",
+        comparison.counted_seconds,
+        comparison.admitted_sample_count,
+        comparison.velocity_sample_count,
+    )?;
+    for (model, fit) in [
+        ("without_velocity", &comparison.without_velocity),
+        ("with_velocity", &comparison.with_velocity),
+    ] {
+        if let Some(fit) = fit {
+            let calibration = fit.calibration;
+            writeln!(
+                out,
+                "motion_fit {name} {model} theta_deg {:.6} translation_m {:.6} {:.6} {:.6} scale {:.6} position_rms_m {:.6} sample_count {}",
+                calibration.yaw_rad.to_degrees(),
+                calibration.translation.x,
+                calibration.translation.y,
+                calibration.translation.z,
+                calibration.scale,
+                fit.position_rms_m,
+                fit.sample_count,
+            )?;
+        } else {
+            writeln!(out, "motion_fit {name} {model} 算出できず")?;
+        }
+    }
+    if let Some(matrix) = comparison
+        .with_velocity
+        .as_ref()
+        .and_then(|fit| fit.velocity_matrix_s)
+    {
+        for (row_name, row) in ["row_x", "row_y", "row_z"].into_iter().zip(matrix.rows) {
+            writeln!(
+                out,
+                "joint_velocity_matrix_mm_per_m_s {name} {row_name} {:.6} {:.6} {:.6}",
+                row[0] * 1000.0,
+                row[1] * 1000.0,
+                row[2] * 1000.0,
+            )?;
+        }
+    } else {
+        writeln!(out, "joint_velocity_matrix_mm_per_m_s {name} 算出できず")?;
     }
     Ok(())
 }

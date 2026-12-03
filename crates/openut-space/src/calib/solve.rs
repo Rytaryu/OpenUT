@@ -460,7 +460,7 @@ impl<const N: usize> PositionFit<N> {
     }
 }
 
-fn best_angle(mut cost: impl FnMut(f64) -> f64) -> Option<f64> {
+pub(super) fn best_angle(mut cost: impl FnMut(f64) -> f64) -> Option<f64> {
     let mut best = (f64::INFINITY, 0.0);
     let mut probe = |theta: f64| {
         let theta = wrap_yaw(theta);
