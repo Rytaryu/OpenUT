@@ -350,21 +350,21 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
             ),
             RETRY,
         ),
-        Failure::HubRunning => (
+        Failure::HubRunning | Failure::HubAppeared => (
             "VIVE Hubが|起動したので、|セットアップを|止めました".into(),
-            HUB_RETRY,
+            "VIVE Hubを終了してから、|OpenUTを起動し直してください",
         ),
-        Failure::HubAppeared
-        | Failure::CaptureOverflow
-        | Failure::DongleStopped
-        | Failure::Conflict(_)
-        | Failure::AttachedTrackers => {
+        Failure::CaptureOverflow => (
+            "データを|取りこぼしたので、|セットアップを|止めました".into(),
+            blocked(Failure::CaptureOverflow).detail,
+        ),
+        Failure::Conflict(_) | Failure::AttachedTrackers => {
             let notice = blocked(reason);
             (notice.heading.into(), notice.detail)
         }
-        Failure::DongleRemoved => (
+        Failure::DongleRemoved | Failure::DongleStopped => (
             "ドングルが|外れたので、|セットアップを|止めました".into(),
-            DONGLE_RETRY,
+            "ドングルをPCに接続し、|OpenUTを起動し直してください",
         ),
         Failure::NotTracking => (
             "トラッカーが|位置を|出せませんでした".into(),
@@ -388,8 +388,10 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
     };
     let buttons = if matches!(
         reason,
-        Failure::HubAppeared
+        Failure::HubRunning
+            | Failure::HubAppeared
             | Failure::CaptureOverflow
+            | Failure::DongleRemoved
             | Failure::DongleStopped
             | Failure::Conflict(_)
             | Failure::AttachedTrackers
@@ -459,11 +461,22 @@ pub(in crate::ui) fn present_with_restart(
     failed_tracker: Option<&str>,
     restart: Option<Failure>,
 ) -> Option<Screen> {
+    // These screens describe the map outcome; a later send stop must not erase it.
+    if view.cancelled
+        || matches!(view.stage, Stage::Done | Stage::SaveUnconfirmed)
+        || view.failure == Some(Failure::SaveFailed)
+    {
+        return present(view, failed_tracker);
+    }
     if let Some(reason) = restart.filter(|reason| {
         view.failure.is_some()
             && matches!(
                 reason,
-                Failure::HubAppeared | Failure::CaptureOverflow | Failure::DongleStopped
+                Failure::HubRunning
+                    | Failure::HubAppeared
+                    | Failure::CaptureOverflow
+                    | Failure::DongleRemoved
+                    | Failure::DongleStopped
             )
     }) {
         let mut stopped = *view;
