@@ -467,6 +467,16 @@ struct SavedFitDiagnostics {
     scale_weight: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scale_post_sd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tilt_deg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tilt_up_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tilt_up_z: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tilt_orientation_spread_rad: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale_tilt_removed: Option<f64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -997,6 +1007,11 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
                 && fit.scale_se_used.is_none_or(f64::is_finite)
                 && fit.scale_weight.is_none_or(f64::is_finite)
                 && fit.scale_post_sd.is_none_or(f64::is_finite)
+                && fit.tilt_deg.is_none_or(f64::is_finite)
+                && fit.tilt_up_x.is_none_or(f64::is_finite)
+                && fit.tilt_up_z.is_none_or(f64::is_finite)
+                && fit.tilt_orientation_spread_rad.is_none_or(f64::is_finite)
+                && fit.scale_tilt_removed.is_none_or(f64::is_finite)
                 && fit.refinement.is_none_or(|refinement| {
                     refinement.theta_orientation_weight.is_finite()
                         && refinement.position_only_yaw_rad.is_finite()

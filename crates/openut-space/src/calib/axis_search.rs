@@ -252,6 +252,19 @@ pub(super) fn figure_eight_refined(
     diagnostics.fit = Some(refined.fit);
     diagnostics.scale_mode = Some(refined.fit.scale_mode);
     diagnostics.refinement = Some(refined.evidence);
+    if let Some(tilt) = super::tilt::estimate(
+        &refined.positions,
+        &refined.orientations,
+        refined.fit.axis_map,
+        refined.fit.calibration.yaw_rad,
+        config,
+    ) {
+        diagnostics.tilt_deg = Some(tilt.tilt_deg);
+        diagnostics.tilt_up_x = Some(tilt.tilt_up_x);
+        diagnostics.tilt_up_z = Some(tilt.tilt_up_z);
+        diagnostics.tilt_orientation_spread_rad = Some(tilt.tilt_orientation_spread_rad);
+        diagnostics.scale_tilt_removed = tilt.scale_tilt_removed;
+    }
     (check_quality(refined.fit, config), diagnostics)
 }
 

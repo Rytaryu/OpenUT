@@ -10,6 +10,7 @@ mod legacy_axis_search;
 mod legacy_solve;
 mod pair;
 mod solve;
+mod tilt;
 
 use std::time::Duration;
 
