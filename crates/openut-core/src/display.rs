@@ -55,6 +55,40 @@ pub enum CalibrationView {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectionAdvice {
+    Reconnect,
+    Pair,
+    UnknownHost,
+}
+
+impl ConnectionAdvice {
+    pub const fn headline(self) -> &'static str {
+        match self {
+            Self::Reconnect | Self::Pair => "トラッカーが|つながっていません",
+            Self::UnknownHost => "OpenUTの|起動前に|つながった|トラッカーが|あります",
+        }
+    }
+
+    pub const fn action(self) -> &'static str {
+        match self {
+            Self::Reconnect => "トラッカーの|電源を|入れ直してください",
+            Self::Pair => {
+                "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください"
+            }
+            Self::UnknownHost => "すべての|トラッカーの|電源を|入れ直してください",
+        }
+    }
+
+    pub fn message(self) -> String {
+        format!(
+            "{}。{}",
+            self.headline().replace('|', ""),
+            self.action().replace('|', "")
+        )
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Line {
     Fault(FaultRow),
@@ -83,6 +117,7 @@ pub struct DisplayModel {
     pub pick_folder: bool,
     pub map: MapView,
     pub calibration: CalibrationView,
+    pub connection_advice: Option<ConnectionAdvice>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -229,6 +264,7 @@ pub fn view(
         pick_folder: health == WatchHealth::NotFound,
         map,
         calibration,
+        connection_advice: None,
     }
 }
 

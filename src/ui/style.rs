@@ -31,10 +31,10 @@ pub(super) fn overall(overall: Overall) -> (DeviceTone, Rgb) {
 }
 
 pub(super) fn notice(tone: Option<Overall>, greyed: bool) -> (DeviceTone, Rgb, Rgb) {
-    let tone = if tone == Some(Overall::Ok) {
-        DeviceTone::Ok
-    } else {
-        DeviceTone::Fault
+    let tone = match tone {
+        Some(Overall::Ok) => DeviceTone::Ok,
+        Some(Overall::Waiting) => DeviceTone::Waiting,
+        Some(Overall::Fault) | None => DeviceTone::Fault,
     };
     let (indicator, text) = if greyed {
         (MUTED, INK_2)

@@ -112,6 +112,9 @@ impl TrackerEvents {
     }
 
     pub(crate) fn pairing_input(&mut self, at_ms: u64, input: PairingInput) -> Vec<Output> {
+        if let PairingInput::Slots(slots) | PairingInput::QueryReply { slots, .. } = &input {
+            self.observe_rf_status(at_ms, *slots);
+        }
         let Some(state) = &self.pairing else {
             return Vec::new();
         };

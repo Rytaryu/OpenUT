@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use super::super::windows_motion::animations_enabled;
 use super::*;
-use eframe::egui::{self, Align2, Id, Key, Modifiers};
+use eframe::egui::{self, Id, Key, Modifiers};
 use openut_runtime::pairing::{
     PairingAction, PairingBlock, PairingNotice, PairingSlotState, PairingSlotView, PairingState,
     PairingView,
@@ -213,7 +213,7 @@ fn slots(ui: &mut egui::Ui, view: &PairingView) -> Option<PairingAction> {
     for (index, slot) in view.slots.iter().enumerate() {
         let min = row.min + vec2(index as f32 * (SLOT_WIDTH + SLOT_GAP), 0.0);
         let bounds = Rect::from_min_size(min, vec2(SLOT_WIDTH, SLOT_HEIGHT));
-        draw_slot(ui.painter(), bounds, slot, light_color);
+        draw_slot(ui, bounds, index, slot, light_color);
         if let Some(remove) = slot.unpair_action() {
             let button =
                 Rect::from_min_size(bounds.right_top() + vec2(-28.0, 4.0), vec2(24.0, 24.0));
@@ -225,7 +225,14 @@ fn slots(ui: &mut egui::Ui, view: &PairingView) -> Option<PairingAction> {
     action
 }
 
-fn draw_slot(painter: &Painter, bounds: Rect, slot: &PairingSlotView, light_color: Color32) {
+fn draw_slot(
+    ui: &egui::Ui,
+    bounds: Rect,
+    index: usize,
+    slot: &PairingSlotView,
+    light_color: Color32,
+) {
+    let painter = ui.painter();
     match slot.state {
         PairingSlotState::Empty | PairingSlotState::Waiting => {
             painter.rect_filled(bounds, 8, BG);
@@ -268,13 +275,28 @@ fn draw_slot(painter: &Painter, bounds: Rect, slot: &PairingSlotView, light_colo
                 painter.circle_filled(mark, 6.0, OK);
             }
             if let Some(tail) = &slot.serial_tail {
-                painter.text(
-                    bounds.center_top() + vec2(0.0, 83.0),
-                    Align2::CENTER_CENTER,
-                    format!("…{tail}"),
-                    font(13.0, true),
-                    INK,
-                );
+                let mut serial = LayoutJob::default();
+                for (text, bold, color) in [("…", false, INK_2), (tail.as_str(), true, INK)] {
+                    serial.append(
+                        text,
+                        0.0,
+                        egui::TextFormat {
+                            font_id: font(13.0, bold),
+                            color,
+                            ..Default::default()
+                        },
+                    );
+                }
+                let serial = painter.layout_job(serial);
+                let text_bounds =
+                    Rect::from_center_size(bounds.center_top() + vec2(0.0, 83.0), serial.size());
+                ui.interact(
+                    text_bounds,
+                    ui.scope_id().with(("pairing-serial", index)),
+                    Sense::hover(),
+                )
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, serial.text()));
+                painter.galley(text_bounds.min, serial, INK);
             }
         }
     }

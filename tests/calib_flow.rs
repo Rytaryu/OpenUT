@@ -1061,6 +1061,7 @@ fn chosen_controller_uses_steamvr_slot_even_for_duplicate_or_unknown_roles() {
                 &[TrackerDevice {
                     device: 1,
                     name_number: 1,
+                    connected: true,
                     last_pose_at: at,
                     tracking_state: 2,
                     moving: true,

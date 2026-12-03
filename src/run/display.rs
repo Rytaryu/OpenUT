@@ -15,17 +15,20 @@ use openut_runtime::setup::Setup;
 
 use crate::notify::notice_line;
 
+mod connection;
 pub(super) mod input;
+mod rf_status;
 
 #[cfg(test)]
 mod replay_tests;
 
-const WAITING: &str = "待機中です。トラッカーの電源を入れ直してください。";
+const WAITING: &str = "待機中です。";
 
 pub(super) struct TrackingDisplay {
     engine: Engine,
     map: MapView,
     calibration: CalibrationView,
+    connection: connection::ConnectionGuidance,
 }
 
 impl TrackingDisplay {
@@ -34,7 +37,31 @@ impl TrackingDisplay {
             engine: Engine::new(EngineConfig::default()),
             map: MapView::Unknown,
             calibration: CalibrationView::Unknown,
+            connection: connection::ConnectionGuidance::new(30_000, false),
         }
+    }
+
+    pub(super) fn configure_connection_advice(&mut self, delay_ms: u64, pairing: bool) {
+        self.connection = connection::ConnectionGuidance::new(delay_ms, pairing);
+    }
+
+    pub(super) fn update_connection_advice(
+        &mut self,
+        at_ms: u64,
+        hub_running: bool,
+        connected: bool,
+        unknown_host_wifi: bool,
+    ) {
+        self.connection.update(
+            at_ms,
+            connection::ConnectionFacts {
+                dongle_present: self.engine.snapshot().dongle
+                    == openut_core::state::DongleState::Connected,
+                hub_running,
+                connected,
+                unknown_host_wifi,
+            },
+        );
     }
 
     pub(super) fn apply(
@@ -45,6 +72,15 @@ impl TrackingDisplay {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         for output in outputs {
             if let Output::Event(event) = output {
+                // Runtime emits this only when no host is known. Its connection
+                // advice owns that case; M1's repeated-request R1 does not apply.
+                // Actual exhausted host retries still use HostWifiTimedOut.
+                if matches!(
+                    event,
+                    openut_core::event::Event::WifiRequestUnanswered { .. }
+                ) {
+                    continue;
+                }
                 self.engine.apply(Timed {
                     event,
                     at,
@@ -115,12 +151,32 @@ impl TrackingDisplay {
         );
         model.map = self.map;
         model.calibration = self.calibration;
+        model.connection_advice = (snapshot.dongle == openut_core::state::DongleState::Connected)
+            .then_some(self.connection.advice)
+            .flatten();
         model
     }
 
     #[cfg(any(test, all(windows, feature = "unverified-commands")))]
     pub(super) fn model(&self) -> DisplayModel {
-        self.display_model(&self.engine.snapshot())
+        let snapshot = self.engine.snapshot();
+        let mut model = self.display_model(&snapshot);
+        for row in &mut model.devices {
+            sanitize_tail(&mut row.label, &snapshot, row.serial.as_ref());
+        }
+        let sanitize_fault = |row: &mut display::FaultRow| {
+            sanitize_tail(&mut row.target, &snapshot, None);
+            if let Some(host) = &mut row.host {
+                sanitize_tail(host, &snapshot, None);
+            }
+        };
+        if let Some(display::Line::Fault(row)) = &mut model.line {
+            sanitize_fault(row);
+        }
+        for row in &mut model.faults {
+            sanitize_fault(row);
+        }
+        model
     }
 
     #[cfg(all(windows, feature = "unverified-commands"))]
@@ -155,6 +211,7 @@ impl TrackingDisplay {
         {
             lines.push(WAITING.to_owned());
         }
+        lines.extend(model.connection_advice.map(|advice| advice.message()));
         lines.extend(model.devices.iter().map(|row| device_line(row, &snapshot)));
         lines.extend(map_line(model.map).map(str::to_owned));
         lines.extend(calibration_line(model.calibration).map(str::to_owned));
@@ -228,6 +285,10 @@ fn device_line(tracker: &DeviceRow, snapshot: &Snapshot) -> String {
 
 fn sanitize_label(label: &mut TrackerLabel, snapshot: &Snapshot, serial: Option<&Serial>) {
     label.hub_number = None;
+    sanitize_tail(label, snapshot, serial);
+}
+
+fn sanitize_tail(label: &mut TrackerLabel, snapshot: &Snapshot, serial: Option<&Serial>) {
     if safe_tail(label.serial_tail.as_deref(), serial, snapshot).is_none() {
         label.serial_tail = None;
     }
@@ -481,6 +542,24 @@ mod tests {
                 "★ VIVE Ultimate Tracker 異常",
                 "VIVE Ultimate Tracker 同期中"
             ],
+        );
+        let model = display.model();
+        assert_eq!(model.devices.len(), 2);
+        assert!(
+            model
+                .devices
+                .iter()
+                .all(|row| row.label.serial_tail.is_none())
+        );
+        let Some(display::Line::Fault(fault)) = model.line else {
+            panic!("expected a fault in the public display");
+        };
+        assert!(fault.target.serial_tail.is_none());
+        assert!(
+            model
+                .faults
+                .iter()
+                .all(|row| row.target.serial_tail.is_none())
         );
     }
 

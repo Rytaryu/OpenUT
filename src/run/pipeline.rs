@@ -1,10 +1,10 @@
 //! Transform read-only tracker reports into the local SteamVR bridge stream.
 
-use std::{fmt, io, num::NonZeroU32, time::Duration};
+use std::{collections::BTreeMap, fmt, io, num::NonZeroU32, time::Duration};
 
 use openut_bridge::{DeviceEntry, MAX_DEVICES, Packet, Payload, Pose as BridgePose, TrackingState};
 use openut_core::time::{LogDate, LogTime, UtcOffset};
-use openut_dongle::decode::{Decoder, DongleEvent, PoseSample};
+use openut_dongle::decode::{Decoder, DeviceInfoField, DongleEvent, PoseSample, TrackerMessage};
 use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_dongle::tracker::{Link, TrackerTable, Transition};
 use openut_space::calib::TimedSample;
@@ -13,10 +13,11 @@ use openut_space::{
 };
 
 use crate::calib_flow::devices::TrackerDevice;
-use crate::config::AngularVelocity;
-use crate::tracker_names::TrackerNames;
+use crate::config::{AngularVelocity, DEFAULT_BRIDGE_IDENTIFY_WAIT_MS};
+use crate::tracker_names::{TrackerNames, TrackerSerial};
 
 const DEVICE_LIST_INTERVAL_US: u64 = 1_000_000;
+const REBIND_QUIET_US: u64 = 1_000_000;
 const DONGLE_SLOT_COUNT: u8 = 5;
 const MAX_VELOCITY_M_S: f64 = 10.0;
 const MAX_ANGULAR_VELOCITY_RAD_S: f64 = 20.0;
@@ -28,6 +29,7 @@ pub struct PipelineStats {
     pub malformed_reports: u64,
     /// Decoded poses for endpoints outside the bridge's registered roster capacity.
     pub routing_capacity_poses: u64,
+    pub identify_wait_poses: u64,
     pub invalid_pose_samples: u64,
     /// Eligible velocity vectors replaced with zero by the finite/speed checks.
     pub zeroed_velocity_samples: u64,
@@ -88,14 +90,106 @@ impl fmt::Display for TrackerStatus {
 }
 
 struct Device {
-    tracker: TrackerLabel,
+    last_tracker: TrackerLabel,
+    serial: Option<TrackerSerial>,
+    reservation: DeviceReservation,
     name: String,
-    name_checked_on: Option<LogDate>,
+    numeric_name: Option<u64>,
     hold: PoseHold,
     name_number: u64,
     last_pose_at: Duration,
     tracking_state: u8,
     last_bridge_state: TrackingState,
+}
+
+enum DeviceReservation {
+    Available,
+    // The SteamVR row remains after late identification redirected its tracker.
+    // Only an owner already on the private name table may use it again.
+    Vacated(Option<TrackerSerial>),
+}
+
+impl DeviceReservation {
+    fn allows(&self, serial: Option<&TrackerSerial>) -> bool {
+        match self {
+            Self::Available => true,
+            Self::Vacated(owner) => owner.as_ref().is_some_and(|owner| Some(owner) == serial),
+        }
+    }
+}
+
+impl Device {
+    fn reset_pose(&mut self) {
+        self.hold = PoseHold::default();
+        self.last_bridge_state = TrackingState::Invalid;
+    }
+}
+
+#[derive(Debug)]
+enum Identification {
+    Waiting { since_us: u64 },
+    Unavailable,
+    Known(TrackerSerial),
+}
+
+impl Identification {
+    fn serial(&self) -> Option<&TrackerSerial> {
+        match self {
+            Self::Known(serial) => Some(serial),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Connection {
+    identification: Identification,
+    last_report_us: u64,
+    device: Option<u8>,
+    preferred_number: Option<u64>,
+    name_checked_on: Option<LogDate>,
+    duplicate_noted: bool,
+}
+
+impl Connection {
+    fn new(identification: Identification, now_us: u64) -> Self {
+        Self {
+            identification,
+            last_report_us: now_us,
+            device: None,
+            preferred_number: None,
+            name_checked_on: None,
+            duplicate_noted: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IdentityNotice {
+    Rebound { number: u64 },
+    Duplicate,
+    SessionName { current: u64, next: Option<u64> },
+}
+
+impl fmt::Display for IdentityNotice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Rebound { number } => write!(
+                f,
+                "トラッカー（名前の番号 {number}）が、別の枠でつながり直しました。同じデバイスとして続けます。"
+            ),
+            Self::Duplicate => f.write_str(
+                "同じトラッカーが 2 つの枠から届いています。あとからつながった方は SteamVR に渡しません。",
+            ),
+            Self::SessionName { current, next } => {
+                write!(f, "トラッカー（名前の番号 {current}）は、この起動では別の名前で渡しています。")?;
+                if let Some(next) = next {
+                    write!(f, "次の起動から、名前の番号 {next} で渡します。")?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 type SaveNames = dyn FnMut(&[u8]) -> io::Result<()>;
@@ -115,12 +209,15 @@ pub struct Pipeline {
     send_velocity: bool,
     angular_velocity: AngularVelocity,
     extra_prediction_us: u64,
+    identify_wait_us: u64,
+    connections: BTreeMap<char, Connection>,
     devices: Vec<Device>,
     names: Option<PersistentNames>,
     last_list_tick_us: u64,
     stats: PipelineStats,
     routing_capacity_notice_taken: bool,
     tracker_button: Option<TrackerButton>,
+    identity_notice: Option<IdentityNotice>,
 }
 
 impl Pipeline {
@@ -142,12 +239,15 @@ impl Pipeline {
             send_velocity: false,
             angular_velocity: AngularVelocity::Off,
             extra_prediction_us: 0,
+            identify_wait_us: DEFAULT_BRIDGE_IDENTIFY_WAIT_MS * 1_000,
+            connections: BTreeMap::new(),
             devices: Vec::new(),
             names: None,
             last_list_tick_us: start_us,
             stats: PipelineStats::default(),
             routing_capacity_notice_taken: false,
             tracker_button: None,
+            identity_notice: None,
         }
     }
 
@@ -165,6 +265,11 @@ impl Pipeline {
     /// Configure body-frame angular velocity before routing reports.
     pub fn with_angular_velocity(mut self, mode: AngularVelocity) -> Self {
         self.angular_velocity = mode;
+        self
+    }
+
+    pub fn with_identify_wait_ms(mut self, wait_ms: u64) -> Self {
+        self.identify_wait_us = wait_ms.saturating_mul(1_000);
         self
     }
 
@@ -209,6 +314,10 @@ impl Pipeline {
             .is_some_and(|names| names.table.take_save_notice())
     }
 
+    pub fn take_identity_notice(&mut self) -> Option<IdentityNotice> {
+        self.identity_notice.take()
+    }
+
     pub fn report(&mut self, report: &RawReport, sending_us: u64) -> Vec<Packet> {
         self.report_with_sample(report, sending_us).0
     }
@@ -229,14 +338,6 @@ impl Pipeline {
             .names
             .as_ref()
             .map(|_| LogTime(report.wall_ms).to_local(UtcOffset(0)).0);
-        // An existing row seen before its first pose is also in use this run.
-        if let Some(date) = date
-            && let DongleEvent::Pair { tracker, .. }
-            | DongleEvent::Text { tracker, .. }
-            | DongleEvent::OtherTrackerData { tracker, .. } = &event
-        {
-            self.observe_known_name(*tracker, date);
-        }
         self.route_event(report.mono_us, sending_us, &event, date)
     }
 
@@ -271,6 +372,7 @@ impl Pipeline {
         self.tracker_button = None;
         let changes = self.table.apply(received_us, event);
         self.observe_link_changes(&changes);
+        self.observe_connection_event(event, date);
         let previously_known = self.devices.len();
         let (pose, sample) = match event {
             DongleEvent::Pose { tracker, sample } => {
@@ -321,6 +423,9 @@ impl Pipeline {
         self.tracker_button = None;
         let changes = self.table.receive_omitted(at_us, label);
         self.observe_link_changes(&changes);
+        if let Some(connection) = self.connections.get_mut(&label.0) {
+            connection.last_report_us = self.table.now_us();
+        }
         self.device_list(false).into_iter().collect()
     }
 
@@ -380,6 +485,7 @@ impl Pipeline {
             .map(|(device, tracker)| TrackerDevice {
                 device: device as u32,
                 name_number: tracker.name_number,
+                connected: self.bound_connection(device as u8).is_some(),
                 last_pose_at: tracker.last_pose_at,
                 tracking_state: tracker.tracking_state,
                 moving: false,
@@ -388,21 +494,172 @@ impl Pipeline {
     }
 
     fn observe_link_changes(&mut self, changes: &[Transition]) {
-        for change in changes
-            .iter()
-            .filter(|change| matches!(change.to, Link::Unpaired | Link::Silent))
-        {
-            if let Some(device) = self
-                .devices
-                .iter_mut()
-                .find(|device| device.tracker == change.tracker)
-            {
-                if change.to == Link::Unpaired {
-                    device.hold = PoseHold::default();
+        for change in changes {
+            match change.to {
+                Link::Unpaired => self.end_connection(change.tracker),
+                Link::Silent => {
+                    if let Some(device) = self
+                        .connections
+                        .get(&change.tracker.0)
+                        .and_then(|c| c.device)
+                    {
+                        self.devices[usize::from(device)].last_bridge_state =
+                            TrackingState::Invalid;
+                    }
                 }
-                device.last_bridge_state = TrackingState::Invalid;
+                _ => {}
             }
         }
+    }
+
+    fn end_connection(&mut self, tracker: TrackerLabel) {
+        if let Some(device) = self.connections.remove(&tracker.0).and_then(|c| c.device) {
+            self.devices[usize::from(device)].reset_pose();
+        }
+    }
+
+    fn observe_connection_event(&mut self, event: &DongleEvent, date: Option<LogDate>) {
+        let now_us = self.table.now_us();
+        match event {
+            DongleEvent::Pair {
+                tracker,
+                unpaired: false,
+            } => {
+                self.end_connection(*tracker);
+                self.connections.insert(
+                    tracker.0,
+                    Connection::new(Identification::Waiting { since_us: now_us }, now_us),
+                );
+                self.touch_known_name(*tracker, date);
+            }
+            DongleEvent::Pair {
+                tracker,
+                unpaired: true,
+            }
+            | DongleEvent::Text {
+                tracker,
+                message: TrackerMessage::PowerOff | TrackerMessage::Reset,
+            } => {
+                self.end_connection(*tracker);
+            }
+            DongleEvent::Pose { tracker, .. } | DongleEvent::Text { tracker, .. } => {
+                let connection = self
+                    .connections
+                    .entry(tracker.0)
+                    .or_insert_with(|| Connection::new(Identification::Unavailable, now_us));
+                connection.last_report_us = now_us;
+                if let DongleEvent::Text { message, .. } = event {
+                    if let TrackerMessage::DeviceInfo {
+                        field: DeviceInfoField::Nads,
+                        value,
+                    } = message
+                        && let Some(serial) = TrackerSerial::new(value.expose())
+                    {
+                        self.learn_serial(*tracker, serial, date);
+                    } else {
+                        self.touch_known_name(*tracker, date);
+                    }
+                }
+            }
+            DongleEvent::OtherTrackerData { tracker, .. } => {
+                if let Some(connection) = self.connections.get_mut(&tracker.0) {
+                    connection.last_report_us = now_us;
+                }
+                self.touch_known_name(*tracker, date);
+            }
+            _ => {}
+        }
+    }
+
+    fn learn_serial(
+        &mut self,
+        tracker: TrackerLabel,
+        serial: TrackerSerial,
+        date: Option<LogDate>,
+    ) {
+        let Some(connection) = self.connections.get(&tracker.0) else {
+            return;
+        };
+        match connection.identification.serial() {
+            Some(previous) if previous == &serial => return,
+            Some(_) => {
+                // The pairing notice was missed: do not route this tracker to the old device.
+                self.end_connection(tracker);
+                self.connections.insert(
+                    tracker.0,
+                    Connection::new(Identification::Known(serial), self.table.now_us()),
+                );
+                self.touch_known_name(tracker, date);
+                return;
+            }
+            None => {}
+        }
+        let Some(connection) = self.connections.get_mut(&tracker.0) else {
+            return;
+        };
+        connection.identification = Identification::Known(serial.clone());
+        let Some(device) = connection.device else {
+            self.touch_known_name(tracker, date);
+            return;
+        };
+        let index = usize::from(device);
+        let another_device_owns_serial = self
+            .devices
+            .iter()
+            .enumerate()
+            .any(|(other, device)| other != index && device.serial.as_ref() == Some(&serial));
+        let current = &mut self.devices[index];
+        if another_device_owns_serial {
+            // Do not create a SteamVR device for an already identified tracker.
+            // Leave this row disconnected and let the next pose select the serial's device.
+            connection.device = None;
+            let owner = current
+                .numeric_name
+                .filter(|&number| connection.preferred_number == Some(number))
+                .and_then(|number| self.names.as_ref()?.table.serial_for_number(number))
+                .filter(|&owner| owner != &serial)
+                .cloned();
+            current.reservation = DeviceReservation::Vacated(owner);
+            current.reset_pose();
+        }
+        if let Some(date) = date
+            && let Some(names) = &mut self.names
+            && let Some(identifier) = self.decoder.tracker_identifier(tracker)
+            && let Some(number) =
+                names
+                    .table
+                    .learn_late_serial(identifier, &serial, date, &mut names.save)
+        {
+            connection.preferred_number = Some(number);
+            connection.name_checked_on = Some(date);
+            if !another_device_owns_serial
+                && let Some(current) = current.numeric_name.filter(|&current| current != number)
+            {
+                self.identity_notice = Some(IdentityNotice::SessionName {
+                    current,
+                    next: Some(number),
+                });
+            }
+        }
+        if !another_device_owns_serial && current.serial.is_none() {
+            current.serial = Some(serial);
+        }
+    }
+
+    fn bound_connection(&self, index: u8) -> Option<&Connection> {
+        let tracker = self.devices[usize::from(index)].last_tracker;
+        self.connections
+            .get(&tracker.0)
+            .filter(|c| c.device == Some(index))
+    }
+
+    fn device_is_free(&self, device: u8) -> bool {
+        self.bound_connection(device).is_none_or(|connection| {
+            self.table
+                .now_us()
+                .saturating_sub(connection.last_report_us)
+                >= REBIND_QUIET_US
+        })
     }
 
     fn pose(
@@ -509,65 +766,206 @@ impl Pipeline {
     }
 
     fn device(&mut self, tracker: TrackerLabel, date: Option<LogDate>) -> Option<u8> {
-        let existing = self
-            .devices
-            .iter()
-            .position(|device| device.tracker == tracker);
-
-        // Keep announced indices assigned to the same endpoint across reconnects.
-        if existing.is_none() && self.devices.len() == MAX_DEVICES {
-            // A source can still keep its saved name without a bridge slot.
-            if let Some(date) = date {
-                self.observe_known_name(tracker, date);
+        let connection = self.connections.get_mut(&tracker.0)?;
+        if let Some(device) = connection.device {
+            if let Some(date) = date
+                && connection.name_checked_on != Some(date)
+                && let Some(number) = connection.preferred_number
+                && let Some(names) = &mut self.names
+            {
+                connection.name_checked_on = Some(date);
+                names.table.observe_number(number, date, &mut names.save);
             }
+            return Some(device);
+        }
+        if let Identification::Waiting { since_us } = connection.identification {
+            if self.table.now_us().saturating_sub(since_us) < self.identify_wait_us {
+                self.stats.identify_wait_poses = self.stats.identify_wait_poses.saturating_add(1);
+                return None;
+            }
+            connection.identification = Identification::Unavailable;
+        }
+
+        let serial = connection.identification.serial().cloned();
+        let serial_device = serial.as_ref().and_then(|serial| {
+            self.devices
+                .iter()
+                .position(|device| device.serial.as_ref() == Some(serial))
+                .map(|index| index as u8)
+        });
+        if serial_device.is_some_and(|index| !self.device_is_free(index)) {
+            let connection = self.connections.get_mut(&tracker.0)?;
+            if !std::mem::replace(&mut connection.duplicate_noted, true) {
+                self.observe_preferred_name(tracker, serial.as_ref(), date);
+                self.identity_notice = Some(IdentityNotice::Duplicate);
+            }
+            return None;
+        }
+        let identifier = self.decoder.tracker_identifier(tracker);
+        let known_number = self
+            .names
+            .as_ref()
+            .zip(identifier)
+            .and_then(|(names, id)| names.table.find_number(id, serial.as_ref()));
+        let candidate = serial_device.or_else(|| self.name_device(tracker, known_number));
+        let full = self.devices.len() == MAX_DEVICES;
+        if full && !candidate.is_some_and(|device| self.can_bind(device, serial.as_ref())) {
+            self.touch_known_name(tracker, date);
             self.stats.routing_capacity_poses = self.stats.routing_capacity_poses.saturating_add(1);
             return None;
         }
-        if let Some(index) = existing {
-            let device = &mut self.devices[index];
-            if let Some(date) = date
-                && device
-                    .name_checked_on
-                    .is_some_and(|previous| previous != date)
-            {
-                device.name_checked_on = Some(date);
-                self.observe_name(tracker, date);
+
+        let preferred = if full && known_number.is_none() && serial_device.is_none() {
+            // A full roster can still reuse its existing arrival-order device.
+            None
+        } else {
+            self.observe_preferred_name(tracker, serial.as_ref(), date)
+        };
+        let candidate = serial_device.or_else(|| self.name_device(tracker, preferred));
+        let device = if let Some(device) =
+            candidate.filter(|&device| self.can_bind(device, serial.as_ref()))
+        {
+            let previous = self.devices[usize::from(device)].last_tracker;
+            if previous != tracker {
+                if self.bound_connection(device).is_some() {
+                    self.end_connection(previous);
+                }
+                self.identity_notice = Some(IdentityNotice::Rebound {
+                    number: self.devices[usize::from(device)].name_number,
+                });
             }
-            return Some(index as u8);
-        }
+            let entry = &mut self.devices[usize::from(device)];
+            entry.last_tracker = tracker;
+            entry.reservation = DeviceReservation::Available;
+            entry.reset_pose();
+            if entry.serial.is_none() {
+                entry.serial = serial;
+            }
+            device
+        } else {
+            if full {
+                self.stats.routing_capacity_poses =
+                    self.stats.routing_capacity_poses.saturating_add(1);
+                return None;
+            }
+            let mut assigned = preferred;
+            if candidate.is_some() && preferred.is_some() {
+                assigned = self
+                    .names
+                    .as_mut()
+                    .and_then(|names| names.table.reserve_ephemeral(&mut names.save));
+                if let Some(current) = assigned {
+                    let next = preferred.filter(|&number| {
+                        serial.is_some()
+                            && self
+                                .names
+                                .as_ref()
+                                .zip(identifier)
+                                .is_some_and(|(names, id)| {
+                                    names.table.find_number(id, None) == Some(number)
+                                })
+                    });
+                    self.identity_notice = Some(IdentityNotice::SessionName { current, next });
+                }
+            }
+            self.add_device(tracker, serial, assigned)
+        };
+        let connection = self.connections.get_mut(&tracker.0)?;
+        connection.device = Some(device);
+        connection.preferred_number = preferred;
+        connection.name_checked_on = date;
+        Some(device)
+    }
+
+    fn name_device(&self, tracker: TrackerLabel, preferred: Option<u64>) -> Option<u8> {
+        self.devices
+            .iter()
+            .rposition(|device| match preferred {
+                Some(number) => device.numeric_name == Some(number),
+                None => device.numeric_name.is_none() && device.last_tracker == tracker,
+            })
+            .map(|index| index as u8)
+    }
+
+    fn can_bind(&self, device: u8, serial: Option<&TrackerSerial>) -> bool {
+        let entry = &self.devices[usize::from(device)];
+        entry.reservation.allows(serial)
+            && self.device_is_free(device)
+            && entry
+                .serial
+                .as_ref()
+                .is_none_or(|held| Some(held) == serial)
+    }
+
+    fn add_device(
+        &mut self,
+        tracker: TrackerLabel,
+        serial: Option<TrackerSerial>,
+        number: Option<u64>,
+    ) -> u8 {
         let index = self.devices.len() as u8;
-        let number = date.and_then(|date| self.observe_name(tracker, date));
         let name = if let Some(number) = number {
             format!("OpenUT-tracker-{number}")
-        } else if tracker.0.is_ascii_uppercase() {
-            format!("OpenUT-tracker-{}", tracker.0)
         } else {
-            format!("OpenUT-tracker-{index}")
+            // A reused label can now refer to more than one device during a run.
+            // Prefer the old fallback spelling when that name is still free.
+            std::iter::once(tracker.0)
+                .filter(char::is_ascii_uppercase)
+                .chain('A'..='Z')
+                .map(|letter| format!("OpenUT-tracker-{letter}"))
+                .find(|name| self.devices.iter().all(|device| device.name != *name))
+                .unwrap_or_else(|| format!("OpenUT-tracker-{}", char::from(b'A' + index)))
         };
         self.devices.push(Device {
-            tracker,
+            last_tracker: tracker,
+            serial,
+            reservation: DeviceReservation::Available,
             name,
-            name_checked_on: number.and(date),
+            numeric_name: number,
             hold: PoseHold::default(),
             name_number: number.unwrap_or(u64::from(index) + 1),
             last_pose_at: Duration::ZERO,
             tracking_state: 0,
             last_bridge_state: TrackingState::Invalid,
         });
-        Some(index)
+        index
     }
 
-    fn observe_name(&mut self, tracker: TrackerLabel, date: LogDate) -> Option<u64> {
+    fn observe_preferred_name(
+        &mut self,
+        tracker: TrackerLabel,
+        serial: Option<&TrackerSerial>,
+        date: Option<LogDate>,
+    ) -> Option<u64> {
         let names = self.names.as_mut()?;
-        let identifier = self.decoder.tracker_identifier(tracker)?;
-        names.table.observe(identifier, date, &mut names.save)
+        let id = self.decoder.tracker_identifier(tracker)?;
+        let date = date?;
+        if let Some(serial) = serial {
+            names
+                .table
+                .observe_serial(id, serial, date, &mut names.save)
+        } else {
+            names.table.observe(id, date, &mut names.save)
+        }
     }
 
-    fn observe_known_name(&mut self, tracker: TrackerLabel, date: LogDate) {
-        if let Some(names) = &mut self.names
+    fn touch_known_name(&mut self, tracker: TrackerLabel, date: Option<LogDate>) {
+        if let Some(date) = date
+            && let Some(names) = &mut self.names
             && let Some(identifier) = self.decoder.tracker_identifier(tracker)
         {
-            names.table.observe_known(identifier, date, &mut names.save);
+            let connection = self.connections.get(&tracker.0);
+            let number = if let Some(connection) =
+                connection.filter(|connection| connection.device.is_some())
+            {
+                connection.preferred_number
+            } else {
+                let serial = connection.and_then(|connection| connection.identification.serial());
+                names.table.find_number(identifier, serial)
+            };
+            if let Some(number) = number {
+                names.table.observe_number(number, date, &mut names.save);
+            }
         }
     }
 

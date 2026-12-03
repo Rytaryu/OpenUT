@@ -63,6 +63,8 @@
 (() => {
   const I = window.OpenUTIcons, X = window.OpenUTText, W = X.words, M = window.OpenUTWrap.measure;
   const key = new URLSearchParams(location.search).get("s") || "hub";
+  // ?serial=tail: the serial as the integrated app shows it, only the tail after "…" (m1.md 2.5; #455).
+  const tailOnly = new URLSearchParams(location.search).get("serial") === "tail";
   const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
   const esc = (s) => s.replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
 
@@ -106,12 +108,12 @@
       return `<div class="slot wait"><svg class="edge" width="120" height="100%" aria-hidden="true">` +
         `<rect x="1" y="1" width="118" height="110" rx="7" fill="none" stroke="var(--wait)" stroke-width="2" stroke-dasharray="6 4"/></svg>` +
         `<span style="display:grid;opacity:${o.dim ? DIM : 1}">${I.led("blink", 24, "var(--wait)")}</span></div>`;
-    const d = s.d, on = d.link !== "none";
+    const d = s.d, on = d.link !== "none", sv = X.shownSerial(d, tailOnly);
     return `<div class="slot filled${s.isNew ? " new" : ""}">` +
       (o.noRemove ? "" : `<span class="rm" title="${W.pair.remove}">${I.close()}</span>`) +
       `<div class="pw">${I.tracker(on ? "on" : "off", 1)}` +
         (on ? `<span class="dot">${I.state("ok", 12, "var(--ok)")}</span>` : "") + `</div>` +
-      (d.serial ? `<div class="ser">${serialHtml(d.serial, d.tail, 104)}</div>` : "") + `</div>`;
+      (sv ? `<div class="ser">${serialHtml(sv.serial, sv.tail, 104)}</div>` : "") + `</div>`;
   }
   function pairDlg(slots, full, o = {}) {
     const P = W.pair, F = o.noRemove ? P.fullNoRemove : P.full;
@@ -161,7 +163,7 @@
   const shot = document.getElementById("shot");
   shot.style.width = ww + "px";
   shot.style.height = wh + 32 + "px";
-  shot.innerHTML = `<iframe src="window.html?s=${sc.bg}${sc.bgQuery || ""}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
+  shot.innerHTML = `<iframe src="window.html?s=${sc.bg}${sc.bgQuery || ""}${tailOnly ? "&serial=tail" : ""}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
     `<div class="scrim">${sc.html}</div>`;
   // The dashed edge of the waiting slot follows the height of the row of slots.
   document.querySelectorAll(".slot svg.edge").forEach((svg) => {

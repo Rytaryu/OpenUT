@@ -11,7 +11,7 @@ use std::time::Duration;
 use openut::calib_attempt::{self, AttemptEvent};
 use openut::calib_flow::{CalibrationFlow, CalibrationFlowConfig};
 use openut::paths::{AppPaths, TrackerNamesFile, TrackerNamesLoadNotice};
-use openut::run::pipeline::Pipeline;
+use openut::run::pipeline::{IdentityNotice, Pipeline};
 use openut::tracker_names::TrackerNames;
 use openut_bridge::{DeviceEntry, MAX_DEVICES, Packet, Payload, Pose, TrackingState};
 use openut_dongle::anonymize::anonymize_recording;
@@ -84,10 +84,8 @@ fn recorded_report_stream_produces_the_expected_lists_poses_and_space() {
     assert_eq!(
         lists,
         [
-            (200_000, entries(&['A']).as_slice()),
-            (300_000, entries(&['A', 'B']).as_slice()),
-            (500_000, entries(&['A', 'B', 'C']).as_slice()),
-            (1_000_000, entries(&['A', 'B', 'C']).as_slice()),
+            (300_000, entries(&['B']).as_slice()),
+            (1_000_000, entries(&['B']).as_slice()),
         ]
     );
 
@@ -108,24 +106,11 @@ fn recorded_report_stream_produces_the_expected_lists_poses_and_space() {
             _ => None,
         })
         .collect();
-    use TrackingState::{RotationOnly, Tracked};
-    assert_eq!(
-        poses,
-        [
-            (200_000, 0, Tracked),
-            (300_000, 1, Tracked),
-            (500_000, 2, Tracked),
-            (800_000, 0, RotationOnly),
-            (1_000_000, 1, Tracked),
-            (1_100_000, 0, Tracked),
-        ]
-    );
+    use TrackingState::Tracked;
+    assert_eq!(poses, [(300_000, 0, Tracked)]);
     assert!(pipeline.advance_to(1_999_999).is_empty());
     let repeated = pipeline.advance_to(2_000_000);
-    assert_eq!(
-        repeated[0].payload,
-        Payload::DeviceList(entries(&['A', 'B', 'C']))
-    );
+    assert_eq!(repeated[0].payload, Payload::DeviceList(entries(&['B'])));
     assert!(pipeline.advance_to(2_000_000).is_empty());
     for (seq, packet) in output
         .iter()
@@ -138,8 +123,9 @@ fn recorded_report_stream_produces_the_expected_lists_poses_and_space() {
         let bytes = openut_bridge::encode(packet).unwrap();
         assert_eq!(openut_bridge::decode(&bytes).unwrap(), *packet);
     }
-    assert_eq!(pipeline.stats().poses, 6);
-    assert_eq!(pipeline.stats().device_lists, 5);
+    assert_eq!(pipeline.stats().poses, 1);
+    assert_eq!(pipeline.stats().identify_wait_poses, 5);
+    assert_eq!(pipeline.stats().device_lists, 3);
 }
 
 #[test]
@@ -255,6 +241,30 @@ fn pair_report(at_us: u64, endpoint: u8, unpaired: bool) -> RawReport {
     }
 }
 
+fn serial_report(at_us: u64, endpoint: u8, serial: &str) -> RawReport {
+    let mut bytes = vec![
+        0x28,
+        0xa0,
+        0,
+        0,
+        0xa0,
+        0,
+        0,
+        0,
+        endpoint,
+        1,
+        1,
+        (4 + serial.len()) as u8,
+    ];
+    bytes.extend(b"NADS");
+    bytes.extend(serial.as_bytes());
+    RawReport {
+        mono_us: at_us,
+        wall_ms: 0,
+        bytes,
+    }
+}
+
 struct NamingDirectory(PathBuf);
 
 impl NamingDirectory {
@@ -318,6 +328,508 @@ fn assert_device_list(packet: &Packet, expected: &[DeviceEntry]) {
         matches!(&packet.payload, Payload::DeviceList(list) if list == expected),
         "device list differs from the expected public roster"
     );
+}
+
+fn feed(pipeline: &mut Pipeline, raw: RawReport) -> Vec<Packet> {
+    pipeline.report(&raw, raw.mono_us)
+}
+
+fn identify(pipeline: &mut Pipeline, at: u64, endpoint: u8, serial: &str) {
+    feed(pipeline, pair_report(at, endpoint, false));
+    feed(pipeline, serial_report(at + 1, endpoint, serial));
+}
+
+fn seed_private_names(path: &Path, schema: u8, rows: &[(u8, Option<&str>)]) {
+    use serde_json::json;
+    let rows: Vec<_> = rows.iter().enumerate().map(|(index, &(endpoint, serial))| {
+        let mut row = json!({"id": format!("a0000000{endpoint:02x}"), "number": index + 1, "last_seen_utc": "1970-01-01"});
+        if let Some(serial) = serial {
+            row["serial"] = json!(serial);
+        }
+        row
+    }).collect();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        json!({"schema": schema, "next": rows.len()+1, "rows": rows}).to_string(),
+    )
+    .unwrap();
+}
+
+fn velocity_frame(at: u64, endpoint: u8) -> RawReport {
+    let mut raw = tracker_report(at, endpoint, 1, [f32::from(endpoint); 3]);
+    raw.bytes[34..36].copy_from_slice(&0x3c00_u16.to_le_bytes());
+    raw
+}
+
+#[test]
+fn version_one_migrates_without_renaming_and_quiet_slot_changes_keep_the_device() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    seed_private_names(&path, 1, &[(1, None), (4, None), (5, None)]);
+    let (pipeline, notice) = stored_pipeline(&path);
+    assert!(notice.is_none());
+    let mut pipeline = pipeline.with_prediction(true, 0);
+    let serial = "FIXTURE-MIGRATED-TRACKER";
+    identify(&mut pipeline, 10, 1, serial);
+    let first = feed(&mut pipeline, velocity_frame(20, 1));
+    assert_device_list(&first[0], &entries(&['1']));
+    assert_eq!(last_pose(&first).velocity, [0.0; 3]);
+    let second = feed(&mut pipeline, velocity_frame(30, 1));
+    assert_eq!(last_pose(&second).velocity, [1.0, 0.0, 0.0]);
+    let table = read_name_table(&path);
+    assert_eq!(table["schema"], 2);
+    assert!(
+        table["rows"][0]["serial"].as_str() == Some(serial),
+        "the migrated row owns the fixture serial"
+    );
+
+    identify(&mut pipeline, 1_000_020, 2, serial);
+    let rebound = feed(&mut pipeline, velocity_frame(1_000_030, 2));
+    assert!(matches!(&rebound[..], [packet] if matches!(packet.payload, Payload::Pose(_))));
+    assert_device_list(&pipeline.advance_to(2_000_000)[0], &entries(&['1']));
+    assert_eq!(last_pose(&rebound).device, 0);
+    assert_eq!(last_pose(&rebound).position, [2.0; 3]);
+    assert_eq!(last_pose(&rebound).velocity, [0.0; 3]);
+    assert_eq!(pipeline.calibration_devices().len(), 1);
+    assert_eq!(
+        pipeline.take_identity_notice(),
+        Some(IdentityNotice::Rebound { number: 1 })
+    );
+    assert_eq!(pipeline.take_identity_notice(), None);
+    let rows = read_name_table(&path)["rows"].as_array().unwrap().clone();
+    assert_eq!(rows.len(), 3);
+    assert!(
+        rows[0]["id"].as_str() == Some("a000000002"),
+        "the migrated row moved to the new fixture endpoint"
+    );
+    assert_eq!(table_next(&path), 4);
+
+    drop(pipeline);
+    let (mut restarted, notice) = stored_pipeline(&path);
+    assert!(notice.is_none());
+    identify(&mut restarted, 10, 3, serial);
+    assert_device_list(&first_frame(&mut restarted, 3, 20)[0], &entries(&['1']));
+    assert_eq!(restarted.tracker_name_counts(), (3, 0));
+}
+
+#[test]
+fn active_duplicate_reports_once_and_cannot_inherit_the_previous_held_position() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    let (mut pipeline, _) = stored_pipeline(&path);
+    let serial = "FIXTURE-DUPLICATE-TRACKER";
+    identify(&mut pipeline, 10, 1, serial);
+    first_frame(&mut pipeline, 1, 20);
+    identify(&mut pipeline, 25, 2, serial);
+    assert!(first_frame(&mut pipeline, 2, 30).is_empty());
+    assert_eq!(
+        pipeline.take_identity_notice(),
+        Some(IdentityNotice::Duplicate)
+    );
+    assert!(first_frame(&mut pipeline, 2, 40).is_empty());
+    assert_eq!(pipeline.take_identity_notice(), None);
+    assert_eq!(last_pose(&first_frame(&mut pipeline, 1, 50)).device, 0);
+    let untracked = tracker_report_with_status(1_000_050, 2, 2, [20.0; 3], 3);
+    let packets = feed(&mut pipeline, untracked);
+    let pose = last_pose(&packets);
+    assert_eq!(pose.device, 0);
+    assert_eq!(pose.state, TrackingState::Invalid);
+    assert_eq!(
+        pipeline.take_identity_notice(),
+        Some(IdentityNotice::Rebound { number: 1 })
+    );
+    assert_eq!(pipeline.device_count(), 1);
+}
+
+#[test]
+fn a_late_duplicate_returns_to_the_serials_device_after_the_first_connection_stops() {
+    for unpair in [true, false] {
+        let directory = NamingDirectory::new();
+        let path = directory.names_path();
+        let (pipeline, _) = stored_pipeline(&path);
+        let mut pipeline = pipeline.with_prediction(true, 0);
+        let serial = "FIXTURE-LATE-DUPLICATE";
+        identify(&mut pipeline, 10, 1, serial);
+        assert_device_list(&first_frame(&mut pipeline, 1, 20)[0], &entries(&['1']));
+        let original = feed(&mut pipeline, velocity_frame(30, 2));
+        assert_device_list(&original[0], &entries(&['1', '2']));
+        assert_eq!(last_pose(&original).device, 1);
+
+        feed(&mut pipeline, serial_report(40, 2, serial));
+        assert_eq!(pipeline.take_identity_notice(), None);
+        assert!(!pipeline.calibration_devices()[1].connected);
+        for at in [50, 60] {
+            let raw = velocity_frame(at, 2);
+            let (packets, sample) = pipeline.report_with_sample(&raw, at);
+            assert!(packets.is_empty());
+            assert!(sample.is_none());
+            assert_eq!(
+                pipeline.take_identity_notice(),
+                (at == 50).then_some(IdentityNotice::Duplicate)
+            );
+        }
+        assert!(!pipeline.calibration_devices()[1].connected);
+        let primary = feed(&mut pipeline, velocity_frame(70, 1));
+        assert_eq!(last_pose(&primary).device, 0);
+        assert_eq!(last_pose(&primary).velocity, [1.0, 0.0, 0.0]);
+
+        let resume = if unpair {
+            feed(&mut pipeline, pair_report(80, 1, true));
+            90
+        } else {
+            assert!(
+                first_frame(&mut pipeline, 2, 1_000_069)
+                    .iter()
+                    .all(|packet| !matches!(packet.payload, Payload::Pose(_)))
+            );
+            1_000_070
+        };
+        let resumed = feed(&mut pipeline, velocity_frame(resume, 2));
+        assert_eq!(last_pose(&resumed).device, 0);
+        assert_eq!(last_pose(&resumed).velocity, [0.0; 3]);
+        assert!(pipeline.calibration_devices()[0].connected);
+        assert!(!pipeline.calibration_devices()[1].connected);
+        assert_eq!(
+            pipeline.take_identity_notice(),
+            Some(IdentityNotice::Rebound { number: 1 })
+        );
+        let table = read_name_table(&path);
+        let rows = table["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0]["id"].as_str() == Some("a000000002"),
+            "the durable name uses the new endpoint"
+        );
+        assert_eq!(table_next(&path), 3);
+        identify(&mut pipeline, resume + 10, 3, serial);
+        assert!(first_frame(&mut pipeline, 3, resume + 20).is_empty());
+        assert_eq!(
+            pipeline.take_identity_notice(),
+            Some(IdentityNotice::Duplicate)
+        );
+        assert_eq!(
+            last_pose(&first_frame(&mut pipeline, 2, resume + 30)).device,
+            0
+        );
+        feed(&mut pipeline, pair_report(resume + 40, 2, true));
+        let third = feed(&mut pipeline, velocity_frame(resume + 50, 3));
+        assert_eq!(last_pose(&third).device, 0);
+        assert_eq!(last_pose(&third).velocity, [0.0; 3]);
+        assert_eq!(
+            pipeline.take_identity_notice(),
+            Some(IdentityNotice::Rebound { number: 1 })
+        );
+        assert_device_list(&pipeline.advance_to(2_000_000)[0], &entries(&['1', '2']));
+    }
+}
+
+#[test]
+fn late_identification_reuses_an_already_free_serial_device_and_preserves_its_other_owner() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    let serial = "FIXTURE-FREE-OWNER";
+    let other = "FIXTURE-SAVED-OTHER-OWNER";
+    seed_private_names(&path, 2, &[(1, Some(serial)), (2, Some(other))]);
+    let (pipeline, _) = stored_pipeline(&path);
+    let mut pipeline = pipeline.with_prediction(true, 0);
+    identify(&mut pipeline, 10, 1, serial);
+    first_frame(&mut pipeline, 1, 20);
+    feed(&mut pipeline, pair_report(30, 1, true));
+    let anonymous = first_frame(&mut pipeline, 2, 40);
+    assert_device_list(&anonymous[0], &entries(&['1', '2']));
+    assert_eq!(last_pose(&anonymous).device, 1);
+
+    feed(&mut pipeline, serial_report(50, 2, serial));
+    assert!(
+        pipeline
+            .calibration_devices()
+            .iter()
+            .all(|device| !device.connected)
+    );
+    assert_eq!(pipeline.take_identity_notice(), None);
+    let pose = feed(&mut pipeline, velocity_frame(60, 2));
+    assert!(matches!(&pose[..], [packet] if matches!(packet.payload, Payload::Pose(_))));
+    assert_eq!(last_pose(&pose).device, 0);
+    assert_eq!(last_pose(&pose).velocity, [0.0; 3]);
+    assert_eq!(
+        pipeline.take_identity_notice(),
+        Some(IdentityNotice::Rebound { number: 1 })
+    );
+    let table = read_name_table(&path);
+    let rows = table["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows[0]["id"].as_str() == Some("a000000002"),
+        "the known tracker now owns the new endpoint"
+    );
+    assert!(
+        rows[1]["serial"].as_str() == Some(other) && rows[1]["id"].is_null(),
+        "the other tracker's row survives without the old endpoint"
+    );
+
+    identify(&mut pipeline, 70, 3, other);
+    let owner = first_frame(&mut pipeline, 3, 80);
+    assert_eq!(last_pose(&owner).device, 1);
+    assert_eq!(
+        pipeline.take_identity_notice(),
+        Some(IdentityNotice::Rebound { number: 2 })
+    );
+    assert_eq!(pipeline.device_count(), 2);
+    assert_eq!(table_next(&path), 3);
+}
+
+#[test]
+fn each_announced_connection_waits_but_unannounced_carryover_routes_immediately() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    let (mut pipeline, _) = stored_pipeline(&path);
+    assert_device_list(&first_frame(&mut pipeline, 2, 5)[0], &entries(&['1']));
+    feed(&mut pipeline, pair_report(10, 1, false));
+    for when in [11, 10_000_009] {
+        let report = tracker_report(when, 1, 0, [1.0; 3]);
+        let (packets, sample) = pipeline.report_with_sample(&report, when);
+        assert!(
+            packets
+                .iter()
+                .all(|packet| !matches!(packet.payload, Payload::Pose(_)))
+        );
+        assert!(sample.is_none());
+        assert_eq!(pipeline.device_count(), 1);
+    }
+    assert_eq!(
+        last_pose(&first_frame(&mut pipeline, 1, 10_000_010)).device,
+        1
+    );
+    feed(&mut pipeline, pair_report(10_000_011, 1, false));
+    assert!(!pipeline.calibration_devices()[1].connected);
+    assert!(first_frame(&mut pipeline, 1, 10_000_012).is_empty());
+    feed(
+        &mut pipeline,
+        serial_report(10_000_013, 1, "FIXTURE-IDENTIFIED-ON-RETRY"),
+    );
+    assert_eq!(
+        last_pose(&first_frame(&mut pipeline, 1, 10_000_014)).device,
+        1
+    );
+    assert!(pipeline.calibration_devices()[1].connected);
+    assert_eq!(pipeline.stats().identify_wait_poses, 3);
+    assert_eq!(pipeline.take_identity_notice(), None);
+}
+
+#[test]
+fn late_serial_corrects_all_four_table_cases_without_changing_the_live_name() {
+    let serial = "FIXTURE-LATE-TRACKER";
+    for (rows, endpoint, before, after, row_count) in [
+        (vec![(1, Some(serial))], 2, '2', '1', 1),
+        (vec![(1, Some("FIXTURE-OTHER-TRACKER"))], 1, '1', '2', 2),
+        (vec![(1, None)], 1, '1', '1', 1),
+        (vec![(1, Some(serial))], 1, '1', '1', 1),
+    ] {
+        let directory = NamingDirectory::new();
+        let path = directory.names_path();
+        seed_private_names(&path, 2, &rows);
+        let (mut pipeline, _) = stored_pipeline(&path);
+        assert_device_list(
+            &first_frame(&mut pipeline, endpoint, 10)[0],
+            &entries(&[before]),
+        );
+        for at in [11, 12] {
+            assert!(feed(&mut pipeline, serial_report(at, endpoint, serial)).is_empty());
+            let notice = (at == 11 && before != after).then(|| IdentityNotice::SessionName {
+                current: u64::from(before.to_digit(10).unwrap()),
+                next: Some(u64::from(after.to_digit(10).unwrap())),
+            });
+            assert_eq!(pipeline.take_identity_notice(), notice);
+        }
+        assert_device_list(&pipeline.advance_to(1_000_000)[0], &entries(&[before]));
+        let table = read_name_table(&path);
+        let rows = table["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), row_count);
+        let row = rows
+            .iter()
+            .find(|row| row["serial"].as_str() == Some(serial))
+            .unwrap();
+        assert!(
+            row["id"].as_str() == Some(&format!("a0000000{endpoint:02x}")),
+            "the repaired row owns the fixture endpoint"
+        );
+        assert!(rows.iter().filter(|other| other["id"] == row["id"]).count() == 1);
+
+        drop(pipeline);
+        let (mut restarted, notice) = stored_pipeline(&path);
+        assert!(notice.is_none());
+        assert_device_list(
+            &first_frame(&mut restarted, endpoint, 10)[0],
+            &entries(&[after]),
+        );
+    }
+}
+
+#[test]
+fn recorded_slot_reuse_never_routes_b_to_a_even_if_notices_were_missed() {
+    let serial_a = "FIXTURE-REPLAY-A";
+    let serial_b = "FIXTURE-REPLAY-B";
+    for (unpair_a, announce_b) in [(true, true), (false, true), (false, false)] {
+        let directory = NamingDirectory::new();
+        let path = directory.names_path();
+        let (mut pipeline, _) = stored_pipeline(&path);
+        let mut reports = vec![
+            pair_report(10, 1, false),
+            serial_report(11, 1, serial_a),
+            tracker_report(12, 1, 0, [1.0; 3]),
+        ];
+        if unpair_a {
+            reports.push(pair_report(20, 1, true));
+        }
+        if announce_b {
+            reports.push(pair_report(30, 1, false));
+        }
+        reports.extend([
+            serial_report(31, 1, serial_b),
+            tracker_report(32, 1, 0, [2.0; 3]),
+            pair_report(40, 2, false),
+            serial_report(41, 2, serial_a),
+            tracker_report(42, 2, 0, [3.0; 3]),
+            tracker_report(43, 1, 1, [4.0; 3]),
+        ]);
+        let header = Header {
+            tool: "synthetic identity replay".to_owned(),
+            mode: Mode::Record,
+            started_wall_ms: 0,
+            device: Device {
+                vid: 0,
+                pid: 0,
+                interface: 0,
+                usage_page: 0,
+                usage: 0,
+            },
+            server_running_at_start: false,
+            anonymized: false,
+        };
+        let mut recording = RecordWriter::new(Vec::new(), &header).unwrap();
+        let count = reports.len() as u64;
+        for mut raw in reports {
+            // The synthetic endpoints also encode two different slot hints.
+            let (slot_byte, endpoint_byte) = if raw.bytes[0] == 0x18 {
+                (7, 11)
+            } else {
+                (4, 8)
+            };
+            raw.bytes[slot_byte] |= raw.bytes[endpoint_byte];
+            recording.write_record(&Record::Input(raw)).unwrap();
+        }
+        recording
+            .write_record(&Record::Footer {
+                mono_us: 43,
+                wall_ms: Some(0),
+                reports: count,
+                malformed: 0,
+                estimated_lost: None,
+                dropped_reports: None,
+                reason: EndReason::Complete,
+                time_reversed: 0,
+            })
+            .unwrap();
+        let body = String::from_utf8(recording.into_inner()).unwrap();
+        let output = replay_raw(&mut pipeline, &body);
+        let poses: Vec<_> = output
+            .iter()
+            .filter_map(|(_, packet)| match &packet.payload {
+                Payload::Pose(pose) => Some((pose.device, pose.position[0])),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(poses, [(0, 1.0), (1, 2.0), (0, 3.0), (1, 4.0)]);
+        let lists: Vec<_> = output
+            .iter()
+            .filter_map(|(_, packet)| match &packet.payload {
+                Payload::DeviceList(list) => Some(list),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lists, [&entries(&['1']), &entries(&['1', '2'])]);
+        assert_eq!(
+            pipeline.take_identity_notice(),
+            Some(IdentityNotice::Rebound { number: 1 })
+        );
+        let table = read_name_table(&path);
+        let rows = table["rows"].as_array().unwrap();
+        assert!(
+            rows[0]["serial"].as_str() == Some(serial_a)
+                && rows[0]["id"].as_str() == Some("a200000002"),
+            "the first fixture tracker moved to the second slot"
+        );
+        assert!(
+            rows[1]["serial"].as_str() == Some(serial_b)
+                && rows[1]["id"].as_str() == Some("a100000001"),
+            "the second fixture tracker owns the first slot"
+        );
+    }
+}
+
+#[test]
+fn occupied_or_incompatible_names_are_reserved_for_the_run_without_adding_a_table_row() {
+    let serial = "FIXTURE-PERSISTED-TRACKER";
+    for (retired, peer_serial, preferred_index, current) in [
+        (false, Some(serial), 2, 2),
+        (true, None, 1, 2),
+        (true, Some(serial), 2, 3),
+    ] {
+        let directory = NamingDirectory::new();
+        let path = directory.names_path();
+        seed_private_names(&path, 2, &[(1, Some(serial))]);
+        let (mut pipeline, _) = stored_pipeline(&path);
+        if current == 3 {
+            // A late, different serial keeps the old live device while moving its saved alias.
+            first_frame(&mut pipeline, 1, 10);
+            feed(
+                &mut pipeline,
+                serial_report(11, 1, "FIXTURE-OTHER-LIVE-TRACKER"),
+            );
+            pipeline.take_identity_notice();
+        } else if retired {
+            identify(&mut pipeline, 5, 1, serial);
+            first_frame(&mut pipeline, 1, 10);
+        } else {
+            first_frame(&mut pipeline, 1, 10);
+        }
+        if retired {
+            feed(&mut pipeline, pair_report(20, 1, true));
+        }
+        if let Some(value) = peer_serial {
+            identify(&mut pipeline, 22, preferred_index, value);
+        }
+        let packets = first_frame(&mut pipeline, preferred_index, 24);
+        let current_char = char::from_digit(current as u32, 10).unwrap();
+        assert_device_list(&packets[0], &entries(&['1', current_char]));
+        assert_eq!(last_pose(&packets).device, 1);
+        assert_eq!(
+            pipeline.take_identity_notice(),
+            Some(IdentityNotice::SessionName {
+                current,
+                next: peer_serial.map(|_| 1),
+            })
+        );
+        assert_eq!(
+            last_pose(&first_frame(&mut pipeline, preferred_index, 25)).device,
+            1
+        );
+        assert_eq!(pipeline.take_identity_notice(), None);
+        let table = read_name_table(&path);
+        let rows = table["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), if current == 3 { 2 } else { 1 });
+        assert!(
+            rows.iter()
+                .all(|row| row["number"].as_u64() != Some(current))
+        );
+        assert!(
+            rows[0]["serial"].as_str() == Some(serial),
+            "the private table retains the named tracker"
+        );
+        assert_eq!(rows[0]["number"], 1);
+        assert_eq!(table_next(&path), current + 1);
+    }
 }
 
 #[test]
@@ -505,6 +1017,35 @@ fn a_failing_save_only_falls_back_for_its_new_tracker_and_does_not_consume_a_nam
     );
 }
 
+#[test]
+fn late_serial_repairs_the_table_without_reporting_a_letter_name_as_a_number() {
+    let directory = NamingDirectory::new();
+    let path = directory.names_path();
+    let serial = "FIXTURE-RECOVERED-NAME";
+    seed_private_names(&path, 2, &[(1, Some(serial))]);
+    let mut store = TrackerNamesFile::new(Some(path.clone()));
+    let (names, _) = store.load();
+    let mut fail_first = true;
+    let mut pipeline = pipeline().with_tracker_names(names, move |bytes| {
+        if std::mem::take(&mut fail_first) {
+            Err(io::ErrorKind::PermissionDenied.into())
+        } else {
+            store.save(bytes)
+        }
+    });
+    assert_device_list(&first_frame(&mut pipeline, 2, 10)[0], &entries(&['A']));
+    assert!(pipeline.take_tracker_name_save_notice());
+
+    feed(&mut pipeline, serial_report(20, 2, serial));
+    assert_eq!(pipeline.take_identity_notice(), None);
+    assert_device_list(&pipeline.advance_to(1_000_000)[0], &entries(&['A']));
+    drop(pipeline);
+
+    let (mut restarted, notice) = stored_pipeline(&path);
+    assert!(notice.is_none());
+    assert_device_list(&first_frame(&mut restarted, 2, 10)[0], &entries(&['1']));
+}
+
 fn seed_name_table(path: &Path, wall_ms: impl Fn(u8) -> i64) {
     for first in [1_u8, 9, 17, 25] {
         let (mut pipeline, notice) = stored_pipeline(path);
@@ -651,7 +1192,7 @@ fn invalid_name_tables_are_quarantined_and_the_next_run_starts_fresh() {
     fs::create_dir_all(path.parent().expect("table parent")).expect("create OpenUT directory");
     for invalid in [
         &b"{"[..],
-        br#"{"schema":2,"next":1,"rows":[]}"#,
+        br#"{"schema":3,"next":1,"rows":[]}"#,
         br#"{"schema":1,"rows":[]}"#,
         &[0xff, 0x00, 0x04],
     ] {
@@ -673,60 +1214,121 @@ fn invalid_name_tables_are_quarantined_and_the_next_run_starts_fresh() {
 
 #[test]
 fn the_source_identifier_stays_out_of_public_pipeline_outputs_and_exports() {
+    const SERIAL: &str = "synthetic-pipeline-identity-430";
     let directory = NamingDirectory::new();
     let path = directory.names_path();
     let (mut pipeline, notice) = stored_pipeline(&path);
     assert!(notice.is_none());
     let marker = [0xf0, 0xac, 0x39, 0xdf, 0x8e];
-    let hex = marker.map(|byte| format!("{byte:02x}"));
-    let plain_hex = hex.concat();
-    let representations = [
-        plain_hex.clone(),
-        hex.join(":"),
-        hex.join("-"),
-        hex.join(" "),
-        hex.join(", "),
-        marker.map(|byte| byte.to_string()).join(", "),
-    ];
+    let moved_marker = [0xf0, 0xac, 0x39, 0xdf, 0x9a];
+    let serial_hex = SERIAL
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .concat();
     let assert_public = |kind: &str, contents: &[u8]| {
-        assert!(
-            !contents.windows(marker.len()).any(|bytes| bytes == marker),
-            "{kind} contains an identifier byte sequence"
-        );
         let rendered = String::from_utf8_lossy(contents).to_ascii_lowercase();
         assert!(
-            representations
+            !rendered.contains(SERIAL) && !rendered.contains(&serial_hex),
+            "{kind} contains a serial number"
+        );
+        for marker in [marker, moved_marker] {
+            assert!(
+                !contents.windows(marker.len()).any(|bytes| bytes == marker),
+                "{kind} contains an identifier byte sequence"
+            );
+            let hex = marker.map(|byte| format!("{byte:02x}"));
+            assert!(
+                [
+                    hex.concat(),
+                    hex.join(":"),
+                    hex.join("-"),
+                    hex.join(" "),
+                    hex.join(", "),
+                    marker.map(|byte| byte.to_string()).join(", "),
+                ]
                 .iter()
                 .all(|value| !rendered.contains(value)),
-            "{kind} contains an identifier representation"
-        );
+                "{kind} contains an identifier representation"
+            );
+        }
+    };
+
+    let serial_report = |at_us, marker: [u8; 5]| {
+        let message = format!("NADS{SERIAL}");
+        let mut bytes = vec![0x28, 0xa0, 0, 0];
+        bytes.extend(marker);
+        bytes.extend([1, 1, u8::try_from(message.len()).expect("short fixture")]);
+        bytes.extend(message.as_bytes());
+        RawReport {
+            mono_us: at_us,
+            wall_ms: 0,
+            bytes,
+        }
     };
 
     let at = 8_000;
+    let identity = serial_report(at - 1, marker);
+    assert!(
+        pipeline.report(&identity, at - 1).is_empty(),
+        "the identity report must not publish a bridge packet"
+    );
     let mut raw = tracker_report(at, marker[4], 0, [1.0, 2.0, 3.0]);
     raw.bytes[4..9].copy_from_slice(&marker);
-    let (packets, sample) = pipeline.report_with_sample(&raw, at);
+    let (mut packets, sample) = pipeline.report_with_sample(&raw, at);
     assert_device_list(&packets[0], &entries(&['1']));
-    let private_table = fs::read_to_string(&path).expect("read private name table");
+    let moved_at = at + 1_000_001;
+    let moved_identity = serial_report(moved_at - 1, moved_marker);
+    packets.extend(pipeline.report(&moved_identity, moved_at - 1));
+    let mut moved = tracker_report(moved_at, moved_marker[4], 0, [4.0, 5.0, 6.0]);
+    moved.bytes[4..9].copy_from_slice(&moved_marker);
+    let rebound_packets = pipeline.report(&moved, moved_at);
+    assert_eq!(last_pose(&rebound_packets).device, 0);
+    packets.extend(rebound_packets);
+    let rebind = pipeline.take_identity_notice().expect("rebind notice");
+    assert!(matches!(
+        rebind,
+        openut::run::pipeline::IdentityNotice::Rebound { number: 1 }
+    ));
+    assert_public("app log notice", rebind.to_string().as_bytes());
+
+    let private_table = fs::read(&path).expect("read private name table");
+    let stored: serde_json::Value = serde_json::from_slice(&private_table)
+        .unwrap_or_else(|_| panic!("invalid synthetic private table"));
     assert!(
-        private_table.to_ascii_lowercase().contains(&plain_hex),
+        stored["rows"][0]["serial"].as_str() == Some(SERIAL),
+        "the private table must contain the fixture serial number"
+    );
+    let moved_id = moved_marker.map(|byte| format!("{byte:02x}")).concat();
+    assert!(
+        String::from_utf8_lossy(&private_table)
+            .to_ascii_lowercase()
+            .contains(&moved_id),
         "the private table must contain the fixture identifier"
     );
-    let names = TrackerNames::from_json(private_table.as_bytes())
+    let names = TrackerNames::from_json(&private_table)
         .unwrap_or_else(|_| panic!("private name table did not round-trip"));
 
     let mut decoder = Decoder::default();
+    let identification = decoder.decode(&identity.bytes);
+    assert!(
+        matches!(identification, DongleEvent::Text { .. }),
+        "the identity report must decode as a text event"
+    );
     let event = decoder.decode(&raw.bytes);
     let address = decoder
         .tracker_identifier(TrackerLabel('A'))
         .expect("fixture resolved its opaque identifier");
-    let status = &pipeline.status()[0];
+    let status = pipeline.status();
     let public_debug = format!(
-        "{raw:?} {event:?} {address:?} {names:?} {status:?} {packets:?} {:?}",
+        "{raw:?} {identity:?} {identification:?} {event:?} {address:?} {names:?} {status:?} {packets:?} {rebind:?} {:?}",
         pipeline.stats()
     );
     assert_public("debug output", public_debug.as_bytes());
-    assert_public("console status", status.to_string().as_bytes());
+    for status in status {
+        assert_public("console status", status.to_string().as_bytes());
+    }
     for packet in &packets {
         let encoded = openut_bridge::encode(packet).expect("encode public bridge packet");
         assert_public("SteamVR packet", &encoded);
@@ -780,14 +1382,16 @@ fn the_source_identifier_stays_out_of_public_pipeline_outputs_and_exports() {
         anonymized: false,
     };
     let mut recording = RecordWriter::new(Vec::new(), &header).expect("make private recording");
-    recording
-        .write_record(&Record::Input(raw))
-        .expect("write private recording frame");
+    for report in [identity, raw, moved_identity, moved] {
+        recording
+            .write_record(&Record::Input(report))
+            .expect("write private recording frame");
+    }
     recording
         .write_record(&Record::Footer {
-            mono_us: at,
+            mono_us: moved_at,
             wall_ms: Some(0),
-            reports: 1,
+            reports: 4,
             malformed: 0,
             estimated_lost: None,
             dropped_reports: None,
@@ -799,11 +1403,11 @@ fn the_source_identifier_stays_out_of_public_pipeline_outputs_and_exports() {
         .unwrap_or_else(|_| panic!("could not anonymize synthetic recording"));
     assert_public("anonymized recording", exported.as_bytes());
     let mut replay = Replay::new(Cursor::new(exported.as_bytes())).expect("read shareable export");
-    let frame = replay
-        .read_step()
-        .expect("read exported pose")
-        .expect("exported pose frame");
-    assert!(matches!(frame.event, Some(DongleEvent::Pose { .. })));
+    let mut poses = 0;
+    while let Some(frame) = replay.read_step().expect("read exported frame") {
+        poses += usize::from(matches!(frame.event, Some(DongleEvent::Pose { .. })));
+    }
+    assert_eq!(poses, 2);
 }
 
 #[test]
@@ -898,6 +1502,8 @@ fn five_endpoints_keep_their_device_count_and_identity_after_reconnect() {
         let report = pair_report(at_us, 3, unpaired);
         assert!(pipeline.report(&report, at_us).is_empty());
     }
+    let identification = serial_report(1_000_003, 3, "TEST-RECONNECT-3");
+    pipeline.report(&identification, identification.mono_us);
     let at_us = 1_008_000;
     let report = tracker_report(at_us, 3, 0, [33.0; 3]);
     let packets = pipeline.report(&report, at_us);
@@ -932,6 +1538,9 @@ fn exhausting_registration_retains_existing_routes_and_notifies_only_once() {
                 .report(&pair_report(at_us, endpoint, false), at_us)
                 .is_empty()
         );
+        let identification =
+            serial_report(at_us + 500, endpoint, &format!("TEST-CAPACITY-{endpoint}"));
+        pipeline.report(&identification, identification.mono_us);
 
         let pose_at = at_us + 1_000;
         let report = tracker_report(pose_at, endpoint, 255, [f32::from(endpoint); 3]);
@@ -973,6 +1582,9 @@ fn exhausting_registration_retains_existing_routes_and_notifies_only_once() {
                 .report(&pair_report(at_us, endpoint, false), at_us)
                 .is_empty()
         );
+        let identification =
+            serial_report(at_us + 500, endpoint, &format!("TEST-CAPACITY-{endpoint}"));
+        pipeline.report(&identification, identification.mono_us);
 
         let pose_at = at_us + 1_000;
         let position = f32::from(endpoint) + 20.0;

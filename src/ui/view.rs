@@ -1,9 +1,9 @@
-//! Presents only the data in the watcher's display model.
+//! Presents only the data in the supplied display model.
 
 use openut::notify::{NoticeText, fault_text};
 use openut_core::display::{
-    CalibrationView, DeviceRow, DisplayModel, FaultRow, Line, MapView, Overall, UserState,
-    WatchHealth,
+    CalibrationView, ConnectionAdvice, DeviceRow, DisplayModel, FaultRow, Line, MapView, Overall,
+    UserState, WatchHealth,
 };
 use openut_core::event::Battery;
 use openut_core::rules::{RuleId, Step};
@@ -28,6 +28,7 @@ pub(super) struct WindowView<'a> {
     pub(super) map: StatusValue,
     pub(super) calibration: StatusValue,
     pub(super) devices: Vec<DeviceView<'a>>,
+    pub(super) serial_tails_only: bool,
     pub(super) count: Option<String>,
     pub(super) greyed: bool,
     pub(super) pick_folder: bool,
@@ -89,6 +90,7 @@ pub(super) fn waiting() -> DisplayModel {
         pick_folder: false,
         map: MapView::Unknown,
         calibration: CalibrationView::Unknown,
+        connection_advice: None,
     }
 }
 
@@ -111,6 +113,11 @@ pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
     };
     let tooltip = if let Some(description) = description {
         format!("{name}：{description}")
+    } else if let Some(advice) = display
+        .connection_advice
+        .filter(|_| !panel_occupied(display))
+    {
+        format!("待機中：{}", advice.headline())
     } else {
         let connected = display
             .devices
@@ -130,11 +137,25 @@ pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
 }
 
 pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
+    window_with_devices(display, tracking_wait_s, device, false)
+}
+
+#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+pub(super) fn trial_window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
+    window_with_devices(display, tracking_wait_s, trial_device, true)
+}
+
+fn window_with_devices<'a>(
+    display: &'a DisplayModel,
+    tracking_wait_s: u64,
+    device: fn(&'a DeviceRow) -> DeviceView<'a>,
+    serial_tails_only: bool,
+) -> WindowView<'a> {
     let selected = display.line.as_ref().and_then(|line| match line {
         Line::Fault(row) if active_fault(row) => Some(row),
         _ => None,
     });
-    let line = if let Some(row) = selected {
+    let mut line = if let Some(row) = selected {
         format_fault(row, tracking_wait_s)
     } else {
         status_action(display.line.as_ref()).map(|headline| ActionText {
@@ -144,7 +165,7 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         })
     };
     let shown = selected.and_then(|row| display.faults.iter().position(|fault| fault == row));
-    let notices = display
+    let mut notices: Vec<_> = display
         .faults
         .iter()
         .enumerate()
@@ -154,6 +175,14 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         })
         .filter_map(|(_, row)| format_fault(row, tracking_wait_s))
         .collect();
+    if let Some(advice) = display.connection_advice {
+        let advice = format_advice(advice);
+        if line.is_none() {
+            line = Some(advice);
+        } else {
+            notices.push(advice);
+        }
+    }
 
     WindowView {
         overall: visible_overall(display),
@@ -179,6 +208,7 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
             CalibrationView::Unknown => StatusValue::UNKNOWN,
         },
         devices: display.devices.iter().map(device).collect(),
+        serial_tails_only,
         count: (counts_available(display) && !display.devices.is_empty()).then(|| {
             format!(
                 "現在トラッキング中：{} / {}",
@@ -188,6 +218,21 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
         }),
         greyed: display.greyed,
         pick_folder: display.pick_folder,
+    }
+}
+
+fn panel_occupied(display: &DisplayModel) -> bool {
+    display.line.as_ref().is_some_and(|line| match line {
+        Line::Fault(row) => active_fault(row),
+        _ => status_action(Some(line)).is_some(),
+    })
+}
+
+fn format_advice(advice: ConnectionAdvice) -> ActionText {
+    ActionText {
+        headline: advice.headline().to_owned(),
+        action: Some(advice.action().to_owned()),
+        tone: Some(Overall::Waiting),
     }
 }
 
@@ -240,11 +285,7 @@ fn tracking_count(display: &DisplayModel) -> usize {
         .count()
 }
 
-pub(super) fn device(row: &DeviceRow) -> DeviceView<'_> {
-    let name = match row.label.hub_number {
-        Some(HubNumber(number)) => format!("VIVE Ultimate Tracker {number}"),
-        None => "VIVE Ultimate Tracker".into(),
-    };
+fn device(row: &DeviceRow) -> DeviceView<'_> {
     let serial = row.serial.as_ref().map(|serial| {
         let value = serial.0.as_str();
         row.label
@@ -253,6 +294,24 @@ pub(super) fn device(row: &DeviceRow) -> DeviceView<'_> {
             .and_then(|tail| value.strip_suffix(tail).map(|prefix| (prefix, tail)))
             .unwrap_or((value, ""))
     });
+    device_with_serial(row, serial)
+}
+
+#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+pub(super) fn trial_device(row: &DeviceRow) -> DeviceView<'_> {
+    // Trial display labels have already been checked against the tracker roster.
+    let serial = row.label.serial_tail.as_deref().map(|tail| ("…", tail));
+    device_with_serial(row, serial)
+}
+
+fn device_with_serial<'a>(
+    row: &'a DeviceRow,
+    serial: Option<(&'a str, &'a str)>,
+) -> DeviceView<'a> {
+    let name = match row.label.hub_number {
+        Some(HubNumber(number)) => format!("VIVE Ultimate Tracker {number}"),
+        None => "VIVE Ultimate Tracker".into(),
+    };
     let (status, tone) = device_status(row.connection, row.state);
     DeviceView {
         name,

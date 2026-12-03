@@ -106,6 +106,25 @@ fn serial_event(tracker: TrackerKey, serial: &str, number: u16) -> Event {
 }
 
 #[test]
+fn debug_redacts_the_serial_in_public_events_and_tracker_state() {
+    let serial = Serial(A.into());
+    let event = serial_event(TrackerKey(2), A, 1);
+    let roster = roster(&[A]);
+    let device = device(Some(A), Some(1), Connection::Dongle);
+    for rendered in [
+        format!("{serial:?}"),
+        format!("{event:?}"),
+        format!("{:?}", roster[0]),
+        format!("{device:?}"),
+    ] {
+        assert!(
+            rendered.contains("[redacted]") && !rendered.contains(A),
+            "debug output must redact the fixture serial number"
+        );
+    }
+}
+
+#[test]
 fn notice_target_follows_serial_or_connection_and_never_a_reused_slot() {
     let key = TrackerKey(2);
     let mut state = State::default();
