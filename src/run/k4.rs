@@ -11,6 +11,8 @@ use openut_runtime::power::PowerSend;
 #[cfg(feature = "unverified-commands")]
 use openut_runtime::setup::SetupConnection;
 use openut_runtime::setup::SetupSend;
+#[cfg(feature = "unverified-commands")]
+use openut_runtime::wake::{Wake, WakeConfig, WakeFacts, WakeInput, WakeLog, WakeOutput};
 use openut_runtime::{
     Current, DropReason, Output, Send, SendKind, SendOutcome, SendReason, Validity,
 };
@@ -71,6 +73,12 @@ pub(super) struct K4Transport {
     camera_rate: CameraRate,
     #[cfg(feature = "unverified-commands")]
     wifi_country: [u8; 2],
+    #[cfg(feature = "unverified-commands")]
+    wake: Option<Wake>,
+    #[cfg(feature = "unverified-commands")]
+    wake_logs: Vec<WakeLog>,
+    #[cfg(feature = "unverified-commands")]
+    wake_unpairs: [Option<u64>; openut_runtime::Slot::COUNT],
 }
 
 impl K4Transport {
@@ -91,6 +99,12 @@ impl K4Transport {
             camera_rate: CameraRate::Hz60,
             #[cfg(feature = "unverified-commands")]
             wifi_country: *b"FR",
+            #[cfg(feature = "unverified-commands")]
+            wake: None,
+            #[cfg(feature = "unverified-commands")]
+            wake_logs: Vec::new(),
+            #[cfg(feature = "unverified-commands")]
+            wake_unpairs: [None; openut_runtime::Slot::COUNT],
         }
     }
 
@@ -115,7 +129,66 @@ impl K4Transport {
             camera_rates: BTreeMap::new(),
             camera_rate,
             wifi_country,
+            wake: None,
+            wake_logs: Vec::new(),
+            wake_unpairs: [None; openut_runtime::Slot::COUNT],
         }
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn with_wake(mut self, opened_ms: u64, config: WakeConfig) -> Self {
+        if self.active() && self.wake.is_none() {
+            if config.enabled {
+                self.wake = Some(Wake::new(config, opened_ms));
+            } else {
+                self.wake_logs.push(WakeLog::Disabled);
+            }
+        }
+        self
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn note_unpair(&mut self, at_ms: u64, slot: openut_runtime::Slot) {
+        self.wake_unpairs[slot.index()] = Some(at_ms);
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn take_wake_logs(&mut self) -> Vec<WakeLog> {
+        std::mem::take(&mut self.wake_logs)
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    fn wake_facts(&self, tracker: &TrackerEvents) -> WakeFacts {
+        WakeFacts {
+            current: tracker.current(),
+            unpairing: tracker.pairing_operations().1,
+            permitted: self.active() && !self.exiting,
+        }
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    fn wake_input(
+        &mut self,
+        at_ms: u64,
+        input: WakeInput,
+        tracker: &TrackerEvents,
+    ) -> Vec<SendResult> {
+        let facts = self.wake_facts(tracker);
+        let outputs = self
+            .wake
+            .as_mut()
+            .map(|wake| wake.apply(at_ms, input, facts))
+            .unwrap_or_default();
+        let mut results = Vec::new();
+        for output in outputs {
+            match output {
+                WakeOutput::Send(intent) => {
+                    results.extend(self.queue.enqueue(intent.into(), at_ms))
+                }
+                WakeOutput::Log(row) => self.wake_logs.push(row),
+            }
+        }
+        results
     }
 
     pub(super) fn with_frequency(mut self, frequency: FrequencySettings) -> Self {
@@ -228,6 +301,13 @@ impl K4Transport {
             .queue
             .publish(&self.gate, tracker.current(), false, at_ms);
         results.extend(self.enqueue_outputs(at_ms, outputs, &mut display));
+        #[cfg(feature = "unverified-commands")]
+        {
+            if let Some((report_ms, slots)) = tracker.take_rf_status() {
+                results.extend(self.wake_input(report_ms, WakeInput::Statuses(slots), tracker));
+            }
+            results.extend(self.wake_input(at_ms, WakeInput::Tick, tracker));
+        }
         results.extend(self.enqueue_setup(at_ms, &mut setup));
         results.extend(self.enqueue_power(at_ms, &mut power));
         self.apply_results(
@@ -251,6 +331,27 @@ impl K4Transport {
                 }
                 let done = self.queue.finish(result.seq, result.outcome, at_ms);
                 self.apply_results(at_ms, tracker, done, &mut display, &mut setup, &mut power);
+                #[cfg(feature = "unverified-commands")]
+                if let (SendKind::Wake(query), Some(slots)) =
+                    (result.send.kind, result.pairing_slots)
+                {
+                    let results = self.wake_input(
+                        at_ms,
+                        WakeInput::QueryReply {
+                            seq: query.seq(),
+                            slots,
+                        },
+                        tracker,
+                    );
+                    self.apply_results(
+                        at_ms,
+                        tracker,
+                        results,
+                        &mut display,
+                        &mut setup,
+                        &mut power,
+                    );
+                }
                 #[cfg(feature = "unverified-commands")]
                 if let (SendKind::Pairing(query), Some(slots)) =
                     (result.send.kind, result.pairing_slots)
@@ -297,9 +398,42 @@ impl K4Transport {
             return display;
         }
 
-        let next = self
-            .queue
-            .poll_prechecked(&self.gate, tracker.current(), at_ms, |send| {
+        #[cfg(feature = "unverified-commands")]
+        let wake_facts = self.wake_facts(tracker);
+        #[cfg(feature = "unverified-commands")]
+        let wake = &self.wake;
+        #[cfg(feature = "unverified-commands")]
+        let wake_unpairs = self.wake_unpairs;
+        #[cfg(feature = "unverified-commands")]
+        let wake_logs = &mut self.wake_logs;
+        let next = self.queue.poll_rechecked(&self.gate, tracker.current(), at_ms, |send| {
+            #[cfg(feature = "unverified-commands")]
+            if let SendKind::Wake(intent) = send.kind {
+                let mut facts = wake_facts;
+                if !facts.permitted {
+                    return Err(DropReason::Stopped);
+                }
+                if intent.id() == openut_command::CommandId::Dc03w {
+                    for (index, latest) in wake_unpairs.iter().enumerate() {
+                        facts.unpairing[index] |= latest.is_some_and(|pressed| pressed >= intent.at_ms());
+                    }
+                }
+                let narrowed = wake.as_ref().and_then(|wake| wake.recheck(intent, facts));
+                let selected = narrowed.map(|send| send.selected()).unwrap_or([false; openut_runtime::Slot::COUNT]);
+                let removed: [bool; openut_runtime::Slot::COUNT] = std::array::from_fn(|index| intent.selected()[index] && !selected[index]);
+                let connected = std::array::from_fn(|index| removed[index] && facts.current.connections[index].is_some());
+                let unpaired = std::array::from_fn(|index| removed[index] && facts.unpairing[index]);
+                if connected.contains(&true) { wake_logs.push(WakeLog::Changed(connected)); }
+                if unpaired.contains(&true) { wake_logs.push(WakeLog::UnpairChanged(unpaired)); }
+                let Some(intent) = narrowed else { return Err(DropReason::SlotChanged); };
+                let mut send = send;
+                send.kind = SendKind::Wake(intent);
+                send.valid = if intent.id() == openut_command::CommandId::Dc04w { Validity::Dongle }
+                    else { Validity::VacantSlots(intent.selected()) };
+                return Ok(send);
+            }
+            Ok(send)
+        }, |send| {
                 #[cfg(feature = "unverified-commands")]
                 if self.exiting
                     && !matches!(send.kind, SendKind::Pairing(intent)
@@ -309,6 +443,9 @@ impl K4Transport {
                 }
                 #[cfg(feature = "unverified-commands")]
                 if self.worker.is_some() {
+                    if let SendKind::Wake(intent) = send.kind {
+                        return intent.build().map(|report| vec![report]).ok_or(DropReason::Stopped.into());
+                    }
                     if let Some(intent) = setup_intent(send) {
                         let context = setup.as_deref().ok_or(DropReason::Stopped)?;
                         let reports = context.assemble(intent, tracker, self.wifi_country)?;
@@ -468,6 +605,8 @@ impl K4Transport {
         let mut results = self
             .queue
             .publish(&self.gate, tracker.current(), true, at_ms);
+        #[cfg(feature = "unverified-commands")]
+        results.extend(self.wake_input(at_ms, WakeInput::Stop, tracker));
         results.extend(self.enqueue_setup(at_ms, setup));
         results.extend(self.enqueue_power(at_ms, power));
         #[cfg(feature = "unverified-commands")]
@@ -656,6 +795,19 @@ impl K4Transport {
     ) {
         let mut pending: VecDeque<_> = results.into_iter().collect();
         while let Some(result) = pending.pop_front() {
+            #[cfg(feature = "unverified-commands")]
+            if let SendKind::Wake(intent) = result.send.kind {
+                let results = self.wake_input(
+                    at_ms,
+                    WakeInput::Outcome {
+                        send: intent,
+                        outcome: result.outcome,
+                    },
+                    tracker,
+                );
+                pending.extend(results);
+                continue;
+            }
             if let SendKind::Power(intent) = result.send.kind {
                 if let Some(power) = power {
                     let outcome =

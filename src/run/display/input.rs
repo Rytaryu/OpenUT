@@ -34,6 +34,8 @@ pub(crate) struct TrackerEvents {
     pairing: Option<pairing::PairingTracking>,
     #[cfg(feature = "unverified-commands")]
     trial: bool,
+    #[cfg(feature = "unverified-commands")]
+    rf_status: Option<(u64, [openut_dongle::decode::SlotStatus; Slot::COUNT])>,
 }
 
 impl TrackerEvents {
@@ -51,6 +53,8 @@ impl TrackerEvents {
             pairing: None,
             #[cfg(feature = "unverified-commands")]
             trial: false,
+            #[cfg(feature = "unverified-commands")]
+            rf_status: None,
         }
     }
 
@@ -135,6 +139,13 @@ impl TrackerEvents {
         output.extend(batch);
     }
 
+    #[cfg(feature = "unverified-commands")]
+    pub(in crate::run) fn take_rf_status(
+        &mut self,
+    ) -> Option<(u64, [openut_dongle::decode::SlotStatus; Slot::COUNT])> {
+        self.rf_status.take()
+    }
+
     pub(crate) fn current(&self) -> Current {
         self.runtime.current()
     }
@@ -201,6 +212,7 @@ impl TrackerEvents {
     ) -> Vec<Output> {
         #[cfg(feature = "unverified-commands")]
         if let DongleEvent::RfStatus { slots } = event {
+            self.rf_status = Some((at_ms, slots));
             return self.pairing_input(at_ms, openut_runtime::pairing::PairingInput::Slots(slots));
         }
         let tracker = match &event {

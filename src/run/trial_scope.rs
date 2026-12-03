@@ -67,7 +67,9 @@ impl TrialOperation {
     pub fn commands(self) -> &'static [CommandId] {
         use CommandId::*;
         match self {
-            Self::Tracking => &[Tc05, Tc08, Tc07, Tc06, Tc11, Tc09, Tc02, Tc10, Tc12],
+            Self::Tracking => &[
+                Dc04w, Dc03w, Tc05, Tc08, Tc07, Tc06, Tc11, Tc09, Tc02, Tc10, Tc12,
+            ],
             Self::Pairing => &[Dc04, Dc03a, Dc03c, Dc03e],
             Self::Setup => &[Tc50, Tc09, Tc11, Tc02m, Tc34, Tc33],
             Self::Power => &[Tc41],
@@ -222,13 +224,13 @@ mod tests {
             let unique: BTreeSet<_> = commands.iter().collect();
             assert_eq!(commands.len(), unique.len(), "{name}");
         }
-        assert_eq!(Trial::K6.scope().commands().len(), 13);
+        assert_eq!(Trial::K6.scope().commands().len(), 15);
         assert_eq!(
             Trial::K6.scope().operations(),
             &[TrialOperation::Tracking, TrialOperation::Setup],
         );
         let mvp = Trial::Mvp.scope();
-        assert_eq!(mvp.commands().len(), 18);
+        assert_eq!(mvp.commands().len(), 20);
         assert_eq!(
             mvp.operation_scope(),
             openut_runtime::operations::Scope {
@@ -241,7 +243,39 @@ mod tests {
     }
 
     #[test]
+    fn startup_wake_is_in_every_tracking_scope_without_authorizing_other_dongle_commands() {
+        use CommandId::*;
+        for ((trial, name), count) in TRIAL_NAMES.into_iter().zip([11, 15, 15, 12, 20]) {
+            let scope = trial.scope();
+            assert_eq!(scope.commands().len(), count, "{name}");
+            assert!(scope.commands().starts_with(&[Dc04w, Dc03w]), "{name}");
+            for id in [Dc03b, Dc03d, Dc02, Dc05, Dc14, Dc17] {
+                assert!(!scope.allows(id), "{name}: {id}");
+            }
+        }
+        for id in [Dc04, Dc03a, Dc03c, Dc03e] {
+            assert!(!Trial::K4.scope().allows(id));
+        }
+    }
+
+    #[test]
     fn startup_lines_use_the_documented_operation_labels_and_command_order() {
+        let tracking_row = SCOPE_DESIGN
+            .lines()
+            .find(|line| line.starts_with("| `K4` |"))
+            .expect("the integrated design lists the tracking scope");
+        assert_eq!(
+            command_tokens(tracking_row)
+                .into_iter()
+                .filter(|id| *id != "DC-01")
+                .collect::<Vec<_>>(),
+            Trial::K4
+                .scope()
+                .commands()
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>(),
+        );
         let examples = SCOPE_DESIGN
             .lines()
             .find(|line| line.starts_with("- **起動の最初に書く**"))

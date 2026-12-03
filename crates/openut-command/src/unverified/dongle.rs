@@ -32,6 +32,49 @@ impl EmptyPairingSlots {
     }
 }
 
+/// Recorded slots eligible for the one-shot startup wake sequence.
+///
+/// A slot must have a decoded pairing record, must not be accepting pairing,
+/// and must not be excluded by the runtime's connection or unpair state.
+///
+/// ```compile_fail
+/// let _ = openut_command::RecordedPairingSlots([true; 5]);
+/// ```
+///
+/// Wake and user-pairing permissions cannot be interchanged.
+///
+/// ```compile_fail
+/// let slots = openut_command::EmptyPairingSlots::from_statuses([None; 5]);
+/// let _ = openut_command::wake_recorded_slots(&slots);
+/// ```
+///
+/// ```compile_fail
+/// let slots = openut_command::RecordedPairingSlots::from_statuses([None; 5], [false; 5]);
+/// let _ = openut_command::close_pairing(&slots);
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecordedPairingSlots([bool; SLOT_COUNT]);
+
+impl RecordedPairingSlots {
+    pub fn from_statuses(
+        slots: [Option<SlotStatus>; SLOT_COUNT],
+        excluded: [bool; SLOT_COUNT],
+    ) -> Self {
+        const PAIRED_FLAG: u8 = 1 << 1;
+        const ACCEPTING_FLAG: u8 = 1 << 2;
+        Self(std::array::from_fn(|index| {
+            !excluded[index]
+                && slots[index].is_some_and(|slot| {
+                    slot.flags & PAIRED_FLAG != 0 && slot.flags & ACCEPTING_FLAG == 0
+                })
+        }))
+    }
+
+    pub const fn selected(self) -> [bool; SLOT_COUNT] {
+        self.0
+    }
+}
+
 /// The zero-based index of a single dongle slot.
 ///
 /// ```compile_fail
@@ -52,9 +95,26 @@ impl PairingSlot {
 
 /// DC-04: query the dongle's five pairing slots during a user pairing action.
 pub fn query_pairing_slots() -> Report {
+    assemble_slot_query()
+}
+
+/// DC-04w: query slots once during the startup wake sequence.
+pub fn query_wake_slots() -> Report {
+    assemble_slot_query()
+}
+
+fn assemble_slot_query() -> Report {
     let mut bytes = [0; 64];
     bytes[..2].copy_from_slice(&[0x1e, 1]);
     Report::from_encoded(bytes)
+}
+
+/// DC-03w: wake only the eligible recorded slots. An empty mask sends nothing.
+pub fn wake_recorded_slots(slots: &RecordedPairingSlots) -> Option<Report> {
+    slots
+        .0
+        .contains(&true)
+        .then(|| assemble_slot_command(SlotAction::Close, slots.0))
 }
 
 /// DC-03a: start accepting pairing on the empty slots. Returns `None` if all are paired.

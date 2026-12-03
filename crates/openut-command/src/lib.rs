@@ -1,4 +1,22 @@
 //! Metadata and offline assembly for documented OpenUT commands.
+#![cfg_attr(
+    not(feature = "unverified-commands"),
+    doc = r#"
+Startup wake assembly is unavailable in a normal build.
+
+```compile_fail
+use openut_command::query_wake_slots;
+```
+
+```compile_fail
+use openut_command::wake_recorded_slots;
+```
+
+```compile_fail
+use openut_command::RecordedPairingSlots;
+```
+"#
+)]
 
 mod report;
 mod table;
@@ -11,9 +29,9 @@ pub use table::{COMMANDS, CommandId, CommandSpec, Confidence, OwnerConfirmation,
 
 #[cfg(feature = "unverified-commands")]
 pub use unverified::{
-    CameraRate, EmptyPairingSlots, FwStage, PairingSlot, SetupCommand, TRIAL_BUILD_MARKER,
-    TrackerCommand, TrackingRole, WifiSecret, close_pairing, open_pairing, query_pairing_slots,
-    unpair_slot,
+    CameraRate, EmptyPairingSlots, FwStage, PairingSlot, RecordedPairingSlots, SetupCommand,
+    TRIAL_BUILD_MARKER, TrackerCommand, TrackingRole, WifiSecret, close_pairing, open_pairing,
+    query_pairing_slots, query_wake_slots, unpair_slot, wake_recorded_slots,
 };
 
 /// A builder selected from the command catalog. Building is available only in trial builds.

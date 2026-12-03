@@ -63,6 +63,9 @@ pub struct K4Settings {
     pub runtime: RuntimeConfig,
     pub send_gap_ms: u64,
     pub hub_check_ms: u64,
+    pub wake: bool,
+    pub wake_watch_ms: u64,
+    pub wake_reply_ms: u64,
     /// An explicit user setting; absent or invalid values defer to the Hub log.
     pub camera_fps: Option<u8>,
     pub wifi_country: [u8; 2],
@@ -74,6 +77,9 @@ impl Default for K4Settings {
             runtime: RuntimeConfig::default(),
             send_gap_ms: 10,
             hub_check_ms: 250,
+            wake: true,
+            wake_watch_ms: 3_000,
+            wake_reply_ms: 1_000,
             camera_fps: None,
             wifi_country: *b"FR",
         }
@@ -205,6 +211,9 @@ struct K4File {
     restart_wait_ms: Option<u64>,
     send_gap_ms: Option<u64>,
     hub_check_ms: Option<u64>,
+    wake: Option<Value>,
+    wake_watch_ms: Option<Value>,
+    wake_reply_ms: Option<Value>,
     wifi_country: Option<String>,
 }
 
@@ -265,6 +274,22 @@ impl K4Settings {
         };
         let send_gap_ms = k4.send_gap_ms.unwrap_or(defaults.send_gap_ms);
         let hub_check_ms = k4.hub_check_ms.unwrap_or(defaults.hub_check_ms);
+        let wake = match k4.wake {
+            None => defaults.wake,
+            Some(Value::Boolean(value)) => value,
+            _ => return Err(ConfigWarning::K4Option),
+        };
+        let wake_ms =
+            |value: Option<Value>, fallback, range: std::ops::RangeInclusive<u64>| match value {
+                None => Ok(fallback),
+                Some(Value::Integer(value)) => u64::try_from(value)
+                    .ok()
+                    .filter(|value| range.contains(value))
+                    .ok_or(ConfigWarning::K4Option),
+                _ => Err(ConfigWarning::K4Option),
+            };
+        let wake_watch_ms = wake_ms(k4.wake_watch_ms, defaults.wake_watch_ms, 500..=30_000)?;
+        let wake_reply_ms = wake_ms(k4.wake_reply_ms, defaults.wake_reply_ms, 200..=10_000)?;
         let camera_fps = configured_camera_fps(tracker.camera_fps.as_ref());
         let wifi_country = match k4.wifi_country {
             Some(country) => <[u8; 2]>::try_from(country.as_bytes())
@@ -289,6 +314,9 @@ impl K4Settings {
             runtime,
             send_gap_ms,
             hub_check_ms,
+            wake,
+            wake_watch_ms,
+            wake_reply_ms,
             camera_fps,
             wifi_country,
         })
@@ -435,8 +463,18 @@ impl RunConfig {
         let Some(path) = path else {
             return (Self::default(), None);
         };
+        let mut wake_disabled = false;
         let result = match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse_with_warning(&text),
+            Ok(text) => {
+                // An explicit off switch survives unrelated validation failures.
+                wake_disabled = toml::from_str::<Value>(&text).ok().and_then(|value| {
+                    value
+                        .get("k4")
+                        .and_then(|k4| k4.get("wake"))
+                        .and_then(Value::as_bool)
+                }) == Some(false);
+                Self::parse_with_warning(&text)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok((Self::default(), None))
             }
@@ -444,7 +482,13 @@ impl RunConfig {
         };
         match result {
             Ok(config) => config,
-            Err(warning) => (Self::default(), Some(warning)),
+            Err(warning) => {
+                let mut fallback = Self::default();
+                if wake_disabled {
+                    fallback.k4.wake = false;
+                }
+                (fallback, Some(warning))
+            }
         }
     }
 
@@ -1005,6 +1049,9 @@ mod tests {
                 },
                 send_gap_ms: 10,
                 hub_check_ms: 250,
+                wake: true,
+                wake_watch_ms: 3_000,
+                wake_reply_ms: 1_000,
                 camera_fps: None,
                 wifi_country: *b"FR",
             }
@@ -1026,6 +1073,9 @@ mod tests {
                 },
                 send_gap_ms: 16,
                 hub_check_ms: 160,
+                wake: true,
+                wake_watch_ms: 3_000,
+                wake_reply_ms: 1_000,
                 camera_fps: Some(60),
                 wifi_country: *b"JP",
             }
@@ -1037,6 +1087,91 @@ mod tests {
                 ..K4Settings::default()
             }
         );
+    }
+
+    #[test]
+    fn startup_wake_settings_use_documented_defaults_and_accept_only_bounded_milliseconds() {
+        for (watch, reply) in [(500, 200), (30_000, 10_000)] {
+            let parsed = RunConfig::parse(&format!(
+                "[k4]\nwake = false\nwake_watch_ms = {watch}\nwake_reply_ms = {reply}\n"
+            ))
+            .unwrap();
+            assert!(!parsed.k4.wake);
+            assert_eq!(parsed.k4.wake_watch_ms, watch);
+            assert_eq!(parsed.k4.wake_reply_ms, reply);
+        }
+        for (key, values) in [
+            (
+                "wake_watch_ms",
+                &[
+                    "499",
+                    "30001",
+                    "-1",
+                    "3.5",
+                    "true",
+                    "'synthetic-private-value'",
+                ][..],
+            ),
+            (
+                "wake_reply_ms",
+                &[
+                    "199",
+                    "10001",
+                    "-1",
+                    "3.5",
+                    "false",
+                    "'synthetic-private-value'",
+                ][..],
+            ),
+            ("wake", &["0", "1", "'false'", "[]"][..]),
+        ] {
+            for value in values {
+                assert_eq!(
+                    RunConfig::parse(&format!("[k4]\n{key} = {value}\n")),
+                    Err(ConfigWarning::K4Option)
+                );
+            }
+        }
+        assert_eq!(
+            RunConfig::parse("[k4]\nwake = true\ntry = 'MVP'\n").unwrap(),
+            RunConfig::default()
+        );
+    }
+
+    #[test]
+    fn explicit_wake_off_survives_other_invalid_settings_and_fixed_fallback() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for (text, warning) in [
+            (
+                "[k4]\nwake = false\nwake_watch_ms = 499\n",
+                ConfigWarning::K4Option,
+            ),
+            (
+                "[k4]\nwake = false\nsend_gap_ms = 0\n",
+                ConfigWarning::K4Option,
+            ),
+            (
+                "[bridge]\nport = 0\n[k4]\nwake = false\n",
+                ConfigWarning::Port,
+            ),
+            (
+                "[k4]\nwake = false\nidentify_wait_ms = 'synthetic-private-value'\n",
+                ConfigWarning::Syntax,
+            ),
+        ] {
+            fs::write(&path, text)?;
+            let mut fallback = RunConfig::default();
+            fallback.k4.wake = false;
+            assert_eq!(RunConfig::read(Some(&path)), (fallback, Some(warning)));
+            assert!(!warning.message().contains("synthetic-private-value"));
+        }
+        fs::write(&path, "[k4]\nwake = 'false'\n")?;
+        assert_eq!(
+            RunConfig::read(Some(&path)),
+            (RunConfig::default(), Some(ConfigWarning::K4Option))
+        );
+        Ok(())
     }
 
     #[test]

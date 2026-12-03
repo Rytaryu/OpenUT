@@ -67,7 +67,8 @@ impl SendWorker {
                     let send = handed.send;
                     let outcome = gate.send_checked(&mut sink, handed);
                     let pairing_slots = (outcome == SendOutcome::Sent
-                        && matches!(send.kind, SendKind::Pairing(intent) if intent.id == CommandId::Dc04))
+                        && (matches!(send.kind, SendKind::Pairing(intent) if intent.id == CommandId::Dc04)
+                            || matches!(send.kind, SendKind::Wake(intent) if intent.id() == CommandId::Dc04w)))
                     .then(|| sink.pairing_slots())
                     .flatten();
                     if outgoing

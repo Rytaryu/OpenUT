@@ -71,6 +71,8 @@ pub enum Validity {
     },
     Slot(SlotRev),
     Slots([Option<SlotRev>; Slot::COUNT]),
+    /// A dongle wake may affect only slots without an existing connection.
+    VacantSlots([bool; Slot::COUNT]),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -83,6 +85,7 @@ pub enum DropReason {
     WifiNotSent,
     GateBroken,
     SlotChanged,
+    SlotConnected,
 }
 
 impl Validity {
@@ -98,6 +101,17 @@ impl Validity {
                 Self::Connection { conn, host, wifi } => (conn, host, wifi),
                 Self::Slot(revision) if now.slot_revisions[index] == revision => return Ok(()),
                 Self::Slot(_) => return Err(DropReason::SlotChanged),
+                Self::VacantSlots(selected) => {
+                    return if selected
+                        .into_iter()
+                        .zip(now.connections)
+                        .any(|(selected, connection)| selected && connection.is_some())
+                    {
+                        Err(DropReason::SlotConnected)
+                    } else {
+                        Ok(())
+                    };
+                }
                 Self::Slots(revisions) => {
                     return if revisions.into_iter().zip(now.slot_revisions).all(
                         |(expected, actual)| expected.is_none_or(|expected| expected == actual),

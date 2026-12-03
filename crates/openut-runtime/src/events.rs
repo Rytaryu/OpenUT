@@ -9,6 +9,7 @@ use openut_core::tracker::Serial;
 use crate::pairing::PairingSend;
 use crate::power::PowerSend;
 use crate::validity::{DropReason, Slot, Target, Validity};
+use crate::wake::WakeSend;
 
 #[derive(Clone, Eq, PartialEq)]
 pub enum Input<W = ()> {
@@ -57,6 +58,7 @@ pub enum SendKind {
     Pairing(PairingSend),
     Setup(SetupIntent),
     Power(PowerSend),
+    Wake(WakeSend),
 }
 
 impl SendKind {
@@ -74,6 +76,7 @@ impl SendKind {
             Self::Pairing(send) => send.id,
             Self::Setup(intent) => intent.id(),
             Self::Power(send) => send.id(),
+            Self::Wake(send) => send.id(),
         }
     }
 }
@@ -89,6 +92,7 @@ pub enum SendReason {
     UserPairing,
     UserPower,
     Setup,
+    StartupWake,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,6 +103,26 @@ pub struct Send {
     pub target: Target,
     pub valid: Validity,
     pub at_ms: u64,
+}
+
+impl From<WakeSend> for Send {
+    fn from(intent: WakeSend) -> Self {
+        Self {
+            seq: intent.seq(),
+            kind: SendKind::Wake(intent),
+            reason: SendReason::StartupWake,
+            target: Target {
+                slot: Slot::FIRST,
+                label: openut_dongle::record::TrackerLabel('?'),
+            },
+            valid: if intent.id() == CommandId::Dc04w {
+                Validity::Dongle
+            } else {
+                Validity::VacantSlots(intent.selected())
+            },
+            at_ms: intent.at_ms(),
+        }
+    }
 }
 
 impl Send {

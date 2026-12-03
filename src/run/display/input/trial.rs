@@ -199,7 +199,9 @@ impl TrackerEvents {
                     explicit_wifi_fields(source.as_ref().ok_or(AssemblyError::Unavailable)?)?;
                 return builder.build(target_address, TrackerCommand::Wifi(&wifi));
             }
-            SendKind::Setup(_) | SendKind::Power(_) => return Err(AssemblyError::Unavailable),
+            SendKind::Setup(_) | SendKind::Power(_) | SendKind::Wake(_) => {
+                return Err(AssemblyError::Unavailable);
+            }
         };
         builder.build(target_address, command)
     }
