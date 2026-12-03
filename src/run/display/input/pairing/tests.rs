@@ -104,6 +104,65 @@ fn registration_snapshot_needs_a_live_pair_or_pose_before_showing_connected() {
 }
 
 #[test]
+fn unsolicited_rf_reports_do_not_disconnect_a_live_pair_or_attached_pose() {
+    use crate::run::display::input::tests::pose;
+    use openut_runtime::pairing::PairingSlotState;
+
+    for attached_pose in [false, true] {
+        let mut tracker = tracker();
+        if attached_pose {
+            tracker.report(&pose(1, 2, 1, 1, 2));
+        } else {
+            tracker.report(&pair(1, 2, 1, false));
+        }
+        let connection = tracker.current().connections[TRACKER_SLOT];
+        assert!(connection.is_some());
+        for (index, (status, flags)) in [(5, 50), (6, 54), (4, 50), (3, 0), (8, 0)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut slots = empty_slots();
+            slots[TRACKER_SLOT] = SlotStatus {
+                status,
+                timeout_ms: 0,
+                flags,
+            };
+            let output = tracker.report(&rf_status(2 + index as u64, slots));
+            assert!(
+                !output
+                    .iter()
+                    .any(|output| matches!(output, Output::Send(_)))
+            );
+            assert_eq!(tracker.current().connections[TRACKER_SLOT], connection);
+            assert_eq!(
+                tracker.pairing_view().slots[TRACKER_SLOT].state,
+                PairingSlotState::PairedConnected
+            );
+        }
+        tracker.report(&pair(20, 2, 1, true));
+        assert_eq!(tracker.current().connections[TRACKER_SLOT], None);
+        assert_eq!(
+            tracker.pairing_view().slots[TRACKER_SLOT].state,
+            PairingSlotState::Empty
+        );
+        // A stale registration hint and old endpoint pose cannot revive an unpaired tracker.
+        let mut slots = empty_slots();
+        slots[TRACKER_SLOT] = SlotStatus {
+            status: 8,
+            timeout_ms: 0,
+            flags: 50,
+        };
+        tracker.report(&rf_status(21, slots));
+        tracker.report(&pose(22, 2, 1, 2, 2));
+        assert_eq!(tracker.current().connections[TRACKER_SLOT], None);
+        assert_eq!(
+            tracker.pairing_view().slots[TRACKER_SLOT].state,
+            PairingSlotState::PairedDisconnected
+        );
+    }
+}
+
+#[test]
 fn identity_requires_the_current_slots_own_pair_and_identification_reports() {
     let mut tracker = tracker();
     tracker.report(&text(1, 2, 1, EARLY_IDENTITY));
