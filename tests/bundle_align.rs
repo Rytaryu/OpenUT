@@ -377,12 +377,12 @@ fn exported_recording_aligns_a_real_one_point_seven_second_shift_and_exposes_onl
     ]);
     for row in rows {
         assert_eq!(keys(row), expected);
+        // The exported fixture has one raw 0x12 (18) per aligned second.
+        // Its high bit contributes one pose, while the status stays 2.
+        assert_eq!(row["dongle_states"], serde_json::json!([2]));
+        assert_eq!(row["dongle_last_state"], 2);
+        assert_eq!(row["high_flag_poses"], 1);
     }
-    assert!(rows.iter().any(|row| row["dongle_last_state"] == 2));
-    assert!(
-        rows.iter()
-            .any(|row| row["high_flag_poses"].as_u64().unwrap() > 0)
-    );
     assert!(
         rows.iter()
             .any(|row| row["dongle_distance_m"].is_number() && row["imu_distance_m"].is_number())
