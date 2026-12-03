@@ -439,6 +439,51 @@ mod tests {
     }
 
     #[test]
+    fn retry_from_a_preserved_result_shows_the_runtime_restart_reason() {
+        use openut_runtime::setup::{Failure, Saving, StartSent};
+        for mut result in [
+            snapshot(Stage::Starting),
+            snapshot(Stage::SaveUnconfirmed),
+            snapshot(Stage::Saving),
+        ] {
+            match result.view.stage {
+                Stage::Starting => {
+                    result.view.cancelled = true;
+                    result.view.start_sent = StartSent::Maybe;
+                }
+                Stage::SaveUnconfirmed => result.view.saving = Some(Saving::Unknown),
+                Stage::Saving => {
+                    result.view.saving = Some(Saving::Failed);
+                    result.view.failure = Some(Failure::SaveFailed);
+                }
+                _ => unreachable!(),
+            }
+            for reason in [
+                Failure::HubAppeared,
+                Failure::CaptureOverflow,
+                Failure::DongleStopped,
+            ] {
+                result.restart_required = Some(reason);
+                let mut window = Window {
+                    setup: Some(result.clone()),
+                    setup_open: true,
+                    ..Window::default()
+                };
+                assert_eq!(
+                    window.setup_command(model::Action::Retry),
+                    Some(SetupAction::Start)
+                );
+                window.observe_setup(
+                    Some(result.clone()),
+                    Some(Err(SetupStartError::RestartRequired(reason))),
+                );
+                assert_eq!(window.blocked, Some(model::restart_required(reason)));
+                assert!(!window.setup_open);
+            }
+        }
+    }
+
+    #[test]
     fn power_actions_follow_identity_when_snapshot_rows_arrive_in_a_different_order() {
         use openut_core::tracker::{Serial, TrackerLabel};
         use openut_runtime::power::{PowerState, PowerView};

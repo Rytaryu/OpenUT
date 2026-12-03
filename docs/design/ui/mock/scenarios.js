@@ -199,6 +199,36 @@
     devices: [], allOffNone: true,
   };
 
+  // No tracker has connected for k4.reconnect_hint_s (mvp-integrated.md 2.4.3, the first row): the advice takes the
+  // line of the status panel (2.3). r: pairing is in range (1.2), so the advice names 新規ペアリング. s: it is not.
+  scenes.r = {
+    title: "つながらないときの案内（ペアリングが範囲にある）",
+    overall: "wait", line: null, faults: [], dongle: "on", map: "unknown", calib: "unknown",
+    devices: [], allOffNone: true, advice: "pair", size: [1000, 600],
+  };
+  scenes.s = Object.assign({}, scenes.r, { title: "つながらないときの案内（ペアリングが範囲にない）", advice: "reconnect" });
+
+  // A client cannot get the Wi-Fi details because the host is not known (mvp-integrated.md 2.4.2 3, 2.4.3 the second
+  // row). Two trackers were connected before OpenUT started (no serial, no star: 2.4.2 4) and track; the third
+  // connected in this run (no VIVE Hub number from the dongle) and waits. t: the advice takes the line.
+  // u: a tracker that was connected before has gone (R4), so the notice takes the line and the advice is the last card.
+  {
+    const a = () => dev({ serial: "", tail: "", battery: 76, state: "ok", fw: null });
+    const n = dev({ serial: S(3), tail: "0003", battery: 71, state: "wait" });
+    scenes.t = {
+      title: "起動の前からつながっていたトラッカーのせいで、トラッキングを始められない",
+      overall: "wait", line: null, faults: [], dongle: "on", map: "ok", calib: "ok",
+      devices: [a(), a(), n], advice: "unknownHost", size: [1000, 600],
+    };
+    const gone = dev({ serial: "", tail: "", link: "none", state: "fault", fw: null });
+    const r4 = X.notice("R4", "Raised", X.label(gone), "");
+    scenes.u = {
+      title: "同じ（異常の案内があるとき。案内は一覧の最後）",
+      overall: "fault", line: { fault: r4 }, faults: [r4], dongle: "on", map: "ok", calib: "ok",
+      devices: [a(), n, gone], advice: "unknownHost", size: [1000, 600],
+    };
+  }
+
   window.OpenUTScenes = scenes;
   // The two made-up serials of scene j, for vr.html and fit.js.
   window.OpenUTLong32 = ["A7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001", "B7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001"];

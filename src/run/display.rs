@@ -72,6 +72,15 @@ impl TrackingDisplay {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         for output in outputs {
             if let Output::Event(event) = output {
+                // Runtime emits this only when no host is known. Its connection
+                // advice owns that case; M1's repeated-request R1 does not apply.
+                // Actual exhausted host retries still use HostWifiTimedOut.
+                if matches!(
+                    event,
+                    openut_core::event::Event::WifiRequestUnanswered { .. }
+                ) {
+                    continue;
+                }
                 self.engine.apply(Timed {
                     event,
                     at,
@@ -185,11 +194,7 @@ impl TrackingDisplay {
         {
             lines.push(WAITING.to_owned());
         }
-        lines.extend(
-            model
-                .connection_advice
-                .map(|advice| advice.message().to_owned()),
-        );
+        lines.extend(model.connection_advice.map(|advice| advice.message()));
         lines.extend(model.devices.iter().map(|row| device_line(row, &snapshot)));
         lines.extend(map_line(model.map).map(str::to_owned));
         lines.extend(calibration_line(model.calibration).map(str::to_owned));

@@ -63,16 +63,29 @@ pub enum ConnectionAdvice {
 }
 
 impl ConnectionAdvice {
-    pub const fn message(self) -> &'static str {
+    pub const fn headline(self) -> &'static str {
         match self {
-            Self::Reconnect => "トラッカーの電源を入れ直してください",
-            Self::Pair => {
-                "トラッカーがつながらないときは、新規ペアリングを開いてから、トラッカーの電源ボタンを2秒押してください"
-            }
-            Self::UnknownHost => {
-                "OpenUTの起動より前からつながっていたトラッカーがあるため、トラッキングを始められません。すべてのトラッカーの電源を入れ直してください"
-            }
+            Self::Reconnect | Self::Pair => "トラッカーが|つながっていません",
+            Self::UnknownHost => "OpenUTの|起動前に|つながった|トラッカーが|あります",
         }
+    }
+
+    pub const fn action(self) -> &'static str {
+        match self {
+            Self::Reconnect => "トラッカーの|電源を|入れ直してください",
+            Self::Pair => {
+                "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください"
+            }
+            Self::UnknownHost => "すべての|トラッカーの|電源を|入れ直してください",
+        }
+    }
+
+    pub fn message(self) -> String {
+        format!(
+            "{}。{}",
+            self.headline().replace('|', ""),
+            self.action().replace('|', "")
+        )
     }
 }
 
