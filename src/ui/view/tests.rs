@@ -437,6 +437,24 @@ fn tracker_names_use_hub_numbers_and_hosts_use_a_separate_marker() {
 }
 
 #[test]
+fn trial_window_and_setup_project_only_the_available_serial_tail() {
+    let mut tracker = row(Connection::Dongle, Some(UserState::Ok));
+    tracker.serial = Some(Serial("SYNTHETIC-TRIAL-ROSTER-A001".into()));
+    tracker.label.serial_tail = Some("A001".into());
+    let mut display = waiting();
+    display.devices.push(tracker);
+    let trial = trial_window(&display, 60);
+    assert!(trial.serial_tails_only);
+    assert!(trial.devices[0].serial == Some(("…", "A001")));
+    assert!(!window(&display, 60).serial_tails_only);
+    assert!(trial_device(&display.devices[0]).serial == Some(("…", "A001")));
+
+    display.devices[0].label.serial_tail = None;
+    assert!(trial_window(&display, 60).devices[0].serial.is_none());
+    assert!(trial_device(&display.devices[0]).serial.is_none());
+}
+
+#[test]
 fn window_count_uses_all_rows_and_hides_unconfirmed_counts() {
     let mut display = waiting();
     assert!(window(&display, 60).count.is_none());

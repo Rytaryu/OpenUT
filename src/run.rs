@@ -59,9 +59,10 @@ fn effective_settings_line(
         crate::config::AngularVelocity::Body => "body",
     };
     format!(
-        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} --try={trial} camera_fps={} Hz",
+        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} identify_wait_ms={} --try={trial} camera_fps={} Hz",
         bridge.send_velocity,
         bridge.extra_prediction_ms,
+        bridge.identify_wait_ms,
         camera_rate.fps(),
     )
 }
@@ -544,6 +545,7 @@ mod windows {
                             config.bridge.extra_prediction_ms,
                         )
                         .with_angular_velocity(config.bridge.angular_velocity)
+                        .with_identify_wait_ms(config.bridge.identify_wait_ms)
                         .with_tracker_names(names, move |bytes| names_file.save(bytes));
                 let calibration =
                     CalibrationRuntime::start(calibration_origin, config, startup_log);
@@ -1007,6 +1009,9 @@ mod windows {
                     };
                     if pipeline.take_tracker_name_save_notice() {
                         report_notice(TRACKER_NAMES_SAVE_NOTICE, &mut console, log)?;
+                    }
+                    if let Some(notice) = pipeline.take_identity_notice() {
+                        log.write(format_args!("{notice}"));
                     }
                     if pipeline.take_routing_capacity_notice() {
                         report_notice(
@@ -1849,7 +1854,8 @@ mod windows {
                 let (name_rows, names_added) = pipeline.tracker_name_counts();
                 let _ = write!(
                     line,
-                    " / 名前の表 {name_rows} 行、この起動で追加 {names_added} 行"
+                    " / 名前の表 {name_rows} 行、この起動で追加 {names_added} 行 / 名乗り待ちで渡さなかった姿勢 {} 件",
+                    pipeline_stats.identify_wait_poses,
                 );
                 for tracker in trackers {
                     let _ = write!(line, " / 受信状況　{tracker}");
@@ -1873,6 +1879,7 @@ mod startup_tests {
             send_velocity: true,
             angular_velocity: AngularVelocity::Body,
             extra_prediction_ms: 37,
+            identify_wait_ms: 12_000,
         };
         for (trial, name) in [
             (None, "off"),
@@ -1886,7 +1893,7 @@ mod startup_tests {
                 assert_eq!(
                     line,
                     format!(
-                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 --try={name} camera_fps={} Hz",
+                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 identify_wait_ms=12000 --try={name} camera_fps={} Hz",
                         rate.fps()
                     )
                 );
@@ -1895,7 +1902,7 @@ mod startup_tests {
         }
         assert_eq!(
             effective_settings_line(BridgeSettings::default(), None, CameraRate::Hz60),
-            "起動時の設定　send_velocity=false angular_velocity=off extra_prediction_ms=0 --try=off camera_fps=60 Hz"
+            "起動時の設定　send_velocity=false angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 --try=off camera_fps=60 Hz"
         );
     }
 }

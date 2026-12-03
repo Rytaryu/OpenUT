@@ -28,6 +28,7 @@ pub(super) struct WindowView<'a> {
     pub(super) map: StatusValue,
     pub(super) calibration: StatusValue,
     pub(super) devices: Vec<DeviceView<'a>>,
+    pub(super) serial_tails_only: bool,
     pub(super) count: Option<String>,
     pub(super) greyed: bool,
     pub(super) pick_folder: bool,
@@ -136,6 +137,20 @@ pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
 }
 
 pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
+    window_with_devices(display, tracking_wait_s, device, false)
+}
+
+#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+pub(super) fn trial_window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
+    window_with_devices(display, tracking_wait_s, trial_device, true)
+}
+
+fn window_with_devices<'a>(
+    display: &'a DisplayModel,
+    tracking_wait_s: u64,
+    device: fn(&'a DeviceRow) -> DeviceView<'a>,
+    serial_tails_only: bool,
+) -> WindowView<'a> {
     let selected = display.line.as_ref().and_then(|line| match line {
         Line::Fault(row) if active_fault(row) => Some(row),
         _ => None,
@@ -193,6 +208,7 @@ pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView
             CalibrationView::Unknown => StatusValue::UNKNOWN,
         },
         devices: display.devices.iter().map(device).collect(),
+        serial_tails_only,
         count: (counts_available(display) && !display.devices.is_empty()).then(|| {
             format!(
                 "現在トラッキング中：{} / {}",
@@ -269,11 +285,7 @@ fn tracking_count(display: &DisplayModel) -> usize {
         .count()
 }
 
-pub(super) fn device(row: &DeviceRow) -> DeviceView<'_> {
-    let name = match row.label.hub_number {
-        Some(HubNumber(number)) => format!("VIVE Ultimate Tracker {number}"),
-        None => "VIVE Ultimate Tracker".into(),
-    };
+fn device(row: &DeviceRow) -> DeviceView<'_> {
     let serial = row.serial.as_ref().map(|serial| {
         let value = serial.0.as_str();
         row.label
@@ -282,6 +294,24 @@ pub(super) fn device(row: &DeviceRow) -> DeviceView<'_> {
             .and_then(|tail| value.strip_suffix(tail).map(|prefix| (prefix, tail)))
             .unwrap_or((value, ""))
     });
+    device_with_serial(row, serial)
+}
+
+#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+pub(super) fn trial_device(row: &DeviceRow) -> DeviceView<'_> {
+    // Trial display labels have already been checked against the tracker roster.
+    let serial = row.label.serial_tail.as_deref().map(|tail| ("…", tail));
+    device_with_serial(row, serial)
+}
+
+fn device_with_serial<'a>(
+    row: &'a DeviceRow,
+    serial: Option<(&'a str, &'a str)>,
+) -> DeviceView<'a> {
+    let name = match row.label.hub_number {
+        Some(HubNumber(number)) => format!("VIVE Ultimate Tracker {number}"),
+        None => "VIVE Ultimate Tracker".into(),
+    };
     let (status, tone) = device_status(row.connection, row.state);
     DeviceView {
         name,

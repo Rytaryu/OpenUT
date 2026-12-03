@@ -1,6 +1,7 @@
 //! Tracker identifiers used by the event source and state engine.
 
 use std::collections::BTreeSet;
+use std::fmt;
 
 use crate::rules::{Detection, RuleId};
 use crate::state::{ConnId, Connection, DeviceView, Identity, Snapshot};
@@ -16,8 +17,14 @@ const MIN_SERIAL_TAIL: usize = 4;
 pub struct TrackerKey(pub u16);
 
 /// A tracker serial number, when the event source supplies one.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Serial(pub String);
+
+impl fmt::Debug for Serial {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("[redacted]")
+    }
+}
 
 /// The number VIVE Hub shows for the tracker's current connection.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

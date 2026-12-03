@@ -384,14 +384,13 @@ impl PairingSlotData {
         }
     }
 
-    fn serial_tail(&self) -> Option<String> {
+    fn serial_tail(&self) -> Option<&str> {
         let SlotIdentity::Known { serial, .. } = &self.identity else {
             return None;
         };
         const DISPLAY_TAIL: usize = 4;
-        let position = serial.0.char_indices().rev().nth(DISPLAY_TAIL - 1);
-        let start = position.map_or(0, |(index, _)| index);
-        Some(serial.0[start..].to_owned())
+        let (start, _) = serial.0.char_indices().rev().nth(DISPLAY_TAIL - 1)?;
+        (start > 0).then(|| &serial.0[start..])
     }
 }
 
@@ -565,7 +564,15 @@ impl Pairing {
                 first_waiting: is_first_waiting,
                 just_paired: self.just_paired[index],
                 rev: slot.rev,
-                serial_tail: slot.serial_tail(),
+                serial_tail: slot
+                    .serial_tail()
+                    .filter(|tail| {
+                        !self.slots.iter().any(|other| {
+                            matches!(&other.identity, SlotIdentity::Known { serial, .. }
+                                if !serial.0.is_empty() && tail.contains(&serial.0))
+                        })
+                    })
+                    .map(str::to_owned),
                 unpair,
                 action,
             }

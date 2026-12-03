@@ -240,7 +240,7 @@ impl Window {
                 .is_some_and(|s| s.view.stage != Stage::Idle);
         setup::update_zoom(ui.ctx(), stage_open);
         if stage_open && let Some(snapshot) = &self.setup {
-            let host = self.host.as_ref().map(view::device);
+            let host = self.host.as_ref().map(view::trial_device);
             let action = setup::draw(
                 ui,
                 &snapshot.view,
@@ -272,7 +272,7 @@ impl Window {
         }
         let display = self.display();
         let pairing = self.pairing.as_ref().map(|snapshot| &snapshot.pairing);
-        let window = view::window(display, TRACKING_WAIT_S);
+        let window = view::trial_window(display, TRACKING_WAIT_S);
         let unpair_actions = display
             .devices
             .iter()

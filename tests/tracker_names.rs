@@ -196,7 +196,7 @@ fn rejects_malformed_and_inconsistent_tables_without_disclosing_identifiers() {
     let different = json!({"id": "0000000000", "number": 1, "last_seen_utc": "2026-01-01"});
     let duplicate = json!({"id": text.to_uppercase(), "number": 2, "last_seen_utc": "2026-01-01"});
     let malformed = [
-        json!({"schema": 2, "next": 2, "rows": [row]}),
+        json!({"schema": 3, "next": 2, "rows": [row]}),
         json!({"schema": 1, "next": 2}),
         json!({"schema": 1, "next": 0, "rows": []}),
         json!({"schema": 1, "next": 1, "rows": [row]}),

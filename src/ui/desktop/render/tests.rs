@@ -24,6 +24,7 @@ fn fixture() -> (WindowView<'static>, Vec<Option<PairingAction>>) {
             tone: Some(DeviceTone::Ok),
         },
         devices: Vec::new(),
+        serial_tails_only: false,
         count: None,
         greyed: false,
         pick_folder: false,
