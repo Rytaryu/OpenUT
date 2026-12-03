@@ -25,6 +25,8 @@ pub struct TimedSample {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct SamplePair {
+    /// Stable sample identity shared by the independently aligned pose channels.
+    pub controller_at: Duration,
     /// The raw tracker pose, with no axis map or body rotation applied.
     pub tracker: Pose,
     pub controller: Pose,
@@ -332,6 +334,7 @@ impl Match<'_> {
             let at = tracker_time(sample.at, self.offset_ms)?;
             let tracker = pose_at(self.tracker.poses, at, max_gap)?;
             Some(SamplePair {
+                controller_at: sample.at,
                 tracker,
                 controller: sample.pose,
             })

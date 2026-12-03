@@ -183,7 +183,7 @@ pub(super) fn figure_eight_refined(
     ) {
         return (outcome, diagnostics);
     }
-    let Some(mut fit) = diagnostics.fit else {
+    let Some(coarse) = diagnostics.fit else {
         return (outcome, diagnostics);
     };
     if !(config.theta_orientation_weight.is_finite()
@@ -193,36 +193,61 @@ pub(super) fn figure_eight_refined(
         && config.axis_orientation_unit_rad.is_finite()
         && config.axis_orientation_unit_rad > 0.0
         && config.fine_offset_ms >= 0
-        && config.orientation_offset_ms >= 0)
+        && config.orientation_offset_ms >= 0
+        && config.scale_se_max.is_finite()
+        && config.scale_se_max >= 0.0
+        && config.scale_jackknife_blocks >= 2)
     {
         return (Err(FitError::Unsolved), diagnostics);
     }
-    let coarse_offset = fit.offset_ms;
-    let mut position_best = None;
-    for offset in neighborhood(coarse_offset, config.fine_offset_ms) {
-        let samples = aligned(offset);
-        let Ok(candidate) = solve::solve(&samples, fit.axis_map, fit.scale_mode, config) else {
-            continue;
-        };
-        let rank = (
-            candidate.position_rms_m,
-            offset.abs_diff(coarse_offset),
-            offset,
-        );
-        if position_best
-            .as_ref()
-            .is_none_or(|(best, _, _)| rank < *best)
-        {
-            position_best = Some((rank, samples, candidate));
-        }
-    }
-    let Some(((.., position_offset), positions, position_candidate)) = position_best else {
+    let Some(mut refined) = refine_selected(coarse, &aligned, config) else {
         return (Err(FitError::Unsolved), diagnostics);
     };
+    if coarse.scale_mode == ScaleMode::Estimated {
+        let scale_se = jackknife_scale_se(&refined, &aligned, config);
+        diagnostics.scale_se = scale_se;
+        if imprecise_scale(scale_se, config.scale_se_max) {
+            diagnostics.estimated_scale = Some(refined.fit.calibration.scale);
+            let fixed = FigureEightFit {
+                scale_mode: ScaleMode::FixedImprecise,
+                ..coarse
+            };
+            let Some(fixed) = refine_selected(fixed, &aligned, config) else {
+                return (Err(FitError::Unsolved), diagnostics);
+            };
+            refined = fixed;
+        }
+    }
+    diagnostics.fit = Some(refined.fit);
+    diagnostics.scale_mode = Some(refined.fit.scale_mode);
+    diagnostics.refinement = Some(refined.evidence);
+    (check_quality(refined.fit, config), diagnostics)
+}
+
+struct RefinedFit {
+    fit: FigureEightFit,
+    evidence: RefinementDiagnostics,
+    positions: Vec<SamplePair>,
+    orientations: Vec<SamplePair>,
+}
+
+fn refine_selected(
+    coarse: FigureEightFit,
+    aligned: &impl Fn(i32) -> Vec<SamplePair>,
+    config: &FigureEightConfig,
+) -> Option<RefinedFit> {
+    let (position_offset, positions, position_candidate) = best_position(
+        coarse.axis_map,
+        coarse.scale_mode,
+        coarse.offset_ms,
+        config.fine_offset_ms,
+        aligned,
+        config,
+    )?;
     let mut orientation_best = None;
     for offset in neighborhood(position_offset, config.orientation_offset_ms) {
         let samples = aligned(offset);
-        let Some(cost) = solve::orientation_minimum(&samples, fit.axis_map) else {
+        let Some(cost) = solve::orientation_minimum(&samples, coarse.axis_map) else {
             continue;
         };
         let rank = (cost, offset.abs_diff(position_offset), offset);
@@ -233,35 +258,145 @@ pub(super) fn figure_eight_refined(
             orientation_best = Some((rank, samples));
         }
     }
-    let Some(((.., orientation_offset), orientations)) = orientation_best else {
-        return (Err(FitError::Unsolved), diagnostics);
-    };
-    let candidate = match solve::refine(
+    let ((.., orientation_offset), orientations) = orientation_best?;
+    let candidate = solve::refine(
         &positions,
         &orientations,
-        fit.axis_map,
-        fit.scale_mode,
+        coarse.axis_map,
+        coarse.scale_mode,
         config,
-    ) {
-        Ok(candidate) => candidate,
-        Err(_) => return (Err(FitError::Unsolved), diagnostics),
-    };
+    )
+    .ok()?;
+    Some(RefinedFit {
+        fit: fitted_candidate(coarse, candidate, position_offset, positions.len()),
+        evidence: RefinementDiagnostics {
+            position_offset_ms: position_offset,
+            orientation_offset_ms: orientation_offset,
+            theta_orientation_weight: config.theta_orientation_weight,
+            position_only_yaw_rad: position_candidate.calibration.yaw_rad,
+        },
+        positions,
+        orientations,
+    })
+}
+
+fn best_position(
+    axis: AxisMap,
+    mode: ScaleMode,
+    center: i32,
+    width: i32,
+    aligned: &impl Fn(i32) -> Vec<SamplePair>,
+    config: &FigureEightConfig,
+) -> Option<(i32, Vec<SamplePair>, Candidate)> {
+    let mut best = None;
+    for offset in neighborhood(center, width) {
+        let samples = aligned(offset);
+        let Ok(candidate) = solve::solve(&samples, axis, mode, config) else {
+            continue;
+        };
+        let rank = (candidate.position_rms_m, offset.abs_diff(center), offset);
+        if best
+            .as_ref()
+            .is_none_or(|(previous, _, _)| rank < *previous)
+        {
+            best = Some((rank, samples, candidate));
+        }
+    }
+    let ((.., offset), samples, candidate) = best?;
+    Some((offset, samples, candidate))
+}
+
+fn fitted_candidate(
+    mut fit: FigureEightFit,
+    candidate: Candidate,
+    position_offset: i32,
+    samples: usize,
+) -> FigureEightFit {
     fit.calibration = candidate.calibration;
     fit.offset_ms = position_offset;
-    fit.sample_count = positions.len();
+    fit.sample_count = samples;
     fit.position_rms_m = candidate.position_rms_m;
     fit.orientation_spread_rad = candidate.orientation_spread_rad;
     fit.lever_arm_m = candidate.lever_arm_m;
     fit.lever_m = candidate.lever_arm_m.norm();
     fit.lever_se_m = candidate.lever_se_m;
-    diagnostics.fit = Some(fit);
-    diagnostics.refinement = Some(RefinementDiagnostics {
-        position_offset_ms: position_offset,
-        orientation_offset_ms: orientation_offset,
-        theta_orientation_weight: config.theta_orientation_weight,
-        position_only_yaw_rad: position_candidate.calibration.yaw_rad,
-    });
-    (check_quality(fit, config), diagnostics)
+    fit
+}
+
+fn jackknife_scale_se(
+    full: &RefinedFit,
+    aligned: &impl Fn(i32) -> Vec<SamplePair>,
+    config: &FigureEightConfig,
+) -> Option<f64> {
+    let blocks = config.scale_jackknife_blocks;
+    let n = full.positions.len();
+    if blocks < 2 || n < blocks {
+        return None;
+    }
+    let block_size = n / blocks;
+    let mut ids: Vec<_> = full
+        .positions
+        .iter()
+        .map(|sample| sample.controller_at)
+        .collect();
+    ids.sort_unstable();
+    // A repeated controller time cannot identify a leave-one-out block safely.
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    let mut scales = Vec::with_capacity(blocks);
+    for block in 0..blocks {
+        let start = block * block_size;
+        let end = if block + 1 == blocks {
+            n
+        } else {
+            start + block_size
+        };
+        let retained = |sample: &SamplePair| {
+            ids.binary_search(&sample.controller_at)
+                .is_ok_and(|index| !(start..end).contains(&index))
+        };
+        let positions_at = |offset| aligned(offset).into_iter().filter(retained).collect();
+        let (.., positions, _) = best_position(
+            full.fit.axis_map,
+            ScaleMode::Estimated,
+            full.fit.offset_ms,
+            2,
+            &positions_at,
+            config,
+        )?;
+        let orientations: Vec<_> = full.orientations.iter().copied().filter(retained).collect();
+        let fit = solve::refine(
+            &positions,
+            &orientations,
+            full.fit.axis_map,
+            ScaleMode::Estimated,
+            config,
+        )
+        .ok()?;
+        scales.push(fit.calibration.scale);
+    }
+    jackknife_error(&scales)
+}
+
+fn jackknife_error(scales: &[f64]) -> Option<f64> {
+    if scales.len() < 2 || !scales.iter().all(|scale| scale.is_finite() && *scale > 0.0) {
+        return None;
+    }
+    // Center before summation to keep large common offsets out of the mean.
+    let origin = scales[0];
+    let mean =
+        origin + scales.iter().map(|scale| scale - origin).sum::<f64>() / scales.len() as f64;
+    let variance = scales
+        .iter()
+        .map(|scale| (scale - mean).powi(2))
+        .sum::<f64>();
+    let error = ((scales.len() - 1) as f64 / scales.len() as f64 * variance).sqrt();
+    error.is_finite().then_some(error)
+}
+
+fn imprecise_scale(error: Option<f64>, maximum: f64) -> bool {
+    error.is_none_or(|error| !error.is_finite() || error > maximum)
 }
 
 fn neighborhood(center: i32, width: i32) -> std::ops::RangeInclusive<i32> {
@@ -547,3 +682,7 @@ mod tests {
         assert_eq!(choice.decision, Ok(known));
     }
 }
+
+#[cfg(test)]
+#[path = "axis_search/precision_tests.rs"]
+mod precision_tests;

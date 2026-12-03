@@ -82,6 +82,7 @@ pub enum ScaleMode {
     Estimated,
     FixedUnobservable,
     FixedByConfig,
+    FixedImprecise,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,4 +139,8 @@ pub struct FigureEightDiagnostics {
     pub scale_mode: Option<ScaleMode>,
     pub off_pivot_rms_m: Option<f64>,
     pub refinement: Option<RefinementDiagnostics>,
+    /// Absolute scale standard error; absent when skipped or not estimable.
+    pub scale_se: Option<f64>,
+    /// Full estimated scale before an imprecise fit was redone with scale one.
+    pub estimated_scale: Option<f64>,
 }

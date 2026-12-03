@@ -21,7 +21,7 @@ use openut::{
 };
 use openut_anonymize::{Batch, anonymize};
 use openut_hublog::decode::decode_utf16le_text;
-use openut_space::AxisMap;
+use openut_space::{AxisMap, calib::FigureEightConfig};
 
 mod watcher;
 
@@ -52,7 +52,8 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --min-axis-residual-ratio --axis-residual-floor --axis-position-unit-m
   --axis-orientation-unit-deg --theta-orientation-weight --min-pivot-ratio
   --max-position-rms-m --max-orientation-spread-deg --lever-regularization
-  --scale-observability-min-m --min-scale --max-scale --fix-scale (true または false)";
+  --scale-observability-min-m --min-scale --max-scale --fix-scale (true または false)
+  --scale-se-max --scale-jackknife-blocks";
 
 #[cfg(any(windows, test))]
 pub(crate) fn desktop_request(
@@ -291,6 +292,10 @@ fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
         "--fine-offset-ms" => set!(offset()?, fit.fine_offset_ms),
         "--orientation-offset-ms" => set!(offset()?, fit.orientation_offset_ms),
         "--theta-orientation-weight" => set!(nonnegative()?, fit.theta_orientation_weight),
+        "--scale-se-max" => set!(nonnegative()?, fit.scale_se_max),
+        "--scale-jackknife-blocks" => {
+            set!(value.parse::<usize>().ok()?, fit.scale_jackknife_blocks)
+        }
         "--max-sample-gap-ms" => set!(positive_millis()?, fit.max_sample_gap),
         "--speed-window-ms" => set!(positive_millis()?, fit.pair.speed_window),
         "--correlation-window-ms" => set!(positive_millis()?, fit.pair.correlation_window),
@@ -367,6 +372,14 @@ fn run_calib_replay(
     let mut config = trace.config.clone();
     for change in options.overrides {
         change(&mut config);
+    }
+    if config.fit.scale_jackknife_blocks < 2 {
+        config.fit.scale_jackknife_blocks = FigureEightConfig::default().scale_jackknife_blocks;
+        writeln!(
+            out,
+            "--scale-jackknife-blocks は 2 以上で指定してください。既定の 6 を使います。"
+        )
+        .map_err(calib_output_error)?;
     }
     if config.fit.min_scale > config.fit.max_scale {
         return Err("キャリブレーションの倍率の下限が上限を超えています。".to_owned());
@@ -820,6 +833,16 @@ mod command_tests {
             vec!["synthetic.json", "--theta-orientation-weight", "inf"],
             vec!["synthetic.json", "--fine-offset-ms", "-1"],
             vec!["synthetic.json", "--orientation-offset-ms", "0.5"],
+            vec!["synthetic.json", "--scale-se-max", "-0.01"],
+            vec!["synthetic.json", "--scale-se-max", "NaN"],
+            vec!["synthetic.json", "--scale-se-max", "inf"],
+            vec!["synthetic.json", "--scale-jackknife-blocks", "-1"],
+            vec!["synthetic.json", "--scale-jackknife-blocks", "2.5"],
+            vec![
+                "synthetic.json",
+                "--scale-jackknife-blocks",
+                "18446744073709551616",
+            ],
             vec!["synthetic.json", "--required-duration-ms", "0"],
             vec!["synthetic.json", "--speed-window-ms", "-1"],
             vec!["synthetic.json", "--timeout-ms", "18446744073709551616"],
@@ -866,6 +889,10 @@ mod command_tests {
                 "2",
                 "--orientation-offset-ms",
                 "7",
+                "--scale-se-max",
+                "0.02",
+                "--scale-jackknife-blocks",
+                "8",
             ]
             .into_iter()
             .map(OsString::from),
@@ -884,6 +911,8 @@ mod command_tests {
         assert_eq!(config.fit.theta_orientation_weight, 0.0);
         assert_eq!(config.fit.fine_offset_ms, 2);
         assert_eq!(config.fit.orientation_offset_ms, 7);
+        assert_eq!(config.fit.scale_se_max, 0.02);
+        assert_eq!(config.fit.scale_jackknife_blocks, 8);
         assert_eq!(
             config.fit.count.required_duration,
             Duration::from_millis(2500)
@@ -900,6 +929,26 @@ mod command_tests {
         assert!(error.starts_with("キャリブレーションの試行を読み込めませんでした"));
         assert!(!error.contains("synthetic-private-test-folder"));
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn calibration_replay_warns_and_uses_six_blocks_for_zero_or_one() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-attempts/2026-12-01-grip-slipped.json");
+        for blocks in ["0", "1"] {
+            let args = [
+                fixture.clone().into_os_string(),
+                "--scale-jackknife-blocks".into(),
+                blocks.into(),
+                "--timeout-ms".into(),
+                "1".into(),
+            ];
+            let mut out = Vec::new();
+            run_calib_replay(args.into_iter(), &mut out).unwrap();
+            let out = String::from_utf8(out).unwrap();
+            assert_eq!(out.matches("既定の 6 を使います").count(), 1);
+            assert!(!out.contains("grip-slipped.json"));
+        }
     }
 
     #[test]

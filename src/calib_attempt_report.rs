@@ -85,11 +85,24 @@ pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::
     if let Some(diagnostics) = &diagnostics.fit {
         let scale_threshold = attempt.trace.config.fit.scale_observability_min_m;
         writeln!(out, "scale_observability_min_m {scale_threshold:.6} m")?;
+        writeln!(
+            out,
+            "scale_se_max {:.6}　scale_jackknife_blocks {}",
+            attempt.trace.config.fit.scale_se_max, attempt.trace.config.fit.scale_jackknife_blocks,
+        )?;
         if let Some(mode) = diagnostics.scale_mode {
             writeln!(out, "scale_mode {}", scale_mode_name(mode))?;
         }
         if let Some(value) = diagnostics.off_pivot_rms_m {
             writeln!(out, "off_pivot_rms_m {value:.6} m")?;
+        }
+        if let Some(value) = diagnostics.scale_se {
+            writeln!(out, "scale_se {value:.6}")?;
+        } else if diagnostics.scale_mode == Some(ScaleMode::FixedImprecise) {
+            writeln!(out, "scale_se 見積もれず")?;
+        }
+        if let Some(value) = diagnostics.estimated_scale {
+            writeln!(out, "estimated_scale {value:.6}")?;
         }
         if let Some(refinement) = diagnostics.refinement {
             writeln!(
@@ -242,6 +255,7 @@ fn scale_mode_name(mode: ScaleMode) -> &'static str {
         ScaleMode::Estimated => "Estimated",
         ScaleMode::FixedUnobservable => "FixedUnobservable",
         ScaleMode::FixedByConfig => "FixedByConfig",
+        ScaleMode::FixedImprecise => "FixedImprecise",
     }
 }
 
