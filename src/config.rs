@@ -496,6 +496,7 @@ pub struct WatchConfig {
     pub lateness_ms: i64,
     pub notify: NotifyConfig,
     pub steamvr_show_s: u64,
+    pub hmd_distance: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -527,6 +528,7 @@ struct WatchSettings {
     start_wait_s: u64,
     poll_ms: u64,
     lateness_ms: i64,
+    hmd_distance: bool,
 }
 
 impl Default for WatchSettings {
@@ -537,6 +539,7 @@ impl Default for WatchSettings {
             start_wait_s: 60,
             poll_ms: 500,
             lateness_ms: 10_000,
+            hmd_distance: false,
         }
     }
 }
@@ -647,6 +650,7 @@ impl WatchConfig {
             lateness_ms: file.watch.lateness_ms,
             notify: file.notify,
             steamvr_show_s: file.steamvr.show_s,
+            hmd_distance: file.watch.hmd_distance,
         }
     }
 }
@@ -1238,6 +1242,35 @@ mod tests {
         assert_eq!(config.engine.summary.gap_s, 500);
         assert_eq!(config.engine.summary.finalize_delay_s, 45);
         assert_eq!(config.engine.summary.map_time_wait_s, 9);
+    }
+
+    #[test]
+    fn hmd_distance_logging_requires_an_explicit_boolean_opt_in_and_survives_selection_saves() {
+        assert!(!WatchConfig::default().hmd_distance);
+        assert!(!WatchConfig::parse("").unwrap().0.hmd_distance);
+        assert!(
+            !WatchConfig::parse("watch.hmd_distance = false")
+                .unwrap()
+                .0
+                .hmd_distance
+        );
+        assert!(
+            WatchConfig::parse("watch.hmd_distance = true")
+                .unwrap()
+                .0
+                .hmd_distance
+        );
+        let directory = TestDirectory::new().unwrap();
+        let path = directory.0.join("config.toml");
+        fs::write(&path, "watch.hmd_distance = true").unwrap();
+        WatchConfig::save_selections(&path, None, NotifyConfig::default()).unwrap();
+        assert!(WatchConfig::read(Some(&path)).0.hmd_distance);
+        for invalid in ["'true'", "1", "[]"] {
+            fs::write(&path, format!("watch.hmd_distance = {invalid}")).unwrap();
+            let (config, warning) = WatchConfig::read(Some(&path));
+            assert!(!config.hmd_distance);
+            assert_eq!(warning, Some(ConfigWarning::Syntax));
+        }
     }
 
     #[test]

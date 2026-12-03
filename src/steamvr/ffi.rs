@@ -299,6 +299,9 @@ impl Session {
                     vr::ETrackedDeviceClass_TrackedDeviceClass_Controller => {
                         Some(TrackedDeviceClass::Controller)
                     }
+                    vr::ETrackedDeviceClass_TrackedDeviceClass_GenericTracker => {
+                        Some(TrackedDeviceClass::GenericTracker)
+                    }
                     vr::ETrackedDeviceClass_TrackedDeviceClass_Invalid => None,
                     _ => Some(TrackedDeviceClass::Other),
                 };
