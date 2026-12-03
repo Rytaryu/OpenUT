@@ -16,6 +16,7 @@ pub enum Input<W = ()> {
     DongleRemoved,
     Stopped,
     Connected(Target),
+    Attached(Target),
     Disconnected(Slot),
     IdentityComplete(Slot),
     Serial { slot: Slot, serial: Serial },
@@ -115,6 +116,8 @@ pub enum SendOutcome {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogKind {
+    Attached,
+    AttachedWifiRequested,
     IdentifyTimedOut,
     HostWifiUnavailable,
     HostRestarted,
@@ -131,6 +134,12 @@ pub struct RuntimeLog {
 impl fmt::Display for RuntimeLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self.kind {
+            LogKind::Attached => {
+                "起動前から接続されていたトラッカーを引き継ぎました。命令は送りません"
+            }
+            LogKind::AttachedWifiRequested => {
+                "引き継いだトラッカーの要求で、Wi-Fi 情報を待つ状態に移りました"
+            }
             LogKind::IdentifyTimedOut => "名乗りを待つ時間が過ぎました",
             LogKind::HostWifiUnavailable => "ホストの Wi-Fi 情報が届きませんでした",
             LogKind::HostRestarted => "ホストの開始をやり直します",
@@ -138,7 +147,14 @@ impl fmt::Display for RuntimeLog {
         };
         write!(f, "{} ms", self.at_ms)?;
         if let Some(target) = self.target {
-            write!(f, " 枠 {}（{}）", target.slot.number(), target.label.0)?;
+            if matches!(
+                self.kind,
+                LogKind::Attached | LogKind::AttachedWifiRequested
+            ) {
+                write!(f, " 枠 {}", target.slot.number())?;
+            } else {
+                write!(f, " 枠 {}（{}）", target.slot.number(), target.label.0)?;
+            }
         }
         write!(f, " {message}")
     }

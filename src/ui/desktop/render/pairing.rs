@@ -93,11 +93,11 @@ fn reason_text(problem: Problem) -> (&'static str, &'static str) {
             "ドングルをPCに接続してから、やり直してください",
         ),
         Problem::Blocked(PairingBlock::CaptureOverflow) => (
-            "受信報告が欠けたため、送信を停止しました",
-            "OpenUTを終了して、起動し直してください",
+            "データを取りこぼしたので、操作を止めています",
+            "OpenUTを起動し直してください",
         ),
         Problem::Blocked(PairingBlock::HubAppeared) => (
-            "VIVE Hubが起動したため、送信を停止しました",
+            "VIVE Hubが起動したので、操作を止めています",
             "VIVE Hubを終了してから、OpenUTを起動し直してください",
         ),
         Problem::Blocked(PairingBlock::TrialDisabled) => (
@@ -270,6 +270,14 @@ fn draw_slot(painter: &Painter, bounds: Rect, slot: &PairingSlotView, light_colo
                     font(13.0, true),
                     INK,
                 );
+            } else if !connected {
+                painter.text(
+                    bounds.center_top() + vec2(0.0, 83.0),
+                    Align2::CENTER_CENTER,
+                    "登録済み・未接続",
+                    font(13.0, false),
+                    INK_2,
+                );
             }
         }
     }
@@ -328,17 +336,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn registered_offline_slots_have_a_label_and_no_connected_indicator() {
+        use openut_dongle::decode::SlotStatus;
+        use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput};
+
+        let mut pairing = Pairing::new(PairingConfig::default());
+        let mut snapshot = [SlotStatus {
+            status: 3,
+            timeout_ms: 0,
+            flags: 0,
+        }; 5];
+        for index in [0, 1, 3] {
+            snapshot[index] = SlotStatus {
+                status: 8,
+                timeout_ms: 0,
+                flags: 50,
+            };
+        }
+        assert!(
+            pairing
+                .apply(0, PairingInput::Slots(snapshot), Ok(()))
+                .is_empty()
+        );
+        let view = pairing.view();
+        let context = egui::Context::default();
+        for _ in 0..2 {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 200.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    slots(ui, &view);
+                },
+            );
+            output.textures_delta.clear();
+            assert_eq!(output.shapes.iter().filter(|clipped| matches!(
+                &clipped.shape, Shape::Text(shape) if shape.galley.text() == "登録済み・未接続"
+            )).count(), 3);
+            assert!(!output.shapes.iter().any(|clipped| matches!(
+                &clipped.shape, Shape::Circle(shape) if shape.fill == OK
+            )));
+        }
+    }
+
+    #[test]
     fn latched_safety_reasons_explain_the_cause_and_restart_instead_of_trial_flags() {
         for block in [PairingBlock::CaptureOverflow, PairingBlock::HubAppeared] {
             let (title, body) = reason_text(Problem::Blocked(block));
-            assert!(title.contains("送信を停止しました"));
+            assert!(title.contains("操作を止めています"));
             assert!(body.contains("OpenUT") && body.contains("起動し直してください"));
             assert!(!body.contains("--try"));
         }
         assert!(
             reason_text(Problem::Blocked(PairingBlock::CaptureOverflow))
                 .0
-                .contains("受信報告")
+                .contains("データを取りこぼしたので")
         );
         assert!(
             reason_text(Problem::Blocked(PairingBlock::HubAppeared))

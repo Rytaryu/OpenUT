@@ -32,22 +32,21 @@ const RGBA_BYTES_PER_PIXEL: u32 = 4;
 const SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const _: () = assert!(vr::ETrackingResult_TrackingResult_Running_OK as i64 == TRACKING_RUNNING_OK);
 
-#[derive(Default)]
 pub(super) struct OpenVrBackend {
     session: Option<Session>,
-    next_server_check: Option<Instant>,
+    next_server_check: Instant,
 }
 
 impl OpenVrBackend {
     pub(super) fn running_only() -> Self {
         Self {
-            next_server_check: Some(Instant::now()),
-            ..Self::default()
+            session: None,
+            next_server_check: Instant::now(),
         }
     }
 
     fn check_server(&mut self, now: Instant) -> Option<bool> {
-        self.next_server_check = now.checked_add(SERVER_CHECK_INTERVAL).or(Some(now));
+        self.next_server_check = now.checked_add(SERVER_CHECK_INTERVAL).unwrap_or(now);
         HubProcess.check(&["vrserver.exe".to_owned()])
     }
 }
@@ -55,12 +54,12 @@ impl OpenVrBackend {
 impl Backend for OpenVrBackend {
     fn connect(&mut self) -> Result<(), String> {
         if self.session.is_none() {
-            // Overlay applications can initialize the runtime. The watcher should
-            // only join a running SteamVR server so desktop routing works while it is off.
-            if self.next_server_check.is_some() && self.check_server(Instant::now()) != Some(true) {
-                return Err("SteamVR server is not running or could not be checked".to_owned());
-            }
-            self.session = Some(Session::connect()?);
+            // Overlay initialization can launch SteamVR. Both run and the watcher
+            // must confirm that the user has started it, including after a Quit.
+            self.session = Some(super::connect_running(
+                self.check_server(Instant::now()),
+                Session::connect,
+            )?);
         }
         Ok(())
     }
@@ -71,9 +70,7 @@ impl Backend for OpenVrBackend {
 
     fn poll_event(&mut self) -> Option<SteamVrEvent> {
         let now = Instant::now();
-        if self.next_server_check.is_some_and(|next| now >= next)
-            && self.check_server(now) == Some(false)
-        {
+        if now >= self.next_server_check && self.check_server(now) == Some(false) {
             // SteamVR can disappear without delivering a Quit event after an abnormal exit.
             return Some(SteamVrEvent::Quit);
         }

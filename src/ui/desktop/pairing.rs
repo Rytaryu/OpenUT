@@ -214,7 +214,12 @@ impl Dialogs {
             && (pending.is_some() || self.block != Some(block))
             && (pending.is_some() || self.admission)
         {
-            if pending != Some(Request::Unpair) {
+            if pending != Some(Request::Unpair)
+                || matches!(
+                    block,
+                    PairingBlock::HubAppeared | PairingBlock::CaptureOverflow
+                )
+            {
                 self.admission = false;
             }
             self.reason = Some(pairing::Problem::Blocked(block));
@@ -327,5 +332,28 @@ mod tests {
         assert!(dialogs.admission);
         dialogs.request(&PairingAction::Close);
         assert!(!dialogs.admission);
+    }
+
+    #[test]
+    fn a_latched_stop_closes_admission_even_when_an_unpair_request_is_pending() {
+        for block in [PairingBlock::CaptureOverflow, PairingBlock::HubAppeared] {
+            let mut view = Pairing::new(PairingConfig::default()).view();
+            view.state = PairingState::Open;
+            let mut dialogs = Dialogs::default();
+            dialogs.request(&PairingAction::Open);
+            assert!(!dialogs.observe(&view));
+            dialogs.request(&PairingAction::Unpair {
+                slot: Slot::new(2).unwrap(),
+                rev: SlotRev(5),
+                kind: UnpairKind::Unnamed,
+            });
+            view.state = PairingState::Stopped;
+            view.blocked = Some(block);
+            assert!(dialogs.observe(&view));
+            assert!(!dialogs.admission);
+            assert!(
+                matches!(dialogs.reason, Some(pairing::Problem::Blocked(reason)) if reason == block)
+            );
+        }
     }
 }

@@ -207,6 +207,41 @@ struct Case {
 }
 
 #[test]
+fn latched_reasons_reject_individual_and_all_power_actions_after_fresh_observations() {
+    for reason in [PowerBlock::HubAppeared, PowerBlock::CaptureOverflow] {
+        let mut replay = Replay::connected();
+        replay.runtime.set_allowed(1, Err(reason));
+        replay.runtime.take_effects();
+        for (at_ms, action) in [
+            (
+                2,
+                PowerAction::Off {
+                    slot: slot(),
+                    conn: CONNECTION,
+                },
+            ),
+            (10_000, PowerAction::AllOff),
+        ] {
+            replay.runtime.apply(
+                at_ms,
+                PowerInput::Connected {
+                    target: target(),
+                    conn: CONNECTION,
+                    host: false,
+                    usb: false,
+                },
+            );
+            replay.runtime.action(at_ms, action);
+            assert!(replay.runtime.take_sends().is_empty());
+            let effects = replay.runtime.take_effects();
+            assert_eq!(effects, [PowerOutput::Blocked(reason)]);
+            assert_eq!(replay.runtime.view().blocked, Some(reason));
+            assert!(replay.marks.is_empty());
+        }
+    }
+}
+
+#[test]
 fn thirteen_design_rows_flow_from_transport_receipts_through_the_adapter_into_engine_counts() {
     use SendOutcome::{Failed, Sent};
     use Step::{Cut, Result as Receipt, Retry, Tick};

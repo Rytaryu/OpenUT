@@ -322,6 +322,12 @@ impl TrackerEvents {
         input.map_or_else(Vec::new, |input| self.pairing_input(at_ms, input))
     }
 
+    pub(super) fn observe_pairing_pose(&mut self, at_ms: u64, slot: Slot) -> Vec<Output> {
+        self.runtime.current().connections[slot.index()].map_or_else(Vec::new, |conn| {
+            self.pairing_input(at_ms, PairingInput::Pose { slot, conn })
+        })
+    }
+
     pub(super) fn observe_pairing_departure(&mut self, at_ms: u64, target: Target) -> Vec<Output> {
         let slot = target.slot;
         self.runtime.current().connections[slot.index()].map_or_else(Vec::new, |conn| {

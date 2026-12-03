@@ -62,7 +62,7 @@ impl PowerRuntime {
             self.connections.fill(None);
         }
         let input = match allowed {
-            Err(PowerBlock::HubRunning) => PowerInput::HubAppeared,
+            Err(PowerBlock::HubRunning | PowerBlock::HubAppeared) => PowerInput::HubAppeared,
             Err(PowerBlock::DongleMissing) => PowerInput::DongleRemoved,
             _ => PowerInput::Tick,
         };

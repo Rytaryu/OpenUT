@@ -123,6 +123,10 @@ pub enum PairingInput {
         slot: Slot,
         conn: ConnId,
     },
+    Pose {
+        slot: Slot,
+        conn: ConnId,
+    },
     Disconnected {
         slot: Slot,
         conn: ConnId,
@@ -239,6 +243,8 @@ struct PairingSlotData {
     rev: SlotRev,
     latest_conn: Option<ConnId>,
     connected_conn: Option<ConnId>,
+    // Repeated RF hints do not invalidate the same slot revision more than once.
+    last_rf_status: Option<u8>,
     recorded: bool,
     state: PairingSlotState,
 }
@@ -250,6 +256,7 @@ impl PairingSlotData {
             rev: SlotRev(0),
             latest_conn: None,
             connected_conn: None,
+            last_rf_status: None,
             recorded: false,
             state: PairingSlotState::Empty,
         }
@@ -271,7 +278,27 @@ impl PairingSlotData {
         }
         self.latest_conn = Some(conn);
         self.connected_conn = Some(conn);
+        self.last_rf_status = None;
         self.identity = SlotIdentity::Pending { conn };
+        self.recorded = true;
+        self.state = PairingSlotState::PairedConnected;
+        self.bump();
+        true
+    }
+
+    fn pose(&mut self, conn: ConnId) -> bool {
+        if self.latest_conn != Some(conn) {
+            return self.connected(conn);
+        }
+        if !self.recorded {
+            return false;
+        }
+        if self.connected_conn == Some(conn) {
+            self.state = PairingSlotState::PairedConnected;
+            return true;
+        }
+        self.connected_conn = Some(conn);
+        self.last_rf_status = None;
         self.recorded = true;
         self.state = PairingSlotState::PairedConnected;
         self.bump();
@@ -282,6 +309,7 @@ impl PairingSlotData {
         if self.connected_conn == Some(conn) {
             self.identification_complete(conn);
             self.connected_conn = None;
+            self.last_rf_status = None;
             self.state = PairingSlotState::PairedDisconnected;
         }
     }
@@ -307,7 +335,7 @@ impl PairingSlotData {
         const WAITING: u8 = 1 << 2;
         let recorded = status.flags & PAIRED_FLAG != 0;
         let missed_connection = self.connected_conn.is_none()
-            && self.state != PairingSlotState::PairedConnected
+            && self.last_rf_status != Some(status.status)
             && (status.status == 8
                 || (status.status == 6 && self.state != PairingSlotState::Waiting));
         let disconnected = status.status == 5;
@@ -325,8 +353,9 @@ impl PairingSlotData {
         }
 
         self.recorded = recorded;
+        self.last_rf_status = Some(status.status);
         self.state = match status.status {
-            8 if recorded => PairingSlotState::PairedConnected,
+            8 if recorded && self.connected_conn.is_some() => PairingSlotState::PairedConnected,
             6 => PairingSlotState::Waiting,
             _ if recorded => PairingSlotState::PairedDisconnected,
             _ if status.flags & WAITING != 0 => PairingSlotState::Waiting,
@@ -337,6 +366,7 @@ impl PairingSlotData {
     fn unpaired(&mut self) {
         self.invalidate();
         self.connected_conn = None;
+        self.last_rf_status = None;
         self.recorded = false;
         self.state = PairingSlotState::Empty;
     }
@@ -536,9 +566,6 @@ impl Pairing {
                 } else {
                     PairingBlock::HubRunning
                 };
-                if reason == PairingBlock::HubAppeared {
-                    self.unpair_enabled = false;
-                }
                 self.stop_if_active(reason);
                 return Vec::new();
             }
@@ -563,6 +590,15 @@ impl Pairing {
             PairingInput::Connected { slot, conn } => {
                 let index = slot.index();
                 if self.slots[index].connected(*conn) {
+                    self.observe_query_slot(index);
+                    if self.open_slots[index].take().is_some() {
+                        self.just_paired[index] = true;
+                    }
+                }
+            }
+            PairingInput::Pose { slot, conn } => {
+                let index = slot.index();
+                if self.slots[index].pose(*conn) {
                     self.observe_query_slot(index);
                     if self.open_slots[index].take().is_some() {
                         self.just_paired[index] = true;
@@ -598,6 +634,7 @@ impl Pairing {
             PairingInput::Slots(_)
             | PairingInput::QueryReply { .. }
             | PairingInput::Connected { .. }
+            | PairingInput::Pose { .. }
             | PairingInput::HubAppeared
             | PairingInput::DongleRemoved => {}
         }
@@ -625,12 +662,9 @@ impl Pairing {
         match allowed {
             Ok(()) => self.unpair_enabled = true,
             Err(reason) => {
-                if matches!(
-                    reason,
-                    PairingBlock::TrialDisabled
-                        | PairingBlock::HubAppeared
-                        | PairingBlock::CaptureOverflow
-                ) {
+                // Keep existing row actions visible after a latched stop so a click
+                // can explain it. The action gate still rejects every command.
+                if reason == PairingBlock::TrialDisabled {
                     self.unpair_enabled = false;
                 }
                 self.stop_if_active(reason);

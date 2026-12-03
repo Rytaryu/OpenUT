@@ -378,13 +378,15 @@ impl SetupSender for SetupRuntime {
 fn status(view: SetupView) -> &'static str {
     if let Some(failure) = view.failure {
         return match failure {
-            Failure::HubRunning => "VIVE Hub が動いています",
+            Failure::HubRunning | Failure::HubAppeared => "VIVE Hub が動いています",
             Failure::DongleRemoved => "ドングルが接続されていません",
             Failure::HostDisconnected => "ホストとの接続が切れました",
             Failure::NotTracking => "トラッカーが位置を出せませんでした",
             Failure::TimedOut => "時間内に完了できませんでした",
             Failure::SaveFailed => "トラッカーマップを保存できませんでした",
-            Failure::SendingDisabled => "ドングルへの送信が停止しています",
+            Failure::SendingDisabled | Failure::CaptureOverflow => {
+                "ドングルへの送信が停止しています"
+            }
             Failure::NoTrackers => "つながっているトラッカーがありません",
         };
     }

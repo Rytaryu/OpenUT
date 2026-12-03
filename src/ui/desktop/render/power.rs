@@ -461,6 +461,8 @@ mod tests {
     fn guard_reason_shows_approved_copy_and_escape_closes_without_an_action() {
         for block in [
             PowerBlock::HubRunning,
+            PowerBlock::HubAppeared,
+            PowerBlock::CaptureOverflow,
             PowerBlock::DongleMissing,
             PowerBlock::TrialDisabled,
         ] {

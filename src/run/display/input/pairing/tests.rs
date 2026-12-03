@@ -65,6 +65,45 @@ fn rf_status(at_ms: u64, slots: [SlotStatus; Slot::COUNT]) -> RawReport {
 }
 
 #[test]
+fn registration_snapshot_needs_a_live_pair_or_pose_before_showing_connected() {
+    use crate::run::display::input::tests::pose;
+
+    let mut tracker = tracker();
+    let mut slots = empty_slots();
+    for index in [0, 1, 3] {
+        slots[index] = SlotStatus {
+            status: 8,
+            timeout_ms: 0,
+            flags: 50,
+        };
+    }
+    assert!(tracker.report(&rf_status(1, slots)).is_empty());
+    for index in [0, 1, 3] {
+        assert_eq!(
+            tracker.pairing_view().slots[index].state,
+            openut_runtime::pairing::PairingSlotState::PairedDisconnected
+        );
+    }
+    tracker.report(&text(2, 1, 2, b"NADSsynthetic-text-only"));
+    assert_eq!(
+        tracker.pairing_view().slots[1].state,
+        openut_runtime::pairing::PairingSlotState::PairedDisconnected
+    );
+    tracker.report(&pair(3, 0, 1, false));
+    tracker.report(&pose(4, 1, 2, 1, 2));
+    for index in [0, 1] {
+        assert_eq!(
+            tracker.pairing_view().slots[index].state,
+            openut_runtime::pairing::PairingSlotState::PairedConnected
+        );
+    }
+    assert_eq!(
+        tracker.pairing_view().slots[3].state,
+        openut_runtime::pairing::PairingSlotState::PairedDisconnected
+    );
+}
+
+#[test]
 fn identity_requires_the_current_slots_own_pair_and_identification_reports() {
     let mut tracker = tracker();
     tracker.report(&text(1, 2, 1, EARLY_IDENTITY));
@@ -396,21 +435,19 @@ fn latched_safety_stops_keep_the_specific_pairing_reason_and_emit_no_commands() 
         assert_eq!(tracker.pairing_view().state, PairingState::Stopped);
         assert_eq!(tracker.pairing_view().blocked, Some(reason));
         assert!(!tracker.pairing_send_allowed());
-        assert!(
-            tracker
-                .pairing_view()
-                .slots
-                .iter()
-                .all(|slot| slot.unpair_action().is_none())
-        );
+        let unpair = tracker.pairing_view().slots[TRACKER_SLOT]
+            .unpair_action()
+            .expect("keep the existing action available to explain the stop");
         for at in [5, 10_000] {
-            let output = tracker.pairing_input(at, PairingInput::Action(PairingAction::Open));
-            assert!(
-                output
-                    .iter()
-                    .all(|output| !matches!(output, Output::Send(_)))
-            );
-            assert_eq!(tracker.pairing_view().blocked, Some(reason));
+            for action in [PairingAction::Open, unpair.clone()] {
+                let output = tracker.pairing_input(at, PairingInput::Action(action));
+                assert!(
+                    output
+                        .iter()
+                        .all(|output| !matches!(output, Output::Send(_)))
+                );
+                assert_eq!(tracker.pairing_view().blocked, Some(reason));
+            }
         }
     }
 }

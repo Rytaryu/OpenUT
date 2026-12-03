@@ -234,7 +234,11 @@ impl<W> Runtime<W> {
             .iter()
             .flatten()
             .filter(|state| state.phase == SlotPhase::Identifying)
-            .map(|state| (state.identify_until_ms, Timer::Identify(state.target.slot)))
+            .filter_map(|state| {
+                state
+                    .identify_until_ms
+                    .map(|deadline| (deadline, Timer::Identify(state.target.slot)))
+            })
             .chain(
                 self.pick_until_ms
                     .filter(|_| self.pending_setup_host.is_none())
@@ -256,6 +260,7 @@ impl<W> Runtime<W> {
             Input::DongleAdded => output.push(Output::Event(Event::DongleAdded)),
             Input::DongleRemoved | Input::Stopped => {}
             Input::Connected(target) => self.connect(target, at_ms, output),
+            Input::Attached(target) => self.attach(target, at_ms, output),
             Input::Disconnected(slot) => self.disconnect(slot, at_ms, output),
             Input::IdentityComplete(slot) => self.identify_complete(slot, at_ms, output),
             Input::Serial { slot, serial } => {
@@ -275,7 +280,9 @@ impl<W> Runtime<W> {
                 }
             }
             Input::HostClaim { slot, host } => {
-                if let Some(state) = &mut self.slots[slot.index()] {
+                if let Some(state) = &mut self.slots[slot.index()]
+                    && state.phase != SlotPhase::Attached
+                {
                     state.claims_host = host;
                 }
             }
@@ -313,7 +320,7 @@ impl<W> Runtime<W> {
         let slot = target.slot;
         if self.slots[slot.index()]
             .as_ref()
-            .is_some_and(|state| state.target == target)
+            .is_some_and(|state| state.target == target && state.connection_observed)
         {
             return;
         }
@@ -331,6 +338,23 @@ impl<W> Runtime<W> {
             tracker: slot.tracker_key(),
             usb: false,
         }));
+    }
+
+    fn attach(&mut self, target: Target, at_ms: u64, output: &mut Vec<Output>) {
+        // Data may fill an empty slot, but cannot replace a live connection.
+        if self.slots[target.slot.index()].is_some() {
+            return;
+        }
+        let Some(next) = self.next_connection.0.checked_add(1) else {
+            return;
+        };
+        self.next_connection = ConnId(next);
+        self.slots[target.slot.index()] = Some(SlotState::attached(target, self.next_connection));
+        output.push(Output::Event(Event::TrackerAdded {
+            tracker: target.slot.tracker_key(),
+            usb: false,
+        }));
+        Self::log(output, at_ms, Some(target), LogKind::Attached);
     }
 
     fn disconnect(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
