@@ -6,6 +6,7 @@ use openut::calib_attempt;
 use openut::calib_attempt_report;
 use openut::calib_flow::{replay_attempt, replay_attempt_with_motion};
 use openut_space::calib::{MotionComparison, MotionDiagnostics, MotionFit};
+use openut_space::{Calibration, Vec3};
 
 struct Scratch(PathBuf);
 
@@ -126,7 +127,7 @@ fn within(actual: f64, expected: f64, tolerance: f64) {
     );
 }
 
-fn design392(motion: &MotionDiagnostics, second: bool) {
+fn design392(motion: &MotionDiagnostics, second: bool, text: &str) {
     // Design answer #392, section 3, independently recomputed from the frozen
     // main samples. These tolerances are the designer's stated tolerances.
     let (n, prefixes, plain, joint, residual_yz, joint_yz, r2, rms_v, deltas) = if second {
@@ -207,6 +208,12 @@ fn design392(motion: &MotionDiagnostics, second: bool) {
     for (actual, expected) in [rms.x, rms.y, rms.z].into_iter().zip(rms_v) {
         within(actual, expected, 0.002);
     }
+    assert_eq!(
+        text.lines()
+            .filter(|row| row.starts_with("motion_delta "))
+            .count(),
+        4
+    );
     for (window_index, (comparison, seconds)) in [
         (&motion.first_four_seconds, 4.0),
         (&motion.first_six_seconds, 6.0),
@@ -243,6 +250,33 @@ fn design392(motion: &MotionDiagnostics, second: bool) {
                 expected[2],
                 0.3,
             );
+            let window = ["first_four_seconds", "first_six_seconds"][window_index];
+            let model = ["without_velocity", "with_velocity"][model_index];
+            let row = line(text, &format!("motion_delta {window} {model} "));
+            assert_eq!(
+                (row[3], row[5], row[7]),
+                ("theta_deg", "scale_percent", "translation_norm_mm")
+            );
+            let theta = number(row[4]);
+            let scale = number(row[6]);
+            let translation = number(row[8]);
+            // Check the emitted numbers against the independent design table,
+            // then check the exact sign, ratio, and units on the unrounded fits.
+            within(theta, expected[0], 0.05);
+            within(scale, expected[1], 0.1);
+            within(translation, expected[2], 0.3);
+            close(
+                theta,
+                (fit.calibration.yaw_rad - full.calibration.yaw_rad).to_degrees(),
+            );
+            close(
+                scale,
+                (fit.calibration.scale / full.calibration.scale - 1.0) * 100.0,
+            );
+            close(
+                translation,
+                (fit.calibration.translation - full.calibration.translation).norm() * 1000.0,
+            );
         }
     }
 }
@@ -268,7 +302,6 @@ fn old_real_records_get_finite_motion_diagnostics_through_the_actual_cli_without
             "diagnostics cannot change outcome, transform, mode, samples, or record fields"
         );
         let motion = motion.expect("the old real fixture supplies counted samples");
-        design392(&motion, name.contains("grip-slipped"));
         let scratch = Scratch::new();
         let output = Command::new(env!("CARGO_BIN_EXE_openut"))
             .arg("calib-replay")
@@ -292,6 +325,7 @@ fn old_real_records_get_finite_motion_diagnostics_through_the_actual_cli_without
             .find(&normal)
             .expect("normal replay output remains unchanged");
         let extra = &text[start + normal.len()..];
+        design392(&motion, name.contains("grip-slipped"), extra);
         assert!(extra.starts_with("速さの診断（再生のみ。推定の結果には使いません）\n"));
         assert!(!normal.contains("residual_velocity_matrix"));
         assert!(extra.contains(
@@ -364,6 +398,117 @@ fn old_real_records_get_finite_motion_diagnostics_through_the_actual_cli_without
                 !json.contains(field),
                 "replay-only field {field} must not change the schema"
             );
+        }
+    }
+}
+
+fn synthetic_motion() -> MotionDiagnostics {
+    let fit = |yaw: f64, scale, translation| {
+        Some(MotionFit {
+            calibration: Calibration::new(yaw.to_radians(), translation, scale),
+            position_rms_m: 0.0,
+            sample_count: 7,
+            velocity_matrix_s: None,
+        })
+    };
+    let comparison = |without_velocity, with_velocity| MotionComparison {
+        counted_seconds: 4.0,
+        admitted_sample_count: 7,
+        velocity_sample_count: 7,
+        without_velocity,
+        with_velocity,
+    };
+    MotionDiagnostics {
+        residual_velocity_matrix_s: None,
+        held_out_r_squared: None,
+        controller_rms_velocity_m_s: None,
+        full: comparison(
+            fit(10.0, 2.0, Vec3::new(1.0, 2.0, 3.0)),
+            fit(-20.0, 4.0, Vec3::new(-3.0, -2.0, -1.0)),
+        ),
+        first_four_seconds: comparison(
+            fit(7.0, 3.0, Vec3::new(4.0, 6.0, 3.0)),
+            fit(-18.0, 2.0, Vec3::new(-3.0, -5.0, 3.0)),
+        ),
+        first_six_seconds: comparison(
+            fit(15.0, 1.0, Vec3::new(1.0, 2.0, 3.0)),
+            fit(-25.0, 6.0, Vec3::new(-3.0, -2.0, -1.0)),
+        ),
+    }
+}
+
+fn render_motion(motion: &MotionDiagnostics) -> String {
+    let mut output = Vec::new();
+    calib_attempt_report::write_motion_report(&mut output, Some(motion)).unwrap();
+    String::from_utf8(output).unwrap()
+}
+
+#[test]
+fn motion_delta_writer_reports_signed_degrees_scale_ratios_and_translation_norm_in_mm() {
+    let output = render_motion(&synthetic_motion());
+    for (window, model, expected) in [
+        (
+            "first_four_seconds",
+            "without_velocity",
+            [-3.0, 50.0, 5000.0],
+        ),
+        ("first_four_seconds", "with_velocity", [2.0, -50.0, 5000.0]),
+        ("first_six_seconds", "without_velocity", [5.0, -50.0, 0.0]),
+        ("first_six_seconds", "with_velocity", [-5.0, 50.0, 0.0]),
+    ] {
+        let row = line(&output, &format!("motion_delta {window} {model} "));
+        assert_eq!(
+            (row[3], row[5], row[7]),
+            ("theta_deg", "scale_percent", "translation_norm_mm")
+        );
+        for (actual, expected) in [number(row[4]), number(row[6]), number(row[8])]
+            .into_iter()
+            .zip(expected)
+        {
+            close(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn missing_full_or_short_fit_suppresses_only_that_models_delta_rows() {
+    for missing in [
+        "full_without",
+        "full_with",
+        "four_without",
+        "four_with",
+        "six_without",
+        "six_with",
+    ] {
+        let mut motion = synthetic_motion();
+        match missing {
+            "full_without" => motion.full.without_velocity = None,
+            "full_with" => motion.full.with_velocity = None,
+            "four_without" => motion.first_four_seconds.without_velocity = None,
+            "four_with" => motion.first_four_seconds.with_velocity = None,
+            "six_without" => motion.first_six_seconds.without_velocity = None,
+            "six_with" => motion.first_six_seconds.with_velocity = None,
+            _ => unreachable!(),
+        }
+        let output = render_motion(&motion);
+        assert_eq!(
+            output
+                .lines()
+                .filter(|row| row.starts_with("motion_delta "))
+                .count(),
+            4
+        );
+        for (window, short_name) in [("first_four_seconds", "four"), ("first_six_seconds", "six")] {
+            for (model, suffix) in [("without_velocity", "without"), ("with_velocity", "with")] {
+                let row = line(&output, &format!("motion_delta {window} {model} "));
+                let unavailable = missing == format!("full_{suffix}")
+                    || missing == format!("{short_name}_{suffix}");
+                if unavailable {
+                    assert_eq!(row[3..], ["算出できず"], "{missing}: {window}/{model}");
+                } else {
+                    assert_eq!(row[3], "theta_deg", "{missing}: {window}/{model}");
+                }
+            }
         }
     }
 }

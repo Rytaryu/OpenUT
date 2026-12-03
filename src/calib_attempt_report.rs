@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use openut_space::calib::{FitError, MotionComparison, MotionDiagnostics, ScaleMode};
+use openut_space::calib::{FitError, MotionComparison, MotionDiagnostics, MotionFit, ScaleMode};
 
 use crate::calib_attempt::AttemptEnd;
 use crate::calib_flow::{CalibrationAttempt, CalibrationFailure};
@@ -84,7 +84,59 @@ pub fn write_motion_report(
     ] {
         write_motion_comparison(out, name, comparison)?;
     }
+    for (name, comparison) in [
+        ("first_four_seconds", &diagnostics.first_four_seconds),
+        ("first_six_seconds", &diagnostics.first_six_seconds),
+    ] {
+        for (model, short, full) in [
+            (
+                "without_velocity",
+                comparison.without_velocity.as_ref(),
+                diagnostics.full.without_velocity.as_ref(),
+            ),
+            (
+                "with_velocity",
+                comparison.with_velocity.as_ref(),
+                diagnostics.full.with_velocity.as_ref(),
+            ),
+        ] {
+            write_motion_delta(out, name, model, short, full)?;
+        }
+    }
     Ok(())
+}
+
+fn write_motion_delta(
+    out: &mut impl Write,
+    name: &str,
+    model: &str,
+    short: Option<&MotionFit>,
+    full: Option<&MotionFit>,
+) -> io::Result<()> {
+    let delta = short.zip(full).and_then(|(short, full)| {
+        let short = short.calibration;
+        let full = full.calibration;
+        if short.scale <= 0.0 || full.scale <= 0.0 {
+            return None;
+        }
+        let values = [
+            (short.yaw_rad - full.yaw_rad).to_degrees(),
+            (short.scale / full.scale - 1.0) * 100.0,
+            (short.translation - full.translation).norm() * 1000.0,
+        ];
+        values
+            .iter()
+            .all(|value| value.is_finite())
+            .then_some(values)
+    });
+    if let Some([theta, scale, translation]) = delta {
+        writeln!(
+            out,
+            "motion_delta {name} {model} theta_deg {theta:.6} scale_percent {scale:.6} translation_norm_mm {translation:.6}",
+        )
+    } else {
+        writeln!(out, "motion_delta {name} {model} 算出できず")
+    }
 }
 
 fn write_motion_comparison(
