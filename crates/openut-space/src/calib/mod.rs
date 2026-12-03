@@ -58,6 +58,14 @@ pub struct FigureEightConfig {
     pub scale_se_max: f64,
     /// Contiguous controller-time blocks used to estimate scale uncertainty.
     pub scale_jackknife_blocks: usize,
+    /// Prior standard deviation around scale one; zero retains the CA-2 switch.
+    pub scale_prior_sd: f64,
+    /// Inflation applied to the larger jackknife/HAC scale standard error.
+    pub scale_se_inflation: f64,
+    /// Independent standard-error floor added in quadrature.
+    pub scale_se_floor: f64,
+    /// Bartlett HAC lag measured in chronological controller samples.
+    pub scale_hac_lag: usize,
     pub axis_position_unit_m: f64,
     pub axis_orientation_unit_rad: f64,
     pub axis_residual_floor: f64,
@@ -90,6 +98,10 @@ impl Default for FigureEightConfig {
             scale_observability_min_m: 0.01,
             scale_se_max: 0.015,
             scale_jackknife_blocks: 6,
+            scale_prior_sd: 0.03,
+            scale_se_inflation: 1.25,
+            scale_se_floor: 0.01,
+            scale_hac_lag: 10,
             axis_position_unit_m: 0.01,
             axis_orientation_unit_rad: 3.0_f64.to_radians(),
             axis_residual_floor: 0.05,

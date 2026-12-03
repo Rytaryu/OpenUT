@@ -959,12 +959,7 @@ fn a_known_axis_group_resolves_flat_motion_and_a_pivot_fixes_the_scale() {
 
     for (rig, motion, known, scale_mode) in [
         (rig, flat, None, None),
-        (
-            rig,
-            flat,
-            Some(rig.axes.group()),
-            Some(ScaleMode::Estimated),
-        ),
+        (rig, flat, Some(rig.axes.group()), Some(ScaleMode::Shrunk)),
         (
             pivot_rig,
             pivot,

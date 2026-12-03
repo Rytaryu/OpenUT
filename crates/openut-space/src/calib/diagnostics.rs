@@ -83,6 +83,7 @@ pub enum ScaleMode {
     FixedUnobservable,
     FixedByConfig,
     FixedImprecise,
+    Shrunk,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,6 +142,13 @@ pub struct FigureEightDiagnostics {
     pub refinement: Option<RefinementDiagnostics>,
     /// Absolute scale standard error; absent when skipped or not estimable.
     pub scale_se: Option<f64>,
-    /// Full estimated scale before an imprecise fit was redone with scale one.
+    /// HAC scale standard error at the initial estimated fit.
+    pub scale_se_hac: Option<f64>,
+    /// Inflated data standard error including the independent floor.
+    pub scale_se_used: Option<f64>,
+    /// Weight retained from the initial estimated scale.
+    pub scale_weight: Option<f64>,
+    pub scale_post_sd: Option<f64>,
+    /// Initial estimated scale before fixing or shrinking and refitting.
     pub estimated_scale: Option<f64>,
 }

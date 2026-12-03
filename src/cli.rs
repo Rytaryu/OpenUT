@@ -55,7 +55,8 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --axis-orientation-unit-deg --theta-orientation-weight --min-pivot-ratio
   --max-position-rms-m --max-orientation-spread-deg --lever-regularization
   --scale-observability-min-m --min-scale --max-scale --fix-scale (true または false)
-  --scale-se-max --scale-jackknife-blocks";
+  --scale-se-max --scale-jackknife-blocks
+  --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag";
 
 #[cfg(any(windows, test))]
 pub(crate) fn desktop_request(
@@ -300,6 +301,10 @@ fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
         "--scale-jackknife-blocks" => {
             set!(value.parse::<usize>().ok()?, fit.scale_jackknife_blocks)
         }
+        "--scale-prior-sd" => set!(nonnegative()?, fit.scale_prior_sd),
+        "--scale-se-inflation" => set!(number(1.0..=f64::MAX)?, fit.scale_se_inflation),
+        "--scale-se-floor" => set!(nonnegative()?, fit.scale_se_floor),
+        "--scale-hac-lag" => set!(value.parse::<usize>().ok()?, fit.scale_hac_lag),
         "--max-sample-gap-ms" => set!(positive_millis()?, fit.max_sample_gap),
         "--speed-window-ms" => set!(positive_millis()?, fit.pair.speed_window),
         "--correlation-window-ms" => set!(positive_millis()?, fit.pair.correlation_window),
@@ -842,6 +847,18 @@ mod command_tests {
             vec!["synthetic.json", "--scale-se-max", "inf"],
             vec!["synthetic.json", "--scale-jackknife-blocks", "-1"],
             vec!["synthetic.json", "--scale-jackknife-blocks", "2.5"],
+            vec!["synthetic.json", "--scale-prior-sd", "-0.01"],
+            vec!["synthetic.json", "--scale-prior-sd", "NaN"],
+            vec!["synthetic.json", "--scale-prior-sd", "inf"],
+            vec!["synthetic.json", "--scale-se-inflation", "0.999"],
+            vec!["synthetic.json", "--scale-se-inflation", "NaN"],
+            vec!["synthetic.json", "--scale-se-inflation", "inf"],
+            vec!["synthetic.json", "--scale-se-floor", "-0.01"],
+            vec!["synthetic.json", "--scale-se-floor", "NaN"],
+            vec!["synthetic.json", "--scale-se-floor", "inf"],
+            vec!["synthetic.json", "--scale-hac-lag", "-1"],
+            vec!["synthetic.json", "--scale-hac-lag", "0.5"],
+            vec!["synthetic.json", "--scale-hac-lag", "18446744073709551616"],
             vec![
                 "synthetic.json",
                 "--scale-jackknife-blocks",
@@ -897,6 +914,14 @@ mod command_tests {
                 "0.02",
                 "--scale-jackknife-blocks",
                 "8",
+                "--scale-prior-sd",
+                "0.04",
+                "--scale-se-inflation",
+                "1.5",
+                "--scale-se-floor",
+                "0.015",
+                "--scale-hac-lag",
+                "4",
             ]
             .into_iter()
             .map(OsString::from),
@@ -917,12 +942,28 @@ mod command_tests {
         assert_eq!(config.fit.orientation_offset_ms, 7);
         assert_eq!(config.fit.scale_se_max, 0.02);
         assert_eq!(config.fit.scale_jackknife_blocks, 8);
+        assert_eq!(config.fit.scale_prior_sd, 0.04);
+        assert_eq!(config.fit.scale_se_inflation, 1.5);
+        assert_eq!(config.fit.scale_se_floor, 0.015);
+        assert_eq!(config.fit.scale_hac_lag, 4);
         assert_eq!(
             config.fit.count.required_duration,
             Duration::from_millis(2500)
         );
         replay_override("--known-axis-group", "none").unwrap()(&mut config);
         assert_eq!(config.fit.known_axis_group, None);
+        for (flag, value) in [
+            ("--scale-prior-sd", "0"),
+            ("--scale-se-inflation", "1"),
+            ("--scale-se-floor", "0"),
+            ("--scale-hac-lag", "0"),
+        ] {
+            replay_override(flag, value).unwrap()(&mut config);
+        }
+        assert_eq!(config.fit.scale_prior_sd, 0.0);
+        assert_eq!(config.fit.scale_se_inflation, 1.0);
+        assert_eq!(config.fit.scale_se_floor, 0.0);
+        assert_eq!(config.fit.scale_hac_lag, 0);
     }
 
     #[test]
