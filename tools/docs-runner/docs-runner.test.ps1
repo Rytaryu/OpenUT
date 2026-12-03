@@ -119,9 +119,14 @@ function Host-Arguments([string]$Code) {
     return @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)
 }
 
-function Invoke-FixtureChild([string]$Stage, [string]$Code, [string]$Directory, [hashtable]$Environment, [int]$TimeoutSeconds) {
+function Invoke-FixtureChild([string]$Stage, [string]$Code, [string]$Directory, [hashtable]$Environment,
+    [int]$TimeoutSeconds, [string]$Executable, [string[]]$ChildArguments) {
+    if (-not $Executable) {
+        $Executable = $script:HostExe
+        $ChildArguments = Host-Arguments $Code
+    }
     try {
-        $status = & $script:RealChild -Path $script:HostExe -Arguments (Host-Arguments $Code) -WorkingDirectory $Directory -Environment $Environment -TimeoutSeconds $TimeoutSeconds
+        $status = & $script:RealChild -Path $Executable -Arguments $ChildArguments -WorkingDirectory $Directory -Environment $Environment -TimeoutSeconds $TimeoutSeconds
         $script:Test.ChildDiagnostic = "$Stage exit=$([int]$status)"
         return $status
     } catch {
@@ -169,9 +174,9 @@ function Invoke-DocsChild([string]$Path, [string[]]$Arguments, [string]$WorkingD
         return (Invoke-FixtureChild 'child-output' $code $WorkingDirectory $fakeEnvironment 15)
     }
     if ($script:Test.TimeoutTree) {
-        $code = New-TimeoutFixtureCommand $script:Test.State
-        # Leave room for two cold PowerShell 5.1 starts before timing out the live tree.
-        $childExit = Invoke-FixtureChild 'child-timeout' $code $WorkingDirectory $Environment 40
+        $childExit = Invoke-FixtureChild -Stage 'child-timeout' -Directory $WorkingDirectory `
+            -Environment $Environment -TimeoutSeconds 40 -Executable $script:Test.TimeoutFixture `
+            -ChildArguments @($script:Test.State)
         $script:Test.LockHeldAfterTimeout = Test-StateLockHeld $script:Test.State
         $descendant = Get-TimeoutDescendant $script:Test.State
         $script:Test.DescendantAliveAfterTimeout = $null -ne $descendant
@@ -476,43 +481,97 @@ function Get-TimeoutDescendant([string]$State) {
     $descendant.Dispose()
 }
 
-function New-TimeoutFixtureCommand([string]$State) {
-    # Only the fake launcher checks the lock. Its child simply stays alive.
-    $probe = (Get-Command Test-StateLockHeld -CommandType Function).ScriptBlock
-    $stateArgument = Quote-Literal $State
-    $descendantArguments = (Host-Arguments '[Threading.Thread]::Sleep(90000)') -join ' '
-    $launcher = {
-        param([string]$State, [string]$Executable, [string]$ChildArguments)
-        $ErrorActionPreference = 'Stop'
-        $start = [Diagnostics.ProcessStartInfo]::new()
-        $start.FileName = $Executable
-        $start.Arguments = $ChildArguments
-        $start.UseShellExecute = $false
-        $start.CreateNoWindow = $true
-        $child = [Diagnostics.Process]::Start($start)
-        try {
-            # Publish the PID before readiness probes so a timeout still records the spawn.
-            [IO.File]::WriteAllText((Join-Path $State 'descendant.pid'), [string]$child.Id)
-            if ($child.WaitForExit(300)) { exit 1 }
-            [string[]]$identity = @([string]$child.Id, [string]$child.StartTime.ToUniversalTime().Ticks)
-            $identityPath = Join-Path $State 'descendant.identity'
-            $identityTemp = "$identityPath.tmp"
-            [IO.File]::WriteAllLines($identityTemp, $identity)
-            [IO.File]::Move($identityTemp, $identityPath)
-            [IO.File]::WriteAllText((Join-Path $State 'launcher.locked'), [string](Test-StateLockHeld $State))
-        } finally {
-            $child.Dispose()
-        }
-        exit 0
+function Get-TimeoutFixtureStage([string]$State) {
+    $path = [IO.Path]::Combine($State, 'timeout.stage')
+    if (-not [IO.File]::Exists($path)) { return 'not-started' }
+    try { $stage = [IO.File]::ReadAllText($path) } catch { return 'unreadable' }
+    $base = $stage -creplace '-failed$', ''
+    if ($base -cin @('entered', 'starting', 'publishing-pid', 'pid-written', 'publishing-identity',
+            'identity-written', 'checking-lock', 'lock-checked', 'waiting-child', 'probe-complete',
+            'launcher-exiting', 'forced-failure') -and
+        ($stage -ceq $base -or $stage -ceq ($base + '-failed'))) { return $stage }
+    return 'unknown'
+}
+
+function Write-TimeoutFixtureDiagnostic([string]$State) {
+    $stage = Get-TimeoutFixtureStage $State
+    $pidRecorded = [IO.File]::Exists([IO.Path]::Combine($State, 'descendant.pid'))
+    $identityRecorded = [IO.File]::Exists([IO.Path]::Combine($State, 'descendant.identity'))
+    $lockRecorded = [IO.File]::Exists([IO.Path]::Combine($State, 'launcher.locked'))
+    $launcherExited = [IO.File]::Exists([IO.Path]::Combine($State, 'launcher.exited'))
+    Write-Host "docs-runner Test-TimeoutTree stage=$stage pid=$pidRecorded identity=$identityRecorded lock=$lockRecorded launcher-exited=$launcherExited"
+}
+
+function Test-TimeoutFixtureDiagnostics([string]$Root) {
+    $state = Join-Path $Root 'timeout-diagnostics'
+    [void][IO.Directory]::CreateDirectory($state)
+    Assert-Equal (Get-TimeoutFixtureStage $state) 'not-started' 'missing stage is distinguished from an entered launcher'
+    $path = [IO.Path]::Combine($state, 'timeout.stage')
+    foreach ($stage in @('entered', 'starting', 'publishing-pid-failed', 'pid-written', 'identity-written', 'probe-complete')) {
+        [IO.File]::WriteAllText($path, $stage)
+        Assert-Equal (Get-TimeoutFixtureStage $state) $stage 'known fixture stages are retained'
     }
-    return "function Test-StateLockHeld { $probe }; & { $launcher } -State $stateArgument -Executable $(Quote-Literal $script:HostExe) -ChildArguments $(Quote-Literal $descendantArguments)"
+    [IO.File]::WriteAllText($path, "$script:Token $script:OutputMarker")
+    [IO.File]::WriteAllText((Join-Path $state 'descendant.pid'), $script:OutputMarker)
+    $visible = @(Write-TimeoutFixtureDiagnostic $state 6>&1) -join "`n"
+    Assert-True ($visible.Contains('stage=unknown pid=True identity=False lock=False launcher-exited=False')) 'diagnostics contain only the stage and file-presence flags'
+    Assert-True (-not $visible.Contains($script:Token)) 'diagnostics do not echo an unexpected secret stage'
+    Assert-True (-not $visible.Contains($script:OutputMarker)) 'diagnostics do not echo a stage or PID file value'
+    Assert-True (-not $visible.Contains($state)) 'diagnostics do not echo the state path'
+    $handle = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+    try {
+        Assert-Equal (Get-TimeoutFixtureStage $state) 'unreadable' 'stage read errors are reported without their exception'
+    } finally { $handle.Dispose() }
+}
+
+function New-TimeoutFixtureExecutable([string]$Root) {
+    # Windows PowerShell 5.1 emits the fixture without loading its assembly.
+    # Compile before the timed job; the process tree has no PowerShell startup work.
+    $path = Join-Path $Root 'timeout-fixture.exe'
+    Add-Type -LiteralPath (Join-Path $PSScriptRoot 'TimeoutFixture.cs') -OutputAssembly $path `
+        -OutputType ConsoleApplication -ErrorAction Stop
+    return $path
+}
+
+function Test-TimeoutFixtureStartup([string]$Root, [string]$Executable) {
+    for ($index = 0; $index -lt 4; $index++) {
+        $state = Join-Path $Root "timeout-startup-$index"
+        Initialize-Fixture $state
+        $lock = [IO.File]::Open((Join-Path $state 'runner.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        try {
+            $environment = Get-DocsChildEnvironment $state $script:Token
+            $mode = if ($index -eq 3) { '--fail-after-ready' } else { '--probe' }
+            $status = Invoke-FixtureChild -Stage 'child-startup' -Directory $state -Environment $environment `
+                -TimeoutSeconds 10 -Executable $Executable -ChildArguments @($state, $mode)
+            $expectedStatus = if ($index -eq 3) { 7 } else { 0 }
+            $expectedStage = if ($index -eq 3) { 'forced-failure' } else { 'probe-complete' }
+            Assert-Equal $status $expectedStatus 'the prepared fixture starts and stops its child promptly'
+            Assert-Equal (Get-TimeoutFixtureStage $state) $expectedStage 'the startup probe completed'
+            Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.pid'))) 'the startup probe records its child'
+            Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.identity'))) 'the startup probe records creation time'
+            Assert-Equal ([IO.File]::ReadAllText((Join-Path $state 'launcher.locked'))) 'True' 'the startup probe sees the lock'
+            Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.ready'))) 'the child captured the original parent before readiness'
+            Assert-True (-not [IO.File]::Exists((Join-Path $state 'launcher.exited'))) 'only a normal parent exit leaves the live-descendant witness'
+            $descendant = Get-TimeoutDescendant $state
+            if ($descendant) { $descendant.Dispose() }
+            Assert-True ($null -eq $descendant) 'the startup probe leaves no live child'
+            Assert-True (Test-StateLockHeld $state) 'the lock is held until native cleanup returns'
+        } finally {
+            $lock.Dispose()
+            Write-TimeoutFixtureDiagnostic $state
+        }
+        Assert-True (-not (Test-StateLockHeld $state)) 'the startup probe releases its lock'
+    }
 }
 
 function Test-TimeoutTree([string]$Root) {
+    $executable = New-TimeoutFixtureExecutable $Root
+    Test-TimeoutFixtureStartup $Root $executable
     $state = Join-Path $Root 'timeout-tree'
     Initialize-Fixture $state
     $script:Test.Candidates = @(Candidate 53 1)
     $script:Test.TimeoutTree = $true
+    $script:Test.TimeoutFixture = $executable
     try {
         Run-Fixture 5 'agy-exit-failed'
         Assert-True ((Read-Logs) -match 'agy-exit-failed numbers=53 exit=124') 'an exited launcher with a live descendant must time out'
@@ -521,10 +580,14 @@ function Test-TimeoutTree([string]$Root) {
         $witness = Join-Path $state 'launcher.locked'
         Assert-True ([IO.File]::Exists($witness)) 'the launcher completed the lock check'
         Assert-Equal ([IO.File]::ReadAllText($witness)) 'True' 'the launcher observed the lock while its descendant was alive'
+        Assert-Equal (Get-TimeoutFixtureStage $state) 'launcher-exiting' 'the launcher completed its setup before exiting'
+        Assert-True ([IO.File]::Exists((Join-Path $state 'descendant.ready'))) 'the descendant entered its fixture code'
+        Assert-True ([IO.File]::Exists((Join-Path $state 'launcher.exited'))) 'the launcher exited while its descendant stayed alive'
         Assert-True $script:Test.LockHeldAfterTimeout 'the runner holds its lock when child cleanup returns'
         Assert-Equal $script:Test.DescendantAliveAfterTimeout $false 'the descendant is gone before lock release'
         Assert-True (-not (Test-StateLockHeld $state)) 'the runner releases the lock after timeout cleanup'
     } finally {
+        Write-TimeoutFixtureDiagnostic $state
         # Stop only this test's fake descendant if a regression left it alive.
         $descendant = Get-TimeoutDescendant $state
         if ($descendant) {
@@ -616,6 +679,7 @@ try {
     Test-AuthenticationAndPause $root
     Test-ProcessesAndWrites $root
     Test-ExclusiveLock $root
+    Test-TimeoutFixtureDiagnostics $root
     Test-TimeoutTreeReporting
     $timeoutTreePassed = $null
     if ($env:OS -eq 'Windows_NT') { $timeoutTreePassed = Invoke-TimeoutTreeReport { Test-TimeoutTree $root } }
