@@ -6,7 +6,7 @@ fn view(status: CalibrationStatus) -> CalibrationView {
         has_calibration: false,
         needs_recalibration: false,
         devices: Default::default(),
-        start: None,
+        start: Some(CalibrationStart::LaserOnly),
         pair: None,
     }
 }
@@ -79,18 +79,42 @@ fn needed_and_recalibration_use_the_available_start_method() {
             );
             assert_eq!(
                 shown.step_labels,
-                [
-                    "片手で重ねて持つ",
-                    if by_button {
-                        "トラッカーのボタンを押す"
-                    } else {
-                        "下のボタンを押す"
-                    },
-                    "八の字を描く",
-                ]
+                if by_button {
+                    &[
+                        "片手で重ねて持つ",
+                        "トラッカーのボタンを押す",
+                        "八の字を描く",
+                    ][..]
+                } else {
+                    &["片手で重ねて持つ", "八の字を描く"][..]
+                }
             );
+            if !by_button {
+                assert!(!shown.action.contains("ボタン"));
+                assert!(
+                    shown
+                        .step_labels
+                        .iter()
+                        .all(|label| !label.contains("ボタン"))
+                );
+            }
         }
     }
+}
+
+#[test]
+fn unknown_start_and_roster_leave_the_device_area_empty_and_show_two_steps() {
+    let unknown = CalibrationView {
+        start: None,
+        ..view(CalibrationStatus::Needed)
+    };
+    assert!(cards(unknown).is_empty());
+    assert_eq!(
+        screen(unknown).step_labels,
+        ["片手で重ねて持つ", "八の字を描く"]
+    );
+    // Once SteamVR supplied the roster, disconnected controller slots remain visible.
+    assert_eq!(cards(view(CalibrationStatus::Needed)).len(), 2);
 }
 
 #[test]
@@ -155,24 +179,34 @@ fn saving_and_calibrated_have_no_steps_or_failure_emphasis() {
 #[test]
 fn every_current_failure_uses_the_approved_action_and_step() {
     for (reason, action, step, center) in [
-        (CalibrationFailure::NoMotion, MOVE, Some(2), Center::Steps),
-        (CalibrationFailure::Small, SMALL, Some(2), Center::Steps),
+        (
+            CalibrationFailure::NoMotion,
+            MOVE,
+            Some("八の字を描く"),
+            Center::Steps,
+        ),
+        (
+            CalibrationFailure::Small,
+            SMALL,
+            Some("八の字を描く"),
+            Center::Steps,
+        ),
         (
             CalibrationFailure::Uncorrelated,
             APART,
-            Some(0),
+            Some("片手で重ねて持つ"),
             Center::Steps,
         ),
         (
             CalibrationFailure::ScaleOutOfRange,
             APART,
-            Some(0),
+            Some("片手で重ねて持つ"),
             Center::Steps,
         ),
         (
             CalibrationFailure::GripSlipped,
             "トラッカーとコントローラーがずれないように持ってください",
-            Some(0),
+            Some("片手で重ねて持つ"),
             Center::Steps,
         ),
         (
@@ -212,7 +246,11 @@ fn every_current_failure_uses_the_approved_action_and_step() {
             assert_eq!(shown.mark, Mark::Fault, "{reason:?}");
             assert_eq!(shown.headline, "キャリブレーションできませんでした");
             assert_eq!(shown.action, action, "{reason:?}");
-            assert_eq!(shown.highlighted_step, step, "{reason:?}");
+            assert_eq!(
+                shown.highlighted_step.map(|index| shown.step_labels[index]),
+                step,
+                "{reason:?} / {start:?}"
+            );
             assert_eq!(shown.center, center, "{reason:?}");
             assert_eq!(shown.button, Some(start_button(start)));
         }

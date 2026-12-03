@@ -48,7 +48,7 @@ pub(super) struct Screen {
     pub(super) center: Center,
     pub(super) button: Option<Button>,
     pub(super) highlighted_step: Option<usize>,
-    pub(super) step_labels: [&'static str; 3],
+    pub(super) step_labels: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,6 +64,8 @@ const APART: &str = "トラッカーとコントローラーを重ねたまま�
 const SMALL: &str = "もっと大きく八の字を描いてください";
 const RETRY: &str = "もう一度、ゆっくり八の字を描いてください";
 const CHECK_POSITION: &str = "ダッシュボードを閉じて、トラッカーの位置を確かめてください";
+const HOLD_STEP: &str = "片手で重ねて持つ";
+const FIGURE_STEP: &str = "八の字を描く";
 
 pub(super) fn screen(view: CalibrationView) -> Screen {
     let mut screen = Screen {
@@ -152,16 +154,12 @@ fn restart_button() -> Button {
     }
 }
 
-fn step_labels(start: Option<CalibrationStart>) -> [&'static str; 3] {
-    [
-        "片手で重ねて持つ",
-        if start == Some(CalibrationStart::ByButton) {
-            "トラッカーのボタンを押す"
-        } else {
-            "下のボタンを押す"
-        },
-        "八の字を描く",
-    ]
+fn step_labels(start: Option<CalibrationStart>) -> &'static [&'static str] {
+    if start == Some(CalibrationStart::ByButton) {
+        &[HOLD_STEP, "トラッカーのボタンを押す", FIGURE_STEP]
+    } else {
+        &[HOLD_STEP, FIGURE_STEP]
+    }
 }
 
 /// Unrecognised or absent names deliberately use the approved retry guidance.
@@ -182,19 +180,15 @@ pub(super) fn failure(
     match reason {
         Some("NoMotion") => {
             screen.action = MOVE;
-            screen.highlighted_step = Some(2);
         }
         Some("Small") => {
             screen.action = SMALL;
-            screen.highlighted_step = Some(2);
         }
         Some("Uncorrelated" | "ScaleOutOfRange") => {
             screen.action = APART;
-            screen.highlighted_step = Some(0);
         }
         Some("GripSlipped") => {
             screen.action = "トラッカーとコントローラーがずれないように持ってください";
-            screen.highlighted_step = Some(0);
         }
         Some("AxisMismatch") => screen.action = "もう一度やり直してください",
         Some("AxisConflict") => {
@@ -223,6 +217,13 @@ pub(super) fn failure(
         }
         _ => {}
     }
+    let highlighted_label = match reason {
+        Some("NoMotion" | "Small") => Some(FIGURE_STEP),
+        Some("Uncorrelated" | "ScaleOutOfRange" | "GripSlipped") => Some(HOLD_STEP),
+        _ => None,
+    };
+    screen.highlighted_step = highlighted_label
+        .and_then(|label| screen.step_labels.iter().position(|step| *step == label));
     screen
 }
 
@@ -301,6 +302,9 @@ fn completion(view: CalibrationView) -> Completion {
 }
 
 pub(super) fn cards(view: CalibrationView) -> Vec<Card> {
+    if view.start.is_none() && view.devices == Default::default() {
+        return Vec::new();
+    }
     let mut cards: Vec<_> = view
         .devices
         .controllers
