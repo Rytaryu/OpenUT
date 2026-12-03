@@ -104,7 +104,7 @@ pub struct AxisChoice {
 pub struct FigureEightFit {
     pub axis_map: AxisMap,
     pub calibration: Calibration,
-    /// The tracker pose was interpolated at controller time minus this offset.
+    /// Position samples use controller time minus this offset after refinement.
     pub offset_ms: i32,
     pub sample_count: usize,
     pub position_rms_m: f64,
@@ -118,6 +118,15 @@ pub struct FigureEightFit {
     pub off_pivot_rms_m: f64,
 }
 
+/// Refinement evidence retained after the coarse axis choice is final.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RefinementDiagnostics {
+    pub position_offset_ms: i32,
+    pub orientation_offset_ms: i32,
+    pub theta_orientation_weight: f64,
+    pub position_only_yaw_rad: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FigureEightDiagnostics {
     /// The preferred candidate, including one rejected by fit quality or axis ambiguity.
@@ -128,4 +137,5 @@ pub struct FigureEightDiagnostics {
     pub known_axis_mismatch: bool,
     pub scale_mode: Option<ScaleMode>,
     pub off_pivot_rms_m: Option<f64>,
+    pub refinement: Option<RefinementDiagnostics>,
 }

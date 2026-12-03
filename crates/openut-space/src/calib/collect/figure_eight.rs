@@ -168,7 +168,7 @@ impl FigureEightCollector {
         let center = aligned(pair.offset_ms);
         let offsets =
             refined_offsets(pair.offset_ms, config).map(|offset| (offset, aligned(offset)));
-        axis_search::figure_eight(&center, offsets, config)
+        axis_search::figure_eight_refined(&center, offsets, aligned, config)
     }
 
     fn observe(

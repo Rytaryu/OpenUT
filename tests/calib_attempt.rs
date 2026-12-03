@@ -382,6 +382,128 @@ fn version_two_real_attempts_migrate_and_replay_with_correct_rotations() {
 }
 
 #[test]
+fn refined_real_attempts_agree_and_keep_position_and_orientation_offsets_separate() {
+    let mut yaws = Vec::new();
+    let mut position_yaws = Vec::new();
+    for file_name in [
+        "2026-12-01-scale-out-of-range.json",
+        "2026-12-01-grip-slipped.json",
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-attempts")
+            .join(file_name);
+        let (trace, used_defaults) = calib_attempt::read_with_refinement_defaults(&path).unwrap();
+        assert!(used_defaults);
+        let refined = replay_attempt(&trace, trace.config.clone()).unwrap();
+        assert_eq!(refined.trace.end, AttemptEnd::Completed, "{file_name}");
+        let fit_diagnostics = refined
+            .trace
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .fit
+            .as_ref()
+            .unwrap();
+        let fit = fit_diagnostics.fit.unwrap();
+        assert_eq!(fit.axis_map, AxisMap::IDENTITY);
+        let refinement = fit_diagnostics.refinement.unwrap();
+        assert_eq!(fit.offset_ms, refinement.position_offset_ms);
+        assert!(
+            refinement.orientation_offset_ms < refinement.position_offset_ms,
+            "{file_name}"
+        );
+        assert_eq!(refinement.theta_orientation_weight, 3.0);
+
+        let mut position_only = trace.config.clone();
+        position_only.fit.theta_orientation_weight = 0.0;
+        let position_only = replay_attempt(&trace, position_only).unwrap();
+        let position_fit = position_only
+            .trace
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .fit
+            .as_ref()
+            .unwrap()
+            .fit
+            .unwrap();
+        if file_name.contains("scale-out-of-range") {
+            // #335: the selected pair retains 185 samples after discarding four
+            // samples from the previous controller. Reusing those four timestamps
+            // with the final controller yields the design's different 9.01° value.
+            assert_eq!(fit.sample_count, 185);
+            assert!((position_fit.calibration.yaw_rad.to_degrees() - 7.734258).abs() < 0.001);
+        } else {
+            assert_eq!(fit.sample_count, 184);
+            assert!(
+                position_fit.calibration.yaw_rad > fit.calibration.yaw_rad,
+                "{file_name}"
+            );
+        }
+        assert!((refinement.position_only_yaw_rad - position_fit.calibration.yaw_rad).abs() < 1e-7);
+        yaws.push(fit.calibration.yaw_rad.to_degrees());
+        position_yaws.push(position_fit.calibration.yaw_rad.to_degrees());
+
+        let report = render(&refined);
+        for field in [
+            "δ_p",
+            "δ_o",
+            "theta_orientation_weight",
+            "位置だけの θ",
+            "仕上げの θ",
+            "仕上げの J",
+        ] {
+            assert!(report.contains(field), "{file_name}: {field}");
+        }
+        let scratch = Scratch::new();
+        calib_attempt::write(scratch.dir(), &refined.trace).unwrap();
+        let saved_path = std::fs::read_dir(scratch.dir())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let (saved, defaults) = calib_attempt::read_with_refinement_defaults(&saved_path).unwrap();
+        assert!(!defaults);
+        assert_eq!(saved.config, refined.trace.config);
+        assert_eq!(saved.diagnostics, refined.trace.diagnostics);
+        let saved_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(saved_path).unwrap()).unwrap();
+        assert_eq!(saved_json["version"], 3);
+
+        let output = Command::new(env!("CARGO_BIN_EXE_openut"))
+            .arg("calib-replay")
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let output = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(output.matches("仕上げの設定が未記録").count(), 1);
+        assert!(output.contains("終了 完了"));
+    }
+    assert!((yaws[0] - yaws[1]).abs() <= 0.5, "theta values: {yaws:?}");
+    assert!((yaws[0] - yaws[1]).abs() < (position_yaws[0] - position_yaws[1]).abs());
+}
+
+#[test]
+fn partially_saved_refinement_settings_keep_explicit_values_and_default_only_missing_fields() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/calib-attempts/2026-12-01-scale-out-of-range.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["config"]["fit"]["theta_orientation_weight"] = 0.0.into();
+    saved["config"]["fit"]["fine_offset_ms"] = 2.into();
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("partial.json");
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (trace, used_defaults) = calib_attempt::read_with_refinement_defaults(&path).unwrap();
+    assert!(used_defaults);
+    assert_eq!(trace.config.fit.theta_orientation_weight, 0.0);
+    assert_eq!(trace.config.fit.fine_offset_ms, 2);
+    assert_eq!(trace.config.fit.orientation_offset_ms, 15);
+}
+
+#[test]
 fn inverse_legacy_rotation_order_reports_and_roundtrips_axis_conflicts() {
     for file_name in [
         "2026-12-01-scale-out-of-range.json",
