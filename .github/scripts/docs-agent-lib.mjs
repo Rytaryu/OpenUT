@@ -92,6 +92,7 @@ export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_T
   async function send(method, url, { body, raw = false } = {}) {
     const signal = AbortSignal.timeout(requestTimeoutMs);
     let rate = {};
+    let received = false;
     try {
       let target = new URL(url);
       let res;
@@ -109,6 +110,7 @@ export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_T
           redirect: 'manual',
           signal,
         });
+        received = true;
         rate = rateHeaders(res.headers);
         const location = res.headers.get('location');
         if (res.status < 300 || res.status >= 400 || !location || hop >= MAX_REDIRECTS || method !== 'GET') break;
@@ -116,7 +118,7 @@ export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_T
       }
       if (raw && res.ok) {
         const bytes = Buffer.from(await res.arrayBuffer());
-        if (bytes.length > MAX_DOWNLOAD_BYTES) return { ok: false, http: res.status, error: `大きすぎる（${bytes.length} バイト）`, rate };
+        if (bytes.length > MAX_DOWNLOAD_BYTES) return { ok: false, http: res.status, error: `大きすぎる（${bytes.length} バイト）`, rate, tooLarge: true };
         return { ok: true, http: res.status, bytes, rate };
       }
       const text = await res.text();
@@ -128,7 +130,11 @@ export function createApi({ key, fetchImpl = fetch, requestTimeoutMs = REQUEST_T
       }
       return { ok: res.ok, http: res.status, json, error: res.ok ? null : describeError(res.status, json, text), rate };
     } catch (error) {
-      return { ok: false, http: 0, error: `通信できなかった: ${error.message}`, rate };
+      // Only a failure before connecting proves that retrying a POST is safe.
+      const code = error?.cause?.code ?? error?.code;
+      const retryable = !received && !['AbortError', 'TimeoutError'].includes(error?.name)
+        && ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(code);
+      return { ok: false, http: 0, error: `通信できなかった: ${error?.message ?? ''}`, rate, retryable };
     }
   }
   const api = (path) => `${API_ORIGIN}/v1beta/${path}`;
@@ -194,7 +200,7 @@ export async function listAll(api, env, path, { late = () => false, maxPages = M
     }
     if (!got.ok) return { entries, pages, complete: false, reason: `${pages + 1} ページ目を取れなかった: ${got.error}` };
     const page = got.json;
-    if (!page || typeof page !== 'object' || (page.files !== undefined && !Array.isArray(page.files))) {
+    if (!page || typeof page !== 'object' || Array.isArray(page) || (page.files !== undefined && !Array.isArray(page.files))) {
       return { entries, pages, complete: false, reason: `${pages + 1} ページ目の形が違う` };
     }
     const files = page.files ?? [];
