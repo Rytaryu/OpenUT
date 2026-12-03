@@ -1,9 +1,14 @@
 //! Pure streaming parsing and joining of anonymous tracker bundle records.
 
+mod chain;
 mod columns;
 mod csv;
 pub mod join;
+mod kinds;
+pub mod loss;
+mod report;
 mod time;
+mod window;
 
 use std::collections::BTreeMap;
 use std::fmt;

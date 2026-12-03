@@ -39,6 +39,7 @@ unverified-commands = [
 [dependencies]
 openut-anonymize = { path = "crates/openut-anonymize" }
 openut-bridge = { path = "crates/openut-bridge" }
+openut-bundle = { path = "crates/openut-bundle" }
 openut-command = { path = "crates/openut-command" }
 openut-core = { path = "crates/openut-core", features = ["serde"] }
 openut-dongle = { path = "crates/openut-dongle" }

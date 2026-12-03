@@ -54,6 +54,8 @@ pub struct JoinReport {
 #[derive(Clone, Debug, PartialEq)]
 pub struct JoinedRow {
     pub session: u64,
+    /// Anonymous input-file index, retained to identify recording rotations.
+    pub file: usize,
     pub row: Row,
 }
 
@@ -552,6 +554,7 @@ where
                 })?;
             emit(JoinedRow {
                 session: number,
+                file: cursors[anchor].segment.file,
                 row,
             });
             stats.duplicate += (active.len() - 1) as u64;

@@ -136,6 +136,10 @@ fn absolute_files_are_joined_by_time_instead_of_input_order() {
     assert_eq!(report.input.sessions, 1);
     assert_eq!(report.input.duplicate, 0);
     assert_eq!(output.len(), 4);
+    assert_eq!(
+        output.iter().map(|row| row.file).collect::<Vec<_>>(),
+        [1, 1, 0, 0]
+    );
     assert!(
         output
             .iter()
