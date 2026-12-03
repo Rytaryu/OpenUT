@@ -51,14 +51,15 @@
   .bar i { display: block; height: 100%; border-radius: 8px; background: var(--wait); }
   /* No progress known yet (calib.md 3.2): only the seconds, at their place on the right. */
   .prog .row .left:only-child { margin-left: auto; }
-  /* The steps before the start (calib.md 1.7): three columns of 384, a pictogram in a 96 high box and its words
-     under it; a chevron on each column boundary. */
-  .steps { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(3, 384px); }
+  /* The steps before the start (calib.md 1.7): a column of 384 for each step (three, or two when only the page's
+     button starts the run), centred in the middle panel; a pictogram in a 96 high box and its words under it; a
+     chevron on each column boundary. */
+  .steps { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(var(--n), 384px); justify-content: center; }
   .step { position: relative; display: grid; justify-items: center; align-content: start; padding-top: 26px; }
   .step > * { position: relative; }
   /* On a failed page, the step the line is about (calib.md 1.9): the frame of the devices row (panel_2, a 3 px wait
      outline inside), 12 in from the column's sides (clear of the chevrons) and 10 from the panel's top and bottom.
-     The other steps are not dimmed: the retry goes through all three. */
+     The other steps are not dimmed: the retry goes through all of them. */
   .step.on::before { content: ""; position: absolute; left: 12px; right: 12px; top: 10px; bottom: 10px; border-radius: 12px;
                      background: var(--panel-2); box-shadow: inset 0 0 0 3px var(--wait); }
   .step .pic { height: 96px; display: grid; place-items: center; }
@@ -157,21 +158,24 @@
     return svg.replace("<svg ", '<svg class="e8" ');
   }
 
-  // The steps before the start (calib.md 1.7). start: "press" (the tracker's button starts the run: the tracker with
-  // the sign of a press) or "laser" (only the page's button does: this page in small, the laser on its button). The
-  // small eight: 220 x 92, line 4.5, the guide's dot. on: the index of the step a failure's line is about (calib.md
-  // 1.9), framed; none frames no step.
+  // The steps before the start (calib.md 1.7). start: "press" (the tracker's button starts the run: hold, the
+  // tracker with the sign of a press, the eight) or "laser" (only the page's button does: hold, the eight; no step of
+  // pressing a button, #321). Each step is a column of 384, the columns centred in the 1152 of the middle panel
+  // (three: from 0; two: from 192), with a chevron on each boundary between them. The small eight: 220 x 92, line
+  // 4.5, the guide's dot. on: the key of the step a failure's line is about (calib.md 1.9), framed; none, or a key
+  // the start does not show, frames no step.
   function steps(start, on) {
-    const cells = [
-      [K.holdPict(1.6), C.steps.hold],
-      [start === "press" ? K.pressPict(1.6) : K.laserPict(1.6), start === "press" ? C.steps.press : C.steps.laser],
-      [K.eight(220, 92, 4.5, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL }), C.steps.eight],
-    ];
+    const pict = {
+      hold: () => K.holdPict(1.6),
+      press: () => K.pressPict(1.6),
+      eight: () => K.eight(220, 92, 4.5, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL }),
+    };
+    const keys = K.stepKeys(start), from = (1152 - 384 * keys.length) / 2;
     const chev = (x) => `<svg class="chev" style="left:${x - 9}px" width="18" height="32" viewBox="0 0 18 32" aria-hidden="true">` +
       `<path d="M4 4L14 16L4 28" fill="none" stroke="var(--idle)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-    return `<div class="steps">${cells.map(([pic, w], i) =>
-      `<div class="step${i === on ? " on" : ""}"><div class="pic">${pic}</div><p>${esc(w)}</p></div>`).join("")}` +
-      chev(384) + chev(768) + `</div>`;
+    return `<div class="steps" style="--n:${keys.length}">${keys.map((k) =>
+      `<div class="step${k === on ? " on" : ""}" data-step="${k}"><div class="pic">${pict[k]()}</div><p>${esc(C.steps[k])}</p></div>`).join("")}` +
+      keys.slice(1).map((_, i) => chev(from + 384 * (i + 1))).join("") + `</div>`;
   }
 
   // One chip of the devices row (calib.md 1.6), 96 x 100. d: { kind: L | R | T, id (the card's identifier: a
@@ -295,8 +299,9 @@
   const pair = { c: H.R, t: 2 };
   const scenes = {
     needed: { status: "Needed", start: "ByButton", hover: true, devices: base },
-    // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4). Left controller off.
-    // While VIVE Hub runs next to OpenUT (before K4) every start is this one (walkthrough.md 4.3.8 3).
+    // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4), and the steps are
+    // two, with no step of pressing a button (#321). Left controller off. While VIVE Hub runs next to OpenUT (before
+    // K4) every start is this one (walkthrough.md 4.3.8 3).
     laser: { status: "Needed", start: "LaserOnly", devices: withDev({ L: { state: "none" } }) },
     // Five trackers: the third not tracking, the fifth not connected, the right controller and the fourth tracker moving.
     five: { status: "Needed", start: "ByButton", devices: five },
@@ -350,7 +355,7 @@
     failother: { status: "Failed", reason: "TimedOut", start: "ByButton", devices: base },
     save: { status: "Failed", reason: "SaveFailed", has: true, devices: base },
     // The same failure as the owner's on 12/2 (#316), started with the page's button (LaserOnly): the tracker and the
-    // controller did not move together, so the step of holding both is framed; the second step is the page's button.
+    // controller did not move together, so the step of holding both is framed. Two steps, as before the start.
     faillaser: { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: base },
   };
 
