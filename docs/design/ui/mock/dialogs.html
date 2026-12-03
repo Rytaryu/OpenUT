@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, trial, nt, pa, pb, pc, pd, pe.
+  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, trial, stophub, stopdata, nt, pa, pb, pc, pd, pe.
      The main window (window.html) is drawn behind, dimmed; the dialog sits in the middle of its client area. */
   body { padding: 24px; }
   #shot { position: relative; display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
@@ -128,6 +128,9 @@
     dongle: { bg: "a", html: blockedDlg(W.dlg.dongle) },
     // The trial build was started without --try K5, and a pairing operation was pressed (k5-pairing.md 5).
     trial: { bg: "a", html: blockedDlg(W.dlg.trial) },
+    // Sending was stopped by the safety stop earlier in this run, and an operation was pressed (3.4; #401).
+    stophub: { bg: "a", html: blockedDlg(W.dlg.stopHub) },
+    stopdata: { bg: "a", html: blockedDlg(W.dlg.stopData) },
     // Setup cannot start: no tracker can be read (setup.md 2.3; design k6-setup.md 3.2).
     nt: { bg: "d", html: blockedDlg(W.setup.noTracker) },
     pa: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null]) },
