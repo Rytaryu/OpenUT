@@ -217,17 +217,23 @@
       cancelledPending: "トラッカーマップが|残っているかを|確かめています",
       cancelledKept: "トラッカーマップは、|始める前のままです",
       // Stopped (design 6.2). T: the label of the tracker that makes the map (label()).
+      // hub, dongle and data: the send gate's stop flag is up for the rest of this run (HubAppeared, DongleRemoved,
+      // CaptureOverflow; mvp-integrated.md 1.5, 2). Retrying cannot start setup again, so the screen has no retry
+      // button and the next line says to start OpenUT again (setup.md 2.2; #424). These lines are the same words as the
+      // dialog of screens.md 3.4 (words.dlg.stopHub, stopDongle, stopData), which the user meets if they press again.
       fail: {
         host: (T) => `${(T || "").replace("（", "|（")}の|接続が|切れました`,
         hub: "VIVE Hubが|起動したので、|セットアップを|止めました",
         dongle: "ドングルが|外れたので、|セットアップを|止めました",
+        data: "データを|取りこぼしたので、|セットアップを|止めました",
         noPose: "トラッカーが|位置を|出せませんでした",
         timeout: "セットアップが|時間内に|終わりませんでした",
       },
       failNext: {
         host: "もう一度|セットアップしてください",
-        hub: "VIVE Hubを|終了してから、|やり直してください",
-        dongle: "ドングルを|PCに|接続してから、|やり直してください",
+        hub: "VIVE Hubを|終了してから、|OpenUTを|起動し直してください",
+        dongle: "ドングルを|PCに|接続し、|OpenUTを|起動し直してください",
+        data: "OpenUTを|起動し直してください",
         noPose: "カメラを|部屋に|向けて、|もう一度|やり直してください",
         timeout: "もう一度|セットアップしてください",
       },

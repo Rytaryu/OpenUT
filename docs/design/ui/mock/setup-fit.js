@@ -98,7 +98,7 @@ const path = require("path");
     const T = X.label({ tail: "0001", hub: 2 }), TL = X.label({ tail: "A7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001", hub: 2 });
     say30("止まった（接続）", U.fail.host(T), true);
     say30("止まった（接続。末尾が 32 文字）", U.fail.host(TL), true);
-    for (const k of ["hub", "dongle", "noPose", "timeout"]) { say30(`止まった（${k}）`, U.fail[k], true); say22(`止まった（${k}。次にすること）`, U.failNext[k], true); }
+    for (const k of ["hub", "dongle", "data", "noPose", "timeout"]) { say30(`止まった（${k}）`, U.fail[k], true); say22(`止まった（${k}。次にすること）`, U.failNext[k], true); }
     say22("もう一度", U.again, true);
     return { MIN, FIRST, rows, lines };
   });
