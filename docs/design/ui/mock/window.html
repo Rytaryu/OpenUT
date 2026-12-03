@@ -112,6 +112,8 @@
   const key = new URLSearchParams(location.search).get("s") || "a";
   // ?menu=0: the row's menu is not shown, as while unpairing is not in the default build (screens.md 3.5).
   const noMenu = new URLSearchParams(location.search).get("menu") === "0";
+  // ?serial=tail: the integrated app (openut run) shows only the tail of a serial, after "…" (2.5; #455).
+  const tailOnly = new URLSearchParams(location.search).get("serial") === "tail";
   const sc = Object.assign({}, window.OpenUTScenes[key]);
   // ?map=unconfirmed: the tracker map while setup confirms the save (setup.md 7.2; design k6-setup.md 8, Unconfirmed).
   const mapQ = new URLSearchParams(location.search).get("map");
@@ -169,7 +171,8 @@
     const look = off ? "off" : grey ? "grey" : "on";
     const name = (d.host ? I.star(14, grey ? "var(--muted)" : "var(--ink)") : "") +
       `<span>${esc(X.rowName(d.hub))}</span>`;
-    const ser = d.serial ? serialHtml(d.serial, d.tail, whoText) : `<span class="unk">${W.unknown}</span>`;
+    const sv = X.shownSerial(d, tailOnly);
+    const ser = sv ? serialHtml(sv.serial, sv.tail, whoText) : `<span class="unk">${W.unknown}</span>`;
     // One word for the connection and the state (2.5): 未接続, 同期中, 接続済み, USB接続, 異常.
     const word = X.cardWord(d);
     const stCell = st

@@ -17,6 +17,16 @@
   // when it is known ("VIVE Ultimate Tracker 2"). The tail is not in the name: it is the bold end of the serial.
   const rowName = (hub) => (hub ? `VIVE Ultimate Tracker ${hub}` : "VIVE Ultimate Tracker");
 
+  // The serial line of a row, a pairing slot or the top row of setup (m1.md 2.5): { serial, tail } to draw, the tail
+  // in Bold and the rest in ink_2, or null when there is nothing to show. tailOnly: the integrated app (openut run)
+  // shows "…" and the tail only (#455); a tail that would show the whole serial is not shown (null).
+  function shownSerial(d, tailOnly) {
+    if (!d.serial) return null;
+    if (!tailOnly) return { serial: d.serial, tail: d.tail };
+    if (!d.tail || Array.from(d.tail).length >= Array.from(d.serial).length) return null;
+    return { serial: "…" + d.tail, tail: d.tail };
+  }
+
   // R5: the wait in seconds, written without rounding (3.3).
   function span(s) {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
@@ -269,5 +279,5 @@
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, advice, health, cardWord, tracking, words, plain };
+  window.OpenUTText = { label, rowName, shownSerial, span, notice, battery, hubLine, advice, health, cardWord, tracking, words, plain };
 })();
