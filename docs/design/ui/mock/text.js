@@ -135,6 +135,13 @@
       // The trial build was started without the --try name the operation needs (k5-pairing.md 5, settings-power.md 4.8).
       // Shown with K5 (pairing, unpairing); trialFor() gives the other names (K6 setup, W14 power).
       trial: { title: "--try K5を付けずに起動しています", body: "openut run --try K5で起動し直してください", ok: "閉じる" },
+      // The safety stop closed the send gate for the rest of this run (k4-tracking.md 4; #398, #401). No operation that
+      // sends can start until OpenUT is started again, so the line says to restart, not to retry. The title gives the
+      // reason in the user's words and the state that holds now ("止めています"), the same tail for both reasons.
+      // stopHub: the stop reason is HubAppeared, or the VIVE Hub server is running now (screens.md 3.4).
+      stopHub: { title: "VIVE Hubが起動したので、操作を止めています", body: "VIVE Hubを終了してから、OpenUTを起動し直してください", ok: "閉じる" },
+      // stopData: the stop reason is CaptureOverflow (OpenUT could not take every report the dongle sent).
+      stopData: { title: "データを取りこぼしたので、操作を止めています", body: "OpenUTを起動し直してください", ok: "閉じる" },
     },
     trialFor: (name) => ({ title: `--try ${name}を付けずに起動しています`, body: `openut run --try ${name}で起動し直してください`, ok: "閉じる" }),
 

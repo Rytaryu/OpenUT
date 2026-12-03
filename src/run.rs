@@ -564,6 +564,7 @@ mod windows {
             }
             events.retain(|output| !matches!(output, openut_runtime::Output::Event(_)));
         }
+        let calibration_origin = runtime_clock.0;
         let startup_log = &mut *log;
         let result = capture_prepared(
             source,
@@ -579,7 +580,8 @@ mod windows {
                         )
                         .with_angular_velocity(config.bridge.angular_velocity)
                         .with_tracker_names(names, move |bytes| names_file.save(bytes));
-                let calibration = CalibrationRuntime::start(runtime_clock.0, config, startup_log);
+                let calibration =
+                    CalibrationRuntime::start(calibration_origin, config, startup_log);
                 calibration.apply_to(&mut pipeline);
                 Ok((pipeline, calibration, startup_log))
             },
