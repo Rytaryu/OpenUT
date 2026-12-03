@@ -74,11 +74,11 @@ pub(crate) fn build_setup_intent(
         .map(|report| vec![report])
 }
 
-/// Wi-Fi fields borrowed from the caller. The meaning of the two-digit Wt field is pending U-23.
+/// Borrowed Wi-Fi fields; Ws and Wt carry successive parts of the network name.
 pub struct WifiSecret<'a> {
     frequency_mhz: u16,
     network_name: &'a str,
-    wt: &'a str,
+    network_suffix: &'a str,
     password: &'a str,
 }
 
@@ -86,25 +86,25 @@ impl<'a> WifiSecret<'a> {
     pub const fn new(
         frequency_mhz: u16,
         network_name: &'a str,
-        wt: &'a str,
+        network_suffix: &'a str,
         password: &'a str,
     ) -> Self {
         Self {
             frequency_mhz,
             network_name,
-            wt,
+            network_suffix,
             password,
         }
     }
 
     fn reports(&self, target: TrackerAddress) -> Result<Vec<Report>, AssemblyError> {
-        if self.wt.len() != 2 || !self.wt.bytes().all(|byte| byte.is_ascii_digit()) {
+        if self.network_suffix.is_empty() {
             return Err(AssemblyError::InvalidWifiAuxiliary);
         }
         Ok(vec![
             assemble_text_report(target, "Wf", &self.frequency_mhz.to_string())?,
             assemble_text_report(target, "Ws", self.network_name)?,
-            assemble_text_report(target, "Wt", self.wt)?,
+            assemble_text_report(target, "Wt", self.network_suffix)?,
             assemble_text_report(target, "Wp", self.password)?,
         ])
     }
