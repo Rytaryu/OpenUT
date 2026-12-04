@@ -6,7 +6,7 @@ use openut_core::display::{
 use openut_core::engine::{Engine, EngineConfig, Output as EngineOutput};
 use openut_core::event::Timed;
 use openut_core::notice::Notice;
-use openut_core::rules::{R5Config, RuleId};
+use openut_core::rules::{R5Config, RuleId, Step};
 use openut_core::state::{Connection, Snapshot};
 use openut_core::time::{LogTime, UtcOffset};
 use openut_core::tracker::{Serial, TrackerLabel};
@@ -69,18 +69,27 @@ impl TrackingDisplay {
         at_ms: u64,
         outputs: impl IntoIterator<Item = Output>,
     ) -> Vec<String> {
+        self.apply_events(at_ms, outputs);
+        self.drain_advice()
+    }
+
+    pub(super) fn apply_with_connection_advice(
+        &mut self,
+        at_ms: u64,
+        outputs: impl IntoIterator<Item = Output>,
+        hub_running: bool,
+        connected: bool,
+        unknown_host_wifi: bool,
+    ) -> Vec<String> {
+        self.apply_events(at_ms, outputs);
+        self.update_connection_advice(at_ms, hub_running, connected, unknown_host_wifi);
+        self.drain_advice()
+    }
+
+    fn apply_events(&mut self, at_ms: u64, outputs: impl IntoIterator<Item = Output>) {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         for output in outputs {
             if let Output::Event(event) = output {
-                // Runtime emits this only when no host is known. Its connection
-                // advice owns that case; M1's repeated-request R1 does not apply.
-                // Actual exhausted host retries still use HostWifiTimedOut.
-                if matches!(
-                    event,
-                    openut_core::event::Event::WifiRequestUnanswered { .. }
-                ) {
-                    continue;
-                }
                 self.engine.apply(Timed {
                     event,
                     at,
@@ -89,6 +98,9 @@ impl TrackingDisplay {
             }
         }
         self.engine.advance_to(at);
+    }
+
+    fn drain_advice(&mut self) -> Vec<String> {
         self.engine
             .drain()
             .into_iter()
@@ -142,19 +154,22 @@ impl TrackingDisplay {
     }
 
     fn display_model(&self, snapshot: &Snapshot) -> DisplayModel {
-        let mut model = display::view(
-            snapshot,
-            &self.engine.live_notices(),
-            WatchHealth::Ok,
-            HubLive::Running,
-            false,
-        );
+        let connection_advice = self.connection_advice(snapshot);
+        let mut notices = self.engine.live_notices();
+        if connection_advice == Some(display::ConnectionAdvice::UnknownHost) {
+            notices.retain(|notice| notice.rule != RuleId::R1);
+        }
+        let mut model = display::view(snapshot, &notices, WatchHealth::Ok, HubLive::Running, false);
         model.map = self.map;
         model.calibration = self.calibration;
-        model.connection_advice = (snapshot.dongle == openut_core::state::DongleState::Connected)
-            .then_some(self.connection.advice)
-            .flatten();
+        model.connection_advice = connection_advice;
         model
+    }
+
+    fn connection_advice(&self, snapshot: &Snapshot) -> Option<display::ConnectionAdvice> {
+        (snapshot.dongle == openut_core::state::DongleState::Connected)
+            .then_some(self.connection.advice)
+            .flatten()
     }
 
     #[cfg(any(test, all(windows, feature = "unverified-commands")))]
@@ -226,6 +241,12 @@ impl TrackingDisplay {
             return None;
         }
         let snapshot = self.engine.snapshot();
+        if notice.rule == RuleId::R1
+            && matches!(notice.step, Step::Raised | Step::Escalated)
+            && self.connection_advice(&snapshot) == Some(display::ConnectionAdvice::UnknownHost)
+        {
+            return None;
+        }
         sanitize_label(&mut notice.target, &snapshot, notice.serial.as_ref());
         if let Some(host) = &mut notice.host {
             sanitize_label(
@@ -522,6 +543,44 @@ mod tests {
         );
         assert_eq!(display.lines(), ["★ VIVE Ultimate Tracker（…0001） 異常"]);
         assert!(display.apply(5, []).is_empty());
+    }
+
+    #[test]
+    fn current_connection_facts_hide_a_same_batch_r1_raise_and_track_dongle_changes() {
+        let mut display = TrackingDisplay::new();
+        start_host(&mut display, HOST_SERIAL);
+        let advice = display.apply_with_connection_advice(
+            4,
+            [Event::DongleAdded, Event::HostWifiTimedOut { host: HOST }]
+                .into_iter()
+                .map(Output::Event),
+            false,
+            true,
+            true,
+        );
+        assert!(advice.is_empty());
+        let model = display.model();
+        assert_eq!(
+            model.connection_advice,
+            Some(display::ConnectionAdvice::UnknownHost)
+        );
+        assert!(model.faults.is_empty());
+        assert!(
+            display
+                .engine
+                .live_notices()
+                .iter()
+                .any(|notice| notice.rule == RuleId::R1)
+        );
+
+        display.apply_with_connection_advice(
+            5,
+            [Output::Event(Event::DongleRemoved)],
+            false,
+            true,
+            true,
+        );
+        assert_eq!(display.model().connection_advice, None);
     }
 
     #[test]

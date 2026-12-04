@@ -9,6 +9,7 @@ struct Replay {
     tracker: TrackerEvents,
     display: TrackingDisplay,
     trace: Vec<Output>,
+    notices: Vec<String>,
     hub_running: bool,
 }
 
@@ -31,6 +32,7 @@ impl Replay {
             tracker,
             display,
             trace,
+            notices: Vec::new(),
             hub_running: false,
         };
         replay.update(0);
@@ -50,16 +52,25 @@ impl Replay {
     fn report(&mut self, raw: openut_dongle::record::RawReport) {
         let at_ms = raw.mono_us / 1_000;
         let output = self.tracker.report(&raw);
-        self.display.apply(at_ms, output.iter().cloned());
-        self.trace.extend(output);
-        self.update(at_ms);
+        self.apply(at_ms, output);
     }
 
     fn advance(&mut self, at_ms: u64) {
         let output = self.tracker.advance_to(at_ms);
-        self.display.apply(at_ms, output.iter().cloned());
+        self.apply(at_ms, output);
+    }
+
+    fn apply(&mut self, at_ms: u64, output: Vec<Output>) {
+        let (connected, unknown_host_wifi) = self.tracker.connection_advice_state();
+        self.notices
+            .extend(self.display.apply_with_connection_advice(
+                at_ms,
+                output.iter().cloned(),
+                self.hub_running,
+                connected,
+                unknown_host_wifi,
+            ));
         self.trace.extend(output);
-        self.update(at_ms);
     }
 
     fn advice(&self) -> Option<ConnectionAdvice> {
@@ -169,7 +180,7 @@ fn inherited_wifi_request_shows_the_unknown_host_advice_until_a_host_is_known() 
     replay.report(pose(1, 1, 1, 1, 2));
     assert_eq!(replay.advice(), None);
     replay.report(text(2, 1, 1, b"WS"));
-    assert!(replay.trace.iter().any(|output| matches!(
+    assert!(!replay.trace.iter().any(|output| matches!(
         output,
         Output::Event(openut_core::event::Event::WifiRequestUnanswered { .. })
     )));
@@ -212,31 +223,10 @@ fn runtime_unknown_host_requests_do_not_use_the_watchers_r1_request_counting() {
     for trial in [None, Some(Trial::Mvp)] {
         let mut replay = Replay::new(trial, 30_000);
         let mut watcher = Engine::new(EngineConfig::default());
-        for output in &replay.trace {
-            if let Output::Event(event) = output {
-                watcher.apply(Timed {
-                    at: LogTime(0),
-                    offset: UtcOffset(0),
-                    event: event.clone(),
-                });
-            }
-        }
         for report in std::iter::once(pose(1, 1, 1, 1, 2))
             .chain((0..=27).map(|index| text(2 + index * 7_500, 1, 1, b"WS")))
         {
-            let at_ms = report.mono_us / 1_000;
-            let previous = replay.trace.len();
             replay.report(report);
-            // The same emitted runtime events still exercise M1's existing rule.
-            for output in &replay.trace[previous..] {
-                if let Output::Event(event) = output {
-                    watcher.apply(Timed {
-                        at: LogTime(at_ms as i64),
-                        offset: UtcOffset(0),
-                        event: event.clone(),
-                    });
-                }
-            }
             assert!(
                 !replay
                     .display
@@ -249,6 +239,17 @@ fn runtime_unknown_host_requests_do_not_use_the_watchers_r1_request_counting() {
         let view = replay.display.model();
         assert_eq!(replay.tracker.runtime.snapshot().host, None);
         assert_eq!(view.connection_advice, Some(ConnectionAdvice::UnknownHost));
+        // The log watcher's original unanswered-request rule is unchanged.
+        // Runtime's unknown-host requests no longer enter that rule at all.
+        for index in 0..=27 {
+            watcher.apply(Timed {
+                at: LogTime(2 + index * 7_500),
+                offset: UtcOffset(0),
+                event: openut_core::event::Event::WifiRequestUnanswered {
+                    tracker: Some(openut_core::tracker::TrackerKey(1)),
+                },
+            });
+        }
         assert!(
             watcher
                 .live_notices()
@@ -264,7 +265,7 @@ fn runtime_unknown_host_requests_do_not_use_the_watchers_r1_request_counting() {
                     Output::Event(openut_core::event::Event::WifiRequestUnanswered { .. })
                 ))
                 .count(),
-            28
+            0
         );
         assert!(
             !replay
@@ -273,7 +274,7 @@ fn runtime_unknown_host_requests_do_not_use_the_watchers_r1_request_counting() {
                 .any(|output| matches!(output, Output::Send(_)))
         );
         println!(
-            "unknown-host replay trial={trial:?}: 28 unanswered WS over 202500ms; M1 control R1=true, runtime display R1=false, UnknownHost=true; sends=0"
+            "unknown-host replay trial={trial:?}: 28 WS over 202500ms; runtime unanswered=0, M1 control R1=true, runtime display R1=false, UnknownHost=true; sends=0"
         );
     }
 }
@@ -301,81 +302,196 @@ fn an_exhausted_known_host_retry_still_raises_r1_in_the_runtime_display() {
 }
 
 #[test]
-fn a_prior_real_r1_remains_visible_until_its_normal_quiet_deadline() {
+fn a_prior_real_r1_is_hidden_only_in_the_unknown_host_presentation() {
+    use openut_core::display::{Line, Overall, UserState};
     use openut_core::rules::RuleId;
 
-    let mut replay = Replay::new(None, 30_000);
+    for trial in [None, Some(Trial::Mvp)] {
+        let mut replay = failed_host(trial);
+        replay.report(pose(7_007, 1, 2, 1, 2));
+        // A connection lasting over 30s also produces a genuine, independent R4.
+        replay.advance(40_007);
+        let sends_before = sends(&replay);
+        replay.report(pair(40_008, 2, 1, true));
+        replay.report(text(40_009, 1, 2, b"WS"));
+        let view = replay.display.model();
+        assert_eq!(replay.tracker.runtime.snapshot().host, None);
+        assert_eq!(view.connection_advice, Some(ConnectionAdvice::UnknownHost));
+        // The attached tracker still reports a good pose. The UI's connection
+        // advice supplies its waiting state; R1 must not make this model Fault.
+        assert_eq!(view.overall, Overall::Ok);
+        assert_eq!(view.line, None);
+        assert!(view.faults.is_empty());
+        assert!(
+            view.devices
+                .iter()
+                .all(|row| row.state != Some(UserState::Fault))
+        );
+        let lines = replay.display.lines();
+        assert!(lines.contains(&ConnectionAdvice::UnknownHost.message()));
+        assert!(lines.iter().all(|line| !line.contains("異常")));
+        assert!(live_r1(&replay).is_some());
+
+        replay.advance(45_010);
+        let view = replay.display.model();
+        assert_eq!(view.overall, Overall::Fault);
+        assert!(matches!(view.line, Some(Line::Fault(ref row)) if row.rule == RuleId::R4));
+        assert!(view.faults.iter().all(|fault| fault.rule != RuleId::R1));
+        assert!(view.faults.iter().any(|fault| fault.rule == RuleId::R4));
+        assert!(live_r1(&replay).is_some());
+        replay.advance(67_005);
+        assert!(live_r1(&replay).is_some());
+        replay.advance(67_007);
+        assert!(live_r1(&replay).is_none());
+        assert_eq!(replay.advice(), Some(ConnectionAdvice::UnknownHost));
+        assert_eq!(sends(&replay), sends_before);
+        println!(
+            "prior R1 replay trial={trial:?}: hidden only in UnknownHost presentation, independent R4 retained, normal 60s quiet expiry, sends unchanged"
+        );
+    }
+}
+
+#[test]
+fn an_r1_escalation_on_the_unknown_host_transition_is_hidden_and_can_resolve_later() {
+    use openut_core::rules::{RuleId, Step};
+
+    for trial in [None, Some(Trial::Mvp)] {
+        let mut replay = failed_host(trial);
+        let episode = live_r1(&replay).unwrap().episode;
+        replay.report(pose(7_007, 1, 2, 1, 2));
+        // A second inherited tracker becomes this run's Wi-Fi-waiting client
+        // on WS; a newly identified tracker waits while this host has Failed.
+        replay.report(pose(7_008, 0, 3, 1, 2));
+        for at_ms in [8_012, 38_012, 68_012, 98_012, 128_012, 158_012, 180_006] {
+            replay.report(text(at_ms, 0, 3, b"WS"));
+            assert_eq!(live_r1(&replay).unwrap().episode, episode);
+        }
+        assert_eq!(
+            replay
+                .trace
+                .iter()
+                .filter(|output| matches!(
+                    output,
+                    Output::Event(openut_core::event::Event::WifiRequestUnanswered { .. })
+                ))
+                .count(),
+            7
+        );
+        replay.report(pair(187_004, 0, 3, true));
+        replay.report(pair(187_005, 2, 1, true));
+        assert_eq!(replay.advice(), None);
+        let sends_before = sends(&replay);
+        let notices_before = replay.notices.len();
+        let pushes_before = replay.display.engine.stats().pushes;
+
+        // This report activates UnknownHost on the first tick past R1's
+        // 187006ms deadline (engine timers are strict). Its current facts must
+        // reach the presentation before the escalation's notices drain.
+        replay.report(text(187_007, 1, 2, b"WS"));
+        assert_eq!(replay.advice(), Some(ConnectionAdvice::UnknownHost));
+        assert_eq!(replay.notices.len(), notices_before);
+        let r1 = live_r1(&replay).unwrap();
+        assert_eq!((r1.episode, r1.step), (episode, Step::Escalated));
+        assert_eq!(replay.display.engine.stats().pushes, pushes_before + 1);
+        assert!(
+            replay
+                .display
+                .model()
+                .faults
+                .iter()
+                .all(|row| row.rule != RuleId::R1)
+        );
+        replay.advance(200_000);
+        assert_eq!(sends(&replay), sends_before);
+
+        let r1_pushes_before = r1_push_count(&replay);
+        replay.report(pair(200_001, 3, 4, false));
+        // Supply the runtime's is-host claim without a WH observation. Passive
+        // raw decoding treats every WH as obtained information, even an empty one.
+        let claim = replay.tracker.runtime.apply(
+            200_002,
+            openut_runtime::Input::HostClaim {
+                slot: Slot::new(3).unwrap(),
+                host: true,
+            },
+        );
+        replay.apply(200_002, claim);
+        replay.report(text(200_003, 3, 4, b"NADSsynthetic-host-1004"));
+        replay.report(text(200_004, 3, 4, b"NAZZ"));
+        replay.advance(201_005);
+        assert_eq!(replay.advice(), None);
+        assert!(
+            replay
+                .display
+                .model()
+                .faults
+                .iter()
+                .any(|row| row.rule == RuleId::R1)
+        );
+        assert_eq!(live_r1(&replay).unwrap().episode, episode);
+        assert_eq!(r1_push_count(&replay), r1_pushes_before);
+
+        replay.report(text(
+            201_006,
+            3,
+            4,
+            b"WHsynthetic-network,synthetic-key,5975",
+        ));
+        assert!(live_r1(&replay).is_none());
+        assert!(
+            replay
+                .notices
+                .iter()
+                .any(|line| line == "トラッキングが始まらない問題が直りました。")
+        );
+        assert_eq!(r1_push_count(&replay), r1_pushes_before);
+        println!(
+            "R1 escalation replay trial={trial:?}: transition-tick push hidden, engine episode retained, R1 returns without push, later host WH resolves normally"
+        );
+    }
+}
+
+fn r1_push_count(replay: &Replay) -> usize {
+    replay
+        .notices
+        .iter()
+        .filter(|line| {
+            line.starts_with("トラッキングが始まりません。")
+                || line.starts_with("まだトラッキングが始まりません。")
+        })
+        .count()
+}
+
+fn failed_host(trial: Option<Trial>) -> Replay {
+    let mut replay = Replay::new(trial, 30_000);
     replay.report(pair(1, 2, 1, false));
     replay.report(text(2, 2, 1, b"NADSsynthetic-host-1001"));
     replay.report(text(3, 2, 1, b"NAZZ"));
     for at_ms in [1_004, 4_005, 7_006] {
         replay.advance(at_ms);
     }
-    assert!(
-        replay
-            .display
-            .model()
-            .faults
-            .iter()
-            .any(|fault| fault.rule == RuleId::R1)
-    );
-    replay.report(pose(7_007, 1, 2, 1, 2));
-    // A connection lasting over 30s also produces a genuine, independent R4.
-    replay.advance(40_007);
-    let sends_before = replay
+    assert!(live_r1(&replay).is_some());
+    replay
+}
+
+fn live_r1(replay: &Replay) -> Option<openut_core::notice::Notice> {
+    replay
+        .display
+        .engine
+        .live_notices()
+        .into_iter()
+        .find(|notice| notice.rule == openut_core::rules::RuleId::R1)
+}
+
+fn sends(replay: &Replay) -> Vec<openut_runtime::Send> {
+    replay
         .trace
         .iter()
-        .filter(|output| matches!(output, Output::Send(_)))
-        .count();
-    replay.report(pair(40_008, 2, 1, true));
-    replay.report(text(40_009, 1, 2, b"WS"));
-    replay.advance(45_010);
-    let view = replay.display.model();
-    assert_eq!(replay.tracker.runtime.snapshot().host, None);
-    assert_eq!(view.connection_advice, Some(ConnectionAdvice::UnknownHost));
-    // Design answer #449 keeps a genuine earlier failure visible until its
-    // normal quiet deadline, even though the host is now unknown.
-    assert!(view.faults.iter().any(|fault| fault.rule == RuleId::R1));
-    assert!(view.faults.iter().any(|fault| fault.rule == RuleId::R4));
-    assert!(
-        replay
-            .display
-            .engine
-            .live_notices()
-            .iter()
-            .any(|notice| notice.rule == RuleId::R1)
-    );
-    assert_eq!(
-        replay
-            .trace
-            .iter()
-            .filter(|output| matches!(output, Output::Send(_)))
-            .count(),
-        sends_before
-    );
-    assert!(
-        replay
-            .display
-            .lines()
-            .iter()
-            .any(|line| line == &ConnectionAdvice::UnknownHost.message())
-    );
-    replay.advance(67_005);
-    assert!(
-        replay
-            .display
-            .model()
-            .faults
-            .iter()
-            .any(|fault| fault.rule == RuleId::R1)
-    );
-    replay.advance(67_007);
-    let ended = replay.display.model();
-    assert!(!ended.faults.iter().any(|fault| fault.rule == RuleId::R1));
-    assert_eq!(ended.connection_advice, Some(ConnectionAdvice::UnknownHost));
-    println!(
-        "prior genuine R1 remains visible beside UnknownHost until its unchanged 60s quiet deadline; independent R4 retained; no new sends"
-    );
+        .filter_map(|output| match output {
+            Output::Send(send) => Some(*send),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]

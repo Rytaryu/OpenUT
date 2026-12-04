@@ -657,7 +657,14 @@ mod windows {
                         let input_ms = power.effective_at(input_ms);
                         // The cut reaches the engine before its matching power mark, with exactly
                         // the same timestamp even when a worker receipt is processed later.
-                        for notice in progress.display.apply(input_ms, events.iter().cloned()) {
+                        let (connected, unknown_host_wifi) = tracking.connection_advice_state();
+                        for notice in progress.display.apply_with_connection_advice(
+                            input_ms,
+                            events.iter().cloned(),
+                            hub.running(),
+                            connected,
+                            unknown_host_wifi,
+                        ) {
                             writeln!(console, "{notice}").map_err(console_error)?;
                         }
                         events.retain(|output| !matches!(output, openut_runtime::Output::Event(_)));
@@ -1076,16 +1083,16 @@ mod windows {
                     if let Some(setup) = setup.as_mut() {
                         setup.print(now_ms, &mut console).map_err(console_error)?;
                     }
-                    for notice in progress.display.apply(now_ms, outputs) {
-                        writeln!(console, "{notice}").map_err(console_error)?;
-                    }
                     let (connected, unknown_host_wifi) = tracking.connection_advice_state();
-                    progress.display.update_connection_advice(
+                    for notice in progress.display.apply_with_connection_advice(
                         now_ms,
+                        outputs,
                         hub.running(),
                         connected,
                         unknown_host_wifi,
-                    );
+                    ) {
+                        writeln!(console, "{notice}").map_err(console_error)?;
+                    }
                     #[cfg(feature = "unverified-commands")]
                     let setup_flow = setup.as_ref().map(SetupRuntime::flow);
                     #[cfg(not(feature = "unverified-commands"))]

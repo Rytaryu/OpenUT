@@ -429,12 +429,12 @@ impl<W> Runtime<W> {
         }
         if self.host_wifi.is_some() {
             self.emit_wifi(slot, at_ms, output);
-        } else if self.host.is_some() {
-            self.restart_host(at_ms, output);
-        } else {
+        } else if self.host.is_some_and(|host| host.wifi == HostWifi::Failed) {
             output.push(Output::Event(Event::WifiRequestUnanswered {
                 tracker: Some(slot.tracker_key()),
             }));
+        } else if self.host.is_some() {
+            self.restart_host(at_ms, output);
         }
     }
 
