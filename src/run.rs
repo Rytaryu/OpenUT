@@ -1180,6 +1180,7 @@ mod windows {
                         setup.print(now_ms, &mut console).map_err(console_error)?;
                     }
                     let (connected, unknown_host_wifi) = tracking.connection_advice_state();
+                    progress.display.update_batteries(&tracking);
                     for notice in progress.display.apply_with_connection_advice(
                         now_ms,
                         outputs,
@@ -1471,6 +1472,7 @@ mod windows {
                 power.blocked(power_block(reason));
             }
         }
+        display.update_batteries(tracking);
         display.apply(at_ms, outputs);
         if let Some(exit) = exit {
             exit.unavailable(display.model());
