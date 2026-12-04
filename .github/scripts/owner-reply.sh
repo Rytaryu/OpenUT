@@ -57,8 +57,9 @@ if [[ "$target" != "$ISSUE" ]]; then
   fi
 fi
 
-# The target gets exactly one role label (and is no longer backlog).
-labels=$(gh api "repos/$REPO/issues/$target" --jq '.labels[].name | select(startswith("role:") or . == "backlog")')
+# Remove stale management labels before assigning the role, without touching
+# classification. The source's needs-human remains the retry marker until done.
+labels=$(gh api "repos/$REPO/issues/$target" --jq '.labels[].name | select(startswith("role:") or . == "backlog" or . == "waiting" or . == "deferred" or . == "needs-triage")')
 for l in $labels; do
   gh api -X DELETE "repos/$REPO/issues/$target/labels/$(uri "$l")" >/dev/null
 done
