@@ -11,6 +11,7 @@ pub mod night;
 mod report;
 pub mod slamlog;
 mod time;
+pub mod tombstone;
 mod window;
 
 pub use slamlog::{MapAliases, MapCounts, MapRole, MapSession, SavedMap, SlamParser, SlamStats};

@@ -1,8 +1,10 @@
+use crate::tombstone::{CrashRecord, Precision, Source};
 use crate::{Column, Timestamp};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
+    Crash,
     FrameGap,
     Runaway,
     VisualDark,
@@ -14,6 +16,7 @@ pub enum Kind {
 impl Kind {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Crash => "crash",
             Self::FrameGap => "frame_gap",
             Self::Runaway => "runaway",
             Self::VisualDark => "visual_dark",
@@ -78,6 +81,25 @@ pub struct RunawayCandidate {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct CrashEvidence {
+    pub at: Timestamp,
+    pub precision: Precision,
+    pub source: Source,
+    pub thread: String,
+    pub signal: Option<String>,
+    pub distance_s: f64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TombstoneSummary {
+    pub found: bool,
+    pub records: usize,
+    pub used: usize,
+    pub other_process: usize,
+    pub unreadable: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Loss {
     pub id: u64,
     pub session: u64,
@@ -101,6 +123,7 @@ pub struct Loss {
     pub jump_m: Option<f64>,
     pub values: LossValues,
     pub runaway: Option<Runaway>,
+    pub crash: Option<CrashEvidence>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -141,4 +164,6 @@ pub struct LossReport {
     pub chains: Vec<Chain>,
     pub runaway_candidates: Vec<RunawayCandidate>,
     pub totals: Totals,
+    pub crashes: Vec<CrashRecord>,
+    pub tombstones: TombstoneSummary,
 }

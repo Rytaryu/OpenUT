@@ -2,6 +2,7 @@
 use crate::join::JoinedRow;
 use crate::kinds::{self, RunawayCheck};
 pub use crate::report::*;
+use crate::tombstone::{CrashRecord, Precision, Tombstones};
 use crate::window::{Aggregate, Sample, distance, median, micros, seconds, summarize};
 use crate::{Column, Timestamp};
 use std::collections::{BTreeMap, VecDeque};
@@ -37,6 +38,7 @@ pub struct LossConfig {
     pub frame_gap_s: f64,
     pub drift_min_m: f64,
     pub crash_window_s: f64,
+    pub crash_process: String,
 }
 impl Default for LossConfig {
     fn default() -> Self {
@@ -69,6 +71,7 @@ impl Default for LossConfig {
             frame_gap_s: 0.3,
             drift_min_m: 1.0,
             crash_window_s: 30.0,
+            crash_process: "horusd".to_owned(),
         }
     }
 }
@@ -157,6 +160,7 @@ pub struct LossAnalyzer<'a> {
     current: Option<Session>,
     report: LossReport,
     next_id: u64,
+    tombstones: Tombstones,
 }
 impl<'a> LossAnalyzer<'a> {
     pub fn new(config: LossConfig) -> Result<Self, LossError> {
@@ -169,10 +173,17 @@ impl<'a> LossAnalyzer<'a> {
             current: None,
             report: LossReport::default(),
             next_id: 1,
+            tombstones: Tombstones::missing(),
         })
     }
     pub fn with_others(mut self, others: &'a mut dyn OtherTrackers) -> Self {
         self.others = Some(others);
+        self
+    }
+
+    /// Supply crash records before replaying input so every session sees them.
+    pub fn with_tombstones(mut self, tombstones: Tombstones) -> Self {
+        self.tombstones = tombstones;
         self
     }
 
@@ -445,7 +456,28 @@ impl<'a> LossAnalyzer<'a> {
                     loss.unchecked.insert(name, "chain inherits its first loss");
                 }
             } else {
-                kinds::classify(loss, &session.maxima, &self.config, pending.runaway);
+                loss.crash = match_crash(loss, &self.tombstones, self.config.crash_window_s);
+                let crash_check = if !self.tombstones.found {
+                    Err("tombstones not found")
+                } else if loss.unfinished
+                    && !self.tombstones.crashes.is_empty()
+                    && !self
+                        .tombstones
+                        .crashes
+                        .iter()
+                        .any(|record| record.at.base == loss.end.base)
+                {
+                    Err("tombstone and loss clocks differ")
+                } else {
+                    Ok(loss.crash.is_some())
+                };
+                kinds::classify(
+                    loss,
+                    &session.maxima,
+                    &self.config,
+                    pending.runaway,
+                    crash_check,
+                );
                 inherited.insert(loss.chain, loss.kind);
             }
             self.report.totals.lost_s += loss.duration_s;
@@ -478,8 +510,78 @@ impl<'a> LossAnalyzer<'a> {
     }
     pub fn finish(mut self) -> LossReport {
         self.end_session();
+        self.tombstones.crashes.sort_by_key(|record| record.at);
+        for record in &mut self.tombstones.crashes {
+            record.loss = self
+                .report
+                .losses
+                .iter()
+                .filter(|loss| !loss.in_chain)
+                .filter(|loss| {
+                    loss.crash.as_ref().is_some_and(|crash| {
+                        crash.at == record.at
+                            && crash.precision == record.precision
+                            && crash.source == record.source
+                            && crash.thread == record.thread
+                            && crash.signal == record.signal
+                    })
+                })
+                .min_by_key(|loss| (crash_distance(record, loss.end), loss.id))
+                .map(|loss| loss.id);
+        }
+        self.report.tombstones = TombstoneSummary {
+            found: self.tombstones.found,
+            records: self.tombstones.records,
+            used: self.tombstones.used,
+            other_process: self.tombstones.other_process,
+            unreadable: self.tombstones.unreadable,
+        };
+        self.report.crashes = self.tombstones.crashes;
         self.report
     }
+}
+
+fn crash_distance(record: &CrashRecord, end: Timestamp) -> i128 {
+    if record.at.base != end.base {
+        return i128::MAX;
+    }
+    let start = i128::from(record.at.micros);
+    let finish = start
+        + if record.precision == Precision::Minute {
+            60_000_000
+        } else {
+            0
+        };
+    let end = i128::from(end.micros);
+    (start - end).max(end - finish).max(0)
+}
+
+fn match_crash(loss: &Loss, tombstones: &Tombstones, window_s: f64) -> Option<CrashEvidence> {
+    if !loss.unfinished || !tombstones.found {
+        return None;
+    }
+    let window = i128::from(micros(window_s));
+    let end = i128::from(loss.end.micros);
+    let record = tombstones
+        .crashes
+        .iter()
+        .filter(|record| record.at.base == loss.end.base)
+        .filter(|record| {
+            let start = i128::from(record.at.micros);
+            match record.precision {
+                Precision::Minute => start - window <= end && end < start + 60_000_000 + window,
+                Precision::Millisecond => start - window <= end && end <= start + window,
+            }
+        })
+        .min_by_key(|record| (crash_distance(record, loss.end), record.at))?;
+    Some(CrashEvidence {
+        at: record.at,
+        precision: record.precision,
+        source: record.source,
+        thread: record.thread.clone(),
+        signal: record.signal.clone(),
+        distance_s: crash_distance(record, loss.end) as f64 / 1_000_000.0,
+    })
 }
 
 fn valid(config: &LossConfig) -> bool {
@@ -568,6 +670,7 @@ fn empty_loss(
             post: None,
         },
         runaway: None,
+        crash: None,
     }
 }
 fn update_gap(loss: &mut Loss, previous: &Sample, row: &Sample, gap: f64) {

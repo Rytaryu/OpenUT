@@ -21,6 +21,7 @@ use openut_bundle::night::{
     DaySummary, DayTracker, HubMapInterval, MapState, NightConfig, NightDevice, NightRow,
     TimeInterval, day_rows, night_rows,
 };
+use openut_bundle::tombstone::{FileList, Tombstones, is_record_name};
 use openut_bundle::{
     Column, Columns, CsvReader, Date, MapAliases, MapRole, MapSession, SlamParser, TimeBase,
     TimeConfig, TimeParser, Timestamp, Unit,
@@ -30,15 +31,15 @@ use openut_dongle::projection::{RecordingDecoder, ReportProjection};
 use openut_dongle::record::{OmittedReason, Record, RecordReader, TrackerLabel};
 use serde_json::{Value, json};
 
-const LOSSES_USAGE: &str = "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
+const LOSSES_USAGE: &str = "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--tombstones FOLDER|none] [--format json|text]";
 const MAPS_USAGE: &str =
     "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]";
-const NIGHT_USAGE: &str = "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM]";
+const NIGHT_USAGE: &str = "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--tombstones FOLDER|none]";
 const ALIGN_USAGE: &str = "openut bundle align [--raw-correlate|--raw-range] --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
 pub(super) const USAGE: &str = concat!(
-    "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]\n",
+    "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--tombstones FOLDER|none] [--format json|text]\n",
     "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]\n",
-    "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM]\n",
+    "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--tombstones FOLDER|none]\n",
     "openut bundle align [--raw-correlate|--raw-range] --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]"
 );
 const MAX_SETTINGS_BYTES: usize = 128 * 1024;
@@ -61,6 +62,7 @@ struct Options {
     others: Vec<OtherInput>,
     columns: Option<PathBuf>,
     config: Option<PathBuf>,
+    tombstones: Option<PathBuf>,
     date: Option<Date>,
     offset_us: i64,
     utc_minutes: i16,
@@ -80,6 +82,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
     let mut others = Vec::new();
     let mut columns = None;
     let mut config = None;
+    let mut tombstones = None;
     let mut date = None;
     let mut offset_us = 0;
     let mut utc_minutes = 0;
@@ -121,7 +124,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
             }
             Some(
                 flag @ ("--columns" | "--config" | "--date" | "--clock-offset-s" | "--utc-offset"
-                | "--format"),
+                | "--format" | "--tombstones"),
             ) => {
                 if !seen.insert(flag.to_owned()) {
                     return Err(usage());
@@ -130,6 +133,12 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
                 match flag {
                     "--columns" => columns = Some(value.into()),
                     "--config" => config = Some(value.into()),
+                    "--tombstones" => {
+                        if value.is_empty() {
+                            return Err(usage());
+                        }
+                        tombstones = Some(value.into());
+                    }
                     "--date" => {
                         date =
                             Some(parse_date(value.to_str().ok_or_else(usage)?).ok_or_else(usage)?)
@@ -168,6 +177,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
         others,
         columns,
         config,
+        tombstones,
         date,
         offset_us,
         utc_minutes,
@@ -257,6 +267,7 @@ struct Source {
     columns: Columns,
     time: TimeConfig,
     join: JoinConfig,
+    tombstones: Tombstones,
 }
 
 fn source(
@@ -303,7 +314,67 @@ fn source(
         columns,
         time,
         join,
+        tombstones: Tombstones::missing(),
     })
+}
+
+fn read_tombstones(
+    input: &Path,
+    selected: Option<&Path>,
+    time: TimeConfig,
+    process: &str,
+) -> Result<Tombstones, String> {
+    let path = match selected {
+        Some(path) if path == Path::new("none") => return Ok(Tombstones::missing()),
+        Some(path) => path.to_owned(),
+        None if input.is_file() => return Ok(Tombstones::missing()),
+        None => match input.file_name().and_then(OsStr::to_str) {
+            Some("tracking_log" | "tracking_log_backup") => input
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join("tombstones"),
+            _ => input.join("tombstones"),
+        },
+    };
+    let metadata = match fs::metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Tombstones::missing()),
+        Err(error) => return Err(read_error(error)),
+    };
+    if !metadata.is_dir() {
+        return Err("束の入力はフォルダーで指定してください。".to_owned());
+    }
+    let filelist = File::open(path.join("filelist.txt"))
+        .ok()
+        .and_then(|file| FileList::read(BufReader::new(file), time).ok())
+        .unwrap_or_default();
+    let mut records = Vec::new();
+    for entry in fs::read_dir(&path).map_err(read_error)? {
+        let entry = entry.map_err(read_error)?;
+        if entry.file_name().to_str().is_some_and(is_record_name)
+            && entry.file_type().map_err(read_error)?.is_file()
+        {
+            records.push(entry.path());
+        }
+    }
+    records.sort();
+    let mut result = Tombstones::empty();
+    for record in records {
+        match File::open(&record) {
+            Ok(file) => result.add_record(
+                record
+                    .file_name()
+                    .and_then(OsStr::to_str)
+                    .unwrap_or_default(),
+                BufReader::new(file),
+                &filelist,
+                time,
+                process,
+            ),
+            Err(_) => result.add_unreadable(),
+        }
+    }
+    Ok(result)
 }
 
 fn debug_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
@@ -582,6 +653,20 @@ fn bundle_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig, f64), S
                 "frame_gap_s" => loss.frame_gap_s = number()?,
                 "drift.min_m" => loss.drift_min_m = number()?,
                 "crash.window_s" => loss.crash_window_s = number()?,
+                "crash.process" => {
+                    loss.crash_process = value
+                        .as_str()
+                        .filter(|name| {
+                            !name.is_empty()
+                                && name.len() <= 64
+                                && name.bytes().all(|byte| {
+                                    byte.is_ascii_alphanumeric()
+                                        || matches!(byte, b'_' | b'.' | b'-')
+                                })
+                        })
+                        .ok_or_else(config_error)?
+                        .to_owned();
+                }
                 "night.map_match_s" => {
                     let value = number()?;
                     if value < 0.0 || seconds_to_micros(&value.to_string()).is_none() {
@@ -624,6 +709,7 @@ fn config_json(loss: &LossConfig, join: JoinConfig) -> Value {
         "dark.gain_max":loss.dark_gain_max,"dark.exp_max":loss.dark_exp_max,
         "fov.keep_ratio":loss.fov_keep_ratio,"fov.drop_ratio":loss.fov_drop_ratio,"visual_split":loss.visual_split,
         "frame_gap_s":loss.frame_gap_s,"drift.min_m":loss.drift_min_m,"crash.window_s":loss.crash_window_s,
+        "crash.process":loss.crash_process,
         "session.gap_s":join.gap_us as f64/1_000_000.0,"join.back_s":join.back_us as f64/1_000_000.0,
     })
 }
@@ -712,7 +798,9 @@ fn analyze(
     config: &LossConfig,
     others: Option<&mut dyn OtherTrackers>,
 ) -> Result<(LossReport, JoinReport, StreamMeta), String> {
-    let mut analyzer = LossAnalyzer::new(config.clone()).map_err(|_| config_error())?;
+    let mut analyzer = LossAnalyzer::new(config.clone())
+        .map_err(|_| config_error())?
+        .with_tombstones(source.tombstones.clone());
     if let Some(others) = others {
         analyzer = analyzer.with_others(others);
     }
@@ -934,7 +1022,22 @@ fn report_json(
             "values":{"base":window_json(loss.values.base.as_ref()),"pre":window_json(loss.values.pre.as_ref()),
                 "loss":window_json(loss.values.loss.as_ref()),"post":window_json(loss.values.post.as_ref())},
             "runaway":loss.runaway.as_ref().map(|runaway|runaway_json(runaway,clock)),
+            "crash":loss.crash.as_ref().map(|crash|json!({
+                "at":clock.text(crash.at),"precision":crash.precision.as_str(),
+                "source":crash.source.as_str(),"thread":crash.thread,"signal":crash.signal,
+                "distance_s":crash.distance_s,
+            })),
         })).collect::<Vec<_>>(),
+        "crashes":report.crashes.iter().map(|crash|json!({
+            "at":clock.text(crash.at),"precision":crash.precision.as_str(),
+            "source":crash.source.as_str(),"thread":crash.thread,"signal":crash.signal,
+            "loss":crash.loss,"time_mismatch":crash.time_mismatch,
+        })).collect::<Vec<_>>(),
+        "tombstones":{
+            "found":report.tombstones.found,"records":report.tombstones.records,
+            "used":report.tombstones.used,"other_process":report.tombstones.other_process,
+            "unreadable":report.tombstones.unreadable,
+        },
         "chains":report.chains.iter().map(|chain|json!({"id":chain.id,"session":chain.session,"start":clock.text(chain.start),
             "end":clock.text(chain.end),"losses":chain.losses,"lost_s":chain.lost_s,"kind":chain.kind.as_str()})).collect::<Vec<_>>(),
         "runaway_candidates":report.runaway_candidates.iter().map(|candidate|{
@@ -948,6 +1051,7 @@ fn report_json(
 
 fn kind_text(kind: Kind) -> &'static str {
     match kind {
+        Kind::Crash => "クラッシュ",
         Kind::FrameGap => "記録の途切れ",
         Kind::Runaway => "推定の暴走",
         Kind::VisualDark => "視界: 暗い",
@@ -1000,10 +1104,43 @@ fn write_text(out: &mut impl Write, report: &LossReport, clock: Clock) -> io::Re
         if loss.unfinished {
             write!(out, "  終了まで復帰せず")?;
         }
+        if let Some(crash) = &loss.crash {
+            write!(
+                out,
+                "  落ちた時刻 {}（{}）  distance_s {:.3}",
+                clock.text(crash.at),
+                if crash.precision.as_str() == "minute" {
+                    "分まで"
+                } else {
+                    "ミリ秒まで"
+                },
+                crash.distance_s,
+            )?;
+        }
         writeln!(out)?;
     }
     if report.startup.is_empty() && report.losses.is_empty() {
         writeln!(out, "喪失なし")?;
+    }
+    for crash in &report.crashes {
+        write!(
+            out,
+            "クラッシュ記録 {}  {}  {}",
+            clock.text(crash.at),
+            crash.precision.as_str(),
+            crash.source.as_str()
+        )?;
+        write!(out, "  {}", crash.thread)?;
+        if let Some(signal) = &crash.signal {
+            write!(out, "  {signal}")?;
+        }
+        if let Some(loss) = crash.loss {
+            write!(out, "  喪失 {loss}")?;
+        }
+        if crash.time_mismatch {
+            write!(out, "  time_mismatch true")?;
+        }
+        writeln!(out)?;
     }
     Ok(())
 }
@@ -1051,7 +1188,13 @@ fn run_losses(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Res
         },
         utc_offset_minutes: options.utc_minutes,
     };
-    let target = source(&options.input, columns.clone(), time, join)?;
+    let mut target = source(&options.input, columns.clone(), time, join)?;
+    target.tombstones = read_tombstones(
+        &options.input,
+        options.tombstones.as_deref(),
+        time,
+        &config.crash_process,
+    )?;
     let mut others = Vec::new();
     for other in &options.others {
         others.push((
@@ -1334,6 +1477,7 @@ struct NightOptions {
     inputs: Vec<NightInput>,
     columns: Option<PathBuf>,
     config: Option<PathBuf>,
+    tombstones: Option<PathBuf>,
     extraction_date: Option<Date>,
     offset_us: i64,
     utc_minutes: i16,
@@ -1350,6 +1494,7 @@ fn parse_night(mut args: impl Iterator<Item = OsString>) -> Result<Option<NightO
     let mut paths = Vec::new();
     let mut columns = None;
     let mut config = None;
+    let mut tombstones = None;
     let mut extraction_date = None;
     let mut offset_us = 0;
     let mut utc_minutes = 0;
@@ -1376,7 +1521,7 @@ fn parse_night(mut args: impl Iterator<Item = OsString>) -> Result<Option<NightO
             }
             Some(
                 flag @ ("--night" | "--day" | "--summaries" | "--columns" | "--config" | "--date"
-                | "--clock-offset-s" | "--utc-offset"),
+                | "--clock-offset-s" | "--utc-offset" | "--tombstones"),
             ) => {
                 if !seen.insert(flag.to_owned()) {
                     return Err(night_usage());
@@ -1395,6 +1540,12 @@ fn parse_night(mut args: impl Iterator<Item = OsString>) -> Result<Option<NightO
                     "--summaries" => summaries = Some(PathBuf::from(value)),
                     "--columns" => columns = Some(PathBuf::from(value)),
                     "--config" => config = Some(PathBuf::from(value)),
+                    "--tombstones" => {
+                        if value.is_empty() {
+                            return Err(night_usage());
+                        }
+                        tombstones = Some(PathBuf::from(value));
+                    }
                     "--date" => {
                         extraction_date = Some(
                             value
@@ -1454,6 +1605,7 @@ fn parse_night(mut args: impl Iterator<Item = OsString>) -> Result<Option<NightO
         inputs,
         columns,
         config,
+        tombstones,
         extraction_date,
         offset_us,
         utc_minutes,
@@ -1733,7 +1885,14 @@ fn run_night(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Resu
                 if !fs::metadata(&input.path).map_err(read_error)?.is_dir() {
                     return Err("束の入力はフォルダーで指定してください。".to_owned());
                 }
-                source(&input.path, columns.clone(), time, join)
+                let mut target = source(&input.path, columns.clone(), time, join)?;
+                target.tombstones = read_tombstones(
+                    &input.path,
+                    options.tombstones.as_deref(),
+                    time,
+                    &loss.crash_process,
+                )?;
+                Ok(target)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut aliases = MapAliases::new();
