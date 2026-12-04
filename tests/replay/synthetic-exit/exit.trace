@@ -1,0 +1,17 @@
+# Synthetic operation trace. All identifiers are generated for this test.
+# milliseconds operation [slot] [role]
+0 connect 0 client
+0 connect 1 host
+0 connect 2 client
+1000 track
+119900 track
+120000 choose
+120010 sent 0
+120045 disconnect 0
+120100 tick
+120110 sent 2
+120145 disconnect 2
+120200 tick
+120210 sent 1
+120245 disconnect 1
+130000 tick

@@ -1528,6 +1528,7 @@ mod windows {
                     }
                 }
                 PowerOutput::Log(line) => log.write(format_args!("{line}")),
+                PowerOutput::ExitLog(line) => log.write(format_args!("{line}")),
                 PowerOutput::Send(_) => unreachable!("power adapter stores sends separately"),
             }
         }

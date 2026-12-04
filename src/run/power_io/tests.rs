@@ -123,7 +123,7 @@ impl Replay {
                     self.marks.push(mark);
                 }
                 PowerOutput::Blocked(reason) => panic!("unexpected gate failure: {reason:?}"),
-                PowerOutput::Log(_) => {}
+                PowerOutput::Log(_) | PowerOutput::ExitLog(_) => {}
                 PowerOutput::Send(_) => panic!("the adapter must split sends from effects"),
             }
         }
