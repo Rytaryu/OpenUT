@@ -30,12 +30,13 @@
 <script>
 (async () => {
   const B = window.OpenUTBrand, C = B.COLORS;
-  const rows = [
-    ["a", "A 輪と点"],
-    ["b", "B 軌道"],
-    ["c", "C 開いた輪"],
-  ];
-  const PICK = "b";
+  // ?set=1 (default): the first round, A to C (brand.md 2.1; B was the pick then).
+  // ?set=2: the second round, C and C with something added in its opening (brand.md 2.2).
+  const SETS = {
+    1: { pick: "b", rows: [["a", "A 輪と点"], ["b", "B 軌道"], ["c", "C 開いた輪"]] },
+    2: { pick: "c1", rows: [["c", "C 開いた輪"], ["c1", "C1 輪の上の点"], ["c2", "C2 外に出た点"], ["c3", "C3 電波"]] },
+  };
+  const { rows, pick: PICK } = SETS[new URLSearchParams(location.search).get("set")] || SETS[1];
   const sheet = document.getElementById("sheet");
   const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; };
 

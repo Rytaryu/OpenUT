@@ -19,6 +19,11 @@
   // B and C: the ring opens around the gap angle (screen degrees, 0 = right, -90 = up). B moves the dot into the gap.
   const GAP = { at: -45, half: 38 };
   const ORBIT_DOT = 12.5;
+  // C1-C3 (brand.md 2.2): C with something added in its opening. C1 and C2 add a dot whose diameter is the ring's width
+  // (on the ring's centre line, or riding its outer edge); C3 adds two arcs round the centre dot, each half the ring's
+  // width, the outer one ending on the ring's outer edge so the outline stays a circle.
+  const ADD_DOT = { r: 8, on: { c1: 34, c2: 41 } };
+  const WAVES = { r: [24, 38], w: 8, half: 22 };
 
   const f = (n) => Number(n.toFixed(2));
   const polar = (r, deg) => [f(50 + r * Math.cos((deg * Math.PI) / 180)), f(50 + r * Math.sin((deg * Math.PI) / 180))];
@@ -30,9 +35,24 @@
     return `<path d="M${x0} ${y0}A${RING.r} ${RING.r} 0 1 1 ${x1} ${y1}" fill="none" stroke="${color}" stroke-width="${RING.w}" stroke-linecap="butt"/>`;
   }
 
+  // An arc round the centre, centred on the gap's angle.
+  function gapArc(r, half, w, color) {
+    const [x0, y0] = polar(r, GAP.at - half);
+    const [x1, y1] = polar(r, GAP.at + half);
+    return `<path d="M${x0} ${y0}A${r} ${r} 0 0 1 ${x1} ${y1}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="butt"/>`;
+  }
+
   // The symbol's parts. id: "a" ring and dot (the tray mark as it is), "b" orbit (the dot in the opened ring),
-  // "c" open ring (the ring opened, the dot kept at the centre).
+  // "c" open ring (the ring opened, the dot kept at the centre), and C with an addition in the opening:
+  // "c1" a dot on the ring's line, "c2" a dot riding the ring's outer edge, "c3" waves.
   function symbolParts(id, color) {
+    if (id === "c1" || id === "c2") {
+      const [cx, cy] = polar(ADD_DOT.on[id], GAP.at);
+      return symbolParts("c", color) + `<circle cx="${cx}" cy="${cy}" r="${ADD_DOT.r}" fill="${color}"/>`;
+    }
+    if (id === "c3") {
+      return symbolParts("c", color) + WAVES.r.map((r) => gapArc(r, WAVES.half, WAVES.w, color)).join("");
+    }
     if (id === "a") {
       return `<circle cx="50" cy="50" r="${RING.r}" fill="none" stroke="${color}" stroke-width="${RING.w}"/>` +
         `<circle cx="50" cy="50" r="${DOT}" fill="${color}"/>`;
@@ -137,7 +157,7 @@
       wordmarkGroup(textColor, b.wx, b.capY, 1) + `</svg>`;
   }
 
-  const api = { COLORS, RING, DOT, GAP, ORBIT_DOT, WM, LOCK, symbol, symbolParts, lockup, lockupBox, wordmarkPaths };
+  const api = { COLORS, RING, DOT, GAP, ORBIT_DOT, ADD_DOT, WAVES, WM, LOCK, symbol, symbolParts, lockup, lockupBox, wordmarkPaths };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.OpenUTBrand = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -11,7 +11,7 @@ const UI = path.resolve(__dirname, "..");
 const OUT = path.join(UI, "brand");
 const SHOTS = path.join(UI, "shots");
 const C = B.COLORS;
-const PICK = "b"; // the candidate put in brand/ (brand.md 2)
+const PICK = "c1"; // the candidate put in brand/ (brand.md 2.2). brand.html ?set=2 marks the same one
 
 // The files of brand.md 1. "on-light" is for light grounds, "on-dark" for dark grounds.
 const VARIANTS = { "on-light": [C.markOnLight, C.inkOnLight], "on-dark": [C.markOnDark, C.inkOnDark] };
@@ -86,14 +86,15 @@ function snippet() {
     await page.close();
   }
 
-  // 3. The candidates side by side (brand.md 2). deviceScaleFactor 1: the 16 px column is real pixels.
-  {
+  // 3. The candidates side by side (brand.md 2): the first round (A to C) and the second (C and C1 to C3).
+  // deviceScaleFactor 1: the 16 px column is real pixels.
+  for (const [set, file] of [[1, "brand-candidates.png"], [2, "brand-candidates-c.png"]]) {
     const page = await browser.newPage({ deviceScaleFactor: 1, viewport: { width: 1600, height: 900 } });
-    await page.goto("file://" + path.join(__dirname, "brand.html"));
+    await page.goto("file://" + path.join(__dirname, `brand.html?set=${set}`));
     await page.waitForSelector("body[data-ready]");
     await page.evaluate(() => document.fonts.ready);
     await page.addStyleTag({ content: "body { display: inline-block; }" });
-    await page.locator("body").screenshot({ path: path.join(SHOTS, "brand-candidates.png") });
+    await page.locator("body").screenshot({ path: path.join(SHOTS, file) });
     await page.close();
   }
 
