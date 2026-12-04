@@ -1411,9 +1411,7 @@ mod windows {
             }
             stop.store(false, Ordering::Relaxed);
             return wait_for_trial_quit(
-                pairing,
-                setup_ui.as_ref(),
-                power_ui.as_ref(),
+                (pairing, setup_ui.as_ref(), power_ui.as_ref()),
                 exit_ui.as_ref(),
                 &mut tracking,
                 &console_stop,
@@ -1518,15 +1516,18 @@ mod windows {
 
     #[cfg(feature = "unverified-commands")]
     fn wait_for_trial_quit(
-        pairing: &mut PairingRuntime,
-        setup: Option<&SetupUiRuntime>,
-        power: Option<&PowerUiRuntime>,
+        ui: (
+            &mut PairingRuntime,
+            Option<&SetupUiRuntime>,
+            Option<&PowerUiRuntime>,
+        ),
         exit: Option<&ExitUiRuntime>,
         tracking: &mut TrackerEvents,
         console_stop: &ConsoleStop,
         clock: RuntimeClock,
         mut reason: impl FnMut() -> BlockReason,
     ) -> Result<(), String> {
+        let (pairing, setup, power) = ui;
         let mut display = TrackingDisplay::new();
         loop {
             let at_ms = clock.mono_us() / 1_000;
