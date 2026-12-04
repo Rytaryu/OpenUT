@@ -96,8 +96,15 @@
     size: [1000, 600],
   };
 
+  // The row's unpair button under the pointer, with its tooltip (screens.md 3.2; #500).
   scenes.h = {
-    title: "行のメニュー（screens.md 3.2）",
+    title: "行の解除のボタン（screens.md 3.2）",
+    overall: "ok", line: null, faults: [], dongle: "on",
+    devices: scenes.c.devices, unpairHover: 2,
+  };
+  // The form for later, when a third operation is added to the row: open with ?s=v&act=menu (screens.md 3.2).
+  scenes.v = {
+    title: "行の操作が 3 つになったとき（screens.md 3.2）",
     overall: "ok", line: null, faults: [], dongle: "on",
     devices: scenes.c.devices, menuOpen: 2,
   };
@@ -194,6 +201,22 @@
       devices: [a(), a(), a()],
     };
   }
+
+  // Behind pair-g (screens.md 4.3; #500): 0001 connected (the host), a tracker kept from before OpenUT started (no
+  // serial in this run, so its row has no unpair button), 0003 paired and off. The fourth slot is a record only: no row.
+  scenes.w = {
+    title: "ペアリングの枠の見え方（すべて）",
+    overall: "ok", line: null, faults: [], dongle: "on",
+    devices: [t1, dev({ serial: "", tail: "", battery: 76, state: "ok", fw: null }), t3],
+  };
+
+  // After the end of a session: すべてオフにする switched all three off (screens.md 3.7; #500). Behind exit-g: no tracker
+  // can be switched off, so the window's × asks only whether to end or start again.
+  scenes.ex = {
+    title: "使い終えて、すべてオフにしたあと",
+    overall: "wait", line: null, faults: [], dongle: "on",
+    devices: [1, 2, 3].map((n) => dev({ serial: S(n), tail: `000${n}`, link: "none" })), allOffNone: true,
+  };
 
   // Behind the pairing dialog right after a fourth tracker paired (screens.md 4.3): its row is added, still syncing.
   scenes.p = {

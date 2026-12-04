@@ -21,6 +21,8 @@
   .titlebar .mk { width: 16px; height: 16px; }
   .titlebar .btns { margin-left: auto; display: flex; height: 100%; }
   .titlebar .btns span { width: 46px; display: grid; place-items: center; color: #AEB5BF; font-size: 12px; }
+  /* ?xhover=1: the pointer is on the window's close button, as Windows 11 draws it (screens.md 3.7). */
+  .titlebar .btns span.xh { background: #C42B1C; color: #FFFFFF; }
 
   /* One column that scrolls as a whole (2.2). */
   .client { background: var(--bg); position: relative; overflow: hidden; }
@@ -73,7 +75,7 @@
   .count { font-size: 14px; color: var(--ink-2); }
   .count b { color: var(--ink); font-weight: 700; }
   .table { background: var(--panel); border-radius: 8px; margin-top: 8px; padding: 0 16px; }
-  .tr { display: grid; grid-template-columns: 1fr 128px 120px 168px 96px; align-items: center; }
+  .tr { display: grid; grid-template-columns: 1fr 128px 120px 168px var(--act, 96px); align-items: center; }
   .th { height: 36px; font-size: 13px; color: var(--ink-2); border-bottom: 1px solid var(--line); }
   .row { min-height: 60px; padding: 10px 0; border-bottom: 1px solid var(--line); position: relative; }
   .row:last-child { border-bottom: 0; }
@@ -88,7 +90,14 @@
   .bat .ic { margin-left: 2px; }
   .fw { font-size: 14px; line-height: 20px; padding-right: 16px; }
   .unk { color: var(--ink-2); }
-  .act { display: flex; gap: 4px; }
+  /* Power, then unpair, 12 apart (screens.md 3.2, #500): the gap keeps the frequent power button and the rare unpair
+     button apart. A button that a row does not have leaves its place empty. */
+  .act { display: flex; gap: 12px; }
+  .act .gap { width: 32px; height: 32px; }
+  .ib.hover { background: var(--panel-2); color: var(--ink); }
+  /* egui's tooltip (on_hover_text): under the pointer, panel-2 with a line edge (screens.md 3.2). */
+  .tip { position: absolute; z-index: 3; background: var(--panel-2); border-radius: 6px; box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgba(0, 0, 0, 0.4);
+         padding: 5px 8px; font-size: 13px; line-height: 18px; color: var(--ink); white-space: nowrap; }
   .ib { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
   .ib.open { background: var(--panel-2); color: var(--ink); }
   .ib.dis { color: var(--idle); }
@@ -110,8 +119,15 @@
 (() => {
   const I = window.OpenUTIcons, X = window.OpenUTText, W = X.words, M = window.OpenUTWrap.measure;
   const key = new URLSearchParams(location.search).get("s") || "a";
-  // ?menu=0: the row's menu is not shown, as while unpairing is not in the default build (screens.md 3.5).
+  // ?menu=0: the row's unpair button is not shown, as while unpairing is not in the default build (screens.md 3.5).
+  // (The name is kept from the time the row had a menu, for the pages that already open window.html with it.)
   const noMenu = new URLSearchParams(location.search).get("menu") === "0";
+  // ?act=menu: the form for later, when a third operation is added to the row (screens.md 3.2): the menu button comes
+  // back at the right end, 12 after the unpair button, and the column grows from 96 to 120.
+  const actMenu = new URLSearchParams(location.search).get("act") === "menu";
+  const ACT = actMenu ? 120 : 96;
+  // ?xhover=1: the pointer is on the close button of the title bar (screens.md 3.7).
+  const xHover = new URLSearchParams(location.search).get("xhover") === "1";
   const sc = Object.assign({}, window.OpenUTScenes[key]);
   // ?map=unconfirmed: the tracker map while setup confirms the save (setup.md 7.2; design k6-setup.md 8, Unconfirmed).
   const mapQ = new URLSearchParams(location.search).get("map");
@@ -124,9 +140,9 @@
   const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
   const K = 0.75; // pictograms: 60 x 48 grid shown at 45 x 36 (1.4)
 
-  // Columns of the table (2.5). The first takes what is left: content width - 32 - 128 - 120 - 168 - 96.
+  // Columns of the table (2.5). The first takes what is left: content width - 32 - 128 - 120 - 168 - 96 (120 with the menu).
   const tableIn = ww - 40 - 32;
-  const whoText = tableIn - 128 - 120 - 168 - 96 - 45 - 14;
+  const whoText = tableIn - 128 - 120 - 168 - ACT - 45 - 14;
   const fwText = 168 - 16;
 
   // Serial number in a row (2.5): always whole, the tail in Bold. When it does not fit on one line, it is cut
@@ -181,17 +197,25 @@
       (d.battery == null ? `<span class="unk">${W.unknown}</span>` : `<span>${d.battery}%</span>`) +
       (d.link === "usb" && word !== "USB接続" ? I.usb(grey ? "var(--muted)" : "var(--ink-2)") : "") + `</div>`;
     const fwCell = `<div class="fw">${d.fw ? fwHtml(d.fw, fwText) : `<span class="unk">${W.unknown}</span>`}</div>`;
-    const open = sc.menuOpen === i;
-    const popup = open ? `<div class="popup"><div class="hl">${W.menu.unpair}</div></div>` : "";
+    // The menu exists only in the form for later (?act=menu): it holds what is not the power or the unpair button.
+    const open = actMenu && sc.menuOpen === i;
+    const popup = open ? `<div class="popup"><div class="hl">${W.menu.example}</div></div>` : "";
     // Power (screens.md 3.1): not pressable on a row that is not connected; a busy mark while the tracker goes off.
     const busy = (sc.pending || []).includes(i);
     const powerBtn = busy ? `<span class="ib dis" title="${W.powerOff}">${I.busy("var(--ink-2)")}</span>`
       : `<span class="ib${off ? " dis" : ""}" title="${W.powerOff}">${I.power()}</span>`;
-    const actCell = `<div class="act">${powerBtn}` +
-      (noMenu ? "" : `<span class="ib${open ? " open" : ""}" title="${W.menuLabel}">${I.more()}</span>`) + `</div>`;
+    // Unpair (screens.md 3.2, #500): one press, no confirmation. Only on a row whose slot has a confirmed serial in this
+    // run (k5-pairing.md 2.2, Named): a row with no serial (a tracker kept from before OpenUT started) has none, and the
+    // place stays empty. Not connected rows keep it: a tracker that is off can be unpaired.
+    const hover = sc.unpairHover === i;
+    const unpairBtn = noMenu ? "" : d.serial
+      ? `<span class="ib${hover ? " hover" : ""}" title="${W.unpair}">${I.unpair()}</span>` : `<span class="gap"></span>`;
+    const actCell = `<div class="act">${powerBtn}${unpairBtn}` +
+      (actMenu ? `<span class="ib${open ? " open" : ""}" title="${W.menuLabel}">${I.more()}</span>` : "") + `</div>`;
+    const tip = hover ? `<div class="tip" style="right:${ACT - 44 - 32 + 6}px;top:52px">${W.unpair}</div>` : "";
     return `<div class="tr row${off && !st ? " off" : ""}">` +
       `<div class="who">${I.tracker(look, K)}<div><div class="name">${name}</div><div class="ser">${ser}</div></div></div>` +
-      stCell + batCell + fwCell + actCell + popup + `</div>`;
+      stCell + batCell + fwCell + actCell + popup + tip + `</div>`;
   }
 
   // Connection advice (mvp-integrated.md 2.4.3; 2.3): it takes the line when nothing else is there (a notice,
@@ -257,7 +281,7 @@
   const overall = sc.overall;
 
   document.getElementById("win").innerHTML =
-    `<div class="titlebar"><canvas class="mk" data-glyph="${overall}" data-size="32" data-dpr="2" data-color="--icon-${overall}"></canvas><span>OpenUT</span><div class="btns"><span>—</span><span>☐</span><span>✕</span></div></div>` +
+    `<div class="titlebar"><canvas class="mk" data-glyph="${overall}" data-size="32" data-dpr="2" data-color="--icon-${overall}"></canvas><span>OpenUT</span><div class="btns"><span>—</span><span>☐</span><span${xHover ? ' class="xh"' : ""}>✕</span></div></div>` +
     `<div class="client${grey ? " grey" : ""}" style="width:${ww}px;height:${wh}px"><div class="scroll">` +
       `<div class="status"><div class="overall" style="color:${col[overall]}">${I.state(overall, 22, col[overall])}<span>${W.overall[overall]}</span></div>` +
         `<div class="line">${lineHtml()}</div>` +
@@ -271,6 +295,7 @@
         `<span>${W.cols.firmware}</span><span>${W.cols.actions}</span></div>${rows}</div>` +
     `</div></div>`;
   document.title = "OpenUT メインウィンドウ " + key + " " + sc.title;
+  document.getElementById("win").style.setProperty("--act", ACT + "px");
 
   // The status panel keeps its height; it grows only when the line needs more than 3 lines (2.3).
   const status = document.querySelector(".status"), line = document.querySelector(".line");

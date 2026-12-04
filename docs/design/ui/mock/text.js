@@ -98,8 +98,14 @@
     cols: { tracker: "PCトラッカー", state: "状態", battery: "バッテリー", firmware: "ファームウェア", actions: "アクション" },
     allOff: "すべてオフにする",
     powerOff: "電源を切る",
+    // The row's unpair button (screens.md 3.2, #500): pressed once, it unpairs, with no confirmation (owner, #106).
+    // Its name is the tooltip and the name for screen readers; the same words as the slot's button in the pairing dialog.
+    unpair: "ペアリングを解除",
+    // The row's menu comes back only when a third operation is added to the row (screens.md 3.2): then it holds the
+    // operations that are not the power and the unpair buttons. menu.example is a placeholder for the mockup of that
+    // form only (window.html?act=menu); it is not an operation of OpenUT.
     menuLabel: "その他の操作",
-    menu: { unpair: "ペアリングを解除" },
+    menu: { unpair: "ペアリングを解除", example: "トラッカーの入れ直しの手順" },
     settings: "設定",
     pickFolder: "フォルダーを選ぶ",
     trayOpen: "OpenUTを開く",
@@ -191,6 +197,11 @@
       cancel: "キャンセル",
       restart: "OpenUTを再起動",
       off: "電源を切って終了",
+      // The window's × of the integrated app when no tracker can be switched off (screens.md 3.7; #500, D-195): the
+      // same three places, the filled one on the right ends OpenUT and sends nothing more. The × gives no choice of its
+      // own, so the dialog shows the other way to end (restart) next to quitting.
+      quitTitle: "OpenUTを終了しますか？",
+      quit: "終了",
       // While TC-41 goes out (settings-power.md 4.3): the same words as the busy dialog of 3.4 (words.dlg.busyPower).
       offing: "トラッカーの電源を切っています",
       // Some trackers did not go off: n of them, listed by their labels (label()) between the title and the line, so
