@@ -18,6 +18,14 @@ pub(super) struct PairingTracking {
     departed: [Option<TrackerLabel>; Slot::COUNT],
 }
 
+impl PairingTracking {
+    pub(super) fn defers_slot(&self, index: usize) -> bool {
+        self.unpair[index]
+            .as_ref()
+            .is_some_and(|pending| pending.early_removal.is_some())
+    }
+}
+
 struct PendingUnpair {
     send: PairingSend,
     conn: Option<ConnId>,

@@ -2,7 +2,7 @@
 
 use super::rf_status::{RfStatusChanges, RfStatusLog};
 use openut_core::display::MapView;
-use openut_core::event::{Event, PoseStatus};
+use openut_core::event::{Battery, Event, PoseStatus};
 use openut_core::tracker::Serial;
 use openut_dongle::decode::{Decoder, DeviceInfoField, DongleEvent, TrackerMessage};
 use openut_dongle::record::{RawReport, TrackerLabel};
@@ -24,6 +24,7 @@ struct SlotObservation {
     early_wifi: Option<WifiObservation>,
     has_tracked: bool,
     map: MapView,
+    battery_percent: Option<u8>,
     #[cfg(feature = "unverified-commands")]
     address: Option<openut_dongle::decode::TrackerAddress>,
 }
@@ -194,6 +195,27 @@ impl TrackerEvents {
             .map_or(MapView::Unknown, |observation| observation.map)
     }
 
+    pub(in crate::run) fn batteries(&self) -> [Option<Battery>; Slot::COUNT] {
+        let connections = self.runtime.current().connections;
+        std::array::from_fn(|index| {
+            connections[index]?;
+            // Replacement display events wait for the previous connection's
+            // unpair receipt. Its row must not display the new occupant's battery.
+            #[cfg(feature = "unverified-commands")]
+            if self
+                .pairing
+                .as_ref()
+                .is_some_and(|pairing| pairing.defers_slot(index))
+            {
+                return None;
+            }
+            Some(Battery {
+                percent: self.slots[index].as_ref()?.battery_percent?,
+                charging: None,
+            })
+        })
+    }
+
     pub(crate) fn outcome(&mut self, at_ms: u64, send: &Send, outcome: SendOutcome) -> Vec<Output> {
         #[cfg(feature = "unverified-commands")]
         if let openut_runtime::SendKind::Pairing(intent) = send.kind {
@@ -338,10 +360,13 @@ impl TrackerEvents {
                 #[cfg(feature = "unverified-commands")]
                 output.extend(self.observe_pairing_pose(at_ms, slot));
                 let status = pose_status(sample.tracking_status);
-                if status == PoseStatus::Ok
-                    && let Some(observation) = &mut self.slots[slot.index()]
-                {
-                    observation.has_tracked = true;
+                if let Some(observation) = &mut self.slots[slot.index()] {
+                    if status == PoseStatus::Ok {
+                        observation.has_tracked = true;
+                    }
+                    if let Some(percent) = sample.battery_percent() {
+                        observation.battery_percent = Some(percent);
+                    }
                 }
                 Some(Input::Pose { slot, status })
             }
@@ -382,6 +407,7 @@ impl TrackerEvents {
                 early_wifi: None,
                 has_tracked: false,
                 map: MapView::Unknown,
+                battery_percent: None,
                 #[cfg(feature = "unverified-commands")]
                 address: None,
             });
@@ -516,6 +542,7 @@ mod tests {
     use super::super::TrackingDisplay;
     use super::*;
 
+    mod battery;
     mod connection;
 
     fn fixture_report(at_ms: u64, bytes: Vec<u8>) -> RawReport {

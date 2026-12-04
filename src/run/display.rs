@@ -4,14 +4,14 @@ use openut_core::display::{
     self, CalibrationView, DeviceRow, DisplayModel, HubLive, MapView, UserState, WatchHealth,
 };
 use openut_core::engine::{Engine, EngineConfig, Output as EngineOutput};
-use openut_core::event::Timed;
+use openut_core::event::{Battery, Timed};
 use openut_core::notice::Notice;
 use openut_core::rules::{R5Config, RuleId, Step};
 use openut_core::state::{Connection, Snapshot};
 use openut_core::time::{LogTime, UtcOffset};
 use openut_core::tracker::{Serial, TrackerLabel};
-use openut_runtime::Output;
 use openut_runtime::setup::Setup;
+use openut_runtime::{Output, Slot};
 
 use crate::notify::notice_line;
 
@@ -29,6 +29,7 @@ pub(super) struct TrackingDisplay {
     map: MapView,
     calibration: CalibrationView,
     connection: connection::ConnectionGuidance,
+    batteries: [Option<Battery>; Slot::COUNT],
 }
 
 impl TrackingDisplay {
@@ -38,11 +39,29 @@ impl TrackingDisplay {
             map: MapView::Unknown,
             calibration: CalibrationView::Unknown,
             connection: connection::ConnectionGuidance::new(30_000, false),
+            batteries: [None; Slot::COUNT],
         }
     }
 
     pub(super) fn configure_connection_advice(&mut self, delay_ms: u64, pairing: bool) {
         self.connection = connection::ConnectionGuidance::new(delay_ms, pairing);
+    }
+
+    /// Keep passive battery observations out of the notice engine.
+    pub(super) fn update_batteries(&mut self, tracking: &input::TrackerEvents) {
+        self.batteries = tracking.batteries();
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let mut snapshot = self.engine.snapshot();
+        for device in &mut snapshot.devices {
+            device.battery = device
+                .key
+                .and_then(|key| u8::try_from(key.0).ok())
+                .and_then(Slot::new)
+                .and_then(|slot| self.batteries[slot.index()]);
+        }
+        snapshot
     }
 
     pub(super) fn update_connection_advice(
@@ -174,7 +193,7 @@ impl TrackingDisplay {
 
     #[cfg(any(test, all(windows, feature = "unverified-commands")))]
     pub(super) fn model(&self) -> DisplayModel {
-        let snapshot = self.engine.snapshot();
+        let snapshot = self.snapshot();
         let mut model = self.display_model(&snapshot);
         let sanitize_fault = |row: &mut display::FaultRow| {
             sanitize_tail(&mut row.target, &snapshot, None);
@@ -213,7 +232,7 @@ impl TrackingDisplay {
     }
 
     pub(super) fn lines(&self) -> Vec<String> {
-        let snapshot = self.engine.snapshot();
+        let snapshot = self.snapshot();
         let model = self.display_model(&snapshot);
         let mut lines = Vec::new();
         if model
