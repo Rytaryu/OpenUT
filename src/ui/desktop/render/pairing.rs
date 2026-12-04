@@ -435,7 +435,7 @@ mod tests {
             .insert(super::super::fonts::bold_family(), regular);
         context.set_fonts(fonts);
         for _ in 0..2 {
-            let output = context.run_ui(
+            let mut output = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 300.0))),
                     ..Default::default()
@@ -444,6 +444,7 @@ mod tests {
                     slots(ui, &view, 4);
                 },
             );
+            output.textures_delta.clear();
             let cards: Vec<_> = output
                 .shapes
                 .iter()
