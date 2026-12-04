@@ -180,13 +180,151 @@ export function parseBacklog(body) {
 /**
  * Issues of this repository that a PR completes: GitHub's closing keywords
  * ("Closes #N", "Fixes #N", "Resolves #N"...) in the PR body. "Refs #N" and
- * references to other repositories (owner/repo#N) are not included.
+ * references to other repositories (owner/repo#N) are not included. Inline code
+ * and fenced code blocks are examples, not completion declarations.
  */
 export function closingIssues(body) {
+  return closingIssuesIncludingCode(withoutMarkdownCode(body ?? ''));
+}
+
+/** Scan every closing phrase, including code, for the docs publication safety guard. */
+export function closingIssuesIncludingCode(body) {
   const numbers = new Set();
   const keyword = /(?<![\w-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[:：]?\s+#(\d+)\b/gi;
   for (const m of (body ?? '').matchAll(keyword)) numbers.add(Number(m[1]));
   return [...numbers];
+}
+
+function withoutMarkdownCode(body) {
+  // Parse block structure before inline spans (CommonMark 3.1). Keep list
+  // indentation on every line, not just lines that also open a code fence.
+  const containers = [];
+  const blocks = [];
+  let paragraph = [];
+  let fence = null;
+  const quotePrefix = /^ {0,3}> ?/;
+  const heading = /^ {0,3}#{1,6}(?: |$)/;
+  const setext = /^ {0,3}(?:=+|-+) *$/;
+  const thematic = /^ {0,3}(?:(?:\* *){3,}|(?:_ *){3,}|(?:- *){3,})$/;
+  const listPrefix = (text) => {
+    const match = /^( {0,3})([-+*]|\d{1,9}[.)])(?:( +)|$)/.exec(text);
+    if (!match) return null;
+    const width = match[1].length + match[2].length + (match[3]?.length <= 4 ? match[3].length : 1);
+    return { width, ordered: /^\d/.test(match[2]), first: /^1[.)]$/.test(match[2]),
+      nonempty: Boolean(text.slice(width).trim()) };
+  };
+  const fencePrefix = (text) => {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+    return match && (match[1][0] !== '`' || !match[2].includes('`')) ? match[1] : null;
+  };
+  const interrupts = (text) => quotePrefix.test(text) || listPrefix(text)
+    || heading.test(text) || setext.test(text) || thematic.test(text) || fencePrefix(text);
+  const flush = () => {
+    if (paragraph.length) blocks.push(withoutCodeSpans(paragraph.join('\n')));
+    paragraph = [];
+  };
+  for (let line of body.replace(/\r\n?/g, '\n').split('\n')) {
+    // Markdown expands tabs to four-column stops, including list continuations.
+    let added = 0;
+    line = line.replace(/\t/g, (_, index) => {
+      const width = 4 - ((index + added) % 4);
+      added += width - 1;
+      return ' '.repeat(width);
+    });
+    let content = line;
+    let matched = 0;
+    for (const container of containers) {
+      if (container.kind === 'quote') {
+        const prefix = quotePrefix.exec(content);
+        if (!prefix) break;
+        content = content.slice(prefix[0].length);
+      } else if (!content.trim()) {
+        content = ''; // Blank list continuations do not need indentation.
+      } else {
+        if (!content.startsWith(' '.repeat(container.width))) break;
+        content = content.slice(container.width);
+      }
+      matched += 1;
+    }
+    if (matched < containers.length) {
+      // Only a paragraph can continue lazily without its container markers.
+      // A fence ends when its containing quote/list ends, even if unclosed.
+      if (!fence && paragraph.length && content.trim() && !interrupts(content)) {
+        paragraph.push(line);
+        continue;
+      }
+      flush();
+      containers.length = matched;
+      fence = null;
+    }
+    if (fence) {
+      const close = /^ {0,3}(`+|~+) *$/.exec(content);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      blocks.push('\0');
+      continue;
+    }
+    if (paragraph.length && setext.test(content)) {
+      flush();
+      blocks.push('\0');
+      continue;
+    }
+    // A new quote or list item starts a new block, even beside unmatched ticks.
+    while (true) {
+      const quote = quotePrefix.exec(content);
+      const list = !thematic.test(content) && listPrefix(content);
+      // Inside the same container, an empty new item cannot interrupt a
+      // paragraph, and a new ordered list must start at 1 (CommonMark 5.2).
+      if (!quote && (!list || (paragraph.length && (!list.nonempty || (list.ordered && !list.first))))) break;
+      flush();
+      if (quote) {
+        containers.push({ kind: 'quote' });
+        content = content.slice(quote[0].length);
+      } else {
+        containers.push({ kind: 'list', width: list.width });
+        content = content.slice(list.width);
+      }
+    }
+    const open = fencePrefix(content);
+    if (open) {
+      flush();
+      fence = open;
+      blocks.push('\0');
+    } else if (!content.trim() || thematic.test(content) || (!paragraph.length && /^ {4}/.test(content))) {
+      flush();
+      blocks.push('\0');
+    } else if (heading.test(content)) {
+      flush();
+      blocks.push(withoutCodeSpans(line));
+    } else {
+      paragraph.push(line);
+    }
+  }
+  flush();
+  // Non-whitespace barriers prevent text in separate blocks, or around code,
+  // from forming a closing phrase that was not present in a single block.
+  return blocks.join('\0');
+}
+
+function withoutCodeSpans(paragraph) {
+  const runs = [...paragraph.matchAll(/`+/g)];
+  let result = '';
+  let end = 0;
+  for (let i = 0; i < runs.length; i += 1) {
+    const open = runs[i];
+    let backslashes = 0;
+    for (let at = open.index - 1; paragraph[at] === '\\'; at -= 1) backslashes += 1;
+    // An escape makes only the first backtick literal, not the rest of its run.
+    const escaped = backslashes % 2;
+    const width = open[0].length - escaped;
+    if (!width) continue;
+    let close = i + 1;
+    while (close < runs.length && runs[close][0].length !== width) close += 1;
+    if (close === runs.length) continue; // An unmatched backtick run is literal prose.
+    result += paragraph.slice(end, open.index + escaped) + '\0';
+    end = runs[close].index + runs[close][0].length;
+    i = close;
+  }
+  return result + paragraph.slice(end);
 }
 
 const marker = (kind, id) => `<!-- handoff:${kind} ${id} -->`;

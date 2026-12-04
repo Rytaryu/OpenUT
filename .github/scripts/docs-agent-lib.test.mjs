@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { closingIssues, isHeld } from './handoff.mjs';
+import { closingIssues, closingIssuesIncludingCode, isHeld } from './handoff.mjs';
 import {
   API_ORIGIN, DOCS_BOT, assertClosingIssue, badEntry, createApi, hasSecrets, isInScope,
   listAll, marker, parseMarkers, redactSecrets, sanitize, secretSet,
@@ -194,6 +194,19 @@ test('the assembled PR body must close exactly the intended local issue', () => 
   assert.throws(() => assertClosingIssue('Closes #7\nFixes #9', 7), /invalid_output/);
   assert.throws(() => assertClosingIssue('Refs #7', 7), /invalid_output/);
   assert.throws(() => assertClosingIssue('Closes #8', 7), /invalid_output/);
+});
+
+test('docs publication still neutralizes and rejects closing examples inside code', () => {
+  for (const input of ['`Closes #9`', '``Fixes #9``', '```text\nResolves #9\n```', '~~~\nCloses #9\n~~~']) {
+    const rawBody = `Closes #7\n${input}`;
+    assert.deepEqual(closingIssues(rawBody), [7], input);
+    assert.deepEqual(closingIssuesIncludingCode(rawBody), [7, 9], input);
+    assert.throws(() => assertClosingIssue(rawBody, 7), /invalid_output/, input);
+    const safe = sanitize(input, { kind: 'pr' });
+    assert.match(safe, /Refs/, input);
+    assert.deepEqual(closingIssuesIncludingCode(safe), [], input);
+    assert.equal(assertClosingIssue(`Closes #7\n${safe}`, 7), `Closes #7\n${safe}`);
+  }
 });
 
 test('shared listing consumes all pages and fails closed on partial results or cyclic tokens', async () => {

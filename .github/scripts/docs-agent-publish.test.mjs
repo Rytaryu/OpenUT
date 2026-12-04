@@ -337,12 +337,14 @@ test('the assembled PR body neutralizes agent controls and closes only the selec
   assert.ok(comments(f).every((call) => call.body.body.length <= 30_000));
 });
 
-test('a deliberately bypassed sanitizer is stopped by the final closingIssues guard with zero writes', async (t) => {
-  const f = fixture(t, { prText: '## 変更点\nFixes： #9\n## 根拠\nSynthetic source.' });
-  const result = await f.publish({ sanitizeText: (text) => String(text) });
-  assert.equal(result.outcome, 'invalid_output');
-  assert.deepEqual(f.state.writes, []);
-  assert.deepEqual(f.state.dispatches, []);
+test('a deliberately bypassed sanitizer is stopped by the final closing guard with zero writes', async (t) => {
+  for (const example of ['Fixes： #9', '`Fixes #9`', '~~~\nCloses #9\n~~~', '```text\nResolves #9\n```']) {
+    const f = fixture(t, { prText: `## 変更点\n${example}\n## 根拠\nSynthetic source.` });
+    const result = await f.publish({ sanitizeText: (text) => String(text) });
+    assert.equal(result.outcome, 'invalid_output', example);
+    assert.deepEqual(f.state.writes, [], example);
+    assert.deepEqual(f.state.dispatches, [], example);
+  }
 });
 
 test('final assembled prose respects the publication limits and retains trusted handoff metadata', async (t) => {
