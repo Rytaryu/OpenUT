@@ -13,8 +13,10 @@ const AGENT_SIGN = '— ドキュメント担当 (Gemini 4 Hydrogen)';
 const PM = new Set(['no_change', 'input_too_large', 'secret', 'partial']);
 const SUCCESS = new Set(['pr', 'revised', 'answered']);
 const MANAGEMENT_LABELS = new Set(['backlog', 'needs-human', 'waiting', 'deferred', 'needs-triage']);
-const DOMAIN_LABELS = new Set(['dongle', 'pairing', 'connectivity', 'tracking', 'setup', 'calibration',
-  'steamvr', 'ui', 'cli', 'power', 'logging', 'performance', 'testing', 'security', 'ci', 'automation', 'release']);
+// The area and attribute labels that a documentation PR takes over from its Issue
+// (docs/project/roles/README.md, section 2.2). The PR's type is always 'documentation'.
+const DOMAIN_LABELS = new Set(['dongle', 'connectivity', 'mapping', 'tracking', 'calibration', 'steamvr',
+  'power', 'ui', 'cli', 'diagnostics', 'ci', 'automation', 'release', 'performance', 'security', 'accessibility']);
 const MISSING = '（エージェントが書かなかった）';
 const TRUNCATED = '\n（長いため、ここで省略しました。）';
 const FAILURE_TEXT = {
