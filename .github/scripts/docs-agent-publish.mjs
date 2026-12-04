@@ -12,6 +12,9 @@ const SHA = /^[0-9a-f]{40}$/;
 const AGENT_SIGN = '— ドキュメント担当 (Gemini 4 Hydrogen)';
 const PM = new Set(['no_change', 'input_too_large', 'secret', 'partial']);
 const SUCCESS = new Set(['pr', 'revised', 'answered']);
+const MANAGEMENT_LABELS = new Set(['backlog', 'needs-human', 'waiting', 'deferred', 'needs-triage']);
+const DOMAIN_LABELS = new Set(['dongle', 'pairing', 'connectivity', 'tracking', 'setup', 'calibration',
+  'steamvr', 'ui', 'cli', 'power', 'logging', 'performance', 'testing', 'security', 'ci', 'automation', 'release']);
 const MISSING = '（エージェントが書かなかった）';
 const TRUNCATED = '\n（長いため、ここで省略しました。）';
 const FAILURE_TEXT = {
@@ -104,8 +107,27 @@ async function removeLabel(gh, number, label) {
   const got = await gh.request('DELETE', labelPath(number, label));
   if (!got?.ok && got?.status !== 404) throw new PublishError('ラベルを外す', got?.status ?? 0);
 }
-const addLabel = (gh, number, label) => write(gh, 'POST', `/issues/${number}/labels`, { labels: [label] }, 'ラベルを付ける');
 const comment = (gh, number, body) => write(gh, 'POST', `/issues/${number}/comments`, { body }, '結果のコメントを書く');
+const labelNames = (labels) => (labels ?? []).map((label) => typeof label === 'string' ? label : label?.name)
+  .filter((name) => typeof name === 'string');
+
+async function clearManagement(gh, number, keep) {
+  const labels = await gh.list(`/issues/${number}/labels`);
+  for (const label of new Set(labelNames(labels))) {
+    if (label !== keep && (label.startsWith('role:') || MANAGEMENT_LABELS.has(label))) {
+      await removeLabel(gh, number, label);
+    }
+  }
+}
+
+async function handoff(gh, number, role, classification = []) {
+  // Role additions wake agents, so every stale management label must be gone first.
+  await clearManagement(gh, number, role);
+  if (classification.length) {
+    await write(gh, 'POST', `/issues/${number}/labels`, { labels: classification }, 'ラベルを付ける');
+  }
+  await write(gh, 'POST', `/issues/${number}/labels`, { labels: [role] }, 'ラベルを付ける');
+}
 
 /** Apply only the fixed actions produced by gate, including its start comment. */
 export async function runStart({ gate, gh, appSlug, repo = REPO, runId } = {}) {
@@ -118,15 +140,13 @@ export async function runStart({ gate, gh, appSlug, repo = REPO, runId } = {}) {
       if (typeof action.body !== 'string' || hasSecrets(action.body)) invalid();
     } else if (action.kind === 'labels') {
       if (!Array.isArray(action.remove) || !Array.isArray(action.add)
-        || [...action.remove, ...action.add].some((label) => !['role:docs', 'role:pm'].includes(label))) invalid();
+        || action.remove.length !== 1 || action.remove[0] !== 'role:docs'
+        || action.add.length !== 1 || action.add[0] !== 'role:pm') invalid();
     } else invalid();
   }
   for (const action of gate.actions) {
     if (action.kind === 'comment') await comment(gh, action.number, action.body);
-    else {
-      for (const label of action.remove) await removeLabel(gh, action.number, label);
-      for (const label of action.add) await addLabel(gh, action.number, label);
-    }
+    else await handoff(gh, action.number, 'role:pm');
   }
   return { outcome: selected ? 'started' : 'no_work' };
 }
@@ -290,7 +310,7 @@ async function reportFailure({ gh, selected, result, outcome, repo, runId, url, 
     : resultComment(body, result, suffix, sanitizeText));
   state.visible = true;
   onProgress(state);
-  if (pm) { await removeLabel(gh, selected.number, 'role:docs'); await addLabel(gh, selected.number, 'role:pm'); }
+  if (pm) await handoff(gh, selected.number, 'role:pm');
 }
 
 /** Validate everything before the first write, then follow the documented handoff order. */
@@ -302,6 +322,7 @@ export async function runPublish({ gate, resultDir, gh, dispatchGh = gh, appSlug
   let body;
   let title;
   let commitSubject;
+  let prClassification;
   let branch;
   let baseTree;
   const url = runLink(repo, runId);
@@ -321,6 +342,7 @@ export async function runPublish({ gate, resultDir, gh, dispatchGh = gh, appSlug
       if (selected.kind === 'issue') {
         const issue = await get(gh, `/issues/${selected.number}`, 'Issue を読む');
         if (issue?.user?.login !== OWNER || typeof issue.title !== 'string') invalid();
+        prClassification = ['documentation', ...new Set(labelNames(issue.labels).filter((label) => DOMAIN_LABELS.has(label)))];
         const safeTitle = sanitizeText(issue.title).replace(/[\r\n\u2028\u2029]/g, ' ').slice(0, 180);
         title = `docs: ${safeTitle}（#${selected.number}）`;
         commitSubject = `docs: ${safeTitle} (#${selected.number})`;
@@ -382,7 +404,7 @@ export async function runPublish({ gate, resultDir, gh, dispatchGh = gh, appSlug
         }
       }
       if (selected.kind === 'issue') {
-        await addLabel(gh, state.prNumber, 'role:review');
+        await handoff(gh, state.prNumber, 'role:review', prClassification);
         await removeLabel(gh, selected.number, 'role:docs');
         await comment(gh, selected.number, resultComment(sanitizeText(out.get('report.md') ?? MISSING), result,
           `\n\nPR: #${state.prNumber}\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome: 'pr' })}\n\n${AGENT_SIGN}`, sanitizeText));
@@ -391,8 +413,7 @@ export async function runPublish({ gate, resultDir, gh, dispatchGh = gh, appSlug
           `\n\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome })}\n\n${AGENT_SIGN}`, sanitizeText));
         state.visible = true;
         onProgress(state);
-        await removeLabel(gh, selected.number, 'role:docs');
-        await addLabel(gh, selected.number, 'role:review');
+        await handoff(gh, selected.number, 'role:review');
       }
     } else {
       state.report = out?.get('report.md');

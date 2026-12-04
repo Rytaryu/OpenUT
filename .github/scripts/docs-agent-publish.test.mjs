@@ -40,10 +40,14 @@ function fixture(t, options = {}) {
   const target = { number, title: 'Synthetic documentation request', state: 'open',
     body: kind === 'pr' ? 'Closes #55\nExisting documentation.' : 'Write documentation.',
     user: { login: kind === 'pr' ? BOT : 'Rytaryu' }, created_at: '2026-12-03T00:00:00Z',
+    labels: (options.labels ?? ['role:docs']).map((name) => ({ name })),
     head: { sha: SHA, ref: branch, repo: { full_name: REPO } },
     base: { ref: 'main', repo: { full_name: REPO } } };
   const comments = options.comments ?? [];
-  const state = { reads: [], writes: [], dispatches: [], prCreated: false };
+  const state = { reads: [], writes: [], dispatches: [], prCreated: false, labels: new Map([
+    [number, new Set(target.labels.map((label) => label.name))],
+    [12, new Set(['role:docs'])], [88, new Set(options.createdPrLabels ?? [])],
+  ]) };
   const gh = {
     async get(path) {
       state.reads.push(path);
@@ -68,9 +72,11 @@ function fixture(t, options = {}) {
     async list(path) {
       state.reads.push(path);
       if (path.startsWith('/issues/comments?')) return [];
-      if (path.startsWith('/issues?')) return [{ ...target, ...(kind === 'pr' ? { pull_request: {} } : {}), labels: [{ name: 'role:docs' }] }];
+      if (path.startsWith('/issues?')) return [{ ...target, ...(kind === 'pr' ? { pull_request: {} } : {}) }];
       if (path.startsWith('/pulls?')) return kind === 'pr' ? [target] : [];
       if (path === `/issues/${number}/comments`) return comments;
+      const labels = /^\/issues\/(\d+)\/labels$/.exec(path);
+      if (labels) return [...(state.labels.get(Number(labels[1])) ?? [])].map((name) => ({ name }));
       throw new Error(`unexpected GitHub list: ${path}`);
     },
     async request(method, path, body) {
@@ -88,8 +94,15 @@ function fixture(t, options = {}) {
         state.prCreated = true;
         return ok({ number: 88, html_url: `https://github.com/${REPO}/pull/88` });
       }
-      if ((method === 'POST' && /^\/issues\/\d+\/(?:comments|labels)$/.test(path))
-        || (method === 'DELETE' && /^\/issues\/\d+\/labels\//.test(path))) return ok({ id: 1 });
+      const labels = /^\/issues\/(\d+)\/labels(?:\/(.*))?$/.exec(path);
+      if (labels) {
+        const current = state.labels.get(Number(labels[1]));
+        if (method === 'POST') for (const label of body.labels) current.add(label);
+        else if (method === 'DELETE') current.delete(decodeURIComponent(labels[2]));
+        else throw new Error(`unexpected label method: ${method}`);
+        return ok({ id: 1 });
+      }
+      if (method === 'POST' && /^\/issues\/\d+\/comments$/.test(path)) return ok({ id: 1 });
       throw new Error(`unexpected GitHub mutation: ${method} ${path}`);
     },
   };
@@ -145,6 +158,89 @@ test('start consumes the real gate plan and applies its fixed actions in order',
     ['POST', '/issues/12/labels'], ['POST', '/issues/55/comments'],
   ]);
   assert.match(comments(f).at(-1).body.body, /docs-agent:start run=356001 attempt=1/);
+});
+
+const kinds = ['bug', 'enhancement', 'documentation', 'question', 'maintenance', 'research', 'tracking-issue'];
+const domains = ['dongle', 'pairing', 'connectivity', 'tracking', 'setup', 'calibration', 'steamvr', 'ui', 'cli',
+  'power', 'logging', 'performance', 'testing', 'security', 'ci', 'automation', 'release'];
+const management = ['role:docs', 'role:design', 'backlog', 'needs-human', 'waiting', 'deferred', 'needs-triage'];
+const classification = [...kinds, ...domains, 'custom-classification'];
+
+function assertCleanHandoff(f, number, role) {
+  const calls = labelWrites(f).filter((call) => call.path.startsWith(`/issues/${number}/labels`));
+  const roleAdd = calls.findIndex((call) => call.method === 'POST' && call.body.labels.includes(role));
+  assert.ok(roleAdd >= 0);
+  for (const label of management) {
+    const removal = calls.findIndex((call) => call.method === 'DELETE'
+      && call.path === `/issues/${number}/labels/${encodeURIComponent(label)}`);
+    assert.ok(removal >= 0 && removal < roleAdd, `${label} is removed before ${role}`);
+  }
+  assert.ok(calls.every((call) => call.method !== 'DELETE'
+    || !classification.includes(decodeURIComponent(call.path.split('/').at(-1)))));
+}
+
+test('gate handback cleans live management labels before waking PM and retains classification', async (t) => {
+  const f = fixture(t, { labels: [...management, ...classification] });
+  f.gate.actions = [{ kind: 'labels', number: 55, remove: ['role:docs'], add: ['role:pm'] }];
+  assert.equal((await runStart({ gate: f.gate, gh: f.gh, appSlug: APP, runId: RUN })).outcome, 'started');
+  assertCleanHandoff(f, 55, 'role:pm');
+  assert.deepEqual([...f.state.labels.get(55)], [...classification, 'role:pm']);
+});
+
+test('a failed stale-label removal never adds the destination role', async (t) => {
+  const f = fixture(t, { labels: ['role:docs', 'waiting', 'documentation', 'cli'],
+    writeResult({ method, path }) {
+      return method === 'DELETE' && path.endsWith('/labels/waiting') ? response(500) : null;
+    } });
+  f.gate.actions = [{ kind: 'labels', number: 55, remove: ['role:docs'], add: ['role:pm'] }];
+  await assert.rejects(runStart({ gate: f.gate, gh: f.gh, appSlug: APP, runId: RUN }));
+  assert.ok(!labelWrites(f).some((call) => call.method === 'POST'));
+  assert.deepEqual([...f.state.labels.get(55)], ['waiting', 'documentation', 'cli']);
+});
+
+test('gate artifacts cannot broaden the fixed management action or remove classification', async (t) => {
+  for (const action of [
+    { remove: ['documentation'], add: ['role:pm'] },
+    { remove: ['role:docs'], add: ['role:docs', 'role:pm'] },
+    { remove: ['role:docs'], add: ['role:review'] },
+  ]) {
+    const f = fixture(t);
+    f.gate.actions = [{ kind: 'labels', number: 55, ...action }];
+    await assert.rejects(runStart({ gate: f.gate, gh: f.gh, appSlug: APP, runId: RUN }));
+    assert.deepEqual(f.state.writes, []);
+    assert.deepEqual(f.state.reads, []);
+  }
+});
+
+test('new docs PRs inherit only domains and remove only role:docs from the source', async (t) => {
+  const f = fixture(t, { labels: [...management, ...classification], createdPrLabels: management });
+  assert.equal((await f.publish()).outcome, 'pr');
+  assertCleanHandoff(f, 88, 'role:review');
+  const assignments = labelWrites(f).filter((call) => call.method === 'POST' && call.path === '/issues/88/labels');
+  assert.deepEqual(assignments.map((call) => call.body.labels), [['documentation', ...domains], ['role:review']]);
+  const prLabels = labelWrites(f).filter((call) => call.path.startsWith('/issues/88/labels'));
+  assert.ok(prLabels.slice(0, -2).every((call) => call.method === 'DELETE'));
+  assert.equal(prLabels.at(-2), assignments[0]);
+  assert.equal(prLabels.at(-1), assignments[1]);
+  assert.deepEqual([...f.state.labels.get(88)], ['documentation', ...domains, 'role:review']);
+  assert.deepEqual([...f.state.labels.get(55)], [...management.filter((label) => label !== 'role:docs'), ...classification]);
+  assert.deepEqual(labelWrites(f).filter((call) => call.path.startsWith('/issues/55/labels/'))
+    .map((call) => [call.method, call.path]), [['DELETE', '/issues/55/labels/role%3Adocs']]);
+});
+
+test('revision, answer, PM failure and exhausted retries retain classification through handoff', async (t) => {
+  for (const options of [
+    { kind: 'pr', outcome: 'revised' },
+    { kind: 'pr', outcome: 'answered', changes: [] },
+    { outcome: 'no_change', changes: [] },
+    { outcome: 'timeout', changes: [], attempt: 3 },
+  ]) {
+    const f = fixture(t, { ...options, labels: [...management, ...classification] });
+    assert.equal((await f.publish()).outcome, options.outcome);
+    const role = options.kind === 'pr' ? 'role:review' : 'role:pm';
+    assertCleanHandoff(f, f.target.number, role);
+    assert.deepEqual([...f.state.labels.get(f.target.number)], [...classification, role]);
+  }
 });
 
 test('the app identity is checked before any read or write in both phases', async (t) => {
@@ -278,7 +374,8 @@ test('success comments and labels follow the recoverable ordering table', async 
     const writes = f.state.writes;
     const tail = writes.filter((call) => call.path.includes('/issues/'));
     assert.deepEqual(tail.map((call) => [call.method, call.path]), kind === 'issue' ? [
-      ['POST', '/issues/88/labels'], ['DELETE', '/issues/55/labels/role%3Adocs'], ['POST', '/issues/55/comments'],
+      ['POST', '/issues/88/labels'], ['POST', '/issues/88/labels'],
+      ['DELETE', '/issues/55/labels/role%3Adocs'], ['POST', '/issues/55/comments'],
     ] : [
       ['POST', '/issues/56/comments'], ['DELETE', '/issues/56/labels/role%3Adocs'], ['POST', '/issues/56/labels'],
     ]);
@@ -320,6 +417,18 @@ test('a label failure after creating a PR is partial and handed to PM', async (t
   assert.match(comments(f).at(-1).body.body, /88/);
   assert.match(comments(f).at(-1).body.body, /outcome=partial/);
   assert.ok(labelWrites(f).some((call) => call.method === 'POST' && call.path === '/issues/55/labels' && call.body.labels.includes('role:pm')));
+});
+
+test('a role assignment failure retains the new PR classification and hands the source to PM', async (t) => {
+  const f = fixture(t, { labels: ['role:docs', 'bug', 'cli'], writeResult({ method, path, body }) {
+    return method === 'POST' && path === '/issues/88/labels' && body.labels.includes('role:review')
+      ? response(500) : null;
+  } });
+  assert.equal((await f.publish()).outcome, 'partial');
+  assert.deepEqual([...f.state.labels.get(88)], ['documentation', 'cli']);
+  assert.deepEqual([...f.state.labels.get(55)], ['bug', 'cli', 'role:pm']);
+  assert.deepEqual(labelWrites(f).filter((call) => call.method === 'POST' && call.path === '/issues/88/labels')
+    .map((call) => call.body.labels), [['documentation', 'cli'], ['role:review']]);
 });
 
 test('a label failure after a visible failure comment is partial and restores the PM handoff', async (t) => {
@@ -529,6 +638,15 @@ globalThis.fetch = async (input, init = {}) => {
     data = { error: 'SYNTHETIC_DISPATCH_ERROR_BODY' };
   } else if (method === 'GET' && path === '/issues/' + config.target.number) data = config.target;
   else if (method === 'GET' && path === '/pulls/' + config.target.number) data = config.target;
+  else if (method === 'GET' && /^\\/issues\\/\\d+\\/labels$/.test(path)) {
+    const number = Number(path.split('/')[2]);
+    const labels = new Set(number === config.target.number ? config.target.labels.map((label) => label.name) : []);
+    for (const call of readCalls().filter((entry) => entry.status === 200 && entry.path.startsWith(path))) {
+      if (call.method === 'POST' && call.path === path) for (const label of call.body.labels) labels.add(label);
+      if (call.method === 'DELETE' && call.path.startsWith(path + '/')) labels.delete(decodeURIComponent(call.path.slice(path.length + 1)));
+    }
+    data = [...labels].map((name) => ({ name }));
+  }
   else if (method === 'GET' && path === '/git/commits/' + config.base) data = { tree: { sha: config.tree } };
   else if (method === 'GET' && path.startsWith('/git/ref/heads/')) status = 404;
   else if (method === 'GET' && /^\\/issues\\/\\d+\\/comments$/.test(path)) data = [];
@@ -600,7 +718,9 @@ test('actual publish and recover CLIs preserve completed results when only the n
       const byNumber = f.labels();
       if (options.outcome === 'pr') {
         assert.deepEqual([...byNumber.get(55)], []);
-        assert.deepEqual([...byNumber.get(88)], ['role:review']);
+        assert.deepEqual([...byNumber.get(88)], ['documentation', 'role:review']);
+        const labels = f.calls().filter((call) => call.method === 'POST' && call.path === '/issues/88/labels');
+        assert.deepEqual(labels.map((call) => call.body.labels), [['documentation'], ['role:review']]);
       } else if (options.outcome === 'answered') {
         assert.deepEqual([...byNumber.get(56)], ['role:review']);
       } else {

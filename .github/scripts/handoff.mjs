@@ -271,13 +271,15 @@ export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch
 }
 
 const labelPath = (n, name) => `/issues/${n}/labels/${encodeURIComponent(name)}`;
+const waitingLabels = ['waiting', 'deferred', 'needs-triage'];
 
 /**
- * Leaves `role` as the only role label (none when null). A role may remove its
- * own label at the same moment, so a label that is already gone is fine.
+ * Changes management labels only; classification stays on the Issue or PR.
+ * Clear waiting states before adding a role: a label change can start Claude
+ * roles that already hold the item. A concurrently removed label is fine.
  */
 async function setRole(gh, number, labels, role) {
-  for (const l of labels.filter((x) => x.startsWith('role:') || x === 'backlog')) {
+  for (const l of labels.filter((x) => x.startsWith('role:') || x === 'backlog' || waitingLabels.includes(x))) {
     if (l === role) continue;
     const r = await gh.call('DELETE', labelPath(number, l));
     if (!r.ok && r.status !== 404) throw new Error(`DELETE label ${l} on #${number} -> ${r.status}`);
@@ -430,7 +432,7 @@ export async function run({
     if (!raised && !redMainIssues.some((i) => i.body.includes(marker('red-main', lastMainRun.id)))) {
       raised = await gh.must('POST', '/issues', {
         title: `${RED_MAIN_TITLE}（マージを止めています）`,
-        labels: ['role:impl'],
+        labels: ['bug', 'ci', 'role:impl'],
         body: `${main} の CI が失敗しています: ${lastMainRun.html_url}\n\n直るまで、仕組みは PR をマージしません。実装担当は、原因を調べて直す PR を出してください（その PR は、レビューの承認のあと、PM が手でマージします）。${main} の CI が通ったら、仕組みがこの Issue を閉じます。\n\n${SIGN}\n${marker('red-main', lastMainRun.id)}`,
       });
       fresh = true;
@@ -702,10 +704,11 @@ export async function run({
       if (!ready) break;
     }
     if (!ready) continue;
-    // The role's label first, then the wake, and `backlog` comes off last:
+    // Clear stale management labels before giving the role, then wake it.
+    // `backlog` comes off last:
     // until then the Issue is still found here, so a wake that failed is sent
     // again (see above).
-    for (const l of labels.filter((x) => x.startsWith('role:') && x !== spec.role)) await dropLabel(n, l);
+    for (const l of labels.filter((x) => (x.startsWith('role:') && x !== spec.role) || waitingLabels.includes(x))) await dropLabel(n, l);
     if (!labels.includes(spec.role)) await gh.must('POST', `/issues/${n}/labels`, { labels: [spec.role] });
     released[spec.role] = (released[spec.role] ?? 0) + 1;
     if (!(await wake(spec.role, n))) continue;
@@ -749,7 +752,7 @@ export async function run({
       const heading = docsBlocked ? '起動できなかった対象' : '書けなかった合図';
       await gh.must('POST', '/issues', {
         title: docsBlocked ? '受け渡しの仕組みが担当を起動できません' : '受け渡しの仕組みが、起動の合図を書けません',
-        labels: ['needs-human'],
+        labels: ['maintenance', 'automation', 'needs-human'],
         body: `返事の行き先: role:pm\n\n${introduction}\n\n\`${blocked[0].message.slice(0, 300)}\`\n\n${cause}\n\n${heading}:\n\n${list(blocked)}\n\n${followup}\n\n${SIGN}\n${marker('wake-blocked', wakePr)}`,
       });
     } else {

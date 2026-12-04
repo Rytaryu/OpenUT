@@ -13,6 +13,13 @@ const repository = 'example/openut';
 const base = `repos/${repository}`;
 const source = 27;
 const wakePr = 40;
+const managementQuery = '.labels[].name | select(startswith("role:") or . == "backlog" or . == "waiting" or . == "deferred" or . == "needs-triage")';
+const classifications = [
+  'bug', 'enhancement', 'documentation', 'question', 'maintenance', 'research', 'tracking-issue',
+  'dongle', 'pairing', 'connectivity', 'tracking', 'setup', 'calibration', 'steamvr', 'ui', 'cli',
+  'power', 'logging', 'performance', 'testing', 'security', 'ci', 'automation', 'release',
+];
+const waitingStates = ['waiting', 'deferred', 'needs-triage'];
 
 // Every child invocation uses this executable instead of the real gh. Its
 // JSON file survives separate bash runs so failures and retries are causal.
@@ -85,8 +92,8 @@ let output;
 if (method === 'GET' && !suffix) {
   if (query === '.state') output = issue.state;
   else if (query === '.locked') output = String(Boolean(issue.locked));
-  else if (query === '.labels[].name | select(startswith("role:") or . == "backlog")')
-    output = issue.labels.filter((label) => label.startsWith('role:') || label === 'backlog').join('\n');
+  else if (query === '.labels[].name | select(startswith("role:") or . == "backlog" or . == "waiting" or . == "deferred" or . == "needs-triage")')
+    output = issue.labels.filter((label) => label.startsWith('role:') || ['backlog', 'waiting', 'deferred', 'needs-triage'].includes(label)).join('\n');
   else if (!query) output = JSON.stringify({ ...issue, labels: issue.labels.map((name) => ({ name })) });
   else throw new Error('Unexpected fake jq query: ' + query);
 } else if (method === 'DELETE' && suffix?.startsWith('labels/')) {
@@ -126,6 +133,7 @@ function harness(
     paused = false,
     failures = [],
     targetState = 'open',
+    targetLabels = ['enhancement', 'role:impl', 'backlog'],
     omitTarget = false,
     locale = 'C.UTF-8',
     wakeLocked = false,
@@ -158,7 +166,7 @@ function harness(
   if (!omitTarget)
     issues[55] = issue(
       'Unrelated implementation',
-      ['enhancement', 'role:impl', 'backlog'],
+      targetLabels,
       targetState,
     );
   writeFileSync(
@@ -272,6 +280,48 @@ test('routes an allowed role to a different target and wakes it before clearing 
   assertCompletionFlagLast(state);
 });
 
+for (const target of [source, 55]) {
+  test(`removes waiting states before routing to #${target} and preserves every classification`, (t) => {
+    const fixture = harness(t, {
+      body: `返事の行き先: role:ux #${target}`,
+      labels: [...classifications, 'needs-human', ...(target === source ? [...waitingStates, 'backlog', 'role:pm'] : [])],
+      targetLabels: [...classifications, ...waitingStates, 'backlog', 'role:impl'],
+    });
+    succeeded(fixture.run());
+    const state = fixture.read();
+    assert.deepEqual(labels(state, target), [...classifications, 'role:ux'].sort());
+    assert.deepEqual(labels(state, source), [...classifications, ...(target === source ? ['role:ux'] : [])].sort());
+    const calls = mutations(state);
+    const assigned = calls.findIndex(({ method, path }) => method === 'POST' && path === `${base}/issues/${target}/labels`);
+    assert.ok(assigned >= 0);
+    for (const name of waitingStates) {
+      const removed = calls.findIndex(({ method, path }) => method === 'DELETE' && path === `${base}/issues/${target}/labels/${name}`);
+      assert.ok(removed >= 0 && removed < assigned, `${name} must be removed before the role is added`);
+    }
+    const removed = calls.filter(({ method }) => method === 'DELETE')
+      .map(({ path }) => decodeURIComponent(path.split('/labels/')[1] ?? ''));
+    assert.deepEqual(removed.filter((name) => classifications.includes(name)), []);
+    assertCompletionFlagLast(state);
+  });
+}
+
+test('a failed waiting-state removal never adds a role and retains the source for retry', (t) => {
+  const fixture = harness(t, {
+    body: '返事の行き先: role:review #55',
+    targetLabels: ['enhancement', 'automation', 'waiting'],
+    failures: [{ method: 'DELETE', path: `${base}/issues/55/labels/waiting`, remaining: 1 }],
+  });
+  assert.notEqual(fixture.run().status, 0);
+  const pending = fixture.read();
+  assert.equal(labels(pending, source).includes('needs-human'), true);
+  assert.deepEqual(mutations(pending).map(({ method, path }) => `${method} ${path}`), [
+    `DELETE ${base}/issues/55/labels/waiting`,
+  ]);
+  succeeded(fixture.run());
+  assert.deepEqual(labels(fixture.read(), 55), ['automation', 'enhancement', 'role:review']);
+  assertCompletionFlagLast(fixture.read());
+});
+
 test('routes a docs reply to #12 and dispatches main without an event notification or wake comment', (t) => {
   const fixture = harness(t, {
     body: '返事の行き先: role:docs #12',
@@ -345,7 +395,7 @@ for (const locale of ['C', 'C.UTF-8']) {
   });
 }
 
-for (const options of [{ labels: ['question'] }, { paused: true }]) {
+for (const options of [{ labels: ['question'] }, { labels: [...classifications, ...waitingStates] }, { paused: true }]) {
   test(`does not mutate state when ${options.paused ? 'PAUSED exists' : 'needs-human is absent'}`, (t) => {
     const fixture = harness(t, {
       body: '返事の行き先: role:review #55',
@@ -425,7 +475,7 @@ for (const [name, path, status, query] of [
     'target label-list lookup 502',
     `${base}/issues/55`,
     502,
-    '.labels[].name | select(startswith("role:") or . == "backlog")',
+    managementQuery,
   ],
 ]) {
   test(`aborts without mutations on ${name}, retaining a retryable source`, (t) => {

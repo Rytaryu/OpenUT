@@ -27,6 +27,12 @@ const WAKE_PR = 1;
 const SHA = 'abcdef1234567890';
 const viaClaude = { slug: 'claude' };
 const viaChatgpt = { slug: 'chatgpt-codex-connector' };
+const classifications = [
+  'bug', 'enhancement', 'documentation', 'question', 'maintenance', 'research', 'tracking-issue',
+  'dongle', 'pairing', 'connectivity', 'tracking', 'setup', 'calibration', 'steamvr', 'ui', 'cli',
+  'power', 'logging', 'performance', 'testing', 'security', 'ci', 'automation', 'release',
+];
+const waitingStates = ['waiting', 'deferred', 'needs-triage'];
 // Every comment made here is a second later than the one before, like comments on GitHub.
 let clock = Date.parse('2026-11-28T00:00:00Z');
 const tick = () => new Date((clock += 1000)).toISOString();
@@ -205,7 +211,7 @@ test('closing keywords in a PR body', () => {
 
 // An in-memory GitHub with just what the sweep touches.
 function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 'success', failMerge = [] } = {}) {
-  const state = { pulls, issues, wakes: [], dispatched: 0, built: 0, failBuild: false, throwBuild: false, mainTip: 'tip0', ciTips: new Set(['tip0']), mainRunId: 1, mainConclusion, failWakes: 0, failLabels: 0, failComments: 0 };
+  const state = { pulls, issues, calls: [], wakes: [], dispatched: 0, built: 0, failBuild: false, throwBuild: false, mainTip: 'tip0', ciTips: new Set(['tip0']), mainRunId: 1, mainConclusion, failWakes: 0, failLabels: 0, failComments: 0 };
   const find = (n) => [...state.pulls, ...state.issues].find((x) => x.number === Number(n));
   const asIssue = (x) => ({ ...x, user: { login: x.author ?? OWNER }, labels: x.labels.map((name) => ({ name })) });
   const asPull = (p) => ({
@@ -223,6 +229,7 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
     return [{ ...base, status: 'completed', conclusion: kind }];
   };
   const handle = (method, path, body) => {
+    state.calls.push({ method, path, body });
     let m;
     if (path === '/contents/docs/project/PAUSED') return paused ? {} : null;
     if (path === '') return { default_branch: 'main' };
@@ -374,6 +381,61 @@ const approved = (number, extra = {}) => {
 };
 const issue = (number, body, labels = ['backlog'], state = 'open', extra = {}) => ({ number, state, title: `Issue ${number}`, body, labels, comments: [], ...extra });
 const sweep = (world, extra = {}) => run({ gh: world.gh, repo: REPO, wakePr: WAKE_PR, log: () => {}, sleep: async () => {}, ...extra });
+
+function assertClassificationUnchanged(world) {
+  const removed = world.state.calls.filter(({ method }) => method === 'DELETE')
+    .map(({ path }) => decodeURIComponent(path.split('/labels/')[1] ?? ''));
+  assert.deepEqual(removed.filter((name) => classifications.includes(name)), []);
+}
+
+function assertWaitingRemovedBeforeRole(world, number, role) {
+  const calls = world.state.calls;
+  const assigned = calls.findIndex(({ method, path, body }) =>
+    method === 'POST' && path === `/issues/${number}/labels` && body.labels.includes(role));
+  assert.ok(assigned >= 0, `missing ${role} assignment`);
+  for (const name of waitingStates) {
+    const removed = calls.findIndex(({ method, path }) =>
+      method === 'DELETE' && path === `/issues/${number}/labels/${name}`);
+    assert.ok(removed >= 0 && removed < assigned, `${name} must be removed before ${role}`);
+  }
+}
+
+test('CI handback removes waiting states before assigning a role and retains every classification', async () => {
+  const p = approved(600, { ci: 'failure', labels: [...classifications, ...waitingStates, 'role:review'] });
+  const world = fakeGitHub({ pulls: [p] });
+  await sweep(world);
+  assert.deepEqual(p.labels, [...classifications, 'role:impl']);
+  assertWaitingRemovedBeforeRole(world, p.number, 'role:impl');
+  assertClassificationUnchanged(world);
+});
+
+test('merge, Issue completion and backlog release retain every classification', async () => {
+  const p = approved(601, { body: 'Closes #602', labels: [...classifications, ...waitingStates, 'role:review'] });
+  const completed = issue(602, 'Work complete', [...classifications, ...waitingStates, 'role:impl']);
+  const next = issue(603, '担当: role:design\n着手の条件: #602 が閉じている', [...classifications, ...waitingStates, 'backlog']);
+  const world = fakeGitHub({ pulls: [p], issues: [completed, next] });
+  await sweep(world);
+  assert.equal(p.merged, true);
+  assert.equal(completed.state, 'closed');
+  assert.deepEqual(p.labels, classifications);
+  assert.deepEqual(completed.labels, classifications);
+  assert.deepEqual(next.labels, [...classifications, 'role:design']);
+  assertWaitingRemovedBeforeRole(world, next.number, 'role:design');
+  assertClassificationUnchanged(world);
+});
+
+test('waiting states and classification alone do not wake, release, merge or close work', async () => {
+  const p = pull(604, { body: 'Closes #605', labels: [...classifications, ...waitingStates] });
+  const queued = issue(605, '担当: role:impl\n着手の条件: なし', [...classifications, ...waitingStates]);
+  const world = fakeGitHub({ pulls: [p], issues: [queued] });
+  await sweep(world);
+  assert.deepEqual(world.state.wakes, []);
+  assert.deepEqual(world.state.calls.filter(({ method }) => method !== 'GET'), []);
+  assert.equal(p.merged, false);
+  assert.equal(queued.state, 'open');
+  assert.deepEqual(p.labels, [...classifications, ...waitingStates]);
+  assert.deepEqual(queued.labels, [...classifications, ...waitingStates]);
+});
 
 // Keep the sweep's existing fake API, but exercise the real wake transport.
 // Every fetch is local; a docs dispatch must never fall back to a wake comment.
@@ -580,7 +642,9 @@ test('a red main stops merges and asks the implementer once', async () => {
   assert.equal(p.merged, false);
   const raised = world.state.issues.filter((i) => i.title.startsWith('main の CI が失敗している'));
   assert.equal(raised.length, 1);
-  assert.deepEqual(raised[0].labels, ['role:impl']);
+  assert.deepEqual(raised[0].labels, ['bug', 'ci', 'role:impl']);
+  assert.deepEqual(world.state.calls.find(({ method, path }) => method === 'POST' && path === '/issues').body.labels,
+    ['bug', 'ci', 'role:impl']);
   assert.deepEqual(world.state.wakes, [`1: WAKE role:impl #${raised[0].number}`]);
   // Main has not moved past the failed run, so CI is not started again.
   assert.equal(world.state.dispatched, 0);
@@ -916,7 +980,8 @@ test('the red-main Issue is closed when CI on main passes again, and the next fa
   world.state.mainConclusion = 'success';
   world.state.mainRunId = 2;
   await sweep(world);
-  assert.deepEqual([raised()[0].state, raised()[0].labels], ['closed', []]);
+  assert.deepEqual([raised()[0].state, raised()[0].labels], ['closed', ['bug', 'ci']]);
+  assertClassificationUnchanged(world);
   assert.match(raised()[0].comments.at(-1).body, /CI が通ったので、閉じました/);
   assert.equal(lookalike.state, 'open');
   assert.equal(p.merged, true);
@@ -1170,7 +1235,9 @@ test('wakes that cannot be posted do not stop the sweep; the owner and the PM ar
   assert.deepEqual(world.state.wakes, []);
   const told = () => world.state.issues.filter((i) => i.title === '受け渡しの仕組みが、起動の合図を書けません');
   assert.equal(told().length, 1);
-  assert.deepEqual(told()[0].labels, ['needs-human']);
+  assert.deepEqual(told()[0].labels, ['maintenance', 'automation', 'needs-human']);
+  assert.deepEqual(world.state.calls.find(({ method, path }) => method === 'POST' && path === '/issues').body.labels,
+    ['maintenance', 'automation', 'needs-human']);
   for (const line of ['WAKE role:impl #400', 'WAKE role:impl #402', 'WAKE role:design #403']) assert.ok(told()[0].body.includes(line), line);
   // Still refused: no second Issue, and nothing is given twice.
   await assert.rejects(sweep(world), /could not be posted/);
