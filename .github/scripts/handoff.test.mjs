@@ -28,9 +28,9 @@ const SHA = 'abcdef1234567890';
 const viaClaude = { slug: 'claude' };
 const viaChatgpt = { slug: 'chatgpt-codex-connector' };
 const classifications = [
-  'bug', 'enhancement', 'documentation', 'question', 'maintenance', 'research', 'tracking-issue',
-  'dongle', 'pairing', 'connectivity', 'tracking', 'setup', 'calibration', 'steamvr', 'ui', 'cli',
-  'power', 'logging', 'performance', 'testing', 'security', 'ci', 'automation', 'release',
+  'bug', 'enhancement', 'documentation', 'question', 'maintenance', 'research', 'testing',
+  'dongle', 'connectivity', 'mapping', 'tracking', 'calibration', 'steamvr', 'power', 'ui', 'cli',
+  'diagnostics', 'ci', 'automation', 'release', 'performance', 'security', 'accessibility',
 ];
 const waitingStates = ['waiting', 'deferred', 'needs-triage'];
 // Every comment made here is a second later than the one before, like comments on GitHub.

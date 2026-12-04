@@ -160,9 +160,9 @@ test('start consumes the real gate plan and applies its fixed actions in order',
   assert.match(comments(f).at(-1).body.body, /docs-agent:start run=356001 attempt=1/);
 });
 
-const kinds = ['bug', 'enhancement', 'documentation', 'question', 'maintenance', 'research', 'tracking-issue'];
-const domains = ['dongle', 'pairing', 'connectivity', 'tracking', 'setup', 'calibration', 'steamvr', 'ui', 'cli',
-  'power', 'logging', 'performance', 'testing', 'security', 'ci', 'automation', 'release'];
+const kinds = ['bug', 'enhancement', 'documentation', 'question', 'maintenance', 'research', 'testing'];
+const domains = ['dongle', 'connectivity', 'mapping', 'tracking', 'calibration', 'steamvr', 'power', 'ui', 'cli',
+  'diagnostics', 'ci', 'automation', 'release', 'performance', 'security', 'accessibility'];
 const management = ['role:docs', 'role:design', 'backlog', 'needs-human', 'waiting', 'deferred', 'needs-triage'];
 const classification = [...kinds, ...domains, 'custom-classification'];
 
