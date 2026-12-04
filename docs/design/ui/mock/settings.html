@@ -89,6 +89,9 @@
     f: { page: "about", size: [1120, 640], trial: true, notes: { license: ["fault", T.licenseMissing] } },
     // The usual build: the licenses folder is there, but Explorer could not be started (settings-power.md 2.6, #269).
     g: { page: "about", size: [1120, 640], notes: { license: ["fault", T.licenseCannotOpen] } },
+    // For the comparison of exit-options.html only (screens.md 3.7, plan B, not adopted): a way to start OpenUT again
+    // from the settings, for a window whose × ends OpenUT without asking.
+    r: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 1 }, restartRow: true },
   };
   const sc = scenes[key];
   const [ww, wh] = sc.size;
@@ -103,7 +106,8 @@
     // 全般: start with Windows; where notices go (moved here from the main window, m1.md 10.1-5); the power frequency (W-13).
     general: () => {
       const v = sc.v;
-      return group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
+      return (sc.restartRow ? group(row("OpenUTを再起動する", `<span class="btn">再起動</span>`)) : "") +
+        group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
         group(row(T.notifyVr, sw(v.vr, "vr"), "vr"), row(T.notifyDesktop, sw(v.desktop, "desktop"), "desktop")) +
         group(row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`, "freq"));
     },

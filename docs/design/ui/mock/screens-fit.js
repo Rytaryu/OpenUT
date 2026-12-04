@@ -46,6 +46,9 @@ const path = require("path");
     add(`終了のダイアログの題（16 Bold）`, m(700, 16, XW.title), XIN);
     add(`終了のダイアログのボタン 3 つ（あいだ 8）`, btn(XW.cancel) + 8 + btn(XW.restart) + 8 + btn(XW.off), XIN);
     add(`終了のダイアログ、電源を切っているあいだの題（処理中の印 20 ＋ 10 ＋ 16 Bold）`, 30 + m(700, 16, XW.offing), XIN);
+    // The window's × when no tracker can be switched off (3.7, #500).
+    add(`× の終了のダイアログの題（16 Bold）`, m(700, 16, XW.quitTitle), XIN);
+    add(`× の終了のダイアログのボタン 3 つ（あいだ 8）`, btn(XW.cancel) + 8 + btn(XW.restart) + 8 + btn(XW.quit), XIN);
     add(`終了のダイアログ、切れなかったときの題（16 Bold。5 台）`, m(700, 16, XW.failed(5).title), XIN);
     add(`終了のダイアログ、切れなかったときの 1 行（14）`, m(400, 14, XW.failed(5).body), XIN);
     // The list of the trackers that did not go off: 12 inside on each side, so 408. A label is one phrase; it may break
@@ -63,6 +66,12 @@ const path = require("path");
     add(`ペアリングの空きがない 2 行目、解除の入口がないとき（14）`, m(400, 14, W.pair.fullNoRemove[1]), PIN);
     add("ペアリングの枠 5 つ（120 × 5 ＋ 12 × 4）", 120 * 5 + 12 * 4, PIN);
     add(`ペアリングの完了のボタン（14 Bold）`, btn(W.pair.done), PIN);
+    // The row's actions (3.2, #500): power 32, 12, unpair 32 in the column of 96; later, with the menu, 12 and 32 more in 120.
+    add("行の操作（電源 32 ＋ 12 ＋ 解除 32。列 96）", 32 + 12 + 32, 96);
+    add("行の操作、3 つ目を足したとき（電源 32 ＋ 12 ＋ 解除 32 ＋ 12 ＋ メニュー 32。列 120）", 32 + 12 + 32 + 12 + 32, 120);
+    add("同じとき、最初の列の文字の幅（最小の大きさ。名前 ★ 14 ＋ 4 ＋ 16 Bold「VIVE Ultimate Tracker 99」）",
+      14 + 4 + m(700, 16, "VIVE Ultimate Tracker 99"), 1000 - 40 - 32 - 128 - 120 - 168 - 120 - 45 - 14);
+    add("枠の「—」（13。幅 104）", m(400, 13, W.unknown), 104);
     // A serial number in a slot (4.2): 120 - 16 wide, cut into lines from the end like the table (m1.md 2.5).
     const SW = 104, S32 = window.OpenUTLong32[0];
     const E = (what, s, tailLen) => {

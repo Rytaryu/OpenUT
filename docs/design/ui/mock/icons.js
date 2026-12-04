@@ -138,6 +138,28 @@
     return svg(20, 20, `<path d="M5 5L15 15M15 5L5 15" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>`, "ic");
   }
 
+  // Unpair, 20 x 20 (screens.md 1.3, #500): a chain link broken in the middle. Drawn in a frame turned by -45 degrees
+  // around (10, 10): the left half goes from (8.1, 6.7) to (5.3, 6.7), round the left half circle of radius 3.3 around
+  // (5.3, 10) to (5.3, 13.3), then to (8.1, 13.3); the right half is its mirror about x = 10. Two short bars in the gap,
+  // (10, 2.8)-(10, 4.8) and (10, 15.2)-(10, 17.2), mark the break. Line 1.7, round ends and joins. s scales the box
+  // (the slot's button in the pairing dialog draws it at 16).
+  function unpair(color, s) {
+    const c = color || "currentColor", k = (s || 20) / 20;
+    const turn = (x, y) => {
+      const a = (-45 * Math.PI) / 180, dx = x - 10, dy = y - 10;
+      return `${((10 + dx * Math.cos(a) - dy * Math.sin(a)) * k).toFixed(2)} ${((10 + dx * Math.sin(a) + dy * Math.cos(a)) * k).toFixed(2)}`;
+    };
+    const half = (side) => {
+      const m = (x) => (side < 0 ? x : 20 - x), pts = [[8.1, 6.7], [5.3, 6.7]];
+      for (let i = 1; i < 16; i++) { const t = ((-90 - (180 * i) / 16) * Math.PI) / 180; pts.push([5.3 + 3.3 * Math.cos(t), 10 + 3.3 * Math.sin(t)]); }
+      pts.push([5.3, 13.3], [8.1, 13.3]);
+      return "M" + pts.map(([x, y]) => turn(m(x), y)).join("L");
+    };
+    const bar = (y0, y1) => `M${turn(10, y0)}L${turn(10, y1)}`;
+    return svg(s || 20, s || 20, `<path d="${half(-1)}${half(1)}${bar(2.8, 4.8)}${bar(15.2, 17.2)}" fill="none" stroke="${c}" ` +
+      `stroke-width="${(1.7 * k).toFixed(2)}" stroke-linecap="round" stroke-linejoin="round"/>`, "ic");
+  }
+
   // Busy, 20 x 20: an arc of 270 degrees, radius 6.5 around (10, 10), line 1.7 (screens.md 1.3). egui's Spinner turns it;
   // the mockup shows it still.
   function busy(color) {
@@ -176,5 +198,5 @@
       `<rect x="${f(bx + sw + pad)}" y="${f(by + sw + pad)}" width="${f(fw)}" height="${f(bh - 2 * sw - 2 * pad)}" rx="${f(0.03 * s)}" fill="${fill}"/>`, "g");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, busy, led, arc, batteryLow, check };
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, unpair, busy, led, arc, batteryLow, check };
 })();

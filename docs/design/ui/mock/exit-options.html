@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUT 終え方の案</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  /* The two plans for ending OpenUT from the main window (screens.md 3.7; #500, D-195), side by side, for the owner and
+     the PM. Not a screen of OpenUT: the frames are the mockups (dialogs.html, settings.html) at half size. */
+  body { padding: 24px; }
+  #sheet { display: inline-grid; grid-template-columns: repeat(2, 560px); column-gap: 40px; row-gap: 0;
+           padding: 28px 32px 32px; background: var(--bg); border-radius: 8px; box-shadow: 0 0 0 1px #2A303B; }
+  .plan h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 700; }
+  .plan p { margin: 4px 0 0; font-size: 14px; line-height: 20px; color: var(--ink-2); }
+  /* How many presses each way takes, the count in Bold. */
+  .steps { margin: 16px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: auto 1fr; column-gap: 16px; row-gap: 6px;
+           font-size: 13px; line-height: 18px; }
+  .steps dt { color: var(--ink-2); }
+  .steps dd { margin: 0; }
+  .steps b { font-weight: 700; }
+  .case { margin-top: 24px; font-size: 13px; line-height: 18px; color: var(--ink-2); }
+  .frame { margin-top: 8px; width: 560px; height: 336px; overflow: hidden; border-radius: 6px; box-shadow: 0 0 0 1px #2A303B; position: relative; }
+  .frame iframe { position: absolute; left: 0; top: 0; border: 0; transform: scale(0.5); transform-origin: 0 0; }
+  .note { position: absolute; inset: 0; display: grid; place-items: center; font-size: 15px; line-height: 22px; color: var(--ink-2);
+          background: #0C0F14; text-align: center; }
+  .now { grid-column: 1 / -1; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; line-height: 18px; color: var(--ink-2); }
+  .now b { color: var(--ink); font-weight: 700; }
+</style>
+</head>
+<body>
+<div id="sheet" data-shot></div>
+<script>
+(() => {
+  // A frame of a mockup page at half size. The pages draw their window 24 from their top left corner.
+  const frame = (src) => `<div class="frame"><iframe src="${src}" width="${(1120 + 48) * 1}" height="${(672 + 48) * 1}" ` +
+    `style="left:-12px;top:-12px"></iframe></div>`;
+  const plan = (name, line, steps, cases) => `<div class="plan"><h2>${name}</h2><p>${line}</p>` +
+    `<dl class="steps">${steps.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>` +
+    cases.map(([c, f]) => `<div class="case">${c}</div>${f}`).join("") + `</div>`;
+  document.getElementById("sheet").innerHTML =
+    plan("案 A（勧める）", "× で、いつも終え方を選ぶダイアログを出す",
+      [["終了", "× → 終了　<b>2 回</b>"], ["電源を切って終了", "× → 電源を切って終了　<b>2 回</b>"], ["再起動", "× → OpenUTを再起動　<b>2 回</b>（いつでも）"]],
+      [["トラッカーの電源を切れるとき", frame("dialogs.html?s=xw")], ["電源を切れるトラッカーがないとき", frame("dialogs.html?s=xq")]]) +
+    plan("案 B", "× は、トラッカーの電源を聞くときだけダイアログを出す",
+      [["終了", "×　<b>1 回</b>（電源を切れるトラッカーがないとき）"], ["電源を切って終了", "× → 電源を切って終了　<b>2 回</b>"],
+       ["再起動", "設定 → 再起動　<b>2 回</b>（電源を切れるトラッカーがあれば × からも）"]],
+      [["トラッカーの電源を切れるとき", frame("dialogs.html?s=xw")],
+       ["電源を切れるトラッカーがないとき: × ですぐに終わる。再起動は設定の画面から", frame("settings.html?s=r")]]) +
+    `<div class="now">いまの形: トレイのアイコンを右クリック → 終了 → ダイアログで選ぶ　<b>3 回</b>（トラッカーの電源が入っていないときは 2 回）。× はウィンドウを隠すだけ</div>`;
+})();
+</script>
+</body>
+</html>

@@ -70,10 +70,21 @@ add('ペアリング: 埋まった枠の末尾 / 枠', '文字', t.ink, t.panel2
 add('ペアリング: つながったトラッカーの胴 / 枠', '図形', t.ink, t.panel2, 3);
 add('ペアリング: つながっていないトラッカーの輪郭 / 枠', '図形', t.idle, t.panel2, 3);
 add('ペアリング: 正常の印 / 枠', '図形', t.ok, t.panel2, 3);
-add('ペアリング: 新しい台の縁 / 枠', '図形', t.ok, t.panel2, 3);
-add('ペアリング: 枠の × / 枠', '図形', t.ink2, t.panel2, 3);
+// The edge of a filled slot (screens.md 4.3, #500): ok when its tracker is connected, idle when it is not. Drawn inside
+// the slot, so it lies on the slot (panel-2) and meets the dialog (panel) outside.
+add('ペアリング: つながっている枠の縁 / 枠', '図形', t.ok, t.panel2, 3);
+add('ペアリング: つながっている枠の縁 / ダイアログ', '図形', t.ok, t.panel, 3);
+add('ペアリング: つながっていない枠の縁 / 枠', '図形', t.idle, t.panel2, 3);
+add('ペアリング: つながっていない枠の縁 / ダイアログ', '図形', t.idle, t.panel, 3);
+add('ペアリング: シリアル番号が分からない枠の「—」/ 枠', '文字', t.ink2, t.panel2, 4.5);
+add('ペアリング: 枠の解除のボタン / 枠', '図形', t.ink2, t.panel2, 3);
+add('ペアリング: 枠の解除のボタン（指を置いたとき）/ その地', '図形', t.ink, t.line, 3);
 add('表: 電源を切っている印 / 表', '図形', t.ink2, t.panel, 3);
 add('表: 押せない電源のボタン / 表', '図形', t.idle, t.panel, 3);
+// The row's unpair button (screens.md 3.2, #500) and the tooltip that names it.
+add('表: 解除のボタン / 表', '図形', t.ink2, t.panel, 3);
+add('表: 解除のボタン（指を置いたとき）/ その地', '図形', t.ink, t.panel2, 3);
+add('表: ボタンの名前（ツールチップ）/ その地', '文字', t.ink, t.panel2, 4.5);
 add('押せない「すべてオフにする」の文字 / 背景', '文字', t.muted, t.bg, 4.5);
 add('終了のダイアログ: 切れなかったトラッカーの呼び名 / 一覧の地', '文字', t.ink, t.panel2, 4.5);
 // Setup (setup.md, chapter 7). fair: the middle grade of the scan result; waitFill: the share of the current area.
