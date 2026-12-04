@@ -245,6 +245,20 @@ impl SendQueue {
         recheck: impl FnOnce(Send) -> Result<Send, DropReason>,
         assemble: impl FnOnce(Send) -> Result<Vec<Report>, PrepareError>,
     ) -> QueuePoll {
+        self.poll_rechecked_selecting(gate, current, now_ms, |_| true, recheck, assemble)
+    }
+
+    /// Leave temporarily deferred intents queued without manufacturing a result for them.
+    /// An active batch still owns the sender until its outstanding report is completed.
+    pub(crate) fn poll_rechecked_selecting(
+        &mut self,
+        gate: &SendGate,
+        current: Current,
+        now_ms: u64,
+        selectable: impl Fn(Send) -> bool,
+        recheck: impl FnOnce(Send) -> Result<Send, DropReason>,
+        assemble: impl FnOnce(Send) -> Result<Vec<Report>, PrepareError>,
+    ) -> QueuePoll {
         if self.stopped.is_some() || self.in_flight.is_some() || now_ms < self.next_at_ms {
             return QueuePoll::Waiting;
         }
@@ -252,9 +266,10 @@ impl SendQueue {
         let (mut batch, completed_wifi) = match self.active {
             Some(batch) => (batch, None),
             None => {
-                let Some(send) = self.pending.pop_front() else {
+                let Some(index) = self.pending.iter().position(|send| selectable(*send)) else {
                     return QueuePoll::Waiting;
                 };
+                let send = self.pending.remove(index).expect("selected pending intent");
                 (
                     Batch {
                         send,

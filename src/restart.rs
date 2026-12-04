@@ -1,0 +1,237 @@
+//! Restart only after the caller has closed every runtime resource.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use openut_runtime::exit::{Restart, RestartFailure, RestartInput, RestartOutput};
+
+pub const RESTARTED_ENV: &str = "OPENUT_RESTARTED";
+
+/// The original launch, captured before the running application can change it.
+/// This deliberately has no Debug implementation: paths and arguments are private.
+pub struct Launch {
+    executable: PathBuf,
+    arguments: Vec<OsString>,
+    directory: PathBuf,
+}
+
+impl Launch {
+    pub fn capture() -> io::Result<Self> {
+        Ok(Self {
+            executable: std::env::current_exe()?,
+            arguments: std::env::args_os().skip(1).collect(),
+            directory: std::env::current_dir()?,
+        })
+    }
+
+    pub fn from_parts(executable: PathBuf, arguments: Vec<OsString>, directory: PathBuf) -> Self {
+        Self {
+            executable,
+            arguments,
+            directory,
+        }
+    }
+
+    pub fn executable(&self) -> &Path {
+        &self.executable
+    }
+
+    pub fn arguments(&self) -> &[OsString] {
+        &self.arguments
+    }
+
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.executable);
+        command
+            .args(&self.arguments)
+            .current_dir(&self.directory)
+            .env(RESTARTED_ENV, "1")
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        command
+    }
+}
+
+pub fn is_restarted() -> bool {
+    std::env::var_os(RESTARTED_ENV).is_some()
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Failure {
+    CloseTimedOut,
+    Spawn {
+        kind: io::ErrorKind,
+        code: Option<i32>,
+    },
+    Wait {
+        kind: io::ErrorKind,
+        code: Option<i32>,
+    },
+}
+
+impl Failure {
+    pub fn spawn(error: &io::Error) -> Self {
+        Self::Spawn {
+            kind: error.kind(),
+            code: error.raw_os_error(),
+        }
+    }
+
+    fn wait(error: &io::Error) -> Self {
+        Self::Wait {
+            kind: error.kind(),
+            code: error.raw_os_error(),
+        }
+    }
+
+    /// The approved message contains neither paths nor the OS error's free text.
+    pub fn message(self) -> String {
+        let mut lines = vec!["OpenUTを再起動できませんでした".to_owned()];
+        match self {
+            Self::CloseTimedOut => lines.push("ドングルとの接続を閉じられませんでした".into()),
+            Self::Spawn { kind, code } | Self::Wait { kind, code } => match kind {
+                io::ErrorKind::NotFound => {
+                    lines.push("OpenUTの実行ファイルが見つかりません".into());
+                }
+                io::ErrorKind::PermissionDenied => {
+                    lines.push("OpenUTの実行ファイルへのアクセスが拒否されました".into());
+                }
+                _ => {
+                    if let Some(code) = code {
+                        lines.push(format!("エラーコード {code}"));
+                    }
+                }
+            },
+        }
+        lines.push("OpenUTをもう一度起動してください".into());
+        lines.join("\n")
+    }
+
+    pub fn notify_with(self, mut show: impl FnMut(&str)) {
+        show(&self.message());
+    }
+}
+
+/// The process boundary stays replaceable for tests of ordering and failures.
+pub trait ProcessHost {
+    type Child;
+
+    fn spawn(&mut self, launch: &Launch) -> io::Result<Self::Child>;
+    fn wait(&mut self, child: &mut Self::Child) -> io::Result<i32>;
+}
+
+struct SystemHost;
+
+impl ProcessHost for SystemHost {
+    type Child = Child;
+
+    fn spawn(&mut self, launch: &Launch) -> io::Result<Child> {
+        launch.command().spawn()
+    }
+
+    fn wait(&mut self, child: &mut Child) -> io::Result<i32> {
+        child.wait().map(|status| status.code().unwrap_or(1))
+    }
+}
+
+/// The caller must have closed the runtime, writer, recording and SteamVR first.
+/// Its console handler must remain installed while this function waits.
+pub fn after_close(launch: &Launch, restarted: bool) -> Result<i32, Failure> {
+    after_close_logged(launch, restarted, || {})
+}
+
+/// `before_spawn` records the restart line and must release its log handle before returning.
+pub fn after_close_logged(
+    launch: &Launch,
+    restarted: bool,
+    mut before_spawn: impl FnMut(),
+) -> Result<i32, Failure> {
+    after_close_with(launch, restarted, &mut SystemHost, &mut before_spawn)
+}
+
+pub fn after_close_with(
+    launch: &Launch,
+    restarted: bool,
+    host: &mut impl ProcessHost,
+    mut before_spawn: impl FnMut(),
+) -> Result<i32, Failure> {
+    // Resource closing and its deadline are the caller's responsibility. Start
+    // this portion at the already-completed close boundary, not a second clock.
+    let mut flow = Restart::new(0, restarted);
+    let mut output = VecDeque::from(flow.apply(0, RestartInput::Closed));
+    let mut spawn_failure = None;
+    while let Some(next) = output.pop_front() {
+        match next {
+            RestartOutput::Spawn => {
+                before_spawn();
+                let mut child = match host.spawn(launch) {
+                    Ok(child) => child,
+                    Err(error) => {
+                        spawn_failure = Some(Failure::spawn(&error));
+                        output.extend(flow.apply(0, RestartInput::SpawnResult(false)));
+                        continue;
+                    }
+                };
+                output.extend(flow.apply(0, RestartInput::SpawnResult(true)));
+                let code = loop {
+                    match host.wait(&mut child) {
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => return Err(Failure::wait(&error)),
+                        Ok(code) => break code,
+                    }
+                };
+                output.extend(flow.apply(0, RestartInput::ChildExited(code)));
+            }
+            RestartOutput::Exit(code) => return Ok(code),
+            RestartOutput::Failure(reason) => {
+                return Err(match reason {
+                    RestartFailure::CloseTimedOut => Failure::CloseTimedOut,
+                    RestartFailure::SpawnFailed => spawn_failure.unwrap_or(Failure::Spawn {
+                        kind: io::ErrorKind::Other,
+                        code: None,
+                    }),
+                });
+            }
+        }
+    }
+    Err(Failure::Wait {
+        kind: io::ErrorKind::Other,
+        code: None,
+    })
+}
+
+pub fn notify_early_error_with(restarted: bool, console_line: &str, mut show: impl FnMut(&str)) {
+    if restarted {
+        show(&format!("OpenUTを再起動できませんでした\n{console_line}"));
+    }
+}
+
+#[cfg(windows)]
+fn show_dialog(message: &str) {
+    rfd::MessageDialog::new()
+        .set_title("OpenUT")
+        .set_level(rfd::MessageLevel::Error)
+        .set_description(message)
+        .show();
+}
+
+#[cfg(windows)]
+pub fn show_failure(failure: Failure) {
+    failure.notify_with(show_dialog);
+}
+
+#[cfg(windows)]
+pub fn show_early_error(restarted: bool, console_line: &str) {
+    notify_early_error_with(restarted, console_line, show_dialog);
+}
+
+#[cfg(test)]
+mod tests;

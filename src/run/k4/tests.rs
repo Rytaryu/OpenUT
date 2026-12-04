@@ -11,6 +11,8 @@ use crate::dongle_send::queue::LogAction;
 use crate::run::Trial;
 
 #[cfg(feature = "unverified-commands")]
+mod exit;
+#[cfg(feature = "unverified-commands")]
 mod frequency;
 #[cfg(feature = "unverified-commands")]
 mod mvp;

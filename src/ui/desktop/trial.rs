@@ -17,13 +17,14 @@ use openut_runtime::setup::Stage;
 
 use super::pairing::{Dialogs, notice_text};
 use super::settings::SettingsWindow;
-use super::{render, setup::blocked_dialog, shell, windows_motion};
+use super::{exit, render, setup::blocked_dialog, shell, windows_motion};
 use crate::ui::setup::{self, HostHeader, SetupUi, audio::SetupAudio, model};
 use crate::ui::{pairing::row_action, view};
 
 const TRACKING_WAIT_S: u64 = 60;
 
-pub(in crate::ui) fn run(options: RunOptions) -> Result<(), String> {
+pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
+    let launch = openut::restart::Launch::capture();
     let settings_path = options.config_path.clone();
     let setup_enabled = options
         .trial
@@ -42,21 +43,62 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<(), String> {
         ..Window::default()
     }));
     let refresh_window = Rc::clone(&window);
-    let result = shell::run_until(
+    let action_window = Rc::clone(&window);
+    let action_session = Rc::clone(&session);
+    let state_window = Rc::clone(&window);
+    let result = shell::run_trial_until(
         "OpenUT",
         egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([1000.0, 600.0]),
-        move |ui, openings| window.borrow_mut().draw(ui, openings, &drawing),
+        move |ui, openings| {
+            crate::ui::note_trial_window_opened();
+            window.borrow_mut().draw(ui, openings, &drawing);
+        },
         Some(Box::new(move || {
             refresh_window.borrow_mut().refresh(&refreshing)
         })),
         Some(Box::new(move || finished.finished())),
+        shell::TrialHooks {
+            action: Box::new(move |request, visible| {
+                action_window
+                    .borrow_mut()
+                    .shell_request(request, visible, &action_session)
+            }),
+            state: Box::new(move || state_window.borrow_mut().exit.state()),
+        },
     );
     let session =
         Rc::try_unwrap(session).map_err(|_| "OpenUTの処理を終了できませんでした。".to_owned())?;
+    if matches!(result, Ok(shell::End::Restart)) {
+        let outcome = match session.finish_restart() {
+            Err(_) => Err(openut::restart::Failure::CloseTimedOut),
+            Ok(()) => match launch {
+                Err(error) => Err(openut::restart::Failure::spawn(&error)),
+                Ok(launch) => match openut::run::hold_console_for_restart() {
+                    Err(_) => Err(openut::restart::Failure::Spawn {
+                        kind: std::io::ErrorKind::Other,
+                        code: None,
+                    }),
+                    Ok(_console) => openut::restart::after_close_logged(
+                        &launch,
+                        openut::restart::is_restarted(),
+                        || openut::run::restart_notice("OpenUT を起動し直します。"),
+                    ),
+                },
+            },
+        };
+        return match outcome {
+            Ok(code) => Ok(code),
+            Err(failure) => {
+                openut::run::restart_notice(&failure.message());
+                openut::restart::show_failure(failure);
+                Ok(openut_runtime::exit::RESTART_FAILURE_EXIT)
+            }
+        };
+    }
     let outcome = session.finish(matches!(result, Ok(shell::End::UserQuit)));
-    result.map(|_| ()).and(outcome)
+    result.map(|_| 0).and(outcome.map(|()| 0))
 }
 
 struct Window {
@@ -77,6 +119,7 @@ struct Window {
     power_reason: Option<PowerBlock>,
     focus_power_reason: bool,
     error: Option<String>,
+    exit: exit::Dialog,
 }
 
 impl Default for Window {
@@ -99,6 +142,7 @@ impl Default for Window {
             power_reason: None,
             focus_power_reason: false,
             error: None,
+            exit: exit::Dialog::default(),
         }
     }
 }
@@ -127,7 +171,25 @@ impl Window {
             self.focus_power_reason = true;
             changed = true;
         }
+        changed |= self.exit.observe(session.exit_snapshot().as_ref());
         changed
+    }
+
+    fn shell_request(
+        &mut self,
+        request: shell::Request,
+        visible: bool,
+        session: &TrialUiSession,
+    ) -> shell::Response {
+        self.observe(session);
+        let can_power_off = session
+            .exit_snapshot()
+            .is_some_and(|snapshot| snapshot.can_power_off);
+        let response = self.exit.request(request, visible, can_power_off);
+        if response == shell::Response::End(shell::End::Restart) {
+            session.request_restart();
+        }
+        response
     }
 
     fn observe_setup(
@@ -233,7 +295,8 @@ impl Window {
         if let Some(settings) = &mut self.settings {
             settings.observe_openings(openings);
         }
-        let stage_open = self.setup_open
+        let stage_open = !self.exit.visible()
+            && self.setup_open
             && self
                 .setup
                 .as_ref()
@@ -278,8 +341,10 @@ impl Window {
             }
             return;
         }
-        let reason_visible =
-            self.dialog.visible() || self.blocked.is_some() || self.power_reason.is_some();
+        let reason_visible = self.exit.visible()
+            || self.dialog.visible()
+            || self.blocked.is_some()
+            || self.power_reason.is_some();
         if !reason_visible && self.settings.as_mut().is_some_and(|s| s.draw_if_open(ui)) {
             return;
         }
@@ -317,6 +382,21 @@ impl Window {
                     row_actions: actions,
                 }),
         );
+        if self.exit.visible() {
+            if let Some(action) = self.exit.draw(ui) {
+                if action == exit::Action::Restart {
+                    session.request_restart();
+                }
+                if self.exit.action(action)
+                    && let Err(error) = session.power_off_and_exit()
+                {
+                    self.exit.rejected();
+                    self.error = Some(error);
+                }
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
         if self.dialog.visible() {
             if let Some(action) = self.dialog.draw(ui, pairing, serial_tail_length) {
                 self.send_pairing(ui, session, action);
