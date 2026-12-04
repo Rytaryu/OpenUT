@@ -2048,7 +2048,7 @@ mod windows {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
-    use crate::config::{AngularVelocity, BridgeSettings};
+    use crate::config::{AngularVelocity, BridgeSettings, RunConfig};
     use crate::hub_camera_rate::CameraRate;
 
     #[test]
@@ -2080,7 +2080,33 @@ mod startup_tests {
         }
         assert_eq!(
             effective_settings_line(BridgeSettings::default(), None, CameraRate::Hz60, false),
-            "起動時の設定　send_velocity=false angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 --try=off camera_fps=60 Hz wake=false"
+            "起動時の設定　send_velocity=true angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 --try=off camera_fps=60 Hz wake=false"
+        );
+    }
+
+    #[test]
+    fn startup_settings_report_default_disabled_and_invalid_velocity_options() {
+        let (defaults, warning) = RunConfig::read(None);
+        assert_eq!(warning, None);
+        for (config, enabled) in [
+            (defaults, true),
+            (
+                RunConfig::parse("[bridge]\nsend_velocity = false\n").unwrap(),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                effective_settings_line(config.bridge, None, CameraRate::Hz60, false),
+                format!(
+                    "起動時の設定　send_velocity={enabled} angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 --try=off camera_fps=60 Hz wake=false"
+                )
+            );
+        }
+        let invalid = RunConfig::parse("[bridge]\nsend_velocity = 'invalid'\n").unwrap();
+        assert_eq!(invalid.bridge, defaults.bridge);
+        assert_eq!(
+            effective_settings_line(invalid.bridge, None, CameraRate::Hz60, false),
+            effective_settings_line(defaults.bridge, None, CameraRate::Hz60, false)
         );
     }
 }
