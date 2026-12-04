@@ -261,6 +261,7 @@ pub(crate) fn classify(
     maxima: &BTreeMap<Column, f64>,
     config: &LossConfig,
     runaway: RunawayCheck,
+    crash_check: Result<bool, &'static str>,
 ) {
     loss.reason.base_inlier = value(&loss.values.base, Column::Inlier);
     loss.reason.pre_inlier = value(&loss.values.pre, Column::Inlier);
@@ -324,7 +325,11 @@ pub(crate) fn classify(
         .gap_s
         .map(|gap| gap > config.frame_gap_s)
         .unwrap_or(false);
-    set_check(loss, "crash", None, "tombstones not read");
+    let (crash, unchecked) = match crash_check {
+        Ok(value) => (Some(value), ""),
+        Err(reason) => (None, reason),
+    };
+    set_check(loss, "crash", crash, unchecked);
     set_check(
         loss,
         "frame_gap",
@@ -349,7 +354,9 @@ pub(crate) fn classify(
         features,
         "inlier or luma window unavailable",
     );
-    loss.kind = if frame_gap {
+    loss.kind = if loss.crash.is_some() {
+        Kind::Crash
+    } else if frame_gap {
         Kind::FrameGap
     } else if runaway.check == Some(true) {
         Kind::Runaway

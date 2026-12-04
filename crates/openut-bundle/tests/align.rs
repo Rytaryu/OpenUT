@@ -304,6 +304,7 @@ fn loss(id: u64, session: u64, from: i64, to: i64) -> Loss {
         jump_m: None,
         values: LossValues::default(),
         runaway: None,
+        crash: None,
     }
 }
 
