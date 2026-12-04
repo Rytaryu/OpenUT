@@ -395,12 +395,13 @@ mod tests {
 
     #[test]
     fn full_pairing_serials_use_regular_prefix_bold_suffix_and_bounded_wrapping() {
+        use egui::epaint::text::ByteRangeExt;
         use openut_core::tracker::Serial;
         let serial = Serial("SYNTHAAAA0001".into());
         let job = slot_serial_job(&serial, 5);
         assert_eq!(job.text, serial.0);
-        assert_eq!(&job.text[job.sections[0].byte_range.clone()], "SYNTHAAA");
-        assert_eq!(&job.text[job.sections[1].byte_range.clone()], "A0001");
+        assert_eq!(job.sections[0].byte_range.slice(&job.text), "SYNTHAAA");
+        assert_eq!(job.sections[1].byte_range.slice(&job.text), "A0001");
         assert_eq!(job.sections[0].format.font_id, font(13.0, false));
         assert_eq!(job.sections[1].format.font_id, font(13.0, true));
         assert_eq!(job.wrap.max_width, 104.0);

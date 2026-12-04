@@ -507,7 +507,7 @@ mod tests {
         use openut_runtime::{ConnId, Slot};
         let row = |label: char| DeviceRow {
             label: TrackerLabel {
-                serial: Some(openut_core::tracker::Serial(label.to_string())),
+                serial_tail: Some(label.to_string()),
                 ..TrackerLabel::default()
             },
             serial: Some(Serial(format!("SYNTHETIC-{label}"))),
