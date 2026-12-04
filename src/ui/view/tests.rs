@@ -437,21 +437,70 @@ fn tracker_names_use_hub_numbers_and_hosts_use_a_separate_marker() {
 }
 
 #[test]
-fn trial_window_and_setup_project_only_the_available_serial_tail() {
-    let mut tracker = row(Connection::Dongle, Some(UserState::Ok));
-    tracker.serial = Some(Serial("SYNTHETIC-TRIAL-ROSTER-A001".into()));
-    tracker.label.serial_tail = Some("A001".into());
+fn trial_window_and_setup_show_full_serials_with_the_shared_bold_suffix() {
     let mut display = waiting();
-    display.devices.push(tracker);
+    for serial in ["SYNTHAAAA0001", "SYNTHBBBB0001", "SYNTHCCCC0003"] {
+        let mut tracker = row(Connection::Dongle, Some(UserState::Ok));
+        tracker.serial = Some(Serial(serial.into()));
+        display.devices.push(tracker);
+    }
+    assert_eq!(trial_serial_tail_length(&display, None), 5);
     let trial = trial_window(&display, 60);
-    assert!(trial.serial_tails_only);
-    assert!(trial.devices[0].serial == Some(("…", "A001")));
-    assert!(!window(&display, 60).serial_tails_only);
-    assert!(trial_device(&display.devices[0]).serial == Some(("…", "A001")));
+    assert!(trial.devices[0].serial == Some(("SYNTHAAA", "A0001")));
+    assert!(trial.devices[1].serial == Some(("SYNTHBBB", "B0001")));
+    assert!(trial.devices[2].serial == Some(("SYNTHCCC", "C0003")));
+    assert!(trial_device(&display.devices[0], 5).serial == trial.devices[0].serial);
 
-    display.devices[0].label.serial_tail = None;
+    display.devices[0].serial = None;
     assert!(trial_window(&display, 60).devices[0].serial.is_none());
-    assert!(trial_device(&display.devices[0]).serial.is_none());
+    assert!(trial_device(&display.devices[0], 5).serial.is_none());
+    display.devices[0].serial = Some(Serial("SYNTHAAAA0001".into()));
+    assert!(trial_window(&display, 60).devices[0].serial.is_some());
+}
+
+#[test]
+fn pairing_serials_outside_the_display_roster_share_the_same_suffix_width() {
+    use openut_runtime::pairing::{Pairing, PairingConfig};
+    let mut display = waiting();
+    let mut tracker = row(Connection::Dongle, Some(UserState::Ok));
+    tracker.serial = Some(Serial("SYNTHAAAA0001".into()));
+    display.devices.push(tracker);
+    assert_eq!(trial_serial_tail_length(&display, None), 4);
+    let mut pairing = Pairing::new(PairingConfig::default()).view();
+    pairing.slots[0].serial = Some(Serial("SYNTHBBBB0001".into()));
+    let width = trial_serial_tail_length(&display, Some(&pairing));
+    assert_eq!(width, 5);
+    assert_eq!(
+        trial_notice_tail(Some("A0001"), &display, Some(&pairing)),
+        Some("A0001")
+    );
+    assert!(
+        trial_window_with_tail_length(&display, 60, width).devices[0].serial
+            == Some(("SYNTHAAA", "A0001"))
+    );
+    assert!(
+        serial_parts(pairing.slots[0].serial.as_ref().unwrap(), width) == ("SYNTHBBB", "B0001")
+    );
+}
+
+#[test]
+fn short_or_fully_distinguishing_serials_are_all_bold_on_the_three_surfaces() {
+    for serial in ["AB12", "A", "SYNTH0001"] {
+        let serial = Serial(serial.into());
+        assert!(serial_parts(&serial, serial.0.len()) == ("", serial.0.as_str()));
+        let mut tracker = row(Connection::Dongle, Some(UserState::Ok));
+        tracker.serial = Some(serial.clone());
+        let mut display = waiting();
+        display.devices.push(tracker);
+        assert!(
+            trial_window_with_tail_length(&display, 60, serial.0.len()).devices[0].serial
+                == Some(("", serial.0.as_str()))
+        );
+        assert!(
+            trial_device(&display.devices[0], serial.0.len()).serial
+                == Some(("", serial.0.as_str()))
+        );
+    }
 }
 
 #[test]
@@ -533,4 +582,61 @@ fn watcher_status_rows_keep_the_last_text_with_muted_indicators() {
             (row.tone.map(|tone| (tone, style::MUTED)), style::INK_2)
         );
     }
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn full_display_serials_never_become_power_or_setup_guidance_tails() {
+    use openut_runtime::power::{PowerAction, PowerState, PowerView};
+    use openut_runtime::{ConnId, Slot};
+    let mut display = waiting();
+    for (index, serial) in ["AB12", "SYNTHAB12", "SYNTH-GOOD-0003"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut tracker = row(
+            if index == 0 {
+                Connection::Disconnected
+            } else {
+                Connection::Dongle
+            },
+            Some(UserState::Ok),
+        );
+        tracker.label.hub_number = Some(HubNumber(index as u16 + 1));
+        tracker.serial = Some(Serial(serial.into()));
+        display.devices.push(tracker);
+    }
+    let shown = trial_window(&display, 60);
+    assert_eq!(shown.devices[0].serial, Some(("", "AB12")));
+    assert_eq!(shown.devices[0].notice_tail, None);
+    assert_eq!(shown.devices[1].serial, Some(("SYNT", "HAB12")));
+    assert_eq!(shown.devices[1].notice_tail, None);
+    assert_eq!(shown.devices[2].notice_tail, Some("-0003"));
+    let power = PowerView {
+        slots: [PowerState::Idle; Slot::COUNT],
+        all_off_enabled: true,
+        failures: [true; Slot::COUNT],
+        blocked: None,
+    };
+    let notice = crate::ui::power::failure_notice(
+        &shown.devices[1],
+        Some(PowerAction::Off {
+            slot: Slot::new(1).unwrap(),
+            conn: ConnId(1),
+        }),
+        &power,
+    )
+    .unwrap();
+    assert!(!notice.headline.contains("AB12"));
+    assert!(!notice.headline.contains("SYNTHAB12"));
+    assert_eq!(safe_notice_tail(Some(""), &display), None);
+    assert_eq!(safe_notice_tail(Some("BAD\nTAIL"), &display), None);
+    let mut pairing =
+        openut_runtime::pairing::Pairing::new(openut_runtime::pairing::PairingConfig::default())
+            .view();
+    pairing.slots[0].serial = Some(Serial("0003".into()));
+    assert_eq!(
+        trial_notice_tail(Some("-0003"), &display, Some(&pairing)),
+        None
+    );
 }

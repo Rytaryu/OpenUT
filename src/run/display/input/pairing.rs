@@ -45,7 +45,7 @@ impl TrackerEvents {
     }
 
     pub(crate) fn pairing_view(&self) -> PairingView {
-        self.runtime.pairing().view()
+        self.runtime.pairing_view()
     }
 
     pub(in crate::run) fn pairing_operations(&self) -> (bool, [bool; Slot::COUNT]) {

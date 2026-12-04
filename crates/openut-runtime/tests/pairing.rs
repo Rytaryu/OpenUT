@@ -52,7 +52,13 @@ fn a_current_pose_takes_precedence_over_an_older_query_snapshot() {
         PairingSlotState::PairedConnected
     );
     assert_eq!(pairing.view().slots[2].rev, revision);
-    assert_eq!(pairing.view().slots[2].serial_tail.as_deref(), Some("000A"));
+    assert_eq!(
+        pairing.view().slots[2]
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-tracker-000A")
+    );
     assert_eq!(pairing.view().state, PairingState::Full);
 }
 
@@ -71,7 +77,7 @@ fn rf_registration_is_offline_until_a_pair_or_pose_is_observed_this_run() {
             PairingSlotState::PairedDisconnected
         );
         assert!(!pairing.view().slots[index].just_paired);
-        assert!(pairing.view().slots[index].serial_tail.is_none());
+        assert!(pairing.view().slots[index].serial.is_none());
         assert_eq!(pairing.view().slots[index].unpair, UnpairEntry::Unnamed);
     }
     assert!(apply(&mut pairing, 1, PairingInput::Slots(snapshot)).is_empty());
@@ -221,7 +227,7 @@ fn a_registration_contradiction_invalidates_identity_and_queued_unpair_but_not_p
     assert!(apply(runtime.pairing_mut(), 5, cleared.clone()).is_empty());
     let view = runtime.pairing().view();
     assert_eq!(view.slots[2].state, PairingSlotState::PairedConnected);
-    assert!(view.slots[2].serial_tail.is_none());
+    assert!(view.slots[2].serial.is_none());
     assert_eq!(view.slots[2].unpair, UnpairEntry::None);
     assert!(view.slots[2].rev.0 > prior.slot_revisions[2].0);
     let current = runtime.current();
@@ -279,7 +285,7 @@ fn an_old_pose_cannot_reopen_an_explicitly_disconnected_or_unpaired_connection()
             PairingSlotState::PairedDisconnected
         );
         assert_eq!(pairing.view().slots[2].unpair, UnpairEntry::Unnamed);
-        assert!(pairing.view().slots[2].serial_tail.is_none());
+        assert!(pairing.view().slots[2].serial.is_none());
         assert_eq!(pairing.view().slots[2].rev, revision);
         assert!(
             apply(
@@ -347,7 +353,7 @@ fn rf_identity_invalidation_and_connection_generations_remain_effective() {
     let unknown = pairing.view().slots[2].clone();
     assert_eq!(unknown.state, PairingSlotState::PairedDisconnected);
     assert!(unknown.rev.0 > named_rev.0);
-    assert!(unknown.serial_tail.is_none());
+    assert!(unknown.serial.is_none());
     assert_rejected(
         &mut pairing,
         5,
@@ -370,7 +376,7 @@ fn rf_identity_invalidation_and_connection_generations_remain_effective() {
         pairing.view().slots[2].state,
         PairingSlotState::PairedDisconnected
     );
-    assert!(pairing.view().slots[2].serial_tail.is_none());
+    assert!(pairing.view().slots[2].serial.is_none());
     assert!(connect(&mut pairing, 8, slot(2), C).is_empty());
     assert!(
         apply(
@@ -384,7 +390,13 @@ fn rf_identity_invalidation_and_connection_generations_remain_effective() {
         .is_empty()
     );
     name(&mut pairing, 10, C, "000C");
-    assert_eq!(pairing.view().slots[2].serial_tail.as_deref(), Some("000C"));
+    assert_eq!(
+        pairing.view().slots[2]
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-tracker-000C")
+    );
     assert!(
         apply(
             &mut pairing,
@@ -536,7 +548,13 @@ fn identify_tracker(pairing: &mut Pairing) {
     assert!(connect(pairing, 1, slot(2), A).is_empty());
     name(pairing, 2, A, "000A");
     assert_eq!(pairing.view().slots[2].unpair, UnpairEntry::Named);
-    assert_eq!(pairing.view().slots[2].serial_tail.as_deref(), Some("000A"));
+    assert_eq!(
+        pairing.view().slots[2]
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-tracker-000A")
+    );
 }
 
 fn disconnect_tracker(pairing: &mut Pairing) {
@@ -908,13 +926,19 @@ fn unpair_confirms_by_matching_notice_or_status_and_reports_failed_confirmation(
             assert_eq!(view.notice, Some(PairingNotice::UnpairFailed));
             assert_eq!(view.slots[2].state, PairingSlotState::PairedDisconnected);
             assert_eq!(view.slots[2].unpair, UnpairEntry::Named);
-            assert_eq!(view.slots[2].serial_tail.as_deref(), Some("000A"));
+            assert_eq!(
+                view.slots[2]
+                    .serial
+                    .as_ref()
+                    .map(|serial| serial.0.as_str()),
+                Some("synthetic-tracker-000A")
+            );
             assert_eq!(view.slots[2].rev, rev);
         } else {
             assert_eq!(view.notice, Some(PairingNotice::Unpaired));
             assert_eq!(view.slots[2].state, PairingSlotState::Empty);
             assert_eq!(view.slots[2].unpair, UnpairEntry::None);
-            assert!(view.slots[2].serial_tail.is_none());
+            assert!(view.slots[2].serial.is_none());
             assert!(view.slots[2].rev.0 > rev.0);
         }
     }
@@ -1015,7 +1039,7 @@ fn a_fresh_run_can_only_unpair_a_reused_offline_slot_without_a_name() {
     let view = pairing.view();
     assert_eq!(view.slots[2].state, PairingSlotState::PairedDisconnected);
     assert_eq!(view.slots[2].unpair, UnpairEntry::Unnamed);
-    assert!(view.slots.iter().all(|slot| slot.serial_tail.is_none()));
+    assert!(view.slots.iter().all(|slot| slot.serial.is_none()));
 
     assert_rejected(&mut pairing, 2, stale_click);
     let falsely_named = current_unpair(&pairing, UnpairKind::Named(serial("000A")));
@@ -1045,7 +1069,7 @@ fn offline_slot_names_clear_on_hub_appearance_dongle_removal_or_empty_report() {
         let slot_view = &pairing.view().slots[2];
         assert!(slot_view.rev.0 > old_rev.0);
         assert_eq!(slot_view.unpair, UnpairEntry::Unnamed);
-        assert!(slot_view.serial_tail.is_none());
+        assert!(slot_view.serial.is_none());
         assert_rejected(
             &mut pairing,
             6,
@@ -1064,7 +1088,13 @@ fn offline_slot_names_clear_on_hub_appearance_dongle_removal_or_empty_report() {
     let view = pairing.view();
     assert_eq!(view.slots[2].rev, rev);
     assert_eq!(view.slots[2].unpair, UnpairEntry::Named);
-    assert_eq!(view.slots[2].serial_tail.as_deref(), Some("000A"));
+    assert_eq!(
+        view.slots[2]
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-tracker-000A")
+    );
 }
 
 #[test]
@@ -1074,7 +1104,7 @@ fn a_new_connection_hides_the_old_name_and_rejects_old_or_wrong_clicks() {
     assert!(connect(&mut pairing, 4, slot(2), C).is_empty());
     let pending = &pairing.view().slots[2];
     assert!(pending.rev.0 > previous_rev.0);
-    assert!(pending.serial_tail.is_none());
+    assert!(pending.serial.is_none());
     assert_eq!(pending.unpair, UnpairEntry::None);
     assert!(pending.unpair_action().is_none());
     assert_rejected(
@@ -1085,7 +1115,10 @@ fn a_new_connection_hides_the_old_name_and_rejects_old_or_wrong_clicks() {
 
     name(&mut pairing, 6, C, "000C");
     let slot_view = &pairing.view().slots[2];
-    assert_eq!(slot_view.serial_tail.as_deref(), Some("000C"));
+    assert_eq!(
+        slot_view.serial.as_ref().map(|serial| serial.0.as_str()),
+        Some("synthetic-tracker-000C")
+    );
     assert_eq!(slot_view.unpair, UnpairEntry::Named);
     for stale in [UnpairKind::Named(serial("000A")), UnpairKind::Unnamed] {
         assert_rejected(&mut pairing, 7, unpair(previous_rev, stale));
@@ -1102,7 +1135,13 @@ fn reconnecting_with_the_same_serial_still_requires_a_fresh_click() {
     let previous_rev = pairing.view().slots[2].rev;
     assert!(connect(&mut pairing, 4, slot(2), C).is_empty());
     name(&mut pairing, 5, C, "000A");
-    assert_eq!(pairing.view().slots[2].serial_tail.as_deref(), Some("000A"));
+    assert_eq!(
+        pairing.view().slots[2]
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-tracker-000A")
+    );
     assert_rejected(
         &mut pairing,
         6,
@@ -1126,7 +1165,7 @@ fn late_serial_from_old_connection_cannot_name_an_unidentified_tracker() {
     assert_eq!(pending.rev, pending_rev);
     assert_eq!(pending.unpair, UnpairEntry::None);
     assert!(pending.unpair_action().is_none());
-    assert!(pending.serial_tail.is_none());
+    assert!(pending.serial.is_none());
 
     assert!(
         apply(
@@ -1142,7 +1181,7 @@ fn late_serial_from_old_connection_cannot_name_an_unidentified_tracker() {
     let unknown = &pairing.view().slots[2];
     assert!(unknown.rev.0 > pending_rev.0);
     assert_eq!(unknown.unpair, UnpairEntry::Unnamed);
-    assert!(unknown.serial_tail.is_none());
+    assert!(unknown.serial.is_none());
     name(&mut pairing, 7, A, "000A");
     assert_eq!(pairing.view().slots[2].rev, unknown.rev);
     assert_eq!(pairing.view().slots[2].unpair, UnpairEntry::Unnamed);
@@ -1220,7 +1259,7 @@ fn queued_unpair_is_dropped_when_only_the_slot_revision_changes() {
         assert!(apply(runtime.pairing_mut(), 5, with_slot_2(reported)).is_empty());
         let view = runtime.pairing().view();
         assert!(view.slots[2].rev.0 > rev.0);
-        assert!(view.slots[2].serial_tail.is_none());
+        assert!(view.slots[2].serial.is_none());
         let after = runtime.current();
         assert_eq!(after.connections, before.connections);
         assert_eq!(after.slot_revisions[2], view.slots[2].rev);
@@ -1738,4 +1777,42 @@ fn admission_activity_is_only_opening_open_full_and_closing() {
     );
     sent(&mut pairing, 11, close);
     assert!(!pairing.admission_active());
+}
+
+#[test]
+fn screen_view_keeps_full_known_serials_even_when_short_or_sharing_a_tail() {
+    let mut pairing = Pairing::new(PairingConfig::default());
+    for (index, connection, value) in [(2, A, "AB12"), (3, C, "SYNTHLONGAB12")] {
+        let slot = slot(index);
+        assert!(connect(&mut pairing, 1, slot, connection).is_empty());
+        assert!(
+            apply(
+                &mut pairing,
+                2,
+                PairingInput::Serial {
+                    slot,
+                    conn: connection,
+                    serial: Serial(value.to_owned()),
+                },
+            )
+            .is_empty()
+        );
+    }
+    let view = pairing.view();
+    assert_eq!(
+        view.slots[2].serial.as_ref(),
+        Some(&Serial("AB12".to_owned()))
+    );
+    assert_eq!(
+        view.slots[3].serial.as_ref(),
+        Some(&Serial("SYNTHLONGAB12".to_owned()))
+    );
+    for slot in [&view.slots[2], &view.slots[3]] {
+        assert_eq!(slot.unpair, UnpairEntry::Named);
+        assert!(slot.unpair_action().is_some());
+    }
+    let debug = format!("{view:?}");
+    assert!(!debug.contains("AB12"));
+    assert!(!debug.contains("SYNTHLONGAB12"));
+    assert!(!format!("{:?}", view.slots[2]).contains("AB12"));
 }

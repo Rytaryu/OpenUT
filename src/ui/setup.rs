@@ -54,6 +54,7 @@ pub(in crate::ui) struct SetupUi {
 pub(in crate::ui) struct HostHeader<'a> {
     pub(in crate::ui) name: &'a str,
     pub(in crate::ui) serial: Option<(&'a str, &'a str)>,
+    pub(in crate::ui) notice_tail: Option<&'a str>,
 }
 
 #[cfg(windows)]
@@ -83,7 +84,7 @@ pub(in crate::ui) fn draw(
 ) -> Option<Action> {
     let failed_tracker = tracker
         .filter(|_| view.failure == Some(Failure::HostDisconnected))
-        .map(short_tracker_name);
+        .map(|tracker| short_tracker_name(tracker.name, tracker.notice_tail));
     let screen = model::present_with_restart(view, failed_tracker.as_deref(), restart_required)?;
     // The tracker pose continues to update when Windows animation effects are off.
     if matches!(
@@ -230,16 +231,12 @@ fn draw_host(ui: &egui::Ui, rect: Rect, tracker: HostHeader<'_>) {
     accessible_label(ui, "selected_tracker", rect, &name);
 }
 
-#[cfg(windows)]
-fn short_tracker_name(tracker: HostHeader<'_>) -> String {
-    let mut name = tracker
-        .name
-        .strip_prefix("VIVE Ultimate Tracker")
-        .map_or_else(
-            || tracker.name.to_owned(),
-            |number| format!("トラッカー{}", number.trim()),
-        );
-    if let Some((_, tail)) = tracker.serial.filter(|(_, tail)| !tail.is_empty()) {
+fn short_tracker_name(name: &str, notice_tail: Option<&str>) -> String {
+    let mut name = name.strip_prefix("VIVE Ultimate Tracker").map_or_else(
+        || name.to_owned(),
+        |number| format!("トラッカー{}", number.trim()),
+    );
+    if let Some(tail) = notice_tail {
         name.push_str("（…");
         name.push_str(tail);
         name.push('）');
@@ -604,7 +601,23 @@ fn line_carry(row: &str, next: &str, width: f32, measure: &impl Fn(&str) -> f32)
 
 #[cfg(test)]
 mod tests {
-    use super::{logical_zoom, wrap_phrases};
+    use super::{logical_zoom, short_tracker_name, wrap_phrases};
+
+    #[test]
+    fn setup_guidance_uses_only_the_separately_sanitized_notice_tail() {
+        assert_eq!(
+            short_tracker_name("VIVE Ultimate Tracker 2", Some("0002")),
+            "トラッカー2（…0002）"
+        );
+        assert_eq!(
+            short_tracker_name("VIVE Ultimate Tracker 2", None),
+            "トラッカー2"
+        );
+        assert_eq!(
+            short_tracker_name("VIVE Ultimate Tracker", None),
+            "トラッカー"
+        );
+    }
 
     #[test]
     fn setup_zoom_obeys_the_available_viewport_and_range() {

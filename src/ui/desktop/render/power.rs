@@ -319,6 +319,7 @@ mod tests {
             name: "VIVE Ultimate Tracker 3".to_owned(),
             host: false,
             serial: Some(("SYNTHETIC-", "0003")),
+            notice_tail: Some("0003"),
             status: "接続済み",
             tone: DeviceTone::Ok,
             connection: Connection::Dongle,

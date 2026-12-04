@@ -192,3 +192,35 @@ fn notice_target_follows_serial_or_connection_and_never_a_reused_slot() {
     assert_eq!(host_label(&reused), detached);
     assert_eq!(frozen, unnamed_host);
 }
+
+#[test]
+fn local_ui_width_includes_extra_serials_and_keeps_short_values() {
+    let serials = [
+        Serial("SYNTHAAAA0001".into()),
+        Serial("SYNTHAAAA0002".into()),
+    ];
+    assert_eq!(serial_tail_length_for_serials(serials.iter()), 4);
+    let extra = Serial("SYNTHBBBB0001".into());
+    assert_eq!(
+        serial_tail_length_for_serials(serials.iter().chain([&extra])),
+        5
+    );
+    assert_eq!(serial_tail_length_for_serials([&Serial("AB12".into())]), 4);
+    assert_eq!(serial_tail_length_for_serials(std::iter::empty()), 4);
+}
+
+#[test]
+fn label_debug_redacts_even_a_tail_that_equals_the_full_serial() {
+    for serial in ["AB12", "SYNTHAAAA0001"] {
+        let label = TrackerLabel {
+            serial_tail: Some(serial.into()),
+            ..TrackerLabel::default()
+        };
+        let debug = format!("{label:?}");
+        assert!(debug.contains("[redacted]"));
+        assert!(
+            !debug.contains(serial),
+            "label debug exposed a complete fixture serial"
+        );
+    }
+}

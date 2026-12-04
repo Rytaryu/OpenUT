@@ -31,18 +31,37 @@ impl fmt::Debug for Serial {
 pub struct HubNumber(pub u16);
 
 /// Tracker identity facts for display or notice formatting.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct TrackerLabel {
     pub hub_number: Option<HubNumber>,
     pub serial_tail: Option<String>,
     pub host: bool,
 }
 
+impl fmt::Debug for TrackerLabel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TrackerLabel")
+            .field("hub_number", &self.hub_number)
+            .field(
+                "serial_tail",
+                &self.serial_tail.as_ref().map(|_| "[redacted]"),
+            )
+            .field("host", &self.host)
+            .finish()
+    }
+}
+
 /// The shortest common suffix width that distinguishes the roster entries.
 pub(crate) fn serial_tail_length(roster: &[Identity]) -> usize {
-    let serials: BTreeSet<_> = roster
-        .iter()
-        .map(|identity| identity.serial.0.as_str())
+    serial_tail_length_for_serials(roster.iter().map(|identity| &identity.serial))
+}
+
+/// The common suffix width for local UI surfaces, including identities outside the roster.
+pub fn serial_tail_length_for_serials<'a>(serials: impl IntoIterator<Item = &'a Serial>) -> usize {
+    let serials: BTreeSet<_> = serials
+        .into_iter()
+        .map(|serial| serial.0.as_str())
         .collect();
     let max_width = serials
         .iter()

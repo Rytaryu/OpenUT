@@ -182,7 +182,10 @@ fn unsolicited_rf_reports_do_not_disconnect_a_live_pair_or_attached_pose() {
 fn attached_text_and_pose_immediately_offer_only_unnamed_unpairing() {
     use crate::run::display::input::tests::pose;
 
-    for first in [text(1, 2, 1, EARLY_IDENTITY), pose(1, 2, 1, 200, 2)] {
+    for (first, observed) in [
+        (text(1, 2, 1, EARLY_IDENTITY), Some("synthetic-earlier")),
+        (pose(1, 2, 1, 200, 2), None),
+    ] {
         let mut tracker = tracker();
         let mut trace = tracker.report(&first);
         let connection = tracker.current().connections[TRACKER_SLOT];
@@ -201,7 +204,10 @@ fn attached_text_and_pose_immediately_offer_only_unnamed_unpairing() {
                 ..
             })
         ));
-        assert!(row.serial_tail.is_none());
+        assert_eq!(
+            row.serial.as_ref().map(|serial| serial.0.as_str()),
+            observed
+        );
 
         trace.extend(tracker.report(&text(2, 2, 1, KNOWN_IDENTITY)));
         trace.extend(tracker.report(&text(3, 2, 1, b"NAZZ")));
@@ -210,7 +216,13 @@ fn attached_text_and_pose_immediately_offer_only_unnamed_unpairing() {
         assert_eq!(tracker.current().connections[TRACKER_SLOT], connection);
         let view = tracker.pairing_view();
         assert_eq!(view.slots[TRACKER_SLOT].unpair, UnpairEntry::Unnamed);
-        assert!(view.slots[TRACKER_SLOT].serial_tail.is_none());
+        assert_eq!(
+            view.slots[TRACKER_SLOT]
+                .serial
+                .as_ref()
+                .map(|serial| serial.0.as_str()),
+            Some("synthetic-known")
+        );
         assert!(!trace.iter().any(|output| matches!(output, Output::Send(_))));
 
         let action = view.slots[TRACKER_SLOT].unpair_action().unwrap();
@@ -263,7 +275,13 @@ fn a_fresh_pair_after_attached_wifi_wait_restores_trusted_identity() {
     trace.extend(tracker.report(&text(5, 2, 1, b"NAZZ")));
     let view = tracker.pairing_view();
     assert_eq!(view.slots[TRACKER_SLOT].unpair, UnpairEntry::Unnamed);
-    assert!(view.slots[TRACKER_SLOT].serial_tail.is_none());
+    assert_eq!(
+        view.slots[TRACKER_SLOT]
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-known")
+    );
     assert_eq!(tracker.current().connections[TRACKER_SLOT], attached);
 
     trace.extend(tracker.report(&pair(6, 2, 1, false)));
@@ -279,14 +297,17 @@ fn a_fresh_pair_after_attached_wifi_wait_restores_trusted_identity() {
     let view = tracker.pairing_view();
     assert_eq!(view.slots[TRACKER_SLOT].unpair, UnpairEntry::Named);
     assert_eq!(
-        view.slots[TRACKER_SLOT].serial_tail.as_deref(),
-        Some("nown")
+        view.slots[TRACKER_SLOT]
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-known")
     );
     assert!(!trace.iter().any(|output| matches!(output, Output::Send(_))));
 }
 
 #[test]
-fn pairing_keeps_actions_for_short_serials_without_displaying_them() {
+fn pairing_keeps_full_short_and_colliding_serials_only_in_the_typed_view() {
     let mut tracker = tracker();
     let report = b"NADSX8QZ";
     let serial = std::str::from_utf8(&report[4..]).expect("synthetic serial is ASCII");
@@ -298,10 +319,20 @@ fn pairing_keeps_actions_for_short_serials_without_displaying_them() {
     let slot = &view.slots[TRACKER_SLOT];
     assert_eq!(slot.unpair, UnpairEntry::Named);
     assert!(slot.unpair_action().is_some());
-    assert!(slot.serial_tail.is_none());
+    assert_eq!(
+        slot.serial.as_ref().map(|serial| serial.0.as_str()),
+        Some(serial)
+    );
     assert_eq!(view.slots[3].unpair, UnpairEntry::Named);
-    assert!(view.slots[3].serial_tail.is_none());
+    assert_eq!(
+        view.slots[3]
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-longer-X8QZ")
+    );
     assert!(!format!("{view:?}").contains(serial));
+    assert!(!format!("{view:?}").contains("synthetic-longer-X8QZ"));
 }
 
 #[test]
@@ -334,15 +365,20 @@ fn an_attached_row_keeps_its_connection_for_explicit_power_off() {
 }
 
 #[test]
-fn identity_requires_the_current_slots_own_pair_and_identification_reports() {
+fn named_unpair_identity_requires_the_current_slots_own_pair_and_identification_reports() {
     let mut tracker = tracker();
     tracker.report(&text(1, 2, 1, EARLY_IDENTITY));
-    assert!(
-        tracker.pairing_view().slots[TRACKER_SLOT]
-            .serial_tail
-            .is_none()
+    let observed = tracker.pairing_view();
+    assert_eq!(
+        observed.slots[TRACKER_SLOT]
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-earlier")
     );
+    assert_eq!(observed.slots[TRACKER_SLOT].unpair, UnpairEntry::Unnamed);
     tracker.report(&pair(2, 2, 1, false));
+    assert!(tracker.pairing_view().slots[TRACKER_SLOT].serial.is_none());
     let connected = tracker.current();
     assert_eq!(
         tracker.pairing_view().slots[TRACKER_SLOT].unpair,
@@ -351,9 +387,10 @@ fn identity_requires_the_current_slots_own_pair_and_identification_reports() {
     tracker.report(&text(3, 2, 1, KNOWN_IDENTITY));
     assert_eq!(
         tracker.pairing_view().slots[TRACKER_SLOT]
-            .serial_tail
-            .as_deref(),
-        Some("nown")
+            .serial
+            .as_ref()
+            .map(|serial| serial.0.as_str()),
+        Some("synthetic-known")
     );
     tracker.report(&pair(4, 2, 1, false));
     assert_ne!(
@@ -369,11 +406,7 @@ fn identity_requires_the_current_slots_own_pair_and_identification_reports() {
     tracker.report(&pair(5, 2, 2, false));
     tracker.report(&text(6, 2, 1, EARLY_IDENTITY));
     tracker.report(&pair(7, 2, 1, true));
-    assert!(
-        tracker.pairing_view().slots[TRACKER_SLOT]
-            .serial_tail
-            .is_none()
-    );
+    assert!(tracker.pairing_view().slots[TRACKER_SLOT].serial.is_none());
     assert_eq!(
         tracker.pairing_view().slots[TRACKER_SLOT].unpair,
         UnpairEntry::None
@@ -841,4 +874,30 @@ fn latched_safety_stops_keep_the_specific_pairing_reason_and_emit_no_commands() 
             }
         }
     }
+}
+
+#[test]
+fn attached_serial_is_display_only_and_cannot_survive_a_new_connection() {
+    use crate::run::display::input::tests::pose;
+    const SERIAL: &str = "SYNTHATTACHED0001";
+    let mut tracker = tracker();
+    let mut trace = tracker.report(&pose(1, 2, 1, 200, 2));
+    let before = tracker.pairing_view().slots[TRACKER_SLOT].clone();
+    assert!(before.serial.is_none());
+    let report = format!("NADS{SERIAL}");
+    trace.extend(tracker.report(&text(2, 2, 1, report.as_bytes())));
+    let seen = tracker.pairing_view().slots[TRACKER_SLOT].clone();
+    assert_eq!(
+        seen.serial.as_ref().map(|serial| serial.0.as_str()),
+        Some(SERIAL)
+    );
+    assert_eq!(seen.rev, before.rev);
+    assert_eq!(seen.unpair_action(), before.unpair_action());
+    assert_eq!(seen.unpair, UnpairEntry::Unnamed);
+    assert!(!format!("{seen:?}").contains(SERIAL));
+    trace.extend(tracker.report(&pair(3, 2, 1, true)));
+    assert!(tracker.pairing_view().slots[TRACKER_SLOT].serial.is_none());
+    trace.extend(tracker.report(&pair(4, 2, 1, false)));
+    assert!(tracker.pairing_view().slots[TRACKER_SLOT].serial.is_none());
+    assert!(!trace.iter().any(|output| matches!(output, Output::Send(_))));
 }

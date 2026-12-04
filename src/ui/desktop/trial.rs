@@ -239,14 +239,27 @@ impl Window {
                 .as_ref()
                 .is_some_and(|s| s.view.stage != Stage::Idle);
         setup::update_zoom(ui.ctx(), stage_open);
+        let serial_tail_length = view::trial_serial_tail_length(
+            self.display(),
+            self.pairing.as_ref().map(|snapshot| &snapshot.pairing),
+        );
         if stage_open && let Some(snapshot) = &self.setup {
-            let host = self.host.as_ref().map(view::trial_device);
+            let host = self.host.as_ref().map(|host| {
+                let mut shown = view::trial_device(host, serial_tail_length);
+                shown.notice_tail = view::trial_notice_tail(
+                    shown.notice_tail,
+                    self.display(),
+                    self.pairing.as_ref().map(|snapshot| &snapshot.pairing),
+                );
+                shown
+            });
             let action = setup::draw(
                 ui,
                 &snapshot.view,
                 host.as_ref().map(|host| HostHeader {
                     name: &host.name,
                     serial: host.serial,
+                    notice_tail: host.notice_tail,
                 }),
                 &mut self.setup_state,
                 windows_motion::animations_enabled(),
@@ -272,7 +285,11 @@ impl Window {
         }
         let display = self.display();
         let pairing = self.pairing.as_ref().map(|snapshot| &snapshot.pairing);
-        let window = view::trial_window(display, TRACKING_WAIT_S);
+        let mut window =
+            view::trial_window_with_tail_length(display, TRACKING_WAIT_S, serial_tail_length);
+        for device in &mut window.devices {
+            device.notice_tail = view::trial_notice_tail(device.notice_tail, display, pairing);
+        }
         let unpair_actions = display
             .devices
             .iter()
@@ -301,7 +318,7 @@ impl Window {
                 }),
         );
         if self.dialog.visible() {
-            if let Some(action) = self.dialog.draw(ui, pairing) {
+            if let Some(action) = self.dialog.draw(ui, pairing, serial_tail_length) {
                 self.send_pairing(ui, session, action);
             }
             return;

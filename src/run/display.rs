@@ -176,9 +176,6 @@ impl TrackingDisplay {
     pub(super) fn model(&self) -> DisplayModel {
         let snapshot = self.engine.snapshot();
         let mut model = self.display_model(&snapshot);
-        for row in &mut model.devices {
-            sanitize_tail(&mut row.label, &snapshot, row.serial.as_ref());
-        }
         let sanitize_fault = |row: &mut display::FaultRow| {
             sanitize_tail(&mut row.target, &snapshot, None);
             if let Some(host) = &mut row.host {
@@ -584,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn safe_labels_omit_a_tail_when_it_would_reveal_a_complete_serial() {
+    fn local_rows_keep_full_width_tails_but_notices_and_debug_stay_private() {
         let mut display = TrackingDisplay::new();
         start_host(&mut display, "0002");
         apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
@@ -608,8 +605,18 @@ mod tests {
             model
                 .devices
                 .iter()
-                .all(|row| row.label.serial_tail.is_none())
+                .all(|row| row.label.serial_tail.is_some())
         );
+        for private in ["0002", CLIENT_SERIAL] {
+            assert!(
+                !format!("{model:?}").contains(private),
+                "display debug exposed a serial"
+            );
+        }
+        assert!(model.devices.iter().any(|row| {
+            row.serial.as_ref().is_some_and(|serial| serial.0 == "0002")
+                && row.label.serial_tail.as_deref() == Some("0002")
+        }));
         let Some(display::Line::Fault(fault)) = model.line else {
             panic!("expected a fault in the public display");
         };
