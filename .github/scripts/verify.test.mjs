@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
@@ -67,10 +67,7 @@ test('Windows checks the packaged default and trial feature sets before reportin
   // ci.yml runs the Node tests in a separate job; native checks must still run.
   const result = run({ skipScripts: true });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(result.calls.slice(0, 5), [...requiredCargo, ...windowsChecks]);
-  assert.deepEqual(result.calls.slice(5), [
-    ['powershell.exe', '-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', 'tools/docs-runner/docs-runner.test.ps1'],
-  ]);
+  assert.deepEqual(result.calls, [...requiredCargo, ...windowsChecks]);
   assert.match(result.stdout, /##verify-ok/);
 });
 
@@ -92,3 +89,11 @@ for (const [index, fail] of ['default', 'trial'].entries()) {
     assert.doesNotMatch(result.stdout, /##verify-ok/);
   });
 }
+
+test('only the production docs workflow reads the Gemini key', () => {
+  const workflows = new URL('../workflows/', import.meta.url);
+  const readers = readdirSync(workflows)
+    .filter((name) => /\.ya?ml$/.test(name))
+    .filter((name) => readFileSync(new URL(name, workflows), 'utf8').includes('GEMINI_API_KEY'));
+  assert.deepEqual(readers, ['docs-agent.yml']);
+});

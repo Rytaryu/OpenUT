@@ -1,8 +1,8 @@
 # ドキュメント担当のクラウド実行（docs-agent）
 
-ドキュメント担当（Gemini 4 Hydrogen。D-84）を、GitHub Actions から Gemini API の Antigravity agent で動かし、書いたものを PR にする仕組みの設計。最終更新: 2026-12-03（#342。最初の版。PR #345 のレビュー〔1 回目〕の指摘で、6.5 の 2 の閉じる言葉の認識の範囲を、全角のコロン・全角の空白・改行を含め、`handoff.mjs` の `closingIssues` を含む形にし、6.5 の 6〔PR の説明の最後の確かめ〕を足した）。
+ドキュメント担当（Gemini 4 Hydrogen。D-84）を、GitHub Actions から Gemini API の Antigravity agent で動かし、書いたものを PR にする仕組みの設計。最終更新: 2026-12-04（#474。DA-6 の片づけを反映し、旧ランナーの手順は削除前の記録を指すようにした）。その前は 2026-12-03（#342。最初の版。PR #345 のレビュー〔1 回目〕の指摘で、6.5 の 2 の閉じる言葉の認識の範囲を、全角のコロン・全角の空白・改行を含め、`handoff.mjs` の `closingIssues` を含む形にし、6.5 の 6〔PR の説明の最後の確かめ〕を足した）。
 
-検証（#280、#291。`.github/workflows/docs-agent-probe.yml`）で、次が分かっている（#280 と #224 の 12/3 11:04 のコメント）。この設計は、その結果の上に立つ。
+検証（#280、#291。`.github/workflows/docs-agent-probe.yml`。DA-6 で削除済み）で、次が分かっている（#280 と #224 の 12/3 11:04 のコメント）。この設計は、その結果の上に立つ。
 
 - 無料のキー（課金を有効にしていないプロジェクト）で、Hydrogen のエージェントが動く。3 回のうち 2 回は書き終えた（文書 1 本で 11 万〜23 万トークン、2 分 36 秒〜11 分 48 秒）。1 回は、サーバーの側で `cancelled` になった（23 分 52 秒。原因は分からない）。
 - `sources` でこのレポジトリを写せる。通信を `disabled` にしても、写せて、書ける。写すコミットは指定できない（`repository` の欄は `type`・`source`・`target` だけ。公式の文書 https://aistudio.google.com/docs/agent-environment 。2026-12-03 に設計担当が読んだ）。回ごとに違うコミットが写ったことがある（#291）。
@@ -405,14 +405,14 @@ DA-3 と DA-4 が main に入ってから入れる。
 
 - **#280**（検証用のワークフロー）: 受け入れ条件（ワークフローが main に入る、結果が実行の記録に出る、結果と本体の案を #224 に書いて `role:pm`）は満たした。PM が、この設計の PR へのリンクを書いて閉じる。
 - **#224**（PC で動かす設定）: PC の設定の 2 回目以降は行わない（D-100 を、この設計の決定で置き換える）。DA-3 と DA-4 が main に入り、本番の最初の回（#225）で PR ができたら、PM が「クラウドの方式に置き換えた」と書いて閉じる。オーナーの PC には、まだ何も入れていない（#224 の 12/2 のコメント。アプリの作成とインストールまで）ので、PC の側の片づけは要らない。アプリの Device Flow の設定は、使わなくなるが、残しておいても害はない（消すかはオーナーが決める。頼まない）。
-- **検証用のワークフロー**（`docs-agent-probe`）: 本番の最初の PR（#225）が main に入るまで残す。本番がうまく動かないとき、同じ API を、GitHub に書かずに試せるため。入ったら DA-6 で消す（`GEMINI_API_KEY` を読むワークフローを 1 つにする。共通の部品は DA-1 で `docs-agent-lib.mjs` に移してあるので、消すのは検証の分だけ）。
-- **`tools/docs-runner/`**（PC の方式のスクリプト）: 使わなくなる。Windows の CI で動いているテスト（#311 の `Test-TimeoutTree` を含む）も要らなくなる。消すかは PM が決め、決めたら DA-6 に入れる。
+- **検証用のワークフロー**（`docs-agent-probe`）: 本番の最初の PR #472 が main に入ったため、DA-6（#474）で削除した。`GEMINI_API_KEY` を読むワークフローは `docs-agent.yml` だけになった。共通の部品は DA-1 で `docs-agent-lib.mjs` に移してあり、本番でも使う。
+- **`tools/docs-runner/`**（PC の方式のスクリプト）: クラウドの方式に置き換わり、PM が削除を決めた（D-186）。DA-6（#474）で、Windows の CI のテスト（#311 の `Test-TimeoutTree` を含む）とともに削除した。必要なら git の履歴から戻せる。
 
 ## 12. 確かめていないこと
 
 本番の最初の回（#225）で確かめる（PM。実装計画の 11 章の「確かめたあと」）。
 
-1. アプリの slug が `openut-docs`（書き込みの名前が `openut-docs[bot]`）であること。違えば、start が何も書かずに失敗するので、定数を直す。アプリの権限が、作成の手順（`tools/docs-runner/README.md` の 1 章）どおり Contents・Issues・Pull requests の読み書きだけで、Actions と Workflows がないこと（オーナーの画面でしか見られない。DA-3 の前に、PM がオーナーに 1 行で確かめてもらう）。
+1. アプリの slug が `openut-docs`（書き込みの名前が `openut-docs[bot]`）であること。違えば、start が何も書かずに失敗するので、定数を直す。アプリの権限が、作成時の手順（[削除前の記録](https://github.com/Rytaryu/OpenUT/blob/1cf71ffe421c74b8cddc124a2ec027505f17a2f1/tools/docs-runner/README.md)の 1 章）どおり Contents・Issues・Pull requests の読み書きだけで、Actions と Workflows がないこと（オーナーの画面でしか見られない。DA-3 の前に、PM がオーナーに 1 行で確かめてもらう）。
 2. アプリのトークンで作った PR で、CI が承認待ちにならずに動くこと。アプリのトークンで付けた `role:review` で、`handoff-events.yml` が動き、レビュー担当に届くこと。
 3. Hydrogen が、`/workspace/openut` ではなく `/workspace/work` を書き直すこと（検証では、複製の中の `README.md` を書き直させた）。複製の側を書き直したときは `no_change` で `role:pm` に戻るので、そうなったら、設計を直す（指示文を強めるか、複製の側を取り出す形に戻す）。
 4. 2 回目の `cancelled` の原因（分からないまま）。3 回のうち 1 回の割合で起きるなら、1 件に 3 回の試行で、ほぼ通る見込み（1/27 で `role:pm` に戻る）。

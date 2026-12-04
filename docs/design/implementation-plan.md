@@ -634,7 +634,7 @@ openut-hublog = { path = "crates/openut-hublog" }
 
 ## 11. ドキュメント担当のクラウド実行（#342）
 
-設計は `docs-agent.md`。GitHub Actions から Gemini API の Antigravity agent を呼び、書いたものを PR にする。検証のスクリプト（`.github/scripts/docs-agent-probe.mjs`。#280、#291）で確かめた API の呼び方と取り出し方を、共通の部品に移して使う。PM が Issue にする（順序と、すぐ `backlog` にするかは PM が決める）。
+設計は `docs-agent.md`。GitHub Actions から Gemini API の Antigravity agent を呼び、書いたものを PR にする。検証のスクリプト（`.github/scripts/docs-agent-probe.mjs`。#280、#291。DA-6 で削除済み）で確かめた API の呼び方と取り出し方を、共通の部品に移して使う。PM が Issue にする（順序と、すぐ `backlog` にするかは PM が決める）。
 
 **どの項目にも共通**: 書くのは Node.js 22 の標準ライブラリだけ（検証と同じ。外部のパッケージを足さない）。ワークフローで使うアクションは、GitHub の公式（`actions/*`）だけ。テストは `node --test` で、模擬の GitHub と Gemini API を使う（本物の API を呼ばない。`GEMINI_API_KEY` もアプリの鍵も使わない）。テストのファイルは `.github/scripts/*.test.mjs`（CI の `hand-off scripts` のジョブと `verify.sh` が拾う）。秘密の値、実物のトークン、アプリの ID をテストに書かない（作り物の値を使う）。
 

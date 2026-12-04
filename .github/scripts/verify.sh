@@ -39,10 +39,4 @@ else
   echo "node is not installed: skipped the tests of .github/scripts"
 fi
 
-if [[ "${OS:-}" == "Windows_NT" ]]; then
-  step "Windows PowerShell docs-runner tests"
-  powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-    -File tools/docs-runner/docs-runner.test.ps1
-fi
-
 echo "##verify-ok"

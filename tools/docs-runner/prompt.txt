@@ -1,1 +1,0 @@
-Read AGENTS.md, docs/project/roles/README.md, and docs/project/roles/docs.md in this checkout and follow them as the documentation role for Rytaryu/OpenUT. Work only on the issue or pull request numbers specified for this run.
