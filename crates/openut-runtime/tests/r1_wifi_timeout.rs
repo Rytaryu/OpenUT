@@ -4,7 +4,7 @@ use openut_core::rules::{Detection, RuleId, Step};
 use openut_core::time::{LogTime, UtcOffset};
 use openut_core::tracker::TrackerKey;
 use openut_dongle::record::TrackerLabel;
-use openut_runtime::{Config, Input, Output, Runtime, Slot, Target};
+use openut_runtime::{Config, Input, Output, Runtime, SendKind, Slot, Target};
 
 const HOST: TrackerKey = TrackerKey(2);
 
@@ -109,4 +109,218 @@ fn unanswered_hub_requests_still_require_a_sustained_series() {
     assert_eq!(raised[0].step, Step::Raised);
     assert_eq!(raised[0].at, LogTime(15_020));
     assert_eq!(raised[0].tracker, Some(HOST));
+}
+
+fn target(index: u8) -> Target {
+    Target {
+        slot: Slot::new(index).unwrap(),
+        label: TrackerLabel(char::from(b'A' + index)),
+    }
+}
+
+fn commands(outputs: &[Output]) -> Vec<(u8, SendKind)> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            Output::Send(send) => Some((send.target.slot.number(), send.kind)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn unanswered(outputs: &[Output]) -> usize {
+    outputs
+        .iter()
+        .filter(|output| matches!(output, Output::Event(Event::WifiRequestUnanswered { .. })))
+        .count()
+}
+
+fn initialized(config: Config) -> (Runtime<()>, Engine) {
+    let mut runtime = Runtime::new(Config {
+        host_pick_ms: 0,
+        ..config
+    });
+    let mut engine = Engine::new(EngineConfig::default());
+    ingest(&mut engine, 0, runtime.start(0));
+    ingest(
+        &mut engine,
+        1,
+        runtime.apply(1, Input::Connected(target(2))),
+    );
+    ingest(
+        &mut engine,
+        20,
+        runtime.apply(20, Input::IdentityComplete(target(2).slot)),
+    );
+    let host = runtime.advance_to(21);
+    let initial = [
+        SendKind::AssignNumber,
+        SendKind::Atw,
+        SendKind::CameraRate,
+        SendKind::SyncClock,
+        SendKind::WifiCountry,
+        SendKind::Fw2,
+        SendKind::StartHost,
+        SendKind::DisableAutoSleep,
+    ];
+    assert_eq!(commands(&host), initial.map(|kind| (2, kind)));
+    ingest(&mut engine, 21, host);
+    ingest(
+        &mut engine,
+        22,
+        runtime.apply(22, Input::Connected(target(1))),
+    );
+    let client = runtime.apply(23, Input::IdentityComplete(target(1).slot));
+    let mut client_commands = initial;
+    client_commands[6] = SendKind::StartClient;
+    assert_eq!(commands(&client), client_commands.map(|kind| (1, kind)));
+    ingest(&mut engine, 23, client);
+    assert!(drain_r1(&mut engine).is_empty());
+    (runtime, engine)
+}
+
+fn restarted(runtime: &mut Runtime<()>, engine: &mut Engine) {
+    let request = runtime.apply(500, Input::WifiRequest(target(1).slot));
+    assert_eq!(
+        commands(&request),
+        [
+            (2, SendKind::Fw2),
+            (2, SendKind::StartHost),
+            (2, SendKind::DisableAutoSleep)
+        ]
+    );
+    assert_eq!(unanswered(&request), 0);
+    ingest(engine, 500, request);
+    assert!(drain_r1(engine).is_empty());
+}
+
+#[test]
+fn failed_host_requests_keep_r1_until_the_series_stops_and_escalate_only_once() {
+    let (mut runtime, mut engine) = initialized(Config::default());
+    restarted(&mut runtime, &mut engine);
+    let timeout = runtime.advance_to(3_501);
+    assert!(commands(&timeout).is_empty());
+    assert!(
+        timeout
+            .iter()
+            .any(|output| matches!(output, Output::Event(Event::HostWifiTimedOut { .. })))
+    );
+    ingest(&mut engine, 3_501, timeout);
+    let raised = drain_r1(&mut engine);
+    assert_eq!(raised.len(), 1);
+    assert_eq!(raised[0].step, Step::Raised);
+    let episode = raised[0].episode;
+    let mut detections = Vec::new();
+    for at in (4_000..=200_000).step_by(500) {
+        let outputs = runtime.apply(at, Input::WifiRequest(target(1).slot));
+        assert!(commands(&outputs).is_empty());
+        assert_eq!(unanswered(&outputs), 1);
+        ingest(&mut engine, at, outputs);
+        detections.extend(drain_r1(&mut engine));
+    }
+    assert_eq!(detections.len(), 1);
+    assert_eq!(detections[0].step, Step::Escalated);
+    assert_eq!(detections[0].at, LogTime(183_501));
+    assert_eq!(detections[0].episode, episode);
+    ingest(&mut engine, 259_999, runtime.advance_to(259_999));
+    assert!(drain_r1(&mut engine).is_empty());
+    ingest(&mut engine, 260_001, runtime.advance_to(260_001));
+    let ended = drain_r1(&mut engine);
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].step, Step::Ended);
+    assert_eq!(ended[0].at, LogTime(260_000));
+    assert_eq!(ended[0].episode, episode);
+}
+
+#[test]
+fn replacing_the_failed_host_then_receiving_wifi_resolves_the_same_r1() {
+    let (mut runtime, mut engine) = initialized(Config::default());
+    restarted(&mut runtime, &mut engine);
+    ingest(&mut engine, 3_501, runtime.advance_to(3_501));
+    let episode = drain_r1(&mut engine)[0].episode;
+    let request = runtime.apply(4_000, Input::WifiRequest(target(1).slot));
+    assert_eq!(unanswered(&request), 1);
+    assert!(commands(&request).is_empty());
+    ingest(&mut engine, 4_000, request);
+    let replacement = runtime.apply(4_100, Input::Disconnected(target(2).slot));
+    assert_eq!(
+        commands(&replacement),
+        [
+            (1, SendKind::Fw2),
+            (1, SendKind::StartHost),
+            (1, SendKind::DisableAutoSleep)
+        ]
+    );
+    ingest(&mut engine, 4_100, replacement);
+    assert!(drain_r1(&mut engine).is_empty());
+    let wifi = runtime.apply(4_200, Input::HostWifi(target(1).slot, ()));
+    assert!(commands(&wifi).is_empty());
+    ingest(&mut engine, 4_200, wifi);
+    let resolved = drain_r1(&mut engine);
+    assert_eq!(resolved.len(), 1);
+    assert_eq!(resolved[0].step, Step::Resolved);
+    assert_eq!(resolved[0].episode, episode);
+}
+
+#[test]
+fn wifi_during_normal_startup_has_no_unanswered_event_or_r1() {
+    let (mut runtime, mut engine) = initialized(Config::default());
+    restarted(&mut runtime, &mut engine);
+    let wifi = runtime.apply(1_000, Input::HostWifi(target(2).slot, ()));
+    assert_eq!(
+        commands(&wifi),
+        [(1, SendKind::ShareWifi), (1, SendKind::Fw1)]
+    );
+    assert_eq!(unanswered(&wifi), 0);
+    ingest(&mut engine, 1_000, wifi);
+    ingest(&mut engine, 200_000, runtime.advance_to(200_000));
+    assert!(drain_r1(&mut engine).is_empty());
+}
+
+#[test]
+fn long_host_waits_never_raise_r1_before_the_runtime_timeout() {
+    for wait_ms in [3_000, 30_000] {
+        let (mut runtime, mut engine) = initialized(Config {
+            host_wifi_wait_ms: wait_ms,
+            restart_wait_ms: wait_ms,
+            ..Config::default()
+        });
+        restarted(&mut runtime, &mut engine);
+        let timeout_at = 500 + wait_ms + 1;
+        for at in (1_000..timeout_at).step_by(500) {
+            let request = runtime.apply(at, Input::WifiRequest(target(1).slot));
+            assert!(commands(&request).is_empty());
+            assert_eq!(unanswered(&request), 0);
+            ingest(&mut engine, at, request);
+            assert!(drain_r1(&mut engine).is_empty());
+        }
+        let outputs = runtime.advance_to(timeout_at);
+        assert!(commands(&outputs).is_empty());
+        assert!(
+            outputs
+                .iter()
+                .any(|output| matches!(output, Output::Event(Event::HostWifiTimedOut { .. })))
+        );
+        ingest(&mut engine, timeout_at, outputs);
+        let raised = drain_r1(&mut engine);
+        assert_eq!(raised.len(), 1);
+        assert_eq!(raised[0].step, Step::Raised);
+        assert_eq!(raised[0].at, LogTime(timeout_at as i64));
+    }
+}
+
+#[test]
+fn setup_host_waits_do_not_count_client_requests_as_unanswered() {
+    let (mut runtime, mut engine) = initialized(Config::default());
+    let connection = runtime.setup_connection(target(1).slot).unwrap();
+    runtime.prepare_setup_host(30, connection);
+    ingest(&mut engine, 31, runtime.select_setup_host(31, connection));
+    assert_eq!(runtime.snapshot().host, Some(target(1).slot));
+    for at in (500..=40_000).step_by(500) {
+        let outputs = runtime.apply(at, Input::WifiRequest(target(2).slot));
+        assert!(commands(&outputs).is_empty());
+        assert_eq!(unanswered(&outputs), 0);
+        ingest(&mut engine, at, outputs);
+        assert!(drain_r1(&mut engine).is_empty());
+    }
 }

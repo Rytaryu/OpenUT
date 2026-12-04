@@ -132,7 +132,7 @@ fn adopted_and_fresh_clients_wait_without_promoting_an_unknown_host() {
     assert!(!runtime.has_connection_notice(target(1).slot));
     assert!(runtime.has_attached());
     assert_eq!(runtime.next_deadline_ms(), None);
-    assert!(waiting.iter().any(|output| matches!(output,
+    assert!(!waiting.iter().any(|output| matches!(output,
         Output::Event(Event::WifiRequestUnanswered { tracker: Some(key) }) if key.0 == 1
     )));
     // A non-host begins immediately, without a host-selection window.
@@ -151,7 +151,7 @@ fn adopted_and_fresh_clients_wait_without_promoting_an_unknown_host() {
     assert_eq!(runtime.next_deadline_ms(), None);
     let unanswered = runtime.apply(31, Input::WifiRequest(target(3).slot));
     assert!(commands(&unanswered).is_empty());
-    assert!(unanswered.iter().any(|output| matches!(output,
+    assert!(!unanswered.iter().any(|output| matches!(output,
         Output::Event(Event::WifiRequestUnanswered { tracker: Some(key) }) if key.0 == 3
     )));
     assert!(commands(&runtime.advance_to(100_000)).is_empty());
@@ -463,7 +463,7 @@ fn a_fresh_connection_without_a_claim_times_out_directly_to_client_while_host_is
     let requested = runtime.apply(2_012, Input::WifiRequest(target(3).slot));
     assert!(commands(&requested).is_empty());
     assert!(
-        requested
+        !requested
             .iter()
             .any(|output| matches!(output, Output::Event(Event::WifiRequestUnanswered { .. })))
     );
