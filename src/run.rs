@@ -8,6 +8,9 @@ mod calibration;
 mod capture;
 #[cfg(any(windows, test))]
 mod display;
+#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod exit_io;
 pub mod frequency;
 #[cfg(any(windows, test))]
 mod hub_status;
@@ -45,6 +48,21 @@ pub struct RunOptions {
     pub config_path: Option<PathBuf>,
     pub record: bool,
     pub trial: Option<Trial>,
+}
+
+/// Keep a callback installed while the original process waits for its child.
+#[cfg(windows)]
+pub fn hold_console_for_restart() -> Result<impl Drop, String> {
+    stop_windows::ConsoleStop::install()
+        .map_err(|_| "Ctrl+C で終了する準備ができませんでした。".to_owned())
+}
+
+/// Release the application's log handle again before handing ownership to a child.
+#[cfg(windows)]
+pub fn restart_notice(message: &str) {
+    let line = message.replace('\n', "。");
+    eprintln!("{line}");
+    AppLog::open().write(format_args!("{line}"));
 }
 
 #[cfg(any(windows, test))]
@@ -165,6 +183,8 @@ mod windows {
     use super::calibration::CalibrationRuntime;
     use super::capture::{CaptureItem, capture_prepared, drain_after_stop};
     use super::display::{TrackingDisplay, input::TrackerEvents};
+    #[cfg(feature = "unverified-commands")]
+    use super::exit_io::ExitUiRuntime;
     use super::frequency::FrequencySettings;
     use super::hub_status::HubStatus;
     use super::k4::K4Transport;
@@ -202,6 +222,7 @@ mod windows {
         pairing: Option<PairingRuntime>,
         setup: Option<SetupUiRuntime>,
         power: Option<PowerUiRuntime>,
+        exit: Option<ExitUiRuntime>,
     }
 
     struct RunSettings {
@@ -226,6 +247,7 @@ mod windows {
         pairing: PairingRuntime,
         setup: SetupUiRuntime,
         power: PowerUiRuntime,
+        exit: ExitUiRuntime,
     ) -> Result<(), String> {
         start_internal(
             options,
@@ -233,6 +255,7 @@ mod windows {
                 pairing: Some(pairing),
                 setup: Some(setup),
                 power: Some(power),
+                exit: Some(exit),
             },
         )
     }
@@ -310,6 +333,7 @@ mod windows {
             mut pairing,
             setup: setup_ui,
             power: power_ui,
+            exit: mut exit_ui,
         } = ui;
         let RunSettings { config, frequency } = settings;
         let guard = ServerGuard::default();
@@ -325,6 +349,7 @@ mod windows {
                 pairing,
                 setup_ui.as_ref(),
                 power_ui.as_ref(),
+                exit_ui.as_ref(),
                 &console_stop,
                 || {
                     probe_source(processes.server_running(&guard), || {
@@ -460,6 +485,10 @@ mod windows {
         )?
         .with_frequency(frequency);
         #[cfg(feature = "unverified-commands")]
+        if let Some(exit) = &exit_ui {
+            exit.sender_signal(transport.closed_signal());
+        }
+        #[cfg(feature = "unverified-commands")]
         let safety = physical.then(|| Arc::new(SendSafety::new(transport.safety_gate())));
         #[cfg(feature = "unverified-commands")]
         let _monitor = safety
@@ -573,6 +602,8 @@ mod windows {
                 let mut pending_capture = None;
                 #[cfg(feature = "unverified-commands")]
                 let mut observed_stop = false;
+                #[cfg(feature = "unverified-commands")]
+                let mut exit_selected_at = None;
                 let interrupted =
                     || stop.load(Ordering::Relaxed) || (!pairing_trial && console_stop.requested());
                 let run: Result<(), String> = (|| loop {
@@ -676,6 +707,43 @@ mod windows {
                     let was_active = transport.active();
                     let unix_s = u64::try_from(now.wall_ms).unwrap_or(0) / 1_000;
                     #[cfg(feature = "unverified-commands")]
+                    if exit_selected_at.is_none()
+                        && exit_ui.as_ref().is_some_and(ExitUiRuntime::power_requested)
+                    {
+                        exit_selected_at = Some(now_ms);
+                        transport.prepare_power_exit();
+                        if let Some(power) = power.as_mut() {
+                            power.prepare_exit();
+                        }
+                        if let Some(setup) = setup.as_mut() {
+                            setup.apply(now_ms, openut_runtime::setup::SetupInput::Cancel);
+                            setup.set_gate(now_ms, openut_runtime::setup::SetupGate::default());
+                        }
+                        if matches!(
+                            tracking.pairing_view().state,
+                            openut_runtime::pairing::PairingState::Opening
+                                | openut_runtime::pairing::PairingState::Open
+                        ) {
+                            events.extend(tracking.pairing_action(
+                                now_ms,
+                                PairingAction::Close,
+                                pairing_allowed(
+                                    safety.as_ref().and_then(|s| s.notice()),
+                                    hub.running(),
+                                    transport.active(),
+                                ),
+                            ));
+                        }
+                    }
+                    #[cfg(feature = "unverified-commands")]
+                    if exit_selected_at.is_some() && console_stop.requested() {
+                        transport.begin_exit();
+                        if let Some(power) = power.as_mut() {
+                            power.stop(now_ms, None);
+                        }
+                        break Ok(());
+                    }
+                    #[cfg(feature = "unverified-commands")]
                     if let Some(pairing) = pairing.as_mut() {
                         let allowed = pairing_allowed(
                             safety.as_ref().and_then(|state| state.notice()),
@@ -708,6 +776,10 @@ mod windows {
                                     ));
                                 }
                                 for action in actions {
+                                    if exit_selected_at.is_some() && action != PairingAction::Close
+                                    {
+                                        continue;
+                                    }
                                     if let PairingAction::Unpair { slot, .. } = &action {
                                         transport.note_unpair(now_ms, *slot);
                                     }
@@ -761,7 +833,7 @@ mod windows {
                             .as_ref()
                             .is_some_and(PowerUiRuntime::quit_requested);
                     #[cfg(feature = "unverified-commands")]
-                    if exiting {
+                    if exiting && exit_selected_at.is_none() {
                         transport.begin_exit();
                         if let Some(setup) = setup.as_mut() {
                             setup.apply(now_ms, openut_runtime::setup::SetupInput::Cancel);
@@ -776,8 +848,10 @@ mod windows {
                         // Check the Hub immediately before accepting a user action as well as in
                         // the independent monitor. The physical gate performs its own final check.
                         let mut action = power_ui.as_ref().and_then(PowerUiRuntime::next_action);
-                        let hub_running =
-                            hub.running() || action.is_some() && processes.server_running(&guard);
+                        let preparing_exit = exit_selected_at.is_some() && !power.exit_started();
+                        let hub_running = hub.running()
+                            || (action.is_some() || preparing_exit)
+                                && processes.server_running(&guard);
                         if hub_running
                             && let Some(safety) = &safety
                             && safety.notice().is_none()
@@ -789,8 +863,23 @@ mod windows {
                             now_ms,
                             power_allowed(notice, hub_running, transport.active()),
                         );
+                        if let Some(selected) = exit_selected_at
+                            && !power.exit_started()
+                            && (matches!(
+                                tracking.pairing_view().state,
+                                openut_runtime::pairing::PairingState::Closed
+                                    | openut_runtime::pairing::PairingState::Stopped
+                                    | openut_runtime::pairing::PairingState::Full
+                            ) || now_ms >= selected.saturating_add(4_000))
+                        {
+                            transport.begin_power_exit();
+                            power.begin_exit(
+                                now_ms,
+                                operation_state(&tracking, setup.as_ref(), None).unpair,
+                            );
+                        }
                         while let Some(next) = action {
-                            if exiting {
+                            if exiting || exit_selected_at.is_some() {
                                 action = power_ui.as_ref().and_then(PowerUiRuntime::next_action);
                                 continue;
                             }
@@ -808,9 +897,16 @@ mod windows {
                             action = power_ui.as_ref().and_then(PowerUiRuntime::next_action);
                         }
                         power.apply(now_ms, PowerInput::Tick);
+                        if power.exit_result().is_some() {
+                            // Do not start an externally queued power intent after the result froze.
+                            transport.begin_exit();
+                        }
                     }
                     #[cfg(feature = "unverified-commands")]
-                    let setup_action = setup_ui.as_ref().and_then(SetupUiRuntime::next_action);
+                    let setup_action = setup_ui
+                        .as_ref()
+                        .and_then(SetupUiRuntime::next_action)
+                        .filter(|_| exit_selected_at.is_none());
                     #[cfg(feature = "unverified-commands")]
                     if setup.is_none() && setup_action == Some(SetupAction::Start) {
                         let hub_running = hub.running() || processes.server_running(&guard);
@@ -1124,6 +1220,28 @@ mod windows {
                     if let Some((ui, power)) = power_ui.as_ref().zip(power.as_ref()) {
                         publish_power(ui, power, &progress.display);
                     }
+                    #[cfg(feature = "unverified-commands")]
+                    if let Some(exit) = exit_ui.as_mut() {
+                        let notice = safety.as_ref().and_then(|safety| safety.notice());
+                        let can_power_off = openut_runtime::exit::should_confirm_exit(
+                            operation_scope.power,
+                            power_allowed(notice, hub.running(), transport.active()).err(),
+                            notice.is_some(),
+                            tracking.current().connections.iter().flatten().count(),
+                        );
+                        if let Some(power) = &power {
+                            if power.exit_started() {
+                                exit.freeze(power_snapshot(power, &progress.display));
+                            }
+                            exit.publish(
+                                can_power_off,
+                                progress.display.model(),
+                                power.exit_result(),
+                            );
+                        } else {
+                            exit.publish(false, progress.display.model(), None);
+                        }
+                    }
                     progress
                         .update(
                             at,
@@ -1228,6 +1346,14 @@ mod windows {
                 if let Some(power) = power.as_mut() {
                     apply_power_effects(power, &mut progress.display, power_ui.as_ref(), log);
                 }
+                #[cfg(feature = "unverified-commands")]
+                if let Some(exit) = &exit_ui {
+                    if let Some(result) = power.as_ref().and_then(PowerRuntime::exit_result) {
+                        exit.publish(false, progress.display.model(), Some(result));
+                    } else {
+                        exit.unavailable(progress.display.model());
+                    }
+                }
                 #[cfg(not(feature = "unverified-commands"))]
                 transport.stop(stopped_at, &mut tracking);
                 stop.store(true, Ordering::Relaxed);
@@ -1288,6 +1414,7 @@ mod windows {
                 pairing,
                 setup_ui.as_ref(),
                 power_ui.as_ref(),
+                exit_ui.as_ref(),
                 &mut tracking,
                 &console_stop,
                 runtime_clock,
@@ -1310,6 +1437,7 @@ mod windows {
             Option<&SetupUiRuntime>,
             Option<&PowerUiRuntime>,
         ),
+        exit: Option<&ExitUiRuntime>,
         tracking: &mut TrackerEvents,
         display: &mut TrackingDisplay,
         reason: BlockReason,
@@ -1346,6 +1474,9 @@ mod windows {
             }
         }
         display.apply(at_ms, outputs);
+        if let Some(exit) = exit {
+            exit.unavailable(display.model());
+        }
         publish_display(pairing, display.model(), tracking.pairing_view());
         Ok(true)
     }
@@ -1355,6 +1486,7 @@ mod windows {
         pairing: &mut PairingRuntime,
         setup: Option<&SetupUiRuntime>,
         power: Option<&PowerUiRuntime>,
+        exit: Option<&ExitUiRuntime>,
         console_stop: &ConsoleStop,
         mut probe: impl FnMut() -> Result<(DeviceList, HidReportSource), Failure>,
     ) -> Result<Option<(DeviceList, HidReportSource)>, String> {
@@ -1372,6 +1504,7 @@ mod windows {
             if !blocked_trial_tick(
                 at_ms,
                 (pairing, setup, power),
+                exit,
                 &mut tracking,
                 &mut display,
                 reason,
@@ -1388,6 +1521,7 @@ mod windows {
         pairing: &mut PairingRuntime,
         setup: Option<&SetupUiRuntime>,
         power: Option<&PowerUiRuntime>,
+        exit: Option<&ExitUiRuntime>,
         tracking: &mut TrackerEvents,
         console_stop: &ConsoleStop,
         clock: RuntimeClock,
@@ -1399,6 +1533,7 @@ mod windows {
             if !blocked_trial_tick(
                 at_ms,
                 (pairing, setup, power),
+                exit,
                 tracking,
                 &mut display,
                 reason(),
@@ -1536,6 +1671,11 @@ mod windows {
 
     #[cfg(feature = "unverified-commands")]
     fn publish_power(ui: &PowerUiRuntime, power: &PowerRuntime, display: &TrackingDisplay) {
+        ui.publish(power_snapshot(power, display));
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    fn power_snapshot(power: &PowerRuntime, display: &TrackingDisplay) -> PowerSnapshot {
         let model = display.model();
         let actions = power.actions();
         let row_actions = model
@@ -1550,11 +1690,11 @@ mod windows {
                 })
             })
             .collect();
-        ui.publish(PowerSnapshot {
+        PowerSnapshot {
             display: model,
             power: power.view(),
             row_actions,
-        });
+        }
     }
 
     fn log_transport(transport: &mut K4Transport, log: &mut AppLog) {

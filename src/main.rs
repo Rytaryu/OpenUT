@@ -14,15 +14,21 @@ fn main() -> ExitCode {
             Ok(None) => {}
             Err(error) => {
                 eprintln!("{error}");
+                openut::restart::show_early_error(openut::restart::is_restarted(), &error);
                 return ExitCode::FAILURE;
             }
         }
         args
     };
     match cli::dispatch(args) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => std::process::exit(code),
         Err(error) => {
             eprintln!("{error}");
+            #[cfg(windows)]
+            if !ui::trial_window_was_opened() {
+                openut::restart::show_early_error(openut::restart::is_restarted(), &error);
+            }
             ExitCode::FAILURE
         }
     }

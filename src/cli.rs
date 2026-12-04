@@ -75,8 +75,8 @@ pub(crate) fn desktop_request(
     }
 }
 
-pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
-    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
+    let result = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("anonymize") => run_anonymize(args),
         Some("watch") => watcher::watch(args),
         Some("replay") => watcher::replay(args),
@@ -99,13 +99,15 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             }
             _ => Err(UI_PROBE_USAGE.to_owned()),
         },
-        Some("run") => match parse_run(args)? {
-            Some(options) => dispatch_run(options),
-            None => {
-                println!("{RUN_USAGE}");
-                Ok(())
-            }
-        },
+        Some("run") => {
+            return match parse_run(args)? {
+                Some(options) => dispatch_run(options),
+                None => {
+                    println!("{RUN_USAGE}");
+                    Ok(0)
+                }
+            };
+        }
         Some("driver") => run_driver(args),
         Some("--autostart") => {
             Err("Windowsの起動時に起動する機能はWindowsで利用できます。".to_owned())
@@ -129,7 +131,8 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
             println!("OpenUT {}", openut::VERSION);
             Ok(())
         }
-    }
+    };
+    result.map(|()| 0)
 }
 
 fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -167,7 +170,7 @@ fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     Ok(())
 }
 
-fn dispatch_run(options: run::RunOptions) -> Result<(), String> {
+fn dispatch_run(options: run::RunOptions) -> Result<i32, String> {
     #[cfg(all(windows, feature = "unverified-commands"))]
     let trial_ui: Option<RunHandler> = Some(crate::ui::run_trial);
     #[cfg(not(all(windows, feature = "unverified-commands")))]
@@ -175,19 +178,19 @@ fn dispatch_run(options: run::RunOptions) -> Result<(), String> {
     dispatch_run_with(options, trial_ui, run::run_with_options)
 }
 
-type RunHandler = fn(run::RunOptions) -> Result<(), String>;
+type RunHandler = fn(run::RunOptions) -> Result<i32, String>;
 
 fn dispatch_run_with(
     options: run::RunOptions,
     trial_ui: Option<RunHandler>,
-    fallback: RunHandler,
-) -> Result<(), String> {
+    fallback: fn(run::RunOptions) -> Result<(), String>,
+) -> Result<i32, String> {
     if options.trial.is_some()
         && let Some(trial_ui) = trial_ui
     {
         return trial_ui(options);
     }
-    fallback(options)
+    fallback(options).map(|()| 0)
 }
 
 fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, String> {
@@ -824,7 +827,7 @@ mod command_tests {
                 Some(PathBuf::from("synthetic-run.toml"))
             );
         }
-        fn trial_ui(options: run::RunOptions) -> Result<(), String> {
+        fn trial_ui(options: run::RunOptions) -> Result<i32, String> {
             check_options(&options);
             Err(format!("ui:{}", options.trial.unwrap().as_str()))
         }
@@ -864,6 +867,32 @@ mod command_tests {
                 )),
             );
         }
+    }
+
+    #[test]
+    fn a_restarted_childs_exit_code_is_not_replaced_with_success() {
+        fn restarted(_: run::RunOptions) -> Result<i32, String> {
+            Ok(openut_runtime::exit::RESTART_EXIT)
+        }
+        fn child_failed(_: run::RunOptions) -> Result<i32, String> {
+            Ok(1234)
+        }
+        fn fallback(_: run::RunOptions) -> Result<(), String> {
+            Ok(())
+        }
+        let options = || run::RunOptions {
+            trial: Some(run::Trial::K5),
+            ..Default::default()
+        };
+        assert_eq!(
+            dispatch_run_with(options(), Some(restarted), fallback),
+            Ok(75)
+        );
+        assert_eq!(
+            dispatch_run_with(options(), Some(child_failed), fallback),
+            Ok(1234)
+        );
+        assert_eq!(dispatch_run_with(options(), None, fallback), Ok(0));
     }
 
     #[test]

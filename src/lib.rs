@@ -18,6 +18,7 @@ pub mod notify;
 pub mod paths;
 pub mod pose_compare;
 pub mod replay;
+pub mod restart;
 pub mod run;
 pub mod source_fs;
 pub mod steamvr;

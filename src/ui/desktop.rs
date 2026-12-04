@@ -263,3 +263,5 @@ mod tests {
         );
     }
 }
+#[cfg(feature = "unverified-commands")]
+mod exit;

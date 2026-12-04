@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+#[cfg(feature = "unverified-commands")]
+use std::sync::atomic::AtomicBool;
 
 #[cfg(feature = "unverified-commands")]
 use openut_command::{CameraRate, Report};
@@ -61,9 +63,15 @@ pub(super) struct K4Transport {
     gate: Arc<SendGate>,
     queue: SendQueue,
     worker: Option<SendWorker>,
+    #[cfg(feature = "unverified-commands")]
+    worker_closed: Option<Arc<AtomicBool>>,
     in_flight: Option<SendSeq>,
     #[cfg(feature = "unverified-commands")]
     exiting: bool,
+    #[cfg(feature = "unverified-commands")]
+    allow_exit_power: bool,
+    #[cfg(feature = "unverified-commands")]
+    preparing_power_exit: bool,
     #[cfg(feature = "unverified-commands")]
     setup_in_flight: Option<SetupSend>,
     mode: Mode,
@@ -89,9 +97,15 @@ impl K4Transport {
             gate: Arc::new(SendGate::new(current)),
             queue: SendQueue::new(gap_ms, Mode::Shadow, scope),
             worker: None,
+            #[cfg(feature = "unverified-commands")]
+            worker_closed: None,
             in_flight: None,
             #[cfg(feature = "unverified-commands")]
             exiting: false,
+            #[cfg(feature = "unverified-commands")]
+            allow_exit_power: false,
+            #[cfg(feature = "unverified-commands")]
+            preparing_power_exit: false,
             #[cfg(feature = "unverified-commands")]
             setup_in_flight: None,
             mode: Mode::Shadow,
@@ -121,12 +135,16 @@ impl K4Transport {
         wifi_country: [u8; 2],
         scope: TrialScope,
     ) -> Self {
+        let worker_closed = Some(worker.closed_signal());
         Self {
             gate,
             queue: SendQueue::new(gap_ms, Mode::Device, scope),
             worker: Some(worker),
+            worker_closed,
             in_flight: None,
             exiting: false,
+            allow_exit_power: false,
+            preparing_power_exit: false,
             setup_in_flight: None,
             mode: Mode::Device,
             frequency: None,
@@ -214,6 +232,30 @@ impl K4Transport {
     #[cfg(feature = "unverified-commands")]
     pub(super) fn begin_exit(&mut self) {
         self.exiting = true;
+        self.allow_exit_power = false;
+        self.preparing_power_exit = false;
+    }
+
+    /// Admission close may pass queued power requests; those requests resume at T0.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn prepare_power_exit(&mut self) {
+        self.exiting = true;
+        self.allow_exit_power = false;
+        self.preparing_power_exit = true;
+    }
+
+    /// Power-off is the one explicit exit action allowed beyond admission close.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn begin_power_exit(&mut self) {
+        self.exiting = true;
+        self.allow_exit_power = true;
+        self.preparing_power_exit = false;
+    }
+
+    /// Retain the completion signal even after stopping has dropped the worker.
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn closed_signal(&self) -> Option<Arc<AtomicBool>> {
+        self.worker_closed.clone()
     }
 
     pub(super) fn needs_tick(&self) -> bool {
@@ -441,7 +483,13 @@ impl K4Transport {
         let wake_unpairs = self.wake_unpairs;
         #[cfg(feature = "unverified-commands")]
         let wake_logs = &mut self.wake_logs;
-        let next = self.queue.poll_rechecked(&self.gate, tracker.current(), at_ms, |send| {
+        #[cfg(feature = "unverified-commands")]
+        let preparing_power_exit = self.preparing_power_exit;
+        #[cfg(not(feature = "unverified-commands"))]
+        let preparing_power_exit = false;
+        let next = self.queue.poll_rechecked_selecting(&self.gate, tracker.current(), at_ms,
+            |send| !preparing_power_exit || !matches!(send.kind, SendKind::Power(_)),
+            |send| {
             #[cfg(feature = "unverified-commands")]
             if let SendKind::Wake(intent) = send.kind {
                 let mut facts = wake_facts;
@@ -471,6 +519,7 @@ impl K4Transport {
         }, |send| {
                 #[cfg(feature = "unverified-commands")]
                 if self.exiting
+                    && !(self.allow_exit_power && matches!(send.kind, SendKind::Power(_)))
                     && !matches!(send.kind, SendKind::Pairing(intent)
                         if matches!(intent.id, openut_command::CommandId::Dc04 | openut_command::CommandId::Dc03c))
                 {

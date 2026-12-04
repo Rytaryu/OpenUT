@@ -53,6 +53,96 @@ fn finished(poll: QueuePoll) -> Vec<SendResult> {
 }
 
 #[test]
+fn selection_leaves_a_deferred_power_intent_unchanged_while_later_work_completes() {
+    let mut queue = SendQueue::new(0, Mode::Shadow, Trial::Mvp.scope());
+    let gate = SendGate::new(current());
+    let mut power = intent(41, SendKind::Atw);
+    power.at_ms = 123;
+    power.reason = SendReason::UserPower;
+    power.kind = SendKind::Power(openut_runtime::power::PowerSend {
+        seq: power.seq,
+        at_ms: power.at_ms,
+        target: power.target,
+        conn: ConnId(7),
+    });
+    let later = intent(42, SendKind::Atw);
+    assert!(queue.enqueue(power, 500).is_none());
+    assert!(queue.enqueue(later, 500).is_none());
+    let selectable = |send: Send| !matches!(send.kind, SendKind::Power(_));
+    let results =
+        finished(
+            queue.poll_rechecked_selecting(&gate, current(), 500, selectable, Ok, |_| {
+                panic!("a shadow poll does not assemble")
+            }),
+        );
+    assert_eq!(
+        results,
+        [SendResult {
+            send: later,
+            outcome: SendOutcome::Sent
+        }]
+    );
+    waiting(
+        queue.poll_rechecked_selecting(&gate, current(), 600, selectable, Ok, |_| {
+            panic!("deferred work does not assemble")
+        }),
+    );
+    assert!(queue.has_work());
+    assert!(
+        queue
+            .take_logs()
+            .iter()
+            .all(|row| row.id != CommandId::Tc41)
+    );
+    let resumed = finished(queue.poll(&gate, current(), 700, no_reports));
+    assert_eq!(
+        resumed,
+        [SendResult {
+            send: power,
+            outcome: SendOutcome::Sent
+        }]
+    );
+    assert!(!queue.has_work());
+}
+
+#[test]
+fn the_existing_poll_wrapper_preserves_fifo_and_stopping_also_retires_deferred_work() {
+    let gate = SendGate::new(current());
+    let mut queue = SendQueue::new(0, Mode::Shadow, Trial::Mvp.scope());
+    let sends = [intent(3, SendKind::Atw), intent(1, SendKind::Fw2)];
+    for send in sends {
+        assert!(queue.enqueue(send, 0).is_none());
+    }
+    for send in sends {
+        assert_eq!(
+            finished(queue.poll(&gate, current(), 0, no_reports)),
+            [SendResult {
+                send,
+                outcome: SendOutcome::Sent
+            }]
+        );
+    }
+    let deferred = intent(8, SendKind::Atw);
+    queue.enqueue(deferred, 1);
+    waiting(queue.poll_rechecked_selecting(
+        &gate,
+        current(),
+        1,
+        |_| false,
+        Ok,
+        |_| panic!("all work deferred"),
+    ));
+    assert_eq!(
+        queue.publish(&gate, current(), true, 2),
+        [SendResult {
+            send: deferred,
+            outcome: SendOutcome::Dropped(DropReason::Stopped)
+        }]
+    );
+    assert!(!queue.has_work());
+}
+
+#[test]
 fn startup_wake_command_lines_omit_the_dummy_target_for_sent_and_dropped_commands() {
     for id in [CommandId::Dc04w, CommandId::Dc03w] {
         for (action, suffix) in [

@@ -158,6 +158,28 @@ impl PowerRuntime {
         self.flow.busy_slots()
     }
 
+    pub(super) fn prepare_exit(&mut self) {
+        self.flow.prepare_exit();
+    }
+
+    pub(super) fn begin_exit(&mut self, at_ms: u64, unpairing: [bool; Slot::COUNT]) {
+        self.now_ms = self.effective_at(at_ms);
+        for output in self.flow.begin_exit(self.now_ms, self.allowed, unpairing) {
+            match output {
+                PowerOutput::Send(send) => self.sends.push(send),
+                _ => self.effects.push(output),
+            }
+        }
+    }
+
+    pub(super) fn exit_result(&self) -> Option<&openut_runtime::exit::ExitResult> {
+        self.flow.exit_result()
+    }
+
+    pub(super) fn exit_started(&self) -> bool {
+        self.flow.exit_progress().is_some()
+    }
+
     pub(super) fn stop(&mut self, at_ms: u64, reason: Option<PowerBlock>) {
         // A reader failure can end capture before its latched safety notice reaches a tick.
         // Preserve the one blocked-action result before stopping clears the busy phases.

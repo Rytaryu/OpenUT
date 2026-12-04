@@ -1,6 +1,7 @@
 //! Execute checked sends on the thread that owns the sender.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread;
 use std::time::Instant;
@@ -41,6 +42,15 @@ pub struct SendWorker {
     requests: SyncSender<Handed>,
     results: Receiver<WorkerResult>,
     in_flight: bool,
+    closed: Arc<AtomicBool>,
+}
+
+struct CloseOnDrop(Arc<AtomicBool>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 impl SendWorker {
@@ -72,9 +82,13 @@ impl SendWorker {
         let (requests, incoming) = mpsc::sync_channel::<Handed>(1);
         let (outgoing, results) = mpsc::channel();
         let (ready, opening) = mpsc::sync_channel(0);
+        let closed = Arc::new(AtomicBool::new(false));
+        let worker_closed = Arc::clone(&closed);
         let thread = thread::Builder::new()
             .name("openut-dongle-send".into())
             .spawn(move || {
+                // Declared before the sink so unwinding also closes the handle first.
+                let _closed = CloseOnDrop(worker_closed);
                 let Some(mut sink) = open() else {
                     return;
                 };
@@ -116,7 +130,14 @@ impl SendWorker {
             requests,
             results,
             in_flight: false,
+            closed,
         })
+    }
+
+    /// Becomes true only after the owning thread has dropped its device handle.
+    /// Keeping this signal does not make ordinary worker shutdown blocking.
+    pub fn closed_signal(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.closed)
     }
 
     /// Accept at most one report until its result is taken.
@@ -153,9 +174,11 @@ impl SendWorker {
 mod tests {
     use std::rc::Rc;
     use std::sync::Arc;
+    use std::sync::atomic::Ordering;
     use std::sync::mpsc;
     use std::thread::{self, ThreadId};
     use std::time::Duration;
+    use std::time::Instant;
 
     use openut_command::Report;
     use openut_runtime::Current;
@@ -209,10 +232,49 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn the_close_signal_waits_for_the_sink_destructor_without_blocking_drop() {
+        struct ClosingSink {
+            entered: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+        }
+        impl FeatureSink for ClosingSink {
+            fn send(&mut self, _: &Report) -> bool {
+                panic!("lifecycle test does not send");
+            }
+        }
+        impl Drop for ClosingSink {
+            fn drop(&mut self) {
+                self.entered.send(()).unwrap();
+                self.release.recv().unwrap();
+            }
+        }
+        let (entered, closing) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let worker = SendWorker::spawn(Arc::new(SendGate::new(Current::default())), move || {
+            Some(ClosingSink {
+                entered,
+                release: released,
+            })
+        })
+        .unwrap();
+        let closed = worker.closed_signal();
+        assert!(!closed.load(Ordering::Acquire));
+        drop(worker);
+        closing.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!closed.load(Ordering::Acquire), "handle is still closing");
+        release.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !closed.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline, "worker failed to signal close");
+            thread::yield_now();
+        }
+    }
+
     #[cfg(feature = "unverified-commands")]
     mod trial {
         use std::sync::Arc;
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::mpsc;
         use std::thread;
         use std::time::{Duration, Instant};
@@ -346,14 +408,55 @@ mod tests {
 
             worker.try_submit(first).unwrap();
             sending.recv_timeout(Duration::from_secs(5)).unwrap();
+            let closed = worker.closed_signal();
             let (dropped, wait_for_drop) = mpsc::channel();
             thread::spawn(move || {
                 drop(worker);
                 dropped.send(()).unwrap();
             });
             let result = wait_for_drop.recv_timeout(Duration::from_secs(5));
+            assert!(!closed.load(Ordering::Acquire));
             release.send(()).unwrap();
             result.unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !closed.load(Ordering::Acquire) {
+                assert!(Instant::now() < deadline, "blocked sender failed to close");
+                thread::yield_now();
+            }
+        }
+
+        #[test]
+        fn a_panicking_sender_signals_only_after_its_sink_is_dropped() {
+            struct PanickingSink(Arc<AtomicBool>);
+            impl FeatureSink for PanickingSink {
+                fn send(&mut self, _: &Report) -> bool {
+                    panic!("synthetic sender panic");
+                }
+            }
+            impl Drop for PanickingSink {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let sink_closed = Arc::new(AtomicBool::new(false));
+            let closed_on_worker = Arc::clone(&sink_closed);
+            let mut current = Current::default();
+            current.connections[0] = Some(ConnId(1));
+            let mut worker = SendWorker::spawn(Arc::new(SendGate::new(current)), move || {
+                Some(PanickingSink(closed_on_worker))
+            })
+            .unwrap();
+            let closed = worker.closed_signal();
+            worker.try_submit(handed(1)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !closed.load(Ordering::Acquire) {
+                assert!(
+                    Instant::now() < deadline,
+                    "panicking sender failed to close"
+                );
+                thread::yield_now();
+            }
+            assert!(sink_closed.load(Ordering::Acquire));
         }
     }
 }

@@ -1,5 +1,19 @@
 #[cfg(windows)]
 mod desktop;
+
+#[cfg(windows)]
+static TRIAL_WINDOW_SHOWN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+pub(crate) fn trial_window_was_opened() -> bool {
+    TRIAL_WINDOW_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(all(windows, feature = "unverified-commands"))]
+pub(in crate::ui) fn note_trial_window_opened() {
+    TRIAL_WINDOW_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 #[cfg(any(windows, test))]
 mod licenses;
 #[cfg(all(any(windows, test), feature = "unverified-commands"))]
@@ -25,7 +39,8 @@ pub(crate) fn run_desktop(launch: openut::autostart::DesktopLaunch) -> Result<()
 }
 
 #[cfg(all(windows, feature = "unverified-commands"))]
-pub(crate) fn run_trial(options: openut::run::RunOptions) -> Result<(), String> {
+pub(crate) fn run_trial(options: openut::run::RunOptions) -> Result<i32, String> {
+    TRIAL_WINDOW_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
     desktop::run_trial(options)
 }
 
