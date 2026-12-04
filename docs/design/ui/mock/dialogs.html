@@ -10,7 +10,8 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, trial, stophub, stopdata, stopdongle, bp, bs, bpw, bu, nt, ad, pa, pb, pc, pd, pe, pf.
+  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, trial, stophub, stopdata, stopdongle, bp, bs, bpw, bu, nt, ad, pa, pb, pc, pd, pe, pf,
+     and the dialog of quitting from the tray (3.6): xa, xb, xc, xd, xe.
      The main window (window.html) is drawn behind, dimmed; the dialog sits in the middle of its client area. */
   body { padding: 24px; }
   #shot { position: relative; display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
@@ -28,6 +29,11 @@
   .btn.fill { box-shadow: none; background: var(--ink); color: var(--on-ink); }
   .focus { outline: 2px solid var(--ink); outline-offset: 2px; }
   .ib { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
+
+  /* Quitting from the tray (3.6): one width for every state, near the top so the table stays in sight below it. */
+  .scrim.top { place-items: start center; padding-top: 16px; }
+  .exit h2 { display: flex; align-items: center; }
+  .exit h2 .spin { display: grid; width: 20px; height: 20px; margin-right: 10px; color: var(--ink-2); }
 
   .ser { font-size: 13px; line-height: 18px; white-space: nowrap; }
   .ser .pre { color: var(--ink-2); }
@@ -63,8 +69,6 @@
 (() => {
   const I = window.OpenUTIcons, X = window.OpenUTText, W = X.words, M = window.OpenUTWrap.measure;
   const key = new URLSearchParams(location.search).get("s") || "hub";
-  // ?serial=tail: the serial as the integrated app shows it, only the tail after "…" (m1.md 2.5; #455).
-  const tailOnly = new URLSearchParams(location.search).get("serial") === "tail";
   const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
   const esc = (s) => s.replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
 
@@ -96,6 +100,24 @@
       `<div class="foot"><span class="btn fill focus">${t.ok}</span></div></div>`;
   }
 
+  // Quitting from the tray while trackers are connected (3.6). One width for all its states, its top 16 below the top
+  // of the client area (where the status panel starts), so the rows behind show which trackers are still on.
+  // No button is selected when it opens (like the top row of setup, setup.md 3.2): a stray Enter does nothing.
+  const EXIT_W = 480;
+  const E = W.exit;
+  function exitDlg(state) {
+    const head = (t, spin) => `<h2>${spin ? `<span class="spin">${I.busy("var(--ink-2)")}</span>` : ""}${t}</h2>`;
+    const box = (inner) => `<div class="dlg exit" style="width:${EXIT_W}px">${inner}</div>`;
+    const one = (t) => head(t.title) + `<div class="body">${t.body}</div><div class="foot"><span class="btn fill focus">${t.ok}</span></div>`;
+    if (state === "choose")
+      return box(head(E.title) + `<div class="foot"><span class="btn">${E.cancel}</span><span class="btn">${E.restart}</span>` +
+        `<span class="btn fill">${E.off}</span></div>`);
+    if (state === "offing") return box(head(E.offing, true));
+    if (state === "failed") return box(one(E.failed(1)));
+    if (state === "restarting") return box(head(E.restarting, true));
+    return box(one(E.restartFailed));
+  }
+
   // Pairing (4.2). slots: five entries: a device, "wait" (the next free slot while the dongle waits), or null (free).
   // A device with no serial is a slot with no confirmed tracker in this run (k5-pairing.md 2.3): the serial line is left empty.
   // o.dim: draw the light of the waiting slot at the darkest point of its blink (4.4). o.noRemove: no remove button (3.5).
@@ -108,12 +130,12 @@
       return `<div class="slot wait"><svg class="edge" width="120" height="100%" aria-hidden="true">` +
         `<rect x="1" y="1" width="118" height="110" rx="7" fill="none" stroke="var(--wait)" stroke-width="2" stroke-dasharray="6 4"/></svg>` +
         `<span style="display:grid;opacity:${o.dim ? DIM : 1}">${I.led("blink", 24, "var(--wait)")}</span></div>`;
-    const d = s.d, on = d.link !== "none", sv = X.shownSerial(d, tailOnly);
+    const d = s.d, on = d.link !== "none";
     return `<div class="slot filled${s.isNew ? " new" : ""}">` +
       (o.noRemove ? "" : `<span class="rm" title="${W.pair.remove}">${I.close()}</span>`) +
       `<div class="pw">${I.tracker(on ? "on" : "off", 1)}` +
         (on ? `<span class="dot">${I.state("ok", 12, "var(--ok)")}</span>` : "") + `</div>` +
-      (sv ? `<div class="ser">${serialHtml(sv.serial, sv.tail, 104)}</div>` : "") + `</div>`;
+      (d.serial ? `<div class="ser">${serialHtml(d.serial, d.tail, 104)}</div>` : "") + `</div>`;
   }
   function pairDlg(slots, full, o = {}) {
     const P = W.pair, F = o.noRemove ? P.fullNoRemove : P.full;
@@ -157,14 +179,21 @@
     // Right after start, no tracker connected: slots 0, 1 and 3 were paired in an earlier run. The remove button of a
     // slot with no name is left out (its look is not decided here: 3.2, 8 4).
     pf: { bg: "q", html: pairDlg([unnamed, unnamed, "wait", unnamed, null], false, { noRemove: true }) },
+    // Quitting from the tray (3.6). xa: the choice. xb: switching the trackers off; their rows spin behind. xc: one did
+    // not go off (the host, still 接続済み behind). xd: OpenUT is starting again. xe: the new OpenUT could not be started.
+    xa: { bg: "x", top: true, html: exitDlg("choose") },
+    xb: { bg: "y", top: true, html: exitDlg("offing") },
+    xc: { bg: "z", top: true, html: exitDlg("failed") },
+    xd: { bg: "x", top: true, html: exitDlg("restarting") },
+    xe: { bg: "x", top: true, html: exitDlg("restartFailed") },
   };
   const sc = scenes[key];
   const [ww, wh] = S[sc.bg].size || [1120, 640];
   const shot = document.getElementById("shot");
   shot.style.width = ww + "px";
   shot.style.height = wh + 32 + "px";
-  shot.innerHTML = `<iframe src="window.html?s=${sc.bg}${sc.bgQuery || ""}${tailOnly ? "&serial=tail" : ""}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
-    `<div class="scrim">${sc.html}</div>`;
+  shot.innerHTML = `<iframe src="window.html?s=${sc.bg}${sc.bgQuery || ""}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
+    `<div class="scrim${sc.top ? " top" : ""}">${sc.html}</div>`;
   // The dashed edge of the waiting slot follows the height of the row of slots.
   document.querySelectorAll(".slot svg.edge").forEach((svg) => {
     const h = svg.parentElement.offsetHeight, r = svg.querySelector("rect");

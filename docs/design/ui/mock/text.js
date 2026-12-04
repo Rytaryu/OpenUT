@@ -17,16 +17,6 @@
   // when it is known ("VIVE Ultimate Tracker 2"). The tail is not in the name: it is the bold end of the serial.
   const rowName = (hub) => (hub ? `VIVE Ultimate Tracker ${hub}` : "VIVE Ultimate Tracker");
 
-  // The serial line of a row, a pairing slot or the top row of setup (m1.md 2.5): { serial, tail } to draw, the tail
-  // in Bold and the rest in ink_2, or null when there is nothing to show. tailOnly: the integrated app (openut run)
-  // shows "…" and the tail only (#455); a tail that would show the whole serial is not shown (null).
-  function shownSerial(d, tailOnly) {
-    if (!d.serial) return null;
-    if (!tailOnly) return { serial: d.serial, tail: d.tail };
-    if (!d.tail || Array.from(d.tail).length >= Array.from(d.serial).length) return null;
-    return { serial: "…" + d.tail, tail: d.tail };
-  }
-
   // R5: the wait in seconds, written without rounding (3.3).
   function span(s) {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
@@ -188,6 +178,24 @@
       done: "これで完了です",
     },
 
+    // Quitting from the tray while trackers are connected (screens.md 3.6; mvp-integrated.md 2.9.4.4; #466).
+    // The title says why the user is asked: the trackers are still on, so "電源" in the buttons is theirs, not the PC's.
+    // No line under it: the two buttons name what each does. "電源を切って" says that quitting this way switches the
+    // trackers off; "OpenUTを" says that only OpenUT starts again (not the PC, not the trackers).
+    exit: {
+      title: "トラッカーの電源が入っています",
+      cancel: "キャンセル",
+      restart: "OpenUTを再起動",
+      off: "電源を切って終了",
+      // While TC-41 goes out (settings-power.md 4.3): the same words as the busy dialog of 3.4 (words.dlg.busyPower).
+      offing: "トラッカーの電源を切っています",
+      // Some trackers did not go off: n of them. The line is the one of a single power-off that did not take (3.3).
+      failed: (n) => ({ title: `${n}台のトラッカーの電源を切れませんでした`, body: "トラッカーの電源ボタンで切ってください", ok: "終了" }),
+      restarting: "OpenUTを再起動しています",
+      // The new OpenUT could not be started, found while this one still runs (provisional; asked on #465).
+      restartFailed: { title: "OpenUTを再起動できませんでした", body: "OpenUTを終了してから、起動し直してください", ok: "閉じる" },
+    },
+
     // A power-off that did not take (screens.md 3.3, provisional): shown in the list of notices of the main window.
     powerFail: (t) => ({ headline: `${t}の|電源を|切れませんでした`, action: "トラッカーの|電源ボタンで|切ってください" }),
 
@@ -279,5 +287,5 @@
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, shownSerial, span, notice, battery, hubLine, advice, health, cardWord, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, advice, health, cardWord, tracking, words, plain };
 })();
