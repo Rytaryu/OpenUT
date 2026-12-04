@@ -17,16 +17,6 @@
   // when it is known ("VIVE Ultimate Tracker 2"). The tail is not in the name: it is the bold end of the serial.
   const rowName = (hub) => (hub ? `VIVE Ultimate Tracker ${hub}` : "VIVE Ultimate Tracker");
 
-  // The serial line of a row, a pairing slot or the top row of setup (m1.md 2.5): { serial, tail } to draw, the tail
-  // in Bold and the rest in ink_2, or null when there is nothing to show. tailOnly: the integrated app (openut run)
-  // shows "…" and the tail only (#455); a tail that would show the whole serial is not shown (null).
-  function shownSerial(d, tailOnly) {
-    if (!d.serial) return null;
-    if (!tailOnly) return { serial: d.serial, tail: d.tail };
-    if (!d.tail || Array.from(d.tail).length >= Array.from(d.serial).length) return null;
-    return { serial: "…" + d.tail, tail: d.tail };
-  }
-
   // R5: the wait in seconds, written without rounding (3.3).
   function span(s) {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
@@ -114,6 +104,10 @@
     pickFolder: "フォルダーを選ぶ",
     trayOpen: "OpenUTを開く",
     trayQuit: "終了",
+    // The tray menu of the integrated app (openut run) only, between the separator and "終了" (m1.md 4.3; screens.md
+    // 3.6): starts OpenUT again at any time, also when the dialog of quitting is not shown (mvp-integrated.md
+    // 2.9.4.4 (5)). The same words as the button of that dialog (words.exit.restart).
+    trayRestart: "OpenUTを再起動",
 
     // Settings (screens.md, chapter 2).
     set: {
@@ -186,6 +180,37 @@
       fullNoRemove: ["空きがありません", "VIVE Hubで、使わないトラッカーのペアリングを解除してください"],
       remove: "ペアリングを解除",
       done: "これで完了です",
+    },
+
+    // Quitting from the tray while trackers are connected (screens.md 3.6; mvp-integrated.md 2.9.4.4; #466).
+    // The title says why the user is asked: the trackers are still on, so "電源" in the buttons is theirs, not the PC's.
+    // No line under it: the two buttons name what each does. "電源を切って" says that quitting this way switches the
+    // trackers off; "OpenUTを" says that only OpenUT starts again (not the PC, not the trackers).
+    exit: {
+      title: "トラッカーの電源が入っています",
+      cancel: "キャンセル",
+      restart: "OpenUTを再起動",
+      off: "電源を切って終了",
+      // While TC-41 goes out (settings-power.md 4.3): the same words as the busy dialog of 3.4 (words.dlg.busyPower).
+      offing: "トラッカーの電源を切っています",
+      // Some trackers did not go off: n of them, listed by their labels (label()) between the title and the line, so
+      // the dialog itself says which ones (the table behind the scrim is not read). The line is the one of a single
+      // power-off that did not take (3.3).
+      failed: (n) => ({ title: `${n}台のトラッカーの電源を切れませんでした`, body: "トラッカーの電源ボタンで切ってください", ok: "終了" }),
+      // OpenUT could not start again (mvp-integrated.md 2.9.4.4 (8)). The main window is closed by then, so this is a
+      // message box of Windows (rfd::MessageDialog, level Error, caption "OpenUT", like the start failure of the log
+      // monitor in src/main.rs), its lines joined with "\n": head, then the reason, then again.
+      restartFailed: {
+        caption: "OpenUT",
+        head: "OpenUTを再起動できませんでした",
+        again: "OpenUTをもう一度起動してください",
+        // (6) 3 ran out of time (run.restart_close_ms): the old OpenUT could not close the dongle and the rest.
+        close: "ドングルとの接続を閉じられませんでした",
+        // The new OpenUT could not be started: the kind of the error of Windows, short (std::io::ErrorKind).
+        notFound: "OpenUTの実行ファイルが見つかりません",
+        denied: "OpenUTの実行ファイルへのアクセスが拒否されました",
+        code: (c) => `エラーコード ${c}`,
+      },
     },
 
     // A power-off that did not take (screens.md 3.3, provisional): shown in the list of notices of the main window.
@@ -279,5 +304,5 @@
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, shownSerial, span, notice, battery, hubLine, advice, health, cardWord, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, advice, health, cardWord, tracking, words, plain };
 })();

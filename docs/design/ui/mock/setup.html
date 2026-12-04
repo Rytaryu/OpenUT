@@ -92,8 +92,6 @@
   const I = window.OpenUTIcons, X = window.OpenUTText, W = X.words, U = W.setup, WR = window.OpenUTWrap;
   const q = new URLSearchParams(location.search);
   const key = q.get("s") || "s4";
-  // &serial=tail: the serial as the integrated app shows it, only the tail after "…" (m1.md 2.5; #455).
-  const tailOnly = q.get("serial") === "tail";
   const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
   const esc = (s) => String(s).replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[m]));
   const wrapHtml = (s, font, width) => WR.wrap(s, font, width).map(esc).join("<br>");
@@ -356,11 +354,9 @@
     // Top row (3.2).
     let host = "";
     if (v.host) {
-      const h = v.host, sv = X.shownSerial(h, tailOnly);
-      const ser = sv ? `<div class="ser"><span class="pre">${esc(sv.serial.slice(0, sv.serial.length - sv.tail.length))}</span>` +
-        `<span class="tail">${esc(sv.tail)}</span></div>` : "";
+      const h = v.host, t0 = h.serial.length - h.tail.length;
       host = `<div class="host">${I.tracker("on", 0.5)}<div><div class="nm">${I.star(14, "var(--ink)")}${esc(X.rowName(h.hub))}</div>` +
-        ser + `</div></div>`;
+        `<div class="ser"><span class="pre">${esc(h.serial.slice(0, t0))}</span><span class="tail">${esc(h.tail)}</span></div></div></div>`;
     }
     const acts = (v.buttons || []).map((b) => `<span class="btn${b.fill ? " fill" : ""}${b.focus ? " focus" : ""}">${esc(b.t)}</span>`).join("");
     const top = `<div class="top"><h1>${esc(U.title)}</h1>${host}<div class="acts">${acts}</div></div>`;
