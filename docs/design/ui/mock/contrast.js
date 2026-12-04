@@ -75,6 +75,7 @@ add('ペアリング: 枠の × / 枠', '図形', t.ink2, t.panel2, 3);
 add('表: 電源を切っている印 / 表', '図形', t.ink2, t.panel, 3);
 add('表: 押せない電源のボタン / 表', '図形', t.idle, t.panel, 3);
 add('押せない「すべてオフにする」の文字 / 背景', '文字', t.muted, t.bg, 4.5);
+add('終了のダイアログ: 切れなかったトラッカーの呼び名 / 一覧の地', '文字', t.ink, t.panel2, 4.5);
 // Setup (setup.md, chapter 7). fair: the middle grade of the scan result; waitFill: the share of the current area.
 const fair = '#F2A541', waitFill = '#356BA6';
 add('セットアップ: いますること・題 / パネル', '文字', t.ink, t.panel, 4.5);
@@ -191,8 +192,21 @@ for (const [bar, bg] of [['明るいタスクバー', '#F3F3F3'], ['暗いタス
   add(`${bar}: マーク（待機中）`, '図形', '#3A7BD5', bg, 3);
   add(`${bar}: マーク（異常）`, '図形', '#D64A3C', bg, 3);
 }
+// Behind the scrim of a dialog (screens.md 1.4: #080A0E at 0.62, mixed as sRGB values like egui). The main window is
+// dimmed on purpose while a dialog is open and nothing on it is to be read then: a dialog says all it needs itself
+// (screens.md 3.6). For reference only: printed in a second table, not counted.
+const dim = (c) => over(hex('#080A0E'), 0.62, hex(c));
+const refs = [];
+const ref = (what, kind, fg, bg) => refs.push([what, kind, show(dim(fg)), show(dim(bg)), ratio(dim(fg), dim(bg)).toFixed(2)]);
+ref('幕の向こう: 表の名前 / 表', '文字', t.ink, t.panel);
+ref('幕の向こう: シリアル番号の前の部分 / 表', '文字', t.ink2, t.panel);
+ref('幕の向こう: 接続済みの文字 / 表', '文字', t.ok, t.panel);
 console.log('| 組み合わせ | 種類 | 前 | 後ろ | 比 | 基準 | 結果 |');
 console.log('|---|---|---|---|---|---|---|');
 for (const r of rows) console.log('| ' + r.join(' | ') + ' |');
+console.log('');
+console.log('| 幕の向こう（参考。読ませるものを置かない。基準に数えない） | 種類 | 前 | 後ろ | 比 |');
+console.log('|---|---|---|---|---|');
+for (const r of refs) console.log('| ' + r.join(' | ') + ' |');
 const bad = rows.filter((r) => r[6] === 'NG');
 console.error(bad.length ? 'NG: ' + bad.map((r) => r[0]).join(', ') : 'all OK');

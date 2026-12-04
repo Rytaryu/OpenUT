@@ -104,6 +104,10 @@
     pickFolder: "フォルダーを選ぶ",
     trayOpen: "OpenUTを開く",
     trayQuit: "終了",
+    // The tray menu of the integrated app (openut run) only, between the separator and "終了" (m1.md 4.3; screens.md
+    // 3.6): starts OpenUT again at any time, also when the dialog of quitting is not shown (mvp-integrated.md
+    // 2.9.4.4 (5)). The same words as the button of that dialog (words.exit.restart).
+    trayRestart: "OpenUTを再起動",
 
     // Settings (screens.md, chapter 2).
     set: {
@@ -189,11 +193,24 @@
       off: "電源を切って終了",
       // While TC-41 goes out (settings-power.md 4.3): the same words as the busy dialog of 3.4 (words.dlg.busyPower).
       offing: "トラッカーの電源を切っています",
-      // Some trackers did not go off: n of them. The line is the one of a single power-off that did not take (3.3).
+      // Some trackers did not go off: n of them, listed by their labels (label()) between the title and the line, so
+      // the dialog itself says which ones (the table behind the scrim is not read). The line is the one of a single
+      // power-off that did not take (3.3).
       failed: (n) => ({ title: `${n}台のトラッカーの電源を切れませんでした`, body: "トラッカーの電源ボタンで切ってください", ok: "終了" }),
-      restarting: "OpenUTを再起動しています",
-      // The new OpenUT could not be started, found while this one still runs (provisional; asked on #465).
-      restartFailed: { title: "OpenUTを再起動できませんでした", body: "OpenUTを終了してから、起動し直してください", ok: "閉じる" },
+      // OpenUT could not start again (mvp-integrated.md 2.9.4.4 (8)). The main window is closed by then, so this is a
+      // message box of Windows (rfd::MessageDialog, level Error, caption "OpenUT", like the start failure of the log
+      // monitor in src/main.rs), its lines joined with "\n": head, then the reason, then again.
+      restartFailed: {
+        caption: "OpenUT",
+        head: "OpenUTを再起動できませんでした",
+        again: "OpenUTをもう一度起動してください",
+        // (6) 3 ran out of time (run.restart_close_ms): the old OpenUT could not close the dongle and the rest.
+        close: "ドングルとの接続を閉じられませんでした",
+        // The new OpenUT could not be started: the kind of the error of Windows, short (std::io::ErrorKind).
+        notFound: "OpenUTの実行ファイルが見つかりません",
+        denied: "OpenUTの実行ファイルへのアクセスが拒否されました",
+        code: (c) => `エラーコード ${c}`,
+      },
     },
 
     // A power-off that did not take (screens.md 3.3, provisional): shown in the list of notices of the main window.

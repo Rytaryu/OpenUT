@@ -231,7 +231,8 @@
 
   // Quitting from the tray at the end of a session (screens.md 3.6; #466): three trackers on, the host is 0001.
   // x: before the choice. y: "電源を切って終了" was chosen; clients go first, so 0002 is off, 0003 and the host are
-  // still being switched off (spinners). z: the end of the wait: 0002 and 0003 went off, the host did not.
+  // still being switched off (spinners). z: the end of the wait: 0002 went off, 0003 and the host did not; failed
+  // lists them, in the order of the table, for the list in the dialog (3.6).
   {
     const h = (o) => dev(Object.assign({ serial: S(1), tail: "0001", hub: 2, battery: 58, state: "ok", host: true }, o));
     const b = (o) => dev(Object.assign({ serial: S(2), tail: "0002", hub: 1, battery: 41, state: "ok" }, o));
@@ -249,9 +250,9 @@
       devices: [h(), b(off), c()], pending: [0, 2], allOffBusy: true,
     };
     scenes.z = {
-      title: "終了のときに、1 台の電源を切れなかった",
+      title: "終了のときに、2 台の電源を切れなかった",
       overall: "ok", line: null, faults: [], dongle: "on",
-      devices: [h(), b(off), c(off)],
+      devices: [h(), b(off), c()], failed: [0, 2],
     };
   }
 

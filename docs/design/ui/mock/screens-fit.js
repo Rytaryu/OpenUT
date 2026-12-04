@@ -48,9 +48,12 @@ const path = require("path");
     add(`終了のダイアログ、電源を切っているあいだの題（処理中の印 20 ＋ 10 ＋ 16 Bold）`, 30 + m(700, 16, XW.offing), XIN);
     add(`終了のダイアログ、切れなかったときの題（16 Bold。5 台）`, m(700, 16, XW.failed(5).title), XIN);
     add(`終了のダイアログ、切れなかったときの 1 行（14）`, m(400, 14, XW.failed(5).body), XIN);
-    add(`終了のダイアログ、再起動しているあいだの題（処理中の印 20 ＋ 10 ＋ 16 Bold）`, 30 + m(700, 16, XW.restarting), XIN);
-    add(`終了のダイアログ、再起動できなかったときの題（16 Bold）`, m(700, 16, XW.restartFailed.title), XIN);
-    add(`終了のダイアログ、再起動できなかったときの 1 行（14）`, m(400, 14, XW.restartFailed.body), XIN);
+    // The list of the trackers that did not go off: 12 inside on each side, so 408. A label is one phrase; it may break
+    // before its "（" only (m1.md 5.4), so the label with a tail of 13 (the usual serial) must fit in one line.
+    const XL = XIN - 24, lab = (hub, tail) => X.label({ hub, tail });
+    add(`終了のダイアログ、切れなかったトラッカーの呼び名（14。番号 2 桁、末尾 13 文字）`, m(400, 14, lab(99, "00XX0000A0001")), XL);
+    add(`終了のダイアログ、同じ（番号なし、末尾 13 文字）`, m(400, 14, lab(null, "00XX0000A0001")), XL);
+    add(`終了のダイアログ、同じ（末尾 32 文字。「（」の後ろだけ）`, m(400, 14, `（…${window.OpenUTLong32[0]}）`), XL);
     // Pairing (4.2): 720 wide, 36 inside, so 648.
     const PIN = 720 - 72;
     add(`ペアリングの題（16 Bold）と閉じるボタン`, m(700, 16, W.pair.title) + 24 + 32, PIN);
