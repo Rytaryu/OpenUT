@@ -1,5 +1,5 @@
 // Shared primitives for the documentation agent. No GitHub writes or agent execution.
-import { closingIssues } from './handoff.mjs';
+import { closingIssuesIncludingCode } from './handoff.mjs';
 
 export const API_HOST = 'generativelanguage.googleapis.com';
 export const API_ORIGIN = `https://${API_HOST}`;
@@ -323,7 +323,7 @@ export function sanitize(text, { kind = 'comment' } = {}) {
 
 /** Call on the final assembled PR body, after the one trusted Closes line is added. */
 export function assertClosingIssue(body, number) {
-  const closed = closingIssues(body);
+  const closed = closingIssuesIncludingCode(body);
   if (!Number.isSafeInteger(number) || number < 1 || closed.length !== 1 || closed[0] !== number) {
     throw new Error('invalid_output: PR の完了対象が依頼と一致しません。');
   }

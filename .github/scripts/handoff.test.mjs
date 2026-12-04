@@ -9,6 +9,7 @@ import {
   authorRole,
   ciState,
   closingIssues,
+  closingIssuesIncludingCode,
   createClient,
   deleteHeadWithLease,
   isApprovalOf,
@@ -207,6 +208,52 @@ test('closing keywords in a PR body', () => {
   assert.deepEqual(closingIssues('Closes #12\nRefs #13\nfixes: #14, resolved #15'), [12, 14, 15]);
   assert.deepEqual(closingIssues('Refs #3。other/repo#4 は別。 discloses #5'), []);
   assert.deepEqual(closingIssues(null), []);
+});
+
+test('closing examples in PR #478 do not complete the later implementation Issue', () => {
+  const body = 'Closes #465\n\n#471 は EX-1（`Refs #471`）と EX-2（`Closes #471`）の 2 本になる。';
+  assert.deepEqual(closingIssues(body), [465]);
+  assert.deepEqual(closingIssuesIncludingCode(body), [465, 471]);
+});
+
+test('closing keywords stay in prose around exact-length inline code spans', () => {
+  for (const code of ['`Fixes #2`', '``a ` Closes #2 ` b``', '`Closes\n#2`']) {
+    assert.deepEqual(closingIssues(`Closes #1 ${code} Resolves #3`), [1, 3], code);
+    assert.deepEqual(closingIssues(`Closes ${code} #4`), [], code);
+  }
+  assert.deepEqual(closingIssues('`unclosed Closes #1\nFixes #2'), [1, 2]);
+  assert.deepEqual(closingIssues('``unclosed Closes #1 `Fixes #2` Resolves #3'), [1, 3]);
+  assert.deepEqual(closingIssues('\\`Closes #1\\` and Fixes #2'), [1, 2]);
+  assert.deepEqual(closingIssues('\\``Closes #1` and Fixes #2'), [2]);
+  assert.deepEqual(closingIssues('\\```Closes #1`` and Fixes #2'), [2]);
+  assert.deepEqual(closingIssues('\\\\`Closes #1` and Fixes #2'), [2]);
+  assert.deepEqual(closingIssues('`unclosed\n\nCloses #1 `also unclosed'), [1]);
+});
+
+test('closing examples in fenced code use the matching character and minimum closing length', () => {
+  for (const fence of ['```', '~~~~']) {
+    const body = `Closes #1\r\n ${fence}text\r\nFixes #2\r\n ${fence}\r\nResolves #3`;
+    assert.deepEqual(closingIssues(body), [1, 3], fence);
+    assert.deepEqual(closingIssues(`Closes #1\n${fence}\nFixes #2`), [1], fence);
+  }
+  assert.deepEqual(closingIssues('````\nCloses #1\n```\nFixes #2\n~~~~\nResolves #3\n`````\nCloses #4'), [4]);
+  assert.deepEqual(closingIssues('~~~\nCloses #1\n~~~ not a closer\nFixes #2\n~~~\nResolves #3'), [3]);
+  assert.deepEqual(closingIssues('Closes\n```\nexample\n```\n#9'), []);
+  assert.deepEqual(closingIssues('~~~ Closes #1\nFixes #2\n~~~\nCloses #3'), [3]);
+});
+
+test('quoted and list-item fences exclude code without swallowing following prose', () => {
+  for (const mark of ['```', '~~~']) {
+    for (const [start, continued] of [['> ', '> '], ['- ', '  '], ['10. ', '    '], ['> - ', '>   ']]) {
+      const body = `Closes #1\n${start}${mark}\n${continued}Fixes #2\n${continued}${mark}\nResolves #3`;
+      assert.deepEqual(closingIssues(body), [1, 3], body);
+      assert.deepEqual(closingIssues(`${start}${mark}\n${continued}Fixes #2\n\nCloses #3`), [3], start);
+    }
+  }
+  assert.deepEqual(closingIssues('~~~\nCloses #1\n- ~~~\nFixes #2\n~~~\nResolves #3'), [3]);
+  assert.deepEqual(closingIssues('> ~~~\n> Closes #1\n> - ~~~\n> Fixes #2\n> ~~~\nResolves #3'), [3]);
+  assert.deepEqual(closingIssues('- ~~~\n\tCloses #1\n\t~~~\nFixes #2'), [2]);
+  assert.deepEqual(closingIssues('> - ~~~\n>\tCloses #1\n>\t~~~\nFixes #2'), [2]);
 });
 
 // An in-memory GitHub with just what the sweep touches.
@@ -422,6 +469,24 @@ test('merge, Issue completion and backlog release retain every classification', 
   assert.deepEqual(next.labels, [...classifications, 'role:design']);
   assertWaitingRemovedBeforeRole(world, next.number, 'role:design');
   assertClassificationUnchanged(world);
+});
+
+test('a merged design example never closes or releases work for the later implementation', async () => {
+  const p = approved(478, {
+    body: 'Closes #465\n\n#471 は EX-1（`Refs #471`）と EX-2（`Closes #471`）の 2 本になる。',
+    files: ['docs/design/implementation-plan.md'],
+  });
+  const completed = issue(465, 'Design work', ['waiting']);
+  const implementation = issue(471, 'Implementation work', ['role:impl']);
+  const next = issue(488, '担当: role:impl\n着手の条件: #471 が閉じている');
+  const world = fakeGitHub({ pulls: [p], issues: [completed, implementation, next] });
+  await sweep(world);
+  assert.equal(p.merged, true);
+  assert.equal(completed.state, 'closed');
+  assert.equal(implementation.state, 'open');
+  assert.deepEqual(implementation.labels, ['role:impl']);
+  assert.deepEqual(next.labels, ['backlog']);
+  assert.equal(world.state.calls.some(({ method, path }) => method === 'PATCH' && path === '/issues/471'), false);
 });
 
 test('waiting states and classification alone do not wake, release, merge or close work', async () => {

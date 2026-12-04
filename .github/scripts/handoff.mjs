@@ -180,13 +180,80 @@ export function parseBacklog(body) {
 /**
  * Issues of this repository that a PR completes: GitHub's closing keywords
  * ("Closes #N", "Fixes #N", "Resolves #N"...) in the PR body. "Refs #N" and
- * references to other repositories (owner/repo#N) are not included.
+ * references to other repositories (owner/repo#N) are not included. Inline code
+ * and fenced code blocks are examples, not completion declarations.
  */
 export function closingIssues(body) {
+  return closingIssuesIncludingCode(withoutMarkdownCode(body ?? ''));
+}
+
+/** Scan every closing phrase, including code, for the docs publication safety guard. */
+export function closingIssuesIncludingCode(body) {
   const numbers = new Set();
   const keyword = /(?<![\w-])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)[:：]?\s+#(\d+)\b/gi;
   for (const m of (body ?? '').matchAll(keyword)) numbers.add(Number(m[1]));
   return [...numbers];
+}
+
+function withoutMarkdownCode(body) {
+  // A non-whitespace barrier prevents prose around code from forming a new phrase.
+  let fence = null;
+  const prose = body.replace(/\r\n?/g, '\n').split('\n').map((line) => {
+    // Markdown expands tabs to four-column stops, including list continuations.
+    let added = 0;
+    line = line.replace(/\t/g, (_, index) => {
+      const width = 4 - ((index + added) % 4);
+      added += width - 1;
+      return ' '.repeat(width);
+    });
+    if (fence) {
+      let content = line;
+      // Strip only the quote/list container that opened this block. A new
+      // container marker inside code must not be mistaken for a closing fence.
+      for (let i = 0; content !== null && i < fence.quotes; i += 1) {
+        const quote = /^ {0,3}>[ \t]?/.exec(content);
+        content = quote ? content.slice(quote[0].length) : null;
+      }
+      if (content !== null && fence.indent) {
+        content = content.startsWith(' '.repeat(fence.indent)) ? content.slice(fence.indent) : null;
+      }
+      if (content !== null || !line.trim()) {
+        const close = content?.match(/^ {0,3}(`+|~+)[ \t]*$/);
+        if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) fence = null;
+        return '\0';
+      }
+      fence = null; // An unterminated fence ends with its quote/list container.
+    }
+    const open = /^((?: {0,3}>[ \t]?)*)( {0,3})((?:[-+*]|\d+[.)]) +)?(`+|~+)(.*)$/.exec(line);
+    if (open && open[4].length >= 3 && (open[4][0] !== '`' || !open[5].includes('`'))) {
+      fence = { mark: open[4], quotes: (open[1].match(/>/g) ?? []).length,
+        indent: open[3] ? open[2].length + open[3].length : 0 };
+      return '\0';
+    }
+    return line;
+  }).join('\n');
+  // Code spans may cross a line, but not a paragraph or a fenced block.
+  return prose.split(/(\n[ \t]*\n|\0)/).map((paragraph) => {
+    const runs = [...paragraph.matchAll(/`+/g)];
+    let result = '';
+    let end = 0;
+    for (let i = 0; i < runs.length; i += 1) {
+      const open = runs[i];
+      let backslashes = 0;
+      for (let at = open.index - 1; paragraph[at] === '\\'; at -= 1) backslashes += 1;
+      // An escape makes only the first backtick literal, not the rest of its run.
+      const escaped = backslashes % 2;
+      const width = open[0].length - escaped;
+      if (!width) continue;
+      let close = i + 1;
+      while (close < runs.length && runs[close][0].length !== width) close += 1;
+      if (close === runs.length) continue; // An unmatched backtick run is literal prose.
+      result += paragraph.slice(end, open.index + escaped) + '\0';
+      end = runs[close].index + runs[close][0].length;
+      i = close;
+    }
+    return result + paragraph.slice(end);
+  }).join('');
 }
 
 const marker = (kind, id) => `<!-- handoff:${kind} ${id} -->`;
