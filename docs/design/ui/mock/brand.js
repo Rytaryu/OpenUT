@@ -24,6 +24,9 @@
   // width, the outer one ending on the ring's outer edge so the outline stays a circle.
   const ADD_DOT = { r: 8, on: { c1: 34, c2: 41 } };
   const WAVES = { r: [24, 38], w: 8, half: 22 };
+  // The candidate in use (brand.md 1): the owner chose C as it is (#495). brand-export.js writes it to brand/, and
+  // brand.html marks it in both comparisons.
+  const PICK = "c";
 
   const f = (n) => Number(n.toFixed(2));
   const polar = (r, deg) => [f(50 + r * Math.cos((deg * Math.PI) / 180)), f(50 + r * Math.sin((deg * Math.PI) / 180))];
@@ -157,7 +160,7 @@
       wordmarkGroup(textColor, b.wx, b.capY, 1) + `</svg>`;
   }
 
-  const api = { COLORS, RING, DOT, GAP, ORBIT_DOT, ADD_DOT, WAVES, WM, LOCK, symbol, symbolParts, lockup, lockupBox, wordmarkPaths };
+  const api = { COLORS, RING, DOT, GAP, ORBIT_DOT, ADD_DOT, WAVES, PICK, WM, LOCK, symbol, symbolParts, lockup, lockupBox, wordmarkPaths };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.OpenUTBrand = api;
 })(typeof window !== "undefined" ? window : globalThis);

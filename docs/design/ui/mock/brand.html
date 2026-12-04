@@ -30,13 +30,14 @@
 <script>
 (async () => {
   const B = window.OpenUTBrand, C = B.COLORS;
-  // ?set=1 (default): the first round, A to C (brand.md 2.1; B was the pick then).
-  // ?set=2: the second round, C and C with something added in its opening (brand.md 2.2).
+  // ?set=1 (default): the first round, A to C (brand.md 2.1). ?set=2: the second round, C and C with something added
+  // in its opening (brand.md 2.2). Both mark the candidate in use (B.PICK; the owner chose C in #495).
   const SETS = {
-    1: { pick: "b", rows: [["a", "A 輪と点"], ["b", "B 軌道"], ["c", "C 開いた輪"]] },
-    2: { pick: "c1", rows: [["c", "C 開いた輪"], ["c1", "C1 輪の上の点"], ["c2", "C2 外に出た点"], ["c3", "C3 電波"]] },
+    1: [["a", "A 輪と点"], ["b", "B 軌道"], ["c", "C 開いた輪"]],
+    2: [["c", "C 開いた輪"], ["c1", "C1 輪の上の点"], ["c2", "C2 外に出た点"], ["c3", "C3 電波"]],
   };
-  const { rows, pick: PICK } = SETS[new URLSearchParams(location.search).get("set")] || SETS[1];
+  const rows = SETS[new URLSearchParams(location.search).get("set")] || SETS[1];
+  const PICK = B.PICK;
   const sheet = document.getElementById("sheet");
   const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; };
 
@@ -58,7 +59,7 @@
   for (const h of ["", "明るい背景", "暗い背景", "16 px（実寸と 8 倍）"]) sheet.appendChild(el(`<div class="hd">${h}</div>`));
   for (const [id, name] of rows) {
     const pick = id === PICK ? " pick" : "";
-    sheet.appendChild(el(`<div class="name${pick}">${name}${pick ? "<br>（推す案）" : ""}</div>`));
+    sheet.appendChild(el(`<div class="name${pick}">${name}${pick ? "<br>（採用）" : ""}</div>`));
     sheet.appendChild(el(`<div class="cell l${pick}">${B.symbol(id, C.markOnLight, 112)}${B.lockup(id, C.markOnLight, C.inkOnLight, 64)}</div>`));
     sheet.appendChild(el(`<div class="cell d${pick}">${B.symbol(id, C.markOnDark, 112)}${B.lockup(id, C.markOnDark, C.inkOnDark, 64)}</div>`));
     const px = el(`<div class="cell l px" style="box-shadow:none;background:transparent;padding:0 8px"></div>`);

@@ -11,7 +11,7 @@ const UI = path.resolve(__dirname, "..");
 const OUT = path.join(UI, "brand");
 const SHOTS = path.join(UI, "shots");
 const C = B.COLORS;
-const PICK = "c1"; // the candidate put in brand/ (brand.md 2.2). brand.html ?set=2 marks the same one
+const PICK = B.PICK; // the candidate put in brand/ (brand.md 1). brand.html marks the same one
 
 // The files of brand.md 1. "on-light" is for light grounds, "on-dark" for dark grounds.
 const VARIANTS = { "on-light": [C.markOnLight, C.inkOnLight], "on-dark": [C.markOnDark, C.inkOnDark] };
