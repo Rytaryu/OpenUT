@@ -12,6 +12,8 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
+use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::WindowId;
 
 use crate::ui::probe_state::{OpenWindow, ProbeState};
@@ -19,6 +21,81 @@ use crate::ui::probe_state::{OpenWindow, ProbeState};
 use super::fonts;
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(200);
+
+#[cfg(test)]
+#[path = "cleanup_tests.rs"]
+mod cleanup_tests;
+
+struct DesktopCleanup {
+    marker_at: Instant,
+    complete: bool,
+    #[cfg(test)]
+    destroyed: Vec<WindowId>,
+}
+
+impl Default for DesktopCleanup {
+    fn default() -> Self {
+        Self {
+            marker_at: Instant::now(),
+            complete: false,
+            #[cfg(test)]
+            destroyed: Vec::new(),
+        }
+    }
+}
+
+impl ApplicationHandler<UserEvent> for DesktopCleanup {
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {}
+
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        #[cfg(test)]
+        if matches!(event, WindowEvent::Destroyed) {
+            self.destroyed.push(id);
+        }
+        #[cfg(not(test))]
+        let _ = (id, event);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        if matches!(event, UserEvent::RequestRepaint { viewport_id, when, .. }
+            if viewport_id == cleanup_id() && when == self.marker_at)
+        {
+            self.complete = true;
+            event_loop.exit();
+        }
+    }
+}
+
+fn cleanup_id() -> ViewportId {
+    ViewportId::from_hash_of("OpenUT desktop cleanup")
+}
+
+fn finish_native_desktop<T>(
+    desktop: T,
+    event_loop: &mut EventLoop<UserEvent>,
+    cleanup: &mut DesktopCleanup,
+) -> Result<(), String> {
+    let proxy = event_loop.create_proxy();
+    let marker = UserEvent::RequestRepaint {
+        viewport_id: cleanup_id(),
+        when: cleanup.marker_at,
+        cumulative_pass_nr: 0,
+    };
+    // Windows Window::drop posts its DestroyWindow request. Keep the loop alive
+    // and process through a later FIFO message before spawning or waiting for
+    // a child. A single zero-duration pump can stop early after a redraw.
+    openut::restart::desktop::finish_desktop(
+        desktop,
+        Duration::from_millis(openut_runtime::exit::RESTART_CLOSE_MS),
+        || proxy.send_event(marker).map_err(|_| ()),
+        |wait| match event_loop.pump_app_events(Some(wait), cleanup) {
+            PumpStatus::Continue => Ok(cleanup.complete),
+            PumpStatus::Exit(0) if cleanup.complete => Ok(true),
+            PumpStatus::Exit(_) => Err(()),
+        },
+    )
+    .map_err(|_| "ウィンドウとトレイの処理が途中で終了しました。".to_owned())
+}
 
 pub(in crate::ui) struct Refresh {
     pub(in crate::ui) overall: Overall,
@@ -365,7 +442,7 @@ fn run_inner(
     trial: Option<TrialHooks>,
 ) -> Result<End, String> {
     let font_definitions = fonts::load()?;
-    let event_loop = EventLoop::<UserEvent>::with_user_event()
+    let mut event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .map_err(|error| format!("イベントループを開始できませんでした。{error}"))?;
     let window = Rc::new(Window::default());
@@ -412,15 +489,15 @@ fn run_inner(
         end: None,
         tray_error: None,
     };
-    event_loop
-        .run_app(&mut desktop)
-        .map_err(|error| format!("ウィンドウとトレイを実行できませんでした。{error}"))?;
-    if let Some(error) = desktop.tray_error {
+    let run_result = event_loop.run_app_on_demand(&mut desktop);
+    let tray_error = desktop.tray_error.take();
+    let end = desktop.end;
+    finish_native_desktop(desktop, &mut event_loop, &mut DesktopCleanup::default())?;
+    run_result.map_err(|error| format!("ウィンドウとトレイを実行できませんでした。{error}"))?;
+    if let Some(error) = tray_error {
         return Err(format!("トレイを表示できませんでした。{error}"));
     }
-    desktop
-        .end
-        .ok_or_else(|| "ウィンドウとトレイの処理が途中で終了しました。".to_owned())
+    end.ok_or_else(|| "ウィンドウとトレイの処理が途中で終了しました。".to_owned())
 }
 
 fn tray_wake_id() -> ViewportId {
