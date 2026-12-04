@@ -15,9 +15,9 @@ const source = 27;
 const wakePr = 40;
 const managementQuery = '.labels[].name | select(startswith("role:") or . == "backlog" or . == "waiting" or . == "deferred" or . == "needs-triage")';
 const classifications = [
-  'bug', 'enhancement', 'documentation', 'question', 'maintenance', 'research', 'tracking-issue',
-  'dongle', 'pairing', 'connectivity', 'tracking', 'setup', 'calibration', 'steamvr', 'ui', 'cli',
-  'power', 'logging', 'performance', 'testing', 'security', 'ci', 'automation', 'release',
+  'bug', 'enhancement', 'documentation', 'question', 'maintenance', 'research', 'testing',
+  'dongle', 'connectivity', 'mapping', 'tracking', 'calibration', 'steamvr', 'power', 'ui', 'cli',
+  'diagnostics', 'ci', 'automation', 'release', 'performance', 'security', 'accessibility',
 ];
 const waitingStates = ['waiting', 'deferred', 'needs-triage'];
 

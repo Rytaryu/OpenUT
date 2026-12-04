@@ -25,14 +25,21 @@ pub struct ExitSnapshot {
     pub can_power_off: bool,
     pub stage: ExitStage,
     pub display: DisplayModel,
-    /// Indices into the frozen T0 display, in its original row order.
+    /// Indices into `display`, in its original row order.
     pub failed_rows: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Published {
+    latest: Option<ExitSnapshot>,
+    /// Display fallback only: this must not choose the power operation's T0 targets.
+    last_connected: Option<DisplayModel>,
 }
 
 #[derive(Default)]
 struct Shared {
     power_requested: AtomicBool,
-    latest: Mutex<Option<ExitSnapshot>>,
+    latest: Mutex<Published>,
     restart_at: Mutex<Option<Instant>>,
     sender_closed: Mutex<Option<Arc<AtomicBool>>>,
 }
@@ -57,7 +64,7 @@ pub(in crate::run) fn channel() -> (ExitUiControl, ExitUiRuntime) {
 
 impl ExitUiControl {
     pub(in crate::run) fn snapshot(&self) -> Option<ExitSnapshot> {
-        self.0.latest.lock().ok()?.clone()
+        self.0.latest.lock().ok()?.latest.clone()
     }
 
     pub(in crate::run) fn power_off(&self) -> Result<(), String> {
@@ -109,20 +116,24 @@ impl ExitUiRuntime {
     /// A stopped reader cannot leave a requested shutdown waiting for more reports.
     pub(in crate::run) fn unavailable(&self, current: DisplayModel) {
         if let Ok(mut latest) = self.shared.latest.lock() {
-            if let Some(previous) = latest.as_mut()
+            if let Some(previous) = latest.latest.as_mut()
                 && matches!(previous.stage, ExitStage::Complete | ExitStage::Failed)
             {
                 previous.can_power_off = false;
                 return;
             }
-            let display = self.frozen.as_ref().map_or(current, |f| f.display.clone());
+            let display = self
+                .frozen
+                .as_ref()
+                .map(|f| &f.display)
+                .or(latest.last_connected.as_ref())
+                .unwrap_or(&current)
+                .clone();
             let failed_rows: Vec<_> = display
                 .devices
                 .iter()
                 .enumerate()
-                .filter_map(|(index, row)| {
-                    (self.frozen.is_some() && row.connection == Connection::Dongle).then_some(index)
-                })
+                .filter_map(|(index, row)| (row.connection == Connection::Dongle).then_some(index))
                 .collect();
             let stage = if !self.power_requested() {
                 ExitStage::Idle
@@ -131,7 +142,7 @@ impl ExitUiRuntime {
             } else {
                 ExitStage::Failed
             };
-            *latest = Some(ExitSnapshot {
+            latest.latest = Some(ExitSnapshot {
                 can_power_off: false,
                 stage,
                 display,
@@ -146,6 +157,13 @@ impl ExitUiRuntime {
         current: DisplayModel,
         result: Option<&ExitResult>,
     ) {
+        let last_connected = (self.frozen.is_none()
+            && can_power_off
+            && current
+                .devices
+                .iter()
+                .any(|row| row.connection == Connection::Dongle))
+        .then(|| current.clone());
         let mut display = self.frozen.as_ref().map_or(current, |s| s.display.clone());
         let mut failed_rows = Vec::new();
         if let Some(result) = result {
@@ -181,7 +199,10 @@ impl ExitUiRuntime {
             None => ExitStage::Idle,
         };
         if let Ok(mut latest) = self.shared.latest.lock() {
-            *latest = Some(ExitSnapshot {
+            if let Some(last_connected) = last_connected {
+                latest.last_connected = Some(last_connected);
+            }
+            latest.latest = Some(ExitSnapshot {
                 can_power_off,
                 stage,
                 display,
