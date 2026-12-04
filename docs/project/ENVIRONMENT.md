@@ -18,13 +18,14 @@
 
 | 対象 | 状態 | 根拠 | 確かめた日 |
 |---|---|---|---|
-| Secrets `GEMINI_API_KEY`（課金を有効にしていないプロジェクトのキー） | 動作確認済み（検証用の `docs-agent-probe` で、エージェントが動いた）。本番の `docs-agent.yml` では未確認（まだ main にない） | #279、D-116、#280 の 12/2 のコメント | 12/2 |
-| Secrets `DOCS_APP_PRIVATE_KEY`、Variables `DOCS_APP_ID`（アプリ `openut-docs`） | 存在確認済み（`docs-agent-probe` の 1 回目で「あり」）。この鍵でトークンを作って書き込むことは未確認（DA-3 が main に入ってから、`dry_run` と最初の実行で分かる。名前や権限が違えば、start が何も書かずに失敗する） | #279、D-116、D-145、#280 の 12/2 のコメント | 12/2 |
+| Secrets `GEMINI_API_KEY`（課金を有効にしていないプロジェクトのキー） | 動作確認済み（本番の `docs-agent.yml` で、エージェントが README を書いた。12/4 の 2 回目。1 回目は、サーバーの側で取り消された） | #279、D-116、PR #472、D-186 | 12/4 |
+| Secrets `DOCS_APP_PRIVATE_KEY`、Variables `DOCS_APP_ID`（アプリ `openut-docs`） | 動作確認済み（この鍵で作ったトークンで、`openut-docs[bot]` が着手のコメントを書き、PR #472 を作った。その PR で CI が動き、`role:review` の知らせも届いた） | #279、D-116、PR #472、D-186 | 12/4 |
 | GitHub App `openut-docs`（オーナーのアカウントに作成。このレポジトリにインストール） | 報告済み | #279（オーナーの答え 12/2 15:55）、D-145 | 12/2 |
 | Actions のポリシー「PR Target」（`handoff-events.yml`・`handoff.yml` に `pull_request_target` を許可） | 動作確認済み（12/3 11:11 から、PR へのラベルで `handoff-events` が成功している） | #333、#332、D-136 | 12/3 |
-| 受け渡しの仕組み（`handoff.yml`）のマージと Issue のクローズの権限 | 動作確認済み（毎日、承認された PR をマージしている）。ワークフローのファイルを変える PR は、仕組みの権限ではマージできない（PM がマージする） | `roles/README.md` の 6 章 | 12/3 |
-| `handoff.yml` の 1 時間ごとの見直し（`schedule`） | 動いているが、まばら（11/30〜12/2 は 1 日 1 回ほど。12/2 20:21 のあとは実行がない）。12/2 のポリシーの変更より前からなので、ポリシーが原因ではない見込み。コメント・CI の完了・クローズのきっかけでは動いているので、手当てはしていない | Actions の実行の一覧（`event=schedule`） | 12/3 |
+| 受け渡しの仕組み（`handoff.yml`）のマージと Issue のクローズの権限 | 動作確認済み（毎日、承認された PR をマージしている。ワークフローのファイルを変える PR も、仕組みがマージする。#385） | `roles/README.md` の 6 章 | 12/4 |
+| `schedule` で起きるワークフロー（`handoff.yml` の 1 時間ごとの見直し、`docs-agent.yml` の 1 時間ごと） | **ほとんど動いていない**（`handoff.yml` は 11/30 から 1 日 1 回ほどで、12/3 22:53 のあとは実行がない。`docs-agent.yml` は、main に入ってから 12 時間、`schedule` の実行が 0 回）。原因は分かっていない（GitHub の側。レポジトリの中からは直せない）。コメント、CI の完了、クローズ、ラベルのきっかけでは動いている。**`schedule` だけに頼る動き（ドキュメント担当のやり直し、承認のあとの取りこぼしの拾い直し、これから入る `security-alerts.yml` の 6 時間ごと）は、PM が定期の回で見る**（ドキュメント担当は、ラベルの付け直しで起こせる） | Actions の実行の一覧（`gh api "repos/Rytaryu/OpenUT/actions/workflows/<名前>/runs?event=schedule"`）、#224 の 12/4 のコメント | 12/4 |
 | Windows のビルド（`build.yml`）の成果物 `openut-windows-x64`・`openut-windows-x64-trial` | 動作確認済み（main へのマージのたびに作られる。保存は 30 日） | Actions の実行の一覧 | 12/3 |
+| ラベル（管理: `role:*`・`backlog`・`needs-human`・`waiting`・`deferred`・`needs-triage`・`wake`。種別 7 つ。対象領域 17 個。名前と説明は英語） | 動作確認済み（12/4 に PM が作り、open の Issue の全部に付けた。いまあるラベルの名前は変えていない）。一覧は GitHub のラベルの画面が正 | #464、D-185、`roles/README.md` の 2 章（PR #473 のあと） | 12/4 |
 
 ## 担当の起動（Claude、ChatGPT、Cloudflare）
 
@@ -36,7 +37,7 @@
 | イベントのサーバー（Cloudflare Workers。`https://openut-handoff-events.ryou79pd.workers.dev`。`tools/handoff-events`） | 動作確認済み。Worker の変数 `COOLDOWN_SEC` は 600（オーナーが 12/2 18:31 に設定。報告済み） | D-105、D-115、D-118、PR #255 | 12/3 |
 | ChatGPT のコネクター「OpenUT handoff events」と、イベントで起動するタスク 2 つ（実装、レビュー） | 動作確認済み（12/3 も、ラベルで実装とレビューが起動している）。タスクの指示文を main の `claude-runner.md` の文に差し替えたことは、報告済み（代理投稿。指示文そのものは PM から読めない） | D-105、#307 の 12/3 のコメント | 12/3 |
 | 起動用の PR（#1）で起動する古いタスク | 失効（使わない。D-105） | `roles/README.md` の 3 章 | 12/2 |
-| ドキュメント担当を PC で動かす設定（Antigravity の CLI、タスク スケジューラ。`tools/docs-runner/`） | 失効（保留のまま、クラウドの方式に置き換える。残りの設定は頼まない。PC に済んだ分が残っているかは未確認） | D-113、D-140、D-144、#224 | 12/3 |
+| ドキュメント担当を PC で動かす設定（Antigravity の CLI、タスク スケジューラ。`tools/docs-runner/`） | 失効（クラウドの方式に置き換えた。残りの設定は頼まない。`tools/docs-runner/` は DA-6 で消す。#474。PC に済んだ分が残っているかは未確認） | D-113、D-140、D-144、D-186、#224 | 12/4 |
 
 ## オーナーの PC（デスクトップ。実機とログのある PC）
 
@@ -49,4 +50,5 @@ PM は、デスクトップの Claude のアプリに `C:\UTLogs` をつない�
 | VIVE Hub の SteamVR ドライバーの入り切り（`openut driver hub-off`・`hub-on`） | 動作確認済み（12/1 に、切ると OpenUT の 3 台だけが出て、入れると元に戻った）。いまどちらになっているかは未確認（`openut driver status` で分かる） | #220、D-90 | 12/1 |
 | ログの収集（`C:\UTLogs\Collect-UTLogs.cmd`。VIVE Hub のログと、トラッカーの中のログ） | 動作確認済み（1 台ずつつなぐ流れ）。2 台以上をつないだままの流れは未確認 | `history/STATUS-until-2026-12-03.md` の「ログの収集」 | 12/1 |
 | VIVE Hub の電源周波数の設定（50 Hz） | 存在確認済み（VIVE Hub のログの `Camera frame rate: 50`。OpenUT は、設定がなければこの値を引き継ぐ） | `settings-power.md` の 3.1（11/23〜28 のログ） | 11/28 |
+| VIVE Hub の Ultimate Tracker のランタイムの版 | 1.2.7 Beta（12/4 の 2 時ごろに、オーナーが 1.2.5 から更新した。報告済み。ベータをやめたときに 1.2.5 へ戻るかは未確認） | #387、D-173、PR #436 | 12/4 |
 | `C:\UTLogs\OpenUT\run-velocity.toml`（#317 用の設定） | 失効（#317 を取り下げた。#376 の用意で、`velocity.toml` と `velocity-angular.toml` を作る） | #317、#376 | 12/3 |
