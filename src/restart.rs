@@ -1,5 +1,7 @@
 //! Restart only after the caller has closed every runtime resource.
 
+pub mod desktop;
+
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
