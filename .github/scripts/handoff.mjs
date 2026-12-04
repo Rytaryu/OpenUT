@@ -196,9 +196,34 @@ export function closingIssuesIncludingCode(body) {
 }
 
 function withoutMarkdownCode(body) {
-  // A non-whitespace barrier prevents prose around code from forming a new phrase.
+  // Parse block structure before inline spans (CommonMark 3.1). Keep list
+  // indentation on every line, not just lines that also open a code fence.
+  const containers = [];
+  const blocks = [];
+  let paragraph = [];
   let fence = null;
-  const prose = body.replace(/\r\n?/g, '\n').split('\n').map((line) => {
+  const quotePrefix = /^ {0,3}> ?/;
+  const heading = /^ {0,3}#{1,6}(?: |$)/;
+  const setext = /^ {0,3}(?:=+|-+) *$/;
+  const thematic = /^ {0,3}(?:(?:\* *){3,}|(?:_ *){3,}|(?:- *){3,})$/;
+  const listPrefix = (text) => {
+    const match = /^( {0,3})([-+*]|\d{1,9}[.)])(?:( +)|$)/.exec(text);
+    if (!match) return null;
+    const width = match[1].length + match[2].length + (match[3]?.length <= 4 ? match[3].length : 1);
+    return { width, ordered: /^\d/.test(match[2]), first: /^1[.)]$/.test(match[2]),
+      nonempty: Boolean(text.slice(width).trim()) };
+  };
+  const fencePrefix = (text) => {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+    return match && (match[1][0] !== '`' || !match[2].includes('`')) ? match[1] : null;
+  };
+  const interrupts = (text) => quotePrefix.test(text) || listPrefix(text)
+    || heading.test(text) || setext.test(text) || thematic.test(text) || fencePrefix(text);
+  const flush = () => {
+    if (paragraph.length) blocks.push(withoutCodeSpans(paragraph.join('\n')));
+    paragraph = [];
+  };
+  for (let line of body.replace(/\r\n?/g, '\n').split('\n')) {
     // Markdown expands tabs to four-column stops, including list continuations.
     let added = 0;
     line = line.replace(/\t/g, (_, index) => {
@@ -206,54 +231,100 @@ function withoutMarkdownCode(body) {
       added += width - 1;
       return ' '.repeat(width);
     });
+    let content = line;
+    let matched = 0;
+    for (const container of containers) {
+      if (container.kind === 'quote') {
+        const prefix = quotePrefix.exec(content);
+        if (!prefix) break;
+        content = content.slice(prefix[0].length);
+      } else if (!content.trim()) {
+        content = ''; // Blank list continuations do not need indentation.
+      } else {
+        if (!content.startsWith(' '.repeat(container.width))) break;
+        content = content.slice(container.width);
+      }
+      matched += 1;
+    }
+    if (matched < containers.length) {
+      // Only a paragraph can continue lazily without its container markers.
+      // A fence ends when its containing quote/list ends, even if unclosed.
+      if (!fence && paragraph.length && content.trim() && !interrupts(content)) {
+        paragraph.push(line);
+        continue;
+      }
+      flush();
+      containers.length = matched;
+      fence = null;
+    }
     if (fence) {
-      let content = line;
-      // Strip only the quote/list container that opened this block. A new
-      // container marker inside code must not be mistaken for a closing fence.
-      for (let i = 0; content !== null && i < fence.quotes; i += 1) {
-        const quote = /^ {0,3}>[ \t]?/.exec(content);
-        content = quote ? content.slice(quote[0].length) : null;
-      }
-      if (content !== null && fence.indent) {
-        content = content.startsWith(' '.repeat(fence.indent)) ? content.slice(fence.indent) : null;
-      }
-      if (content !== null || !line.trim()) {
-        const close = content?.match(/^ {0,3}(`+|~+)[ \t]*$/);
-        if (close && close[1][0] === fence.mark[0] && close[1].length >= fence.mark.length) fence = null;
-        return '\0';
-      }
-      fence = null; // An unterminated fence ends with its quote/list container.
+      const close = /^ {0,3}(`+|~+) *$/.exec(content);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      blocks.push('\0');
+      continue;
     }
-    const open = /^((?: {0,3}>[ \t]?)*)( {0,3})((?:[-+*]|\d+[.)]) +)?(`+|~+)(.*)$/.exec(line);
-    if (open && open[4].length >= 3 && (open[4][0] !== '`' || !open[5].includes('`'))) {
-      fence = { mark: open[4], quotes: (open[1].match(/>/g) ?? []).length,
-        indent: open[3] ? open[2].length + open[3].length : 0 };
-      return '\0';
+    if (paragraph.length && setext.test(content)) {
+      flush();
+      blocks.push('\0');
+      continue;
     }
-    return line;
-  }).join('\n');
-  // Code spans may cross a line, but not a paragraph or a fenced block.
-  return prose.split(/(\n[ \t]*\n|\0)/).map((paragraph) => {
-    const runs = [...paragraph.matchAll(/`+/g)];
-    let result = '';
-    let end = 0;
-    for (let i = 0; i < runs.length; i += 1) {
-      const open = runs[i];
-      let backslashes = 0;
-      for (let at = open.index - 1; paragraph[at] === '\\'; at -= 1) backslashes += 1;
-      // An escape makes only the first backtick literal, not the rest of its run.
-      const escaped = backslashes % 2;
-      const width = open[0].length - escaped;
-      if (!width) continue;
-      let close = i + 1;
-      while (close < runs.length && runs[close][0].length !== width) close += 1;
-      if (close === runs.length) continue; // An unmatched backtick run is literal prose.
-      result += paragraph.slice(end, open.index + escaped) + '\0';
-      end = runs[close].index + runs[close][0].length;
-      i = close;
+    // A new quote or list item starts a new block, even beside unmatched ticks.
+    while (true) {
+      const quote = quotePrefix.exec(content);
+      const list = !thematic.test(content) && listPrefix(content);
+      // Inside the same container, an empty new item cannot interrupt a
+      // paragraph, and a new ordered list must start at 1 (CommonMark 5.2).
+      if (!quote && (!list || (paragraph.length && (!list.nonempty || (list.ordered && !list.first))))) break;
+      flush();
+      if (quote) {
+        containers.push({ kind: 'quote' });
+        content = content.slice(quote[0].length);
+      } else {
+        containers.push({ kind: 'list', width: list.width });
+        content = content.slice(list.width);
+      }
     }
-    return result + paragraph.slice(end);
-  }).join('');
+    const open = fencePrefix(content);
+    if (open) {
+      flush();
+      fence = open;
+      blocks.push('\0');
+    } else if (!content.trim() || thematic.test(content) || (!paragraph.length && /^ {4}/.test(content))) {
+      flush();
+      blocks.push('\0');
+    } else if (heading.test(content)) {
+      flush();
+      blocks.push(withoutCodeSpans(line));
+    } else {
+      paragraph.push(line);
+    }
+  }
+  flush();
+  // Non-whitespace barriers prevent text in separate blocks, or around code,
+  // from forming a closing phrase that was not present in a single block.
+  return blocks.join('\0');
+}
+
+function withoutCodeSpans(paragraph) {
+  const runs = [...paragraph.matchAll(/`+/g)];
+  let result = '';
+  let end = 0;
+  for (let i = 0; i < runs.length; i += 1) {
+    const open = runs[i];
+    let backslashes = 0;
+    for (let at = open.index - 1; paragraph[at] === '\\'; at -= 1) backslashes += 1;
+    // An escape makes only the first backtick literal, not the rest of its run.
+    const escaped = backslashes % 2;
+    const width = open[0].length - escaped;
+    if (!width) continue;
+    let close = i + 1;
+    while (close < runs.length && runs[close][0].length !== width) close += 1;
+    if (close === runs.length) continue; // An unmatched backtick run is literal prose.
+    result += paragraph.slice(end, open.index + escaped) + '\0';
+    end = runs[close].index + runs[close][0].length;
+    i = close;
+  }
+  return result + paragraph.slice(end);
 }
 
 const marker = (kind, id) => `<!-- handoff:${kind} ${id} -->`;

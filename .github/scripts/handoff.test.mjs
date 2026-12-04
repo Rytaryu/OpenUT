@@ -245,7 +245,7 @@ test('closing examples in fenced code use the matching character and minimum clo
 test('quoted and list-item fences exclude code without swallowing following prose', () => {
   for (const mark of ['```', '~~~']) {
     for (const [start, continued] of [['> ', '> '], ['- ', '  '], ['10. ', '    '], ['> - ', '>   ']]) {
-      const body = `Closes #1\n${start}${mark}\n${continued}Fixes #2\n${continued}${mark}\nResolves #3`;
+      const body = `Closes #1\n\n${start}${mark}\n${continued}Fixes #2\n${continued}${mark}\nResolves #3`;
       assert.deepEqual(closingIssues(body), [1, 3], body);
       assert.deepEqual(closingIssues(`${start}${mark}\n${continued}Fixes #2\n\nCloses #3`), [3], start);
     }
@@ -254,6 +254,74 @@ test('quoted and list-item fences exclude code without swallowing following pros
   assert.deepEqual(closingIssues('> ~~~\n> Closes #1\n> - ~~~\n> Fixes #2\n> ~~~\nResolves #3'), [3]);
   assert.deepEqual(closingIssues('- ~~~\n\tCloses #1\n\t~~~\nFixes #2'), [2]);
   assert.deepEqual(closingIssues('> - ~~~\n>\tCloses #1\n>\t~~~\nFixes #2'), [2]);
+});
+
+test('fences on list continuation lines keep their containing list through EOF', () => {
+  for (const mark of ['~~~', '```']) {
+    for (const [item, continued] of [
+      ['- example', '    '],
+      ['1. example', '     '],
+      ['- outer\n  - example', '      '],
+      ['> - outer\n>   1. example', '>       '],
+      ['-', '    '],
+    ]) {
+      const code = `${item}\n${continued}${mark}\n${continued}Closes #9`;
+      assert.deepEqual(closingIssues(code), [], code);
+      const closed = `${code}\n${continued}${mark}\n\nCloses #7`;
+      assert.deepEqual(closingIssues(closed), [7], closed);
+    }
+  }
+});
+
+test('code spans never consume prose from a different Markdown block', () => {
+  for (const body of [
+    '- `example\n- Closes #7\n- ending`',
+    '- `example\n  - Closes #7\n  - ending`',
+    '# `example\nCloses #7\nending`',
+    '`example\n# Closes #7\nending`',
+    '`example\n---\nCloses #7\nending`',
+    '> `example\n>\n> Closes #7\n> ending`',
+    '> `example\n> > Closes #7\n> ending`',
+  ]) assert.deepEqual(closingIssues(body), [7], body);
+  for (const body of [
+    '- `example\nCloses #9\nending`\n\nCloses #7',
+    '> `example\nCloses #9\nending`\n\nCloses #7',
+    '- `example\n  Closes #9\n  ending`\n\nCloses #7',
+    '> `example\n> Closes #9\n> ending`\n\nCloses #7',
+    '> `example\n> 10. Closes #9\n> ending`\n\nCloses #7',
+    '- `example\n  2. Closes #9\n  ending`\n\nCloses #7',
+  ]) assert.deepEqual(closingIssues(body), [7], body);
+  assert.deepEqual(closingIssues('> ~~~\n> Closes #9\n\n> Closes #7'), [7]);
+  assert.deepEqual(closingIssues('> ~~~\n> Closes #9\n>\n> Closes #8'), []);
+  assert.deepEqual(closingIssues('Fixes： #7\nResolves　#8\nCloses\n#9'), [7, 8, 9]);
+  assert.deepEqual(closingIssues('Closes\n\n#9'), []);
+  // An ordered list starting after 1 cannot interrupt an existing paragraph.
+  assert.deepEqual(closingIssues('paragraph\n10. ~~~\n    Closes #7\n    ~~~'), [7]);
+  assert.deepEqual(closingIssues('1. `example\n2. Closes #7\n3. ending`'), [7]);
+  assert.deepEqual(closingIssues('> `example\n10. Closes #9\nending`\n\nCloses #7'), [9, 7]);
+  assert.deepEqual(closingIssues('- `example\n2. Closes #9\nending`\n\nCloses #7'), [9, 7]);
+  assert.deepEqual(closingIssues('1. `example\n2) Closes #9\nending`'), [9]);
+});
+
+test('empty new list items cannot interrupt a paragraph inside the same container', () => {
+  for (const body of [
+    '> `open\n> +\n> Closes #9\n> end`',
+    '`open\n+\nCloses #9\nend`',
+    '- `open\n  +\n  Closes #9\n  end`',
+  ]) assert.deepEqual(closingIssues(body), [], body);
+  for (const body of [
+    '> `open\n+\nCloses #9\nend`',
+    '+ `open\n+\n+ Closes #9\n+ end`',
+    '1. `open\n2.\n3. Closes #9\n4. end`',
+  ]) assert.deepEqual(closingIssues(body), [9], body);
+});
+
+test('nested fences close or end on dedent without hiding following prose', () => {
+  for (const [body, expected] of [
+    ['- outer\n  - inner\n    ~~~\n    Closes #11\n    ~~~\n    Fixes #12\nResolves #13', [12, 13]],
+    ['> 10. outer\n>     - inner\n>       ```\n>       Fixes #21\n>       ```\n>       Resolves #22\nCloses #23', [22, 23]],
+    ['- outer\n  - inner\n    ~~~\n    Closes #31\n  Fixes #32\nResolves #33', [32, 33]],
+  ]) assert.deepEqual(closingIssues(body), expected, body);
 });
 
 // An in-memory GitHub with just what the sweep touches.
