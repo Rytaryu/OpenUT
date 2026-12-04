@@ -8,7 +8,7 @@ use openut_core::display::{
 use openut_core::event::Battery;
 use openut_core::rules::{RuleId, Step};
 use openut_core::state::{Connection, DongleState};
-use openut_core::tracker::HubNumber;
+use openut_core::tracker::{HubNumber, Serial};
 
 #[cfg(test)]
 mod tests;
@@ -28,7 +28,6 @@ pub(super) struct WindowView<'a> {
     pub(super) map: StatusValue,
     pub(super) calibration: StatusValue,
     pub(super) devices: Vec<DeviceView<'a>>,
-    pub(super) serial_tails_only: bool,
     pub(super) count: Option<String>,
     pub(super) greyed: bool,
     pub(super) pick_folder: bool,
@@ -44,6 +43,7 @@ pub(super) struct DeviceView<'a> {
     pub(super) name: String,
     pub(super) host: bool,
     pub(super) serial: Option<(&'a str, &'a str)>,
+    pub(super) notice_tail: Option<&'a str>,
     pub(super) status: &'static str,
     pub(super) tone: DeviceTone,
     pub(super) connection: Connection,
@@ -137,19 +137,62 @@ pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
 }
 
 pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
-    window_with_devices(display, tracking_wait_s, device, false)
+    window_with_devices(display, tracking_wait_s, device)
+}
+
+#[cfg(test)]
+pub(super) fn trial_window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
+    trial_window_with_tail_length(
+        display,
+        tracking_wait_s,
+        trial_serial_tail_length(display, None),
+    )
 }
 
 #[cfg(any(test, all(windows, feature = "unverified-commands")))]
-pub(super) fn trial_window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
-    window_with_devices(display, tracking_wait_s, trial_device, true)
+pub(super) fn trial_window_with_tail_length(
+    display: &DisplayModel,
+    tracking_wait_s: u64,
+    tail_length: usize,
+) -> WindowView<'_> {
+    window_with_devices(display, tracking_wait_s, |row| {
+        trial_device(row, tail_length)
+    })
+}
+
+#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+pub(super) fn trial_serial_tail_length(
+    display: &DisplayModel,
+    pairing: Option<&openut_runtime::pairing::PairingView>,
+) -> usize {
+    openut_core::tracker::serial_tail_length_for_serials(
+        display
+            .devices
+            .iter()
+            .filter_map(|row| row.serial.as_ref())
+            .chain(
+                pairing
+                    .into_iter()
+                    .flat_map(|view| view.slots.iter())
+                    .filter_map(|slot| slot.serial.as_ref()),
+            ),
+    )
+}
+
+pub(super) fn serial_parts(serial: &Serial, tail_length: usize) -> (&str, &str) {
+    let value = serial.0.as_str();
+    let split = value
+        .char_indices()
+        .rev()
+        .nth(tail_length.saturating_sub(1))
+        .map_or(0, |(index, _)| index);
+    value.split_at(split)
 }
 
 fn window_with_devices<'a>(
     display: &'a DisplayModel,
     tracking_wait_s: u64,
-    device: fn(&'a DeviceRow) -> DeviceView<'a>,
-    serial_tails_only: bool,
+    device: impl Fn(&'a DeviceRow) -> DeviceView<'a>,
 ) -> WindowView<'a> {
     let selected = display.line.as_ref().and_then(|line| match line {
         Line::Fault(row) if active_fault(row) => Some(row),
@@ -207,8 +250,15 @@ fn window_with_devices<'a>(
             }
             CalibrationView::Unknown => StatusValue::UNKNOWN,
         },
-        devices: display.devices.iter().map(device).collect(),
-        serial_tails_only,
+        devices: display
+            .devices
+            .iter()
+            .map(|row| {
+                let mut device = device(row);
+                device.notice_tail = safe_notice_tail(device.notice_tail, display);
+                device
+            })
+            .collect(),
         count: (counts_available(display) && !display.devices.is_empty()).then(|| {
             format!(
                 "現在トラッキング中：{} / {}",
@@ -291,16 +341,23 @@ fn device(row: &DeviceRow) -> DeviceView<'_> {
         row.label
             .serial_tail
             .as_deref()
-            .and_then(|tail| value.strip_suffix(tail).map(|prefix| (prefix, tail)))
+            .filter(|tail| !tail.is_empty())
+            .and_then(|tail| {
+                value
+                    .strip_suffix(tail)
+                    .map(|_| serial_parts(serial, tail.chars().count()))
+            })
             .unwrap_or((value, ""))
     });
     device_with_serial(row, serial)
 }
 
 #[cfg(any(test, all(windows, feature = "unverified-commands")))]
-pub(super) fn trial_device(row: &DeviceRow) -> DeviceView<'_> {
-    // Trial display labels have already been checked against the tracker roster.
-    let serial = row.label.serial_tail.as_deref().map(|tail| ("…", tail));
+pub(super) fn trial_device(row: &DeviceRow, tail_length: usize) -> DeviceView<'_> {
+    let serial = row
+        .serial
+        .as_ref()
+        .map(|serial| serial_parts(serial, tail_length));
     device_with_serial(row, serial)
 }
 
@@ -317,6 +374,8 @@ fn device_with_serial<'a>(
         name,
         host: row.host,
         serial,
+        notice_tail: serial
+            .and_then(|(prefix, tail)| (!prefix.is_empty() && !tail.is_empty()).then_some(tail)),
         status,
         tone,
         connection: row.connection,
@@ -325,6 +384,36 @@ fn device_with_serial<'a>(
             .filter(|_| row.connection != Connection::Disconnected),
         firmware: row.firmware.as_deref(),
     }
+}
+
+pub(super) fn safe_notice_tail<'a>(
+    tail: Option<&'a str>,
+    display: &DisplayModel,
+) -> Option<&'a str> {
+    tail.filter(|tail| {
+        !tail.is_empty()
+            && !tail.chars().any(char::is_control)
+            && !display
+                .devices
+                .iter()
+                .filter_map(|row| row.serial.as_ref())
+                .any(|serial| !serial.0.is_empty() && tail.contains(&serial.0))
+    })
+}
+
+#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+pub(super) fn trial_notice_tail<'a>(
+    tail: Option<&'a str>,
+    display: &DisplayModel,
+    pairing: Option<&openut_runtime::pairing::PairingView>,
+) -> Option<&'a str> {
+    safe_notice_tail(tail, display).filter(|tail| {
+        !pairing
+            .into_iter()
+            .flat_map(|view| view.slots.iter())
+            .filter_map(|slot| slot.serial.as_ref())
+            .any(|serial| !serial.0.is_empty() && tail.contains(&serial.0))
+    })
 }
 
 fn device_status(connection: Connection, state: Option<UserState>) -> (&'static str, DeviceTone) {

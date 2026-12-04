@@ -510,14 +510,7 @@ fn table(
             for (row_index, device) in view.devices.iter().enumerate() {
                 let row = ui
                     .push_id(row_index, |ui| {
-                        tracker_row(
-                            ui,
-                            device,
-                            view.greyed,
-                            view.serial_tails_only,
-                            width,
-                            name_width,
-                        )
+                        tracker_row(ui, device, view.greyed, width, name_width)
                     })
                     .inner;
                 #[cfg(not(feature = "unverified-commands"))]
@@ -583,7 +576,6 @@ fn tracker_row(
     ui: &mut egui::Ui,
     entry: &DeviceView<'_>,
     greyed: bool,
-    serial_tails_only: bool,
     width: f32,
     name_width: f32,
 ) -> Rect {
@@ -592,7 +584,7 @@ fn tracker_row(
     let mut serial = LayoutJob::default();
     serial.wrap.max_width = (name_width - 59.0).max(1.0);
     let (prefix, suffix) = entry.serial.unwrap_or(("—", ""));
-    let suffix_ink = if serial_tails_only { INK } else { name_ink };
+    let suffix_ink = name_ink;
     for (value, bold, color) in [(prefix, false, INK_2), (suffix, true, suffix_ink)] {
         serial.append(
             value,
@@ -649,14 +641,12 @@ fn tracker_row(
         name_ink,
     );
     let serial_at = pos2(left, name_top + 22.0);
-    if serial_tails_only {
-        ui.interact(
-            Rect::from_min_size(serial_at, serial.size()),
-            ui.scope_id().with("tracker-serial"),
-            Sense::hover(),
-        )
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, serial.text()));
-    }
+    ui.interact(
+        Rect::from_min_size(serial_at, serial.size()),
+        ui.scope_id().with("tracker-serial"),
+        Sense::hover(),
+    )
+    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, serial.text()));
     p.galley(serial_at, serial, name_ink);
 
     let x = row.left() + name_width;

@@ -30,6 +30,7 @@ pub(in crate::ui::desktop) enum Problem {
 pub(in crate::ui::desktop) fn admission(
     ui: &mut egui::Ui,
     view: &PairingView,
+    serial_tail_length: usize,
     focus: bool,
     reason_visible: bool,
 ) -> Option<PairingAction> {
@@ -53,7 +54,7 @@ pub(in crate::ui::desktop) fn admission(
         ui.add_space(20.0);
         steps(ui, view);
         ui.add_space(24.0);
-        let remove = slots(ui, view);
+        let remove = slots(ui, view, serial_tail_length);
         ui.add_space(28.0);
         let done_clicked = primary(ui, DONE, 148.0, focus && !reason_visible);
         if close_clicked || done_clicked {
@@ -200,8 +201,18 @@ fn steps(ui: &mut egui::Ui, view: &PairingView) {
     }
 }
 
-fn slots(ui: &mut egui::Ui, view: &PairingView) -> Option<PairingAction> {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SLOT_HEIGHT), Sense::hover());
+fn slots(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<PairingAction> {
+    let serials: Vec<_> = view
+        .slots
+        .iter()
+        .map(|slot| slot_serial(ui.painter(), slot, tail_length))
+        .collect();
+    let height = serials
+        .iter()
+        .flatten()
+        .map(|serial| 16.0 + 48.0 + 10.0 + serial.size().y + 14.0)
+        .fold(SLOT_HEIGHT, f32::max);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let light_color = if view.slots.iter().any(|slot| slot.first_waiting) && animations_enabled() {
         ui.ctx().request_repaint_after(Duration::from_millis(33));
         let time = ui.input(|input| input.time);
@@ -212,8 +223,15 @@ fn slots(ui: &mut egui::Ui, view: &PairingView) -> Option<PairingAction> {
     let mut action = None;
     for (index, slot) in view.slots.iter().enumerate() {
         let min = row.min + vec2(index as f32 * (SLOT_WIDTH + SLOT_GAP), 0.0);
-        let bounds = Rect::from_min_size(min, vec2(SLOT_WIDTH, SLOT_HEIGHT));
-        draw_slot(ui, bounds, index, slot, light_color);
+        let bounds = Rect::from_min_size(min, vec2(SLOT_WIDTH, height));
+        draw_slot(
+            ui,
+            bounds,
+            index,
+            slot,
+            serials[index].as_ref(),
+            light_color,
+        );
         if let Some(remove) = slot.unpair_action() {
             let button =
                 Rect::from_min_size(bounds.right_top() + vec2(-28.0, 4.0), vec2(24.0, 24.0));
@@ -230,6 +248,7 @@ fn draw_slot(
     bounds: Rect,
     index: usize,
     slot: &PairingSlotView,
+    serial: Option<&std::sync::Arc<egui::Galley>>,
     light_color: Color32,
 ) {
     let painter = ui.painter();
@@ -274,32 +293,52 @@ fn draw_slot(
                 painter.circle_filled(mark, 8.0, PANEL_2);
                 painter.circle_filled(mark, 6.0, OK);
             }
-            if let Some(tail) = &slot.serial_tail {
-                let mut serial = LayoutJob::default();
-                for (text, bold, color) in [("…", false, INK_2), (tail.as_str(), true, INK)] {
-                    serial.append(
-                        text,
-                        0.0,
-                        egui::TextFormat {
-                            font_id: font(13.0, bold),
-                            color,
-                            ..Default::default()
-                        },
-                    );
-                }
-                let serial = painter.layout_job(serial);
-                let text_bounds =
-                    Rect::from_center_size(bounds.center_top() + vec2(0.0, 83.0), serial.size());
+            if let Some(serial) = serial {
+                let text_bounds = Rect::from_min_size(
+                    pos2(
+                        bounds.center().x - serial.size().x / 2.0,
+                        bounds.top() + 74.0,
+                    ),
+                    serial.size(),
+                );
                 ui.interact(
                     text_bounds,
                     ui.scope_id().with(("pairing-serial", index)),
                     Sense::hover(),
                 )
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, serial.text()));
-                painter.galley(text_bounds.min, serial, INK);
+                painter.galley(text_bounds.min, std::sync::Arc::clone(serial), INK);
             }
         }
     }
+}
+
+fn slot_serial(
+    painter: &egui::Painter,
+    slot: &PairingSlotView,
+    tail_length: usize,
+) -> Option<std::sync::Arc<egui::Galley>> {
+    Some(painter.layout_job(slot_serial_job(slot.serial.as_ref()?, tail_length)))
+}
+
+fn slot_serial_job(serial: &openut_core::tracker::Serial, tail_length: usize) -> LayoutJob {
+    let (prefix, tail) = crate::ui::view::serial_parts(serial, tail_length);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = SLOT_WIDTH - 16.0;
+    job.wrap.break_anywhere = true;
+    for (text, bold, color) in [(prefix, false, INK_2), (tail, true, INK)] {
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id: font(13.0, bold),
+                color,
+                line_height: Some(18.0),
+                ..Default::default()
+            },
+        );
+    }
+    job
 }
 
 fn cross_button(
@@ -355,6 +394,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn full_pairing_serials_use_regular_prefix_bold_suffix_and_bounded_wrapping() {
+        use openut_core::tracker::Serial;
+        let serial = Serial("SYNTHAAAA0001".into());
+        let job = slot_serial_job(&serial, 5);
+        assert_eq!(job.text, serial.0);
+        assert_eq!(&job.text[job.sections[0].byte_range.clone()], "SYNTHAAA");
+        assert_eq!(&job.text[job.sections[1].byte_range.clone()], "A0001");
+        assert_eq!(job.sections[0].format.font_id, font(13.0, false));
+        assert_eq!(job.sections[1].format.font_id, font(13.0, true));
+        assert_eq!(job.wrap.max_width, 104.0);
+        assert!(job.wrap.break_anywhere);
+
+        let short = slot_serial_job(&Serial("AB12".into()), 4);
+        assert_eq!(short.text, "AB12");
+        assert!(
+            short
+                .sections
+                .iter()
+                .filter(|section| !section.byte_range.is_empty())
+                .all(|section| section.format.font_id == font(13.0, true))
+        );
+    }
+
+    #[test]
+    fn long_pairing_serials_wrap_inside_equal_height_cards() {
+        use openut_core::tracker::Serial;
+        use openut_runtime::pairing::{Pairing, PairingConfig};
+        let mut view = Pairing::new(PairingConfig::default()).view();
+        view.slots[0].state = PairingSlotState::PairedConnected;
+        view.slots[0].serial = Some(Serial("W".repeat(32)));
+        view.slots[1].state = PairingSlotState::PairedDisconnected;
+        view.slots[1].serial = Some(Serial("AB12".into()));
+        let context = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts
+            .families
+            .insert(super::super::fonts::bold_family(), regular);
+        context.set_fonts(fonts);
+        for _ in 0..2 {
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    slots(ui, &view, 4);
+                },
+            );
+            let cards: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Rect(shape)
+                        if shape.rect.width() == SLOT_WIDTH
+                            && [BG, PANEL_2].contains(&shape.fill) =>
+                    {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cards.len(), 5);
+            assert!(cards[0].height() > SLOT_HEIGHT);
+            assert!(cards.iter().all(|card| card.height() == cards[0].height()));
+            for text in ["W".repeat(32), "AB12".into()] {
+                let serial = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        Shape::Text(shape) if shape.galley.text() == text => Some(shape),
+                        _ => None,
+                    })
+                    .unwrap();
+                assert!(serial.galley.size().x <= 104.001);
+                assert!(serial.pos.y + serial.galley.size().y <= cards[0].bottom() - 14.0 + 0.001);
+            }
+        }
+    }
+
+    #[test]
     fn operation_conflicts_and_dongle_stop_use_shared_reason_text() {
         use openut_runtime::operations::Conflict;
         for conflict in [
@@ -406,7 +526,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    slots(ui, &view);
+                    slots(ui, &view, 4);
                 },
             );
             output.textures_delta.clear();

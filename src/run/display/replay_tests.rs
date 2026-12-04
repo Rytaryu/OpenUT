@@ -61,6 +61,14 @@ impl Replay {
 
     fn apply(&mut self, at_ms: u64, outputs: Vec<Output>) -> Vec<String> {
         let notices = self.display.apply(at_ms, outputs);
+        let model = self.display.model();
+        let debug = format!("{model:?}");
+        for private_value in [HOST_SERIAL, CLIENT_SERIAL] {
+            assert!(
+                !debug.contains(private_value),
+                "display debug exposed a fixture serial"
+            );
+        }
         for line in notices.iter().chain(&self.display.lines()) {
             let lowercase = line.to_ascii_lowercase();
             for private_value in [

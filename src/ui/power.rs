@@ -45,7 +45,7 @@ pub(super) fn failure_notice(
         .name
         .strip_prefix("VIVE Ultimate Tracker ")
         .unwrap_or("");
-    let tail = device.serial.map_or("", |(_, tail)| tail);
+    let tail = device.notice_tail.unwrap_or("");
     let name = if tail.is_empty() {
         format!("トラッカー{number}")
     } else {
@@ -109,6 +109,7 @@ mod tests {
         DeviceView {
             name: "VIVE Ultimate Tracker 3".to_owned(),
             serial: Some(("SYNTHETIC-", "0003")),
+            notice_tail: Some("0003"),
             host: false,
             status: "接続済み",
             tone: DeviceTone::Ok,
@@ -169,6 +170,7 @@ mod tests {
         assert!(!notice.headline.contains("SYNTHETIC"));
         device.name = "VIVE Ultimate Tracker 4".to_owned();
         device.serial = Some(("SYNTHETIC-", "0004"));
+        device.notice_tail = Some("0004");
         assert_eq!(
             failure_notice(&device, Some(action()), &view)
                 .unwrap()
@@ -177,6 +179,7 @@ mod tests {
         );
         device.name = "VIVE Ultimate Tracker".to_owned();
         device.serial = None;
+        device.notice_tail = None;
         assert_eq!(
             failure_notice(&device, Some(action()), &view)
                 .unwrap()

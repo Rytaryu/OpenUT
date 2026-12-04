@@ -102,13 +102,14 @@ impl Dialogs {
         &mut self,
         ui: &mut egui::Ui,
         view: Option<&PairingView>,
+        serial_tail_length: usize,
     ) -> Option<PairingAction> {
         let overlay = self.reason.is_some();
         let admission = if self.admission
             && let Some(view) = view
         {
             let focus = !overlay && std::mem::take(&mut self.focus_admission);
-            pairing::admission(ui, view, focus, overlay)
+            pairing::admission(ui, view, serial_tail_length, focus, overlay)
         } else {
             None
         };
