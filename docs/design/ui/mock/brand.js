@@ -17,7 +17,9 @@
   const RING = { r: 34, w: 16 };
   const DOT = 13;
   // B and C: the ring opens around the gap angle (screen degrees, 0 = right, -90 = up). B moves the dot into the gap.
-  const GAP = { at: -45, half: 38 };
+  // The opening is the top-right quarter: the cuts sit at 12 o'clock (-90) and 3 o'clock (0), so with butt caps one
+  // cut face is exactly vertical and the other exactly horizontal (the owner's note on #494; it was 76 degrees before).
+  const GAP = { at: -45, half: 45 };
   const ORBIT_DOT = 12.5;
   // C1-C3 (brand.md 2.2): C with something added in its opening. C1 and C2 add a dot whose diameter is the ring's width
   // (on the ring's centre line, or riding its outer edge); C3 adds two arcs round the centre dot, each half the ring's
