@@ -1,6 +1,7 @@
 use std::io::Cursor;
 use std::num::NonZeroU32;
 
+use openut::config::RunConfig;
 use openut::run::pipeline::Pipeline;
 use openut_bridge::{Packet, Payload, Pose, TrackingState};
 use openut_dongle::decode::{DongleEvent, PoseSample};
@@ -174,7 +175,11 @@ fn each_tracker_needs_consecutive_emitted_tracked_frames_and_loss_never_predicts
 
 #[test]
 fn safety_checks_use_the_transformed_vector_and_only_count_rejected_velocity_values() {
-    let mut pipeline = pipeline(true, 0);
+    let config = RunConfig::default();
+    let mut pipeline = pipeline(
+        config.bridge.send_velocity,
+        config.bridge.extra_prediction_ms,
+    );
     apply(&mut pipeline, 1, 'A', 2, [0.0; 3]);
     for (index, velocity) in [
         [f32::NAN, 0.0, 0.0],
@@ -213,7 +218,7 @@ fn safety_checks_use_the_transformed_vector_and_only_count_rejected_velocity_val
 }
 
 #[test]
-fn prediction_adds_to_age_with_saturation_while_the_default_and_disabled_paths_stay_zero() {
+fn prediction_adds_to_age_with_saturation_while_unconfigured_and_disabled_pipelines_stay_zero() {
     for mut pipeline in [
         Pipeline::new(
             NonZeroU32::new(17).unwrap(),
@@ -280,7 +285,7 @@ fn refreshing_age_before_send_preserves_prediction_once_through_bridge_encoding(
 }
 
 #[test]
-fn synthetic_recording_replays_flagged_states_and_opt_in_velocity_through_bridge_encoding() {
+fn synthetic_recording_replays_default_disabled_and_invalid_velocity_settings_through_bridge() {
     let header = Header {
         tool: "synthetic velocity replay".into(),
         mode: Mode::Record,
@@ -315,28 +320,65 @@ fn synthetic_recording_replays_flagged_states_and_opt_in_velocity_through_bridge
             }))
             .unwrap();
     }
-    let mut replay = Replay::new(Cursor::new(recording.into_inner())).unwrap();
-    let mut pipeline = pipeline(true, 10);
-    let mut poses = Vec::new();
-    while let Some(step) = replay.read_step().unwrap() {
-        if let Some(event) = step.event {
-            let packets = pipeline.apply_event(step.mono_us, step.mono_us + 12, &event);
-            for packet in packets {
-                let bytes = openut_bridge::encode(&packet).unwrap();
-                let packet = openut_bridge::decode(&bytes).unwrap();
-                if let Payload::Pose(pose) = packet.payload {
-                    poses.push(pose);
+    let recording = recording.into_inner();
+    let (default, warning) = RunConfig::read(None);
+    assert_eq!(warning, None);
+    for (config, enabled, prediction_ms) in [
+        (default, true, 0),
+        (
+            RunConfig::parse("[bridge]\nsend_velocity = false\n").unwrap(),
+            false,
+            0,
+        ),
+        (
+            RunConfig::parse("[bridge]\nsend_velocity = 'invalid'\n").unwrap(),
+            true,
+            0,
+        ),
+        (
+            RunConfig::parse("[bridge]\nsend_velocity = true\nextra_prediction_ms = 10\n").unwrap(),
+            true,
+            10,
+        ),
+    ] {
+        let mut replay = Replay::new(Cursor::new(&recording)).unwrap();
+        let mut pipeline = Pipeline::new(
+            NonZeroU32::new(17).unwrap(),
+            0,
+            config.axis_map,
+            config.body_rotation,
+        )
+        .with_prediction(
+            config.bridge.send_velocity,
+            config.bridge.extra_prediction_ms,
+        )
+        .with_angular_velocity(config.bridge.angular_velocity);
+        let mut poses = Vec::new();
+        while let Some(step) = replay.read_step().unwrap() {
+            if let Some(event) = step.event {
+                let packets = pipeline.apply_event(step.mono_us, step.mono_us + 12, &event);
+                for packet in packets {
+                    let bytes = openut_bridge::encode(&packet).unwrap();
+                    let packet = openut_bridge::decode(&bytes).unwrap();
+                    if let Payload::Pose(pose) = packet.payload {
+                        poses.push(pose);
+                    }
                 }
             }
         }
-    }
-    assert_eq!(poses.len(), 5);
-    for (pose, moving) in poses.into_iter().zip([false, true, false, false, true]) {
-        assert_eq!(
-            pose.velocity,
-            if moving { [1.0, 2.0, 3.0] } else { [0.0; 3] }
-        );
-        assert_eq!(pose.angular_velocity, [0.0; 3]);
-        assert_eq!(pose.age_us, 10_012);
+        assert_eq!(poses.len(), 5);
+        for (pose, moving) in poses.into_iter().zip([false, true, false, false, true]) {
+            assert_eq!(
+                pose.velocity,
+                if enabled && moving {
+                    [1.0, 2.0, 3.0]
+                } else {
+                    [0.0; 3]
+                }
+            );
+            assert_eq!(pose.angular_velocity, [0.0; 3]);
+            assert_eq!(pose.age_us, prediction_ms * 1_000 + 12);
+        }
+        assert_eq!(pipeline.stats().zeroed_velocity_samples, 0);
     }
 }

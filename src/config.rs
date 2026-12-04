@@ -56,7 +56,7 @@ pub struct BridgeSettings {
 impl Default for BridgeSettings {
     fn default() -> Self {
         Self {
-            send_velocity: false,
+            send_velocity: true,
             angular_velocity: AngularVelocity::default(),
             extra_prediction_ms: 0,
             identify_wait_ms: DEFAULT_BRIDGE_IDENTIFY_WAIT_MS,
@@ -127,7 +127,7 @@ impl ConfigWarning {
             Self::Syntax => "設定の形式が違うため、既定値を使います。",
             Self::Port => "bridge.port は 1〜65535 にしてください。既定値を使います。",
             Self::BridgeMotion => {
-                "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ false、'off'、0 を使います。"
+                "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'off'、0 を使います。"
             }
             Self::BridgeIdentifyWait => {
                 "bridge.identify_wait_ms は 1,000〜30,000 の整数にしてください。既定値の 10,000 ms を使います。"
@@ -209,7 +209,7 @@ impl BridgeConfig {
         let invalid_identify_wait = self.identify_wait_ms.is_some() && identify_wait_ms.is_none();
         (
             BridgeSettings {
-                send_velocity: send_velocity.unwrap_or_default(),
+                send_velocity: send_velocity.unwrap_or(BridgeSettings::default().send_velocity),
                 angular_velocity: angular_velocity.unwrap_or_default(),
                 extra_prediction_ms: extra_prediction_ms.unwrap_or_default(),
                 identify_wait_ms: identify_wait_ms.unwrap_or(DEFAULT_BRIDGE_IDENTIFY_WAIT_MS),
@@ -950,13 +950,19 @@ mod tests {
         assert_eq!(
             RunConfig::default().bridge,
             BridgeSettings {
-                send_velocity: false,
+                send_velocity: true,
                 angular_velocity: AngularVelocity::Off,
                 extra_prediction_ms: 0,
                 identify_wait_ms: 10_000,
             }
         );
         assert_eq!(RunConfig::read(None), (RunConfig::default(), None));
+        for text in ["", "[bridge]\nport = 27316\n"] {
+            assert_eq!(
+                RunConfig::parse_with_warning(text),
+                Ok((RunConfig::default(), None))
+            );
+        }
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
         for send_velocity in [false, true] {
@@ -1022,7 +1028,7 @@ mod tests {
             "[tracker]\ncamera_fps = 60\n[setup]\nintro_s = 5\n",
         );
         let baseline = RunConfig::parse(&format!(
-            "[bridge]\nport = 32167\nsend_velocity = true\nangular_velocity = 'body'\nextra_prediction_ms = 25\n{unrelated}"
+            "[bridge]\nport = 32167\nsend_velocity = false\nangular_velocity = 'body'\nextra_prediction_ms = 25\n{unrelated}"
         )).unwrap();
         let invalid: [(&str, &[&str]); 3] = [
             (
@@ -1055,8 +1061,8 @@ mod tests {
             for value in values {
                 let (send, angular, prediction) = match field {
                     "send_velocity" => (*value, "'body'", "25"),
-                    "angular_velocity" => ("true", *value, "25"),
-                    "extra_prediction_ms" => ("true", "'body'", *value),
+                    "angular_velocity" => ("false", *value, "25"),
+                    "extra_prediction_ms" => ("false", "'body'", *value),
                     _ => unreachable!("only the three bridge motion fields are in this matrix"),
                 };
                 let text = format!(
@@ -1064,7 +1070,7 @@ mod tests {
                 );
                 let mut expected = baseline;
                 match field {
-                    "send_velocity" => expected.bridge.send_velocity = false,
+                    "send_velocity" => expected.bridge.send_velocity = true,
                     "extra_prediction_ms" => expected.bridge.extra_prediction_ms = 0,
                     "angular_velocity" => expected.bridge.angular_velocity = AngularVelocity::Off,
                     _ => unreachable!("only the three bridge motion fields are in this matrix"),
@@ -1101,6 +1107,10 @@ mod tests {
         assert_eq!(warning, Some(ConfigWarning::BridgeMotion));
         let message = warning.unwrap().to_string();
         assert_eq!(message, ConfigWarning::BridgeMotion.message());
+        assert_eq!(
+            message,
+            "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'off'、0 を使います。"
+        );
         assert!(!message.contains("synthetic-private"));
         assert!(!message.contains(path.to_string_lossy().as_ref()));
         Ok(())
