@@ -84,6 +84,18 @@
     };
   }
 
+  // The picture for the README (brand.md 4): normal, three trackers tracking, the smallest window size.
+  scenes.readme = {
+    title: "README の画像（正常。3 台がトラッキング中）",
+    overall: "ok", line: null, faults: [], dongle: "on",
+    devices: [
+      dev({ serial: S(1), tail: "0001", hub: 1, battery: 86, state: "ok", host: true }),
+      dev({ serial: S(2), tail: "0002", hub: 2, battery: 72, state: "ok" }),
+      dev({ serial: S(3), tail: "0003", hub: 3, battery: 64, state: "ok" }),
+    ],
+    size: [1000, 600],
+  };
+
   scenes.h = {
     title: "行のメニュー（screens.md 3.2）",
     overall: "ok", line: null, faults: [], dongle: "on",

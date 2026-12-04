@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUT ロゴの案</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="brand.js"></script>
+<style>
+  /* The logo candidates side by side (brand.md 2): light and dark grounds, large and at 16 px.
+     Shot at deviceScaleFactor 1, so the 16 px column is real pixels. The grounds are GitHub's (brand.md 3.2). */
+  body { padding: 24px; background: #E3E6EB; color: #1B2230; }
+  #sheet { display: inline-grid; grid-template-columns: auto auto auto auto; gap: 12px 12px; align-items: stretch; }
+  .hd { font: 700 15px/22px var(--font); padding: 0 4px; }
+  .name { font: 700 16px/24px var(--font); padding: 12px 4px 0; width: 112px; }
+  .name.pick { color: #1E6B48; }
+  .cell { border-radius: 8px; padding: 20px 24px; display: flex; align-items: center; gap: 28px; }
+  .cell.l { background: #FFFFFF; box-shadow: 0 0 0 1px #D1D9E0; }
+  .cell.d { background: #0D1117; }
+  .cell.pick { box-shadow: 0 0 0 3px #2F9466; }
+  .px { display: grid; grid-template-columns: auto auto; gap: 8px 16px; align-items: center; justify-items: center; }
+  .px > div { padding: 8px; border-radius: 6px; line-height: 0; }
+  .px .l { background: #FFFFFF; box-shadow: 0 0 0 1px #D1D9E0; }
+  .px .d { background: #0D1117; }
+  .px canvas.x8 { width: 128px; height: 128px; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+<div id="sheet" data-shot></div>
+<script>
+(async () => {
+  const B = window.OpenUTBrand, C = B.COLORS;
+  // ?set=1 (default): the first round, A to C (brand.md 2.1). ?set=2: the second round, C and C with something added
+  // in its opening (brand.md 2.2). Both mark the candidate in use (B.PICK; the owner chose C in #495).
+  const SETS = {
+    1: [["a", "A 輪と点"], ["b", "B 軌道"], ["c", "C 開いた輪"]],
+    2: [["c", "C 開いた輪"], ["c1", "C1 輪の上の点"], ["c2", "C2 外に出た点"], ["c3", "C3 電波"]],
+  };
+  const rows = SETS[new URLSearchParams(location.search).get("set")] || SETS[1];
+  const PICK = B.PICK;
+  const sheet = document.getElementById("sheet");
+  const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; };
+
+  // A 16 x 16 rendering of the symbol, as the browser rasterises the SVG at that size.
+  function raster(id, color, scale) {
+    return new Promise((res) => {
+      const img = new Image();
+      img.onload = () => {
+        const cv = document.createElement("canvas");
+        cv.width = 16; cv.height = 16;
+        cv.getContext("2d").drawImage(img, 0, 0, 16, 16);
+        if (scale) cv.className = "x8";
+        res(cv);
+      };
+      img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(B.symbol(id, color, 16));
+    });
+  }
+
+  for (const h of ["", "明るい背景", "暗い背景", "16 px（実寸と 8 倍）"]) sheet.appendChild(el(`<div class="hd">${h}</div>`));
+  for (const [id, name] of rows) {
+    const pick = id === PICK ? " pick" : "";
+    sheet.appendChild(el(`<div class="name${pick}">${name}${pick ? "<br>（採用）" : ""}</div>`));
+    sheet.appendChild(el(`<div class="cell l${pick}">${B.symbol(id, C.markOnLight, 112)}${B.lockup(id, C.markOnLight, C.inkOnLight, 64)}</div>`));
+    sheet.appendChild(el(`<div class="cell d${pick}">${B.symbol(id, C.markOnDark, 112)}${B.lockup(id, C.markOnDark, C.inkOnDark, 64)}</div>`));
+    const px = el(`<div class="cell l px" style="box-shadow:none;background:transparent;padding:0 8px"></div>`);
+    const boxes = [["l", C.markOnLight, false], ["d", C.markOnDark, false], ["l", C.markOnLight, true], ["d", C.markOnDark, true]];
+    for (const [k, col, big] of boxes) {
+      const d = el(`<div class="${k}"></div>`);
+      d.appendChild(await raster(id, col, big));
+      px.appendChild(d);
+    }
+    sheet.appendChild(px);
+  }
+  document.body.dataset.ready = "1";
+})();
+</script>
+</body>
+</html>
