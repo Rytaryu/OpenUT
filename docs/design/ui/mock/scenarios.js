@@ -367,11 +367,15 @@
   // hc: a client went to standby (p83:0:11) and its connection ended: dark pictogram, crescent, スタンバイ, the band.
   //     The whole stays 正常 (the two others track): standby is not a fault (2.12.4 (3) 2).
   // hd: side by side, with a tracker that is switched off and one on its way (同期中, no band yet): what tells them apart.
+  // he: right after the start, the only tracker that is connected has not told its identity (準備中): its power button
+  //     and "すべてオフにする" cannot be pressed, as there is no tracker that can be switched off (#649).
+  // fresh: a connection whose identity has not come (identifying; k4-tracking.md 2.2): no serial, and its power button
+  //     cannot be pressed (#649; settings-power.md 4.9). A tracker kept from before the start (Attached) is not one.
   {
     const host = dev({ serial: S(1), tail: "0001", battery: 82, state: "ok", host: true });
     const two = (o) => dev(Object.assign({ serial: S(2), tail: "0002", battery: 64, state: "ok" }, o));
     const three = (o) => dev(Object.assign({ serial: S(3), tail: "0003", battery: 71, state: "ok" }, o));
-    const fresh = (o) => dev(Object.assign({ serial: "", tail: "", battery: null, state: "wait", fw: null }, o));
+    const fresh = (o) => dev(Object.assign({ serial: "", tail: "", battery: null, state: "wait", fw: null, identifying: true }, o));
     const base = { line: null, faults: [], dongle: "on", map: "ok", calib: "ok", size: [1000, 600] };
     scenes.ha = Object.assign({}, base, { title: "名乗りが 20 秒届かないトラッカー（準備中）", overall: "wait",
       devices: [host, two(), fresh({ hint: "identify" })] });
@@ -385,6 +389,8 @@
         three({ link: "none", state: null, battery: null, hint: "standby" }),
         dev({ serial: S(4), tail: "0004", link: "none" }),
         fresh({}), fresh({ hint: "identify" })] });
+    scenes.he = Object.assign({}, base, { title: "名乗りが届いていないトラッカーだけがつながっている", overall: "wait",
+      allOffNone: true, devices: [fresh({ hint: "identify" })] });
   }
 
   window.OpenUTScenes = scenes;
