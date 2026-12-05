@@ -209,6 +209,7 @@ impl TrackerEvents {
             SendKind::StartClient => TrackerCommand::TrackingMode(TrackingRole::Client),
             SendKind::DisableAutoSleep => TrackerCommand::DisableAutoSleep,
             SendKind::Fw1 => TrackerCommand::FwStage(FwStage::AfterWifi),
+            SendKind::WifiHandover => TrackerCommand::WifiHandover,
             SendKind::ShareWifi => {
                 let source = self
                     .runtime
@@ -697,6 +698,77 @@ mod tests {
             reports
                 .iter()
                 .all(|report| { report.as_bytes_for_transport()[4..9] == [0xa1, 0, 0, 0, 1] })
+        );
+    }
+
+    #[test]
+    fn handover_replay_assembles_five_ordered_commands_with_redacted_wifi_values() {
+        let mut adapter = TrackerEvents::trial();
+        start_host(&mut adapter);
+        adapter.report(&text(1_060, 2, 1, b"WHABCDEFGHIJKLMNO,old-test-key,5975"));
+        for (at, slot, identity) in [(1_100, 1, 2), (1_200, 3, 3)] {
+            adapter.report(&pair(at, slot, identity, false));
+            adapter.report(&text(at + 10, slot, identity, b"NAZZ"));
+            adapter.report(&text(at + 20, slot, identity, b"WC1"));
+            adapter.report(&pose(at + 30, slot, identity, 1, 2));
+        }
+        let replacement = adapter.report(&pair(1_400, 2, 1, true));
+        assert!(
+            sends(replacement)
+                .any(|send| { send.target.slot.number() == 1 && send.kind == SendKind::StartHost })
+        );
+        let output = adapter.report(&text(6_560, 1, 2, b"WHPQRSTUVWXYZabcd,new-test-key,5975"));
+        let handover: Vec<_> = sends(output.clone()).collect();
+        assert_eq!(
+            handover.iter().map(|send| send.kind).collect::<Vec<_>>(),
+            [
+                SendKind::Fw2,
+                SendKind::WifiHandover,
+                SendKind::WifiCountry,
+                SendKind::ShareWifi,
+                SendKind::Fw1
+            ]
+        );
+        let mut reports = Vec::new();
+        for send in &handover {
+            assert_eq!(send.target.slot.number(), 3);
+            assert_eq!(send.at_ms, 6_560);
+            assert!(matches!(
+                send.valid,
+                openut_runtime::Validity::Connection {
+                    host: Some(_),
+                    wifi: Some(_),
+                    ..
+                }
+            ));
+            reports.extend(compile(&adapter, *send).expect("current synthetic handover"));
+        }
+        assert_eq!(
+            reports.iter().map(payload).collect::<Vec<_>>(),
+            [
+                b"FW2".as_slice(),
+                b"WS",
+                b"WcJP",
+                b"Wf5975",
+                b"WsPQRSTUVWXYZab",
+                b"Wtcd",
+                b"Wpnew-test-key",
+                b"FW1"
+            ]
+        );
+        assert!(reports.iter().all(|report| {
+            report.as_bytes_for_transport()[4..9] == [0xa3, 0, 0, 0, 3]
+                && format!("{report:?}") == "Report(<redacted>)"
+        }));
+        let diagnostics = format!("{output:?} {handover:?}");
+        assert!(!diagnostics.contains("PQRSTUVWXYZabcd"));
+        assert!(!diagnostics.contains("new-test-key"));
+        assert!(!diagnostics.contains("old-test-key"));
+        adapter.report(&text(6_600, 1, 2, b"WHPQRSTUVWXYZabcd,next-test-key,5975"));
+        assert!(
+            handover
+                .iter()
+                .all(|send| compile(&adapter, *send).is_none())
         );
     }
 

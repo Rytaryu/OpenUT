@@ -15,6 +15,13 @@ use openut_command::wake_recorded_slots;
 ```compile_fail
 use openut_command::RecordedPairingSlots;
 ```
+
+The TC-14 tracker command is unavailable in a normal build.
+
+```compile_fail
+use openut_command::TrackerCommand;
+let _ = TrackerCommand::WifiHandover;
+```
 "#
 )]
 

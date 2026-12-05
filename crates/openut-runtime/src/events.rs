@@ -55,6 +55,7 @@ pub enum SendKind {
     StartClient,
     DisableAutoSleep,
     ShareWifi,
+    WifiHandover,
     Fw1,
     Pairing(PairingSend),
     Setup(SetupIntent),
@@ -74,6 +75,7 @@ impl SendKind {
             Self::StartHost | Self::StartClient => CommandId::Tc02,
             Self::DisableAutoSleep => CommandId::Tc10,
             Self::ShareWifi => CommandId::Tc12,
+            Self::WifiHandover => CommandId::Tc14,
             Self::Pairing(send) => send.id,
             Self::Setup(intent) => intent.id(),
             Self::Power(send) => send.id(),
@@ -90,6 +92,7 @@ pub enum SendReason {
     HostRestarted,
     ClientRelinked,
     WifiRequested,
+    WifiHandover,
     RoleRevalidated,
     UserPairing,
     UserPower,
@@ -154,6 +157,8 @@ pub enum LogKind {
     Departing,
     DepartureTimedOut,
     DepartureEnded,
+    ClientWifiHandover,
+    ClientWifiHandoverTimedOut,
     SendFailed,
 }
 
@@ -183,6 +188,8 @@ impl fmt::Display for RuntimeLog {
             LogKind::Departing => "電源を切る知らせを受けたため、この接続への命令を止めました",
             LogKind::DepartureTimedOut => "電源を切る知らせのあと、切れた知らせが届きません",
             LogKind::DepartureEnded => "電源を切る知らせを受けた接続が終わりました",
+            LogKind::ClientWifiHandover => "新しいホストの Wi-Fi 情報を渡します",
+            LogKind::ClientWifiHandoverTimedOut => "新しいホストの Wi-Fi につながりません",
             LogKind::SendFailed => "命令を送れませんでした",
         };
         write!(f, "{} ms", self.at_ms)?;
