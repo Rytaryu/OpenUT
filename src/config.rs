@@ -264,6 +264,7 @@ fn configured_camera_fps(value: Option<&Value>) -> Option<u8> {
 
 #[derive(Default, Deserialize)]
 struct SetupFile {
+    button_short_s: Option<f64>,
     identify_every_s: Option<f64>,
     settle_s: Option<f64>,
     start_wait_s: Option<f64>,
@@ -367,6 +368,10 @@ impl K4Settings {
 impl SetupFile {
     fn into_config(self) -> Result<(SetupConfig, Option<ConfigWarning>), ConfigWarning> {
         let defaults = SetupConfig::default();
+        let button_short_ms = setup_ms(self.button_short_s, defaults.button_short_ms)?;
+        if button_short_ms == 0 {
+            return Err(ConfigWarning::SetupOption);
+        }
         let scan_defaults = ScanSettings::default();
         let scan = ScanSettings {
             camera_axis: match self.camera_axis.as_deref() {
@@ -414,6 +419,7 @@ impl SetupFile {
         Ok((
             SetupConfig {
                 scan,
+                button_short_ms,
                 identify_every_ms: setup_ms(self.identify_every_s, defaults.identify_every_ms)?,
                 settle_ms: setup_ms(self.settle_s, defaults.settle_ms)?,
                 start_wait_ms: setup_ms(self.start_wait_s, defaults.start_wait_ms)?,
@@ -1321,7 +1327,7 @@ mod tests {
     #[test]
     fn run_config_reads_setup_timings_and_scan_settings() {
         let config = RunConfig::parse(concat!(
-            "[setup]\nidentify_every_s = 2.8\nsettle_s = 2\nstart_wait_s = 31\n",
+            "[setup]\nbutton_short_s = 0.75\nidentify_every_s = 2.8\nsettle_s = 2\nstart_wait_s = 31\n",
             "intro_s = 4.25\nrefine_wait_s = 6\nsave_delay_s = 3.125\n",
             "save_wait_s = 32\nsync_grace_s = 183\nmax_s = 901\n",
             "camera_axis = '-X'\nhandedness = 'left'\nprogress = 'timer'\n",
@@ -1333,6 +1339,7 @@ mod tests {
         assert_eq!(
             config.setup,
             SetupConfig {
+                button_short_ms: 750,
                 scan: ScanConfig::try_from(ScanSettings {
                     camera_axis: SignedAxis::NegX,
                     handedness: Handedness::Reversing,
@@ -1398,6 +1405,9 @@ mod tests {
     #[test]
     fn invalid_setup_settings_return_a_fixed_warning() {
         for setting in [
+            "button_short_s = 0",
+            "button_short_s = -1",
+            "button_short_s = inf",
             "identify_every_s = -1",
             "settle_s = inf",
             "max_s = 1.0e30",

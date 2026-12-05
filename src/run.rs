@@ -653,15 +653,20 @@ mod windows {
                     }
                     #[cfg(feature = "unverified-commands")]
                     let mut setup_observation = None;
+                    #[cfg(feature = "unverified-commands")]
+                    let mut setup_button_observation = None;
                     match &pending_capture {
                         Some(CaptureItem::Report(report)) => {
                             #[cfg(feature = "unverified-commands")]
                             transport.observe_wake_capture(report.mono_us);
                             #[cfg(feature = "unverified-commands")]
                             if setup.is_some() {
-                                let (outputs, observation) = tracking.report_with_setup(report);
+                                let (outputs, observation, button) =
+                                    tracking.report_with_setup(report);
                                 events.extend(outputs);
                                 setup_observation = observation;
+                                setup_button_observation =
+                                    button.map(|input| (report.mono_us / 1_000, input));
                             } else {
                                 events.extend(tracking.report(report));
                             }
@@ -947,6 +952,8 @@ mod windows {
                         if let Some(input) = setup_observation {
                             setup.apply(now_ms, input);
                         }
+                        let button_host = setup_button_observation
+                            .and_then(|(at_ms, input)| setup.observe_button(at_ms, input));
                         let start = !exiting && action == Some(SetupAction::Start);
                         if start && let Some(ui) = &setup_ui {
                             let hub_running = hub.running() || processes.server_running(&guard);
@@ -978,7 +985,7 @@ mod windows {
                         }
                         let operations = operation_state(&tracking, Some(setup), power.as_ref());
                         let has_trackers = setup.flow().has_trackers();
-                        if let Some(host) = setup.poll_control_checked(now_ms, operations, || {
+                        let console_host = setup.poll_control_checked(now_ms, operations, || {
                             let hub_running = hub.running() || processes.server_running(&guard);
                             if hub_running
                                 && let Some(safety) = &safety
@@ -994,7 +1001,8 @@ mod windows {
                                 has_trackers,
                                 tracking.has_attached(),
                             )
-                        }) {
+                        });
+                        if let Some(host) = button_host.or(console_host) {
                             match setup.prepare_selected_host(now_ms, || {
                                 calibration.prepare_setup_invalidation()
                             }) {
@@ -1120,7 +1128,18 @@ mod windows {
                             let (packets, sample) =
                                 pipeline.report_with_sample(&report, runtime_clock.mono_us());
                             if let Some(button) = pipeline.take_tracker_button() {
-                                calibration.add_button(button.tracker, button.at, button.pressed);
+                                #[cfg(feature = "unverified-commands")]
+                                let reserved =
+                                    setup.as_ref().is_some_and(SetupRuntime::reserves_buttons);
+                                #[cfg(not(feature = "unverified-commands"))]
+                                let reserved = false;
+                                if !reserved {
+                                    calibration.add_button(
+                                        button.tracker,
+                                        button.at,
+                                        button.pressed,
+                                    );
+                                }
                             }
                             if let Some((tracker, sample)) = sample {
                                 calibration.add_tracker(tracker, sample);
