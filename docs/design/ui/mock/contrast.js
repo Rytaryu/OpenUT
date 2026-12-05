@@ -74,6 +74,13 @@ add('ペアリング: カードの縁 / ダイアログ', '図形', t.ok, t.pane
 add('ペアリング: シリアル番号が分からないカードの「—」/ カード', '文字', t.ink2, t.panel2, 4.5);
 add('ペアリング: カードの解除のボタン / カード', '図形', t.ink2, t.panel2, 3);
 add('ペアリング: カードの解除のボタン（指を置いたとき）/ その地', '図形', t.ink, t.line, 3);
+// No free slot: the list of records of trackers that are not connected (screens.md 4.3, #521), on panel-2.
+add('ペアリング: 記録の一覧のシリアル番号の前の部分・「—」/ 一覧の地', '文字', t.ink2, t.panel2, 4.5);
+add('ペアリング: 記録の一覧のシリアル番号の末尾 / 一覧の地', '文字', t.ink, t.panel2, 4.5);
+add('ペアリング: 記録の一覧のトラッカーの輪郭（暗い絵）/ 一覧の地', '図形', t.idle, t.panel2, 3);
+add('ペアリング: 記録の一覧の「ペアリングを解除」の文字 / 一覧の地', '文字', t.ink, t.panel2, 4.5);
+add('ペアリング: 記録の一覧の「ペアリングを解除」の枠線 / 一覧の地', '図形', t.idle, t.panel2, 3);
+add('ペアリング: 記録の一覧の「ペアリングを解除」の文字（指を置いたとき）/ その地', '文字', t.ink, t.line, 4.5);
 add('表: 電源を切っている印 / 表', '図形', t.ink2, t.panel, 3);
 add('表: 押せない電源のボタン / 表', '図形', t.idle, t.panel, 3);
 // The row's unpair button (screens.md 3.2, #500) and the tooltip that names it.

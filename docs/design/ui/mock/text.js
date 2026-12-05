@@ -185,7 +185,12 @@
     pair: {
       title: "トラッカーのペアリング",
       steps: ["電源ボタンを押して、電源を入れてください", "電源ボタンを2秒長押ししてください"],
+      // No free slot (#521; design mvp-integrated.md 2.11.6 4). full: some slot holds the record of a tracker that is not
+      // connected; the list under these lines unpairs them one by one. fullFive: five trackers are connected.
       full: ["空きがありません", "使わないトラッカーのペアリングを解除してください"],
+      fullFive: ["空きがありません", "ペアリングできるのは5台までです"],
+      // The dongle stopped taking new trackers after pair.open_max_s (k5-pairing.md 2.1; design 2.11.6 3).
+      ended: ["受け付けを終えました", "もう一度ペアリングするには、閉じてから開き直してください"],
       // While unpairing is not in the default build (3.5, provisional): the slots have no remove button.
       fullNoRemove: ["空きがありません", "VIVE Hubで、使わないトラッカーのペアリングを解除してください"],
       remove: "ペアリングを解除",

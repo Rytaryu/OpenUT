@@ -66,6 +66,13 @@ const path = require("path");
     add(`ペアリングの空きがない 1 行目（14 Bold）`, m(700, 14, W.pair.full[0]), PIN);
     add(`ペアリングの空きがない 2 行目（14）`, m(400, 14, W.pair.full[1]), PIN);
     add(`ペアリングの空きがない 2 行目、解除の入口がないとき（14）`, m(400, 14, W.pair.fullNoRemove[1]), PIN);
+    add(`ペアリングの空きがない 2 行目、5 台がつながっているとき（14）`, m(400, 14, W.pair.fullFive[1]), PIN);
+    add(`ペアリングの受け付けを終えた 1 行目（14 Bold）`, m(700, 14, W.pair.ended[0]), PIN);
+    add(`ペアリングの受け付けを終えた 2 行目（14）`, m(400, 14, W.pair.ended[1]), PIN);
+    // The list of records (4.3, #521): 12 + picture 30 + 12 + serial + 12 + button (12 + 13 Bold + 12) + 12, in 648.
+    const UB = 12 + m(700, 13, W.pair.remove) + 12;
+    add(`記録の一覧の 1 行（12 ＋ 絵 30 ＋ 12 ＋ シリアル番号 13 文字 ＋ 12 ＋ ボタン ＋ 12）`, 12 + 30 + 12 + m(700, 13, "00XX0000A0001") + 12 + UB + 12, PIN);
+    add(`記録の一覧の 1 行（シリアル番号 32 文字。1 行で入れる）`, 12 + 30 + 12 + m(700, 13, window.OpenUTLong32[0]) + 12 + UB + 12, PIN);
     // The cards (4.2, #521): at most five at a time (four trackers and the waiting card, or five trackers).
     add("ペアリングのカード 5 つ（120 × 5 ＋ 12 × 4）", 120 * 5 + 12 * 4, PIN);
     add(`ペアリングの完了のボタン（14 Bold）`, btn(W.pair.done), PIN);

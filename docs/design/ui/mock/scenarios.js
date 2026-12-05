@@ -305,6 +305,13 @@
       overall: "wait", line: null, faults: [], dongle: "on",
       devices: [h(), b(), c(), d(4, { hub: 4, battery: 90, state: "wait" })],
     };
+    // p3o: three connected; the fourth (0004) is paired and switched off, and one more slot holds a record whose tracker
+    // was not seen in this run (no row). No free slot: the dialog lists the two records to unpair (screens.md 4.3).
+    scenes.p3o = {
+      title: "ペアリング（3 台がつながっていて、空きがない）",
+      overall: "ok", line: null, faults: [], dongle: "on",
+      devices: [h(), b(), c(), d(4, Object.assign({}, off))],
+    };
     scenes.p5 = {
       title: "ペアリング（5 台がつながっている）",
       overall: "ok", line: null, faults: [], dongle: "on",
