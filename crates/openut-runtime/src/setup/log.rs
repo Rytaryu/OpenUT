@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use super::scan::{AreaQuality, ScanHeight, TurnDirection};
+use super::scan::{AreaQuality, AreaStartTrigger, ScanHeight, TurnDirection};
 use super::{AreaOutcome, Failure, MapReport, SetupConfig, SetupSendKind, Stage, StartSent};
 use crate::{SendOutcome, Target};
 
@@ -73,6 +73,13 @@ pub enum SetupLogKind {
         height: ScanHeight,
         wall: u8,
         turn: Option<TurnDirection>,
+        trigger: Option<AreaStartTrigger>,
+    },
+    TurnKept {
+        area: u8,
+        candidate: Option<TurnDirection>,
+        dwell_ms: u64,
+        lost_ms: u64,
     },
     Mark {
         area: u8,
@@ -157,13 +164,28 @@ impl fmt::Display for SetupLog {
                 };
                 write!(f, " queued={command} reason={reason:?}")
             }
+            SetupLogKind::AreaStarted {
+                area,
+                height,
+                wall,
+                turn,
+                trigger,
+            } => write!(
+                f,
+                " AreaStarted area={area} height={height:?} wall={wall} turn={turn:?} trigger={}",
+                match trigger {
+                    Some(AreaStartTrigger::Facing) => "facing",
+                    Some(AreaStartTrigger::Kept) => "kept",
+                    None => "other",
+                }
+            ),
             kind => write!(f, " {kind:?}"),
         }
     }
 }
 
 impl super::Setup {
-    pub(super) fn log_area_started(&mut self) {
+    pub(super) fn log_area_started(&mut self, trigger: Option<AreaStartTrigger>) {
         self.attempt.logged_marks = [0; 4];
         if let Some(scanner) = &self.attempt.scanner
             && let Some(view) = scanner.view()
@@ -177,6 +199,7 @@ impl super::Setup {
                 },
                 wall: view.area % 4,
                 turn: scanner.turn_direction(),
+                trigger,
             });
         }
     }

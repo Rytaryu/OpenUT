@@ -54,12 +54,12 @@ impl Default for ScanSettings {
             reach_up_deg: 40.0,
             reach_down_deg: 25.0,
             reach_side_deg: 45.0,
-            turn_tol_deg: 20.0,
+            turn_tol_deg: 25.0,
             max_turn_deg_s: 180.0,
             hold: Duration::from_millis(200),
             next_area: Duration::from_millis(4_400),
             high_next: Duration::from_millis(4_900),
-            turn_hold: Duration::from_secs(1),
+            turn_hold: Duration::from_millis(1_500),
             overspeed_hold: Duration::from_secs(1),
             lost_show: Duration::from_millis(500),
             area_max: Duration::from_secs(60),
@@ -315,6 +315,61 @@ pub struct ScanUpdate {
     pub next_area_started: bool,
     /// First passes in all four directions, or completion of area 0/4.
     pub height_ready: bool,
+    pub entry_trigger: Option<AreaStartTrigger>,
+    pub turns_kept: [Option<KeptTurn>; 2],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AreaStartTrigger {
+    Facing,
+    Kept,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeptTurn {
+    pub area: u8,
+    pub candidate: Option<TurnDirection>,
+    pub dwell_ms: u64,
+    pub lost_ms: u64,
+}
+
+#[derive(Clone, Copy)]
+struct HeadingDwell {
+    since: Duration,
+    lost: Duration,
+    lost_since: Option<Duration>,
+}
+
+impl HeadingDwell {
+    fn new(at: Duration, tracking: bool) -> Self {
+        Self {
+            since: at,
+            lost: Duration::ZERO,
+            lost_since: (!tracking).then_some(at),
+        }
+    }
+
+    fn tracking(&mut self, at: Duration, tracking: bool) {
+        if tracking {
+            if let Some(since) = self.lost_since.take() {
+                self.lost = self.lost.saturating_add(at.saturating_sub(since));
+            }
+        } else if self.lost_since.is_none() {
+            self.lost_since = Some(at);
+        }
+    }
+
+    fn lost_at(self, at: Duration) -> Duration {
+        self.lost.saturating_add(
+            self.lost_since
+                .map_or(Duration::ZERO, |since| at.saturating_sub(since)),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RetainedHeading {
+    completed: Duration,
 }
 
 /// Per-area counters. Elapsed time excludes every non-tracking interval.
@@ -437,13 +492,19 @@ pub struct Scanner {
     last_pose: Option<Observation>,
     history: VecDeque<(Duration, Quat)>,
     pending_height: Option<PendingHeight>,
-    turn_since: [Option<Duration>; 2],
+    turn_dwell: [Option<HeadingDwell>; 2],
+    retained_heading: [Option<RetainedHeading>; 2],
     status: PoseStatus,
     lost_since: Option<Duration>,
     overspeed_until: Duration,
 }
 
 impl Scanner {
+    pub(super) fn forget_heading(&mut self) {
+        self.turn_dwell = [None; 2];
+        self.retained_heading = [None; 2];
+    }
+
     pub fn new(config: ScanConfig, center: Option<Quat>) -> Result<Self, CenterError> {
         let center = if config.0.progress == ProgressMode::Pose {
             let orientation = center
@@ -469,7 +530,8 @@ impl Scanner {
             last_pose: None,
             history: VecDeque::new(),
             pending_height: None,
-            turn_since: [None; 2],
+            turn_dwell: [None; 2],
+            retained_heading: [None; 2],
             status: PoseStatus::Ok,
             lost_since: None,
             overspeed_until: Duration::ZERO,
@@ -492,7 +554,8 @@ impl Scanner {
             height,
             earliest: at.saturating_add(minimum),
         });
-        self.turn_since = [None; 2];
+        self.turn_dwell = [None; 2];
+        self.retained_heading = [None; 2];
         // The low introduction starts on the center button, whose valid pose is known.
         if height == ScanHeight::Low
             && self.last_pose.is_none()
@@ -504,10 +567,8 @@ impl Scanner {
                 fast: false,
             });
         }
-        if self.status == PoseStatus::Ok
-            && let Some(pose) = self.last_pose
-        {
-            self.observe_heading(at, pose.facing);
+        if let Some(pose) = self.last_pose {
+            self.observe_heading(at, Some(pose.facing));
         }
         true
     }
@@ -551,7 +612,8 @@ impl Scanner {
         }
         self.area = Some(area);
         self.pending_height = None;
-        self.turn_since = [None; 2];
+        self.turn_dwell = [None; 2];
+        self.retained_heading = [None; 2];
     }
 
     pub fn view(&self) -> Option<ScanView> {
@@ -595,6 +657,11 @@ impl Scanner {
             self.now = at;
             self.disarm_lost(at);
             self.set_tracking(at, status);
+            self.last_pose = None;
+            return ScanUpdate {
+                turns_kept: self.observe_heading(at, None),
+                ..ScanUpdate::default()
+            };
         }
         ScanUpdate::default()
     }
@@ -613,7 +680,6 @@ impl Scanner {
             }
         } else {
             self.history.clear();
-            self.turn_since = [None; 2];
             if self.lost_since.is_none() {
                 self.lost_since = Some(at);
                 if let Some(area) = self.area.as_mut().filter(|area| area.finished.is_none()) {
@@ -703,7 +769,7 @@ impl Scanner {
         update
     }
 
-    /// Supplies a tracker pose. A non-tracking status resets all heading dwells.
+    /// Valid orientations can establish a heading while tracking is lost.
     pub fn observe(
         &mut self,
         at: Duration,
@@ -723,22 +789,22 @@ impl Scanner {
                 )
             })
             .and_then(Quat::normalized);
-        if let Some((center, unit)) = self.center.zip(unit) {
+        let facing = if let Some((center, unit)) = self.center.zip(unit) {
             self.store_pose(at, center, unit, status == PoseStatus::Ok);
-            if status == PoseStatus::Ok {
-                self.observe_heading(at, self.config.facing(unit));
-            }
+            Some(self.config.facing(unit))
         } else {
             self.last_pose = None;
             self.history.clear();
-            self.turn_since = [None; 2];
             if let Some(area) = self.area.as_mut() {
                 area.hold = None;
             }
-        }
+            None
+        };
+        let turns_kept = self.observe_heading(at, facing);
         let Some(mut update) = self.advance(at, true) else {
             return ScanUpdate::default();
         };
+        update.turns_kept = turns_kept;
         if self.config.0.progress == ProgressMode::Pose
             && status == PoseStatus::Ok
             && self.pending_height.is_none()
@@ -870,18 +936,58 @@ impl Scanner {
         }
     }
 
-    fn observe_heading(&mut self, at: Duration, facing: Vec3) {
-        let horizontal = self.config.level_forward(facing);
+    fn observe_heading(&mut self, at: Duration, facing: Option<Vec3>) -> [Option<KeptTurn>; 2] {
+        let mut kept = [None; 2];
+        let horizontal = facing.and_then(|facing| self.config.level_forward(facing));
+        let visibly_lost = self.status != PoseStatus::Ok
+            && self
+                .lost_since
+                .is_some_and(|since| at.saturating_sub(since) >= self.config.0.lost_show);
         for (index, target) in self.heading_targets().into_iter().enumerate() {
             let fits = target.zip(horizontal).is_some_and(|(target, horizontal)| {
                 within(angle_deg(target, horizontal), self.config.0.turn_tol_deg)
             });
             if fits {
-                self.turn_since[index].get_or_insert(at);
+                let dwell = self.turn_dwell[index]
+                    .get_or_insert_with(|| HeadingDwell::new(at, self.status == PoseStatus::Ok));
+                dwell.tracking(at, self.status == PoseStatus::Ok);
             } else {
-                self.turn_since[index] = None;
+                if visibly_lost
+                    && target.is_some()
+                    && self.retained_heading[index].is_none()
+                    && let Some(dwell) = self.turn_dwell[index]
+                    && at.saturating_sub(dwell.since) >= self.config.0.turn_hold
+                {
+                    self.retained_heading[index] = Some(RetainedHeading {
+                        completed: dwell.since.saturating_add(self.config.0.turn_hold),
+                    });
+                    let area = self.pending_height.map_or_else(
+                        || self.area.as_ref().map_or(0, |area| area.index + 1),
+                        |pending| {
+                            if pending.height == ScanHeight::Low {
+                                0
+                            } else {
+                                4
+                            }
+                        },
+                    );
+                    kept[index] = Some(KeptTurn {
+                        area,
+                        candidate: (!area.is_multiple_of(AREAS_PER_HEIGHT)).then_some(
+                            self.turn_direction.unwrap_or(if index == 0 {
+                                TurnDirection::Left
+                            } else {
+                                TurnDirection::Right
+                            }),
+                        ),
+                        dwell_ms: millis(at.saturating_sub(dwell.since)),
+                        lost_ms: millis(dwell.lost_at(at)),
+                    });
+                }
+                self.turn_dwell[index] = None;
             }
         }
+        kept
     }
 
     fn try_entry(&mut self, at: Duration, update: &mut ScanUpdate) {
@@ -892,19 +998,36 @@ impl Scanner {
             }
             return;
         }
-        if self.status != PoseStatus::Ok || self.last_pose.is_none() {
+        if self.status != PoseStatus::Ok {
             return;
         }
-        let candidate = self.turn_since.iter().position(|since| {
-            since.is_some_and(|since| at.saturating_sub(since) >= self.config.0.turn_hold)
-        });
-        let Some(candidate) = candidate else {
+        let candidate = (0..2)
+            .filter_map(|candidate| {
+                let facing = self.turn_dwell[candidate]
+                    .filter(|dwell| at.saturating_sub(dwell.since) >= self.config.0.turn_hold)
+                    .map(|dwell| {
+                        (
+                            dwell.since.saturating_add(self.config.0.turn_hold),
+                            AreaStartTrigger::Facing,
+                        )
+                    });
+                let kept = self.retained_heading[candidate]
+                    .map(|heading| (heading.completed, AreaStartTrigger::Kept));
+                facing
+                    .into_iter()
+                    .chain(kept)
+                    .min_by_key(|(completed, _)| *completed)
+                    .map(|(completed, trigger)| (completed, candidate, trigger))
+            })
+            .min_by_key(|(completed, candidate, _)| (*completed, *candidate));
+        let Some((_, candidate, trigger)) = candidate else {
             return;
         };
         if let Some(pending) = self.pending_height {
             if at >= pending.earliest {
                 self.start_height(pending.height, at);
                 update.next_area_started = true;
+                update.entry_trigger = Some(trigger);
             }
             return;
         }
@@ -928,6 +1051,7 @@ impl Scanner {
         }
         self.start_area(index, at, forward);
         update.next_area_started = true;
+        update.entry_trigger = Some(trigger);
     }
 
     fn advance(&mut self, at: Duration, from_pose: bool) -> Option<ScanUpdate> {
@@ -1021,7 +1145,8 @@ impl Scanner {
             area.armed = false;
             area.last_mark = None;
             area.hold = None;
-            self.turn_since = [None; 2];
+            self.turn_dwell = [None; 2];
+            self.retained_heading = [None; 2];
             self.completed[usize::from(area.index)] = Some(CompletedArea { quality, outcome });
             update.area_finished = Some(quality);
         }
