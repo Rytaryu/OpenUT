@@ -19,7 +19,7 @@
   }
 
   // State mark (1.4): ok = filled disc, wait = ring with the left half filled, fault = triangle with "!",
-  // none = empty ring (not connected). s = box size in px. Shapes differ, so colour is not the only cue.
+  // none = empty ring (not connected), standby = crescent (#648). s = box size in px. Shapes differ, so colour is not the only cue.
   function state(kind, s, color) {
     const c = s / 2, r = s * 0.42, sw = Math.max(1.5, s * 0.12);
     if (kind === "ok") return svg(s, s, `<circle cx="${c}" cy="${c}" r="${r}" fill="${color}"/>`, "g");
@@ -32,6 +32,13 @@
       return svg(s, s,
         `<circle cx="${c}" cy="${c}" r="${r - sw / 2}" fill="none" stroke="${color}" stroke-width="${sw}"/>` +
         `<path d="M${c - r} ${c} A${r} ${r} 0 0 0 ${c + r} ${c} Z" fill="${color}"/>`, "g");
+    // standby (m1.md 1.4; #648): a crescent, the sleep symbol of IEEE 1621. The disc of the ok mark, with a smaller
+    // disc painted over it in the table's panel colour, up and to the right. The app paints it the same way (the mark
+    // always sits on the panel), so the shape needs no concave fill.
+    if (kind === "standby")
+      return svg(s, s,
+        `<circle cx="${c}" cy="${c}" r="${r}" fill="${color}"/>` +
+        `<circle cx="${c + s * 0.2}" cy="${c - s * 0.16}" r="${s * 0.33}" fill="var(--panel)"/>`, "g");
     if (kind === "fault") {
       // Triangle with rounded corners approximated by a stroke join; the "!" is cut in the on-state colour.
       const t = s * 0.06, top = s * 0.1, bot = s * 0.9, l = s * 0.06, rr = s * 0.94;

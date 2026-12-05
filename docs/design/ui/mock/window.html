@@ -102,6 +102,13 @@
   .row.off .name { color: var(--ink-2); }
   .grey .row .name, .grey .row .ser .tail, .grey .row .fw, .grey .row .bat { color: var(--ink-2); }
   .row.ghost > *:not(.who) { visibility: hidden; }
+  /* The advice under a row (2.5 "行の案内"; #648): a band of panel-2 under the name and the serial, from the left edge
+     of the name to the right edge of the firmware text (the actions column stays clear). One line of 14; a bold lead
+     (the length of a loss) and the action, 16 apart, like a card of the list of notices. */
+  .row .hint { grid-column: 1 / 5; margin: 6px 16px 0 59px; background: var(--panel-2); border-radius: 6px;
+               padding: 4px 12px; font-size: 14px; line-height: 20px; color: var(--ink); display: flex; flex-wrap: wrap; column-gap: 16px; }
+  .row .hint b { font-weight: 700; }
+  .row .hint.col { flex-direction: column; }
 
   /* The row's menu (2.6, provisional): opens under the button, right edges aligned. */
   .popup { position: absolute; right: 0; top: 50px; z-index: 3; background: var(--panel-2); border-radius: 6px;
@@ -154,6 +161,9 @@
   const tableIn = ww - 40 - 32;
   const whoText = tableIn - 128 - 120 - 168 - ACT - 45 - 14;
   const fwText = 168 - 16;
+  // The advice band under a row (#648): from the name's left edge (45 + 14) to the firmware text's right edge
+  // (16 before the actions column), less its padding of 12 on each side.
+  const hintText = tableIn - ACT - 16 - 45 - 14 - 24;
 
   // Serial number in a row (2.5): always whole, the tail in Bold. When it does not fit on one line, it is cut
   // into lines from the end, each line as full as it can be, the rest on the first line.
@@ -198,7 +208,12 @@
     const ser = d.serial ? serialHtml(d.serial, d.tail, whoText) : `<span class="unk">${W.unknown}</span>`;
     // One word for the connection and the state (2.5): 未接続, 同期中, 接続済み, USB接続, 異常.
     const word = X.cardWord(d);
-    const stCell = st
+    // Standby (#648): the crescent in ink_2 and the word in ink, connected or not; not one of the three states, so no
+    // state colour. A row in standby is not dimmed like a row that is only switched off.
+    const standby = d.hint === "standby";
+    const stCell = standby
+      ? `<div class="st" style="color:var(--ink)">${I.state("standby", 12, "var(--ink-2)")}<span>${word}</span></div>`
+      : st
       ? `<div class="st" style="color:${c(st)}">${I.state(st, 12, c(st))}<span>${word}</span></div>`
       : `<div class="st" style="color:var(--ink-2)">${I.state("none", 12, grey ? "var(--muted)" : "var(--idle)")}<span>${word}</span></div>`;
     // Battery: nothing on a row that is not connected (design 7.4). The USB mark only when the word is not USB接続.
@@ -223,9 +238,20 @@
     const actCell = `<div class="act">${powerBtn}${unpairBtn}` +
       (actMenu ? `<span class="ib${open ? " open" : ""}" title="${W.menuLabel}">${I.more()}</span>` : "") + `</div>`;
     const tip = hover ? `<div class="tip" style="right:${ACT - 44 - 32 + 6}px;top:52px">${W.unpair}</div>` : "";
-    return `<div class="tr row${off && !st ? " off" : ""}">` +
+    // The advice under the row (#648): one line when the lead and the action fit side by side, else the action under
+    // the lead, each wrapped by 5.4 at the "|" places.
+    const h = X.rowHint(d);
+    let hint = "";
+    if (h) {
+      const HB = `700 14px ${fam}`, AR = `400 14px ${fam}`;
+      const one = M(AR, X.plain(h.action)) + (h.lead ? M(HB, X.plain(h.lead)) + 16 : 0) <= hintText;
+      hint = one
+        ? `<div class="hint">${h.lead ? `<b>${esc(X.plain(h.lead))}</b>` : ""}<span>${esc(X.plain(h.action))}</span></div>`
+        : `<div class="hint col">${h.lead ? `<b>${wrapHtml(h.lead, HB, hintText)}</b>` : ""}<span>${wrapHtml(h.action, AR, hintText)}</span></div>`;
+    }
+    return `<div class="tr row${off && !st && !standby ? " off" : ""}">` +
       `<div class="who">${I.tracker(look, K)}<div><div class="name">${name}</div><div class="ser">${ser}</div></div></div>` +
-      stCell + batCell + fwCell + actCell + popup + tip + `</div>`;
+      stCell + batCell + fwCell + actCell + hint + popup + tip + `</div>`;
   }
 
   // Connection advice (mvp-integrated.md 2.4.3; 2.3): it takes the line when nothing else is there (a notice,
@@ -328,7 +354,7 @@
     vb.style.height = Math.round(((wh - 32) * wh) / contentH) + "px";
     client.appendChild(vb);
   }
-  window.OpenUTLayout = { whoText, fwText, lineW, rowW, contentH, statusH: status.offsetHeight,
+  window.OpenUTLayout = { whoText, fwText, hintText, lineW, rowW, contentH, statusH: status.offsetHeight,
     rowH: Array.from(document.querySelectorAll(".row")).map((r) => r.offsetHeight) };
 })();
 </script>

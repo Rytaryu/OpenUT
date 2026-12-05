@@ -360,6 +360,33 @@
     };
   }
 
+  // The advice under a row (m1.md 2.5 "行の案内"; #648; mvp-integrated.md 2.12.2 2, 2.12.4 (3)). The integrated run:
+  // the rows have no VIVE Hub number. hint: "identify" | "standby" | "loss" (lostS: seconds since the pose was lost).
+  // ha: a tracker connected 20 s ago and has not told its identity (IdentifyStalled): no serial yet, 準備中 and the band.
+  // hb: a client lost its position 3 minutes 20 seconds ago (more than k4.loss_hint_s): 同期中 and the band with the length.
+  // hc: a client went to standby (p83:0:11) and its connection ended: dark pictogram, crescent, スタンバイ, the band.
+  //     The whole stays 正常 (the two others track): standby is not a fault (2.12.4 (3) 2).
+  // hd: side by side, with a tracker that is switched off and one on its way (同期中, no band yet): what tells them apart.
+  {
+    const host = dev({ serial: S(1), tail: "0001", battery: 82, state: "ok", host: true });
+    const two = (o) => dev(Object.assign({ serial: S(2), tail: "0002", battery: 64, state: "ok" }, o));
+    const three = (o) => dev(Object.assign({ serial: S(3), tail: "0003", battery: 71, state: "ok" }, o));
+    const fresh = (o) => dev(Object.assign({ serial: "", tail: "", battery: null, state: "wait", fw: null }, o));
+    const base = { line: null, faults: [], dongle: "on", map: "ok", calib: "ok", size: [1000, 600] };
+    scenes.ha = Object.assign({}, base, { title: "名乗りが 20 秒届かないトラッカー（準備中）", overall: "wait",
+      devices: [host, two(), fresh({ hint: "identify" })] });
+    scenes.hb = Object.assign({}, base, { title: "位置を見失って 3 分たったトラッカー", overall: "wait",
+      devices: [host, two({ state: "wait", hint: "loss", lostS: 200 }), three()] });
+    scenes.hc = Object.assign({}, base, { title: "スタンバイに入ったトラッカー", overall: "ok",
+      devices: [host, two(), three({ link: "none", state: null, battery: null, hint: "standby" })] });
+    scenes.hd = Object.assign({}, base, { title: "スタンバイ、電源オフ、つながる途中、準備中、位置を見失っている", overall: "wait",
+      size: [1120, 760],
+      devices: [host, two({ state: "wait", hint: "loss", lostS: 760 }),
+        three({ link: "none", state: null, battery: null, hint: "standby" }),
+        dev({ serial: S(4), tail: "0004", link: "none" }),
+        fresh({}), fresh({ hint: "identify" })] });
+  }
+
   window.OpenUTScenes = scenes;
   // The two made-up serials of scene j, for vr.html and fit.js.
   window.OpenUTLong32 = ["A7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001", "B7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001"];
