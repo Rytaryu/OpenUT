@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn post_wake_feature_reply_updates_the_snapshot_without_waking_again() {
     let mut replay = Replay::new(
-        Trial::Mvp,
+        openut_command::FeatureSet::all(),
         0,
         0,
         WakeConfig {
@@ -38,7 +38,12 @@ fn post_wake_feature_reply_updates_the_snapshot_without_waking_again() {
 
 #[test]
 fn dialog_connection_notice_refreshes_an_old_slot_without_expanding_admission() {
-    let mut replay = Replay::new(Trial::Mvp, 0, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all(),
+        0,
+        0,
+        WakeConfig::default(),
+    );
     replay.replies.lock().unwrap().push_back(Some(empty()));
     replay.tick(3_000);
     replay.replies.lock().unwrap().push_back(Some(empty()));

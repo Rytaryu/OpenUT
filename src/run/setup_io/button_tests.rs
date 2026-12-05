@@ -45,7 +45,7 @@ fn identify() -> (SetupRuntime, TrackerEvents) {
     setup.set_gate(
         1,
         SetupGate {
-            trial_enabled: true,
+            feature_enabled: true,
             dongle_present: true,
             hub_running: false,
         },
@@ -173,7 +173,7 @@ fn an_idle_or_disabled_setup_never_starts_from_a_physical_press() {
     setup.set_gate(
         0,
         SetupGate {
-            trial_enabled: false,
+            feature_enabled: false,
             dongle_present: true,
             hub_running: false,
         },

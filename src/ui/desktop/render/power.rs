@@ -121,7 +121,9 @@ pub(super) fn all_off(ui: &mut egui::Ui, row: Rect, view: &PowerView) -> bool {
 }
 
 pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, block: PowerBlock, focus: bool) -> bool {
-    let (title, body) = crate::ui::power::reason(block);
+    let Some((title, body)) = crate::ui::power::reason(block) else {
+        return true;
+    };
     let response = egui::Modal::new(Id::unique("power-reason"))
         .backdrop_color(Color32::from_rgba_unmultiplied(8, 10, 14, 158))
         .frame(
@@ -463,14 +465,13 @@ mod tests {
             PowerBlock::HubAppeared,
             PowerBlock::CaptureOverflow,
             PowerBlock::DongleMissing,
-            PowerBlock::TrialDisabled,
         ] {
             let context = egui::Context::default();
             let mut paint = |ui: &mut egui::Ui| reason(ui, block, false);
             frame(&context, 1_000.0, vec![], &mut paint);
             let (closed, shapes) = frame(&context, 1_000.0, vec![], &mut paint);
             assert!(!closed);
-            let (title, body) = crate::ui::power::reason(block);
+            let (title, body) = crate::ui::power::reason(block).unwrap();
             for text in [title, body, CLOSE] {
                 assert!(
                     shapes.iter().any(|clipped| matches!(
@@ -493,5 +494,19 @@ mod tests {
             );
             assert!(closed);
         }
+    }
+
+    #[test]
+    fn unavailable_power_closes_without_rendering_a_reason() {
+        let context = egui::Context::default();
+        let (closed, shapes) = frame(&context, 1_000.0, vec![], |ui| {
+            reason(ui, PowerBlock::FeatureUnavailable, true)
+        });
+        assert!(closed);
+        assert!(
+            !shapes
+                .iter()
+                .any(|clipped| matches!(&clipped.shape, Shape::Text(_)))
+        );
     }
 }

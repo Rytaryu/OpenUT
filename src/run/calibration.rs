@@ -43,7 +43,7 @@ pub(super) struct CalibrationRuntime {
     pending_buttons: Vec<(u32, Duration, bool)>,
     button_start_allowed: bool,
     button_refresh_pending: bool,
-    #[cfg(feature = "unverified-commands")]
+
     setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
     last_notice: Option<&'static str>,
@@ -103,7 +103,7 @@ impl CalibrationRuntime {
             pending_buttons: Vec::new(),
             button_start_allowed: false,
             button_refresh_pending: false,
-            #[cfg(feature = "unverified-commands")]
+
             setup_invalidation: None,
             next_poll: Duration::ZERO,
             last_notice: None,
@@ -115,26 +115,29 @@ impl CalibrationRuntime {
         pipeline.set_calibration(axis_map, calibration);
     }
 
+    pub(super) fn client_state(&self) -> Option<crate::steamvr::client::ClientState> {
+        self.client.as_ref().map(Client::state)
+    }
+
     pub(super) fn usable_for_current_space(&self) -> bool {
         self.flow.usable_in_current_space()
     }
 
     /// Persists the marker before a map-start command is handed to the worker.
-    #[cfg(feature = "unverified-commands")]
+
     pub(super) fn prepare_setup_invalidation(&mut self) -> io::Result<()> {
         let path = self.path.as_deref().ok_or(io::ErrorKind::NotFound)?;
         self.setup_invalidation = Some(calib_file::SetupInvalidation::prepare(path)?);
         Ok(())
     }
 
-    #[cfg(feature = "unverified-commands")]
     pub(super) fn has_pending_setup_invalidation(&self) -> bool {
         self.setup_invalidation.is_some()
     }
 
     /// Once the worker might have sent a start command, keep the saved marker
     /// and remove the old transform from the running pipeline as well.
-    #[cfg(feature = "unverified-commands")]
+
     pub(super) fn keep_setup_invalidation(
         &mut self,
         config: RunConfig,
@@ -155,7 +158,7 @@ impl CalibrationRuntime {
 
     /// When all start commands are known to have been dropped, the old map and
     /// the running transform are still valid. Restore the saved transform too.
-    #[cfg(feature = "unverified-commands")]
+
     pub(super) fn restore_unsent_setup(&mut self, log: &mut AppLog) {
         if let Some(invalidation) = self.setup_invalidation.take()
             && let Err(error) = invalidation.restore()

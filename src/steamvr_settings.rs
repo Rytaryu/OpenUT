@@ -9,6 +9,19 @@ mod storage;
 
 pub use storage::{HubDriver, HubDriverError, HubToggle};
 
+/// The user-facing enable state, independent of SteamVR's process state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HubDriverState {
+    Absent,
+    Enabled,
+    Disabled,
+}
+
+/// Ask at each integrated startup, unless the user opted out or Hub is inactive.
+pub fn should_ask_hub_off(state: HubDriverState, ask_hub_off: bool) -> bool {
+    ask_hub_off && state == HubDriverState::Enabled
+}
+
 const SETTINGS_FILE: &str = "steamvr.vrsettings";
 const HUB_DRIVER: &str = "vive_ultimate_tracker";
 const HUB_SECTION: &str = "driver_vive_ultimate_tracker";

@@ -43,36 +43,35 @@ impl ConnectionGuidance {
         } else {
             let since = *self.zero_since_ms.get_or_insert(self.now_ms);
             let elapsed = self.now_ms.saturating_sub(since) >= self.delay_ms;
-            self.advice =
-                if cfg!(feature = "unverified-commands") && facts.recorded_slots == Some(false) {
-                    Some(if self.pairing {
-                        ConnectionAdvice::FirstPair
-                    } else {
-                        ConnectionAdvice::FirstPairTry
-                    })
-                } else if matches!(
-                    facts.startup_wake,
-                    StartupWakeOutcome::Woken | StartupWakeOutcome::NotNeeded
-                ) && facts.recorded_slots == Some(true)
-                {
-                    Some(if !elapsed {
-                        ConnectionAdvice::PowerOn
-                    } else if self.pairing {
-                        ConnectionAdvice::Retry
-                    } else {
-                        ConnectionAdvice::Reconnect
-                    })
-                } else if facts.startup_wake == StartupWakeOutcome::Pending
-                    && facts.recorded_slots.is_some()
-                {
-                    None
+            self.advice = if facts.recorded_slots == Some(false) {
+                Some(if self.pairing {
+                    ConnectionAdvice::FirstPair
                 } else {
-                    elapsed.then_some(if self.pairing {
-                        ConnectionAdvice::Pair
-                    } else {
-                        ConnectionAdvice::Reconnect
-                    })
-                };
+                    ConnectionAdvice::FirstPairHub
+                })
+            } else if matches!(
+                facts.startup_wake,
+                StartupWakeOutcome::Woken | StartupWakeOutcome::NotNeeded
+            ) && facts.recorded_slots == Some(true)
+            {
+                Some(if !elapsed {
+                    ConnectionAdvice::PowerOn
+                } else if self.pairing {
+                    ConnectionAdvice::Retry
+                } else {
+                    ConnectionAdvice::Reconnect
+                })
+            } else if facts.startup_wake == StartupWakeOutcome::Pending
+                && facts.recorded_slots.is_some()
+            {
+                None
+            } else {
+                elapsed.then_some(if self.pairing {
+                    ConnectionAdvice::Pair
+                } else {
+                    ConnectionAdvice::Reconnect
+                })
+            };
         }
     }
 }
@@ -92,7 +91,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "unverified-commands")]
     #[test]
     fn approved_waiting_guidance_matrix_uses_startup_result_records_and_pairing_scope() {
         use ConnectionAdvice::*;
@@ -106,8 +104,8 @@ mod tests {
                 Pending,
                 Some(false),
                 false,
-                Some(FirstPairTry),
-                Some(FirstPairTry),
+                Some(FirstPairHub),
+                Some(FirstPairHub),
             ),
             (Woken, Some(true), true, Some(PowerOn), Some(Retry)),
             (NotNeeded, Some(true), true, Some(PowerOn), Some(Retry)),
@@ -129,8 +127,8 @@ mod tests {
                 Unavailable,
                 Some(false),
                 false,
-                Some(FirstPairTry),
-                Some(FirstPairTry),
+                Some(FirstPairHub),
+                Some(FirstPairHub),
             ),
         ] {
             let mut guidance = ConnectionGuidance::new(30_000, pairing);
@@ -143,18 +141,29 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "unverified-commands"))]
     #[test]
-    fn default_build_keeps_the_existing_reconnect_guidance_when_records_are_empty() {
-        let mut guidance = ConnectionGuidance::new(30_000, false);
-        let facts = empty(StartupWakeOutcome::Unavailable, Some(false));
-        guidance.update(0, facts);
-        assert_eq!(guidance.advice, None);
-        guidance.update(30_000, facts);
-        assert_eq!(guidance.advice, Some(ConnectionAdvice::Reconnect));
+    fn empty_records_follow_pairing_permission_instead_of_a_build_feature() {
+        for (pairing, expected) in [
+            (true, ConnectionAdvice::FirstPair),
+            (false, ConnectionAdvice::FirstPairHub),
+        ] {
+            let mut guidance = ConnectionGuidance::new(30_000, pairing);
+            let facts = empty(StartupWakeOutcome::Unavailable, Some(false));
+            guidance.update(0, facts);
+            assert_eq!(guidance.advice, Some(expected));
+            guidance.update(30_000, facts);
+            assert_eq!(guidance.advice, Some(expected));
+            if !pairing {
+                let message = guidance.advice.unwrap().message();
+                assert_eq!(
+                    message,
+                    "ペアリング済みのトラッカーがありません。VIVE Hubでペアリングしてから、OpenUTを起動し直してください"
+                );
+                assert!(!message.contains("--try"));
+            }
+        }
     }
 
-    #[cfg(feature = "unverified-commands")]
     #[test]
     fn chronological_zero_connection_replay_keeps_the_clock_across_late_wake_results() {
         use ConnectionAdvice::*;

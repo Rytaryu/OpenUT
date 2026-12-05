@@ -32,7 +32,7 @@ fn exit_confirmation_requires_every_admission_condition() {
         PowerBlock::CaptureOverflow,
         PowerBlock::DongleStopped,
         PowerBlock::DongleMissing,
-        PowerBlock::TrialDisabled,
+        PowerBlock::FeatureUnavailable,
     ] {
         assert!(!should_confirm_exit(true, Some(blocked), false, 1));
     }

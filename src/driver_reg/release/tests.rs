@@ -1,0 +1,350 @@
+use super::*;
+
+fn entry(path: &str, exists: bool, name: Option<&str>) -> ExternalDriver {
+    ExternalDriver {
+        path: path.to_owned(),
+        folder_exists: exists,
+        manifest_name: name.map(str::to_owned),
+    }
+}
+
+fn plan(drivers: &[ExternalDriver]) -> StartupPlan {
+    startup_plan(
+        true,
+        drivers,
+        "C:/New/OpenUT/openut",
+        HubDriverState::Absent,
+        true,
+    )
+}
+
+#[test]
+fn startup_table_handles_absent_current_and_other_installations() {
+    let unavailable = startup_plan(false, &[], "", HubDriverState::Enabled, true);
+    assert!(!unavailable.steamvr_available);
+    assert!(!unavailable.registration.add);
+    assert!(unavailable.registration.remove.is_empty());
+    assert!(!unavailable.ask_hub_off);
+
+    let missing = plan(&[]);
+    assert!(missing.registration.add);
+    let current = entry(r"c:\NEW\openut\OPENUT\\", true, Some("openut"));
+    let unchanged = plan(std::slice::from_ref(&current));
+    assert!(!unchanged.registration.add);
+    assert!(unchanged.registration.remove.is_empty());
+
+    let previous = entry("C:/Previous/openut", true, Some("openut"));
+    let old = plan(&[current, previous.clone()]);
+    assert!(old.registration.add);
+    assert!(old.registration.remove == [previous.path]);
+}
+
+#[test]
+fn classification_requires_a_manifest_or_a_missing_openut_folder() {
+    let external = [
+        entry("C:/moved/openut", false, None),
+        entry("C:/unreadable/openut", true, None),
+        entry("C:/other/openut", true, Some("another-driver")),
+        entry("C:/missing/another-driver", false, None),
+        entry(
+            "C:/Hub/vive_ultimate_tracker",
+            true,
+            Some("vive_ultimate_tracker"),
+        ),
+        entry("C:/renamed/folder", true, Some("openut")),
+    ];
+    let result = plan(&external);
+    assert!(result.registration.remove == [external[0].path.clone(), external[5].path.clone()]);
+    assert!(result.registration.add);
+    // Debug output is safe for a log even if a caller formats a startup plan.
+    let debug = format!("{result:?}");
+    for driver in &external {
+        assert!(!debug.contains(&driver.path));
+    }
+}
+
+#[test]
+fn duplicate_and_equivalent_old_paths_are_removed_once_before_one_add() {
+    let current = entry("C:/New/OpenUT/openut", true, Some("openut"));
+    let duplicate = entry(r"c:\new\OpenUT\OPENUT\", true, Some("openut"));
+    let old = entry("C:/OLD/openut", false, None);
+    let old_again = entry(r"c:\old\OPENUT\", false, None);
+    let result = plan(&[current, duplicate, old, old_again]);
+    assert!(result.registration.add);
+    assert!(result.registration.remove == ["C:/OLD/openut", "C:/New/OpenUT/openut"]);
+}
+
+#[test]
+fn hub_prompt_truth_table_keeps_registration_separate() {
+    for (state, ask, expected) in [
+        (HubDriverState::Absent, false, false),
+        (HubDriverState::Absent, true, false),
+        (HubDriverState::Enabled, false, false),
+        (HubDriverState::Enabled, true, true),
+        (HubDriverState::Disabled, false, false),
+        (HubDriverState::Disabled, true, false),
+    ] {
+        let result = startup_plan(true, &[], "C:/New/openut", state, ask);
+        assert_eq!(result.ask_hub_off, expected);
+        assert!(result.registration.add);
+    }
+}
+
+struct Fixture {
+    root: PathBuf,
+    runtime: PathBuf,
+    registry: PathBuf,
+    current: PathBuf,
+    old: PathBuf,
+    other: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "openut-rel3-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        fs::create_dir_all(root.join("openvr")).unwrap();
+        let runtime = root.join("runtime");
+        fs::create_dir_all(runtime.join("bin/win64")).unwrap();
+        fs::write(runtime.join("bin/win64/vrpathreg.exe"), []).unwrap();
+        let current = root.join("new/openut");
+        let old = root.join("old/openut");
+        let other = root.join("Hub/vive_ultimate_tracker");
+        for (path, name) in [
+            (&current, "openut"),
+            (&old, "openut"),
+            (&other, "vive_ultimate_tracker"),
+        ] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(
+                path.join("driver.vrdrivermanifest"),
+                serde_json::json!({"name":name}).to_string(),
+            )
+            .unwrap();
+        }
+        let fixture = Self {
+            registry: registry_path(&root),
+            root,
+            runtime,
+            current,
+            old,
+            other,
+        };
+        fixture.write(&[]);
+        fixture
+    }
+
+    fn write(&self, external: &[PathBuf]) {
+        fs::write(
+            &self.registry,
+            serde_json::json!({"runtime":[self.runtime], "external_drivers":external}).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn registration(&self) -> DriverRegistration {
+        DriverRegistration::new(&self.root, &self.current.with_file_name("OpenUT.exe"))
+    }
+
+    fn apply(&self, action: DriverAction, path: &Path) {
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&self.registry).unwrap()).unwrap();
+        let paths = value["external_drivers"].as_array_mut().unwrap();
+        paths.retain(|item| !same_path(item.as_str().unwrap(), &path.to_string_lossy()));
+        if action == DriverAction::Register {
+            paths.push(serde_json::Value::String(
+                path.to_string_lossy().into_owned(),
+            ));
+        }
+        fs::write(&self.registry, value.to_string()).unwrap();
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn fake_utility_removes_old_before_adding_and_preserves_every_other_driver() {
+    let fixture = Fixture::new();
+    let stale = fixture.root.join("missing/openut");
+    fixture.write(&[fixture.old.clone(), fixture.other.clone(), stale.clone()]);
+    let mut calls = Vec::new();
+    let mut log = String::new();
+    let audit = fixture
+        .registration()
+        .register_using(
+            |utility, action, path| {
+                assert_eq!(utility, fixture.runtime.join("bin/win64/vrpathreg.exe"));
+                calls.push((action, path.to_owned()));
+                fixture.apply(action, path);
+                Ok(())
+            },
+            |line| log = line.to_owned(),
+        )
+        .unwrap();
+    assert_eq!(
+        audit,
+        RegistrationAudit {
+            changed: true,
+            removed: 2
+        }
+    );
+    assert_eq!(
+        calls,
+        [
+            (DriverAction::Unregister, fixture.old.clone()),
+            (DriverAction::Unregister, stale),
+            (DriverAction::Register, fixture.current.clone()),
+        ]
+    );
+    let actual: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.registry).unwrap()).unwrap();
+    let paths: Vec<_> = external_drivers(&actual).collect();
+    assert_eq!(paths.len(), 2);
+    assert!(
+        paths
+            .iter()
+            .any(|path| same_path(path, &fixture.other.to_string_lossy()))
+    );
+    assert!(log.contains("外した数 2"));
+    assert!(!log.contains(&fixture.root.to_string_lossy().into_owned()));
+}
+
+#[test]
+fn registry_reread_rejects_a_successful_command_that_did_not_change_registration() {
+    let fixture = Fixture::new();
+    let mut logged = String::new();
+    let error = fixture
+        .registration()
+        .register_using(|_, _, _| Ok(()), |line| logged = line.to_owned())
+        .unwrap_err();
+    assert_eq!(error.failure, Failure::Verify);
+    assert!(logged.contains("確認 失敗"));
+    assert!(!logged.contains(&fixture.root.to_string_lossy().into_owned()));
+    assert!(
+        !error
+            .to_string()
+            .contains(&fixture.root.to_string_lossy().into_owned())
+    );
+}
+
+#[test]
+fn unreadable_manifest_is_retained_and_a_failed_remove_never_adds() {
+    let fixture = Fixture::new();
+    fs::write(fixture.other.join("driver.vrdrivermanifest"), "not json").unwrap();
+    fixture.write(&[fixture.old.clone(), fixture.other.clone()]);
+    let mut calls = Vec::new();
+    let error = fixture
+        .registration()
+        .register_using(
+            |_, action, path| {
+                calls.push((action, path.to_owned()));
+                Err(Failure::UtilityExit(Some(9)).into())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.failure, Failure::UtilityExit(Some(9)));
+    assert_eq!(calls, [(DriverAction::Unregister, fixture.old.clone())]);
+}
+
+#[test]
+fn startup_replay_rechecks_each_registry_instead_of_remembering_first_launch() {
+    let fixture = Fixture::new();
+    let driver = fixture.registration();
+    assert!(
+        driver
+            .inspect(HubDriverState::Enabled, true)
+            .registration
+            .add
+    );
+    driver
+        .register_using(
+            |_, action, path| {
+                fixture.apply(action, path);
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap();
+    let current = driver.inspect(HubDriverState::Enabled, true);
+    assert!(!current.registration.add);
+    assert!(current.ask_hub_off);
+    let declined = driver.inspect(HubDriverState::Enabled, false);
+    assert!(!declined.ask_hub_off);
+    fixture.write(std::slice::from_ref(&fixture.old));
+    let moved = driver.inspect(HubDriverState::Disabled, true);
+    assert!(moved.registration.add);
+    assert_eq!(moved.registration.remove.len(), 1);
+    assert!(!moved.ask_hub_off);
+    driver
+        .register_using(
+            |_, action, path| {
+                fixture.apply(action, path);
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap();
+    fs::remove_file(fixture.runtime.join("bin/win64/vrpathreg.exe")).unwrap();
+    assert!(
+        !driver
+            .inspect(HubDriverState::Enabled, true)
+            .steamvr_available
+    );
+}
+
+#[test]
+fn typed_hub_state_reads_registration_and_enable_on_each_request() {
+    use crate::steamvr_settings::{HubDriver, HubDriverError};
+
+    let fixture = Fixture::new();
+    let driver = HubDriver::new(&fixture.root, &fixture.current.with_file_name("OpenUT.exe"));
+    // No registered Hub driver needs neither a settings file nor an enable flag.
+    assert_eq!(driver.state().unwrap(), HubDriverState::Absent);
+    let config = fixture.root.join("config");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        &fixture.registry,
+        serde_json::json!({
+            "runtime": [fixture.runtime],
+            "external_drivers": [fixture.other],
+            "config": [config],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let path = config.join("steamvr.vrsettings");
+    for settings in [
+        serde_json::json!({}),
+        serde_json::json!({"driver_vive_ultimate_tracker": {}}),
+        serde_json::json!({"driver_vive_ultimate_tracker": {"enable": true}}),
+    ] {
+        fs::write(&path, settings.to_string()).unwrap();
+        assert_eq!(driver.state().unwrap(), HubDriverState::Enabled);
+        assert!(driver.startup_notice().is_some());
+    }
+    fs::write(
+        &path,
+        r#"{"driver_vive_ultimate_tracker":{"enable":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(driver.state().unwrap(), HubDriverState::Disabled);
+    assert!(driver.startup_notice().is_none());
+    fs::write(
+        &path,
+        r#"{"driver_vive_ultimate_tracker":{"enable":"false"}}"#,
+    )
+    .unwrap();
+    assert_eq!(driver.state(), Err(HubDriverError::InvalidSettings));
+    assert!(driver.startup_notice().is_none());
+}

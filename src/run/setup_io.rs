@@ -499,7 +499,7 @@ fn status(view: SetupView) -> &'static str {
             }
             Failure::TimedOut => "時間内に完了できませんでした",
             Failure::SaveFailed => "トラッカーマップを保存できませんでした",
-            Failure::SendingDisabled => operation_reason::TRIAL_DISABLED.0,
+            Failure::SendingDisabled => "セットアップを開始できませんでした",
             Failure::CaptureOverflow => "ドングルへの送信が停止しています",
             Failure::NoTrackers => "つながっているトラッカーがありません",
             Failure::AttachedTrackers => "OpenUTの起動前につながったトラッカーがあります",
@@ -574,7 +574,10 @@ mod tests {
         ) {
             let operations = crate::run::send_safety::operation_state(tracking, Some(setup), None);
             let gate = crate::run::send_safety::operation_gate(
-                crate::run::Trial::K6.scope().operation_scope(),
+                crate::run::operation_scope(openut_command::FeatureSet::all().restricted_to(&[
+                    openut_command::Operation::Tracking,
+                    openut_command::Operation::Setup,
+                ])),
                 None,
                 false,
                 true,
@@ -589,7 +592,7 @@ mod tests {
         setup.set_gate(
             1,
             SetupGate {
-                trial_enabled: true,
+                feature_enabled: true,
                 dongle_present: true,
                 hub_running: false,
             },
@@ -667,7 +670,7 @@ mod tests {
         setup.set_gate(
             0,
             SetupGate {
-                trial_enabled: true,
+                feature_enabled: true,
                 dongle_present: true,
                 hub_running: false,
             },

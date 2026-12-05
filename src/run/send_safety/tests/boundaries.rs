@@ -125,23 +125,33 @@ fn exercise(boundary: Boundary, expect_started: bool, expect_calls: usize) {
     };
     let publishing_stop = Arc::new(AtomicBool::new(false));
     let hook_is_stopping = Arc::clone(&publishing_stop);
-    let gate = Arc::new(SendGate::with_hook(current, move |point| match point {
-        HookPoint::BeforeCheckLock if matches!(boundary, Boundary::BeforeCheck) => {
-            check.pause_once();
-        }
-        HookPoint::BeforeCheck if matches!(boundary, Boundary::WithLock | Boundary::ClearFirst) => {
-            check.pause_once();
-        }
-        HookPoint::AfterClear if matches!(boundary, Boundary::ClearFirst) => {
-            clear.pause_once();
-        }
-        HookPoint::BeforePublishLock if hook_is_stopping.load(Ordering::Relaxed) => {
-            publish.pause_once();
-        }
-        _ => {}
-    }));
+    let gate = Arc::new(SendGate::with_hook(
+        current,
+        openut_command::FeatureSet::all(),
+        move |point| match point {
+            HookPoint::BeforeCheckLock if matches!(boundary, Boundary::BeforeCheck) => {
+                check.pause_once();
+            }
+            HookPoint::BeforeCheck
+                if matches!(boundary, Boundary::WithLock | Boundary::ClearFirst) =>
+            {
+                check.pause_once();
+            }
+            HookPoint::AfterClear if matches!(boundary, Boundary::ClearFirst) => {
+                clear.pause_once();
+            }
+            HookPoint::BeforePublishLock if hook_is_stopping.load(Ordering::Relaxed) => {
+                publish.pause_once();
+            }
+            _ => {}
+        },
+    ));
 
-    let mut queue = SendQueue::new(10, Mode::Device, crate::run::Trial::K4.scope());
+    let mut queue = SendQueue::new(
+        10,
+        Mode::Device,
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+    );
     let first = intent(1);
     let second = intent(2);
     assert_eq!(queue.enqueue(first, 0), None);

@@ -58,8 +58,8 @@ pub(super) fn failure_notice(
     })
 }
 
-pub(super) const fn reason(block: PowerBlock) -> (&'static str, &'static str) {
-    match block {
+pub(super) const fn reason(block: PowerBlock) -> Option<(&'static str, &'static str)> {
+    Some(match block {
         PowerBlock::Conflict(reason) => super::operation_reason::conflict(reason),
         PowerBlock::DongleStopped => super::operation_reason::DONGLE_STOPPED,
         PowerBlock::HubRunning => (
@@ -78,8 +78,8 @@ pub(super) const fn reason(block: PowerBlock) -> (&'static str, &'static str) {
             "ドングルが接続されていません",
             "ドングルをPCに接続してから、やり直してください",
         ),
-        PowerBlock::TrialDisabled => super::operation_reason::TRIAL_DISABLED,
-    }
+        PowerBlock::FeatureUnavailable => return None,
+    })
 }
 
 #[cfg(test)]
@@ -195,28 +195,22 @@ mod tests {
     }
 
     #[test]
-    fn reasons_use_the_integrated_trial_name() {
+    fn unavailable_features_have_no_reason_dialog() {
         assert_eq!(
             reason(PowerBlock::HubRunning),
-            (
+            Some((
                 "VIVE Hubが起動しています",
                 "VIVE Hubを終了してから、やり直してください"
-            )
+            ))
         );
         assert_eq!(
             reason(PowerBlock::DongleMissing),
-            (
+            Some((
                 "ドングルが接続されていません",
                 "ドングルをPCに接続してから、やり直してください"
-            )
+            ))
         );
-        assert_eq!(
-            reason(PowerBlock::TrialDisabled),
-            (
-                "--try MVPを付けずに起動しています",
-                "openut run --try MVPで起動し直してください"
-            )
-        );
+        assert_eq!(reason(PowerBlock::FeatureUnavailable), None);
     }
 
     #[test]
@@ -230,12 +224,12 @@ mod tests {
         ] {
             assert_eq!(
                 reason(PowerBlock::Conflict(conflict)),
-                super::super::operation_reason::conflict(conflict)
+                Some(super::super::operation_reason::conflict(conflict))
             );
         }
         assert_eq!(
             reason(PowerBlock::DongleStopped),
-            super::super::operation_reason::DONGLE_STOPPED
+            Some(super::super::operation_reason::DONGLE_STOPPED)
         );
     }
 
@@ -243,17 +237,17 @@ mod tests {
     fn latched_stop_reasons_keep_the_approved_distinct_restart_guidance() {
         assert_eq!(
             reason(PowerBlock::HubAppeared),
-            (
+            Some((
                 "VIVE Hubが起動したので、操作を止めています",
                 "VIVE Hubを終了してから、OpenUTを起動し直してください"
-            )
+            ))
         );
         assert_eq!(
             reason(PowerBlock::CaptureOverflow),
-            (
+            Some((
                 "データを取りこぼしたので、操作を止めています",
                 "OpenUTを起動し直してください"
-            )
+            ))
         );
         assert_ne!(
             reason(PowerBlock::HubAppeared),

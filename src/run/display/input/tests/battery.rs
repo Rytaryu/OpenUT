@@ -9,7 +9,6 @@ use super::{TrackerEvents, TrackingDisplay, pose};
 const RECORDING: &str = include_str!("../../../../../tests/fixtures/dongle/run-battery.jsonl");
 
 fn tracker(trial: bool) -> TrackerEvents {
-    #[cfg(feature = "unverified-commands")]
     if trial {
         let mut tracker = TrackerEvents::trial();
         tracker.enable_pairing();
@@ -38,7 +37,7 @@ fn assert_battery(display: &TrackingDisplay, serial_tail: &str, percent: Option<
 #[test]
 fn recorded_battery_reports_follow_connections_without_notices_or_commands() {
     for trial in [false, true] {
-        if trial && !cfg!(feature = "unverified-commands") {
+        if trial && !true {
             continue;
         }
         let mut tracker = tracker(trial);
@@ -47,7 +46,7 @@ fn recorded_battery_reports_follow_connections_without_notices_or_commands() {
         let mut control_display = TrackingDisplay::new();
         display.apply(0, tracker.start(0));
         control_display.apply(0, control.start(0));
-        #[cfg(feature = "unverified-commands")]
+
         if trial {
             tracker.set_pairing_allowed(0, Ok(()));
             control.set_pairing_allowed(0, Ok(()));
@@ -147,7 +146,6 @@ fn battery_reports_for_other_slots_and_invalid_bytes_do_not_clear_known_values()
     assert_eq!(batteries, [98, 84]);
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn a_replacement_battery_waits_for_its_rows_delayed_unpair_receipt() {
     use openut_runtime::{DropReason, SendOutcome};
@@ -161,7 +159,6 @@ fn a_replacement_battery_waits_for_its_rows_delayed_unpair_receipt() {
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 fn delayed_unpair_receipt(outcome: openut_runtime::SendOutcome) {
     use super::{pair, text};
     use openut_command::CommandId;
@@ -236,7 +233,6 @@ fn delayed_unpair_receipt(outcome: openut_runtime::SendOutcome) {
     assert!(tracker.batteries().iter().all(Option::is_none));
 }
 
-#[cfg(feature = "unverified-commands")]
 fn battery_pose(at_ms: u64, identity: u8, raw: u8) -> openut_dongle::record::RawReport {
     let mut report = pose(at_ms, 2, identity, 240, 2);
     report.bytes[13] = raw;

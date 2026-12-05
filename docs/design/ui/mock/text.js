@@ -70,9 +70,6 @@
     reconnect: { headline: "トラッカーが|つながっていません", action: "トラッカーの|電源を|入れ直してください" },
     firstPair: { headline: "ペアリング済みの|トラッカーが|ありません", action: "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください" },
     firstPairHub: { headline: "ペアリング済みの|トラッカーが|ありません", action: "VIVE Hubで|ペアリングしてから、|OpenUTを|起動し直してください" },
-    // The words of FirstPairTry, kept until the implementation of #584 (REL-8) replaces it with firstPairHub:
-    // src/ui/view/tests.rs checks that the app's words are here. Not shown by any mockup any more.
-    firstPairTry: { headline: "ペアリング済みの|トラッカーが|ありません", action: "openut run --try MVPで|起動し直してください" },
     unknownHost: { headline: "OpenUTの|起動前に|つながった|トラッカーが|あります", action: "すべての|トラッカーの|電源を|入れ直してください" },
   };
 

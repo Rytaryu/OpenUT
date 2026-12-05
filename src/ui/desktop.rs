@@ -11,34 +11,56 @@ use super::view;
 mod console;
 pub(super) mod fonts;
 pub(super) mod frame;
-#[cfg(feature = "unverified-commands")]
+
 mod pairing;
 pub(super) mod render;
-#[cfg(feature = "unverified-commands")]
+
+mod release;
 mod settings;
-#[cfg(feature = "unverified-commands")]
+
 mod setup;
-#[cfg(all(test, feature = "unverified-commands"))]
+#[cfg(test)]
 mod setup_loss_tests;
 pub(super) mod shell;
-#[cfg(feature = "unverified-commands")]
+
 mod trial;
-#[cfg(feature = "unverified-commands")]
+
 mod windows_motion;
 
-#[cfg(feature = "unverified-commands")]
-pub(super) use trial::run as run_trial;
+pub(super) use trial::run as run_integrated;
+
+pub(super) fn attach_parent_console() {
+    console::attach_parent();
+}
 
 pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
-    console::detach();
     let session = Rc::new(WatchSession::spawn()?);
     let window_session = Rc::clone(&session);
     let display = Rc::new(RefCell::new(Display::new(launch)));
     let window_display = Rc::clone(&display);
     let mut autostart = AutostartSettings::start(launch);
     let mut settings_open = false;
-    let mut settings = view::settings::SettingsState::default();
-    let trial = cfg!(feature = "unverified-commands");
+    let config = openut::paths::AppPaths::resolve(None, None).config;
+    let preferences = openut::config::ReleaseSettings::read(config.as_deref());
+    let release_state = crate::ui::release::ReleaseState::new(
+        false,
+        openut::build_info::current().kind == openut::build_info::BuildKind::Development,
+        preferences,
+    );
+    let release = Rc::new(RefCell::new(release::ReleaseDesktop::new(
+        config,
+        false,
+        &release_state,
+    )));
+    let settings = Rc::new(RefCell::new(view::settings::SettingsState {
+        release: release_state,
+        ..Default::default()
+    }));
+    let window_settings = Rc::clone(&settings);
+    let window_release = Rc::clone(&release);
+    let refresh_settings = Rc::clone(&settings);
+    let refresh_release = Rc::clone(&release);
+    let trial = true;
     let settings_rows = view::settings::general_rows(trial, false, false);
     let version = view::settings::version_text(openut::build_info::current());
     let mut previous_openings = 0;
@@ -50,6 +72,19 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([1000.0, 600.0]),
         move |ui, openings| {
+            let mut settings = window_settings.borrow_mut();
+            let mut release = window_release.borrow_mut();
+            frame::release_banner(ui.ctx(), settings.release.banner(), false);
+            if frame::take_release_open(ui.ctx()) {
+                settings_open = true;
+                settings.change_page(view::settings::SettingsPage::Version);
+            }
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new("release-cards"),
+                    Vec::<crate::ui::release::Card>::new(),
+                )
+            });
             // Hidden windows are not drawn. Clear before the first frame after reopening.
             if previous_openings != openings {
                 settings.hidden();
@@ -59,7 +94,7 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                 let current_notify = window_session.notify();
                 let mut selected_notify = current_notify;
                 let mut selected_autostart = autostart.enabled();
-                settings_open = !render::settings(
+                let response = render::settings(
                     ui,
                     &mut settings,
                     &mut selected_notify,
@@ -67,8 +102,12 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                     &version,
                     settings_rows,
                     None,
-                )
-                .closed;
+                );
+                settings_open = !response.closed;
+                if let Some(action) = response.action {
+                    release.action(action, &mut settings);
+                    ui.ctx().request_repaint();
+                }
                 use view::settings::SettingRow;
                 for row in [
                     SettingRow::SteamVrNotification,
@@ -82,7 +121,11 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                         SettingRow::DesktopNotification => {
                             requested.desktop = selected_notify.desktop
                         }
-                        SettingRow::Startup | SettingRow::PowerFrequency => continue,
+                        SettingRow::Startup
+                        | SettingRow::PowerFrequency
+                        | SettingRow::UpdateCheck
+                        | SettingRow::RecordNextStart
+                        | SettingRow::UnconfirmedCommands => continue,
                     }
                     if requested != window_session.notify() {
                         settings.save_result(row, window_session.set_notify(requested));
@@ -111,11 +154,8 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                     &view,
                     current.error.as_deref(),
                     operation_error.as_deref(),
-                    #[cfg(feature = "unverified-commands")]
                     None,
-                    #[cfg(feature = "unverified-commands")]
                     false,
-                    #[cfg(feature = "unverified-commands")]
                     None,
                 )
             };
@@ -134,21 +174,36 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                     settings_open = true;
                     ui.ctx().request_repaint();
                 }
-                #[cfg(feature = "unverified-commands")]
+
                 Some(render::Action::Pairing(_)) => {}
-                #[cfg(feature = "unverified-commands")]
+
                 Some(render::Action::Setup) => {}
-                #[cfg(feature = "unverified-commands")]
+
                 Some(render::Action::Power(_)) => {}
                 None => {}
             }
         },
         Some(Box::new(move || {
-            display.borrow_mut().refresh(
+            let mut settings = refresh_settings.borrow_mut();
+            let changed = refresh_release.borrow_mut().poll(&mut settings.release);
+            let mut display = display.borrow_mut();
+            let refreshed = display.refresh(
                 session.display(),
                 session.error(),
                 session.tracking_wait_s(),
-            )
+            );
+            if changed {
+                refreshed.or_else(|| {
+                    let tray = view::tray(&display.model, session.tracking_wait_s());
+                    Some(shell::Refresh {
+                        overall: tray.overall,
+                        tooltip: tray.tooltip,
+                        open_window: false,
+                    })
+                })
+            } else {
+                refreshed
+            }
         })),
     )
 }
@@ -266,5 +321,5 @@ mod tests {
         );
     }
 }
-#[cfg(feature = "unverified-commands")]
+
 mod exit;

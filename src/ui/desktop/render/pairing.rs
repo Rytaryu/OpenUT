@@ -85,7 +85,9 @@ pub(in crate::ui::desktop) fn admission(
 }
 
 pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus: bool) -> bool {
-    let (title, body) = reason_text(problem);
+    let Some((title, body)) = reason_text(problem) else {
+        return true;
+    };
     let response = super::super::frame::show_modal(
         ui,
         modal(Id::unique("pairing-reason"), Margin::same(24)),
@@ -101,8 +103,8 @@ pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus:
     response.inner || wants_escape(ui, response.is_top_modal, response.any_popup_open)
 }
 
-fn reason_text(problem: Problem) -> (&'static str, &'static str) {
-    match problem {
+fn reason_text(problem: Problem) -> Option<(&'static str, &'static str)> {
+    Some(match problem {
         Problem::Blocked(PairingBlock::Conflict(reason)) => {
             crate::ui::operation_reason::conflict(reason)
         }
@@ -125,14 +127,12 @@ fn reason_text(problem: Problem) -> (&'static str, &'static str) {
             "VIVE Hubが起動したので、操作を止めています",
             "VIVE Hubを終了してから、OpenUTを起動し直してください",
         ),
-        Problem::Blocked(PairingBlock::TrialDisabled) => {
-            crate::ui::operation_reason::TRIAL_DISABLED
-        }
+        Problem::Blocked(PairingBlock::FeatureUnavailable) => return None,
         Problem::OpenFailed => (
             "ペアリングを始められませんでした",
             "ドングルを差し直すか、OpenUTを起動し直してください",
         ),
-    }
+    })
 }
 
 fn wants_escape(ui: &egui::Ui, top_modal: bool, popup_open: bool) -> bool {
@@ -784,7 +784,7 @@ mod tests {
                     flags: 2,
                 }; 5],
             ),
-            Err(PairingBlock::TrialDisabled),
+            Err(PairingBlock::FeatureUnavailable),
         );
         let hidden = render_contents(&disabled.view());
         assert!(!hidden.shapes.iter().any(
@@ -971,12 +971,29 @@ mod tests {
         ] {
             assert_eq!(
                 reason_text(Problem::Blocked(PairingBlock::Conflict(conflict))),
-                crate::ui::operation_reason::conflict(conflict)
+                Some(crate::ui::operation_reason::conflict(conflict))
             );
         }
         assert_eq!(
             reason_text(Problem::Blocked(PairingBlock::DongleStopped)),
-            crate::ui::operation_reason::DONGLE_STOPPED
+            Some(crate::ui::operation_reason::DONGLE_STOPPED)
+        );
+    }
+
+    #[test]
+    fn unavailable_pairing_closes_without_rendering_a_reason() {
+        let context = egui::Context::default();
+        let mut closed = false;
+        let mut output = context.run_ui(Default::default(), |ui| {
+            closed = reason(ui, Problem::Blocked(PairingBlock::FeatureUnavailable), true);
+        });
+        output.textures_delta.clear();
+        assert!(closed);
+        assert!(
+            !output
+                .shapes
+                .iter()
+                .any(|clipped| matches!(&clipped.shape, Shape::Text(_)))
         );
     }
 
@@ -1032,28 +1049,31 @@ mod tests {
     #[test]
     fn latched_safety_reasons_explain_the_cause_and_restart_instead_of_trial_flags() {
         for block in [PairingBlock::CaptureOverflow, PairingBlock::HubAppeared] {
-            let (title, body) = reason_text(Problem::Blocked(block));
+            let (title, body) = reason_text(Problem::Blocked(block)).unwrap();
             assert!(title.contains("操作を止めています"));
             assert!(body.contains("OpenUT") && body.contains("起動し直してください"));
             assert!(!body.contains("--try"));
         }
         assert!(
             reason_text(Problem::Blocked(PairingBlock::CaptureOverflow))
+                .unwrap()
                 .0
                 .contains("データを取りこぼしたので")
         );
         assert!(
             reason_text(Problem::Blocked(PairingBlock::HubAppeared))
+                .unwrap()
                 .1
                 .contains("VIVE Hubを終了")
         );
-        assert!(
-            reason_text(Problem::Blocked(PairingBlock::TrialDisabled))
-                .1
-                .contains("--try MVP")
+        assert_eq!(
+            reason_text(Problem::Blocked(PairingBlock::FeatureUnavailable)),
+            None
         );
         assert_eq!(
-            reason_text(Problem::Blocked(PairingBlock::HubRunning)).1,
+            reason_text(Problem::Blocked(PairingBlock::HubRunning))
+                .unwrap()
+                .1,
             "VIVE Hubを終了してから、やり直してください"
         );
     }

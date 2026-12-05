@@ -1,0 +1,13 @@
+t_ms,event
+0,autostart
+100,driver-ready
+10000,new-release
+20000,open-with-other-dialog
+21000,close-other-dialog
+22000,disable-hub-blocked
+23000,disable-hub-done
+24000,begin-update
+25000,disable-check
+26000,cancel-update
+27000,retry-before-worker-exit
+28000,worker-exited

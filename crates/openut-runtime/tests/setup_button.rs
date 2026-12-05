@@ -15,7 +15,7 @@ const FRONT: Quat = Quat::new(
     0.0,
 );
 const TRIAL: SetupGate = SetupGate {
-    trial_enabled: true,
+    feature_enabled: true,
     dongle_present: true,
     hub_running: false,
 };

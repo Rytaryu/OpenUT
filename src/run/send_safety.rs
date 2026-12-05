@@ -1,7 +1,7 @@
 //! Closes the send gate without depending on the main thread's output progress.
 
 use std::sync::{Arc, Mutex, PoisonError};
-#[cfg(any(feature = "unverified-commands", test))]
+
 use std::time::Duration;
 
 use crate::dongle_send::{SendGate, Started};
@@ -50,7 +50,6 @@ impl SendSafety {
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn operation_gate(
     scope: openut_runtime::operations::Scope,
     notice: Option<StopNotice>,
@@ -70,7 +69,6 @@ pub(super) fn operation_gate(
 }
 
 /// A missing source cannot recover in these exit waits; only the displayed reason changes.
-#[cfg(feature = "unverified-commands")]
 pub(super) fn missing_dongle_reason(
     notice: Option<StopNotice>,
     hub_running: bool,
@@ -84,7 +82,6 @@ pub(super) fn missing_dongle_reason(
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn operation_state(
     tracking: &super::display::input::TrackerEvents,
     setup: Option<&super::setup_io::SetupRuntime>,
@@ -101,7 +98,6 @@ pub(super) fn operation_state(
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn pairing_block(
     reason: openut_runtime::operations::BlockReason,
 ) -> openut_runtime::pairing::PairingBlock {
@@ -113,7 +109,7 @@ pub(super) fn pairing_block(
         BlockReason::Stopped(StopReason::CaptureOverflow) => PairingBlock::CaptureOverflow,
         BlockReason::Stopped(StopReason::DongleRemoved) => PairingBlock::DongleStopped,
         BlockReason::DongleMissing => PairingBlock::DongleMissing,
-        BlockReason::OutsideScope => PairingBlock::TrialDisabled,
+        BlockReason::OutsideScope => PairingBlock::FeatureUnavailable,
         BlockReason::Conflict(reason) => PairingBlock::Conflict(reason),
         // The core never produces setup-only conditions for a pairing action.
         BlockReason::NoTrackers | BlockReason::AttachedTrackers => {
@@ -122,7 +118,6 @@ pub(super) fn pairing_block(
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn power_block(
     reason: openut_runtime::operations::BlockReason,
 ) -> openut_runtime::power::PowerBlock {
@@ -134,7 +129,7 @@ pub(super) fn power_block(
         BlockReason::Stopped(StopReason::CaptureOverflow) => PowerBlock::CaptureOverflow,
         BlockReason::Stopped(StopReason::DongleRemoved) => PowerBlock::DongleStopped,
         BlockReason::DongleMissing => PowerBlock::DongleMissing,
-        BlockReason::OutsideScope => PowerBlock::TrialDisabled,
+        BlockReason::OutsideScope => PowerBlock::FeatureUnavailable,
         BlockReason::Conflict(reason) => PowerBlock::Conflict(reason),
         BlockReason::NoTrackers | BlockReason::AttachedTrackers => {
             PowerBlock::Conflict(Conflict::Setup)
@@ -142,7 +137,6 @@ pub(super) fn power_block(
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn setup_block(
     reason: openut_runtime::operations::BlockReason,
 ) -> openut_runtime::setup::Failure {
@@ -161,7 +155,6 @@ pub(super) fn setup_block(
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 fn continuation_gate(
     notice: Option<StopNotice>,
     hub_running: bool,
@@ -181,7 +174,6 @@ fn continuation_gate(
     )
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn pairing_allowed(
     notice: Option<StopNotice>,
     hub_running: bool,
@@ -197,7 +189,6 @@ pub(super) fn pairing_allowed(
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn power_allowed(
     notice: Option<StopNotice>,
     hub_running: bool,
@@ -209,7 +200,6 @@ pub(super) fn power_allowed(
         .map_err(power_block)
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn setup_restart_required(
     notice: Option<StopNotice>,
     hub_running: bool,
@@ -227,7 +217,6 @@ pub(super) fn setup_restart_required(
 
 /// Probe immediately, then begin each subsequent probe one interval from the last.
 /// `wait` returns false when the caller requests termination.
-#[cfg(any(feature = "unverified-commands", test))]
 pub(super) fn monitor(
     safety: &SendSafety,
     interval_ms: u64,

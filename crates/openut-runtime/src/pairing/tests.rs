@@ -987,7 +987,7 @@ fn sent_unpair_identifies_the_connected_tracker_as_a_user_action() {
 #[test]
 fn blocked_commands_are_checked_when_each_intent_would_be_emitted() {
     let config = PairingConfig::default();
-    let gate = Err(PairingBlock::TrialDisabled);
+    let gate = Err(PairingBlock::FeatureUnavailable);
     let open = PairingInput::Action(PairingAction::Open);
     let close = PairingInput::Action(PairingAction::Close);
 
@@ -995,7 +995,7 @@ fn blocked_commands_are_checked_when_each_intent_would_be_emitted() {
     assert!(pairing.apply(0, open, gate).is_empty());
     assert_eq!(
         pairing.test_snapshot().blocked,
-        Some(PairingBlock::TrialDisabled)
+        Some(PairingBlock::FeatureUnavailable)
     );
 
     let mut pairing = Pairing::new(config);

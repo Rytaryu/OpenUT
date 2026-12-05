@@ -1,5 +1,3 @@
-#![cfg(feature = "unverified-commands")]
-
 use openut_command::{AssemblyError, CommandId, TrackerAddress, TrackerCommand, tracker_builder};
 
 #[test]

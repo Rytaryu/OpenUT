@@ -38,7 +38,7 @@ pub enum PowerBlock {
     CaptureOverflow,
     DongleStopped,
     DongleMissing,
-    TrialDisabled,
+    FeatureUnavailable,
     Conflict(crate::operations::Conflict),
 }
 
@@ -96,7 +96,6 @@ impl PowerSend {
         }
     }
 
-    #[cfg(feature = "unverified-commands")]
     pub fn build(
         self,
         address: openut_command::TrackerAddress,

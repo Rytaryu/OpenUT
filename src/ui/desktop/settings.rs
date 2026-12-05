@@ -8,7 +8,8 @@ use openut::config::{NotifyConfig, WatchConfig};
 use openut::paths::AppPaths;
 use openut::run::frequency::{FrequencySettings, FrequencySnapshot};
 
-use super::render;
+use super::{release::ReleaseDesktop, render};
+use crate::ui::release::{Busy, ReleaseState};
 use crate::ui::view::settings::{self, FrequencyView, SettingRow, SettingsState};
 
 pub(super) struct SettingsWindow {
@@ -21,23 +22,53 @@ pub(super) struct SettingsWindow {
     snapshot: FrequencySnapshot,
     previous_openings: Option<u32>,
     version: String,
+    release: ReleaseDesktop,
+    features: openut_command::FeatureSet,
+    steamvr_connected: Option<bool>,
 }
 
 impl SettingsWindow {
-    pub(super) fn new(config: Option<&Path>, frequency: FrequencySettings) -> Self {
+    pub(super) fn new(
+        config: Option<&Path>,
+        frequency: FrequencySettings,
+        launch: DesktopLaunch,
+        features: openut_command::FeatureSet,
+        starting_unconfirmed: bool,
+    ) -> Self {
         let config = AppPaths::resolve(config, None).config;
         let (watch, _) = WatchConfig::read(config.as_deref());
         let snapshot = frequency.snapshot();
+        let preferences = openut::config::ReleaseSettings::read(config.as_deref());
+        let mut release_state = ReleaseState::new(
+            true,
+            openut::build_info::current().kind == openut::build_info::BuildKind::Development,
+            preferences,
+        );
+        release_state.starting_unconfirmed = starting_unconfirmed;
+        if !launch.opens_initial_window() {
+            release_state.hub_question.defer();
+        }
+        if openut::restart::update::is_updated() {
+            release_state.cards.updated_version = Some(openut::VERSION.to_owned());
+        }
+        let release = ReleaseDesktop::new(config.clone(), true, &release_state);
+        let state = SettingsState {
+            release: release_state,
+            ..SettingsState::default()
+        };
         Self {
             open: false,
-            state: SettingsState::default(),
+            state,
             config,
             notify: watch.notify,
-            autostart: AutostartSettings::start(DesktopLaunch::Manual),
+            autostart: AutostartSettings::start(launch),
             frequency,
             snapshot,
             previous_openings: None,
             version: settings::version_text(openut::build_info::current()),
+            release,
+            features,
+            steamvr_connected: None,
         }
     }
 
@@ -51,8 +82,9 @@ impl SettingsWindow {
     pub(super) fn poll_changed(&mut self) -> bool {
         let next = self.frequency.snapshot();
         let changed = self.snapshot != next;
+        let release_changed = self.release.poll(&mut self.state.release);
         self.snapshot = next;
-        changed
+        changed || release_changed
     }
 
     pub(super) fn open(&mut self) {
@@ -65,6 +97,105 @@ impl SettingsWindow {
     pub(super) fn close(&mut self) {
         self.open = false;
         self.state.closed();
+    }
+
+    pub(super) fn observe_display(&mut self, display: &openut_core::display::DisplayModel) {
+        self.release.observe_display(display);
+    }
+
+    pub(super) fn merge_known_values(&mut self, values: &openut::report::KnownValues) {
+        self.release.merge_known_values(values);
+    }
+
+    pub(super) fn firmware_notices(
+        &mut self,
+        notices: Vec<openut::verified::FirmwareNotice>,
+    ) -> bool {
+        let mut changed = false;
+        for notice in notices {
+            if !self.state.release.cards.firmware.contains(&notice.version) {
+                self.state.release.cards.firmware.push(notice.version);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub(super) fn set_busy(&mut self, busy: Busy) {
+        self.release.set_busy(busy);
+    }
+
+    pub(super) fn take_ready_update(&mut self) -> Option<openut::update::install_io::ReadyUpdate> {
+        self.release.take_ready_update()
+    }
+
+    pub(super) fn open_version(&mut self) {
+        self.open();
+        self.state.change_page(settings::SettingsPage::Version);
+    }
+
+    pub(super) fn publish_frame(&mut self, context: &egui::Context, modal: bool) {
+        let modal = modal || self.state.release.hub_question.visible;
+        super::frame::release_banner(context, self.state.release.banner(), modal);
+        if super::frame::take_release_open(context) && !modal {
+            self.open_version();
+        }
+    }
+
+    pub(super) fn observe_steamvr_connection(&mut self, connected: Option<bool>) -> bool {
+        self.steamvr_connected = connected;
+        self.state.release.cards.observe_connection(connected)
+    }
+
+    pub(super) fn cards(&mut self, context: &egui::Context) -> Vec<crate::ui::release::Card> {
+        let now = self.release.elapsed();
+        let cards = self
+            .state
+            .release
+            .cards
+            .visible(now, self.steamvr_connected);
+        if let Some(remaining) = self.state.release.cards.next_repaint_after(now) {
+            context.request_repaint_after(remaining);
+        }
+        cards
+    }
+
+    pub(super) fn defer_hub(&mut self) {
+        self.state.release.hub_question.defer();
+    }
+
+    pub(super) fn hub_dialog(&mut self, ui: &mut egui::Ui, another_modal: bool) -> bool {
+        if !another_modal && self.state.release.hub_question.needs_recheck() {
+            let should_ask = self.release.should_ask_hub();
+            self.state.release.hub_question.rechecked(should_ask);
+        }
+        self.state
+            .release
+            .hub_question
+            .show_when_available(true, another_modal);
+        if !self.state.release.hub_question.visible || another_modal {
+            return false;
+        }
+        if let Some(choice) =
+            super::render::release::hub_question(ui, &mut self.state.release.hub_question)
+        {
+            if self.state.release.hub_question.choose(choice) {
+                match choice {
+                    crate::ui::release::HubChoice::Later => {}
+                    crate::ui::release::HubChoice::NeverAsk => {
+                        self.release.never_ask(&mut self.state.release)
+                    }
+                    crate::ui::release::HubChoice::Disable => self
+                        .release
+                        .action(crate::ui::release::Action::DisableHub, &mut self.state),
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn modal_visible(&self) -> bool {
+        self.state.release.hub_question.visible
     }
 
     pub(super) fn is_open(&self) -> bool {
@@ -85,7 +216,11 @@ impl SettingsWindow {
             &mut selected_notify,
             &mut selected_autostart,
             &self.version,
-            settings::general_rows(cfg!(feature = "unverified-commands"), true, true),
+            settings::general_rows(
+                true,
+                self.features.contains(openut_command::Operation::Tracking),
+                self.features.contains(openut_command::Operation::Tracking),
+            ),
             Some(FrequencyView {
                 hz: self.snapshot.rate.fps(),
                 pending: self.snapshot.pending,
@@ -129,6 +264,10 @@ impl SettingsWindow {
             self.poll_changed();
             ui.ctx().request_repaint();
         }
+        if let Some(action) = response.action {
+            self.release.action(action, &mut self.state);
+            ui.ctx().request_repaint();
+        }
         if response.closed {
             self.close();
             ui.ctx().request_repaint();
@@ -150,7 +289,11 @@ fn persist_notify(
         match row {
             SettingRow::SteamVrNotification => notify.steamvr = enabled,
             SettingRow::DesktopNotification => notify.desktop = enabled,
-            SettingRow::Startup | SettingRow::PowerFrequency => {
+            SettingRow::Startup
+            | SettingRow::PowerFrequency
+            | SettingRow::UpdateCheck
+            | SettingRow::RecordNextStart
+            | SettingRow::UnconfirmedCommands => {
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
         }

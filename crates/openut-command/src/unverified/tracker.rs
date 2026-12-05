@@ -116,6 +116,12 @@ impl fmt::Debug for WifiSecret<'_> {
     }
 }
 
+impl fmt::Display for WifiSecret<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WifiSecret(<redacted>)")
+    }
+}
+
 #[derive(Debug)]
 pub enum TrackerCommand<'a> {
     PowerOff,

@@ -24,28 +24,40 @@ use crate::ui::{exit::ActionEffect, pairing::row_action, view};
 const TRACKING_WAIT_S: u64 = 60;
 
 pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
+    let options = openut::run::prepare_options(options);
+    let desktop_launch = openut::autostart::DesktopLaunch::from_autostart(options.autostart);
     let launch = openut::restart::Launch::capture();
     let settings_path = options.config_path.clone();
-    let setup_enabled = options
-        .trial
-        .is_some_and(|trial| trial.scope().operation_scope().setup);
+    let features = openut::run::enabled_features(&options);
+    let starting_unconfirmed = openut::run::starting_unconfirmed(&options);
+    let setup_enabled = features.contains(openut_command::Operation::Setup);
     let audio = setup_enabled.then(SetupAudio::new);
     let cues = audio
         .as_ref()
         .map_or_else(|| std::sync::mpsc::sync_channel(1).0, SetupAudio::sender);
     let session = Rc::new(TrialUiSession::spawn(options, cues)?);
-    let settings = SettingsWindow::new(settings_path.as_deref(), session.frequency());
+    let settings = SettingsWindow::new(
+        settings_path.as_deref(),
+        session.frequency(),
+        desktop_launch,
+        features,
+        starting_unconfirmed,
+    );
     let drawing = Rc::clone(&session);
     let refreshing = Rc::clone(&session);
     let finished = Rc::clone(&session);
     let window = Rc::new(RefCell::new(Window {
         settings: Some(settings),
+        features,
+        first_refresh: desktop_launch.opens_initial_window(),
         ..Window::default()
     }));
     let refresh_window = Rc::clone(&window);
     let action_window = Rc::clone(&window);
     let action_session = Rc::clone(&session);
     let state_window = Rc::clone(&window);
+    let ready_update = Rc::new(RefCell::new(None));
+    let refresh_update = Rc::clone(&ready_update);
     let result = shell::run_trial_until(
         "OpenUT",
         egui::ViewportBuilder::default()
@@ -56,7 +68,15 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
             window.borrow_mut().draw(ui, openings, &drawing);
         },
         Some(Box::new(move || {
-            refresh_window.borrow_mut().refresh(&refreshing)
+            let mut window = refresh_window.borrow_mut();
+            let refresh = window.refresh(&refreshing);
+            if let Some(ready) = window.take_ready_update() {
+                // The runtime and native teardown share the close time selected here.
+                refreshing.request_restart();
+                window.exit.update_ready();
+                *refresh_update.borrow_mut() = Some(ready);
+            }
+            refresh
         })),
         Some(Box::new(move || finished.finished())),
         shell::TrialHooks {
@@ -70,6 +90,16 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
     );
     let session =
         Rc::try_unwrap(session).map_err(|_| "OpenUTの処理を終了できませんでした。".to_owned())?;
+    if let Some(ready) = ready_update.take() {
+        // run_trial_until returns only after the bounded native close barrier.
+        // Even a failed barrier must finish the runtime with its bounded close.
+        return Ok(restart_result(finish_update(
+            session,
+            launch,
+            ready,
+            matches!(result, Ok(shell::End::Update)),
+        )));
+    }
     if matches!(result, Ok(shell::End::Restart)) {
         let outcome = match session.finish_restart() {
             Err(_) => Err(openut::restart::Failure::CloseTimedOut),
@@ -79,7 +109,7 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
                 }
                 match launch {
                     Err(error) => Err(openut::restart::Failure::spawn(&error)),
-                    Ok(launch) => match openut::run::hold_console_for_restart() {
+                    Ok(launch) => match openut::run::hold_console_for_restart(true) {
                         Err(_) => Err(openut::restart::Failure::Spawn {
                             kind: std::io::ErrorKind::Other,
                             code: None,
@@ -93,20 +123,75 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
                 }
             }
         };
-        return match outcome {
-            Ok(code) => Ok(code),
-            Err(failure) => {
-                openut::run::restart_notice(&failure.message());
-                openut::restart::show_failure(failure);
-                Ok(openut_runtime::exit::RESTART_FAILURE_EXIT)
-            }
-        };
+        return Ok(restart_result(outcome));
     }
     let outcome = session.finish(matches!(result, Ok(shell::End::UserQuit)));
     result.map(|_| 0).and(outcome.map(|()| 0))
 }
 
+fn finish_update(
+    session: TrialUiSession,
+    original: std::io::Result<openut::restart::Launch>,
+    ready: openut::update::install_io::ReadyUpdate,
+    native_closed: bool,
+) -> Result<i32, openut::restart::Failure> {
+    use openut::restart::update::{UpdateEvent, UpdateLaunch};
+    use openut::restart::{Failure, update};
+
+    let launch = original
+        .and_then(|original| UpdateLaunch::new(&original, &ready.directory, openut::VERSION));
+    let close = || {
+        session
+            .finish_update()
+            .map_err(|_| Failure::CloseTimedOut)?;
+        native_closed.then_some(()).ok_or(Failure::CloseTimedOut)
+    };
+    let launch = match launch {
+        Ok(launch) => launch,
+        Err(error) => {
+            close()?;
+            return Err(Failure::spawn(&error));
+        }
+    };
+    update::close_and_launch(
+        &launch,
+        openut::restart::is_restarted(),
+        close,
+        |event| match event {
+            UpdateEvent::StartingNew => openut::run::restart_notice(&format!(
+                "更新　{} → {}　新しいバージョンを起動します",
+                openut::VERSION,
+                ready.version,
+            )),
+            UpdateEvent::StartFailed(failure) => {
+                let message = update::start_failure_message(failure);
+                openut::run::restart_notice(&message);
+                rfd::MessageDialog::new()
+                    .set_title("OpenUT")
+                    .set_level(rfd::MessageLevel::Error)
+                    .set_description(&message)
+                    .show();
+            }
+            UpdateEvent::RestartingCurrent => {
+                openut::run::restart_notice("OpenUT を起動し直します。");
+            }
+        },
+    )
+}
+
+fn restart_result(outcome: Result<i32, openut::restart::Failure>) -> i32 {
+    match outcome {
+        Ok(code) => code,
+        Err(failure) => {
+            openut::run::restart_notice(&failure.message());
+            openut::restart::show_failure(failure);
+            openut_runtime::exit::RESTART_FAILURE_EXIT
+        }
+    }
+}
+
 struct Window {
+    features: openut_command::FeatureSet,
     settings: Option<SettingsWindow>,
     pairing: Option<PairingSnapshot>,
     setup: Option<SetupSnapshot>,
@@ -130,6 +215,7 @@ struct Window {
 impl Default for Window {
     fn default() -> Self {
         Self {
+            features: openut_command::FeatureSet::none(),
             settings: None,
             pairing: None,
             setup: None,
@@ -153,6 +239,10 @@ impl Default for Window {
 }
 
 impl Window {
+    fn take_ready_update(&mut self) -> Option<openut::update::install_io::ReadyUpdate> {
+        self.settings.as_mut()?.take_ready_update()
+    }
+
     fn observe(&mut self, session: &TrialUiSession) -> bool {
         let pairing = session.pairing_snapshot();
         let mut changed = match (&self.pairing, &pairing) {
@@ -177,6 +267,39 @@ impl Window {
             changed = true;
         }
         changed |= self.exit.observe(session.exit_snapshot().as_ref());
+        let display = self.display().clone();
+        let busy = crate::ui::release::Busy {
+            steamvr: false,
+            pairing: self.pairing.as_ref().is_some_and(|snapshot| {
+                !matches!(
+                    snapshot.pairing.state,
+                    openut_runtime::pairing::PairingState::Closed
+                        | openut_runtime::pairing::PairingState::Stopped
+                )
+            }),
+            setup: self.setup.as_ref().is_some_and(|snapshot| {
+                !matches!(
+                    snapshot.view.stage,
+                    Stage::Idle | Stage::Done | Stage::SaveUnconfirmed
+                )
+            }),
+            power: self.power.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .power
+                    .slots
+                    .contains(&openut_runtime::power::PowerState::Busy)
+            }),
+        };
+        if let Some(settings) = &mut self.settings {
+            settings.set_busy(busy);
+            for connected in session.take_steamvr_connections() {
+                changed |= settings.observe_steamvr_connection(Some(connected));
+            }
+            changed |= settings.observe_steamvr_connection(session.steamvr_connected());
+            settings.observe_display(&display);
+            settings.merge_known_values(&session.report_known_values());
+            changed |= settings.firmware_notices(session.take_firmware_notices());
+        }
         changed
     }
 
@@ -189,7 +312,8 @@ impl Window {
         self.observe(session);
         let can_power_off = session
             .exit_snapshot()
-            .is_some_and(|snapshot| snapshot.can_power_off);
+            .is_some_and(|snapshot| snapshot.can_power_off)
+            && self.features.contains(openut_command::Operation::Power);
         self.exit_request(request, visibility, can_power_off)
     }
 
@@ -218,6 +342,12 @@ impl Window {
             self.starting = false;
             match reply {
                 Ok(()) => self.enter_setup(),
+                Err(
+                    SetupStartError::Blocked(openut_runtime::setup::Failure::SendingDisabled)
+                    | SetupStartError::RestartRequired(
+                        openut_runtime::setup::Failure::SendingDisabled,
+                    ),
+                ) => {}
                 Err(SetupStartError::Blocked(reason)) => self.show_blocked(model::blocked(reason)),
                 Err(SetupStartError::RestartRequired(reason)) => {
                     self.show_blocked(model::restart_required(reason));
@@ -312,6 +442,17 @@ impl Window {
             settings.observe_openings(openings);
         }
         let exit_visible = self.exit.visible();
+        let other_modal = exit_visible
+            || self.dialog.visible()
+            || self.blocked.is_some()
+            || self.power_reason.is_some()
+            || self.setup_open;
+        if let Some(settings) = &mut self.settings {
+            if other_modal {
+                settings.defer_hub();
+            }
+            settings.publish_frame(ui.ctx(), other_modal);
+        }
         let stage_open = self.setup_open
             && self
                 .setup
@@ -371,15 +512,26 @@ impl Window {
             && frame::show_if_open(
                 ui,
                 self.settings.as_ref().is_some_and(SettingsWindow::is_open),
-                !exit_visible,
+                !exit_visible
+                    && !self
+                        .settings
+                        .as_ref()
+                        .is_some_and(SettingsWindow::modal_visible),
                 |ui| self.settings.as_mut().is_some_and(|s| s.draw_if_open(ui)),
             )
             .unwrap_or(false)
         {
             if exit_visible {
                 self.draw_exit(ui, session);
+            } else if let Some(settings) = &mut self.settings {
+                settings.hub_dialog(ui, false);
             }
             return;
+        }
+        if let Some(settings) = &mut self.settings {
+            let cards = settings.cards(ui.ctx());
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(egui::Id::new("release-cards"), cards));
         }
         let display = self.display();
         let pairing = self.pairing.as_ref().map(|snapshot| &snapshot.pairing);
@@ -402,13 +554,16 @@ impl Window {
             &window,
             self.error.as_deref(),
             pairing.and_then(|shown| notice_text(shown.notice)),
-            Some(render::PairingControls {
-                open_available: true,
-                unpair_actions: &unpair_actions,
-            }),
-            true,
+            self.features
+                .contains(openut_command::Operation::Pairing)
+                .then_some(render::PairingControls {
+                    open_available: true,
+                    unpair_actions: &unpair_actions,
+                }),
+            self.features.contains(openut_command::Operation::Setup),
             self.power
                 .as_ref()
+                .filter(|_| self.features.contains(openut_command::Operation::Power))
                 .zip(power_actions.as_ref())
                 .map(|(snapshot, actions)| render::PowerControls {
                     view: &snapshot.power,
@@ -442,6 +597,12 @@ impl Window {
                 ui.ctx().request_repaint();
             }
             return;
+        }
+        if let Some(settings) = &mut self.settings {
+            if settings.hub_dialog(ui, false) {
+                settings.publish_frame(ui.ctx(), true);
+                return;
+            }
         }
         match action {
             Some(render::Action::Pairing(action)) => self.send_pairing(ui, session, action),
@@ -591,23 +752,19 @@ mod tests {
     }
 
     #[test]
-    fn unscoped_setup_reply_shows_mvp_guidance_without_opening_setup() {
-        let mut window = Window {
-            starting: true,
-            ..Window::default()
-        };
-        assert!(window.observe_setup(
-            None,
-            Some(Err(SetupStartError::Blocked(
-                openut_runtime::setup::Failure::SendingDisabled
-            )))
-        ));
-        assert!(!window.setup_open && !window.starting);
-        let blocked = window.blocked.unwrap();
-        assert_eq!(
-            (blocked.heading, blocked.detail),
-            crate::ui::operation_reason::TRIAL_DISABLED
-        );
+    fn unavailable_setup_reply_does_not_open_setup_or_a_legacy_reason_dialog() {
+        for error in [
+            SetupStartError::Blocked(openut_runtime::setup::Failure::SendingDisabled),
+            SetupStartError::RestartRequired(openut_runtime::setup::Failure::SendingDisabled),
+        ] {
+            let mut window = Window {
+                starting: true,
+                ..Window::default()
+            };
+            assert!(window.observe_setup(None, Some(Err(error))));
+            assert!(!window.setup_open && !window.starting);
+            assert!(window.blocked.is_none());
+        }
     }
 
     #[test]

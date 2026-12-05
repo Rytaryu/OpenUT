@@ -2,8 +2,8 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use openut_command::{CommandId, Report};
-#[cfg(feature = "unverified-commands")]
+use openut_command::{CommandId, FeatureSet, Report};
+
 use openut_runtime::SendKind;
 use openut_runtime::{Current, DropReason, Send, SendOutcome, SendReason, Target, Validity};
 
@@ -49,7 +49,7 @@ struct GateState {
     stopped: bool,
     version: GateVersion,
     started: Option<Started>,
-    #[cfg(feature = "unverified-commands")]
+
     setup_permit: Option<SendSeq>,
 }
 
@@ -73,6 +73,7 @@ impl GateState {
 }
 
 pub struct SendGate {
+    features: FeatureSet,
     state: Mutex<GateState>,
     #[cfg(test)]
     hook: Option<Box<dyn Fn(HookPoint) + std::marker::Send + Sync>>,
@@ -80,13 +81,18 @@ pub struct SendGate {
 
 impl SendGate {
     pub fn new(current: Current) -> Self {
+        Self::with_features(current, FeatureSet::none())
+    }
+
+    pub fn with_features(current: Current, features: FeatureSet) -> Self {
         Self {
+            features,
             state: Mutex::new(GateState {
                 current,
                 stopped: false,
                 version: GateVersion(0),
                 started: None,
-                #[cfg(feature = "unverified-commands")]
+
                 setup_permit: None,
             }),
             #[cfg(test)]
@@ -94,14 +100,19 @@ impl SendGate {
         }
     }
 
-    #[cfg(all(test, feature = "unverified-commands"))]
+    pub const fn features(&self) -> FeatureSet {
+        self.features
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_hook(
         current: Current,
+        features: FeatureSet,
         hook: impl Fn(HookPoint) + std::marker::Send + Sync + 'static,
     ) -> Self {
         Self {
             hook: Some(Box::new(hook)),
-            ..Self::new(current)
+            ..Self::with_features(current, features)
         }
     }
 
@@ -131,7 +142,7 @@ impl SendGate {
 
     /// Only the current setup handoff may enter the worker. Revoke it when the
     /// setup state changes before the worker accepts that report.
-    #[cfg(all(feature = "unverified-commands", any(windows, test)))]
+    #[cfg(any(windows, test))]
     pub(crate) fn set_setup_permit(&self, seq: Option<SendSeq>) -> Result<Applied, GateBroken> {
         let mut state = self.state.lock().map_err(|_| GateBroken)?;
         let was_stopped = state.stopped;
@@ -188,7 +199,12 @@ impl SendGate {
         if state.stopped || state.started.is_some() {
             return Err(DropReason::Stopped);
         }
-        #[cfg(feature = "unverified-commands")]
+        // Queue admission is not sufficient: forged or buffered handoffs must
+        // pass the same immutable build permissions immediately before I/O.
+        if !self.features.allows(handed.send.id()) {
+            return Err(DropReason::CommandNotAllowed);
+        }
+
         if matches!(handed.send.kind, SendKind::Setup(_))
             && state.setup_permit.take() != Some(handed.seq)
         {
@@ -228,5 +244,5 @@ pub(crate) enum HookPoint {
     AfterClear,
 }
 
-#[cfg(all(test, feature = "unverified-commands"))]
+#[cfg(test)]
 mod tests;

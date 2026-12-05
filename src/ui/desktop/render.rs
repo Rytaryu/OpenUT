@@ -4,9 +4,9 @@ use eframe::egui::{
     StrokeKind, Vec2, pos2, vec2,
 };
 use openut_core::state::Connection;
-#[cfg(feature = "unverified-commands")]
+
 use openut_runtime::pairing::PairingAction;
-#[cfg(feature = "unverified-commands")]
+
 use openut_runtime::power::{PowerAction, PowerView};
 
 use crate::ui::style;
@@ -14,14 +14,14 @@ use crate::ui::view::{ActionText, DeviceTone, DeviceView, WindowView, overall_na
 
 use super::fonts;
 
-#[cfg(all(test, feature = "unverified-commands"))]
+#[cfg(test)]
 mod tests;
 
-#[cfg(feature = "unverified-commands")]
 pub(super) mod pairing;
-#[cfg(feature = "unverified-commands")]
+
 pub(super) mod power;
-mod settings;
+pub(super) mod release;
+pub(super) mod settings;
 pub(super) use settings::settings;
 
 const BG: Color32 = Color32::from_rgb(0x14, 0x18, 0x21);
@@ -39,21 +39,19 @@ const FAULT: Color32 = color(style::FAULT);
 pub(super) enum Action {
     Folder,
     Settings,
-    #[cfg(feature = "unverified-commands")]
+
     Pairing(PairingAction),
-    #[cfg(feature = "unverified-commands")]
+
     Setup,
-    #[cfg(feature = "unverified-commands")]
+
     Power(PowerAction),
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) struct PairingControls<'a> {
     pub(super) open_available: bool,
     pub(super) unpair_actions: &'a [Option<PairingAction>],
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) struct PowerControls<'a> {
     pub(super) view: &'a PowerView,
     pub(super) row_actions: &'a [Option<PowerAction>],
@@ -78,23 +76,18 @@ pub(super) fn draw(
     view: &WindowView<'_>,
     watch_error: Option<&str>,
     operation_error: Option<&str>,
-    #[cfg(feature = "unverified-commands")] pairing: Option<PairingControls<'_>>,
-    #[cfg(feature = "unverified-commands")] setup_mode: bool,
-    #[cfg(feature = "unverified-commands")] power: Option<PowerControls<'_>>,
+    pairing: Option<PairingControls<'_>>,
+    setup_mode: bool,
+    power: Option<PowerControls<'_>>,
 ) -> Option<Action> {
-    #[cfg(feature = "unverified-commands")]
     let (pairing_mode, open_available) = (
         pairing.is_some(),
         pairing
             .as_ref()
             .is_some_and(|controls| controls.open_available),
     );
-    #[cfg(not(feature = "unverified-commands"))]
-    let (pairing_mode, open_available, setup_mode) = (false, false, false);
-    #[cfg(feature = "unverified-commands")]
+
     let power_visible = power.is_some();
-    #[cfg(not(feature = "unverified-commands"))]
-    let power_visible = false;
     let mut action = None;
     let frame = egui::Frame::NONE
         .fill(BG)
@@ -116,7 +109,7 @@ pub(super) fn draw(
                     notice_row(ui, notice, view.greyed);
                 }
             }
-            #[cfg(feature = "unverified-commands")]
+
             if let Some(controls) = &power {
                 let mut first_notice = view.notices.is_empty();
                 for (index, device) in view.devices.iter().enumerate() {
@@ -133,6 +126,13 @@ pub(super) fn draw(
                     }
                 }
             }
+            let release_cards = ui
+                .ctx()
+                .data(|data| {
+                    data.get_temp::<Vec<crate::ui::release::Card>>(egui::Id::new("release-cards"))
+                })
+                .unwrap_or_default();
+            release::cards(ui, &release_cards);
             ui.add_space(12.0);
             if let Some(clicked) = operations(ui, pairing_mode, open_available, setup_mode) {
                 action = Some(clicked);
@@ -151,7 +151,7 @@ pub(super) fn draw(
                         INK_2,
                     );
                 }
-                #[cfg(feature = "unverified-commands")]
+
                 if let Some(controls) = &power
                     && power::all_off(ui, count_box, controls.view)
                 {
@@ -165,9 +165,7 @@ pub(super) fn draw(
             if let Some(clicked) = table(
                 ui,
                 view,
-                #[cfg(feature = "unverified-commands")]
                 pairing.as_ref().map(|controls| controls.unpair_actions),
-                #[cfg(feature = "unverified-commands")]
                 power.as_ref(),
             ) {
                 action = Some(clicked);
@@ -331,6 +329,7 @@ fn operations(
     let (row, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
     let card_width = (width - 76.0) / 2.0;
     let mut clicked = None;
+    let mut visible_column = 0;
     for (i, (description, button)) in [
         ("トラッカーのペアリング", "新規ペアリング"),
         ("トラッカーのセットアップ", "設定の開始"),
@@ -338,7 +337,12 @@ fn operations(
     .into_iter()
     .enumerate()
     {
-        let min = row.min + vec2(i as f32 * (card_width + 12.0), 0.0);
+        let visible = if i == 0 { pairing_mode } else { setup_mode };
+        if !visible {
+            continue;
+        }
+        let min = row.min + vec2(visible_column as f32 * (card_width + 12.0), 0.0);
+        visible_column += 1;
         let card = Rect::from_min_size(min, vec2(card_width, 52.0));
         ui.painter().rect_filled(card, 8, PANEL);
         label(
@@ -362,7 +366,7 @@ fn operations(
             clicked = Some(i);
         }
     }
-    #[cfg(feature = "unverified-commands")]
+
     if let Some(index) = clicked {
         return Some(if index == 0 {
             Action::Pairing(PairingAction::Open)
@@ -370,8 +374,6 @@ fn operations(
             Action::Setup
         });
     }
-    #[cfg(not(feature = "unverified-commands"))]
-    let _ = clicked;
     let settings = Rect::from_min_size(row.right_top() - vec2(52.0, 0.0), vec2(52.0, 52.0));
     let response = ui
         .interact(settings, ui.scope_id().with("settings"), Sense::click())
@@ -455,14 +457,11 @@ pub(in crate::ui) fn pill(
 fn table(
     ui: &mut egui::Ui,
     view: &WindowView<'_>,
-    #[cfg(feature = "unverified-commands")] pairing_actions: Option<&[Option<PairingAction>]>,
-    #[cfg(feature = "unverified-commands")] power: Option<&PowerControls<'_>>,
+    pairing_actions: Option<&[Option<PairingAction>]>,
+    power: Option<&PowerControls<'_>>,
 ) -> Option<Action> {
-    #[cfg(feature = "unverified-commands")]
     let has_actions = power.is_some()
         || pairing_actions.is_some_and(|actions| actions.iter().any(Option::is_some));
-    #[cfg(not(feature = "unverified-commands"))]
-    let has_actions = false;
     let frame = egui::Frame::NONE
         .fill(PANEL)
         .corner_radius(8)
@@ -507,7 +506,7 @@ fn table(
                     IDLE,
                 );
             }
-            #[cfg(feature = "unverified-commands")]
+
             let mut action = None;
             for (row_index, device) in view.devices.iter().enumerate() {
                 let row = ui
@@ -515,9 +514,7 @@ fn table(
                         tracker_row(ui, device, view.greyed, width, name_width)
                     })
                     .inner;
-                #[cfg(not(feature = "unverified-commands"))]
-                let _ = row;
-                #[cfg(feature = "unverified-commands")]
+
                 if let Some(controls) = power {
                     let row_action = controls.row_actions.get(row_index).copied().flatten();
                     if power::row(
@@ -532,7 +529,7 @@ fn table(
                         action = Some(Action::Power(row_action));
                     }
                 }
-                #[cfg(feature = "unverified-commands")]
+
                 if let Some(unpair @ PairingAction::Unpair { slot, rev, .. }) = pairing_actions
                     .and_then(|actions| actions.get(row_index))
                     .and_then(Option::as_ref)
@@ -541,17 +538,12 @@ fn table(
                     action = Some(Action::Pairing(unpair.clone()));
                 }
             }
-            #[cfg(feature = "unverified-commands")]
-            {
-                action
-            }
-            #[cfg(not(feature = "unverified-commands"))]
-            None
+
+            { action }
         })
         .inner
 }
 
-#[cfg(feature = "unverified-commands")]
 fn unpair_menu(
     ui: &mut egui::Ui,
     row: Rect,

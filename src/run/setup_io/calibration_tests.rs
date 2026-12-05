@@ -26,7 +26,7 @@ fn staged_start() -> SetupRuntime {
     setup.set_gate(
         0,
         SetupGate {
-            trial_enabled: true,
+            feature_enabled: true,
             dongle_present: true,
             hub_running: false,
         },

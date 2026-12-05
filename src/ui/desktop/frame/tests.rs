@@ -39,7 +39,7 @@ fn run(
         egui::CentralPanel::default().show(ui, |ui| {
             ui.label("body");
         });
-        #[cfg(feature = "unverified-commands")]
+
         if modal {
             let result = show_modal(ui, egui::Modal::new(Id::unique("frame-test-modal")), |ui| {
                 ui.set_width(300.0);
@@ -50,8 +50,7 @@ fn run(
             assert_eq!(result.backdrop_response.rect.bottom(), 672.0);
             assert!(result.response.rect.top() >= 32.0);
         }
-        #[cfg(not(feature = "unverified-commands"))]
-        let _ = modal;
+
         close |= frame.show(ui, Overall::Waiting);
     });
     output.textures_delta.clear();
@@ -62,7 +61,6 @@ fn commands(output: &egui::FullOutput) -> &[ViewportCommand] {
     &output.viewport_output[&ViewportId::ROOT].commands
 }
 
-#[cfg(feature = "unverified-commands")]
 fn solid_pixel(primitives: &[egui::ClippedPrimitive], at: Pos2) -> Color32 {
     let mut pixel = [0.0, 0.0, 0.0, 255.0];
     for clipped in primitives {
@@ -125,7 +123,6 @@ fn solid_pixel(primitives: &[egui::ClippedPrimitive], at: Pos2) -> Color32 {
     )
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn settings_probe_leaves_no_unpainted_rows_below_the_custom_strip_at_both_dpis() {
     use crate::ui::desktop::render;
