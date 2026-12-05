@@ -83,7 +83,8 @@ fn a_late_worker_receipt_cannot_replace_a_newer_passive_status() {
     replay.step(200, outputs);
     assert_eq!(view(&replay).recorded_slots, Some(false));
     read.complete(150, Some(p0()));
-    replay.settle(200, Vec::new());
+    // The main thread must not overwrite the worker's read clock before it is captured.
+    replay.settle_with_capture(200, Vec::new(), Some(200_000));
     assert_eq!(view(&replay).recorded_slots, Some(false));
     assert_eq!(view(&replay).startup_wake, StartupWakeOutcome::Unavailable);
     assert_eq!(replay.frames().len(), 2);
