@@ -921,7 +921,7 @@ VIVE Ultimate Tracker の形の立体の模型を、手に持ったトラッカ�
 | `mock/setup-sound.js` | `?s=try` の時計を進めて、見失った音と戻った音の 3 秒の決まり（5.2）、戻った直後の左上と数え方（2.5）、回るのを待つ見え方と次のエリアの始まり（2.1）を確かめる。Playwright が要る（#560。PR #579 のレビュー。#597 で、戻った直後と回るのを待つ所を直し、足した） |
 | `mock/setup-flow.js` | 流れの 1 枚（`shots/setup-flow.png`）を作る。Playwright が要る |
 | `sound.md`、`sound/` | 音の決まりと WAV（作り方は `sound.md` の 8 章。PR #177 の `sound-proposals/tools/` で作る） |
-| `mock/text.js` | 文言（`words.setup` と、`words.space.map.unconfirmed` を足した。#415 で `words.setup.adopted` を足した。#424 で `fail.data`、`failNext.data` を足し、`failNext.hub`、`failNext.dongle` を直した。#559 で `starting`、`center`、`lowIntro`、`highIntro`、`face`、`hint.room`、`failNext.noPose` を直し、`centerNote` を足した。#560 で `lost`、`lostNext`、`fail.lost`、`failNext.lost` を足した。#597 で `scan` を直し、`back` と `face` を消した） |
+| `mock/text.js` | 文言（`words.setup` と、`words.space.map.unconfirmed` を足した。#415 で `words.setup.adopted` を足した。#424 で `fail.data`、`failNext.data` を足し、`failNext.hub`、`failNext.dongle` を直した。#559 で `starting`、`center`、`lowIntro`、`highIntro`、`face`、`hint.room`、`failNext.noPose` を直し、`centerNote` を足した。#560 で `lost`、`lostNext`、`fail.lost`、`failNext.lost` を足した。#597 で `scan` を直し、`back` を消した。`face` は画面に出さないが、実装のテストが読むので、実装が `ScanCue::FaceComputer` を消すまで残す） |
 | `mock/scenarios.js` | メインウィンドウの場面 `o`（起動前からつながっていたトラッカーが 3 台。`setup-dlg-adopt.png` の背景。#415 で足した） |
 | `mock/icons.js` | アイコン（`check` と、`state("fair")` を足した） |
 | `mock/contrast.js` | コントラストの計算（7 章の組を足した） |
