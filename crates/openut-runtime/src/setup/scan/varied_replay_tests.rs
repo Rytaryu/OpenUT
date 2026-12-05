@@ -5,7 +5,7 @@ use std::time::Duration;
 use openut_core::event::PoseStatus;
 use openut_space::Quat;
 
-use super::{AreaQuality, ScanHeight, ScanUpdate, Scanner, TurnDirection};
+use super::{AreaQuality, ScanHeight, ScanSettings, ScanUpdate, Scanner, TurnDirection};
 use crate::setup::{AreaOutcome, SetupConfig};
 
 const POSES: &str =
@@ -479,6 +479,87 @@ fn seven_independent_transitions_wait_for_the_recorded_turns() {
             "independent {} -> {next}: {actual:?}; Hub dots {}ms",
             next - 1,
             target.dots_ms
+        );
+    }
+}
+
+#[test]
+fn widening_and_lengthening_the_dwell_rejects_the_recorded_unfinished_turns() {
+    let fixture = Fixture::read();
+    for legacy in [false, true] {
+        let settings = if legacy {
+            ScanSettings {
+                turn_tol_deg: 20.0,
+                turn_hold: Duration::from_secs(1),
+                ..ScanSettings::default()
+            }
+        } else {
+            ScanSettings::default()
+        };
+        let config = settings.try_into().unwrap();
+        let mut started = Vec::new();
+        for next in [1, 2, 3, 5, 6, 7] {
+            let previous = next - 1;
+            let last_mark = |area| {
+                fixture
+                    .marks
+                    .iter()
+                    .filter(|mark| mark.attempt == 2 && mark.area == area)
+                    .map(|mark| mark.at_ms)
+                    .max()
+                    .unwrap()
+            };
+            let finished = last_mark(previous);
+            let end = last_mark(next);
+            let mut scanner = Scanner::new(config, Some(fixture.center(2))).unwrap();
+            let mut forward = scanner.center.unwrap().forward;
+            for _ in 0..previous % 4 {
+                forward = config.left(forward) * -1.0;
+            }
+            scanner.now = ms(finished);
+            scanner.turn_direction = (next != 1).then_some(TurnDirection::Right);
+            scanner.start_area(previous, ms(finished), Some(forward));
+            scanner.area.as_mut().unwrap().marks = [2; 4];
+            scanner.finish_area(
+                ms(finished),
+                AreaQuality::Good,
+                AreaOutcome::Done,
+                &mut ScanUpdate::default(),
+            );
+            for pose in fixture
+                .poses
+                .iter()
+                .filter(|pose| (finished..=end).contains(&pose.at_ms))
+            {
+                let rotate = match next {
+                    1 => pose.at_ms >= 223_000,
+                    5 => pose.at_ms >= 361_000,
+                    _ => true,
+                };
+                // Do not manufacture a next-area heading by rotating the
+                // computer-facing orientation used for tracking recovery.
+                let orientation = (pose.status == PoseStatus::Ok).then(|| {
+                    if rotate {
+                        Quat::yaw(std::f64::consts::FRAC_PI_2) * pose.orientation
+                    } else {
+                        pose.orientation
+                    }
+                });
+                let update = scanner.observe(ms(pose.at_ms), orientation, pose.status);
+                if update.next_area_started {
+                    started.push((next, scanner.turn_direction().unwrap()));
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            started,
+            if legacy {
+                vec![(1, TurnDirection::Left), (3, TurnDirection::Right)]
+            } else {
+                Vec::new()
+            },
+            "legacy={legacy}"
         );
     }
 }

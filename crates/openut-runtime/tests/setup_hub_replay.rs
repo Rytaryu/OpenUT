@@ -256,7 +256,7 @@ fn continuing_the_recorded_swings_without_turning_does_not_start_the_next_area()
     let actual = replay(true);
     assert_eq!(actual.starts.first().map(|entry| entry.0), Some(0));
     let started = actual.starts.iter().find(|entry| entry.0 == 1).unwrap();
-    assert!((96_200..=97_200).contains(&started.1), "{started:?}");
+    assert!((96_700..=97_700).contains(&started.1), "{started:?}");
     assert!(
         actual
             .marks

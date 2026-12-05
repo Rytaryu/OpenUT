@@ -903,7 +903,7 @@ fn pose_scanning_reports_completion_and_timeout_in_the_same_area_snapshot() {
                 let next = looking(-90.0 * f64::from(wall), 0.0);
                 run.after(2_000, pose(host, PoseStatus::Ok, Some(next)));
                 assert!(!run.setup.view().next_area_started);
-                run.tick(1_000);
+                run.tick(1_500);
                 assert!(run.setup.view().next_area_started);
             }
             run.tick(60_000);
@@ -1093,13 +1093,13 @@ fn low_intro_waits_for_a_level_target_hold_after_its_minimum() {
     assert!(!kinds(&run.trace).contains(&Send::StartLowScan));
 
     run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
-    run.tick(999);
+    run.tick(1_499);
     assert_eq!(run.setup.view().stage, Stage::LowIntro);
     // Facing the right heading while tilted beyond the level limit resets
     // the hold, even though the intro's minimum has already elapsed.
     run.after(0, pose(host, PoseStatus::Ok, Some(looking(0.0, 30.0))));
     run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
-    run.tick(999);
+    run.tick(1_499);
     assert_eq!(run.setup.view().stage, Stage::LowIntro);
     let outputs = run.tick(1);
     assert!(kinds(outputs).is_empty());
@@ -1193,9 +1193,10 @@ fn pose_height_admission_retains_completion_and_all_phases_can_still_save() {
     assert!(!kinds(&run.trace).contains(&Send::StartHighScan));
     run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
     run.tick(999);
-    run.after(0, pose(host, PoseStatus::RecentlyLost, Some(FRONT)));
+    // Missing orientation restarts the dwell; a usable lost pose now preserves it.
+    run.after(0, pose(host, PoseStatus::RecentlyLost, None));
     run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
-    run.tick(999);
+    run.tick(1_499);
     assert_eq!(run.setup.view().stage, Stage::HighIntro);
     run.tick(1);
     assert_eq!(run.setup.view().stage, Stage::HighScan);

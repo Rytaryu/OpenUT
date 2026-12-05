@@ -1534,6 +1534,33 @@ mod tests {
     }
 
     #[test]
+    fn setup_heading_defaults_are_twenty_five_degrees_and_one_and_a_half_seconds() {
+        let expected = ScanConfig::try_from(ScanSettings {
+            turn_tol_deg: 25.0,
+            turn_hold: Duration::from_millis(1_500),
+            ..ScanSettings::default()
+        })
+        .unwrap();
+        for source in ["", "[setup]\n", "[setup]\nintro_s = 5\n"] {
+            assert_eq!(RunConfig::parse(source).unwrap().setup.scan, expected);
+        }
+        let legacy = ScanConfig::try_from(ScanSettings {
+            turn_tol_deg: 20.0,
+            turn_hold: Duration::from_secs(1),
+            ..ScanSettings::default()
+        })
+        .unwrap();
+        assert_ne!(expected, legacy);
+        assert_eq!(
+            RunConfig::parse("[setup]\nturn_tol_deg = 20\nturn_hold_s = 1.0\n")
+                .unwrap()
+                .setup
+                .scan,
+            legacy
+        );
+    }
+
+    #[test]
     fn run_config_reads_setup_timings_and_scan_settings() {
         let config = RunConfig::parse(concat!(
             "[setup]\nbutton_short_s = 0.75\nidentify_every_s = 2.8\nsettle_s = 2\nstart_wait_s = 31\n",

@@ -60,6 +60,140 @@ impl Replay {
 }
 
 #[test]
+fn recorded_lost_heading_emits_one_retention_row_and_a_kept_area_start() {
+    use openut_runtime::setup::scan::{AreaStartTrigger, TurnDirection};
+
+    let poses: Vec<_> = include_str!("fixtures/dongle/k6-setup-2026-12-06/host-pose.csv")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let columns: Vec<_> = line.split(',').collect();
+            let time = (columns[0].parse::<f64>().unwrap() * 1_000.0).round() as u64;
+            let value = |index: usize| columns[index].parse::<f64>().unwrap();
+            let orientation = Quat::new(value(2), value(3), value(4), value(5))
+                .normalized()
+                .unwrap();
+            let status = match columns[1].parse::<u8>().unwrap() & 15 {
+                2 => PoseStatus::Ok,
+                3 => PoseStatus::Lost,
+                4 => PoseStatus::RecentlyLost,
+                value => PoseStatus::Other(i64::from(value)),
+            };
+            (time, orientation, status)
+        })
+        .collect();
+    let center = poses.iter().find(|row| row.0 == 116_725).unwrap().1;
+    let host = SetupConnection {
+        target: Target {
+            slot: Slot::new(0).unwrap(),
+            label: TrackerLabel('A'),
+        },
+        conn: ConnId(1),
+    };
+    let pose = |orientation, status| SetupInput::Pose {
+        connection: host,
+        status,
+        orientation: Some(orientation),
+    };
+    let mut replay = Replay {
+        setup: Setup::new(SetupConfig {
+            settle_ms: 2,
+            ..SetupConfig::default()
+        }),
+        at_ms: 0,
+        logs: Vec::new(),
+        sends: Vec::new(),
+    };
+    replay.feed(
+        0,
+        SetupInput::Gate(SetupGate {
+            feature_enabled: true,
+            dongle_present: true,
+            hub_running: false,
+        }),
+    );
+    replay.feed(1, SetupInput::Connected(host));
+    replay.feed(1, pose(center, PoseStatus::Ok));
+    replay.feed(1, SetupInput::Start);
+    replay.feed(1, SetupInput::Button(host));
+    replay.feed(
+        1,
+        SetupInput::Map {
+            connection: host,
+            report: MapReport::Status(2),
+        },
+    );
+    replay.feed(1, pose(center, PoseStatus::Ok));
+    replay.feed(2, SetupInput::Tick);
+    assert_eq!(replay.setup.view().stage, Stage::Center);
+    replay.feed(116_725 - replay.at_ms, pose(center, PoseStatus::Ok));
+    replay.feed(4, SetupInput::Button(host));
+    for (at_ms, orientation, status) in poses
+        .into_iter()
+        .filter(|row| (116_729..=208_928).contains(&row.0))
+    {
+        assert!(
+            at_ms >= replay.at_ms,
+            "acknowledgements must precede the next report"
+        );
+        replay.feed(at_ms - replay.at_ms, pose(orientation, status));
+    }
+    let retained: Vec<_> = replay
+        .logs
+        .iter()
+        .filter_map(|row| match row.kind {
+            SetupLogKind::TurnKept {
+                area: 2,
+                candidate,
+                dwell_ms,
+                lost_ms,
+            } => Some((candidate, dwell_ms, lost_ms)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].0, Some(TurnDirection::Right));
+    assert!(retained[0].1.abs_diff(2_910) <= 50);
+    assert!(retained[0].2.abs_diff(2_500) <= 50);
+    let started: Vec<_> = replay
+        .logs
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.kind,
+                SetupLogKind::AreaStarted {
+                    area: 2,
+                    trigger: Some(AreaStartTrigger::Kept),
+                    ..
+                }
+            )
+        })
+        .collect();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].at_ms, 182_341);
+    assert!(started[0].to_string().contains("trigger=kept"));
+    assert!(replay.logs.iter().any(|row| matches!(
+        row.kind,
+        SetupLogKind::AreaStarted {
+            area: 0,
+            trigger: Some(AreaStartTrigger::Facing),
+            ..
+        }
+    ) && row.to_string().contains("trigger=facing")));
+    let last = replay.setup.view();
+    assert_eq!(last.area.unwrap().index, 2);
+    assert_eq!(last.marks, [0; 4]);
+    replay.feed(208_928 - replay.at_ms, SetupInput::Cancel);
+    let log_count = replay.logs.len();
+    replay.feed(2_000, pose(center, PoseStatus::Ok));
+    replay.feed(2_000, SetupInput::Tick);
+    assert!(replay.logs[log_count..].iter().all(|row| !matches!(
+        row.kind,
+        SetupLogKind::TurnKept { .. } | SetupLogKind::AreaStarted { .. }
+    )));
+}
+
+#[test]
 fn complete_setup_logs_all_areas_marks_commands_and_save_without_per_pose_rows() {
     let config = SetupConfig {
         scan: ScanConfig::try_from(ScanSettings {
