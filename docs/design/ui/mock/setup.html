@@ -191,24 +191,68 @@
   // marks: how many times each direction is done, {up, down, left, right}, 0 to 2.
   // o.armed: the next mark can be counted (design 7.2). o.paused: a hint holds (grey model, marks do not move).
   // o.ended: the area has ended (area_done; nothing counts). o.done: the glow of the closed ring, its opacity (just after
-  // the 8th mark). o.turn: waiting for the turn to the next area (the arrow instead of the model). o.pop: {d, n} of the
-  // arc that just turned green.
-  const FIELD = { R: 170, ring: 184, deg: 120, reach: 20, front: 30, target: 90 };
+  // the 8th mark). o.turn: the area has ended, waiting for the turn to the next one (the arrow instead of the model;
+  // not after areas 3 and 7). o.pop: {d, n} of the arc that just turned green.
+  const FIELD = { R: 170, ring: 184, deg: 120 };
   const RING = { arc: [0, 36, 80], w: 10, pop: 14, dot: 5, track: 4 };
   const DIRS = ["up", "right", "down", "left"];
-  const TARGET = { up: [0, 90], down: [0, -90], left: [90, 0], right: [-90, 0] };
   const ANGLE = { up: -90, right: 0, down: 90, left: 180 }; // where each direction sits on the ring (SVG degrees)
   const total = (m) => DIRS.reduce((a, d) => a + (m[d] || 0), 0);
-  // The direction being counted now (setup.md 4.2): armed, no hint, aim within setup.reach_tol_deg of the target of a
-  // direction done fewer than twice (design 7.2). Not drawn as a range; only its result shows (the blue arc).
-  function holdingOf(marks, aim, armed, paused) {
-    if (!armed || paused || !aim) return null;
-    for (const d of DIRS) {
-      const [tx, ty] = TARGET[d];
-      if ((marks[d] || 0) < 2 && Math.hypot(aim.x - tx, aim.y - ty) <= FIELD.reach) return d;
-    }
+  // The rules of the design (4.3; #572, #593), with its provisional values (10): the screen uses the same function as the
+  // flow (implementation plan 24, K6-16 (n)), so the blue arc and the count never disagree.
+  //  - The component of aim towards each direction: up y, down -y, left x, right -x (degrees).
+  //  - Reached: the component is at least the angle of that direction (REACH), and at least the size of the other axis'
+  //    component (the swing is within 45 deg of that direction). On the edge, the first of up, down, left, right.
+  //    However deep (past 90 deg), still reached; almost straight behind (no aim), nothing is reached.
+  //  - Backed off: the component of the direction counted last is at most half its angle.
+  //  - Reaching nothing: aim exists and no direction is reached (the start of an area, and after a lost position).
+  const REACH = { up: 40, down: 25, left: 45, right: 45 };
+  const ORDER = ["up", "down", "left", "right"];
+  const comp = (a, d) => (d === "up" ? a.y : d === "down" ? -a.y : d === "left" ? a.x : -a.x);
+  const across = (a, d) => (d === "up" || d === "down" ? Math.abs(a.x) : Math.abs(a.y));
+  function reachedOf(a) {
+    if (!a) return null;
+    for (const d of ORDER) if (comp(a, d) >= REACH[d] && comp(a, d) >= across(a, d)) return d;
     return null;
   }
+  const backedOff = (a, d) => !!a && comp(a, d) <= REACH[d] / 2;
+  const reachesNone = (a) => !!a && reachedOf(a) == null;
+  // armed rises: after a mark, when that swing is backed off; at the start of an area and after a lost position (last
+  // is null), when the tracker reaches no direction (design 4.3 2 and 4; 4.9 2).
+  const canArm = (a, last) => (last ? backedOff(a, last) : reachesNone(a));
+  // The direction being counted now (setup.md 4.2): armed, no hint, aim in the reached side of a direction done fewer
+  // than twice (design 7.2). Not drawn as a range; only its result shows (the blue arc).
+  function holdingOf(marks, aim, armed, paused) {
+    if (!armed || paused || !aim) return null;
+    const d = reachedOf(aim);
+    return d && (marks[d] || 0) < 2 ? d : null;
+  }
+  // Facing the front of the next area (design 4.3, "向いた"): the camera within setup.level_deg (25) of level and, laid
+  // flat, within setup.turn_tol_deg (20) of that front. aim is the swing point from the front of the area that ended,
+  // so the next front (a right turn) is 90 deg to the right; heading: + to the left. Held setup.turn_hold_s (1.0 s),
+  // and not before setup.next_area_s (4.4 s; 4.9 s from area 3 to 4, setup.high_next_s) after the area ended.
+  const TURN = { tol: 20, level: 25, hold: 1.0, next: 4.4, high: 4.9 };
+  // The camera's direction from aim, in the frame of the area: [forward, left, up] (aim = the angle from the front,
+  // towards (x, y); design 4.3). And back.
+  const dirOf = (a) => {
+    const n = Math.hypot(a.x, a.y), al = (n * Math.PI) / 180, s = n > 1e-6 ? Math.sin(al) / n : 0;
+    return [Math.cos(al), a.x * s, a.y * s];
+  };
+  const aimOf = ([f, l, u]) => {
+    const n = Math.hypot(l, u), al = (Math.acos(Math.max(-1, Math.min(1, f))) * 180) / Math.PI;
+    return n > 1e-9 ? { x: (al * l) / n, y: (al * u) / n } : { x: 0, y: 0 };
+  };
+  const angleBetween = (a, b) => {
+    const p = dirOf(a), q = dirOf(b);
+    return (Math.acos(Math.max(-1, Math.min(1, p[0] * q[0] + p[1] * q[1] + p[2] * q[2]))) * 180) / Math.PI;
+  };
+  // aim from the front of the next area, once the body has turned 90 deg to the right.
+  const turnedRight = (a) => { const [f, l, u] = dirOf(a); return aimOf([-l, f, u]); };
+  function headingOf(a) {
+    const [fwd, left, up] = dirOf(a);
+    return { heading: (Math.atan2(left, fwd) * 180) / Math.PI, elev: (Math.asin(Math.max(-1, Math.min(1, up))) * 180) / Math.PI };
+  }
+  const facesRight = (a) => { const h = headingOf(a); return Math.abs(h.heading + 90) <= TURN.tol && Math.abs(h.elev) <= TURN.level; };
   // 4.7 The tracker model: where it sits and how it turns. It moves towards the side the camera points to, up to
   // MODEL3D.move at a swing of 90 deg, and back towards the centre past 90 deg (seen from behind, the hand is furthest
   // out at 90 deg and comes round in front of the body after that). It turns and tilts with the hand (o.q, a quaternion
@@ -268,7 +312,8 @@
     }
     s += o.lost ? `</g>` : "";
     // No aim (the camera almost straight behind): the model at the centre, straight (setup.md 4.2).
-    // Lost: the model, never the arrow (armed is false while lost; design 4.9).
+    // The arrow, from area_done to next_area_started, whatever armed is (#597; design 7.3 3). Lost: the model, never
+    // the arrow (the lost look shows what to do instead: hold the tracker towards the computer; 2.5).
     if (o.turn && !o.lost)
       s += `<path d="M178 132L246 200L178 268" stroke="var(--ink)" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`;
     else s += aim ? modelAt(aim, o) : modelAt({ x: 0, y: 0 }, Object.assign({}, o, { q: null, roll: 0 }));
@@ -453,9 +498,10 @@
   // areas (design 7.2 as setup.md 9.4 asks for it): the end of each of the 8 areas; the areas before n are Done.
   const ends = (n, extra) => Array.from({ length: 8 }, (_, a) => (extra && extra[a]) || (a < n ? "Done" : "Todo"));
   const T = X.label(HOST);
-  // The scan of the second area of the low row, three marks done (up twice, right once); the camera has swung about 85 deg
-  // to the right and is within reach of the right target: the second right mark is being counted (blue arc).
-  const scan2 = { step: 4, phase: "scan", area: 1, areas: ends(1), marks: { up: 2, right: 1 }, armed: true, aim: { x: -85, y: 4 } };
+  // The scan of the second area of the low row, three marks done (up twice, right once); the camera has swung about 60 deg
+  // to the right (past 45 deg: reached): the second right mark is being counted (blue arc). About as far as the owner
+  // swung with VIVE Hub on 12/5 (the marks came at 52 to 64 deg to the right; design 1.5).
+  const scan2 = { step: 4, phase: "scan", area: 1, areas: ends(1), marks: { up: 2, right: 1 }, armed: true, aim: { x: -60, y: 5 } };
 
   const SCENES = {
     s1: { title: "手順 1 トラッカーを選ぶ", step: 1, now: U.identify, note: U.identifyNote, pic: "identify", buttons: [B.cancel] },
@@ -464,27 +510,33 @@
     s3h: { title: "手順 3 中心を決める（水平でない）", step: 3, host: HOST, now: U.center, next: U.centerNote, hint: U.hint.level, pic: "center", level: false, buttons: [B.cancel] },
     s4i: { title: "手順 4 しゃがむ", step: 4, phase: "intro", area: 0, areas: ends(0), host: HOST, now: U.lowIntro, pic: "low", buttons: [B.cancel] },
     s4: Object.assign({ title: "手順 4 低い位置のスキャン（エリア 2 つ目。右の 2 回目を数えている）", host: HOST, now: U.scan, pic: "aim", buttons: [B.cancel] }, scan2),
-    s4b: { title: "手順 4 印が済んだあと（正面に戻すまで、次を数えない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.back, pic: "aim",
-           marks: { up: 2, right: 2 }, armed: false, aim: { x: -87, y: 3 }, buttons: [B.cancel] },
-    s4e: { title: "手順 4 右へ約 70°（まだ届いていないので数えない。青を出さない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
-           marks: { up: 2, right: 1 }, armed: true, aim: { x: -70, y: 6 }, buttons: [B.cancel] },
-    s4o: { title: "手順 4 右へ振りすぎた（右へ約 125°。数えない。模型は中心へ戻る）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
+    // Just after a mark (armed is false until the swing is backed off to half its angle): the line stays the line of
+    // the scan (#597; D-225); only the blue arc is missing.
+    s4b: { title: "手順 4 印が済んだあと（振りを半分ほど戻すまで、次を数えない。文はスキャンのまま）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
+           marks: { up: 2, right: 2 }, armed: false, aim: { x: -62, y: 3 }, buttons: [B.cancel] },
+    s4e: { title: "手順 4 右へ約 35°（まだ届いていないので数えない。青を出さない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
+           marks: { up: 2, right: 1 }, armed: true, aim: { x: -35, y: 6 }, buttons: [B.cancel] },
+    s4o: { title: "手順 4 右へ深く振った（右へ約 125°。届いたままなので数える。模型は中心へ戻る）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
            marks: { up: 2, right: 1 }, armed: true, aim: { x: -125, y: 5 }, roll: 10, buttons: [B.cancel] },
     s4h: { title: "手順 4 速すぎる", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, hint: U.hint.slow, pic: "aim",
            marks: { up: 2, right: 2, down: 1 }, armed: true, aim: { x: 18, y: -44 }, aimOpts: { paused: true }, buttons: [B.cancel] },
     s4r: { title: "手順 4 位置を出せていない", step: 4, phase: "scan", area: 2, areas: ends(2), host: HOST, now: U.scan, hint: U.hint.room, pic: "aim",
            marks: { up: 1, right: 1 }, armed: true, aim: { x: 4, y: 2 }, aimOpts: { paused: true }, buttons: [B.cancel] },
-    s4tb: { title: "手順 4 エリアが済んだ（正面に戻すまで）", step: 4, phase: "turn", area: 1, areas: ends(2), host: HOST, now: U.back, pic: "aim", marks: full,
-           armed: false, aim: { x: 86, y: -2 }, aimOpts: { done: 0.4 }, buttons: [B.cancel] },
-    s4x: { title: "手順 4 エリアが時間切れで終わった（5 回。正面に戻すまで。輪は閉じない）", step: 4, phase: "turn", area: 1, areas: ends(2, { 1: "TimedOut" }), host: HOST, now: U.back, pic: "aim",
-           marks: { up: 2, right: 2, down: 1 }, armed: false, aim: { x: -64, y: -40 }, aimOpts: { ended: true }, buttons: [B.cancel] },
-    s4n: { title: "手順 4 カメラがほぼ真後ろ（aim がない。模型を中心に、まっすぐ）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.back, pic: "aim",
+    // The area has ended: the arrow and the line of the turn at once, whatever armed is (#597; design 7.3 3). The 8th
+    // mark came on a swing to the right (the hand is still out there); the ring glows for 0.6 s.
+    s4tb: { title: "手順 4 エリアが済んだ瞬間（輪が光る。すぐに右への矢印）", step: 4, phase: "turn", area: 1, areas: ends(2), host: HOST, now: U.turn, pic: "aim", marks: full,
+           armed: false, aim: { x: -66, y: 4 }, aimOpts: { done: 0.4, turn: true }, buttons: [B.cancel] },
+    s4x: { title: "手順 4 エリアが時間切れで終わった（5 回。輪は閉じない。すぐに右への矢印）", step: 4, phase: "turn", area: 1, areas: ends(2, { 1: "TimedOut" }), host: HOST, now: U.turn, pic: "aim",
+           marks: { up: 2, right: 2, down: 1 }, armed: false, aim: { x: -64, y: -40 }, aimOpts: { ended: true, turn: true }, buttons: [B.cancel] },
+    s4n: { title: "手順 4 カメラがほぼ真後ろ（aim がない。模型を中心に、まっすぐ）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
            marks: { up: 1, right: 1 }, armed: false, aim: null, buttons: [B.cancel] },
-    s4t: { title: "手順 4 エリアが済んだ（正面に戻した。右へ）", step: 4, phase: "turn", area: 1, areas: ends(2), host: HOST, now: U.turn, pic: "aim", marks: full,
-           armed: true, aim: { x: 0, y: 0 }, aimOpts: { turn: true }, buttons: [B.cancel] },
-    s5i: { title: "手順 5 立つ", step: 5, phase: "intro", area: 4, areas: ends(4), host: HOST, now: U.highIntro, pic: "high", buttons: [B.cancel] },
-    s5f: { title: "手順 5 高い位置の最初のエリア（コンピューターに向けるまで数えない）", step: 5, phase: "scan", area: 4, areas: ends(4), host: HOST, now: U.face, pic: "aim",
-           marks: {}, armed: false, aim: { x: 88, y: -3 }, buttons: [B.cancel] },
+    // Waiting for the turn: the same after setup.next_area_s (4.4 s), until the user faces the next front (D-226). No
+    // stronger cue after a while (setup.md 2.1).
+    s4t: { title: "手順 4 右へ回るのを待つ（最短の長さがたっても、回るまで同じ）", step: 4, phase: "turn", area: 1, areas: ends(2), host: HOST, now: U.turn, pic: "aim", marks: full,
+           armed: false, aim: { x: 0, y: 0 }, aimOpts: { turn: true }, buttons: [B.cancel] },
+    // Stage 6: stand up and face the computer. Area 4 starts only once the tracker faces it (after 4.9 s at the least;
+    // #593), so this screen is also the wait for it (there is no "towards the computer" inside the scan any more).
+    s5i: { title: "手順 5 立つ（コンピューターに向くまで、この画面のまま）", step: 5, phase: "intro", area: 4, areas: ends(4), host: HOST, now: U.highIntro, pic: "high", buttons: [B.cancel] },
     s5: { title: "手順 5 高い位置のスキャン（2 つ目が時間切れ。開き直しても同じ）", step: 5, phase: "scan", area: 6, areas: ends(6, { 5: "TimedOut" }), host: HOST, now: U.scan, pic: "aim",
           marks: { up: 2, down: 1, left: 2 }, armed: true, aim: { x: 12, y: -22 }, buttons: [B.cancel] },
     s6a: { title: "手順 6 結果（段 9）", step: 6, host: HOST, now: U.scanned, pic: "result", result: mixed, overall: "fair", buttons: [B.cancel] },
@@ -509,9 +561,9 @@
     sm: Object.assign({ title: "最小の大きさ（1000 × 600）。キーボードで取り消すを選んだ", size: [1000, 600], host: LONG, now: U.scan, pic: "aim", buttons: [{ t: U.cancel, focus: true }] }, scan2),
     sl: Object.assign({ title: "大きくした窓（1600 × 900。倍率 1.41）", size: [1600, 900], host: HOST, now: U.scan, pic: "aim", buttons: [B.cancel] }, scan2),
     s1m: { title: "手順 1。最小の大きさ", size: [1000, 600], step: 1, now: U.identify, note: U.identifyNote, pic: "identify", buttons: [B.cancel] },
-    // The tallest left column of the scan at the minimum size (setup.md 8): the first area, before facing the computer
-    // (2 lines), with the hint that takes 2 lines there, and the room box at the bottom.
-    s4rm: { title: "手順 4 位置を出せていない。最小の大きさ", size: [1000, 600], step: 4, phase: "scan", area: 0, areas: ends(0), host: LONG, now: U.face,
+    // The tallest left column of the scan at the minimum size (setup.md 8): the line of the scan, with the hint that
+    // takes 2 lines there, and the room box at the bottom.
+    s4rm: { title: "手順 4 位置を出せていない。最小の大きさ", size: [1000, 600], step: 4, phase: "scan", area: 0, areas: ends(0), host: LONG, now: U.scan,
             hint: U.hint.room, pic: "aim", marks: {}, armed: false, aim: { x: 10, y: 52 }, aimOpts: { paused: true }, buttons: [B.cancel] },
     s3m: { title: "手順 3。最小の大きさ", size: [1000, 600], step: 3, host: LONG, now: U.center, next: U.centerNote, hint: U.hint.level, pic: "center", level: false, buttons: [B.cancel] },
     s6m: { title: "手順 6 保存した。最小の大きさ", size: [1000, 600], step: 6, allDone: true, host: LONG, mark: "ok", now: U.saved, next: U.savedNext, pic: "result", result: withPoor, overall: "poor", buttons: [B.close] },
@@ -523,14 +575,14 @@
     // (the user turned right from it). The model has swung to the left.
     s4Lc: { title: "手順 4 位置を見失っている。トラッカーをコンピューターに向けて持っている", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, lost: true, pic: "aim",
             marks: { up: 2, right: 1, left: 1 }, armed: false, aim: { x: 84, y: -4 }, roll: -4, buttons: [B.cancel] },
-    // Back (lost has no value again): the scan, as it was, with the line that armed gives at that moment (2.5).
-    // Held towards the computer (on the left in this area): not at the front, armed is false, so back to the front
-    // first (design 4.9 2).
-    s4Lb: { title: "手順 4 位置が戻った直後（続きから。正面に戻すまで数えない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.back, pic: "aim",
+    // Back (lost has no value again): the scan, as it was, with the line of the scan whatever armed is (2.5; #597).
+    // Held towards the computer (on the left in this area): left is reached, so armed is false and nothing counts until
+    // the tracker leaves it (design 4.9 2). No blue arc; no words about it.
+    s4Lb: { title: "手順 4 位置が戻った直後（続きから。左に届いているあいだは数えない。文はスキャンのまま）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
             marks: { up: 2, right: 1, left: 1 }, armed: false, aim: { x: 84, y: -4 }, roll: -4, buttons: [B.cancel] },
-    // The first area: the computer is at the front, so held towards it, the first report is at the front and armed
-    // rises with it (design 4.9 2). The swing line at once.
-    s4Lbf: { title: "手順 4 位置が戻った直後（エリア 1 つ目。正面で戻ったので、すぐに振る）", step: 4, phase: "scan", area: 0, areas: ends(0), host: HOST, now: U.scan, pic: "aim",
+    // The first area: the computer is at the front, so held towards it, the first report reaches no direction and
+    // armed rises with it (design 4.9 2). The blue arc can show at the next swing.
+    s4Lbf: { title: "手順 4 位置が戻った直後（エリア 1 つ目。正面で戻ったので、すぐに数える）", step: 4, phase: "scan", area: 0, areas: ends(0), host: HOST, now: U.scan, pic: "aim",
              marks: { up: 1, right: 2, down: 1 }, armed: true, aim: { x: 3, y: -4 }, roll: 2, buttons: [B.cancel] },
     // Not back within setup.lost_max_s (design 4.9 3, 6.2): stopped, nothing sent.
     s4Lx: { title: "止まった（位置を取り戻せなかった）", step: 4, stopped: true, host: HOST, mark: "fault", now: U.fail.lost, next: U.failNext.lost, pic: "fault", buttons: [B.closeO, B.retry] },
@@ -545,20 +597,31 @@
   };
 
   // ---------- The animation (setup.md 0, setup-scan.gif): one area of the low scan, simulated with the rules of the design ----------
-  // The hand (keyframes t s, x, y deg on the plane of aim, r deg of tilt): from the front, swing about 90 deg to one
-  // direction, hold a moment, come back to the front; up, right, down, left, twice; a success about every 3 s (#123).
-  // Then back to the front, the turn to the right, and the next area. The wrist tilts a little with each swing (the
-  // model shows it; owner's reply on #175).
-  const SWINGS = [["up", 0, 91, -6], ["right", -92, 4, 16], ["down", 3, -88, 5], ["left", 90, -3, -14], ["up", -4, 93, 9], ["right", -89, -2, 22], ["down", -2, -91, -7], ["left", 93, 2, -18]];
+  // The hand (keyframes t s, x, y deg on the plane of aim, r deg of tilt), as the owner swung with VIVE Hub on 12/5
+  // (design 1.5, 4.10): up, down, left, right, twice; a mark about every 2.7 s. Each swing goes out to about 60 deg
+  // (down about 45), past the angle that counts, holds a moment and comes back part of the way, not to the front
+  // (D-225): after the first right it comes round to the next up swing through (-20, 24), without passing the front.
+  // The wrist tilts a little with each swing (the model shows it; owner's reply on #175). The 8th mark ends the area:
+  // the arrow at once (#597). The user turns right (the hand goes on round to the next front, 90 deg to the right) and
+  // the next area starts once they face it for setup.turn_hold_s, and not before setup.next_area_s after the 8th mark
+  // (D-226). The rest pose is a little above level (5 to 12 deg on 12/5; design 4.2).
+  const REST = [0, 6, 0];
+  const SWINGS = [["up", [2, 62, -4], [-3, 14, 0]], ["down", [-3, -44, 5], [4, 2, 0]], ["left", [66, 4, -12], [16, 8, 0]],
+                  ["right", [-68, 2, 14], [-20, 24, 2]], ["up", [-4, 60, 6], [3, 12, 0]], ["down", [2, -42, -5], [-2, 2, 0]],
+                  ["left", [64, -2, -14], [16, 4, 0]], ["right", [-66, 4, 18], null]];
+  const JA = { up: "上", right: "右", down: "下", left: "左" };
+  // Each key: [t, x, y, r, what the hand does on the way to it (the band)].
   const KEYS = (() => {
-    const k = [[0, 0, 0, 0]];
+    const k = [[0, ...REST, ""]];
     let t = 0.5;
-    k.push([t, 0, 0, 0]);
-    SWINGS.forEach(([d, x, y, r], i) => {
-      t += 1.1; k.push([t, x, y, r]); t += 0.45; k.push([t, x, y, r]);
-      const bx = (i % 3) - 1, by = ((i + 1) % 3) - 1;
-      t += 1.2; k.push([t, bx * 4, by * 3, bx * 3]); t += 0.25; k.push([t, bx * 4, by * 3, bx * 3]);
+    k.push([t, ...REST, ""]);
+    SWINGS.forEach(([d, out, back], i) => {
+      const say = `${JA[d]}に振る（${i < 4 ? "1" : "2"}回目）`, ret = "振りを戻す（正面までは戻さない）";
+      t += 1.0; k.push([t, ...out, say]); t += 0.4; k.push([t, ...out, say]);
+      if (back) { t += 1.0; k.push([t, ...back, ret]); t += 0.3; k.push([t, ...back, ret]); }
     });
+    // The turn: on round to the next front (90 deg to the right of this one, a little above level), then held there.
+    t += 1.6; k.push([t, -90, 9, 4, ""]); t += 6; k.push([t, -91, 8, 3, ""]);
     return k;
   })();
   const ease = (x) => (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2);
@@ -570,36 +633,41 @@
     const k = KEYS[KEYS.length - 1];
     return { x: k[1], y: k[2], r: k[3] };
   }
-  // The rules of the design (4.3), with its provisional values: reach 20 deg, front 30 deg, held 0.2 s, at most 180 deg/s
-  // (then 1 s without marks).
-  const SIM = { dt: 0.05, states: [], events: [], area: null, armedAfter: null };
+  // The rules of the design (4.3 and its provisional values; the functions above): reached, held 0.2 s, backed off to
+  // half, at most 180 deg/s against the pose 0.05 s before (then 1 s without marks), the next area by facing it.
+  const SIM = { dt: 0.05, states: [], events: [], area: null, faceAt: null, next: null };
   (function simulate() {
     const { dt } = SIM, marks = { up: 0, right: 0, down: 0, left: 0 }, hold = { up: 0, right: 0, down: 0, left: 0 };
-    let armed = false, prev = handAt(0), slowUntil = -1;
+    let armed = reachesNone(handAt(0)), last = null, slowUntil = -1, faceHold = 0;
     const end = KEYS[KEYS.length - 1][0];
-    for (let n = 0, t = 0; t <= end + 1e-9; n++, t = n * dt) {
-      const a = handAt(t), sp = Math.hypot(a.x - prev.x, a.y - prev.y) / dt;
-      if (n > 0 && sp > 180) slowUntil = t + 1; // the hint holds, and marks wait, 1 s (setup.overspeed_hold_s)
+    for (let n = 0, t = 0; t <= end + 1e-9 && SIM.next == null; n++, t = n * dt) {
+      const a = handAt(t);
+      if (n > 0 && angleBetween(a, handAt(t - dt)) / dt > 180) slowUntil = t + 1;
       const fast = t < slowUntil - 1e-9;
-      prev = a;
-      if (Math.hypot(a.x, a.y) <= FIELD.front) armed = true;
-      if (SIM.area != null && armed && SIM.armedAfter == null) SIM.armedAfter = +t.toFixed(2);
       if (SIM.area == null) {
+        if (!armed && canArm(a, last)) armed = true;
+        const r = reachedOf(a);
         for (const d of DIRS) {
-          const [tx, ty] = TARGET[d], inside = Math.hypot(a.x - tx, a.y - ty) <= FIELD.reach;
-          if (!armed || fast || marks[d] >= 2 || !inside) { hold[d] = 0; continue; }
+          if (d !== r || !armed || fast || marks[d] >= 2) { hold[d] = 0; continue; }
           hold[d] += dt;
           if (hold[d] >= 0.2 - 1e-9) {
-            marks[d]++; armed = false; hold[d] = 0;
+            marks[d]++; armed = false; last = d; hold[d] = 0;
             SIM.events.push({ t: +t.toFixed(2), d, n: marks[d] });
             if (total(marks) === 8) SIM.area = +t.toFixed(2);
           }
         }
+      } else {
+        // Waiting for the turn (armed stays down until the next area starts).
+        armed = false;
+        faceHold = facesRight(a) ? faceHold + dt : 0;
+        if (faceHold > 0 && SIM.faceAt == null) SIM.faceAt = +t.toFixed(2);
+        if (faceHold === 0) SIM.faceAt = null;
+        if (t - SIM.area >= TURN.next - 1e-9 && faceHold >= TURN.hold - 1e-9) SIM.next = +t.toFixed(2);
       }
       SIM.states.push({ armed, fast });
     }
   })();
-  const NEXT_START = SIM.armedAfter + 1.6; // back at the front, then the turn to the right (about 1.6 s)
+  const NEXT_START = SIM.next;
   const END = NEXT_START + 1.4;
 
   function animView(t) {
@@ -609,31 +677,26 @@
     const st = SIM.states[Math.min(SIM.states.length - 1, Math.round(t / SIM.dt))] || { armed: true, fast: false };
     const base = { step: 4, host: HOST, buttons: [B.cancel], pic: "aim", area: 1, areas: ends(1), phase: "scan" };
     if (SIM.area == null || t < SIM.area)
-      return Object.assign(base, { now: st.armed ? U.scan : U.back, hint: st.fast ? U.hint.slow : null, marks, armed: st.armed,
+      return Object.assign(base, { now: U.scan, hint: st.fast ? U.hint.slow : null, marks, armed: st.armed,
         aim: handAt(t), roll: handAt(t).r, aimOpts: { paused: st.fast, pop } });
     if (t < NEXT_START) {
+      // The area has ended: the arrow and the line of the turn at once, until the next area starts (#597).
       const since = t - SIM.area, rim = since < 0.6 ? 1 - (since / 0.6) * 0.6 : 0;
-      const turning = t >= SIM.armedAfter;
       const blink = 0.825 + 0.175 * Math.cos((2 * Math.PI * since) / 1.6);
-      return Object.assign(base, { now: turning ? U.turn : U.back, marks, armed: turning, aim: handAt(t), roll: handAt(t).r,
-        aimOpts: { turn: turning, done: rim || null, pop, ended: true }, areas: ends(2), phase: "turn", blink });
+      return Object.assign(base, { now: U.turn, marks, armed: false, aim: handAt(t), roll: handAt(t).r,
+        aimOpts: { turn: true, done: rim || null, pop, ended: true }, areas: ends(2), phase: "turn", blink });
     }
-    return Object.assign(base, { now: U.scan, marks: {}, armed: true, aim: { x: 0, y: 0 }, aimOpts: {}, area: 2, areas: ends(2) });
+    // The next area: aim from its own front (the body has turned right).
+    const a = turnedRight(handAt(t));
+    return Object.assign(base, { now: U.scan, marks: {}, armed: reachesNone(a), aim: a, roll: handAt(t).r, aimOpts: {}, area: 2, areas: ends(2) });
   }
-  const JA = { up: "上", right: "右", down: "下", left: "左" };
   function bandAt(t) {
     let say = "2つ目のエリアが始まった（低い音）";
-    if (t >= 0.5) {
-      // which swing the hand is in: between its start and the next swing's start
-      let k = 0.5;
-      for (let i = 0; i < SWINGS.length; i++) {
-        const t0 = k, tOut = t0 + 1.55, tEnd = t0 + 3.0;
-        if (t < tOut) { say = `${JA[SWINGS[i][0]]}に約90°振る（${i < 4 ? "1" : "2"}回目）`; break; }
-        if (t < tEnd) { say = "正面に戻す"; break; }
-        k = tEnd;
-      }
-      if (SIM.area != null && t >= SIM.area) say = t < SIM.armedAfter ? "8回済んだ（エリアが済んだ音）。正面に戻す" : t < NEXT_START ? "体ごと右へ回る" : "3つ目のエリアが始まった（低い音）";
-    }
+    if (t >= 0.5) for (const k of KEYS) if (t <= k[0]) { say = k[4] || say; break; }
+    if (SIM.area != null && t >= SIM.area)
+      say = t >= NEXT_START ? "3つ目のエリアが始まった（低い音）"
+        : SIM.faceAt != null && t >= SIM.faceAt ? "次の向きを向いた（8回目から4.4秒までは、このまま）"
+        : "8回済んだ（エリアが済んだ音）。すぐに右への矢印。体ごと右へ回る";
     // The sounds (sound.md 4): the n-th success plays the n-th step up the F major scale; the 8th is the area-done chord.
     let snd = "";
     SIM.events.forEach((e, n) => { if (t >= e.t && t - e.t < 0.4) snd = n < 7 ? `印の音 ${n + 1}（${["ファ", "ソ", "ラ", "シ♭", "ド", "レ", "ミ"][n]}）` : "エリアが済んだ音（上のファの和音）"; });
@@ -643,14 +706,15 @@
   }
 
   // ---------- The lost clip (?s=lost&t=<seconds>; setup.md 2.5, setup-lost.gif): the second area of the low row ----------
-  // The hand swings up and the position is lost before the mark counts (as on 12/5). For 0.5 s (setup.lost_show_s) the
-  // hint of a lost position shows, as before #560; then the lost screen and the sound of disconnect. The hand turns the
-  // tracker towards the computer (on the left in this area) and holds it; the model follows (D-217). The position comes
-  // back after 7 s: the scan as it was, the sound of connect, "back to the front" (armed is false). Back at the front,
-  // the next swing counts again (the 4th mark of the area).
+  // The hand swings up; the up mark counts on the way (past 40 deg), the hand goes on deeper and the position is lost
+  // (as in the 16:43 run of 12/5 with the rules of #572: design 4.10). For 0.5 s (setup.lost_show_s) the hint of a lost
+  // position shows, as before #560; then the lost screen and the sound of disconnect. The hand turns the tracker
+  // towards the computer (on the left in this area) and holds it; the model follows (D-217). The position comes back
+  // after 7 s: the scan as it was, the sound of connect, the line of the scan (#597). Left is reached there, so nothing
+  // counts until the tracker leaves it (design 4.9 2); then the next swing (down) counts.
   const LC = (() => {
-    const K = [[0, 0, 0, 0], [0.3, 0, 0, 0], [1.6, 6, 66, 8], [2.6, 8, 70, 8], [4.4, 86, -2, -4], [6.0, 85, 0, -3], [7.6, 87, -3, -5],
-               [9.6, 85, -1, -4], [11.0, 0, 2, 0], [11.3, 0, 2, 0], [12.3, 2, -91, 5], [12.9, 2, -91, 5], [14.0, -3, 1, 0], [14.6, -3, 1, 0]];
+    const K = [[0, 0, 4, 0], [0.3, 0, 4, 0], [1.6, 6, 66, 8], [2.6, 8, 70, 8], [4.4, 86, -2, -4], [6.0, 85, 0, -3], [7.6, 87, -3, -5],
+               [9.6, 85, -1, -4], [11.0, 0, 4, 0], [11.3, 0, 4, 0], [12.3, 2, -44, 5], [12.9, 2, -44, 5], [14.0, -3, 3, 0], [14.6, -3, 3, 0]];
     const at = (t) => {
       for (let i = 1; i < K.length; i++) {
         const [t0, x0, y0, r0] = K[i - 1], [t1, x1, y1, r1] = K[i];
@@ -660,54 +724,63 @@
       return { x: k[1], y: k[2], r: k[3] };
     };
     const lostAt = 1.5, showAt = 2.0, backAt = 9.0, end = 14.6, marks0 = { up: 1, right: 1, left: 1 };
-    // After the position is back: armed at the front, then the next mark (design 4.3; the same rules as SIM).
-    let armedAt = null, markAt = null, markDir = null;
-    const hold = { up: 0, right: 0, down: 0, left: 0 };
-    for (let t = backAt; t <= end && markAt == null; t += 0.05) {
-      const a = at(t);
-      if (armedAt == null) { if (Math.hypot(a.x, a.y) <= FIELD.front) armedAt = +t.toFixed(2); continue; }
+    // The same rules as SIM. Before the swing, the area is under way and armed (the last swing, left, backed off).
+    const dt = 0.05, marks = Object.assign({ up: 0, right: 0, down: 0, left: 0 }, marks0), hold = { up: 0, right: 0, down: 0, left: 0 };
+    const events = [], armedAt = [], states = [];
+    let armed = true, last = "left";
+    for (let n = 0, t = 0; t <= end + 1e-9; n++, t = n * dt) {
+      const a = at(t), tracking = t < lostAt - 1e-9 || t >= backAt - 1e-9;
+      if (t >= showAt - 1e-9 && t < backAt - 1e-9) { armed = false; last = null; } // lost shows: armed falls, the last swing is forgotten
+      if (tracking && !armed && canArm(a, last)) { armed = true; armedAt.push(+t.toFixed(2)); }
+      const r = tracking ? reachedOf(a) : null;
       for (const d of DIRS) {
-        const [tx, ty] = TARGET[d];
-        if ((marks0[d] || 0) >= 2 || Math.hypot(a.x - tx, a.y - ty) > FIELD.reach) { hold[d] = 0; continue; }
-        hold[d] += 0.05;
-        if (hold[d] >= 0.2 - 1e-9) { markAt = +t.toFixed(2); markDir = d; break; }
+        if (d !== r || !armed || marks[d] >= 2) { hold[d] = 0; continue; }
+        hold[d] += dt;
+        if (hold[d] >= 0.2 - 1e-9) { marks[d]++; armed = false; last = d; hold[d] = 0; events.push({ t: +t.toFixed(2), d, n: marks[d] }); }
       }
+      states.push(armed);
     }
-    return { at, lostAt, showAt, backAt, end, marks0, armedAt, markAt, markDir };
+    return { at, lostAt, showAt, backAt, end, marks0, events, armedAt, dt, states };
   })();
+  const lcArmed = (t) => LC.states[Math.max(0, Math.min(LC.states.length - 1, Math.round(t / LC.dt)))];
   function lostClipView(t) {
     const a = LC.at(t), base = { step: 4, host: HOST, buttons: [B.cancel], pic: "aim", area: 1, areas: ends(1), phase: "scan", aim: a, roll: a.r };
     const marks = Object.assign({}, LC.marks0);
-    if (LC.markAt != null && t >= LC.markAt) marks[LC.markDir] = (marks[LC.markDir] || 0) + 1;
-    const pop = LC.markAt != null && t >= LC.markAt && t - LC.markAt < 0.24 ? { d: LC.markDir, n: marks[LC.markDir] } : null;
-    if (t < LC.lostAt) return Object.assign(base, { now: U.scan, marks, armed: true });
+    let pop = null;
+    for (const e of LC.events) if (e.t <= t) { marks[e.d] = e.n; if (t - e.t < 0.24) pop = { d: e.d, n: e.n }; }
+    if (t < LC.lostAt) return Object.assign(base, { now: U.scan, marks, armed: lcArmed(t), aimOpts: { pop } });
     // Not tracking, lost not shown yet (setup.lost_show_s): the hint, as the screen of #562 shows it.
-    if (t < LC.showAt) return Object.assign(base, { now: U.scan, hint: U.hint.room, marks, armed: true, aimOpts: { paused: true } });
+    if (t < LC.showAt) return Object.assign(base, { now: U.scan, hint: U.hint.room, marks, armed: lcArmed(t), aimOpts: { paused: true } });
     if (t < LC.backAt) return Object.assign(base, { lost: true, marks, armed: false });
-    const armed = LC.armedAt != null && t >= LC.armedAt && !(LC.markAt != null && t >= LC.markAt);
-    return Object.assign(base, { now: armed ? U.scan : U.back, marks, armed, aimOpts: { pop } });
+    return Object.assign(base, { now: U.scan, marks, armed: lcArmed(t), aimOpts: { pop } });
   }
   function lostClipBand(t) {
-    const say = t < LC.lostAt ? "上に振る" : t < LC.showAt ? "位置を見失った（0.5秒はヒントだけ）" : t < 2.6 ? "位置を見失った画面になる"
+    const up = LC.events.find((e) => e.d === "up"), down = LC.events.find((e) => e.d === "down");
+    const armedBack = LC.armedAt.find((x) => x >= LC.backAt);
+    const say = t < LC.lostAt ? (up && t >= up.t ? "上の印が済んだあとも、深く振った" : "上に振る") : t < LC.showAt ? "位置を見失った（0.5秒はヒントだけ）" : t < 2.6 ? "位置を見失った画面になる"
       : t < 4.4 ? "トラッカーをコンピューター（左）に向ける。模型も回る" : t < LC.backAt ? "動かさずに持つ"
-      : t < 9.6 ? "位置が戻った。続きから" : LC.armedAt != null && t < LC.armedAt ? "正面に戻す"
-      : LC.markAt != null && t < LC.markAt + 0.3 ? "下に振る（続きの印）" : "正面に戻す";
-    const snd = t >= LC.showAt && t - LC.showAt < 0.6 ? "切れた" : t >= LC.backAt && t - LC.backAt < 0.6 ? "つながった"
-      : LC.markAt != null && t >= LC.markAt && t - LC.markAt < 0.4 ? `印の音 ${total(LC.marks0) + 1}` : "";
+      : t < 9.6 ? "位置が戻った。続きから" : armedBack != null && t < armedBack ? "左から戻す（左に届いているあいだは数えない）"
+      : down && t < down.t + 0.3 ? "下に振る（続きの印）" : "振りを戻す";
+    const all = [{ name: "切れた", t: LC.showAt }, { name: "つながった", t: LC.backAt }]
+      .concat(LC.events.map((e, i) => ({ name: `印の音 ${total(LC.marks0) + i + 1}`, t: e.t })));
+    const s = all.filter((x) => t >= x.t && t - x.t < (x.name.startsWith("印") ? 0.4 : 0.6)).pop();
     return `<div class="band" style="width:1120px"><span class="t">${t.toFixed(1)}秒</span><span>${esc(say)}</span>` +
-      `<span class="snd">${snd ? `音: <b>${esc(snd)}</b>` : ""}</span></div>`;
+      `<span class="snd">${s ? `音: <b>${esc(s.name)}</b>` : ""}</span></div>`;
   }
 
   // ---------- Try it (?s=try; setup.md 0): the mouse is the tracker ----------
   // The pointer over the right square is where the camera looks (the point of 4.2); the wheel (or Q and E) tilts the
   // tracker; a double click straightens it. The marks are counted with the rules of the design (4.3, its provisional
-  // values), live, and the sounds of 5.2 play after the first click (browsers keep pages quiet until then). After 8
-  // marks and the way back to the front, the turn to the right is taken as done 1.6 s later (a mouse cannot turn
-  // round), and the next area starts; after the 8th area, the first one again. The band under the window is not
-  // part of the app.
+  // values; the functions above), live, and the sounds of 5.2 play after the first click (browsers keep pages quiet
+  // until then). After 8 marks the arrow shows at once (#597). A mouse cannot turn round: the right arrow key is the
+  // turn (the body faces the next front). The next area starts 1 s after it (setup.turn_hold_s), and not before 4.4 s
+  // after the area ended (4.9 s from area 3 to 4); without the key, it never starts (D-226). After the 8th area, the
+  // first one again. The band under the window is not part of the app.
   // L loses the position (design 4.9; setup.md 2.5) and L again brings it back. Nothing counts while it is lost; after
-  // setup.lost_show_s (0.5 s) the lost screen shows and armed falls; back, the scan goes on from where it was. Lost for
-  // setup.lost_max_s (20 s), setup stops; L then starts again from the first area.
+  // setup.lost_show_s (0.5 s) the lost screen shows, armed falls and the last swing is forgotten; back, the scan goes
+  // on from where it was, and counts again once the tracker reaches no direction. A turn taken before or while lost
+  // counts its second again from the return. Lost for setup.lost_max_s (20 s), setup stops; L then starts again from
+  // the first area.
   // Sounds held back (sound.md 4; setup.md 5.2): connect and disconnect do not play again until 3 s have passed since
   // the same sound last played (2.999 s: held back; 3 s: plays). A sound held back does not move that time. The other
   // sounds are never held back. The screen follows lost either way. The time is kept even before the first click (the
@@ -722,9 +795,9 @@
   window.__soundGate = soundGate;
   function tryScan() {
     const k = FIELD.ring / FIELD.deg, zero = () => ({ up: 0, right: 0, down: 0, left: 0 });
-    const S = { area: 0, areas: ends(0), marks: zero(), hold: zero(), armed: false, phase: "scan", doneAt: 0, armedAt: 0,
-                aim: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, roll: 0, goalRoll: 0, fast: false, slowUntil: -1, pop: null, popAt: 0, sound: false, last: null,
-                lostAt: null, lostShown: false, stopped: false, played: {} };
+    const S = { area: 0, areas: ends(0), marks: zero(), hold: zero(), armed: true, last: null, phase: "scan", doneAt: 0, turnedAt: null,
+                aim: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, roll: 0, goalRoll: 0, fast: false, slowUntil: -1, pop: null, popAt: 0, sound: false, prev: null,
+                past: [], lostAt: null, lostShown: false, stopped: false, played: {} };
     // t: seconds on the clock of performance.now() (the frames and the keys share it).
     const play = (name, t, vary) => {
       if (!soundGate(S.played, name, t) || !S.sound) return;
@@ -745,65 +818,72 @@
     shot.addEventListener("wheel", (ev) => { ev.preventDefault(); S.goalRoll = Math.max(-90, Math.min(90, S.goalRoll + (ev.deltaY > 0 ? 6 : -6))); }, { passive: false });
     shot.addEventListener("dblclick", () => { S.goalRoll = 0; });
     window.addEventListener("keydown", (ev) => {
+      const t = performance.now() / 1000;
       if (ev.key === "q") S.goalRoll = Math.max(-90, S.goalRoll - 6);
       if (ev.key === "e") S.goalRoll = Math.min(90, S.goalRoll + 6);
+      if (ev.key === "ArrowRight" && S.phase === "turn" && S.turnedAt == null) { ev.preventDefault(); S.turnedAt = t; }
       if (ev.key === "l") {
-        const t = performance.now() / 1000;
-        if (S.stopped) Object.assign(S, { stopped: false, lostAt: null, lostShown: false, area: 0, areas: ends(0), marks: zero(), hold: zero(), armed: false, phase: "scan" });
+        if (S.stopped) Object.assign(S, { stopped: false, lostAt: null, lostShown: false, area: 0, areas: ends(0), marks: zero(), hold: zero(), armed: false, last: null, phase: "scan", turnedAt: null });
         else if (S.lostAt == null) S.lostAt = t;
         else { if (S.lostShown) play("connect", t); S.lostAt = null; S.lostShown = false; }
       }
     });
-    const band = () => `<div class="band" style="width:1120px"><span>${esc("マウスで右の四角を指すと、カメラがそこを向きます。ホイール（Q・E）で傾き、ダブルクリックで戻ります。Lで位置を見失う・戻る。")}</span>` +
+    const band = () => `<div class="band" style="width:1120px"><span>${esc("マウスで右の四角を指すと、カメラがそこを向きます。ホイール（Q・E）で傾き、ダブルクリックで戻ります。→キーで体ごと右へ回る。Lで位置を見失う・戻る。")}</span>` +
       `<span class="snd">${S.sound ? "" : esc("クリックすると音が出ます")}</span></div>`;
     function step(now) {
-      const t = now / 1000, dt = S.last == null ? 0 : Math.min(0.1, t - S.last);
-      S.last = t;
-      // Lost (design 4.9): shown after setup.lost_show_s, stopped after setup.lost_max_s.
+      const t = now / 1000, dt = S.prev == null ? 0 : Math.min(0.1, t - S.prev);
+      S.prev = t;
+      // Lost (design 4.9): shown after setup.lost_show_s, stopped after setup.lost_max_s. When it shows, armed falls
+      // and the last swing is forgotten.
       const notTracking = S.lostAt != null;
-      if (notTracking && !S.lostShown && t - S.lostAt >= 0.5) { S.lostShown = true; S.armed = false; play("disconnect", t); }
+      if (notTracking && !S.lostShown && t - S.lostAt >= 0.5) { S.lostShown = true; S.armed = false; S.last = null; play("disconnect", t); }
       if (notTracking && !S.stopped && t - S.lostAt >= 20) S.stopped = true;
       // The hand: the drawing follows the pointer with the smoothing of 5.1 (80 ms).
-      const a = 1 - Math.exp(-dt / 0.08), prev = { x: S.aim.x, y: S.aim.y };
+      const a = 1 - Math.exp(-dt / 0.08);
       S.aim = { x: S.aim.x + (S.goal.x - S.aim.x) * a, y: S.aim.y + (S.goal.y - S.aim.y) * a };
       S.roll += (S.goalRoll - S.roll) * a;
-      // Too fast: the hint shows, and no mark counts, until 1 s after the last moment over 180 deg/s (design 4.3,
-      // setup.overspeed_hold_s). Coming back to the front still counts meanwhile.
-      if (dt > 0 && Math.hypot(S.aim.x - prev.x, S.aim.y - prev.y) / dt > 180) S.slowUntil = t + 1;
+      // Too fast: the hint shows, and no mark counts, until 1 s after the last moment over 180 deg/s, measured against
+      // the newest pose at least 0.05 s old (design 4.3, setup.overspeed_hold_s). Backing off still counts meanwhile.
+      S.past.push({ t, aim: S.aim });
+      while (S.past.length > 2 && S.past[1].t <= t - 0.05) S.past.shift();
+      const old = S.past[0];
+      if (old && t - old.t >= 0.05 && angleBetween(S.aim, old.aim) / (t - old.t) > 180) S.slowUntil = t + 1;
       S.fast = t < S.slowUntil;
       // Not tracking: armed is not raised, nothing counts, the turn to the next area is not seen (design 4.9 2).
-      if (!notTracking && Math.hypot(S.aim.x, S.aim.y) <= FIELD.front && !S.armed) { S.armed = true; S.armedAt = t; }
+      if (!notTracking && !S.armed && S.phase === "scan" && canArm(S.aim, S.last)) S.armed = true;
+      if (notTracking && S.turnedAt != null) S.turnedAt = t; // the second of facing counts again from the return
       if (S.stopped) { /* stopped: nothing moves on */ }
       else if (S.phase === "scan") {
+        const r = notTracking ? null : reachedOf(S.aim);
         for (const d of DIRS) {
-          const [tx, ty] = TARGET[d], inside = Math.hypot(S.aim.x - tx, S.aim.y - ty) <= FIELD.reach;
-          if (notTracking || !S.armed || S.fast || S.marks[d] >= 2 || !inside) { S.hold[d] = 0; continue; }
+          if (d !== r || !S.armed || S.fast || S.marks[d] >= 2) { S.hold[d] = 0; continue; }
           S.hold[d] += dt;
           if (S.hold[d] >= 0.2) {
-            S.marks[d]++; S.armed = false; S.hold[d] = 0; S.pop = { d, n: S.marks[d] }; S.popAt = t;
+            S.marks[d]++; S.armed = false; S.last = d; S.hold[d] = 0; S.pop = { d, n: S.marks[d] }; S.popAt = t;
             const n = total(S.marks);
             if (n < 8) play(`setup-mark-${n}`, t, true);
-            else { play("setup-area-done", t); S.phase = "turn"; S.doneAt = t; S.areas = S.areas.map((e, i) => (i === S.area ? "Done" : e)); }
+            else { play("setup-area-done", t); S.phase = "turn"; S.doneAt = t; S.turnedAt = null; S.areas = S.areas.map((e, i) => (i === S.area ? "Done" : e)); }
             break;
           }
         }
-      } else if (!notTracking && S.armed && S.armedAt > S.doneAt && t - S.armedAt > 1.6) {
+      } else if (!notTracking && S.turnedAt != null && t - S.turnedAt >= TURN.hold && t - S.doneAt >= (S.area === 3 ? TURN.high : TURN.next)) {
         S.area = (S.area + 1) % 8;
         if (S.area === 0) S.areas = ends(0);
-        S.marks = zero(); S.hold = zero(); S.armed = false; S.phase = "scan"; S.pop = null;
+        S.marks = zero(); S.hold = zero(); S.phase = "scan"; S.pop = null; S.turnedAt = null;
+        // The start of an area: armed if the tracker reaches no direction (design 4.3 4).
+        S.last = null; S.armed = reachesNone(S.aim);
         play("setup-area-start", t);
       }
       if (S.pop && t - S.popAt > 0.24) S.pop = null;
-      const first = (S.area === 0 || S.area === 4) && total(S.marks) === 0;
       let v;
       if (S.phase === "scan")
-        v = { now: S.armed ? U.scan : first ? U.face : U.back, hint: S.fast ? U.hint.slow : null, aimOpts: { paused: S.fast, pop: S.pop }, armed: S.armed };
+        v = { now: U.scan, hint: S.fast ? U.hint.slow : null, aimOpts: { paused: S.fast, pop: S.pop }, armed: S.armed };
       else {
         const since = t - S.doneAt, rim = since < 0.6 ? 1 - (since / 0.6) * 0.6 : 0;
         // After areas 3 and 7 there is no turn (design 7.2): the next step's line instead of the arrow.
-        const turning = S.armed && S.armedAt > S.doneAt, last = S.area === 3 || S.area === 7;
-        v = { now: turning ? (last ? (S.area === 3 ? U.highIntro : U.scanned) : U.turn) : U.back,
-              aimOpts: { turn: turning && !last, done: rim || null, pop: S.pop, ended: true }, armed: turning,
+        const last = S.area === 3 || S.area === 7;
+        v = { now: last ? (S.area === 3 ? U.highIntro : U.scanned) : U.turn,
+              aimOpts: { turn: !last, done: rim || null, pop: S.pop, ended: true }, armed: false,
               blink: 0.825 + 0.175 * Math.cos((2 * Math.PI * since) / 1.6) };
       }
       // Lost: before setup.lost_show_s the hint of #562; then the lost screen (setup.md 2.5); after setup.lost_max_s
@@ -840,9 +920,10 @@
     tryScan();
   } else if (key === "lost") {
     window.__renderAt = (t) => draw(lostClipView(t), lostClipBand(t));
-    // The sounds (sound.md 4): disconnect when lost shows, connect when it goes, and the mark after it.
+    // The sounds (sound.md 4): the up mark before the loss, disconnect when lost shows, connect when it goes, and the
+    // mark after it.
     const sounds = [{ name: "disconnect", t: LC.showAt }, { name: "connect", t: LC.backAt }]
-      .concat(LC.markAt != null ? [{ name: `setup-mark-${total(LC.marks0) + 1}`, t: LC.markAt }] : []);
+      .concat(LC.events.map((e, i) => ({ name: `setup-mark-${total(LC.marks0) + i + 1}`, t: e.t })));
     window.__anim = { end: LC.end, sounds };
     window.__renderAt(parseFloat(q.get("t") || "0"));
   } else if (key === "anim") {
@@ -850,7 +931,7 @@
     // The sounds on the timeline (anim.js lays the WAV files of ../sound/ on it): sound.md 4.
     const sounds = [{ name: "setup-area-start", t: 0 }, { name: "setup-area-start", t: NEXT_START }]
       .concat(SIM.events.slice(0, 7).map((e, n) => ({ name: `setup-mark-${n + 1}`, t: e.t })), [{ name: "setup-area-done", t: SIM.area }]);
-    window.__anim = { end: END, events: SIM.events, area: SIM.area, armedAfter: SIM.armedAfter, next: NEXT_START, sounds };
+    window.__anim = { end: END, events: SIM.events, area: SIM.area, faceAt: SIM.faceAt, next: NEXT_START, sounds };
     window.__renderAt(parseFloat(q.get("t") || "0"));
   } else {
     const v = SCENES[key];

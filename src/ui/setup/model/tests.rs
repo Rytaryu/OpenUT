@@ -88,11 +88,19 @@ fn holding_and_centering_words_match_the_approved_mock_character_for_character()
 
 #[test]
 fn scan_and_camera_words_match_the_approved_mock_character_for_character() {
-    let expected = "トラッカーを|上、|下、|左、|右に|90度|振ってください";
-    for (stage, step, index) in [(Stage::LowScan, 4, 0), (Stage::HighScan, 5, 4)] {
-        let mut view = snapshot(stage, step);
-        view.area = Some(area(index));
-        assert_eq!(screen(&view).heading, expected);
+    let expected = "トラッカーを|上、|下、|左、|右に|振ってください";
+    for index in 0..8 {
+        let (stage, step) = if index < 4 {
+            (Stage::LowScan, 4)
+        } else {
+            (Stage::HighScan, 5)
+        };
+        for armed in [false, true] {
+            let mut view = snapshot(stage, step);
+            view.area = Some(area(index));
+            view.armed = armed;
+            assert_eq!(screen(&view).heading, expected);
+        }
     }
     assert_eq!(mock_word("", "scan"), expected);
 

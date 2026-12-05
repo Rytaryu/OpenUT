@@ -2,9 +2,13 @@
 // Checks, on setup.html?s=try with the page's clock under control (Playwright's page.clock), two rules of setup.md:
 //  - 5.2 and sound.md 4: connect and disconnect do not play again until 3 s have passed since the same sound last
 //    played (2.999 s: held back; 3 s: plays). A sound held back does not move that time; the screen still follows lost.
-//  - 2.5 "戻った直後": back from lost, the line at the top left follows armed at that moment (design 4.9 2): held at
-//    the front, armed rises with the first report and the swing line shows; held towards the computer (on the left in
-//    the second area), the line asks to come back to the front first.
+//  - 2.5 "戻った直後": back from lost, the line at the top left is the line of the scan, wherever the tracker is (#597;
+//    D-225). What armed changes is only whether a swing counts (design 4.9 2): held at the front, the next swing counts;
+//    held towards the computer (on the left in the second area), nothing counts while left is reached, even a swing up
+//    from there, and the next swing counts once the tracker has left it (no return to the front).
+//  - 2.1 and 4.2, the turn (#597; D-226): the arrow line shows at once after the 8th mark and stays, however long the
+//    user does not turn; the next area starts setup.turn_hold_s (1 s) after the turn (the right arrow key in the
+//    mockup), and not before setup.next_area_s (4.4 s) after the 8th mark.
 // The sounds are recorded instead of played (Audio is replaced), with the time of the page's clock.
 const { chromium } = require("playwright");
 const path = require("path");
@@ -119,17 +123,17 @@ const plain = (s) => s.replace(/\|/g, "");
     await page.close();
   }
 
-  // 4. Back from lost (2.5): the line at the top left follows armed at that moment. One mark first (up), so that the
-  // line of the first area is no longer "towards the computer" (2.1); then at the front, lost there.
-  for (const [where, x, y, want] of [["正面で持って戻った", 0, 0, "scan"], ["コンピューター（左）に向けて戻った", 84, -4, "back"]]) {
+  // 4. Back from lost (2.5). One mark first (up), then lost at the front; back with the camera where it is.
+  const marksOf = (page) => page.evaluate(() => window.__played.filter((p) => /^setup-mark/.test(p.name)).length);
+  for (const [where, x, y] of [["正面で持って戻った", 0, 0], ["コンピューター（左）に向けて戻った", 84, -4]]) {
     const page = await open(browser);
     await aimAt(page, 0, 0, true);
     await page.clock.runFor(500);
-    await aimAt(page, 0, 90, false);
+    await aimAt(page, 0, 60, false);
     await page.clock.runFor(1600); // too fast for 1 s after the swing (setup.md 4.2), then held 0.2 s: the mark
     await aimAt(page, 0, 0, false);
     await page.clock.runFor(1600);
-    const marks = await page.evaluate(() => window.__played.filter((p) => /^setup-mark/.test(p.name)).length);
+    const m0 = await marksOf(page);
     await page.keyboard.press("l");
     await page.clock.runFor(300);
     await aimAt(page, x, y, false);
@@ -139,7 +143,61 @@ const plain = (s) => s.replace(/\|/g, "");
     await page.clock.runFor(100);
     const after = await say(page);
     const U = await page.evaluate(() => window.OpenUTText.words.setup);
-    check(`戻った直後（${where}）: 左上は「${plain(U[want])}」`, marks === 1 && during === plain(U.lost) && after === plain(U[want]), `印 ${marks}、${during} → ${after}`);
+    check(`戻った直後（${where}）: 左上はスキャンの文「${plain(U.scan)}」`, m0 === 1 && during === plain(U.lost) && after === plain(U.scan), `印 ${m0}、${during} → ${after}`);
+    if (x === 0) {
+      await aimAt(page, -60, 0, false); // swing right
+      await page.clock.runFor(1600);
+      check("正面で戻ったあと: 右に振ると数える", (await marksOf(page)) === 2, `印 ${await marksOf(page)}`);
+    } else {
+      await aimAt(page, 84, 50, false); // still towards the computer, swung up from there: left is still reached
+      await page.clock.runFor(1600);
+      const held = await marksOf(page);
+      await aimAt(page, 30, 0, false); // leaves left (30 deg < 45): reaches no direction, armed
+      await page.clock.runFor(600);
+      await aimAt(page, 0, 60, false); // up
+      await page.clock.runFor(1600);
+      const counted = await marksOf(page);
+      check("左に向けて戻ったあと: 左に届いたまま上へ振っても数えない。左から離れたあと、上を数える（正面まで戻さなくてよい）",
+        held === 1 && counted === 2 && (await say(page)) === plain(U.scan), `印 ${held} → ${counted}`);
+    }
+    await page.close();
+  }
+
+  // 5. The turn (2.1, 4.2): 8 marks, then the arrow line at once; it stays until the turn (the right arrow key);
+  // the next area starts 1 s after the turn, and not before 4.4 s after the 8th mark.
+  const eight = async (page) => {
+    for (const [x, y] of [[0, 60], [0, -45], [60, 0], [-60, 0], [0, 60], [0, -45], [60, 0], [-60, 0]]) {
+      await aimAt(page, x, y, false);
+      await page.clock.runFor(1600);
+      await aimAt(page, 0, 4, false);
+      if ((await marksOf(page)) < 7) await page.clock.runFor(600);
+    }
+  };
+  const starts = (page) => page.evaluate(() => window.__played.filter((p) => p.name === "setup-area-start").map((p) => p.t));
+  const doneAt = (page) => page.evaluate(() => (window.__played.find((p) => p.name === "setup-area-done") || {}).t);
+  for (const [late, waitMs] of [[true, 20000], [false, 100]]) {
+    const page = await open(browser);
+    await aimAt(page, 0, 4, true);
+    await page.clock.runFor(500);
+    await eight(page);
+    const U = await page.evaluate(() => window.OpenUTText.words.setup);
+    const d = await doneAt(page), s0 = (await starts(page)).length;
+    const atDone = await say(page);
+    await page.clock.runFor(waitMs);
+    const waited = await say(page);
+    await page.keyboard.press("ArrowRight");
+    const tk = await now(page);
+    const needAt = Math.max(tk + 1.0, d + 4.4);
+    await page.clock.runFor(Math.max(0, Math.round((needAt - (await now(page))) * 1000) - 150));
+    const before = (await starts(page)).length;
+    await page.clock.runFor(300);
+    const st = await starts(page), started = st.length === s0 + 1 ? st[st.length - 1] : null;
+    const after = await say(page);
+    const ok = (await marksOf(page)) === 7 && d != null && atDone === plain(U.turn) && waited === plain(U.turn) && before === s0 &&
+      started != null && started >= needAt - 0.04 && started < needAt + 0.2 && after === plain(U.scan);
+    check(late ? "8 回済んだあと、回らずに 20 秒: 右へ向きを変える文のまま。→ のあと 1 秒で次のエリア"
+               : "8 回済んですぐに →: 8 回目から 4.4 秒たつまで、次のエリアは始まらない",
+      ok, `済んだ直後「${atDone}」、待ったあと「${waited}」、始まり ${started == null ? "なし" : (started - d).toFixed(2) + " 秒（8 回目から）"}`);
     await page.close();
   }
 

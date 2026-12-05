@@ -316,7 +316,7 @@ fn scan(view: &SetupView) -> Screen {
         (true, false) => (ScanCue::AreaFinished, "スキャンが|終わりました"),
         (false, _) => (
             ScanCue::Swing,
-            "トラッカーを|上、|下、|左、|右に|90度|振ってください",
+            "トラッカーを|上、|下、|左、|右に|振ってください",
         ),
     };
     let mut screen = Screen::new(heading, Picture::Scan(cue));
