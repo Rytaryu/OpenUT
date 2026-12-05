@@ -328,7 +328,9 @@ fn recorded_model_poses_replay_within_the_projected_model_bound() {
                 time: Some((mono_us - start) as f64 / 1_000_000.0),
                 ..Default::default()
             },
-            |ui| paint(ui.painter(), center, 1.0, orientation, false),
+            |ui| {
+                paint(ui.painter(), center, 1.0, orientation, false);
+            },
         );
         output.textures_delta.clear();
         let radius = maximum_radius_at(ctx.tessellate(output.shapes, 1.0), center);
@@ -343,4 +345,52 @@ fn recorded_model_poses_replay_within_the_projected_model_bound() {
     eprintln!(
         "recorded model replay: {count} poses, maximum radius {maximum:.3}, bound {bound:.3}"
     );
+}
+
+#[test]
+fn reported_visible_bounds_follow_the_painted_model_for_the_loss_badge() {
+    for pixels_per_point in [1.0, 1.5] {
+        for scale in [0.7, 1.0] {
+            for (x, y) in [
+                (0.0_f64, 0.0_f64),
+                (45.0, 0.0),
+                (90.0, 0.0),
+                (135.0, 0.0),
+                (0.0, 90.0),
+                (-60.0, 60.0),
+            ] {
+                let length = x.hypot(y);
+                let (sin, cos) = (length.to_radians() * 0.5).sin_cos();
+                let orientation = if length == 0.0 {
+                    Quat::IDENTITY
+                } else {
+                    Quat::new(cos, y / length * sin, x / length * sin, 0.0)
+                };
+                let center = pos2(200.0 - x as f32 * 0.5, 200.0 - y as f32 * 0.5);
+                let mut bounds = Rect::NOTHING;
+                let primitives = capture(&egui::Context::default(), pixels_per_point, |painter| {
+                    bounds = paint(painter, center, scale, orientation, true);
+                });
+                assert!(bounds.is_finite() && bounds.is_positive());
+                let feather = 1.0 / pixels_per_point;
+                for primitive in primitives {
+                    let egui::epaint::Primitive::Mesh(mesh) = primitive.primitive else {
+                        panic!("tracker contains only geometry")
+                    };
+                    for vertex in mesh.vertices {
+                        assert!(
+                            bounds.expand(3.0 * scale + feather).contains(vertex.pos),
+                            "visible geometry escaped reported bounds at {x},{y}: {:?} outside {:?}",
+                            vertex.pos,
+                            bounds
+                        );
+                    }
+                }
+                assert!(
+                    bounds.contains(center),
+                    "the bounding box follows this model rather than a fixed scan center"
+                );
+            }
+        }
+    }
 }

@@ -347,15 +347,29 @@ fn stage_panel(
         // A tracking-loss hint can wrap below an intro's three-line heading.
         // Keep the existing room size when it fits, then reserve the measured text.
         let reserved = 216.0_f32.max(instruction_bottom - left.top() + 16.0);
+        let holding = screen.lost
+            && matches!(
+                view.stage,
+                openut_runtime::setup::Stage::LowScan | openut_runtime::setup::Stage::HighScan
+            );
+        let aspect = if holding {
+            art::RECOVERY_ASPECT
+        } else {
+            art::ROOM_ASPECT
+        };
         let height = (inner.height() - reserved)
             .clamp(0.0, 240.0)
-            .min(left.width() / art::ROOM_ASPECT);
+            .min(left.width() / aspect);
         let rect = Rect::from_min_size(
             pos2(left.left(), left.bottom() - height),
-            vec2(height * art::ROOM_ASPECT, height),
+            vec2(height * aspect, height),
         );
         if height > 0.0 {
-            art::paint_room(ui, rect, room, view, animations);
+            if holding {
+                art::paint_recovery(ui, rect, view, animations);
+            } else {
+                art::paint_room(ui, rect, room, view, animations);
+            }
         }
     }
     state

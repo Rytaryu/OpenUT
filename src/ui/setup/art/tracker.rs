@@ -1,11 +1,12 @@
 //! Tracker geometry from the approved setup mock. Coordinates are in millimetres.
 
 use std::array;
+use std::cell::Cell;
 use std::f64::consts::TAU;
 use std::sync::LazyLock;
 
 use eframe::egui::epaint::tessellator::Path;
-use eframe::egui::{self, Color32, Mesh, Painter, Pos2, Shape, Stroke, Vec2};
+use eframe::egui::{self, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use openut_space::{Quat, Vec3};
 
 const SEGMENTS: usize = 112;
@@ -311,6 +312,7 @@ struct Projection {
     pitch: (f64, f64),
     light: Vec3,
     muted: bool,
+    bounds: Cell<Rect>,
 }
 
 impl Projection {
@@ -322,6 +324,7 @@ impl Projection {
             pitch: 12.0_f64.to_radians().sin_cos(),
             light: unit(LIGHT),
             muted,
+            bounds: Cell::new(Rect::NOTHING),
         }
     }
 
@@ -360,7 +363,13 @@ impl Projection {
     }
 
     fn path(&self, points: &[Vec3]) -> Vec<Pos2> {
-        points.iter().map(|&point| self.screen(point)).collect()
+        let points: Vec<_> = points.iter().map(|&point| self.screen(point)).collect();
+        let mut bounds = self.bounds.get();
+        for &point in &points {
+            bounds.extend_with(point);
+        }
+        self.bounds.set(bounds);
+        points
     }
 
     fn fill(&self, painter: &Painter, points: &[Vec3], fill: Color32) {
@@ -429,7 +438,13 @@ fn tint(rgb: Rgb) -> Color32 {
 
 /// Paints in the approved 400-pixel frame, scaled to the panel. The orientation
 /// is in the area-relative model frame, where the camera points along -Z at rest.
-pub(super) fn paint(painter: &Painter, center: Pos2, scale: f32, orientation: Quat, muted: bool) {
+pub(super) fn paint(
+    painter: &Painter,
+    center: Pos2,
+    scale: f32,
+    orientation: Quat,
+    muted: bool,
+) -> Rect {
     let g = &*GEOMETRY;
     let palette = if muted { &MUTED } else { &ON };
     let view = Projection::new(center, scale, orientation, muted);
@@ -525,6 +540,7 @@ pub(super) fn paint(painter: &Painter, center: Pos2, scale: f32, orientation: Qu
     if view.visible(&g.usb) {
         view.fill(painter, &g.usb.points, dark);
     }
+    view.bounds.get()
 }
 
 #[cfg(test)]

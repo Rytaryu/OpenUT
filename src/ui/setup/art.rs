@@ -59,6 +59,23 @@ impl Art {
         }
         self.picture = Some(picture);
         let mut elapsed = (now - self.entered).max(0.0);
+        if super::model::tracking_lost(setup)
+            && !matches!(
+                setup.stage,
+                openut_runtime::setup::Stage::LowScan | openut_runtime::setup::Stage::HighScan
+            )
+        {
+            scenes::recovery(
+                &canvas,
+                setup.stage == openut_runtime::setup::Stage::LowIntro,
+                now,
+                animate,
+            );
+            if animate {
+                ui.ctx().request_repaint_after(REPAINT);
+            }
+            return;
+        }
         // The scanner can finish an area and advance the runtime stage in one update.
         // The final ring is drawn from that snapshot even if no earlier scan frame was drawn.
         if setup.area_done
@@ -149,13 +166,39 @@ impl Art {
 
 pub(super) fn paint_room(ui: &egui::Ui, rect: Rect, room: Room, setup: &SetupView, animate: bool) {
     let now = ui.input(|input| input.time);
-    room::progress(ui.painter(), rect, room, setup, blink(now, animate));
-    if animate && room.next.is_some() {
+    let lost = super::model::tracking_lost(setup);
+    let mut painter = ui.painter().clone();
+    if lost {
+        painter.multiply_opacity(0.55);
+    }
+    room::progress(&painter, rect, room, setup, blink(now, animate && !lost));
+    if animate && !lost && room.next.is_some() {
         ui.ctx().request_repaint_after(REPAINT);
     }
 }
 
 pub(super) const ROOM_ASPECT: f32 = 400.0 / 338.4;
+pub(super) const RECOVERY_ASPECT: f32 = 376.0 / 274.0;
+
+pub(super) fn paint_recovery(ui: &egui::Ui, rect: Rect, setup: &SetupView, animate: bool) {
+    // The approved crop is (12, 66)..(388, 340) of the existing 400-unit side figure.
+    let painter = ui.painter().with_clip_rect(rect);
+    let scale = rect.height() / 274.0;
+    let canvas = Canvas {
+        painter: &painter,
+        origin: rect.min - vec2(12.0, 66.0) * scale,
+        scale,
+    };
+    scenes::recovery(
+        &canvas,
+        setup.stage == openut_runtime::setup::Stage::LowScan,
+        ui.input(|input| input.time),
+        animate,
+    );
+    if animate {
+        ui.ctx().request_repaint_after(REPAINT);
+    }
+}
 
 struct Canvas<'a> {
     painter: &'a Painter,
