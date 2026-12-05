@@ -15,7 +15,6 @@ use openut_runtime::{Output, Slot};
 
 use crate::dongle_send::queue::{LogAction, Mode};
 use crate::dongle_send::{FeatureSink, SendGate, SendWorker};
-use crate::run::Trial;
 use crate::run::display::input::TrackerEvents;
 use crate::run::power_io::PowerRuntime;
 use crate::run::send_safety::{operation_gate, operation_state, pairing_block};
@@ -62,16 +61,16 @@ struct Replay {
     physical_calls: Arc<AtomicUsize>,
     reports: mpsc::Receiver<Vec<u8>>,
     output: Vec<Output>,
-    trial: Trial,
+    features: openut_command::FeatureSet,
 }
 
 impl Replay {
-    fn new(trial: Trial) -> Self {
+    fn new(features: openut_command::FeatureSet) -> Self {
         let mut tracker = TrackerEvents::trial();
         tracker.enable_pairing();
         let initial = tracker.start(0);
         tracker.set_pairing_allowed(0, Ok(()));
-        let gate = Arc::new(SendGate::new(tracker.current()));
+        let gate = Arc::new(SendGate::with_features(tracker.current(), features));
         let connected = Arc::new(AtomicU8::new(0));
         let opened = Arc::new(AtomicUsize::new(0));
         let physical_calls = Arc::new(AtomicUsize::new(0));
@@ -92,7 +91,7 @@ impl Replay {
         setup.set_gate(
             0,
             SetupGate {
-                trial_enabled: true,
+                feature_enabled: true,
                 dongle_present: true,
                 hub_running: false,
             },
@@ -109,7 +108,6 @@ impl Replay {
                 worker,
                 CameraRate::Hz50,
                 *b"FR",
-                trial.scope(),
             ),
             gate,
             connected,
@@ -117,7 +115,7 @@ impl Replay {
             physical_calls,
             reports,
             output: Vec::new(),
-            trial,
+            features,
         };
         replay.flush(0, initial);
         replay
@@ -125,7 +123,7 @@ impl Replay {
 
     fn gate(&self) -> openut_runtime::operations::Gate {
         operation_gate(
-            self.trial.scope().operation_scope(),
+            crate::run::operation_scope(self.features),
             None,
             false,
             true,
@@ -252,7 +250,7 @@ fn pose(at_ms: u64, slot: u8) -> RawReport {
 
 #[test]
 fn mvp_pairs_three_tracks_then_starts_setup_on_the_same_worker_without_restarting() {
-    let mut replay = Replay::new(Trial::Mvp);
+    let mut replay = Replay::new(openut_command::FeatureSet::all());
     assert_eq!(replay.physical_calls.load(Ordering::Relaxed), 0);
     replay.pair_action(1, PairingAction::Open);
     assert_eq!(replay.tracker.pairing_view().state, PairingState::Open);
@@ -361,7 +359,7 @@ fn mvp_pairs_three_tracks_then_starts_setup_on_the_same_worker_without_restartin
     for line in all {
         assert_eq!(line.mode, Mode::Device);
         assert_eq!(line.action, LogAction::Sent);
-        assert!(Trial::Mvp.scope().allows(line.id));
+        assert!(openut_command::FeatureSet::all().allows(line.id));
         assert_ne!(line.id, CommandId::Dc03e);
         assert_ne!(line.id, CommandId::Tc41);
         if line.id == CommandId::Tc50 {
@@ -444,7 +442,7 @@ fn mvp_pairs_three_tracks_then_starts_setup_on_the_same_worker_without_restartin
 
 #[test]
 fn exit_drops_each_queued_operation_but_keeps_the_pairing_close_on_the_same_worker() {
-    let mut replay = Replay::new(Trial::Mvp);
+    let mut replay = Replay::new(openut_command::FeatureSet::all());
     replay.pair_action(1, PairingAction::Open);
     replay.connected.store(1, Ordering::Relaxed);
     replay.feed(connected(20, 0));
@@ -515,7 +513,9 @@ fn exit_drops_each_queued_operation_but_keeps_the_pairing_close_on_the_same_work
 
 #[test]
 fn k4_keeps_passive_pairing_metadata_but_rejects_open_and_unpair_without_queries() {
-    let mut replay = Replay::new(Trial::K4);
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+    );
     replay.connected.store(1, Ordering::Relaxed);
     replay.feed(connected(10, 0));
     replay.feed(text(11, 0, b"NADSsynthetic-k4-passive-1001"));
@@ -561,7 +561,7 @@ fn k4_keeps_passive_pairing_metadata_but_rejects_open_and_unpair_without_queries
         assert_eq!(replay.tracker.current().connections[0], Some(connection));
         assert_eq!(
             replay.tracker.pairing_view().blocked,
-            Some(openut_runtime::pairing::PairingBlock::TrialDisabled)
+            Some(openut_runtime::pairing::PairingBlock::FeatureUnavailable)
         );
         assert_eq!(replay.physical_calls.load(Ordering::Relaxed), 0);
         assert!(replay.transport.take_logs().is_empty());
@@ -573,7 +573,7 @@ fn a_safety_notice_stops_and_resolves_both_adapters_before_any_queued_report_is_
     use crate::run::send_safety::{SafetyReason, SendSafety};
     use openut_runtime::setup::StartSent;
 
-    let mut replay = Replay::new(Trial::Mvp);
+    let mut replay = Replay::new(openut_command::FeatureSet::all());
     replay.connected.store(1, Ordering::Relaxed);
     replay.feed(connected(20, 0));
     replay.feed(text(21, 0, b"NADSsynthetic-mvp-safety-1001"));

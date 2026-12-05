@@ -68,7 +68,10 @@ fn only_an_explicit_power_exit_keeps_power_reports_beyond_the_exit_boundary() {
             .next()
             .unwrap();
         let connected = tracker.current().connections.map(|conn| conn.is_some());
-        let gate = Arc::new(SendGate::new(tracker.current()));
+        let gate = Arc::new(SendGate::with_features(
+            tracker.current(),
+            openut_command::FeatureSet::all(),
+        ));
         let (sent, reports) = mpsc::channel();
         let worker = SendWorker::spawn(Arc::clone(&gate), move || {
             Some(ReplaySink {
@@ -78,14 +81,7 @@ fn only_an_explicit_power_exit_keeps_power_reports_beyond_the_exit_boundary() {
         })
         .unwrap();
         let closed = worker.closed_signal();
-        let mut transport = K4Transport::with_worker(
-            0,
-            gate,
-            worker,
-            CameraRate::Hz50,
-            *b"FR",
-            Trial::Mvp.scope(),
-        );
+        let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
         assert!(Arc::ptr_eq(&closed, &transport.closed_signal().unwrap()));
         let mut power = PowerRuntime::new(PowerConfig::default());
         power.set_allowed(2_000, Ok(()));
@@ -224,6 +220,6 @@ fn only_an_explicit_power_exit_keeps_power_reports_beyond_the_exit_boundary() {
 
 #[test]
 fn a_shadow_transport_has_no_physical_handle_to_wait_for() {
-    let transport = K4Transport::shadow(0, Current::default(), Trial::Mvp.scope());
+    let transport = K4Transport::shadow(0, Current::default(), openut_command::FeatureSet::all());
     assert!(transport.closed_signal().is_none());
 }

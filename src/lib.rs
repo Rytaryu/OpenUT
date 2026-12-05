@@ -19,6 +19,8 @@ pub mod notify;
 pub mod paths;
 pub mod pose_compare;
 pub mod replay;
+pub mod report;
+pub mod report_io;
 pub mod restart;
 pub mod run;
 pub mod source_fs;
@@ -26,6 +28,9 @@ pub mod steamvr;
 pub mod steamvr_settings;
 pub mod summary_io;
 pub mod tracker_names;
+pub mod update;
+pub mod update_io;
+pub mod verified;
 pub mod watcher;
 
 /// The version of this build, from `Cargo.toml`.

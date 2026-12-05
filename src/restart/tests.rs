@@ -34,7 +34,7 @@ fn capture_keeps_the_original_executable_arguments_and_directory() {
 }
 
 #[test]
-fn command_preserves_argument_boundaries_and_adds_only_the_restart_marker() {
+fn command_preserves_argument_boundaries_and_removes_the_update_marker() {
     let launch = launch();
     let command = launch.command();
     assert_eq!(command.get_program(), launch.executable().as_os_str());
@@ -49,10 +49,13 @@ fn command_preserves_argument_boundaries_and_adds_only_the_restart_marker() {
     assert_eq!(command.get_current_dir(), Some(launch.directory()));
     assert_eq!(
         command.get_envs().collect::<Vec<_>>(),
-        vec![(
-            std::ffi::OsStr::new(RESTARTED_ENV),
-            Some(std::ffi::OsStr::new("1"))
-        )]
+        vec![
+            (
+                std::ffi::OsStr::new(RESTARTED_ENV),
+                Some(std::ffi::OsStr::new("1"))
+            ),
+            (std::ffi::OsStr::new(update::UPDATED_FROM_ENV), None)
+        ]
     );
 }
 
@@ -439,4 +442,17 @@ fn repeated_restarts_consume_the_active_childs_generation_without_parent_rewrite
         };
         assert_eq!(host.observed[1], expected);
     }
+}
+
+#[test]
+fn a_normal_no_argument_launch_is_restarted_without_adding_arguments() {
+    let launch = Launch::from_parts(
+        "synthetic OpenUT.exe".into(),
+        Vec::new(),
+        "synthetic directory".into(),
+    );
+    let command = launch.command();
+    assert!(command.get_args().next().is_none());
+    assert_eq!(command.get_current_dir(), Some(launch.directory()));
+    assert_eq!(command.get_program(), launch.executable().as_os_str());
 }

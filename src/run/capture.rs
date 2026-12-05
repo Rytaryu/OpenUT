@@ -345,7 +345,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "unverified-commands")]
     #[test]
     fn report_overflow_closes_the_gate_while_output_is_blocked() {
         use std::sync::Mutex;
@@ -394,12 +393,16 @@ mod tests {
         let permission = Mutex::new(permission);
         let mut current = Current::default();
         current.connections[0] = Some(ConnId(1));
-        let gate = Arc::new(SendGate::with_hook(current, move |point| {
-            if point == HookPoint::BeforeCheckLock {
-                gate_check.send(()).unwrap();
-                permission.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
-            }
-        }));
+        let gate = Arc::new(SendGate::with_hook(
+            current,
+            openut_command::FeatureSet::all(),
+            move |point| {
+                if point == HookPoint::BeforeCheckLock {
+                    gate_check.send(()).unwrap();
+                    permission.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                }
+            },
+        ));
         let sink_calls = Arc::new(AtomicUsize::new(0));
         let calls = Arc::clone(&sink_calls);
         let mut worker =

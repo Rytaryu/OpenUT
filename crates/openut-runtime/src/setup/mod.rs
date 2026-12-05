@@ -59,7 +59,7 @@ impl Default for SetupConfig {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SetupGate {
-    pub trial_enabled: bool,
+    pub feature_enabled: bool,
     pub dongle_present: bool,
     pub hub_running: bool,
 }
@@ -70,7 +70,7 @@ impl SetupGate {
             Some(Failure::HubRunning)
         } else if !self.dongle_present {
             Some(Failure::DongleRemoved)
-        } else if !self.trial_enabled {
+        } else if !self.feature_enabled {
             Some(Failure::SendingDisabled)
         } else {
             None

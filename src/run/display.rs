@@ -182,7 +182,6 @@ impl TrackingDisplay {
     }
 
     /// The mark describes the original disconnect but is processed when its receipt arrives.
-    #[cfg(feature = "unverified-commands")]
     pub(super) fn apply_power_mark(&mut self, mark: openut_runtime::power::PowerOffMark) {
         let at = LogTime(i64::try_from(mark.at_ms).unwrap_or(i64::MAX));
         let order = LogTime(i64::try_from(mark.ordered_at_ms).unwrap_or(i64::MAX));
@@ -196,12 +195,12 @@ impl TrackingDisplay {
         );
     }
 
-    #[cfg(all(test, feature = "unverified-commands"))]
+    #[cfg(test)]
     pub(super) fn stats(&self) -> &openut_core::engine::EngineStats {
         self.engine.stats()
     }
 
-    #[cfg(all(test, feature = "unverified-commands"))]
+    #[cfg(test)]
     pub(super) fn summaries(&self) -> Vec<openut_core::summary::Summary> {
         self.engine.open_summaries()
     }
@@ -260,7 +259,7 @@ impl TrackingDisplay {
             .flatten()
     }
 
-    #[cfg(any(test, all(windows, feature = "unverified-commands")))]
+    #[cfg(any(test, windows))]
     pub(super) fn model(&self) -> DisplayModel {
         let snapshot = self.snapshot();
         let mut model = self.display_model(&snapshot);
@@ -279,7 +278,7 @@ impl TrackingDisplay {
         model
     }
 
-    #[cfg(all(windows, feature = "unverified-commands"))]
+    #[cfg(windows)]
     pub(super) fn device_in_slot(
         &self,
         model: &DisplayModel,
@@ -343,7 +342,7 @@ impl TrackingDisplay {
         notice_line(&notice, R5Config::default().wait_s)
     }
 
-    #[cfg(all(windows, feature = "unverified-commands"))]
+    #[cfg(windows)]
     pub(super) fn set_sync_suppressed(&mut self, at_ms: u64, on: bool) {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         self.engine.set_sync_suppressed(at, on);
@@ -724,7 +723,7 @@ mod tests {
             setup.apply(
                 0,
                 SetupInput::Gate(SetupGate {
-                    trial_enabled: true,
+                    feature_enabled: true,
                     dongle_present: true,
                     hub_running: false,
                 }),

@@ -127,6 +127,146 @@ fn handed(kind: SendKind, seq: u64) -> Handed {
     }
 }
 
+fn forged_operation_handoffs() -> Vec<Handed> {
+    use openut_runtime::pairing::{Pairing, PairingAction, PairingInput, PairingOutput};
+    use openut_runtime::power::PowerSend;
+    use openut_runtime::wake::{Wake, WakeConfig, WakeFacts, WakeInput, WakeOutput};
+
+    let mut result = vec![handed(SendKind::Atw, 100)];
+    let pairing = Pairing::new(Default::default())
+        .apply(0, PairingInput::Action(PairingAction::Open), Ok(()))
+        .into_iter()
+        .find_map(|output| match output {
+            PairingOutput::Send(intent) => Some(intent),
+            _ => None,
+        })
+        .unwrap();
+    result.push(Handed {
+        seq: SendSeq(101),
+        send: pairing.into(),
+        report: pairing.build().unwrap(),
+    });
+    let mut power = handed(SendKind::Atw, 102);
+    let intent = PowerSend {
+        seq: power.send.seq,
+        at_ms: 0,
+        target: power.send.target,
+        conn: ConnId(3),
+    };
+    power.send.kind = SendKind::Power(intent);
+    power.send.reason = SendReason::UserPower;
+    power.report = intent
+        .build(TrackerAddress::from_bytes([0, 0, 0, 0, 1]))
+        .unwrap()
+        .remove(0);
+    result.push(power);
+    let mut setup = handed(SendKind::Atw, 103);
+    let intent = SetupSend {
+        seq: setup.send.seq,
+        connection: SetupConnection {
+            target: setup.send.target,
+            conn: ConnId(3),
+        },
+        kind: SetupSendKind::SaveMap,
+        at_ms: 0,
+    };
+    setup.send.kind = SendKind::Setup(intent.kind);
+    setup.send.reason = SendReason::Setup;
+    setup.report = intent
+        .build(TrackerAddress::from_bytes([0, 0, 0, 0, 1]), *b"FR")
+        .unwrap()
+        .unwrap()
+        .remove(0);
+    result.push(setup);
+    let wake = Wake::new(WakeConfig::default(), 0)
+        .apply(
+            3_000,
+            WakeInput::Tick,
+            WakeFacts {
+                current: Current::default(),
+                unpairing: [false; Slot::COUNT],
+                permitted: true,
+            },
+        )
+        .into_iter()
+        .find_map(|output| match output {
+            WakeOutput::Send(intent) => Some(intent),
+            _ => None,
+        })
+        .unwrap();
+    result.push(Handed {
+        seq: SendSeq(104),
+        send: wake.into(),
+        report: wake.build().unwrap(),
+    });
+    result
+}
+
+struct CountingSink(usize);
+
+impl FeatureSink for CountingSink {
+    fn send(&mut self, _: &Report) -> bool {
+        self.0 += 1;
+        true
+    }
+}
+
+#[test]
+fn default_gate_fails_closed_even_for_preassembled_valid_handoffs() {
+    for handoff in forged_operation_handoffs() {
+        let gate = SendGate::new(ORIGINAL);
+        assert_eq!(gate.features(), FeatureSet::none());
+        assert_eq!(
+            handoff.send.valid.check(handoff.send.target, &ORIGINAL),
+            Ok(())
+        );
+        gate.set_setup_permit(Some(handoff.seq)).unwrap();
+        let mut sink = CountingSink(0);
+        assert_eq!(
+            gate.send_checked(&mut sink, handoff),
+            SendOutcome::Dropped(DropReason::CommandNotAllowed)
+        );
+        assert_eq!(sink.0, 0);
+    }
+}
+
+#[test]
+fn release_policy_is_rechecked_at_the_sink_for_every_operation_without_a_queue() {
+    use openut_command::COMMANDS;
+
+    for opted_in in [false, true] {
+        let features = FeatureSet::available(true, opted_in, COMMANDS);
+        for handoff in forged_operation_handoffs() {
+            // These operations are still unconfirmed in the current catalog.
+            assert!(!features.allows(handoff.send.id()));
+            let gate = SendGate::with_features(ORIGINAL, features);
+            gate.set_setup_permit(Some(handoff.seq)).unwrap();
+            assert_eq!(
+                handoff.send.valid.check(handoff.send.target, &ORIGINAL),
+                Ok(())
+            );
+            let mut sink = CountingSink(0);
+            assert_eq!(
+                gate.send_checked(&mut sink, handoff),
+                SendOutcome::Dropped(DropReason::CommandNotAllowed)
+            );
+            assert_eq!(sink.0, 0);
+        }
+    }
+}
+
+#[test]
+fn explicit_development_permissions_keep_each_valid_operation_sendable() {
+    for handoff in forged_operation_handoffs() {
+        let features = FeatureSet::available(false, true, openut_command::COMMANDS);
+        let gate = SendGate::with_features(ORIGINAL, features);
+        gate.set_setup_permit(Some(handoff.seq)).unwrap();
+        let mut sink = CountingSink(0);
+        assert_eq!(gate.send_checked(&mut sink, handoff), SendOutcome::Sent);
+        assert_eq!(sink.0, 1);
+    }
+}
+
 struct Pause {
     arrived: Receiver<()>,
     resume: Sender<()>,
@@ -216,18 +356,22 @@ impl FeatureSink for Sink<'_> {
 }
 
 fn fixture(checkpoints: Vec<(HookPoint, Checkpoint)>) -> Arc<SendGate> {
-    Arc::new(SendGate::with_hook(ORIGINAL, move |point| {
-        for (checkpoint_point, checkpoint) in &checkpoints {
-            if point == *checkpoint_point {
-                checkpoint.pause();
+    Arc::new(SendGate::with_hook(
+        ORIGINAL,
+        openut_command::FeatureSet::all(),
+        move |point| {
+            for (checkpoint_point, checkpoint) in &checkpoints {
+                if point == *checkpoint_point {
+                    checkpoint.pause();
+                }
             }
-        }
-    }))
+        },
+    ))
 }
 
 #[test]
 fn revoked_setup_permission_does_not_reach_the_sink() {
-    let gate = SendGate::new(ORIGINAL);
+    let gate = SendGate::with_features(ORIGINAL, openut_command::FeatureSet::all());
     let mut sink = Sink {
         gate: &gate,
         entry: None,

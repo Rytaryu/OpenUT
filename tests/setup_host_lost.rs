@@ -87,7 +87,7 @@ fn recorded_host_loss_keeps_orientation_live_and_stops_without_saving() {
     attempt.feed(
         started_at,
         SetupInput::Gate(SetupGate {
-            trial_enabled: true,
+            feature_enabled: true,
             dongle_present: true,
             hub_running: false,
         }),

@@ -33,7 +33,7 @@ impl PowerRuntime {
         Self {
             flow: Power::new(config),
             connections: [None; Slot::COUNT],
-            allowed: Err(PowerBlock::TrialDisabled),
+            allowed: Err(PowerBlock::FeatureUnavailable),
             sends: Vec::new(),
             effects: Vec::new(),
             now_ms: 0,
@@ -260,7 +260,7 @@ impl super::k4::PowerSender for PowerRuntime {
         tracking: &TrackerEvents,
     ) -> Result<Vec<openut_command::Report>, openut_runtime::DropReason> {
         let address = tracking
-            .setup_address(SetupConnection {
+            .power_address(SetupConnection {
                 target: send.target,
                 conn: send.conn,
             })

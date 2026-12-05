@@ -186,7 +186,6 @@ fn passive_restart_restores_three_rows_and_only_the_display_host_without_command
     assert_eq!(names.to_json().unwrap(), original_names);
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn trial_restart_restores_named_pairing_entries_without_sending_anything() {
     use openut_runtime::pairing::UnpairEntry;
@@ -222,7 +221,6 @@ fn trial_restart_restores_named_pairing_entries_without_sending_anything() {
     );
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn a_real_serial_after_handoff_replaces_the_display_and_named_pairing_identity() {
     use openut_runtime::pairing::UnpairEntry;
@@ -416,7 +414,6 @@ fn identity_and_host_survive_another_restart_without_reusing_private_values_in_t
     assert_private_outputs(&next, &trace, &display.lines(), &third.take_handoff_logs());
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn a_second_restart_uses_the_active_processes_new_host_and_moved_tracker_only() {
     use openut_runtime::pairing::UnpairEntry;

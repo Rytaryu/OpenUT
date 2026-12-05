@@ -39,13 +39,12 @@ fn identify() -> (SetupRuntime, TrackerEvents) {
         wall_ms: 0,
         bytes: vec![0x18, 12, 0, 0, 0, 0, 0, 0xa1, 0, 0, 0, 2],
     });
-    let (_sender, console) = mpsc::sync_channel(1);
-    let mut setup = SetupRuntime::with_console(SetupConfig::default(), console);
+    let mut setup = SetupRuntime::new(SetupConfig::default());
     assert!(!setup.reserves_buttons());
     setup.set_gate(
         1,
         SetupGate {
-            trial_enabled: true,
+            feature_enabled: true,
             dongle_present: true,
             hub_running: false,
         },
@@ -81,7 +80,7 @@ fn a_raw_short_press_with_an_intervening_battery_value_reserves_the_selected_hos
 }
 
 #[test]
-fn a_physical_selection_uses_the_same_persistence_gate_as_the_console() {
+fn a_physical_selection_checks_persistence_before_starting_transport() {
     let (mut setup, mut tracking) = identify();
     observe(&mut setup, &mut tracking, &pose(20, 0x81, 2));
     assert!(observe(&mut setup, &mut tracking, &pose(140, 0x80, 2)).is_some());
@@ -142,7 +141,7 @@ fn reports_from_another_identity_cannot_complete_the_short_press() {
 
 #[test]
 fn tracker_buttons_stay_reserved_while_scanning_and_confirming_the_save() {
-    let (mut setup, _, _) = super::tests::start_scan(ProgressMode::Timer);
+    let (mut setup, _) = super::tests::start_scan(ProgressMode::Timer);
     assert!(setup.reserves_buttons());
     let mut save_at = None;
     for at_ms in 8..300 {
@@ -168,12 +167,11 @@ fn tracker_buttons_stay_reserved_while_scanning_and_confirming_the_save() {
 
 #[test]
 fn an_idle_or_disabled_setup_never_starts_from_a_physical_press() {
-    let (_sender, console) = mpsc::sync_channel(1);
-    let mut setup = SetupRuntime::with_console(SetupConfig::default(), console);
+    let mut setup = SetupRuntime::new(SetupConfig::default());
     setup.set_gate(
         0,
         SetupGate {
-            trial_enabled: false,
+            feature_enabled: false,
             dongle_present: true,
             hub_running: false,
         },

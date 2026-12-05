@@ -95,7 +95,7 @@ fn complete_setup_logs_all_areas_marks_commands_and_save_without_per_pose_rows()
     replay.feed(
         0,
         SetupInput::Gate(SetupGate {
-            trial_enabled: true,
+            feature_enabled: true,
             dongle_present: true,
             hub_running: false,
         }),

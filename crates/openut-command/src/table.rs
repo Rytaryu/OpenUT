@@ -21,6 +21,14 @@ pub enum Risk {
 }
 
 impl Risk {
+    /// Only these documented categories may carry an owner's confirmation.
+    pub const fn can_be_confirmed(self) -> bool {
+        matches!(
+            self,
+            Self::StateChanging | Self::Query | Self::UserActionOnly
+        )
+    }
+
     /// Identifies explicit prohibitions, including a prohibited subcommand in a group.
     pub const fn is_prohibited(self) -> bool {
         matches!(
@@ -60,7 +68,9 @@ pub struct CommandSpec {
 }
 
 macro_rules! catalog {
-    ($($id:ident => ($name:literal, $risk:ident, $confidence:ident),)+) => {
+    (@owner) => { None };
+    (@owner $confirmation:expr) => { $confirmation };
+    ($($id:ident => ($name:literal, $risk:ident, $confidence:ident $(, $confirmation:expr)?),)+) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub enum CommandId { $($id,)+ }
 
@@ -81,7 +91,7 @@ macro_rules! catalog {
                 id: CommandId::$id,
                 risk: Risk::$risk,
                 confidence: Confidence::$confidence,
-                owner_confirmation: None,
+                owner_confirmation: catalog!(@owner $($confirmation)?),
             },)+
         ];
     };
@@ -122,13 +132,13 @@ catalog! {
     Tc05 => ("TC-05", StateChanging, DeviceAnalysis),
     Tc06 => ("TC-06", StateChanging, DeviceAnalysis),
     Tc07 => ("TC-07", StateChanging, DeviceAnalysis),
-    Tc08 => ("TC-08", Unknown, Unverified),
-    Tc09 => ("TC-09", Unknown, Unverified),
+    Tc08 => ("TC-08", StateChanging, PartialDeviceAnalysis),
+    Tc09 => ("TC-09", StateChanging, PartialDeviceAnalysis),
     Tc10 => ("TC-10", StateChanging, DeviceAnalysis),
     Tc11 => ("TC-11", StateChanging, DeviceAnalysis),
     Tc12 => ("TC-12", StateChanging, PartialDeviceAnalysis),
     Tc13 => ("TC-13", StateChanging, Analysis),
-    Tc14 => ("TC-14", Unknown, Unverified),
+    Tc14 => ("TC-14", StateChanging, PartialDeviceAnalysis),
     Tc20 => ("TC-20", Query, Analysis),
     Tc21 => ("TC-21", Query, Unverified),
     Tc22 => ("TC-22", Query, DeviceAnalysis),

@@ -13,7 +13,7 @@ fn view(replay: &Replay) -> openut_runtime::RuntimeView {
 #[test]
 fn reply_only_startup_updates_the_display_fact_without_more_commands() {
     let mut replay = Replay::new(
-        Trial::Mvp,
+        openut_command::FeatureSet::all(),
         0,
         0,
         WakeConfig {
@@ -35,7 +35,7 @@ fn reply_only_startup_updates_the_display_fact_without_more_commands() {
 #[test]
 fn a_new_feature_reply_replaces_an_older_passive_record_fact() {
     let mut replay = Replay::new(
-        Trial::Mvp,
+        openut_command::FeatureSet::all(),
         0,
         0,
         WakeConfig {
@@ -54,7 +54,12 @@ fn a_new_feature_reply_replaces_an_older_passive_record_fact() {
 
 #[test]
 fn k5_feature_replies_observe_records_even_without_any_wake_flow() {
-    let mut replay = Replay::new(Trial::Mvp, 0, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all(),
+        0,
+        0,
+        WakeConfig::default(),
+    );
     replay.transport.wake = None;
     replay.replies.lock().unwrap().push_back(Some(p0()));
     let outputs = replay
@@ -71,7 +76,12 @@ fn k5_feature_replies_observe_records_even_without_any_wake_flow() {
 
 #[test]
 fn a_late_worker_receipt_cannot_replace_a_newer_passive_status() {
-    let mut replay = Replay::new(Trial::Mvp, 0, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all(),
+        0,
+        0,
+        WakeConfig::default(),
+    );
     replay.transport.wake = None;
     let read = replay.block_next_query_read();
     let outputs = replay

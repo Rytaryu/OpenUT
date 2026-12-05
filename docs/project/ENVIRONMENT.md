@@ -27,6 +27,7 @@
 | Windows のビルド（`build.yml`）の成果物 `openut-windows-x64`・`openut-windows-x64-trial` | 動作確認済み（main へのマージのたびに作られる。保存は 30 日） | Actions の実行の一覧 | 12/3 |
 | ラベル（管理: `role:*`・`backlog`・`needs-human`・`waiting`・`deferred`・`needs-triage`・`wake`。種別 7 つ〔`testing` を含む〕。対象領域 13 個。補助 `performance`・`security`・`accessibility`。名前と説明は英語） | 動作確認済み（12/4 の昼に PM が作り、夕方に #485 の整理をした: `tracking-issue` と `pairing` を消し、`setup` → `mapping`、`logging` → `diagnostics` に改名。open の Issue の全部に付いている）。一覧は GitHub のラベルの画面が正 | #464、D-185、#485、D-187、`roles/README.md` の 2 章（PR #492 のあと） | 12/4 |
 | Code Scanning の監視（`security-alerts.yml`） | **定期の集計は止めた**。Code Scanning のアラートは、オーナーが Security のタブで確認する。状態の Issue（#571）は閉じた。ワークフローは、手動（`workflow_dispatch`）でだけ起こせる。PR の CodeQL のチェックは、レビュー担当が確認する | D-233、PR #625 | 2026-12-06 |
+| GitHub の「変えられないリリース」（release immutability。レポジトリの設定の Releases） | **有効**。公開したリリースのファイルとタグは差し替えられない。直しは次の番号で出す | D-237。PM が内蔵ブラウザーで設定した（オーナーの了承。12/6）。`gh api repos/Rytaryu/OpenUT/immutable-releases` で `enabled: true` を確認 | 2026-12-06 |
 
 ## 担当の起動（Claude、ChatGPT、Cloudflare）
 

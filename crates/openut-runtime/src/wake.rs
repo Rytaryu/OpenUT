@@ -179,7 +179,6 @@ impl WakeSend {
 
     /// Assemble only in a trial build, preserving the reply-derived slot type.
     pub fn build(self) -> Option<Report> {
-        #[cfg(feature = "unverified-commands")]
         {
             match self.command {
                 WakeCommand::Query => Some(openut_command::query_wake_slots()),
@@ -195,10 +194,6 @@ impl WakeSend {
                     openut_command::wake_recorded_slots(&recorded)
                 }
             }
-        }
-        #[cfg(not(feature = "unverified-commands"))]
-        {
-            None
         }
     }
 }

@@ -1,0 +1,1020 @@
+//! Release screen state and approved copy, without filesystem or network work.
+
+use std::time::Duration;
+
+use openut::config::ReleaseSettings;
+use openut::steamvr_settings::{HubDriverError, HubDriverState};
+
+#[cfg(windows)]
+pub(crate) const UPDATE_BANNER: &str = "新しいバージョンがあります";
+#[cfg(windows)]
+pub(crate) const AUTOSTART_NOTICE: &str =
+    "サインインすると、OpenUTがトレイで始まり、トラッカーを起こす命令も送ります";
+#[cfg(windows)]
+pub(crate) const NEXT_RECORD_NOTICE: &str = "次にOpenUTを起動したときに、記録を取ります";
+#[cfg(windows)]
+pub(crate) const DEVELOPER_NOTICE: &str = "OpenUTを起動し直すと切り替わります";
+#[cfg(windows)]
+pub(crate) const ISSUE_URL: &str = "https://github.com/Rytaryu/OpenUT/issues/new/choose";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Tone {
+    Ok,
+    Waiting,
+    Fault,
+    Info,
+    Working,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Inline {
+    pub(crate) tone: Tone,
+    pub(crate) text: String,
+    pub(crate) help: bool,
+}
+
+impl Inline {
+    pub(crate) fn new(tone: Tone, text: impl Into<String>) -> Self {
+        Self {
+            tone,
+            text: text.into(),
+            help: false,
+        }
+    }
+}
+
+pub(crate) fn hub_error(error: &HubDriverError) -> Inline {
+    use HubDriverError as E;
+    let (tone, text, help) = match error {
+        E::SteamVrRunning => (
+            Tone::Waiting,
+            "SteamVRを終了してから、もう一度押してください",
+            false,
+        ),
+        E::ProcessUnavailable => (
+            Tone::Fault,
+            "SteamVRが終了しているかを確かめられませんでした",
+            false,
+        ),
+        E::MissingSettings | E::ReadSettings(_) | E::InvalidSettings => {
+            (Tone::Fault, "SteamVRの設定を読めませんでした", false)
+        }
+        E::Lock(_) | E::Backup(_) | E::RestoreRecord(_) | E::Write(_) | E::Verify => (
+            Tone::Fault,
+            "SteamVRの設定を書き換えられませんでした",
+            false,
+        ),
+        E::RecordDestination | E::UnboundRecord => (
+            Tone::Fault,
+            "前に無効にしたときの記録が、いまの設定と合いません",
+            true,
+        ),
+        E::Changed => (
+            Tone::Waiting,
+            "SteamVRの設定が変わりました。\nもう一度押してください",
+            false,
+        ),
+    };
+    Inline {
+        tone,
+        text: text.to_owned(),
+        help,
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct AvailableRelease {
+    pub(crate) version: String,
+    pub(crate) page_url: String,
+    pub(crate) notes: Option<String>,
+    pub(crate) installable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum InstallPhase {
+    #[default]
+    Idle,
+    Downloading {
+        read: u64,
+        total: u64,
+    },
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Preparing,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Restarting,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Busy {
+    pub(crate) steamvr: bool,
+    pub(crate) pairing: bool,
+    pub(crate) setup: bool,
+    pub(crate) power: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum UpdateFailure {
+    SteamVr,
+    Pairing,
+    Setup,
+    Power,
+    Stopping,
+    ExistingFolder,
+    Location,
+    Download,
+    InvalidFile,
+    Extract,
+}
+
+impl UpdateFailure {
+    pub(crate) fn inline(self, version: &str) -> Inline {
+        use UpdateFailure as F;
+        let (tone, text) = match self {
+            F::SteamVr => (Tone::Waiting, "SteamVRを終了してから、もう一度押してください".to_owned()),
+            F::Pairing => (Tone::Waiting, "ペアリングが終わってから、もう一度押してください".to_owned()),
+            F::Setup => (Tone::Waiting, "セットアップが終わってから、もう一度押してください".to_owned()),
+            F::Power => (Tone::Waiting, "トラッカーの電源が切れてから、もう一度押してください".to_owned()),
+            F::Stopping => (Tone::Waiting, "前のダウンロードを止めています。\n少し待ってから、もう一度押してください".to_owned()),
+            F::ExistingFolder => (Tone::Waiting, format!("新しいバージョンのフォルダー（OpenUT-{version}）が、もうあります。\nそのOpenUT.exeを開くか、フォルダーを消してから、もう一度押してください")),
+            F::Location => (Tone::Fault, "このフォルダーの場所には新しいバージョンを置けません。\nダウンロードページから入れてください".to_owned()),
+            F::Download => (Tone::Fault, "ダウンロードできませんでした".to_owned()),
+            F::InvalidFile => (Tone::Fault, "ダウンロードしたファイルが正しくありません".to_owned()),
+            F::Extract => (Tone::Fault, "新しいバージョンを展開できませんでした".to_owned()),
+        };
+        Inline::new(tone, text)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Omitted {
+    Environment,
+    Logs,
+    Recording,
+    RecordingTooLarge,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ReportState {
+    pub(crate) working: bool,
+    pub(crate) notices: Vec<Inline>,
+}
+
+impl ReportState {
+    pub(crate) fn begin(&mut self) -> bool {
+        if self.working {
+            return false;
+        }
+        self.working = true;
+        self.notices = vec![Inline::new(Tone::Working, "ファイルを作っています")];
+        true
+    }
+
+    pub(crate) fn finished(&mut self, result: Result<(bool, bool, Vec<Omitted>), ()>) {
+        self.working = false;
+        self.notices.clear();
+        let Ok((recording, explorer_opened, omitted)) = result else {
+            self.notices
+                .push(Inline::new(Tone::Fault, "ファイルを作れませんでした"));
+            return;
+        };
+        let mut text = "ファイルを作りました。\nまだどこにも送っていません。\nシリアル番号やPCの名前は除いてあります。\n中身を確かめてから、報告に添えてください".to_owned();
+        if recording {
+            text.push_str(
+                "。\nドングルの記録には、トラッカーの位置と向き（体の動き）が入っています",
+            );
+        }
+        self.notices.push(Inline::new(Tone::Ok, text));
+        for omission in omitted {
+            let text = match omission {
+                Omitted::Environment => {
+                    "環境の情報は、個人の情報を除けなかったため、入れていません"
+                }
+                Omitted::Logs => {
+                    "アプリのログの一部は、個人の情報を除けなかったため、入れていません"
+                }
+                Omitted::Recording => {
+                    "ドングルの記録は、個人の情報を除けなかったため、入れていません"
+                }
+                Omitted::RecordingTooLarge => "ドングルの記録は、大きすぎるため、入れていません",
+            };
+            self.notices.push(Inline::new(Tone::Info, text));
+        }
+        if !explorer_opened {
+            self.notices.push(Inline::new(Tone::Fault, "フォルダーを開けませんでした。\nファイルは%LOCALAPPDATA%\\OpenUT\\reportsにあります"));
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct DriverState {
+    pub(crate) steamvr_available: bool,
+    pub(crate) registered: bool,
+    pub(crate) hub: HubDriverState,
+    pub(crate) registration_notice: Option<Inline>,
+    pub(crate) hub_notice: Option<Inline>,
+}
+
+impl Default for DriverState {
+    fn default() -> Self {
+        Self {
+            steamvr_available: false,
+            registered: false,
+            hub: HubDriverState::Absent,
+            registration_notice: None,
+            hub_notice: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum HubChoice {
+    NeverAsk,
+    Later,
+    Disable,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct HubQuestion {
+    pending: bool,
+    shown: bool,
+    deferred: bool,
+    pub(crate) visible: bool,
+    pub(crate) focus_later: bool,
+    pub(crate) notice: Option<Inline>,
+}
+
+impl HubQuestion {
+    pub(crate) fn queue(&mut self, should_ask: bool) {
+        if !self.shown {
+            self.pending = should_ask;
+        }
+    }
+
+    pub(crate) fn defer(&mut self) {
+        if !self.shown {
+            self.deferred = true;
+        }
+    }
+
+    pub(crate) fn needs_recheck(&self) -> bool {
+        self.pending && !self.shown && self.deferred
+    }
+
+    pub(crate) fn rechecked(&mut self, should_ask: bool) {
+        self.pending &= should_ask;
+        self.deferred = false;
+    }
+
+    pub(crate) fn show_when_available(&mut self, visible: bool, other_dialog: bool) -> bool {
+        if self.pending && (!visible || other_dialog) {
+            self.defer();
+        }
+        if self.pending && !self.shown && !self.deferred && visible && !other_dialog {
+            self.pending = false;
+            self.shown = true;
+            self.visible = true;
+            self.focus_later = true;
+            self.notice = None;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn choose(&mut self, choice: HubChoice) -> bool {
+        if !self.visible {
+            return false;
+        }
+        self.notice = None;
+        if choice == HubChoice::Later {
+            self.visible = false;
+        }
+        true
+    }
+
+    pub(crate) fn saved_never_ask(&mut self, success: bool) {
+        if success {
+            self.visible = false;
+        } else {
+            self.notice = Some(Inline::new(Tone::Fault, "設定を保存できませんでした"));
+        }
+    }
+
+    pub(crate) fn disabled(&mut self, result: Result<(), &HubDriverError>) {
+        match result {
+            Ok(()) => {
+                self.visible = false;
+                self.notice = None;
+            }
+            Err(error) => self.notice = Some(hub_error(error)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Card {
+    pub(crate) tone: Tone,
+    pub(crate) headline: String,
+    pub(crate) action: Option<String>,
+    pub(crate) help: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RegistrationNotice {
+    Registered,
+    RegisteredWhileRunning,
+    Missing,
+    Failed,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Cards {
+    pub(crate) registration: Option<RegistrationNotice>,
+    first_visible: Option<Duration>,
+    registration_shown: bool,
+    connected_since_shown: bool,
+    pub(crate) updated_version: Option<String>,
+    pub(crate) firmware: Vec<String>,
+}
+
+impl Cards {
+    #[cfg(windows)]
+    pub(crate) fn next_repaint_after(&self, now: Duration) -> Option<Duration> {
+        (self.registration == Some(RegistrationNotice::Registered))
+            .then_some(self.first_visible?)
+            .map(|first| (first + Duration::from_secs(30)).saturating_sub(now))
+    }
+
+    pub(crate) fn observe_connection(&mut self, connected: Option<bool>) -> bool {
+        if self.registration != Some(RegistrationNotice::RegisteredWhileRunning) {
+            return false;
+        }
+        if registration_disconnected(
+            self.registration_shown,
+            self.connected_since_shown,
+            connected,
+        ) {
+            self.registration = None;
+            return true;
+        }
+        if self.registration_shown && connected == Some(true) {
+            self.connected_since_shown = true;
+        }
+        false
+    }
+
+    pub(crate) fn visible(&mut self, now: Duration, connected: Option<bool>) -> Vec<Card> {
+        if self.registration == Some(RegistrationNotice::Registered) {
+            let first = *self.first_visible.get_or_insert(now);
+            if now.saturating_sub(first) >= Duration::from_secs(30) {
+                self.registration = None;
+            }
+        }
+        self.registration_shown |= self.registration.is_some();
+        self.observe_connection(connected);
+        let mut result = Vec::new();
+        if let Some(kind) = self.registration {
+            let (tone, headline, action, help) = match kind {
+                RegistrationNotice::Registered => {
+                    (Tone::Ok, "SteamVRにOpenUTを登録しました", None, false)
+                }
+                RegistrationNotice::RegisteredWhileRunning => (
+                    Tone::Waiting,
+                    "SteamVRにOpenUTを登録しました",
+                    Some("SteamVRを起動し直すと、トラッカーが出ます"),
+                    false,
+                ),
+                RegistrationNotice::Missing => (
+                    Tone::Waiting,
+                    "SteamVRが見つかりません",
+                    Some("SteamVRを入れてから、OpenUTを起動し直してください"),
+                    false,
+                ),
+                RegistrationNotice::Failed => (
+                    Tone::Fault,
+                    "SteamVRにOpenUTを登録できませんでした",
+                    None,
+                    true,
+                ),
+            };
+            result.push(Card {
+                tone,
+                headline: headline.to_owned(),
+                action: action.map(str::to_owned),
+                help,
+            });
+        }
+        if let Some(version) = &self.updated_version {
+            result.push(Card { tone: Tone::Ok, headline: format!("OpenUT {version}に更新しました"), action: Some(format!("次からは、OpenUT-{version}のフォルダーにあるOpenUT.exeを開いてください。\nショートカットとピン留めは作り直してください。\n前のバージョンは前のフォルダーに残っています")), help: false });
+        }
+        result.extend(self.firmware.iter().map(|version| Card {
+            tone: Tone::Info,
+            headline: format!(
+                "ファームウェア{version}は、このバージョンのOpenUTで確かめていません"
+            ),
+            action: None,
+            help: false,
+        }));
+        result
+    }
+}
+
+/// A known disconnect matters only after this card was shown and a connection was observed.
+fn registration_disconnected(
+    shown: bool,
+    connected_since_shown: bool,
+    connected: Option<bool>,
+) -> bool {
+    shown && connected_since_shown && connected == Some(false)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ReleaseState {
+    pub(crate) integrated: bool,
+    pub(crate) development: bool,
+    pub(crate) preferences: ReleaseSettings,
+    pub(crate) starting_unconfirmed: bool,
+    pub(crate) available: Option<AvailableRelease>,
+    pub(crate) install_target: Option<AvailableRelease>,
+    pub(crate) install_phase: InstallPhase,
+    pub(crate) install_worker_active: bool,
+    pub(crate) update_notice: Option<Inline>,
+    pub(crate) report: ReportState,
+    pub(crate) driver: DriverState,
+    pub(crate) hub_question: HubQuestion,
+    pub(crate) cards: Cards,
+}
+
+impl Default for ReleaseState {
+    fn default() -> Self {
+        Self::new(false, false, ReleaseSettings::default())
+    }
+}
+
+impl ReleaseState {
+    pub(crate) fn new(integrated: bool, development: bool, preferences: ReleaseSettings) -> Self {
+        Self {
+            integrated,
+            development,
+            starting_unconfirmed: preferences.unconfirmed_commands,
+            preferences,
+            available: None,
+            install_target: None,
+            install_phase: InstallPhase::Idle,
+            install_worker_active: false,
+            update_notice: None,
+            report: ReportState::default(),
+            driver: DriverState::default(),
+            hub_question: HubQuestion::default(),
+            cards: Cards::default(),
+        }
+    }
+
+    pub(crate) fn banner(&self) -> bool {
+        self.preferences.update_check && self.available.is_some()
+    }
+    pub(crate) fn can_offer_install(&self) -> bool {
+        self.integrated
+            && self
+                .available
+                .as_ref()
+                .is_some_and(|release| release.installable)
+    }
+
+    pub(crate) fn checked(&mut self, latest: Option<AvailableRelease>) {
+        if self.preferences.update_check {
+            self.available = latest;
+        }
+    }
+
+    pub(crate) fn check_enabled(&mut self, enabled: bool) {
+        self.preferences.update_check = enabled;
+        if !enabled {
+            self.available = None;
+        }
+    }
+
+    pub(crate) fn developer_pending(&self) -> bool {
+        self.development && self.preferences.unconfirmed_commands != self.starting_unconfirmed
+    }
+
+    pub(crate) fn begin_install(&mut self, busy: Busy) -> bool {
+        let reason = if self.install_worker_active {
+            Some(UpdateFailure::Stopping)
+        } else if busy.steamvr {
+            Some(UpdateFailure::SteamVr)
+        } else if busy.pairing {
+            Some(UpdateFailure::Pairing)
+        } else if busy.setup {
+            Some(UpdateFailure::Setup)
+        } else if busy.power {
+            Some(UpdateFailure::Power)
+        } else {
+            None
+        };
+        self.update_notice = None;
+        if let Some(reason) = reason {
+            self.install_failed(reason);
+            return false;
+        }
+        if !self.can_offer_install() {
+            return false;
+        }
+        self.install_target.clone_from(&self.available);
+        self.install_worker_active = true;
+        self.install_phase = InstallPhase::Downloading { read: 0, total: 0 };
+        true
+    }
+
+    pub(crate) fn install_failed(&mut self, failure: UpdateFailure) {
+        let version = self
+            .install_target
+            .as_ref()
+            .or(self.available.as_ref())
+            .map_or("", |release| release.version.as_str());
+        self.update_notice = Some(failure.inline(version));
+        self.install_phase = InstallPhase::Idle;
+    }
+
+    pub(crate) fn cancel_install(&mut self) {
+        self.install_phase = InstallPhase::Idle;
+        self.update_notice = Some(Inline::new(Tone::Info, "更新をやめました"));
+    }
+
+    pub(crate) fn worker_finished(&mut self) {
+        self.install_worker_active = false;
+    }
+
+    pub(crate) fn registration_finished(
+        &mut self,
+        unregister: bool,
+        success: bool,
+        running: Option<bool>,
+    ) {
+        if success {
+            self.driver.registered = !unregister;
+            self.driver.registration_notice = running
+                .unwrap_or(true)
+                .then(|| Inline::new(Tone::Waiting, "SteamVRを起動し直すと切り替わります"));
+            if !unregister && self.cards.registration == Some(RegistrationNotice::Failed) {
+                self.cards.registration = None;
+            }
+        } else {
+            let mut notice = Inline::new(
+                Tone::Fault,
+                if unregister {
+                    "登録を解除できませんでした"
+                } else {
+                    "登録できませんでした"
+                },
+            );
+            notice.help = !unregister;
+            self.driver.registration_notice = Some(notice);
+        }
+    }
+
+    pub(crate) fn clear_feedback(&mut self) {
+        if self.install_phase == InstallPhase::Idle && !self.install_worker_active {
+            self.install_target = None;
+        }
+        self.update_notice = None;
+        self.report.notices.clear();
+        self.driver.registration_notice = None;
+        self.driver.hub_notice = None;
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Action {
+    Register,
+    Unregister,
+    DisableHub,
+    RestoreHub,
+    CreateReport,
+    Update,
+    CancelUpdate,
+    Check(bool),
+    Record(bool),
+    Unconfirmed(bool),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn latest() -> AvailableRelease {
+        AvailableRelease {
+            version: "0.1.0-beta.2".to_owned(),
+            page_url: "https://github.com/Rytaryu/OpenUT/releases/tag/v0.1.0-beta.2".to_owned(),
+            notes: Some("直したこと\n- 架空の修正".to_owned()),
+            installable: true,
+        }
+    }
+
+    #[test]
+    fn disabled_check_drops_banner_and_old_results_until_enabled() {
+        let mut state = ReleaseState::new(true, true, ReleaseSettings::default());
+        state.checked(Some(latest()));
+        assert!(state.banner());
+        state.check_enabled(false);
+        assert!(!state.banner());
+        assert!(state.available.is_none());
+        state.checked(Some(latest()));
+        assert!(state.available.is_none());
+        state.check_enabled(true);
+        state.checked(Some(latest()));
+        assert!(state.banner());
+        state.checked(None);
+        assert!(!state.banner());
+    }
+
+    #[test]
+    fn log_watch_releases_are_download_page_only_and_developer_switch_is_not_a_release_control() {
+        for integrated in [false, true] {
+            for development in [false, true] {
+                let mut state =
+                    ReleaseState::new(integrated, development, ReleaseSettings::default());
+                state.checked(Some(latest()));
+                assert_eq!(state.can_offer_install(), integrated);
+                state.preferences.unconfirmed_commands = true;
+                assert_eq!(state.developer_pending(), development);
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_restores_buttons_before_worker_exit_but_cannot_start_another_worker() {
+        let mut state = ReleaseState::new(true, true, ReleaseSettings::default());
+        state.checked(Some(latest()));
+        assert!(state.begin_install(Busy::default()));
+        state.cancel_install();
+        assert_eq!(state.install_phase, InstallPhase::Idle);
+        assert!(state.install_worker_active);
+        assert!(!state.begin_install(Busy::default()));
+        assert_eq!(state.update_notice.as_ref().unwrap().tone, Tone::Waiting);
+        assert!(
+            state
+                .update_notice
+                .as_ref()
+                .unwrap()
+                .text
+                .contains("前のダウンロードを止めています")
+        );
+        state.worker_finished();
+        assert!(state.begin_install(Busy::default()));
+    }
+
+    #[test]
+    fn busy_actions_show_the_specific_reason_and_do_not_start_a_worker() {
+        for (busy, expected) in [
+            (
+                Busy {
+                    steamvr: true,
+                    ..Busy::default()
+                },
+                "SteamVRを終了",
+            ),
+            (
+                Busy {
+                    pairing: true,
+                    ..Busy::default()
+                },
+                "ペアリングが終わって",
+            ),
+            (
+                Busy {
+                    setup: true,
+                    ..Busy::default()
+                },
+                "セットアップが終わって",
+            ),
+            (
+                Busy {
+                    power: true,
+                    ..Busy::default()
+                },
+                "トラッカーの電源が切れて",
+            ),
+        ] {
+            let mut state = ReleaseState::new(true, true, ReleaseSettings::default());
+            state.checked(Some(latest()));
+            assert!(!state.begin_install(busy));
+            assert!(!state.install_worker_active);
+            assert!(state.update_notice.unwrap().text.contains(expected));
+        }
+    }
+
+    #[test]
+    fn install_failure_copy_keeps_recoverable_conditions_separate_from_failed_operations() {
+        for (reason, expected, tone) in [
+            (
+                UpdateFailure::ExistingFolder,
+                "OpenUT-0.1.0-beta.2",
+                Tone::Waiting,
+            ),
+            (
+                UpdateFailure::Location,
+                "ダウンロードページから入れてください",
+                Tone::Fault,
+            ),
+            (
+                UpdateFailure::Download,
+                "ダウンロードできませんでした",
+                Tone::Fault,
+            ),
+            (
+                UpdateFailure::InvalidFile,
+                "ダウンロードしたファイルが正しくありません",
+                Tone::Fault,
+            ),
+            (
+                UpdateFailure::Extract,
+                "新しいバージョンを展開できませんでした",
+                Tone::Fault,
+            ),
+        ] {
+            let notice = reason.inline("0.1.0-beta.2");
+            assert_eq!(notice.tone, tone);
+            assert!(notice.text.contains(expected));
+            assert!(!notice.text.contains("https://"));
+        }
+        let mut missing = Cards {
+            registration: Some(RegistrationNotice::Missing),
+            ..Default::default()
+        };
+        let output = missing.visible(Duration::ZERO, None);
+        assert_eq!(output[0].tone, Tone::Waiting);
+        assert_eq!(output[0].headline, "SteamVRが見つかりません");
+        assert!(
+            output[0]
+                .action
+                .as_ref()
+                .unwrap()
+                .contains("SteamVRを入れてから")
+        );
+    }
+
+    #[test]
+    fn report_results_explain_local_only_and_motion_and_each_omission() {
+        let mut state = ReportState::default();
+        assert!(state.begin());
+        assert!(!state.begin());
+        state.finished(Ok((
+            true,
+            false,
+            vec![
+                Omitted::Environment,
+                Omitted::Logs,
+                Omitted::Recording,
+                Omitted::RecordingTooLarge,
+            ],
+        )));
+        assert!(!state.working);
+        assert_eq!(state.notices.len(), 6);
+        assert!(state.notices[0].text.contains("まだどこにも送っていません"));
+        assert!(state.notices[0].text.contains("体の動き"));
+        assert_eq!(state.notices[1].tone, Tone::Info);
+        assert_eq!(state.notices.last().unwrap().tone, Tone::Fault);
+        assert!(
+            state
+                .notices
+                .last()
+                .unwrap()
+                .text
+                .contains("%LOCALAPPDATA%\\OpenUT\\reports")
+        );
+        assert!(state.begin());
+        state.finished(Err(()));
+        assert_eq!(
+            state.notices,
+            vec![Inline::new(Tone::Fault, "ファイルを作れませんでした")]
+        );
+    }
+
+    #[test]
+    fn hub_question_waits_for_visible_main_window_and_other_dialogs_and_keeps_failures_open() {
+        let mut question = HubQuestion::default();
+        question.queue(true);
+        assert!(!question.show_when_available(false, false));
+        assert!(!question.show_when_available(true, true));
+        assert!(question.needs_recheck());
+        question.rechecked(true);
+        assert!(question.show_when_available(true, false));
+        assert!(question.focus_later);
+        assert!(question.choose(HubChoice::Disable));
+        question.disabled(Err(&HubDriverError::SteamVrRunning));
+        assert!(question.visible);
+        assert_eq!(question.notice.as_ref().unwrap().tone, Tone::Waiting);
+        assert!(question.choose(HubChoice::NeverAsk));
+        question.saved_never_ask(false);
+        assert!(question.visible);
+        assert_eq!(
+            question.notice.as_ref().unwrap().text,
+            "設定を保存できませんでした"
+        );
+        question.saved_never_ask(true);
+        assert!(!question.visible);
+    }
+
+    #[test]
+    fn escaping_the_hub_question_is_later_and_does_not_save_a_preference() {
+        let mut question = HubQuestion::default();
+        question.queue(true);
+        question.show_when_available(true, false);
+        assert!(question.choose(HubChoice::Later));
+        assert!(!question.visible);
+        assert!(!question.show_when_available(true, false));
+    }
+
+    #[test]
+    fn registered_card_lifetime_starts_when_first_shown_not_at_autostart() {
+        let mut cards = Cards {
+            registration: Some(RegistrationNotice::Registered),
+            ..Cards::default()
+        };
+        assert_eq!(cards.visible(Duration::from_secs(900), None).len(), 1);
+        assert_eq!(cards.visible(Duration::from_secs(929), None).len(), 1);
+        assert!(cards.visible(Duration::from_secs(930), None).is_empty());
+    }
+
+    #[test]
+    fn running_registration_waits_for_a_known_connection_then_disconnect_after_first_display() {
+        let mut cards = Cards {
+            registration: Some(RegistrationNotice::RegisteredWhileRunning),
+            ..Default::default()
+        };
+        assert!(!cards.observe_connection(Some(true)));
+        assert!(!cards.observe_connection(Some(false)));
+        assert_eq!(
+            cards.visible(Duration::from_secs(900), Some(false)).len(),
+            1
+        );
+        for connected in [None, Some(false), None] {
+            assert!(!cards.observe_connection(connected));
+        }
+        assert!(!cards.observe_connection(Some(true)));
+        assert!(!cards.observe_connection(None));
+        assert!(cards.observe_connection(Some(false)));
+        assert!(
+            cards
+                .visible(Duration::from_secs(901), Some(false))
+                .is_empty()
+        );
+        assert!(!registration_disconnected(false, true, Some(false)));
+        assert!(!registration_disconnected(true, false, Some(false)));
+    }
+
+    #[test]
+    fn successful_register_or_reregister_clears_failure_and_unknown_process_keeps_restart_advice() {
+        let mut state = ReleaseState::default();
+        for running in [None, Some(true), Some(false)] {
+            state.cards.registration = Some(RegistrationNotice::Failed);
+            state.registration_finished(false, false, running);
+            assert_eq!(state.cards.registration, Some(RegistrationNotice::Failed));
+            state.registration_finished(true, true, running);
+            assert_eq!(state.cards.registration, Some(RegistrationNotice::Failed));
+            state.registration_finished(false, true, running);
+            assert!(state.driver.registered);
+            assert_eq!(state.cards.registration, None);
+            assert_eq!(
+                state.driver.registration_notice.is_some(),
+                running != Some(false)
+            );
+        }
+    }
+
+    #[test]
+    fn update_and_changed_registration_cards_coexist_without_sharing_a_lifetime() {
+        let mut cards = Cards {
+            registration: Some(RegistrationNotice::Registered),
+            updated_version: Some("0.1.0-beta.2".to_owned()),
+            ..Default::default()
+        };
+        let shown = cards.visible(Duration::from_secs(900), None);
+        assert_eq!(shown.len(), 2);
+        assert!(shown[0].headline.contains("登録しました"));
+        assert!(shown[1].headline.contains("に更新しました"));
+        let shown = cards.visible(Duration::from_secs(930), None);
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].headline.contains("に更新しました"));
+    }
+
+    #[test]
+    fn deferred_hub_prompt_revalidates_and_later_never_reopens_in_the_same_boot() {
+        let mut question = HubQuestion::default();
+        question.defer();
+        question.queue(true);
+        assert!(question.needs_recheck());
+        assert!(!question.show_when_available(true, false));
+        question.rechecked(false);
+        assert!(!question.show_when_available(true, false));
+        assert!(!question.needs_recheck());
+
+        let mut question = HubQuestion::default();
+        question.queue(true);
+        assert!(!question.needs_recheck());
+        assert!(question.show_when_available(true, false));
+        assert!(question.choose(HubChoice::Later));
+        question.defer();
+        question.queue(true);
+        assert!(!question.needs_recheck());
+        assert!(!question.show_when_available(true, false));
+    }
+
+    #[test]
+    fn main_cards_keep_registration_update_then_firmware_order_without_paths() {
+        let mut cards = Cards {
+            registration: Some(RegistrationNotice::Failed),
+            updated_version: Some("0.1.0-beta.2".to_owned()),
+            firmware: vec!["test-fw".to_owned()],
+            ..Cards::default()
+        };
+        let output = cards.visible(Duration::ZERO, None);
+        assert_eq!(output.len(), 3);
+        assert!(output[0].help);
+        assert!(output[1].headline.contains("に更新しました"));
+        assert!(
+            output[1]
+                .action
+                .as_ref()
+                .unwrap()
+                .contains("前のフォルダー")
+        );
+        assert_eq!(output[2].tone, Tone::Info);
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+
+    #[test]
+    fn recorded_desktop_events_preserve_prompts_and_cancelled_worker_order() {
+        let mut state = ReleaseState::new(true, true, ReleaseSettings::default());
+        let mut previous = 0;
+        for line in include_str!("../../tests/fixtures/release/desktop-flow.csv")
+            .lines()
+            .skip(1)
+        {
+            let (at, event) = line.split_once(',').unwrap();
+            let at: u64 = at.parse().unwrap();
+            assert!(at >= previous);
+            previous = at;
+            match event {
+                "autostart" => {
+                    state.hub_question.defer();
+                    assert!(!state.hub_question.visible);
+                }
+                "driver-ready" => state.hub_question.queue(true),
+                "new-release" => state.checked(Some(AvailableRelease {
+                    version: "0.1.0-beta.2".to_owned(),
+                    page_url: "https://github.com/Rytaryu/OpenUT/releases/tag/v0.1.0-beta.2"
+                        .to_owned(),
+                    notes: None,
+                    installable: true,
+                })),
+                "open-with-other-dialog" => {
+                    assert!(!state.hub_question.show_when_available(true, true))
+                }
+                "close-other-dialog" => {
+                    assert!(state.hub_question.needs_recheck());
+                    state.hub_question.rechecked(true);
+                    assert!(state.hub_question.show_when_available(true, false))
+                }
+                "disable-hub-blocked" => {
+                    state.hub_question.choose(HubChoice::Disable);
+                    state
+                        .hub_question
+                        .disabled(Err(&HubDriverError::SteamVrRunning));
+                    assert!(state.hub_question.visible);
+                }
+                "disable-hub-done" => {
+                    state.hub_question.disabled(Ok(()));
+                    assert!(!state.hub_question.visible);
+                }
+                "begin-update" => assert!(state.begin_install(Busy::default())),
+                "disable-check" => {
+                    state.check_enabled(false);
+                    assert!(!state.banner());
+                    assert!(state.available.is_none());
+                    assert!(state.install_target.is_some());
+                    assert!(matches!(
+                        state.install_phase,
+                        InstallPhase::Downloading { .. }
+                    ));
+                }
+                "cancel-update" => {
+                    state.cancel_install();
+                    assert_eq!(state.install_phase, InstallPhase::Idle);
+                    assert!(state.install_worker_active);
+                }
+                "retry-before-worker-exit" => assert!(!state.begin_install(Busy::default())),
+                "worker-exited" => {
+                    state.worker_finished();
+                    assert!(!state.install_worker_active);
+                }
+                _ => panic!("unknown synthetic desktop event"),
+            }
+        }
+    }
+}

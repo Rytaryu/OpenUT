@@ -48,7 +48,12 @@ fn initialize_three(replay: &mut Replay) {
 }
 
 fn group() -> Replay {
-    let mut replay = Replay::new(Trial::Mvp, 0, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all(),
+        0,
+        0,
+        WakeConfig::default(),
+    );
     initialize_three(&mut replay);
     replay
 }
@@ -233,7 +238,12 @@ fn active_setup_skips_the_notice_poke_and_defers_cut_rewake_until_setup_finishes
 
 #[test]
 fn rewake_opt_out_skips_notice_and_cut_commands_while_startup_still_works() {
-    let mut replay = Replay::new(Trial::Mvp, 0, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all(),
+        0,
+        0,
+        WakeConfig::default(),
+    );
     replay.transport = replay.transport.with_rewake(false);
     initialize_three(&mut replay);
     assert_eq!(replay.queries.load(Ordering::Relaxed), 1);
@@ -320,13 +330,19 @@ fn worker_recheck_rejects_departure_after_a_new_connection_even_if_it_has_cut_ag
         let (paused, reached) = mpsc::channel();
         let (resume, resumed) = mpsc::channel();
         let resumed = Mutex::new(resumed);
-        let gate = Arc::new(SendGate::with_hook(Default::default(), move |point| {
-            if point == HookPoint::BeforeCheckLock && worker_armed.swap(false, Ordering::Relaxed) {
-                paused.send(()).unwrap();
-                resumed.lock().unwrap().recv_timeout(WAIT).unwrap();
-            }
-        }));
-        let mut replay = Replay::with_gate(Trial::Mvp, 0, 0, WakeConfig::default(), gate);
+        let gate = Arc::new(SendGate::with_hook(
+            Default::default(),
+            openut_command::FeatureSet::all(),
+            move |point| {
+                if point == HookPoint::BeforeCheckLock
+                    && worker_armed.swap(false, Ordering::Relaxed)
+                {
+                    paused.send(()).unwrap();
+                    resumed.lock().unwrap().recv_timeout(WAIT).unwrap();
+                }
+            },
+        ));
+        let mut replay = Replay::with_gate(0, 0, WakeConfig::default(), gate);
         initialize_three(&mut replay);
         armed.store(true, Ordering::Relaxed);
         let output = replay.tracking.report(&text(12_000, 4, b"APF"));
@@ -358,7 +374,12 @@ fn worker_recheck_rejects_departure_after_a_new_connection_even_if_it_has_cut_ag
 
 #[test]
 fn assembly_recheck_rejects_departure_after_new_connection_and_a_second_cut() {
-    let mut replay = Replay::new(Trial::Mvp, 100, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all(),
+        100,
+        0,
+        WakeConfig::default(),
+    );
     initialize_three(&mut replay);
     for at in (5_200..=10_000).step_by(100) {
         replay.tick(at);

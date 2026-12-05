@@ -4,6 +4,7 @@
 pub(super) enum End {
     UserQuit,
     Restart,
+    Update,
     #[cfg_attr(not(windows), allow(dead_code))]
     RuntimeFinished,
 }
@@ -56,10 +57,8 @@ pub(super) fn watcher_request(_request: Request) -> Response {
     Response::End(End::UserQuit)
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) use trial::*;
 
-#[cfg(feature = "unverified-commands")]
 mod trial {
     use super::*;
 
@@ -182,6 +181,10 @@ mod trial {
             self.pending = Response::End(end);
         }
 
+        pub(in crate::ui) fn update_ready(&mut self) {
+            self.end(End::Update);
+        }
+
         pub(in crate::ui) fn state(&mut self) -> TrialState {
             TrialState {
                 quit_enabled: !matches!(self.phase, Phase::Powering | Phase::Ending),
@@ -218,7 +221,6 @@ mod tests {
         assert_eq!(watcher_request(Request::Quit), Response::End(End::UserQuit));
     }
 
-    #[cfg(feature = "unverified-commands")]
     mod trial {
         use super::*;
 
@@ -348,6 +350,30 @@ mod tests {
                 assert_eq!(dialog.action(Action::Restart), ActionEffect::None);
                 assert_eq!(dialog.state().response, Response::End(End::Restart));
                 assert_eq!(dialog.state().response, Response::None);
+            }
+        }
+
+        #[test]
+        fn ready_update_uses_its_own_end_and_blocks_later_quit_or_power_requests() {
+            for prior_visibility in [WindowVisibility::Visible, WindowVisibility::Hidden] {
+                let mut dialog = DialogState::default();
+                dialog.request(Request::Quit, prior_visibility, true);
+                dialog.action(Action::Cancel);
+                // An old cancellation must not hide the desktop instead of ending it.
+                dialog.update_ready();
+                assert_eq!(dialog.phase, Phase::Ending);
+                assert_eq!(dialog.action(Action::PowerOff), ActionEffect::None);
+                assert_eq!(dialog.action(Action::Restart), ActionEffect::None);
+                assert_eq!(
+                    dialog.request(Request::Quit, prior_visibility, true),
+                    Response::None
+                );
+                let state = dialog.state();
+                assert!(!state.quit_enabled);
+                assert_eq!(state.response, Response::End(End::Update));
+                let consumed = dialog.state();
+                assert!(!consumed.quit_enabled);
+                assert_eq!(consumed.response, Response::None);
             }
         }
 

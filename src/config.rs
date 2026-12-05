@@ -16,6 +16,9 @@ use openut_space::{AxisMap, BodyRotation, Handedness, SignedAxis};
 use serde::Deserialize;
 use toml::{Table, Value};
 
+mod release;
+pub use release::ReleaseSettings;
+
 pub const DEFAULT_BRIDGE_PORT: u16 = 27_316;
 pub const DEFAULT_BRIDGE_IDENTIFY_WAIT_MS: u64 = 10_000;
 pub const DEFAULT_HUB_PROCESS: &str = "ViveTrackerServer.exe";
@@ -502,7 +505,9 @@ impl RunConfig {
         Self::parse_with_warning(text).map(|(config, _)| config)
     }
 
-    fn parse_with_warning(text: &str) -> Result<(Self, Option<ConfigWarning>), ConfigWarning> {
+    pub(crate) fn parse_with_warning(
+        text: &str,
+    ) -> Result<(Self, Option<ConfigWarning>), ConfigWarning> {
         let config: ConfigFile = toml::from_str(text).map_err(|_| ConfigWarning::Syntax)?;
         let port = config.bridge.port.unwrap_or(DEFAULT_BRIDGE_PORT);
         if port == 0 {
@@ -1496,7 +1501,7 @@ mod tests {
         assert_eq!(
             RunConfig::parse(concat!(
                 "try = 'K4'\n[k4]\ntry = 'K4'\n",
-                "[setup]\ntry = 'K6'\ntrial_enabled = true\n",
+                "[setup]\ntry = 'K6'\nfeature_enabled = true\n",
             )),
             Ok(RunConfig::default())
         );

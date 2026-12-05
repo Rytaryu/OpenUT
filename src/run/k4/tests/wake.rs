@@ -24,7 +24,6 @@ use openut_runtime::{Output, Slot};
 use crate::dongle_send::gate::HookPoint;
 use crate::dongle_send::queue::{CheckSite, LogAction};
 use crate::dongle_send::{FeatureSink, SendGate, SendWorker};
-use crate::run::Trial;
 use crate::run::display::input::TrackerEvents;
 use crate::run::send_safety::{SafetyReason, SendSafety};
 
@@ -117,23 +116,21 @@ struct Replay {
 }
 
 impl Replay {
-    fn new(trial: Trial, gap_ms: u64, opened_ms: u64, config: WakeConfig) -> Self {
-        Self::with_gate(
-            trial,
-            gap_ms,
-            opened_ms,
-            config,
-            Arc::new(SendGate::new(Default::default())),
-        )
-    }
-
-    fn with_gate(
-        trial: Trial,
+    fn new(
+        features: openut_command::FeatureSet,
         gap_ms: u64,
         opened_ms: u64,
         config: WakeConfig,
-        gate: Arc<SendGate>,
     ) -> Self {
+        Self::with_gate(
+            gap_ms,
+            opened_ms,
+            config,
+            Arc::new(SendGate::with_features(Default::default(), features)),
+        )
+    }
+
+    fn with_gate(gap_ms: u64, opened_ms: u64, config: WakeConfig, gate: Arc<SendGate>) -> Self {
         let mut tracking = TrackerEvents::trial();
         tracking.enable_pairing();
         tracking.start(opened_ms);
@@ -170,7 +167,6 @@ impl Replay {
                 worker,
                 CameraRate::Hz50,
                 *b"FR",
-                trial.scope(),
             )
             .with_wake(opened_ms, config),
             tracking,
@@ -354,7 +350,12 @@ fn synchronous_reply_deadline_uses_send_and_receive_times_even_when_main_is_late
         (5_001_000, 5_001, false),
         (3_999_000, 5_001, true),
     ] {
-        let mut replay = Replay::new(Trial::K4, 0, 0, WakeConfig::default());
+        let mut replay = Replay::new(
+            openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+            0,
+            0,
+            WakeConfig::default(),
+        );
         let read = replay.block_next_query_read();
         replay.step(3_000, Vec::new());
         read.wait_until_reading();
@@ -367,7 +368,12 @@ fn synchronous_reply_deadline_uses_send_and_receive_times_even_when_main_is_late
 #[test]
 fn first_reader_reply_after_send_survives_until_query_completion() {
     for synchronous in [None, Some(last_slot_recorded())] {
-        let mut replay = Replay::new(Trial::K4, 0, 0, WakeConfig::default());
+        let mut replay = Replay::new(
+            openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+            0,
+            0,
+            WakeConfig::default(),
+        );
         let read = replay.block_next_query_read();
         replay.step(3_000, Vec::new());
         read.wait_until_reading();
@@ -390,7 +396,12 @@ fn first_reader_reply_after_send_survives_until_query_completion() {
 
 #[test]
 fn reader_reports_outside_the_window_cannot_authorize_wake_while_read_is_blocked() {
-    let mut replay = Replay::new(Trial::K4, 0, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+        0,
+        0,
+        WakeConfig::default(),
+    );
     let read = replay.block_next_query_read();
     replay.step(3_000, Vec::new());
     read.wait_until_reading();
@@ -408,7 +419,12 @@ fn reader_reports_outside_the_window_cannot_authorize_wake_while_read_is_blocked
 
 #[test]
 fn worker_result_cannot_overtake_an_earlier_report_in_the_reader_queue() {
-    let mut replay = Replay::new(Trial::K4, 0, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+        0,
+        0,
+        WakeConfig::default(),
+    );
     let read = replay.block_next_query_read();
     replay.step(3_000, Vec::new());
     read.wait_until_reading();
@@ -431,15 +447,19 @@ fn time_queued_at_the_worker_gate_does_not_use_up_the_reply_window() {
     let (paused, reached) = mpsc::channel();
     let (resume, resumed) = mpsc::channel();
     let resumed = Mutex::new(Some(resumed));
-    let gate = Arc::new(SendGate::with_hook(Default::default(), move |point| {
-        if point == HookPoint::BeforeCheckLock
-            && let Some(resumed) = resumed.lock().unwrap().take()
-        {
-            paused.send(()).unwrap();
-            resumed.recv_timeout(WAIT).unwrap();
-        }
-    }));
-    let mut replay = Replay::with_gate(Trial::K4, 0, 0, WakeConfig::default(), gate);
+    let gate = Arc::new(SendGate::with_hook(
+        Default::default(),
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+        move |point| {
+            if point == HookPoint::BeforeCheckLock
+                && let Some(resumed) = resumed.lock().unwrap().take()
+            {
+                paused.send(()).unwrap();
+                resumed.recv_timeout(WAIT).unwrap();
+            }
+        },
+    ));
+    let mut replay = Replay::with_gate(0, 0, WakeConfig::default(), gate);
     let read = replay.block_next_query_read();
     replay.step(3_000, Vec::new());
     reached.recv_timeout(WAIT).unwrap();
@@ -456,9 +476,24 @@ fn time_queued_at_the_worker_gate_does_not_use_up_the_reply_window() {
 }
 
 #[test]
-fn every_trial_wakes_once_at_startup_then_uses_the_existing_tracking_flow() {
-    for trial in [Trial::K4, Trial::K5, Trial::K6, Trial::W14, Trial::Mvp] {
-        let mut replay = Replay::new(trial, 0, 20_000, WakeConfig::default());
+fn every_tracking_feature_subset_wakes_once_at_startup_then_uses_the_existing_tracking_flow() {
+    for features in [
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+        openut_command::FeatureSet::all().restricted_to(&[
+            openut_command::Operation::Tracking,
+            openut_command::Operation::Pairing,
+        ]),
+        openut_command::FeatureSet::all().restricted_to(&[
+            openut_command::Operation::Tracking,
+            openut_command::Operation::Setup,
+        ]),
+        openut_command::FeatureSet::all().restricted_to(&[
+            openut_command::Operation::Tracking,
+            openut_command::Operation::Power,
+        ]),
+        openut_command::FeatureSet::all(),
+    ] {
+        let mut replay = Replay::new(features, 0, 20_000, WakeConfig::default());
         replay.feed(statuses(20_500, empty()));
         replay.tick(22_999);
         assert!(replay.frames().is_empty());
@@ -509,7 +544,12 @@ fn every_trial_wakes_once_at_startup_then_uses_the_existing_tracking_flow() {
 #[test]
 fn watching_live_pose_or_text_preserves_connections_and_only_wakes_missing_slots_privately() {
     for live in [vec![1, 3], vec![1, 2, 3]] {
-        let mut replay = Replay::new(Trial::Mvp, 0, 0, WakeConfig::default());
+        let mut replay = Replay::new(
+            openut_command::FeatureSet::all(),
+            0,
+            0,
+            WakeConfig::default(),
+        );
         for (offset, slot) in live.iter().copied().enumerate() {
             replay.feed(pose(1_000 + offset as u64 * 10, slot));
             replay.feed(text(
@@ -559,7 +599,12 @@ fn watching_live_pose_or_text_preserves_connections_and_only_wakes_missing_slots
 
 #[test]
 fn missing_reply_disabled_config_and_shadow_mode_cannot_send_or_retry_a_wake() {
-    let mut replay = Replay::new(Trial::K4, 0, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+        0,
+        0,
+        WakeConfig::default(),
+    );
     replay.tick(3_000);
     replay.tick(4_001);
     assert!(
@@ -575,7 +620,7 @@ fn missing_reply_disabled_config_and_shadow_mode_cannot_send_or_retry_a_wake() {
     assert_eq!(replay.queries.load(Ordering::Relaxed), 1);
 
     let mut disabled = Replay::new(
-        Trial::K4,
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
         0,
         0,
         WakeConfig {
@@ -591,8 +636,12 @@ fn missing_reply_disabled_config_and_shadow_mode_cannot_send_or_retry_a_wake() {
 
     let mut tracking = TrackerEvents::new();
     tracking.start(0);
-    let mut shadow = K4Transport::shadow(0, tracking.current(), Trial::K4.scope())
-        .with_wake(0, WakeConfig::default());
+    let mut shadow = K4Transport::shadow(
+        0,
+        tracking.current(),
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+    )
+    .with_wake(0, WakeConfig::default());
     for at_ms in [3_000, 3_001, 600_000] {
         let output = tracking.report(&statuses(at_ms, p0()));
         shadow.step(at_ms, 0, &mut tracking, output);
@@ -604,7 +653,12 @@ fn missing_reply_disabled_config_and_shadow_mode_cannot_send_or_retry_a_wake() {
 #[test]
 fn assembly_rechecks_connection_and_post_reply_unpair_without_losing_remaining_targets() {
     for excluded in [[true, false, false], [true, true, true]] {
-        let mut replay = Replay::new(Trial::Mvp, 100, 0, WakeConfig::default());
+        let mut replay = Replay::new(
+            openut_command::FeatureSet::all(),
+            100,
+            0,
+            WakeConfig::default(),
+        );
         replay.tick(3_000);
         replay.feed(statuses(3_001, p0()));
         assert_eq!(
@@ -632,7 +686,12 @@ fn assembly_rechecks_connection_and_post_reply_unpair_without_losing_remaining_t
         assert_eq!(replay.frames().len(), frames.len());
     }
 
-    let mut replay = Replay::new(Trial::Mvp, 100, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all(),
+        100,
+        0,
+        WakeConfig::default(),
+    );
     replay.tick(3_000);
     replay.feed(statuses(3_001, p0()));
     // Exercise the transport exclusion independently of offline cleanup visibility.
@@ -655,14 +714,19 @@ fn a_connection_before_the_worker_check_drops_the_whole_wake_without_retrying() 
     let (paused, reached) = mpsc::channel();
     let (resume, resumed) = mpsc::channel();
     let resumed = Mutex::new(resumed);
-    let gate = Arc::new(SendGate::with_hook(Default::default(), move |point| {
-        if point == HookPoint::BeforeCheckLock && worker_checks.fetch_add(1, Ordering::Relaxed) == 1
-        {
-            paused.send(()).unwrap();
-            resumed.lock().unwrap().recv_timeout(WAIT).unwrap();
-        }
-    }));
-    let mut replay = Replay::with_gate(Trial::Mvp, 0, 0, WakeConfig::default(), gate);
+    let gate = Arc::new(SendGate::with_hook(
+        Default::default(),
+        openut_command::FeatureSet::all(),
+        move |point| {
+            if point == HookPoint::BeforeCheckLock
+                && worker_checks.fetch_add(1, Ordering::Relaxed) == 1
+            {
+                paused.send(()).unwrap();
+                resumed.lock().unwrap().recv_timeout(WAIT).unwrap();
+            }
+        },
+    ));
+    let mut replay = Replay::with_gate(0, 0, WakeConfig::default(), gate);
     replay.tick(3_000);
     let output = replay.tracking.report(&statuses(3_001, p0()));
     replay.step(3_001, output);
@@ -699,7 +763,12 @@ fn hub_or_dongle_safety_stop_cannot_be_rearmed_by_later_reports_or_reconfigurati
         SafetyReason::CaptureOverflow,
         SafetyReason::DongleRemoved,
     ] {
-        let mut replay = Replay::new(Trial::Mvp, 0, 0, WakeConfig::default());
+        let mut replay = Replay::new(
+            openut_command::FeatureSet::all(),
+            0,
+            0,
+            WakeConfig::default(),
+        );
         replay.tick(2_999);
         let safety = SendSafety::new(Arc::clone(&replay.gate));
         safety.trip(2_999, reason);
@@ -723,7 +792,12 @@ fn hub_or_dongle_safety_stop_cannot_be_rearmed_by_later_reports_or_reconfigurati
 
 #[test]
 fn pairing_and_startup_queries_share_one_writer_without_consuming_the_other_reply() {
-    let mut replay = Replay::new(Trial::Mvp, 0, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all(),
+        0,
+        0,
+        WakeConfig::default(),
+    );
     let mut wake_reply = empty();
     wake_reply[2] = SlotStatus {
         status: 8,
@@ -766,7 +840,12 @@ fn pairing_and_startup_queries_share_one_writer_without_consuming_the_other_repl
 
 #[test]
 fn exit_cancels_a_queued_wake_without_inventing_a_connection_or_unpair_cause() {
-    let mut replay = Replay::new(Trial::Mvp, 100, 0, WakeConfig::default());
+    let mut replay = Replay::new(
+        openut_command::FeatureSet::all(),
+        100,
+        0,
+        WakeConfig::default(),
+    );
     replay.tick(3_000);
     replay.feed(statuses(3_001, p0()));
     assert_eq!(replay.frames().len(), 1);

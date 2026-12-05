@@ -50,7 +50,7 @@ impl Exit {
     }
 }
 
-#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+#[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod windows {
     use std::collections::VecDeque;
@@ -290,11 +290,11 @@ mod windows {
     }
 }
 
-#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+#[cfg(any(windows, test))]
 pub use windows::PairingSnapshot;
-#[cfg(all(windows, feature = "unverified-commands"))]
+#[cfg(windows)]
 pub(in crate::run) use windows::{PairingRuntime, PairingSource, publish_display};
-#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+#[cfg(any(windows, test))]
 pub(in crate::run) use windows::{PairingUiControl, Tick, channel};
 
 #[cfg(test)]
@@ -428,7 +428,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "unverified-commands"))]
+#[cfg(test)]
 #[test]
 fn open_replies_preserve_allow_ignore_and_typed_blocks_without_snapshot_races() {
     use crate::hub_camera_rate::{CameraRate, Source};
@@ -455,7 +455,7 @@ fn open_replies_preserve_allow_ignore_and_typed_blocks_without_snapshot_races() 
     );
     assert_eq!(tracking.pairing_view(), accepted);
     for (reason, blocked) in [
-        (BlockReason::OutsideScope, PairingBlock::TrialDisabled),
+        (BlockReason::OutsideScope, PairingBlock::FeatureUnavailable),
         (
             BlockReason::Stopped(StopReason::CaptureOverflow),
             PairingBlock::CaptureOverflow,
@@ -485,7 +485,7 @@ fn open_replies_preserve_allow_ignore_and_typed_blocks_without_snapshot_races() 
     assert_eq!(control.take_open_reply(), Some(Ok(true)));
     assert_eq!(control.take_open_reply(), Some(Ok(false)));
     for reason in [
-        PairingBlock::TrialDisabled,
+        PairingBlock::FeatureUnavailable,
         PairingBlock::CaptureOverflow,
         PairingBlock::DongleStopped,
         PairingBlock::HubRunning,

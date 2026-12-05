@@ -14,7 +14,6 @@ const requiredCargo = [
 ];
 const windowsChecks = [
   ['cargo', 'check', '--release', '--locked', '--target', 'x86_64-pc-windows-msvc', '--workspace', '--bins'],
-  ['cargo', 'check', '--release', '--locked', '--target', 'x86_64-pc-windows-msvc', '-p', 'openut', '--bin', 'openut', '--features', 'unverified-commands'],
 ];
 
 function run({ os = 'Windows_NT', fail = '', skipScripts = false } = {}) {
@@ -35,9 +34,6 @@ printf '\\n' >> "$VERIFY_TEST_LOG"
 stage="$1"
 if [[ "$stage" == check ]]; then
   stage=default
-  for arg in "$@"; do
-    if [[ "$arg" == unverified-commands ]]; then stage=trial; fi
-  done
 fi
 if [[ "$stage" == "$VERIFY_TEST_FAIL_STAGE" ]]; then exit 42; fi
 `);
@@ -63,7 +59,7 @@ if [[ "$stage" == "$VERIFY_TEST_FAIL_STAGE" ]]; then exit 42; fi
   }
 }
 
-test('Windows checks the packaged default and trial feature sets before reporting success', () => {
+test('Windows checks the single packaged executable set before reporting success', () => {
   // ci.yml runs the Node tests in a separate job; native checks must still run.
   const result = run({ skipScripts: true });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -81,7 +77,7 @@ test('non-Windows verification retains required checks without Windows commands'
   assert.match(result.stdout, /##verify-ok/);
 });
 
-for (const [index, fail] of ['default', 'trial'].entries()) {
+for (const [index, fail] of ['default'].entries()) {
   test(`a failed Windows ${fail} check stops verification with its exit status`, () => {
     const result = run({ fail, skipScripts: true });
     assert.equal(result.status, 42, result.stdout + result.stderr);
@@ -96,4 +92,12 @@ test('only the production docs workflow reads the Gemini key', () => {
     .filter((name) => /\.ya?ml$/.test(name))
     .filter((name) => readFileSync(new URL(name, workflows), 'utf8').includes('GEMINI_API_KEY'));
   assert.deepEqual(readers, ['docs-agent.yml']);
+});
+
+
+test('the development build uploads one package without trial artifacts or a feature switch', () => {
+  const workflow = readFileSync(new URL('../workflows/build.yml', import.meta.url), 'utf8');
+  assert.equal((workflow.match(/uses: actions\/upload-artifact@/g) ?? []).length, 1);
+  assert.match(workflow, /name: openut-windows-x64\s/);
+  assert.doesNotMatch(workflow, /dist-trial|openut-windows-x64-trial|unverified-commands|--try/);
 });
