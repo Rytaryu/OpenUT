@@ -143,6 +143,7 @@ fn loss(id: u64, from: &str, to: &str, kind: Kind, chain: u64) -> Loss {
         jump_m: None,
         values: LossValues::default(),
         runaway: None,
+        runaway_nearest: None,
         crash: None,
     }
 }

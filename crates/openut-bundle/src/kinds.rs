@@ -5,13 +5,14 @@ use std::f64::consts::{PI, TAU};
 
 use crate::Column;
 use crate::loss::{LossConfig, OtherTrackers};
-use crate::report::{Kind, Loss, Runaway, WindowValues};
+use crate::report::{Kind, Loss, Runaway, RunawayNearest, WindowValues};
 use crate::window::{Sample, distance, median, micros};
 
 pub(crate) struct RunawayCheck {
     pub check: Option<bool>,
     pub reason: Option<&'static str>,
     pub runaway: Option<Runaway>,
+    pub nearest: Option<RunawayNearest>,
 }
 
 struct Bin<'a> {
@@ -68,6 +69,7 @@ pub(crate) fn find_runaway(
             check: None,
             reason: Some("tracked rows unavailable"),
             runaway: None,
+            nearest: None,
         };
     }
     let bins: Vec<_> = groups
@@ -102,20 +104,18 @@ pub(crate) fn find_runaway(
         })
         .collect();
     let mut best: Option<Runaway> = None;
+    let mut nearest: Option<RunawayNearest> = None;
     let mut unavailable = if missing_position {
         Some("requested pose unavailable")
     } else {
         None
     };
     for (begin, first) in bins.iter().enumerate() {
-        let Some(inlier_first) = first.inlier else {
+        if first.inlier.is_none() {
             unavailable = Some("first-bin inlier unavailable");
-            continue;
-        };
-        if inlier_first < config.inlier_ok {
-            continue;
         }
         let mut path = 0.0;
+        let mut min_cos: Option<f64> = None;
         for (offset, last) in bins[begin..].iter().enumerate() {
             if offset > 0 {
                 let previous = &bins[begin + offset - 1];
@@ -128,27 +128,59 @@ pub(crate) fn find_runaway(
                 if last.index != previous.index + 1 || cosine < config.runaway_cos {
                     break;
                 }
+                min_cos = Some(min_cos.map_or(cosine, |value| value.min(cosine)));
             }
             path += last.length;
             if !path.is_finite() {
                 break;
             }
-            if path < config.runaway_min_m
-                || last.length < first.length * config.runaway_accel
-                || (require_recent && last.last.time.micros <= end_us.saturating_sub(1_000_000))
-            {
+            if require_recent && last.last.time.micros <= end_us.saturating_sub(1_000_000) {
                 continue;
             }
             let turn_deg = match (first.first.imu_rot, last.last.imu_rot) {
                 (Some(first), Some(last)) => Some(turn(first, last)),
-                _ if has_rotation => {
+                _ => None,
+            };
+            let net_m = first
+                .first
+                .position(config.runaway_pose)
+                .zip(last.last.position(config.runaway_pose))
+                .and_then(|(first, last)| distance(first, last));
+            if nearest.as_ref().is_none_or(|previous| {
+                path > previous.path_m
+                    || (path == previous.path_m && first.first.time.micros < previous.start.micros)
+            }) {
+                nearest = Some(RunawayNearest {
+                    start: first.first.time,
+                    end: last.last.time,
+                    path_m: path,
+                    net_m,
+                    first_bin_m: first.length,
+                    last_bin_m: last.length,
+                    turn_deg,
+                    inlier_first: first.inlier,
+                    others_checked: others.is_some(),
+                    others_max_m: None,
+                    bins: offset + 1,
+                    min_cos,
+                    failed: Vec::new(),
+                    unchecked: Vec::new(),
+                });
+            }
+            let Some(inlier_first) = first.inlier.filter(|value| *value >= config.inlier_ok) else {
+                continue;
+            };
+            if path < config.runaway_min_m || last.length < first.length * config.runaway_accel {
+                continue;
+            }
+            if let Some(max_turn) = config.runaway_max_turn_deg {
+                if turn_deg.is_some_and(|value| value > max_turn) {
+                    continue;
+                }
+                if has_rotation && turn_deg.is_none() {
                     unavailable = Some("orientation endpoints unavailable");
                     continue;
                 }
-                _ => None,
-            };
-            if turn_deg.is_some_and(|value| value > config.runaway_max_turn_deg) {
-                continue;
             }
             let others_max_m = if let Some(source) = others.as_deref_mut() {
                 match source.max_displacement(first.first.time, last.last.time, config.runaway_pose)
@@ -165,11 +197,6 @@ pub(crate) fn find_runaway(
             } else {
                 None
             };
-            let net_m = first
-                .first
-                .position(config.runaway_pose)
-                .zip(last.last.position(config.runaway_pose))
-                .and_then(|(first, last)| distance(first, last));
             let Some(net_m) = net_m else {
                 unavailable = Some("requested pose unavailable");
                 continue;
@@ -200,8 +227,39 @@ pub(crate) fn find_runaway(
             check: Some(true),
             reason: None,
             runaway: Some(runaway),
+            nearest: None,
         }
     } else {
+        if let Some(nearest) = &mut nearest {
+            if nearest.path_m < config.runaway_min_m {
+                nearest.failed.push("b");
+            }
+            if nearest.last_bin_m < nearest.first_bin_m * config.runaway_accel {
+                nearest.failed.push("c");
+            }
+            if config
+                .runaway_max_turn_deg
+                .is_some_and(|limit| nearest.turn_deg.is_some_and(|value| value > limit))
+            {
+                nearest.failed.push("d");
+            }
+            match nearest.inlier_first {
+                Some(value) if value < config.inlier_ok => nearest.failed.push("e"),
+                None => nearest.unchecked.push("e"),
+                _ => {}
+            }
+            if let Some(source) = others.as_deref_mut() {
+                match source.max_displacement(nearest.start, nearest.end, config.runaway_pose) {
+                    Some(value) if value.is_finite() => {
+                        nearest.others_max_m = Some(value);
+                        if value > config.runaway_others_max_m {
+                            nearest.failed.push("f");
+                        }
+                    }
+                    _ => nearest.unchecked.push("f"),
+                }
+            }
+        }
         RunawayCheck {
             check: if unavailable.is_some() {
                 None
@@ -210,6 +268,7 @@ pub(crate) fn find_runaway(
             },
             reason: unavailable,
             runaway: None,
+            nearest,
         }
     }
 }
@@ -368,6 +427,7 @@ pub(crate) fn classify(
         Kind::Unknown
     };
     loss.runaway = runaway.runaway;
+    loss.runaway_nearest = runaway.nearest;
     if loss.kind == Kind::VisualFeatures && config.visual_split {
         let fov = [Column::Fov0, Column::Fov1]
             .map(|column| value(&loss.values.base, column).zip(value(&loss.values.pre, column)));
@@ -380,5 +440,41 @@ pub(crate) fn classify(
         } else if dropped == Some(true) {
             loss.kind = Kind::VisualUnmapped;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{TimeBase, Timestamp};
+
+    #[test]
+    fn nearest_distinguishes_missing_inlier_from_a_failed_threshold() {
+        let samples = [(0, 0.0), (500_000, 0.5), (1_000_000, 1.5)].map(|(micros, x)| Sample {
+            time: Timestamp {
+                base: TimeBase::Relative,
+                micros,
+            },
+            file: 0,
+            status: 200,
+            numbers: BTreeMap::new(),
+            imu_pos: Some([x, 0.0, 0.0]),
+            cv_pos: None,
+            imu_rot: None,
+        });
+        let check = find_runaway(
+            &samples,
+            0,
+            1_000_001,
+            &LossConfig::default(),
+            &mut None,
+            true,
+        );
+        assert_eq!(check.check, None);
+        let nearest = check.nearest.unwrap();
+        assert_eq!(nearest.unchecked, ["e"]);
+        assert!(nearest.failed.is_empty());
+        assert_eq!(nearest.inlier_first, None);
+        assert!(!nearest.others_checked);
     }
 }

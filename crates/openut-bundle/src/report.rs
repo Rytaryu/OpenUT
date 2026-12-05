@@ -80,6 +80,26 @@ pub struct RunawayCandidate {
     pub runaway: Runaway,
 }
 
+/// The longest recent, directionally consistent run when K-3 did not match.
+/// Only distances, angles, counts and aggregate values leave the analyzer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunawayNearest {
+    pub start: Timestamp,
+    pub end: Timestamp,
+    pub path_m: f64,
+    pub net_m: Option<f64>,
+    pub first_bin_m: f64,
+    pub last_bin_m: f64,
+    pub turn_deg: Option<f64>,
+    pub inlier_first: Option<f64>,
+    pub others_checked: bool,
+    pub others_max_m: Option<f64>,
+    pub bins: usize,
+    pub min_cos: Option<f64>,
+    pub failed: Vec<&'static str>,
+    pub unchecked: Vec<&'static str>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CrashEvidence {
     pub at: Timestamp,
@@ -123,6 +143,7 @@ pub struct Loss {
     pub jump_m: Option<f64>,
     pub values: LossValues,
     pub runaway: Option<Runaway>,
+    pub runaway_nearest: Option<RunawayNearest>,
     pub crash: Option<CrashEvidence>,
 }
 

@@ -247,7 +247,10 @@ fn yaw_changes_wrap_and_gimbal_ambiguity_follow_the_documented_conservative_rule
                 orientation,
                 ..Case::default()
             },
-            LossConfig::default(),
+            LossConfig {
+                runaway_max_turn_deg: Some(30.0),
+                ..LossConfig::default()
+            },
             None,
         );
         let loss = only_loss(&report);
