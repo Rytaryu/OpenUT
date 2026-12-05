@@ -442,6 +442,8 @@ fn shadow_requires_the_immediately_preceding_wifi_request() {
 }
 
 mod device {
+    mod cm2;
+
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::thread;
     use std::time::Duration;
@@ -461,6 +463,9 @@ mod device {
         let command = match send.kind {
             SendKind::ShareWifi => TrackerCommand::Wifi(&wifi),
             SendKind::Fw1 => TrackerCommand::FwStage(FwStage::AfterWifi),
+            SendKind::Fw2 => TrackerCommand::FwStage(FwStage::BeforeTracking),
+            SendKind::WifiHandover => TrackerCommand::WifiHandover,
+            SendKind::WifiCountry => TrackerCommand::WifiCountry(*b"JP"),
             SendKind::Atw => TrackerCommand::Atw,
             _ => panic!("unsupported intent in the test"),
         };

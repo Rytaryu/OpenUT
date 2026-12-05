@@ -155,6 +155,25 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_risks_do_not_enable_the_current_catalog_without_owner_confirmation() {
+        assert!(
+            COMMANDS
+                .iter()
+                .all(|spec| spec.owner_confirmation.is_none())
+        );
+        for (release, opt_in) in [(true, false), (true, true), (false, false)] {
+            let available = FeatureSet::available(release, opt_in, COMMANDS);
+            assert_eq!(available, FeatureSet::none());
+            assert!(available.operations().is_empty());
+            assert!(available.commands().is_empty());
+        }
+        assert_eq!(
+            FeatureSet::available(false, true, COMMANDS),
+            FeatureSet::all()
+        );
+    }
+
+    #[test]
     fn an_injected_confirmation_enables_only_whole_features() {
         let mut catalog = unconfirmed_catalog();
         confirm(&mut catalog, Operation::Pairing);

@@ -4,7 +4,10 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use openut_command::{COMMANDS, CommandId, Confidence, Operation, Risk, tracker_builder};
+use openut_command::{
+    COMMANDS, CommandId, Confidence, Operation, Risk, SetupIntent, TrackerAddress,
+    setup_report_builder, tracker_builder,
+};
 
 const PROTOCOL_DESIGN: &str = include_str!("../../../docs/design/commands.md");
 const CRATE_ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -120,6 +123,34 @@ fn prohibited_commands_never_have_tracker_builders() {
         }
     }
     assert!(openut_command::setup_report_builder().is_some());
+}
+
+#[test]
+fn reviewed_protocol_commands_keep_their_meanings_partially_unverified() {
+    for id in [CommandId::Tc08, CommandId::Tc09, CommandId::Tc14] {
+        let spec = id.spec();
+        assert_eq!(spec.risk, Risk::StateChanging, "{id}");
+        assert_eq!(spec.confidence, Confidence::PartialDeviceAnalysis, "{id}");
+        assert!(spec.risk.can_be_confirmed(), "{id}");
+        assert!(!spec.risk.is_prohibited(), "{id}");
+    }
+}
+
+#[test]
+fn map_setup_fw2_matches_the_reviewed_fixed_wire_report() {
+    // The address is synthetic. Neither the setup intent nor its builder accepts
+    // a FW stage number or arbitrary command text.
+    let target = TrackerAddress::from_bytes([0x77, 0x01, 0x02, 0x03, 0x04]);
+    let builder = setup_report_builder().expect("the documented setup builder is available");
+    let reports =
+        builder(SetupIntent::Fw2, target, *b"FR").expect("build the fixed FW2 setup report");
+    assert_eq!(SetupIntent::Fw2.id(), CommandId::Tc09);
+    assert_eq!(reports.len(), 1);
+    let mut expected = [0; 64];
+    expected[..15].copy_from_slice(&[
+        0x18, 15, 0x03, 0x23, 0x77, 0x01, 0x02, 0x03, 0x04, 0, 1, 3, b'F', b'W', b'2',
+    ]);
+    assert_eq!(reports[0].as_bytes_for_transport(), &expected);
 }
 
 #[test]

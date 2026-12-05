@@ -1,0 +1,15 @@
+# Synthetic queue/transport log: all connection and Wi-Fi data come from test constants.
+# at_ms,event,intent_seq,logical_outcome,write_attempts,successful_writes
+0,handover,-,queued,0,0
+0,send,1,sent,1,1
+10,send,2,sent,2,2
+20,send,3,sent,3,3
+30,send,4,pending,4,4
+40,fail,4,failed,5,4
+50,drop,5,wifi_not_sent,5,4
+60,ws_response,-,queued,5,4
+60,send,6,pending,6,5
+70,send,6,pending,7,6
+80,send,6,pending,8,7
+90,send,6,sent,9,8
+100,send,7,sent,10,9
