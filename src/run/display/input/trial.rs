@@ -70,21 +70,28 @@ impl TrackerEvents {
     pub(crate) fn report_with_setup(
         &mut self,
         raw: &RawReport,
-    ) -> (Vec<Output>, Option<SetupInput>) {
+    ) -> (Vec<Output>, Option<SetupInput>, Option<SetupInput>) {
         let (outputs, observation) = self.report_observing(raw, setup_observation);
+        let mut button_input = None;
         let setup_input = observation.and_then(|(tracker, measurement)| {
             let slot = self.decoder.slot_hint(tracker).and_then(Slot::new)?;
             let connection = self.runtime.setup_connection(slot)?;
-            (connection.target.label == tracker).then_some(match measurement {
-                SetupObservation::Pose(status, orientation) => SetupInput::Pose {
-                    connection,
-                    status,
-                    orientation,
-                },
+            (connection.target.label == tracker).then(|| match measurement {
+                SetupObservation::Pose(status, orientation, button) => {
+                    button_input = button.map(|pressed| SetupInput::ButtonState {
+                        connection,
+                        pressed,
+                    });
+                    SetupInput::Pose {
+                        connection,
+                        status,
+                        orientation,
+                    }
+                }
                 SetupObservation::Map(report) => SetupInput::Map { connection, report },
             })
         });
-        (outputs, setup_input)
+        (outputs, setup_input, button_input)
     }
 
     pub(crate) fn setup_connections(&self) -> [Option<SetupConnection>; Slot::COUNT] {
@@ -222,7 +229,7 @@ impl TrackerEvents {
 }
 
 enum SetupObservation {
-    Pose(PoseStatus, Option<Quat>),
+    Pose(PoseStatus, Option<Quat>, Option<bool>),
     Map(MapReport),
 }
 
@@ -235,6 +242,7 @@ fn setup_observation(event: &DongleEvent) -> Option<(TrackerLabel, SetupObservat
                 SetupObservation::Pose(
                     pose_status(sample.tracking_status),
                     Quat::new(w, x, y, z).normalized(),
+                    sample.power_button_pressed(),
                 ),
             ))
         }
@@ -409,7 +417,7 @@ mod tests {
         let mut sample = pose(10, 2, 1, 14, 2);
         // Half-precision unit w in the raw pose quaternion.
         sample.bytes[32..34].copy_from_slice(&0x3c00_u16.to_le_bytes());
-        let (_, observation) = adapter.report_with_setup(&sample);
+        let (_, observation, _) = adapter.report_with_setup(&sample);
         let first = adapter.setup_connections()[2].unwrap();
         assert_eq!(
             observation,
