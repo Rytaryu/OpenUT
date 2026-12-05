@@ -343,6 +343,8 @@ mod tests {
         {
             snapshot.display.devices.push(DeviceRow {
                 identify_stalled: false,
+                standby: false,
+                tracking_loss_ms: None,
                 label: TrackerLabel {
                     hub_number: Some(HubNumber(index as u16 + 1)),
                     serial_tail: Some(

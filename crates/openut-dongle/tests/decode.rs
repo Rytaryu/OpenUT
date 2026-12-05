@@ -26,6 +26,25 @@ fn append_half(payload: &mut Vec<u8>, bits: [u16; 4]) {
 }
 
 #[test]
+fn tracker_status_json_retains_only_subject_categories_and_public_codes() {
+    for (payload, subject, code) in [
+        ("p83:123:008", "other", Some(8)),
+        ("p83:000:11", "self", Some(11)),
+        ("p83:7:0", "other", Some(0)),
+        ("p83:123:999", "other", None),
+    ] {
+        let event = Decoder::default().decode(&tracker_report(ADDRESS, 0x0101, payload.as_bytes()));
+        let row = openut_dongle::view::event_json(42, None, &event);
+        assert_eq!(
+            row["message"],
+            serde_json::json!({"type": "tracker_status", "subject": subject, "code": code})
+        );
+        assert!(!row.to_string().contains("123"));
+        assert!(!row.to_string().contains("999"));
+    }
+}
+
+#[test]
 fn reads_pose_fields_and_reorders_rotation() {
     let mut payload = vec![255, 0xa9];
     payload.extend([1.25_f32, -2.5, 4.0].into_iter().flat_map(f32::to_le_bytes));

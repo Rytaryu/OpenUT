@@ -1674,6 +1674,80 @@ fn unknown_notice_kinds_keep_digit_identity_and_never_accept_wrong_contexts() {
 }
 
 #[test]
+fn tracker_status_diagnostics_keep_only_researched_codes_and_current_host_context() {
+    use openut_runtime::TrackerStatusCode;
+    use openut_runtime::setup::SetupLogKind as Log;
+    let (host, other) = demo_connections();
+    let stale = SetupConnection {
+        conn: ConnId(host.conn.0 + 20),
+        ..host
+    };
+    let mut run = Harness::new(SetupConfig::default());
+    let _ = run.begin(host, PoseStatus::Lost);
+    for (own, code) in [(true, 0), (true, 8), (true, 11), (false, 11), (false, 987)] {
+        let input = Input::TrackerStatus {
+            connection: host,
+            own,
+            code,
+        };
+        assert!(!format!("{input:?}").contains("987"));
+        let output = run.after(1, input);
+        assert!(sends(output).is_empty());
+        assert!(output.iter().any(|row| matches!(row,
+            Output::Log(log) if log.kind == Log::TrackerStatus {
+                own,
+                code: TrackerStatusCode::from_raw(code),
+            }
+        )));
+        assert!(!format!("{output:?}").contains("987"));
+    }
+    for connection in [other, stale] {
+        assert!(
+            !run.after(
+                1,
+                Input::TrackerStatus {
+                    connection,
+                    own: true,
+                    code: 11,
+                },
+            )
+            .iter()
+            .any(|row| matches!(row, Output::Log(log) if matches!(log.kind, Log::TrackerStatus { .. })))
+        );
+    }
+    let rows: Vec<_> = log_rows(&run)
+        .into_iter()
+        .filter(|row| matches!(row.kind, Log::TrackerStatus { .. }))
+        .collect();
+    assert_eq!(rows.len(), 5);
+    for (row, suffix) in rows.into_iter().zip([
+        "tracker_status=p83 subject=self code=0",
+        "tracker_status=p83 subject=self code=8",
+        "tracker_status=p83 subject=self code=11",
+        "tracker_status=p83 subject=other code=11",
+        "tracker_status=p83 subject=other code=不明",
+    ]) {
+        assert!(row.to_string().ends_with(suffix));
+        assert!(!row.to_string().contains("987"));
+    }
+    run.after(1, Input::Cancel);
+    assert!(
+        !run.after(
+            1,
+            Input::TrackerStatus {
+                connection: host,
+                own: true,
+                code: 11,
+            },
+        )
+        .iter()
+        .any(
+            |row| matches!(row, Output::Log(log) if matches!(log.kind, Log::TrackerStatus { .. }))
+        )
+    );
+}
+
+#[test]
 fn starting_stop_reports_missing_proofs_and_center_buttons_log_rejections() {
     use openut_runtime::setup::{SetupLogKind as Log, StartProgress};
     let (host, _) = demo_connections();

@@ -60,6 +60,13 @@ impl fmt::Display for WifiSecret {
     }
 }
 
+/// The notice does not reveal which slot another tracker's number refers to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrackerStatusSubject {
+    ThisTracker,
+    OtherTracker,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TrackerMessage {
     DeviceInfo {
@@ -91,6 +98,10 @@ pub enum TrackerMessage {
     WifiSetting(Redactable),
     PowerOff,
     Reset,
+    TrackerStatus {
+        subject: TrackerStatusSubject,
+        code: u16,
+    },
     Unknown {
         prefix: String,
     },
@@ -132,6 +143,17 @@ pub(crate) fn unknown_numeric_prefix(bytes: &[u8]) -> Option<usize> {
         .then_some(colon)
 }
 
+/// Borrows only the two strictly bounded fields of a documented p83 notice.
+pub(crate) fn tracker_status_fields(text: &str) -> Option<(&str, &str)> {
+    let (subject, code) = text.strip_prefix("p83:")?.split_once(':')?;
+    [subject, code]
+        .into_iter()
+        .all(|field| {
+            (1..=3).contains(&field.len()) && field.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .then_some((subject, code))
+}
+
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct WifiFieldShape {
     pub(crate) digits_only: bool,
@@ -166,6 +188,18 @@ pub(super) fn decode(bytes: &[u8]) -> Result<TrackerMessage, &'static str> {
     };
     if let Some(message) = marker {
         return Ok(message);
+    }
+
+    if let Some((subject, code)) = tracker_status_fields(text) {
+        return Ok(TrackerStatus {
+            subject: if subject.bytes().all(|byte| byte == b'0') {
+                TrackerStatusSubject::ThisTracker
+            } else {
+                TrackerStatusSubject::OtherTracker
+            },
+            // The validated field has at most three ASCII digits.
+            code: code.parse().map_err(|_| "invalid tracker status code")?,
+        });
     }
 
     if let Some((field, value)) = device_info(text) {
@@ -257,7 +291,51 @@ fn number_pair<A: FromStr, B: FromStr>(text: &str) -> Result<(A, B), &'static st
 
 #[cfg(test)]
 mod tests {
-    use super::{TrackerMessage, decode, wifi_secret};
+    use super::{TrackerMessage, TrackerStatusSubject, decode, wifi_secret};
+
+    #[test]
+    fn tracker_status_keeps_only_the_subject_category_and_bounded_code() {
+        for (wire, subject, code) in [
+            (&b"p83:0:11"[..], TrackerStatusSubject::ThisTracker, 11),
+            (b"p83:7:0", TrackerStatusSubject::OtherTracker, 0),
+            (b"3p83:000:008", TrackerStatusSubject::ThisTracker, 8),
+            (b"p83:123:999", TrackerStatusSubject::OtherTracker, 999),
+        ] {
+            assert_eq!(
+                decode(wire),
+                Ok(TrackerMessage::TrackerStatus { subject, code })
+            );
+        }
+        let message = decode(b"p83:123:8").unwrap();
+        assert!(!format!("{message:?}").contains("123"));
+    }
+
+    #[test]
+    fn tracker_status_rejects_noncanonical_or_unbounded_fields_as_unknown() {
+        for wire in [
+            &b"p83:1:x"[..],
+            b"p83:1234:0",
+            b"p83:1:1000",
+            b"p83::11",
+            b"p83:0:",
+            b"p83:0:11:2",
+            b"p83:-1:0",
+            b"p83:+1:0",
+            b"p83:0:11 ",
+            b"p83: 0:11",
+        ] {
+            assert_eq!(
+                decode(wire),
+                Ok(TrackerMessage::Unknown {
+                    prefix: "p83".into()
+                }),
+                "{wire:?}"
+            );
+        }
+        for wire in [&b"p83:0:11\0"[..], b"p83:0:11\n", b"p83:0:\xff"] {
+            assert!(decode(wire).is_err());
+        }
+    }
 
     #[test]
     fn private_wifi_fields_keep_wire_order_and_empty_positions() {

@@ -47,7 +47,9 @@ impl Tracking {
         self.watches.retain(|&(rule, key), watch| {
             let step = state
                 .tracker(key)
-                .filter(|view| view.conn == watch.conn && view.phase != Phase::Disconnected)
+                .filter(|view| {
+                    view.conn == watch.conn && view.phase != Phase::Disconnected && !view.standby
+                })
                 .map_or(Some(Step::Ended), |view| outcome(rule, view, cfg));
             let Some(step) = step else {
                 return true;
@@ -73,6 +75,7 @@ impl Tracking {
                     && view.role == Role::Client
                     && view.phase == Phase::MapSyncing
                     && view.since == ev.at
+                    && !view.standby
                 {
                     self.wait(RuleId::R2, view, after(ev.at, cfg.r2.wait_s));
                 }
@@ -82,6 +85,7 @@ impl Tracking {
                     && view.role == Role::Host
                     && !view.inferred
                     && !view.tracked_since_connect
+                    && !view.standby
                 {
                     self.wait(RuleId::R3, view, after(ev.at, cfg.r3.wait_s));
                 }
@@ -92,10 +96,9 @@ impl Tracking {
                 tracker,
                 kind: OetKind::Overspeed,
             } => {
-                let Some(view) = state
-                    .tracker(tracker)
-                    .filter(|view| view.phase == Phase::Relocalizing && view.since == ev.at)
-                else {
+                let Some(view) = state.tracker(tracker).filter(|view| {
+                    view.phase == Phase::Relocalizing && view.since == ev.at && !view.standby
+                }) else {
                     return;
                 };
                 // A connection that already tracked can only leave Tracking for Relocalizing.

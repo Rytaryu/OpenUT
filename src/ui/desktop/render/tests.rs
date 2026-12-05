@@ -30,7 +30,7 @@ fn fixture() -> (WindowView<'static>, Vec<Option<PairingAction>>) {
     };
     for (index, tail) in ["0001", "0002", "0003"].into_iter().enumerate() {
         view.devices.push(DeviceView {
-            preparation_advice: None,
+            row_advice: None,
             name: format!("VIVE Ultimate Tracker {}", index + 1),
             host: index == 0,
             serial: Some(("SYNTHETIC-", tail)),
@@ -111,6 +111,8 @@ fn delayed_identity_guidance_fits_its_row_without_overlapping_the_next_tracker()
     let mut display = view::waiting();
     let first = DeviceRow {
         identify_stalled: true,
+        standby: false,
+        tracking_loss_ms: None,
         label: TrackerLabel {
             hub_number: Some(HubNumber(1)),
             ..Default::default()
@@ -131,7 +133,7 @@ fn delayed_identity_guidance_fits_its_row_without_overlapping_the_next_tracker()
         let shapes = advice_shapes(&display, width, height);
         let guidance = advice_text(
             &shapes,
-            "しばらく待っても変わらないときは、トラッカーの電源を入れ直してください",
+            "しばらく|待っても|準備中の|ままなら、|トラッカーの|電源ボタンで|入れ直してください",
         );
         let guidance = Rect::from_min_size(guidance.pos, guidance.galley.size());
         let status = text_bounds(&shapes, "準備中");
@@ -179,6 +181,177 @@ fn assert_advice_breakpoints(shape: &egui::epaint::TextShape, source: &str) {
         );
     }
     assert!(!shape.galley.text().contains('|'));
+}
+
+fn tracker_shapes(
+    view: &WindowView<'_>,
+    actions: &[Option<PairingAction>],
+    width: f32,
+    with_actions: bool,
+) -> Vec<egui::epaint::ClippedShape> {
+    let context = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+    fonts.families.insert(super::fonts::bold_family(), regular);
+    if let (Ok(regular), Ok(bold)) = (
+        std::fs::read("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+        std::fs::read("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+    ) {
+        for (name, bytes, family) in [
+            ("test regular", regular, egui::FontFamily::Proportional),
+            ("test bold", bold, super::fonts::bold_family()),
+        ] {
+            fonts.font_data.insert(
+                name.into(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            fonts.families.insert(family, vec![name.into()]);
+        }
+    }
+    context.set_fonts(fonts);
+    context.set_visuals(visuals());
+    let mut shapes = Vec::new();
+    for frame in 0..2 {
+        let output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 640.0))),
+                time: Some(frame as f64),
+                ..Default::default()
+            },
+            |ui| {
+                draw(
+                    ui,
+                    view,
+                    None,
+                    None,
+                    with_actions.then_some(PairingControls {
+                        open_available: true,
+                        unpair_actions: actions,
+                    }),
+                    false,
+                    None,
+                );
+            },
+        );
+        shapes = output.shapes;
+    }
+    shapes
+}
+
+fn row_advice_band(shapes: &[egui::epaint::ClippedShape]) -> Rect {
+    shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            Shape::Rect(shape) if shape.fill == PANEL_2 => Some(shape.rect),
+            _ => None,
+        })
+        .expect("row advice band")
+}
+
+#[test]
+fn disconnected_standby_keeps_a_bright_name_and_a_crescent_beside_its_status() {
+    let (mut view, actions) = fixture();
+    let first = &mut view.devices[0];
+    first.host = false;
+    first.connection = Connection::Disconnected;
+    first.tone = DeviceTone::Standby;
+    first.status = "スタンバイ";
+    first.row_advice = Some(ActionText {
+        headline: String::new(),
+        action: Some("トラッカーの|電源ボタンで|入れ直してください".to_owned()),
+        tone: None,
+    });
+    for width in [1000.0, 1120.0] {
+        for with_actions in [false, true] {
+            let shapes = tracker_shapes(&view, &actions, width, with_actions);
+            let name = advice_text(&shapes, "VIVE Ultimate Tracker 1");
+            let status = advice_text(&shapes, "スタンバイ");
+            for text in [name, status] {
+                assert!(
+                    text.galley
+                        .job
+                        .sections
+                        .iter()
+                        .all(|s| s.format.color == INK)
+                );
+            }
+            let crescent = shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Circle(shape)
+                        if shape.fill == INK_2 && (shape.radius - 12.0 * 0.42).abs() < 0.01 =>
+                    {
+                        Some(shape)
+                    }
+                    _ => None,
+                })
+                .expect("standby crescent");
+            assert!(shapes.iter().any(|clipped| matches!(
+                &clipped.shape,
+                Shape::Circle(shape)
+                    if shape.fill == PANEL
+                        && (shape.radius - 12.0 * 0.33).abs() < 0.01
+                        && (shape.center - crescent.center - vec2(2.4, -1.92)).length() < 0.01
+            )));
+            let band = row_advice_band(&shapes);
+            let action = advice_text(&shapes, "トラッカーの|電源ボタンで|入れ直してください");
+            let bounds = Rect::from_min_size(action.pos, action.galley.size());
+            assert!(band.contains_rect(bounds));
+            assert_eq!(band.left(), name.pos.x);
+            assert_eq!(band.height(), 28.0);
+            assert_eq!(
+                band.right(),
+                width - if with_actions { 148.0 } else { 52.0 }
+            );
+            assert!(bounds.bottom() < text_bounds(&shapes, "VIVE Ultimate Tracker 2").top());
+        }
+    }
+}
+
+#[test]
+fn loss_duration_band_wraps_without_moving_the_first_row_actions_or_clipping_the_next_row() {
+    const ACTION: &str = "スタンバイに|入る前に、|トラッカーを|部屋が|見える方へ|向けてください";
+    for width in [1000.0, 1120.0] {
+        let (mut view, actions) = fixture();
+        let baseline = tracker_shapes(&view, &actions, width, true);
+        let first_menu = text_bounds(&baseline, "…").center();
+        for duration in ["1分", "59分", "1時間35分", "5124095576030時間25分"] {
+            let source = format!("トラッキングが|{duration}|止まっています");
+            view.devices[0].status = "同期中";
+            view.devices[0].tone = DeviceTone::Waiting;
+            view.devices[0].row_advice = Some(ActionText {
+                headline: source.clone(),
+                action: Some(ACTION.to_owned()),
+                tone: None,
+            });
+            let shapes = tracker_shapes(&view, &actions, width, true);
+            let band = row_advice_band(&shapes);
+            let headline = advice_text(&shapes, &source);
+            let action = advice_text(&shapes, ACTION);
+            assert_advice_breakpoints(headline, &source);
+            assert_advice_breakpoints(action, ACTION);
+            for text in [headline, action] {
+                let bounds = Rect::from_min_size(text.pos, text.galley.size());
+                assert!(band.contains_rect(bounds));
+                assert_eq!(text.galley.job.sections[0].format.font_id.size, 14.0);
+            }
+            assert_eq!(
+                headline.galley.job.sections[0].format.font_id.family,
+                super::fonts::bold_family()
+            );
+            assert_eq!(
+                action.galley.job.sections[0].format.font_id.family,
+                egui::FontFamily::Proportional
+            );
+            assert!(band.bottom() < text_bounds(&shapes, "VIVE Ultimate Tracker 2").top());
+            assert_eq!(text_bounds(&shapes, "…").center(), first_menu);
+            if headline.pos.y == action.pos.y {
+                assert!(headline.pos.x + headline.galley.size().x + 16.0 <= action.pos.x + 0.01);
+            } else {
+                assert!(headline.pos.y + headline.galley.size().y <= action.pos.y);
+            }
+        }
+    }
 }
 
 #[test]

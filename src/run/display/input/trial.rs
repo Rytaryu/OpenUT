@@ -110,6 +110,11 @@ impl TrackerEvents {
                     kind,
                     digits,
                 },
+                SetupObservation::TrackerStatus { own, code } => SetupInput::TrackerStatus {
+                    connection,
+                    own,
+                    code,
+                },
             })
         });
         (outputs, setup_input, button_input)
@@ -269,6 +274,7 @@ enum SetupObservation {
     Pose(PoseStatus, Option<Quat>, Option<bool>),
     Map(MapReport),
     UnknownNotice { kind: u16, digits: u8 },
+    TrackerStatus { own: bool, code: u16 },
 }
 
 fn setup_observation(event: &DongleEvent) -> Option<(TrackerLabel, SetupObservation)> {
@@ -285,6 +291,15 @@ fn setup_observation(event: &DongleEvent) -> Option<(TrackerLabel, SetupObservat
             ))
         }
         DongleEvent::Text { tracker, message } => {
+            if let TrackerMessage::TrackerStatus { subject, code } = message {
+                return Some((
+                    *tracker,
+                    SetupObservation::TrackerStatus {
+                        own: *subject == openut_dongle::decode::TrackerStatusSubject::ThisTracker,
+                        code: *code,
+                    },
+                ));
+            }
             if let TrackerMessage::Unknown { prefix } = message
                 && (3..=4).contains(&prefix.len())
                 && let Some(digits) = prefix.strip_prefix('p')
@@ -716,6 +731,40 @@ mod tests {
                 kind: 94,
                 digits: 2,
             }),
+        );
+    }
+
+    #[test]
+    fn setup_tracker_status_reports_keep_no_subject_identifier() {
+        let mut adapter = TrackerEvents::trial();
+        adapter.start(0);
+        adapter.report(&pair(1, 2, 1, false));
+        let connection = adapter.setup_connections()[2].unwrap();
+        for (payload, own, code) in [
+            (b"p83:0:0".as_slice(), true, 0),
+            (b"p83:0:8".as_slice(), true, 8),
+            (b"p83:0:11".as_slice(), true, 11),
+            (b"p83:777:11".as_slice(), false, 11),
+            (b"p83:777:5".as_slice(), false, 5),
+        ] {
+            let (_, input, button) = adapter.report_with_setup(&text(2, 2, 1, payload));
+            assert_eq!(
+                input,
+                Some(SetupInput::TrackerStatus {
+                    connection,
+                    own,
+                    code
+                })
+            );
+            assert_eq!(button, None);
+            assert!(!format!("{input:?}").contains("777"));
+        }
+        // A different sender cannot reuse this occupied slot's connection.
+        assert!(
+            adapter
+                .report_with_setup(&text(3, 2, 3, b"p83:0:11"))
+                .1
+                .is_none()
         );
     }
 

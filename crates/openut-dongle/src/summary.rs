@@ -678,6 +678,7 @@ fn text_kind(message: &TrackerMessage) -> Option<TextKind> {
         WifiSetting(_) => Counted("Ws/Wp/Wt"),
         PowerOff => Timed("APF"),
         Reset => Timed("APR"),
+        TrackerStatus { .. } => Timed("p83"),
         Unknown { .. } => return None,
     })
 }

@@ -29,6 +29,7 @@ fn device(key: u16, serial: Option<&str>, phase: Phase) -> DeviceView {
         }),
         host: false,
         phase,
+        standby: false,
     }
 }
 
@@ -609,6 +610,27 @@ fn tracking_summary_is_ready_only_when_all_connected_trackers_are_ready() {
     let empty = current(&snapshot(vec![]), &[]);
     assert_eq!(empty.overall, Overall::Waiting);
     assert_eq!(empty.line, None);
+}
+
+#[test]
+fn standby_rows_do_not_count_as_hosts_or_global_faults() {
+    let mut sleeping = device(1, Some(S1), Phase::Relocalizing);
+    sleeping.host = true;
+    sleeping.standby = true;
+    let source = snapshot(vec![sleeping.clone(), device(2, Some(S2), Phase::Tracking)]);
+    let loss = notice(RuleId::R5, Step::Raised, 1, Some(S1), None);
+    let model = current(&source, std::slice::from_ref(&loss));
+    assert_eq!(model.overall, Overall::Ok);
+    assert!(model.faults.is_empty());
+    assert!(model.line.is_none());
+    assert!(model.devices[0].standby);
+    assert!(!model.devices[0].host);
+    assert_eq!(model.devices[0].state, None);
+    assert_eq!(model.devices[0].tracking_loss_ms, None);
+    assert_eq!(
+        current(&snapshot(vec![sleeping]), &[loss]).overall,
+        Overall::Waiting
+    );
 }
 
 #[test]

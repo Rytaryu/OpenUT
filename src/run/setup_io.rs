@@ -616,6 +616,44 @@ mod tests {
     }
 
     #[test]
+    fn tracker_status_log_effects_are_safe_and_do_not_change_setup_progress() {
+        let (mut setup, connection) = start_scan(ProgressMode::Pose);
+        setup.take_effects();
+        setup.take_sends();
+        let stage = setup.flow().view().stage;
+        for (index, (own, code, expected)) in [
+            (true, 0, "0"),
+            (true, 8, "8"),
+            (true, 11, "11"),
+            (false, 11, "11"),
+            (false, 999, "不明"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            setup.apply(
+                8 + index as u64,
+                SetupInput::TrackerStatus {
+                    connection,
+                    own,
+                    code,
+                },
+            );
+            let effects = setup.take_effects();
+            let [SetupOutput::Log(line)] = effects.as_slice() else {
+                panic!("one safe diagnostic log, without a state change or command");
+            };
+            assert!(line.to_string().ends_with(&format!(
+                "tracker_status=p83 subject={} code={expected}",
+                if own { "self" } else { "other" }
+            )));
+            assert!(!format!("{line:?}").contains("999"));
+            assert!(setup.take_sends().is_empty());
+            assert_eq!(setup.flow().view().stage, stage);
+        }
+    }
+
+    #[test]
     fn tracker_button_completes_only_active_scans_in_button_mode() {
         for progress in [
             ProgressMode::Pose,

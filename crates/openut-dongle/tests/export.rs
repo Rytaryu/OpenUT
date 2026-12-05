@@ -67,9 +67,90 @@ fn recording_with_notices(notices: &[&[u8]]) -> String {
 }
 
 #[test]
+fn known_tracker_status_codes_keep_their_meaning_but_not_other_subject_numbers() {
+    use openut_dongle::decode::{TrackerMessage, TrackerStatusSubject};
+    let notices: &[&[u8]] = &[
+        b"p83:0:11",
+        b"p83:0:8",
+        b"p83:0:0",
+        b"3p83:000:008",
+        b"p83:7:0",
+        b"p83:1:8",
+        b"p83:2:11",
+        b"p83:111:011",
+        b"p83:999:000",
+        b"p83:015:8",
+    ];
+    let source = recording_with_notices(notices);
+    let export = anonymize_recording(Cursor::new(&source), None).expect("known status export");
+    assert!(export.omissions().is_empty());
+    let repeated = anonymize_recording(Cursor::new(export.as_bytes()), None)
+        .expect("already anonymized status export");
+    assert!(repeated.omissions().is_empty());
+    let mut reader = RecordReader::new(Cursor::new(export.as_bytes())).unwrap();
+    let mut replay = Replay::new(Cursor::new(export.as_bytes())).unwrap();
+    let mut repeated_replay = Replay::new(Cursor::new(repeated.as_bytes())).unwrap();
+    assert!(reader.header().anonymized);
+    for (index, original) in notices.iter().enumerate() {
+        let Some(Record::Input(raw)) = reader.read_record().unwrap() else {
+            panic!("known status is retained");
+        };
+        let body = &raw.bytes[12..12 + usize::from(raw.bytes[11])];
+        assert_eq!(body.len(), original.len());
+        let original = std::str::from_utf8(original)
+            .unwrap()
+            .trim_start_matches('3');
+        let actual = std::str::from_utf8(body).unwrap().trim_start_matches('3');
+        let source_fields: Vec<_> = original.split(':').collect();
+        let actual_fields: Vec<_> = actual.split(':').collect();
+        assert_eq!(actual_fields[0], "p83");
+        assert_eq!(actual_fields[2], source_fields[2]);
+        assert_eq!(actual_fields[1].len(), source_fields[1].len());
+        let self_subject = source_fields[1].bytes().all(|byte| byte == b'0');
+        if self_subject {
+            assert_eq!(actual_fields[1], source_fields[1]);
+        } else {
+            assert_ne!(actual_fields[1], source_fields[1]);
+            assert_ne!(actual_fields[1].parse::<u16>().unwrap(), 0);
+        }
+        assert_eq!(raw.mono_us, index as u64 * 100_000);
+        assert_eq!(raw.wall_ms, 1_764_288_000_000 + index as i64 * 100);
+        assert!(raw.bytes[12 + body.len()..].iter().all(|byte| *byte == 0));
+        let step = replay.read_step().unwrap().unwrap();
+        assert!(matches!(step.event, Some(DongleEvent::Text {
+            message: TrackerMessage::TrackerStatus { subject, code }, ..
+        }) if subject == if self_subject { TrackerStatusSubject::ThisTracker } else { TrackerStatusSubject::OtherTracker }
+            && code == source_fields[2].parse::<u16>().unwrap()));
+        let repeated_step = repeated_replay.read_step().unwrap().unwrap();
+        assert_eq!(repeated_step.mono_us, step.mono_us);
+        assert_eq!(repeated_step.event, step.event);
+    }
+    assert!(reader.read_record().unwrap().is_none());
+    assert!(repeated_replay.read_step().unwrap().is_none());
+}
+
+#[test]
+fn unknown_tracker_status_codes_keep_the_existing_full_value_redaction() {
+    let notices: &[&[u8]] = &[b"p83:7:5", b"p83:123:999", b"p83:1:x", b"p83:1234:0"];
+    let source = recording_with_notices(notices);
+    let export = anonymize_recording(Cursor::new(&source), None).expect("unknown status export");
+    let mut reader = RecordReader::new(Cursor::new(export.as_bytes())).unwrap();
+    for original in notices {
+        let Some(Record::Input(raw)) = reader.read_record().unwrap() else {
+            panic!("unknown numeric kind is retained without values");
+        };
+        let body = &raw.bytes[12..12 + usize::from(raw.bytes[11])];
+        assert_eq!(&body[..4], b"p83:");
+        assert_eq!(body.len(), original.len());
+        assert!(body[4..].iter().all(u8::is_ascii_alphanumeric));
+        assert_ne!(&body[4..], &original[4..]);
+    }
+}
+
+#[test]
 fn unknown_numeric_notices_keep_only_their_kind_timing_and_length() {
     let notices: &[&[u8]] = &[
-        b"p83:9:8",
+        b"p83:9:5",
         b"p83:1:2:3",
         b"p83:x",
         b"p94:0:0:FAKE_MAP_FLAGS",
@@ -97,7 +178,7 @@ fn unknown_numeric_notices_keep_only_their_kind_timing_and_length() {
         assert!(text[prefix_len..].iter().all(u8::is_ascii_alphanumeric));
         if index == 0 {
             assert!(!text[prefix_len..].contains(&b'9'));
-            assert!(!text[prefix_len..].contains(&b'8'));
+            assert!(!text[prefix_len..].contains(&b'5'));
         }
         assert!(raw.bytes[12 + text.len()..].iter().all(|&byte| byte == 0));
         index += 1;

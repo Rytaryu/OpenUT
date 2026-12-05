@@ -17,6 +17,7 @@ pub(super) fn indicator(tone: DeviceTone) -> Rgb {
         DeviceTone::Ok => OK,
         DeviceTone::Waiting => WAIT,
         DeviceTone::Fault => FAULT,
+        DeviceTone::Standby => INK_2,
         DeviceTone::Disconnected => IDLE,
     }
 }

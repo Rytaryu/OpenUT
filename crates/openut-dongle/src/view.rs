@@ -83,6 +83,14 @@ fn message_json(message: &TrackerMessage) -> Value {
         }
         TrackerMessage::SlamError { code } => return json!({"type": "slam_error", "code": code}),
         TrackerMessage::WifiConnected { ok } => return json!({"type": "wifi_connected", "ok": ok}),
+        TrackerMessage::TrackerStatus { subject, code } => {
+            let subject = match subject {
+                crate::decode::TrackerStatusSubject::ThisTracker => "self",
+                crate::decode::TrackerStatusSubject::OtherTracker => "other",
+            };
+            let code = matches!(code, 0 | 8 | 11).then_some(*code);
+            return json!({"type": "tracker_status", "subject": subject, "code": code});
+        }
         TrackerMessage::Nazz => "nazz",
         TrackerMessage::SlamAttributes(_) => "slam_attributes",
         TrackerMessage::DeviceError(_) => "device_error",

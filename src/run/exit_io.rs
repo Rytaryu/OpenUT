@@ -192,6 +192,8 @@ impl ExitUiRuntime {
                     let index = display.devices.len();
                     display.devices.push(DeviceRow {
                         identify_stalled: false,
+                        standby: false,
+                        tracking_loss_ms: None,
                         label: Default::default(),
                         serial: None,
                         connection: Connection::Dongle,
