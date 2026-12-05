@@ -344,7 +344,7 @@ impl Window {
                         }),
                         &mut self.setup_state,
                         windows_motion::animations_enabled(),
-                        snapshot.reach_tol_deg,
+                        snapshot.reach_angles,
                         snapshot.restart_required,
                     )
                 })
@@ -527,7 +527,7 @@ mod tests {
             view,
             restart_required: None,
             host: None,
-            reach_tol_deg: 20.0,
+            reach_angles: SetupConfig::default().scan.reach_angles(),
         }
     }
 

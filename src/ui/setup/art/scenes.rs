@@ -88,7 +88,6 @@ pub(super) fn side(
     elapsed: f64,
     animate: bool,
 ) {
-    let painter = canvas.painter;
     let t = if animate {
         (elapsed / 0.6).clamp(0.0, 1.0) as f32
     } else {
@@ -100,6 +99,29 @@ pub(super) fn side(
         Picture::Raise => 1.0 - t,
         _ => 0.0,
     };
+    side_at(canvas, picture, level_ok, elapsed, animate, crouch);
+}
+
+pub(super) fn recovery(canvas: &Canvas<'_>, crouched: bool, elapsed: f64, animate: bool) {
+    side_at(
+        canvas,
+        Picture::HoldStill,
+        false,
+        elapsed,
+        animate,
+        if crouched { 1.0 } else { 0.0 },
+    );
+}
+
+fn side_at(
+    canvas: &Canvas<'_>,
+    picture: Picture,
+    level_ok: bool,
+    elapsed: f64,
+    animate: bool,
+    crouch: f32,
+) {
+    let painter = canvas.painter;
     let person = person(crouch);
 
     canvas.path(&[(16.0, 330.0), (384.0, 330.0)], 3.0, LINE);

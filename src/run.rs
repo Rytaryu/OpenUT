@@ -1641,7 +1641,7 @@ mod windows {
             view: setup.flow().view(),
             restart_required,
             host,
-            reach_tol_deg: config.scan.reach_tol_deg(),
+            reach_angles: config.scan.reach_angles(),
         });
     }
 

@@ -1,5 +1,6 @@
 //! Tracker-map scan orientation and progress. All input times use one clock.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
@@ -10,27 +11,7 @@ use super::AreaOutcome;
 
 const AREAS_PER_HEIGHT: u8 = 4;
 const MARKS_PER_AREA: u8 = 8;
-const TARGET_DEG: f64 = 90.0;
 const ANGLE_EPSILON: f64 = 1e-9;
-// Up, down, left, right. Timer mode uses this order twice.
-const TARGETS: [Aim; 4] = [
-    Aim {
-        x: 0.0,
-        y: TARGET_DEG,
-    },
-    Aim {
-        x: 0.0,
-        y: -TARGET_DEG,
-    },
-    Aim {
-        x: TARGET_DEG,
-        y: 0.0,
-    },
-    Aim {
-        x: -TARGET_DEG,
-        y: 0.0,
-    },
-];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProgressMode {
@@ -47,12 +28,15 @@ pub struct ScanSettings {
     pub handedness: Handedness,
     pub progress: ProgressMode,
     pub level_deg: f64,
-    pub reach_tol_deg: f64,
-    pub front_deg: f64,
-    pub turn_min_deg: f64,
+    pub reach_up_deg: f64,
+    pub reach_down_deg: f64,
+    pub reach_side_deg: f64,
     pub turn_tol_deg: f64,
     pub max_turn_deg_s: f64,
     pub hold: Duration,
+    pub next_area: Duration,
+    pub high_next: Duration,
+    pub turn_hold: Duration,
     pub overspeed_hold: Duration,
     pub lost_show: Duration,
     pub area_max: Duration,
@@ -67,12 +51,15 @@ impl Default for ScanSettings {
             handedness: Handedness::Preserving,
             progress: ProgressMode::Pose,
             level_deg: 25.0,
-            reach_tol_deg: 20.0,
-            front_deg: 30.0,
-            turn_min_deg: 60.0,
-            turn_tol_deg: 30.0,
+            reach_up_deg: 40.0,
+            reach_down_deg: 25.0,
+            reach_side_deg: 45.0,
+            turn_tol_deg: 20.0,
             max_turn_deg_s: 180.0,
             hold: Duration::from_millis(200),
+            next_area: Duration::from_millis(4_400),
+            high_next: Duration::from_millis(4_900),
+            turn_hold: Duration::from_secs(1),
             overspeed_hold: Duration::from_secs(1),
             lost_show: Duration::from_millis(500),
             area_max: Duration::from_secs(60),
@@ -81,15 +68,13 @@ impl Default for ScanSettings {
     }
 }
 
-/// Validated settings. The front and reach circles cannot overlap a turn or another target.
+/// Validated directional thresholds and next-area heading tolerance.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScanConfig(ScanSettings);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ScanConfigError {
     InvalidAngles,
-    OverlappingCircles,
-    TurnInsideFront,
     ZeroAreaDuration,
 }
 
@@ -97,10 +82,6 @@ impl fmt::Display for ScanConfigError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::InvalidAngles => "scan angles or rotation rate are out of range",
-            Self::OverlappingCircles => {
-                "the front and reach circles or adjacent reach circles overlap"
-            }
-            Self::TurnInsideFront => "the turn threshold is inside the front circle",
             Self::ZeroAreaDuration => "scan area durations must be positive",
         })
     }
@@ -114,25 +95,19 @@ impl TryFrom<ScanSettings> for ScanConfig {
     fn try_from(settings: ScanSettings) -> Result<Self, Self::Error> {
         if !(0.0..90.0).contains(&settings.level_deg)
             || ![
-                settings.front_deg,
-                settings.reach_tol_deg,
-                settings.turn_min_deg,
-                settings.turn_tol_deg,
+                settings.reach_up_deg,
+                settings.reach_down_deg,
+                settings.reach_side_deg,
             ]
             .into_iter()
-            .all(|degrees| (0.0..=180.0).contains(&degrees))
+            .all(|degrees| degrees.is_finite() && degrees > 0.0 && degrees <= 90.0)
+            || !settings.turn_tol_deg.is_finite()
+            || settings.turn_tol_deg <= 0.0
+            || settings.turn_tol_deg >= 45.0
             || !settings.max_turn_deg_s.is_finite()
             || settings.max_turn_deg_s <= 0.0
         {
             return Err(ScanConfigError::InvalidAngles);
-        }
-        if settings.front_deg + settings.reach_tol_deg >= TARGET_DEG
-            || settings.reach_tol_deg >= 63.0
-        {
-            return Err(ScanConfigError::OverlappingCircles);
-        }
-        if settings.front_deg >= settings.turn_min_deg {
-            return Err(ScanConfigError::TurnInsideFront);
         }
         if settings.area_max.is_zero() || settings.area_timer.is_zero() {
             return Err(ScanConfigError::ZeroAreaDuration);
@@ -151,8 +126,20 @@ impl ScanConfig {
         self.0.progress
     }
 
-    pub fn reach_tol_deg(self) -> f64 {
-        self.0.reach_tol_deg
+    pub fn reach_angles(self) -> ReachAngles {
+        ReachAngles {
+            up_deg: self.0.reach_up_deg,
+            down_deg: self.0.reach_down_deg,
+            side_deg: self.0.reach_side_deg,
+        }
+    }
+
+    pub fn next_area_delay(self) -> Duration {
+        self.0.next_area
+    }
+
+    pub fn high_next_delay(self) -> Duration {
+        self.0.high_next
     }
 
     pub fn level_angle(self, orientation: Quat) -> Option<f64> {
@@ -273,6 +260,40 @@ pub struct Aim {
     pub y: f64,
 }
 
+/// Directional reach thresholds shared by counting and the UI's active arc.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReachAngles {
+    pub up_deg: f64,
+    pub down_deg: f64,
+    pub side_deg: f64,
+}
+
+impl ReachAngles {
+    fn threshold(self, direction: usize) -> f64 {
+        [self.up_deg, self.down_deg, self.side_deg, self.side_deg][direction]
+    }
+}
+
+/// Returns up/down/left/right as 0/1/2/3, including the approved tie order.
+pub fn reached_direction(aim: Option<Aim>, angles: ReachAngles) -> Option<usize> {
+    let aim = aim.filter(|aim| aim.x.is_finite() && aim.y.is_finite())?;
+    let components = [aim.y, -aim.y, aim.x, -aim.x];
+    (0..4).find(|&direction| {
+        let component = components[direction];
+        let other = if direction < 2 {
+            aim.x.abs()
+        } else {
+            aim.y.abs()
+        };
+        component + ANGLE_EPSILON >= angles.threshold(direction)
+            && component + ANGLE_EPSILON >= other
+    })
+}
+
+fn component(aim: Aim, direction: usize) -> f64 {
+    [aim.y, -aim.y, aim.x, -aim.x][direction]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScanView {
     pub area: u8,
@@ -314,7 +335,6 @@ struct Center {
 
 #[derive(Clone, Copy)]
 struct Observation {
-    at: Duration,
     facing: Vec3,
     relative_orientation: Quat,
     fast: bool,
@@ -327,6 +347,7 @@ struct Area {
     finished: Option<Duration>,
     marks: [u8; 4],
     armed: bool,
+    last_mark: Option<usize>,
     hold: Option<(usize, Duration)>,
     disturbed: bool,
     lost: Duration,
@@ -356,6 +377,7 @@ impl Area {
             finished: None,
             marks: [0; 4],
             armed: false,
+            last_mark: None,
             hold: None,
             disturbed: false,
             lost: Duration::ZERO,
@@ -398,6 +420,12 @@ impl Area {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PendingHeight {
+    height: ScanHeight,
+    earliest: Duration,
+}
+
 /// Counts scan passes without sending commands, reading clocks, or creating UI.
 pub struct Scanner {
     config: ScanConfig,
@@ -407,6 +435,9 @@ pub struct Scanner {
     completed: [Option<CompletedArea>; 8],
     now: Duration,
     last_pose: Option<Observation>,
+    history: VecDeque<(Duration, Quat)>,
+    pending_height: Option<PendingHeight>,
+    turn_since: [Option<Duration>; 2],
     status: PoseStatus,
     lost_since: Option<Duration>,
     overspeed_until: Duration,
@@ -436,38 +467,91 @@ impl Scanner {
             completed: [None; 8],
             now: Duration::ZERO,
             last_pose: None,
+            history: VecDeque::new(),
+            pending_height: None,
+            turn_since: [None; 2],
             status: PoseStatus::Ok,
             lost_since: None,
             overspeed_until: Duration::ZERO,
         })
     }
 
-    /// Starts the low or high scan after the caller finishes that height's introduction.
+    /// Queues an introduction. Geometry, dwell, and minimum delay are owned here.
+    /// Returns acceptance of the queue; the actual start is a later update pulse.
+    pub fn start_height_after(
+        &mut self,
+        height: ScanHeight,
+        at: Duration,
+        minimum: Duration,
+    ) -> bool {
+        if at < self.now || self.pending_height.is_some() || self.height_index(height).is_none() {
+            return false;
+        }
+        self.now = at;
+        self.pending_height = Some(PendingHeight {
+            height,
+            earliest: at.saturating_add(minimum),
+        });
+        self.turn_since = [None; 2];
+        // The low introduction starts on the center button, whose valid pose is known.
+        if height == ScanHeight::Low
+            && self.last_pose.is_none()
+            && let Some(center) = self.center
+        {
+            self.last_pose = Some(Observation {
+                facing: self.config.facing(center.orientation),
+                relative_orientation: Quat::IDENTITY,
+                fast: false,
+            });
+        }
+        if self.status == PoseStatus::Ok
+            && let Some(pose) = self.last_pose
+        {
+            self.observe_heading(at, pose.facing);
+        }
+        true
+    }
+
+    fn height_index(&self, height: ScanHeight) -> Option<u8> {
+        match (height, &self.area) {
+            (ScanHeight::Low, None) => Some(0),
+            (ScanHeight::High, Some(area))
+                if area.index == AREAS_PER_HEIGHT - 1 && area.finished.is_some() =>
+            {
+                Some(AREAS_PER_HEIGHT)
+            }
+            _ => None,
+        }
+    }
+
+    /// Low-level immediate entry; production introductions use `start_height_after`.
     pub fn start_height(&mut self, height: ScanHeight, at: Duration) -> bool {
         if at < self.now {
             return false;
         }
-        let index = match (height, &self.area) {
-            (ScanHeight::Low, None) => 0,
-            (ScanHeight::High, Some(area))
-                if area.index == AREAS_PER_HEIGHT - 1 && area.finished.is_some() =>
-            {
-                AREAS_PER_HEIGHT
-            }
-            _ => return false,
+        let Some(index) = self.height_index(height) else {
+            return false;
         };
         self.now = at;
-        self.last_pose = None;
-        self.area = Some(Area::new(
-            index,
-            at,
-            self.center.map(|center| center.forward),
-            self.lost_since,
-        ));
-        if let Some(area) = self.area.as_mut() {
-            area.disturbed = matches!(self.status, PoseStatus::Lost | PoseStatus::RecentlyLost);
-        }
+        self.start_area(index, at, self.center.map(|center| center.forward));
         true
+    }
+
+    fn start_area(&mut self, index: u8, at: Duration, forward: Option<Vec3>) {
+        let mut area = Area::new(index, at, forward, self.lost_since);
+        area.disturbed = matches!(self.status, PoseStatus::Lost | PoseStatus::RecentlyLost);
+        if self.status == PoseStatus::Ok {
+            area.armed = self
+                .last_pose
+                .zip(forward)
+                .and_then(|(pose, forward)| self.config.aim(pose.facing, forward))
+                .is_some_and(|aim| {
+                    reached_direction(Some(aim), self.config.reach_angles()).is_none()
+                });
+        }
+        self.area = Some(area);
+        self.pending_height = None;
+        self.turn_since = [None; 2];
     }
 
     pub fn view(&self) -> Option<ScanView> {
@@ -520,6 +604,7 @@ impl Scanner {
         if status == PoseStatus::Ok {
             if let Some(since) = self.lost_since.take() {
                 self.last_pose = None;
+                self.history.clear();
                 if let Some(area) = self.area.as_mut().filter(|area| area.finished.is_none()) {
                     area.lost = area
                         .lost
@@ -527,6 +612,8 @@ impl Scanner {
                 }
             }
         } else {
+            self.history.clear();
+            self.turn_since = [None; 2];
             if self.lost_since.is_none() {
                 self.lost_since = Some(at);
                 if let Some(area) = self.area.as_mut().filter(|area| area.finished.is_none()) {
@@ -550,6 +637,7 @@ impl Scanner {
             && let Some(area) = self.area.as_mut()
         {
             area.armed = false;
+            area.last_mark = None;
         }
     }
 
@@ -615,7 +703,7 @@ impl Scanner {
         update
     }
 
-    /// Supplies a tracker pose. A non-tracking status resets dwell even without a quaternion.
+    /// Supplies a tracker pose. A non-tracking status resets all heading dwells.
     pub fn observe(
         &mut self,
         at: Duration,
@@ -625,98 +713,114 @@ impl Scanner {
         if at < self.now {
             return ScanUpdate::default();
         }
-        // Apply loss before time progression; recovery closes the entire paused interval.
         self.disarm_lost(at);
         self.set_tracking(at, status);
+        let unit = orientation
+            .filter(|_| {
+                matches!(
+                    status,
+                    PoseStatus::Ok | PoseStatus::Lost | PoseStatus::RecentlyLost
+                )
+            })
+            .and_then(Quat::normalized);
+        if let Some((center, unit)) = self.center.zip(unit) {
+            self.store_pose(at, center, unit, status == PoseStatus::Ok);
+            if status == PoseStatus::Ok {
+                self.observe_heading(at, self.config.facing(unit));
+            }
+        } else {
+            self.last_pose = None;
+            self.history.clear();
+            self.turn_since = [None; 2];
+            if let Some(area) = self.area.as_mut() {
+                area.hold = None;
+            }
+        }
         let Some(mut update) = self.advance(at, true) else {
             return ScanUpdate::default();
         };
-        if let Some(center) = self.center {
-            let unit = orientation
-                .filter(|_| {
-                    matches!(
-                        status,
-                        PoseStatus::Ok | PoseStatus::Lost | PoseStatus::RecentlyLost
-                    )
-                })
-                .and_then(Quat::normalized);
-            if let Some(unit) = unit {
-                self.observe_pose(at, center, unit, status == PoseStatus::Ok, &mut update);
-            } else {
-                self.last_pose = None;
-                if let Some(area) = self.area.as_mut() {
-                    area.hold = None;
-                }
-            }
+        if self.config.0.progress == ProgressMode::Pose
+            && status == PoseStatus::Ok
+            && self.pending_height.is_none()
+        {
+            self.count_pose(at, &mut update);
         }
         self.finish_expired_area(at, &mut update);
         update
     }
 
-    fn observe_pose(
-        &mut self,
-        at: Duration,
-        center: Center,
-        orientation: Quat,
-        tracking: bool,
-        update: &mut ScanUpdate,
-    ) {
-        let config = self.config;
-        let facing = config.facing(orientation);
-        let relative_orientation = orientation * center.orientation.conjugate();
+    fn store_pose(&mut self, at: Duration, center: Center, unit: Quat, tracking: bool) {
+        let relative_orientation = unit * center.orientation.conjugate();
+        let cutoff = at.saturating_sub(Duration::from_millis(50));
+        let reference = self
+            .history
+            .iter()
+            .rev()
+            .find(|(time, _)| at.saturating_sub(*time) >= Duration::from_millis(50));
         let fast = tracking
-            && self.last_pose.is_some_and(|last| {
-                let delta = relative_orientation * last.relative_orientation.conjugate();
+            && reference.is_some_and(|(time, previous)| {
+                let delta = relative_orientation * previous.conjugate();
                 let angle = 2.0
                     * Vec3::new(delta.x, delta.y, delta.z)
                         .norm()
                         .atan2(delta.w.abs())
                         .to_degrees();
-                let elapsed = (at - last.at).as_secs_f64();
-                !within(angle, config.0.max_turn_deg_s * elapsed)
+                !within(
+                    angle,
+                    self.config.0.max_turn_deg_s * at.saturating_sub(*time).as_secs_f64(),
+                )
             });
+        if tracking {
+            // Keep only the latest reference at least 50ms old plus newer poses.
+            while self.history.len() > 1 && self.history[1].0 <= cutoff {
+                self.history.pop_front();
+            }
+            self.history.push_back((at, relative_orientation));
+        }
         self.last_pose = Some(Observation {
-            at,
-            facing,
+            facing: self.config.facing(unit),
             relative_orientation,
             fast,
         });
-        let Some(area) = self.area.as_mut() else {
+    }
+
+    fn count_pose(&mut self, at: Duration, update: &mut ScanUpdate) {
+        let config = self.config;
+        let Some(pose) = self.last_pose else {
             return;
         };
-        if !tracking || update.area_finished.is_some() {
+        let Some(area) = self.area.as_mut().filter(|area| area.finished.is_none()) else {
+            return;
+        };
+        if update.area_finished.is_some() {
             return;
         }
-        if fast && area.finished.is_none() {
+        if pose.fast {
             area.overspeed_count = area.overspeed_count.saturating_add(1);
         }
-        let Some(forward) = area.forward else {
-            return;
-        };
-        let front = within(angle_deg(facing, forward), config.0.front_deg);
-        if front {
-            area.armed = true;
+        let Some(aim) = area
+            .forward
+            .and_then(|forward| config.aim(pose.facing, forward))
+        else {
             area.hold = None;
             return;
+        };
+        if !area.armed {
+            let returned = match area.last_mark {
+                Some(direction) => within(
+                    component(aim, direction),
+                    config.reach_angles().threshold(direction) / 2.0,
+                ),
+                None => reached_direction(Some(aim), config.reach_angles()).is_none(),
+            };
+            if returned {
+                area.armed = true;
+            }
         }
-        if area.finished.is_some() {
-            self.try_turn(at, facing, update);
-            return;
-        }
-        let mut target = None;
-        if area.armed
-            && !fast
-            && at >= self.overspeed_until
-            && let Some(aim) = config.aim(facing, forward)
-        {
-            target = TARGETS.iter().enumerate().position(|(index, target)| {
-                area.marks[index] < 2
-                    && within(
-                        (aim.x - target.x).hypot(aim.y - target.y),
-                        config.0.reach_tol_deg,
-                    )
-            });
-        }
+        // Returning a swing is recognized even during an overspeed hold.
+        let target = reached_direction(Some(aim), config.reach_angles()).filter(|&direction| {
+            area.armed && area.marks[direction] < 2 && !pose.fast && at >= self.overspeed_until
+        });
         let Some(target) = target else {
             area.hold = None;
             return;
@@ -726,10 +830,11 @@ impl Scanner {
             .filter(|(previous, _)| *previous == target)
             .map_or(at, |(_, since)| since);
         area.hold = Some((target, started));
-        if at - started >= config.0.hold {
+        if at.saturating_sub(started) >= config.0.hold {
             area.marks[target] += 1;
             area.hold = None;
             area.armed = false;
+            area.last_mark = Some(target);
             update.marks_added = 1;
             area.ready(update);
             if area.marks == [2; 4] {
@@ -743,45 +848,86 @@ impl Scanner {
         }
     }
 
-    fn try_turn(&mut self, at: Duration, facing: Vec3, update: &mut ScanUpdate) {
+    fn heading_targets(&self) -> [Option<Vec3>; 2] {
+        if self.pending_height.is_some() {
+            return [self.center.map(|center| center.forward), None];
+        }
         let Some(area) = self
             .area
             .as_ref()
-            .filter(|area| area.armed && area.has_next_at_height())
+            .filter(|area| area.finished.is_some() && area.has_next_at_height())
         else {
-            return;
+            return [None; 2];
         };
-        let config = self.config;
-        let Some((forward, horizontal)) = area.forward.zip(config.level_forward(facing)) else {
-            return;
+        let Some(forward) = area.forward else {
+            return [None; 2];
         };
-        if angle_deg(forward, horizontal) + ANGLE_EPSILON < config.0.turn_min_deg {
-            return;
+        let left = self.config.left(forward);
+        match self.turn_direction {
+            Some(TurnDirection::Left) => [Some(left), None],
+            Some(TurnDirection::Right) => [None, Some(left * -1.0)],
+            None => [Some(left), Some(left * -1.0)],
         }
-        let left = config.left(forward);
-        let direction = self.turn_direction.or_else(|| {
-            // At an exact tie the observation cannot establish a turn direction.
-            let left_angle = angle_deg(left, horizontal);
-            let right_angle = angle_deg(left * -1.0, horizontal);
-            if (left_angle - right_angle).abs() <= ANGLE_EPSILON {
-                None
-            } else if left_angle < right_angle {
-                Some(TurnDirection::Left)
+    }
+
+    fn observe_heading(&mut self, at: Duration, facing: Vec3) {
+        let horizontal = self.config.level_forward(facing);
+        for (index, target) in self.heading_targets().into_iter().enumerate() {
+            let fits = target.zip(horizontal).is_some_and(|(target, horizontal)| {
+                within(angle_deg(target, horizontal), self.config.0.turn_tol_deg)
+            });
+            if fits {
+                self.turn_since[index].get_or_insert(at);
             } else {
-                Some(TurnDirection::Right)
+                self.turn_since[index] = None;
             }
-        });
-        if let Some(direction) = direction {
-            let next = match direction {
-                TurnDirection::Left => left,
-                TurnDirection::Right => left * -1.0,
-            };
-            if within(angle_deg(next, horizontal), config.0.turn_tol_deg) {
-                self.turn_direction = Some(direction);
-                self.area = Some(Area::new(area.index + 1, at, Some(next), self.lost_since));
+        }
+    }
+
+    fn try_entry(&mut self, at: Duration, update: &mut ScanUpdate) {
+        if self.config.0.progress != ProgressMode::Pose {
+            if let Some(pending) = self.pending_height.filter(|pending| at >= pending.earliest) {
+                self.start_height(pending.height, at);
                 update.next_area_started = true;
             }
+            return;
         }
+        if self.status != PoseStatus::Ok || self.last_pose.is_none() {
+            return;
+        }
+        let candidate = self.turn_since.iter().position(|since| {
+            since.is_some_and(|since| at.saturating_sub(since) >= self.config.0.turn_hold)
+        });
+        let Some(candidate) = candidate else {
+            return;
+        };
+        if let Some(pending) = self.pending_height {
+            if at >= pending.earliest {
+                self.start_height(pending.height, at);
+                update.next_area_started = true;
+            }
+            return;
+        }
+        let Some(area) = self.area.as_ref().filter(|area| area.has_next_at_height()) else {
+            return;
+        };
+        let Some(finished) = area.finished else {
+            return;
+        };
+        if at < finished.saturating_add(self.config.0.next_area) {
+            return;
+        }
+        let index = area.index + 1;
+        let forward = self.heading_targets()[candidate];
+        if self.turn_direction.is_none() {
+            self.turn_direction = Some(if candidate == 0 {
+                TurnDirection::Left
+            } else {
+                TurnDirection::Right
+            });
+        }
+        self.start_area(index, at, forward);
+        update.next_area_started = true;
     }
 
     fn advance(&mut self, at: Duration, from_pose: bool) -> Option<ScanUpdate> {
@@ -791,6 +937,10 @@ impl Scanner {
         self.now = at;
         self.disarm_lost(at);
         let mut update = ScanUpdate::default();
+        self.try_entry(at, &mut update);
+        if self.pending_height.is_some() {
+            return Some(update);
+        }
         let Some(area) = self.area.as_mut() else {
             return Some(update);
         };
@@ -812,7 +962,7 @@ impl Scanner {
             .min(u128::from(MARKS_PER_AREA)) as u8;
             let previous: u8 = area.marks.iter().sum();
             for index in previous..marks {
-                let direction = usize::from(index) % TARGETS.len();
+                let direction = usize::from(index) % area.marks.len();
                 area.marks[direction] += 1;
             }
             update.marks_added = marks - previous;
@@ -869,7 +1019,9 @@ impl Scanner {
             area.finished = Some(at);
             area.ready(update);
             area.armed = false;
+            area.last_mark = None;
             area.hold = None;
+            self.turn_since = [None; 2];
             self.completed[usize::from(area.index)] = Some(CompletedArea { quality, outcome });
             update.area_finished = Some(quality);
         }

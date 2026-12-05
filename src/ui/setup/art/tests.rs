@@ -41,7 +41,16 @@ fn paint(
             time: Some(time),
             ..Default::default()
         },
-        |ui| art.paint_right(ui, area, screen.picture, view, 20.0, animate),
+        |ui| {
+            art.paint_right(
+                ui,
+                area,
+                screen.picture,
+                view,
+                SetupConfig::default().scan.reach_angles(),
+                animate,
+            )
+        },
     );
     output.textures_delta.clear();
     output.shapes.into_iter().map(|item| item.shape).collect()
@@ -145,7 +154,7 @@ fn lost_pose(view: &mut SetupView, angle: f64) {
 }
 
 #[test]
-fn lost_snapshots_keep_the_grey_model_rotating_and_ignore_loss_metadata() {
+fn lost_snapshots_keep_the_grey_model_rotating_and_announce_only_after_the_threshold() {
     use openut_runtime::setup::{SetupHint, SetupLost};
     let mut view = lost_scan();
     let mut previous = None;
@@ -170,9 +179,33 @@ fn lost_snapshots_keep_the_grey_model_rotating_and_ignore_loss_metadata() {
             1.0,
             false,
         );
-        assert_eq!(
+        assert_ne!(
             shapes, announced,
-            "loss metadata must not change the existing artwork"
+            "announced loss must visibly replace the ordinary scan"
+        );
+        assert!(
+            announced.iter().any(|shape| matches!(shape,
+                Shape::Circle(circle) if circle.radius == 34.0 && circle.fill == BG
+            )),
+            "the moving model must have the approved fault badge backdrop"
+        );
+        assert!(announced.iter().any(|shape| matches!(shape,
+            Shape::Circle(circle) if circle.radius == 184.0 && circle.stroke.color == LINE.gamma_multiply(0.55)
+        )), "the scan ring must be dimmed to 0.55");
+        view.lost = Some(SetupLost {
+            elapsed_s: 19,
+            remaining_s: 1,
+        });
+        let other_seconds = paint(
+            &egui::Context::default(),
+            &mut Art::default(),
+            &view,
+            1.0,
+            false,
+        );
+        assert_eq!(
+            announced, other_seconds,
+            "seconds must never change the picture"
         );
         view.lost = None;
 
@@ -237,4 +270,148 @@ fn an_unusable_orientation_returns_to_the_neutral_model_without_smoothing() {
     );
     assert_ne!(rotated, unavailable);
     assert_eq!(unavailable, neutral);
+}
+
+#[test]
+fn announced_loss_uses_the_stage_posture_without_dimensions_or_direction_arrows() {
+    use openut_runtime::setup::SetupLost;
+    for (stage, step, head) in [
+        (Stage::Center, 3, pos2(290.0, 96.0)),
+        (Stage::LowIntro, 4, pos2(306.0, 190.0)),
+        (Stage::HighIntro, 5, pos2(290.0, 96.0)),
+    ] {
+        let mut view = lost_scan();
+        view.stage = stage;
+        view.step = step;
+        view.lost = Some(SetupLost {
+            elapsed_s: 1,
+            remaining_s: 19,
+        });
+        let shapes = paint(
+            &egui::Context::default(),
+            &mut Art::default(),
+            &view,
+            1.0,
+            false,
+        );
+        assert!(
+            shapes.iter().any(|shape| matches!(shape,
+                Shape::Circle(circle) if circle.center == head && circle.radius == 19.0
+            )),
+            "the stage must hold the tracker at chest height in its existing posture: {stage:?}"
+        );
+        assert!(
+            !shapes.iter().any(|shape| matches!(shape, Shape::Text(_))),
+            "recovery has no distance labels"
+        );
+        assert!(
+            !shapes.iter().any(|shape| matches!(shape,
+                Shape::LineSegment { stroke, .. } if stroke.width == 7.0
+            )),
+            "recovery must not tell the person to rise or crouch"
+        );
+        assert!(
+            shapes.iter().any(|shape| matches!(shape,
+                Shape::Path(path) if path.stroke.width == 5.0 && path.stroke.color == egui::epaint::ColorMode::Solid(WAIT)
+            )),
+            "the holding illustration keeps its processing arc"
+        );
+    }
+}
+
+#[test]
+fn loss_suppresses_finished_area_glow_and_turn_arrow_and_recovery_is_stateless() {
+    use openut_runtime::setup::SetupLost;
+    let ctx = egui::Context::default();
+    let mut art = Art::default();
+    let mut view = lost_scan();
+    view.area = Some(SetupArea {
+        index: 1,
+        height: ScanHeight::Low,
+        wall: 1,
+    });
+    view.marks = [2; 4];
+    view.area_done = true;
+    view.armed = true;
+    view.hint = None;
+    view.lost = Some(SetupLost {
+        elapsed_s: 1,
+        remaining_s: 19,
+    });
+    let lost = paint(&ctx, &mut art, &view, 1.0, true);
+    assert!(
+        lost.iter().any(|shape| matches!(shape, Shape::Mesh(_))),
+        "a completed area still shows the moving model while lost"
+    );
+    assert!(lost.iter().any(|shape| matches!(shape,
+        Shape::Circle(circle) if circle.radius == 184.0 && circle.stroke.width == 10.0 && circle.stroke.color == OK.gamma_multiply(0.55)
+    )));
+    assert!(!has_ring(&lost, 24.0), "lost rings never glow");
+    assert!(
+        !lost.iter().any(|shape| matches!(shape,
+            Shape::LineSegment { stroke, .. } if stroke.width == 20.0 && stroke.color == INK
+        )),
+        "loss must replace the right-turn arrow with the model"
+    );
+    view.lost = None;
+    let recovered = paint(&ctx, &mut art, &view, 1.2, false);
+    let fresh = paint(
+        &egui::Context::default(),
+        &mut Art::default(),
+        &view,
+        1.2,
+        false,
+    );
+    assert_eq!(
+        recovered, fresh,
+        "a loss seen earlier must not affect recovery from the current snapshot"
+    );
+    assert!(recovered.iter().any(|shape| matches!(shape,
+        Shape::LineSegment { stroke, .. } if stroke.width == 20.0 && stroke.color == INK
+    )));
+}
+
+#[test]
+fn intro_room_is_dimmed_and_its_next_wall_does_not_blink_during_loss() {
+    use openut_runtime::setup::SetupLost;
+    let mut view = lost_scan();
+    view.stage = Stage::HighIntro;
+    view.step = 5;
+    view.lost = Some(SetupLost {
+        elapsed_s: 1,
+        remaining_s: 19,
+    });
+    let room = model::Room {
+        current: None,
+        next: Some(4),
+    };
+    let capture = |view: &SetupView, now| {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                time: Some(now),
+                ..Default::default()
+            },
+            |ui| {
+                paint_room(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, vec2(280.0, 240.0)),
+                    room,
+                    view,
+                    true,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .map(|shape| shape.shape)
+            .collect::<Vec<_>>()
+    };
+    let first = capture(&view, 0.0);
+    assert_eq!(first, capture(&view, 0.8));
+    view.lost = None;
+    assert_ne!(first, capture(&view, 0.0));
+    assert_ne!(capture(&view, 0.0), capture(&view, 0.8));
 }

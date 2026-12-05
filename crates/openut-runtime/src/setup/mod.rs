@@ -14,7 +14,7 @@ use openut_space::Quat;
 use crate::{ConnId, DropReason, SendOutcome, SendSeq, Slot, Target};
 
 pub use log::{QueueReason, SaveReason, SetupLog, SetupLogKind, StartProgress, TimeoutKind};
-use scan::{ScanConfig, ScanHeight, ScanUpdate, Scanner};
+use scan::{ProgressMode, ScanConfig, ScanHeight, ScanUpdate, Scanner};
 pub use send::{SetupSend, SetupSendKind};
 use transaction::{MapEvidence, SaveAttempt, SaveDecision, StartAttempt};
 pub use transaction::{MapReport, StartSent};
@@ -43,7 +43,7 @@ impl Default for SetupConfig {
             scan: ScanConfig::default(),
             button_short_ms: 1_000,
             identify_every_ms: 2_800,
-            settle_ms: 3_000,
+            settle_ms: 0,
             start_wait_ms: 30_000,
             intro_ms: 4_000,
             refine_wait_ms: 5_000,
@@ -774,7 +774,7 @@ impl Setup {
         self.attempt.stage = previous_stage;
         self.next_identify_ms = self.now_ms;
         self.set_suppression(false, out);
-        self.log(SetupLogKind::Started(self.config));
+        self.log(SetupLogKind::Started(Box::new(self.config)));
         self.enter(Stage::Identify);
     }
 
@@ -921,6 +921,7 @@ impl Setup {
             self.attempt.scanner = Some(scanner);
             self.request(connection, SetupSendKind::SetCenter, out);
             self.enter(Stage::LowIntro);
+            self.queue_scan_height(ScanHeight::Low);
         }
     }
 
@@ -948,13 +949,14 @@ impl Setup {
             start.note_pose(self.now_ms, status);
         }
         self.observe_loss(status);
-        if self.loss_stage() && !self.active_scan(connection) {
+        let intro = matches!(self.attempt.stage, Stage::LowIntro | Stage::HighIntro);
+        if self.loss_stage() && !intro && !self.active_scan(connection) {
             let now = self.time();
             if let Some(scanner) = &mut self.attempt.scanner {
                 scanner.tracking(now, status);
             }
         }
-        if self.active_scan(connection) {
+        if intro || self.active_scan(connection) {
             let now = self.time();
             if let Some(scanner) = &mut self.attempt.scanner {
                 let update = scanner.observe(now, orientation, status);
@@ -970,13 +972,10 @@ impl Setup {
         if self.attempt.stage.creating() {
             self.attempt.evidence.note(report);
         }
-        if self.attempt.stage == Stage::Starting {
-            let tracking = self
-                .tracker(connection)
-                .is_some_and(|tracker| tracker.pose == Some(PoseStatus::Ok));
-            if let Some(start) = &mut self.attempt.start {
-                start.note_map(self.now_ms, report, tracking);
-            }
+        if self.attempt.stage == Stage::Starting
+            && let Some(start) = &mut self.attempt.start
+        {
+            start.note_map(report);
         }
         if matches!(self.attempt.stage, Stage::Saving | Stage::SaveUnconfirmed)
             && let Some(save) = &mut self.attempt.save
@@ -1090,10 +1089,7 @@ impl Setup {
                     }
                 }
             }
-            Stage::LowIntro | Stage::HighIntro if self.elapsed_on_stage(self.config.intro_ms) => {
-                self.start_scan(out);
-            }
-            Stage::LowScan | Stage::HighScan => {
+            Stage::LowIntro | Stage::HighIntro | Stage::LowScan | Stage::HighScan => {
                 let now = self.time();
                 if let Some(scanner) = &mut self.attempt.scanner {
                     let update = scanner.tick(now);
@@ -1124,42 +1120,28 @@ impl Setup {
         }
     }
 
-    fn start_scan(&mut self, out: &mut Vec<SetupOutput>) {
-        let Some(host) = self.check_host(out) else {
-            return;
-        };
-        let (height, stage) = if self.attempt.stage == Stage::LowIntro {
-            (ScanHeight::Low, Stage::LowScan)
+    fn queue_scan_height(&mut self, height: ScanHeight) {
+        let minimum = if height == ScanHeight::High
+            && self.config.scan.progress_mode() == ProgressMode::Pose
+        {
+            self.config.scan.high_next_delay()
         } else {
-            (ScanHeight::High, Stage::HighScan)
+            Duration::from_millis(self.config.intro_ms)
         };
         let now = self.time();
-        let host_pose = self
-            .tracker(host)
-            .and_then(|tracker| tracker.pose.map(|status| (status, tracker.orientation)));
-        if let Some(scanner) = &mut self.attempt.scanner
-            && let Some((status, _)) = host_pose
-        {
-            scanner.tracking(now, status);
-        }
-        if let Some(scanner) = &mut self.attempt.scanner
-            && scanner.start_height(height, now)
-        {
-            if let Some((status, orientation)) =
-                host_pose.filter(|(status, _)| *status != PoseStatus::Ok)
-            {
-                scanner.observe(now, orientation, status);
-            }
-            let _ = host;
-            self.attempt.next_area_started = true;
-            self.enter(stage);
-            self.log_area_started();
+        if let Some(scanner) = &mut self.attempt.scanner {
+            scanner.start_height_after(height, now, minimum);
         }
     }
 
     fn scan_update(&mut self, update: ScanUpdate, out: &mut Vec<SetupOutput>) {
         self.attempt.next_area_started |= update.next_area_started;
         if update.next_area_started {
+            match self.attempt.stage {
+                Stage::LowIntro => self.enter(Stage::LowScan),
+                Stage::HighIntro => self.enter(Stage::HighScan),
+                _ => {}
+            }
             self.log_area_started();
         }
         self.log_scan_marks(update);
@@ -1193,7 +1175,10 @@ impl Setup {
         self.attempt.area_finished_on_input = true;
         self.attempt.marks_by_finished_area[usize::from(scan.area)] = scan.marks.iter().sum();
         match scan.area {
-            3 => self.enter(Stage::HighIntro),
+            3 => {
+                self.enter(Stage::HighIntro);
+                self.queue_scan_height(ScanHeight::High);
+            }
             7 => {
                 if let Some(host) = self.check_host(out) {
                     self.request(host, SetupSendKind::EndScan, out);
