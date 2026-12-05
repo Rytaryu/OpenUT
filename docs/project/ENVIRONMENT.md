@@ -46,10 +46,12 @@ PM は、デスクトップの Claude のアプリに `C:\UTLogs` をつない�
 
 | 対象 | 状態 | 根拠 | 確かめた日 |
 |---|---|---|---|
-| `C:\OpenUT-test`（成果物を展開する場所） | 動作確認済み。入っているビルドは、12/2 の時点で `9d6ab2f`（そのあと入れ替えたかは未確認。#376 の用意で、試し用の最新のビルドに入れ替える） | #267 の 12/3 のコメント | 12/3 |
+| `C:\OpenUT-test`（成果物を展開する場所） | 動作確認済み。入っているビルドは、12/5 の昼の時点で `df95cc8`（オーナーの報告と、アプリのログ） | #376、`docs/research/findings-2026-12-05-noon.md` | 12/5 |
 | OpenUT の SteamVR ドライバーの登録（`openut driver register`） | 動作確認済み（11/29 から SteamVR に OpenUT のデバイスが出ている） | #120、#220、#267 | 12/2 |
 | VIVE Hub の SteamVR ドライバーの入り切り（`openut driver hub-off`・`hub-on`） | 動作確認済み（12/1 に、切ると OpenUT の 3 台だけが出て、入れると元に戻った）。いまどちらになっているかは未確認（`openut driver status` で分かる） | #220、D-90 | 12/1 |
 | ログの収集（`C:\UTLogs\Collect-UTLogs.cmd`。VIVE Hub のログと、トラッカーの中のログ） | 動作確認済み（1 台ずつつなぐ流れ）。2 台以上をつないだままの流れは未確認 | `history/STATUS-until-2026-12-03.md` の「ログの収集」 | 12/1 |
 | VIVE Hub の電源周波数の設定（50 Hz） | 存在確認済み（VIVE Hub のログの `Camera frame rate: 50`。OpenUT は、設定がなければこの値を引き継ぐ） | `settings-power.md` の 3.1（11/23〜28 のログ） | 11/28 |
 | VIVE Hub の Ultimate Tracker のランタイムの版 | 1.2.7 Beta（12/4 の 2 時ごろに、オーナーが 1.2.5 から更新した。報告済み。ベータをやめたときに 1.2.5 へ戻るかは未確認） | #387、D-173、PR #436 | 12/4 |
 | `C:\UTLogs\OpenUT\run-velocity.toml`（#317 用の設定） | 失効（#317 を取り下げた。#376 の用意で、`velocity.toml` と `velocity-angular.toml` を作る） | #317、#376 | 12/3 |
+| `C:\UTLogs\OpenUT\velocity.toml`（速度を渡す設定）、`C:\UTLogs\OpenUT\setup.toml`（速度を渡す設定と、`[setup]` の `camera_axis = '-Y'`。#376 の S 用） | 存在確認済み（`velocity.toml` は 12/5 の昼にオーナーが使った。`setup.toml` は 12/5 に PM が置いた。K6-8〔#525〕が入ったビルドでは、`camera_axis` の行は要らなくなるが、あっても同じ） | #376 | 12/5 |
+| USB の取り込み（Wireshark と USBPcap。ドングルだけ。`C:\UTLogs\usb`） | 動作確認済み（12/4 に起動と終了、12/5 に電源を切って入れ直すあいだを取り込んだ） | D-173、`docs/research/findings-2026-12-05-noon.md` | 12/5 |
