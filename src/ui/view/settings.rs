@@ -56,12 +56,8 @@ pub(crate) fn general_rows(
     }
 }
 
-pub(crate) fn version_text(version: &str, trial: bool) -> String {
-    if trial {
-        format!("{version}（試し用）")
-    } else {
-        version.to_owned()
-    }
+pub(crate) fn version_text(info: openut::build_info::BuildInfo<'_>) -> String {
+    info.settings_text()
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -154,13 +150,18 @@ mod tests {
 
     #[test]
     fn version_uses_the_supplied_build_kind_and_preserves_the_package_value() {
-        assert_eq!(version_text("0.1.0", false), "0.1.0");
-        assert_eq!(version_text("0.1.0", true), "0.1.0（試し用）");
-        assert_eq!(version_text("0.2.0-rc.1+test", false), "0.2.0-rc.1+test");
-        assert_eq!(
-            version_text("0.2.0-rc.1+test", true),
-            "0.2.0-rc.1+test（試し用）"
-        );
+        use openut::build_info::{BuildInfo, BuildKind};
+        for kind in [BuildKind::Development, BuildKind::Release] {
+            let info = BuildInfo {
+                version: "0.1.0-beta.1",
+                commit: "1234567",
+                kind,
+            };
+            assert_eq!(
+                version_text(info),
+                format!("0.1.0-beta.1  {}  コミット 1234567", kind.label())
+            );
+        }
     }
 
     #[test]

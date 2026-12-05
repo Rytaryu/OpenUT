@@ -37,7 +37,7 @@ impl SettingsWindow {
             frequency,
             snapshot,
             previous_openings: None,
-            version: settings::version_text(openut::VERSION, cfg!(feature = "unverified-commands")),
+            version: settings::version_text(openut::build_info::current()),
         }
     }
 

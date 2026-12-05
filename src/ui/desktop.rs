@@ -40,7 +40,7 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
     let mut settings = view::settings::SettingsState::default();
     let trial = cfg!(feature = "unverified-commands");
     let settings_rows = view::settings::general_rows(trial, false, false);
-    let version = view::settings::version_text(openut::VERSION, trial);
+    let version = view::settings::version_text(openut::build_info::current());
     let mut previous_openings = 0;
     let mut operation_error = None;
 

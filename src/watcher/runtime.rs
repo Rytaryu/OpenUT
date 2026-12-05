@@ -69,6 +69,7 @@ fn run_watch(
         check_output_paths(&paths, toast_icons.as_deref(), input, desktop.is_some())?;
     }
     let mut log = AppLog::new(paths.app_log_dir.clone(), wall_time());
+    log.startup(wall_time());
     if let Some(warning) = warning {
         log.write(wall_time(), warning.message());
     }
@@ -604,6 +605,10 @@ impl AppLog {
         }
     }
 
+    fn startup(&mut self, now: LogTime) {
+        self.write(now, &crate::build_info::current().startup_line());
+    }
+
     fn write(&mut self, now: LogTime, text: &str) {
         let date = now.to_local(UtcOffset(0)).0;
         if self.open.as_ref().is_none_or(|(open, _)| *open != date) {
@@ -671,6 +676,38 @@ mod tests {
 
     use super::*;
     use crate::paths::TestDirectory;
+
+    #[test]
+    fn replayed_startups_write_identity_before_the_first_notice_at_each_boot() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let startup = crate::build_info::current().startup_line();
+        for (at, notice) in [
+            (LogTime(1_795_900_000_000), "first notice"),
+            (LogTime(1_795_900_000_020), "second notice"),
+        ] {
+            let mut log = AppLog::new(Some(directory.0.clone()), at);
+            log.startup(at);
+            log.write(LogTime(at.0 + 1), notice);
+        }
+        let files = fs::read_dir(&directory.0)?.collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(files.len(), 1);
+        let text = fs::read_to_string(files[0].path())?;
+        let records: Vec<_> = text
+            .lines()
+            .map(|line| line.split_once(" UTC ").unwrap().1)
+            .collect();
+        assert_eq!(
+            records,
+            [
+                startup.as_str(),
+                "first notice",
+                startup.as_str(),
+                "second notice"
+            ]
+        );
+        assert!(!text.contains(directory.0.to_string_lossy().as_ref()));
+        Ok(())
+    }
 
     #[test]
     fn ui_failure_log_keeps_the_reason_without_the_error_message_or_paths() -> io::Result<()> {

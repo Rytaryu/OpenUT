@@ -1,0 +1,27 @@
+#[path = "src/build_info/input.rs"]
+mod input;
+
+use std::env;
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    println!("cargo:rerun-if-env-changed=OPENUT_RELEASE_TAG");
+    println!("cargo:rerun-if-changed=src/build_info/input.rs");
+    let version = env::var("CARGO_PKG_VERSION").expect("Cargo supplies its package version");
+    let github_sha = env::var("GITHUB_SHA").ok();
+    let release_tag = match env::var("OPENUT_RELEASE_TAG") {
+        Ok(tag) => Some(tag),
+        Err(env::VarError::NotPresent) => None,
+        Err(env::VarError::NotUnicode(_)) => fail("OPENUT_RELEASE_TAG must be Unicode"),
+    };
+    let info =
+        input::BuildInfo::from_environment(&version, github_sha.as_deref(), release_tag.as_deref())
+            .unwrap_or_else(|error| fail(&error.to_string()));
+    println!("cargo:rustc-env=OPENUT_BUILD_COMMIT={}", info.commit);
+    println!("cargo:rustc-env=OPENUT_BUILD_KIND={}", info.kind.label());
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1)
+}

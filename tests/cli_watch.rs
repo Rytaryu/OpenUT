@@ -21,7 +21,7 @@ fn help_lists_watcher_commands_and_version_is_available() {
     }
     assert_eq!(
         run(command().arg("--version")),
-        format!("OpenUT {}\n", openut::VERSION)
+        openut::build_info::current().version_output()
     );
     assert!(run(command().args(["watch", "--help"])).contains("--log-dir"));
     let output = command().args(["watch", "--config"]).output().unwrap();
