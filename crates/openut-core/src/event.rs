@@ -67,6 +67,10 @@ pub enum Event {
     ClientWifiFailed {
         tracker: TrackerKey,
     },
+    /// Runtime-only preparation guidance; never enters M1 detection rules.
+    IdentifyStalled {
+        tracker: TrackerKey,
+    },
     /// A report of the current state. The source may omit the connection path.
     Status {
         tracker: TrackerKey,

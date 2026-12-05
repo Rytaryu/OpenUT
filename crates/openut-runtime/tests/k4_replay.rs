@@ -384,22 +384,19 @@ fn missing_host_wifi_restarts_once_then_reports_the_fault() {
 }
 
 #[test]
-fn silent_identification_times_out_without_resetting_or_unpairing() {
+fn silent_identification_keeps_waiting_without_resetting_or_unpairing() {
     let setup = || -> [(u64, Input); 1] { [(100, Input::Connected(target(2)))] };
     let mut direct = replay(setup(), 2_101, false);
     assert!(command_trace(&direct.outputs).is_empty());
     assert!(command_trace(direct.advance_to(3_100)).is_empty());
-    assert_eq!(
-        command_trace(direct.advance_to(3_101)),
-        expected(3_100, 2, &HOST_START).collect::<Vec<_>>()
-    );
+    assert!(command_trace(direct.advance_to(30_101)).is_empty());
     assert!(
         direct
             .outputs
             .iter()
-            .any(|output| matches!(output, Output::Log(_)))
+            .any(|output| matches!(output, Output::Log(log) if log.at_ms == 20_100 && log.kind == LogKind::IdentifyStalled))
     );
-    assert_eq!(direct.outputs, replay(setup(), 3_101, true).outputs);
+    assert_eq!(direct.outputs, replay(setup(), 30_101, true).outputs);
 }
 
 #[test]

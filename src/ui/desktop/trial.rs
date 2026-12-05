@@ -818,6 +818,7 @@ mod tests {
         use openut_runtime::power::{PowerState, PowerView};
         use openut_runtime::{ConnId, Slot};
         let row = |label: char| DeviceRow {
+            identify_stalled: false,
             label: TrackerLabel {
                 serial_tail: Some(label.to_string()),
                 ..TrackerLabel::default()

@@ -30,6 +30,7 @@ fn fixture() -> (WindowView<'static>, Vec<Option<PairingAction>>) {
     };
     for (index, tail) in ["0001", "0002", "0003"].into_iter().enumerate() {
         view.devices.push(DeviceView {
+            preparation_advice: None,
             name: format!("VIVE Ultimate Tracker {}", index + 1),
             host: index == 0,
             serial: Some(("SYNTHETIC-", tail)),
@@ -99,6 +100,46 @@ fn advice_shapes(
     }
     assert!(!context.tessellate(shapes.clone(), 1.0).is_empty());
     shapes
+}
+
+#[test]
+fn delayed_identity_guidance_fits_its_row_without_overlapping_the_next_tracker() {
+    use crate::ui::view;
+    use openut_core::display::{DeviceRow, UserState};
+    use openut_core::tracker::{HubNumber, TrackerLabel};
+
+    let mut display = view::waiting();
+    let first = DeviceRow {
+        identify_stalled: true,
+        label: TrackerLabel {
+            hub_number: Some(HubNumber(1)),
+            ..Default::default()
+        },
+        serial: None,
+        connection: Connection::Dongle,
+        battery: None,
+        state: Some(UserState::Waiting),
+        firmware: None,
+        host: false,
+    };
+    let mut second = first.clone();
+    second.identify_stalled = false;
+    second.state = Some(UserState::Ok);
+    second.label.hub_number = Some(HubNumber(2));
+    display.devices = vec![first, second];
+    for (width, height) in [(1000.0, 600.0), (1120.0, 640.0)] {
+        let shapes = advice_shapes(&display, width, height);
+        let guidance = advice_text(
+            &shapes,
+            "しばらく待っても変わらないときは、トラッカーの電源を入れ直してください",
+        );
+        let guidance = Rect::from_min_size(guidance.pos, guidance.galley.size());
+        let status = text_bounds(&shapes, "準備中");
+        let second = text_bounds(&shapes, "VIVE Ultimate Tracker 2");
+        assert!(status.bottom() < guidance.top());
+        assert!(guidance.bottom() < second.top());
+        assert!(guidance.right() <= width);
+    }
 }
 
 fn advice_text<'a>(

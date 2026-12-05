@@ -191,6 +191,7 @@ impl ExitUiRuntime {
                     // Missing display metadata must not hide a failed connection.
                     let index = display.devices.len();
                     display.devices.push(DeviceRow {
+                        identify_stalled: false,
                         label: Default::default(),
                         serial: None,
                         connection: Connection::Dongle,

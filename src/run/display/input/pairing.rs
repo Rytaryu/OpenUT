@@ -360,20 +360,18 @@ impl TrackerEvents {
         let connections = self.runtime.current().connections;
         let input = match input {
             Input::Serial { slot, serial }
-                if self.runtime.has_connection_notice(*slot)
-                    || self.slots[slot.index()]
-                        .as_ref()
-                        .is_some_and(|observation| observation.handoff_used) =>
+                if self.runtime.snapshot().slots[slot.index()]
+                    != openut_runtime::SlotPhase::Identifying
+                    && (self.runtime.has_connection_notice(*slot)
+                        || self.slots[slot.index()]
+                            .as_ref()
+                            .is_some_and(|observation| observation.handoff_used)) =>
             {
                 connections[slot.index()].map(|conn| PairingInput::Serial {
                     slot: *slot,
                     conn,
                     serial: serial.clone(),
                 })
-            }
-            Input::IdentityComplete(slot) if self.runtime.has_connection_notice(*slot) => {
-                connections[slot.index()]
-                    .map(|conn| PairingInput::IdentityComplete { slot: *slot, conn })
             }
             _ => None,
         };
@@ -414,14 +412,25 @@ impl TrackerEvents {
         let deadlines: Vec<_> = outputs
             .iter()
             .filter_map(|output| match output {
-                Output::Log(log) if log.kind == LogKind::IdentifyTimedOut => {
+                Output::Log(log) if matches!(log.kind, LogKind::IdentifyCompleted { .. }) => {
                     log.target.map(|target| (log.at_ms, target.slot))
                 }
                 _ => None,
             })
             .collect();
         for (at_ms, slot) in deadlines {
-            outputs.extend(self.observe_pairing_identity(at_ms, &Input::IdentityComplete(slot)));
+            let Some(conn) = self.runtime.current().connections[slot.index()] else {
+                continue;
+            };
+            if let Some(serial) = self.slots[slot.index()]
+                .as_ref()
+                .and_then(|observation| observation.serial.clone())
+            {
+                outputs
+                    .extend(self.pairing_input(at_ms, PairingInput::Serial { slot, conn, serial }));
+            }
+            outputs
+                .extend(self.pairing_input(at_ms, PairingInput::IdentityComplete { slot, conn }));
         }
     }
 }
@@ -438,6 +447,7 @@ fn belongs_to(output: &Output, key: TrackerKey) -> bool {
         | Event::WifiAssigned { tracker }
         | Event::ClientLink { tracker, .. }
         | Event::ClientWifiFailed { tracker }
+        | Event::IdentifyStalled { tracker }
         | Event::Status { tracker, .. }
         | Event::Pose { tracker, .. }
         | Event::Oet { tracker, .. }

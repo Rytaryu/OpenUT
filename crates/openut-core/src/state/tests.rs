@@ -987,3 +987,41 @@ fn dongle_reports_and_server_lifecycle_are_independent_of_tracker_phases() {
         (DongleState::Connected, HubState::Stopped)
     );
 }
+
+#[test]
+fn runtime_identity_guidance_does_not_create_or_change_tracker_state() {
+    let mut state = State::default();
+    let initial = state.snapshot(LogTime(0));
+    apply(
+        &mut state,
+        1,
+        Event::IdentifyStalled {
+            tracker: TrackerKey(2),
+        },
+    );
+    let after = state.snapshot(LogTime(1));
+    assert_eq!(after.trackers, initial.trackers);
+    assert_eq!(after.devices, initial.devices);
+    assert_eq!(after.host, initial.host);
+
+    apply(
+        &mut state,
+        2,
+        Event::TrackerAdded {
+            tracker: TrackerKey(2),
+            usb: false,
+        },
+    );
+    let before = state.snapshot(LogTime(2));
+    apply(
+        &mut state,
+        20_002,
+        Event::IdentifyStalled {
+            tracker: TrackerKey(2),
+        },
+    );
+    let after = state.snapshot(LogTime(20_002));
+    assert_eq!(after.trackers, before.trackers);
+    assert_eq!(after.devices, before.devices);
+    assert_eq!(after.host, before.host);
+}

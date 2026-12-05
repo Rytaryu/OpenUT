@@ -49,6 +49,7 @@ pub(super) struct DeviceView<'a> {
     pub(super) connection: Connection,
     pub(super) battery: Option<Battery>,
     pub(super) firmware: Option<&'a str>,
+    pub(super) preparation_advice: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -412,7 +413,12 @@ fn device_with_serial<'a>(
         Some(HubNumber(number)) => format!("VIVE Ultimate Tracker {number}"),
         None => "VIVE Ultimate Tracker".into(),
     };
-    let (status, tone) = device_status(row.connection, row.state);
+    let preparing = row.identify_stalled && row.connection != Connection::Disconnected;
+    let (status, tone) = if preparing {
+        ("準備中", DeviceTone::Waiting)
+    } else {
+        device_status(row.connection, row.state)
+    };
     DeviceView {
         name,
         host: row.host,
@@ -426,6 +432,8 @@ fn device_with_serial<'a>(
             .battery
             .filter(|_| row.connection != Connection::Disconnected),
         firmware: row.firmware.as_deref(),
+        preparation_advice: preparing
+            .then_some("しばらく待っても変わらないときは、トラッカーの電源を入れ直してください"),
     }
 }
 

@@ -73,7 +73,7 @@ fn attached_metadata_and_healthy_poses_never_start_or_select_a_host() {
         output,
         Output::Event(Event::HostAssigned { .. })
             | Output::Log(openut_runtime::RuntimeLog {
-                kind: LogKind::IdentifyTimedOut,
+                kind: LogKind::IdentifyCompleted { .. },
                 ..
             })
     )));
@@ -448,9 +448,10 @@ fn discovery_keeps_the_original_pick_deadline_and_chooses_only_the_smallest_host
 }
 
 #[test]
-fn a_fresh_connection_without_a_claim_times_out_directly_to_client_while_host_is_unknown() {
+fn identity_information_without_an_end_marker_starts_a_client_while_host_is_unknown() {
     let mut runtime = attached();
     runtime.apply(10, Input::Connected(target(3)));
+    runtime.apply(10, Input::IdentityField(target(3).slot));
     assert!(commands(&runtime.advance_to(2_010)).is_empty());
     let completed = runtime.advance_to(2_011);
     assert_eq!(commands(&completed).len(), 8);

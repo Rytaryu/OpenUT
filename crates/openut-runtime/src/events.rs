@@ -19,15 +19,35 @@ pub enum Input<W = ()> {
     Connected(Target),
     Attached(Target),
     Disconnected(Slot),
+    /// One accepted NA-prefixed device-information field, without its private value.
+    IdentityField(Slot),
     IdentityComplete(Slot),
-    Serial { slot: Slot, serial: Serial },
-    Firmware { slot: Slot, firmware: String },
-    HostClaim { slot: Slot, host: bool },
-    MapReady { slot: Slot, ready: bool },
+    Serial {
+        slot: Slot,
+        serial: Serial,
+    },
+    Firmware {
+        slot: Slot,
+        firmware: String,
+    },
+    HostClaim {
+        slot: Slot,
+        host: bool,
+    },
+    MapReady {
+        slot: Slot,
+        ready: bool,
+    },
     HostWifi(Slot, W),
     WifiRequest(Slot),
-    WifiConnected { slot: Slot, connected: bool },
-    Pose { slot: Slot, status: PoseStatus },
+    WifiConnected {
+        slot: Slot,
+        connected: bool,
+    },
+    Pose {
+        slot: Slot,
+        status: PoseStatus,
+    },
     PowerOff(Slot),
     Reset(Slot),
 }
@@ -157,20 +177,34 @@ pub enum SendOutcome {
 pub enum LogKind {
     Attached,
     AttachedWifiRequested,
-    IdentifyTimedOut,
+    IdentifyCompleted {
+        reason: IdentifyCompletion,
+        elapsed_ms: u64,
+    },
+    IdentifyStalled,
     HostWifiUnavailable,
     HostRestarted,
-    ClientRelinked { attempt: u8 },
+    ClientRelinked {
+        attempt: u8,
+    },
     ClientWifiFailed,
     ClientWifiDisconnected,
     ClientWifiRequestPending,
     Departing,
     DepartureTimedOut,
-    DepartureTimedOutWake { outcome: Option<SendOutcome> },
+    DepartureTimedOutWake {
+        outcome: Option<SendOutcome>,
+    },
     DepartureEnded,
     ClientWifiHandover,
     ClientWifiHandoverTimedOut,
     SendFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IdentifyCompletion {
+    EndMarker,
+    QuietPeriod,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,7 +223,10 @@ impl fmt::Display for RuntimeLog {
             LogKind::AttachedWifiRequested => {
                 "引き継いだトラッカーの要求で、Wi-Fi 情報を待つ状態に移りました"
             }
-            LogKind::IdentifyTimedOut => "名乗りを待つ時間が過ぎました",
+            LogKind::IdentifyCompleted { .. } => "トラッカーの名乗りを確認しました",
+            LogKind::IdentifyStalled => {
+                "トラッカーの名乗りが届きません。準備が終わるのを待っています"
+            }
             LogKind::HostWifiUnavailable => "ホストの Wi-Fi 情報が届きませんでした",
             LogKind::HostRestarted => "ホストの開始をやり直します",
             LogKind::ClientRelinked { .. } => "クライアントの開始をやり直します",
@@ -226,6 +263,13 @@ impl fmt::Display for RuntimeLog {
         }
         if let LogKind::ClientRelinked { attempt } = self.kind {
             write!(f, "（{attempt} 回目）")?;
+        }
+        if let LogKind::IdentifyCompleted { reason, elapsed_ms } = self.kind {
+            let reason = match reason {
+                IdentifyCompletion::EndMarker => "NAZZ",
+                IdentifyCompletion::QuietPeriod => "NAZZ なしの待機期限",
+            };
+            write!(f, "（理由: {reason}、接続から {elapsed_ms} ms）")?;
         }
         Ok(())
     }

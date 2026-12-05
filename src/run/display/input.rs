@@ -149,6 +149,7 @@ impl TrackerEvents {
         let observation = observe(&event);
         let previous_host = self.runtime.snapshot().host;
         let mut report_output = self.apply_report(raw.mono_us, event, wifi);
+        self.complete_pairing_identification(&mut report_output);
         self.clear_tracking_on_host_change(previous_host);
         self.observe_output(at_ms, &mut report_output);
         self.suppress_passive_wifi_timeout(&mut report_output);
@@ -430,6 +431,9 @@ impl TrackerEvents {
                 }
             }
             DongleEvent::Text { message, .. } => {
+                if matches!(&message, TrackerMessage::DeviceInfo { .. }) {
+                    output.extend(self.runtime.apply(at_ms, Input::IdentityField(slot)));
+                }
                 if let Some(map) = map_status(&message)
                     && let Some(observation) = &mut self.slots[slot.index()]
                 {
@@ -683,6 +687,7 @@ mod tests {
     mod battery;
     mod connection;
     mod handoff;
+    mod identification;
 
     fn fixture_report(at_ms: u64, bytes: Vec<u8>) -> RawReport {
         RawReport {
@@ -757,7 +762,7 @@ mod tests {
         let mut display = TrackingDisplay::new();
         let mut trace = adapter.start(0);
         display.apply(0, trace.iter().cloned());
-        for at_ms in [1, 2_001, 3_001, 10_001, 11_000] {
+        for at_ms in [1, 2_001, 3_001, 10_001, 11_000, 30_001] {
             for index in 0..3 {
                 let output = adapter.report(&pose(at_ms, index, index + 1, 1, 2));
                 display.apply(at_ms, output.iter().cloned());
@@ -769,7 +774,8 @@ mod tests {
             output,
             Output::Event(Event::HostAssigned { .. })
                 | Output::Log(openut_runtime::RuntimeLog {
-                    kind: openut_runtime::LogKind::IdentifyTimedOut,
+                    kind: openut_runtime::LogKind::IdentifyCompleted { .. }
+                        | openut_runtime::LogKind::IdentifyStalled,
                     ..
                 })
         )));
