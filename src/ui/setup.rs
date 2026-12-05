@@ -341,10 +341,13 @@ fn stage_panel(
     let square = Rect::from_min_size(pos2(inner.right() - edge, inner.top()), Vec2::splat(edge));
     let left_width = (inner.width() - edge - 40.0).max(1.0);
     let left = Rect::from_min_size(inner.min, vec2(left_width, inner.height()));
-    instructions(ui, left, view.step, screen, animations);
+    let instruction_bottom = instructions(ui, left, view.step, screen, animations);
 
     if let Some(room) = screen.room {
-        let height = (inner.height() - 216.0)
+        // A tracking-loss hint can wrap below an intro's three-line heading.
+        // Keep the existing room size when it fits, then reserve the measured text.
+        let reserved = 216.0_f32.max(instruction_bottom - left.top() + 16.0);
+        let height = (inner.height() - reserved)
             .clamp(0.0, 240.0)
             .min(left.width() / art::ROOM_ASPECT);
         let rect = Rect::from_min_size(
@@ -367,7 +370,7 @@ fn stage_panel(
 }
 
 #[cfg(windows)]
-fn instructions(ui: &egui::Ui, rect: Rect, step: u8, screen: &Screen, animations: bool) {
+fn instructions(ui: &egui::Ui, rect: Rect, step: u8, screen: &Screen, animations: bool) -> f32 {
     let p = ui.painter();
     let mut x = rect.left();
     if screen.mark != Mark::None {
@@ -409,10 +412,12 @@ fn instructions(ui: &egui::Ui, rect: Rect, step: u8, screen: &Screen, animations
             30.0,
         );
         let bounds = Rect::from_min_size(at, galley.size() + vec2(62.0, 20.0));
+        bottom = bounds.bottom();
         p.rect_filled(bounds, 8, PANEL_2);
         render::mark(p, at + vec2(25.0, 25.0), 22.0, &DeviceTone::Waiting, WAIT);
         show_galley(ui, "hint", at + vec2(46.0, 10.0), galley, INK, hint);
     }
+    bottom
 }
 
 #[cfg(windows)]

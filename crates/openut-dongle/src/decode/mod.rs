@@ -14,6 +14,7 @@ pub(crate) use pose::POSE_SIZE;
 pub use pose::PoseSample;
 pub use rf_status::SlotStatus;
 pub(crate) use text::WifiFieldShape;
+pub(crate) use text::unknown_numeric_prefix;
 pub use text::{DeviceInfoField, Redactable, TrackerMessage, WifiSecret};
 
 pub(crate) const PAIRING: u8 = 0x18;

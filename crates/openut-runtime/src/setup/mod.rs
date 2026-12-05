@@ -1,5 +1,6 @@
 //! Deterministic, user-initiated tracker map setup. The caller owns all I/O.
 
+mod log;
 pub mod scan;
 mod send;
 mod transaction;
@@ -12,11 +13,12 @@ use openut_space::Quat;
 
 use crate::{ConnId, DropReason, SendOutcome, SendSeq, Slot, Target};
 
+pub use log::{QueueReason, SaveReason, SetupLog, SetupLogKind, StartProgress, TimeoutKind};
 use scan::{ScanConfig, ScanHeight, ScanUpdate, Scanner};
 pub use send::{SetupSend, SetupSendKind};
 use transaction::{MapEvidence, SaveAttempt, SaveDecision, StartAttempt};
 pub use transaction::{MapReport, StartSent};
-pub use view::{AreaOutcome, Saving, SetupArea, SetupHint, SetupResult, SetupView};
+pub use view::{AreaOutcome, Saving, SetupArea, SetupHint, SetupLost, SetupResult, SetupView};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SetupConfig {
@@ -31,6 +33,8 @@ pub struct SetupConfig {
     pub save_wait_ms: u64,
     pub sync_grace_ms: u64,
     pub max_ms: u64,
+    pub lost_show_ms: u64,
+    pub lost_max_ms: u64,
 }
 
 impl Default for SetupConfig {
@@ -47,6 +51,8 @@ impl Default for SetupConfig {
             save_wait_ms: 30_000,
             sync_grace_ms: 180_000,
             max_ms: 900_000,
+            lost_show_ms: 500,
+            lost_max_ms: 20_000,
         }
     }
 }
@@ -105,18 +111,25 @@ pub enum SetupInput {
     },
     Overspeed(SetupConnection),
     Refined(SetupConnection),
+    /// A validated pNN/pNNN kind, never its raw payload.
+    UnknownNotice {
+        connection: SetupConnection,
+        kind: u16,
+        digits: u8,
+    },
     SendResult {
         seq: SendSeq,
         outcome: SendOutcome,
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SetupOutput {
     Send(SetupSend),
     ClearCalibration,
     SuppressSync(bool),
     ChangeHost(SetupConnection),
+    Log(Box<SetupLog>),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -173,6 +186,7 @@ pub enum Failure {
     DongleRemoved,
     HostDisconnected,
     NotTracking,
+    TrackingNotRecovered,
     TimedOut,
     SaveFailed,
     SendingDisabled,
@@ -215,6 +229,14 @@ struct Attempt {
     area_finished_on_input: bool,
     failure: Option<Failure>,
     cancelled: bool,
+    lost_since_ms: Option<u64>,
+    height_sent: [bool; 2],
+    loss_counts: [u32; 11],
+    recovery_counts: [u32; 11],
+    lost_totals_ms: [u64; 11],
+    logged_marks: [u8; 4],
+    last_save_report: Option<MapReport>,
+    save_interruption: Option<SaveReason>,
 }
 
 impl Attempt {
@@ -237,6 +259,14 @@ impl Attempt {
             area_finished_on_input: false,
             failure: None,
             cancelled: false,
+            lost_since_ms: None,
+            height_sent: [false; 2],
+            loss_counts: [0; 11],
+            recovery_counts: [0; 11],
+            lost_totals_ms: [0; 11],
+            logged_marks: [0; 4],
+            last_save_report: None,
+            save_interruption: None,
         }
     }
 
@@ -266,6 +296,7 @@ pub struct Setup {
     next_identify_ms: u64,
     suppressed: bool,
     sync_release_ms: Option<u64>,
+    logs: Vec<SetupLog>,
 }
 
 impl Setup {
@@ -285,7 +316,10 @@ impl Setup {
             .any(|tracker| tracker.pose.is_some())
     }
 
-    pub fn new(config: SetupConfig) -> Self {
+    pub fn new(mut config: SetupConfig) -> Self {
+        config.scan = config
+            .scan
+            .with_lost_show(Duration::from_millis(config.lost_show_ms));
         Self {
             config,
             now_ms: 0,
@@ -300,6 +334,7 @@ impl Setup {
             next_identify_ms: 0,
             suppressed: false,
             sync_release_ms: None,
+            logs: Vec::new(),
         }
     }
 
@@ -365,6 +400,14 @@ impl Setup {
 
         self.expire_starts(&mut out);
         self.expire_mapping(&mut out);
+        self.expire_lost(&mut out);
+        let start_before = self.attempt.start.as_ref().map(StartAttempt::progress);
+        let armed_before = self
+            .attempt
+            .scanner
+            .as_ref()
+            .and_then(Scanner::view)
+            .is_some_and(|scan| scan.armed);
         match input {
             SetupInput::Gate(gate) => self.apply_gate(gate, &mut out),
             SetupInput::AttachedTrackers(present) => self.attached_trackers = present,
@@ -387,6 +430,19 @@ impl Setup {
                 orientation,
             } => self.pose(connection, status, orientation, &mut out),
             SetupInput::Map { connection, report } => self.map(connection, report),
+            SetupInput::UnknownNotice {
+                connection,
+                kind,
+                digits,
+            } if ((digits == 2 && kind <= 99) || (digits == 3 && kind <= 999))
+                && self.is_host(connection)
+                && !self.attempt.stopped()
+                && self.attempt.stage != Stage::Identify
+                && (self.attempt.stage.creating() || self.attempt.stage == Stage::Saving) =>
+            {
+                self.log(SetupLogKind::UnknownNotice { kind, digits });
+            }
+            SetupInput::UnknownNotice { .. } => {}
             SetupInput::Overspeed(connection) if self.active_scan(connection) => {
                 let now = self.time();
                 if let Some(scanner) = &mut self.attempt.scanner {
@@ -405,7 +461,34 @@ impl Setup {
             SetupInput::Overspeed(_) | SetupInput::Refined(_) => {}
         }
 
+        self.log_start_progress(start_before, input);
         self.advance(&mut out);
+        let scan = self.attempt.scanner.as_ref().and_then(Scanner::view);
+        if armed_before
+            && scan.is_some_and(|scan| !scan.armed)
+            && self.attempt.lost_since_ms.is_some()
+            && self.loss_stage()
+        {
+            if let Some(row) = self
+                .logs
+                .iter_mut()
+                .find(|row| matches!(row.kind, SetupLogKind::TrackingLost { .. }))
+            {
+                if let SetupLogKind::TrackingLost { disarmed, .. } = &mut row.kind {
+                    *disarmed = true;
+                }
+            } else if self.attempt.loss_counts[self.scope()] <= 20 {
+                self.log(SetupLogKind::TrackingDisarmed {
+                    stage: self.attempt.stage,
+                    area: scan.map(|scan| scan.area),
+                });
+            }
+        }
+        out.extend(
+            self.logs
+                .drain(..)
+                .map(|row| SetupOutput::Log(Box::new(row))),
+        );
         out
     }
 
@@ -437,9 +520,162 @@ impl Setup {
             .and_then(|tracker| tracker.orientation)
     }
 
+    fn log(&mut self, kind: SetupLogKind) {
+        self.logs.push(SetupLog {
+            at_ms: self.now_ms,
+            elapsed_ms: self.now_ms.saturating_sub(self.attempt.begun_ms),
+            host: self.attempt.host.map(|host| host.target),
+            kind,
+        });
+    }
+
+    fn scope(&self) -> usize {
+        if matches!(self.attempt.stage, Stage::LowScan | Stage::HighScan) {
+            self.attempt
+                .scanner
+                .as_ref()
+                .and_then(Scanner::view)
+                .map_or(0, |scan| usize::from(scan.area) + 3)
+        } else {
+            match self.attempt.stage {
+                Stage::LowIntro => 1,
+                Stage::HighIntro => 2,
+                _ => 0,
+            }
+        }
+    }
+
+    fn log_stage(&mut self, stage: Stage, cancelled: bool) {
+        let scope = self.scope();
+        let ongoing = self
+            .attempt
+            .lost_since_ms
+            .filter(|_| self.loss_stage())
+            .map_or(0, |since| {
+                self.now_ms
+                    .saturating_sub(since.max(self.attempt.stage_since_ms))
+            });
+        self.log(SetupLogKind::StageChanged {
+            from: self.attempt.stage,
+            to: stage,
+            failure: self.attempt.failure,
+            cancelled,
+            start_sent: self.attempt.start_sent(),
+            losses: if self.loss_stage() {
+                self.attempt.loss_counts[scope]
+            } else {
+                0
+            },
+            recoveries: if self.loss_stage() {
+                self.attempt.recovery_counts[scope]
+            } else {
+                0
+            },
+            lost_ms: if self.loss_stage() {
+                self.attempt.lost_totals_ms[scope].saturating_add(ongoing)
+            } else {
+                0
+            },
+        });
+    }
+
     fn enter(&mut self, stage: Stage) {
+        self.log_stage(stage, self.attempt.cancelled);
         self.attempt.stage = stage;
         self.attempt.stage_since_ms = self.now_ms;
+    }
+
+    fn loss_stage(&self) -> bool {
+        matches!(
+            self.attempt.stage,
+            Stage::Center | Stage::LowIntro | Stage::LowScan | Stage::HighIntro | Stage::HighScan
+        )
+    }
+
+    fn expire_lost(&mut self, out: &mut Vec<SetupOutput>) {
+        if !self.attempt.stopped()
+            && self.loss_stage()
+            && self
+                .attempt
+                .lost_since_ms
+                .is_some_and(|since| self.now_ms.saturating_sub(since) >= self.config.lost_max_ms)
+        {
+            self.log(SetupLogKind::Timeout {
+                kind: TimeoutKind::TrackingLost,
+                limit_ms: self.config.lost_max_ms,
+                stage: self.attempt.stage,
+                area: self
+                    .attempt
+                    .scanner
+                    .as_ref()
+                    .and_then(Scanner::view)
+                    .map(|scan| scan.area),
+            });
+            self.stop(Failure::TrackingNotRecovered, out);
+        }
+    }
+
+    fn observe_loss(&mut self, status: PoseStatus) {
+        if !self.loss_stage() {
+            return;
+        }
+        let scope = self.scope();
+        if status == PoseStatus::Ok {
+            if let Some(since) = self.attempt.lost_since_ms.take() {
+                let lost_ms = self.now_ms.saturating_sub(since);
+                self.attempt.recovery_counts[scope] =
+                    self.attempt.recovery_counts[scope].saturating_add(1);
+                self.attempt.lost_totals_ms[scope] += self
+                    .now_ms
+                    .saturating_sub(since.max(self.attempt.stage_since_ms));
+                if self.attempt.recovery_counts[scope] <= 20 {
+                    self.log(SetupLogKind::TrackingRecovered { lost_ms });
+                }
+            }
+        } else if self.attempt.lost_since_ms.is_none() {
+            self.attempt.lost_since_ms = Some(self.now_ms);
+            self.attempt.loss_counts[scope] = self.attempt.loss_counts[scope].saturating_add(1);
+            if self.attempt.loss_counts[scope] <= 20 {
+                self.log(SetupLogKind::TrackingLost {
+                    status: pose_code(status),
+                    stage: self.attempt.stage,
+                    area: self
+                        .attempt
+                        .scanner
+                        .as_ref()
+                        .and_then(Scanner::view)
+                        .map(|scan| scan.area),
+                    disarmed: false,
+                });
+            }
+        }
+    }
+
+    fn log_start_progress(
+        &mut self,
+        before: Option<transaction::StartProgressView>,
+        input: SetupInput,
+    ) {
+        let Some(after) = self.attempt.start.as_ref().map(StartAttempt::progress) else {
+            return;
+        };
+        let Some(before) = before else {
+            return;
+        };
+        if !before.marker && after.marker {
+            let marker = match input {
+                SetupInput::Pose { status, .. } => StartProgress::PoseMarker(pose_code(status)),
+                SetupInput::Map { report, .. } => StartProgress::MapMarker(report),
+                _ => return,
+            };
+            self.log(SetupLogKind::StartProgress(marker));
+        }
+        if !before.tracked && after.tracked {
+            self.log(SetupLogKind::StartProgress(StartProgress::TrackingStarted));
+        }
+        if before.tracked && !after.tracked {
+            self.log(SetupLogKind::StartProgress(StartProgress::TrackingReset));
+        }
     }
 
     fn elapsed_on_stage(&self, duration_ms: u64) -> bool {
@@ -496,6 +732,11 @@ impl Setup {
         }
         match self.attempt.stage {
             Stage::Saving | Stage::SaveUnconfirmed => {
+                self.attempt.save_interruption = Some(if reason == Failure::HostDisconnected {
+                    SaveReason::HostChanged
+                } else {
+                    SaveReason::AccessLost
+                });
                 if let Some(save) = &mut self.attempt.save {
                     save.interrupt();
                 }
@@ -528,9 +769,12 @@ impl Setup {
         {
             self.pending_starts.push(start);
         }
+        let previous_stage = self.attempt.stage;
         self.attempt = Attempt::new(self.now_ms, self.next_seq);
+        self.attempt.stage = previous_stage;
         self.next_identify_ms = self.now_ms;
         self.set_suppression(false, out);
+        self.log(SetupLogKind::Started(self.config));
         self.enter(Stage::Identify);
     }
 
@@ -554,9 +798,13 @@ impl Setup {
             return;
         }
         if self.attempt.stage == Stage::Identify {
-            self.enter(Stage::Idle);
+            self.log_stage(Stage::Idle, true);
+            self.attempt.stage = Stage::Idle;
+            self.attempt.stage_since_ms = self.now_ms;
         } else if self.attempt.stage.creating() {
+            self.log_missing_start();
             self.attempt.cancelled = true;
+            self.log_stage(self.attempt.stage, true);
             self.set_suppression(false, out);
         }
     }
@@ -651,10 +899,25 @@ impl Setup {
 
     fn center(&mut self, connection: SetupConnection, out: &mut Vec<SetupOutput>) {
         let orientation = self.host_orientation();
-        if !orientation.is_some_and(|pose| self.config.scan.level_ok(pose)) {
+        let accepted = orientation.is_some_and(|pose| self.config.scan.level_ok(pose));
+        self.log(SetupLogKind::CenterButton {
+            accepted,
+            tracked: self
+                .tracker(connection)
+                .is_some_and(|tracker| tracker.pose == Some(PoseStatus::Ok)),
+            angle_tenths: orientation
+                .and_then(|pose| self.config.scan.level_angle(pose))
+                .map(|degrees| (degrees * 10.0).round() as i32),
+        });
+        if !accepted {
             return;
         }
-        if let Ok(scanner) = Scanner::new(self.config.scan, orientation) {
+        if let Ok(scanner) = Scanner::new(
+            self.config
+                .scan
+                .with_lost_show(Duration::from_millis(self.config.lost_show_ms)),
+            orientation,
+        ) {
             self.attempt.scanner = Some(scanner);
             self.request(connection, SetupSendKind::SetCenter, out);
             self.enter(Stage::LowIntro);
@@ -684,6 +947,13 @@ impl Setup {
         {
             start.note_pose(self.now_ms, status);
         }
+        self.observe_loss(status);
+        if self.loss_stage() && !self.active_scan(connection) {
+            let now = self.time();
+            if let Some(scanner) = &mut self.attempt.scanner {
+                scanner.tracking(now, status);
+            }
+        }
         if self.active_scan(connection) {
             let now = self.time();
             if let Some(scanner) = &mut self.attempt.scanner {
@@ -711,17 +981,28 @@ impl Setup {
         if matches!(self.attempt.stage, Stage::Saving | Stage::SaveUnconfirmed)
             && let Some(save) = &mut self.attempt.save
         {
+            self.attempt.last_save_report = Some(report);
             save.note_map(report);
         }
     }
 
     fn send_result(&mut self, seq: SendSeq, outcome: SendOutcome, out: &mut Vec<SetupOutput>) {
+        let mapping_result = self
+            .attempt
+            .start
+            .as_ref()
+            .is_some_and(|start| start.mapping_sequence(seq));
         if let Some(update) = self
             .attempt
             .start
             .as_mut()
             .and_then(|start| start.note_result(seq, outcome))
         {
+            if mapping_result {
+                self.log(SetupLogKind::StartProgress(StartProgress::MappingResult(
+                    outcome,
+                )));
+            }
             if update.clear_calibration {
                 out.push(SetupOutput::ClearCalibration);
             }
@@ -771,6 +1052,17 @@ impl Setup {
                 .mapping_since_ms
                 .is_some_and(|started| self.now_ms.saturating_sub(started) >= self.config.max_ms)
         {
+            self.log(SetupLogKind::Timeout {
+                kind: TimeoutKind::Overall,
+                limit_ms: self.config.max_ms,
+                stage: self.attempt.stage,
+                area: self
+                    .attempt
+                    .scanner
+                    .as_ref()
+                    .and_then(Scanner::view)
+                    .map(|scan| scan.area),
+            });
             self.stop(Failure::TimedOut, out);
         }
     }
@@ -793,6 +1085,7 @@ impl Setup {
                     if start.timed_out(self.now_ms) {
                         self.stop(Failure::NotTracking, out);
                     } else if start.settled(self.now_ms, self.config.settle_ms) {
+                        self.log(SetupLogKind::StartProgress(StartProgress::Settled));
                         self.enter(Stage::Center);
                     }
                 }
@@ -835,33 +1128,68 @@ impl Setup {
         let Some(host) = self.check_host(out) else {
             return;
         };
-        let (height, kind, stage) = if self.attempt.stage == Stage::LowIntro {
-            (ScanHeight::Low, SetupSendKind::StartLowScan, Stage::LowScan)
+        let (height, stage) = if self.attempt.stage == Stage::LowIntro {
+            (ScanHeight::Low, Stage::LowScan)
         } else {
-            (
-                ScanHeight::High,
-                SetupSendKind::StartHighScan,
-                Stage::HighScan,
-            )
+            (ScanHeight::High, Stage::HighScan)
         };
         let now = self.time();
+        let host_pose = self
+            .tracker(host)
+            .and_then(|tracker| tracker.pose.map(|status| (status, tracker.orientation)));
+        if let Some(scanner) = &mut self.attempt.scanner
+            && let Some((status, _)) = host_pose
+        {
+            scanner.tracking(now, status);
+        }
         if let Some(scanner) = &mut self.attempt.scanner
             && scanner.start_height(height, now)
         {
-            self.request(host, kind, out);
+            if let Some((status, orientation)) =
+                host_pose.filter(|(status, _)| *status != PoseStatus::Ok)
+            {
+                scanner.observe(now, orientation, status);
+            }
+            let _ = host;
             self.attempt.next_area_started = true;
             self.enter(stage);
+            self.log_area_started();
         }
     }
 
     fn scan_update(&mut self, update: ScanUpdate, out: &mut Vec<SetupOutput>) {
         self.attempt.next_area_started |= update.next_area_started;
+        if update.next_area_started {
+            self.log_area_started();
+        }
+        self.log_scan_marks(update);
+        if update.height_ready
+            && !self.attempt.stopped()
+            && let Some(scan) = self.attempt.scanner.as_ref().and_then(Scanner::view)
+        {
+            let height = usize::from(scan.area >= 4);
+            if !self.attempt.height_sent[height]
+                && let Some(host) = self.check_host(out)
+            {
+                self.attempt.height_sent[height] = true;
+                self.request(
+                    host,
+                    if height == 0 {
+                        SetupSendKind::StartLowScan
+                    } else {
+                        SetupSendKind::StartHighScan
+                    },
+                    out,
+                );
+            }
+        }
         if update.area_finished.is_none() {
             return;
         }
         let Some(scan) = self.attempt.scanner.as_ref().and_then(Scanner::view) else {
             return;
         };
+        self.log_area_finished(scan, update);
         self.attempt.area_finished_on_input = true;
         self.attempt.marks_by_finished_area[usize::from(scan.area)] = scan.marks.iter().sum();
         match scan.area {
@@ -909,18 +1237,39 @@ impl Setup {
         };
         match save.decision(self.now_ms) {
             SaveDecision::AwaitOutcome | SaveDecision::AwaitReport => {}
-            SaveDecision::Unconfirmed => self.unconfirmed(Saving::Unconfirmed),
-            SaveDecision::Unknown => self.unconfirmed(Saving::Unknown),
+            SaveDecision::Unconfirmed => {
+                if self.attempt.stage != Stage::SaveUnconfirmed {
+                    self.log_save(SaveReason::WaitExpired);
+                }
+                self.unconfirmed(Saving::Unconfirmed);
+            }
+            SaveDecision::Unknown => {
+                self.log_save(
+                    self.attempt
+                        .save_interruption
+                        .unwrap_or(SaveReason::MissingStartEvidence),
+                );
+                self.unconfirmed(Saving::Unknown);
+            }
             SaveDecision::Dropped(reason) => {
+                self.log_save(self.attempt.save_interruption.unwrap_or(
+                    if matches!(reason, DropReason::Disconnected | DropReason::HostChanged) {
+                        SaveReason::HostChanged
+                    } else {
+                        SaveReason::AccessLost
+                    },
+                ));
                 self.attempt.saving = None;
                 self.stop(self.drop_failure(reason), out);
             }
             SaveDecision::Saved => {
+                self.log_save(SaveReason::MapReport);
                 self.attempt.saving = Some(Saving::Saved);
                 self.enter(Stage::Done);
                 self.release_after_grace();
             }
             SaveDecision::Failed => {
+                self.log_save(SaveReason::MapReport);
                 self.attempt.saving = Some(Saving::Failed);
                 self.stop(Failure::SaveFailed, out);
             }
@@ -943,6 +1292,30 @@ impl Setup {
     ) -> SendSeq {
         self.next_seq = self.next_seq.wrapping_add(1);
         let seq = SendSeq(self.next_seq);
+        if let Some(reason) = match kind {
+            SetupSendKind::SetCenter => Some(QueueReason::CenterAccepted),
+            SetupSendKind::StartLowScan | SetupSendKind::StartHighScan => Some(
+                if self
+                    .attempt
+                    .scanner
+                    .as_ref()
+                    .and_then(Scanner::view)
+                    .is_some_and(|scan| !scan.marks.iter().all(|count| *count >= 1))
+                {
+                    QueueReason::FirstAreaFinished
+                } else {
+                    QueueReason::FirstDirections
+                },
+            ),
+            SetupSendKind::EndScan => Some(QueueReason::AllAreasFinished),
+            SetupSendKind::SaveMap => Some(QueueReason::SaveDelay),
+            _ => None,
+        } {
+            self.log(SetupLogKind::Queued {
+                command: kind,
+                reason,
+            });
+        }
         out.push(SetupOutput::Send(SetupSend {
             seq,
             connection,
@@ -959,8 +1332,23 @@ impl Setup {
         })
     }
 
+    fn log_missing_start(&mut self) {
+        if self.attempt.stage == Stage::Starting
+            && let Some(start) = &self.attempt.start
+        {
+            let progress = start.progress();
+            self.log(SetupLogKind::StartProgress(StartProgress::Missing {
+                mapping_result: !progress.mapping_result,
+                marker: !progress.marker,
+                settled: !start.settled(self.now_ms, self.config.settle_ms),
+            }));
+        }
+    }
+
     fn stop(&mut self, reason: Failure, out: &mut Vec<SetupOutput>) {
+        self.log_missing_start();
         self.attempt.failure = Some(reason);
+        self.log_stage(self.attempt.stage, false);
         self.set_suppression(false, out);
     }
 
@@ -975,6 +1363,21 @@ impl Setup {
     fn release_after_grace(&mut self) {
         if self.suppressed {
             self.sync_release_ms = Some(self.now_ms.saturating_add(self.config.sync_grace_ms));
+        }
+    }
+}
+
+fn pose_code(status: PoseStatus) -> i64 {
+    match status {
+        PoseStatus::Ok => 2,
+        PoseStatus::Lost => 3,
+        PoseStatus::RecentlyLost => 4,
+        PoseStatus::Other(code) => {
+            if code < 0 {
+                code
+            } else {
+                code & 0xf
+            }
         }
     }
 }

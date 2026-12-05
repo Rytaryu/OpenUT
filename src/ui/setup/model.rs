@@ -266,9 +266,10 @@ fn running(view: &SetupView) -> Screen {
     }
     screen.hint = view.hint.and_then(|hint| match (view.stage, hint) {
         (Stage::Center, SetupHint::HoldLevel) => Some("まっすぐ|持ってください"),
-        (Stage::LowScan | Stage::HighScan, SetupHint::TrackingLost) => {
-            Some("トラッカーのカメラを|部屋に向けてください")
-        }
+        (
+            Stage::Center | Stage::LowIntro | Stage::LowScan | Stage::HighIntro | Stage::HighScan,
+            SetupHint::TrackingLost,
+        ) => Some("トラッカーのカメラを|部屋に向けてください"),
         (Stage::LowScan | Stage::HighScan, SetupHint::MoveSlowly) => {
             Some("ゆっくり|動かしてください")
         }
@@ -368,7 +369,7 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
             "ドングルが|外れたので、|セットアップを|止めました".into(),
             "ドングルをPCに接続し、|OpenUTを起動し直してください",
         ),
-        Failure::NotTracking => (
+        Failure::NotTracking | Failure::TrackingNotRecovered => (
             "トラッカーが|位置を|出せませんでした".into(),
             "トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください",
         ),

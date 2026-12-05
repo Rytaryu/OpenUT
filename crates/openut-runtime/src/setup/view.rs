@@ -44,6 +44,12 @@ pub struct SetupResult {
     pub overall: AreaQuality,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SetupLost {
+    pub elapsed_s: u64,
+    pub remaining_s: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SetupView {
     pub stage: Stage,
@@ -60,6 +66,7 @@ pub struct SetupView {
     pub aim: Option<Aim>,
     pub orientation: Option<Quat>,
     pub hint: Option<SetupHint>,
+    pub lost: Option<SetupLost>,
     pub progress: f64,
     pub elapsed_s: u64,
     pub result: Option<SetupResult>,
@@ -100,11 +107,16 @@ impl Setup {
         let level_ok = self
             .host_orientation()
             .is_some_and(|orientation| self.config.scan.level_ok(orientation));
-        let hint = match scan.and_then(|view| view.hint) {
-            Some(ScanHint::TrackingLost) => Some(SetupHint::TrackingLost),
-            Some(ScanHint::MoveSlowly) => Some(SetupHint::MoveSlowly),
-            None if attempt.stage == Stage::Center && !level_ok => Some(SetupHint::HoldLevel),
-            None => None,
+        let tracking_lost = self.loss_stage() && attempt.lost_since_ms.is_some();
+        let hint = if tracking_lost {
+            Some(SetupHint::TrackingLost)
+        } else {
+            match scan.and_then(|view| view.hint) {
+                Some(ScanHint::TrackingLost) => Some(SetupHint::TrackingLost),
+                Some(ScanHint::MoveSlowly) => Some(SetupHint::MoveSlowly),
+                None if attempt.stage == Stage::Center && !level_ok => Some(SetupHint::HoldLevel),
+                None => None,
+            }
         };
         let result = if attempt.stage.step() == 6 && attempt.stage != Stage::Refining {
             let quality = std::array::from_fn(|index| {
@@ -136,6 +148,21 @@ impl Setup {
             aim: scan.and_then(|view| view.aim),
             orientation: scan.and_then(|view| view.orientation),
             hint,
+            lost: if !attempt.stopped() && self.loss_stage() {
+                attempt.lost_since_ms.and_then(|since| {
+                    let elapsed = self.now_ms.saturating_sub(since);
+                    (elapsed >= self.config.lost_show_ms).then_some(SetupLost {
+                        elapsed_s: elapsed / 1_000,
+                        remaining_s: self
+                            .config
+                            .lost_max_ms
+                            .saturating_sub(elapsed)
+                            .div_ceil(1_000),
+                    })
+                })
+            } else {
+                None
+            },
             progress: if attempt.stage.step() == 6 {
                 1.0
             } else {

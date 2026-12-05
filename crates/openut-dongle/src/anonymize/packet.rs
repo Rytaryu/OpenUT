@@ -8,6 +8,7 @@ use crate::decode::{
     addr::report_address_range,
     declared_report, normalize,
     rf_status::{SLOT_BYTES, SLOTS_START},
+    unknown_numeric_prefix,
 };
 use crate::projection::pose_failures;
 use crate::record::{OmittedReason, TrackerLabel};
@@ -256,6 +257,7 @@ fn private_prefix(bytes: &[u8]) -> Option<(usize, Option<Kind>)> {
     ]
     .into_iter()
     .find_map(|(prefix, kind)| bytes.starts_with(prefix).then_some((prefix.len(), kind)))
+    .or_else(|| unknown_numeric_prefix(bytes).map(|prefix| (prefix, None)))
 }
 
 fn valid_public_text(text: &str) -> bool {

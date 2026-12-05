@@ -489,6 +489,28 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unknown_numeric_notice_values_reintroduced_after_rebuilding() {
+        for notice in ["p83:9:8", "p94:0:0:FAKE_PRIVATE_FLAGS"] {
+            let mut report = vec![0x28, 1, 0, 0x41, 0x52, 0x63, 0x74, 0x85, 0x96, 1, 1];
+            report.push(u8::try_from(notice.len()).expect("short synthetic notice"));
+            report.extend_from_slice(notice.as_bytes());
+            let recording = input(report);
+            assert!(anonymize_recording(Cursor::new(&recording), None).is_ok());
+
+            let copied_value = rebuild_and_check(
+                Cursor::new(&recording),
+                None,
+                |bytes, tracker, event, replace| {
+                    let mut rebuilt = packet::rebuild(bytes, tracker, event, replace)?;
+                    rebuilt[12..12 + notice.len()].copy_from_slice(notice.as_bytes());
+                    Ok(rebuilt)
+                },
+            );
+            assert!(matches!(copied_value, Err(ExportError::Residual)));
+        }
+    }
+
+    #[test]
     fn uses_the_hub_alias_and_preserves_the_original_width() {
         let tsv = "kind\toriginal\treplacement\nTRACKER\tSYNTHETIC-SEQUENCE\tTRACKER-B\nWIFI\tTEST\\\"NAME\tWIFI-A\n";
         let mut replacements = Replacements::from_tsv(Some(tsv)).expect("private mapping");
