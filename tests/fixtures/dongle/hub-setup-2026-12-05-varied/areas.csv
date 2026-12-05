@@ -1,0 +1,11 @@
+attempt,area,t_scan_screen_s,t_dots_s,t_end_s,front_yaw_deg,front_from
+1,0,98.04,98.31,119.77,25.4,lr_marks_center
+1,1,126.27,127.11,173.01,-64.6,area0_front_minus_90
+2,0,197.57,197.84,217.94,10.4,lr_marks_center
+2,1,223.64,224.44,254.91,-75.6,lr_marks_center
+2,2,257.91,258.74,282.74,-168.6,lr_marks_center
+2,3,285.24,286.07,319.24,96.4,lr_marks_center
+2,4,324.97,325.21,354.34,10.4,lr_marks_center
+2,5,361.77,362.61,381.21,-76.6,lr_marks_center
+2,6,383.71,384.51,437.54,-168.6,same_as_area2
+2,7,440.11,440.91,459.47,97.1,lr_marks_center
