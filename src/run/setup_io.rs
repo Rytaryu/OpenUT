@@ -490,7 +490,9 @@ fn status(view: SetupView) -> &'static str {
             Failure::HubRunning | Failure::HubAppeared => "VIVE Hub が動いています",
             Failure::DongleRemoved => "ドングルが接続されていません",
             Failure::HostDisconnected => "ホストとの接続が切れました",
-            Failure::NotTracking => "トラッカーが位置を出せませんでした",
+            Failure::NotTracking | Failure::TrackingNotRecovered => {
+                "トラッカーが位置を出せませんでした"
+            }
             Failure::TimedOut => "時間内に完了できませんでした",
             Failure::SaveFailed => "トラッカーマップを保存できませんでした",
             Failure::SendingDisabled => operation_reason::TRIAL_DISABLED.0,
@@ -705,6 +707,49 @@ mod tests {
         setup.apply(7, SetupInput::Tick);
         assert_eq!(setup.flow().view().stage, Stage::LowScan);
         (setup, sender, connection)
+    }
+
+    #[test]
+    fn setup_log_effects_reach_the_application_queue_once_without_private_values() {
+        use openut_runtime::setup::{SetupLog, SetupLogKind};
+
+        let (mut setup, _sender, connection) = start_scan(ProgressMode::Pose);
+        setup.take_effects();
+        setup.take_sends();
+        for (at_ms, kind, digits, token) in
+            [(8, 83, 2, "p83"), (9, 83, 3, "p083"), (10, 0, 2, "p00")]
+        {
+            setup.apply(
+                at_ms,
+                SetupInput::UnknownNotice {
+                    connection,
+                    kind,
+                    digits,
+                },
+            );
+            let effects = setup.take_effects();
+            assert_eq!(
+                effects,
+                vec![SetupOutput::Log(Box::new(SetupLog {
+                    at_ms,
+                    elapsed_ms: at_ms - 1,
+                    host: Some(connection.target),
+                    kind: SetupLogKind::UnknownNotice { kind, digits },
+                }))],
+            );
+            let SetupOutput::Log(line) = &effects[0] else {
+                panic!("expected a setup log effect");
+            };
+            assert_eq!(
+                line.to_string(),
+                format!(
+                    "setup: at_ms={at_ms} elapsed_ms={} host=A slot=0 unknown_notice={token}",
+                    at_ms - 1
+                )
+            );
+            assert!(setup.take_effects().is_empty());
+            assert!(setup.take_sends().is_empty());
+        }
     }
 
     #[test]

@@ -54,6 +54,7 @@ pub struct ScanSettings {
     pub max_turn_deg_s: f64,
     pub hold: Duration,
     pub overspeed_hold: Duration,
+    pub lost_show: Duration,
     pub area_max: Duration,
     pub area_timer: Duration,
 }
@@ -73,6 +74,7 @@ impl Default for ScanSettings {
             max_turn_deg_s: 180.0,
             hold: Duration::from_millis(200),
             overspeed_hold: Duration::from_secs(1),
+            lost_show: Duration::from_millis(500),
             area_max: Duration::from_secs(60),
             area_timer: Duration::from_secs(25),
         }
@@ -140,12 +142,28 @@ impl TryFrom<ScanSettings> for ScanConfig {
 }
 
 impl ScanConfig {
+    pub fn with_lost_show(mut self, lost_show: Duration) -> Self {
+        self.0.lost_show = lost_show;
+        self
+    }
+
     pub fn progress_mode(self) -> ProgressMode {
         self.0.progress
     }
 
     pub fn reach_tol_deg(self) -> f64 {
         self.0.reach_tol_deg
+    }
+
+    pub fn level_angle(self, orientation: Quat) -> Option<f64> {
+        let facing = self.facing(orientation.normalized()?);
+        let elevation = facing.dot(self.up());
+        Some(
+            elevation
+                .abs()
+                .atan2((facing - self.up() * elevation).norm())
+                .to_degrees(),
+        )
     }
 
     pub fn level_ok(self, orientation: Quat) -> bool {
@@ -274,6 +292,18 @@ pub struct ScanUpdate {
     pub marks_added: u8,
     pub area_finished: Option<AreaQuality>,
     pub next_area_started: bool,
+    /// First passes in all four directions, or completion of area 0/4.
+    pub height_ready: bool,
+}
+
+/// Per-area counters. Elapsed time excludes every non-tracking interval.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ScanMetrics {
+    pub elapsed_ms: u64,
+    pub lost_ms: u64,
+    pub loss_count: u32,
+    pub overspeed_count: u32,
+    pub overspeed_notice_count: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -299,6 +329,11 @@ struct Area {
     armed: bool,
     hold: Option<(usize, Duration)>,
     disturbed: bool,
+    lost: Duration,
+    loss_count: u32,
+    overspeed_count: u32,
+    overspeed_notice_count: u32,
+    height_ready: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -308,7 +343,12 @@ struct CompletedArea {
 }
 
 impl Area {
-    fn new(index: u8, started: Duration, forward: Option<Vec3>) -> Self {
+    fn new(
+        index: u8,
+        started: Duration,
+        forward: Option<Vec3>,
+        lost_since: Option<Duration>,
+    ) -> Self {
         Self {
             index,
             forward,
@@ -318,6 +358,38 @@ impl Area {
             armed: false,
             hold: None,
             disturbed: false,
+            lost: Duration::ZERO,
+            loss_count: u32::from(lost_since.is_some()),
+            overspeed_count: 0,
+            overspeed_notice_count: 0,
+            height_ready: false,
+        }
+    }
+
+    fn lost_time(&self, at: Duration, lost_since: Option<Duration>) -> Duration {
+        self.lost.saturating_add(
+            lost_since
+                .filter(|_| self.finished.is_none())
+                .map_or(Duration::ZERO, |since| {
+                    at.saturating_sub(since.max(self.started))
+                }),
+        )
+    }
+
+    fn elapsed(&self, at: Duration, lost_since: Option<Duration>) -> Duration {
+        self.finished
+            .unwrap_or(at)
+            .saturating_sub(self.started)
+            .saturating_sub(self.lost_time(at, lost_since))
+    }
+
+    fn ready(&mut self, update: &mut ScanUpdate) {
+        if self.index.is_multiple_of(AREAS_PER_HEIGHT)
+            && !self.height_ready
+            && (self.marks.iter().all(|count| *count >= 1) || self.finished.is_some())
+        {
+            self.height_ready = true;
+            update.height_ready = true;
         }
     }
 
@@ -335,7 +407,8 @@ pub struct Scanner {
     completed: [Option<CompletedArea>; 8],
     now: Duration,
     last_pose: Option<Observation>,
-    tracking_unavailable: bool,
+    status: PoseStatus,
+    lost_since: Option<Duration>,
     overspeed_until: Duration,
 }
 
@@ -363,7 +436,8 @@ impl Scanner {
             completed: [None; 8],
             now: Duration::ZERO,
             last_pose: None,
-            tracking_unavailable: false,
+            status: PoseStatus::Ok,
+            lost_since: None,
             overspeed_until: Duration::ZERO,
         })
     }
@@ -384,19 +458,22 @@ impl Scanner {
         };
         self.now = at;
         self.last_pose = None;
-        self.tracking_unavailable = false;
         self.area = Some(Area::new(
             index,
             at,
             self.center.map(|center| center.forward),
+            self.lost_since,
         ));
+        if let Some(area) = self.area.as_mut() {
+            area.disturbed = matches!(self.status, PoseStatus::Lost | PoseStatus::RecentlyLost);
+        }
         true
     }
 
     pub fn view(&self) -> Option<ScanView> {
         let area = self.area.as_ref()?;
         let pose = self.last_pose;
-        let hint = if self.tracking_unavailable {
+        let hint = if self.status != PoseStatus::Ok {
             Some(ScanHint::TrackingLost)
         } else if self.now < self.overspeed_until || pose.is_some_and(|item| item.fast) {
             Some(ScanHint::MoveSlowly)
@@ -415,6 +492,65 @@ impl Scanner {
             area_done: area.finished.is_some(),
             quality: self.completed[usize::from(area.index)].map(|completed| completed.quality),
         })
+    }
+
+    pub fn metrics(&self) -> Option<ScanMetrics> {
+        let area = self.area.as_ref()?;
+        Some(ScanMetrics {
+            elapsed_ms: millis(area.elapsed(self.now, self.lost_since)),
+            lost_ms: millis(area.lost_time(self.now, self.lost_since)),
+            loss_count: area.loss_count,
+            overspeed_count: area.overspeed_count,
+            overspeed_notice_count: area.overspeed_notice_count,
+        })
+    }
+
+    /// Updates tracking during an introduction without progressing or turning an area.
+    pub fn tracking(&mut self, at: Duration, status: PoseStatus) -> ScanUpdate {
+        if at >= self.now {
+            self.now = at;
+            self.disarm_lost(at);
+            self.set_tracking(at, status);
+        }
+        ScanUpdate::default()
+    }
+
+    fn set_tracking(&mut self, at: Duration, status: PoseStatus) {
+        self.status = status;
+        if status == PoseStatus::Ok {
+            if let Some(since) = self.lost_since.take() {
+                self.last_pose = None;
+                if let Some(area) = self.area.as_mut().filter(|area| area.finished.is_none()) {
+                    area.lost = area
+                        .lost
+                        .saturating_add(at.saturating_sub(since.max(area.started)));
+                }
+            }
+        } else {
+            if self.lost_since.is_none() {
+                self.lost_since = Some(at);
+                if let Some(area) = self.area.as_mut().filter(|area| area.finished.is_none()) {
+                    area.loss_count = area.loss_count.saturating_add(1);
+                }
+            }
+            if let Some(area) = self.area.as_mut() {
+                area.hold = None;
+                if area.finished.is_none() {
+                    area.disturbed |= matches!(status, PoseStatus::Lost | PoseStatus::RecentlyLost);
+                }
+            }
+        }
+        self.disarm_lost(at);
+    }
+
+    fn disarm_lost(&mut self, at: Duration) {
+        if self
+            .lost_since
+            .is_some_and(|since| at - since >= self.config.0.lost_show)
+            && let Some(area) = self.area.as_mut()
+        {
+            area.armed = false;
+        }
     }
 
     pub fn turn_direction(&self) -> Option<TurnDirection> {
@@ -458,6 +594,7 @@ impl Scanner {
             if let Some(area) = self.area.as_mut().filter(|area| area.finished.is_none()) {
                 area.disturbed = true;
                 area.hold = None;
+                area.overspeed_notice_count = area.overspeed_notice_count.saturating_add(1);
             }
         }
         update
@@ -468,6 +605,7 @@ impl Scanner {
             return ScanUpdate::default();
         };
         if self.config.0.progress == ProgressMode::Button
+            && self.lost_since.is_none()
             && let Some(area) = self.area.as_mut().filter(|area| area.finished.is_none())
         {
             area.marks = [2; 4];
@@ -484,21 +622,30 @@ impl Scanner {
         orientation: Option<Quat>,
         status: PoseStatus,
     ) -> ScanUpdate {
+        if at < self.now {
+            return ScanUpdate::default();
+        }
+        // Apply loss before time progression; recovery closes the entire paused interval.
+        self.disarm_lost(at);
+        self.set_tracking(at, status);
         let Some(mut update) = self.advance(at, true) else {
             return ScanUpdate::default();
         };
         if let Some(center) = self.center {
-            let orientation = orientation
-                .filter(|_| status == PoseStatus::Ok)
+            let unit = orientation
+                .filter(|_| {
+                    matches!(
+                        status,
+                        PoseStatus::Ok | PoseStatus::Lost | PoseStatus::RecentlyLost
+                    )
+                })
                 .and_then(Quat::normalized);
-            if let Some(unit) = orientation {
-                self.observe_pose(at, center, unit, &mut update);
+            if let Some(unit) = unit {
+                self.observe_pose(at, center, unit, status == PoseStatus::Ok, &mut update);
             } else {
                 self.last_pose = None;
-                self.tracking_unavailable = true;
-                if let Some(area) = self.area.as_mut().filter(|area| area.finished.is_none()) {
+                if let Some(area) = self.area.as_mut() {
                     area.hold = None;
-                    area.disturbed |= matches!(status, PoseStatus::Lost | PoseStatus::RecentlyLost);
                 }
             }
         }
@@ -511,33 +658,37 @@ impl Scanner {
         at: Duration,
         center: Center,
         orientation: Quat,
+        tracking: bool,
         update: &mut ScanUpdate,
     ) {
         let config = self.config;
         let facing = config.facing(orientation);
         let relative_orientation = orientation * center.orientation.conjugate();
-        let fast = self.last_pose.is_some_and(|last| {
-            let delta = relative_orientation * last.relative_orientation.conjugate();
-            let angle = 2.0
-                * Vec3::new(delta.x, delta.y, delta.z)
-                    .norm()
-                    .atan2(delta.w.abs())
-                    .to_degrees();
-            let elapsed = (at - last.at).as_secs_f64();
-            !within(angle, config.0.max_turn_deg_s * elapsed)
-        });
+        let fast = tracking
+            && self.last_pose.is_some_and(|last| {
+                let delta = relative_orientation * last.relative_orientation.conjugate();
+                let angle = 2.0
+                    * Vec3::new(delta.x, delta.y, delta.z)
+                        .norm()
+                        .atan2(delta.w.abs())
+                        .to_degrees();
+                let elapsed = (at - last.at).as_secs_f64();
+                !within(angle, config.0.max_turn_deg_s * elapsed)
+            });
         self.last_pose = Some(Observation {
             at,
             facing,
             relative_orientation,
             fast,
         });
-        self.tracking_unavailable = false;
         let Some(area) = self.area.as_mut() else {
             return;
         };
-        if update.area_finished.is_some() {
+        if !tracking || update.area_finished.is_some() {
             return;
+        }
+        if fast && area.finished.is_none() {
+            area.overspeed_count = area.overspeed_count.saturating_add(1);
         }
         let Some(forward) = area.forward else {
             return;
@@ -580,6 +731,7 @@ impl Scanner {
             area.hold = None;
             area.armed = false;
             update.marks_added = 1;
+            area.ready(update);
             if area.marks == [2; 4] {
                 let quality = if area.disturbed {
                     AreaQuality::Fair
@@ -626,7 +778,7 @@ impl Scanner {
             };
             if within(angle_deg(next, horizontal), config.0.turn_tol_deg) {
                 self.turn_direction = Some(direction);
-                self.area = Some(Area::new(area.index + 1, at, Some(next)));
+                self.area = Some(Area::new(area.index + 1, at, Some(next), self.lost_since));
                 update.next_area_started = true;
             }
         }
@@ -637,6 +789,7 @@ impl Scanner {
             return None;
         }
         self.now = at;
+        self.disarm_lost(at);
         let mut update = ScanUpdate::default();
         let Some(area) = self.area.as_mut() else {
             return Some(update);
@@ -649,11 +802,11 @@ impl Scanner {
             {
                 return Some(update);
             }
-            *area = Area::new(area.index + 1, finished, None);
+            *area = Area::new(area.index + 1, finished, None, self.lost_since);
             update.next_area_started = true;
         }
-        let elapsed = at - area.started;
-        if settings.progress == ProgressMode::Timer {
+        let elapsed = area.elapsed(at, self.lost_since);
+        if settings.progress == ProgressMode::Timer && self.lost_since.is_none() {
             let marks = (elapsed.as_nanos() * u128::from(MARKS_PER_AREA)
                 / settings.area_timer.as_nanos())
             .min(u128::from(MARKS_PER_AREA)) as u8;
@@ -663,8 +816,9 @@ impl Scanner {
                 area.marks[direction] += 1;
             }
             update.marks_added = marks - previous;
+            area.ready(&mut update);
             if marks == MARKS_PER_AREA {
-                let finished = area.started.saturating_add(settings.area_timer);
+                let finished = at.saturating_sub(elapsed.saturating_sub(settings.area_timer));
                 self.finish_area(
                     finished,
                     AreaQuality::Unknown,
@@ -686,11 +840,9 @@ impl Scanner {
         if settings.progress == ProgressMode::Timer {
             return;
         }
-        let Some(area) = self
-            .area
-            .as_ref()
-            .filter(|area| area.finished.is_none() && at - area.started >= settings.area_max)
-        else {
+        let Some(area) = self.area.as_ref().filter(|area| {
+            area.finished.is_none() && area.elapsed(at, self.lost_since) >= settings.area_max
+        }) else {
             return;
         };
         let quality = if settings.progress == ProgressMode::Pose {
@@ -698,7 +850,10 @@ impl Scanner {
         } else {
             AreaQuality::Unknown
         };
-        let finished = area.started.saturating_add(settings.area_max);
+        let finished = at.saturating_sub(
+            area.elapsed(at, self.lost_since)
+                .saturating_sub(settings.area_max),
+        );
         self.finish_area(finished, quality, AreaOutcome::TimedOut, update);
     }
 
@@ -710,13 +865,19 @@ impl Scanner {
         update: &mut ScanUpdate,
     ) {
         if let Some(area) = &mut self.area {
+            area.lost = area.lost_time(at, self.lost_since);
             area.finished = Some(at);
+            area.ready(update);
             area.armed = false;
             area.hold = None;
             self.completed[usize::from(area.index)] = Some(CompletedArea { quality, outcome });
             update.area_finished = Some(quality);
         }
     }
+}
+
+fn millis(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn unit_axis(axis: SignedAxis) -> Vec3 {

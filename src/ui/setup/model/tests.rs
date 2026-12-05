@@ -697,3 +697,58 @@ fn current_hints_and_result_quality_use_the_design_words() {
         ["良好", "普通", "悪い", "分からない"]
     );
 }
+
+#[test]
+fn loss_hint_uses_the_existing_copy_in_all_affected_stages_without_showing_loss_metadata() {
+    use openut_runtime::setup::SetupLost;
+    for (stage, step) in [
+        (Stage::Center, 3),
+        (Stage::LowIntro, 4),
+        (Stage::LowScan, 4),
+        (Stage::HighIntro, 5),
+        (Stage::HighScan, 5),
+    ] {
+        let mut view = snapshot(stage, step);
+        view.hint = Some(SetupHint::TrackingLost);
+        let existing = screen(&view);
+        assert_eq!(
+            existing.hint,
+            Some("トラッカーのカメラを|部屋に向けてください")
+        );
+        for lost in [
+            SetupLost {
+                elapsed_s: 0,
+                remaining_s: 20,
+            },
+            SetupLost {
+                elapsed_s: 19,
+                remaining_s: 1,
+            },
+        ] {
+            view.lost = Some(lost);
+            assert_eq!(screen(&view), existing, "{stage:?}");
+        }
+        view.lost = None;
+        assert_eq!(screen(&view), existing);
+    }
+}
+
+#[test]
+fn tracking_not_recovered_uses_the_existing_not_tracking_failure_screen() {
+    for (stage, step) in [
+        (Stage::Center, 3),
+        (Stage::LowScan, 4),
+        (Stage::HighScan, 5),
+    ] {
+        let mut view = snapshot(stage, step);
+        view.failure = Some(Failure::NotTracking);
+        let existing = screen(&view);
+        view.failure = Some(Failure::TrackingNotRecovered);
+        assert_eq!(screen(&view), existing);
+        assert_eq!(existing.heading, "トラッカーが|位置を|出せませんでした");
+        assert_eq!(
+            existing.detail,
+            Some("トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください")
+        );
+    }
+}

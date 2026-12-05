@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use openut_dongle::anonymize::anonymize_recording;
 use openut_dongle::decode::DongleEvent;
-use openut_dongle::record::{RawReport, Record, RecordReader, TrackerLabel};
+use openut_dongle::record::{OmittedReason, RawReport, Record, RecordReader, TrackerLabel};
 use openut_dongle::replay::Replay;
 use openut_dongle::{summary, tracker::Transition};
 use serde_json::{Value, json};
@@ -32,6 +32,200 @@ fn transitions(record: &[u8]) -> Vec<Transition> {
         changes.extend(step.transitions);
     }
     changes
+}
+
+fn recording_with_notices(notices: &[&[u8]]) -> String {
+    let mut input = rows(RECORD);
+    input.truncate(1);
+    for (index, notice) in notices.iter().enumerate() {
+        let mut bytes = vec![
+            0x28,
+            index as u8,
+            0,
+            0x41,
+            0x52,
+            0x63,
+            0x74,
+            0x85,
+            0x96,
+            1,
+            1,
+        ];
+        bytes.push(u8::try_from(notice.len()).expect("short synthetic notice"));
+        bytes.extend_from_slice(notice);
+        bytes.extend_from_slice(b"FAKE_PADDING");
+        input.push(
+            serde_json::to_value(Record::Input(RawReport {
+                mono_us: index as u64 * 100_000,
+                wall_ms: 1_764_288_000_000 + index as i64 * 100,
+                bytes,
+            }))
+            .unwrap(),
+        );
+    }
+    jsonl(&input)
+}
+
+#[test]
+fn unknown_numeric_notices_keep_only_their_kind_timing_and_length() {
+    let notices: &[&[u8]] = &[
+        b"p83:9:8",
+        b"p83:1:2:3",
+        b"p83:x",
+        b"p94:0:0:FAKE_MAP_FLAGS",
+        b"3p123:FAKE_PRIVATE_VALUE",
+        b"p83:",
+    ];
+    let source = recording_with_notices(notices);
+    let export = anonymize_recording(Cursor::new(&source), None).expect("verified export");
+    let mut reader = RecordReader::new(Cursor::new(export.as_bytes())).unwrap();
+    let mut index = 0;
+    while let Some(record) = reader.read_record().unwrap() {
+        let Record::Input(raw) = record else {
+            panic!("all documented unknown notice forms are retained");
+        };
+        let notice = notices[index];
+        let prefix_len = notice.iter().position(|&byte| byte == b':').unwrap() + 1;
+        let text = &raw.bytes[12..12 + usize::from(raw.bytes[11])];
+        assert_eq!(raw.mono_us, index as u64 * 100_000);
+        assert_eq!(raw.wall_ms, 1_764_288_000_000 + index as i64 * 100);
+        assert_eq!(text.len(), notice.len());
+        assert_eq!(&text[..prefix_len], &notice[..prefix_len]);
+        if prefix_len < notice.len() {
+            assert_ne!(&text[prefix_len..], &notice[prefix_len..]);
+        }
+        assert!(text[prefix_len..].iter().all(u8::is_ascii_alphanumeric));
+        if index == 0 {
+            assert!(!text[prefix_len..].contains(&b'9'));
+            assert!(!text[prefix_len..].contains(&b'8'));
+        }
+        assert!(raw.bytes[12 + text.len()..].iter().all(|&byte| byte == 0));
+        index += 1;
+    }
+    assert_eq!(index, notices.len());
+    assert!(export.omissions().is_empty());
+}
+
+#[test]
+fn exported_unknown_numeric_notices_replay_with_their_exact_kind_and_time() {
+    const PRIVATE_VALUE: &str = "FAKE_UNSHARED_VALUE";
+    let kinds: Vec<_> = (0..100)
+        .map(|kind| format!("p{kind:02}"))
+        .chain((0..1_000).map(|kind| format!("p{kind:03}")))
+        .collect();
+    let notices: Vec<_> = kinds
+        .iter()
+        .enumerate()
+        .map(|(index, kind)| {
+            let slot = if index % 2 == 0 { "" } else { "3" };
+            format!("{slot}{kind}:{PRIVATE_VALUE}").into_bytes()
+        })
+        .collect();
+    let borrowed: Vec<_> = notices.iter().map(Vec::as_slice).collect();
+    let source = recording_with_notices(&borrowed);
+    let export = anonymize_recording(Cursor::new(&source), None).expect("verified export");
+
+    let mut reader = RecordReader::new(Cursor::new(export.as_bytes())).unwrap();
+    let mut count = 0;
+    while let Some(record) = reader.read_record().unwrap() {
+        let Record::Input(raw) = record else {
+            panic!("all approved notice kinds must survive export");
+        };
+        let payload = &raw.bytes[12..12 + usize::from(raw.bytes[11])];
+        assert_eq!(payload.len(), notices[count].len());
+        assert!(
+            !payload
+                .windows(PRIVATE_VALUE.len())
+                .any(|window| window == PRIVATE_VALUE.as_bytes())
+        );
+        count += 1;
+    }
+    assert_eq!(count, 1_100);
+
+    let mut replay = Replay::new(Cursor::new(export.as_bytes())).unwrap();
+    let mut mismatches = Vec::new();
+    let mut count = 0;
+    while let Some(step) = replay.read_step().unwrap() {
+        assert_eq!(step.mono_us, count as u64 * 100_000);
+        assert_eq!(step.wall_ms, Some(1_764_288_000_000 + count as i64 * 100));
+        let Some(DongleEvent::Text {
+            tracker,
+            message: openut_dongle::decode::TrackerMessage::Unknown { prefix },
+        }) = step.event
+        else {
+            panic!("an exported unknown kind must remain a text notice");
+        };
+        assert_eq!(tracker, TrackerLabel('A'));
+        if prefix != kinds[count] {
+            mismatches.push((kinds[count].clone(), prefix));
+        }
+        count += 1;
+    }
+    assert_eq!(count, 1_100);
+    assert!(
+        mismatches.is_empty(),
+        "{} kinds changed after export and Replay; examples: {:?}",
+        mismatches.len(),
+        mismatches.iter().take(6).collect::<Vec<_>>()
+    );
+    assert_eq!(replay.stats().omitted_reports, 0);
+}
+
+#[test]
+fn malformed_unknown_numeric_notice_forms_remain_omitted() {
+    let notices: &[&[u8]] = &[
+        b"p8:1",
+        b"q83:1:2",
+        b"P83:1:2",
+        b"p1234:1",
+        b"p8x:1",
+        b"p83x:1",
+        b"p83",
+        b"p83:1\n2",
+        b"p83:1\0",
+        b"p94:0:0:\x7f",
+        b"p94:0:0:\x80",
+    ];
+    let source = recording_with_notices(notices);
+    let export = anonymize_recording(Cursor::new(&source), None).expect("verified omissions");
+    let mut reader = RecordReader::new(Cursor::new(export.as_bytes())).unwrap();
+    let mut count = 0;
+    while let Some(record) = reader.read_record().unwrap() {
+        let Record::Omitted {
+            reason,
+            mono_us,
+            wall_ms,
+            ..
+        } = record
+        else {
+            panic!("unapproved or non-printable notice forms must be omitted");
+        };
+        assert_eq!(reason, OmittedReason::TextForm);
+        assert_eq!(mono_us, count * 100_000);
+        assert_eq!(wall_ms, 1_764_288_000_000 + count as i64 * 100);
+        count += 1;
+    }
+    assert_eq!(count, notices.len() as u64);
+}
+
+#[test]
+fn known_slam_status_stays_public_beside_unknown_numeric_notices() {
+    let source = recording_with_notices(&[b"P61:5,3", b"p83:9:8", b"p94:0:0:FAKE_MAP_FLAGS"]);
+    let export = anonymize_recording(Cursor::new(&source), None).expect("verified export");
+    let mut replay = Replay::new(Cursor::new(export.as_bytes())).unwrap();
+    let step = replay.read_step().unwrap().unwrap();
+    assert!(matches!(
+        step.event,
+        Some(DongleEvent::Text {
+            message: openut_dongle::decode::TrackerMessage::SlamStatus { key: 5, value: 3 },
+            ..
+        })
+    ));
+    assert!(
+        step.transitions
+            .iter()
+            .any(|transition| transition.tracker == TrackerLabel('A'))
+    );
 }
 
 #[test]

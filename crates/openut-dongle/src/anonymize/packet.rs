@@ -8,6 +8,7 @@ use crate::decode::{
     addr::report_address_range,
     declared_report, normalize,
     rf_status::{SLOT_BYTES, SLOTS_START},
+    unknown_numeric_prefix,
 };
 use crate::projection::pose_failures;
 use crate::record::{OmittedReason, TrackerLabel};
@@ -46,6 +47,14 @@ pub(super) fn private_values(bytes: &[u8]) -> Vec<&[u8]> {
             .split(|&byte| byte == b',')
             .take(2)
             .filter(|part| part.len() >= 4)
+            .collect();
+    }
+    if let Some(prefix) = unknown_numeric_prefix(body) {
+        // Keep the boundary in short-value checks, but also detect a longer
+        // value reintroduced somewhere without its original delimiter.
+        return [&body[prefix..], &body[prefix + 1..]]
+            .into_iter()
+            .filter(|value| value.len() >= 4)
             .collect();
     }
     private_prefix(body)
@@ -256,6 +265,7 @@ fn private_prefix(bytes: &[u8]) -> Option<(usize, Option<Kind>)> {
     ]
     .into_iter()
     .find_map(|(prefix, kind)| bytes.starts_with(prefix).then_some((prefix.len(), kind)))
+    .or_else(|| unknown_numeric_prefix(bytes).map(|prefix| (prefix + 1, None)))
 }
 
 fn valid_public_text(text: &str) -> bool {
