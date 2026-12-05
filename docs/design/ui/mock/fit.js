@@ -25,7 +25,7 @@ const path = require("path");
     const rows = [];
     const add = (what, need, have) => rows.push({ what, need: Math.ceil(need), have });
     const widest = (w, px, list) => Math.max(...list.map((t) => m(w, px, t)));
-    const cardWords = ["未接続", "同期中", "接続済み", "USB接続", "異常"];
+    const cardWords = ["未接続", "同期中", "接続済み", "USB接続", "異常", "準備中", "スタンバイ"];
     add(`名前（★ 14 ＋ 4 ＋ 16 Bold「${X.rowName(99)}」）`, 14 + 4 + m(700, 16, X.rowName(99)), whoText(MIN_W));
     add("シリアル番号（13。13 文字、末尾 5 文字が Bold）", m(400, 13, "00XX0000") + m(700, 13, "A0001"), whoText(MIN_W));
     add("状態（印 12 ＋ 8 ＋ 14 Bold。最も広い語。列 128）", 12 + 8 + widest(700, 14, cardWords), 128 - 16);
@@ -35,6 +35,15 @@ const path = require("path");
     for (const [k, w] of [["状態", 128], ["バッテリー", 120], ["ファームウェア", 168], ["アクション", 96]])
       add(`列の見出し「${W.cols[k === "状態" ? "state" : k === "バッテリー" ? "battery" : k === "ファームウェア" ? "firmware" : "actions"]}」（13）`,
         m(400, 13, k === "状態" ? W.cols.state : k === "バッテリー" ? W.cols.battery : k === "ファームウェア" ? W.cols.firmware : W.cols.actions), w - 16);
+    // The advice band under a row (2.5 "行の案内"; #648): from the name's left edge to the firmware text's right edge,
+    // padding 12 on each side: 928 - 96 - 16 - 45 - 14 - 24 = 733 at the minimum size. Lead 14 Bold + 16 + action 14.
+    const hintText = (w) => w - 40 - 32 - 96 - 16 - 45 - 14 - 24;
+    for (const [k, d] of [["準備中", { hint: "identify" }], ["スタンバイ", { hint: "standby" }],
+                          ["位置を見失って 59 分", { hint: "loss", lostS: 59 * 60 }]]) {
+      const h = X.rowHint(d);
+      add(`行の案内（${h.lead ? "14 Bold ＋ 16 ＋ " : ""}14。${k}。1 行）`,
+        (h.lead ? m(700, 14, X.plain(h.lead)) + 16 : 0) + m(400, 14, X.plain(h.action)), hintText(MIN_W));
+    }
     add("全体（左 20 ＋ 印 22 ＋ 10 ＋ 22 Bold「待機中」。列 168）", 20 + 22 + 10 + m(700, 22, "待機中"), 168 - 12);
     // Dongle, tracker map, calibration (2.3): 20 + pictogram 45 + 12 + names 112 + 12 + mark 12 + 6 + the widest word + 20.
     const SPW = [W.dongle.on, W.dongle.off, ...["map", "calib"].flatMap((k) => ["ok", "wait", "fault"].map((v) => W.space[k][v]))];
@@ -93,6 +102,15 @@ const path = require("path");
       L(`ステータスパネルのすること R1（14。末尾 32 文字、${k}）`, r1.action, `400 14px ${fam}`, lineW(MIN_W));
       const r4 = X.notice("R4", "Raised", X.label({ tail: S }), "");
       L(`案内の一覧の見出し R4（14 Bold、${MIN_W - 40 - 32 - 16 - 12}。番号のない台、末尾 32 文字、${k}）`, r4.headline, `700 14px ${fam}`, MIN_W - 40 - 32 - 16 - 12);
+    }
+    // The advice band under a row (#648) when the loss has gone on for an hour or more: one line when the lead and the
+    // action fit side by side, else the lead on its own line(s) and the action under it (window.html).
+    for (const [k, sec, w] of [["1 時間 59 分。最小の大きさ", 7199, MIN_W], ["23 時間 59 分。最小の大きさ", 86399, MIN_W],
+                               ["23 時間 59 分。最初の大きさ", 86399, DEF_W]]) {
+      const h = X.rowHint({ hint: "loss", lostS: sec }), HB = `700 14px ${fam}`, AR = `400 14px ${fam}`;
+      const one = m(700, 14, X.plain(h.lead)) + 16 + m(400, 14, X.plain(h.action)) <= hintText(w);
+      const t = one ? [X.plain(h.lead) + "　" + X.plain(h.action)] : wrap(h.lead, HB, hintText(w)).concat(wrap(h.action, AR, hintText(w)));
+      lines.push({ what: `行の案内（14 Bold ＋ 16 ＋ 14。位置を見失って ${k}。幅 ${hintText(w)}）`, n: t.length, text: t.join(" / ") });
     }
     return { rows, lines };
   });

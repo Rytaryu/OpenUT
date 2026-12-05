@@ -90,11 +90,36 @@
 
   // The word in the state column of a tracker row (2.5): one word for the connection and the state together, in the words of
   // VIVE Hub where known (provisional, to be checked by the owner: m1.md 8.1).
+  // #648 (m1.md 2.5): スタンバイ for a tracker that went to standby, until it connects again (connected or not);
+  // 準備中 for a tracker whose identity has not come for k4.identify_hint_ms (mvp-integrated.md 2.12.2 2, 2.12.4 (3)).
   function cardWord(d) {
+    if (d.hint === "standby") return "スタンバイ";
     if (d.link === "none") return "未接続";
     if (d.state === "fault") return "異常";
+    if (d.hint === "identify") return "準備中";
     if (d.state === "wait") return "同期中";
     return d.link === "usb" ? "USB接続" : "接続済み";
+  }
+
+  // The length of a loss on a row (m1.md 2.5, 3.2; #648): whole minutes, rounded down, shown from k4.loss_hint_s
+  // (60 s). 60-119 s → "1分"; 3600 s → "1時間"; 3725 s → "1時間2分". Units that are 0 are left out.
+  function lossSpan(s) {
+    const m = Math.floor(s / 60), h = Math.floor(m / 60), r = m % 60;
+    return (h ? `${h}時間` : "") + (r || !h ? `${r}分` : "");
+  }
+
+  // The advice under a row (m1.md 2.5 "行の案内"; #648). One band per row at most; the first that applies:
+  // standby, identify, loss. lead: the bold part (or none); action: what to do, one sentence. Nothing is pushed.
+  // identify: the identity has not come for k4.identify_hint_ms (mvp-integrated.md 2.12.2 2). The state word says
+  //   準備中, so the action names it: wait, and power it again if the word stays.
+  // standby: p83:0:11 came (2.12.4 (3) 1). Power it again (U-77: a short press is not checked yet).
+  // loss: the pose has been lost for k4.loss_hint_s or longer (2.12.4 (3) 4). The words of R5 for the length; the
+  //   action says what to do before the tracker goes to standby, so the consequence needs no sentence of its own.
+  function rowHint(d) {
+    if (d.hint === "standby") return { lead: null, action: "電源を|入れ直してください" };
+    if (d.hint === "identify") return { lead: null, action: "しばらく|待っても|準備中の|ままなら、|電源を|入れ直してください" };
+    if (d.hint === "loss") return { lead: `トラッキングが|${lossSpan(d.lostS)}|止まっています`, action: "スタンバイに|入る前に、|トラッカーを|部屋が|見える方へ|向けてください" };
+    return null;
   }
 
   // How many trackers are tracking now, over the rows of the table (2.5). VIVE Hub writes it the same way.
@@ -477,5 +502,5 @@
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, advice, clientWifi, health, cardWord, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, advice, clientWifi, health, cardWord, lossSpan, rowHint, tracking, words, plain };
 })();

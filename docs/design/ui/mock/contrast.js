@@ -44,6 +44,10 @@ add('未接続のトラッカーの中の枠と点 / 胴', '図形', t.idle, t.d
 add('★ / 表', '図形', t.ink, t.panel, 3);
 add('電源・メニュー・歯車のボタン、USB の印 / 表・パネル', '図形', t.ink2, t.panel, 3);
 add('メニューのボタン（開いているとき）/ その背景', '図形', t.ink, t.panel2, 3);
+// The advice under a row and the standby mark (m1.md 2.5; #648)
+add('行の案内の文字 / 行の案内の帯', '文字', t.ink, t.panel2, 4.5);
+add('スタンバイの印 / 表', '図形', t.ink2, t.panel, 3);
+add('スタンバイの語 / 表', '文字', t.ink, t.panel, 4.5);
 // Settings, dialogs, pairing (screens.md, chapter 5)
 add('設定: サイドバーの選んだ項目・印 / その背景', '文字', t.ink, t.panel, 4.5);
 add('設定: サイドバーのほかの項目 / 背景', '文字', t.ink2, t.bg, 4.5);
