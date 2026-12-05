@@ -260,7 +260,7 @@ impl super::k4::PowerSender for PowerRuntime {
         tracking: &TrackerEvents,
     ) -> Result<Vec<openut_command::Report>, openut_runtime::DropReason> {
         let address = tracking
-            .setup_address(SetupConnection {
+            .power_address(SetupConnection {
                 target: send.target,
                 conn: send.conn,
             })

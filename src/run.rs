@@ -453,8 +453,7 @@ mod windows {
         if stop_requested(&stop, &console_stop) {
             return Ok(());
         }
-        let mut tracking =
-            make_tracker(config.k4, physical && features.contains(Feature::Tracking));
+        let mut tracking = make_tracker(config.k4, physical, features);
         tracking.install_handoff(handoff);
 
         let mut power = operation_scope
@@ -1669,9 +1668,9 @@ mod windows {
         }
     }
 
-    fn make_tracker(config: K4Settings, tracking_allowed: bool) -> TrackerEvents {
-        if tracking_allowed {
-            TrackerEvents::trial_with_config(config.runtime)
+    fn make_tracker(config: K4Settings, physical: bool, features: FeatureSet) -> TrackerEvents {
+        if physical {
+            TrackerEvents::with_features(config.runtime, features)
         } else {
             TrackerEvents::with_config(config.runtime)
         }
