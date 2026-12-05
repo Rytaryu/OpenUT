@@ -374,6 +374,7 @@ impl State {
             | Event::DongleReport { .. }
             | Event::HostWifiObtained { .. }
             | Event::HostWifiTimedOut { .. }
+            | Event::ClientWifiFailed { .. }
             | Event::PowerOffNotice { .. }
             | Event::UserPowerOff { .. }
             | Event::MapCreationTime { .. }

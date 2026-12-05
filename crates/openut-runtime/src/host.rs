@@ -3,6 +3,7 @@
 use openut_core::event::Event;
 
 use crate::setup::SetupConnection;
+use crate::slot::ClientAttempt;
 use crate::{
     LogKind, Output, Runtime, Send, SendKind, SendReason, SendSeq, Slot, SlotPhase, Validity,
 };
@@ -15,6 +16,7 @@ const INITIAL_COMMANDS: [SendKind; 5] = [
     SendKind::WifiCountry,
 ];
 const WIFI_COMMANDS: [SendKind; 2] = [SendKind::ShareWifi, SendKind::Fw1];
+const CLIENT_LINK_WAIT_MS: u64 = 5_000;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
@@ -41,6 +43,20 @@ impl HostWifi {
 }
 
 impl<W> Runtime<W> {
+    /// Suppress client retries while setup owns either endpoint of the link.
+    pub fn set_setup_control(
+        &mut self,
+        at_ms: u64,
+        connection: Option<SetupConnection>,
+    ) -> Vec<Output> {
+        self.active_setup_host = connection.filter(|connection| {
+            self.setup_connection(connection.target.slot) == Some(*connection)
+        });
+        self.now_ms = self.now_ms.max(at_ms);
+        self.refresh_client_attempts(self.now_ms);
+        Vec::new()
+    }
+
     /// Current tracker identity and connection epoch for setup observations.
     pub fn setup_connection(&self, slot: Slot) -> Option<SetupConnection> {
         let state = self.slots[slot.index()].as_ref()?;
@@ -64,6 +80,7 @@ impl<W> Runtime<W> {
         self.now_ms = self.now_ms.max(at_ms);
         self.pending_setup_host = Some(connection);
         self.host_generation.0 = self.host_generation.0.saturating_add(1);
+        self.refresh_client_attempts(self.now_ms);
     }
 
     /// Resume ordinary host selection after all start commands were dropped.
@@ -85,6 +102,7 @@ impl<W> Runtime<W> {
                 self.emit_role(slot, self.now_ms, SendReason::RoleRevalidated, &mut outputs);
             }
         }
+        self.refresh_client_attempts(self.now_ms);
         outputs
     }
 
@@ -126,11 +144,13 @@ impl<W> Runtime<W> {
                 selected.phase = SlotPhase::StartingHost;
             }
             selected.wifi_requested = false;
+            selected.client_waiting = false;
             // Pending K4 role sends for this host must neither run nor be revalidated.
             selected.role_generation = Some(self.host_generation);
         }
 
         if unchanged {
+            self.refresh_client_attempts(at_ms);
             return Vec::new();
         }
         let mut outputs = vec![Output::Event(Event::HostAssigned {
@@ -141,9 +161,11 @@ impl<W> Runtime<W> {
         {
             previous_state.phase = SlotPhase::StartingClient;
             previous_state.wifi_requested = false;
+            previous_state.client_waiting = true;
             self.emit_role(previous_slot, at_ms, SendReason::HostChanged, &mut outputs);
         }
         self.initialize_waiting_clients(at_ms, &mut outputs);
+        self.refresh_client_attempts(at_ms);
         outputs
     }
 
@@ -276,6 +298,8 @@ impl<W> Runtime<W> {
         let was_initialized = state.phase.is_client();
         state.phase = SlotPhase::StartingHost;
         state.wifi_requested = false;
+        state.client_waiting = false;
+        state.client_attempt = None;
         self.host_generation.0 = self.host_generation.0.saturating_add(1);
         self.host = Some(Host {
             slot,
@@ -311,6 +335,7 @@ impl<W> Runtime<W> {
             && state.phase != SlotPhase::Attached
         {
             state.phase = SlotPhase::StartingClient;
+            state.client_waiting = true;
             self.emit(
                 slot,
                 &INITIAL_COMMANDS,
@@ -319,6 +344,7 @@ impl<W> Runtime<W> {
                 output,
             );
             self.emit_role(slot, at_ms, SendReason::Initialize, output);
+            self.refresh_client_attempts(at_ms);
         }
     }
 
@@ -361,6 +387,7 @@ impl<W> Runtime<W> {
             return;
         }
         host.wifi = HostWifi::RestartWait(at_ms.saturating_add(self.config.restart_wait_ms));
+        self.host_generation.0 = self.host_generation.0.saturating_add(1);
         let slot = host.slot;
         output.push(Output::Event(Event::HostWifiQueried {
             host: slot.tracker_key(),
@@ -397,11 +424,13 @@ impl<W> Runtime<W> {
         for index in 0..self.slots.len() {
             if let Some(state) = &self.slots[index]
                 && state.phase != SlotPhase::Attached
+                && !state.client_departed
                 && state.wifi_requested
             {
                 self.emit_wifi(state.target.slot, at_ms, output);
             }
         }
+        self.refresh_client_attempts(at_ms);
     }
 
     pub(crate) fn request_host_wifi(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
@@ -420,10 +449,11 @@ impl<W> Runtime<W> {
                 LogKind::AttachedWifiRequested,
             );
         }
-        if !state.phase.is_client() {
+        if !state.phase.is_client() || state.client_departed {
             return;
         }
         state.wifi_requested = true;
+        state.client_waiting = true;
         if state.phase != SlotPhase::Tracking {
             state.phase = SlotPhase::WaitingForWifi;
         }
@@ -433,14 +463,27 @@ impl<W> Runtime<W> {
             output.push(Output::Event(Event::WifiRequestUnanswered {
                 tracker: Some(slot.tracker_key()),
             }));
-        } else if self.host.is_some() {
-            self.restart_host(at_ms, output);
+        } else if !state.wifi_request_logged {
+            state.wifi_request_logged = true;
+            Self::log(
+                output,
+                at_ms,
+                Some(state.target),
+                LogKind::ClientWifiRequestPending,
+            );
         }
     }
 
     fn emit_wifi(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
-        if self.is_attached(slot) {
+        if self.is_attached(slot)
+            || self.slots[slot.index()]
+                .as_ref()
+                .is_some_and(|state| state.client_departed)
+        {
             return;
+        }
+        if let Some(state) = &mut self.slots[slot.index()] {
+            state.wifi_requested = false;
         }
         self.emit(
             slot,
@@ -451,7 +494,100 @@ impl<W> Runtime<W> {
         );
     }
 
+    /// Attempts follow the decision clock, independently of sender outcomes.
+    pub(crate) fn refresh_client_attempts(&mut self, at_ms: u64) {
+        let host = self.host;
+        let wifi_available = self.host_wifi.is_some();
+        let host_departed = host.is_some_and(|host| {
+            self.slots[host.slot.index()]
+                .as_ref()
+                .is_some_and(|state| state.client_departed)
+        });
+        let controlled = [self.pending_setup_host, self.active_setup_host];
+        for state in self.slots.iter_mut().flatten() {
+            let eligible = self.running
+                && wifi_available
+                && !host_departed
+                && state.client_waiting
+                && state.phase.is_client()
+                && !state.client_departed
+                && host.is_some_and(|host| host.slot != state.target.slot)
+                && !controlled.iter().flatten().any(|connection| {
+                    connection.target.slot == state.target.slot
+                        || host.is_some_and(|host| connection.target.slot == host.slot)
+                });
+            if state
+                .client_attempt
+                .as_ref()
+                .is_some_and(|attempt| attempt.host != self.host_generation)
+            {
+                state.client_attempt = None;
+            }
+            if !eligible {
+                if let Some(attempt) = &mut state.client_attempt {
+                    attempt.deadline_ms = None;
+                }
+                continue;
+            }
+            let attempt = state.client_attempt.get_or_insert(ClientAttempt {
+                host: self.host_generation,
+                deadline_ms: None,
+                relinks: 0,
+                exhausted: false,
+            });
+            if !attempt.exhausted && attempt.deadline_ms.is_none() {
+                attempt.deadline_ms = Some(at_ms.saturating_add(CLIENT_LINK_WAIT_MS));
+            }
+        }
+    }
+
+    pub(crate) fn client_wifi_deadline(
+        &mut self,
+        slot: Slot,
+        at_ms: u64,
+        output: &mut Vec<Output>,
+    ) {
+        self.refresh_client_attempts(at_ms);
+        let Some(state) = &mut self.slots[slot.index()] else {
+            return;
+        };
+        let Some(attempt) = &mut state.client_attempt else {
+            return;
+        };
+        if attempt.deadline_ms != Some(at_ms) {
+            return;
+        }
+        if attempt.relinks >= self.config.client_relink_max.min(5) {
+            attempt.deadline_ms = None;
+            attempt.exhausted = true;
+            if !state.wifi_failed_reported {
+                state.wifi_failed_reported = true;
+                output.push(Output::Event(Event::ClientWifiFailed {
+                    tracker: slot.tracker_key(),
+                }));
+                Self::log(output, at_ms, Some(state.target), LogKind::ClientWifiFailed);
+            }
+        } else {
+            attempt.relinks += 1;
+            attempt.deadline_ms = Some(at_ms.saturating_add(CLIENT_LINK_WAIT_MS));
+            state.wifi_requested = false;
+            Self::log(
+                output,
+                at_ms,
+                Some(state.target),
+                LogKind::ClientRelinked {
+                    attempt: attempt.relinks,
+                },
+            );
+            self.emit_role(slot, at_ms, SendReason::ClientRelinked, output);
+        }
+    }
+
     pub(crate) fn revalidate_role(&mut self, send: &Send, at_ms: u64, output: &mut Vec<Output>) {
+        // A consumed retry budget is never reissued after transport invalidation.
+        if send.reason == SendReason::ClientRelinked {
+            return;
+        }
         if !matches!(
             send.kind,
             SendKind::Fw2

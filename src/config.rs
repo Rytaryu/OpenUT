@@ -111,6 +111,7 @@ pub enum ConfigWarning {
     AxisMap,
     BodyRotation,
     K4Option,
+    ClientRelink,
     CameraRate,
     SetupOption,
     SetupScanAngles,
@@ -137,6 +138,9 @@ impl ConfigWarning {
             }
             Self::BodyRotation => "space.body_rotation を読み取れません。既定値を使います。",
             Self::K4Option => "K4 の設定値が不正なため、既定値を使います。",
+            Self::ClientRelink => {
+                "k4.client_relink_max は 0〜5 の整数にしてください。既定値の 2 回を使います。"
+            }
             Self::CameraRate => {
                 "tracker.camera_fps は 50 か 60 にしてください。VIVE Hub のログか既定値を使います。"
             }
@@ -239,6 +243,7 @@ struct K4File {
     host_pick_ms: Option<u64>,
     host_wifi_wait_ms: Option<u64>,
     restart_wait_ms: Option<u64>,
+    client_relink_max: Option<Value>,
     send_gap_ms: Option<u64>,
     hub_check_ms: Option<u64>,
     wake: Option<Value>,
@@ -260,6 +265,12 @@ fn configured_camera_fps(value: Option<&Value>) -> Option<u8> {
         60 => Some(60),
         _ => None,
     }
+}
+
+fn configured_client_relink_max(value: Option<&Value>) -> Option<u8> {
+    u8::try_from(value?.as_integer()?)
+        .ok()
+        .filter(|value| *value <= 5)
 }
 
 #[derive(Default, Deserialize)]
@@ -302,6 +313,8 @@ impl K4Settings {
             restart_wait_ms: k4
                 .restart_wait_ms
                 .unwrap_or(defaults.runtime.restart_wait_ms),
+            client_relink_max: configured_client_relink_max(k4.client_relink_max.as_ref())
+                .unwrap_or(defaults.runtime.client_relink_max),
         };
         let send_gap_ms = k4.send_gap_ms.unwrap_or(defaults.send_gap_ms);
         let hub_check_ms = k4.hub_check_ms.unwrap_or(defaults.hub_check_ms);
@@ -482,6 +495,8 @@ impl RunConfig {
             .map_err(|_| ConfigWarning::BodyRotation)?;
         let invalid_camera_fps = config.tracker.camera_fps.is_some()
             && configured_camera_fps(config.tracker.camera_fps.as_ref()).is_none();
+        let invalid_client_relink_max = config.k4.client_relink_max.is_some()
+            && configured_client_relink_max(config.k4.client_relink_max.as_ref()).is_none();
         let (setup, warning) = config.setup.into_config()?;
         Ok((
             Self {
@@ -494,6 +509,7 @@ impl RunConfig {
                 setup,
             },
             bridge_warning
+                .or(invalid_client_relink_max.then_some(ConfigWarning::ClientRelink))
                 .or(invalid_camera_fps.then_some(ConfigWarning::CameraRate))
                 .or(warning),
         ))
@@ -837,6 +853,58 @@ mod tests {
     use crate::paths::TestDirectory;
 
     #[test]
+    fn client_relink_limit_accepts_zero_through_five_and_defaults_to_two() {
+        assert_eq!(
+            RunConfig::parse("").unwrap().k4.runtime.client_relink_max,
+            2
+        );
+        for value in 0..=5 {
+            let (config, warning) =
+                RunConfig::parse_with_warning(&format!("[k4]\nclient_relink_max = {value}\n"))
+                    .unwrap();
+            assert_eq!(config.k4.runtime.client_relink_max, value);
+            assert_eq!(warning, None);
+        }
+    }
+
+    #[test]
+    fn invalid_client_relink_limit_only_falls_back_that_value_with_one_safe_warning()
+    -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for value in [
+            "-1",
+            "6",
+            "256",
+            "2.0",
+            "true",
+            "[]",
+            "{}",
+            "'synthetic-private-value'",
+        ] {
+            fs::write(
+                &path,
+                format!(
+                    "[bridge]\nport = 32167\n[k4]\nclient_relink_max = {value}\nwake = false\nsend_gap_ms = 17\n"
+                ),
+            )?;
+            let (config, warning) = RunConfig::read(Some(&path));
+            assert_eq!(config.k4.runtime.client_relink_max, 2, "{value}");
+            assert_eq!(config.port, 32_167);
+            assert_eq!(config.k4.send_gap_ms, 17);
+            assert!(!config.k4.wake);
+            assert_eq!(warning, Some(ConfigWarning::ClientRelink));
+            assert!(
+                !warning
+                    .unwrap()
+                    .message()
+                    .contains("synthetic-private-value")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn invalid_camera_rate_is_ignored_without_discarding_other_run_settings() -> io::Result<()> {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
@@ -1126,6 +1194,7 @@ mod tests {
                     host_pick_ms: 1_000,
                     host_wifi_wait_ms: 3_000,
                     restart_wait_ms: 3_000,
+                    client_relink_max: 2,
                 },
                 send_gap_ms: 10,
                 hub_check_ms: 250,
@@ -1151,6 +1220,7 @@ mod tests {
                     host_pick_ms: 1_300,
                     host_wifi_wait_ms: 3_800,
                     restart_wait_ms: 3_900,
+                    client_relink_max: 2,
                 },
                 send_gap_ms: 16,
                 hub_check_ms: 160,

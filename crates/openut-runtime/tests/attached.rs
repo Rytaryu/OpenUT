@@ -211,16 +211,16 @@ fn wifi_waiters_leave_adoption_and_can_replace_a_known_host_but_untouched_slots_
     runtime.apply(30, Input::IdentityComplete(target(2).slot));
     assert_eq!(runtime.snapshot().host, Some(target(2).slot));
     let conn = runtime.current().connections[0];
-    // The known host has not sent WH yet: only that host is restarted once.
+    // The known host has not sent WH yet: WS waits for its original deadline.
+    let host_deadline = runtime.next_deadline_ms();
     let requested = runtime.apply(31, Input::WifiRequest(target(0).slot));
-    assert_eq!(
-        commands(&requested),
-        [
-            (2, SendKind::Fw2),
-            (2, SendKind::StartHost),
-            (2, SendKind::DisableAutoSleep)
-        ]
+    assert!(commands(&requested).is_empty());
+    assert!(
+        !requested
+            .iter()
+            .any(|output| matches!(output, Output::Event(Event::HostWifiQueried { .. })))
     );
+    assert_eq!(runtime.next_deadline_ms(), host_deadline);
     assert!(!runtime.is_attached(target(0).slot));
     assert_eq!(runtime.current().connections[0], conn);
     assert!(commands(&runtime.apply(32, Input::WifiRequest(target(0).slot))).is_empty());
@@ -289,6 +289,7 @@ fn attachment_logs_are_once_per_transition_and_display_only_a_slot_and_anonymous
         [
             "10 ms 枠 2（C） 起動前から接続されていたトラッカーを引き継ぎました。命令は送りません",
             "20 ms 枠 2 引き継いだトラッカーの要求で、Wi-Fi 情報を待つ状態に移りました",
+            "20 ms 枠 2（C） ホストの Wi-Fi 情報を待っています",
         ]
     );
     assert!(

@@ -179,16 +179,9 @@ fn initialized(config: Config) -> (Runtime<()>, Engine) {
     (runtime, engine)
 }
 
-fn restarted(runtime: &mut Runtime<()>, engine: &mut Engine) {
+fn request_pending(runtime: &mut Runtime<()>, engine: &mut Engine) {
     let request = runtime.apply(500, Input::WifiRequest(target(1).slot));
-    assert_eq!(
-        commands(&request),
-        [
-            (2, SendKind::Fw2),
-            (2, SendKind::StartHost),
-            (2, SendKind::DisableAutoSleep)
-        ]
-    );
+    assert!(commands(&request).is_empty());
     assert_eq!(unanswered(&request), 0);
     ingest(engine, 500, request);
     assert!(drain_r1(engine).is_empty());
@@ -197,21 +190,22 @@ fn restarted(runtime: &mut Runtime<()>, engine: &mut Engine) {
 #[test]
 fn failed_host_requests_keep_r1_until_the_series_stops_and_escalate_only_once() {
     let (mut runtime, mut engine) = initialized(Config::default());
-    restarted(&mut runtime, &mut engine);
-    let timeout = runtime.advance_to(3_501);
+    request_pending(&mut runtime, &mut engine);
+    ingest(&mut engine, 3_021, runtime.advance_to(3_021));
+    let timeout = runtime.advance_to(6_021);
     assert!(commands(&timeout).is_empty());
     assert!(
         timeout
             .iter()
             .any(|output| matches!(output, Output::Event(Event::HostWifiTimedOut { .. })))
     );
-    ingest(&mut engine, 3_501, timeout);
+    ingest(&mut engine, 6_021, timeout);
     let raised = drain_r1(&mut engine);
     assert_eq!(raised.len(), 1);
     assert_eq!(raised[0].step, Step::Raised);
     let episode = raised[0].episode;
     let mut detections = Vec::new();
-    for at in (4_000..=200_000).step_by(500) {
+    for at in (6_500..=200_000).step_by(500) {
         let outputs = runtime.apply(at, Input::WifiRequest(target(1).slot));
         assert!(commands(&outputs).is_empty());
         assert_eq!(unanswered(&outputs), 1);
@@ -220,7 +214,7 @@ fn failed_host_requests_keep_r1_until_the_series_stops_and_escalate_only_once() 
     }
     assert_eq!(detections.len(), 1);
     assert_eq!(detections[0].step, Step::Escalated);
-    assert_eq!(detections[0].at, LogTime(183_501));
+    assert_eq!(detections[0].at, LogTime(186_021));
     assert_eq!(detections[0].episode, episode);
     ingest(&mut engine, 259_999, runtime.advance_to(259_999));
     assert!(drain_r1(&mut engine).is_empty());
@@ -235,14 +229,15 @@ fn failed_host_requests_keep_r1_until_the_series_stops_and_escalate_only_once() 
 #[test]
 fn replacing_the_failed_host_then_receiving_wifi_resolves_the_same_r1() {
     let (mut runtime, mut engine) = initialized(Config::default());
-    restarted(&mut runtime, &mut engine);
-    ingest(&mut engine, 3_501, runtime.advance_to(3_501));
+    request_pending(&mut runtime, &mut engine);
+    ingest(&mut engine, 3_021, runtime.advance_to(3_021));
+    ingest(&mut engine, 6_021, runtime.advance_to(6_021));
     let episode = drain_r1(&mut engine)[0].episode;
-    let request = runtime.apply(4_000, Input::WifiRequest(target(1).slot));
+    let request = runtime.apply(6_100, Input::WifiRequest(target(1).slot));
     assert_eq!(unanswered(&request), 1);
     assert!(commands(&request).is_empty());
-    ingest(&mut engine, 4_000, request);
-    let replacement = runtime.apply(4_100, Input::Disconnected(target(2).slot));
+    ingest(&mut engine, 6_100, request);
+    let replacement = runtime.apply(6_200, Input::Disconnected(target(2).slot));
     assert_eq!(
         commands(&replacement),
         [
@@ -251,11 +246,11 @@ fn replacing_the_failed_host_then_receiving_wifi_resolves_the_same_r1() {
             (1, SendKind::DisableAutoSleep)
         ]
     );
-    ingest(&mut engine, 4_100, replacement);
+    ingest(&mut engine, 6_200, replacement);
     assert!(drain_r1(&mut engine).is_empty());
-    let wifi = runtime.apply(4_200, Input::HostWifi(target(1).slot, ()));
+    let wifi = runtime.apply(6_300, Input::HostWifi(target(1).slot, ()));
     assert!(commands(&wifi).is_empty());
-    ingest(&mut engine, 4_200, wifi);
+    ingest(&mut engine, 6_300, wifi);
     let resolved = drain_r1(&mut engine);
     assert_eq!(resolved.len(), 1);
     assert_eq!(resolved[0].step, Step::Resolved);
@@ -265,7 +260,7 @@ fn replacing_the_failed_host_then_receiving_wifi_resolves_the_same_r1() {
 #[test]
 fn wifi_during_normal_startup_has_no_unanswered_event_or_r1() {
     let (mut runtime, mut engine) = initialized(Config::default());
-    restarted(&mut runtime, &mut engine);
+    request_pending(&mut runtime, &mut engine);
     let wifi = runtime.apply(1_000, Input::HostWifi(target(2).slot, ()));
     assert_eq!(
         commands(&wifi),
@@ -285,11 +280,11 @@ fn long_host_waits_never_raise_r1_before_the_runtime_timeout() {
             restart_wait_ms: wait_ms,
             ..Config::default()
         });
-        restarted(&mut runtime, &mut engine);
-        let timeout_at = 500 + wait_ms + 1;
+        request_pending(&mut runtime, &mut engine);
+        let timeout_at = 20 + 2 * wait_ms + 1;
         for at in (1_000..timeout_at).step_by(500) {
             let request = runtime.apply(at, Input::WifiRequest(target(1).slot));
-            assert!(commands(&request).is_empty());
+            assert!(commands(&request).iter().all(|(slot, _)| *slot == 2));
             assert_eq!(unanswered(&request), 0);
             ingest(&mut engine, at, request);
             assert!(drain_r1(&mut engine).is_empty());

@@ -29,6 +29,59 @@ fn fault(rule: RuleId, step: Step) -> FaultRow {
 }
 
 #[test]
+fn runtime_client_wifi_failures_have_one_action_per_tracker_outside_m1_faults() {
+    let mut display = waiting();
+    display.client_wifi_failures = ["A001", "A002"]
+        .into_iter()
+        .map(|tail| TrackerLabel {
+            hub_number: Some(HubNumber(8)),
+            serial_tail: Some(tail.to_owned()),
+            host: false,
+        })
+        .collect();
+    let view = window(&display, 60);
+    assert!(display.faults.is_empty());
+    assert_eq!(view.notices.len(), 2);
+    for (notice, tail) in view.notices.iter().zip(["A001", "A002"]) {
+        assert_eq!(
+            notice.headline.replace('|', ""),
+            format!("トラッカー（…{tail}）がホストのWi-Fiにつながりません")
+        );
+        assert_eq!(
+            notice.action.as_ref().unwrap().replace('|', ""),
+            format!("トラッカー（…{tail}）の電源を入れ直してください")
+        );
+        assert_eq!(notice.tone, Some(Overall::Fault));
+        assert!(!notice.headline.contains('8'));
+    }
+    display.client_wifi_failures.clear();
+    assert!(window(&display, 60).notices.is_empty());
+}
+
+#[test]
+fn client_wifi_action_uses_the_same_notice_privacy_filter_as_other_actions() {
+    for tail in ["ABCD", "0002\n", ""] {
+        let mut display = waiting();
+        let mut device = row(Connection::Dongle, Some(UserState::Waiting));
+        device.serial = Some(Serial("ABCD".to_owned()));
+        display.devices.push(device);
+        display.client_wifi_failures.push(TrackerLabel {
+            serial_tail: Some(tail.to_owned()),
+            ..TrackerLabel::default()
+        });
+        let view = window(&display, 60);
+        assert_eq!(
+            view.notices[0].headline.replace('|', ""),
+            "トラッカーがホストのWi-Fiにつながりません"
+        );
+        assert_eq!(
+            view.notices[0].action.as_ref().unwrap().replace('|', ""),
+            "トラッカーの電源を入れ直してください"
+        );
+    }
+}
+
+#[test]
 fn typed_connection_advice_preserves_the_requested_action_without_device_details() {
     let mut display = waiting();
     assert!(display.connection_advice.is_none());

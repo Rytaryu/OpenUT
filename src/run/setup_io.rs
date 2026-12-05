@@ -344,10 +344,16 @@ impl SetupRuntime {
         at_ms: u64,
         tracking: &mut TrackerEvents,
     ) -> Vec<Output> {
+        let controlled = self
+            .flow
+            .operation_active()
+            .then(|| self.connection_by_label(self.flow.view().host))
+            .flatten();
+        let mut outputs = tracking.setup_control(at_ms, controlled);
         let Some(host) = self.pending_host else {
-            return Vec::new();
+            return outputs;
         };
-        match self.flow.view().start_sent {
+        outputs.extend(match self.flow.view().start_sent {
             StartSent::Pending => Vec::new(),
             StartSent::Maybe => {
                 self.pending_host = None;
@@ -357,7 +363,8 @@ impl SetupRuntime {
                 self.pending_host = None;
                 tracking.setup_release_host(at_ms)
             }
-        }
+        });
+        outputs
     }
 
     fn connection_by_label(&self, label: Option<TrackerLabel>) -> Option<SetupConnection> {

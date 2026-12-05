@@ -4,16 +4,17 @@ use openut_core::display::{
     self, CalibrationView, DeviceRow, DisplayModel, HubLive, MapView, UserState, WatchHealth,
 };
 use openut_core::engine::{Engine, EngineConfig, Output as EngineOutput};
-use openut_core::event::{Battery, Timed};
+use openut_core::event::{Battery, Event, Timed};
 use openut_core::notice::Notice;
 use openut_core::rules::{R5Config, RuleId, Step};
 use openut_core::state::{Connection, Snapshot};
 use openut_core::time::{LogTime, UtcOffset};
-use openut_core::tracker::{Serial, TrackerLabel};
+use openut_core::tracker::{Serial, TrackerKey, TrackerLabel, serial_tail_length_for_serials};
 use openut_runtime::setup::Setup;
 use openut_runtime::{Output, Slot};
 
 use crate::notify::notice_line;
+use std::collections::BTreeSet;
 
 mod connection;
 pub(super) mod input;
@@ -30,6 +31,8 @@ pub(super) struct TrackingDisplay {
     calibration: CalibrationView,
     connection: connection::ConnectionGuidance,
     batteries: [Option<Battery>; Slot::COUNT],
+    client_wifi_failures: BTreeSet<TrackerKey>,
+    pending_client_wifi_failures: Vec<TrackerKey>,
 }
 
 impl TrackingDisplay {
@@ -40,6 +43,8 @@ impl TrackingDisplay {
             calibration: CalibrationView::Unknown,
             connection: connection::ConnectionGuidance::new(30_000, false),
             batteries: [None; Slot::COUNT],
+            client_wifi_failures: BTreeSet::new(),
+            pending_client_wifi_failures: Vec::new(),
         }
     }
 
@@ -109,6 +114,25 @@ impl TrackingDisplay {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         for output in outputs {
             if let Output::Event(event) = output {
+                match event {
+                    Event::ClientWifiFailed { tracker } => {
+                        if self.client_wifi_failures.insert(tracker) {
+                            self.pending_client_wifi_failures.push(tracker);
+                        }
+                    }
+                    Event::ClientLink {
+                        tracker,
+                        connected: true,
+                    }
+                    | Event::TrackerAdded { tracker, .. }
+                    | Event::TrackerRemoved { tracker, .. } => {
+                        self.client_wifi_failures.remove(&tracker);
+                    }
+                    Event::DongleRemoved | Event::ServerStarted | Event::ServerStopped => {
+                        self.client_wifi_failures.clear();
+                    }
+                    _ => {}
+                }
                 self.engine.apply(Timed {
                     event,
                     at,
@@ -120,14 +144,22 @@ impl TrackingDisplay {
     }
 
     fn drain_advice(&mut self) -> Vec<String> {
-        self.engine
+        let mut advice: Vec<_> = self
+            .engine
             .drain()
             .into_iter()
             .filter_map(|output| match output {
                 EngineOutput::Notice(notice) => self.advice(notice),
                 _ => None,
             })
-            .collect()
+            .collect();
+        let snapshot = self.snapshot();
+        advice.extend(
+            std::mem::take(&mut self.pending_client_wifi_failures)
+                .into_iter()
+                .map(|tracker| client_wifi_line(&client_wifi_label(&snapshot, tracker))),
+        );
+        advice
     }
 
     /// The mark describes the original disconnect but is processed when its receipt arrives.
@@ -182,6 +214,11 @@ impl TrackingDisplay {
         model.map = self.map;
         model.calibration = self.calibration;
         model.connection_advice = connection_advice;
+        model.client_wifi_failures = self
+            .client_wifi_failures
+            .iter()
+            .map(|&tracker| client_wifi_label(snapshot, tracker))
+            .collect();
         model
     }
 
@@ -243,6 +280,7 @@ impl TrackingDisplay {
             lines.push(WAITING.to_owned());
         }
         lines.extend(model.connection_advice.map(|advice| advice.message()));
+        lines.extend(model.client_wifi_failures.iter().map(client_wifi_line));
         lines.extend(model.devices.iter().map(|row| device_line(row, &snapshot)));
         lines.extend(map_line(model.map).map(str::to_owned));
         lines.extend(calibration_line(model.calibration).map(str::to_owned));
@@ -279,6 +317,35 @@ impl TrackingDisplay {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         self.engine.set_sync_suppressed(at, on);
     }
+}
+
+fn client_wifi_label(snapshot: &Snapshot, tracker: TrackerKey) -> TrackerLabel {
+    let serial = snapshot
+        .devices
+        .iter()
+        .find(|device| device.key == Some(tracker))
+        .and_then(|device| device.serial.as_ref());
+    let width = serial_tail_length_for_serials(snapshot.roster.iter().map(|row| &row.serial));
+    let mut label = TrackerLabel {
+        serial_tail: serial.map(|serial| {
+            serial
+                .0
+                .chars()
+                .skip(serial.0.chars().count().saturating_sub(width))
+                .collect()
+        }),
+        ..TrackerLabel::default()
+    };
+    sanitize_label(&mut label, snapshot, serial);
+    label
+}
+
+fn client_wifi_line(target: &TrackerLabel) -> String {
+    let name = target.serial_tail.as_ref().map_or_else(
+        || "トラッカー".to_owned(),
+        |tail| format!("トラッカー（…{tail}）"),
+    );
+    format!("{name}がホストのWi-Fiにつながりません。{name}の電源を入れ直してください。")
 }
 
 fn map_line(map: MapView) -> Option<&'static str> {
@@ -393,6 +460,123 @@ mod tests {
     fn map_and_calibration(display: &TrackingDisplay) -> (MapView, CalibrationView) {
         let model = display.model();
         (model.map, model.calibration)
+    }
+
+    #[test]
+    fn client_wifi_failure_is_per_tracker_once_and_does_not_change_m1_rules() {
+        let mut display = TrackingDisplay::new();
+        let mut baseline = TrackingDisplay::new();
+        for current in [&mut display, &mut baseline] {
+            start_host(current, HOST_SERIAL);
+            apply(current, 3, connect(CLIENT, CLIENT_SERIAL));
+        }
+        let failure = Event::ClientWifiFailed { tracker: CLIENT };
+        let advice = apply(&mut display, 4, [failure.clone()]);
+        baseline.apply(4, []);
+        assert_eq!(
+            advice,
+            [
+                "トラッカー（…0002）がホストのWi-Fiにつながりません。トラッカー（…0002）の電源を入れ直してください。"
+            ]
+        );
+        assert_eq!(
+            display.engine.live_notices(),
+            baseline.engine.live_notices()
+        );
+        assert_eq!(display.model().faults, baseline.model().faults);
+        assert_eq!(display.model().client_wifi_failures.len(), 1);
+        assert!(
+            advice
+                .iter()
+                .all(|line| !line.contains(CLIENT_SERIAL) && !line.contains("トラッカー8"))
+        );
+        assert!(
+            apply(
+                &mut display,
+                5,
+                [
+                    failure.clone(),
+                    Event::HostAssigned { tracker: HOST },
+                    failure.clone()
+                ]
+            )
+            .is_empty()
+        );
+        assert_eq!(display.model().client_wifi_failures.len(), 1);
+
+        let second = TrackerKey(3);
+        apply(&mut display, 6, connect(second, "SYNTHETIC_CLIENT_0003"));
+        assert_eq!(
+            apply(
+                &mut display,
+                7,
+                [Event::ClientWifiFailed { tracker: second }]
+            )
+            .len(),
+            1
+        );
+        assert_eq!(display.model().client_wifi_failures.len(), 2);
+        apply(
+            &mut display,
+            8,
+            [Event::ClientLink {
+                tracker: CLIENT,
+                connected: true,
+            }],
+        );
+        let remaining = display.model().client_wifi_failures;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].serial_tail.as_deref(), Some("0003"));
+        apply(
+            &mut display,
+            9,
+            [Event::TrackerRemoved {
+                tracker: second,
+                usb: false,
+            }],
+        );
+        assert!(display.model().client_wifi_failures.is_empty());
+        assert_eq!(apply(&mut display, 10, [failure]).len(), 1);
+        apply(&mut display, 11, [Event::DongleRemoved]);
+        assert!(display.model().client_wifi_failures.is_empty());
+    }
+
+    #[test]
+    fn client_wifi_guidance_never_shows_a_complete_or_control_serial() {
+        for serial in ["A", "ABCD", "SYNTHETIC\n0002"] {
+            let mut display = TrackingDisplay::new();
+            start_host(&mut display, HOST_SERIAL);
+            apply(&mut display, 3, connect(CLIENT, serial));
+            let advice = apply(
+                &mut display,
+                4,
+                [Event::ClientWifiFailed { tracker: CLIENT }],
+            );
+            assert!(!advice[0].contains(serial));
+            assert!(!advice[0].contains('\n'));
+            assert!(display.model().client_wifi_failures[0].hub_number.is_none());
+        }
+    }
+
+    #[test]
+    fn failed_slot_reuse_and_session_boundaries_clear_only_current_guidance() {
+        for clear in [
+            Event::TrackerAdded {
+                tracker: CLIENT,
+                usb: false,
+            },
+            Event::ServerStarted,
+            Event::ServerStopped,
+        ] {
+            let mut display = TrackingDisplay::new();
+            start_host(&mut display, HOST_SERIAL);
+            apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
+            let failure = Event::ClientWifiFailed { tracker: CLIENT };
+            apply(&mut display, 4, [failure.clone()]);
+            apply(&mut display, 5, [clear]);
+            assert!(display.model().client_wifi_failures.is_empty());
+            assert_eq!(apply(&mut display, 6, [failure]).len(), 1);
+        }
     }
 
     #[test]
