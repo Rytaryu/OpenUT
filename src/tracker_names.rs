@@ -247,6 +247,21 @@ impl TrackerNames {
         self.table.rows.get(&number)?.serial.as_ref()
     }
 
+    /// Resolve a restart row without updating the private table.
+    #[cfg(any(windows, test))]
+    pub(crate) fn handoff_number(&self, serial: &str, id: TrackerAddress) -> Option<u64> {
+        self.table.rows.iter().find_map(|(&number, row)| {
+            (row.id == Some(id) && row.serial.as_ref().is_some_and(|value| value.0 == serial))
+                .then_some(number)
+        })
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn handoff_identity(&self, number: u64) -> Option<(String, TrackerAddress)> {
+        let row = self.table.rows.get(&number)?;
+        Some((row.serial.as_ref()?.0.clone(), row.id?))
+    }
+
     /// Refresh the row actually used by a connection, without changing any identifier.
     pub(crate) fn observe_number(
         &mut self,

@@ -25,6 +25,12 @@ struct SlotObservation {
     has_tracked: bool,
     map: MapView,
     battery_percent: Option<u8>,
+    identity_address: Option<openut_dongle::decode::TrackerAddress>,
+    serial: Option<Serial>,
+    firmware: Option<String>,
+    last_report_ms: Option<u64>,
+    departed: bool,
+    handoff_used: bool,
     #[cfg(feature = "unverified-commands")]
     address: Option<openut_dongle::decode::TrackerAddress>,
 }
@@ -36,6 +42,8 @@ pub(crate) struct TrackerEvents {
     runtime: Runtime<WifiObservation>,
     rf_status_changes: RfStatusChanges,
     rf_status_logs: Vec<RfStatusLog>,
+    handoff: crate::run::handoff::Candidates,
+    handoff_logs: Vec<String>,
     #[cfg(feature = "unverified-commands")]
     pairing: Option<pairing::PairingTracking>,
     #[cfg(feature = "unverified-commands")]
@@ -57,6 +65,8 @@ impl TrackerEvents {
             runtime: Runtime::new(config),
             rf_status_changes: RfStatusChanges::default(),
             rf_status_logs: Vec::new(),
+            handoff: crate::run::handoff::Candidates::default(),
+            handoff_logs: Vec::new(),
             #[cfg(feature = "unverified-commands")]
             pairing: None,
             #[cfg(feature = "unverified-commands")]
@@ -66,9 +76,53 @@ impl TrackerEvents {
         }
     }
 
+    pub(crate) fn install_handoff(&mut self, candidates: crate::run::handoff::Candidates) {
+        self.handoff = candidates;
+    }
+
+    pub(in crate::run) fn take_handoff_logs(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.handoff_logs)
+    }
+
+    pub(in crate::run) fn prepare_handoff(
+        &self,
+        at_ms: u64,
+        names: &crate::tracker_names::TrackerNames,
+    ) -> crate::run::handoff::Prepared {
+        let view = self.runtime.snapshot();
+        let current = self.runtime.current();
+        crate::run::handoff::Prepared::collect(
+            at_ms,
+            names,
+            self.slots
+                .iter()
+                .enumerate()
+                .filter_map(|(index, observation)| {
+                    let observation = observation.as_ref()?;
+                    current.connections[index]?;
+                    let slot = Slot::new(u8::try_from(index).ok()?)?;
+                    Some(crate::run::handoff::Observation {
+                        slot,
+                        last_report_ms: observation.last_report_ms,
+                        departed: observation.departed,
+                        serial: observation.serial.clone(),
+                        address: observation.identity_address,
+                        firmware: observation.firmware.clone(),
+                        host: (view.host == Some(slot) && view.host_wifi_available)
+                            || view.inherited_host == Some(slot),
+                    })
+                }),
+        )
+    }
+
+    pub(in crate::run) fn inherited_host(&self) -> Option<Slot> {
+        self.runtime.snapshot().inherited_host
+    }
+
     pub(crate) fn start(&mut self, at_ms: u64) -> Vec<Output> {
         let mut output = self.runtime.start(at_ms);
         if !output.is_empty() {
+            self.handoff.start(at_ms);
             self.decoder = Decoder::default();
             self.slots.fill_with(|| None);
             self.rf_status_changes = RfStatusChanges::default();
@@ -123,6 +177,9 @@ impl TrackerEvents {
     }
 
     fn advance_tracking_to(&mut self, at_ms: u64) -> Vec<Output> {
+        if let Some(summary) = self.handoff.expire(at_ms) {
+            self.handoff_logs.push(summary.message());
+        }
         let mut output = Vec::new();
         // While a WH is cached, see the assignment before running the new host's
         // Wi-Fi timeout. Deadline equality still leaves room for an input.
@@ -295,6 +352,7 @@ impl TrackerEvents {
             .as_ref()
             .map(|observation| observation.label);
         if let DongleEvent::Pair { unpaired, .. } = event {
+            self.handoff.notice(slot);
             #[cfg(feature = "unverified-commands")]
             if self.pairing.is_some() {
                 return self.pairing_report(at_ms, target, bound, unpaired);
@@ -329,6 +387,14 @@ impl TrackerEvents {
             _ => return Vec::new(),
         };
 
+        if let Some(observation) = &mut self.slots[slot.index()] {
+            observation.last_report_ms = Some(at_ms);
+            observation.identity_address = self.decoder.tracker_address(slot.number());
+            observation.departed |= departure_notice;
+        }
+        if departure_notice {
+            self.runtime.clear_inherited_host(slot);
+        }
         #[cfg(feature = "unverified-commands")]
         self.observe_address(slot, departure_notice);
 
@@ -373,6 +439,15 @@ impl TrackerEvents {
             _ => None,
         };
         if let Some(input) = input {
+            if let Some(observation) = &mut self.slots[slot.index()] {
+                match &input {
+                    Input::Serial { serial, .. } => observation.serial = Some(serial.clone()),
+                    Input::Firmware { firmware, .. } => {
+                        observation.firmware = Some(firmware.clone())
+                    }
+                    _ => {}
+                }
+            }
             #[cfg(feature = "unverified-commands")]
             output.extend(self.observe_pairing_identity(at_ms, &input));
             output.extend(self.runtime.apply(at_ms, input));
@@ -396,7 +471,7 @@ impl TrackerEvents {
         } else {
             Input::Connected(target)
         };
-        let output = self.runtime.apply(at_ms, input);
+        let mut output = self.runtime.apply(at_ms, input);
         if self.slots[index]
             .as_ref()
             .is_none_or(|observation| observation.label != target.label)
@@ -408,12 +483,66 @@ impl TrackerEvents {
                 has_tracked: false,
                 map: MapView::Unknown,
                 battery_percent: None,
+                identity_address: None,
+                serial: None,
+                firmware: None,
+                last_report_ms: None,
+                departed: false,
+                handoff_used: false,
                 #[cfg(feature = "unverified-commands")]
                 address: None,
             });
         }
         #[cfg(feature = "unverified-commands")]
         self.observe_address(target.slot, false);
+        if attached {
+            let address = self.decoder.tracker_address(target.slot.number());
+            if let Some(identity) = self.handoff.take(at_ms, target.slot, address) {
+                if let Some(observation) = &mut self.slots[index] {
+                    observation.handoff_used = true;
+                    observation.serial = Some(identity.serial.clone());
+                    observation.firmware = identity.firmware.clone();
+                }
+                output.extend(self.runtime.apply(
+                    at_ms,
+                    Input::Serial {
+                        slot: target.slot,
+                        serial: identity.serial.clone(),
+                    },
+                ));
+                if let Some(firmware) = identity.firmware {
+                    output.extend(self.runtime.apply(
+                        at_ms,
+                        Input::Firmware {
+                            slot: target.slot,
+                            firmware,
+                        },
+                    ));
+                }
+                if let Some(conn) = self.runtime.current().connections[index] {
+                    #[cfg(feature = "unverified-commands")]
+                    output.extend(self.pairing_input(
+                        at_ms,
+                        openut_runtime::pairing::PairingInput::Pose {
+                            slot: target.slot,
+                            conn,
+                        },
+                    ));
+                    #[cfg(feature = "unverified-commands")]
+                    output.extend(self.pairing_input(
+                        at_ms,
+                        openut_runtime::pairing::PairingInput::Serial {
+                            slot: target.slot,
+                            conn,
+                            serial: identity.serial,
+                        },
+                    ));
+                    if identity.host {
+                        self.runtime.mark_inherited_host(target.slot, conn);
+                    }
+                }
+            }
+        }
         #[cfg(feature = "unverified-commands")]
         let output = {
             let mut output = output;
@@ -545,6 +674,7 @@ mod tests {
 
     mod battery;
     mod connection;
+    mod handoff;
 
     fn fixture_report(at_ms: u64, bytes: Vec<u8>) -> RawReport {
         RawReport {

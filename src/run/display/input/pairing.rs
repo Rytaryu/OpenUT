@@ -353,7 +353,12 @@ impl TrackerEvents {
         }
         let connections = self.runtime.current().connections;
         let input = match input {
-            Input::Serial { slot, serial } if self.runtime.has_connection_notice(*slot) => {
+            Input::Serial { slot, serial }
+                if self.runtime.has_connection_notice(*slot)
+                    || self.slots[slot.index()]
+                        .as_ref()
+                        .is_some_and(|observation| observation.handoff_used) =>
+            {
                 connections[slot.index()].map(|conn| PairingInput::Serial {
                     slot: *slot,
                     conn,

@@ -122,7 +122,7 @@ impl TrialUiSession {
     }
 
     /// Only a fully closed runtime and sender may hand ownership to another process.
-    pub fn finish_restart(self) -> Result<(), String> {
+    pub fn finish_restart(self) -> Result<Option<crate::paths::RestartHandoffWrite>, String> {
         self.request_restart();
         let selected = self
             .exit
@@ -147,7 +147,7 @@ impl TrialUiSession {
                 ));
                 // A returned run error is already logged. It does not retain resources;
                 // the joined runtime and the sender signal are the ownership boundary.
-                return Ok(());
+                return Ok(self.exit.take_handoff());
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -229,15 +229,15 @@ mod tests {
         }
         release.send(()).unwrap();
         runtime_closed.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(
+        assert!(matches!(
             complete.recv_timeout(Duration::from_millis(25)),
             Err(mpsc::RecvTimeoutError::Timeout)
-        );
+        ));
         sender_closed.store(true, Ordering::Release);
-        assert_eq!(
+        assert!(matches!(
             complete.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Ok(())
-        );
+            Ok(None)
+        ));
         waiter.join().unwrap();
     }
 
@@ -250,10 +250,40 @@ mod tests {
         while !session.worker.is_finished() {
             thread::yield_now();
         }
-        assert_eq!(
-            session.finish_restart(),
-            Err("ドングルとの接続を閉じられませんでした".to_owned())
+        assert!(
+            matches!(session.finish_restart(), Err(message) if message == "ドングルとの接続を閉じられませんでした")
         );
+    }
+
+    #[test]
+    fn a_handoff_is_returned_only_after_the_selected_restart_closes() {
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let name_path = directory.0.join("tracker-names.json");
+        let (session, runtime) = closing_session(thread::spawn(|| Ok(())));
+        session.request_restart();
+        runtime.prepare_handoff(crate::paths::RestartHandoffWrite::new(
+            crate::paths::RestartHandoffFile::new(Some(&name_path)),
+            crate::run::handoff::Prepared::default(),
+        ));
+        let prepared = session.finish_restart().unwrap().unwrap();
+        let path = directory.0.join("restart-handoff.json");
+        assert!(!path.exists(), "wrote before the caller's closed boundary");
+        assert!(!format!("{prepared:?}").contains(&directory.0.display().to_string()));
+        assert!(prepared.finish().contains("書きました"));
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn normal_exit_does_not_publish_a_restart_handoff() {
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let name_path = directory.0.join("tracker-names.json");
+        let (session, runtime) = closing_session(thread::spawn(|| Ok(())));
+        runtime.prepare_handoff(crate::paths::RestartHandoffWrite::new(
+            crate::paths::RestartHandoffFile::new(Some(&name_path)),
+            crate::run::handoff::Prepared::default(),
+        ));
+        assert!(session.finish(true).is_ok());
+        assert!(!directory.0.join("restart-handoff.json").exists());
     }
 
     #[test]
@@ -263,7 +293,7 @@ mod tests {
         while !session.worker.is_finished() {
             thread::yield_now();
         }
-        assert_eq!(session.finish_restart(), Ok(()));
+        assert!(session.finish_restart().is_ok());
     }
 
     #[test]
