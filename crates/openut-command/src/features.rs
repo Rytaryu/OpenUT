@@ -8,10 +8,17 @@ pub enum Operation {
     Pairing,
     Setup,
     Power,
+    HostWifiQuery,
 }
 
 impl Operation {
-    pub const ALL: [Self; 4] = [Self::Tracking, Self::Pairing, Self::Setup, Self::Power];
+    pub const ALL: [Self; 5] = [
+        Self::Tracking,
+        Self::Pairing,
+        Self::Setup,
+        Self::Power,
+        Self::HostWifiQuery,
+    ];
 
     pub const fn commands(self) -> &'static [CommandId] {
         use CommandId::*;
@@ -22,6 +29,7 @@ impl Operation {
             Self::Pairing => &[Dc04, Dc03a, Dc03c, Dc03e],
             Self::Setup => &[Tc50, Tc09, Tc11, Tc02m, Tc34, Tc33],
             Self::Power => &[Tc41],
+            Self::HostWifiQuery => &[Tc09, Tc22],
         }
     }
 
@@ -31,6 +39,7 @@ impl Operation {
             Self::Pairing => "ペアリング",
             Self::Setup => "セットアップ",
             Self::Power => "電源の操作",
+            Self::HostWifiQuery => "ホストへの問い合わせ",
         }
     }
 }
@@ -45,7 +54,7 @@ impl FeatureSet {
     }
 
     pub const fn all() -> Self {
-        Self(0b1111)
+        Self(0b1_1111)
     }
 
     /// Release builds ignore the development opt-in. Missing or duplicate catalog
@@ -246,10 +255,16 @@ mod tests {
         assert_eq!(all.operations(), Operation::ALL);
         assert_eq!(
             all.labels(),
-            ["トラッキング", "ペアリング", "セットアップ", "電源の操作"]
+            [
+                "トラッキング",
+                "ペアリング",
+                "セットアップ",
+                "電源の操作",
+                "ホストへの問い合わせ"
+            ]
         );
         let commands = all.commands();
-        assert_eq!(commands.len(), 22);
+        assert_eq!(commands.len(), 23);
         assert!(commands.starts_with(Operation::Tracking.commands()));
         let unique: std::collections::BTreeSet<_> = commands.iter().collect();
         assert_eq!(unique.len(), commands.len());
@@ -276,5 +291,32 @@ mod tests {
         );
         assert_eq!(subset.restricted_to(&[]), FeatureSet::none());
         assert_eq!(subset.restricted_to(&Operation::ALL), subset);
+    }
+
+    #[test]
+    fn host_wifi_query_needs_both_confirmations_and_never_changes_tracking() {
+        assert_eq!(
+            Operation::HostWifiQuery.commands(),
+            &[CommandId::Tc09, CommandId::Tc22]
+        );
+        assert!(!Operation::Tracking.commands().contains(&CommandId::Tc22));
+        let mut catalog = unconfirmed_catalog();
+        confirm(&mut catalog, Operation::Tracking);
+        for (release, opt_in) in [(true, false), (true, true), (false, false)] {
+            let features = FeatureSet::available(release, opt_in, &catalog);
+            assert!(features.contains(Operation::Tracking));
+            assert!(!features.contains(Operation::HostWifiQuery));
+            assert!(!features.allows(CommandId::Tc22));
+        }
+        assert!(FeatureSet::available(false, true, &catalog).contains(Operation::HostWifiQuery));
+        confirm(&mut catalog, Operation::HostWifiQuery);
+        assert!(FeatureSet::available(true, false, &catalog).contains(Operation::HostWifiQuery));
+
+        catalog
+            .iter_mut()
+            .find(|spec| spec.id == CommandId::Tc09)
+            .unwrap()
+            .owner_confirmation = None;
+        assert!(!FeatureSet::available(true, true, &catalog).contains(Operation::HostWifiQuery));
     }
 }

@@ -3,7 +3,7 @@ use std::{collections::VecDeque, fmt};
 use openut_command::{AssemblyError, CommandId, FeatureSet, Report};
 use openut_runtime::{Current, DropReason, Send, SendKind, SendOutcome, SendReason, Target};
 
-use super::gate::{Applied, GateBroken, Handed, SendGate, SendSeq, Started};
+use super::gate::{Applied, GateBroken, Handed, SendGate, SendSeq, Started, command_allowed};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -287,7 +287,7 @@ impl SendQueue {
         };
         let send = batch.send;
 
-        if !self.features.allows(send.id()) {
+        if !command_allowed(self.features, send) {
             self.active = None;
             return QueuePoll::Finished(vec![self.drop_queued(
                 send,

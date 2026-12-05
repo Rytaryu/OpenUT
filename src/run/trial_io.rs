@@ -225,9 +225,9 @@ impl TrialUiSession {
         }
     }
 
-    /// A version change uses the same close deadline but never writes identity.
-    pub fn finish_update(self) -> Result<(), String> {
-        self.finish_restart().map(drop)
+    /// A version change may publish its handoff only after this close boundary.
+    pub fn finish_update(self) -> Result<Option<crate::paths::RestartHandoffWrite>, String> {
+        self.finish_restart()
     }
 
     pub fn finish(self, user_quit: bool) -> Result<(), String> {
@@ -421,16 +421,39 @@ mod tests {
     }
 
     #[test]
-    fn a_version_change_drops_prepared_identity_without_writing_it() {
+    fn a_version_change_returns_identity_after_close_and_publishes_only_its_target() {
         let directory = crate::paths::TestDirectory::new().unwrap();
         let name_path = directory.0.join("tracker-names.json");
         let (session, runtime) = closing_session(thread::spawn(|| Ok(())));
+        session.request_restart();
         runtime.prepare_handoff(crate::paths::RestartHandoffWrite::new(
             crate::paths::RestartHandoffFile::new(Some(&name_path)),
             crate::run::handoff::Prepared::default(),
         ));
-        assert!(session.finish_update().is_ok());
-        assert!(!directory.0.join("restart-handoff.json").exists());
+        let prepared = session.finish_update().unwrap().unwrap();
+        let path = directory.0.join("restart-handoff.json");
+        assert!(
+            !path.exists(),
+            "published before the updated process was selected"
+        );
+        assert!(
+            prepared
+                .finish_update("0.1.1-beta.2")
+                .contains("書きました")
+        );
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(file["schema"], 2);
+        assert_eq!(
+            file["target"],
+            serde_json::json!({"kind":"update","value":"0.1.1-beta.2"})
+        );
+        // Failed spawn rewrites before returning RESTART_EXIT to a waiting
+        // supervisor, which does not itself own the tracking snapshot.
+        assert!(prepared.finish().contains("書きました"));
+        let fallback: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(fallback["target"]["kind"], "restart");
     }
 
     #[test]

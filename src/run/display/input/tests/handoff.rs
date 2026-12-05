@@ -10,6 +10,19 @@ use super::*;
 
 const WRITTEN_AT: i64 = 1_000_000;
 
+// RH-1 remains the explicit display-only fallback selected by this switch.
+fn legacy_adapter(trial: bool) -> TrackerEvents {
+    let config = Config {
+        handoff_roles: false,
+        ..Config::default()
+    };
+    if trial {
+        TrackerEvents::trial_with_config(config)
+    } else {
+        TrackerEvents::with_config(config)
+    }
+}
+
 fn serial(slot: u8) -> String {
     format!("RH-SYNTHETIC-100{slot}")
 }
@@ -32,7 +45,7 @@ fn name_table() -> TrackerNames {
 }
 
 fn previous_process() -> TrackerEvents {
-    let mut previous = TrackerEvents::new();
+    let mut previous = legacy_adapter(false);
     previous.start(0);
     for slot in 0..3 {
         previous.report(&pair(10, slot, slot + 1, false));
@@ -168,7 +181,7 @@ fn passive_restart_restores_three_rows_and_only_the_display_host_without_command
     let names = name_table();
     let original_names = names.to_json().unwrap();
     let bytes = handoff_bytes(&names);
-    let (mut adapter, display, trace) = restarted(TrackerEvents::new(), &bytes, &names);
+    let (mut adapter, display, trace) = restarted(legacy_adapter(false), &bytes, &names);
     assert_rows(&display, &[], Some(1));
     assert_no_control(&trace, &adapter);
     assert_eq!(adapter.runtime.snapshot().inherited_host, Slot::new(1));
@@ -192,7 +205,7 @@ fn trial_restart_restores_named_pairing_entries_without_sending_anything() {
 
     let names = name_table();
     let bytes = handoff_bytes(&names);
-    let mut adapter = TrackerEvents::trial();
+    let mut adapter = legacy_adapter(true);
     adapter.enable_pairing();
     let (mut adapter, display, trace) = restarted(adapter, &bytes, &names);
     assert!(adapter.set_pairing_allowed(801, Ok(())).is_empty());
@@ -227,7 +240,7 @@ fn a_real_serial_after_handoff_replaces_the_display_and_named_pairing_identity()
 
     let names = name_table();
     let bytes = handoff_bytes(&names);
-    let mut adapter = TrackerEvents::trial();
+    let mut adapter = legacy_adapter(true);
     adapter.enable_pairing();
     let (mut adapter, mut display, mut trace) = restarted(adapter, &bytes, &names);
     assert!(adapter.set_pairing_allowed(801, Ok(())).is_empty());
@@ -267,7 +280,7 @@ fn a_real_serial_after_handoff_replaces_the_display_and_named_pairing_identity()
 fn first_connection_notice_disqualifies_only_its_row_and_real_identity_can_replace_it() {
     let names = name_table();
     let bytes = handoff_bytes(&names);
-    let mut adapter = TrackerEvents::new();
+    let mut adapter = legacy_adapter(false);
     install(&mut adapter, &bytes, &names);
     let mut display = TrackingDisplay::new();
     display.apply(0, adapter.start(0));
@@ -296,7 +309,7 @@ fn late_first_report_or_changed_identifier_does_not_restore_a_wrong_identity() {
     for late in [false, true] {
         let names = name_table();
         let bytes = handoff_bytes(&names);
-        let mut adapter = TrackerEvents::new();
+        let mut adapter = legacy_adapter(false);
         install(&mut adapter, &bytes, &names);
         let mut display = TrackingDisplay::new();
         let mut trace = adapter.start(0);
@@ -339,7 +352,7 @@ fn departed_and_stale_connections_are_not_written_into_the_next_handoff() {
 fn ws_removes_the_inherited_host_marker_without_starting_an_unknown_host() {
     let names = name_table();
     let bytes = handoff_bytes(&names);
-    let (mut adapter, mut display, mut trace) = restarted(TrackerEvents::new(), &bytes, &names);
+    let (mut adapter, mut display, mut trace) = restarted(legacy_adapter(false), &bytes, &names);
     let output = adapter.report(&text(900, 1, 2, b"WS"));
     display.apply(900, output.iter().cloned());
     trace.extend(output);
@@ -359,7 +372,7 @@ fn departure_or_a_new_connection_removes_the_inherited_host_marker_immediately()
         pair(900, 1, 2, true),
         pair(900, 1, 2, false),
     ] {
-        let (mut adapter, mut display, _) = restarted(TrackerEvents::new(), &bytes, &names);
+        let (mut adapter, mut display, _) = restarted(legacy_adapter(false), &bytes, &names);
         display.apply(900, adapter.report(&notice));
         display.update_batteries(&adapter);
         assert_eq!(adapter.runtime.snapshot().inherited_host, None);
@@ -372,7 +385,7 @@ fn departure_or_a_new_connection_removes_the_inherited_host_marker_immediately()
 fn a_new_explicit_host_replaces_the_display_only_inherited_host() {
     let names = name_table();
     let bytes = handoff_bytes(&names);
-    let (mut adapter, mut display, _) = restarted(TrackerEvents::new(), &bytes, &names);
+    let (mut adapter, mut display, _) = restarted(legacy_adapter(false), &bytes, &names);
     for raw in [
         pair(900, 3, 4, false),
         text(910, 3, 4, b"WHsynthetic-network,synthetic-key,5975"),
@@ -393,12 +406,12 @@ fn a_new_explicit_host_replaces_the_display_only_inherited_host() {
 fn identity_and_host_survive_another_restart_without_reusing_private_values_in_the_file() {
     let names = name_table();
     let bytes = handoff_bytes(&names);
-    let (adapter, _, _) = restarted(TrackerEvents::new(), &bytes, &names);
+    let (adapter, _, _) = restarted(legacy_adapter(false), &bytes, &names);
     let next = adapter
         .prepare_handoff(900, &names)
         .encode(WRITTEN_AT + 2_000, 2)
         .unwrap();
-    let mut third = TrackerEvents::new();
+    let mut third = legacy_adapter(false);
     third.install_handoff(Candidates::read(&next, WRITTEN_AT + 3_000, Some(2), &names).unwrap());
     let mut display = TrackingDisplay::new();
     let mut trace = third.start(0);
@@ -420,7 +433,7 @@ fn a_second_restart_uses_the_active_processes_new_host_and_moved_tracker_only() 
 
     let mut names = name_table();
     let first = handoff_bytes(&names);
-    let mut adapter = TrackerEvents::trial();
+    let mut adapter = legacy_adapter(true);
     adapter.enable_pairing();
     let (mut adapter, _, _) = restarted(adapter, &first, &names);
     assert!(adapter.set_pairing_allowed(801, Ok(())).is_empty());
@@ -461,7 +474,7 @@ fn a_second_restart_uses_the_active_processes_new_host_and_moved_tracker_only() 
     assert_eq!(json["rows"][1]["slot"], 3);
     assert_eq!(json["rows"][1]["host"], false);
 
-    let mut third = TrackerEvents::trial();
+    let mut third = legacy_adapter(true);
     third.enable_pairing();
     third.install_handoff(Candidates::read(&next, WRITTEN_AT + 3_000, Some(2), &names).unwrap());
     let mut display = TrackingDisplay::new();
@@ -541,7 +554,7 @@ fn restored_display_identity_does_not_change_steamvr_numbers_or_the_name_table()
     };
     let mut baseline = make_pipeline();
     let mut restored = make_pipeline();
-    let mut adapter = TrackerEvents::new();
+    let mut adapter = legacy_adapter(false);
     install(&mut adapter, &bytes, &names);
     adapter.start(0);
     for slot in 0..3 {
@@ -573,4 +586,390 @@ fn restored_display_identity_does_not_change_steamvr_numbers_or_the_name_table()
         baseline.tracker_names().unwrap().to_json().unwrap(),
         original
     );
+}
+
+fn send_kinds(outputs: &[Output]) -> Vec<(u8, openut_runtime::SendKind)> {
+    outputs
+        .iter()
+        .filter_map(|output| match output {
+            Output::Send(send) => Some((send.target.slot.number(), send.kind)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_inherited_roles(adapter: &TrackerEvents, host: u8, clients: &[u8]) {
+    use openut_runtime::SlotPhase;
+    let view = adapter.runtime.snapshot();
+    assert_eq!(view.host, Slot::new(host));
+    // The first healthy pose advances Host to Tracking without changing its role.
+    assert!(matches!(
+        view.slots[usize::from(host)],
+        SlotPhase::Host | SlotPhase::Tracking
+    ));
+    assert!(!view.host_wifi_available);
+    for &client in clients {
+        assert_eq!(view.slots[usize::from(client)], SlotPhase::Tracking);
+    }
+    assert!(
+        adapter.has_attached(),
+        "setup must keep rejecting inherited connections"
+    );
+    assert_eq!(adapter.connection_advice_state(), (true, false));
+}
+
+#[test]
+fn default_restart_restores_roles_and_wc1_without_start_commands_or_host_assigned() {
+    let names = name_table();
+    let bytes = handoff_bytes(&names);
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["schema"], 2);
+    for slot in 0..3 {
+        assert_eq!(json["rows"][slot]["host"], slot == 1);
+        assert_eq!(json["rows"][slot]["wifi_connected"], slot != 1);
+    }
+    let (mut adapter, display, trace) = restarted(TrackerEvents::new(), &bytes, &names);
+    assert_inherited_roles(&adapter, 1, &[0, 2]);
+    assert_rows(&display, &[], Some(1));
+    assert!(send_kinds(&trace).is_empty());
+    assert!(
+        !trace
+            .iter()
+            .any(|output| matches!(output, Output::Event(Event::HostAssigned { .. })))
+    );
+    assert!(
+        adapter.advance_to(60_000).is_empty(),
+        "no host restart or Wi-Fi timer"
+    );
+    assert_private_outputs(
+        &bytes,
+        &trace,
+        &display.lines(),
+        &adapter.take_handoff_logs(),
+    );
+}
+
+#[test]
+fn a_new_client_starts_on_nazz_immediately_when_the_inherited_host_is_known() {
+    use openut_runtime::SendKind;
+    let names = name_table();
+    let bytes = handoff_bytes(&names);
+    let (mut adapter, _, _) = restarted(TrackerEvents::new(), &bytes, &names);
+    assert!(send_kinds(&adapter.report(&pair(900, 3, 4, false))).is_empty());
+    let output = adapter.report(&text(920, 3, 4, b"NAZZ"));
+    let kinds = send_kinds(&output);
+    assert_eq!(kinds.len(), 8);
+    assert_eq!(
+        kinds[5..],
+        [
+            (3, SendKind::Fw2),
+            (3, SendKind::StartClient),
+            (3, SendKind::DisableAutoSleep)
+        ]
+    );
+    assert!(!kinds.iter().any(|(_, kind)| *kind == SendKind::StartHost));
+    assert_eq!(adapter.runtime.snapshot().host, Slot::new(1));
+}
+
+#[test]
+fn an_invalid_host_row_cannot_promote_any_verified_client() {
+    use openut_runtime::SlotPhase;
+    let names = name_table();
+    let bytes = handoff_bytes(&names);
+    let mut adapter = TrackerEvents::new();
+    install(&mut adapter, &bytes, &names);
+    let mut trace = adapter.start(0);
+    for (slot, identity) in [(0, 1), (1, 99), (2, 3)] {
+        trace.extend(adapter.report(&pose(800, slot, identity, 1, 2)));
+    }
+    assert_eq!(
+        adapter.runtime.snapshot().slots[..3],
+        [SlotPhase::Attached; 3]
+    );
+    assert_no_control(&trace, &adapter);
+    assert_eq!(adapter.runtime.snapshot().inherited_host, None);
+    let output = adapter.report(&text(900, 0, 1, b"WS"));
+    assert!(send_kinds(&output).is_empty());
+    assert_eq!(adapter.connection_advice_state(), (true, true));
+}
+
+#[test]
+fn a_late_handoff_host_does_not_replace_a_host_already_started_by_this_process() {
+    use openut_runtime::{SendKind, SlotPhase};
+    let names = name_table();
+    let bytes = handoff_bytes(&names);
+    let mut adapter = TrackerEvents::new();
+    install(&mut adapter, &bytes, &names);
+    adapter.start(0);
+    adapter.report(&pair(10, 3, 4, false));
+    adapter.report(&text(15, 3, 4, b"WHsynthetic-network,synthetic-key,5975"));
+    adapter.report(&text(20, 3, 4, b"NAZZ"));
+    let start = adapter.advance_to(1_021);
+    assert!(send_kinds(&start).contains(&(3, SendKind::StartHost)));
+    for slot in [0, 2, 1] {
+        assert!(send_kinds(&adapter.report(&pose(1_100, slot, slot + 1, 1, 2))).is_empty());
+    }
+    let view = adapter.runtime.snapshot();
+    assert_eq!(view.host, Slot::new(3));
+    assert_eq!(view.inherited_host, None);
+    assert_eq!(view.slots[..3], [SlotPhase::Attached; 3]);
+}
+
+#[test]
+fn a_verified_handoff_host_during_the_pick_window_makes_even_a_claiming_candidate_a_client() {
+    use openut_runtime::SendKind;
+    let names = name_table();
+    let bytes = handoff_bytes(&names);
+    let mut adapter = TrackerEvents::new();
+    install(&mut adapter, &bytes, &names);
+    adapter.start(0);
+    adapter.report(&pair(10, 3, 4, false));
+    adapter.report(&text(15, 3, 4, b"WHsynthetic-network,synthetic-key,5975"));
+    adapter.report(&text(20, 3, 4, b"NAZZ"));
+    for slot in [0, 2, 1] {
+        assert!(send_kinds(&adapter.report(&pose(800, slot, slot + 1, 1, 2))).is_empty());
+    }
+    let output = adapter.advance_to(1_021);
+    assert!(send_kinds(&output).contains(&(3, SendKind::StartClient)));
+    assert!(
+        !send_kinds(&output)
+            .iter()
+            .any(|(_, kind)| *kind == SendKind::StartHost)
+    );
+    assert_eq!(adapter.runtime.snapshot().host, Slot::new(1));
+}
+
+#[test]
+fn inherited_wc1_clients_take_over_and_receive_the_existing_handover_sequence() {
+    use openut_runtime::SendKind;
+    let names = name_table();
+    let bytes = handoff_bytes(&names);
+    let (mut adapter, _, _) = restarted(TrackerEvents::new(), &bytes, &names);
+    let off = adapter.report(&text(900, 1, 2, b"APF"));
+    assert_eq!(
+        send_kinds(&off),
+        [
+            (0, SendKind::Fw2),
+            (0, SendKind::StartHost),
+            (0, SendKind::DisableAutoSleep)
+        ]
+    );
+    let wifi = adapter.report(&text(
+        1_160,
+        0,
+        1,
+        b"WHsynthetic-network,synthetic-key,5975",
+    ));
+    assert_eq!(
+        send_kinds(&wifi),
+        [
+            (2, SendKind::Fw2),
+            (2, SendKind::WifiHandover),
+            (2, SendKind::WifiCountry),
+            (2, SendKind::ShareWifi),
+            (2, SendKind::Fw1)
+        ]
+    );
+    assert_eq!(adapter.runtime.snapshot().host, Slot::new(0));
+}
+
+#[test]
+fn two_restarts_keep_the_inherited_host_and_original_wc1_flags_without_secrets() {
+    let names = name_table();
+    let bytes = handoff_bytes(&names);
+    let (adapter, _, trace) = restarted(TrackerEvents::new(), &bytes, &names);
+    assert_inherited_roles(&adapter, 1, &[0, 2]);
+    let next = adapter
+        .prepare_handoff(900, &names)
+        .encode(WRITTEN_AT + 2_000, 2)
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&next).unwrap();
+    for slot in 0..3 {
+        assert_eq!(json["rows"][slot]["host"], slot == 1);
+        assert_eq!(json["rows"][slot]["wifi_connected"], slot != 1);
+    }
+    let mut third = TrackerEvents::new();
+    third.install_handoff(Candidates::read(&next, WRITTEN_AT + 3_000, Some(2), &names).unwrap());
+    third.start(0);
+    for slot in [2, 1, 0] {
+        assert!(send_kinds(&third.report(&pose(800, slot, slot + 1, 1, 2))).is_empty());
+    }
+    assert_inherited_roles(&third, 1, &[0, 2]);
+    assert_private_outputs(&next, &trace, &[], &third.take_handoff_logs());
+}
+
+fn research_handoff() -> (TrackerNames, Vec<u8>) {
+    let mut names = TrackerNames::default();
+    let mut previous = TrackerEvents::new();
+    previous.start(0);
+    for slot in [0, 2, 4] {
+        names.observe_serial(
+            address(slot, slot + 1),
+            &TrackerSerial::new(&serial(slot)).unwrap(),
+            LogDate::from_days_since_epoch(20_000).unwrap(),
+            |_| Ok(()),
+        );
+        previous.report(&pair(10, slot, slot + 1, false));
+        previous.report(&text(
+            20,
+            slot,
+            slot + 1,
+            format!("NADS{}", serial(slot)).as_bytes(),
+        ));
+        previous.report(&text(21, slot, slot + 1, b"NAV11.2.3"));
+    }
+    previous.report(&text(22, 4, 5, b"WHABCDEFGHIJKLMNO,test-pass,5975"));
+    for slot in [0, 2, 4] {
+        previous.report(&text(30, slot, slot + 1, b"NAZZ"));
+    }
+    previous.advance_to(1_031);
+    assert_eq!(previous.runtime.snapshot().host, Slot::new(4));
+    for slot in [0, 2] {
+        previous.report(&text(1_100, slot, slot + 1, b"WS"));
+        previous.report(&text(1_200, slot, slot + 1, b"WC1"));
+    }
+    for slot in [0, 2, 4] {
+        previous.report(&pose(1_300, slot, slot + 1, 1, 2));
+    }
+    let bytes = previous
+        .prepare_handoff(1_500, &names)
+        .encode(WRITTEN_AT, 1)
+        .unwrap();
+    (names, bytes)
+}
+
+fn research_replay(fine_clock: bool) -> Vec<Output> {
+    use openut_command::{CameraRate, FeatureSet, Operation};
+    use openut_runtime::{LogKind, SendKind, Validity};
+    let (names, bytes) = research_handoff();
+    let mut adapter = TrackerEvents::with_features(
+        Config::default(),
+        FeatureSet::all().restricted_to(&[Operation::Tracking, Operation::HostWifiQuery]),
+    );
+    install(&mut adapter, &bytes, &names);
+    let mut trace = adapter.start(0);
+    let mut next_tick = 100;
+    let mut query_seen = false;
+    let mut wifi_seen = false;
+    for row in include_str!("../../../../../tests/fixtures/dongle/nh3-restart-wifi.csv")
+        .lines()
+        .filter(|row| !row.starts_with('#') && !row.is_empty())
+    {
+        let fields: Vec<_> = row.splitn(5, ',').collect();
+        let at_ms = fields[0].parse().unwrap();
+        let slot = fields[2].parse().unwrap();
+        let identity = fields[3].parse().unwrap();
+        if fine_clock {
+            while next_tick < at_ms {
+                trace.extend(adapter.advance_to(next_tick));
+                next_tick += 100;
+            }
+        }
+        let raw = match fields[1] {
+            "pose" => pose(at_ms, slot, identity, 1, fields[4].parse().unwrap()),
+            "pair" => pair(at_ms, slot, identity, fields[4] == "1"),
+            "text" => text(at_ms, slot, identity, fields[4].as_bytes()),
+            _ => panic!("unsupported synthetic fixture row"),
+        };
+        let output = adapter.report(&raw);
+        match at_ms {
+            800 => assert!(send_kinds(&output).is_empty()),
+            1_620 => assert!(send_kinds(&output).contains(&(2, SendKind::StartClient))),
+            2_020 => {
+                assert_eq!(
+                    send_kinds(&output),
+                    [(4, SendKind::Fw2), (4, SendKind::QueryHostWifi)]
+                );
+                let current = adapter.current();
+                for send in output.iter().filter_map(|o| {
+                    if let Output::Send(s) = o {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                }) {
+                    assert_eq!(
+                        send.valid,
+                        Validity::Connection {
+                            conn: current.connections[4].unwrap(),
+                            host: Some(current.host),
+                            wifi: None,
+                        }
+                    );
+                    let reports = adapter
+                        .assemble(*send, 1_800_000_000, CameraRate::Hz60, *b"JP")
+                        .unwrap();
+                    let bytes = reports[0].as_bytes_for_transport();
+                    let payload = &bytes[12..12 + usize::from(bytes[11])];
+                    assert_eq!(
+                        payload,
+                        if send.kind == SendKind::Fw2 {
+                            b"FW2".as_slice()
+                        } else {
+                            b"WH".as_slice()
+                        }
+                    );
+                }
+                query_seen = true;
+            }
+            2_100 => assert!(
+                send_kinds(&output).is_empty(),
+                "query only once per host connection"
+            ),
+            2_280 => {
+                assert_eq!(
+                    send_kinds(&output),
+                    [(2, SendKind::ShareWifi), (2, SendKind::Fw1)]
+                );
+                assert!(output.iter().any(|o| matches!(o, Output::Log(log)
+                    if log.kind == LogKind::HostQueryAnswered { elapsed_ms: 260 })));
+                let mut payloads = Vec::new();
+                for send in output.iter().filter_map(|o| {
+                    if let Output::Send(s) = o {
+                        Some(s)
+                    } else {
+                        None
+                    }
+                }) {
+                    for report in adapter
+                        .assemble(*send, 1_800_000_000, CameraRate::Hz60, *b"JP")
+                        .unwrap()
+                    {
+                        assert_eq!(format!("{report:?}"), "Report(<redacted>)");
+                        let bytes = report.as_bytes_for_transport();
+                        payloads.push(bytes[12..12 + usize::from(bytes[11])].to_vec());
+                    }
+                }
+                assert_eq!(
+                    payloads,
+                    [
+                        b"Wf5975".to_vec(),
+                        b"WsABCDEFGHIJKLM".to_vec(),
+                        b"WtNO".to_vec(),
+                        b"Wptest-pass".to_vec(),
+                        b"FW1".to_vec()
+                    ]
+                );
+                wifi_seen = true;
+            }
+            _ => {}
+        }
+        trace.extend(output);
+    }
+    assert!(query_seen && wifi_seen);
+    assert_eq!(adapter.runtime.snapshot().host, Slot::new(4));
+    assert_eq!(
+        adapter.runtime.snapshot().slots[2],
+        openut_runtime::SlotPhase::Tracking
+    );
+    for private in ["ABCDEFGHIJKLMNO", "test-pass"] {
+        assert!(!format!("{trace:?}").contains(private));
+        assert!(!String::from_utf8_lossy(&bytes).contains(private));
+    }
+    trace
+}
+
+#[test]
+fn saved_restart_replay_returns_wifi_and_fw1_after_one_host_query_with_cadence_independence() {
+    assert_eq!(research_replay(false), research_replay(true));
 }

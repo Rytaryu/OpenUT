@@ -1,0 +1,15 @@
+# Synthetic replay of findings-2026-12-06-night chapter 6, relative milliseconds.
+# The previous process supplies the host-4/client-0,2 anonymous handoff separately.
+# at_ms,kind,slot,synthetic_identity,value
+800,pose,0,1,2
+800,pose,2,3,2
+800,pose,4,5,2
+1500,pair,2,3,1
+1600,pair,2,3,0
+1620,text,2,3,NAZZ
+2020,text,2,3,WS
+2100,text,2,3,WS
+2280,text,4,5,WHABCDEFGHIJKLMNO,test-pass,5975
+2290,text,2,3,WC1
+2295,text,2,3,MS0,6
+2300,pose,2,3,2

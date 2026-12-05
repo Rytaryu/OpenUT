@@ -330,6 +330,7 @@ fn repeated_restarts_consume_the_active_childs_generation_without_parent_rewrite
                 address: Some(address(slot)),
                 firmware: Some("1.2.3".into()),
                 host: slot == host,
+                wifi_connected: slot != host,
             }),
         )
     }

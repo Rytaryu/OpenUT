@@ -267,6 +267,62 @@ fn explicit_development_permissions_keep_each_valid_operation_sendable() {
     }
 }
 
+#[test]
+fn host_wifi_query_prefix_and_request_require_both_features_at_the_sink() {
+    use openut_command::Operation;
+
+    for operations in [
+        &[][..],
+        &[Operation::Tracking][..],
+        &[Operation::HostWifiQuery][..],
+        &[Operation::Tracking, Operation::HostWifiQuery][..],
+    ] {
+        let features = FeatureSet::all().restricted_to(operations);
+        let permitted =
+            features.contains(Operation::Tracking) && features.contains(Operation::HostWifiQuery);
+        for kind in [SendKind::Fw2, SendKind::QueryHostWifi] {
+            let mut handoff = handed(SendKind::Fw2, 200);
+            handoff.send.kind = kind;
+            handoff.send.reason = SendReason::HostWifiQuery;
+            if kind == SendKind::QueryHostWifi {
+                handoff.report = tracker_builder(CommandId::Tc22)
+                    .unwrap()
+                    .build(
+                        TrackerAddress::from_bytes([0xa2, 1, 2, 3, 4]),
+                        TrackerCommand::HostWifiQuery,
+                    )
+                    .unwrap()
+                    .remove(0);
+            }
+            assert_eq!(
+                handoff.send.valid.check(handoff.send.target, &ORIGINAL),
+                Ok(())
+            );
+            let gate = SendGate::with_features(ORIGINAL, features);
+            let mut sink = CountingSink(0);
+            assert_eq!(
+                gate.send_checked(&mut sink, handoff),
+                if permitted {
+                    SendOutcome::Sent
+                } else {
+                    SendOutcome::Dropped(DropReason::CommandNotAllowed)
+                },
+                "{operations:?} {kind:?}",
+            );
+            assert_eq!(sink.0, usize::from(permitted));
+        }
+    }
+    // The same TC-09 remains available for ordinary tracking initialization.
+    let features = FeatureSet::all().restricted_to(&[Operation::Tracking]);
+    let gate = SendGate::with_features(ORIGINAL, features);
+    let mut sink = CountingSink(0);
+    assert_eq!(
+        gate.send_checked(&mut sink, handed(SendKind::Fw2, 201)),
+        SendOutcome::Sent,
+    );
+    assert_eq!(sink.0, 1);
+}
+
 struct Pause {
     arrived: Receiver<()>,
     resume: Sender<()>,

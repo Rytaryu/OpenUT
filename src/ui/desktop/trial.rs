@@ -140,11 +140,16 @@ fn finish_update(
 
     let launch = original
         .and_then(|original| UpdateLaunch::new(&original, &ready.directory, openut::VERSION));
+    let handoff = std::cell::RefCell::new(None);
     let close = || {
-        session
+        let prepared = session
             .finish_update()
             .map_err(|_| Failure::CloseTimedOut)?;
-        native_closed.then_some(()).ok_or(Failure::CloseTimedOut)
+        if !native_closed {
+            return Err(Failure::CloseTimedOut);
+        }
+        *handoff.borrow_mut() = prepared;
+        Ok(())
     };
     let launch = match launch {
         Ok(launch) => launch,
@@ -158,12 +163,22 @@ fn finish_update(
         openut::restart::is_restarted(),
         close,
         |event| match event {
-            UpdateEvent::StartingNew => openut::run::restart_notice(&format!(
-                "更新　{} → {}　新しいバージョンを起動します",
-                openut::VERSION,
-                ready.version,
-            )),
+            UpdateEvent::StartingNew => {
+                if let Some(handoff) = handoff.borrow().as_ref() {
+                    openut::run::restart_notice(&handoff.finish_update(&ready.version.to_string()));
+                }
+                openut::run::restart_notice(&format!(
+                    "更新　{} → {}　新しいバージョンを起動します",
+                    openut::VERSION,
+                    ready.version,
+                ));
+            }
             UpdateEvent::StartFailed(failure) => {
+                // The fallback can return directly to the waiting supervisor,
+                // so retarget before restart_current, not only before a spawn.
+                if let Some(handoff) = handoff.borrow().as_ref() {
+                    openut::run::restart_notice(&handoff.finish());
+                }
                 let message = update::start_failure_message(failure);
                 openut::run::restart_notice(&message);
                 rfd::MessageDialog::new()

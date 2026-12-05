@@ -25,7 +25,7 @@ impl TrackerBuilder {
     }
 }
 
-/// Finds a documented tracking or setup command builder without authorizing transport.
+/// Finds a documented tracker command builder without authorizing transport.
 pub fn tracker_builder(id: CommandId) -> Option<TrackerBuilder> {
     unverified::lookup(id)
 }

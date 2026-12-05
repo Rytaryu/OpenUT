@@ -134,6 +134,8 @@ pub enum TrackerCommand<'a> {
     DisableAutoSleep,
     /// The fixed TC-14 `WS` sent during a host handover.
     WifiHandover,
+    /// The fixed TC-22 `WH` sent to a known inherited host without Wi-Fi details.
+    HostWifiQuery,
     WifiCountry([u8; 2]),
     Wifi(&'a WifiSecret<'a>),
 }
@@ -150,6 +152,7 @@ impl TrackerCommand<'_> {
             Self::FwStage(_) => CommandId::Tc09,
             Self::DisableAutoSleep => CommandId::Tc10,
             Self::WifiHandover => CommandId::Tc14,
+            Self::HostWifiQuery => CommandId::Tc22,
             Self::WifiCountry(_) => CommandId::Tc11,
             Self::Wifi(_) => CommandId::Tc12,
         }
@@ -197,6 +200,7 @@ impl TrackerBuilder {
             TrackerCommand::FwStage(FwStage::AfterWifi) => assemble_text_report(target, "FW1", "")?,
             TrackerCommand::DisableAutoSleep => assemble_text_report(target, "pAS_TS0", "")?,
             TrackerCommand::WifiHandover => assemble_text_report(target, "WS", "")?,
+            TrackerCommand::HostWifiQuery => assemble_text_report(target, "WH", "")?,
             TrackerCommand::WifiCountry(country) => {
                 let country = std::str::from_utf8(&country)
                     .ok()

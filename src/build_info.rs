@@ -184,7 +184,9 @@ mod tests {
         assert_eq!(developing.lines().nth(3), Some("使える機能 ペアリング"));
         assert_eq!(
             developing.lines().nth(4),
-            Some("確かめる前 トラッキング、セットアップ、電源の操作（設定で入れたときだけ）")
+            Some(
+                "確かめる前 トラッキング、セットアップ、電源の操作、ホストへの問い合わせ（設定で入れたときだけ）"
+            )
         );
         for spec in &mut catalog {
             if Operation::ALL

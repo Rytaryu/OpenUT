@@ -250,6 +250,8 @@ struct K4File {
     restart_wait_ms: Option<u64>,
     client_relink_max: Option<Value>,
     handover: Option<Value>,
+    handoff_roles: Option<Value>,
+    host_query: Option<Value>,
     send_gap_ms: Option<u64>,
     hub_check_ms: Option<u64>,
     wake: Option<Value>,
@@ -333,6 +335,17 @@ impl K4Settings {
                 Some(Value::Boolean(value)) => value,
                 _ => return Err(ConfigWarning::K4Option),
             },
+            handoff_roles: match k4.handoff_roles {
+                None => defaults.runtime.handoff_roles,
+                Some(Value::Boolean(value)) => value,
+                _ => return Err(ConfigWarning::K4Option),
+            },
+            host_query: match k4.host_query {
+                None => defaults.runtime.host_query,
+                Some(Value::Boolean(value)) => value,
+                _ => return Err(ConfigWarning::K4Option),
+            },
+            host_query_available: false,
         };
         let send_gap_ms = k4.send_gap_ms.unwrap_or(defaults.send_gap_ms);
         let hub_check_ms = k4.hub_check_ms.unwrap_or(defaults.hub_check_ms);
@@ -560,6 +573,8 @@ impl RunConfig {
         let mut wake_disabled = false;
         let mut rewake_disabled = false;
         let mut handover_disabled = false;
+        let mut handoff_roles_disabled = false;
+        let mut host_query_disabled = false;
         let result = match std::fs::read_to_string(path) {
             Ok(text) => {
                 // An explicit off switch survives unrelated validation failures.
@@ -570,6 +585,10 @@ impl RunConfig {
                     wake_disabled = k4.get("wake").and_then(Value::as_bool) == Some(false);
                     rewake_disabled = k4.get("rewake").and_then(Value::as_bool) == Some(false);
                     handover_disabled = k4.get("handover").and_then(Value::as_bool) == Some(false);
+                    handoff_roles_disabled =
+                        k4.get("handoff_roles").and_then(Value::as_bool) == Some(false);
+                    host_query_disabled =
+                        k4.get("host_query").and_then(Value::as_bool) == Some(false);
                 }
                 Self::parse_with_warning(&text)
             }
@@ -590,6 +609,12 @@ impl RunConfig {
                 }
                 if handover_disabled {
                     fallback.k4.runtime.handover = false;
+                }
+                if handoff_roles_disabled {
+                    fallback.k4.runtime.handoff_roles = false;
+                }
+                if host_query_disabled {
+                    fallback.k4.runtime.host_query = false;
                 }
                 (fallback, Some(warning))
             }
@@ -1243,6 +1268,9 @@ mod tests {
                     restart_wait_ms: 3_000,
                     client_relink_max: 2,
                     handover: true,
+                    handoff_roles: true,
+                    host_query: true,
+                    host_query_available: false,
                 },
                 send_gap_ms: 10,
                 hub_check_ms: 250,
@@ -1271,6 +1299,9 @@ mod tests {
                     restart_wait_ms: 3_900,
                     client_relink_max: 2,
                     handover: true,
+                    handoff_roles: true,
+                    host_query: true,
+                    host_query_available: false,
                 },
                 send_gap_ms: 16,
                 hub_check_ms: 160,
@@ -1354,6 +1385,97 @@ mod tests {
                 Err(ConfigWarning::K4Option)
             );
         }
+    }
+
+    #[test]
+    fn restart_host_options_accept_only_booleans_and_default_to_enabled() {
+        let defaults = RunConfig::parse("").unwrap();
+        assert!(defaults.k4.runtime.handoff_roles);
+        assert!(defaults.k4.runtime.host_query);
+        assert!(!defaults.k4.runtime.host_query_available);
+        for option in ["handoff_roles", "host_query"] {
+            for enabled in [false, true] {
+                let config = RunConfig::parse(&format!("[k4]\n{option} = {enabled}\n")).unwrap();
+                if option == "handoff_roles" {
+                    assert_eq!(config.k4.runtime.handoff_roles, enabled);
+                    assert!(config.k4.runtime.host_query);
+                } else {
+                    assert_eq!(config.k4.runtime.host_query, enabled);
+                    assert!(config.k4.runtime.handoff_roles);
+                }
+                assert!(!config.k4.runtime.host_query_available);
+            }
+            for value in ["0", "1", "'false'", "[]", "1.0", "{}"] {
+                assert_eq!(
+                    RunConfig::parse(&format!("[k4]\n{option} = {value}\n")),
+                    Err(ConfigWarning::K4Option),
+                    "{option} = {value}",
+                );
+            }
+        }
+        let disabled =
+            RunConfig::parse("[k4]\nhandoff_roles = false\nhost_query = false\n").unwrap();
+        assert!(!disabled.k4.runtime.handoff_roles);
+        assert!(!disabled.k4.runtime.host_query);
+        assert!(!disabled.k4.runtime.host_query_available);
+    }
+
+    #[test]
+    fn restart_host_off_switches_survive_unrelated_validation_failures() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for switches in [
+            "handoff_roles = false\n",
+            "host_query = false\n",
+            "handoff_roles = false\nhost_query = false\n",
+        ] {
+            for (prefix, invalid, warning) in [
+                ("", "wake_watch_ms = 499\n", ConfigWarning::K4Option),
+                ("[bridge]\nport = 0\n", "", ConfigWarning::Port),
+                (
+                    "",
+                    "identify_wait_ms = 'synthetic-private-value'\n",
+                    ConfigWarning::Syntax,
+                ),
+            ] {
+                fs::write(&path, format!("{prefix}[k4]\n{switches}{invalid}"))?;
+                let (fallback, actual_warning) = RunConfig::read(Some(&path));
+                let expected = RunConfig::parse(&format!("[k4]\n{switches}")).unwrap();
+                assert_eq!(fallback, expected, "{switches}{invalid}");
+                assert_eq!(actual_warning, Some(warning));
+                assert!(!fallback.k4.runtime.host_query_available);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_restart_host_option_does_not_clear_the_other_off_switch() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for (valid, invalid) in [
+            ("handoff_roles", "host_query"),
+            ("host_query", "handoff_roles"),
+        ] {
+            fs::write(
+                &path,
+                format!("[k4]\n{valid} = false\n{invalid} = 'false'\n"),
+            )?;
+            let expected = RunConfig::parse(&format!("[k4]\n{valid} = false\n")).unwrap();
+            assert_eq!(
+                RunConfig::read(Some(&path)),
+                (expected, Some(ConfigWarning::K4Option))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn config_cannot_authorize_an_unconfirmed_host_query() {
+        let config =
+            RunConfig::parse("[k4]\nhost_query = true\nhost_query_available = true\n").unwrap();
+        assert!(config.k4.runtime.host_query);
+        assert!(!config.k4.runtime.host_query_available);
     }
 
     #[test]

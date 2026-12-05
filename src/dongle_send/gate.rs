@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use openut_command::{CommandId, FeatureSet, Report};
+use openut_command::{CommandId, FeatureSet, Operation, Report};
 
 use openut_runtime::SendKind;
 use openut_runtime::{Current, DropReason, Send, SendOutcome, SendReason, Target, Validity};
@@ -77,6 +77,14 @@ pub struct SendGate {
     state: Mutex<GateState>,
     #[cfg(test)]
     hook: Option<Box<dyn Fn(HookPoint) + std::marker::Send + Sync>>,
+}
+
+/// The query's FW2 shares TC-09 with tracking, but cannot inherit its permission.
+pub(super) fn command_allowed(features: FeatureSet, send: Send) -> bool {
+    features.allows(send.id())
+        && (!(send.reason == SendReason::HostWifiQuery || send.kind == SendKind::QueryHostWifi)
+            || (features.contains(Operation::Tracking)
+                && features.contains(Operation::HostWifiQuery)))
 }
 
 impl SendGate {
@@ -201,7 +209,7 @@ impl SendGate {
         }
         // Queue admission is not sufficient: forged or buffered handoffs must
         // pass the same immutable build permissions immediately before I/O.
-        if !self.features.allows(handed.send.id()) {
+        if !command_allowed(self.features, handed.send) {
             return Err(DropReason::CommandNotAllowed);
         }
 

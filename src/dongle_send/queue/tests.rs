@@ -52,6 +52,79 @@ fn finished(poll: QueuePoll) -> Vec<SendResult> {
 }
 
 #[test]
+fn host_wifi_query_prefix_and_request_require_both_features_before_assembly() {
+    use openut_command::{FeatureSet, FwStage, Operation, TrackerAddress, TrackerCommand};
+
+    for operations in [
+        &[][..],
+        &[Operation::Tracking][..],
+        &[Operation::HostWifiQuery][..],
+        &[Operation::Tracking, Operation::HostWifiQuery][..],
+    ] {
+        let features = FeatureSet::all().restricted_to(operations);
+        let permitted =
+            features.contains(Operation::Tracking) && features.contains(Operation::HostWifiQuery);
+        for kind in [SendKind::Fw2, SendKind::QueryHostWifi] {
+            for mode in [Mode::Device, Mode::Shadow] {
+                let send = Send {
+                    reason: SendReason::HostWifiQuery,
+                    ..intent(200, kind)
+                };
+                let gate = SendGate::with_features(current(), FeatureSet::all());
+                let mut queue = SendQueue::new(0, mode, features);
+                assert_eq!(queue.enqueue(send, 0), None);
+                let mut assemblies = 0;
+                let poll = queue.poll(&gate, current(), 0, |_| {
+                    assemblies += 1;
+                    let command = if kind == SendKind::Fw2 {
+                        TrackerCommand::FwStage(FwStage::BeforeTracking)
+                    } else {
+                        TrackerCommand::HostWifiQuery
+                    };
+                    openut_command::tracker_builder(command.id())
+                        .unwrap()
+                        .build(TrackerAddress::from_bytes([0xa2, 1, 2, 3, 4]), command)
+                        .ok()
+                });
+                let results = match poll {
+                    QueuePoll::Finished(results) => results,
+                    QueuePoll::Handoff(handed) => {
+                        assert!(permitted);
+                        vec![queue.finish(handed.seq, SendOutcome::Sent, 1).unwrap()]
+                    }
+                    QueuePoll::Waiting => panic!("query permission is decided immediately"),
+                };
+                assert_eq!(
+                    results,
+                    [SendResult {
+                        send,
+                        outcome: if permitted {
+                            SendOutcome::Sent
+                        } else {
+                            SendOutcome::Dropped(DropReason::CommandNotAllowed)
+                        },
+                    }],
+                    "{operations:?} {kind:?} {mode:?}",
+                );
+                assert_eq!(assemblies, usize::from(permitted && mode == Mode::Device));
+            }
+        }
+    }
+    let features = FeatureSet::all().restricted_to(&[Operation::Tracking]);
+    let gate = SendGate::with_features(current(), features);
+    let mut queue = SendQueue::new(0, Mode::Shadow, features);
+    let send = intent(201, SendKind::Fw2);
+    assert_eq!(queue.enqueue(send, 0), None);
+    assert_eq!(
+        finished(queue.poll(&gate, current(), 0, no_reports)),
+        [SendResult {
+            send,
+            outcome: SendOutcome::Sent
+        }]
+    );
+}
+
+#[test]
 fn selection_leaves_a_deferred_power_intent_unchanged_while_later_work_completes() {
     let mut queue = SendQueue::new(0, Mode::Shadow, openut_command::FeatureSet::all());
     let gate = SendGate::with_features(current(), openut_command::FeatureSet::all());

@@ -30,7 +30,9 @@ impl WifiObservation {
 impl TrackerEvents {
     /// Keep manual power addressing independent of tracking's private Wi-Fi data.
     #[cfg(any(windows, test))]
-    pub(crate) fn with_features(config: Config, features: openut_command::FeatureSet) -> Self {
+    pub(crate) fn with_features(mut config: Config, features: openut_command::FeatureSet) -> Self {
+        config.host_query_available = features.contains(openut_command::Operation::Tracking)
+            && features.contains(openut_command::Operation::HostWifiQuery);
         let mut adapter = if features.contains(openut_command::Operation::Tracking) {
             Self::trial_with_config(config)
         } else {
@@ -54,6 +56,7 @@ impl TrackerEvents {
     pub(crate) fn downgrade(&mut self) {
         self.trial = false;
         self.power_addresses = false;
+        self.runtime.set_host_query_available(false);
         if let Some(wifi) = self.runtime.host_wifi() {
             wifi.forget();
         }
@@ -242,6 +245,7 @@ impl TrackerEvents {
             SendKind::DisableAutoSleep => TrackerCommand::DisableAutoSleep,
             SendKind::Fw1 => TrackerCommand::FwStage(FwStage::AfterWifi),
             SendKind::WifiHandover => TrackerCommand::WifiHandover,
+            SendKind::QueryHostWifi => TrackerCommand::HostWifiQuery,
             SendKind::ShareWifi => {
                 let source = self
                     .runtime
@@ -455,6 +459,94 @@ mod tests {
             Output::Send(send) => Some(send),
             _ => None,
         })
+    }
+
+    fn inherited_for_query(features: openut_command::FeatureSet) -> TrackerEvents {
+        let mut adapter = TrackerEvents::with_features(
+            Config {
+                // Startup feature selection must override a caller-provided grant.
+                host_query_available: true,
+                ..Config::default()
+            },
+            features,
+        );
+        adapter.start(0);
+        for slot in 0..2 {
+            adapter.report(&pose(100, slot, slot + 1, 1, 2));
+            let slot = Slot::new(slot).unwrap();
+            let conn = adapter.current().connections[slot.index()].unwrap();
+            assert!(
+                adapter
+                    .runtime
+                    .inherit_connection(100, slot, conn, slot.number() == 0, true)
+                    .is_empty()
+            );
+        }
+        adapter
+    }
+
+    #[test]
+    fn host_query_requires_both_tracking_and_the_dedicated_feature() {
+        use openut_command::{FeatureSet, Operation};
+        for operations in [
+            &[][..],
+            &[Operation::Tracking][..],
+            &[Operation::HostWifiQuery][..],
+        ] {
+            let mut adapter = inherited_for_query(FeatureSet::all().restricted_to(operations));
+            let output = adapter.report(&text(500, 1, 2, b"WS"));
+            assert!(
+                output
+                    .iter()
+                    .all(|output| !matches!(output, Output::Send(_)))
+            );
+            assert!(output.iter().any(|output| matches!(
+                output,
+                Output::Event(Event::HostWifiTimedOut {
+                    host: TrackerKey(0)
+                })
+            )));
+        }
+        let mut adapter = inherited_for_query(FeatureSet::all());
+        let query: Vec<_> = sends(adapter.report(&text(500, 1, 2, b"WS"))).collect();
+        assert_eq!(query.len(), 2);
+        let commands: Vec<_> = query
+            .into_iter()
+            .map(|send| payload(&compile(&adapter, send).unwrap()[0]).to_vec())
+            .collect();
+        assert_eq!(commands, [b"FW2".to_vec(), b"WH".to_vec()]);
+    }
+
+    #[test]
+    fn passive_tracking_evidence_does_not_hide_inherited_host_query_failure() {
+        let mut adapter = inherited_for_query(openut_command::FeatureSet::none());
+        assert!(!adapter.trial);
+        assert!(adapter.slots[0].as_ref().unwrap().has_tracked);
+        let output = adapter.report(&text(500, 1, 2, b"WS"));
+        assert!(output.iter().any(|output| matches!(
+            output,
+            Output::Event(Event::HostWifiTimedOut {
+                host: TrackerKey(0)
+            })
+        )));
+    }
+
+    #[test]
+    fn downgrading_before_a_query_revokes_the_runtime_feature_grant() {
+        let mut adapter = inherited_for_query(openut_command::FeatureSet::all());
+        adapter.downgrade();
+        let output = adapter.report(&text(500, 1, 2, b"WS"));
+        assert!(
+            output
+                .iter()
+                .all(|output| !matches!(output, Output::Send(_)))
+        );
+        assert!(output.iter().any(|output| matches!(
+            output,
+            Output::Event(Event::HostWifiTimedOut {
+                host: TrackerKey(0)
+            })
+        )));
     }
 
     #[test]

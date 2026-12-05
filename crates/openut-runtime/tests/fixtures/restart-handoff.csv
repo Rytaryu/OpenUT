@@ -1,0 +1,16 @@
+at_ms,input,slot
+0,start,0
+10,attached,0
+11,client,0
+12,attached,4
+13,host,4
+14,attached,2
+15,client,2
+100,disconnected,2
+200,connected,2
+820,NAZZ,2
+1220,WS,2
+1300,WS,2
+1480,WH,4
+1500,WC1,2
+1510,pose,2

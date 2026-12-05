@@ -2111,7 +2111,8 @@ mod startup_tests {
             (FeatureSet::none(), "なし".to_owned()),
             (
                 FeatureSet::all(),
-                "トラッキング、ペアリング、セットアップ、電源の操作".to_owned(),
+                "トラッキング、ペアリング、セットアップ、電源の操作、ホストへの問い合わせ"
+                    .to_owned(),
             ),
         ] {
             for rate in [CameraRate::Hz50, CameraRate::Hz60] {
@@ -2154,7 +2155,7 @@ mod startup_tests {
         );
         let line = development_stamp(BuildKind::Development, true, &catalog).unwrap();
         assert!(line.starts_with(
-            "確かめる前の命令を使う機能　トラッキング、ペアリング、セットアップ、電源の操作（"
+            "確かめる前の命令を使う機能　トラッキング、ペアリング、セットアップ、電源の操作、ホストへの問い合わせ（"
         ));
         for command in FeatureSet::all().commands() {
             assert!(line.contains(command.as_str()));

@@ -13,8 +13,8 @@ pub mod power;
 pub mod wake;
 
 pub use events::{
-    IdentifyCompletion, Input, LogKind, Output, RuntimeLog, Send, SendKind, SendOutcome,
-    SendReason, SendSeq,
+    HostQueryUnavailable, IdentifyCompletion, Input, LogKind, Output, RuntimeLog, Send, SendKind,
+    SendOutcome, SendReason, SendSeq,
 };
 pub use slot::SlotPhase;
 pub use validity::{
@@ -38,6 +38,10 @@ pub struct Config {
     pub restart_wait_ms: u64,
     pub client_relink_max: u8,
     pub handover: bool,
+    pub handoff_roles: bool,
+    pub host_query: bool,
+    /// The adapter's command/feature gate permits the dedicated query operation.
+    pub host_query_available: bool,
 }
 
 impl Default for Config {
@@ -49,6 +53,9 @@ impl Default for Config {
             restart_wait_ms: 3_000,
             client_relink_max: 2,
             handover: true,
+            handoff_roles: true,
+            host_query: true,
+            host_query_available: false,
         }
     }
 }
@@ -58,7 +65,7 @@ pub struct RuntimeView {
     pub slots: [SlotPhase; 5],
     pub identify_stalled: [bool; 5],
     pub host: Option<Slot>,
-    /// A previous launch's host, for display only; never used to select a role.
+    /// A verified previous-launch host; display-only when handoff roles are disabled.
     pub inherited_host: Option<Slot>,
     pub host_wifi_available: bool,
     pub waiting: bool,
@@ -265,6 +272,11 @@ impl<W> Runtime<W> {
 
     pub fn is_current(&self, send: &Send) -> bool {
         send.valid.holds(send.target, &self.current())
+            && (send.reason != SendReason::HostWifiQuery
+                || (self.config.host_query_available
+                    && self
+                        .host
+                        .is_some_and(|host| matches!(host.wifi, host::HostWifi::QueryWait { .. }))))
     }
 
     /// Reports one outcome for the logical command after its physical reports finish.
@@ -272,6 +284,13 @@ impl<W> Runtime<W> {
     pub fn outcome(&mut self, at_ms: u64, send: &Send, outcome: SendOutcome) -> Vec<Output> {
         let mut output = Vec::new();
         let at_ms = at_ms.max(self.now_ms);
+        if send.reason == SendReason::HostWifiQuery
+            && outcome != SendOutcome::Sent
+            && send.valid.holds(send.target, &self.current())
+        {
+            self.fail_host_query(at_ms, Some(HostQueryUnavailable::SendFailed), &mut output);
+            return output;
+        }
         match outcome {
             SendOutcome::Sent if send.kind == SendKind::ShareWifi && self.is_current(send) => {
                 output.push(Output::Event(Event::WifiAssigned {
@@ -317,6 +336,23 @@ impl<W> Runtime<W> {
             .any(|state| state.phase == SlotPhase::Attached)
     }
 
+    /// Setup cannot take over links inherited from a previous process.
+    pub fn has_inherited_connections(&self) -> bool {
+        self.slots.iter().flatten().any(|state| state.inherited)
+    }
+
+    /// An anonymous handoff stores whether this same connection reported WC1.
+    pub fn handoff_wifi_connected(&self, slot: Slot) -> bool {
+        self.slots[slot.index()]
+            .as_ref()
+            .is_some_and(|state| state.ever_wc1 && !self.host.is_some_and(|host| host.slot == slot))
+    }
+
+    /// Update the dedicated query gate, independently from ordinary tracking.
+    pub fn set_host_query_available(&mut self, available: bool) {
+        self.config.host_query_available = available;
+    }
+
     pub fn mark_inherited_host(&mut self, slot: Slot, conn: ConnId) {
         if self.host.is_none()
             && self.is_attached(slot)
@@ -350,9 +386,12 @@ impl<W> Runtime<W> {
             inherited_host: self
                 .inherited_host
                 .filter(|(slot, conn)| {
-                    self.host.is_none()
-                        && self.is_attached(*slot)
-                        && self.current().connections[slot.index()] == Some(*conn)
+                    self.current().connections[slot.index()] == Some(*conn)
+                        && ((self.host.is_none() && self.is_attached(*slot))
+                            || self.host.is_some_and(|host| host.slot == *slot)
+                                && self.slots[slot.index()]
+                                    .as_ref()
+                                    .is_some_and(|state| state.inherited))
                 })
                 .map(|(slot, _)| slot),
             host_wifi_available: self.host_wifi.is_some(),
