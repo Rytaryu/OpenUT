@@ -222,6 +222,15 @@ fn with_uses_bounded_replay_queries_and_moving_other_trackers_exclude_runaway() 
     let (solo, _) = json_output(&target, &[]);
     assert_eq!(solo["losses"][0]["kind"], "runaway");
     assert_eq!(solo["losses"][0]["runaway"]["others_checked"], false);
+    assert!(solo["losses"][0]["runaway_nearest"].is_null());
+    assert!(solo["config"]["runaway.max_turn_deg"].is_null());
+    let solo_text = command(&target, &[]);
+    assert!(solo_text.status.success());
+    assert!(
+        String::from_utf8(solo_text.stdout)
+            .unwrap()
+            .contains("ほかのトラッカーは見ていない")
+    );
     let stationary_arg = format!("{},offset=0", stationary.display());
     let (checked, _) = json_output(&target, &["--with", &stationary_arg]);
     assert_eq!(checked["losses"][0]["kind"], "runaway");
@@ -231,6 +240,78 @@ fn with_uses_bounded_replay_queries_and_moving_other_trackers_exclude_runaway() 
     let (checked, _) = json_output(&target, &["--with", &moving_arg]);
     assert_ne!(checked["losses"][0]["kind"], "runaway");
     assert_eq!(checked["losses"][0]["checks"]["runaway"], false);
+    assert_eq!(
+        checked["losses"][0]["runaway_nearest"]["failed"],
+        serde_json::json!(["f"])
+    );
+    assert_eq!(
+        checked["losses"][0]["runaway_nearest"]["unchecked"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        checked["losses"][0]["runaway_nearest"]["others_checked"],
+        true
+    );
+    let checked_text = command(&target, &["--with", &stationary_arg]);
+    assert!(checked_text.status.success());
+    assert!(
+        !String::from_utf8(checked_text.stdout)
+            .unwrap()
+            .contains("ほかのトラッカーは見ていない")
+    );
+}
+
+#[test]
+fn nearest_run_is_aggregate_only_and_an_explicit_turn_limit_round_trips() {
+    let scratch = Scratch::new();
+    let mut text = moving_csv(None);
+    text = text
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            if index == 0 {
+                format!("{line},IMU_Yaw,IMU_Pitch,IMU_Roll")
+            } else {
+                let time = line.split(',').next().unwrap().parse::<f64>().unwrap();
+                format!("{line},{:.9},0,0", (time / 3.0).min(1.0) * 67.0)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    text.push('\n');
+    let input = scratch.write("synthetic-private-nearest.csv", &text);
+    let config = scratch.write("limit.toml", "[loss.runaway]\nmax_turn_deg=30\n");
+    let (report, public) = json_output(&input, &["--config", config.to_str().unwrap()]);
+    assert_eq!(report["config"]["runaway.max_turn_deg"], 30.0);
+    let nearest = &report["losses"][0]["runaway_nearest"];
+    assert!(!nearest.is_null());
+    assert_eq!(nearest["failed"], serde_json::json!(["d"]));
+    assert_eq!(nearest["unchecked"], serde_json::json!([]));
+    for field in [
+        "start",
+        "end",
+        "path_m",
+        "net_m",
+        "first_bin_m",
+        "last_bin_m",
+        "turn_deg",
+        "inlier_first",
+        "others_checked",
+        "others_max_m",
+        "bins",
+        "min_cos",
+    ] {
+        assert!(nearest.get(field).is_some(), "missing aggregate {field}");
+    }
+    for private in [
+        "synthetic-private-nearest",
+        "123456",
+        "123.456",
+        "IMU_pose_x",
+        "IMU_Yaw",
+    ] {
+        assert!(!public.contains(private), "leaked {private}");
+    }
 }
 
 #[test]

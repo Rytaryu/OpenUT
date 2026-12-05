@@ -15,7 +15,8 @@ use openut_bundle::align::{
 };
 use openut_bundle::join::{FileInfo, JoinConfig, JoinError, JoinReport, JoinedRow, join_files};
 use openut_bundle::loss::{
-    Kind, LossAnalyzer, LossConfig, LossReport, OtherTrackers, Runaway, WindowValues,
+    Kind, LossAnalyzer, LossConfig, LossReport, OtherTrackers, Runaway, RunawayNearest,
+    WindowValues,
 };
 use openut_bundle::night::{
     DaySummary, DayTracker, HubMapInterval, MapState, NightConfig, NightDevice, NightRow,
@@ -634,7 +635,7 @@ fn bundle_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig, f64), S
                 "runaway.cos" => loss.runaway_cos = number()?,
                 "runaway.min_m" => loss.runaway_min_m = number()?,
                 "runaway.accel" => loss.runaway_accel = number()?,
-                "runaway.max_turn_deg" => loss.runaway_max_turn_deg = number()?,
+                "runaway.max_turn_deg" => loss.runaway_max_turn_deg = Some(number()?),
                 "runaway.others_max_m" => loss.runaway_others_max_m = number()?,
                 "runaway.pose" => {
                     loss.runaway_pose = match value.as_str() {
@@ -975,6 +976,14 @@ fn runaway_json(runaway: &Runaway, clock: Clock) -> Value {
         "others_checked":runaway.others_checked,"others_max_m":runaway.others_max_m})
 }
 
+fn runaway_nearest_json(runaway: &RunawayNearest, clock: Clock) -> Value {
+    json!({"start":clock.text(runaway.start),"end":clock.text(runaway.end),"path_m":runaway.path_m,
+        "net_m":runaway.net_m,"first_bin_m":runaway.first_bin_m,"last_bin_m":runaway.last_bin_m,
+        "turn_deg":runaway.turn_deg,"inlier_first":runaway.inlier_first,
+        "others_checked":runaway.others_checked,"others_max_m":runaway.others_max_m,
+        "bins":runaway.bins,"min_cos":runaway.min_cos,"failed":runaway.failed,"unchecked":runaway.unchecked})
+}
+
 fn window_json(window: Option<&WindowValues>) -> Value {
     let Some(window) = window else {
         return Value::Null;
@@ -1022,6 +1031,7 @@ fn report_json(
             "values":{"base":window_json(loss.values.base.as_ref()),"pre":window_json(loss.values.pre.as_ref()),
                 "loss":window_json(loss.values.loss.as_ref()),"post":window_json(loss.values.post.as_ref())},
             "runaway":loss.runaway.as_ref().map(|runaway|runaway_json(runaway,clock)),
+            "runaway_nearest":loss.runaway_nearest.as_ref().map(|runaway|runaway_nearest_json(runaway,clock)),
             "crash":loss.crash.as_ref().map(|crash|json!({
                 "at":clock.text(crash.at),"precision":crash.precision.as_str(),
                 "source":crash.source.as_str(),"thread":crash.thread,"signal":crash.signal,
@@ -1103,6 +1113,14 @@ fn write_text(out: &mut impl Write, report: &LossReport, clock: Clock) -> io::Re
         }
         if loss.unfinished {
             write!(out, "  終了まで復帰せず")?;
+        }
+        if loss.kind == Kind::Runaway
+            && loss
+                .runaway
+                .as_ref()
+                .is_some_and(|runaway| !runaway.others_checked)
+        {
+            write!(out, "  ほかのトラッカーは見ていない")?;
         }
         if let Some(crash) = &loss.crash {
             write!(

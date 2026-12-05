@@ -53,7 +53,14 @@ fn finite_large_radian_endpoints_do_not_overflow_the_turn_check() {
     }
     let mut columns = Columns::default();
     columns.set_unit(Column::ImuRot, Unit::Radians).unwrap();
-    let report = analyze(&csv, LossConfig::default(), columns.clone());
+    let report = analyze(
+        &csv,
+        LossConfig {
+            runaway_max_turn_deg: Some(30.0),
+            ..LossConfig::default()
+        },
+        columns.clone(),
+    );
     assert_eq!(report.losses.len(), 1);
     assert_eq!(report.losses[0].checks["runaway"], Some(false));
     assert!(report.losses[0].runaway.is_none());
@@ -63,7 +70,7 @@ fn finite_large_radian_endpoints_do_not_overflow_the_turn_check() {
     let report = analyze(
         &csv,
         LossConfig {
-            runaway_max_turn_deg: 180.0,
+            runaway_max_turn_deg: Some(180.0),
             ..LossConfig::default()
         },
         columns,

@@ -25,7 +25,7 @@ pub struct LossConfig {
     pub runaway_cos: f64,
     pub runaway_min_m: f64,
     pub runaway_accel: f64,
-    pub runaway_max_turn_deg: f64,
+    pub runaway_max_turn_deg: Option<f64>,
     pub runaway_others_max_m: f64,
     pub runaway_pose: Column,
     pub dark_luma_ratio: f64,
@@ -58,7 +58,7 @@ impl Default for LossConfig {
             runaway_cos: 0.9,
             runaway_min_m: 1.0,
             runaway_accel: 2.0,
-            runaway_max_turn_deg: 30.0,
+            runaway_max_turn_deg: None,
             runaway_others_max_m: 0.3,
             runaway_pose: Column::ImuPos,
             dark_luma_ratio: 0.6,
@@ -599,7 +599,6 @@ fn valid(config: &LossConfig) -> bool {
         config.runaway_min_bin_m,
         config.runaway_min_m,
         config.runaway_accel,
-        config.runaway_max_turn_deg,
         config.runaway_others_max_m,
         config.dark_luma_ratio,
         config.dark_sat_ratio,
@@ -620,6 +619,9 @@ fn valid(config: &LossConfig) -> bool {
         && config.runaway_cos.is_finite()
         && (-1.0..=1.0).contains(&config.runaway_cos)
         && matches!(config.runaway_pose, Column::ImuPos | Column::CvPos)
+        && config
+            .runaway_max_turn_deg
+            .is_none_or(|value| value.is_finite() && value >= 0.0)
         && config
             .dark_gain_max
             .is_none_or(|value| value.is_finite() && value >= 0.0)
@@ -670,6 +672,7 @@ fn empty_loss(
             post: None,
         },
         runaway: None,
+        runaway_nearest: None,
         crash: None,
     }
 }
