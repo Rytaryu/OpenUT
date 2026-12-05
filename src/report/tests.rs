@@ -1,0 +1,537 @@
+use super::*;
+use openut_dongle::record::{Device, EndReason, Header, Mode, RawReport, Record, RecordWriter};
+
+fn date(day: u8) -> LogDate {
+    LogDate {
+        year: 2026,
+        month: 12,
+        day,
+    }
+}
+
+fn now() -> i64 {
+    LogTime::from_local(date(6), 0, 0, 0, 0, UtcOffset(0))
+        .unwrap()
+        .0
+}
+
+fn known_short_values() -> KnownValues {
+    let mut known = KnownValues::default();
+    for (kind, value) in [
+        (SecretKind::Pc, "AB"),
+        (SecretKind::User, "cd"),
+        (SecretKind::Wifi, "ef"),
+        (SecretKind::WifiPassword, "gh"),
+    ] {
+        known.add(kind, value);
+    }
+    known
+}
+
+fn recording(reports: &[RawReport], ticks: usize) -> Vec<u8> {
+    let header = Header {
+        tool: "openut 0.0.0".to_owned(),
+        mode: Mode::Record,
+        started_wall_ms: now() - 1000,
+        device: Device {
+            vid: 0,
+            pid: 0,
+            interface: 0,
+            usage_page: 0,
+            usage: 0,
+        },
+        server_running_at_start: false,
+        anonymized: false,
+    };
+    let mut writer = RecordWriter::new(Vec::new(), &header).unwrap();
+    for report in reports {
+        writer.write_record(&Record::Input(report.clone())).unwrap();
+    }
+    for index in 0..ticks {
+        writer
+            .write_record(&Record::Tick {
+                mono_us: 1_000_000 + index as u64 * 1000,
+                wall_ms: now() - 500 + index as i64,
+            })
+            .unwrap();
+    }
+    writer
+        .write_record(&Record::Footer {
+            mono_us: 2_000_000,
+            wall_ms: Some(now()),
+            reports: reports.len() as u64,
+            malformed: 0,
+            estimated_lost: None,
+            dropped_reports: None,
+            reason: EndReason::Complete,
+            time_reversed: 0,
+        })
+        .unwrap();
+    writer.into_inner()
+}
+
+fn secret_report() -> RawReport {
+    // Fabricated wire values, including deliberately short Wi-Fi fields.
+    let payload = b"WHef,gh,aux,";
+    let mut bytes = vec![
+        0x28,
+        0x34,
+        0x12,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        1,
+        1,
+        payload.len() as u8,
+    ];
+    bytes.extend(payload);
+    RawReport {
+        mono_us: 0,
+        wall_ms: now() - 1000,
+        bytes,
+    }
+}
+
+#[test]
+fn short_names_are_removed_from_each_path_context_but_not_ordinary_words() {
+    let input =
+        "\\\\AB\\share\\ //ab/share/ \\\\?\\UNC\\AB\\share\\ C:\\Users\\cd\\ C:/Users/CD/\n";
+    let mut redactor = Redactor::new(known_short_values());
+    let output = redactor.redact(input).unwrap();
+    assert!(output.contains("\\\\PC-1\\share\\"));
+    assert!(output.contains("//PC-1/share/"));
+    assert!(output.contains("\\\\?\\UNC\\PC-1\\share\\"));
+    assert!(output.contains("C:\\Users\\USER-1\\"));
+    assert!(output.contains("C:/Users/USER-1/"));
+    assert!(redactor.check(&output));
+    assert_eq!(
+        redactor.redact("ok id ms AB cd ef gh\n").unwrap(),
+        "ok id ms AB cd ef gh\n"
+    );
+    assert_eq!(
+        redactor
+            .redact("\\\\?\\C:\\safe\\ \\\\.\\device\\ https://github.com/\n")
+            .unwrap(),
+        "\\\\?\\C:\\safe\\ \\\\.\\device\\ https://github.com/\n"
+    );
+    assert!(!redactor.check("C:/Users/AB/file\n"));
+    assert!(!redactor.check("//xy/share/\n"));
+    let escaped = r#""\\\\AB\\share\\" "C:\\Users\\cd\\file" "\\\\?\\UNC\\AB\\share\\""#;
+    let escaped = redactor.redact(escaped).unwrap();
+    assert!(escaped.contains(r"\\\\PC-1\\share\\"));
+    assert!(escaped.contains(r"C:\\Users\\USER-1\\file"));
+    assert!(escaped.contains(r"\\\\?\\UNC\\PC-1\\share\\"));
+    assert!(!redactor.check(r"\\\\AB\\share\\"));
+    assert!(!redactor.check(r"C:\\Users\\cd\\file"));
+    assert!(redactor.check(&escaped));
+}
+
+#[test]
+fn known_values_and_user_profile_are_removed_without_case_or_utf8_leaks() {
+    let mut known = KnownValues::default();
+    known.add(SecretKind::Tracker, "SYNTHETIC-TRACKER-207");
+    known.add(SecretKind::Radio, "AA:BB:CC:DD:EE:FF");
+    known.add(SecretKind::Pc, "EXAMPLE-COMPUTER");
+    known.add(SecretKind::User, "架空の利用者");
+    known.add_user_profile("D:\\unusual\\synthetic-profile");
+    let mut redactor = Redactor::new(known);
+    let output = redactor.redact("synthetic-tracker-207 aa:bb:cc:dd:ee:ff example-computer 架空の利用者 D:/unusual/synthetic-profile\n").unwrap();
+    for value in [
+        "synthetic-tracker-207",
+        "aa:bb:cc:dd:ee:ff",
+        "example-computer",
+        "架空の利用者",
+        "synthetic-profile",
+    ] {
+        assert!(!output.to_lowercase().contains(value));
+    }
+    assert!(redactor.check(&output));
+    assert!(!redactor.check("EXAMPLE-COMPUTER"));
+    let mut unicode = KnownValues::default();
+    unicode.add(SecretKind::User, "İSİM");
+    let mut unicode = Redactor::new(unicode);
+    let replaced = unicode.redact("前 i\u{307}si\u{307}m 後\n").unwrap();
+    assert!(replaced.contains("USER-1"));
+    assert!(!replaced.contains("i\u{307}"));
+    assert!(unicode.redact("前 İSİM 後\n").unwrap().contains("USER-1"));
+}
+
+#[test]
+fn complete_known_names_and_profiles_with_spaces_survive_context_boundaries() {
+    // All names and paths in this fixture are fabricated.
+    let mut known = KnownValues::default();
+    known.add_user_profile(r"C:\Users\SYNTHETIC PERSON");
+    let mut redactor = Redactor::new(known);
+    let output = redactor
+        .redact(concat!(
+            "C:\\Users\\SYNTHETIC PERSON\\file.txt\n",
+            "C:/Users/SYNTHETIC PERSON/file.txt\n",
+            "\"C:\\\\Users\\\\SYNTHETIC PERSON\\\\file.txt\"\n",
+        ))
+        .unwrap();
+    for private in ["SYNTHETIC", "PERSON"] {
+        assert!(!output.contains(private));
+    }
+    assert_eq!(output.matches("file.txt").count(), 3);
+    assert!(output.contains(r"\\file.txt"));
+    assert!(redactor.check(&output));
+
+    let mut known = KnownValues::default();
+    known.add(SecretKind::User, "FAKE USER NAME");
+    known.add(SecretKind::Pc, "FAKE PC NAME");
+    let mut redactor = Redactor::new(known);
+    let output = redactor
+        .redact("C:/Users/FAKE USER NAME/file.txt \\\\FAKE PC NAME\\share\\file.txt\n")
+        .unwrap();
+    for private in ["FAKE", "USER NAME", "PC NAME"] {
+        assert!(!output.contains(private));
+    }
+    assert!(output.contains("file.txt"));
+    assert!(output.contains(r"\share\file.txt"));
+    assert!(redactor.check(&output));
+}
+
+#[test]
+fn config_summary_has_a_closed_allowlist_and_reuses_the_configuration_parser() {
+    let source = r#"log_dir = '\\AB\share\logs'
+[watch]
+hub_process_names = ["ab.exe"]
+[bridge]
+send_velocity = true
+angular_velocity = "body"
+extra_prediction_ms = 17
+identify_wait_ms = 999
+[space]
+axis_map = "+x+y+z"
+body_rotation = "nonsense-private-value"
+[setup]
+handedness = "left"
+camera_axis = "+Z"
+progress = "button"
+[k4]
+wifi_country = "JP"
+[record]
+next_start = true
+[future_private_name]
+private_key = "synthetic-password"
+"#;
+    let output = config_summary(source);
+    assert!(output.contains("log_dir = （既定と違う。値は入れない）"));
+    assert!(output.contains("watch.hub_process_names = （既定と違う。値は入れない）"));
+    assert!(output.contains("bridge.angular_velocity = \"body\""));
+    assert!(output.contains("bridge.extra_prediction_ms = 17"));
+    assert!(output.contains("bridge.identify_wait_ms = （読めない値）"));
+    assert!(output.contains("space.body_rotation = （読めない値）"));
+    assert!(output.contains("k4.wifi_country = \"JP\""));
+    assert!(output.contains("record.next_start = true"));
+    assert!(output.contains("知らない設定の項目: 1"));
+    assert!(!output.contains("bridge.send_velocity"));
+    for private in [
+        "AB",
+        "ab.exe",
+        "share",
+        "future_private_name",
+        "private_key",
+        "synthetic-password",
+        "nonsense-private-value",
+    ] {
+        assert!(
+            !output.contains(private),
+            "free input was copied: {private}"
+        );
+    }
+    assert_eq!(
+        config_summary("[bridge]\nangular_velocity = ['private']"),
+        "bridge.angular_velocity = （読めない値）\n"
+    );
+    assert_eq!(config_summary("not valid toml"), "設定: （読めない値）\n");
+}
+
+#[test]
+fn environment_copies_only_numeric_versions_and_typed_states() {
+    let env = Environment {
+        windows_version: Some("10 (26100)".to_owned()),
+        steamvr_found: true,
+        openut_driver: DriverState::Registered,
+        hub_driver: DriverState::Disabled,
+        tracker_firmware: vec![
+            Some("1.0.999.178".to_owned()),
+            Some("PRIVATE-MACHINE".to_owned()),
+        ],
+        ..Environment::default()
+    };
+    let text = env.text(None);
+    assert!(text.starts_with(&crate::build_info::current().environment_header()));
+    assert!(text.contains("Windows: 10 (26100)"));
+    assert!(text.contains("Tracker 1 firmware: 1.0.999.178"));
+    assert!(text.contains("Tracker 2 firmware: 不明"));
+    assert!(!text.contains("PRIVATE-MACHINE"));
+    let hostile = Environment {
+        windows_version: Some("hostname-private".to_owned()),
+        ..env
+    };
+    assert!(hostile.text(None).contains("Windows: 不明"));
+    assert!(
+        Environment::default()
+            .text(None)
+            .contains("VIVE Hub server: 不明")
+    );
+    for (value, expected) in [(true, "あり"), (false, "なし")] {
+        let env = Environment {
+            hub_running: Some(value),
+            ..Environment::default()
+        };
+        assert!(
+            env.text(None)
+                .contains(&format!("VIVE Hub server: {expected}"))
+        );
+    }
+}
+
+#[test]
+fn residual_alias_collision_omits_a_file_instead_of_asserting_privacy_success() {
+    let mut known = KnownValues::default();
+    // The prescribed alias contains this source value, so it cannot pass the independent check.
+    known.add(SecretKind::User, "USER");
+    let mut redactor = Redactor::new(known);
+    assert!(redactor.redact("C:/Users/USER/file\n").is_none());
+}
+
+#[test]
+fn complete_tail_never_cuts_a_line_or_a_utf8_character() {
+    let bytes = "old line\n日本語の行\nlast line\nincomplete".as_bytes();
+    let (tail, removed) = complete_tail(bytes, 13);
+    assert_eq!(tail, b"last line\n");
+    assert_eq!(removed, 2);
+    assert!(std::str::from_utf8(&tail).is_ok());
+    assert_eq!(complete_tail(b"one\ntwo\n", 4), (b"two\n".to_vec(), 1));
+    assert_eq!(complete_tail(b"no complete line", 500), (Vec::new(), 0));
+}
+
+#[test]
+fn truncated_anonymized_recording_preserves_header_footer_and_reader_contract() {
+    let raw = recording(&[], 100);
+    let checked = anonymized_recording(Cursor::new(raw)).unwrap();
+    let original = &checked.bytes;
+    let header_end = original.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    let (small, removed) = trim_recording(original, header_end + 300).unwrap();
+    assert!(removed > 0);
+    assert!(small.len() <= header_end + 300);
+    assert_eq!(&small[..header_end], &original[..header_end]);
+    assert_eq!(
+        small.split(|byte| *byte == b'\n').rev().nth(1),
+        original.split(|byte| *byte == b'\n').rev().nth(1)
+    );
+    let mut reader = RecordReader::new(Cursor::new(&small)).unwrap();
+    assert!(reader.header().anonymized);
+    let mut ticks = 0;
+    while let Some(record) = reader.read_record().unwrap() {
+        ticks += usize::from(matches!(record, Record::Tick { .. }));
+    }
+    assert!(ticks < 100);
+    assert_eq!(reader.stats().malformed, 0);
+    assert!(trim_recording(original, header_end - 1).is_none());
+    assert!(anonymized_recording(Cursor::new(b"not a recording")).is_none());
+    let hostile = String::from_utf8(recording(&[], 0))
+        .unwrap()
+        .replace("openut 0.0.0", "C:/Users/cd/private");
+    assert!(anonymized_recording(Cursor::new(hostile)).is_none());
+    for tool in ["openut 0.0.0+AB", "openut 0.0.0-AB"] {
+        let hostile = String::from_utf8(recording(&[], 0))
+            .unwrap()
+            .replace("openut 0.0.0", tool);
+        assert!(anonymized_recording(Cursor::new(hostile)).is_none());
+    }
+    let beta = String::from_utf8(recording(&[], 0))
+        .unwrap()
+        .replace("openut 0.0.0", "openut 0.1.0-beta.1");
+    assert!(anonymized_recording(Cursor::new(beta)).is_some());
+}
+
+#[test]
+fn only_the_newest_oversized_log_is_trimmed_and_older_oversized_days_are_omitted() {
+    let mut newest = b"x\n".repeat(LOG_BYTES / 2);
+    newest.extend(b"last\n");
+    let bundle = prepare(
+        &Environment::default(),
+        None,
+        vec![
+            LogInput {
+                date: date(6),
+                bytes: newest,
+            },
+            LogInput {
+                date: date(5),
+                bytes: b"old\n".to_vec(),
+            },
+        ],
+        None,
+        KnownValues::default(),
+        now(),
+    )
+    .unwrap();
+    let logs: Vec<_> = bundle
+        .entries
+        .iter()
+        .filter(|entry| entry.name.starts_with("logs/"))
+        .collect();
+    assert_eq!(logs.len(), 1);
+    assert!(logs[0].bytes.len() <= LOG_BYTES);
+    assert!(logs[0].bytes.ends_with(b"last\n"));
+    assert!(bundle.omitted_log_lines > 0);
+    assert!(bundle.omissions.contains(&Omission::LogsSize));
+    assert!(std::str::from_utf8(&logs[0].bytes).is_ok());
+}
+
+#[test]
+fn short_wifi_fields_never_reappear_in_a_replayed_export_or_a_secret_log() {
+    let raw = secret_report();
+    let decoded = openut_dongle::decode::Decoder::default().decode_with_secrets(&raw.bytes);
+    let secret = decoded.wifi_secret.unwrap();
+    let log = format!("secret {secret} {secret:?}\n");
+    assert!(!log.contains("gh"));
+    let checked = anonymized_recording(Cursor::new(recording(&[raw], 2))).unwrap();
+    let text = String::from_utf8_lossy(&checked.bytes);
+    assert!(!text.contains("6768")); // the fabricated short password in hex
+    let bundle = prepare(
+        &Environment::default(),
+        Some("log_dir='\\\\AB\\share\\logs'"),
+        vec![LogInput {
+            date: date(6),
+            bytes: log.into_bytes(),
+        }],
+        Some(checked),
+        known_short_values(),
+        now(),
+    )
+    .unwrap();
+    assert!(bundle.includes_recording);
+    assert!(bundle.readme().contains("体の動き"));
+    assert!(
+        bundle
+            .entries
+            .iter()
+            .all(|entry| !entry.name.contains("AB") && !entry.name.contains("cd"))
+    );
+    assert!(
+        bundle
+            .entries
+            .iter()
+            .all(|entry| !String::from_utf8_lossy(&entry.bytes).contains("share"))
+    );
+}
+
+#[test]
+fn command_wifi_debug_cannot_copy_short_network_values_into_report_logs() {
+    let secret = openut_command::WifiSecret::new(5000, "ef", "xy", "gh");
+    let text = format!("{secret} {secret:?}\n");
+    assert!(!text.contains("ef"));
+    assert!(!text.contains("gh"));
+    assert!(Redactor::new(known_short_values()).redact(&text).is_some());
+}
+
+#[test]
+fn only_the_newest_seven_days_and_safe_archive_names_are_selected() {
+    let logs = (1..=7)
+        .map(|day| LogInput {
+            date: date(day),
+            bytes: format!("day {day}\n").into_bytes(),
+        })
+        .collect();
+    let bundle = prepare(
+        &Environment::default(),
+        None,
+        logs,
+        None,
+        KnownValues::default(),
+        now(),
+    )
+    .unwrap();
+    let names: Vec<_> = bundle
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert!(names.contains(&"logs/openut-20261206.log"));
+    assert!(!names.contains(&"logs/openut-20261207.log"));
+    assert_eq!(parse_log_name("openut-20261206.log"), Some(date(6)));
+    for invalid in [
+        "../openut-20261206.log",
+        "openut-20260230.log",
+        "tracker-names.json",
+        "calibration.json",
+        "OpenUT.log",
+        "openut-20261206.log/private",
+    ] {
+        assert_eq!(parse_log_name(invalid), None);
+    }
+}
+
+#[test]
+fn this_run_inventory_keeps_serial_radio_and_wifi_values_after_a_disconnect() {
+    let text = |payload: &[u8], mono_us| {
+        let mut bytes = vec![
+            0x28,
+            0x34,
+            0x12,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            1,
+            1,
+            payload.len() as u8,
+        ];
+        bytes.extend(payload);
+        RawReport {
+            mono_us,
+            wall_ms: now(),
+            bytes,
+        }
+    };
+    let serial = text(b"NADSSYNTHETIC-DISCONNECTED-SERIAL", 0);
+    let wifi = text(b"WHSYNTHETIC-NET-584,SYNTHETIC-PASSWORD-584,5842,", 1);
+    let factory = text(b"NASSSYNTHETIC-FACTORY-SERIAL", 2);
+    let name_without_wh = text(b"WsSYNTHETIC-SETTING-NET", 3);
+    let password_without_wh = text(b"WpSYNTHETIC-SETTING-PASSWORD", 4);
+    let disconnected = RawReport {
+        mono_us: 5,
+        wall_ms: now(),
+        bytes: vec![0x18, 12, 0, 0, 0, 1, 1, 2, 3, 4, 5, 6],
+    };
+    let mut inventory = KnownValues::default();
+    let mut decoder = openut_dongle::decode::Decoder::default();
+    assert!(inventory.observe_report(&mut decoder, &serial));
+    assert!(inventory.observe_report(&mut decoder, &wifi));
+    assert!(!inventory.observe_report(&mut decoder, &serial));
+    assert!(inventory.observe_report(&mut decoder, &factory));
+    assert!(inventory.observe_report(&mut decoder, &name_without_wh));
+    assert!(inventory.observe_report(&mut decoder, &password_without_wh));
+    inventory.observe_report(&mut decoder, &disconnected);
+    let mut merged = KnownValues::default();
+    merged.merge(&inventory);
+    let mut redactor = Redactor::new(merged);
+    let private = "SYNTHETIC-DISCONNECTED-SERIAL 0203040506 02:03:04:05:06 SYNTHETIC-NET-584 SYNTHETIC-PASSWORD-584 SYNTHETIC-FACTORY-SERIAL SYNTHETIC-SETTING-NET SYNTHETIC-SETTING-PASSWORD 5842\n";
+    let output = redactor.redact(private).unwrap();
+    for value in [
+        "SYNTHETIC-DISCONNECTED-SERIAL",
+        "0203040506",
+        "02:03:04:05:06",
+        "SYNTHETIC-NET-584",
+        "SYNTHETIC-PASSWORD-584",
+        "SYNTHETIC-FACTORY-SERIAL",
+        "SYNTHETIC-SETTING-NET",
+        "SYNTHETIC-SETTING-PASSWORD",
+    ] {
+        assert!(!output.contains(value));
+    }
+    assert!(output.contains("TRACKER-1"));
+    assert!(output.contains("WIFI-1"));
+    assert!(output.contains("5842")); // the public frequency is not a password
+    assert!(redactor.check(&output));
+}

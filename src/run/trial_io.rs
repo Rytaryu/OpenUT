@@ -1,9 +1,9 @@
 //! One desktop session and one runtime thread for every explicit trial scope.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Mutex};
 #[cfg(windows)]
 use std::thread;
 use std::thread::JoinHandle;
@@ -21,6 +21,33 @@ use super::power_io::{self, PowerSnapshot, PowerUiControl};
 use super::setup_cue::SetupCue;
 use super::setup_io::{self, SetupAction, SetupSnapshot, SetupStartError, SetupUiControl};
 
+/// The client state is unknown until its first successful connection. Retain
+/// enough changes between UI refreshes to preserve a connected-to-disconnected
+/// pair, even when the UI is temporarily busy.
+#[derive(Default)]
+pub(super) struct SteamVrConnection {
+    current: Option<bool>,
+    changes: Vec<bool>,
+}
+
+impl SteamVrConnection {
+    pub(super) fn observe(&mut self, state: Option<crate::steamvr::client::ClientState>) {
+        let connected = state
+            .filter(|state| state.connected || state.connection_epoch != 0)
+            .map(|state| state.connected);
+        if self.current != connected {
+            self.current = connected;
+            // Changes alternate. Their first three entries contain every
+            // possible connected-to-disconnected pair; current keeps the end.
+            if let Some(connected) = connected
+                && self.changes.len() < 3
+            {
+                self.changes.push(connected);
+            }
+        }
+    }
+}
+
 pub struct TrialUiSession {
     pairing: PairingUiControl,
     setup: SetupUiControl,
@@ -29,6 +56,9 @@ pub struct TrialUiSession {
     exit: ExitUiControl,
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
+    firmware_notices: Arc<Mutex<Vec<crate::verified::FirmwareNotice>>>,
+    known_values: Arc<Mutex<crate::report::KnownValues>>,
+    steamvr: Arc<Mutex<SteamVrConnection>>,
     worker: JoinHandle<Result<(), String>>,
 }
 
@@ -48,18 +78,29 @@ impl TrialUiSession {
         let (power, power_runtime) =
             power_io::channel(frequency.clone(), Arc::clone(&stop), Arc::clone(&quit));
         let (exit, exit_runtime) = exit_io::channel();
+        let firmware_notices = Arc::new(Mutex::new(Vec::new()));
+        let runtime_firmware = Arc::clone(&firmware_notices);
+        let known_values = Arc::new(Mutex::new(crate::report::KnownValues::default()));
+        let runtime_known = Arc::clone(&known_values);
+        let steamvr = Arc::new(Mutex::new(SteamVrConnection::default()));
+        let runtime_steamvr = Arc::clone(&steamvr);
         let worker = thread::Builder::new()
-            .name("openut-trial-runtime".to_owned())
+            .name("openut-runtime".to_owned())
             .spawn(move || {
-                super::windows::start_trial(
+                super::windows::start_integrated(
                     options,
-                    pairing_runtime,
-                    setup_runtime,
-                    power_runtime,
-                    exit_runtime,
+                    super::windows::RuntimeUi {
+                        pairing: Some(pairing_runtime),
+                        setup: Some(setup_runtime),
+                        power: Some(power_runtime),
+                        exit: Some(exit_runtime),
+                        firmware: Some(runtime_firmware),
+                        known_values: Some(runtime_known),
+                        steamvr: Some(runtime_steamvr),
+                    },
                 )
             })
-            .map_err(|_| "試し用の処理を開始できませんでした。".to_owned())?;
+            .map_err(|_| "OpenUTの処理を開始できませんでした。".to_owned())?;
         Ok(Self {
             pairing,
             setup,
@@ -68,8 +109,39 @@ impl TrialUiSession {
             exit,
             stop,
             quit,
+            firmware_notices,
+            known_values,
+            steamvr,
             worker,
         })
+    }
+
+    /// Reads only the existing SteamVR client's state, without a process probe.
+    pub fn steamvr_connected(&self) -> Option<bool> {
+        self.steamvr.lock().ok().and_then(|state| state.current)
+    }
+
+    /// Consume before rendering the main window so pre-display changes remain
+    /// distinguishable from changes after a registration card was shown.
+    pub fn take_steamvr_connections(&self) -> Vec<bool> {
+        self.steamvr.lock().map_or_else(
+            |_| Vec::new(),
+            |mut state| std::mem::take(&mut state.changes),
+        )
+    }
+
+    /// Private values are copied only into the local report privacy filter.
+    pub fn report_known_values(&self) -> crate::report::KnownValues {
+        self.known_values.lock().map_or_else(
+            |_| crate::report::KnownValues::default(),
+            |values| values.clone(),
+        )
+    }
+
+    pub fn take_firmware_notices(&self) -> Vec<crate::verified::FirmwareNotice> {
+        self.firmware_notices
+            .lock()
+            .map_or_else(|_| Vec::new(), |mut notices| std::mem::take(&mut *notices))
     }
 
     pub fn take_pairing_open_reply(
@@ -139,7 +211,7 @@ impl TrialUiSession {
                 let _run_result = self
                     .worker
                     .join()
-                    .map_err(|_| "試し用の処理が中断されました。".to_owned())?;
+                    .map_err(|_| "OpenUTの処理が中断されました。".to_owned())?;
                 #[cfg(windows)]
                 super::restart_notice(&format!(
                     "OpenUT の終了処理を終えました（選んでから {} ms）。",
@@ -153,6 +225,11 @@ impl TrialUiSession {
         }
     }
 
+    /// A version change uses the same close deadline but never writes identity.
+    pub fn finish_update(self) -> Result<(), String> {
+        self.finish_restart().map(drop)
+    }
+
     pub fn finish(self, user_quit: bool) -> Result<(), String> {
         // An explicit quit lets the runtime finish pairing admission's close first.
         self.quit.store(true, Ordering::Relaxed);
@@ -162,7 +239,7 @@ impl TrialUiSession {
         }
         self.worker
             .join()
-            .map_err(|_| "試し用の処理が中断されました。".to_owned())?
+            .map_err(|_| "OpenUTの処理が中断されました。".to_owned())?
     }
 }
 
@@ -201,10 +278,80 @@ mod tests {
                 exit,
                 stop,
                 quit,
+                firmware_notices: Default::default(),
+                known_values: Default::default(),
+                steamvr: Default::default(),
                 worker,
             },
             runtime,
         )
+    }
+
+    fn client_state(connected: bool, connection_epoch: u64) -> crate::steamvr::client::ClientState {
+        crate::steamvr::client::ClientState {
+            connected,
+            connection_epoch,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn steamvr_is_unknown_until_the_existing_client_has_connected() {
+        let (session, _runtime) = closing_session(thread::spawn(|| Ok(())));
+        assert_eq!(session.steamvr_connected(), None);
+        for state in [None, Some(client_state(false, 0))] {
+            session.steamvr.lock().unwrap().observe(state);
+            assert_eq!(session.steamvr_connected(), None);
+            assert!(session.take_steamvr_connections().is_empty());
+        }
+        session
+            .steamvr
+            .lock()
+            .unwrap()
+            .observe(Some(client_state(true, 1)));
+        assert_eq!(session.steamvr_connected(), Some(true));
+        assert_eq!(session.take_steamvr_connections(), [true]);
+        session
+            .steamvr
+            .lock()
+            .unwrap()
+            .observe(Some(client_state(false, 1)));
+        assert_eq!(session.steamvr_connected(), Some(false));
+        assert_eq!(session.take_steamvr_connections(), [false]);
+        assert!(session.take_steamvr_connections().is_empty());
+        assert!(session.finish(false).is_ok());
+    }
+
+    #[test]
+    fn chronological_client_changes_survive_a_delayed_desktop_refresh() {
+        let mut observed = SteamVrConnection::default();
+        for state in [
+            client_state(false, 0),
+            client_state(true, 1),
+            client_state(true, 1),
+            client_state(false, 1),
+            client_state(false, 1),
+            client_state(true, 2),
+        ] {
+            observed.observe(Some(state));
+        }
+        assert_eq!(observed.changes, [true, false, true]);
+        assert_eq!(observed.current, Some(true));
+    }
+
+    #[test]
+    fn client_history_is_bounded_and_keeps_a_disconnect_pair_and_latest_state() {
+        let mut observed = SteamVrConnection::default();
+        // The first sampled state may already be a known disconnect.
+        observed.observe(Some(client_state(false, 1)));
+        for epoch in 2..100 {
+            observed.observe(Some(client_state(true, epoch)));
+            observed.observe(Some(client_state(false, epoch)));
+        }
+        observed.observe(Some(client_state(true, 100)));
+        assert_eq!(observed.changes, [false, true, false]);
+        assert_eq!(observed.current, Some(true));
+        assert_eq!(observed.changes.len(), 3);
     }
 
     #[test]
@@ -271,6 +418,19 @@ mod tests {
         assert!(!format!("{prepared:?}").contains(&directory.0.display().to_string()));
         assert!(prepared.finish().contains("書きました"));
         assert!(path.exists());
+    }
+
+    #[test]
+    fn a_version_change_drops_prepared_identity_without_writing_it() {
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let name_path = directory.0.join("tracker-names.json");
+        let (session, runtime) = closing_session(thread::spawn(|| Ok(())));
+        runtime.prepare_handoff(crate::paths::RestartHandoffWrite::new(
+            crate::paths::RestartHandoffFile::new(Some(&name_path)),
+            crate::run::handoff::Prepared::default(),
+        ));
+        assert!(session.finish_update().is_ok());
+        assert!(!directory.0.join("restart-handoff.json").exists());
     }
 
     #[test]
@@ -341,6 +501,9 @@ mod tests {
             exit,
             stop,
             quit,
+            firmware_notices: Default::default(),
+            known_values: Default::default(),
+            steamvr: Default::default(),
             worker,
         };
         assert_eq!(session.finish(true), Ok(()));

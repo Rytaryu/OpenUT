@@ -312,7 +312,7 @@ fn skipped_only_or_empty_exit_finishes_immediately_without_a_deadline() {
         PowerBlock::HubRunning,
         PowerBlock::HubAppeared,
         PowerBlock::DongleStopped,
-        PowerBlock::TrialDisabled,
+        PowerBlock::FeatureUnavailable,
     ] {
         let mut power = one();
         let output = power.begin_exit(120_000, Err(reason), [false; 5]);

@@ -28,7 +28,7 @@ const MOUNTED: Quat = Quat::new(
 );
 const SAVE_TRACE: &str = include_str!("../../../../tests/replay/k6-setup/confirm-save.trace");
 const TRIAL: SetupGate = SetupGate {
-    trial_enabled: true,
+    feature_enabled: true,
     dongle_present: true,
     hub_running: false,
 };
@@ -273,14 +273,19 @@ fn an_out_of_scope_setup_intent_cannot_use_either_transport_entry() {
             Vec::new()
         };
         let calls = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(SendGate::new(tracker.current()));
+        let gate = Arc::new(SendGate::with_features(
+            tracker.current(),
+            openut_command::FeatureSet::all().restricted_to(&[
+                openut_command::Operation::Tracking,
+                openut_command::Operation::Pairing,
+            ]),
+        ));
         let worker = SendWorker::spawn(Arc::clone(&gate), {
             let sends = Arc::clone(&calls);
             move || Some(FakeSink { sends, pause: None })
         })
         .unwrap();
-        let mut transport =
-            K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K5.scope());
+        let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
         transport.step_with_setup(SAVE_AT, 0, &mut tracker, outputs, &mut setup);
         assert!(!transport.needs_tick());
         assert_eq!(calls.load(Ordering::Relaxed), 0);
@@ -346,15 +351,22 @@ fn stops_at_the_save_gate_boundary_even_while_a_map_report_is_pending() {
             release: Mutex::new(release_rx),
         });
         let gate_pause = Arc::clone(&pause);
-        let gate = Arc::new(SendGate::with_hook(tracker.current(), move |point| {
-            if matches!(
-                (boundary, point),
-                (Boundary::BeforeGate, HookPoint::BeforeCheckLock)
-                    | (Boundary::AfterAcceptance, HookPoint::AfterAccept)
-            ) {
-                gate_pause.wait();
-            }
-        }));
+        let gate = Arc::new(SendGate::with_hook(
+            tracker.current(),
+            openut_command::FeatureSet::all().restricted_to(&[
+                openut_command::Operation::Tracking,
+                openut_command::Operation::Setup,
+            ]),
+            move |point| {
+                if matches!(
+                    (boundary, point),
+                    (Boundary::BeforeGate, HookPoint::BeforeCheckLock)
+                        | (Boundary::AfterAcceptance, HookPoint::AfterAccept)
+                ) {
+                    gate_pause.wait();
+                }
+            },
+        ));
         let worker = SendWorker::spawn(Arc::clone(&gate), {
             let sends = Arc::clone(&sends);
             move || {
@@ -366,8 +378,7 @@ fn stops_at_the_save_gate_boundary_even_while_a_map_report_is_pending() {
         })
         .unwrap();
         let safety = SendSafety::new(Arc::clone(&gate));
-        let mut transport =
-            K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K6.scope());
+        let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
         transport.step_with_setup(SAVE_AT, 0, &mut tracker, Vec::new(), &mut setup);
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(

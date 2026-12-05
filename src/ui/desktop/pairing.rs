@@ -174,7 +174,7 @@ mod tests {
     fn exit_dismisses_the_reason_without_closing_admission() {
         let mut dialogs = Dialogs {
             admission: true,
-            reason: Some(pairing::Problem::Blocked(PairingBlock::TrialDisabled)),
+            reason: Some(pairing::Problem::Blocked(PairingBlock::FeatureUnavailable)),
             focus_reason: true,
             ..Default::default()
         };
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn open_reply_uses_the_actual_decision_without_replaying_a_stale_blocked_snapshot() {
         let mut view = Pairing::new(PairingConfig::default()).view();
-        view.blocked = Some(PairingBlock::TrialDisabled);
+        view.blocked = Some(PairingBlock::FeatureUnavailable);
         let mut dialogs = Dialogs::default();
         assert!(!dialogs.observe(&view));
         assert!(dialogs.open_reply(Ok(true)));

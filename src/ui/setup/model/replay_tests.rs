@@ -58,7 +58,7 @@ fn recorded_host_loss_replaces_the_hint_and_ends_with_the_adopted_failure_copy()
     let mut setup = Setup::new(SetupConfig::default());
     for input in [
         SetupInput::Gate(SetupGate {
-            trial_enabled: true,
+            feature_enabled: true,
             dongle_present: true,
             hub_running: false,
         }),

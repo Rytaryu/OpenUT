@@ -26,13 +26,13 @@ fn command_quotes_a_path_and_bounds_utf16_without_trial_arguments() {
 }
 
 #[test]
-fn startup_repair_requires_a_present_mismatched_value_and_normal_manual_start() {
+fn startup_repair_requires_a_present_mismatch_and_manual_or_updated_launch() {
     let first = command_for(&wide(FIRST)).unwrap();
     let exact = RunValue::Command(first.clone());
     let moved = RunValue::Command(command_for(&wide(MOVED)).unwrap());
     let malformed = RunValue::Command(wide(r"C:\Tools\OpenUT\openut.exe --autostart"));
 
-    for build in [Build::Normal, Build::Trial] {
+    for updated in [false, true] {
         for launch in [DesktopLaunch::Manual, DesktopLaunch::Autostart] {
             for registered in [
                 None,
@@ -41,14 +41,13 @@ fn startup_repair_requires_a_present_mismatched_value_and_normal_manual_start() 
                 Some(&moved),
                 Some(&RunValue::Other),
             ] {
-                let plan = startup(build, launch, registered, Some(&first));
+                let plan = startup(launch, updated, registered, Some(&first));
                 assert_eq!(plan.enabled, registered.is_some());
                 assert_eq!(
                     plan.repair,
                     registered.is_some()
                         && registered != Some(&exact)
-                        && build == Build::Normal
-                        && launch == DesktopLaunch::Manual
+                        && (launch == DesktopLaunch::Manual || updated)
                 );
             }
         }
@@ -125,10 +124,9 @@ fn explicit_switch_changes_only_openut() {
 }
 
 #[test]
-fn startup_only_repairs_stale_values_after_a_manual_normal_launch() {
+fn ordinary_autostart_does_not_repair_but_manual_and_first_updated_launch_do() {
     let registry = FakeRegistry::default();
     let replacement = command_for(&wide(MOVED)).unwrap();
-
     for original in [
         RunValue::Command(command_for(&wide(FIRST)).unwrap()),
         RunValue::Command(wide(r"C:\Tools\OpenUT\openut.exe --autostart")),
@@ -139,32 +137,60 @@ fn startup_only_repairs_stale_values_after_a_manual_normal_launch() {
             .borrow_mut()
             .insert("OpenUT", original.clone());
         registry.write_failure.set(true);
-        for (build, launch) in [
-            (Build::Normal, DesktopLaunch::Autostart),
-            (Build::Trial, DesktopLaunch::Autostart),
-            (Build::Trial, DesktopLaunch::Manual),
-        ] {
-            let (switch, repair_error) =
-                Switch::start(&registry, build, launch, Some(&replacement));
-            assert!(switch.enabled);
-            assert_eq!(switch.error, None);
-            assert_eq!(repair_error, None);
-            assert_eq!(registry.read_openut().unwrap().as_ref(), Some(&original));
-        }
-
-        registry.write_failure.set(false);
         let (switch, repair_error) = Switch::start(
             &registry,
-            Build::Normal,
-            DesktopLaunch::Manual,
+            DesktopLaunch::Autostart,
+            false,
             Some(&replacement),
         );
         assert!(switch.enabled);
         assert_eq!(switch.error, None);
         assert_eq!(repair_error, None);
+        assert_eq!(registry.read_openut().unwrap().as_ref(), Some(&original));
+
+        registry.write_failure.set(false);
+        for (launch, updated) in [
+            (DesktopLaunch::Manual, false),
+            (DesktopLaunch::Autostart, true),
+        ] {
+            registry
+                .values
+                .borrow_mut()
+                .insert("OpenUT", original.clone());
+            let (switch, repair_error) =
+                Switch::start(&registry, launch, updated, Some(&replacement));
+            assert!(switch.enabled);
+            assert_eq!(switch.error, None);
+            assert_eq!(repair_error, None);
+            assert_eq!(
+                registry.read_openut().unwrap(),
+                Some(RunValue::Command(replacement.clone()))
+            );
+        }
+    }
+}
+
+#[test]
+fn replaying_manual_start_update_and_later_autostart_keeps_the_new_registration() {
+    let registry = FakeRegistry::default();
+    let old = command_for(&wide(FIRST)).unwrap();
+    let new = command_for(&wide(MOVED)).unwrap();
+    registry
+        .values
+        .borrow_mut()
+        .insert("OpenUT", RunValue::Command(old.clone()));
+    for (at, launch, updated, expected, actual) in [
+        (0, DesktopLaunch::Autostart, false, &new, &old),
+        (10, DesktopLaunch::Manual, false, &new, &new),
+        (20, DesktopLaunch::Autostart, true, &old, &old),
+        (30, DesktopLaunch::Autostart, false, &new, &old),
+    ] {
+        let (_, error) = Switch::start(&registry, launch, updated, Some(expected));
+        assert_eq!(error, None, "event at {at}");
         assert_eq!(
             registry.read_openut().unwrap(),
-            Some(RunValue::Command(replacement.clone()))
+            Some(RunValue::Command(actual.clone())),
+            "event at {at}"
         );
     }
 }
@@ -186,7 +212,7 @@ fn manual_startup_reports_repair_errors_separately_from_the_switch() {
         (None, io::ErrorKind::InvalidInput),
     ] {
         let (switch, repair_error) =
-            Switch::start(&registry, Build::Normal, DesktopLaunch::Manual, expected);
+            Switch::start(&registry, DesktopLaunch::Manual, false, expected);
         assert!(switch.enabled);
         assert_eq!(switch.error, None);
         assert_eq!(repair_error, Some(failure));

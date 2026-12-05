@@ -486,7 +486,7 @@ fn stale_offline_click_still_fails_revision_and_identity_checks() {
             .apply(
                 3,
                 PairingInput::Action(PairingAction::Open),
-                Err(PairingBlock::TrialDisabled)
+                Err(PairingBlock::FeatureUnavailable)
             )
             .is_empty()
     );

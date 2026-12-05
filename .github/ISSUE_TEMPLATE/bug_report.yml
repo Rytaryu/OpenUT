@@ -1,0 +1,50 @@
+name: 不具合の報告
+description: OpenUT がうまく動かなかったときに使います。
+labels: ["needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        報告ありがとうございます。このレポジトリは公開されています。**シリアル番号、無線のアドレス、Wi-Fi の名前とパスワード、PC の名前は書かないでください。**
+  - type: input
+    id: version
+    attributes:
+      label: OpenUT のバージョン
+      description: 設定の「バージョン情報」に出ている番号を書いてください。
+      placeholder: 0.1.0-beta.1
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 何をしたか
+      description: 不具合が起きるまでの操作を、順番に書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: どうなったか
+      description: 画面に出ていた文、トラッカーの状態、起きたおおよその時刻を書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: どうなると思っていたか
+    validations:
+      required: false
+  - type: textarea
+    id: environment
+    attributes:
+      label: 環境
+      description: ヘッドセット、トラッカーの台数、VIVE Hub を入れているかどうか。
+    validations:
+      required: false
+  - type: textarea
+    id: bundle
+    attributes:
+      label: 報告用のファイル
+      description: 設定の「問題の報告」で作った zip を、ここにドラッグして添付してください。添付する前に、中身を確認してください。
+    validations:
+      required: false

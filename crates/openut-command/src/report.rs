@@ -9,7 +9,6 @@ impl TrackerAddress {
         Self(bytes)
     }
 
-    #[cfg(feature = "unverified-commands")]
     pub(crate) const fn wire_bytes(self) -> [u8; 5] {
         self.0
     }
@@ -29,7 +28,6 @@ impl fmt::Debug for TrackerAddress {
 pub struct Report([u8; 64]);
 
 impl Report {
-    #[cfg(feature = "unverified-commands")]
     pub(crate) const fn from_encoded(bytes: [u8; 64]) -> Self {
         Self(bytes)
     }

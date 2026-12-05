@@ -4,7 +4,7 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use openut_command::{COMMANDS, CommandId, Confidence, Risk, tracker_builder};
+use openut_command::{COMMANDS, CommandId, Confidence, Operation, Risk, tracker_builder};
 
 const PROTOCOL_DESIGN: &str = include_str!("../../../docs/design/commands.md");
 const CRATE_ROOT: &str = env!("CARGO_MANIFEST_DIR");
@@ -94,6 +94,14 @@ fn command_catalog_matches_the_protocol_design() {
             confidence.contains("オーナーが確かめた"),
             "{id}",
         );
+        if let Some(owner) = spec.owner_confirmation {
+            assert!(spec.risk.can_be_confirmed(), "{id}");
+            assert!(confidence.contains(owner.date), "{id}: owner date differs");
+            assert!(
+                confidence.contains(&format!("#{}", owner.issue_or_pr)),
+                "{id}: owner issue or PR differs",
+            );
+        }
     }
     let catalog: BTreeSet<_> = COMMANDS.iter().map(|spec| spec.id.as_str()).collect();
     assert_eq!(COMMANDS.len(), catalog.len(), "duplicate catalog ID");
@@ -101,70 +109,41 @@ fn command_catalog_matches_the_protocol_design() {
 }
 
 #[test]
-fn lookup_only_exposes_approved_trial_tracker_builders_in_an_opt_in_build() {
-    let trial_trackers = [
-        CommandId::Tc02,
-        CommandId::Tc05,
-        CommandId::Tc06,
-        CommandId::Tc07,
-        CommandId::Tc08,
-        CommandId::Tc09,
-        CommandId::Tc10,
-        CommandId::Tc11,
-        CommandId::Tc12,
-        CommandId::Tc14,
-        CommandId::Tc02m,
-        CommandId::Tc33,
-        CommandId::Tc34,
-        CommandId::Tc41,
-        CommandId::Tc50,
-    ];
+fn prohibited_commands_never_have_tracker_builders() {
     for spec in COMMANDS {
-        let catalog_allows_builder =
-            cfg!(feature = "unverified-commands") && trial_trackers.contains(&spec.id);
-        assert_eq!(
-            tracker_builder(spec.id).is_some(),
-            catalog_allows_builder,
-            "{}",
-            spec.id,
-        );
-        if catalog_allows_builder {
+        if let Some(builder) = tracker_builder(spec.id) {
+            assert_eq!(builder.id(), spec.id);
             assert!(!spec.risk.is_prohibited(), "{}", spec.id);
-            assert!(spec.owner_confirmation.is_none(), "{}", spec.id);
+        }
+        if spec.owner_confirmation.is_some() {
+            assert!(spec.risk.can_be_confirmed(), "{}", spec.id);
         }
     }
-    for id in [
-        CommandId::Dc03a,
-        CommandId::Dc03c,
-        CommandId::Dc03e,
-        CommandId::Dc04,
-    ] {
-        assert!(tracker_builder(id).is_none(), "{id}");
-        assert_eq!(id.spec().risk, Risk::UserActionOnly, "{id}");
-        assert!(id.spec().owner_confirmation.is_none(), "{id}");
-    }
-    assert!(CommandId::Dc03d.spec().risk.is_prohibited());
-    assert!(tracker_builder(CommandId::Tc22).is_none());
-    assert_eq!(CommandId::Tc22.spec().risk, Risk::Query);
-    assert_eq!(
-        CommandId::Tc22.spec().confidence,
-        Confidence::DeviceAnalysis
-    );
-    for id in [CommandId::Tc02m, CommandId::Tc33, CommandId::Tc34] {
-        assert_eq!(id.spec().risk, Risk::UserActionOnly, "{id}");
-    }
-    assert_eq!(CommandId::Tc50.spec().risk, Risk::StateChanging);
-    assert!(CommandId::Tc31.spec().risk.is_prohibited());
-    for (id, risk) in [
-        (CommandId::Dc04w, Risk::Query),
-        (CommandId::Dc03w, Risk::StateChanging),
-        (CommandId::Dc03p, Risk::StateChanging),
-        (CommandId::Dc03b, Risk::StateChanging),
-    ] {
-        assert_eq!(id.spec().risk, risk);
-        assert_eq!(id.spec().confidence, Confidence::DeviceAnalysis);
-        assert!(id.spec().owner_confirmation.is_none());
-        assert!(tracker_builder(id).is_none());
+    assert!(openut_command::setup_report_builder().is_some());
+}
+
+#[test]
+fn feature_commands_match_the_protocol_design() {
+    let section = PROTOCOL_DESIGN
+        .split_once("### 8.3 ")
+        .expect("the command design has a feature table")
+        .1
+        .split_once("### 8.4 ")
+        .expect("the command design has the next section")
+        .0;
+    for operation in Operation::ALL {
+        let row = section
+            .lines()
+            .find(|line| line.starts_with(&format!("| {} |", operation.label())))
+            .expect("every operation has a documented row");
+        let documented: BTreeSet<_> = row
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+            .filter(|token| token.starts_with("TC-") || token.starts_with("DC-"))
+            // DC-01 names the carrier, not an independently sent scoped command.
+            .filter(|token| *token != "DC-01")
+            .collect();
+        let actual: BTreeSet<_> = operation.commands().iter().map(|id| id.as_str()).collect();
+        assert_eq!(actual, documented, "{}", operation.label());
     }
 }
 
@@ -188,39 +167,24 @@ fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn trial_report_assembly_is_behind_its_module_gate() {
+fn report_encoding_is_confined_to_the_documented_dongle_encoder() {
     let source = Path::new(CRATE_ROOT).join("src");
-    let module_root = source.join("lib.rs");
-    let trial_assembly = source.join("unverified").join("dongle.rs");
+    let assembly = source.join("unverified").join("dongle.rs");
     let mut files = Vec::new();
     rust_files(&source, &mut files);
-    let mut encoders = Vec::new();
-    let mut module_declarations = Vec::new();
-    for file in files {
-        let rust = fs::read_to_string(&file).expect("read command source");
-        if rust.contains("mod unverified") {
-            assert_eq!(
-                rust.matches("mod unverified").count(),
-                1,
-                "the trial module must have one declaration"
-            );
-            assert!(
-                rust.lines()
-                    .map(str::trim)
-                    .zip(rust.lines().skip(1).map(str::trim))
-                    .any(|(gate, declaration)| gate
-                        == r#"#[cfg(feature = "unverified-commands")]"#
-                        && declaration == "mod unverified;")
-            );
-            module_declarations.push(file.clone());
-        }
-        if rust.contains("Report::from_encoded") {
-            assert!(rust.contains("fn assemble_text_report"));
-            encoders.push(file);
-        }
-    }
-    assert_eq!(module_declarations, [module_root]);
-    assert_eq!(encoders, [trial_assembly]);
+    let encoders: Vec<_> = files
+        .into_iter()
+        .filter(|file| {
+            let rust = fs::read_to_string(file).expect("read command source");
+            if rust.contains("Report::from_encoded") {
+                assert!(rust.contains("fn assemble_text_report"));
+                true
+            } else {
+                false
+            }
+        })
+        .collect();
+    assert_eq!(encoders, [assembly]);
 }
 
 #[test]
@@ -275,10 +239,7 @@ fn startup_wake_builders_are_called_only_in_the_wake_runtime() {
 }
 
 #[test]
-fn cargo_only_enables_trial_commands_through_the_explicit_app_feature() {
-    // Ask Cargo to parse every workspace manifest, including target-specific and
-    // inactive optional dependencies. Reject extra references even when they
-    // would only reach the trial feature through several other feature aliases.
+fn cargo_metadata_has_no_trial_feature() {
     let output = Command::new(env!("CARGO"))
         .current_dir(Path::new(CRATE_ROOT).join("../.."))
         .args([
@@ -293,37 +254,7 @@ fn cargo_only_enables_trial_commands_through_the_explicit_app_feature() {
         .expect("run Cargo metadata for the workspace");
     assert!(output.status.success(), "Cargo metadata failed");
     let metadata = std::str::from_utf8(&output.stdout).expect("Cargo outputs UTF-8");
-    assert_eq!(
-        metadata
-            .matches(r#""unverified-commands":["dep:openut-dongle"]"#)
-            .count(),
-        1,
-        "the command crate opts the RF status decoder into trial builds"
-    );
-    assert_eq!(
-        metadata
-            .matches(r#""unverified-commands":["openut-command/unverified-commands"]"#)
-            .count(),
-        1,
-        "only the pairing runtime forwards the explicit feature to the command crate"
-    );
-    assert_eq!(
-        metadata
-            .matches(r#""unverified-commands":["openut-command/unverified-commands","openut-runtime/unverified-commands"]"#)
-            .count(),
-        1,
-        "the app forwards its explicitly selected feature to both trial crates"
-    );
-    assert_eq!(
-        metadata.matches(r#""unverified-commands""#).count(),
-        3,
-        "no default, dependency, or other local feature enables trial commands"
-    );
-    assert_eq!(
-        metadata.matches(r#"/unverified-commands""#).count(),
-        3,
-        "no other feature forwards trial commands to a dependency"
-    );
+    assert!(!metadata.contains("unverified-commands"));
 }
 
 #[test]
@@ -380,16 +311,14 @@ fn power_off_assembly_is_called_only_by_the_power_flow() {
 }
 
 #[test]
-fn build_marker_is_linked_only_with_trial_commands() {
-    // Assemble at run time so the guard itself doesn't inject the marker.
+fn obsolete_trial_marker_is_not_linked() {
+    // Assemble at runtime so the absence check does not inject the old marker.
     let marker = format!("OPENUT-UNVERIFIED-{}-BUILD", black_box("COMMANDS"));
-    #[cfg(feature = "unverified-commands")]
-    assert_eq!(black_box(openut_command::TRIAL_BUILD_MARKER), marker);
-
     let executable = std::env::current_exe().expect("locate current test executable");
     let binary = fs::read(executable).expect("read current test executable");
-    let present = binary
-        .windows(marker.len())
-        .any(|bytes| bytes == marker.as_bytes());
-    assert_eq!(present, cfg!(feature = "unverified-commands"));
+    assert!(
+        !binary
+            .windows(marker.len())
+            .any(|bytes| bytes == marker.as_bytes())
+    );
 }

@@ -11,7 +11,8 @@ const R1_LOG: &str = "ViveTrackerServer_20261128.txt";
 const MIDNIGHT_CASE: &str = "synthetic-midnight";
 const PREVIOUS_LOG: &str = "ViveTrackerServer_20261127.txt";
 const NEXT_LOG: &str = "ViveTrackerServer_20261128.txt";
-const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K5|K6|W14|MVP]";
+const RUN_USAGE: &str = "openut run [--config FILE] [--record]";
+const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けずに起動してください";
 
 #[test]
 fn help_lists_watcher_commands_and_version_is_available() {
@@ -40,9 +41,8 @@ fn help_preserves_main_commands_with_the_optional_ui_probe() {
     );
 }
 
-#[cfg(not(feature = "unverified-commands"))]
 #[test]
-fn default_build_rejects_mvp_before_config_or_recording_io() {
+fn removed_trial_argument_is_rejected_before_config_or_recording_io() {
     let directory = TestDirectory::new();
     let missing_config = directory.0.join("missing-config.toml");
     let output = command()
@@ -57,13 +57,13 @@ fn default_build_rejects_mvp_before_config_or_recording_io() {
     assert!(output.stdout.is_empty());
     assert_eq!(
         String::from_utf8(output.stderr).unwrap().trim_end(),
-        openut::run::MVP_TRIAL_UNAVAILABLE
+        TRY_REMOVED
     );
     assert!(fs::read_dir(&directory.0).unwrap().next().is_none());
 }
 
 #[test]
-fn duplicate_trials_with_mvp_are_rejected_before_runtime_startup() {
+fn removed_trial_names_are_rejected_before_runtime_startup() {
     let directory = TestDirectory::new();
     let missing_config = directory.0.join("missing-config.toml");
     for (first, second) in [
@@ -91,7 +91,7 @@ fn duplicate_trials_with_mvp_are_rejected_before_runtime_startup() {
         assert!(output.stdout.is_empty(), "{first}, {second}");
         assert_eq!(
             String::from_utf8(output.stderr).unwrap().trim_end(),
-            RUN_USAGE,
+            TRY_REMOVED,
             "{first}, {second}"
         );
         assert!(fs::read_dir(&directory.0).unwrap().next().is_none());

@@ -1,5 +1,3 @@
-#![cfg(feature = "unverified-commands")]
-
 use openut_command::{
     CommandId, EmptyPairingSlots, PairingSlot, close_pairing, open_pairing, query_pairing_slots,
     unpair_slot,
@@ -33,7 +31,7 @@ fn sent(pairing: &mut Pairing, at_ms: u64, send: PairingSend) {
 }
 
 #[test]
-fn pairing_intents_match_the_trial_command_builders() {
+fn pairing_intents_match_the_command_builders() {
     let mut pairing = Pairing::new(Default::default());
     let mut reply = [0; 29];
     reply[..2].copy_from_slice(&[0x1e, 29]);

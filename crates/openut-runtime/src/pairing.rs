@@ -3,7 +3,7 @@
 use std::fmt;
 
 use openut_command::CommandId;
-#[cfg(feature = "unverified-commands")]
+
 use openut_command::{
     EmptyPairingSlots, PairingSlot, Report, close_pairing, open_pairing, query_pairing_slots,
     unpair_slot,
@@ -71,7 +71,7 @@ pub enum PairingBlock {
     HubAppeared,
     CaptureOverflow,
     DongleMissing,
-    TrialDisabled,
+    FeatureUnavailable,
     DongleStopped,
     Conflict(crate::operations::Conflict),
 }
@@ -188,7 +188,6 @@ pub struct PairingSend {
     admission: SlotObservations,
 }
 
-#[cfg(feature = "unverified-commands")]
 impl PairingSend {
     /// Assemble a single pairing report from a live intent. Check the operation
     /// and transport gate at the call site before sending the result.
@@ -894,7 +893,7 @@ impl Pairing {
             Err(reason) => {
                 // Keep existing row actions visible after a latched stop so a click
                 // can explain it. The action gate still rejects every command.
-                if reason == PairingBlock::TrialDisabled {
+                if reason == PairingBlock::FeatureUnavailable {
                     self.unpair_enabled = false;
                 }
                 self.stop_if_active(reason);

@@ -316,7 +316,7 @@ fn setup_adoption_gate_preserves_existing_gate_priority_and_does_not_reset_an_at
     setup.apply(
         0,
         SetupInput::Gate(SetupGate {
-            trial_enabled: true,
+            feature_enabled: true,
             dongle_present: true,
             hub_running: true,
         }),
@@ -325,7 +325,7 @@ fn setup_adoption_gate_preserves_existing_gate_priority_and_does_not_reset_an_at
     setup.apply(
         0,
         SetupInput::Gate(SetupGate {
-            trial_enabled: true,
+            feature_enabled: true,
             dongle_present: true,
             hub_running: false,
         }),

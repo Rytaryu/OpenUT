@@ -389,10 +389,6 @@ fn blocked_starts_stay_off_the_setup_screen() {
             Failure::AttachedTrackers,
             "OpenUTの起動前につながったトラッカーがあります",
         ),
-        (
-            Failure::SendingDisabled,
-            "--try MVPを付けずに起動しています",
-        ),
     ] {
         view.failure = Some(reason);
         assert!(present(&view, None).is_none());

@@ -1,5 +1,3 @@
-#![cfg(feature = "unverified-commands")]
-
 use openut_command::{PairingSlot, wake_departing_slot};
 
 #[test]

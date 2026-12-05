@@ -4,7 +4,7 @@ use eframe::egui::{
     self, Align2, Color32, Context, FontId, Id, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui,
     Vec2, pos2, vec2,
 };
-#[cfg(feature = "unverified-commands")]
+
 use eframe::egui::{InnerResponse, UiBuilder};
 use openut_core::display::Overall;
 
@@ -20,7 +20,6 @@ const INK_2: Color32 = Color32::from_rgb(0xa2, 0xab, 0xba);
 const CLOSE_HOVER: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
 const CLOSE_PRESS: Color32 = Color32::from_rgb(0xa1, 0x25, 0x1a);
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn show_if_open<R>(
     ui: &mut Ui,
     open: bool,
@@ -42,6 +41,78 @@ pub(super) fn viewport(
         viewport = viewport.with_min_inner_size(frame.client_size([size.x, size.y]));
     }
     viewport.with_decorations(frame == WindowFrame::System)
+}
+
+/// Content publishes only presentation state; the frame keeps it outside the drag rectangle.
+pub(super) fn release_banner(context: &Context, shown: bool, modal: bool) {
+    context.data_mut(|data| data.insert_temp(Id::unique("release-banner"), (shown, modal)));
+}
+
+pub(super) fn take_release_open(context: &Context) -> bool {
+    context
+        .data_mut(|data| data.remove_temp::<bool>(Id::unique("release-open-version")))
+        .unwrap_or(false)
+}
+
+fn update_banner(ui: &mut Ui, strip: Rect, scale: f32) -> Option<Rect> {
+    let (shown, modal) = ui
+        .ctx()
+        .data(|data| data.get_temp::<(bool, bool)>(Id::unique("release-banner")))
+        .unwrap_or_default();
+    if !shown {
+        return None;
+    }
+    let text = crate::ui::release::UPDATE_BANNER;
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::proportional(13.0 * scale), INK_2);
+    let size = vec2(
+        (8.0 + 14.0 + 6.0 + 10.0) * scale + galley.size().x,
+        24.0 * scale,
+    );
+    let rect = Rect::from_min_size(
+        strip.right_top() - vec2((3.0 * BUTTON_WIDTH + 12.0) * scale + size.x, -4.0 * scale),
+        size,
+    );
+    let response = ui
+        .interact(rect, Id::unique("release-banner-button"), Sense::CLICK)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 6, PANEL_2);
+    }
+    ui.painter().rect_stroke(
+        rect,
+        6,
+        Stroke::new(scale, Color32::from_rgb(0x6f, 0x7b, 0x8f)),
+        StrokeKind::Inside,
+    );
+    let origin = rect.left_center() + vec2(8.0, -7.0) * scale;
+    let p = |x, y| origin + vec2(x, y) * scale;
+    let ink = if response.hovered() { INK } else { INK_2 };
+    for segment in [
+        [p(7.0, 2.0), p(7.0, 8.5)],
+        [p(3.8, 5.6), p(7.0, 8.8)],
+        [p(7.0, 8.8), p(10.2, 5.6)],
+        [p(2.5, 11.8), p(11.5, 11.8)],
+    ] {
+        ui.painter()
+            .line_segment(segment, Stroke::new(1.4 * scale, ink));
+    }
+    ui.painter().galley(
+        pos2(
+            origin.x + 20.0 * scale,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        ink,
+    );
+    if response.clicked() && !modal {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(Id::unique("release-open-version"), true));
+        ui.ctx().request_repaint();
+    }
+    Some(rect)
 }
 
 pub(super) struct Frame {
@@ -132,9 +203,15 @@ impl Frame {
                     FontId::proportional(12.0 * scale),
                     INK_2,
                 );
+                let update_rect = update_banner(ui, strip, scale);
                 let drag_rect = Rect::from_min_max(
                     strip.min,
-                    strip.right_bottom() - vec2(3.0 * BUTTON_WIDTH * scale, 0.0),
+                    pos2(
+                        update_rect.map_or(strip.right() - 3.0 * BUTTON_WIDTH * scale, |rect| {
+                            rect.left()
+                        }),
+                        strip.bottom(),
+                    ),
                 );
                 let response = ui.interact(
                     drag_rect,
@@ -335,7 +412,6 @@ fn height_id() -> Id {
     Id::unique("window-frame-height")
 }
 
-#[cfg(any(test, feature = "unverified-commands"))]
 pub(in crate::ui) fn content_rect(ctx: &Context) -> Rect {
     let mut rect = ctx.content_rect();
     rect.min.y += ctx.data(|data| data.get_temp::<f32>(height_id()).unwrap_or(0.0));
@@ -344,7 +420,6 @@ pub(in crate::ui) fn content_rect(ctx: &Context) -> Rect {
 
 /// Keep egui's modal focus and Escape handling, with a backdrop confined below
 /// the custom frame. The area anchor is relative to the same content rectangle.
-#[cfg(feature = "unverified-commands")]
 pub(super) fn show_modal<T>(
     ui: &Ui,
     modal: egui::Modal,

@@ -9,8 +9,6 @@ use std::ops::RangeInclusive;
 use std::path::{self, Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(any(windows, test))]
-use openut::autostart::DesktopLaunch;
 use openut::{
     calib_attempt,
     calib_attempt_report::{write_motion_report, write_report},
@@ -29,8 +27,9 @@ mod watcher;
 
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
-const DESKTOP_USAGE: &str = "openut [--autostart]";
-const RUN_USAGE: &str = "openut run [--config FILE] [--record] [--try K4|K5|K6|W14|MVP]";
+const DESKTOP_USAGE: &str = "openut [--autostart] [--record] [--config FILE] | openut --log-watch";
+const RUN_USAGE: &str = "openut run [--config FILE] [--record]";
+const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けずに起動してください";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
@@ -59,20 +58,55 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag";
 
 #[cfg(any(windows, test))]
+pub(crate) enum DesktopRequest {
+    Integrated(run::RunOptions),
+    LogWatch,
+}
+
+#[cfg(any(windows, test))]
 pub(crate) fn desktop_request(
     args: &mut Peekable<impl Iterator<Item = OsString>>,
-) -> Result<Option<DesktopLaunch>, String> {
-    match args.peek().map(OsString::as_os_str) {
-        None => Ok(Some(DesktopLaunch::Manual)),
-        Some(flag) if flag == "--autostart" => {
-            args.next();
-            if args.peek().is_some() {
-                return Err(DESKTOP_USAGE.to_owned());
-            }
-            Ok(Some(DesktopLaunch::Autostart))
-        }
-        _ => Ok(None),
+) -> Result<Option<DesktopRequest>, String> {
+    let desktop = args.peek().is_none_or(|flag| {
+        matches!(
+            flag.to_str(),
+            Some("--autostart" | "--record" | "--config" | "--log-watch" | "--try")
+        )
+    });
+    if !desktop {
+        return Ok(None);
     }
+    let flags: Vec<_> = args.collect();
+    if flags.iter().any(|flag| flag == "--try") {
+        return Err(TRY_REMOVED.to_owned());
+    }
+    if flags.iter().any(|flag| flag == "--log-watch") {
+        return if flags.len() == 1 {
+            Ok(Some(DesktopRequest::LogWatch))
+        } else {
+            Err(DESKTOP_USAGE.to_owned())
+        };
+    }
+    let mut options = run::RunOptions {
+        integrated: true,
+        ..Default::default()
+    };
+    let mut flags = flags.into_iter();
+    while let Some(flag) = flags.next() {
+        match flag.to_str() {
+            Some("--autostart") if !options.autostart => options.autostart = true,
+            Some("--record") if !options.record => options.record = true,
+            Some("--config") if options.config_path.is_none() => {
+                options.config_path = Some(
+                    run_value(flags.next())
+                        .map_err(|_| DESKTOP_USAGE.to_owned())?
+                        .into(),
+                );
+            }
+            _ => return Err(DESKTOP_USAGE.to_owned()),
+        }
+    }
+    Ok(Some(DesktopRequest::Integrated(options)))
 }
 
 pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
@@ -116,6 +150,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         Some("--autostart") => {
             Err("Windowsの起動時に起動する機能はWindowsで利用できます。".to_owned())
         }
+        Some("--try") => Err(TRY_REMOVED.to_owned()),
         Some("--help" | "-h") | None => {
             println!(
                 "OpenUT {}\n{DESKTOP_USAGE}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}",
@@ -176,24 +211,24 @@ fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
 }
 
 fn dispatch_run(options: run::RunOptions) -> Result<i32, String> {
-    #[cfg(all(windows, feature = "unverified-commands"))]
-    let trial_ui: Option<RunHandler> = Some(crate::ui::run_trial);
-    #[cfg(not(all(windows, feature = "unverified-commands")))]
-    let trial_ui = None;
-    dispatch_run_with(options, trial_ui, run::run_with_options)
+    #[cfg(windows)]
+    let integrated_ui: Option<RunHandler> = Some(crate::ui::run_integrated);
+    #[cfg(not(windows))]
+    let integrated_ui = None;
+    dispatch_run_with(options, integrated_ui, run::run_with_options)
 }
 
 type RunHandler = fn(run::RunOptions) -> Result<i32, String>;
 
 fn dispatch_run_with(
     options: run::RunOptions,
-    trial_ui: Option<RunHandler>,
+    integrated_ui: Option<RunHandler>,
     fallback: fn(run::RunOptions) -> Result<(), String>,
 ) -> Result<i32, String> {
-    if options.trial.is_some()
-        && let Some(trial_ui) = trial_ui
+    if options.integrated
+        && let Some(integrated_ui) = integrated_ui
     {
-        return trial_ui(options);
+        return integrated_ui(options);
     }
     fallback(options).map(|()| 0)
 }
@@ -220,16 +255,7 @@ fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOpti
                 options.config_path = Some(path.into());
             }
             Some("--record") if !options.record => options.record = true,
-            Some("--try") if options.trial.is_none() => {
-                options.trial = Some(match run_value(args.next())?.to_str() {
-                    Some("K4") => run::Trial::K4,
-                    Some("K5") => run::Trial::K5,
-                    Some("K6") => run::Trial::K6,
-                    Some("W14") => run::Trial::W14,
-                    Some("MVP") => run::Trial::Mvp,
-                    _ => return Err("この版で試せるのは K4、K5、K6、W14、MVP です。".to_owned()),
-                });
-            }
+            Some("--try") => return Err(TRY_REMOVED.to_owned()),
             _ => return Err(RUN_USAGE.to_owned()),
         }
     }
@@ -720,162 +746,189 @@ mod command_tests {
     use super::*;
 
     #[test]
-    fn desktop_autostart_can_only_be_the_entire_request() {
-        let mut manual = std::iter::empty().peekable();
-        assert_eq!(
-            desktop_request(&mut manual),
-            Ok(Some(DesktopLaunch::Manual))
-        );
+    fn desktop_defaults_to_integrated_and_autostart_keeps_all_other_options() {
+        let mut empty = std::iter::empty().peekable();
+        let Some(DesktopRequest::Integrated(options)) = desktop_request(&mut empty).unwrap() else {
+            panic!("an argument-free launch must open the integrated desktop");
+        };
+        assert!(options.integrated);
+        assert!(!options.autostart);
+        assert!(!options.record);
+        assert!(options.config_path.is_none());
 
-        let mut auto = [OsString::from("--autostart")].into_iter().peekable();
-        assert_eq!(
-            desktop_request(&mut auto),
-            Ok(Some(DesktopLaunch::Autostart))
-        );
-        assert!(auto.peek().is_none());
-
-        for trial in ["K4", "K5", "K6", "W14", "MVP"] {
-            let mut combined = ["--autostart", "--try", trial]
-                .map(OsString::from)
-                .into_iter()
-                .peekable();
+        for args in [
+            ["--autostart", "--record", "--config", "synthetic-run.toml"],
+            ["--record", "--config", "synthetic-run.toml", "--autostart"],
+            ["--config", "synthetic-run.toml", "--autostart", "--record"],
+        ] {
+            let mut args = args.map(OsString::from).into_iter().peekable();
+            let Some(DesktopRequest::Integrated(options)) = desktop_request(&mut args).unwrap()
+            else {
+                panic!("integrated flags must not select log watching");
+            };
+            assert!(options.integrated && options.autostart && options.record);
             assert_eq!(
-                desktop_request(&mut combined),
-                Err(DESKTOP_USAGE.to_owned())
+                options.config_path,
+                Some(PathBuf::from("synthetic-run.toml"))
+            );
+            assert!(args.peek().is_none());
+        }
+    }
+
+    #[test]
+    fn log_watch_is_explicit_and_exclusive() {
+        let mut args = [OsString::from("--log-watch")].into_iter().peekable();
+        assert!(matches!(
+            desktop_request(&mut args),
+            Ok(Some(DesktopRequest::LogWatch))
+        ));
+        for input in [
+            vec!["--log-watch", "--autostart"],
+            vec!["--record", "--log-watch"],
+            vec!["--config", "synthetic.toml", "--log-watch"],
+            vec!["--log-watch", "--log-watch"],
+        ] {
+            let mut args = input.into_iter().map(OsString::from).peekable();
+            assert_eq!(
+                desktop_request(&mut args).err(),
+                Some(DESKTOP_USAGE.to_owned())
             );
         }
+    }
 
-        let mut run = ["run", "--autostart"]
+    #[test]
+    fn desktop_rejects_duplicate_unknown_and_incomplete_options_before_opening_anything() {
+        for input in [
+            vec!["--autostart", "--autostart"],
+            vec!["--record", "--record"],
+            vec!["--config", "a.toml", "--config", "b.toml"],
+            vec!["--config"],
+            vec!["--config", "--record"],
+            vec!["--autostart", "--unknown"],
+            vec!["--record", "extra"],
+        ] {
+            let mut args = input.into_iter().map(OsString::from).peekable();
+            assert_eq!(
+                desktop_request(&mut args).err(),
+                Some(DESKTOP_USAGE.to_owned())
+            );
+        }
+        let mut command = ["run", "--record"]
             .map(OsString::from)
             .into_iter()
             .peekable();
-        assert_eq!(desktop_request(&mut run), Ok(None));
-        assert_eq!(run.next().as_deref(), Some(std::ffi::OsStr::new("run")));
-        assert!(parse_run(run).is_err());
-    }
-
-    #[test]
-    fn run_parses_recording_and_trial_independently_of_option_order() {
-        let options = parse_run(
-            ["--record", "--try", "K4", "--config", "run.toml"]
-                .into_iter()
-                .map(OsString::from),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(options.trial, Some(run::Trial::K4));
+        assert!(matches!(desktop_request(&mut command), Ok(None)));
+        assert_eq!(command.next().as_deref(), Some(std::ffi::OsStr::new("run")));
+        let options = parse_run(command).unwrap().unwrap();
+        assert!(!options.integrated && !options.autostart);
         assert!(options.record);
-        assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
-        let read_only = parse_run(["--record"].into_iter().map(OsString::from))
-            .unwrap()
-            .unwrap();
-        assert_eq!(read_only.trial, None);
-        let setup = parse_run(["--try", "K6", "--record"].into_iter().map(OsString::from))
-            .unwrap()
-            .unwrap();
-        assert_eq!(setup.trial, Some(run::Trial::K6));
-        assert!(setup.record);
-        assert!(
-            parse_run(
-                ["--try", "K4", "--try", "K6"]
-                    .into_iter()
-                    .map(OsString::from)
-            )
-            .is_err()
-        );
     }
 
     #[test]
-    fn run_rejects_other_trial_names_before_opening_the_runtime() {
-        let args = ["run", "--try", "K7"].into_iter().map(OsString::from);
-        assert_eq!(
-            dispatch(args),
-            Err("この版で試せるのは K4、K5、K6、W14、MVP です。".to_owned())
-        );
-    }
-
-    #[test]
-    fn mvp_is_one_explicit_scope_and_every_second_trial_is_rejected() {
-        for args in [
-            ["--record", "--try", "MVP", "--config", "run.toml"],
-            ["--config", "run.toml", "--try", "MVP", "--record"],
+    fn console_run_is_read_only_and_preserves_recording_and_configuration() {
+        for input in [
+            vec![],
+            vec!["--record"],
+            vec!["--config", "synthetic-run.toml", "--record"],
+            vec!["--record", "--config", "synthetic-run.toml"],
         ] {
-            let options = parse_run(args.map(OsString::from).into_iter())
+            let expected_record = input.contains(&"--record");
+            let expected_path = input.contains(&"--config");
+            let options = parse_run(input.into_iter().map(OsString::from))
                 .unwrap()
                 .unwrap();
-            assert_eq!(options.trial, Some(run::Trial::Mvp));
-            assert!(options.record);
-            assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
+            assert!(!options.integrated && !options.autostart);
+            assert_eq!(options.record, expected_record);
+            assert_eq!(options.config_path.is_some(), expected_path);
         }
-        for first in ["K4", "K5", "K6", "W14", "MVP"] {
-            for second in ["K4", "K5", "K6", "W14", "MVP"] {
-                let result = parse_run(
-                    ["--try", first, "--try", second]
-                        .map(OsString::from)
-                        .into_iter(),
-                );
-                assert_eq!(
-                    result.err(),
-                    Some(RUN_USAGE.to_owned()),
-                    "{first} + {second}"
-                );
-            }
+        for input in [
+            vec!["--autostart"],
+            vec!["--log-watch"],
+            vec!["--record", "--record"],
+            vec!["--config", "a.toml", "--config", "b.toml"],
+            vec!["--unknown"],
+        ] {
+            assert_eq!(
+                parse_run(input.into_iter().map(OsString::from)).err(),
+                Some(RUN_USAGE.to_owned())
+            );
         }
     }
 
     #[test]
-    fn every_trial_uses_one_ui_callback_and_preserves_all_run_options() {
-        fn check_options(options: &run::RunOptions) {
+    fn removed_trial_flags_have_the_approved_message_in_desktop_and_console_requests() {
+        for input in [
+            vec!["--try"],
+            vec!["--try", "MVP"],
+            vec!["--autostart", "--try", "K4"],
+            vec!["--record", "--try", "unknown"],
+        ] {
+            let mut args = input.into_iter().map(OsString::from).peekable();
+            assert_eq!(
+                desktop_request(&mut args).err(),
+                Some(TRY_REMOVED.to_owned())
+            );
+        }
+        for input in [
+            vec!["--try"],
+            vec!["--try", "MVP"],
+            vec!["--record", "--try", "K6"],
+        ] {
+            assert_eq!(
+                parse_run(input.into_iter().map(OsString::from)).err(),
+                Some(TRY_REMOVED.to_owned())
+            );
+        }
+        assert_eq!(
+            dispatch(["--try", "MVP"].map(OsString::from).into_iter()),
+            Err(TRY_REMOVED.to_owned())
+        );
+        assert_eq!(
+            dispatch(["run", "--try", "MVP"].map(OsString::from).into_iter()),
+            Err(TRY_REMOVED.to_owned())
+        );
+    }
+
+    #[test]
+    fn a_substituted_desktop_receives_integrated_autostart_and_preserves_all_run_options() {
+        fn desktop(options: run::RunOptions) -> Result<i32, String> {
+            assert!(options.integrated);
+            assert!(options.autostart);
             assert!(options.record);
             assert_eq!(
                 options.config_path,
                 Some(PathBuf::from("synthetic-run.toml"))
             );
-        }
-        fn trial_ui(options: run::RunOptions) -> Result<i32, String> {
-            check_options(&options);
-            Err(format!("ui:{}", options.trial.unwrap().as_str()))
+            Ok(75)
         }
         fn fallback(options: run::RunOptions) -> Result<(), String> {
-            check_options(&options);
-            Err(format!(
-                "fallback:{}",
-                options.trial.map_or("off", run::Trial::as_str)
-            ))
+            assert!(!options.integrated);
+            assert!(options.record);
+            Ok(())
         }
-        for trial in [
-            Some(run::Trial::K4),
-            Some(run::Trial::K5),
-            Some(run::Trial::K6),
-            Some(run::Trial::W14),
-            Some(run::Trial::Mvp),
-            None,
-        ] {
-            let options = || run::RunOptions {
-                config_path: Some(PathBuf::from("synthetic-run.toml")),
-                record: true,
-                trial,
-            };
-            let expected = trial.map_or_else(
-                || "fallback:off".to_owned(),
-                |trial| format!("ui:{}", trial.as_str()),
-            );
-            assert_eq!(
-                dispatch_run_with(options(), Some(trial_ui), fallback),
-                Err(expected)
-            );
-            assert_eq!(
-                dispatch_run_with(options(), None, fallback),
-                Err(format!(
-                    "fallback:{}",
-                    trial.map_or("off", run::Trial::as_str)
-                )),
-            );
-        }
+        let mut args = ["--autostart", "--record", "--config", "synthetic-run.toml"]
+            .map(OsString::from)
+            .into_iter()
+            .peekable();
+        let Some(DesktopRequest::Integrated(options)) = desktop_request(&mut args).unwrap() else {
+            panic!("expected integrated startup");
+        };
+        assert_eq!(dispatch_run_with(options, Some(desktop), fallback), Ok(75));
+        assert_eq!(
+            dispatch_run_with(
+                run::RunOptions {
+                    record: true,
+                    ..Default::default()
+                },
+                Some(desktop),
+                fallback
+            ),
+            Ok(0)
+        );
     }
 
     #[test]
-    fn a_restarted_childs_exit_code_is_not_replaced_with_success() {
+    fn integrated_restart_exit_codes_are_preserved() {
         fn restarted(_: run::RunOptions) -> Result<i32, String> {
             Ok(openut_runtime::exit::RESTART_EXIT)
         }
@@ -886,7 +939,7 @@ mod command_tests {
             Ok(())
         }
         let options = || run::RunOptions {
-            trial: Some(run::Trial::K5),
+            integrated: true,
             ..Default::default()
         };
         assert_eq!(
@@ -898,62 +951,6 @@ mod command_tests {
             Ok(1234)
         );
         assert_eq!(dispatch_run_with(options(), None, fallback), Ok(0));
-    }
-
-    #[test]
-    fn k5_is_explicit_and_cannot_be_combined_with_another_trial() {
-        let k5 = parse_run(["--try", "K5", "--record"].into_iter().map(OsString::from))
-            .unwrap()
-            .unwrap();
-        assert_eq!(k5.trial, Some(run::Trial::K5));
-        assert!(k5.record);
-        for other_trial in ["K4", "K6", "W14", "MVP"] {
-            let both = ["--try", "K5", "--try", other_trial]
-                .into_iter()
-                .map(OsString::from);
-            assert!(parse_run(both).is_err());
-        }
-    }
-
-    #[test]
-    fn w14_is_explicit_and_preserves_recording_and_config() {
-        let options = parse_run(
-            ["--try", "W14", "--config", "run.toml", "--record"]
-                .into_iter()
-                .map(OsString::from),
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(options.trial, Some(run::Trial::W14));
-        assert_eq!(options.config_path, Some(PathBuf::from("run.toml")));
-        assert!(options.record);
-        for other in ["K4", "K5", "K6", "W14", "MVP"] {
-            assert!(
-                parse_run(
-                    ["--try", "W14", "--try", other]
-                        .map(OsString::from)
-                        .into_iter()
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[cfg(not(feature = "unverified-commands"))]
-    #[test]
-    fn default_build_refuses_trial_even_if_recording_is_requested() {
-        for (trial, expected) in [
-            ("K4", run::TRIAL_UNAVAILABLE),
-            ("K5", run::PAIRING_TRIAL_UNAVAILABLE),
-            ("K6", run::SETUP_TRIAL_UNAVAILABLE),
-            ("W14", run::POWER_TRIAL_UNAVAILABLE),
-            ("MVP", run::MVP_TRIAL_UNAVAILABLE),
-        ] {
-            let args = ["run", "--try", trial, "--record"]
-                .into_iter()
-                .map(OsString::from);
-            assert_eq!(dispatch(args), Err(expected.to_owned()));
-        }
     }
 
     #[test]

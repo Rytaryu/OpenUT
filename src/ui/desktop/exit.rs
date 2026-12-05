@@ -87,6 +87,10 @@ impl Dialog {
         self.state.state()
     }
 
+    pub(super) fn update_ready(&mut self) {
+        self.state.update_ready();
+    }
+
     pub(super) fn draw(&mut self, ui: &mut egui::Ui) -> Option<Action> {
         if matches!(self.state.phase, Phase::Idle | Phase::Ending) {
             return None;

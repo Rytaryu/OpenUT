@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::process::ExitCode;
 
 mod cli;
@@ -13,13 +15,16 @@ fn main() -> ExitCode {
             Ok(Some(launch)) => return desktop(launch),
             Ok(None) => {}
             Err(error) => {
+                ui::attach_parent_console();
                 eprintln!("{error}");
-                openut::restart::show_early_error(openut::restart::is_restarted(), &error);
+                show_early_error(&error);
                 return ExitCode::FAILURE;
             }
         }
         args
     };
+    #[cfg(windows)]
+    ui::attach_parent_console();
     match cli::dispatch(args) {
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => std::process::exit(code),
@@ -27,7 +32,7 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             #[cfg(windows)]
             if !ui::trial_window_was_opened() {
-                openut::restart::show_early_error(openut::restart::is_restarted(), &error);
+                show_early_error(&error);
             }
             ExitCode::FAILURE
         }
@@ -35,20 +40,33 @@ fn main() -> ExitCode {
 }
 
 #[cfg(windows)]
-fn desktop(launch: openut::autostart::DesktopLaunch) -> ExitCode {
-    match ui::run_desktop(launch) {
-        Ok(()) => ExitCode::SUCCESS,
+fn desktop(request: cli::DesktopRequest) -> ExitCode {
+    let background =
+        matches!(&request, cli::DesktopRequest::Integrated(options) if options.autostart);
+    let result = match request {
+        cli::DesktopRequest::Integrated(options) => ui::run_integrated(options),
+        cli::DesktopRequest::LogWatch => {
+            ui::run_desktop(openut::autostart::DesktopLaunch::Manual).map(|()| 0)
+        }
+    };
+    match result {
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => std::process::exit(code),
         Err(error) => {
-            if launch.opens_on_status(false, true) {
-                rfd::MessageDialog::new()
-                    .set_title("OpenUT")
-                    .set_level(rfd::MessageLevel::Error)
-                    .set_description(error)
-                    .show();
-            } else {
-                eprintln!("{error}");
+            eprintln!("{error}");
+            if !ui::trial_window_was_opened()
+                && (!background || openut::restart::update::is_updated())
+            {
+                show_early_error(&error);
             }
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(windows)]
+fn show_early_error(error: &str) {
+    if !openut::restart::update::show_early_error(error) {
+        openut::restart::show_early_error(openut::restart::is_restarted(), error);
     }
 }
