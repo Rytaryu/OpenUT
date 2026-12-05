@@ -89,8 +89,18 @@ impl Trace {
     }
 
     fn turn(&mut self, heading: f64) -> ScanUpdate {
-        assert!(!self.observe(3_400, looking(heading, 0.0)).next_area_started);
-        self.observe(1_000, looking(heading, 0.0))
+        assert!(!self.observe(2_900, looking(heading, 0.0)).next_area_started);
+        self.observe(1_500, looking(heading, 0.0))
+    }
+
+    fn report(
+        &mut self,
+        elapsed_ms: u64,
+        orientation: Option<Quat>,
+        status: PoseStatus,
+    ) -> ScanUpdate {
+        self.at += ms(elapsed_ms);
+        self.scan.observe(self.at, orientation, status)
     }
 
     fn fill_area(&mut self, heading: f64, last_direction: usize) -> ScanUpdate {
@@ -272,10 +282,10 @@ fn next_area_needs_minimum_delay_and_heading_hold_but_no_front_return() {
     );
     let finished = trace.at;
     let basis = trace.scan.area_direction();
-    assert!(!trace.observe(3_399, looking(-90.0, 0.0)).next_area_started);
+    assert!(!trace.observe(2_899, looking(-90.0, 0.0)).next_area_started);
     assert_eq!(trace.scan.area_direction(), basis);
     assert_eq!(trace.scan.turn_direction(), None);
-    assert!(!trace.observe(1_000, looking(-90.0, 0.0)).next_area_started);
+    assert!(!trace.observe(1_500, looking(-90.0, 0.0)).next_area_started);
     assert_eq!(trace.at - finished, ms(4_399));
     assert!(trace.observe(1, looking(-90.0, 0.0)).next_area_started);
     assert_eq!(trace.view().area, 1);
@@ -286,18 +296,18 @@ fn next_area_needs_minimum_delay_and_heading_hold_but_no_front_return() {
 }
 
 #[test]
-fn heading_hold_resets_on_heading_level_and_tracking_boundaries() {
+fn heading_hold_resets_on_heading_level_and_unusable_status_boundaries() {
     for interrupted in [
-        (looking(-69.0, 0.0), PoseStatus::Ok),
+        (looking(-64.0, 0.0), PoseStatus::Ok),
         (looking(-90.0, 26.0), PoseStatus::Ok),
-        (looking(-90.0, 0.0), PoseStatus::RecentlyLost),
+        (looking(-90.0, 0.0), PoseStatus::Other(1)),
     ] {
         let mut trace = Trace::low();
         trace.fill_area(0.0, UP);
         trace.observe(4_400, FRONT);
-        let valid = looking(-71.0, 25.0);
+        let valid = looking(-66.0, 25.0);
         assert!(!trace.observe(1, valid).next_area_started);
-        assert!(!trace.observe(900, valid).next_area_started);
+        assert!(!trace.observe(1_400, valid).next_area_started);
         trace.at += ms(1);
         assert!(
             !trace
@@ -306,9 +316,308 @@ fn heading_hold_resets_on_heading_level_and_tracking_boundaries() {
                 .next_area_started
         );
         assert!(!trace.observe(1, valid).next_area_started);
-        assert!(!trace.observe(999, valid).next_area_started);
+        assert!(!trace.observe(1_499, valid).next_area_started);
         assert!(trace.observe(1, valid).next_area_started);
     }
+}
+
+#[test]
+fn heading_defaults_require_twenty_five_degrees_and_fifteen_hundred_milliseconds() {
+    assert_eq!(ScanSettings::default().turn_tol_deg, 25.0);
+    assert_eq!(ScanSettings::default().turn_hold, ms(1_500));
+    for (heading, elevation) in [(-66.0, 25.0), (-90.0, -25.0), (66.0, 25.0)] {
+        let mut trace = Trace::low();
+        trace.fill_area(0.0, UP);
+        trace.observe(4_400, FRONT);
+        let inside = looking(heading, elevation);
+        assert!(!trace.observe(1, inside).next_area_started);
+        assert!(!trace.observe(1_499, inside).next_area_started);
+        assert!(trace.observe(1, inside).next_area_started);
+    }
+    for outside in [looking(-64.0, 0.0), looking(-90.0, 26.0)] {
+        let mut trace = Trace::low();
+        trace.fill_area(0.0, UP);
+        trace.observe(4_400, FRONT);
+        let inside = looking(-66.0, 25.0);
+        assert!(!trace.observe(1, inside).next_area_started);
+        assert!(!trace.observe(1_400, inside).next_area_started);
+        assert!(!trace.observe(1, outside).next_area_started);
+        assert!(!trace.observe(2_000, outside).next_area_started);
+        assert!(!trace.observe(1, inside).next_area_started);
+        assert!(!trace.observe(1_499, inside).next_area_started);
+        assert!(trace.observe(1, inside).next_area_started);
+    }
+}
+
+#[test]
+fn explicit_legacy_heading_settings_keep_twenty_degrees_and_one_second() {
+    let config = ScanConfig::try_from(ScanSettings {
+        camera_axis: SignedAxis::PosZ,
+        turn_tol_deg: 20.0,
+        turn_hold: ms(1_000),
+        ..ScanSettings::default()
+    })
+    .unwrap();
+    let mut trace = Trace::start(config, Some(FRONT));
+    trace.fill_area(0.0, UP);
+    trace.observe(4_400, FRONT);
+    let inside = looking(-71.0, 25.0);
+    assert!(!trace.observe(1, inside).next_area_started);
+    assert!(!trace.observe(900, inside).next_area_started);
+    assert!(!trace.observe(1, looking(-69.0, 0.0)).next_area_started);
+    assert!(!trace.observe(1, inside).next_area_started);
+    assert!(!trace.observe(999, inside).next_area_started);
+    assert!(trace.observe(1, inside).next_area_started);
+}
+
+#[test]
+fn usable_lost_headings_continue_the_dwell_but_missing_quaternions_restart_it() {
+    for loss in [PoseStatus::Lost, PoseStatus::RecentlyLost] {
+        for missing in [false, true] {
+            let mut trace = Trace::low();
+            trace.fill_area(0.0, UP);
+            trace.observe(4_400, FRONT);
+            let next = looking(-90.0, 0.0);
+            assert!(!trace.observe(1, next).next_area_started);
+            assert!(!trace.observe(300, next).next_area_started);
+            let lost_orientation = (!missing).then_some(next);
+            assert!(!trace.report(0, lost_orientation, loss).next_area_started);
+            let lost = trace.report(1_300, lost_orientation, loss);
+            assert!(!lost.next_area_started);
+            assert_eq!(lost.marks_added, 0);
+            assert!(!trace.scan.tick(trace.at).next_area_started);
+            let recovered = trace.report(0, Some(next), PoseStatus::Ok);
+            assert_eq!(recovered.next_area_started, !missing);
+            if missing {
+                assert!(!trace.observe(1_499, next).next_area_started);
+                assert!(trace.observe(1, next).next_area_started);
+            }
+            assert_eq!(trace.view().area, 1);
+            assert_eq!(trace.view().marks, [0; 4]);
+        }
+    }
+}
+
+#[test]
+fn an_area_never_starts_or_counts_while_tracking_is_lost() {
+    for loss in [PoseStatus::Lost, PoseStatus::RecentlyLost] {
+        let mut trace = Trace::low();
+        trace.fill_area(0.0, UP);
+        let next = looking(-90.0, 0.0);
+        assert!(!trace.report(1, Some(next), loss).next_area_started);
+        let waiting = trace.report(10_000, Some(next), loss);
+        assert!(!waiting.next_area_started);
+        assert_eq!(waiting.marks_added, 0);
+        assert!(!trace.scan.tick(trace.at + ms(1)).next_area_started);
+        trace.at += ms(1);
+        assert_eq!(trace.view().area, 0);
+        assert!(
+            trace
+                .report(1, Some(next), PoseStatus::Ok)
+                .next_area_started
+        );
+        assert_eq!(trace.view().marks, [0; 4]);
+    }
+}
+
+#[test]
+fn an_announced_loss_keeps_a_completed_turn_until_tracking_and_the_minimum_return() {
+    for recovered_after_minimum in [false, true] {
+        for unusable_exit in [false, true] {
+            let mut trace = Trace::low();
+            trace.fill_area(0.0, UP);
+            let finished = trace.at;
+            let next = looking(-90.0, 0.0);
+            assert!(!trace.observe(100, next).next_area_started);
+            assert!(!trace.observe(300, next).next_area_started);
+            assert!(
+                !trace
+                    .report(0, Some(next), PoseStatus::RecentlyLost)
+                    .next_area_started
+            );
+            assert!(
+                !trace
+                    .report(1_300, Some(next), PoseStatus::RecentlyLost)
+                    .next_area_started
+            );
+            assert!(
+                !trace
+                    .report(
+                        100,
+                        (!unusable_exit).then_some(FRONT),
+                        PoseStatus::RecentlyLost,
+                    )
+                    .next_area_started
+            );
+            let recovery_ms = if recovered_after_minimum {
+                5_000
+            } else {
+                3_000
+            };
+            let gap = (finished + ms(recovery_ms) - trace.at)
+                .as_millis()
+                .try_into()
+                .unwrap();
+            assert_eq!(
+                trace
+                    .report(gap, Some(FRONT), PoseStatus::Ok)
+                    .next_area_started,
+                recovered_after_minimum
+            );
+            if !recovered_after_minimum {
+                assert!(!trace.scan.tick(finished + ms(4_399)).next_area_started);
+                assert!(trace.scan.tick(finished + ms(4_400)).next_area_started);
+                trace.at = finished + ms(4_400);
+            }
+            assert_eq!(trace.view().area, 1);
+            assert_eq!(trace.scan.turn_direction(), Some(TurnDirection::Right));
+            assert!(!trace.view().armed);
+            assert_eq!(trace.view().marks, [0; 4]);
+        }
+    }
+}
+
+#[test]
+fn tracking_exits_short_losses_and_incomplete_lost_turns_are_not_kept() {
+    for case in 0..3 {
+        let mut trace = Trace::low();
+        trace.fill_area(0.0, UP);
+        let finished = trace.at;
+        let next = looking(-90.0, 0.0);
+        match case {
+            0 => {
+                trace.observe(100, next);
+                trace.observe(1_600, next);
+                assert!(!trace.observe(100, FRONT).next_area_started);
+            }
+            1 => {
+                trace.observe(100, next);
+                trace.report(1_200, Some(next), PoseStatus::RecentlyLost);
+                assert!(
+                    !trace
+                        .report(400, Some(FRONT), PoseStatus::RecentlyLost)
+                        .next_area_started
+                );
+            }
+            2 => {
+                trace.report(100, Some(next), PoseStatus::RecentlyLost);
+                assert!(
+                    !trace
+                        .report(1_400, Some(FRONT), PoseStatus::RecentlyLost)
+                        .next_area_started
+                );
+            }
+            _ => unreachable!(),
+        }
+        let gap = (finished + ms(5_000) - trace.at)
+            .as_millis()
+            .try_into()
+            .unwrap();
+        assert!(
+            !trace
+                .report(gap, Some(FRONT), PoseStatus::Ok)
+                .next_area_started
+        );
+        assert!(!trace.scan.tick(trace.at + ms(1)).next_area_started);
+        trace.at += ms(1);
+        assert_eq!(trace.view().area, 0);
+        assert!(!trace.observe(1, next).next_area_started);
+        assert!(!trace.observe(1_499, next).next_area_started);
+        assert!(trace.observe(1, next).next_area_started);
+    }
+}
+
+#[test]
+fn the_first_completed_kept_candidate_selects_either_turn_direction() {
+    for (first, expected) in [(90.0, TurnDirection::Left), (-90.0, TurnDirection::Right)] {
+        let mut trace = Trace::low();
+        trace.fill_area(0.0, UP);
+        let finished = trace.at;
+        let first_pose = looking(first, 0.0);
+        let second_pose = looking(-first, 0.0);
+        trace.observe(100, first_pose);
+        trace.report(300, Some(first_pose), PoseStatus::RecentlyLost);
+        trace.report(1_300, Some(first_pose), PoseStatus::RecentlyLost);
+        trace.report(100, Some(second_pose), PoseStatus::RecentlyLost);
+        trace.report(1_600, Some(second_pose), PoseStatus::RecentlyLost);
+        trace.report(100, Some(FRONT), PoseStatus::RecentlyLost);
+        assert_eq!(trace.scan.turn_direction(), None);
+        let gap = (finished + ms(5_000) - trace.at)
+            .as_millis()
+            .try_into()
+            .unwrap();
+        assert!(
+            trace
+                .report(gap, Some(FRONT), PoseStatus::Ok)
+                .next_area_started
+        );
+        assert_eq!(trace.scan.turn_direction(), Some(expected));
+        assert!(!trace.view().armed);
+        assert_eq!(trace.view().marks, [0; 4]);
+    }
+}
+
+#[test]
+fn low_intro_completes_its_heading_during_loss_but_waits_for_tracking() {
+    let mut scan = Scanner::new(positive_z_config(), Some(FRONT)).unwrap();
+    assert!(scan.start_height_after(ScanHeight::Low, Duration::ZERO, ms(4_000)));
+    scan.observe(Duration::ZERO, Some(FRONT), PoseStatus::Ok);
+    assert!(
+        !scan
+            .observe(ms(300), Some(FRONT), PoseStatus::RecentlyLost)
+            .next_area_started
+    );
+    assert!(
+        !scan
+            .observe(ms(1_600), Some(FRONT), PoseStatus::RecentlyLost)
+            .next_area_started
+    );
+    assert!(!scan.tick(ms(4_000)).next_area_started);
+    assert!(scan.view().is_none());
+    assert!(
+        scan.observe(ms(4_001), Some(FRONT), PoseStatus::Ok)
+            .next_area_started
+    );
+    assert_eq!(scan.view().unwrap().area, 0);
+    assert_eq!(scan.view().unwrap().marks, [0; 4]);
+}
+
+#[test]
+fn high_intro_uses_lost_heading_and_forgets_the_kept_turn_after_entry() {
+    let mut trace = Trace::low();
+    for area in 0..4 {
+        let heading = f64::from(area) * 90.0;
+        trace.fill_area(heading, UP);
+        if area < 3 {
+            assert!(trace.turn(heading + 90.0).next_area_started);
+        }
+    }
+    let finished = trace.at;
+    assert!(
+        trace
+            .scan
+            .start_height_after(ScanHeight::High, finished, ms(4_900))
+    );
+    trace.observe(100, FRONT);
+    trace.report(300, Some(FRONT), PoseStatus::RecentlyLost);
+    trace.report(1_300, Some(FRONT), PoseStatus::RecentlyLost);
+    trace.report(100, Some(looking(90.0, 0.0)), PoseStatus::RecentlyLost);
+    assert!(!trace.scan.tick(finished + ms(4_900)).next_area_started);
+    let gap = (finished + ms(4_901) - trace.at)
+        .as_millis()
+        .try_into()
+        .unwrap();
+    assert!(
+        trace
+            .report(gap, Some(FRONT), PoseStatus::Ok)
+            .next_area_started
+    );
+    assert_eq!(trace.view().area, 4);
+    trace.fill_area(0.0, RIGHT);
+    assert!(!trace.observe(4_400, FRONT).next_area_started);
+    assert_eq!(trace.view().area, 4);
+    assert!(trace.turn(90.0).next_area_started);
+    assert_eq!(trace.view().area, 5);
 }
 
 #[test]
@@ -316,7 +625,7 @@ fn finished_area_has_no_timeout_and_does_not_count_while_waiting_for_a_turn() {
     let mut trace = Trace::low();
     trace.fill_area(0.0, RIGHT);
     let metrics = trace.scan.metrics();
-    for orientation in [FRONT, looking(-69.0, 0.0), point(0.0, 60.0), FRONT] {
+    for orientation in [FRONT, looking(-64.0, 0.0), point(0.0, 60.0), FRONT] {
         assert_eq!(trace.observe(61_000, orientation), ScanUpdate::default());
         assert_eq!(trace.view().area, 0);
         assert_eq!(trace.view().marks, [2; 4]);
@@ -366,21 +675,21 @@ fn low_intro_and_high_intro_wait_for_their_own_minimum_and_facing_hold() {
     let config = positive_z_config();
     let mut scan = Scanner::new(config, Some(FRONT)).unwrap();
     assert!(scan.start_height_after(ScanHeight::Low, Duration::ZERO, ms(4_000)));
-    scan.observe(Duration::ZERO, Some(looking(21.0, 0.0)), PoseStatus::Ok);
+    scan.observe(Duration::ZERO, Some(looking(26.0, 0.0)), PoseStatus::Ok);
     assert!(!scan.tick(ms(4_000)).next_area_started);
     assert!(scan.view().is_none());
     assert!(
         !scan
-            .observe(ms(4_001), Some(looking(19.0, 24.0)), PoseStatus::Ok)
+            .observe(ms(4_001), Some(looking(24.0, 24.0)), PoseStatus::Ok)
             .next_area_started
     );
-    assert!(!scan.tick(ms(5_000)).next_area_started);
-    assert!(scan.tick(ms(5_001)).next_area_started);
+    assert!(!scan.tick(ms(5_500)).next_area_started);
+    assert!(scan.tick(ms(5_501)).next_area_started);
     assert_eq!(scan.view().unwrap().area, 0);
     assert!(scan.view().unwrap().armed);
     let mut trace = Trace {
         scan,
-        at: ms(5_001),
+        at: ms(5_501),
     };
     for area in 0_u8..4 {
         let heading = -90.0 * f64::from(area);
@@ -396,8 +705,8 @@ fn low_intro_and_high_intro_wait_for_their_own_minimum_and_facing_hold() {
             .start_height_after(ScanHeight::High, finished, config.high_next_delay())
     );
     assert_eq!(trace.view().area, 3);
-    assert!(!trace.observe(3_900, FRONT).next_area_started);
-    assert!(!trace.observe(500, FRONT).next_area_started);
+    assert!(!trace.observe(3_400, FRONT).next_area_started);
+    assert!(!trace.observe(1_000, FRONT).next_area_started);
     assert_eq!(trace.at - finished, ms(4_400));
     assert!(!trace.observe(499, FRONT).next_area_started);
     assert!(trace.observe(1, FRONT).next_area_started);
@@ -859,7 +1168,7 @@ fn short_loss_preserves_arming_but_restarts_hold_and_long_loss_disarms_at_thresh
 }
 
 #[test]
-fn loss_between_areas_restarts_heading_hold_and_recovery_skips_speed_comparison() {
+fn leaving_the_heading_during_loss_restarts_hold_and_recovery_skips_speed_comparison() {
     let mut trace = Trace::low();
     trace.fill_area(0.0, UP);
     let next = looking(-90.0, 0.0);
@@ -877,7 +1186,7 @@ fn loss_between_areas_restarts_heading_hold_and_recovery_skips_speed_comparison(
     );
     assert_eq!(trace.view().hint, None);
     assert_eq!(trace.scan.turn_direction(), None);
-    assert!(!trace.observe(999, next).next_area_started);
+    assert!(!trace.observe(1_499, next).next_area_started);
     assert!(trace.observe(1, next).next_area_started);
     assert_eq!(trace.view().area, 1);
 }

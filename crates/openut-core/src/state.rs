@@ -375,6 +375,7 @@ impl State {
             | Event::HostWifiObtained { .. }
             | Event::HostWifiTimedOut { .. }
             | Event::ClientWifiFailed { .. }
+            | Event::IdentifyStalled { .. }
             | Event::PowerOffNotice { .. }
             | Event::UserPowerOff { .. }
             | Event::MapCreationTime { .. }

@@ -519,6 +519,7 @@ fn k4_keeps_passive_pairing_metadata_but_rejects_open_and_unpair_without_queries
     replay.connected.store(1, Ordering::Relaxed);
     replay.feed(connected(10, 0));
     replay.feed(text(11, 0, b"NADSsynthetic-k4-passive-1001"));
+    replay.feed(text(11, 0, b"NAZZ"));
     let connection = replay.tracker.current().connections[0].unwrap();
     let shown = replay
         .tracker

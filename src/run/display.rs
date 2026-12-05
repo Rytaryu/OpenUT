@@ -36,6 +36,7 @@ pub(super) struct TrackingDisplay {
     inherited_host: Option<Slot>,
     startup_wake: openut_runtime::wake::StartupWakeOutcome,
     recorded_slots: Option<bool>,
+    identify_stalled: [bool; Slot::COUNT],
 }
 
 impl TrackingDisplay {
@@ -51,6 +52,7 @@ impl TrackingDisplay {
             inherited_host: None,
             startup_wake: openut_runtime::wake::StartupWakeOutcome::Unavailable,
             recorded_slots: None,
+            identify_stalled: [false; Slot::COUNT],
         }
     }
 
@@ -61,6 +63,7 @@ impl TrackingDisplay {
     pub(super) fn update_connection_runtime(&mut self, view: openut_runtime::RuntimeView) {
         self.startup_wake = view.startup_wake;
         self.recorded_slots = view.recorded_slots;
+        self.identify_stalled = view.identify_stalled;
     }
 
     /// Keep passive battery observations out of the notice engine.
@@ -133,6 +136,11 @@ impl TrackingDisplay {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         for output in outputs {
             if let Output::Event(event) = output {
+                // Preparation guidance belongs to this live projection only.
+                // In particular, it must not create an M1 notice or episode.
+                if matches!(event, Event::IdentifyStalled { .. }) {
+                    continue;
+                }
                 match event {
                     Event::ClientWifiFailed { tracker } => {
                         if self.client_wifi_failures.insert(tracker) {
@@ -237,6 +245,15 @@ impl TrackingDisplay {
         let mut sources: Vec<_> = snapshot.devices.iter().collect();
         sources.sort_by_key(|device| (device.serial.is_none(), device.serial.as_ref(), device.key));
         for (source, row) in sources.iter().zip(&mut model.devices) {
+            row.identify_stalled = source
+                .key
+                .and_then(|key| u8::try_from(key.0).ok())
+                .and_then(Slot::new)
+                .is_some_and(|slot| self.identify_stalled[slot.index()])
+                && source.connection != Connection::Disconnected;
+            if row.identify_stalled {
+                row.state = Some(UserState::Waiting);
+            }
             if let Some(tracker) = source.key
                 && self.client_wifi_failures.contains(&tracker)
                 && source.connection != Connection::Disconnected
@@ -249,6 +266,10 @@ impl TrackingDisplay {
         }
         if !model.client_wifi_failures.is_empty() {
             model.overall = display::Overall::Fault;
+        } else if model.overall != display::Overall::Fault
+            && model.devices.iter().any(|row| row.identify_stalled)
+        {
+            model.overall = display::Overall::Waiting;
         }
         model
     }
@@ -401,6 +422,9 @@ fn device_line(tracker: &DeviceRow, snapshot: &Snapshot) -> String {
     let star = if tracker.host { "★ " } else { "" };
     let status = match (tracker.connection, tracker.state) {
         (Connection::Disconnected, _) => "未接続",
+        _ if tracker.identify_stalled => {
+            "準備中。しばらく待っても変わらないときは、トラッカーの電源を入れ直してください"
+        }
         (_, Some(UserState::Fault)) => "異常",
         (_, Some(UserState::Waiting) | None) => "同期中",
         (Connection::Dongle, Some(UserState::Ok)) => "接続済み",
@@ -601,6 +625,90 @@ mod tests {
         assert_eq!(apply(&mut display, 10, [failure]).len(), 1);
         apply(&mut display, 11, [Event::DongleRemoved]);
         assert!(display.model().client_wifi_failures.is_empty());
+    }
+
+    #[test]
+    fn identity_preparation_guidance_is_local_and_clears_from_the_same_runtime_snapshot() {
+        let mut display = TrackingDisplay::new();
+        let mut baseline = TrackingDisplay::new();
+        for current in [&mut display, &mut baseline] {
+            start_host(current, HOST_SERIAL);
+            apply(current, 3, connect(CLIENT, CLIENT_SERIAL));
+        }
+        let mut view =
+            openut_runtime::Runtime::<()>::new(openut_runtime::Config::default()).snapshot();
+        view.identify_stalled[usize::from(CLIENT.0)] = true;
+        display.update_connection_runtime(view);
+        let notices = apply(
+            &mut display,
+            4,
+            [Event::IdentifyStalled { tracker: CLIENT }],
+        );
+        baseline.apply(4, []);
+        assert!(notices.is_empty());
+        assert_eq!(
+            display.engine.live_notices(),
+            baseline.engine.live_notices()
+        );
+        assert_eq!(display.model().faults, baseline.model().faults);
+        let model = display.model();
+        let client = model
+            .devices
+            .iter()
+            .find(|row| {
+                row.serial
+                    .as_ref()
+                    .is_some_and(|serial| serial.0 == CLIENT_SERIAL)
+            })
+            .unwrap();
+        assert!(client.identify_stalled);
+        assert_eq!(client.state, Some(UserState::Waiting));
+        assert!(
+            model
+                .devices
+                .iter()
+                .filter(|row| row.identify_stalled)
+                .count()
+                == 1
+        );
+        let lines = display.lines();
+        assert!(lines.iter().any(|line| line.contains("0002")
+            && line.contains("準備中")
+            && line.contains("電源を入れ直してください")));
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("0001") && line.contains("準備中"))
+        );
+
+        // A late NAZZ clears the runtime flag before host selection completes.
+        view.identify_stalled.fill(false);
+        display.update_connection_runtime(view);
+        assert!(display.apply(5, []).is_empty());
+        assert!(
+            display
+                .model()
+                .devices
+                .iter()
+                .all(|row| !row.identify_stalled)
+        );
+        assert!(display.lines().iter().all(|line| !line.contains("準備中")));
+
+        apply(
+            &mut display,
+            6,
+            [Event::TrackerRemoved {
+                tracker: CLIENT,
+                usb: false,
+            }],
+        );
+        assert!(
+            display
+                .model()
+                .devices
+                .iter()
+                .all(|row| !row.identify_stalled)
+        );
     }
 
     #[test]

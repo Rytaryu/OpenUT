@@ -107,6 +107,7 @@ mod tests {
 
     fn device() -> DeviceView<'static> {
         DeviceView {
+            preparation_advice: None,
             name: "VIVE Ultimate Tracker 3".to_owned(),
             serial: Some(("SYNTHETIC-", "0003")),
             notice_tail: Some("0003"),

@@ -604,7 +604,16 @@ fn tracker_row(
     );
     let content_height = (22.0 + serial.size().y).max(firmware.size().y).max(32.0);
     let height = 60.0_f32.max(20.0 + content_height);
-    let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let preparation = entry
+        .preparation_advice
+        .map(|text| wrap(p, text, (width - 83.0).max(1.0), 13.0, false, name_ink));
+    let advice_height = preparation
+        .as_ref()
+        .map_or(0.0, |text| text.size().y + 12.0);
+    let (allocated, _) =
+        ui.allocate_exact_size(vec2(width, height + advice_height), Sense::hover());
+    // Keep action buttons aligned with the original row, above its guidance.
+    let row = Rect::from_min_size(allocated.min, vec2(width, height));
     let p = ui.painter();
     divider(p, row);
     let body = if !connected {
@@ -672,6 +681,9 @@ fn tracker_row(
     }
     let fw_y = y - firmware.size().y / 2.0;
     p.galley(pos2(x + 248.0, fw_y), firmware, name_ink);
+    if let Some(preparation) = preparation {
+        p.galley(pos2(row.left() + 59.0, row.bottom()), preparation, name_ink);
+    }
     row
 }
 

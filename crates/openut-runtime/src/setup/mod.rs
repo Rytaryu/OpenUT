@@ -797,6 +797,9 @@ impl Setup {
         if self.attempt.stopped() {
             return;
         }
+        if let Some(scanner) = &mut self.attempt.scanner {
+            scanner.forget_heading();
+        }
         if self.attempt.stage == Stage::Identify {
             self.log_stage(Stage::Idle, true);
             self.attempt.stage = Stage::Idle;
@@ -1135,6 +1138,14 @@ impl Setup {
     }
 
     fn scan_update(&mut self, update: ScanUpdate, out: &mut Vec<SetupOutput>) {
+        for kept in update.turns_kept.into_iter().flatten() {
+            self.log(SetupLogKind::TurnKept {
+                area: kept.area,
+                candidate: kept.candidate,
+                dwell_ms: kept.dwell_ms,
+                lost_ms: kept.lost_ms,
+            });
+        }
         self.attempt.next_area_started |= update.next_area_started;
         if update.next_area_started {
             match self.attempt.stage {
@@ -1142,7 +1153,7 @@ impl Setup {
                 Stage::HighIntro => self.enter(Stage::HighScan),
                 _ => {}
             }
-            self.log_area_started();
+            self.log_area_started(update.entry_trigger);
         }
         self.log_scan_marks(update);
         if update.height_ready
@@ -1332,6 +1343,9 @@ impl Setup {
 
     fn stop(&mut self, reason: Failure, out: &mut Vec<SetupOutput>) {
         self.log_missing_start();
+        if let Some(scanner) = &mut self.attempt.scanner {
+            scanner.forget_heading();
+        }
         self.attempt.failure = Some(reason);
         self.log_stage(self.attempt.stage, false);
         self.set_suppression(false, out);

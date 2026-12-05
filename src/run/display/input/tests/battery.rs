@@ -172,6 +172,7 @@ fn delayed_unpair_receipt(outcome: openut_runtime::SendOutcome) {
     for report in [
         pair(1, 2, 1, false),
         text(2, 2, 1, b"NADSsynthetic-battery-old-1001"),
+        text(2, 2, 1, b"NAZZ"),
         battery_pose(3, 1, 49),
     ] {
         let output = tracker.report(&report);
@@ -199,6 +200,7 @@ fn delayed_unpair_receipt(outcome: openut_runtime::SendOutcome) {
         pair(11, 2, 1, true),
         pair(12, 2, 2, false),
         text(13, 2, 2, b"NADSsynthetic-battery-new-1002"),
+        text(13, 2, 2, b"NAZZ"),
         battery_pose(14, 2, 42),
     ] {
         let output = tracker.report(&report);
