@@ -2,10 +2,18 @@
 
 use openut_core::tracker::Serial;
 use openut_runtime::ConnId;
-use openut_runtime::pairing::{PairingAction, PairingView};
+use openut_runtime::pairing::{PairingAction, PairingNotice, PairingState, PairingView};
 
 pub(super) fn row_action(view: &PairingView, serial: Option<&Serial>) -> Option<PairingAction> {
     view.row_unpair_action(serial?)
+}
+
+/// Capacity can return without admission restarting; an expired notice is not required.
+pub(super) fn admission_ended(view: &PairingView) -> bool {
+    view.free > 0
+        && !view.waiting
+        && (matches!(view.state, PairingState::Open | PairingState::Full)
+            || view.notice == Some(PairingNotice::OpenExpired))
 }
 
 /// Remembers appearance times only while this dialog is open.
@@ -46,6 +54,134 @@ mod tests {
     use openut_runtime::{ConnId, Slot};
 
     use super::*;
+
+    fn opened_pairing(records: [openut_dongle::decode::SlotStatus; 5]) -> Pairing {
+        use openut_runtime::SendOutcome;
+        use openut_runtime::pairing::PairingOutput;
+
+        let mut pairing = Pairing::new(PairingConfig::default());
+        let output = pairing.apply(0, PairingInput::Action(PairingAction::Open), Ok(()));
+        let [PairingOutput::Send(query)] = output.as_slice() else {
+            panic!("expected the initial slot query");
+        };
+        let query = *query;
+        pairing.apply(
+            1,
+            PairingInput::SendOutcome {
+                send: query,
+                outcome: SendOutcome::Sent,
+            },
+            Ok(()),
+        );
+        let output = pairing.apply(
+            2,
+            PairingInput::QueryReply {
+                seq: query.seq,
+                slots: records,
+            },
+            Ok(()),
+        );
+        for event in output {
+            let PairingOutput::Send(send) = event else {
+                panic!("opening does not unpair a tracker");
+            };
+            assert_eq!(send.id, openut_command::CommandId::Dc03a);
+            pairing.apply(
+                3,
+                PairingInput::SendOutcome {
+                    send,
+                    outcome: SendOutcome::Sent,
+                },
+                Ok(()),
+            );
+        }
+        pairing
+    }
+
+    fn registration(flags: u8) -> openut_dongle::decode::SlotStatus {
+        openut_dongle::decode::SlotStatus {
+            status: if flags & 2 == 0 { 3 } else { 8 },
+            timeout_ms: 0,
+            flags,
+        }
+    }
+
+    #[test]
+    fn refreshed_admission_flags_select_restart_guidance_without_an_expiry_notice() {
+        let mut pairing = opened_pairing([registration(0); 5]);
+        assert!(pairing.view().waiting);
+        assert!(!admission_ended(&pairing.view()));
+        let mut still_waiting = [registration(0); 5];
+        still_waiting[4].flags = 4;
+        assert!(
+            pairing
+                .apply(1_000, PairingInput::Slots(still_waiting), Ok(()))
+                .is_empty()
+        );
+        assert!(pairing.view().waiting);
+        assert!(!admission_ended(&pairing.view()));
+        assert!(
+            pairing
+                .apply(1_001, PairingInput::Slots([registration(0); 5]), Ok(()))
+                .is_empty()
+        );
+        let view = pairing.view();
+        assert_eq!(
+            (view.state, view.waiting, view.free, view.notice),
+            (PairingState::Open, false, 5, None)
+        );
+        assert!(admission_ended(&view));
+        assert!(
+            pairing.advance_to(1_100, Ok(())).is_empty(),
+            "guidance must not restart admission automatically"
+        );
+    }
+
+    #[test]
+    fn capacity_reclaimed_after_a_full_open_also_needs_an_explicit_reopen() {
+        let mut pairing = opened_pairing([registration(2); 5]);
+        assert_eq!(
+            (pairing.view().state, pairing.view().free),
+            (PairingState::Full, 0)
+        );
+        assert!(!admission_ended(&pairing.view()));
+        assert!(
+            pairing
+                .apply(1_000, PairingInput::Slots([registration(0); 5]), Ok(()))
+                .is_empty()
+        );
+        let view = pairing.view();
+        assert_eq!(
+            (view.state, view.waiting, view.free, view.notice),
+            (PairingState::Full, false, 5, None)
+        );
+        assert!(admission_ended(&view));
+    }
+
+    #[test]
+    fn initial_open_does_not_flash_ended_guidance_before_admission_is_ready() {
+        let mut pairing = Pairing::new(PairingConfig::default());
+        assert!(!admission_ended(&pairing.view()));
+        pairing.apply(0, PairingInput::Action(PairingAction::Open), Ok(()));
+        assert_eq!(pairing.view().state, PairingState::Opening);
+        assert!(!admission_ended(&pairing.view()));
+    }
+
+    #[test]
+    fn expired_admission_still_selects_restart_guidance_after_closing_starts() {
+        let mut pairing = opened_pairing([registration(0); 5]);
+        pairing.advance_to(600_003, Ok(()));
+        let view = pairing.view();
+        assert_eq!(
+            (view.state, view.waiting, view.notice),
+            (
+                PairingState::Closing,
+                false,
+                Some(PairingNotice::OpenExpired)
+            )
+        );
+        assert!(admission_ended(&view));
+    }
 
     #[test]
     fn row_unpair_is_named_and_uses_the_rendered_identity_and_revision() {

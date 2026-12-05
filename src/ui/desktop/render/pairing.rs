@@ -6,9 +6,7 @@ use std::time::Duration;
 use super::super::windows_motion::animations_enabled;
 use super::*;
 use eframe::egui::{self, Id, Key, Modifiers};
-use openut_runtime::pairing::{
-    PairingAction, PairingBlock, PairingNotice, PairingTrackerView, PairingView,
-};
+use openut_runtime::pairing::{PairingAction, PairingBlock, PairingTrackerView, PairingView};
 
 const TITLE: &str = "トラッカーのペアリング";
 const DONE: &str = "これで完了です";
@@ -173,7 +171,7 @@ fn primary(ui: &mut egui::Ui, text: &str, width: f32, focus: bool) -> bool {
 }
 
 fn steps(ui: &mut egui::Ui, view: &PairingView) {
-    let message = if view.notice == Some(PairingNotice::OpenExpired) {
+    let message = if crate::ui::pairing::admission_ended(view) {
         Some((
             "受け付けを終えました",
             "もう一度ペアリングするには、閉じてから開き直してください",
@@ -535,6 +533,7 @@ fn light(painter: &Painter, center: Pos2, size: f32, blinking: bool, color: Colo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use openut_runtime::pairing::PairingNotice;
 
     #[test]
     fn full_pairing_serials_use_regular_prefix_bold_suffix_and_bounded_wrapping() {
@@ -792,6 +791,163 @@ mod tests {
             |clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == REMOVE)
         ));
         assert!(hidden.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "VIVE Hubで、使わないトラッカーのペアリングを解除してください")));
+    }
+
+    fn pairing_for_render_after_query(
+        slots: [openut_dongle::decode::SlotStatus; 5],
+    ) -> openut_runtime::pairing::Pairing {
+        use openut_command::CommandId;
+        use openut_runtime::SendOutcome;
+        use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput, PairingOutput};
+        let mut flow = Pairing::new(PairingConfig::default());
+        let sends = flow.apply(0, PairingInput::Action(PairingAction::Open), Ok(()));
+        let query = sends
+            .into_iter()
+            .find_map(|output| match output {
+                PairingOutput::Send(send) if send.id == CommandId::Dc04 => Some(send),
+                _ => None,
+            })
+            .expect("opening queries the current slots");
+        flow.apply(
+            1,
+            PairingInput::SendOutcome {
+                send: query,
+                outcome: SendOutcome::Sent,
+            },
+            Ok(()),
+        );
+        let sends = flow.apply(
+            2,
+            PairingInput::QueryReply {
+                seq: query.seq,
+                slots,
+            },
+            Ok(()),
+        );
+        for output in sends {
+            let PairingOutput::Send(send) = output else {
+                continue;
+            };
+            assert_eq!(send.id, CommandId::Dc03a);
+            flow.apply(
+                3,
+                PairingInput::SendOutcome {
+                    send,
+                    outcome: SendOutcome::Sent,
+                },
+                Ok(()),
+            );
+        }
+        flow
+    }
+
+    fn assert_ended_advice_without_waiting_or_long_press(view: &PairingView) {
+        let output = render_contents(view);
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) => Some(shape.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"受け付けを終えました"));
+        assert!(texts.contains(&"もう一度ペアリングするには、閉じてから開き直してください"));
+        assert!(!texts.contains(&"電源ボタンを2秒長押ししてください"));
+        assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Rect(shape) if shape.rect.width() == SLOT_WIDTH && shape.fill == BG
+        )));
+    }
+
+    #[test]
+    fn refreshed_admission_end_replaces_long_press_instructions_before_timeout() {
+        use openut_dongle::decode::SlotStatus;
+        use openut_runtime::pairing::{PairingInput, PairingState};
+        let empty = [SlotStatus {
+            status: 3,
+            timeout_ms: 0,
+            flags: 0,
+        }; 5];
+        let mut flow = pairing_for_render_after_query(empty);
+        let active = flow.view();
+        assert_eq!(active.state, PairingState::Open);
+        assert!(active.waiting);
+        assert!(
+            render_contents(&active)
+                .shapes
+                .iter()
+                .any(|clipped| matches!(&clipped.shape,
+                    Shape::Text(shape) if shape.galley.text() == "電源ボタンを2秒長押ししてください"
+                ))
+        );
+        // The refreshed flags report admission closed, long before the 600-second limit.
+        assert!(flow.apply(4, PairingInput::Slots(empty), Ok(())).is_empty());
+        let ended = flow.view();
+        assert_eq!(ended.state, PairingState::Open);
+        assert_eq!(ended.notice, None);
+        assert_eq!(ended.free, 5);
+        assert!(!ended.waiting);
+        assert_ended_advice_without_waiting_or_long_press(&ended);
+    }
+
+    #[test]
+    fn reclaimed_full_records_show_end_advice_without_reopening_admission() {
+        use openut_dongle::decode::SlotStatus;
+        use openut_runtime::pairing::{PairingInput, PairingState};
+        let mut flow = pairing_for_render_after_query(
+            [SlotStatus {
+                status: 5,
+                timeout_ms: 0,
+                flags: 2,
+            }; 5],
+        );
+        let full = flow.view();
+        assert_eq!(full.state, PairingState::Full);
+        assert_eq!(full.free, 0);
+        let output = render_contents(&full);
+        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Text(shape) if shape.galley.text() == "空きがありません"
+        )));
+        assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Text(shape) if shape.galley.text() == "受け付けを終えました"
+        )));
+        assert!(
+            flow.apply(
+                4,
+                PairingInput::Slots(
+                    [SlotStatus {
+                        status: 3,
+                        timeout_ms: 0,
+                        flags: 0
+                    }; 5]
+                ),
+                Ok(())
+            )
+            .is_empty()
+        );
+        let ended = flow.view();
+        assert_eq!(ended.state, PairingState::Full);
+        assert_eq!(ended.notice, None);
+        assert_eq!(ended.free, 5);
+        assert!(!ended.waiting);
+        assert_ended_advice_without_waiting_or_long_press(&ended);
+    }
+
+    #[test]
+    fn opening_query_keeps_pairing_instructions_until_admission_is_decided() {
+        use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput, PairingState};
+        let mut flow = Pairing::new(PairingConfig::default());
+        flow.apply(0, PairingInput::Action(PairingAction::Open), Ok(()));
+        let opening = flow.view();
+        assert_eq!(opening.state, PairingState::Opening);
+        assert!(!opening.waiting);
+        let output = render_contents(&opening);
+        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Text(shape) if shape.galley.text() == "電源ボタンを2秒長押ししてください"
+        )));
+        assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Text(shape) if shape.galley.text() == "受け付けを終えました"
+        )));
     }
 
     #[test]
