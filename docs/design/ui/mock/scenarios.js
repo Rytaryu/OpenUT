@@ -27,6 +27,9 @@
     overall: "wait", line: null, faults: [], dongle: "on",
     devices: [t1, t2, t3],
   };
+  // #583 (release.md 2.2): the same, and the second tracker runs a firmware that this version was not checked with.
+  scenes.fw = Object.assign({}, scenes.a, { title: "待機中（確かめていないファームウェアの台がある）",
+    devices: [t1, Object.assign({}, t2, { fw: "1.0.999.200" }), t3] });
 
   {
     const h = dev({ serial: S(1), tail: "0001", hub: 2, battery: 82, state: "fault", host: true });
@@ -259,7 +262,7 @@
                 dev({ serial: S(2), tail: "0002", battery: 64, state: "wait" })] });
     scenes.wc = Object.assign({}, base, { title: "つながらないまま 30 秒たった", advice: "retry" });
     scenes.wd = Object.assign({}, base, { title: "ペアリング済みのトラッカーがない", advice: "firstPair" });
-    scenes.we = Object.assign({}, base, { title: "ペアリング済みのトラッカーがない（ペアリングが範囲にない）", advice: "firstPairTry" });
+    scenes.we = Object.assign({}, base, { title: "ペアリング済みのトラッカーがない（この版ではペアリングが使えない）", advice: "firstPairHub", ops: "nopair" });
 
     // A client could not join the host's Wi-Fi after its retries (ClientWifiFailed; mvp-integrated.md 2.10.2 3).
     // wf: one client: its notice takes the line, its row is 異常, the whole is 異常 (m1.md 2.3).

@@ -10,6 +10,7 @@
 //   o.press  "x": the button is pressed.
 //   o.os     draw the title bar of Windows 11 instead (the look before #521, for comparing).
 //   o.restartBtn  plan 2 of screens.md 3.7 only (not taken): a quiet "OpenUTを再起動" button left of the window buttons.
+//   o.update  true or "hover": the button "新しいバージョンがあります" left of the window buttons (release.md 2.1; #583).
 // Needs icons.js (minimize, maximize, close) and text.js (words.frame).
 (function () {
   "use strict";
@@ -23,6 +24,11 @@
   .strip .cb span.hmin, .strip .cb span.hmax { background: var(--panel-2); color: var(--ink); }
   .strip .cb span.hx { background: var(--close-hover); color: #FFFFFF; }
   .strip .cb span.px { background: var(--close-press); color: #FFFFFF; }
+  /* "新しいバージョンがあります" (release.md 2.1; #583): a quiet outlined button, left of the window buttons, 12 apart. */
+  .strip .up { margin-right: 12px; height: 24px; padding: 0 10px 0 8px; border-radius: 6px; display: flex; align-items: center;
+               gap: 6px; font-size: 13px; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--idle); white-space: nowrap; }
+  .strip .up.hover { background: var(--panel-2); color: var(--ink); }
+  .strip .cb .up span { width: auto; display: inline; color: inherit; }
   .strip .rs { margin-right: 16px; height: 24px; padding: 0 10px; border-radius: 6px; display: flex; align-items: center;
                font-size: 13px; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line); white-space: nowrap; }
   .strip .tip { position: absolute; z-index: 5; top: 38px; background: var(--panel-2); border-radius: 6px;
@@ -52,7 +58,9 @@
     // The tooltip opens under the pointer and stays inside the window: under the ×, its right edge 6 from the window's.
     const name = { min: F.minimize, max: o.maximized ? F.restore : F.maximize, x: F.close };
     const tip = o.tip && o.hover ? `<span class="tip" style="right:${{ x: 6, max: 52, min: 98 }[o.hover]}px">${name[o.hover]}</span>` : "";
-    const rs = o.restartBtn ? `<div style="display:flex;align-items:center"><div class="rs">${window.OpenUTText.words.exit.restart}</div></div>` : "";
+    const rs = o.restartBtn ? `<div style="display:flex;align-items:center"><div class="rs">${window.OpenUTText.words.exit.restart}</div></div>` :
+      o.update ? `<div style="display:flex;align-items:center"><div class="up${o.update === "hover" ? " hover" : ""}">` +
+        `${I.download()}<span>${window.OpenUTText.words.rel.strip}</span></div></div>` : "";
     return `<div class="strip">${mark}<span class="tt">OpenUT</span><div class="cb">${rs}` +
       `<span class="${cls("min")}" title="${name.min}">${I.minimize()}</span>` +
       `<span class="${cls("max")}" title="${name.max}">${I.maximize(null, o.maximized)}</span>` +

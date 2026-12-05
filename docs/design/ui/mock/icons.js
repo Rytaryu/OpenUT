@@ -224,5 +224,24 @@
       `<rect x="${f(bx + sw + pad)}" y="${f(by + sw + pad)}" width="${f(fw)}" height="${f(bh - 2 * sw - 2 * pad)}" rx="${f(0.03 * s)}" fill="${fill}"/>`, "g");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, minimize, maximize, back, unpair, busy, led, arc, batteryLow, check };
+  // Info (release.md 1.2; #583), in a box of s: the ring of the "none" mark (radius 0.42 s, line 0.12 s) with an "i"
+  // inside: a dot at (0.5, 0.31) radius 0.07 s and a bar from y 0.43 to 0.72, width 0.11 s, rounded. Always ink_2: it is
+  // not a state, so it never takes a state colour. For lines that only tell (an update was stopped, a file left out).
+  function info(s, color) {
+    const c = s / 2, r = s * 0.42, sw = Math.max(1.5, s * 0.12), col = color || "var(--ink-2)";
+    return svg(s, s,
+      `<circle cx="${c}" cy="${c}" r="${r - sw / 2}" fill="none" stroke="${col}" stroke-width="${sw}"/>` +
+      `<circle cx="${c}" cy="${(s * 0.31).toFixed(2)}" r="${(s * 0.07).toFixed(2)}" fill="${col}"/>` +
+      `<rect x="${(c - s * 0.055).toFixed(2)}" y="${(s * 0.43).toFixed(2)}" width="${(s * 0.11).toFixed(2)}" height="${(s * 0.29).toFixed(2)}" rx="${(s * 0.05).toFixed(2)}" fill="${col}"/>`, "g");
+  }
+
+  // Download, 14 x 14 (release.md 2.1; #583): a stem (7, 2)-(7, 8.5), a chevron (3.8, 5.6)-(7, 8.8)-(10.2, 5.6) and a tray
+  // line (2.5, 11.8)-(11.5, 11.8). Line 1.4, round ends and joins. On the strip's button "新しいバージョンがあります".
+  function download(color) {
+    const c = color || "currentColor";
+    return svg(14, 14, `<path d="M7 2L7 8.5M3.8 5.6L7 8.8L10.2 5.6M2.5 11.8L11.5 11.8" fill="none" stroke="${c}" ` +
+      `stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>`, "ic");
+  }
+
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, minimize, maximize, back, unpair, busy, led, arc, batteryLow, check, info, download };
 })();

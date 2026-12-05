@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="frame.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapter 2. Open with ?s=a .. ?s=g. The settings page replaces the content of the
+  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, va .. ve, ra .. rf, ua .. un. The settings page replaces the content of the
      main window (the same window, the same strip at the top); the back button at the left of the title, or Esc, goes
      back to the main view (#521: no × here, so it is not taken for the × of the strip, which ends OpenUT). */
   body { padding: 24px; }
@@ -63,16 +63,49 @@
 
   .btn { display: inline-flex; align-items: center; height: 34px; padding: 0 16px; border-radius: 6px;
          box-shadow: inset 0 0 0 1px var(--idle); color: var(--ink); font-size: 14px; font-weight: 700; white-space: nowrap; }
+  .btn.fill { box-shadow: none; background: var(--ink); color: var(--on-ink); }
+  .btn.dis { color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
+  .btn.small { height: 30px; padding: 0 14px; font-size: 13px; }
+  .ctl { display: flex; align-items: center; gap: 8px; }
+
+  /* #583 (release.md 3): values of a row side by side, 16 apart (number, kind, commit). */
+  .vals { display: flex; gap: 16px; color: var(--ink-2); }
+  /* A line under a row may have several sentences (one line each, m1.md 1.3), and may end with a small button. */
+  .note .tx { white-space: pre-line; }
+  .note .btn { margin-left: 4px; margin-top: -5px; }
+  .note.busy svg { width: 16px; height: 16px; }
+  /* The newer version (release.md 3.5): its name and number, then the buttons; the progress while downloading. */
+  .newer b { font-weight: 700; margin-left: 12px; }
+  .bar { width: 160px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--ink); border-radius: 3px; }
+  .prog { display: flex; align-items: center; gap: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .prog + .btn { margin-left: 4px; }
+  /* What changed, as the release says it: plain text, no Markdown, at most 10 lines / 500 characters (design 4.4). */
+  .chg { padding: 0 16px 16px 20px; margin-top: -2px; font-size: 14px; line-height: 20px; color: var(--ink-2); white-space: pre-line; }
+  .page { overflow: hidden; }
+  .client { position: relative; }
+  .cut::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 28px;
+                background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
+  .vbar { position: absolute; right: 6px; width: 4px; border-radius: 2px; background: var(--idle); }
 </style>
 </head>
 <body>
 <div id="win" data-shot></div>
 <script>
 (() => {
-  const I = window.OpenUTIcons, W = window.OpenUTText.words, T = W.set;
+  const I = window.OpenUTIcons, W = window.OpenUTText.words, T = W.set, R = W.rel;
   const key = new URLSearchParams(location.search).get("s") || "a";
-  // Scenes: page, size, values, and which control has the keyboard focus. notes: the line under a row (2.7), by row.
-  // trial: the trial build (its version carries the mark, 2.5).
+  // Scenes: page, size, values, and which control has the keyboard focus. notes: the lines under a row (2.7; release.md
+  // 3.6), by row: [mark, text, button]. The mark is ok, wait, fault, info (release.md 1.2) or busy (the spinner).
+  // build: "release" or "dev" (release.md 3.5). logwatch: the log monitor (--log-watch): no SteamVR, no 問題の報告.
+  // upd: a newer version is known (design 4.3): { v, state, body }; state is ready, page (no 更新して再起動), down, prep, restart.
+  // vr: the SteamVR page: { openut: "on"|"off"|"novr", hub: "on"|"off"|"none" }. rep: the 問題の報告 page: { state, record }.
+  const V = "0.1.0-beta.1", N = "0.1.0-beta.2", C = "9bcdaf2";
+  // An example of what a release says it changed (design 4.4: the body of the release, as text). Not real.
+  const body6 = "直したこと\n- セットアップの最後に、トラッカーマップの保存を待つ時間を延ばしました\n- 起動し直したあと、シリアル番号が「—」のまま残ることがあったのを直しました\n" +
+    "足したこと\n- 設定のSteamVRから、VIVE Hubのドライバーを戻せるようにしました\n分かっている問題\n- 5台目をつないだ直後に、ほかのトラッカーが一度切れることがあります";
+  const body2 = "直したこと\n- 起動し直したあと、シリアル番号が「—」のまま残ることがあったのを直しました";
+  const upd = (state, more) => Object.assign({ v: N, state, body: body6 }, more);
   const scenes = {
     a: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 1 } },
     b: { page: "report", size: [1120, 640] },
@@ -82,45 +115,136 @@
     // (settings-power.md 3.3). Then turning on the start with Windows could not be written, so the switch is back to off.
     e: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 0 },
          notes: { freq: ["wait", T.freqPending], autostart: ["fault", T.saveFailed] } },
-    // The trial build, and its licenses folder is missing (settings-power.md 2.5, 2.6).
-    f: { page: "about", size: [1120, 640], trial: true, notes: { license: ["fault", T.licenseMissing] } },
-    // The usual build: the licenses folder is there, but Explorer could not be started (settings-power.md 2.6, #269).
+    // A development build (was the trial build until D-227), and its licenses folder is missing (settings-power.md 2.6).
+    // The switch of the commands not confirmed yet was turned on: it works from the next start (design 1.3).
+    f: { page: "about", size: [1120, 640], build: "dev", dev: true, notes: { license: ["fault", T.licenseMissing], dev: ["wait", R.dev.pending] } },
+    // The licenses folder is there, but Explorer could not be started (settings-power.md 2.6, #269).
     g: { page: "about", size: [1120, 640], notes: { license: ["fault", T.licenseCannotOpen] } },
-    // For the comparison of exit-options.html only (screens.md 3.7, plan B, not adopted): a way to start OpenUT again
-    // from the settings, for a window whose × ends OpenUT without asking.
+    // #583: the start with Windows is on; the line under it says what happens at sign-in (design 1.5, #589 6).
+    h: { page: "general", size: [1120, 640], v: { autostart: true, vr: true, desktop: true, freq: 1 } },
+
+    // SteamVR (design 2.6).
+    va: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "on" } },
+    // VIVE Hub's driver is off; 「VIVE Hubに戻す」 was pressed while SteamVR runs (design 2.6, 2.3).
+    vb: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "off" }, notes: { hub: ["wait", R.vr.quitVr] } },
+    vc: { page: "steamvr", size: [1120, 640], vr: { openut: "novr", hub: "none" } },
+    // Not registered: registering at start did not work, and 「登録する」 did not either (design 2.5).
+    vd: { page: "steamvr", size: [1120, 640], vr: { openut: "off", hub: "none" }, notes: { openut: ["fault", R.vr.regFailed, R.vr.howto] } },
+    // 「登録を解除」 while SteamVR runs; 「VIVE Hubに戻す」 found a record that does not match (design 2.6; storage.rs).
+    ve: { page: "steamvr", size: [1120, 640], vr: { openut: "off", hub: "off" },
+          notes: { openut: ["wait", R.vr.restartVr], hub: ["fault", R.vr.hubErr.record, R.vr.howto] } },
+
+    // 問題の報告 (design 5).
+    ra: { page: "report", size: [1120, 640], rep: { making: true }, notes: { file: ["busy", R.report.making] } },
+    rb: { page: "report", size: [1120, 640], notes: { file: ["ok", R.report.done + "。\n" + R.report.doneDongle] } },
+    rc: { page: "report", size: [1120, 640], notes: { file: ["ok", R.report.done], file2: ["info", R.report.left(R.report.what.dongle)] } },
+    rd: { page: "report", size: [1120, 640], notes: { file: ["fault", R.report.failed] } },
+    re: { page: "report", size: [1120, 640], rep: { record: true }, notes: { record: ["wait", R.report.recordPending] } },
+    rf: { page: "report", size: [1120, 640], notes: { file: ["fault", R.report.notOpened] } },
+
+    // バージョン情報 with a newer version (design 4.3, 4.8).
+    ua: { page: "about", size: [1120, 640], upd: upd("ready") },
+    ub: { page: "about", size: [1120, 640], upd: upd("down", { got: "12.4", size: "25.0", frac: 0.5 }) },
+    uc: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["wait", R.why.steamvr] } },
+    ud: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["info", R.cancelled] } },
+    ue: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["fault", R.fail.verify] } },
+    uf: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["wait", R.why.exists(N)] } },
+    // The log monitor: no 更新して再起動 (design 4.8.1), and its settings have 全般 and バージョン情報 only.
+    ug: { page: "about", size: [1120, 640], logwatch: true, upd: upd("page", { body: body2 }) },
+    // The check is off: nothing is asked, and nothing is shown (design 4.6).
+    uh: { page: "about", size: [1120, 640], check: false },
+    ui: { page: "about", size: [1120, 640], upd: upd("prep", { body: body2 }) },
+    uj: { page: "about", size: [1120, 640], upd: upd("restart", { body: body2 }) },
+    uk: { page: "about", size: [1120, 640], upd: upd("ready", { body: body2 }), notes: { upd: ["fault", R.fail.place] } },
+    // The smallest window, a development build with the switch row and the longest body (10 lines): the page scrolls.
+    un: { page: "about", size: [1000, 600], build: "dev", upd: upd("ready", { body: body6 + "\n- ペアリングの画面で、カードの並ぶ順を直しました\n- 電源を切ったあとの表示を直しました\n- 細かな表示を直しました" }) },
   };
   const sc = scenes[key];
   const [ww, wh] = sc.size;
+  const build = sc.build || "release";
 
   const sw = (on, id) => `<span class="sw"><span>${on ? T.on : T.off}</span><span class="track ${on ? "on" : "off"}${sc.focus === id ? " focus" : ""}"></span></span>`;
   const notes = sc.notes || {};
-  const note = (id) => notes[id] ? `<div class="note">${I.state(notes[id][0], 16, `var(--${notes[id][0]})`)}<span>${notes[id][1]}</span></div>` : "";
-  const row = (name, ctl, id) => `<div class="item"><div class="row"><span>${name}</span>${ctl}</div>${note(id)}</div>`;
+  const mark = (k) => k === "info" ? I.info(16) : k === "busy" ? I.busy("var(--ink-2)") : I.state(k, 16, `var(--${k})`);
+  const noteOf = (n) => `<div class="note${n[0] === "busy" ? " busy" : ""}">${mark(n[0])}<span class="tx">${n[1]}</span>` +
+    (n[2] ? `<span class="btn small">${n[2]}</span>` : "") + `</div>`;
+  const note = (id) => (notes[id] ? noteOf(notes[id]) : "") + (notes[id + "2"] ? noteOf(notes[id + "2"]) : "");
+  const row = (name, ctl, id, after) => `<div class="item"><div class="row"><span>${name}</span>${ctl}</div>${note(id)}${after || ""}</div>`;
   const group = (...rows) => `<div class="group">${rows.join("")}</div>`;
+  const btn = (s, cls) => `<span class="btn${cls ? " " + cls : ""}">${s}</span>`;
+  const ctl = (...b) => `<span class="ctl">${b.join("")}</span>`;
 
   const pages = {
-    // 全般: start with Windows; where notices go (moved here from the main window, m1.md 10.1-5); the power frequency (W-13).
+    // 全般: start with Windows (with what it does while it is on, release.md 3.2); notices; the power frequency (W-13).
     general: () => {
       const v = sc.v;
-      return group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
+      const on = v.autostart && !notes.autostart ? noteOf(["info", R.autostartOn]) : "";
+      return group(row(T.autostart, sw(v.autostart, "autostart"), "autostart", on)) +
         group(row(T.notifyVr, sw(v.vr, "vr"), "vr"), row(T.notifyDesktop, sw(v.desktop, "desktop"), "desktop")) +
         group(row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`, "freq"));
     },
-    // 問題の報告: the way in only (L-4, L-5 are not decided).
-    report: () => group(row(T.report.name, `<span class="btn">${T.report.button}</span>`)),
-    // バージョン情報: the version, the documents on GitHub (W-10), the licences.
-    about: () => group(row(T.app, `<span class="val">0.1.0${sc.trial ? T.trial : ""}</span>`, "app")) +
-      group(row(T.docs.name, `<span class="btn">${T.docs.button}</span>`, "docs"), row(T.license.name, `<span class="btn">${T.license.button}</span>`, "license")),
+    // SteamVR (release.md 3.3; design 2.6): OpenUT's driver, VIVE Hub's driver.
+    steamvr: () => {
+      const v = sc.vr, X = R.vr;
+      const o = v.openut === "novr" ? `<span class="val">${X.noVr}</span>`
+        : v.openut === "on" ? ctl(`<span class="val">${X.registered}</span>`, `<span style="width:0"></span>`, btn(X.reregister), btn(X.unregister))
+        : ctl(`<span class="val">${X.unregistered}</span>`, `<span style="width:0"></span>`, btn(X.register));
+      const h = v.hub === "none" ? `<span class="val">${X.none}</span>`
+        : v.hub === "on" ? ctl(`<span class="val">${X.enabled}</span>`, `<span style="width:0"></span>`, btn(X.disable))
+        : ctl(`<span class="val">${X.disabled}</span>`, `<span style="width:0"></span>`, btn(X.restore));
+      return group(row(X.openut, o, "openut"), row(X.hub, h, "hub"));
+    },
+    // 問題の報告 (release.md 3.4; design 5): make the file, then report on GitHub; the record of the next start.
+    report: () => {
+      const r = sc.rep || {}, X = R.report;
+      return group(row(X.file, btn(X.make, r.making ? "dis" : ""), "file"), row(X.send, btn(X.sendButton), "send")) +
+        group(row(X.record, sw(!!r.record, "record"), "record"));
+    },
+    // バージョン情報 (release.md 3.5): a newer version first when there is one, then this version and the check,
+    // then help and licences; the switch of development builds last.
+    about: () => {
+      const u = sc.upd;
+      let top = "";
+      if (u) {
+        const right = u.state === "ready" ? ctl(btn(R.page), btn(R.update, "fill"))
+          : u.state === "page" ? ctl(btn(R.page, "fill"))
+          : u.state === "down" ? ctl(`<span class="prog"><span class="bar"><i style="width:${u.frac * 100}%"></i></span><span>${R.mb(u.got, u.size)}</span></span>`, btn(R.cancel))
+          : u.state === "prep" ? ctl(`<span class="prog"><span class="bar"><i style="width:100%"></i></span><span>${R.preparing}</span></span>`, btn(R.cancel))
+          : ctl(`<span class="prog">${I.busy("var(--ink-2)")}<span>${R.restarting}</span></span>`);
+        top = group(row(`<span class="newer">${R.newer}<b>${u.v}</b></span>`, right, "upd", `<div class="chg">${u.body}</div>`));
+      }
+      const kind = R.kind[build];
+      const ver = `<span class="vals"><span>${V}</span><span>${kind}</span><span>${R.commit(C)}</span></span>`;
+      return top + group(row(T.app, ver, "app"), row(R.check, sw(sc.check !== false, "check"), "check")) +
+        group(row(T.docs.name, btn(T.docs.button), "docs"), row(T.license.name, btn(T.license.button), "license")) +
+        (build === "dev" ? group(row(R.dev.name, sw(!!sc.dev, "dev"), "dev")) : "");
+    },
   };
 
+  const nav = sc.logwatch ? ["general", "about"] : ["general", "steamvr", "report", "about"];
+  const showUpd = sc.upd && sc.check !== false;
   document.getElementById("win").innerHTML =
-    window.OpenUTFrame.strip({ glyph: "ok" }) +
+    window.OpenUTFrame.strip({ glyph: "ok", update: showUpd }) +
     `<div class="client" style="width:${ww}px;height:${wh}px">` +
       `<div class="head"><span class="ib${sc.hoverBack ? " hover" : ""}" title="${W.back}">${I.back()}</span><h1>${T.title}</h1></div>` +
       `<div class="cols"><nav class="nav">` +
-        ["general", "report", "about"].map((k) => `<a class="${k === sc.page ? "sel" : ""}">${T.nav[k]}</a>`).join("") +
-      `</nav><div class="page">${pages[sc.page]()}</div></div>` +
+        nav.map((k) => `<a class="${k === sc.page ? "sel" : ""}">${T.nav[k]}</a>`).join("") +
+      `</nav><div class="page" style="height:${wh - 84}px">${pages[sc.page]()}</div></div>` +
     `</div>`;
+  // The page scrolls alone when it is taller than the window (2.2). Show egui's scroll bar.
+  const pg = document.querySelector(".page");
+  const need = Array.from(pg.children).reduce((h, el) => h + el.offsetHeight, 0) + 12 * (pg.children.length - 1);
+  const have = wh - 84;
+  if (need > have) {
+    const client = document.querySelector(".client");
+    client.classList.add("cut");
+    const vb = document.createElement("div");
+    vb.className = "vbar";
+    vb.style.top = (16 + 40 + 12) + "px";
+    vb.style.height = Math.round((have * have) / need) + "px";
+    client.appendChild(vb);
+  }
+  window.OpenUTSettingsLayout = { need, have };
   document.title = "OpenUT 設定 " + key;
 })();
 </script>

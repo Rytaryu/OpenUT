@@ -13,7 +13,7 @@
   body { padding: 24px; }
   #shot { display: inline-grid; gap: 28px 32px; padding: 24px; background: #E3E7EC; align-items: start; }
   #shot.menu { grid-template-columns: auto auto; }
-  #shot.fail { grid-template-columns: auto; }
+  #shot.fail, #shot.upd { grid-template-columns: auto; }
   .cap { font-size: 13px; color: #4D5768; margin-bottom: 8px; }
 
   /* Windows 11 context menu (as in tray.html). */
@@ -62,6 +62,18 @@
   const hubLine = "VIVE Hub が動いているため、MVP の試験を開始できません。";
 
   const cell = (cap, html) => `<div><div class="cap">${cap}</div>${html}</div>`;
+  // #583 (release.md 5): after 「更新して再起動」. The new version could not be started (design 4.8.5 7); the new version
+  // ended before its main window (design 4.8.6; the console line here is the one of src/paths.rs); --try was given
+  // (design 1.2), shown the same way when no console is attached.
+  const B = W.rel.box, plainLines = (s) => s.split("\n");
+  if (key === "upd") {
+    shot.innerHTML = cell("新しいバージョンを起動できなかった（実行ファイルがない）", box([B.launchHead, R.notFound, B.launchTail])) +
+      cell("新しいバージョンが、メインウィンドウを出す前に終わった（別のOpenUTが動いている）",
+        box([B.earlyHead("0.1.0-beta.2"), "別の OpenUT がトラッカーの名前の表を使っています。先に起動した OpenUT を終了してください。"].concat(plainLines(B.earlyTail)))) +
+      cell("--tryを付けて起動した（コンソールがない）", box(plainLines(B.noTry)));
+    document.title = "OpenUT 更新 " + key;
+    return;
+  }
   shot.innerHTML = key === "menu"
     ? cell("トレイの右クリック", menu("on")) +
       cell("終了のときに、電源を切っているあいだ", menu("off"))

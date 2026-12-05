@@ -22,12 +22,11 @@ const path = require("path");
     const sw = 12 + 40 + Math.max(m(400, 14, T.on), m(400, 14, T.off));
     // The head of the settings screen (2.2, #521): the back button 32, 8, then "設定" (22 Bold), in the content's width.
     add(`設定の上の行（戻るボタン 32 ＋ 8 ＋ 22 Bold「${T.title}」）`, 32 + 8 + m(700, 22, T.title), 1000 - 40);
-    for (const k of ["general", "report", "about"]) add(`設定のサイドバー「${T.nav[k]}」（16 ＋ 14 Bold ＋ 16。幅 200）`, 16 + m(700, 14, T.nav[k]) + 16, 200);
+    for (const k of ["general", "steamvr", "report", "about"]) add(`設定のサイドバー「${T.nav[k]}」（16 ＋ 14 Bold ＋ 16。幅 200）`, 16 + m(700, 14, T.nav[k]) + 16, 200);
     for (const s of [T.autostart, T.notifyVr, T.notifyDesktop]) add(`設定の行「${s}」（20 ＋ 14 ＋ 24 ＋ スイッチ ＋ 16）`, 20 + m(400, 14, s) + 24 + sw + 16, PAGE);
     add(`設定の行「${T.freq}」（20 ＋ 14 ＋ 24 ＋ 64 × 2 ＋ 16）`, 20 + m(400, 14, T.freq) + 24 + 128 + 16, PAGE);
     add("設定の 2 択の 1 つ（14 Bold「60Hz」。幅 64）", m(700, 14, T.freqs[1]) + 16, 64);
-    add(`設定の行「${T.report.name}」`, 20 + m(400, 14, T.report.name) + 24 + btn(T.report.button) + 16, PAGE);
-    add(`設定の行「${T.app}」（版は「10.10.100${T.trial}」で測る）`, 20 + m(400, 14, T.app) + 24 + m(400, 14, "10.10.100" + T.trial) + 16, PAGE);
+    // 問題の報告 and the OpenUT row of バージョン情報 changed with #583: measured by release-fit.js (release.md 7).
     add(`設定の行「${T.docs.name}」`, 20 + m(400, 14, T.docs.name) + 24 + btn(T.docs.button) + 16, PAGE);
     add(`設定の行「${T.license.name}」`, 20 + m(400, 14, T.license.name) + 24 + btn(T.license.button) + 16, PAGE);
     // The line under a row (2.7): 20 + mark 16 + 8 + the line (14) + 16, in one line.

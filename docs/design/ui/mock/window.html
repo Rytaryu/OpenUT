@@ -52,6 +52,9 @@
   .notice .t { display: flex; flex-wrap: wrap; column-gap: 16px; }
   .notice .t.col { flex-direction: column; }
   .notice b { font-weight: 700; }
+  /* A card with a button (release.md 2.2): the button at the right end, its top 5 above the first line. */
+  .notice.withbtn { grid-template-columns: 16px 1fr auto; }
+  .notice.withbtn .btn { margin-top: -5px; margin-left: 12px; }
   .grey .notice { color: var(--ink-2); }
 
   /* 2. Operations: pairing, setup (the button at the right end of each), settings (2.4). */
@@ -124,8 +127,18 @@
   // &tip=1: with the button's name as a tooltip. ?frame=os: the title bar of Windows, as before #521 (for comparing).
   const q = new URLSearchParams(location.search);
   const stripOpts = { hover: q.get("xhover") === "1" ? "x" : q.get("minhover") === "1" ? "min" : null,
-    tip: q.get("tip") === "1", os: q.get("frame") === "os", restartBtn: q.get("restartbtn") === "1" };
+    tip: q.get("tip") === "1", os: q.get("frame") === "os", restartBtn: q.get("restartbtn") === "1",
+    // ?upd=1: a newer version is known: the strip's button (release.md 2.1; #583). ?upd=hover: the pointer is on it.
+    update: q.get("upd") === "hover" ? "hover" : q.get("upd") === "1" };
   const sc = Object.assign({}, window.OpenUTScenes[key]);
+  // ?rel=a,b: cards of release.md 2.2 (#583) at the end of the list of notices (words.rel.card). ?ops=nopair, nosetup,
+  // track: the entries of what this build cannot do are not shown (release.md 6.2; design 1.3).
+  const relCards = (q.get("rel") || "").split(",").filter(Boolean).map((k) => {
+    const C = W.rel.card, [name, arg] = k.split(":");
+    return typeof C[name] === "function" ? C[name](arg) : C[name];
+  });
+  const ops = q.get("ops") || sc.ops || "";
+  const noPair = ops === "nopair" || ops === "track", noSetup = ops === "nosetup" || ops === "track", noPower = ops === "track";
   // ?map=unconfirmed: the tracker map while setup confirms the save (setup.md 7.2; design k6-setup.md 8, Unconfirmed).
   const mapQ = new URLSearchParams(location.search).get("map");
   if (mapQ) sc.map = mapQ;
@@ -199,13 +212,13 @@
     const popup = open ? `<div class="popup"><div class="hl">${W.menu.example}</div></div>` : "";
     // Power (screens.md 3.1): not pressable on a row that is not connected; a busy mark while the tracker goes off.
     const busy = (sc.pending || []).includes(i);
-    const powerBtn = busy ? `<span class="ib dis" title="${W.powerOff}">${I.busy("var(--ink-2)")}</span>`
+    const powerBtn = noPower ? `<span class="gap"></span>` : busy ? `<span class="ib dis" title="${W.powerOff}">${I.busy("var(--ink-2)")}</span>`
       : `<span class="ib${off ? " dis" : ""}" title="${W.powerOff}">${I.power()}</span>`;
     // Unpair (screens.md 3.2, #500): one press, no confirmation. Only on a row whose slot has a confirmed serial in this
     // run (k5-pairing.md 2.2, Named): a row with no serial (a tracker kept from before OpenUT started) has none, and the
     // place stays empty. Not connected rows keep it: a tracker that is off can be unpaired.
     const hover = sc.unpairHover === i;
-    const unpairBtn = noMenu ? "" : d.serial
+    const unpairBtn = noMenu || noPair ? "" : d.serial
       ? `<span class="ib${hover ? " hover" : ""}" title="${W.unpair}">${I.unpair()}</span>` : `<span class="gap"></span>`;
     const actCell = `<div class="act">${powerBtn}${unpairBtn}` +
       (actMenu ? `<span class="ib${open ? " open" : ""}" title="${W.menuLabel}">${I.more()}</span>` : "") + `</div>`;
@@ -236,18 +249,20 @@
 
   // Other live notices: all of faults except the one shown as the line (2.3), then the advice if it is not the line.
   const others = sc.faults.filter((f) => !(sc.line && sc.line.fault === f))
-    .concat(adv && sc.line.advice !== adv ? [adv] : []);
+    .concat(adv && sc.line.advice !== adv ? [adv] : []).concat(relCards);
   const rowW = ww - 40 - 32 - 16 - 12;
   function noticeText(f) {
     const HB = `700 14px ${fam}`, AR = `400 14px ${fam}`;
-    const one = M(HB, X.plain(f.headline)) + (f.action ? 16 + M(AR, X.plain(f.action)) : 0) <= rowW;
+    const rw = rowW - (f.button ? 12 + 14 + M(`700 13px ${fam}`, f.button) + 14 : 0);
+    const one = !(f.action || "").includes("\n") && M(HB, X.plain(f.headline)) + (f.action ? 16 + M(AR, X.plain(f.action)) : 0) <= rw;
     if (one) return `<div class="t"><b>${esc(X.plain(f.headline))}</b>${f.action ? `<span>${esc(X.plain(f.action))}</span>` : ""}</div>`;
-    return `<div class="t col"><b>${wrapHtml(f.headline, HB, rowW)}</b>${f.action ? `<span>${wrapHtml(f.action, AR, rowW)}</span>` : ""}</div>`;
+    return `<div class="t col"><b>${wrapHtml(f.headline, HB, rw)}</b>${f.action ? `<span>${wrapHtml(f.action, AR, rw)}</span>` : ""}</div>`;
   }
   const noticesHtml = others.length
-    ? `<div class="notices">${others.map((f) => { const k = f.wait ? "wait" : f.resolved ? "ok" : "fault";
-        return `<div class="notice">${I.state(k, 16, grey ? "var(--muted)" : col[k])}` +
-        noticeText(f) + `</div>`; }).join("")}</div>`
+    ? `<div class="notices">${others.map((f) => { const k = f.kind || (f.wait ? "wait" : f.resolved ? "ok" : "fault");
+        const mk = k === "info" ? I.info(16) : I.state(k, 16, grey ? "var(--muted)" : col[k]);
+        return `<div class="notice${f.button ? " withbtn" : ""}">${mk}` +
+        noticeText(f) + (f.button ? `<span class="btn small">${f.button}</span>` : "") + `</div>`; }).join("")}</div>`
     : "";
 
   // Dongle, tracker map, calibration (2.3): the dongle's pictogram lit when it is connected, then one row each with
@@ -285,9 +300,11 @@
         (sc.pickFolder ? `<span class="btn fill">${W.pickFolder}</span>` : "<span></span>") + dongleHtml + `</div>` +
       noticesHtml +
       `<div class="ops">` +
-        ["pair", "setup"].map((k) => `<div class="op"><span>${W.ops[k].name}</span><span class="btn">${W.ops[k].button}</span></div>`).join("") +
+        ["pair", "setup"].filter((k) => !(k === "pair" ? noPair : noSetup))
+          .map((k) => `<div class="op"><span>${W.ops[k].name}</span><span class="btn">${W.ops[k].button}</span></div>`)
+          .concat(noPair && noSetup ? ["<div></div>", "<div></div>"] : noPair || noSetup ? ["<div></div>"] : []).join("") +
         `<div class="gearbtn" title="${W.settings}">${I.gear()}</div></div>` +
-      `<div class="listhead">${countHtml}<span class="btn small${sc.allOffBusy || sc.allOffNone ? " dis" : ""}">${W.allOff}</span></div>` +
+      `<div class="listhead">${countHtml}${noPower ? "<span></span>" : `<span class="btn small${sc.allOffBusy || sc.allOffNone ? " dis" : ""}">${W.allOff}</span>`}</div>` +
       `<div class="table"><div class="tr th"><span>${W.cols.tracker}</span><span>${W.cols.state}</span><span>${W.cols.battery}</span>` +
         `<span>${W.cols.firmware}</span><span>${W.cols.actions}</span></div>${rows}</div>` +
     `</div></div>`;
