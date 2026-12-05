@@ -1,0 +1,17 @@
+# Synthetic tracker initialization; no hardware identifiers or private values.
+# scenario,at_ms,input
+silent,0,connect
+silent,30000,advance
+late,0,connect
+late,20001,advance
+late,25000,field
+late,25000,nazz
+late,26001,advance
+normal,0,connect
+normal,620,nazz
+normal,1621,advance
+quiet,0,connect
+quiet,300,serial
+quiet,500,firmware
+quiet,2501,advance
+quiet,3501,advance

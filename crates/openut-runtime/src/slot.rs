@@ -38,7 +38,9 @@ pub(crate) struct SlotState {
     pub(crate) connection: ConnId,
     pub(crate) phase: SlotPhase,
     pub(crate) connection_observed: bool,
+    pub(crate) connected_at_ms: u64,
     pub(crate) identify_until_ms: Option<u64>,
+    pub(crate) identify_stalled: bool,
     pub(crate) claims_host: bool,
     pub(crate) map_ready: bool,
     pub(crate) wifi_requested: bool,
@@ -67,13 +69,15 @@ pub(crate) struct ClientAttempt {
 }
 
 impl SlotState {
-    pub(crate) fn new(target: Target, connection: ConnId, identify_until_ms: u64) -> Self {
+    pub(crate) fn new(target: Target, connection: ConnId, connected_at_ms: u64) -> Self {
         Self {
             target,
             connection,
             phase: SlotPhase::Identifying,
             connection_observed: true,
-            identify_until_ms: Some(identify_until_ms),
+            connected_at_ms,
+            identify_until_ms: None,
+            identify_stalled: false,
             claims_host: false,
             map_ready: false,
             wifi_requested: false,

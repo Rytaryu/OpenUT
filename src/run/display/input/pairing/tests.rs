@@ -26,6 +26,7 @@ fn tracker() -> TrackerEvents {
 fn admitted(tracker: &mut TrackerEvents) -> Send {
     tracker.report(&pair(1, 2, 1, false));
     tracker.report(&text(2, 2, 1, KNOWN_IDENTITY));
+    tracker.report(&text(2, 2, 1, b"NAZZ"));
     let action = tracker_row(tracker, TRACKER_SLOT)
         .unpair_action()
         .expect("known synthetic tracker has an action");
@@ -38,8 +39,10 @@ fn admitted(tracker: &mut TrackerEvents) -> Send {
 fn admitted_two_slots(tracker: &mut TrackerEvents) -> [Send; 2] {
     tracker.report(&pair(1, 1, 1, false));
     tracker.report(&text(2, 1, 1, b"NADSsynthetic-first-1111"));
+    tracker.report(&text(2, 1, 1, b"NAZZ"));
     tracker.report(&pair(3, 2, 2, false));
     tracker.report(&text(4, 2, 2, b"NADSsynthetic-second-2222"));
+    tracker.report(&text(4, 2, 2, b"NAZZ"));
     [(5, 1), (6, 2)].map(|(at_ms, index)| {
         let action = tracker_row(tracker, index)
             .unpair_action()
@@ -293,6 +296,7 @@ fn a_fresh_pair_after_attached_wifi_wait_restores_trusted_identity() {
         UnpairEntry::None
     );
     trace.extend(tracker.report(&text(7, 2, 1, KNOWN_IDENTITY)));
+    trace.extend(tracker.report(&text(7, 2, 1, b"NAZZ")));
     let view = tracker.pairing_view();
     assert_eq!(pairing_row(&view, TRACKER_SLOT).unpair, UnpairEntry::Named);
     assert_eq!(
@@ -312,8 +316,10 @@ fn pairing_keeps_full_short_and_colliding_serials_only_in_the_typed_view() {
     let serial = std::str::from_utf8(&report[4..]).expect("synthetic serial is ASCII");
     tracker.report(&pair(1, 2, 1, false));
     tracker.report(&text(2, 2, 1, report));
+    tracker.report(&text(2, 2, 1, b"NAZZ"));
     tracker.report(&pair(3, 3, 3, false));
     tracker.report(&text(4, 3, 3, b"NADSsynthetic-longer-X8QZ"));
+    tracker.report(&text(4, 3, 3, b"NAZZ"));
     let view = tracker.pairing_view();
     let slot = pairing_row(&view, TRACKER_SLOT);
     assert_eq!(slot.unpair, UnpairEntry::Named);
@@ -339,6 +345,7 @@ fn known_disconnected_row_keeps_guarded_unpairing_when_free_space_hides_offline_
     let mut tracker = tracker();
     tracker.report(&pair(1, 2, 1, false));
     tracker.report(&text(2, 2, 1, KNOWN_IDENTITY));
+    tracker.report(&text(2, 2, 1, b"NAZZ"));
     let slot = Slot::new(2).unwrap();
     let conn = tracker.current().connections[TRACKER_SLOT].unwrap();
     let revision = tracker.runtime.pairing().slot_revisions()[TRACKER_SLOT];
@@ -421,6 +428,7 @@ fn named_unpair_identity_requires_the_current_slots_own_pair_and_identification_
         UnpairEntry::None
     );
     tracker.report(&text(3, 2, 1, KNOWN_IDENTITY));
+    tracker.report(&text(3, 2, 1, b"NAZZ"));
     assert_eq!(
         tracker_row(&tracker, TRACKER_SLOT)
             .serial
@@ -448,10 +456,9 @@ fn named_unpair_identity_requires_the_current_slots_own_pair_and_identification_
         UnpairEntry::None
     );
     tracker.advance_to(2_006);
-    assert_eq!(
-        tracker_row(&tracker, TRACKER_SLOT).unpair,
-        UnpairEntry::Unnamed
-    );
+    let unidentified = tracker_row(&tracker, TRACKER_SLOT);
+    assert!(unidentified.pending);
+    assert_eq!(unidentified.unpair, UnpairEntry::None);
 }
 
 #[test]
@@ -469,6 +476,58 @@ fn input_status_does_not_supply_an_unidentified_feature_query_reply() {
     assert_eq!(
         tracker.pairing_view().notice,
         Some(PairingNotice::OpenFailed)
+    );
+}
+
+#[test]
+fn pairing_stays_pending_until_the_current_identity_sequence_finishes() {
+    for marker_at in [Some(620), None] {
+        let mut tracker = tracker();
+        tracker.report(&pair(0, 2, 1, false));
+        tracker.report(&text(300, 2, 1, KNOWN_IDENTITY));
+        tracker.report(&text(500, 2, 1, b"NAV11.2.3"));
+        let pending = tracker_row(&tracker, TRACKER_SLOT);
+        assert!(pending.pending);
+        assert!(pending.serial.is_none());
+        assert!(pending.unpair_action().is_none());
+
+        if let Some(at_ms) = marker_at {
+            tracker.report(&text(at_ms, 2, 1, b"NAZZ"));
+        } else {
+            tracker.advance_to(2_500);
+            assert!(tracker_row(&tracker, TRACKER_SLOT).pending);
+            tracker.advance_to(2_501);
+        }
+        let identified = tracker_row(&tracker, TRACKER_SLOT);
+        assert!(!identified.pending);
+        assert_eq!(identified.unpair, UnpairEntry::Named);
+        assert_eq!(
+            identified.serial.as_ref().map(|serial| serial.0.as_str()),
+            Some("synthetic-known")
+        );
+    }
+}
+
+#[test]
+fn a_pair_without_identity_keeps_pending_after_the_preparation_advice() {
+    let mut tracker = tracker();
+    let mut outputs = tracker.report(&pair(0, 2, 1, false));
+    outputs.extend(tracker.advance_to(30_000));
+    assert!(
+        outputs
+            .iter()
+            .all(|output| !matches!(output, Output::Send(_)))
+    );
+    let pending = tracker_row(&tracker, TRACKER_SLOT);
+    assert!(pending.pending);
+    assert!(pending.serial.is_none());
+    assert!(pending.unpair_action().is_none());
+    assert_eq!(
+        outputs
+            .iter()
+            .filter(|output| matches!(output, Output::Event(Event::IdentifyStalled { .. })))
+            .count(),
+        1
     );
 }
 
@@ -878,6 +937,7 @@ fn latched_safety_stops_keep_the_specific_pairing_reason_and_emit_no_commands() 
         let mut tracker = tracker();
         tracker.report(&pair(1, 2, 1, false));
         tracker.report(&text(2, 2, 1, KNOWN_IDENTITY));
+        tracker.report(&text(2, 2, 1, b"NAZZ"));
         assert!(
             tracker_row(&tracker, TRACKER_SLOT)
                 .unpair_action()

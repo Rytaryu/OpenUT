@@ -342,6 +342,7 @@ mod tests {
             .enumerate()
         {
             snapshot.display.devices.push(DeviceRow {
+                identify_stalled: false,
                 label: TrackerLabel {
                     hub_number: Some(HubNumber(index as u16 + 1)),
                     serial_tail: Some(

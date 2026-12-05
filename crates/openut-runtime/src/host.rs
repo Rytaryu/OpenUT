@@ -5,8 +5,8 @@ use openut_core::event::Event;
 use crate::setup::SetupConnection;
 use crate::slot::{ClientAttempt, HandoverWait};
 use crate::{
-    ConnId, LogKind, Output, Runtime, Send, SendKind, SendReason, SendSeq, Slot, SlotPhase,
-    Validity,
+    ConnId, IdentifyCompletion, LogKind, Output, Runtime, Send, SendKind, SendReason, SendSeq,
+    Slot, SlotPhase, Validity,
 };
 
 const INITIAL_COMMANDS: [SendKind; 5] = [
@@ -178,14 +178,29 @@ impl<W> Runtime<W> {
         outputs
     }
 
-    pub(crate) fn identify_complete(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
+    pub(crate) fn identify_complete(
+        &mut self,
+        slot: Slot,
+        at_ms: u64,
+        reason: IdentifyCompletion,
+        output: &mut Vec<Output>,
+    ) {
         let Some(state) = &mut self.slots[slot.index()] else {
             return;
         };
         if state.phase != SlotPhase::Identifying {
             return;
         }
+        let target = state.target;
+        let elapsed_ms = at_ms.saturating_sub(state.connected_at_ms);
+        state.identify_until_ms = None;
         state.phase = SlotPhase::ChoosingHost;
+        Self::log(
+            output,
+            at_ms,
+            Some(target),
+            LogKind::IdentifyCompleted { reason, elapsed_ms },
+        );
 
         if self.setup_controls_slot(slot) && self.host.is_some() {
             return;

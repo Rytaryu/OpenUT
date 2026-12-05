@@ -4,6 +4,7 @@ use openut_core::tracker::{Serial, TrackerLabel};
 
 fn row(connection: Connection, state: Option<UserState>) -> DeviceRow {
     DeviceRow {
+        identify_stalled: false,
         label: TrackerLabel::default(),
         serial: None,
         connection,
@@ -12,6 +13,36 @@ fn row(connection: Connection, state: Option<UserState>) -> DeviceRow {
         firmware: None,
         host: false,
     }
+}
+
+#[test]
+fn delayed_identity_guidance_is_on_only_the_connected_tracker_row() {
+    let mut display = waiting();
+    let mut preparing = row(Connection::Dongle, Some(UserState::Waiting));
+    preparing.identify_stalled = true;
+    let mut disconnected = row(Connection::Disconnected, None);
+    disconnected.identify_stalled = true;
+    display.devices = vec![
+        preparing,
+        row(Connection::Dongle, Some(UserState::Ok)),
+        disconnected,
+    ];
+    let model = window(&display, 60);
+    assert!(model.line.is_none());
+    assert!(model.notices.is_empty());
+    assert_eq!(model.devices[0].status, "準備中");
+    assert_eq!(model.devices[0].tone, DeviceTone::Waiting);
+    assert_eq!(
+        model.devices[0].preparation_advice,
+        Some("しばらく待っても変わらないときは、トラッカーの電源を入れ直してください")
+    );
+    assert!(model.devices[1].preparation_advice.is_none());
+    assert!(model.devices[2].preparation_advice.is_none());
+
+    display.devices[0].identify_stalled = false;
+    let model = window(&display, 60);
+    assert_ne!(model.devices[0].status, "準備中");
+    assert!(model.devices[0].preparation_advice.is_none());
 }
 
 fn fault(rule: RuleId, step: Step) -> FaultRow {

@@ -135,6 +135,8 @@ pub struct DisplayModel {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceRow {
+    /// Live runtime guidance while identity reports have not arrived.
+    pub identify_stalled: bool,
     pub label: TrackerLabel,
     pub serial: Option<Serial>,
     pub connection: Connection,
@@ -311,6 +313,7 @@ fn device_row(source: &DeviceView, live: &[Notice], tail_length: usize) -> Devic
         Some(UserState::Waiting)
     };
     DeviceRow {
+        identify_stalled: false,
         label: device_label(source, tail_length),
         serial: source.serial.clone(),
         connection: source.connection,
