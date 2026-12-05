@@ -20,6 +20,7 @@ use crate::{
 type SlotMask = [bool; Slot::COUNT];
 type SlotObservations = [Option<SlotStatus>; Slot::COUNT];
 const PAIRED_FLAG: u8 = 1 << 1;
+const WAITING_FLAG: u8 = 1 << 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PairingConfig {
@@ -86,7 +87,7 @@ pub enum PairingNotice {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PairingSlotState {
+enum PairingSlotState {
     Empty,
     Waiting,
     PairedConnected,
@@ -146,6 +147,11 @@ pub enum PairingInput {
         conn: ConnId,
     },
     Disconnected {
+        slot: Slot,
+        conn: ConnId,
+    },
+    /// The coordinator has begun departure, before the actual RF disconnect.
+    Departing {
         slot: Slot,
         conn: ConnId,
     },
@@ -224,18 +230,36 @@ pub enum PairingOutput {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PairingSlotView {
-    pub state: PairingSlotState,
-    pub first_waiting: bool,
-    pub just_paired: bool,
+pub struct PairingTrackerView {
+    /// Internal routing information; never display the slot number.
+    pub slot: Slot,
     pub rev: SlotRev,
+    pub conn: ConnId,
     /// Full identity for the local screen; Serial redacts its Debug output.
+    pub serial: Option<Serial>,
+    pub pending: bool,
+    pub unpair: UnpairEntry,
+    action: Option<PairingAction>,
+}
+
+impl PairingTrackerView {
+    /// Capture this view's slot, revision and identity when the user clicks.
+    pub fn unpair_action(&self) -> Option<PairingAction> {
+        self.action.clone()
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PairingOfflineView {
+    /// Internal routing information; never display the slot number.
+    pub slot: Slot,
+    pub rev: SlotRev,
     pub serial: Option<Serial>,
     pub unpair: UnpairEntry,
     action: Option<PairingAction>,
 }
 
-impl PairingSlotView {
+impl PairingOfflineView {
     /// Capture this view's slot, revision and identity when the user clicks.
     pub fn unpair_action(&self) -> Option<PairingAction> {
         self.action.clone()
@@ -245,9 +269,30 @@ impl PairingSlotView {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PairingView {
     pub state: PairingState,
-    pub slots: [PairingSlotView; Slot::COUNT],
+    pub trackers: Vec<PairingTrackerView>,
+    pub waiting: bool,
+    pub free: usize,
+    /// Disconnected registrations are offered only when every record is occupied.
+    pub offline: Vec<PairingOfflineView>,
     pub blocked: Option<PairingBlock>,
     pub notice: Option<PairingNotice>,
+    row_actions: Vec<PairingAction>,
+    unpair_available: bool,
+}
+
+impl PairingView {
+    pub fn unpair_available(&self) -> bool {
+        self.unpair_available
+    }
+
+    /// Main-window rows retain their guarded action even when free space hides offline records.
+    pub fn row_unpair_action(&self, serial: &Serial) -> Option<PairingAction> {
+        let mut matching = self.row_actions.iter().filter(|action| {
+            matches!(action, PairingAction::Unpair { kind: UnpairKind::Named(named), .. } if named == serial)
+        });
+        let action = matching.next()?;
+        matching.next().is_none().then(|| action.clone())
+    }
 }
 
 #[derive(Eq, PartialEq)]
@@ -262,6 +307,7 @@ struct PairingSlotData {
     rev: SlotRev,
     latest_conn: Option<ConnId>,
     connected_conn: Option<ConnId>,
+    departing: bool,
     // Repeated RF hints do not invalidate the same slot revision more than once.
     last_rf_status: Option<(u8, bool)>,
     recorded: bool,
@@ -275,6 +321,7 @@ impl PairingSlotData {
             rev: SlotRev(0),
             latest_conn: None,
             connected_conn: None,
+            departing: false,
             last_rf_status: None,
             recorded: false,
             state: PairingSlotState::Empty,
@@ -297,6 +344,7 @@ impl PairingSlotData {
         }
         self.latest_conn = Some(conn);
         self.connected_conn = Some(conn);
+        self.departing = false;
         self.last_rf_status = None;
         self.identity = SlotIdentity::Pending { conn };
         self.recorded = true;
@@ -311,7 +359,7 @@ impl PairingSlotData {
         }
         // RF hints cannot end a connection. If this epoch is no longer live,
         // an explicit departure ended it; an old pose must not reopen it.
-        if self.connected_conn != Some(conn) {
+        if self.connected_conn != Some(conn) || self.departing {
             return false;
         }
         self.state = PairingSlotState::PairedConnected;
@@ -322,6 +370,7 @@ impl PairingSlotData {
         if self.connected_conn == Some(conn) {
             self.identification_complete(conn);
             self.connected_conn = None;
+            self.departing = false;
             self.last_rf_status = None;
             self.state = PairingSlotState::PairedDisconnected;
         }
@@ -345,7 +394,6 @@ impl PairingSlotData {
     }
 
     fn status(&mut self, status: SlotStatus) {
-        const WAITING: u8 = 1 << 2;
         let rf_recorded = status.flags & PAIRED_FLAG != 0;
         let hint = (status.status, rf_recorded);
         let changed_hint = self.last_rf_status != Some(hint);
@@ -376,7 +424,7 @@ impl PairingSlotData {
             match status.status {
                 6 => PairingSlotState::Waiting,
                 _ if recorded => PairingSlotState::PairedDisconnected,
-                _ if status.flags & WAITING != 0 => PairingSlotState::Waiting,
+                _ if status.flags & WAITING_FLAG != 0 => PairingSlotState::Waiting,
                 _ => PairingSlotState::Empty,
             }
         };
@@ -385,6 +433,7 @@ impl PairingSlotData {
     fn unpaired(&mut self) {
         self.invalidate();
         self.connected_conn = None;
+        self.departing = false;
         self.last_rf_status = None;
         self.recorded = false;
         self.state = PairingSlotState::Empty;
@@ -459,7 +508,8 @@ pub struct Pairing {
     slots: [PairingSlotData; Slot::COUNT],
     open_deadline: Option<u64>,
     open_slots: SlotObservations,
-    just_paired: SlotMask,
+    accepting_slots: SlotMask,
+    tracker_order: Vec<(Slot, ConnId)>,
     query: Option<Query>,
     admission_send: Option<AdmissionSend>,
     refresh: bool,
@@ -482,7 +532,8 @@ impl Pairing {
             slots: std::array::from_fn(|_| PairingSlotData::new()),
             open_deadline: None,
             open_slots: [None; Slot::COUNT],
-            just_paired: [false; Slot::COUNT],
+            accepting_slots: [false; Slot::COUNT],
+            tracker_order: Vec::new(),
             query: None,
             admission_send: None,
             refresh: false,
@@ -563,52 +614,124 @@ impl Pairing {
         })
     }
 
-    pub fn view(&self) -> PairingView {
-        let mut first_waiting = true;
-        let slots = std::array::from_fn(|index| {
-            let slot = &self.slots[index];
-            let state = if !slot.recorded && self.open_slots[index].is_some() {
-                PairingSlotState::Waiting
-            } else {
-                slot.state
-            };
-            let is_first_waiting = state == PairingSlotState::Waiting && first_waiting;
-            first_waiting &= state != PairingSlotState::Waiting;
+    fn unpair_action(&self, slot: Slot) -> Option<PairingAction> {
+        let index = slot.index();
+        let busy = self.unpair[index]
+            .as_ref()
+            .is_some_and(|attempt| !matches!(attempt.stage, UnpairStage::Cancelled));
+        let kind = (self.unpair_enabled && !busy)
+            .then(|| self.slots[index].unpair_kind())
+            .flatten()?;
+        Some(PairingAction::Unpair {
+            slot,
+            rev: self.slots[index].rev,
+            kind,
+        })
+    }
 
-            let busy = self.unpair[index]
-                .as_ref()
-                .is_some_and(|attempt| !matches!(attempt.stage, UnpairStage::Cancelled));
-            let kind = (self.unpair_enabled && !busy)
-                .then(|| slot.unpair_kind())
-                .flatten();
-            let unpair = match &kind {
-                Some(UnpairKind::Named(_)) => UnpairEntry::Named,
-                Some(UnpairKind::Unnamed) => UnpairEntry::Unnamed,
-                None => UnpairEntry::None,
-            };
-            let action = kind.and_then(|kind| {
-                Slot::new(index as u8).map(|slot_number| PairingAction::Unpair {
-                    slot: slot_number,
-                    rev: slot.rev,
-                    kind,
+    pub fn view(&self) -> PairingView {
+        let free = self.slots.iter().filter(|slot| !slot.recorded).count();
+        let waiting = self.state == PairingState::Open
+            && self
+                .slots
+                .iter()
+                .enumerate()
+                .any(|(index, slot)| !slot.recorded && self.accepting_slots[index]);
+        let trackers = self
+            .tracker_order
+            .iter()
+            .filter_map(|&(slot, conn)| {
+                let data = &self.slots[slot.index()];
+                if data.connected_conn != Some(conn) || data.departing {
+                    return None;
+                }
+                let action = self.unpair_action(slot);
+                Some(PairingTrackerView {
+                    slot,
+                    rev: data.rev,
+                    conn,
+                    serial: data.known_serial().cloned(),
+                    pending: matches!(data.identity, SlotIdentity::Pending { .. }),
+                    unpair: unpair_entry(&action),
+                    action,
                 })
-            });
-            PairingSlotView {
-                state,
-                first_waiting: is_first_waiting,
-                just_paired: self.just_paired[index],
-                rev: slot.rev,
-                serial: slot.known_serial().cloned(),
-                unpair,
-                action,
-            }
-        });
+            })
+            .collect();
+        let offline = if free == 0 {
+            self.slots
+                .iter()
+                .enumerate()
+                .filter_map(|(index, data)| {
+                    if !data.recorded || data.connected_conn.is_some() {
+                        return None;
+                    }
+                    let slot = Slot::new(index as u8)?;
+                    let action = self.unpair_action(slot);
+                    Some(PairingOfflineView {
+                        slot,
+                        rev: data.rev,
+                        serial: data.known_serial().cloned(),
+                        unpair: unpair_entry(&action),
+                        action,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let row_actions = (0..Slot::COUNT)
+            .filter_map(|index| {
+                let action = self.unpair_action(Slot::new(index as u8)?)?;
+                matches!(
+                    action,
+                    PairingAction::Unpair {
+                        kind: UnpairKind::Named(_),
+                        ..
+                    }
+                )
+                .then_some(action)
+            })
+            .collect();
         PairingView {
             state: self.state,
-            slots,
+            trackers,
+            waiting,
+            free,
+            offline,
             blocked: self.blocked,
             notice: self.notice,
+            row_actions,
+            unpair_available: self.unpair_enabled,
         }
+    }
+
+    fn append_tracker(&mut self, slot: Slot, conn: ConnId) {
+        if self.tracker_order.contains(&(slot, conn)) {
+            return;
+        }
+        self.tracker_order.retain(|&(previous, _)| previous != slot);
+        self.tracker_order.push((slot, conn));
+    }
+
+    fn sort_trackers(&mut self) {
+        self.tracker_order.retain(|&(slot, conn)| {
+            let data = &self.slots[slot.index()];
+            data.connected_conn == Some(conn) && !data.departing
+        });
+        self.tracker_order.sort_by(|&(left, _), &(right, _)| {
+            let left_serial = self.slots[left.index()].known_serial();
+            let right_serial = self.slots[right.index()].known_serial();
+            (
+                left_serial.is_none(),
+                left_serial.map(|serial| serial.0.as_str()),
+                left.number(),
+            )
+                .cmp(&(
+                    right_serial.is_none(),
+                    right_serial.map(|serial| serial.0.as_str()),
+                    right.number(),
+                ))
+        });
     }
 
     pub fn apply(
@@ -646,6 +769,7 @@ impl Pairing {
                 } else {
                     PairingBlock::DongleMissing
                 };
+                self.tracker_order.clear();
                 self.stop_if_active(reason);
                 return Vec::new();
             }
@@ -663,20 +787,20 @@ impl Pairing {
             PairingInput::Connected { slot, conn } => {
                 let index = slot.index();
                 if self.slots[index].connected(*conn) {
+                    self.append_tracker(*slot, *conn);
                     self.note_refresh_change();
                     self.observe_query_slot(index);
-                    if self.open_slots[index].take().is_some() {
-                        self.just_paired[index] = true;
-                    }
+                    self.open_slots[index] = None;
+                    self.accepting_slots[index] = false;
                 }
             }
             PairingInput::Pose { slot, conn } => {
                 let index = slot.index();
                 if self.slots[index].pose(*conn) {
+                    self.append_tracker(*slot, *conn);
                     self.observe_query_slot(index);
-                    if self.open_slots[index].take().is_some() {
-                        self.just_paired[index] = true;
-                    }
+                    self.open_slots[index] = None;
+                    self.accepting_slots[index] = false;
                 }
             }
             _ => {}
@@ -694,6 +818,14 @@ impl Pairing {
                     self.note_refresh_change();
                     self.observe_query_slot(index);
                     self.slots[index].disconnected(conn);
+                    self.tracker_order.retain(|&entry| entry != (slot, conn));
+                }
+            }
+            PairingInput::Departing { slot, conn } => {
+                let data = &mut self.slots[slot.index()];
+                if data.connected_conn == Some(conn) {
+                    data.departing = true;
+                    self.tracker_order.retain(|&entry| entry != (slot, conn));
                 }
             }
             PairingInput::Serial { slot, conn, serial } => {
@@ -836,6 +968,7 @@ impl Pairing {
                     self.state = PairingState::Stopped;
                     self.blocked = Some(reason);
                 } else {
+                    self.sort_trackers();
                     self.state = PairingState::Opening;
                 }
             }
@@ -950,6 +1083,9 @@ impl Pairing {
                 if self.slots[index].recorded {
                     self.open_slots[index] = None;
                 }
+                if self.slots[index].recorded || status.flags & WAITING_FLAG == 0 {
+                    self.accepting_slots[index] = false;
+                }
             }
         }
     }
@@ -1034,7 +1170,7 @@ impl Pairing {
         self.state = state;
         self.open_deadline = None;
         self.open_slots = [None; Slot::COUNT];
-        self.just_paired = [false; Slot::COUNT];
+        self.accepting_slots = [false; Slot::COUNT];
         self.refresh = false;
         self.refresh_change = None;
     }
@@ -1043,6 +1179,7 @@ impl Pairing {
         let index = slot.index();
         self.observe_query_slot(index);
         self.slots[index].unpaired();
+        self.tracker_order.retain(|&(previous, _)| previous != slot);
         let Some(attempt) = self.unpair[index].as_mut() else {
             return;
         };
@@ -1103,8 +1240,7 @@ impl Pairing {
                         let slot = &self.slots[index];
                         if slot.rev == admission.revisions[index] && !slot.recorded {
                             self.open_slots[index] = send.admission[index];
-                        } else if slot.connected_conn.is_some() {
-                            self.just_paired[index] = true;
+                            self.accepting_slots[index] = true;
                         }
                     }
                 }
@@ -1270,3 +1406,20 @@ impl Pairing {
         send
     }
 }
+
+fn unpair_entry(action: &Option<PairingAction>) -> UnpairEntry {
+    match action {
+        Some(PairingAction::Unpair {
+            kind: UnpairKind::Named(_),
+            ..
+        }) => UnpairEntry::Named,
+        Some(PairingAction::Unpair {
+            kind: UnpairKind::Unnamed,
+            ..
+        }) => UnpairEntry::Unnamed,
+        _ => UnpairEntry::None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

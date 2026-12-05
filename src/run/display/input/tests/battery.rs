@@ -182,7 +182,14 @@ fn delayed_unpair_receipt(outcome: openut_runtime::SendOutcome) {
         display.apply(report.mono_us / 1_000, output);
     }
     assert_battery(&display, "1001", Some(98));
-    let action = tracker.pairing_view().slots[2].unpair_action().unwrap();
+    let action = tracker
+        .pairing_view()
+        .trackers
+        .into_iter()
+        .find(|row| row.slot.number() == 2)
+        .unwrap()
+        .unpair_action()
+        .unwrap();
     let send = tracker
         .pairing_input(10, PairingInput::Action(action))
         .into_iter()

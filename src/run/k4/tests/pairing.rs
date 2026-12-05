@@ -50,7 +50,10 @@ fn detached_pairing() -> (Pairing, Send, Slot) {
     ] {
         assert!(pairing.apply(at, input, Ok(())).is_empty());
     }
-    let action = pairing.view().slots[slot.index()].unpair_action().unwrap();
+    let action = pairing
+        .view()
+        .row_unpair_action(&Serial("SYNTHETIC-TRACKER".into()))
+        .unwrap();
     let output = pairing.apply(3, PairingInput::Action(action), Ok(()));
     let [PairingOutput::Send(intent)] = output.as_slice() else {
         panic!("expected an unpair intent");
@@ -290,7 +293,8 @@ fn pairing_feature_reply_completes_the_original_request_on_the_shared_worker() {
         thread::yield_now();
     }
     assert_eq!(tracker.pairing_view().state, PairingState::Open);
-    assert!(tracker.pairing_view().slots[1].first_waiting);
+    assert!(tracker.pairing_view().waiting);
+    assert_eq!(tracker.pairing_view().free, 2);
     assert_eq!(receipts.try_recv().unwrap()[..2], [0x1e, 1]);
     assert_eq!(receipts.try_recv().unwrap(), [0x1d, 9, 0, 1, 0, 1, 0, 0, 1]);
     assert!(receipts.try_recv().is_err());

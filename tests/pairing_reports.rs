@@ -98,10 +98,27 @@ fn pairing_intents_match_the_trial_command_builders() {
     );
     sent(&mut pairing, 7, close);
 
-    let unpair = pairing.view().slots[2].unpair_action().unwrap();
+    // A full set of registration records exposes offline cleanup in the dialog.
+    let mut full = slots;
+    for record in &mut full {
+        record.flags |= 2;
+    }
+    assert!(
+        pairing
+            .apply(8, PairingInput::Slots(full), Ok(()))
+            .is_empty()
+    );
+    let unpair = pairing
+        .view()
+        .offline
+        .iter()
+        .find(|record| record.slot.number() == 2)
+        .unwrap()
+        .unpair_action()
+        .unwrap();
     let selected = intent(
         &mut pairing,
-        8,
+        9,
         PairingInput::Action(unpair),
         CommandId::Dc03e,
     );

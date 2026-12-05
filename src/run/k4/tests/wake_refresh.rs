@@ -1,5 +1,4 @@
 use super::*;
-use openut_runtime::pairing::PairingSlotState;
 
 #[test]
 fn post_wake_feature_reply_updates_the_snapshot_without_waking_again() {
@@ -16,10 +15,9 @@ fn post_wake_feature_reply_updates_the_snapshot_without_waking_again() {
     replay.tick(0);
     assert_eq!(replay.frames().len(), 2);
     replay.feed(statuses(1, p0()));
-    assert_eq!(
-        replay.tracking.pairing_view().slots[1].state,
-        PairingSlotState::PairedDisconnected,
-    );
+    assert_eq!(replay.tracking.pairing_view().free, 2);
+    assert!(replay.tracking.pairing_view().trackers.is_empty());
+    let before = replay.tracking.current().slot_revisions;
     let mut refreshed = p0();
     refreshed[1] = empty()[1];
     replay.replies.lock().unwrap().push_back(Some(refreshed));
@@ -28,14 +26,11 @@ fn post_wake_feature_reply_updates_the_snapshot_without_waking_again() {
     replay.tick(1_000);
     assert_eq!(replay.frames().len(), 3);
     assert_eq!(&replay.frames()[2][..2], &[0x1e, 1]);
-    assert_eq!(
-        replay.tracking.pairing_view().slots[1].state,
-        PairingSlotState::Empty,
-    );
-    assert_eq!(
-        replay.tracking.pairing_view().slots[2].state,
-        PairingSlotState::PairedDisconnected,
-    );
+    assert_eq!(replay.tracking.pairing_view().free, 3);
+    assert!(replay.tracking.pairing_view().offline.is_empty());
+    let after = replay.tracking.current().slot_revisions;
+    assert_ne!(after[1], before[1]);
+    assert_eq!(after[2], before[2]);
     replay.tick(60_000);
     assert_eq!(replay.frames().len(), 3);
     assert_eq!(replay.queries.load(Ordering::Relaxed), 2);
@@ -66,13 +61,18 @@ fn dialog_connection_notice_refreshes_an_old_slot_without_expanding_admission() 
     assert_eq!(replay.queries.load(Ordering::Relaxed), 2);
     replay.tick(4_200);
     assert_eq!(replay.queries.load(Ordering::Relaxed), 3);
+    assert_eq!(replay.tracking.pairing_view().free, 3);
+    assert!(replay.tracking.pairing_view().offline.is_empty());
+    let before = replay.tracking.current().slot_revisions;
     assert_eq!(
-        replay.tracking.pairing_view().slots[1].state,
-        PairingSlotState::PairedDisconnected,
-    );
-    assert_eq!(
-        replay.tracking.pairing_view().slots[4].state,
-        PairingSlotState::PairedConnected,
+        replay
+            .tracking
+            .pairing_view()
+            .trackers
+            .iter()
+            .map(|row| row.slot.number())
+            .collect::<Vec<_>>(),
+        [4]
     );
     replay.replies.lock().unwrap().push_back(Some(empty()));
     assert_eq!(
@@ -81,10 +81,10 @@ fn dialog_connection_notice_refreshes_an_old_slot_without_expanding_admission() 
     );
     replay.tick(7_200);
     assert_eq!(replay.queries.load(Ordering::Relaxed), 4);
-    assert_eq!(
-        replay.tracking.pairing_view().slots[1].state,
-        PairingSlotState::Empty,
-    );
+    assert_eq!(replay.tracking.pairing_view().free, 4);
+    let after = replay.tracking.current().slot_revisions;
+    assert_ne!(after[1], before[1]);
+    assert_eq!(after[4], before[4]);
     replay.tick(10_200);
     assert_eq!(replay.queries.load(Ordering::Relaxed), 4);
     let ids = replay

@@ -403,7 +403,7 @@ impl TrackerEvents {
     pub(super) fn observe_pairing_departure(&mut self, at_ms: u64, target: Target) -> Vec<Output> {
         let slot = target.slot;
         self.runtime.current().connections[slot.index()].map_or_else(Vec::new, |conn| {
-            self.pairing_input(at_ms, PairingInput::Disconnected { slot, conn })
+            self.pairing_input(at_ms, PairingInput::Departing { slot, conn })
         })
     }
 
@@ -459,3 +459,6 @@ fn unpair_evidence(slot: Slot) -> Output {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod view_tests;
