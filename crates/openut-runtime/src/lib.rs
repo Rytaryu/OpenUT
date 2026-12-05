@@ -59,6 +59,17 @@ pub struct RuntimeView {
     pub inherited_host: Option<Slot>,
     pub host_wifi_available: bool,
     pub waiting: bool,
+    pub startup_wake: wake::StartupWakeOutcome,
+    pub recorded_slots: Option<bool>,
+}
+
+impl RuntimeView {
+    /// Adapter observations include passive reports even when no wake flow exists.
+    pub fn with_wake(mut self, wake: wake::WakeView) -> Self {
+        self.startup_wake = wake.startup;
+        self.recorded_slots = self.recorded_slots.or(wake.recorded_slots);
+        self
+    }
 }
 
 pub struct Runtime<W = ()> {
@@ -319,6 +330,8 @@ impl<W> Runtime<W> {
                 .map(|(slot, _)| slot),
             host_wifi_available: self.host_wifi.is_some(),
             waiting: self.running && self.slots.iter().all(Option::is_none),
+            startup_wake: wake::StartupWakeOutcome::Unavailable,
+            recorded_slots: None,
         }
     }
 

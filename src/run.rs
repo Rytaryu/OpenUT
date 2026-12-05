@@ -726,6 +726,11 @@ mod windows {
                         // The cut reaches the engine before its matching power mark, with exactly
                         // the same timestamp even when a worker receipt is processed later.
                         let (connected, unknown_host_wifi) = tracking.connection_advice_state();
+                        progress.display.update_connection_runtime(
+                            tracking
+                                .connection_runtime_view()
+                                .with_wake(transport.wake_view()),
+                        );
                         for notice in progress.display.apply_with_connection_advice(
                             input_ms,
                             events.iter().cloned(),
@@ -1236,6 +1241,11 @@ mod windows {
                         report_notice(&line, &mut console, log)?;
                     }
                     progress.display.update_batteries(&tracking);
+                    progress.display.update_connection_runtime(
+                        tracking
+                            .connection_runtime_view()
+                            .with_wake(transport.wake_view()),
+                    );
                     for notice in progress.display.apply_with_connection_advice(
                         now_ms,
                         outputs,

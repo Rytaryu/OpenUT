@@ -110,7 +110,14 @@ pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
         Some(Line::Fault(row)) if overall == Overall::Fault && active_fault(row) => {
             fault_text(row, tracking_wait_s).map(|text| text.headline)
         }
-        _ => status_action(display.line.as_ref()).map(str::to_owned),
+        _ => status_action(display.line.as_ref())
+            .map(str::to_owned)
+            .or_else(|| {
+                display
+                    .client_wifi_failures
+                    .first()
+                    .map(|target| client_wifi_text(target, display).headline.replace('|', ""))
+            }),
     };
     let tooltip = if let Some(description) = description {
         format!("{name}：{description}")
@@ -223,6 +230,14 @@ fn window_with_devices<'a>(
         })
         .filter_map(|(_, row)| format_fault(row, tracking_wait_s))
         .collect();
+    for target in &display.client_wifi_failures {
+        let failure = client_wifi_text(target, display);
+        if line.is_none() {
+            line = Some(failure);
+        } else {
+            notices.push(failure);
+        }
+    }
     if let Some(advice) = display.connection_advice {
         let advice = format_advice(advice);
         if line.is_none() {
@@ -231,14 +246,6 @@ fn window_with_devices<'a>(
             notices.push(advice);
         }
     }
-    notices.extend(display.client_wifi_failures.iter().map(|target| {
-        let name = client_wifi_name(target, display);
-        ActionText {
-            headline: format!("{name}が|ホストのWi-Fiに|つながりません"),
-            action: Some(format!("{name}の|電源を|入れ直してください")),
-            tone: Some(Overall::Fault),
-        }
-    }));
 
     WindowView {
         overall: visible_overall(display),
@@ -291,6 +298,20 @@ fn client_wifi_name(target: &openut_core::tracker::TrackerLabel, display: &Displ
     )
 }
 
+fn client_wifi_text(
+    target: &openut_core::tracker::TrackerLabel,
+    display: &DisplayModel,
+) -> ActionText {
+    ActionText {
+        headline: format!(
+            "{}が|ほかの|トラッカーと|つながりません",
+            client_wifi_name(target, display)
+        ),
+        action: Some("電源を|入れ直してください".to_owned()),
+        tone: Some(Overall::Fault),
+    }
+}
+
 fn panel_occupied(display: &DisplayModel) -> bool {
     display.line.as_ref().is_some_and(|line| match line {
         Line::Fault(row) => active_fault(row),
@@ -336,7 +357,9 @@ fn format_fault(row: &FaultRow, tracking_wait_s: u64) -> Option<ActionText> {
 }
 
 fn visible_overall(display: &DisplayModel) -> Overall {
-    if display.greyed || matches!(display.line, Some(Line::HubStopped | Line::Health(_))) {
+    if !display.client_wifi_failures.is_empty() {
+        Overall::Fault
+    } else if display.greyed || matches!(display.line, Some(Line::HubStopped | Line::Health(_))) {
         Overall::Waiting
     } else {
         display.overall
