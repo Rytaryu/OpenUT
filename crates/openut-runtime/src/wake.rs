@@ -362,7 +362,9 @@ impl Wake {
             command: WakeCommand::Recorded {
                 slots: reply.slots,
                 excluded: std::array::from_fn(|index| {
-                    facts.current.connections[index].is_some() || facts.unpairing[index]
+                    facts.current.connections[index].is_some()
+                        || facts.current.departing[index]
+                        || facts.unpairing[index]
                 }),
             },
         };
@@ -394,6 +396,7 @@ impl Wake {
                 }
                 for (index, excluded) in excluded.iter_mut().enumerate() {
                     *excluded |= facts.current.connections[index].is_some()
+                        || facts.current.departing[index]
                         || facts.unpairing[index]
                         || self.unpair_pressed[index];
                 }

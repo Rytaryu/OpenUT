@@ -17,6 +17,7 @@ pub enum SlotPhase {
     WaitingForWifi,
     WaitingForMap,
     Tracking,
+    Departing,
 }
 
 impl SlotPhase {
@@ -43,7 +44,7 @@ pub(crate) struct SlotState {
     pub(crate) wifi_requested: bool,
     pub(crate) wifi_request_logged: bool,
     pub(crate) client_waiting: bool,
-    pub(crate) client_departed: bool,
+    pub(crate) depart_until_ms: Option<u64>,
     pub(crate) client_attempt: Option<ClientAttempt>,
     pub(crate) wifi_failed_reported: bool,
     pub(crate) role_generation: Option<HostGen>,
@@ -71,7 +72,7 @@ impl SlotState {
             wifi_requested: false,
             wifi_request_logged: false,
             client_waiting: false,
-            client_departed: false,
+            depart_until_ms: None,
             client_attempt: None,
             wifi_failed_reported: false,
             role_generation: None,

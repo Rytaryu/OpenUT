@@ -291,7 +291,7 @@ impl<W> Runtime<W> {
     ) {
         let Some(state) = self.slots[slot.index()]
             .as_mut()
-            .filter(|state| state.phase != SlotPhase::Attached)
+            .filter(|state| !matches!(state.phase, SlotPhase::Attached | SlotPhase::Departing))
         else {
             return;
         };
@@ -332,7 +332,7 @@ impl<W> Runtime<W> {
 
     fn initialize_client(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
         if let Some(state) = &mut self.slots[slot.index()]
-            && state.phase != SlotPhase::Attached
+            && !matches!(state.phase, SlotPhase::Attached | SlotPhase::Departing)
         {
             state.phase = SlotPhase::StartingClient;
             state.client_waiting = true;
@@ -424,7 +424,7 @@ impl<W> Runtime<W> {
         for index in 0..self.slots.len() {
             if let Some(state) = &self.slots[index]
                 && state.phase != SlotPhase::Attached
-                && !state.client_departed
+                && state.phase != SlotPhase::Departing
                 && state.wifi_requested
             {
                 self.emit_wifi(state.target.slot, at_ms, output);
@@ -449,7 +449,7 @@ impl<W> Runtime<W> {
                 LogKind::AttachedWifiRequested,
             );
         }
-        if !state.phase.is_client() || state.client_departed {
+        if !state.phase.is_client() || state.phase == SlotPhase::Departing {
             return;
         }
         state.wifi_requested = true;
@@ -478,7 +478,7 @@ impl<W> Runtime<W> {
         if self.is_attached(slot)
             || self.slots[slot.index()]
                 .as_ref()
-                .is_some_and(|state| state.client_departed)
+                .is_some_and(|state| state.phase == SlotPhase::Departing)
         {
             return;
         }
@@ -501,7 +501,7 @@ impl<W> Runtime<W> {
         let host_departed = host.is_some_and(|host| {
             self.slots[host.slot.index()]
                 .as_ref()
-                .is_some_and(|state| state.client_departed)
+                .is_some_and(|state| state.phase == SlotPhase::Departing)
         });
         let controlled = [self.pending_setup_host, self.active_setup_host];
         for state in self.slots.iter_mut().flatten() {
@@ -510,7 +510,7 @@ impl<W> Runtime<W> {
                 && !host_departed
                 && state.client_waiting
                 && state.phase.is_client()
-                && !state.client_departed
+                && state.phase != SlotPhase::Departing
                 && host.is_some_and(|host| host.slot != state.target.slot)
                 && !controlled.iter().flatten().any(|connection| {
                     connection.target.slot == state.target.slot
@@ -623,7 +623,7 @@ impl<W> Runtime<W> {
     fn emit_role(&mut self, slot: Slot, at_ms: u64, reason: SendReason, output: &mut Vec<Output>) {
         let Some(state) = self.slots[slot.index()]
             .as_mut()
-            .filter(|state| state.phase != SlotPhase::Attached)
+            .filter(|state| !matches!(state.phase, SlotPhase::Attached | SlotPhase::Departing))
         else {
             return;
         };
@@ -648,6 +648,9 @@ impl<W> Runtime<W> {
         let Some(state) = &self.slots[slot.index()] else {
             return;
         };
+        if state.phase == SlotPhase::Departing {
+            return;
+        }
         for &kind in commands {
             let (host, wifi) = match kind {
                 SendKind::AssignNumber

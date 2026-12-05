@@ -151,6 +151,9 @@ pub enum LogKind {
     ClientWifiFailed,
     ClientWifiDisconnected,
     ClientWifiRequestPending,
+    Departing,
+    DepartureTimedOut,
+    DepartureEnded,
     SendFailed,
 }
 
@@ -177,6 +180,9 @@ impl fmt::Display for RuntimeLog {
             LogKind::ClientWifiFailed => "クライアントが Wi-Fi につながりませんでした",
             LogKind::ClientWifiDisconnected => "Wi-Fi の接続失敗の知らせを受けました",
             LogKind::ClientWifiRequestPending => "ホストの Wi-Fi 情報を待っています",
+            LogKind::Departing => "電源を切る知らせを受けたため、この接続への命令を止めました",
+            LogKind::DepartureTimedOut => "電源を切る知らせのあと、切れた知らせが届きません",
+            LogKind::DepartureEnded => "電源を切る知らせを受けた接続が終わりました",
             LogKind::SendFailed => "命令を送れませんでした",
         };
         write!(f, "{} ms", self.at_ms)?;

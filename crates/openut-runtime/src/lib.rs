@@ -26,6 +26,8 @@ use host::Host;
 use pairing::Pairing;
 use slot::SlotState;
 
+const DEPART_HOLD_MS: u64 = 10_000;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
     pub identify_wait_ms: u64,
@@ -79,6 +81,7 @@ enum Timer {
     PickHost,
     HostWifi,
     ClientWifi(Slot),
+    Departure(Slot),
 }
 
 impl<W> Runtime<W> {
@@ -162,6 +165,17 @@ impl<W> Runtime<W> {
                 Timer::PickHost => self.finish_host_pick(deadline, &mut output),
                 Timer::HostWifi => self.host_wifi_deadline(deadline, &mut output),
                 Timer::ClientWifi(slot) => self.client_wifi_deadline(slot, deadline, &mut output),
+                Timer::Departure(slot) => {
+                    if let Some(state) = &mut self.slots[slot.index()] {
+                        state.depart_until_ms = None;
+                        Self::log(
+                            &mut output,
+                            deadline,
+                            Some(state.target),
+                            LogKind::DepartureTimedOut,
+                        );
+                    }
+                }
             }
         }
         self.now_ms = at_ms;
@@ -179,6 +193,10 @@ impl<W> Runtime<W> {
                 .slots
                 .each_ref()
                 .map(|slot| slot.as_ref().map(|s| s.connection)),
+            departing: self.slots.each_ref().map(|slot| {
+                slot.as_ref()
+                    .is_some_and(|state| state.phase == SlotPhase::Departing)
+            }),
             host: self.host_generation,
             wifi: self.wifi_generation,
             ..Current::default()
@@ -305,6 +323,11 @@ impl<W> Runtime<W> {
                     .deadline_ms
                     .map(|deadline| (deadline, Timer::ClientWifi(state.target.slot)))
             }))
+            .chain(self.slots.iter().flatten().filter_map(|state| {
+                state
+                    .depart_until_ms
+                    .map(|deadline| (deadline, Timer::Departure(state.target.slot)))
+            }))
             .min_by_key(|(deadline, _)| *deadline)
     }
 
@@ -360,17 +383,14 @@ impl<W> Runtime<W> {
             }
             Input::Pose { slot, status } => self.pose(slot, status, output),
             Input::PowerOff(slot) => {
-                if let Some(state) = &mut self.slots[slot.index()] {
-                    state.client_departed = true;
+                if self.depart(slot, at_ms, output) {
                     output.push(Output::Event(Event::PowerOffNotice {
                         tracker: slot.tracker_key(),
                     }));
                 }
             }
             Input::Reset(slot) => {
-                if let Some(state) = &mut self.slots[slot.index()] {
-                    state.client_departed = true;
-                }
+                self.depart(slot, at_ms, output);
             }
         }
         self.refresh_client_attempts(at_ms);
@@ -378,10 +398,11 @@ impl<W> Runtime<W> {
 
     fn connect(&mut self, target: Target, at_ms: u64, output: &mut Vec<Output>) {
         let slot = target.slot;
-        if self.slots[slot.index()]
-            .as_ref()
-            .is_some_and(|state| state.target == target && state.connection_observed)
-        {
+        if self.slots[slot.index()].as_ref().is_some_and(|state| {
+            state.target == target
+                && state.connection_observed
+                && state.phase != SlotPhase::Departing
+        }) {
             return;
         }
         self.disconnect(slot, at_ms, output);
@@ -423,8 +444,11 @@ impl<W> Runtime<W> {
     }
 
     fn disconnect(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
-        if self.slots[slot.index()].take().is_none() {
+        let Some(state) = self.slots[slot.index()].take() else {
             return;
+        };
+        if state.phase == SlotPhase::Departing {
+            Self::log(output, at_ms, Some(state.target), LogKind::DepartureEnded);
         }
         let setup_host_removed = self.setup_controls_slot(slot);
         if setup_host_removed {
@@ -448,6 +472,50 @@ impl<W> Runtime<W> {
             self.pick_until_ms = None;
             self.pick_claims_only = false;
         }
+    }
+
+    /// Retain the connection epoch until the dongle reports its actual end.
+    /// Host ownership changes immediately, so a later disconnect cannot change it twice.
+    fn depart(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) -> bool {
+        let Some(state) = &mut self.slots[slot.index()] else {
+            return false;
+        };
+        if state.phase == SlotPhase::Departing {
+            return false;
+        }
+        state.phase = SlotPhase::Departing;
+        state.depart_until_ms = Some(at_ms.saturating_add(DEPART_HOLD_MS));
+        state.identify_until_ms = None;
+        state.wifi_requested = false;
+        state.client_waiting = false;
+        state.client_attempt = None;
+        state.role_generation = None;
+        Self::log(output, at_ms, Some(state.target), LogKind::Departing);
+        let setup_host_removed = self.setup_controls_slot(slot);
+        if setup_host_removed {
+            self.pending_setup_host = None;
+        }
+        if self
+            .active_setup_host
+            .is_some_and(|connection| connection.target.slot == slot)
+        {
+            self.active_setup_host = None;
+        }
+        if self.host.is_some_and(|host| host.slot == slot) {
+            self.clear_host();
+            self.replace_host(at_ms, output);
+        } else if setup_host_removed && self.host.is_none() {
+            self.replace_host(at_ms, output);
+        } else if !self
+            .slots
+            .iter()
+            .flatten()
+            .any(|state| state.phase == SlotPhase::ChoosingHost)
+        {
+            self.pick_until_ms = None;
+            self.pick_claims_only = false;
+        }
+        true
     }
 
     fn clear_connections(&mut self) {
