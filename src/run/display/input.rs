@@ -1260,7 +1260,7 @@ mod tests {
                 host: TrackerKey(1),
             };
             assert_eq!(
-                events(&adapter.advance_to(7_201)).contains(&&timeout),
+                events(&adapter.advance_to(12_201)).contains(&&timeout),
                 expect_timeout
             );
         }
@@ -1275,7 +1275,7 @@ mod tests {
         adapter.report(&text(200, 1, 1, b"NAZZ"));
         adapter.report(&pose(2_000, 1, 1, 255, 2));
         assert!(
-            events(&adapter.advance_to(7_201)).contains(&&Event::HostWifiTimedOut {
+            events(&adapter.advance_to(12_201)).contains(&&Event::HostWifiTimedOut {
                 host: TrackerKey(1),
             })
         );
@@ -1301,8 +1301,8 @@ mod tests {
             assert!(!events(&outputs).contains(&&timeout));
             adapter.report(&text(9_020, 1, identity, b"NAZZ"));
 
-            assert!(!events(&adapter.advance_to(16_020)).contains(&&timeout));
-            assert!(events(&adapter.advance_to(16_021)).contains(&&timeout));
+            assert!(!events(&adapter.advance_to(21_020)).contains(&&timeout));
+            assert!(events(&adapter.advance_to(21_021)).contains(&&timeout));
         }
     }
 
@@ -1342,13 +1342,13 @@ mod tests {
             assert!(display.apply(2_000, promoted).is_empty());
             assert!(display.apply(5_001, adapter.advance_to(5_001)).is_empty());
             if tracks_as_host {
-                let tracked = adapter.report(&pose(7_900, 2, 2, 201, 2));
-                assert!(display.apply(7_900, tracked).is_empty());
+                let tracked = adapter.report(&pose(12_900, 2, 2, 201, 2));
+                assert!(display.apply(12_900, tracked).is_empty());
             }
-            assert!(display.apply(8_000, adapter.advance_to(8_000)).is_empty());
+            assert!(display.apply(13_000, adapter.advance_to(13_000)).is_empty());
 
-            let final_wait = adapter.advance_to(8_001);
-            let notices = display.apply(8_001, final_wait);
+            let final_wait = adapter.advance_to(13_001);
+            let notices = display.apply(13_001, final_wait);
             if tracks_as_host {
                 assert!(notices.is_empty());
                 assert_eq!(
@@ -1364,7 +1364,7 @@ mod tests {
                 );
                 assert_eq!(display.lines(), ["★ VIVE Ultimate Tracker（…1002） 異常"]);
             }
-            assert!(display.apply(8_002, adapter.advance_to(8_002)).is_empty());
+            assert!(display.apply(13_002, adapter.advance_to(13_002)).is_empty());
         }
     }
 }
