@@ -124,19 +124,43 @@ catalog! {
     Dc17 => ("DC-17", Query, Analysis),
 
     Tc01 => ("TC-01", StateChanging, Analysis),
-    Tc02 => ("TC-02", StateChanging, PartialDeviceAnalysis),
-    Tc02m => ("TC-02m", UserActionOnly, DeviceAnalysis),
+    Tc02 => ("TC-02", StateChanging, PartialDeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
+    Tc02m => ("TC-02m", UserActionOnly, DeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
     Tc02x => ("TC-02x", ProhibitedEraseOrWrite, Unverified),
     Tc03 => ("TC-03", StateChanging, Analysis),
     Tc04 => ("TC-04", StateChanging, Analysis),
-    Tc05 => ("TC-05", StateChanging, DeviceAnalysis),
-    Tc06 => ("TC-06", StateChanging, DeviceAnalysis),
-    Tc07 => ("TC-07", StateChanging, DeviceAnalysis),
+    Tc05 => ("TC-05", StateChanging, DeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
+    Tc06 => ("TC-06", StateChanging, DeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
+    Tc07 => ("TC-07", StateChanging, DeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
     Tc08 => ("TC-08", StateChanging, PartialDeviceAnalysis),
     Tc09 => ("TC-09", StateChanging, PartialDeviceAnalysis),
-    Tc10 => ("TC-10", StateChanging, DeviceAnalysis),
-    Tc11 => ("TC-11", StateChanging, DeviceAnalysis),
-    Tc12 => ("TC-12", StateChanging, PartialDeviceAnalysis),
+    Tc10 => ("TC-10", StateChanging, DeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
+    Tc11 => ("TC-11", StateChanging, DeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
+    Tc12 => ("TC-12", StateChanging, PartialDeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
     Tc13 => ("TC-13", StateChanging, Analysis),
     Tc14 => ("TC-14", StateChanging, PartialDeviceAnalysis),
     Tc20 => ("TC-20", Query, Analysis),
@@ -145,8 +169,14 @@ catalog! {
     Tc30 => ("TC-30", StateChanging, Unverified),
     Tc31 => ("TC-31", ProhibitedEraseOrWrite, Analysis),
     Tc32 => ("TC-32", ProhibitedEraseOrWrite, Analysis),
-    Tc33 => ("TC-33", UserActionOnly, DeviceAnalysis),
-    Tc34 => ("TC-34", UserActionOnly, DeviceAnalysis),
+    Tc33 => ("TC-33", UserActionOnly, DeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
+    Tc34 => ("TC-34", UserActionOnly, DeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
     Tc35 => ("TC-35", StateChanging, Analysis),
     Tc36 => ("TC-36", Unknown, Unverified),
     Tc40 => ("TC-40", StateChanging, DeviceAnalysis),
@@ -158,7 +188,10 @@ catalog! {
     Tc43 => ("TC-43", ProhibitedEraseOrWrite, Analysis),
     Tc44 => ("TC-44", ProhibitedEraseOrWrite, Analysis),
     Tc45 => ("TC-45", StateChanging, Unverified),
-    Tc50 => ("TC-50", StateChanging, DeviceAnalysis),
+    Tc50 => ("TC-50", StateChanging, DeviceAnalysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
     Tc51 => ("TC-51", Unknown, Unverified),
     Tc52 => ("TC-52", Unknown, Unverified),
 

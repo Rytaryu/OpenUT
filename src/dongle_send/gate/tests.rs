@@ -199,6 +199,7 @@ fn forged_operation_handoffs() -> Vec<Handed> {
         send: wake.into(),
         report: wake.build().unwrap(),
     });
+    result.push(handed(SendKind::ShareWifi, 105));
     result
 }
 

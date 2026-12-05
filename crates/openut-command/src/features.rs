@@ -155,13 +155,27 @@ mod tests {
     }
 
     #[test]
-    fn tc41_is_the_only_owner_confirmed_command_in_the_current_catalog() {
+    fn only_the_approved_power_k6_and_core_k4_commands_have_owner_confirmation() {
         let proof = Some(OwnerConfirmation {
             date: "2026-12-05",
             issue_or_pr: 629,
         });
+        let confirmed = [
+            CommandId::Tc41,
+            CommandId::Tc05,
+            CommandId::Tc07,
+            CommandId::Tc06,
+            CommandId::Tc11,
+            CommandId::Tc02,
+            CommandId::Tc10,
+            CommandId::Tc12,
+            CommandId::Tc50,
+            CommandId::Tc02m,
+            CommandId::Tc34,
+            CommandId::Tc33,
+        ];
         for spec in COMMANDS {
-            let expected = if spec.id == CommandId::Tc41 {
+            let expected = if confirmed.contains(&spec.id) {
                 proof
             } else {
                 None
@@ -173,10 +187,24 @@ mod tests {
             CommandId::Tc41.spec().confidence,
             crate::Confidence::Analysis
         );
+        for id in [
+            CommandId::Tc50,
+            CommandId::Tc02m,
+            CommandId::Tc34,
+            CommandId::Tc33,
+        ] {
+            assert_eq!(
+                id.spec().confidence,
+                crate::Confidence::DeviceAnalysis,
+                "{id}"
+            );
+        }
     }
 
     #[test]
     fn current_catalog_enables_only_power_without_the_development_opt_in() {
+        // Confirming the core commands and K6 commands leaves both operations
+        // incomplete: setup still needs TC-09, and tracking needs six more IDs.
         for (release, opt_in) in [(true, false), (true, true), (false, false)] {
             let available = FeatureSet::available(release, opt_in, COMMANDS);
             assert_eq!(available.operations(), [Operation::Power]);
