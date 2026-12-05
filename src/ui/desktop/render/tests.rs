@@ -212,7 +212,7 @@ fn tracker_shapes(
     context.set_visuals(visuals());
     let mut shapes = Vec::new();
     for frame in 0..2 {
-        let output = context.run_ui(
+        let mut output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 640.0))),
                 time: Some(frame as f64),
@@ -233,6 +233,7 @@ fn tracker_shapes(
                 );
             },
         );
+        output.textures_delta.clear();
         shapes = output.shapes;
     }
     shapes
