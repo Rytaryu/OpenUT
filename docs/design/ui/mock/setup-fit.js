@@ -33,8 +33,13 @@ const path = require("path");
     const hostW = 30 + 10 + Math.max(14 + 4 + m(700, 14, X.rowName(99)), m(400, 13, long.slice(0, -4)) + m(700, 13, long.slice(-4)));
     add("上の行（題 ＋ 24 ＋ 作るトラッカー〔32 文字のシリアル番号〕＋ 24 ＋ 閉じる・やり直す）",
       m(700, 22, U.title) + 24 + hostW + 24 + btn(U.close) + 8 + btn(U.retry), 1000 - 40);
-    // Hint pill (3.4): 14 + mark 22 + 10 + words + 16.
-    for (const [k, s] of Object.entries(U.hint)) add(`ヒント「${s.replace(/\|/g, "")}」（14 ＋ 22 ＋ 10 ＋ 22 Bold ＋ 16）`, 14 + 22 + 10 + m(700, 22, s) + 16, MIN.left);
+    // Hint pill (3.4): 14 + mark 22 + 10 + words + 16. The words wrap in the left column less 62 (setup.html, setup.rs);
+    // the need is the widest line.
+    const hintLines = (s, g) => wrap(s, F(700, 22), g.left - 62);
+    for (const [k, s] of Object.entries(U.hint)) {
+      const ls = hintLines(s, MIN);
+      add(`ヒント「${s.replace(/\|/g, "")}」（14 ＋ 22 ＋ 10 ＋ 22 Bold ＋ 16。${ls.length} 行）`, 62 + Math.max(...ls.map((l) => m(700, 22, l))), MIN.left);
+    }
     // Result head (4.5): mark 22 + 10 + 22 Bold, in the square.
     for (const q of Object.values(U.quality)) add(`結果の行「${U.overall(q)}」（22 ＋ 10 ＋ 22 Bold）`, 22 + 10 + m(700, 22, U.overall(q)), MIN.side);
     // The room as a box (4.3): in the left column under 3 lines and a hint; in the square between the result row and
@@ -42,6 +47,12 @@ const path = require("path");
     const aspect = 400 / 338.4, roomH = (g) => Math.min(240, g.ih - 3 * 42 - 24 - 50 - 16);
     add("左の列の部屋の箱（幅。高さ " + roomH(MIN) + " のとき）", roomH(MIN) * aspect, MIN.left);
     add("左の列の高さ（いますること 3 行 ＋ ヒント ＋ 16 ＋ 部屋の箱）", 3 * 42 + 24 + 50 + 16 + roomH(MIN), MIN.ih);
+    // The hints of the scan (too fast, not tracking) show only under the lines of the scan (setup.md 2.1; setup/model.rs).
+    // A hint of 2 lines must still leave the room box its place.
+    const scanLines = Math.max(...[U.scan, U.back, U.face, U.turn].map((s) => wrap(s, F(700, 30), MIN.left).length));
+    const scanHint = Math.max(hintLines(U.hint.slow, MIN).length, hintLines(U.hint.room, MIN).length);
+    add(`左の列の高さ（スキャン。いますること ${scanLines} 行 ＋ ヒント ${scanHint} 行 ＋ 16 ＋ 部屋の箱）`,
+      scanLines * 42 + 24 + 20 + 30 * scanHint + 16 + roomH(MIN), MIN.ih);
     const boxH = Math.min(MIN.side - 92, MIN.side / aspect);
     add("結果の部屋の箱（幅。高さ " + Math.floor(boxH) + " のとき）", boxH * aspect, MIN.side);
     add("結果の高さ（結果の行 30 ＋ 18 ＋ 箱 ＋ 18 ＋ 凡例 22）", 30 + 18 + boxH + 18 + 22, MIN.side);
@@ -49,9 +60,9 @@ const path = require("path");
     const item = (q) => 22 + 8 + m(400, 16, q);
     add("凡例（良好・普通・悪い・分からない。16。あいだ 24）", [U.quality.good, U.quality.fair, U.quality.poor, U.quality.unknown].map(item).reduce((x, y) => x + y, 0) + 3 * 24, MIN.side);
     add("左の列の高さ（見出し 2 行 ＋ 次にすること 3 行。止まったとき）", 2 * 42 + 10 + 3 * 30, MIN.ih);
-    // Step 3 has the longest sentence (it says where to stand) and may show the hint; it has no room picture.
-    const c3 = wrap(U.center, F(700, 30), MIN.left).length;
-    add(`左の列の高さ（手順 3。いますること ${c3} 行 ＋ ヒント）`, c3 * 42 + 24 + 50, MIN.ih);
+    // Step 3 has the line under the big one (how to hold the tracker) and may show the hint; it has no room picture.
+    const c3 = wrap(U.center, F(700, 30), MIN.left).length, n3 = wrap(U.centerNote, F(400, 22), MIN.left).length;
+    add(`左の列の高さ（手順 3。いますること ${c3} 行 ＋ 1 行 ${n3} 行 ＋ ヒント）`, c3 * 42 + 10 + n3 * 30 + 24 + 50, MIN.ih);
     // The reasons setup did not start (2.3): the dialog of screens.md 1.4, 440 wide, 24 inside, so 392 for the words.
     for (const [k, t] of Object.entries({ noTracker: U.noTracker, adopted: U.adopted })) {
       add(`始められない ${k} の題（16 Bold）`, m(700, 16, t.title), 440 - 48);
@@ -77,12 +88,16 @@ const path = require("path");
     lines.push({ name: "手順 1 の 1 行", size: "16", min: wrap(U.identifyNote, F(400, 16), MIN.left), first: wrap(U.identifyNote, F(400, 16), FIRST.left) });
     say30("手順 2", U.starting);
     say30("手順 3", U.center);
+    say22("手順 3 の 1 行", U.centerNote);
     say30("しゃがむ", U.lowIntro);
     say30("立つ", U.highIntro);
     say30("スキャン", U.scan);
     say30("正面に戻す", U.back);
     say30("コンピューターに向ける（エリア 0・4）", U.face);
     say30("右へ", U.turn);
+    // The hints, in the pill (22 Bold, the left column less 62).
+    for (const [k, n] of [["slow", "速すぎる"], ["room", "位置を出せていない"], ["level", "水平でない"]])
+      lines.push({ name: `ヒント（${n}）`, size: "22 Bold", min: hintLines(U.hint[k], MIN), first: hintLines(U.hint[k], FIRST) });
     say30("スキャンが終わった", U.scanned);
     say30("保存している", U.saving, true);
     say30("保存した", U.saved, true);

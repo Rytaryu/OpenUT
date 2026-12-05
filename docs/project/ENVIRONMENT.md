@@ -46,7 +46,7 @@ PM は、デスクトップの Claude のアプリに `C:\UTLogs` をつない�
 
 | 対象 | 状態 | 根拠 | 確かめた日 |
 |---|---|---|---|
-| `C:\OpenUT-test`（成果物を展開する場所） | 動作確認済み。入っているビルドは、12/5 の昼の時点で `df95cc8`（オーナーの報告と、アプリのログ） | #376、`docs/research/findings-2026-12-05-noon.md` | 12/5 |
+| `C:\OpenUT-test`（成果物を展開する場所） | 動作確認済み。入っているビルドは、12/5 の夕方の時点で `4527269`（オーナーの報告と、アプリのログ・ドングルの記録の時刻） | #376、`docs/research/findings-2026-12-05-evening.md` | 12/5 |
 | OpenUT の SteamVR ドライバーの登録（`openut driver register`） | 動作確認済み（11/29 から SteamVR に OpenUT のデバイスが出ている） | #120、#220、#267 | 12/2 |
 | VIVE Hub の SteamVR ドライバーの入り切り（`openut driver hub-off`・`hub-on`） | 動作確認済み（12/1 に、切ると OpenUT の 3 台だけが出て、入れると元に戻った）。いまどちらになっているかは未確認（`openut driver status` で分かる） | #220、D-90 | 12/1 |
 | ログの収集（`C:\UTLogs\Collect-UTLogs.cmd`。VIVE Hub のログと、トラッカーの中のログ） | 動作確認済み（1 台ずつつなぐ流れ）。2 台以上をつないだままの流れは未確認 | `history/STATUS-until-2026-12-03.md` の「ログの収集」 | 12/1 |
