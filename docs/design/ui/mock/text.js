@@ -280,19 +280,21 @@
       centerNote: "胸の高さで、|トラッカーを|コンピューターに|向けてください",
       lowIntro: "しゃがんで、|トラッカーを|コンピューターに|向けてください",
       highIntro: "立ち上がって、|トラッカーを|コンピューターに|向けてください",
-      scan: "トラッカーを|上、|下、|左、|右に|90度|振ってください",
-      // armed is false (design 7.2): a mark has just been counted, or an area has ended; nothing counts until the front.
-      back: "トラッカーを|正面に|戻してください",
-      // the first area of a row (4 or 0) before the camera has faced the computer (design 7.1, step 5)
-      face: "トラッカーを|コンピューターに|向けてください",
+      // The line of the whole scan (design 7.1, step 4). No angle (#597): the swing counts at about 45 deg (30 down), and
+      // deeper is not needed (#572); the blue arc and the sound say when it is far enough. The line does not change
+      // with armed (#593, D-225): there is no "back to the front" and no "towards the computer" inside the scan; the
+      // first area of a row starts only once the tracker faces the computer (the intro screens wait for it).
+      scan: "トラッカーを|上、|下、|左、|右に|振ってください",
+      // From area_done to next_area_started, whatever armed is (design 7.3 3); also after the minimum length, until the
+      // user has turned (D-226).
       turn: "右へ|90度|向きを|変えてください",
       // hint of the view (design 7.2): too fast, not tracking, not level. room may take 2 lines at the minimum size
       // (setup.md 8); it breaks only between the camera and what to do with it.
       hint: { slow: "ゆっくり|動かしてください", room: "トラッカーのカメラを|部屋に向けてください", level: "まっすぐ|持ってください" },
       // lost of the view (design 4.9, #560): the tracker has lost its position during steps 3 to 5. The big line says
       // what happened (the words of fail.noPose); the line under it says what to do, in the words of steps 2 and 3
-      // (chest height, towards the computer, held still). Back from lost, the screen is the scan again (armed is false,
-      // so the big line is back or face): no words of its own. setup.md 2.5.
+      // (chest height, towards the computer, held still). Back from lost, the screen is the scan again, with the line
+      // of the scan or of the turn (#597): no words of its own. setup.md 2.5.
       lost: "トラッカーが|位置を|見失いました",
       lostNext: "胸の高さで、|トラッカーを|コンピューターに|向けて、|動かさずに持ってください",
       // The two lengths drawn in the picture of step 3 (VIVE Hub's numbers).
