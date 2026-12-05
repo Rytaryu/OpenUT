@@ -40,6 +40,8 @@ impl Replay {
     }
 
     fn update(&mut self, at_ms: u64) {
+        self.display
+            .update_connection_runtime(self.tracker.connection_runtime_view());
         let (connected, unknown_host_wifi) = self.tracker.connection_advice_state();
         self.display.update_connection_advice(
             at_ms,
@@ -61,6 +63,8 @@ impl Replay {
     }
 
     fn apply(&mut self, at_ms: u64, output: Vec<Output>) {
+        self.display
+            .update_connection_runtime(self.tracker.connection_runtime_view());
         let (connected, unknown_host_wifi) = self.tracker.connection_advice_state();
         self.notices
             .extend(self.display.apply_with_connection_advice(
@@ -84,6 +88,58 @@ fn slots() -> [SlotStatus; Slot::COUNT] {
         timeout_ms: 0,
         flags: 0x32,
     }; Slot::COUNT]
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn slot_record_guidance_replay_uses_latest_receipt_and_does_not_adopt_rf_connections() {
+    use openut_runtime::wake::ReceivedSlots;
+    let mut replay = Replay::new(Some(Trial::Mvp), 30_000);
+    assert_eq!(
+        replay.tracker.connection_runtime_view().recorded_slots,
+        None
+    );
+    replay.advance(30_000);
+    assert_eq!(replay.advice(), Some(ConnectionAdvice::Pair));
+    let mut empty = slots();
+    for slot in &mut empty {
+        slot.flags &= !2;
+    }
+    // Status 8 with no record bit still neither connects nor counts as a pairing record.
+    replay.report(rf(30_001, empty));
+    assert_eq!(replay.advice(), Some(ConnectionAdvice::FirstPair));
+    assert!(
+        !replay
+            .tracker
+            .current()
+            .connections
+            .iter()
+            .any(Option::is_some)
+    );
+    replay.tracker.observe_received_slots(ReceivedSlots {
+        received_at_us: 30_002_000,
+        slots: slots(),
+    });
+    replay.update(30_002);
+    assert_eq!(replay.advice(), Some(ConnectionAdvice::Pair));
+    replay.tracker.observe_received_slots(ReceivedSlots {
+        received_at_us: 30_000_000,
+        slots: empty,
+    });
+    replay.update(30_003);
+    assert_eq!(
+        replay.tracker.connection_runtime_view().recorded_slots,
+        Some(true)
+    );
+    replay.report(rf(30_004, empty));
+    assert_eq!(replay.advice(), Some(ConnectionAdvice::FirstPair));
+    assert!(
+        !replay
+            .trace
+            .iter()
+            .any(|output| matches!(output, Output::Send(_)))
+    );
+    assert!(replay.notices.is_empty());
 }
 
 fn rf(at_ms: u64, slots: [SlotStatus; Slot::COUNT]) -> openut_dongle::record::RawReport {

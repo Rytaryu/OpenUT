@@ -4,7 +4,8 @@ use std::array;
 use std::f64::consts::TAU;
 use std::sync::LazyLock;
 
-use eframe::egui::{self, Color32, Painter, Pos2, Shape, Stroke};
+use eframe::egui::epaint::tessellator::Path;
+use eframe::egui::{self, Color32, Mesh, Painter, Pos2, Shape, Stroke, Vec2};
 use openut_space::{Quat, Vec3};
 
 const SEGMENTS: usize = 112;
@@ -363,17 +364,57 @@ impl Projection {
     }
 
     fn fill(&self, painter: &Painter, points: &[Vec3], fill: Color32) {
-        painter.add(Shape::convex_polygon(
-            self.path(points),
+        paint_closed_path(
+            painter,
+            &self.path(points),
             fill,
             Stroke::new(0.7 * self.scale, fill),
-        ));
+        );
     }
 
     fn face(&self, painter: &Painter, face: &Face, albedo: Rgb) {
         let (diffuse, specular) = self.shade(face);
         self.fill(painter, &face.points, color(albedo, diffuse, specular));
     }
+}
+
+// Near edge-on faces turn almost 180 degrees at a corner. Limit the joined
+// normals before egui expands the path for its stroke and antialiasing fringe.
+// The ordinary joins, projected geometry, and seam-covering stroke stay intact.
+fn paint_closed_path(painter: &Painter, points: &[Pos2], fill: Color32, stroke: Stroke) {
+    if points.len() < 2 {
+        return;
+    }
+    const MITER_LIMIT: f32 = 2.0;
+    let mut path = Path::default();
+    for (index, &point) in points.iter().enumerate() {
+        let previous = points[(index + points.len() - 1) % points.len()];
+        let next = points[(index + 1) % points.len()];
+        let mut incoming = (point - previous).normalized().rot90();
+        let mut outgoing = (next - point).normalized().rot90();
+        if incoming == Vec2::ZERO {
+            incoming = outgoing;
+        } else if outgoing == Vec2::ZERO {
+            outgoing = incoming;
+        }
+        let normal = (incoming + outgoing) * 0.5;
+        let length_sq = normal.length_sq();
+        let joined = if length_sq >= MITER_LIMIT.recip().powi(2) {
+            normal / length_sq
+        } else {
+            normal.normalized() * MITER_LIMIT
+        };
+        path.add_point(point, joined);
+    }
+    let options = painter.ctx().tessellation_options(|options| *options);
+    let feathering = if options.feathering {
+        options.feathering_size_in_pixels / painter.ctx().pixels_per_point()
+    } else {
+        0.0
+    };
+    let mut mesh = Mesh::default();
+    path.fill_and_stroke(feathering, fill, &stroke.into(), &mut mesh);
+    painter.add(Shape::mesh(mesh));
 }
 
 fn color(rgb: Rgb, diffuse: f64, specular: f64) -> Color32 {
@@ -433,13 +474,15 @@ pub(super) fn paint(painter: &Painter, center: Pos2, scale: f32, orientation: Qu
         if view.visible(&g.plate) {
             view.face(painter, &g.plate, palette.plate);
             let (diffuse, specular) = view.shade(&g.plate);
-            painter.add(Shape::closed_line(
-                view.path(&g.mark),
+            paint_closed_path(
+                painter,
+                &view.path(&g.mark),
+                Color32::TRANSPARENT,
                 Stroke::new(
                     1.4 * PX_PER_MM as f32 * scale,
                     color(palette.plate, diffuse * palette.mark, specular),
                 ),
-            ));
+            );
         }
     }
     for camera in &g.cameras {
@@ -469,11 +512,12 @@ pub(super) fn paint(painter: &Painter, center: Pos2, scale: f32, orientation: Qu
             &camera.glass,
             color(palette.glass, 1.0, specular * 0.6),
         );
-        painter.add(Shape::convex_polygon(
-            view.path(&camera.glint),
+        paint_closed_path(
+            painter,
+            &view.path(&camera.glint),
             Color32::from_rgb(236, 239, 244).gamma_multiply((0.3 + specular) as f32),
             Stroke::NONE,
-        ));
+        );
     }
     if view.visible(&g.led) {
         view.fill(painter, &g.led.points, tint(palette.led));
@@ -517,3 +561,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tracker/tests.rs"]
+mod render_tests;

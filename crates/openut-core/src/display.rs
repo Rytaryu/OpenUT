@@ -57,25 +57,36 @@ pub enum CalibrationView {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectionAdvice {
+    PowerOn,
+    Retry,
     Reconnect,
     Pair,
+    FirstPair,
+    FirstPairTry,
     UnknownHost,
 }
 
 impl ConnectionAdvice {
     pub const fn headline(self) -> &'static str {
         match self {
-            Self::Reconnect | Self::Pair => "トラッカーが|つながっていません",
+            Self::PowerOn => "ペアリング済みの|トラッカーを|待っています",
+            Self::Retry | Self::Reconnect | Self::Pair => "トラッカーが|つながっていません",
+            Self::FirstPair | Self::FirstPairTry => "ペアリング済みの|トラッカーが|ありません",
             Self::UnknownHost => "OpenUTの|起動前に|つながった|トラッカーが|あります",
         }
     }
 
     pub const fn action(self) -> &'static str {
         match self {
+            Self::PowerOn => "使う|トラッカーの|電源を|入れてください",
+            Self::Retry => {
+                "電源を|入れ直してください。\nそれでも|つながらないときは、|新規ペアリングを|開いてください"
+            }
             Self::Reconnect => "トラッカーの|電源を|入れ直してください",
-            Self::Pair => {
+            Self::Pair | Self::FirstPair => {
                 "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください"
             }
+            Self::FirstPairTry => "openut run --try MVPで|起動し直してください",
             Self::UnknownHost => "すべての|トラッカーの|電源を|入れ直してください",
         }
     }
@@ -84,7 +95,7 @@ impl ConnectionAdvice {
         format!(
             "{}。{}",
             self.headline().replace('|', ""),
-            self.action().replace('|', "")
+            self.action().replace(['|', '\n'], "")
         )
     }
 }

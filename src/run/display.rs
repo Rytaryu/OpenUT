@@ -34,6 +34,8 @@ pub(super) struct TrackingDisplay {
     client_wifi_failures: BTreeSet<TrackerKey>,
     pending_client_wifi_failures: Vec<TrackerKey>,
     inherited_host: Option<Slot>,
+    startup_wake: openut_runtime::wake::StartupWakeOutcome,
+    recorded_slots: Option<bool>,
 }
 
 impl TrackingDisplay {
@@ -47,11 +49,18 @@ impl TrackingDisplay {
             client_wifi_failures: BTreeSet::new(),
             pending_client_wifi_failures: Vec::new(),
             inherited_host: None,
+            startup_wake: openut_runtime::wake::StartupWakeOutcome::Unavailable,
+            recorded_slots: None,
         }
     }
 
     pub(super) fn configure_connection_advice(&mut self, delay_ms: u64, pairing: bool) {
         self.connection = connection::ConnectionGuidance::new(delay_ms, pairing);
+    }
+
+    pub(super) fn update_connection_runtime(&mut self, view: openut_runtime::RuntimeView) {
+        self.startup_wake = view.startup_wake;
+        self.recorded_slots = view.recorded_slots;
     }
 
     /// Keep passive battery observations out of the notice engine.
@@ -92,6 +101,8 @@ impl TrackingDisplay {
                 hub_running,
                 connected,
                 unknown_host_wifi,
+                startup_wake: self.startup_wake,
+                recorded_slots: self.recorded_slots,
             },
         );
     }
@@ -222,11 +233,24 @@ impl TrackingDisplay {
         model.map = self.map;
         model.calibration = self.calibration;
         model.connection_advice = connection_advice;
-        model.client_wifi_failures = self
-            .client_wifi_failures
-            .iter()
-            .map(|&tracker| client_wifi_label(snapshot, tracker))
-            .collect();
+        // Match the watcher's row ordering by identity, including unnamed devices.
+        // Runtime guidance must not change the notice engine's rules or episodes.
+        let mut sources: Vec<_> = snapshot.devices.iter().collect();
+        sources.sort_by_key(|device| (device.serial.is_none(), device.serial.as_ref(), device.key));
+        for (source, row) in sources.iter().zip(&mut model.devices) {
+            if let Some(tracker) = source.key
+                && self.client_wifi_failures.contains(&tracker)
+                && source.connection != Connection::Disconnected
+            {
+                row.state = Some(UserState::Fault);
+                model
+                    .client_wifi_failures
+                    .push(client_wifi_label(snapshot, tracker));
+            }
+        }
+        if !model.client_wifi_failures.is_empty() {
+            model.overall = display::Overall::Fault;
+        }
         model
     }
 
@@ -288,7 +312,6 @@ impl TrackingDisplay {
             lines.push(WAITING.to_owned());
         }
         lines.extend(model.connection_advice.map(|advice| advice.message()));
-        lines.extend(model.client_wifi_failures.iter().map(client_wifi_line));
         lines.extend(model.devices.iter().map(|row| device_line(row, &snapshot)));
         lines.extend(map_line(model.map).map(str::to_owned));
         lines.extend(calibration_line(model.calibration).map(str::to_owned));
@@ -353,7 +376,7 @@ fn client_wifi_line(target: &TrackerLabel) -> String {
         || "トラッカー".to_owned(),
         |tail| format!("トラッカー（…{tail}）"),
     );
-    format!("{name}がホストのWi-Fiにつながりません。{name}の電源を入れ直してください。")
+    format!("{name}がほかのトラッカーとつながりません。電源を入れ直してください")
 }
 
 fn map_line(map: MapView) -> Option<&'static str> {
@@ -483,9 +506,7 @@ mod tests {
         baseline.apply(4, []);
         assert_eq!(
             advice,
-            [
-                "トラッカー（…0002）がホストのWi-Fiにつながりません。トラッカー（…0002）の電源を入れ直してください。"
-            ]
+            ["トラッカー（…0002）がほかのトラッカーとつながりません。電源を入れ直してください"]
         );
         assert_eq!(
             display.engine.live_notices(),
@@ -493,6 +514,27 @@ mod tests {
         );
         assert_eq!(display.model().faults, baseline.model().faults);
         assert_eq!(display.model().client_wifi_failures.len(), 1);
+        assert_eq!(display.model().overall, display::Overall::Fault);
+        assert_eq!(
+            display
+                .model()
+                .devices
+                .iter()
+                .find(|row| row
+                    .serial
+                    .as_ref()
+                    .is_some_and(|serial| serial.0 == CLIENT_SERIAL))
+                .unwrap()
+                .state,
+            Some(UserState::Fault)
+        );
+        assert!(
+            !display
+                .lines()
+                .iter()
+                .any(|line| line.contains("ほかのトラッカーと")),
+            "the one-shot guidance must not repeat in periodic console status"
+        );
         assert!(
             advice
                 .iter()
@@ -535,6 +577,19 @@ mod tests {
         let remaining = display.model().client_wifi_failures;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].serial_tail.as_deref(), Some("0003"));
+        assert_ne!(
+            display
+                .model()
+                .devices
+                .iter()
+                .find(|row| row
+                    .serial
+                    .as_ref()
+                    .is_some_and(|serial| serial.0 == CLIENT_SERIAL))
+                .unwrap()
+                .state,
+            Some(UserState::Fault)
+        );
         apply(
             &mut display,
             9,
@@ -547,6 +602,48 @@ mod tests {
         assert_eq!(apply(&mut display, 10, [failure]).len(), 1);
         apply(&mut display, 11, [Event::DongleRemoved]);
         assert!(display.model().client_wifi_failures.is_empty());
+    }
+
+    #[test]
+    fn unnamed_client_failure_marks_only_its_own_row_until_disconnect() {
+        let mut display = TrackingDisplay::new();
+        start_host(&mut display, HOST_SERIAL);
+        for (at, tracker) in [(3, TrackerKey(1)), (4, TrackerKey(3))] {
+            apply(
+                &mut display,
+                at,
+                [Event::TrackerAdded {
+                    tracker,
+                    usb: false,
+                }],
+            );
+        }
+        apply(
+            &mut display,
+            5,
+            [Event::ClientWifiFailed {
+                tracker: TrackerKey(3),
+            }],
+        );
+        let model = display.model();
+        let unnamed = model
+            .devices
+            .iter()
+            .filter(|row| row.serial.is_none())
+            .collect::<Vec<_>>();
+        assert_eq!(unnamed.len(), 2);
+        assert_eq!(unnamed[0].state, Some(UserState::Waiting));
+        assert_eq!(unnamed[1].state, Some(UserState::Fault));
+        apply(
+            &mut display,
+            6,
+            [Event::TrackerRemoved {
+                tracker: TrackerKey(3),
+                usb: false,
+            }],
+        );
+        assert!(display.model().client_wifi_failures.is_empty());
+        assert_ne!(display.model().overall, display::Overall::Fault);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Read-only connection guidance; it never emits runtime inputs or commands.
 
 use openut_core::display::ConnectionAdvice;
+use openut_runtime::wake::StartupWakeOutcome;
 
 #[derive(Clone, Copy)]
 pub(super) struct ConnectionFacts {
@@ -8,6 +9,8 @@ pub(super) struct ConnectionFacts {
     pub hub_running: bool,
     pub connected: bool,
     pub unknown_host_wifi: bool,
+    pub startup_wake: StartupWakeOutcome,
+    pub recorded_slots: Option<bool>,
 }
 
 pub(super) struct ConnectionGuidance {
@@ -31,22 +34,45 @@ impl ConnectionGuidance {
 
     pub fn update(&mut self, at_ms: u64, facts: ConnectionFacts) {
         self.now_ms = self.now_ms.max(at_ms);
-        if !facts.dongle_present || facts.hub_running {
+        if facts.unknown_host_wifi {
+            self.zero_since_ms = None;
+            self.advice = Some(ConnectionAdvice::UnknownHost);
+        } else if !facts.dongle_present || facts.hub_running || facts.connected {
             self.zero_since_ms = None;
             self.advice = None;
-        } else if facts.connected {
-            self.zero_since_ms = None;
-            self.advice = facts
-                .unknown_host_wifi
-                .then_some(ConnectionAdvice::UnknownHost);
         } else {
             let since = *self.zero_since_ms.get_or_insert(self.now_ms);
+            let elapsed = self.now_ms.saturating_sub(since) >= self.delay_ms;
             self.advice =
-                (self.now_ms.saturating_sub(since) >= self.delay_ms).then_some(if self.pairing {
-                    ConnectionAdvice::Pair
+                if cfg!(feature = "unverified-commands") && facts.recorded_slots == Some(false) {
+                    Some(if self.pairing {
+                        ConnectionAdvice::FirstPair
+                    } else {
+                        ConnectionAdvice::FirstPairTry
+                    })
+                } else if matches!(
+                    facts.startup_wake,
+                    StartupWakeOutcome::Woken | StartupWakeOutcome::NotNeeded
+                ) && facts.recorded_slots == Some(true)
+                {
+                    Some(if !elapsed {
+                        ConnectionAdvice::PowerOn
+                    } else if self.pairing {
+                        ConnectionAdvice::Retry
+                    } else {
+                        ConnectionAdvice::Reconnect
+                    })
+                } else if facts.startup_wake == StartupWakeOutcome::Pending
+                    && facts.recorded_slots.is_some()
+                {
+                    None
                 } else {
-                    ConnectionAdvice::Reconnect
-                });
+                    elapsed.then_some(if self.pairing {
+                        ConnectionAdvice::Pair
+                    } else {
+                        ConnectionAdvice::Reconnect
+                    })
+                };
         }
     }
 }
@@ -54,6 +80,127 @@ impl ConnectionGuidance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn empty(startup_wake: StartupWakeOutcome, recorded_slots: Option<bool>) -> ConnectionFacts {
+        ConnectionFacts {
+            dongle_present: true,
+            hub_running: false,
+            connected: false,
+            unknown_host_wifi: false,
+            startup_wake,
+            recorded_slots,
+        }
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    #[test]
+    fn approved_waiting_guidance_matrix_uses_startup_result_records_and_pairing_scope() {
+        use ConnectionAdvice::*;
+        use StartupWakeOutcome::*;
+        for (startup, records, pairing, before, after) in [
+            (Pending, Some(true), true, None, None),
+            (Pending, None, true, None, Some(Pair)),
+            (Pending, None, false, None, Some(Reconnect)),
+            (Pending, Some(false), true, Some(FirstPair), Some(FirstPair)),
+            (
+                Pending,
+                Some(false),
+                false,
+                Some(FirstPairTry),
+                Some(FirstPairTry),
+            ),
+            (Woken, Some(true), true, Some(PowerOn), Some(Retry)),
+            (NotNeeded, Some(true), true, Some(PowerOn), Some(Retry)),
+            (Woken, Some(true), false, Some(PowerOn), Some(Reconnect)),
+            (NotNeeded, Some(true), false, Some(PowerOn), Some(Reconnect)),
+            (Unavailable, Some(true), true, None, Some(Pair)),
+            (Unavailable, Some(true), false, None, Some(Reconnect)),
+            (Unavailable, None, true, None, Some(Pair)),
+            (Unavailable, None, false, None, Some(Reconnect)),
+            (Woken, None, true, None, Some(Pair)),
+            (
+                Unavailable,
+                Some(false),
+                true,
+                Some(FirstPair),
+                Some(FirstPair),
+            ),
+            (
+                Unavailable,
+                Some(false),
+                false,
+                Some(FirstPairTry),
+                Some(FirstPairTry),
+            ),
+        ] {
+            let mut guidance = ConnectionGuidance::new(30_000, pairing);
+            let facts = empty(startup, records);
+            guidance.update(0, facts);
+            guidance.update(29_999, facts);
+            assert_eq!(guidance.advice, before, "{startup:?} {records:?} {pairing}");
+            guidance.update(30_000, facts);
+            assert_eq!(guidance.advice, after, "{startup:?} {records:?} {pairing}");
+        }
+    }
+
+    #[cfg(not(feature = "unverified-commands"))]
+    #[test]
+    fn default_build_keeps_the_existing_reconnect_guidance_when_records_are_empty() {
+        let mut guidance = ConnectionGuidance::new(30_000, false);
+        let facts = empty(StartupWakeOutcome::Unavailable, Some(false));
+        guidance.update(0, facts);
+        assert_eq!(guidance.advice, None);
+        guidance.update(30_000, facts);
+        assert_eq!(guidance.advice, Some(ConnectionAdvice::Reconnect));
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    #[test]
+    fn chronological_zero_connection_replay_keeps_the_clock_across_late_wake_results() {
+        use ConnectionAdvice::*;
+        use StartupWakeOutcome::*;
+        let mut guidance = ConnectionGuidance::new(30_000, true);
+        for (at, startup, records, connected, expected) in [
+            (0, Pending, None, false, None),
+            (500, Pending, Some(true), false, None),
+            (900, Woken, Some(true), false, Some(PowerOn)),
+            (29_999, Woken, Some(true), false, Some(PowerOn)),
+            (30_000, Woken, Some(true), false, Some(Retry)),
+            (30_001, Woken, Some(true), true, None),
+            (40_000, Woken, Some(true), false, Some(PowerOn)),
+            (40_001, Woken, Some(false), false, Some(FirstPair)),
+            (40_002, Woken, Some(true), false, Some(PowerOn)),
+            (69_999, Woken, Some(true), false, Some(PowerOn)),
+            (70_000, Woken, Some(true), false, Some(Retry)),
+        ] {
+            let mut facts = empty(startup, records);
+            facts.connected = connected;
+            guidance.update(at, facts);
+            assert_eq!(guidance.advice, expected, "at {at}");
+        }
+    }
+
+    #[test]
+    fn connected_and_unavailable_states_hide_waiting_guidance_but_unknown_host_has_priority() {
+        let mut guidance = ConnectionGuidance::new(0, true);
+        for (dongle_present, hub_running, connected) in [
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let mut facts = empty(StartupWakeOutcome::Unavailable, Some(false));
+            facts.dongle_present = dongle_present;
+            facts.hub_running = hub_running;
+            facts.connected = connected;
+            guidance.update(0, facts);
+            assert_eq!(guidance.advice, None);
+        }
+        let mut facts = empty(StartupWakeOutcome::Unavailable, Some(false));
+        facts.connected = true;
+        facts.unknown_host_wifi = true;
+        guidance.update(1, facts);
+        assert_eq!(guidance.advice, Some(ConnectionAdvice::UnknownHost));
+    }
 
     #[test]
     fn the_zero_connection_clock_is_monotonic_and_uses_saturating_elapsed_time() {
@@ -63,6 +210,8 @@ mod tests {
             hub_running: false,
             connected: false,
             unknown_host_wifi: false,
+            startup_wake: StartupWakeOutcome::Unavailable,
+            recorded_slots: None,
         };
         guidance.update(2_000, empty);
         guidance.update(1_000, empty);

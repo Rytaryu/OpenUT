@@ -27,6 +27,87 @@ fn screen(view: &SetupView) -> Screen {
     present(view, None).expect("visible setup stage")
 }
 
+fn mock_word(section: &str, key: &str) -> &'static str {
+    let source = include_str!("../../../../docs/design/ui/mock/text.js");
+    let setup = source.split_once("    setup: {").expect("setup words").1;
+    let section = if section.is_empty() {
+        setup
+    } else {
+        setup.split_once(section).expect("setup word section").1
+    };
+    let word = section
+        .split_once(&format!("{key}: \""))
+        .expect("approved setup word")
+        .1
+        .split_once('"')
+        .expect("end of approved setup word")
+        .0;
+    let design = include_str!("../../../../docs/design/ui/setup.md").replace('|', "");
+    assert!(
+        design.contains(&word.replace('|', "")),
+        "approved setup word must also appear in the design: {word}"
+    );
+    word
+}
+
+#[test]
+fn holding_and_centering_words_match_the_approved_mock_character_for_character() {
+    for (stage, step, key, expected) in [
+        (
+            Stage::Starting,
+            2,
+            "starting",
+            "トラッカーを|コンピューターに|向けて、|動かさずに|持ってください",
+        ),
+        (
+            Stage::Center,
+            3,
+            "center",
+            "部屋の中心で、|電源ボタンを押してください",
+        ),
+        (
+            Stage::LowIntro,
+            4,
+            "lowIntro",
+            "しゃがんで、|トラッカーを|コンピューターに|向けてください",
+        ),
+        (
+            Stage::HighIntro,
+            5,
+            "highIntro",
+            "立ち上がって、|トラッカーを|コンピューターに|向けてください",
+        ),
+    ] {
+        assert_eq!(screen(&snapshot(stage, step)).heading, expected);
+        assert_eq!(mock_word("", key), expected);
+    }
+    let expected = "胸の高さで、|トラッカーを|コンピューターに|向けてください";
+    assert_eq!(screen(&snapshot(Stage::Center, 3)).detail, Some(expected));
+    assert_eq!(mock_word("", "centerNote"), expected);
+}
+
+#[test]
+fn facing_and_camera_words_match_the_approved_mock_character_for_character() {
+    let expected = "トラッカーを|コンピューターに|向けてください";
+    for (stage, step, index) in [(Stage::LowScan, 4, 0), (Stage::HighScan, 5, 4)] {
+        let mut view = snapshot(stage, step);
+        view.area = Some(area(index));
+        assert_eq!(screen(&view).heading, expected);
+    }
+    assert_eq!(mock_word("", "face"), expected);
+
+    let mut view = snapshot(Stage::LowScan, 4);
+    view.hint = Some(SetupHint::TrackingLost);
+    let expected = "トラッカーのカメラを|部屋に向けてください";
+    assert_eq!(screen(&view).hint, Some(expected));
+    assert_eq!(mock_word("      hint: {", "room"), expected);
+
+    view.failure = Some(Failure::NotTracking);
+    let expected = "トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください";
+    assert_eq!(screen(&view).detail, Some(expected));
+    assert_eq!(mock_word("      failNext: {", "noPose"), expected);
+}
+
 #[test]
 fn setup_steps_keep_their_places_and_only_identify_esc_cancels() {
     assert_eq!(TITLE, "トラッカーのセットアップ");
@@ -599,7 +680,10 @@ fn current_hints_and_result_quality_use_the_design_words() {
     view.hint = Some(SetupHint::MoveSlowly);
     assert_eq!(screen(&view).hint, Some("ゆっくり|動かしてください"));
     view.hint = Some(SetupHint::TrackingLost);
-    assert_eq!(screen(&view).hint, Some("カメラを|部屋に|向けてください"));
+    assert_eq!(
+        screen(&view).hint,
+        Some("トラッカーのカメラを|部屋に向けてください")
+    );
     view.stage = Stage::Refining;
     assert_eq!(screen(&view).hint, None);
     assert_eq!(
