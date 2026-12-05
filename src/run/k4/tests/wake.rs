@@ -2,6 +2,9 @@
 
 mod reconnect;
 
+#[path = "wake_refresh.rs"]
+mod refresh;
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -488,12 +491,15 @@ fn every_trial_wakes_once_at_startup_then_uses_the_existing_tracking_flow() {
         assert_eq!(
             logs.iter().map(|line| line.id).collect::<Vec<_>>(),
             START_IDS
+                .into_iter()
+                .chain([CommandId::Dc04w])
+                .collect::<Vec<_>>()
         );
-        assert_eq!(replay.frames().len(), 2 + START_IDS.len());
+        assert_eq!(replay.frames().len(), 3 + START_IDS.len());
         replay.feed(statuses(24_200, p0()));
         replay.tick(24_201);
         assert!(replay.transport.take_logs().is_empty());
-        assert_eq!(replay.queries.load(Ordering::Relaxed), 1);
+        assert_eq!(replay.queries.load(Ordering::Relaxed), 2);
     }
 }
 

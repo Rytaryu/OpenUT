@@ -419,6 +419,11 @@ impl K4Transport {
                 }
             }
             self.wake_observed = current;
+            results.extend(self.wake_input(
+                at_ms,
+                WakeInput::PairingRefresh(tracker.pairing_refresh_context()),
+                tracker,
+            ));
             if let Some(status) = tracker.take_rf_status() {
                 results.extend(self.wake_input(at_ms, WakeInput::Statuses(status), tracker));
             }
@@ -457,6 +462,24 @@ impl K4Transport {
                         .as_ref()
                         .is_some_and(|done| done.outcome == SendOutcome::Sent)
                 {
+                    if let Some(reply) = result.pairing_slots.filter(|_| query.is_refresh()) {
+                        let outputs = tracker.pairing_input(
+                            reply.received_at_us / 1_000,
+                            PairingInput::Slots(reply.slots),
+                        );
+                        let mut results =
+                            self.queue
+                                .publish(&self.gate, tracker.current(), false, at_ms);
+                        results.extend(self.enqueue_outputs(at_ms, outputs, &mut display));
+                        self.apply_results(
+                            at_ms,
+                            tracker,
+                            results,
+                            &mut display,
+                            &mut setup,
+                            &mut power,
+                        );
+                    }
                     let results = self.wake_input(
                         at_ms,
                         WakeInput::QuerySent {
@@ -521,7 +544,12 @@ impl K4Transport {
             // Start the reconnect delay at that release, not at the next input.
             let paused = tracker.pairing_operations().0
                 || setup.as_deref().is_some_and(SetupSender::blocks_rewake);
-            let results = self.wake_input(at_ms, WakeInput::RewakePaused(paused), tracker);
+            let mut results = self.wake_input(at_ms, WakeInput::RewakePaused(paused), tracker);
+            results.extend(self.wake_input(
+                at_ms,
+                WakeInput::PairingRefresh(tracker.pairing_refresh_context()),
+                tracker,
+            ));
             self.apply_results(
                 at_ms,
                 tracker,

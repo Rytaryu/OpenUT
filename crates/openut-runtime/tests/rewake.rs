@@ -95,6 +95,11 @@ fn ready() -> Wake {
 fn cut(wake: &mut Wake, at: u64, number: u8) {
     assert!(sends(wake.apply(at, WakeInput::Disconnected(slot(number)), facts())).is_empty());
 }
+fn complete_refresh(wake: &mut Wake, at: u64) {
+    let query = only(wake.apply(at, WakeInput::Tick, facts()), CommandId::Dc04w);
+    assert!(query.is_refresh());
+    assert!(reply(wake, at, query, statuses(&[], 0, 0), facts()).is_empty());
+}
 
 #[test]
 fn a_cut_is_debounced_then_only_recorded_vacant_slots_are_woken() {
@@ -150,6 +155,7 @@ fn three_cuts_one_hundred_ms_apart_share_one_query_and_mask() {
     );
     assert_eq!(send.selected(), [false, true, true, false, true]);
     receipt(&mut wake, 13_202, send, facts());
+    complete_refresh(&mut wake, 14_202);
     assert!(sends(wake.apply(100_000, WakeInput::Tick, facts())).is_empty());
 }
 
@@ -167,6 +173,8 @@ fn outcome_based_gap_includes_startup_and_accepts_its_exact_boundary() {
     receipt(&mut wake, 10_000, startup, facts());
     cut(&mut wake, 10_100, 4);
     cut(&mut wake, 10_200, 3);
+    assert_eq!(wake.next_deadline_ms(), Some(11_000));
+    complete_refresh(&mut wake, 11_000);
     assert_eq!(wake.next_deadline_ms(), Some(15_000));
     assert!(sends(wake.apply(14_999, WakeInput::Tick, facts())).is_empty());
     let query = only(
@@ -185,6 +193,8 @@ fn outcome_based_gap_includes_startup_and_accepts_its_exact_boundary() {
     );
     receipt(&mut wake, 15_002, send, facts());
     cut(&mut wake, 15_003, 4);
+    assert_eq!(wake.next_deadline_ms(), Some(16_002));
+    complete_refresh(&mut wake, 16_002);
     assert_eq!(wake.next_deadline_ms(), Some(20_002));
     assert!(sends(wake.apply(20_001, WakeInput::Tick, facts())).is_empty());
     only(
@@ -206,6 +216,7 @@ fn startup_snapshot_consumes_cuts_it_already_covers() {
         CommandId::Dc03w,
     );
     receipt(&mut wake, 3_002, send, facts());
+    complete_refresh(&mut wake, 4_002);
     assert!(sends(wake.apply(100_000, WakeInput::Tick, facts())).is_empty());
     cut(&mut wake, 100_001, 4);
     only(
@@ -228,6 +239,8 @@ fn cuts_after_startup_snapshot_are_kept_until_startup_receipt() {
     cut(&mut wake, 3_002, 3);
     assert!(sends(wake.apply(9_000, WakeInput::Tick, facts())).is_empty());
     receipt(&mut wake, 9_001, send, facts());
+    assert_eq!(wake.next_deadline_ms(), Some(10_001));
+    complete_refresh(&mut wake, 10_001);
     assert_eq!(wake.next_deadline_ms(), Some(14_001));
     only(
         wake.apply(14_001, WakeInput::Tick, facts()),
@@ -381,6 +394,7 @@ fn disabled_rewake_preserves_startup_and_suppresses_all_later_cuts() {
         CommandId::Dc03w,
     );
     receipt(&mut wake, 3_002, send, facts());
+    complete_refresh(&mut wake, 4_002);
     cut(&mut wake, 12_000, 4);
     assert!(wake.apply(100_000, WakeInput::Tick, facts()).is_empty());
     let mut disabled = Wake::new(
@@ -427,6 +441,10 @@ fn sixty_seconds_of_reconnects_never_exceed_twelve_wake_sends() {
         }
         for query in sends(wake.apply(at, WakeInput::Tick, facts())) {
             assert_eq!(query.id(), CommandId::Dc04w);
+            if query.is_refresh() {
+                assert!(reply(&mut wake, at, query, statuses(&[4], 8, 0x32), facts()).is_empty());
+                continue;
+            }
             let send = only(
                 reply(&mut wake, at, query, statuses(&[4], 8, 0x32), facts()),
                 CommandId::Dc03w,
@@ -715,7 +733,9 @@ fn departure_pokes_ignore_the_gap_without_extending_it() {
         ),
         CommandId::Dc03p,
     );
-    receipt(&mut wake, 14_003, poke, observed);
+    let refresh = only(receipt(&mut wake, 14_003, poke, observed), CommandId::Dc04w);
+    assert!(refresh.is_refresh());
+    assert!(reply(&mut wake, 14_004, refresh, statuses(&[], 0, 0), observed).is_empty());
     cut(&mut wake, 14_010, 4);
     assert_eq!(wake.next_deadline_ms(), Some(18_002));
     only(
@@ -773,6 +793,10 @@ fn pause_after_a_wake_decision_keeps_newer_cuts_until_its_delayed_receipt() {
             wake.apply(14_000, WakeInput::RewakePaused(false), facts());
             assert!(wake.apply(15_000, WakeInput::Tick, facts()).is_empty());
             wake.apply(15_001, WakeInput::Outcome { send, outcome }, facts());
+            if outcome == SendOutcome::Sent {
+                assert_eq!(wake.next_deadline_ms(), Some(16_001));
+                complete_refresh(&mut wake, 16_001);
+            }
             let expected = if outcome == SendOutcome::Sent && !new_cut {
                 None
             } else {
