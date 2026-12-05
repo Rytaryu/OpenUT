@@ -423,8 +423,8 @@
   const SCENES = {
     s1: { title: "手順 1 トラッカーを選ぶ", step: 1, now: U.identify, note: U.identifyNote, pic: "identify", buttons: [B.cancel] },
     s2: { title: "手順 2 静止させる", step: 2, host: HOST, now: U.starting, pic: "starting", buttons: [B.cancel] },
-    s3: { title: "手順 3 中心を決める（水平）", step: 3, host: HOST, now: U.center, pic: "center", level: true, buttons: [B.cancel] },
-    s3h: { title: "手順 3 中心を決める（水平でない）", step: 3, host: HOST, now: U.center, hint: U.hint.level, pic: "center", level: false, buttons: [B.cancel] },
+    s3: { title: "手順 3 中心を決める（水平）", step: 3, host: HOST, now: U.center, next: U.centerNote, pic: "center", level: true, buttons: [B.cancel] },
+    s3h: { title: "手順 3 中心を決める（水平でない）", step: 3, host: HOST, now: U.center, next: U.centerNote, hint: U.hint.level, pic: "center", level: false, buttons: [B.cancel] },
     s4i: { title: "手順 4 しゃがむ", step: 4, phase: "intro", area: 0, areas: ends(0), host: HOST, now: U.lowIntro, pic: "low", buttons: [B.cancel] },
     s4: Object.assign({ title: "手順 4 低い位置のスキャン（エリア 2 つ目。右の 2 回目を数えている）", host: HOST, now: U.scan, pic: "aim", buttons: [B.cancel] }, scan2),
     s4b: { title: "手順 4 印が済んだあと（正面に戻すまで、次を数えない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.back, pic: "aim",
@@ -472,7 +472,11 @@
     sm: Object.assign({ title: "最小の大きさ（1000 × 600）。キーボードで取り消すを選んだ", size: [1000, 600], host: LONG, now: U.scan, pic: "aim", buttons: [{ t: U.cancel, focus: true }] }, scan2),
     sl: Object.assign({ title: "大きくした窓（1600 × 900。倍率 1.41）", size: [1600, 900], host: HOST, now: U.scan, pic: "aim", buttons: [B.cancel] }, scan2),
     s1m: { title: "手順 1。最小の大きさ", size: [1000, 600], step: 1, now: U.identify, note: U.identifyNote, pic: "identify", buttons: [B.cancel] },
-    s3m: { title: "手順 3。最小の大きさ", size: [1000, 600], step: 3, host: LONG, now: U.center, hint: U.hint.level, pic: "center", level: false, buttons: [B.cancel] },
+    // The tallest left column of the scan at the minimum size (setup.md 8): the first area, before facing the computer
+    // (2 lines), with the hint that takes 2 lines there, and the room box at the bottom.
+    s4rm: { title: "手順 4 位置を出せていない。最小の大きさ", size: [1000, 600], step: 4, phase: "scan", area: 0, areas: ends(0), host: LONG, now: U.face,
+            hint: U.hint.room, pic: "aim", marks: {}, armed: false, aim: { x: 10, y: 52 }, aimOpts: { paused: true }, buttons: [B.cancel] },
+    s3m: { title: "手順 3。最小の大きさ", size: [1000, 600], step: 3, host: LONG, now: U.center, next: U.centerNote, hint: U.hint.level, pic: "center", level: false, buttons: [B.cancel] },
     s6m: { title: "手順 6 保存した。最小の大きさ", size: [1000, 600], step: 6, allDone: true, host: LONG, mark: "ok", now: U.saved, next: U.savedNext, pic: "result", result: withPoor, overall: "poor", buttons: [B.close] },
   };
 
