@@ -29,6 +29,7 @@ pub enum Input<W = ()> {
     WifiConnected { slot: Slot, connected: bool },
     Pose { slot: Slot, status: PoseStatus },
     PowerOff(Slot),
+    Reset(Slot),
 }
 
 impl<W> fmt::Debug for Input<W> {
@@ -87,6 +88,7 @@ pub enum SendReason {
     HostSelected,
     HostChanged,
     HostRestarted,
+    ClientRelinked,
     WifiRequested,
     RoleRevalidated,
     UserPairing,
@@ -145,6 +147,10 @@ pub enum LogKind {
     IdentifyTimedOut,
     HostWifiUnavailable,
     HostRestarted,
+    ClientRelinked { attempt: u8 },
+    ClientWifiFailed,
+    ClientWifiDisconnected,
+    ClientWifiRequestPending,
     SendFailed,
 }
 
@@ -167,6 +173,10 @@ impl fmt::Display for RuntimeLog {
             LogKind::IdentifyTimedOut => "名乗りを待つ時間が過ぎました",
             LogKind::HostWifiUnavailable => "ホストの Wi-Fi 情報が届きませんでした",
             LogKind::HostRestarted => "ホストの開始をやり直します",
+            LogKind::ClientRelinked { .. } => "クライアントの開始をやり直します",
+            LogKind::ClientWifiFailed => "クライアントが Wi-Fi につながりませんでした",
+            LogKind::ClientWifiDisconnected => "Wi-Fi の接続失敗の知らせを受けました",
+            LogKind::ClientWifiRequestPending => "ホストの Wi-Fi 情報を待っています",
             LogKind::SendFailed => "命令を送れませんでした",
         };
         write!(f, "{} ms", self.at_ms)?;
@@ -177,7 +187,11 @@ impl fmt::Display for RuntimeLog {
                 write!(f, " 枠 {}（{}）", target.slot.number(), target.label.0)?;
             }
         }
-        write!(f, " {message}")
+        write!(f, " {message}")?;
+        if let LogKind::ClientRelinked { attempt } = self.kind {
+            write!(f, "（{attempt} 回目）")?;
+        }
+        Ok(())
     }
 }
 

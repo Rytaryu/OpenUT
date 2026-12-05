@@ -17,6 +17,15 @@ fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
 }
 
+// Keep the geometry fixtures explicit about their synthetic camera axis.
+fn positive_z_config() -> ScanConfig {
+    ScanConfig::try_from(ScanSettings {
+        camera_axis: SignedAxis::PosZ,
+        ..ScanSettings::default()
+    })
+    .unwrap()
+}
+
 /// A camera looking from +Z toward +X (left) and +Y (up).
 fn looking(left_deg: f64, up_deg: f64) -> Quat {
     let (sin, cos) = (-up_deg.to_radians() * 0.5).sin_cos();
@@ -35,7 +44,7 @@ struct Trace {
 
 impl Trace {
     fn low() -> Self {
-        Self::start(ScanConfig::default(), Some(FRONT))
+        Self::start(positive_z_config(), Some(FRONT))
     }
 
     fn start(config: ScanConfig, center: Option<Quat>) -> Self {
@@ -88,14 +97,55 @@ impl Trace {
 
 #[test]
 fn center_requires_a_level_camera() {
-    let config = ScanConfig::default();
+    let config = positive_z_config();
     let almost_level = looking(0.0, 24.0);
     let tilted = looking(0.0, 26.0);
     assert!(config.level_ok(almost_level));
     assert!(!config.level_ok(tilted));
     assert!(!config.level_ok(Quat::new(0.0, 0.0, 0.0, 0.0)));
     assert!(Scanner::new(config, Some(almost_level)).is_ok());
-    assert!(Scanner::new(ScanConfig::default(), Some(tilted)).is_err());
+    assert!(Scanner::new(config, Some(tilted)).is_err());
+}
+
+#[test]
+fn the_default_camera_axis_centers_a_tracker_with_its_body_z_pointing_up() {
+    let mounted = Quat::yaw(std::f64::consts::PI)
+        * Quat::new(
+            std::f64::consts::FRAC_1_SQRT_2,
+            -std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+        );
+    let up = mounted.rotate(openut_space::Vec3::new(0.0, 0.0, 1.0));
+    let camera = mounted.rotate(openut_space::Vec3::new(0.0, -1.0, 0.0));
+    assert!((up.y - 1.0).abs() < 1e-12);
+    assert!((camera.z + 1.0).abs() < 1e-12);
+    assert_eq!(ScanSettings::default().camera_axis, SignedAxis::NegY);
+    assert!(ScanConfig::default().level_ok(mounted));
+    assert!(Scanner::new(ScanConfig::default(), Some(mounted)).is_ok());
+    assert!(!positive_z_config().level_ok(mounted));
+    assert!(Scanner::new(positive_z_config(), Some(mounted)).is_err());
+}
+
+#[test]
+fn the_default_negative_y_camera_axis_counts_up_and_down_without_swapping_them() {
+    let mounted = Quat::new(
+        std::f64::consts::FRAC_1_SQRT_2,
+        -std::f64::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+    );
+    let mut trace = Trace::start(ScanConfig::default(), Some(mounted));
+    for (direction, up_deg, expected) in [(UP, 90.0, [1, 0, 0, 0]), (DOWN, -90.0, [1, 1, 0, 0])] {
+        trace.face(mounted);
+        let vertical = looking(0.0, up_deg) * mounted;
+        let facing = vertical.rotate(openut_space::Vec3::new(0.0, -1.0, 0.0));
+        assert!((facing.y - up_deg.signum()).abs() < 1e-12);
+        trace.face(vertical);
+        assert_eq!(trace.observe(200, vertical).marks_added, 1);
+        assert_eq!(trace.view().marks, expected);
+        assert_eq!(trace.view().marks[direction], 1);
+    }
 }
 
 #[test]
@@ -470,6 +520,7 @@ fn changing_coordinate_axes_keeps_marks_and_handedness_only_swaps_left_and_right
     })
     .unwrap();
     let mirrored_config = ScanConfig::try_from(ScanSettings {
+        camera_axis: SignedAxis::PosZ,
         handedness: Handedness::Reversing,
         ..ScanSettings::default()
     })

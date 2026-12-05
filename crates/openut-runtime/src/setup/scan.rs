@@ -62,7 +62,7 @@ impl Default for ScanSettings {
     fn default() -> Self {
         Self {
             up_axis: SignedAxis::PosY,
-            camera_axis: SignedAxis::PosZ,
+            camera_axis: SignedAxis::NegY,
             handedness: Handedness::Preserving,
             progress: ProgressMode::Pose,
             level_deg: 25.0,

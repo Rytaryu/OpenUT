@@ -20,6 +20,12 @@ use crate::run::send_safety::{SafetyReason, SendSafety};
 use super::*;
 
 const SAVE_AT: u64 = 25_501;
+const MOUNTED: Quat = Quat::new(
+    std::f64::consts::FRAC_1_SQRT_2,
+    -std::f64::consts::FRAC_1_SQRT_2,
+    0.0,
+    0.0,
+);
 const SAVE_TRACE: &str = include_str!("../../../../tests/replay/k6-setup/confirm-save.trace");
 const TRIAL: SetupGate = SetupGate {
     trial_enabled: true,
@@ -89,10 +95,13 @@ impl TestSetup {
                 ["pose", label, sample] => {
                     let (status, orientation) = match *sample {
                         "lost" => (PoseStatus::Lost, None),
-                        "level" => (PoseStatus::Ok, Some(Quat::IDENTITY)),
+                        "level" => (PoseStatus::Ok, Some(MOUNTED)),
                         "tilt" => {
                             let (sin, cos) = (-30.0_f64.to_radians()).sin_cos();
-                            (PoseStatus::Ok, Some(Quat::new(cos, sin, 0.0, 0.0)))
+                            (
+                                PoseStatus::Ok,
+                                Some(Quat::new(cos, sin, 0.0, 0.0) * MOUNTED),
+                            )
                         }
                         _ => panic!("unknown synthetic pose type"),
                     };

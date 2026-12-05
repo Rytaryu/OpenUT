@@ -797,3 +797,173 @@ fn a_power_intent_builds_only_one_addressed_apf_report_offline() {
     assert_eq!(&bytes[9..15], &[0, 1, 3, b'A', b'P', b'F']);
     assert!(bytes[15..].iter().all(|byte| *byte == 0));
 }
+
+fn notice(power: &mut Power, at_ms: u64, number: u8, conn: ConnId) -> Vec<PowerOutput> {
+    apply(
+        power,
+        at_ms,
+        PowerInput::PowerOffNotice {
+            slot: slot(number),
+            conn,
+        },
+    )
+}
+
+fn confirmed(output: &[PowerOutput]) -> usize {
+    output
+        .iter()
+        .filter(|item| matches!(item, PowerOutput::Log(log) if log.kind == PowerLogKind::Confirmed))
+        .count()
+}
+
+#[test]
+fn power_notice_and_sent_or_failed_result_confirm_in_both_orders_then_mark_actual_cut_once() {
+    for receipt in [SendOutcome::Sent, SendOutcome::Failed] {
+        for notice_first in [false, true] {
+            let mut power = connected();
+            let send = press(&mut power, 120_000);
+            let output = if notice_first {
+                assert_eq!(confirmed(&notice(&mut power, 120_040, 0, A)), 0);
+                outcome(&mut power, 120_050, send, receipt)
+            } else {
+                assert_no_effects(&outcome(&mut power, 120_010, send, receipt));
+                notice(&mut power, 120_050, 0, A)
+            };
+            assert_eq!(confirmed(&output), 1);
+            assert!(
+                marks(&output).is_empty(),
+                "a notice is not a disconnect marker"
+            );
+            assert_eq!(power.view().slots[0], PowerState::Busy);
+            let output = apply(&mut power, 123_011, PowerInput::Tick);
+            assert!(!output.iter().any(
+                |item| matches!(item, PowerOutput::Log(log) if log.kind == PowerLogKind::TimedOut)
+            ));
+            assert_eq!(power.view().slots[0], PowerState::Busy);
+            assert_eq!(
+                marks(&disconnect(&mut power, 124_160, 0, A)),
+                [(slot(0), A, 124_160, 124_160)]
+            );
+            assert_idle(&power, 0);
+            assert!(marks(&disconnect(&mut power, 124_161, 0, A)).is_empty());
+        }
+    }
+}
+
+#[test]
+fn notice_confirmation_accepts_wait_deadline_and_rejects_late_or_unrelated_notices() {
+    let mut power = connected();
+    let send = press(&mut power, 0);
+    outcome(&mut power, 10, send, SendOutcome::Sent);
+    assert_eq!(confirmed(&notice(&mut power, 20, 1, A)), 0);
+    assert_eq!(confirmed(&notice(&mut power, 30, 0, B)), 0);
+    assert_eq!(confirmed(&notice(&mut power, 3_010, 0, A)), 1);
+    assert_eq!(confirmed(&notice(&mut power, 4_000, 0, A)), 0);
+    assert_eq!(
+        marks(&disconnect(&mut power, 13_010, 0, A)),
+        [(slot(0), A, 13_010, 13_010)]
+    );
+
+    let mut power = connected();
+    let send = press(&mut power, 0);
+    outcome(&mut power, 10, send, SendOutcome::Sent);
+    assert_eq!(confirmed(&notice(&mut power, 3_011, 0, A)), 0);
+    assert_eq!(power.view().slots[0], PowerState::Failed);
+    assert!(marks(&disconnect(&mut power, 3_020, 0, A)).is_empty());
+}
+
+#[test]
+fn notice_cut_timeout_is_ten_seconds_and_duplicates_do_not_extend_it() {
+    let mut power = connected();
+    let send = press(&mut power, 0);
+    outcome(&mut power, 10, send, SendOutcome::Sent);
+    notice(&mut power, 50, 0, A);
+    notice(&mut power, 8_000, 0, A);
+    assert_no_effects(&apply(&mut power, 10_050, PowerInput::Tick));
+    assert_eq!(power.view().slots[0], PowerState::Busy);
+    let output = apply(&mut power, 10_051, PowerInput::Tick);
+    assert!(output.iter().any(|item| matches!(item, PowerOutput::Log(log) if log.at_ms == 10_050 && log.kind == PowerLogKind::TimedOut)));
+    assert_eq!(power.view().slots[0], PowerState::Failed);
+    assert!(marks(&disconnect(&mut power, 10_052, 0, A)).is_empty());
+}
+
+#[test]
+fn queued_notice_dropped_or_late_receipt_never_confirms_or_marks() {
+    for cut_first in [false, true] {
+        let mut power = connected();
+        let send = press(&mut power, 0);
+        notice(&mut power, 40, 0, A);
+        if cut_first {
+            disconnect(&mut power, 50, 0, A);
+        }
+        let output = outcome(
+            &mut power,
+            60,
+            send,
+            SendOutcome::Dropped(DropReason::Disconnected),
+        );
+        assert_eq!(confirmed(&output), 0);
+        assert!(marks(&output).is_empty());
+        assert_idle(&power, 0);
+    }
+    let mut power = connected();
+    let send = press(&mut power, 0);
+    notice(&mut power, 40, 0, A);
+    assert_no_effects(&apply(&mut power, 3_041, PowerInput::Tick));
+    assert_eq!(power.view().slots[0], PowerState::Busy);
+    let output = outcome(&mut power, 3_042, send, SendOutcome::Sent);
+    assert_eq!(confirmed(&output), 0);
+    assert!(marks(&output).is_empty());
+    // An old notice cannot confirm this receipt; its ordinary cut wait remains.
+    assert_eq!(power.view().slots[0], PowerState::Busy);
+    apply(&mut power, 6_043, PowerInput::Tick);
+    assert_eq!(power.view().slots[0], PowerState::Failed);
+}
+
+#[test]
+fn queued_notice_can_precede_receipt_by_exactly_wait_time() {
+    let mut power = connected();
+    let send = press(&mut power, 0);
+    notice(&mut power, 40, 0, A);
+    assert_eq!(
+        confirmed(&outcome(&mut power, 3_040, send, SendOutcome::Failed)),
+        1
+    );
+    assert_eq!(
+        marks(&disconnect(&mut power, 10_040, 0, A)),
+        [(slot(0), A, 10_040, 10_040)]
+    );
+}
+
+#[test]
+fn next_connection_notice_cannot_confirm_an_old_request() {
+    let mut power = connected();
+    let send = press(&mut power, 0);
+    outcome(&mut power, 10, send, SendOutcome::Sent);
+    apply(
+        &mut power,
+        20,
+        PowerInput::Connected {
+            target: target(0),
+            conn: B,
+            host: false,
+            usb: false,
+        },
+    );
+    assert_eq!(confirmed(&notice(&mut power, 30, 0, B)), 0);
+    assert_eq!(confirmed(&notice(&mut power, 40, 0, A)), 0);
+    assert_idle(&power, 0);
+}
+
+#[test]
+fn queued_notice_then_cut_then_receipt_keeps_the_cut_timestamp() {
+    for receipt in [SendOutcome::Sent, SendOutcome::Failed] {
+        let mut power = connected();
+        let send = press(&mut power, 120_000);
+        assert_no_effects(&notice(&mut power, 120_040, 0, A));
+        assert_no_effects(&disconnect(&mut power, 120_050, 0, A));
+        let output = outcome(&mut power, 120_060, send, receipt);
+        assert_eq!(marks(&output), [(slot(0), A, 120_050, 120_060)]);
+        assert_idle(&power, 0);
+    }
+}

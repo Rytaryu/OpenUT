@@ -32,6 +32,7 @@ pub struct Config {
     pub host_pick_ms: u64,
     pub host_wifi_wait_ms: u64,
     pub restart_wait_ms: u64,
+    pub client_relink_max: u8,
 }
 
 impl Default for Config {
@@ -41,6 +42,7 @@ impl Default for Config {
             host_pick_ms: 1_000,
             host_wifi_wait_ms: 3_000,
             restart_wait_ms: 3_000,
+            client_relink_max: 2,
         }
     }
 }
@@ -49,6 +51,8 @@ impl Default for Config {
 pub struct RuntimeView {
     pub slots: [SlotPhase; 5],
     pub host: Option<Slot>,
+    /// A previous launch's host, for display only; never used to select a role.
+    pub inherited_host: Option<Slot>,
     pub host_wifi_available: bool,
     pub waiting: bool,
 }
@@ -61,6 +65,7 @@ pub struct Runtime<W = ()> {
     next_connection: ConnId,
     next_send: SendSeq,
     host: Option<Host>,
+    inherited_host: Option<(Slot, ConnId)>,
     host_wifi: Option<W>,
     host_generation: HostGen,
     wifi_generation: WifiGen,
@@ -68,6 +73,7 @@ pub struct Runtime<W = ()> {
     // Discovery during a window changes its policy without shortening it.
     pick_claims_only: bool,
     pending_setup_host: Option<setup::SetupConnection>,
+    active_setup_host: Option<setup::SetupConnection>,
     pairing: Pairing,
 }
 
@@ -75,6 +81,7 @@ enum Timer {
     Identify(Slot),
     PickHost,
     HostWifi,
+    ClientWifi(Slot),
 }
 
 impl<W> Runtime<W> {
@@ -87,12 +94,14 @@ impl<W> Runtime<W> {
             next_connection: ConnId(0),
             next_send: SendSeq(0),
             host: None,
+            inherited_host: None,
             host_wifi: None,
             host_generation: HostGen(0),
             wifi_generation: WifiGen(0),
             pick_until_ms: None,
             pick_claims_only: false,
             pending_setup_host: None,
+            active_setup_host: None,
             pairing: Pairing::new(pairing::PairingConfig::default()),
         }
     }
@@ -156,6 +165,7 @@ impl<W> Runtime<W> {
                 }
                 Timer::PickHost => self.finish_host_pick(deadline, &mut output),
                 Timer::HostWifi => self.host_wifi_deadline(deadline, &mut output),
+                Timer::ClientWifi(slot) => self.client_wifi_deadline(slot, deadline, &mut output),
             }
         }
         self.now_ms = at_ms;
@@ -255,6 +265,24 @@ impl<W> Runtime<W> {
             .any(|state| state.phase == SlotPhase::Attached)
     }
 
+    pub fn mark_inherited_host(&mut self, slot: Slot, conn: ConnId) {
+        if self.host.is_none()
+            && self.is_attached(slot)
+            && self.current().connections[slot.index()] == Some(conn)
+        {
+            self.inherited_host = Some((slot, conn));
+        }
+    }
+
+    pub fn clear_inherited_host(&mut self, slot: Slot) {
+        if self
+            .inherited_host
+            .is_some_and(|(previous, _)| previous == slot)
+        {
+            self.inherited_host = None;
+        }
+    }
+
     pub fn snapshot(&self) -> RuntimeView {
         RuntimeView {
             slots: self
@@ -262,6 +290,14 @@ impl<W> Runtime<W> {
                 .each_ref()
                 .map(|slot| slot.as_ref().map_or(SlotPhase::Empty, |state| state.phase)),
             host: self.host.map(|host| host.slot),
+            inherited_host: self
+                .inherited_host
+                .filter(|(slot, conn)| {
+                    self.host.is_none()
+                        && self.is_attached(*slot)
+                        && self.current().connections[slot.index()] == Some(*conn)
+                })
+                .map(|(slot, _)| slot),
             host_wifi_available: self.host_wifi.is_some(),
             waiting: self.running && self.slots.iter().all(Option::is_none),
         }
@@ -291,6 +327,13 @@ impl<W> Runtime<W> {
                 host.wifi
                     .deadline()
                     .map(|deadline| (deadline, Timer::HostWifi))
+            }))
+            .chain(self.slots.iter().flatten().filter_map(|state| {
+                state
+                    .client_attempt
+                    .as_ref()?
+                    .deadline_ms
+                    .map(|deadline| (deadline, Timer::ClientWifi(state.target.slot)))
             }))
             .min_by_key(|(deadline, _)| *deadline)
     }
@@ -343,17 +386,26 @@ impl<W> Runtime<W> {
             Input::HostWifi(slot, info) => self.receive_host_wifi(slot, info, at_ms, output),
             Input::WifiRequest(slot) => self.request_host_wifi(slot, at_ms, output),
             Input::WifiConnected { slot, connected } => {
-                self.wifi_connected(slot, connected, output);
+                self.wifi_connected(slot, connected, at_ms, output);
             }
             Input::Pose { slot, status } => self.pose(slot, status, output),
             Input::PowerOff(slot) => {
-                if self.slots[slot.index()].is_some() {
+                self.clear_inherited_host(slot);
+                if let Some(state) = &mut self.slots[slot.index()] {
+                    state.client_departed = true;
                     output.push(Output::Event(Event::PowerOffNotice {
                         tracker: slot.tracker_key(),
                     }));
                 }
             }
+            Input::Reset(slot) => {
+                self.clear_inherited_host(slot);
+                if let Some(state) = &mut self.slots[slot.index()] {
+                    state.client_departed = true;
+                }
+            }
         }
+        self.refresh_client_attempts(at_ms);
     }
 
     fn connect(&mut self, target: Target, at_ms: u64, output: &mut Vec<Output>) {
@@ -403,6 +455,7 @@ impl<W> Runtime<W> {
     }
 
     fn disconnect(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
+        self.clear_inherited_host(slot);
         if self.slots[slot.index()].take().is_none() {
             return;
         }
@@ -431,25 +484,42 @@ impl<W> Runtime<W> {
     }
 
     fn clear_connections(&mut self) {
+        self.inherited_host = None;
         self.slots.fill_with(|| None);
         self.clear_host();
         self.pick_until_ms = None;
         self.pick_claims_only = false;
         self.pending_setup_host = None;
+        self.active_setup_host = None;
     }
 
-    fn wifi_connected(&mut self, slot: Slot, connected: bool, output: &mut Vec<Output>) {
+    fn wifi_connected(
+        &mut self,
+        slot: Slot,
+        connected: bool,
+        at_ms: u64,
+        output: &mut Vec<Output>,
+    ) {
         let Some(state) = &mut self.slots[slot.index()] else {
             return;
         };
         if connected {
             state.wifi_requested = false;
+            state.client_waiting = false;
+            state.wifi_failed_reported = false;
             if matches!(
                 state.phase,
                 SlotPhase::StartingClient | SlotPhase::WaitingForWifi
             ) {
                 state.phase = SlotPhase::WaitingForMap;
             }
+        } else {
+            Self::log(
+                output,
+                at_ms,
+                Some(state.target),
+                LogKind::ClientWifiDisconnected,
+            );
         }
         output.push(Output::Event(Event::ClientLink {
             tracker: slot.tracker_key(),

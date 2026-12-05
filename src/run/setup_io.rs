@@ -17,6 +17,8 @@ use super::display::input::TrackerEvents;
 use super::k4::SetupSender;
 
 #[cfg(test)]
+mod button_tests;
+#[cfg(test)]
 mod calibration_tests;
 #[path = "../ui/operation_reason.rs"]
 mod operation_reason;
@@ -146,6 +148,27 @@ impl SetupRuntime {
         &self.flow
     }
 
+    /// Setup owns physical presses throughout its stages, including its result screens.
+    pub(super) fn reserves_buttons(&self) -> bool {
+        self.flow.view().stage != Stage::Idle
+    }
+
+    pub(super) fn observe_button(
+        &mut self,
+        at_ms: u64,
+        input: SetupInput,
+    ) -> Option<SetupConnection> {
+        let previous = self.flow.view().stage;
+        self.apply(at_ms, input);
+        if previous == Stage::Identify && self.flow.view().stage == Stage::Starting {
+            let host = self.connection_by_label(self.flow.view().host)?;
+            self.pending_host = Some(host);
+            Some(host)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn blocks_calibration(&self) -> bool {
         let view = self.flow.view();
         view.failure.is_none()
@@ -212,7 +235,7 @@ impl SetupRuntime {
         }
     }
 
-    /// Reads explicit console actions until the physical button report is verified.
+    /// Reads the console alternative to a physical button press.
     /// Returns the connection selected as creation host on the first button action.
     #[cfg(test)]
     pub(super) fn poll_control(&mut self, at_ms: u64) -> Option<SetupConnection> {
@@ -344,10 +367,16 @@ impl SetupRuntime {
         at_ms: u64,
         tracking: &mut TrackerEvents,
     ) -> Vec<Output> {
+        let controlled = self
+            .flow
+            .operation_active()
+            .then(|| self.connection_by_label(self.flow.view().host))
+            .flatten();
+        let mut outputs = tracking.setup_control(at_ms, controlled);
         let Some(host) = self.pending_host else {
-            return Vec::new();
+            return outputs;
         };
-        match self.flow.view().start_sent {
+        outputs.extend(match self.flow.view().start_sent {
             StartSent::Pending => Vec::new(),
             StartSent::Maybe => {
                 self.pending_host = None;
@@ -357,7 +386,8 @@ impl SetupRuntime {
                 self.pending_host = None;
                 tracking.setup_release_host(at_ms)
             }
-        }
+        });
+        outputs
     }
 
     fn connection_by_label(&self, label: Option<TrackerLabel>) -> Option<SetupConnection> {
@@ -635,7 +665,12 @@ mod tests {
         let pose = SetupInput::Pose {
             connection,
             status: PoseStatus::Ok,
-            orientation: Some(Quat::IDENTITY),
+            orientation: Some(Quat::new(
+                std::f64::consts::FRAC_1_SQRT_2,
+                -std::f64::consts::FRAC_1_SQRT_2,
+                0.0,
+                0.0,
+            )),
         };
         setup.apply(0, pose);
         setup.apply(1, SetupInput::Start);

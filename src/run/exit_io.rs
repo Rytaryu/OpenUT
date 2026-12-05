@@ -42,6 +42,7 @@ struct Shared {
     latest: Mutex<Published>,
     restart_at: Mutex<Option<Instant>>,
     sender_closed: Mutex<Option<Arc<AtomicBool>>>,
+    handoff: Mutex<Option<crate::paths::RestartHandoffWrite>>,
 }
 
 pub(in crate::run) struct ExitUiControl(Arc<Shared>);
@@ -87,6 +88,10 @@ impl ExitUiControl {
         *self.0.restart_at.lock().expect("test restart clock") = Some(at);
     }
 
+    pub(in crate::run) fn take_handoff(&self) -> Option<crate::paths::RestartHandoffWrite> {
+        self.0.handoff.lock().ok()?.take()
+    }
+
     pub(in crate::run) fn sender_closed(&self) -> bool {
         self.0.sender_closed.lock().is_ok_and(|signal| {
             signal
@@ -97,6 +102,14 @@ impl ExitUiControl {
 }
 
 impl ExitUiRuntime {
+    pub(in crate::run) fn prepare_handoff(&self, handoff: crate::paths::RestartHandoffWrite) {
+        if self.shared.restart_at.lock().is_ok_and(|at| at.is_some())
+            && let Ok(mut prepared) = self.shared.handoff.lock()
+        {
+            *prepared = Some(handoff);
+        }
+    }
+
     pub(in crate::run) fn power_requested(&self) -> bool {
         self.shared.power_requested.load(Ordering::Acquire)
     }

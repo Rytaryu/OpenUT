@@ -111,6 +111,7 @@ pub enum ConfigWarning {
     AxisMap,
     BodyRotation,
     K4Option,
+    ClientRelink,
     CameraRate,
     SetupOption,
     SetupScanAngles,
@@ -137,6 +138,9 @@ impl ConfigWarning {
             }
             Self::BodyRotation => "space.body_rotation を読み取れません。既定値を使います。",
             Self::K4Option => "K4 の設定値が不正なため、既定値を使います。",
+            Self::ClientRelink => {
+                "k4.client_relink_max は 0〜5 の整数にしてください。既定値の 2 回を使います。"
+            }
             Self::CameraRate => {
                 "tracker.camera_fps は 50 か 60 にしてください。VIVE Hub のログか既定値を使います。"
             }
@@ -239,6 +243,7 @@ struct K4File {
     host_pick_ms: Option<u64>,
     host_wifi_wait_ms: Option<u64>,
     restart_wait_ms: Option<u64>,
+    client_relink_max: Option<Value>,
     send_gap_ms: Option<u64>,
     hub_check_ms: Option<u64>,
     wake: Option<Value>,
@@ -262,8 +267,15 @@ fn configured_camera_fps(value: Option<&Value>) -> Option<u8> {
     }
 }
 
+fn configured_client_relink_max(value: Option<&Value>) -> Option<u8> {
+    u8::try_from(value?.as_integer()?)
+        .ok()
+        .filter(|value| *value <= 5)
+}
+
 #[derive(Default, Deserialize)]
 struct SetupFile {
+    button_short_s: Option<f64>,
     identify_every_s: Option<f64>,
     settle_s: Option<f64>,
     start_wait_s: Option<f64>,
@@ -302,6 +314,8 @@ impl K4Settings {
             restart_wait_ms: k4
                 .restart_wait_ms
                 .unwrap_or(defaults.runtime.restart_wait_ms),
+            client_relink_max: configured_client_relink_max(k4.client_relink_max.as_ref())
+                .unwrap_or(defaults.runtime.client_relink_max),
         };
         let send_gap_ms = k4.send_gap_ms.unwrap_or(defaults.send_gap_ms);
         let hub_check_ms = k4.hub_check_ms.unwrap_or(defaults.hub_check_ms);
@@ -367,6 +381,10 @@ impl K4Settings {
 impl SetupFile {
     fn into_config(self) -> Result<(SetupConfig, Option<ConfigWarning>), ConfigWarning> {
         let defaults = SetupConfig::default();
+        let button_short_ms = setup_ms(self.button_short_s, defaults.button_short_ms)?;
+        if button_short_ms == 0 {
+            return Err(ConfigWarning::SetupOption);
+        }
         let scan_defaults = ScanSettings::default();
         let scan = ScanSettings {
             camera_axis: match self.camera_axis.as_deref() {
@@ -414,6 +432,7 @@ impl SetupFile {
         Ok((
             SetupConfig {
                 scan,
+                button_short_ms,
                 identify_every_ms: setup_ms(self.identify_every_s, defaults.identify_every_ms)?,
                 settle_ms: setup_ms(self.settle_s, defaults.settle_ms)?,
                 start_wait_ms: setup_ms(self.start_wait_s, defaults.start_wait_ms)?,
@@ -482,6 +501,8 @@ impl RunConfig {
             .map_err(|_| ConfigWarning::BodyRotation)?;
         let invalid_camera_fps = config.tracker.camera_fps.is_some()
             && configured_camera_fps(config.tracker.camera_fps.as_ref()).is_none();
+        let invalid_client_relink_max = config.k4.client_relink_max.is_some()
+            && configured_client_relink_max(config.k4.client_relink_max.as_ref()).is_none();
         let (setup, warning) = config.setup.into_config()?;
         Ok((
             Self {
@@ -494,6 +515,7 @@ impl RunConfig {
                 setup,
             },
             bridge_warning
+                .or(invalid_client_relink_max.then_some(ConfigWarning::ClientRelink))
                 .or(invalid_camera_fps.then_some(ConfigWarning::CameraRate))
                 .or(warning),
         ))
@@ -837,6 +859,58 @@ mod tests {
     use crate::paths::TestDirectory;
 
     #[test]
+    fn client_relink_limit_accepts_zero_through_five_and_defaults_to_two() {
+        assert_eq!(
+            RunConfig::parse("").unwrap().k4.runtime.client_relink_max,
+            2
+        );
+        for value in 0..=5 {
+            let (config, warning) =
+                RunConfig::parse_with_warning(&format!("[k4]\nclient_relink_max = {value}\n"))
+                    .unwrap();
+            assert_eq!(config.k4.runtime.client_relink_max, value);
+            assert_eq!(warning, None);
+        }
+    }
+
+    #[test]
+    fn invalid_client_relink_limit_only_falls_back_that_value_with_one_safe_warning()
+    -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for value in [
+            "-1",
+            "6",
+            "256",
+            "2.0",
+            "true",
+            "[]",
+            "{}",
+            "'synthetic-private-value'",
+        ] {
+            fs::write(
+                &path,
+                format!(
+                    "[bridge]\nport = 32167\n[k4]\nclient_relink_max = {value}\nwake = false\nsend_gap_ms = 17\n"
+                ),
+            )?;
+            let (config, warning) = RunConfig::read(Some(&path));
+            assert_eq!(config.k4.runtime.client_relink_max, 2, "{value}");
+            assert_eq!(config.port, 32_167);
+            assert_eq!(config.k4.send_gap_ms, 17);
+            assert!(!config.k4.wake);
+            assert_eq!(warning, Some(ConfigWarning::ClientRelink));
+            assert!(
+                !warning
+                    .unwrap()
+                    .message()
+                    .contains("synthetic-private-value")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn invalid_camera_rate_is_ignored_without_discarding_other_run_settings() -> io::Result<()> {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
@@ -1126,6 +1200,7 @@ mod tests {
                     host_pick_ms: 1_000,
                     host_wifi_wait_ms: 3_000,
                     restart_wait_ms: 3_000,
+                    client_relink_max: 2,
                 },
                 send_gap_ms: 10,
                 hub_check_ms: 250,
@@ -1151,6 +1226,7 @@ mod tests {
                     host_pick_ms: 1_300,
                     host_wifi_wait_ms: 3_800,
                     restart_wait_ms: 3_900,
+                    client_relink_max: 2,
                 },
                 send_gap_ms: 16,
                 hub_check_ms: 160,
@@ -1293,9 +1369,35 @@ mod tests {
     }
 
     #[test]
+    fn setup_camera_axis_defaults_to_negative_y_and_accepts_the_legacy_positive_z() {
+        let negative_y = ScanConfig::try_from(ScanSettings {
+            camera_axis: SignedAxis::NegY,
+            ..ScanSettings::default()
+        })
+        .unwrap();
+        for source in ["", "[setup]\n", "[setup]\nintro_s = 5\n"] {
+            assert_eq!(RunConfig::parse(source).unwrap().setup.scan, negative_y);
+        }
+        let positive_z = ScanConfig::try_from(ScanSettings {
+            camera_axis: SignedAxis::PosZ,
+            ..ScanSettings::default()
+        })
+        .unwrap();
+        assert_eq!(
+            RunConfig::parse("[setup]\ncamera_axis = '+Z'\n")
+                .unwrap()
+                .setup
+                .scan,
+            positive_z
+        );
+        assert!(positive_z.level_ok(openut_space::Quat::IDENTITY));
+        assert!(!negative_y.level_ok(openut_space::Quat::IDENTITY));
+    }
+
+    #[test]
     fn run_config_reads_setup_timings_and_scan_settings() {
         let config = RunConfig::parse(concat!(
-            "[setup]\nidentify_every_s = 2.8\nsettle_s = 2\nstart_wait_s = 31\n",
+            "[setup]\nbutton_short_s = 0.75\nidentify_every_s = 2.8\nsettle_s = 2\nstart_wait_s = 31\n",
             "intro_s = 4.25\nrefine_wait_s = 6\nsave_delay_s = 3.125\n",
             "save_wait_s = 32\nsync_grace_s = 183\nmax_s = 901\n",
             "camera_axis = '-X'\nhandedness = 'left'\nprogress = 'timer'\n",
@@ -1307,6 +1409,7 @@ mod tests {
         assert_eq!(
             config.setup,
             SetupConfig {
+                button_short_ms: 750,
                 scan: ScanConfig::try_from(ScanSettings {
                     camera_axis: SignedAxis::NegX,
                     handedness: Handedness::Reversing,
@@ -1372,6 +1475,9 @@ mod tests {
     #[test]
     fn invalid_setup_settings_return_a_fixed_warning() {
         for setting in [
+            "button_short_s = 0",
+            "button_short_s = -1",
+            "button_short_s = inf",
             "identify_every_s = -1",
             "settle_s = inf",
             "max_s = 1.0e30",

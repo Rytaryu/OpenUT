@@ -21,6 +21,7 @@ pub use view::{AreaOutcome, Saving, SetupArea, SetupHint, SetupResult, SetupView
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SetupConfig {
     pub scan: ScanConfig,
+    pub button_short_ms: u64,
     pub identify_every_ms: u64,
     pub settle_ms: u64,
     pub start_wait_ms: u64,
@@ -36,6 +37,7 @@ impl Default for SetupConfig {
     fn default() -> Self {
         Self {
             scan: ScanConfig::default(),
+            button_short_ms: 1_000,
             identify_every_ms: 2_800,
             settle_ms: 3_000,
             start_wait_ms: 30_000,
@@ -87,6 +89,11 @@ pub enum SetupInput {
     Cancel,
     Tick,
     Button(SetupConnection),
+    /// A decoded state, stamped by `apply` with the report's original monotonic time.
+    ButtonState {
+        connection: SetupConnection,
+        pressed: bool,
+    },
     Pose {
         connection: SetupConnection,
         status: PoseStatus,
@@ -176,10 +183,18 @@ pub enum Failure {
 }
 
 #[derive(Clone, Copy)]
+struct ButtonObservation {
+    pressed: bool,
+    changed_ms: u64,
+    observed_ms: u64,
+}
+
+#[derive(Clone, Copy)]
 struct Tracker {
     connection: SetupConnection,
     pose: Option<PoseStatus>,
     orientation: Option<Quat>,
+    button: Option<ButtonObservation>,
 }
 
 struct Attempt {
@@ -362,6 +377,10 @@ impl Setup {
             SetupInput::Cancel => self.cancel(&mut out),
             SetupInput::Tick => {}
             SetupInput::Button(connection) => self.button(connection, &mut out),
+            SetupInput::ButtonState {
+                connection,
+                pressed,
+            } => self.button_state(at_ms, connection, pressed, &mut out),
             SetupInput::Pose {
                 connection,
                 status,
@@ -451,6 +470,7 @@ impl Setup {
             connection,
             pose: None,
             orientation: None,
+            button: None,
         });
     }
 
@@ -538,6 +558,48 @@ impl Setup {
         } else if self.attempt.stage.creating() {
             self.attempt.cancelled = true;
             self.set_suppression(false, out);
+        }
+    }
+
+    fn button_state(
+        &mut self,
+        at_ms: u64,
+        connection: SetupConnection,
+        pressed: bool,
+        out: &mut Vec<SetupOutput>,
+    ) {
+        let Some(tracker) = self.trackers[connection.target.slot.index()]
+            .as_mut()
+            .filter(|tracker| tracker.connection == connection)
+        else {
+            return;
+        };
+        let previous = tracker.button;
+        if previous.is_some_and(|previous| at_ms < previous.observed_ms) {
+            return;
+        }
+        if let Some(previous) = tracker
+            .button
+            .as_mut()
+            .filter(|previous| previous.pressed == pressed)
+        {
+            previous.observed_ms = at_ms;
+            return;
+        }
+        tracker.button = Some(ButtonObservation {
+            pressed,
+            changed_ms: at_ms,
+            observed_ms: at_ms,
+        });
+        if !pressed
+            && let Some(started) = previous
+                .filter(|previous| previous.pressed)
+                .map(|previous| previous.changed_ms)
+            && started > self.attempt.stage_since_ms
+            && at_ms.saturating_sub(started) < self.config.button_short_ms
+            && matches!(self.attempt.stage, Stage::Identify | Stage::Center)
+        {
+            self.button(connection, out);
         }
     }
 

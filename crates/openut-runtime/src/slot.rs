@@ -41,9 +41,21 @@ pub(crate) struct SlotState {
     pub(crate) claims_host: bool,
     pub(crate) map_ready: bool,
     pub(crate) wifi_requested: bool,
+    pub(crate) wifi_request_logged: bool,
+    pub(crate) client_waiting: bool,
+    pub(crate) client_departed: bool,
+    pub(crate) client_attempt: Option<ClientAttempt>,
+    pub(crate) wifi_failed_reported: bool,
     pub(crate) role_generation: Option<HostGen>,
     pub(crate) serial: Option<Serial>,
     pub(crate) firmware: Option<String>,
+}
+
+pub(crate) struct ClientAttempt {
+    pub(crate) host: HostGen,
+    pub(crate) deadline_ms: Option<u64>,
+    pub(crate) relinks: u8,
+    pub(crate) exhausted: bool,
 }
 
 impl SlotState {
@@ -57,6 +69,11 @@ impl SlotState {
             claims_host: false,
             map_ready: false,
             wifi_requested: false,
+            wifi_request_logged: false,
+            client_waiting: false,
+            client_departed: false,
+            client_attempt: None,
+            wifi_failed_reported: false,
             role_generation: None,
             serial: None,
             firmware: None,
