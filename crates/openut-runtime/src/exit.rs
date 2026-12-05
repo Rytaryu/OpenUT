@@ -44,7 +44,14 @@ pub struct ExitFailure {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExitSuccess {
+    Disconnected,
+    Notice,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExitResult {
+    pub successes: [Option<ExitSuccess>; Slot::COUNT],
     pub failures: [Option<ExitFailure>; Slot::COUNT],
 }
 

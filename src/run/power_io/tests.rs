@@ -689,3 +689,104 @@ fn all_off_excludes_unpair_slots_and_keeps_the_remaining_host_last_gap() {
             .all(|effect| !matches!(effect, PowerOutput::Blocked(_)))
     );
 }
+
+#[test]
+fn saved_notice_trace_keeps_busy_until_actual_cut_and_counts_only_one_user_power_off() {
+    let mut replay = Replay::connected();
+    replay.runtime.connections[slot().index()] = Some(SetupConnection {
+        target: target(),
+        conn: CONNECTION,
+    });
+    let fixture = include_str!("../../../tests/replay/synthetic-exit/power-notice.trace");
+    let mut prior_at = 0;
+    for line in fixture
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+    {
+        let (time, input) = line.split_once(' ').unwrap();
+        let at_ms: u64 = time.parse().unwrap();
+        assert!(at_ms >= prior_at);
+        prior_at = at_ms;
+        match input {
+            "press" => replay.press(at_ms),
+            "sent" => replay.outcome(at_ms, SendOutcome::Sent),
+            "notice" => {
+                let events = [Output::Event(Event::PowerOffNotice { tracker: KEY })];
+                replay.runtime.observe_events(at_ms, &events);
+                replay.display.apply(at_ms, events);
+                replay.effects(at_ms);
+                assert_eq!(
+                    replay.runtime.view().slots[slot().index()],
+                    PowerState::Busy
+                );
+                assert!(replay.marks.is_empty());
+            }
+            "cut" => replay.disconnect(at_ms, false),
+            "tick" => {
+                replay.tick(at_ms);
+                if at_ms < 124_160 {
+                    assert_eq!(
+                        replay.runtime.view().slots[slot().index()],
+                        PowerState::Busy
+                    );
+                    assert!(!replay.runtime.view().failures[slot().index()]);
+                }
+            }
+            _ => panic!("unknown synthetic operation"),
+        }
+    }
+    assert_eq!(replay.sender.sent.len(), 1);
+    assert_eq!(replay.marks.len(), 1);
+    assert_eq!(
+        (replay.marks[0].at_ms, replay.marks[0].ordered_at_ms),
+        (124_160, 124_160)
+    );
+    assert_eq!(replay.counts(), (0, 0, 1));
+}
+
+#[test]
+fn only_live_bound_adapter_notice_can_confirm_a_power_request() {
+    let mut tracking = TrackerEvents::trial();
+    tracking.start(0);
+    let pose = openut_dongle::record::RawReport {
+        mono_us: 1_000,
+        wall_ms: 0,
+        bytes: {
+            let mut bytes = vec![0x28, 0, 0, 0, 0xa2, 0, 0, 0, 1, 0x10, 1, 37];
+            let mut payload = [0; 37];
+            payload[36] = 2;
+            bytes.extend_from_slice(&payload);
+            bytes
+        },
+    };
+    tracking.report(&pose);
+    let mut power = PowerRuntime::new(PowerConfig::default());
+    power.set_allowed(0, Ok(()));
+    power.update_connections(1, &tracking);
+    let connection = power.connections[2].unwrap();
+    power.action(
+        120_000,
+        PowerAction::Off {
+            slot: slot(),
+            conn: connection.conn,
+        },
+    );
+    let send = power.take_sends()[0];
+    power.outcome(120_010, send, SendOutcome::Sent);
+    let text = |identity: u8, at_ms: u64| openut_dongle::record::RawReport {
+        mono_us: at_ms * 1_000,
+        wall_ms: 0,
+        bytes: vec![
+            0x28, 0, 0, 0, 0xa2, 0, 0, 0, identity, 1, 1, 3, b'A', b'P', b'F',
+        ],
+    };
+    // A different synthetic identity has no authority over the bound tracker.
+    let events = tracking.report(&text(2, 120_030));
+    power.observe_events(120_030, &events);
+    assert!(!power.take_effects().iter().any(|output| matches!(output, PowerOutput::Log(log) if log.kind == openut_runtime::power::PowerLogKind::Confirmed)));
+    let events = tracking.report(&text(1, 120_050));
+    power.observe_events(120_050, &events);
+    power.update_connections(120_050, &tracking);
+    assert!(power.take_effects().iter().any(|output| matches!(output, PowerOutput::Log(log) if log.kind == openut_runtime::power::PowerLogKind::Confirmed)));
+    assert_eq!(power.view().slots[2], PowerState::Busy);
+}

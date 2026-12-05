@@ -1,0 +1,8 @@
+# Synthetic timing only: a tracker announces power-off before the dongle's link cut.
+120000 press
+120010 sent
+120050 notice
+123011 tick
+124160 cut
+124161 cut
+130000 tick

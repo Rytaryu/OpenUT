@@ -698,6 +698,7 @@ mod windows {
                         ) {
                             writeln!(console, "{notice}").map_err(console_error)?;
                         }
+                        power.observe_events(input_ms, &events);
                         events.retain(|output| !matches!(output, openut_runtime::Output::Event(_)));
                         power.update_connections(input_ms, &tracking);
                     }
@@ -2034,8 +2035,8 @@ mod windows {
                 let (name_rows, names_added) = pipeline.tracker_name_counts();
                 let _ = write!(
                     line,
-                    " / 名前の表 {name_rows} 行、この起動で追加 {names_added} 行 / 名乗り待ちで渡さなかった姿勢 {} 件",
-                    pipeline_stats.identify_wait_poses,
+                    " / 名前の表 {name_rows} 行、この起動で追加 {names_added} 行 / 名乗り待ちで渡さなかった姿勢 {} 件 / 電源を切る知らせのあとで渡さなかった姿勢 {} 件",
+                    pipeline_stats.identify_wait_poses, pipeline_stats.departing_poses,
                 );
                 for tracker in trackers {
                     let _ = write!(line, " / 受信状況　{tracker}");

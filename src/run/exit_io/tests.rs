@@ -129,6 +129,7 @@ fn real_t0_and_its_terminal_result_take_precedence_over_preparation_display() {
         });
         assert_eq!(runtime.frozen.as_ref().unwrap().display, t0);
         let result = ExitResult {
+            successes: [None; 5],
             failures: std::array::from_fn(|index| {
                 (failed_result && index == 0).then(|| ExitFailure {
                     target: Target {
@@ -254,6 +255,7 @@ fn failures_keep_the_t0_identity_and_row_order_after_live_rows_change() {
     });
     control.power_off().unwrap();
     let result = ExitResult {
+        successes: [None; 5],
         failures: std::array::from_fn(|index| {
             (index < 2).then(|| ExitFailure {
                 target: Target {
