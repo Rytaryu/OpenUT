@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
-use openut_runtime::setup::SetupView;
+use openut_runtime::setup::{SetupView, scan::ReachAngles};
 
 use super::model::{Picture, Room, ScanCue};
 
@@ -44,7 +44,7 @@ impl Art {
         rect: Rect,
         picture: Picture,
         setup: &SetupView,
-        reach_tol_deg: f64,
+        reach_angles: ReachAngles,
         animate: bool,
     ) {
         let painter = ui.painter().with_clip_rect(rect);
@@ -89,7 +89,7 @@ impl Art {
                     &canvas,
                     setup,
                     ScanCue::AreaFinished,
-                    reach_tol_deg,
+                    reach_angles,
                     now,
                     animate,
                 );
@@ -143,7 +143,7 @@ impl Art {
                     self.scan = scan::Motion::default();
                 }
                 self.scan
-                    .paint(&canvas, setup, cue, reach_tol_deg, now, animate)
+                    .paint(&canvas, setup, cue, reach_angles, now, animate)
             }
             Picture::Room => {
                 room::refining(&painter, rect, setup);

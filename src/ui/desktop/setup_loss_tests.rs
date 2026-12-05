@@ -147,7 +147,15 @@ fn draw(
             .native_pixels_per_point = Some(dpi);
         let mut current = ctx.run_ui(input, |ui| {
             bar.reserve(ui);
-            setup::draw(ui, view, None, &mut state, false, 20.0, None);
+            setup::draw(
+                ui,
+                view,
+                None,
+                &mut state,
+                false,
+                SetupConfig::default().scan.reach_angles(),
+                None,
+            );
             bar.show(ui, Overall::Waiting);
         });
         // This test inspects actual text galleys; no GPU uploads are needed.

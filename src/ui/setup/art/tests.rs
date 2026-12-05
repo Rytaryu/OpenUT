@@ -41,7 +41,16 @@ fn paint(
             time: Some(time),
             ..Default::default()
         },
-        |ui| art.paint_right(ui, area, screen.picture, view, 20.0, animate),
+        |ui| {
+            art.paint_right(
+                ui,
+                area,
+                screen.picture,
+                view,
+                SetupConfig::default().scan.reach_angles(),
+                animate,
+            )
+        },
     );
     output.textures_delta.clear();
     output.shapes.into_iter().map(|item| item.shape).collect()

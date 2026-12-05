@@ -17,7 +17,7 @@ use {
         Stroke, Vec2, pos2, vec2,
     },
     model::{Action, Mark, Picture, Screen, StepState},
-    openut_runtime::setup::{Failure, SetupView},
+    openut_runtime::setup::{Failure, SetupView, scan::ReachAngles},
 };
 
 #[cfg(windows)]
@@ -79,7 +79,7 @@ pub(in crate::ui) fn draw(
     tracker: Option<HostHeader<'_>>,
     state: &mut SetupUi,
     animations: bool,
-    reach_tol_deg: f64,
+    reach_angles: ReachAngles,
     restart_required: Option<Failure>,
 ) -> Option<Action> {
     let failed_tracker = tracker
@@ -106,7 +106,7 @@ pub(in crate::ui) fn draw(
             ui.add_space(8.0);
             steps(ui, screen.steps);
             ui.add_space(12.0);
-            stage_panel(ui, view, &screen, state, animations, reach_tol_deg);
+            stage_panel(ui, view, &screen, state, animations, reach_angles);
             clicked.or_else(|| {
                 screen.escape.filter(|_| {
                     ui.is_enabled()
@@ -328,7 +328,7 @@ fn stage_panel(
     screen: &Screen,
     state: &mut SetupUi,
     animations: bool,
-    reach_tol_deg: f64,
+    reach_angles: ReachAngles,
 ) {
     let size = ui.available_size().max(Vec2::ZERO);
     let (panel, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -374,7 +374,7 @@ fn stage_panel(
     }
     state
         .art
-        .paint_right(ui, square, screen.picture, view, reach_tol_deg, animations);
+        .paint_right(ui, square, screen.picture, view, reach_angles, animations);
     if screen.picture == Picture::Result
         && let Some(result) = view.result
     {
@@ -690,7 +690,16 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    action = draw(ui, view, None, &mut state, false, 20.0, None).or(action);
+                    action = draw(
+                        ui,
+                        view,
+                        None,
+                        &mut state,
+                        false,
+                        SetupConfig::default().scan.reach_angles(),
+                        None,
+                    )
+                    .or(action);
                 },
             );
             // This input test does not upload the font atlas to a renderer.

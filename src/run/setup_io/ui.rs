@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 
 use openut_core::display::{DeviceRow, DisplayModel};
+use openut_runtime::setup::scan::ReachAngles;
 use openut_runtime::setup::{Failure, SetupView};
 
 use super::SetupStartError;
@@ -23,7 +24,7 @@ pub struct SetupSnapshot {
     pub view: SetupView,
     pub restart_required: Option<Failure>,
     pub host: Option<DeviceRow>,
-    pub reach_tol_deg: f64,
+    pub reach_angles: ReachAngles,
 }
 
 #[derive(Default)]
