@@ -1,6 +1,7 @@
 //! Restart only after the caller has closed every runtime resource.
 
 pub mod desktop;
+pub mod foreground;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -155,20 +156,47 @@ pub trait ProcessHost {
     type Child;
 
     fn spawn(&mut self, launch: &Launch) -> io::Result<Self::Child>;
+    /// Grant before the child's startup gate is released, on every generation.
+    fn allow_foreground(&mut self, _child: &Self::Child) {}
     fn wait(&mut self, child: &mut Self::Child) -> io::Result<i32>;
 }
 
-struct SystemHost;
+#[derive(Default)]
+struct SystemHost {
+    #[cfg(windows)]
+    ready: Option<foreground::Ready>,
+}
 
 impl ProcessHost for SystemHost {
     type Child = Child;
 
     fn spawn(&mut self, launch: &Launch) -> io::Result<Child> {
-        launch.command().spawn()
+        let mut command = launch.command();
+        #[cfg(windows)]
+        {
+            self.ready = foreground::Ready::create(launch.generation);
+            foreground::configure_child(&mut command, self.ready.as_ref());
+        }
+        command.spawn()
+    }
+
+    fn allow_foreground(&mut self, child: &Child) {
+        #[cfg(windows)]
+        foreground::release_child(child.id(), self.ready.as_ref());
+        #[cfg(not(windows))]
+        let _ = child;
     }
 
     fn wait(&mut self, child: &mut Child) -> io::Result<i32> {
-        child.wait().map(|status| status.code().unwrap_or(1))
+        let result = child.wait().map(|status| status.code().unwrap_or(1));
+        #[cfg(windows)]
+        if !result
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::Interrupted)
+        {
+            self.ready.take();
+        }
+        result
     }
 }
 
@@ -184,7 +212,12 @@ pub fn after_close_logged(
     restarted: bool,
     mut before_spawn: impl FnMut(),
 ) -> Result<i32, Failure> {
-    after_close_with(launch, restarted, &mut SystemHost, &mut before_spawn)
+    after_close_with(
+        launch,
+        restarted,
+        &mut SystemHost::default(),
+        &mut before_spawn,
+    )
 }
 
 pub fn after_close_with(
@@ -213,6 +246,7 @@ pub fn after_close_with(
                         continue;
                     }
                 };
+                host.allow_foreground(&child);
                 output.extend(flow.apply(0, RestartInput::SpawnResult(true)));
                 let code = loop {
                     match host.wait(&mut child) {
