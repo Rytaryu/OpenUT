@@ -388,21 +388,23 @@ fn version_information(ui: &mut egui::Ui, version: &str, state: &mut SettingsSta
     let right = panel.right() - 16.0;
     let top = panel.top();
     label(p, pos2(left, top + 26.0), "OpenUT", 14.0, false, INK);
-    p.text(
-        pos2(right, top + 26.0),
-        Align2::RIGHT_CENTER,
-        version,
-        font(14.0, false),
-        INK_2,
-    );
+    let mut field_right = right;
+    for text in version.rsplit("  ") {
+        let galley = p.layout_no_wrap(text.to_owned(), font(14.0, false), INK_2);
+        let width = galley.size().x;
+        let position = pos2(field_right - width, top + 26.0 - galley.size().y / 2.0);
+        p.galley(position, galley, INK_2);
+        field_right -= width + 16.0;
+    }
     p.hline(panel.x_range(), top + 52.0, Stroke::new(1.0, LINE));
-    label(p, pos2(left, top + 78.0), "使い方", 14.0, false, INK);
+    label(p, pos2(left, top + 78.0), "ヘルプ", 14.0, false, INK);
     p.hline(panel.x_range(), top + 104.0, Stroke::new(1.0, LINE));
     label(p, pos2(left, top + 130.0), "ライセンス", 14.0, false, INK);
     let button = Rect::from_min_size(pos2(right - 132.0, top + 61.0), vec2(132.0, 34.0));
     if pill(ui, button, "GitHubで開く", true, false) {
-        ui.ctx()
-            .open_url(egui::OpenUrl::new_tab("https://github.com/Rytaryu/OpenUT"));
+        ui.ctx().open_url(egui::OpenUrl::new_tab(
+            openut::build_info::current().guide_url(),
+        ));
     }
 
     let button = Rect::from_min_size(pos2(right - 132.0, top + 113.0), vec2(132.0, 34.0));
@@ -444,6 +446,19 @@ mod tests {
 
     use super::*;
     use crate::ui::view::settings::{FREQUENCY_PENDING_TEXT, general_rows, version_text};
+
+    fn version_info(development: bool) -> openut::build_info::BuildInfo<'static> {
+        use openut::build_info::{BuildInfo, BuildKind};
+        BuildInfo {
+            version: "0.1.0",
+            commit: "1234567",
+            kind: if development {
+                BuildKind::Development
+            } else {
+                BuildKind::Release
+            },
+        }
+    }
 
     #[test]
     fn settings_behind_exit_preserves_errors_and_leaves_escape_for_the_exit_dialog() {
@@ -505,7 +520,7 @@ mod tests {
                     &mut state,
                     &mut notify,
                     &mut autostart,
-                    &version_text("0.1.0", trial),
+                    &version_text(version_info(trial)),
                     general_rows(trial, false, false),
                     None,
                 );
@@ -945,14 +960,21 @@ mod tests {
                     );
                     for text in [
                         "OpenUT",
-                        "使い方",
+                        "ヘルプ",
                         "ライセンス",
                         "GitHubで開く",
                         "フォルダーを開く",
-                        &version_text("0.1.0", trial),
+                        "0.1.0",
+                        version_info(trial).kind.label(),
+                        "コミット 1234567",
                     ] {
                         assert!(panel.contains_rect(text_rect(&shapes, text)), "{text}");
                     }
+                    let version = text_rect(&shapes, "0.1.0");
+                    let kind = text_rect(&shapes, version_info(trial).kind.label());
+                    let commit = text_rect(&shapes, "コミット 1234567");
+                    assert!((kind.left() - version.right() - 16.0).abs() < 0.01);
+                    assert!((commit.left() - kind.right() - 16.0).abs() < 0.01);
                     assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), 0);
                     if let Some(error) = error {
                         let rect = text_rect(&shapes, error);

@@ -279,6 +279,10 @@ mod windows {
         let frequency =
             frequency.unwrap_or_else(|| FrequencySettings::open(paths.config.as_deref()));
         let mut log = AppLog::open();
+        log.write(format_args!(
+            "{}",
+            crate::build_info::current().startup_line()
+        ));
         #[cfg(feature = "unverified-commands")]
         {
             let marker = openut_command::TRIAL_BUILD_MARKER;

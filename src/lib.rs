@@ -3,6 +3,7 @@
 
 pub mod autostart;
 pub mod bridge_out;
+pub mod build_info;
 pub mod calib_attempt;
 pub mod calib_attempt_report;
 pub mod calib_file;
@@ -42,7 +43,13 @@ mod tests {
 
     #[test]
     fn version_comes_from_the_manifest() {
-        assert_eq!(VERSION, "0.0.0");
+        let manifest: toml::Value = toml::from_str(include_str!("../Cargo.toml")).unwrap();
+        assert_eq!(
+            VERSION,
+            manifest["workspace"]["package"]["version"]
+                .as_str()
+                .unwrap()
+        );
     }
 
     #[test]

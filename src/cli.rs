@@ -76,7 +76,11 @@ pub(crate) fn desktop_request(
 }
 
 pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, String> {
-    let result = match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+    let command = args.next();
+    if command.as_ref().is_some_and(|arg| arg.to_str().is_none()) {
+        return Err(format!("{DESKTOP_USAGE}\nopenut --help"));
+    }
+    let result = match command.as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("anonymize") => run_anonymize(args),
         Some("watch") => watcher::watch(args),
         Some("replay") => watcher::replay(args),
@@ -127,10 +131,11 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             println!("openut --version");
             Ok(())
         }
-        _ => {
-            println!("OpenUT {}", openut::VERSION);
+        Some("--version") if args.next().is_none() => {
+            print!("{}", openut::build_info::current().version_output());
             Ok(())
         }
+        _ => Err(format!("{DESKTOP_USAGE}\nopenut --help")),
     };
     result.map(|()| 0)
 }
