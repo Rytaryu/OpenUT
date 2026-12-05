@@ -91,6 +91,7 @@ pub(super) fn waiting() -> DisplayModel {
         map: MapView::Unknown,
         calibration: CalibrationView::Unknown,
         connection_advice: None,
+        client_wifi_failures: Vec::new(),
     }
 }
 
@@ -226,6 +227,14 @@ fn window_with_devices<'a>(
             notices.push(advice);
         }
     }
+    notices.extend(display.client_wifi_failures.iter().map(|target| {
+        let name = client_wifi_name(target, display);
+        ActionText {
+            headline: format!("{name}が|ホストのWi-Fiに|つながりません"),
+            action: Some(format!("{name}の|電源を|入れ直してください")),
+            tone: Some(Overall::Fault),
+        }
+    }));
 
     WindowView {
         overall: visible_overall(display),
@@ -269,6 +278,13 @@ fn window_with_devices<'a>(
         greyed: display.greyed,
         pick_folder: display.pick_folder,
     }
+}
+
+fn client_wifi_name(target: &openut_core::tracker::TrackerLabel, display: &DisplayModel) -> String {
+    safe_notice_tail(target.serial_tail.as_deref(), display).map_or_else(
+        || "トラッカー".to_owned(),
+        |tail| format!("トラッカー（…{tail}）"),
+    )
 }
 
 fn panel_occupied(display: &DisplayModel) -> bool {

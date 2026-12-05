@@ -63,6 +63,10 @@ pub enum Event {
         tracker: TrackerKey,
         connected: bool,
     },
+    /// Runtime-only advice; does not participate in M1 detection rules.
+    ClientWifiFailed {
+        tracker: TrackerKey,
+    },
     /// A report of the current state. The source may omit the connection path.
     Status {
         tracker: TrackerKey,

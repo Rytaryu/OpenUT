@@ -531,6 +531,7 @@ fn text_input(slot: Slot, message: TrackerMessage) -> Option<Input<WifiObservati
             connected: ok,
         }),
         TrackerMessage::PowerOff => Some(Input::PowerOff(slot)),
+        TrackerMessage::Reset => Some(Input::Reset(slot)),
         _ => None,
     }
 }
@@ -1019,7 +1020,41 @@ mod tests {
                 },
             ]
         );
-        assert!(adapter.advance_to(8_000).is_empty());
+        let waiting_client = adapter.advance_to(8_000);
+        let sends: Vec<_> = waiting_client
+            .iter()
+            .filter_map(|output| match output {
+                Output::Send(send) => Some((send.target.slot.number(), send.kind, send.reason)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sends,
+            [
+                (
+                    1,
+                    openut_runtime::SendKind::Fw2,
+                    openut_runtime::SendReason::ClientRelinked
+                ),
+                (
+                    1,
+                    openut_runtime::SendKind::StartClient,
+                    openut_runtime::SendReason::ClientRelinked
+                ),
+                (
+                    1,
+                    openut_runtime::SendKind::DisableAutoSleep,
+                    openut_runtime::SendReason::ClientRelinked
+                ),
+            ]
+        );
+        assert!(events(&waiting_client).is_empty());
+        assert!(waiting_client.iter().any(|output| matches!(output,
+            Output::Log(log) if log.kind == openut_runtime::LogKind::ClientRelinked { attempt: 1 }
+        )));
+        assert!(!waiting_client.iter().any(|output| matches!(output,
+            Output::Log(log) if log.kind == openut_runtime::LogKind::HostRestarted
+        )));
 
         adapter.report(&text(8_001, 1, 1, b"WS"));
         assert_eq!(
@@ -1042,6 +1077,7 @@ mod tests {
                 },]
             );
         }
+        assert!(adapter.advance_to(20_000).is_empty());
     }
 
     #[test]

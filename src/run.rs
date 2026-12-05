@@ -474,6 +474,10 @@ mod windows {
             "{}",
             super::effective_settings_line(config.bridge, trial_mode, camera_rate, config.k4.wake)
         ));
+        log.write(format_args!(
+            "K4 の設定　client_relink_max={}",
+            config.k4.runtime.client_relink_max
+        ));
         let mut transport = open_transport(
             config.k4,
             camera_rate,

@@ -118,6 +118,8 @@ pub struct DisplayModel {
     pub map: MapView,
     pub calibration: CalibrationView,
     pub connection_advice: Option<ConnectionAdvice>,
+    /// Runtime-only client guidance, independent of the Hub watcher's detection rules.
+    pub client_wifi_failures: Vec<TrackerLabel>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -265,6 +267,7 @@ pub fn view(
         map,
         calibration,
         connection_advice: None,
+        client_wifi_failures: Vec::new(),
     }
 }
 

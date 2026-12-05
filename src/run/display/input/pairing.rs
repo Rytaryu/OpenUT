@@ -426,6 +426,7 @@ fn belongs_to(output: &Output, key: TrackerKey) -> bool {
         | Event::HostAssigned { tracker }
         | Event::WifiAssigned { tracker }
         | Event::ClientLink { tracker, .. }
+        | Event::ClientWifiFailed { tracker }
         | Event::Status { tracker, .. }
         | Event::Pose { tracker, .. }
         | Event::Oet { tracker, .. }

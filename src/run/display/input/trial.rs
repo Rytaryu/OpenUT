@@ -135,6 +135,20 @@ impl TrackerEvents {
         Vec::new()
     }
 
+    pub(crate) fn setup_control(
+        &mut self,
+        at_ms: u64,
+        connection: Option<SetupConnection>,
+    ) -> Vec<Output> {
+        if !self.trial {
+            return Vec::new();
+        }
+        let mut outputs = self.runtime.set_setup_control(at_ms, connection);
+        self.observe_output(at_ms, &mut outputs);
+        self.suppress_passive_wifi_timeout(&mut outputs);
+        outputs
+    }
+
     pub(crate) fn setup_release_host(&mut self, at_ms: u64) -> Vec<Output> {
         let previous_host = self.runtime.snapshot().host;
         let mut outputs = self.runtime.release_setup_host(at_ms);

@@ -32,6 +32,7 @@ pub struct Config {
     pub host_pick_ms: u64,
     pub host_wifi_wait_ms: u64,
     pub restart_wait_ms: u64,
+    pub client_relink_max: u8,
 }
 
 impl Default for Config {
@@ -41,6 +42,7 @@ impl Default for Config {
             host_pick_ms: 1_000,
             host_wifi_wait_ms: 3_000,
             restart_wait_ms: 3_000,
+            client_relink_max: 2,
         }
     }
 }
@@ -68,6 +70,7 @@ pub struct Runtime<W = ()> {
     // Discovery during a window changes its policy without shortening it.
     pick_claims_only: bool,
     pending_setup_host: Option<setup::SetupConnection>,
+    active_setup_host: Option<setup::SetupConnection>,
     pairing: Pairing,
 }
 
@@ -75,6 +78,7 @@ enum Timer {
     Identify(Slot),
     PickHost,
     HostWifi,
+    ClientWifi(Slot),
 }
 
 impl<W> Runtime<W> {
@@ -93,6 +97,7 @@ impl<W> Runtime<W> {
             pick_until_ms: None,
             pick_claims_only: false,
             pending_setup_host: None,
+            active_setup_host: None,
             pairing: Pairing::new(pairing::PairingConfig::default()),
         }
     }
@@ -156,6 +161,7 @@ impl<W> Runtime<W> {
                 }
                 Timer::PickHost => self.finish_host_pick(deadline, &mut output),
                 Timer::HostWifi => self.host_wifi_deadline(deadline, &mut output),
+                Timer::ClientWifi(slot) => self.client_wifi_deadline(slot, deadline, &mut output),
             }
         }
         self.now_ms = at_ms;
@@ -292,6 +298,13 @@ impl<W> Runtime<W> {
                     .deadline()
                     .map(|deadline| (deadline, Timer::HostWifi))
             }))
+            .chain(self.slots.iter().flatten().filter_map(|state| {
+                state
+                    .client_attempt
+                    .as_ref()?
+                    .deadline_ms
+                    .map(|deadline| (deadline, Timer::ClientWifi(state.target.slot)))
+            }))
             .min_by_key(|(deadline, _)| *deadline)
     }
 
@@ -343,17 +356,24 @@ impl<W> Runtime<W> {
             Input::HostWifi(slot, info) => self.receive_host_wifi(slot, info, at_ms, output),
             Input::WifiRequest(slot) => self.request_host_wifi(slot, at_ms, output),
             Input::WifiConnected { slot, connected } => {
-                self.wifi_connected(slot, connected, output);
+                self.wifi_connected(slot, connected, at_ms, output);
             }
             Input::Pose { slot, status } => self.pose(slot, status, output),
             Input::PowerOff(slot) => {
-                if self.slots[slot.index()].is_some() {
+                if let Some(state) = &mut self.slots[slot.index()] {
+                    state.client_departed = true;
                     output.push(Output::Event(Event::PowerOffNotice {
                         tracker: slot.tracker_key(),
                     }));
                 }
             }
+            Input::Reset(slot) => {
+                if let Some(state) = &mut self.slots[slot.index()] {
+                    state.client_departed = true;
+                }
+            }
         }
+        self.refresh_client_attempts(at_ms);
     }
 
     fn connect(&mut self, target: Target, at_ms: u64, output: &mut Vec<Output>) {
@@ -436,20 +456,36 @@ impl<W> Runtime<W> {
         self.pick_until_ms = None;
         self.pick_claims_only = false;
         self.pending_setup_host = None;
+        self.active_setup_host = None;
     }
 
-    fn wifi_connected(&mut self, slot: Slot, connected: bool, output: &mut Vec<Output>) {
+    fn wifi_connected(
+        &mut self,
+        slot: Slot,
+        connected: bool,
+        at_ms: u64,
+        output: &mut Vec<Output>,
+    ) {
         let Some(state) = &mut self.slots[slot.index()] else {
             return;
         };
         if connected {
             state.wifi_requested = false;
+            state.client_waiting = false;
+            state.wifi_failed_reported = false;
             if matches!(
                 state.phase,
                 SlotPhase::StartingClient | SlotPhase::WaitingForWifi
             ) {
                 state.phase = SlotPhase::WaitingForMap;
             }
+        } else {
+            Self::log(
+                output,
+                at_ms,
+                Some(state.target),
+                LogKind::ClientWifiDisconnected,
+            );
         }
         output.push(Output::Event(Event::ClientLink {
             tracker: slot.tracker_key(),
