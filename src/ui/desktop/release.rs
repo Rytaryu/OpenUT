@@ -20,6 +20,9 @@ use crate::ui::release::{
 };
 use crate::ui::view::settings::{SettingRow, SettingsState};
 
+type CheckResult = Result<Option<ReleaseNotice>, CheckFailure>;
+type SaveFlag = fn(&Path, bool) -> std::io::Result<()>;
+
 enum DriverReply {
     Startup {
         available: bool,
@@ -40,10 +43,7 @@ pub(super) struct ReleaseDesktop {
     config: Option<PathBuf>,
     origin: Instant,
     checks: CheckSchedule,
-    check: Option<(
-        CheckTicket,
-        Receiver<Result<Option<ReleaseNotice>, CheckFailure>>,
-    )>,
+    check: Option<(CheckTicket, Receiver<CheckResult>)>,
     download: Option<DownloadHandle>,
     ready: Option<ReadyUpdate>,
     driver: Option<Receiver<DriverReply>>,
@@ -262,11 +262,7 @@ impl ReleaseDesktop {
         let release = &mut state.release;
         match action {
             Action::Check(value) | Action::Record(value) | Action::Unconfirmed(value) => {
-                let (row, previous, save): (
-                    SettingRow,
-                    bool,
-                    fn(&Path, bool) -> std::io::Result<()>,
-                ) = match action {
+                let (row, previous, save): (SettingRow, bool, SaveFlag) = match action {
                     Action::Check(_) => (
                         SettingRow::UpdateCheck,
                         self.checks.enabled(),
@@ -288,23 +284,23 @@ impl ReleaseDesktop {
                     .as_deref()
                     .ok_or(std::io::ErrorKind::NotFound.into())
                     .and_then(|path| save(path, value));
-                if result.is_ok() {
-                    if row == SettingRow::UpdateCheck {
-                        self.checks.set_enabled(value, self.origin.elapsed());
-                        release.check_enabled(value);
-                    }
-                } else {
-                    match row {
-                        SettingRow::UpdateCheck => release.preferences.update_check = previous,
-                        SettingRow::RecordNextStart => {
-                            release.preferences.record_next_start = previous
+                match &result {
+                    Ok(()) => {
+                        if row == SettingRow::UpdateCheck {
+                            self.checks.set_enabled(value, self.origin.elapsed());
+                            release.check_enabled(value);
                         }
-                        _ => release.preferences.unconfirmed_commands = previous,
                     }
-                    openut::watcher::log_ui_failure(
-                        "設定の保存",
-                        result.as_ref().unwrap_err().kind(),
-                    );
+                    Err(error) => {
+                        match row {
+                            SettingRow::UpdateCheck => release.preferences.update_check = previous,
+                            SettingRow::RecordNextStart => {
+                                release.preferences.record_next_start = previous
+                            }
+                            _ => release.preferences.unconfirmed_commands = previous,
+                        }
+                        openut::watcher::log_ui_failure("設定の保存", error.kind());
+                    }
                 }
                 state.save_result(
                     row,

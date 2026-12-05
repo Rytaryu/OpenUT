@@ -598,11 +598,11 @@ impl Window {
             }
             return;
         }
-        if let Some(settings) = &mut self.settings {
-            if settings.hub_dialog(ui, false) {
-                settings.publish_frame(ui.ctx(), true);
-                return;
-            }
+        if let Some(settings) = &mut self.settings
+            && settings.hub_dialog(ui, false)
+        {
+            settings.publish_frame(ui.ctx(), true);
+            return;
         }
         match action {
             Some(render::Action::Pairing(action)) => self.send_pairing(ui, session, action),

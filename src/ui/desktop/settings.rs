@@ -178,17 +178,16 @@ impl SettingsWindow {
         }
         if let Some(choice) =
             super::render::release::hub_question(ui, &mut self.state.release.hub_question)
+            && self.state.release.hub_question.choose(choice)
         {
-            if self.state.release.hub_question.choose(choice) {
-                match choice {
-                    crate::ui::release::HubChoice::Later => {}
-                    crate::ui::release::HubChoice::NeverAsk => {
-                        self.release.never_ask(&mut self.state.release)
-                    }
-                    crate::ui::release::HubChoice::Disable => self
-                        .release
-                        .action(crate::ui::release::Action::DisableHub, &mut self.state),
+            match choice {
+                crate::ui::release::HubChoice::Later => {}
+                crate::ui::release::HubChoice::NeverAsk => {
+                    self.release.never_ask(&mut self.state.release)
                 }
+                crate::ui::release::HubChoice::Disable => self
+                    .release
+                    .action(crate::ui::release::Action::DisableHub, &mut self.state),
             }
         }
         true
