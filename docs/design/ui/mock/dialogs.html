@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, trial, stophub, stopdata, stopdongle, bp, bs, bpw, bu, nt, ad, pa, pb, pc, pd, pe, pf, pg, ph, pi, pj,
+  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hq, hq2, hq3 (release.md 4; #583), hub, dongle, trial, stophub, stopdata, stopdongle, bp, bs, bpw, bu, nt, ad, pa, pb, pc, pd, pe, pf, pg, ph, pi, pj,
      the dialog of quitting from the tray (3.6): xa, xb, xc, and from the window's × (3.7): xw, xq. Its tray menu and the
      message boxes of a restart that failed are drawn by Windows: restart.html.
      The main window (window.html) is drawn behind, dimmed; the dialog sits in the middle of its client area. */
@@ -29,6 +29,9 @@
          box-shadow: inset 0 0 0 1px var(--idle); color: var(--ink); font-size: 14px; font-weight: 700; white-space: nowrap; }
   .btn.fill { box-shadow: none; background: var(--ink); color: var(--on-ink); }
   .focus { outline: 2px solid var(--ink); outline-offset: 2px; }
+  /* The line under the words of the question about VIVE Hub's driver (release.md 4): a state mark and one line. */
+  .ask .ln { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; font-size: 14px; line-height: 20px; color: var(--ink-2); }
+  .ask .ln svg { flex: none; margin-top: 2px; }
   .ib { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
 
   /* Quitting from the tray (3.6): one width for every state, its top edge fixed near the top of the client area, so
@@ -189,7 +192,25 @@
   // through the dongle at this moment; 4.3).
   const shown = (sc) => S[sc].devices.filter((d) => d.link === "dongle").map((d) => ({ d }));
 
+  // VIVE Hub's SteamVR driver is on (release.md 4; design 2.3): asked over the main window at start, after the driver
+  // of OpenUT was registered. 480 wide like the dialogs with three buttons (3.6). The cancelling button 「今はしない」
+  // has the keyboard focus when it opens (1.4). line: [mark, text] under the words, after 「無効にする」 was pressed.
+  function hubAskDlg(line) {
+    const H = W.rel.hubAsk;
+    const ln = line ? `<div class="ln">${I.state(line[0], 16, `var(--${line[0]})`)}<span>${line[1]}</span></div>` : "";
+    const fam = getComputedStyle(document.documentElement).getPropertyValue("--font").trim();
+    const body = window.OpenUTWrap.wrap(H.body, `400 14px ${fam}`, 480 - 48).join("<br>");
+    return `<div class="dlg ask" style="width:480px"><h2>${H.title}</h2><div class="body">${body}</div>${ln}` +
+      `<div class="foot"><span class="btn">${H.never}</span><span class="btn${line ? "" : " focus"}">${H.later}</span>` +
+      `<span class="btn fill${line ? " focus" : ""}">${H.ok}</span></div></div>`;
+  }
+
   const scenes = {
+    // #583 (release.md 4): the question about VIVE Hub's driver. hq2: 「無効にする」 was pressed while SteamVR runs; the
+    // dialog stays. hq3: the settings of SteamVR could not be written; the dialog stays, and asks again at the next start.
+    hq: { bg: "a", html: hubAskDlg() },
+    hq2: { bg: "a", html: hubAskDlg(["wait", W.rel.vr.quitVr]) },
+    hq3: { bg: "a", html: hubAskDlg(["fault", W.rel.vr.hubErr.write]) },
     hub: { bg: "a", html: blockedDlg(W.dlg.hub) },
     dongle: { bg: "a", html: blockedDlg(W.dlg.dongle) },
     // The trial build was started without --try K5, and a pairing operation was pressed (k5-pairing.md 5).

@@ -74,7 +74,7 @@ const path = require("path");
     // Connection advice (2.3, 3.2): in the line (headline 16 Bold + action 14), or, when the line is taken, one card
     // of the list (headline 14 Bold + 16 + action 14 on one line).
     const ADV = { powerOn: "電源を入れる", retry: "30 秒つながらない", pair: "起こせなかった", reconnect: "ペアリングが範囲にない",
-      firstPair: "記録がない", firstPairTry: "記録がない。ペアリングが範囲にない", unknownHost: "起動前につながったトラッカー" };
+      firstPair: "記録がない", firstPairHub: "記録がない。この版ではペアリングが使えない", firstPairTry: "記録がない（前の文。#584 で消す）", unknownHost: "起動前につながったトラッカー" };
     for (const k of Object.keys(X.advice)) {
       const a = X.advice[k], hl = wrap(a.headline, `700 16px ${fam}`, lineW(MIN_W)), ac = wrap(a.action, `400 14px ${fam}`, lineW(MIN_W));
       lines.push({ what: `ステータスパネルの案内（見出し 16 Bold ＋ すること 14。${ADV[k]}）`, n: hl.length + ac.length, text: hl.concat(ac).join(" / ") });

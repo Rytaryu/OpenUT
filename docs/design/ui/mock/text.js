@@ -59,8 +59,9 @@
   //   names the trackers, so the action does not (it then fits one card of the list, m1.md 2.8).
   // pair: the wake could not run (2.10.8 3): the advice of #410, pairing first. Unchanged.
   // reconnect: retry and pair when pairing is not in range (mvp-integrated.md 1.2, 2.4.3). Unchanged.
-  // firstPair: no slot holds a pairing record (2.10.8 4). firstPairTry: the same when pairing is not in range
-  //   (provisional, #529): pairing is the only way, and this run cannot do it.
+  // firstPair: no slot holds a pairing record (2.10.8 4). firstPairHub: the same when this build cannot pair (release
+  //   design 1.3; release.md 6.1, #583): pair with VIVE Hub, then start OpenUT again. It replaces firstPairTry (#529),
+  //   which said to start with --try MVP (gone, D-227).
   // unknownHost: the second row of 2.4.3. Unchanged.
   const advice = {
     powerOn: { headline: "ペアリング済みの|トラッカーを|待っています", action: "使う|トラッカーの|電源を|入れてください" },
@@ -68,6 +69,9 @@
     pair: { headline: "トラッカーが|つながっていません", action: "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください" },
     reconnect: { headline: "トラッカーが|つながっていません", action: "トラッカーの|電源を|入れ直してください" },
     firstPair: { headline: "ペアリング済みの|トラッカーが|ありません", action: "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください" },
+    firstPairHub: { headline: "ペアリング済みの|トラッカーが|ありません", action: "VIVE Hubで|ペアリングしてから、|OpenUTを|起動し直してください" },
+    // The words of FirstPairTry, kept until the implementation of #584 (REL-8) replaces it with firstPairHub:
+    // src/ui/view/tests.rs checks that the app's words are here. Not shown by any mockup any more.
     firstPairTry: { headline: "ペアリング済みの|トラッカーが|ありません", action: "openut run --try MVPで|起動し直してください" },
     unknownHost: { headline: "OpenUTの|起動前に|つながった|トラッカーが|あります", action: "すべての|トラッカーの|電源を|入れ直してください" },
   };
@@ -145,7 +149,9 @@
     set: {
       title: "設定",
       close: "閉じる",
-      nav: { general: "全般", report: "問題の報告", about: "バージョン情報" },
+      // The side bar (release.md 3.1; #583): SteamVR is added between 全般 and 問題の報告, and 問題の報告 is shown in the
+      // integrated run (design release.md 2.6, 5.4). The log monitor (--log-watch) shows 全般 and バージョン情報 only.
+      nav: { general: "全般", steamvr: "SteamVR", report: "問題の報告", about: "バージョン情報" },
       autostart: "Windowsの起動時にOpenUTを起動する",
       notifyVr: "VRの中に通知を表示する",
       notifyDesktop: "デスクトップに通知を表示する",
@@ -153,11 +159,10 @@
       freqs: ["50Hz", "60Hz"],
       on: "オン",
       off: "オフ",
-      report: { name: "問題を報告する", button: "報告する" },
       app: "OpenUT",
-      // The trial build marks its version (settings-power.md 2.5): "0.1.0（試し用）".
-      trial: "（試し用）",
-      docs: { name: "使い方", button: "GitHubで開く" },
+      // 使い方 is renamed ヘルプ (release.md 3.5; RELEASE.md 6). It opens docs/guide/ of this version's tag (release), or of
+      // main (development build). The trial mark "（試し用）" is gone with the trial build (D-227).
+      docs: { name: "ヘルプ", button: "GitHubで開く" },
       // The licences ship as a folder next to openut.exe; the button opens it in Explorer (D-97, settings-power.md 2.6).
       license: { name: "ライセンス", button: "フォルダーを開く" },
       // One line under a row (screens.md 2.7), with a state mark: what to do, or what did not work.
@@ -360,6 +365,111 @@
   };
   // The tracker map under the dongle (m1.md 2.3) while the save is being confirmed (design 8, Unconfirmed).
   words.space.map.unconfirmed = "確認中";
+
+  // Release, update, help, the problem report and SteamVR (docs/design/ui/release.md; #583. What to show and when:
+  // docs/design/release.md). "\n" ends a sentence: every screen breaks the line after "。" (m1.md 1.3).
+  words.rel = {
+    // The strip of the main window (release.md 2.1): shown while a newer version is known (design 4.3). Opens バージョン情報.
+    strip: "新しいバージョンがあります",
+    // バージョン情報 (release.md 3.5)
+    kind: { release: "リリース", dev: "開発版" },
+    commit: (c) => `コミット ${c}`,
+    check: "新しいバージョンを確認する",
+    newer: "新しいバージョン",
+    update: "更新して再起動",
+    page: "ダウンロードページを開く",
+    cancel: "やめる",
+    preparing: "準備しています",
+    restarting: "再起動しています",
+    mb: (a, b) => `${a} / ${b} MB`,
+    cancelled: "更新をやめました",
+    // Why 更新して再起動 did not start (design 4.8.1, 4.8.4). The user can act, then press again: the waiting mark.
+    why: {
+      steamvr: "SteamVRを終了してから、もう一度押してください",
+      pair: "ペアリングが終わってから、もう一度押してください",
+      setup: "セットアップが終わってから、もう一度押してください",
+      power: "トラッカーの電源が切れてから、もう一度押してください",
+      stopping: "前のダウンロードを止めています。\n少し待ってから、もう一度押してください",
+      exists: (v) => `新しいバージョンのフォルダー（OpenUT-${v}）が、もうあります。\nそのOpenUT.exeを開くか、フォルダーを消してから、もう一度押してください`,
+    },
+    // The update did not work (design 4.8.8): the fault mark. OpenUT goes on with the version it runs.
+    fail: {
+      download: "ダウンロードできませんでした",
+      verify: "ダウンロードしたファイルが正しくありません",
+      extract: "新しいバージョンを展開できませんでした",
+      place: "このフォルダーの場所には新しいバージョンを置けません。\nダウンロードページから入れてください",
+    },
+    // Development builds only (design 1.3): the switch for the commands the owner has not confirmed yet.
+    dev: { name: "確かめる前の命令を使う", pending: "OpenUTを起動し直すと切り替わります" },
+    // 全般: the line under the start with Windows while it is on (release.md 3.2; design 1.5, #589 6).
+    autostartOn: "サインインすると、OpenUTがトレイで始まり、トラッカーを起こす命令も送ります",
+
+    // The SteamVR page (release.md 3.3; design 2.6).
+    vr: {
+      openut: "OpenUTのドライバー", registered: "登録済み", unregistered: "未登録", noVr: "SteamVRが見つかりません",
+      register: "登録する", reregister: "登録し直す", unregister: "登録を解除",
+      hub: "VIVE Hubのドライバー", enabled: "有効", disabled: "無効", none: "なし",
+      disable: "無効にする", restore: "VIVE Hubに戻す",
+      howto: "手順を開く",
+      restartVr: "SteamVRを起動し直すと切り替わります",
+      quitVr: "SteamVRを終了してから、もう一度押してください",
+      regFailed: "登録できませんでした",
+      unregFailed: "登録を解除できませんでした",
+      // hub-off and hub-on that did not work (design 2.5; HubDriverError in src/steamvr_settings/storage.rs), by kind.
+      hubErr: {
+        read: "SteamVRの設定を読めませんでした",
+        check: "SteamVRが終了しているかを確かめられませんでした",
+        write: "SteamVRの設定を書き換えられませんでした",
+        record: "前に無効にしたときの記録が、いまの設定と合いません",
+        changed: "SteamVRの設定が変わりました。\nもう一度押してください",
+      },
+    },
+
+    // The question at start (release.md 4; design 2.3): a dialog over the main window.
+    hubAsk: {
+      title: "VIVE HubのSteamVRドライバーが有効です",
+      body: "無効にすると、|VIVE Hubを|起動しても、|SteamVRに|トラッカーが|二重に出ません。\n設定のSteamVRから、|いつでも|元に戻せます",
+      never: "今後は聞かない", later: "今はしない", ok: "無効にする",
+    },
+
+    // The 問題の報告 page (release.md 3.4; design 5).
+    report: {
+      file: "報告用のファイル", make: "作る",
+      send: "報告する", sendButton: "GitHubで開く",
+      record: "次の起動のときだけ、ドングルの記録を残す",
+      recordPending: "次にOpenUTを起動したときに、記録を取ります",
+      making: "ファイルを作っています",
+      done: "ファイルを作りました。\nまだどこにも送っていません。\nシリアル番号やPCの名前は除いてあります。\n中身を確かめてから、報告に添えてください",
+      doneDongle: "ドングルの記録には、トラッカーの位置と向き（体の動き）が入っています",
+      left: (what) => `${what}は、個人の情報を除けなかったため、入れていません`,
+      what: { dongle: "ドングルの記録", log: "アプリのログの一部", env: "環境の情報" },
+      tooBig: "ドングルの記録は、大きすぎるため、入れていません",
+      failed: "ファイルを作れませんでした",
+      notOpened: "フォルダーを開けませんでした。\nファイルは%LOCALAPPDATA%\\OpenUT\\reportsにあります",
+    },
+
+    // Cards in the list of notices of the main window (release.md 2.2; design 2.1, 2.2, 2.5, 4.8.6, 7).
+    card: {
+      registered: { headline: "SteamVRに|OpenUTを|登録しました", kind: "ok" },
+      registeredVr: { headline: "SteamVRに|OpenUTを|登録しました", action: "SteamVRを|起動し直すと、|トラッカーが|出ます", kind: "wait" },
+      noVr: { headline: "SteamVRが|見つかりません", action: "SteamVRを|入れてから、|OpenUTを|起動し直してください", kind: "wait" },
+      regFailed: { headline: "SteamVRに|OpenUTを|登録できませんでした", kind: "fault", button: "手順を開く" },
+      updated: (v) => ({ headline: `OpenUT ${v}に|更新しました`, kind: "ok",
+        action: `次からは、|OpenUT-${v}の|フォルダーにある|OpenUT.exeを|開いてください。\nショートカットと|ピン留めは|作り直してください。\n前のバージョンは|前のフォルダーに|残っています` }),
+      firmware: (fw) => ({ headline: `ファームウェア${fw}は、|このバージョンの|OpenUTで|確かめていません`, kind: "info" }),
+    },
+
+    // No paired tracker, and pairing is not usable in this build: advice.firstPairHub (was FirstPairTry, D-220).
+
+    // Message boxes of Windows (release.md 5; design 4.8.5 7, 4.8.6, 1.2).
+    box: {
+      launchHead: "新しいバージョンを起動できませんでした",
+      launchTail: "いまのバージョンで起動し直します",
+      earlyHead: (v) => `OpenUT ${v}を起動できませんでした`,
+      earlyTail: "前のバージョンは前のフォルダーに残っています。\nそのOpenUT.exeを開くと、前のバージョンを使えます",
+      noTry: "--tryはなくなりました。\n引数を付けずに起動してください",
+    },
+  };
 
   // The low-battery notice (notify.md 1.1; D-50, D-62: the only notice shown in VR). p: the remaining percent, as the
   // table shows it. more: notices merged into this one (several trackers low at once; notify.md 2.4).
