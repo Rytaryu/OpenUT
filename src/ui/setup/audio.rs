@@ -205,6 +205,9 @@ pub(in crate::ui) use playback::SetupAudio;
 #[cfg(windows)]
 mod wave_out;
 
+#[cfg(any(windows, test))]
+mod queue;
+
 #[cfg(test)]
 mod tests {
     use super::*;
