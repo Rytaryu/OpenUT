@@ -471,19 +471,20 @@ fn departure_discards_an_unanswered_request_before_host_wifi_arrives() {
         replay.apply(50, Input::WifiRequest(slot(C)));
         replay.apply(60, input);
         assert!(trace(&replay.apply(100, Input::HostWifi(slot(H), ()))).is_empty());
-        assert_eq!(replay.runtime.next_deadline_ms(), None);
+        assert_eq!(replay.runtime.next_deadline_ms(), Some(10_060));
         assert!(relinks(&replay.advance(30_000)).is_empty());
         assert_eq!(failures(&replay.output, C), 0);
     }
 }
 
 #[test]
-fn host_departure_cancels_all_client_attempts_before_handover_is_implemented() {
+fn host_departure_cancels_old_client_attempts_while_the_replacement_waits_for_wifi() {
     for input in [Input::PowerOff(slot(H)), Input::Reset(slot(H))] {
         let mut replay = waiting_client(2, true);
         replay.connected(200, D);
         replay.apply(1_000, input);
-        assert_eq!(replay.runtime.next_deadline_ms(), None);
+        assert_eq!(replay.runtime.snapshot().host, Some(slot(C)));
+        assert_eq!(replay.runtime.next_deadline_ms(), Some(4_000));
         let output = replay.advance(30_000);
         assert!(relinks(&output).is_empty());
         assert_eq!(failures(&output, C), 0);

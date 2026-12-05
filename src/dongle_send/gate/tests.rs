@@ -15,6 +15,7 @@ use super::*;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ORIGINAL: Current = Current {
     connections: [None, None, Some(ConnId(3)), None, None],
+    departing: [false; Slot::COUNT],
     host: HostGen(7),
     wifi: WifiGen(9),
     slot_revisions: [openut_runtime::SlotRev(0); Slot::COUNT],
@@ -25,16 +26,18 @@ enum Change {
     Stop,
     Disconnect,
     Reconnect,
+    Departing,
     HostLeaves,
     HostSwitches,
     WifiClears,
     WifiReplaces,
 }
 
-const CHANGES: [Change; 7] = [
+const CHANGES: [Change; 8] = [
     Change::Stop,
     Change::Disconnect,
     Change::Reconnect,
+    Change::Departing,
     Change::HostLeaves,
     Change::HostSwitches,
     Change::WifiClears,
@@ -50,6 +53,7 @@ impl Change {
             Self::Stop => return (current, true),
             Self::Disconnect => current.connections[2] = None,
             Self::Reconnect => current.connections[2] = Some(ConnId(4)),
+            Self::Departing => current.departing[2] = true,
             Self::HostLeaves => {
                 current.host = HostGen(8);
                 current.wifi = WifiGen(10);
@@ -68,6 +72,7 @@ impl Change {
         match self {
             Self::Stop => Some(DropReason::Stopped),
             Self::Disconnect | Self::Reconnect => Some(DropReason::Disconnected),
+            Self::Departing => Some(DropReason::Departing),
             Self::HostLeaves | Self::HostSwitches if kind != SendKind::Atw => {
                 Some(DropReason::HostChanged)
             }

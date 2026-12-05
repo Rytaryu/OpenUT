@@ -49,6 +49,8 @@ pub struct SlotRev(pub u64);
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Current {
     pub connections: [Option<ConnId>; Slot::COUNT],
+    /// A departing connection still occupies its slot, but accepts no tracker commands.
+    pub departing: [bool; Slot::COUNT],
     pub host: HostGen,
     pub wifi: WifiGen,
     pub slot_revisions: [SlotRev; Slot::COUNT],
@@ -80,6 +82,7 @@ pub enum DropReason {
     CommandNotAllowed,
     Stopped,
     Disconnected,
+    Departing,
     HostChanged,
     WifiChanged,
     WifiNotSent,
@@ -102,11 +105,9 @@ impl Validity {
                 Self::Slot(revision) if now.slot_revisions[index] == revision => return Ok(()),
                 Self::Slot(_) => return Err(DropReason::SlotChanged),
                 Self::VacantSlots(selected) => {
-                    return if selected
-                        .into_iter()
-                        .zip(now.connections)
-                        .any(|(selected, connection)| selected && connection.is_some())
-                    {
+                    return if selected.into_iter().enumerate().any(|(index, selected)| {
+                        selected && (now.connections[index].is_some() || now.departing[index])
+                    }) {
                         Err(DropReason::SlotConnected)
                     } else {
                         Ok(())
@@ -125,6 +126,9 @@ impl Validity {
 
         if now.connections[index] != Some(conn) {
             return Err(DropReason::Disconnected);
+        }
+        if now.departing[index] {
+            return Err(DropReason::Departing);
         }
         if host.is_some_and(|host| host != now.host) {
             return Err(DropReason::HostChanged);

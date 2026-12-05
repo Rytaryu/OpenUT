@@ -1055,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn host_reset_clears_map_evidence_when_the_same_tracker_returns() {
+    fn host_reset_hands_over_and_a_returning_clients_map_does_not_replace_the_host_map() {
         let mut adapter = before_wifi_host_selection();
         adapter.advance_to(1_021);
         adapter.report(&text(1_022, 2, 2, b"MS0,6"));
@@ -1068,10 +1068,12 @@ mod tests {
         assert_eq!(adapter.host_map(), MapView::Unknown);
         adapter.report(&pair(1_025, 2, 2, false));
         adapter.report(&text(1_026, 2, 2, b"NAZZ"));
-        assert_eq!(adapter.runtime.snapshot().host, Slot::new(2));
+        assert_eq!(adapter.runtime.snapshot().host, Slot::new(1));
         assert_eq!(adapter.host_map(), MapView::Unknown);
 
         adapter.report(&text(1_027, 2, 2, b"MS0,6"));
+        assert_eq!(adapter.host_map(), MapView::Unknown);
+        adapter.report(&text(1_028, 1, 1, b"MS0,6"));
         assert_eq!(adapter.host_map(), MapView::Ready);
     }
 
