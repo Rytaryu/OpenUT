@@ -49,7 +49,7 @@ pub(super) struct DeviceView<'a> {
     pub(super) connection: Connection,
     pub(super) battery: Option<Battery>,
     pub(super) firmware: Option<&'a str>,
-    pub(super) preparation_advice: Option<&'static str>,
+    pub(super) row_advice: Option<ActionText>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,6 +57,7 @@ pub(super) enum DeviceTone {
     Ok,
     Waiting,
     Fault,
+    Standby,
     Disconnected,
 }
 
@@ -131,7 +132,7 @@ pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
         let connected = display
             .devices
             .iter()
-            .filter(|row| row.connection != Connection::Disconnected)
+            .filter(|row| row.connection != Connection::Disconnected && !row.standby)
             .count();
         if counts_available(display) && connected != 0 && overall != Overall::Fault {
             format!("{name} {}/{connected}", tracking_count(display))
@@ -375,7 +376,7 @@ fn tracking_count(display: &DisplayModel) -> usize {
     display
         .devices
         .iter()
-        .filter(|row| row.state == Some(UserState::Ok))
+        .filter(|row| row.state == Some(UserState::Ok) && !row.standby)
         .count()
 }
 
@@ -414,7 +415,9 @@ fn device_with_serial<'a>(
         None => "VIVE Ultimate Tracker".into(),
     };
     let preparing = row.identify_stalled && row.connection != Connection::Disconnected;
-    let (status, tone) = if preparing {
+    let (status, tone) = if row.standby {
+        ("スタンバイ", DeviceTone::Standby)
+    } else if preparing {
         ("準備中", DeviceTone::Waiting)
     } else {
         device_status(row.connection, row.state)
@@ -432,8 +435,41 @@ fn device_with_serial<'a>(
             .battery
             .filter(|_| row.connection != Connection::Disconnected),
         firmware: row.firmware.as_deref(),
-        preparation_advice: preparing
-            .then_some("しばらく待っても変わらないときは、トラッカーの電源を入れ直してください"),
+        row_advice: if row.standby {
+            Some(ActionText {
+                headline: String::new(),
+                action: Some("トラッカーの|電源ボタンで|入れ直してください".into()),
+                tone: None,
+            })
+        } else if preparing {
+            Some(ActionText {
+                headline: String::new(),
+                action: Some("しばらく|待っても|準備中の|ままなら、|トラッカーの|電源ボタンで|入れ直してください".into()),
+                tone: None,
+            })
+        } else if row.connection != Connection::Disconnected {
+            row.tracking_loss_ms
+                .filter(|elapsed| *elapsed >= 60_000)
+                .map(|elapsed| ActionText {
+                    headline: format!("トラッキングが|{}|止まっています", loss_duration(elapsed)),
+                    action: Some(
+                        "スタンバイに|入る前に、|トラッカーを|部屋が|見える方へ|向けてください"
+                            .into(),
+                    ),
+                    tone: None,
+                })
+        } else {
+            None
+        },
+    }
+}
+
+fn loss_duration(elapsed_ms: u64) -> String {
+    let minutes = elapsed_ms / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes}分"),
+        (hours, 0) => format!("{hours}時間"),
+        (hours, minutes) => format!("{hours}時間{minutes}分"),
     }
 }
 

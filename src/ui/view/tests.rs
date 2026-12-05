@@ -5,6 +5,8 @@ use openut_core::tracker::{Serial, TrackerLabel};
 fn row(connection: Connection, state: Option<UserState>) -> DeviceRow {
     DeviceRow {
         identify_stalled: false,
+        standby: false,
+        tracking_loss_ms: None,
         label: TrackerLabel::default(),
         serial: None,
         connection,
@@ -33,16 +35,101 @@ fn delayed_identity_guidance_is_on_only_the_connected_tracker_row() {
     assert_eq!(model.devices[0].status, "準備中");
     assert_eq!(model.devices[0].tone, DeviceTone::Waiting);
     assert_eq!(
-        model.devices[0].preparation_advice,
-        Some("しばらく待っても変わらないときは、トラッカーの電源を入れ直してください")
+        model.devices[0]
+            .row_advice
+            .as_ref()
+            .unwrap()
+            .action
+            .as_deref(),
+        Some("しばらく|待っても|準備中の|ままなら、|トラッカーの|電源ボタンで|入れ直してください")
     );
-    assert!(model.devices[1].preparation_advice.is_none());
-    assert!(model.devices[2].preparation_advice.is_none());
+    assert!(
+        model.devices[0]
+            .row_advice
+            .as_ref()
+            .unwrap()
+            .headline
+            .is_empty()
+    );
+    assert!(model.devices[1].row_advice.is_none());
+    assert!(model.devices[2].row_advice.is_none());
 
     display.devices[0].identify_stalled = false;
     let model = window(&display, 60);
     assert_ne!(model.devices[0].status, "準備中");
-    assert!(model.devices[0].preparation_advice.is_none());
+    assert!(model.devices[0].row_advice.is_none());
+}
+
+#[test]
+fn standby_advice_has_priority_and_never_occupies_the_notice_panel() {
+    for connection in [Connection::Dongle, Connection::Disconnected] {
+        let mut display = waiting();
+        let mut standby = row(connection, Some(UserState::Ok));
+        standby.standby = true;
+        standby.identify_stalled = true;
+        standby.tracking_loss_ms = Some(180_000);
+        display.devices = vec![standby, row(Connection::Dongle, Some(UserState::Ok))];
+        display.overall = Overall::Ok;
+        let model = trial_window(&display, 60);
+        assert!(model.line.is_none());
+        assert!(model.notices.is_empty());
+        assert_eq!(model.overall, Overall::Ok);
+        assert_eq!(model.count.as_deref(), Some("現在トラッキング中：1 / 2"));
+        let standby = &model.devices[0];
+        assert_eq!(standby.status, "スタンバイ");
+        assert_eq!(standby.tone, DeviceTone::Standby);
+        assert_eq!(
+            crate::ui::style::indicator(standby.tone),
+            crate::ui::style::INK_2
+        );
+        let advice = standby.row_advice.as_ref().unwrap();
+        assert!(advice.headline.is_empty());
+        assert_eq!(
+            advice.action.as_deref(),
+            Some("トラッカーの|電源ボタンで|入れ直してください")
+        );
+        assert_eq!(advice.tone, None);
+        assert_eq!(tray(&display, 60).tooltip, "正常 1/1");
+    }
+}
+
+#[test]
+fn loss_advice_truncates_minutes_and_never_overrides_preparation() {
+    for (elapsed, duration) in [
+        (60_000, "1分"),
+        (119_999, "1分"),
+        (760_000, "12分"),
+        (3_600_000, "1時間"),
+        (3_725_000, "1時間2分"),
+    ] {
+        let mut tracker = row(Connection::Dongle, Some(UserState::Waiting));
+        tracker.tracking_loss_ms = Some(elapsed);
+        let view = trial_device(&tracker, 4);
+        let advice = view.row_advice.unwrap();
+        assert_eq!(
+            advice.headline,
+            format!("トラッキングが|{duration}|止まっています")
+        );
+        assert_eq!(
+            advice.action.as_deref(),
+            Some("スタンバイに|入る前に、|トラッカーを|部屋が|見える方へ|向けてください")
+        );
+        assert_eq!(advice.tone, None);
+        assert_eq!(view.status, "同期中");
+
+        tracker.identify_stalled = true;
+        let preparing = trial_device(&tracker, 4).row_advice.unwrap();
+        assert!(preparing.headline.is_empty());
+        assert!(preparing.action.as_deref().unwrap().contains("準備中"));
+    }
+    for connection in [Connection::Dongle, Connection::Disconnected] {
+        let mut tracker = row(connection, Some(UserState::Waiting));
+        tracker.tracking_loss_ms = Some(59_999);
+        assert!(trial_device(&tracker, 4).row_advice.is_none());
+    }
+    let mut disconnected = row(Connection::Disconnected, None);
+    disconnected.tracking_loss_ms = Some(760_000);
+    assert!(trial_device(&disconnected, 4).row_advice.is_none());
 }
 
 fn fault(rule: RuleId, step: Step) -> FaultRow {

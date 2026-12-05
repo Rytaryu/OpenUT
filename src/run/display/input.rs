@@ -685,6 +685,11 @@ fn text_input(slot: Slot, message: TrackerMessage) -> Option<Input<WifiObservati
         }),
         TrackerMessage::PowerOff => Some(Input::PowerOff(slot)),
         TrackerMessage::Reset => Some(Input::Reset(slot)),
+        TrackerMessage::TrackerStatus { subject, code } => Some(Input::TrackerStatus {
+            slot,
+            own: subject == openut_dongle::decode::TrackerStatusSubject::ThisTracker,
+            code,
+        }),
         _ => None,
     }
 }
@@ -700,6 +705,7 @@ mod tests {
     mod connection;
     mod handoff;
     mod identification;
+    mod standby;
 
     fn fixture_report(at_ms: u64, bytes: Vec<u8>) -> RawReport {
         RawReport {

@@ -3,6 +3,7 @@
 mod connection;
 mod devices;
 mod host;
+mod standby;
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +57,7 @@ pub struct TrackerView {
     pub inferred: bool,
     pub battery: Option<Battery>,
     pub hub_number: Option<HubNumber>,
+    pub standby: bool,
 }
 
 impl TrackerView {
@@ -146,6 +148,7 @@ pub struct DeviceView {
     pub battery: Option<Battery>,
     pub host: bool,
     pub phase: Phase,
+    pub standby: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -223,6 +226,7 @@ pub struct State {
     next_conn: u64,
     dup_ms: i64,
     out_of_order: u64,
+    standby: BTreeMap<TrackerKey, standby::StandbyMark>,
 }
 
 impl Default for State {
@@ -244,6 +248,7 @@ impl State {
             next_conn: 1,
             dup_ms: dup_ms.max(0),
             out_of_order: 0,
+            standby: BTreeMap::new(),
         }
     }
 
@@ -292,6 +297,7 @@ impl State {
         let tracker_out_of_order = self.update_trackers(event, at, &mut update);
         let wifi_out_of_order = self.update_wifi(event, at);
         let host_out_of_order = self.update_host(event, at);
+        self.update_standby(event, &update);
         self.update_device_evidence(event, at);
         update.out_of_order = tracker_out_of_order || wifi_out_of_order || host_out_of_order;
         self.out_of_order = self
@@ -376,6 +382,7 @@ impl State {
             | Event::HostWifiTimedOut { .. }
             | Event::ClientWifiFailed { .. }
             | Event::IdentifyStalled { .. }
+            | Event::Standby { .. }
             | Event::PowerOffNotice { .. }
             | Event::UserPowerOff { .. }
             | Event::MapCreationTime { .. }

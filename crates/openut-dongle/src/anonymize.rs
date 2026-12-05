@@ -125,14 +125,17 @@ where
                 len,
                 tracker,
                 reason,
-            } => Record::Omitted {
-                mono_us,
-                wall_ms,
-                report_type,
-                len,
-                tracker: tracker.filter(|label| label.0.is_ascii_uppercase()),
-                reason,
-            },
+            } => {
+                originals.status_subjects.push(None);
+                Record::Omitted {
+                    mono_us,
+                    wall_ms,
+                    report_type,
+                    len,
+                    tracker: tracker.filter(|label| label.0.is_ascii_uppercase()),
+                    reason,
+                }
+            }
             record => record,
         };
         // A footer before a later typed row is not the recording's end.
@@ -184,10 +187,15 @@ where
 struct OriginalValues {
     binary: BTreeSet<Vec<u8>>,
     text: BTreeSet<Vec<u8>>,
+    // Small p83 subject numbers can also occur as allowed public codes. Check
+    // their replacement only in the corresponding report, including omissions.
+    status_subjects: Vec<Option<Vec<u8>>>,
 }
 
 impl OriginalValues {
     fn collect(&mut self, report: &[u8], address: Option<&[u8; 6]>, was_anonymized: bool) {
+        self.status_subjects
+            .push(packet::private_status_subject(report).map(<[u8]>::to_vec));
         if let Some(address) = address
             && (!was_anonymized || addr::anonymized_label(address).is_none())
         {
@@ -213,15 +221,29 @@ impl OriginalValues {
         if raw_patterns.find(tool) || encoded_patterns.find(&tool.to_ascii_lowercase()) {
             return Ok(true);
         }
+        let mut report_index = 0;
         while let Some(record) = rebuilt.read_record().map_err(ExportError::Io)? {
-            if let Record::Input(raw) = record
-                && (raw_patterns.find(&raw.bytes)
-                    || encoded_patterns.find(&raw.bytes.to_ascii_lowercase())
-                    || encoded_patterns.find(&hex(&raw.bytes)))
-            {
-                // Canonical lower-case hex also checks case-insensitively and
-                // includes matches that start at the second nibble of a byte.
-                return Ok(true);
+            match record {
+                Record::Input(raw) => {
+                    if self
+                        .status_subjects
+                        .get(report_index)
+                        .and_then(Option::as_deref)
+                        .is_some_and(|original| {
+                            packet::private_status_subject(&raw.bytes) == Some(original)
+                        })
+                        || raw_patterns.find(&raw.bytes)
+                        || encoded_patterns.find(&raw.bytes.to_ascii_lowercase())
+                        || encoded_patterns.find(&hex(&raw.bytes))
+                    {
+                        // Canonical lower-case hex also checks case-insensitively
+                        // and includes matches starting at the second nibble.
+                        return Ok(true);
+                    }
+                    report_index += 1;
+                }
+                Record::Omitted { .. } => report_index += 1,
+                _ => {}
             }
         }
         let stats = rebuilt.stats();
@@ -489,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_numeric_notice_values_reintroduced_after_rebuilding() {
+    fn rejects_private_numeric_notice_values_reintroduced_after_rebuilding() {
         for notice in ["p83:9:8", "p94:0:0:FAKE_PRIVATE_FLAGS"] {
             let mut report = vec![0x28, 1, 0, 0x41, 0x52, 0x63, 0x74, 0x85, 0x96, 1, 1];
             report.push(u8::try_from(notice.len()).expect("short synthetic notice"));
@@ -508,6 +530,48 @@ mod tests {
             );
             assert!(matches!(copied_value, Err(ExportError::Residual)));
         }
+    }
+
+    #[test]
+    fn checks_tracker_status_subject_after_omitted_reports_and_ticks() {
+        let notice = b"p83:111:8";
+        let mut report = vec![0x28, 1, 0, 0x41, 0x52, 0x63, 0x74, 0x85, 0x96, 1, 1];
+        report.push(notice.len() as u8);
+        report.extend_from_slice(notice);
+        let source = input(report);
+        let mut reader = RecordReader::new(Cursor::new(&source)).unwrap();
+        let mut writer = RecordWriter::new(Vec::new(), reader.header()).unwrap();
+        writer
+            .write_record(&Record::Omitted {
+                mono_us: 0,
+                wall_ms: 0,
+                report_type: 0x28,
+                len: 12,
+                tracker: None,
+                reason: OmittedReason::TextForm,
+            })
+            .unwrap();
+        writer
+            .write_record(&Record::Tick {
+                mono_us: 0,
+                wall_ms: 0,
+            })
+            .unwrap();
+        writer
+            .write_record(&reader.read_record().unwrap().unwrap())
+            .unwrap();
+        let source = writer.into_inner();
+        assert!(anonymize_recording(Cursor::new(&source), None).is_ok());
+        let copied_subject = rebuild_and_check(
+            Cursor::new(&source),
+            None,
+            |bytes, tracker, event, replace| {
+                let mut rebuilt = packet::rebuild(bytes, tracker, event, replace)?;
+                rebuilt[12..12 + notice.len()].copy_from_slice(notice);
+                Ok(rebuilt)
+            },
+        );
+        assert!(matches!(copied_subject, Err(ExportError::Residual)));
     }
 
     #[test]

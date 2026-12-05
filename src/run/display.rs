@@ -4,7 +4,7 @@ use openut_core::display::{
     self, CalibrationView, DeviceRow, DisplayModel, HubLive, MapView, UserState, WatchHealth,
 };
 use openut_core::engine::{Engine, EngineConfig, Output as EngineOutput};
-use openut_core::event::{Battery, Event, Timed};
+use openut_core::event::{Battery, Event, PoseStatus, Timed};
 use openut_core::notice::Notice;
 use openut_core::rules::{R5Config, RuleId, Step};
 use openut_core::state::{Connection, Snapshot};
@@ -14,7 +14,7 @@ use openut_runtime::setup::Setup;
 use openut_runtime::{Output, Slot};
 
 use crate::notify::notice_line;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod connection;
 pub(super) mod input;
@@ -24,6 +24,12 @@ mod rf_status;
 mod replay_tests;
 
 const WAITING: &str = "待機中です。";
+const LOSS_HINT_MS: u64 = 60_000;
+
+struct TrackingLoss {
+    conn: openut_core::state::ConnId,
+    since_ms: u64,
+}
 
 pub(super) struct TrackingDisplay {
     engine: Engine,
@@ -37,6 +43,8 @@ pub(super) struct TrackingDisplay {
     startup_wake: openut_runtime::wake::StartupWakeOutcome,
     recorded_slots: Option<bool>,
     identify_stalled: [bool; Slot::COUNT],
+    tracking_losses: BTreeMap<TrackerKey, TrackingLoss>,
+    now_ms: u64,
 }
 
 impl TrackingDisplay {
@@ -53,6 +61,8 @@ impl TrackingDisplay {
             startup_wake: openut_runtime::wake::StartupWakeOutcome::Unavailable,
             recorded_slots: None,
             identify_stalled: [false; Slot::COUNT],
+            tracking_losses: BTreeMap::new(),
+            now_ms: 0,
         }
     }
 
@@ -75,9 +85,11 @@ impl TrackingDisplay {
     fn snapshot(&self) -> Snapshot {
         let mut snapshot = self.engine.snapshot();
         for device in &mut snapshot.devices {
-            if self.inherited_host.is_some_and(|slot| {
-                device.key == Some(openut_core::tracker::TrackerKey(u16::from(slot.number())))
-            }) {
+            if !device.standby
+                && self.inherited_host.is_some_and(|slot| {
+                    device.key == Some(openut_core::tracker::TrackerKey(u16::from(slot.number())))
+                })
+            {
                 device.host = true;
             }
             device.battery = device
@@ -133,6 +145,7 @@ impl TrackingDisplay {
     }
 
     fn apply_events(&mut self, at_ms: u64, outputs: impl IntoIterator<Item = Output>) {
+        self.now_ms = self.now_ms.max(at_ms);
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         for output in outputs {
             if let Output::Event(event) = output {
@@ -152,7 +165,8 @@ impl TrackingDisplay {
                         connected: true,
                     }
                     | Event::TrackerAdded { tracker, .. }
-                    | Event::TrackerRemoved { tracker, .. } => {
+                    | Event::TrackerRemoved { tracker, .. }
+                    | Event::Standby { tracker } => {
                         self.client_wifi_failures.remove(&tracker);
                     }
                     Event::DongleRemoved | Event::ServerStarted | Event::ServerStopped => {
@@ -161,13 +175,58 @@ impl TrackingDisplay {
                     _ => {}
                 }
                 self.engine.apply(Timed {
-                    event,
+                    event: event.clone(),
                     at,
                     offset: UtcOffset(0),
                 });
+                self.observe_tracking_loss(at_ms, &event);
             }
         }
         self.engine.advance_to(at);
+    }
+
+    fn observe_tracking_loss(&mut self, at_ms: u64, event: &Event) {
+        let snapshot = self.engine.snapshot();
+        self.tracking_losses.retain(|key, loss| {
+            snapshot.trackers.iter().any(|tracker| {
+                tracker.key == *key
+                    && tracker.conn == loss.conn
+                    && tracker.phase != openut_core::state::Phase::Disconnected
+                    && !tracker.standby
+            })
+        });
+        if matches!(
+            event,
+            Event::ServerStarted | Event::ServerStopped | Event::DongleRemoved
+        ) {
+            self.tracking_losses.clear();
+            return;
+        }
+        if let Event::Standby { tracker } = event {
+            self.tracking_losses.remove(tracker);
+            return;
+        }
+        let Event::Pose { tracker, status } = event else {
+            return;
+        };
+        if !matches!(status, PoseStatus::Lost | PoseStatus::RecentlyLost) {
+            self.tracking_losses.remove(tracker);
+            return;
+        }
+        let Some(source) = snapshot.trackers.iter().find(|source| {
+            source.key == *tracker
+                && source.tracked_since_connect
+                && source.phase != openut_core::state::Phase::Disconnected
+                && !source.standby
+        }) else {
+            return;
+        };
+        self.tracking_losses
+            .entry(*tracker)
+            .or_insert(TrackingLoss {
+                conn: source.conn,
+                since_ms: at_ms,
+            });
     }
 
     fn drain_advice(&mut self) -> Vec<String> {
@@ -245,18 +304,28 @@ impl TrackingDisplay {
         let mut sources: Vec<_> = snapshot.devices.iter().collect();
         sources.sort_by_key(|device| (device.serial.is_none(), device.serial.as_ref(), device.key));
         for (source, row) in sources.iter().zip(&mut model.devices) {
+            row.tracking_loss_ms = source.key.and_then(|key| {
+                let loss = self.tracking_losses.get(&key)?;
+                (source.conn == Some(loss.conn)
+                    && source.connection != Connection::Disconnected
+                    && !source.standby)
+                    .then(|| self.now_ms.saturating_sub(loss.since_ms))
+                    .filter(|elapsed| *elapsed >= LOSS_HINT_MS)
+            });
             row.identify_stalled = source
                 .key
                 .and_then(|key| u8::try_from(key.0).ok())
                 .and_then(Slot::new)
                 .is_some_and(|slot| self.identify_stalled[slot.index()])
-                && source.connection != Connection::Disconnected;
+                && source.connection != Connection::Disconnected
+                && !source.standby;
             if row.identify_stalled {
                 row.state = Some(UserState::Waiting);
             }
             if let Some(tracker) = source.key
                 && self.client_wifi_failures.contains(&tracker)
                 && source.connection != Connection::Disconnected
+                && !source.standby
             {
                 row.state = Some(UserState::Fault);
                 model
@@ -421,10 +490,9 @@ fn calibration_line(calibration: CalibrationView) -> Option<&'static str> {
 fn device_line(tracker: &DeviceRow, snapshot: &Snapshot) -> String {
     let star = if tracker.host { "★ " } else { "" };
     let status = match (tracker.connection, tracker.state) {
+        _ if tracker.standby => "スタンバイ",
         (Connection::Disconnected, _) => "未接続",
-        _ if tracker.identify_stalled => {
-            "準備中。しばらく待っても変わらないときは、トラッカーの電源を入れ直してください"
-        }
+        _ if tracker.identify_stalled => "準備中",
         (_, Some(UserState::Fault)) => "異常",
         (_, Some(UserState::Waiting) | None) => "同期中",
         (Connection::Dongle, Some(UserState::Ok)) => "接続済み",
@@ -514,6 +582,226 @@ mod tests {
     fn map_and_calibration(display: &TrackingDisplay) -> (MapView, CalibrationView) {
         let model = display.model();
         (model.map, model.calibration)
+    }
+
+    fn client_row(display: &TrackingDisplay) -> DeviceRow {
+        display
+            .model()
+            .devices
+            .into_iter()
+            .find(|row| {
+                row.serial
+                    .as_ref()
+                    .is_some_and(|serial| serial.0 == CLIENT_SERIAL)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn tracking_loss_hint_uses_its_own_clock_only_after_this_connection_tracked() {
+        let mut display = TrackingDisplay::new();
+        start_host(&mut display, HOST_SERIAL);
+        apply(
+            &mut display,
+            3,
+            [Event::Pose {
+                tracker: HOST,
+                status: PoseStatus::Ok,
+            }],
+        );
+        apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
+        apply(
+            &mut display,
+            4,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Lost,
+            }],
+        );
+        assert!(display.apply(100_000, []).is_empty());
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+
+        apply(
+            &mut display,
+            100_001,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Ok,
+            }],
+        );
+        apply(
+            &mut display,
+            100_010,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Lost,
+            }],
+        );
+        assert!(display.apply(160_009, []).is_empty());
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+        assert!(display.apply(160_010, []).is_empty());
+        assert_eq!(client_row(&display).tracking_loss_ms, Some(60_000));
+        assert!(
+            apply(
+                &mut display,
+                160_011,
+                [Event::Pose {
+                    tracker: CLIENT,
+                    status: PoseStatus::RecentlyLost
+                }]
+            )
+            .is_empty()
+        );
+        assert_eq!(client_row(&display).tracking_loss_ms, Some(60_001));
+        assert!(
+            display
+                .model()
+                .faults
+                .iter()
+                .all(|fault| fault.rule != RuleId::R5)
+        );
+        assert!(
+            display
+                .lines()
+                .iter()
+                .all(|line| !line.contains("止まっています") && !line.contains("スタンバイに"))
+        );
+
+        apply(
+            &mut display,
+            160_012,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Ok,
+            }],
+        );
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+        apply(
+            &mut display,
+            160_013,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::RecentlyLost,
+            }],
+        );
+        display.apply(220_013, []);
+        assert_eq!(client_row(&display).tracking_loss_ms, Some(60_000));
+        apply(
+            &mut display,
+            220_014,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Other(42),
+            }],
+        );
+        assert_eq!(client_row(&display).tracking_loss_ms, None);
+    }
+
+    #[test]
+    fn loss_clock_clears_on_disconnect_reconnect_standby_and_server_stop() {
+        for ending in [
+            Event::TrackerRemoved {
+                tracker: CLIENT,
+                usb: false,
+            },
+            Event::Standby { tracker: CLIENT },
+            Event::ServerStopped,
+            Event::DongleRemoved,
+        ] {
+            let mut display = TrackingDisplay::new();
+            start_host(&mut display, HOST_SERIAL);
+            apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
+            apply(
+                &mut display,
+                4,
+                [Event::Pose {
+                    tracker: CLIENT,
+                    status: PoseStatus::Ok,
+                }],
+            );
+            apply(
+                &mut display,
+                5,
+                [Event::Pose {
+                    tracker: CLIENT,
+                    status: PoseStatus::Lost,
+                }],
+            );
+            display.apply(60_005, []);
+            assert_eq!(client_row(&display).tracking_loss_ms, Some(60_000));
+            apply(&mut display, 60_006, [ending]);
+            assert!(display.tracking_losses.is_empty());
+            assert!(
+                display
+                    .model()
+                    .devices
+                    .iter()
+                    .all(|row| row.tracking_loss_ms.is_none())
+            );
+            apply(&mut display, 60_007, [Event::ServerStarted]);
+            apply(&mut display, 60_008, connect(CLIENT, CLIENT_SERIAL));
+            apply(
+                &mut display,
+                60_009,
+                [Event::Pose {
+                    tracker: CLIENT,
+                    status: PoseStatus::Lost,
+                }],
+            );
+            display.apply(120_009, []);
+            assert_eq!(client_row(&display).tracking_loss_ms, None);
+        }
+    }
+
+    #[test]
+    fn standby_row_stays_after_disconnect_and_does_not_inherit_local_failure_or_preparation() {
+        let mut display = TrackingDisplay::new();
+        start_host(&mut display, HOST_SERIAL);
+        apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
+        apply(
+            &mut display,
+            4,
+            [Event::ClientWifiFailed { tracker: CLIENT }],
+        );
+        let mut runtime =
+            openut_runtime::Runtime::<()>::new(openut_runtime::Config::default()).snapshot();
+        runtime.identify_stalled[usize::from(CLIENT.0)] = true;
+        display.update_connection_runtime(runtime);
+        assert!(apply(&mut display, 5, [Event::Standby { tracker: CLIENT }]).is_empty());
+        let row = client_row(&display);
+        assert!(row.standby);
+        assert!(!row.identify_stalled);
+        assert_eq!(row.state, None);
+        assert!(display.model().client_wifi_failures.is_empty());
+        assert!(
+            display
+                .lines()
+                .iter()
+                .any(|line| line.contains("0002") && line.contains("スタンバイ"))
+        );
+        apply(
+            &mut display,
+            6,
+            [Event::TrackerRemoved {
+                tracker: CLIENT,
+                usb: false,
+            }],
+        );
+        assert!(client_row(&display).standby);
+        assert!(
+            display
+                .lines()
+                .iter()
+                .any(|line| line.contains("0002") && line.contains("スタンバイ"))
+        );
+        assert!(
+            display
+                .lines()
+                .iter()
+                .all(|line| !line.contains("電源ボタン") && !line.contains("入れ直してください"))
+        );
+        apply(&mut display, 7, connect(TrackerKey(3), CLIENT_SERIAL));
+        assert!(!client_row(&display).standby);
     }
 
     #[test]
@@ -672,9 +960,16 @@ mod tests {
                 == 1
         );
         let lines = display.lines();
-        assert!(lines.iter().any(|line| line.contains("0002")
-            && line.contains("準備中")
-            && line.contains("電源を入れ直してください")));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("0002") && line.contains("準備中"))
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("電源を入れ直してください"))
+        );
         assert!(
             !lines
                 .iter()

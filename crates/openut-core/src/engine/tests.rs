@@ -398,6 +398,144 @@ fn watcher_ticks_and_replay_agree_at_timer_boundaries() {
 }
 
 #[test]
+fn standby_then_apf_and_disconnect_has_no_r4_r5_or_push() {
+    for host in [false, true] {
+        for exclude_power_off in [false, true] {
+            for apf in [false, true] {
+                let mut cfg = EngineConfig::default();
+                cfg.rules.r4.exclude_power_off = exclude_power_off;
+                cfg.rules.r5.enabled = true;
+                cfg.rules.r5.wait_s = 2;
+                let mut engine = Engine::new(cfg);
+                engine.apply(timed(0, add(1)));
+                engine.apply(timed(
+                    10,
+                    if host {
+                        Event::HostAssigned {
+                            tracker: TrackerKey(1),
+                        }
+                    } else {
+                        link(1)
+                    },
+                ));
+                engine.apply(timed(20, tracking(1)));
+                engine.apply(timed(
+                    39_000,
+                    Event::Pose {
+                        tracker: TrackerKey(1),
+                        status: PoseStatus::Lost,
+                    },
+                ));
+                assert!(engine.drain().is_empty());
+                engine.apply(timed(
+                    40_000,
+                    Event::Standby {
+                        tracker: TrackerKey(1),
+                    },
+                ));
+                assert!(engine.snapshot().trackers[0].standby);
+                if apf {
+                    engine.apply(timed(
+                        40_250,
+                        Event::PowerOffNotice {
+                            tracker: TrackerKey(1),
+                        },
+                    ));
+                }
+                engine.apply(timed(40_251, remove(1)));
+                engine.advance_to(LogTime(100_000));
+                assert!(engine.drain().is_empty());
+                assert_eq!(engine.stats().power_offs, 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn standby_ends_raised_loss_without_push_and_blocks_new_watches() {
+    let mut cfg = EngineConfig::default();
+    cfg.rules.r2.wait_s = 1;
+    cfg.rules.r3.wait_s = 1;
+    cfg.rules.r3.clients = true;
+    cfg.rules.r5.enabled = true;
+    cfg.rules.r5.wait_s = 1;
+    let mut engine = Engine::new(cfg);
+    engine.apply(timed(0, add(1)));
+    engine.apply(timed(10, tracking(1)));
+    engine.apply(timed(
+        20,
+        Event::Pose {
+            tracker: TrackerKey(1),
+            status: PoseStatus::Lost,
+        },
+    ));
+    engine.advance_to(LogTime(1_021));
+    let initial = engine.drain();
+    assert!(initial.iter().any(|output| matches!(
+        output,
+        Output::Detection(Detection {
+            rule: RuleId::R5,
+            step: Step::Raised,
+            ..
+        })
+    )));
+    engine.apply(timed(
+        1_100,
+        Event::Standby {
+            tracker: TrackerKey(1),
+        },
+    ));
+    let ended = engine.drain();
+    assert!(ended.iter().any(|output| matches!(
+        output,
+        Output::Detection(Detection {
+            rule: RuleId::R5,
+            step: Step::Ended,
+            ..
+        })
+    )));
+    assert!(
+        ended
+            .iter()
+            .all(|output| !matches!(output, Output::Notice(notice) if notice.push))
+    );
+    engine.apply(timed(1_200, link(1)));
+    engine.apply(timed(
+        1_300,
+        Event::HostAssigned {
+            tracker: TrackerKey(1),
+        },
+    ));
+    engine.apply(timed(
+        1_400,
+        Event::Pose {
+            tracker: TrackerKey(1),
+            status: PoseStatus::Lost,
+        },
+    ));
+    for key in [2, 3] {
+        engine.apply(timed(1_500, add(key)));
+    }
+    for key in [2, 3] {
+        engine.apply(timed(
+            1_600,
+            Event::Standby {
+                tracker: TrackerKey(key),
+            },
+        ));
+    }
+    engine.apply(timed(1_700, link(2)));
+    engine.apply(timed(
+        1_700,
+        Event::HostAssigned {
+            tracker: TrackerKey(3),
+        },
+    ));
+    engine.advance_to(LogTime(100_000));
+    assert!(engine.drain().is_empty());
+}
+
+#[test]
 fn driver_lines_count_their_own_day_without_advancing_or_regressing() {
     let mut engine = Engine::new(EngineConfig::default());
     let first_day = LogDate {

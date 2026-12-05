@@ -6,7 +6,7 @@ mod send;
 mod transaction;
 mod view;
 
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use openut_core::event::PoseStatus;
 use openut_space::Quat;
@@ -84,7 +84,7 @@ pub struct SetupConnection {
     pub conn: ConnId,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum SetupInput {
     Gate(SetupGate),
     AttachedTrackers(bool),
@@ -117,10 +117,24 @@ pub enum SetupInput {
         kind: u16,
         digits: u8,
     },
+    /// Status subject identifiers have already been discarded by the decoder.
+    TrackerStatus {
+        connection: SetupConnection,
+        own: bool,
+        code: u16,
+    },
     SendResult {
         seq: SendSeq,
         outcome: SendOutcome,
     },
+}
+
+impl fmt::Debug for SetupInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("SetupInput")
+            .field(&std::mem::discriminant(self))
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -443,6 +457,21 @@ impl Setup {
                 self.log(SetupLogKind::UnknownNotice { kind, digits });
             }
             SetupInput::UnknownNotice { .. } => {}
+            SetupInput::TrackerStatus {
+                connection,
+                own,
+                code,
+            } if self.is_host(connection)
+                && !self.attempt.stopped()
+                && self.attempt.stage != Stage::Identify
+                && (self.attempt.stage.creating() || self.attempt.stage == Stage::Saving) =>
+            {
+                self.log(SetupLogKind::TrackerStatus {
+                    own,
+                    code: crate::TrackerStatusCode::from_raw(code),
+                });
+            }
+            SetupInput::TrackerStatus { .. } => {}
             SetupInput::Overspeed(connection) if self.active_scan(connection) => {
                 let now = self.time();
                 if let Some(scanner) = &mut self.attempt.scanner {

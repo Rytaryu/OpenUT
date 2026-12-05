@@ -1,0 +1,13 @@
+# Synthetic NH-4 replay; elapsed milliseconds reproduce the 250 ms warning-to-APF gap.
+# at_ms,kind,slot,synthetic_identity,value
+2000,pose,1,2,3
+2100,text,1,2,p83:0:11
+2150,text,1,2,p83:0:11
+2350,text,1,2,APF
+2400,pair,1,2,1
+3000,pose,0,1,2
+3000,pose,2,3,2
+4000,tick,0,0,0
+5000,pair,1,2,0
+5020,text,1,2,NADSST-SYNTHETIC-1001
+5030,text,1,2,NAZZ

@@ -102,18 +102,23 @@ impl State {
         let active = self.active_devices();
         let mut devices = Vec::with_capacity(self.roster.len());
         for identity in self.roster.values() {
+            let standby = self
+                .standby
+                .iter()
+                .find(|(_, mark)| mark.serial.as_ref() == Some(&identity.serial));
             devices.push(match active.get(&identity.serial) {
                 Some(tracker) => self.connected_device(tracker, identity.firmware.clone()),
                 None => DeviceView {
                     serial: Some(identity.serial.clone()),
                     firmware: identity.firmware.clone(),
                     hub_number: None,
-                    key: None,
-                    conn: None,
+                    key: standby.map(|(key, _)| *key),
+                    conn: standby.map(|(_, mark)| mark.conn),
                     connection: Connection::Disconnected,
                     battery: None,
                     host: false,
                     phase: Phase::Disconnected,
+                    standby: standby.is_some(),
                 },
             });
         }
@@ -124,6 +129,21 @@ impl State {
                 .filter(|view| view.phase != Phase::Disconnected && view.serial.is_none())
                 .map(|view| self.connected_device(view, None)),
         );
+        devices.extend(self.standby.iter().filter_map(|(key, mark)| {
+            let tracker = &self.trackers.get(key)?.view;
+            (mark.serial.is_none() && tracker.phase == Phase::Disconnected).then_some(DeviceView {
+                serial: None,
+                firmware: None,
+                hub_number: None,
+                key: Some(*key),
+                conn: Some(mark.conn),
+                connection: Connection::Disconnected,
+                battery: None,
+                host: false,
+                phase: Phase::Disconnected,
+                standby: true,
+            })
+        }));
         devices
     }
 
@@ -158,6 +178,7 @@ impl State {
                 .as_ref()
                 .is_some_and(|host| host.key == tracker.key && host.conn == tracker.conn),
             phase: tracker.phase,
+            standby: tracker.standby,
         }
     }
 }

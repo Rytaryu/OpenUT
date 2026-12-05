@@ -14,7 +14,7 @@ pub mod wake;
 
 pub use events::{
     HostQueryUnavailable, IdentifyCompletion, Input, LogKind, Output, RuntimeLog, Send, SendKind,
-    SendOutcome, SendReason, SendSeq,
+    SendOutcome, SendReason, SendSeq, TrackerStatusCode,
 };
 pub use slot::SlotPhase;
 pub use validity::{
@@ -517,6 +517,28 @@ impl<W> Runtime<W> {
                 self.wifi_connected(slot, connected, at_ms, output);
             }
             Input::Pose { slot, status } => self.pose(slot, status, output),
+            Input::TrackerStatus { slot, own, code } => {
+                let Some(state) = self.slots[slot.index()].as_mut() else {
+                    return;
+                };
+                let code = TrackerStatusCode::from_raw(code);
+                if own && code == TrackerStatusCode::Standby {
+                    if !state.standby {
+                        state.standby = true;
+                        output.push(Output::Event(Event::Standby {
+                            tracker: slot.tracker_key(),
+                        }));
+                        Self::log(output, at_ms, Some(state.target), LogKind::Standby);
+                    }
+                } else {
+                    Self::log(
+                        output,
+                        at_ms,
+                        Some(state.target),
+                        LogKind::TrackerStatus { own, code },
+                    );
+                }
+            }
             Input::PowerOff(slot) => {
                 self.clear_inherited_host(slot);
                 if self.depart(slot, at_ms, output) {

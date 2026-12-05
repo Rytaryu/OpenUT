@@ -576,7 +576,11 @@ fn tracker_row(
     name_width: f32,
 ) -> Rect {
     let connected = entry.connection != Connection::Disconnected;
-    let name_ink = if greyed || !connected { INK_2 } else { INK };
+    let name_ink = if greyed || (!connected && entry.tone != DeviceTone::Standby) {
+        INK_2
+    } else {
+        INK
+    };
     let mut serial = LayoutJob::default();
     serial.wrap.max_width = (name_width - 59.0).max(1.0);
     let (prefix, suffix) = entry.serial.unwrap_or(("—", ""));
@@ -604,12 +608,13 @@ fn tracker_row(
     );
     let content_height = (22.0 + serial.size().y).max(firmware.size().y).max(32.0);
     let height = 60.0_f32.max(20.0 + content_height);
-    let preparation = entry
-        .preparation_advice
-        .map(|text| wrap(p, text, (width - 83.0).max(1.0), 13.0, false, name_ink));
-    let advice_height = preparation
+    let advice_ink = if greyed { MUTED } else { INK };
+    let advice_width = (name_width + 341.0).max(1.0);
+    let advice = entry
+        .row_advice
         .as_ref()
-        .map_or(0.0, |text| text.size().y + 12.0);
+        .map(|advice| RowAdviceLayout::new(p, advice, (advice_width - 24.0).max(1.0), advice_ink));
+    let advice_height = advice.as_ref().map_or(0.0, |advice| 14.0 + advice.height);
     let (allocated, _) =
         ui.allocate_exact_size(vec2(width, height + advice_height), Sense::hover());
     // Keep action buttons aligned with the original row, above its guidance.
@@ -662,7 +667,9 @@ fn tracker_row(
         tone_color(&entry.tone)
     };
     mark(p, pos2(x + 6.0, y), 12.0, &entry.tone, tone);
-    let text_color = if entry.tone == DeviceTone::Disconnected && !greyed {
+    let text_color = if !greyed && entry.tone == DeviceTone::Standby {
+        INK
+    } else if !greyed && entry.tone == DeviceTone::Disconnected {
         INK_2
     } else {
         tone
@@ -681,10 +688,72 @@ fn tracker_row(
     }
     let fw_y = y - firmware.size().y / 2.0;
     p.galley(pos2(x + 248.0, fw_y), firmware, name_ink);
-    if let Some(preparation) = preparation {
-        p.galley(pos2(row.left() + 59.0, row.bottom()), preparation, name_ink);
+    if let Some(advice) = advice {
+        let band = Rect::from_min_size(
+            pos2(row.left() + 59.0, row.bottom() - 10.0 + 6.0),
+            vec2(advice_width, advice.height + 8.0),
+        );
+        p.rect_filled(band, 6, PANEL_2);
+        advice.paint(p, band.min + vec2(12.0, 4.0), advice_ink);
     }
     row
+}
+
+struct RowAdviceLayout {
+    headline: Option<std::sync::Arc<egui::Galley>>,
+    action: Option<std::sync::Arc<egui::Galley>>,
+    inline: bool,
+    height: f32,
+}
+
+impl RowAdviceLayout {
+    fn new(p: &Painter, advice: &ActionText, width: f32, color: Color32) -> Self {
+        let layout = |text: &str, bold| {
+            let mut job = (*wrap(p, text, width, 14.0, bold, color).job).clone();
+            for section in &mut job.sections {
+                section.format.line_height = Some(20.0);
+            }
+            p.layout_job(job)
+        };
+        let headline = (!advice.headline.is_empty()).then(|| layout(&advice.headline, true));
+        let action = advice.action.as_ref().map(|text| layout(text, false));
+        let inline = match (&headline, &action) {
+            (Some(headline), Some(action)) => {
+                headline.rows.len() == 1
+                    && action.rows.len() == 1
+                    && headline.size().x + action.size().x + 16.0 <= width
+            }
+            _ => true,
+        };
+        let headline_height = headline.as_ref().map_or(0.0, |text| text.size().y);
+        let action_height = action.as_ref().map_or(0.0, |text| text.size().y);
+        let height = if inline {
+            headline_height.max(action_height).max(20.0)
+        } else {
+            headline_height + action_height
+        };
+        Self {
+            headline,
+            action,
+            inline,
+            height,
+        }
+    }
+
+    fn paint(self, p: &Painter, at: Pos2, color: Color32) {
+        let mut action_at = at;
+        if let Some(headline) = self.headline {
+            if self.inline {
+                action_at.x += headline.size().x + 16.0;
+            } else {
+                action_at.y += headline.size().y;
+            }
+            p.galley(at, headline, color);
+        }
+        if let Some(action) = self.action {
+            p.galley(action_at, action, color);
+        }
+    }
 }
 
 fn divider(p: &Painter, rect: Rect) {
@@ -755,6 +824,10 @@ pub(in crate::ui) fn mark(p: &Painter, center: Pos2, size: f32, kind: &DeviceTon
     match kind {
         DeviceTone::Ok => {
             p.circle_filled(center, radius, color);
+        }
+        DeviceTone::Standby => {
+            p.circle_filled(center, radius, color);
+            p.circle_filled(center + vec2(size * 0.20, -size * 0.16), size * 0.33, PANEL);
         }
         DeviceTone::Waiting | DeviceTone::Disconnected => {
             p.circle_stroke(center, radius - 0.75, Stroke::new(1.5, color));

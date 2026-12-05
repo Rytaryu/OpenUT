@@ -122,6 +122,10 @@ pub enum SetupLogKind {
         kind: u16,
         digits: u8,
     },
+    TrackerStatus {
+        own: bool,
+        code: crate::TrackerStatusCode,
+    },
     SaveResult {
         report: Option<MapReport>,
         reason: SaveReason,
@@ -148,6 +152,12 @@ impl fmt::Display for SetupLog {
             write!(f, " host={} slot={}", host.label.0, host.slot.number())?;
         }
         match &self.kind {
+            SetupLogKind::TrackerStatus { own, code } => write!(
+                f,
+                " tracker_status=p83 subject={} code={}",
+                if *own { "self" } else { "other" },
+                code.diagnostic(),
+            ),
             SetupLogKind::UnknownNotice { kind, digits } => write!(
                 f,
                 " unknown_notice=p{kind:0width$}",

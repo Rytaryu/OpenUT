@@ -64,6 +64,7 @@ impl State {
             inferred: start.inferred,
             battery: start.battery,
             hub_number: None,
+            standby: false,
         };
         self.next_conn = self.next_conn.saturating_add(1);
         update.connections.push(ConnectionChange {

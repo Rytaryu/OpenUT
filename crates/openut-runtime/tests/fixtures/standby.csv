@@ -1,0 +1,9 @@
+# Synthetic replay of a status notice followed by the existing power-off sequence.
+# at_ms,slot,kind,own,code
+2000,2,status,true,11
+2001,2,status,true,11
+2250,2,power_off,,
+2266,2,disconnected,,
+3000,2,connected,,
+3620,2,identified,,
+3621,2,status,true,11

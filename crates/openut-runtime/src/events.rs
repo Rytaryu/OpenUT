@@ -48,6 +48,12 @@ pub enum Input<W = ()> {
         slot: Slot,
         status: PoseStatus,
     },
+    /// The decoder discards other trackers' subject identifiers before this input.
+    TrackerStatus {
+        slot: Slot,
+        own: bool,
+        code: u16,
+    },
     PowerOff(Slot),
     Reset(Slot),
 }
@@ -201,6 +207,11 @@ pub enum LogKind {
     ClientWifiFailed,
     ClientWifiDisconnected,
     ClientWifiRequestPending,
+    Standby,
+    TrackerStatus {
+        own: bool,
+        code: TrackerStatusCode,
+    },
     Departing,
     DepartureTimedOut,
     DepartureTimedOutWake {
@@ -223,6 +234,35 @@ pub enum HostQueryUnavailable {
     Disabled,
     Unavailable,
     SendFailed,
+}
+
+/// Only researched status values may enter diagnostics; other values are discarded.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrackerStatusCode {
+    Lost,
+    Recovered,
+    Standby,
+    Unknown,
+}
+
+impl TrackerStatusCode {
+    pub const fn from_raw(code: u16) -> Self {
+        match code {
+            0 => Self::Lost,
+            8 => Self::Recovered,
+            11 => Self::Standby,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub const fn diagnostic(self) -> &'static str {
+        match self {
+            Self::Lost => "0",
+            Self::Recovered => "8",
+            Self::Standby => "11",
+            Self::Unknown => "不明",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -255,6 +295,8 @@ impl fmt::Display for RuntimeLog {
             LogKind::ClientWifiFailed => "クライアントが Wi-Fi につながりませんでした",
             LogKind::ClientWifiDisconnected => "Wi-Fi の接続失敗の知らせを受けました",
             LogKind::ClientWifiRequestPending => "ホストの Wi-Fi 情報を待っています",
+            LogKind::Standby => "長いあいだ位置を見失ったため、トラッカーがスタンバイに入ります",
+            LogKind::TrackerStatus { .. } => "トラッカーの状態の通知を受信しました",
             LogKind::Departing => "電源を切る知らせを受けたため、この接続への命令を止めました",
             LogKind::DepartureTimedOut => "電源を切る知らせのあと、切れた知らせが届きません",
             LogKind::DepartureTimedOutWake { .. } => {
@@ -303,6 +345,14 @@ impl fmt::Display for RuntimeLog {
                 HostQueryUnavailable::SendFailed => "送信できない",
             };
             write!(f, "（理由: {reason}）")?;
+        }
+        if let LogKind::TrackerStatus { own, code } = self.kind {
+            let subject = if own {
+                "自身"
+            } else {
+                "ほかのトラッカー"
+            };
+            write!(f, "（p83、対象: {subject}、状態: {}）", code.diagnostic())?;
         }
         Ok(())
     }

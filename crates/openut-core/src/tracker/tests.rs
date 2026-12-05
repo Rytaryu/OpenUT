@@ -31,6 +31,7 @@ fn device(serial: Option<&str>, number: Option<u16>, connection: Connection) -> 
         connection,
         battery: None,
         phase: Phase::Connected,
+        standby: false,
     }
 }
 

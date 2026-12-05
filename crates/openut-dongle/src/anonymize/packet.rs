@@ -8,7 +8,7 @@ use crate::decode::{
     addr::report_address_range,
     declared_report, normalize,
     rf_status::{SLOT_BYTES, SLOTS_START},
-    unknown_numeric_prefix,
+    tracker_status_fields, unknown_numeric_prefix,
 };
 use crate::projection::pose_failures;
 use crate::record::{OmittedReason, TrackerLabel};
@@ -42,6 +42,11 @@ pub(super) fn private_values(bytes: &[u8]) -> Vec<&[u8]> {
     // A truncated notification can still contain a private value we need to look for.
     let payload = &report[range.start..range.end.min(report.len())];
     let (_, body) = separate_slot(payload);
+    if public_status_fields(body).is_some() {
+        // Known status codes are public. The unknown subject number is
+        // checked separately at its own report position, never globally.
+        return Vec::new();
+    }
     if let Some(value) = body.strip_prefix(b"WH") {
         return value
             .split(|&byte| byte == b',')
@@ -62,6 +67,21 @@ pub(super) fn private_values(bytes: &[u8]) -> Vec<&[u8]> {
         .filter(|value| value.len() >= 4)
         .into_iter()
         .collect()
+}
+
+pub(super) fn private_status_subject(bytes: &[u8]) -> Option<&[u8]> {
+    let report = normalize(bytes);
+    let (TRACKER_TEXT, range) = tracker_payload(report)? else {
+        return None;
+    };
+    let (_, body) = separate_slot(report.get(range)?);
+    let (subject, _) = public_status_fields(body)?;
+    (!subject.bytes().all(|byte| byte == b'0')).then_some(subject.as_bytes())
+}
+
+fn public_status_fields(body: &[u8]) -> Option<(&str, &str)> {
+    let fields = tracker_status_fields(std::str::from_utf8(body).ok()?)?;
+    matches!(fields.1.parse::<u16>().ok()?, 0 | 8 | 11).then_some(fields)
 }
 
 pub(super) fn rebuild(
@@ -210,6 +230,17 @@ fn rebuild_text(
             row.push_str(&alias);
         }
         row
+    } else if let Some((subject, code)) = public_status_fields(body) {
+        let anonymous_subject = if subject.bytes().all(|byte| byte == b'0') {
+            subject.to_owned()
+        } else if subject.bytes().all(|byte| byte == b'1') {
+            "2".repeat(subject.len())
+        } else {
+            "1".repeat(subject.len())
+        };
+        // Other-subject numbers have no slot or identity semantics in a
+        // shareable recording. Keep only their width and nonzero category.
+        format!("p83:{anonymous_subject}:{code}")
     } else if let Some((prefix, kind)) = private_prefix(body) {
         let (prefix, value) = text.split_at(prefix);
         let mut row = prefix.to_owned();

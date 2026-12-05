@@ -213,6 +213,7 @@ impl R4 {
             .iter()
             .any(|(&key, &ts)| key != tracker && ts >= burst_from);
         let eligible = at >= after(start.at, cfg.min_connected_s)
+            && !change.tracker.standby
             && !recent_command
             && !recent_disruption
             && !nearby_removal;

@@ -137,6 +137,9 @@ pub struct DisplayModel {
 pub struct DeviceRow {
     /// Live runtime guidance while identity reports have not arrived.
     pub identify_stalled: bool,
+    pub standby: bool,
+    /// Live runtime-only duration; the app adapter supplies its monotonic clock.
+    pub tracking_loss_ms: Option<u64>,
     pub label: TrackerLabel,
     pub serial: Option<Serial>,
     pub connection: Connection,
@@ -200,7 +203,10 @@ pub fn view(
     let mut ordered_notices: Vec<_> = notices
         .iter()
         .filter(|notice| {
-            is_active(notice) || notice.rule == RuleId::R4 && notice.step == Step::Resolved
+            (is_active(notice) || notice.rule == RuleId::R4 && notice.step == Step::Resolved)
+                && !sources
+                    .iter()
+                    .any(|source| source.standby && targets(notice, source))
         })
         .collect();
     ordered_notices.sort_by_key(|notice| Reverse((notice.at, notice.episode)));
@@ -295,12 +301,15 @@ fn disconnected_device(identity: &Identity) -> DeviceView {
         battery: None,
         host: false,
         phase: Phase::Disconnected,
+        standby: false,
     }
 }
 
 fn device_row(source: &DeviceView, live: &[Notice], tail_length: usize) -> DeviceRow {
     let connected = source.connection != Connection::Disconnected;
-    let state = if live
+    let state = if source.standby {
+        None
+    } else if live
         .iter()
         .any(|notice| is_active(notice) && targets(notice, source))
     {
@@ -314,13 +323,15 @@ fn device_row(source: &DeviceView, live: &[Notice], tail_length: usize) -> Devic
     };
     DeviceRow {
         identify_stalled: false,
+        standby: source.standby,
+        tracking_loss_ms: None,
         label: device_label(source, tail_length),
         serial: source.serial.clone(),
         connection: source.connection,
         battery: source.battery.filter(|_| connected),
         state,
         firmware: source.firmware.clone(),
-        host: connected && source.host,
+        host: connected && source.host && !source.standby,
     }
 }
 
@@ -341,7 +352,7 @@ fn targets(notice: &Notice, device: &DeviceView) -> bool {
 fn all_connected_tracking(devices: &[DeviceRow]) -> bool {
     let mut connected = devices
         .iter()
-        .filter(|row| row.connection != Connection::Disconnected)
+        .filter(|row| row.connection != Connection::Disconnected && !row.standby)
         .peekable();
     connected.peek().is_some() && connected.all(|row| row.state == Some(UserState::Ok))
 }

@@ -71,6 +71,10 @@ pub enum Event {
     IdentifyStalled {
         tracker: TrackerKey,
     },
+    /// A tracker entered standby after prolonged tracking loss.
+    Standby {
+        tracker: TrackerKey,
+    },
     /// A report of the current state. The source may omit the connection path.
     Status {
         tracker: TrackerKey,
