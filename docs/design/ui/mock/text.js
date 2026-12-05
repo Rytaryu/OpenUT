@@ -269,18 +269,26 @@
       steps: ["トラッカーを選ぶ", "静止させる", "中心を決める", "低い位置", "高い位置", "結果と保存"],
       identify: "緑に|点滅している|トラッカーを|1つ|持って、|電源ボタンを|押してください",
       identifyNote: "ボタンを|押すと、|いまの|トラッカーマップは|消えます",
-      starting: "カメラを|コンピューターに|向けて、|動かさずに|持ってください",
-      center: "部屋の中心に|立ち、|胸の高さで、|カメラを|コンピューターに|向けて、|電源ボタンを|押してください",
-      lowIntro: "しゃがんで、|カメラを|コンピューターに|向けてください",
-      highIntro: "立ち上がって、|カメラを|コンピューターに|向けてください",
+      // What the user holds and points is "トラッカー" (D-215, #559). Which face goes to the computer is shown by the
+      // picture (the dashed line from the tracker to the screen). "カメラ" is written, as "トラッカーのカメラ", only where
+      // the sentence is about what the camera sees (hint.room, failNext.noPose).
+      starting: "トラッカーを|コンピューターに|向けて、|動かさずに|持ってください",
+      // Step 3 says one thing in the big line: where, then the press. The line may break only after "、", so the place and
+      // the action land on lines of their own (2 lines at the minimum size). How to hold the tracker is the line under it
+      // (centerNote, the 22 line of "next") and the picture (120cm以上, 約150cm, the room seen from above). setup.md 2.1, 6.
+      center: "部屋の中心で、|電源ボタンを押してください",
+      centerNote: "胸の高さで、|トラッカーを|コンピューターに|向けてください",
+      lowIntro: "しゃがんで、|トラッカーを|コンピューターに|向けてください",
+      highIntro: "立ち上がって、|トラッカーを|コンピューターに|向けてください",
       scan: "トラッカーを|上、|下、|左、|右に|90度|振ってください",
       // armed is false (design 7.2): a mark has just been counted, or an area has ended; nothing counts until the front.
       back: "トラッカーを|正面に|戻してください",
       // the first area of a row (4 or 0) before the camera has faced the computer (design 7.1, step 5)
-      face: "カメラを|コンピューターに|向けてください",
+      face: "トラッカーを|コンピューターに|向けてください",
       turn: "右へ|90度|向きを|変えてください",
-      // hint of the view (design 7.2): too fast, not tracking, not level.
-      hint: { slow: "ゆっくり|動かしてください", room: "カメラを|部屋に|向けてください", level: "まっすぐ|持ってください" },
+      // hint of the view (design 7.2): too fast, not tracking, not level. room may take 2 lines at the minimum size
+      // (setup.md 8); it breaks only between the camera and what to do with it.
+      hint: { slow: "ゆっくり|動かしてください", room: "トラッカーのカメラを|部屋に向けてください", level: "まっすぐ|持ってください" },
       // The two lengths drawn in the picture of step 3 (VIVE Hub's numbers).
       dist: "約150cm",
       height: "120cm以上",
@@ -320,7 +328,7 @@
         hub: "VIVE Hubを|終了してから、|OpenUTを|起動し直してください",
         dongle: "ドングルを|PCに|接続し、|OpenUTを|起動し直してください",
         data: "OpenUTを|起動し直してください",
-        noPose: "カメラを|部屋に|向けて、|もう一度|やり直してください",
+        noPose: "トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください",
         timeout: "もう一度|セットアップしてください",
       },
       cancel: "取り消す",
