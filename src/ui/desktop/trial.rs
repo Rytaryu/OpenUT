@@ -73,20 +73,25 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
     if matches!(result, Ok(shell::End::Restart)) {
         let outcome = match session.finish_restart() {
             Err(_) => Err(openut::restart::Failure::CloseTimedOut),
-            Ok(()) => match launch {
-                Err(error) => Err(openut::restart::Failure::spawn(&error)),
-                Ok(launch) => match openut::run::hold_console_for_restart() {
-                    Err(_) => Err(openut::restart::Failure::Spawn {
-                        kind: std::io::ErrorKind::Other,
-                        code: None,
-                    }),
-                    Ok(_console) => openut::restart::after_close_logged(
-                        &launch,
-                        openut::restart::is_restarted(),
-                        || openut::run::restart_notice("OpenUT を起動し直します。"),
-                    ),
-                },
-            },
+            Ok(handoff) => {
+                if let Some(handoff) = handoff {
+                    openut::run::restart_notice(&handoff.finish());
+                }
+                match launch {
+                    Err(error) => Err(openut::restart::Failure::spawn(&error)),
+                    Ok(launch) => match openut::run::hold_console_for_restart() {
+                        Err(_) => Err(openut::restart::Failure::Spawn {
+                            kind: std::io::ErrorKind::Other,
+                            code: None,
+                        }),
+                        Ok(_console) => openut::restart::after_close_logged(
+                            &launch,
+                            openut::restart::is_restarted(),
+                            || openut::run::restart_notice("OpenUT を起動し直します。"),
+                        ),
+                    },
+                }
+            }
         };
         return match outcome {
             Ok(code) => Ok(code),

@@ -360,3 +360,225 @@ mod tests {
         );
     }
 }
+
+/// One selected restart's row-only data. Debug deliberately excludes its private path.
+#[cfg(any(windows, test))]
+pub struct RestartHandoffWrite {
+    file: RestartHandoffFile,
+    prepared: crate::run::handoff::Prepared,
+}
+
+#[cfg(any(windows, test))]
+impl std::fmt::Debug for RestartHandoffWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RestartHandoffWrite")
+            .field("rows", &self.prepared.len())
+            .finish()
+    }
+}
+
+#[cfg(any(windows, test))]
+impl RestartHandoffWrite {
+    pub(crate) fn new(file: RestartHandoffFile, prepared: crate::run::handoff::Prepared) -> Self {
+        Self { file, prepared }
+    }
+
+    /// Called once by the active process after its runtime and sender have closed.
+    pub fn finish(self) -> String {
+        let generation = crate::restart::next_generation();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            });
+        match generation.and_then(|generation| self.file.save(&self.prepared, now, generation).ok())
+        {
+            Some(count) => format!("起動し直す前の名乗りを書きました（{count} 台）。"),
+            None => {
+                let _ = self.file.clear();
+                "起動し直す前の名乗りを書けませんでした。名乗りを渡さずに起動し直します。".into()
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) struct RestartHandoffFile {
+    path: Option<PathBuf>,
+}
+
+#[cfg(any(windows, test))]
+impl RestartHandoffFile {
+    pub(crate) fn new(names_path: Option<&Path>) -> Self {
+        Self {
+            path: names_path
+                .and_then(Path::parent)
+                .map(|parent| parent.join("restart-handoff.json")),
+        }
+    }
+
+    fn temporary(path: &Path) -> PathBuf {
+        let mut temporary = path.as_os_str().to_owned();
+        temporary.push(".tmp");
+        temporary.into()
+    }
+
+    fn clear(&self) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let mut result = Ok(());
+        for path in [path.clone(), Self::temporary(path)] {
+            if let Err(error) = fs::remove_file(path)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
+    pub(crate) fn take(
+        &self,
+        restarted: bool,
+        generation: Option<u64>,
+        now_utc_ms: i64,
+        names: &TrackerNames,
+    ) -> (crate::run::handoff::Candidates, Vec<&'static str>) {
+        use crate::run::handoff::Candidates;
+        let mut notices = Vec::new();
+        let candidates = if restarted {
+            match self.path.as_ref().map(|path| {
+                use std::io::Read as _;
+                let mut bytes = Vec::new();
+                File::open(path)?.take(65_537).read_to_end(&mut bytes)?;
+                Ok::<_, io::Error>(bytes)
+            }) {
+                Some(Ok(bytes)) => match Candidates::read(&bytes, now_utc_ms, generation, names) {
+                    Ok(candidates) => candidates,
+                    Err(reason) => {
+                        notices.push(reason.message());
+                        Candidates::default()
+                    }
+                },
+                _ => {
+                    notices.push("起動し直す前の名乗りを使いませんでした（ファイルを読めない）。");
+                    Candidates::default()
+                }
+            }
+        } else {
+            // An ordinary launch must not read a leftover file at all.
+            Candidates::default()
+        };
+        if self.clear().is_err() {
+            notices.push("起動し直す前の名乗りのファイルを消せませんでした。起動は続けます。");
+        }
+        (candidates, notices)
+    }
+
+    pub(crate) fn save(
+        &self,
+        prepared: &crate::run::handoff::Prepared,
+        now_utc_ms: i64,
+        generation: u64,
+    ) -> Result<usize, ()> {
+        let result = (|| {
+            let path = self.path.as_deref().ok_or(())?;
+            let parent = path.parent().ok_or(())?;
+            fs::create_dir_all(parent).map_err(|_| ())?;
+            let bytes = prepared.encode(now_utc_ms, generation).map_err(|_| ())?;
+            let temporary = Self::temporary(path);
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&temporary)
+                .map_err(|_| ())?;
+            file.write_all(&bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|_| ())?;
+            drop(file);
+            fs::rename(temporary, path).map_err(|_| ())?;
+            Ok(prepared.len())
+        })();
+        if result.is_err() {
+            let _ = self.clear();
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+    use crate::run::handoff::Prepared;
+    use serde_json::json;
+
+    fn prepared() -> Prepared {
+        serde_json::from_value(
+            json!({"rows":[{"slot":0,"number":1,"firmware":"1.2.3","host":true}]}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn every_launch_consumes_both_files_even_when_the_handoff_is_rejected() {
+        let directory = TestDirectory::new().unwrap();
+        let names = directory.0.join("tracker-names.json");
+        let file = RestartHandoffFile::new(Some(&names));
+        let path = directory.0.join("restart-handoff.json");
+        for (restarted, generation) in [
+            (false, None),
+            (true, None),
+            (true, Some(0)),
+            (true, Some(2)),
+            (true, Some(1)),
+        ] {
+            file.save(&prepared(), 100_000, 1).unwrap();
+            fs::write(
+                RestartHandoffFile::temporary(&path),
+                b"synthetic incomplete",
+            )
+            .unwrap();
+            let (_, notices) = file.take(restarted, generation, 101_500, &TrackerNames::default());
+            assert!(!path.exists());
+            assert!(!RestartHandoffFile::temporary(&path).exists());
+            if !restarted {
+                assert!(notices.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn failed_write_removes_old_data_and_failed_deletion_is_non_fatal() {
+        let directory = TestDirectory::new().unwrap();
+        let names = directory.0.join("tracker-names.json");
+        let file = RestartHandoffFile::new(Some(&names));
+        let path = directory.0.join("restart-handoff.json");
+        file.save(&prepared(), 100_000, 1).unwrap();
+        fs::create_dir(RestartHandoffFile::temporary(&path)).unwrap();
+        assert!(file.save(&prepared(), 101_000, 2).is_err());
+        assert!(
+            !path.exists(),
+            "failed write retained a previous generation"
+        );
+        let (_, notices) = file.take(true, Some(2), 101_500, &TrackerNames::default());
+        assert!(notices.iter().any(|line| line.contains("消せません")));
+        for line in notices {
+            assert!(!line.contains(&directory.0.display().to_string()));
+        }
+    }
+
+    #[test]
+    fn stale_file_that_cannot_be_replaced_is_never_accepted_for_the_next_generation() {
+        let directory = TestDirectory::new().unwrap();
+        let names = directory.0.join("tracker-names.json");
+        let file = RestartHandoffFile::new(Some(&names));
+        file.save(&prepared(), 100_000, 1).unwrap();
+        let (_, notices) = file.take(true, Some(2), 101_500, &TrackerNames::default());
+        assert_eq!(
+            notices,
+            vec![crate::run::handoff::Rejected::Generation.message()]
+        );
+    }
+}
