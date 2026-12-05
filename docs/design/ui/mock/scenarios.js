@@ -243,6 +243,37 @@
   };
   scenes.s = Object.assign({}, scenes.r, { title: "つながらないときの案内（ペアリングが範囲にない）", advice: "reconnect" });
 
+  // While no tracker is connected, after the wake of #499 (mvp-integrated.md 2.10.8; m1.md 2.3; #529). The rows of
+  // the runtime have no VIVE Hub number (k4-tracking.md 9.2 4), so the names are "VIVE Ultimate Tracker".
+  // wa: the wake woke the paired slots: power on first, no word of pairing (2.10.8 1). Right after the start, the table
+  //     has no row: no tracker has told its serial number in this run (scene q).
+  // wb: on the way: two of three trackers connected and syncing; the advice is gone with the first one.
+  // wc: still none after k4.reconnect_hint_s: power on again, pairing as the later step (2.10.8 2).
+  // wd: no slot holds a pairing record: the first pairing (2.10.8 4). we: the same when pairing is not in range.
+  {
+    const base = { overall: "wait", line: null, faults: [], dongle: "on", map: "unknown", calib: "unknown",
+      devices: [], allOffNone: true, size: [1000, 600] };
+    scenes.wa = Object.assign({}, base, { title: "待機中（ペアリング済みのトラッカーを待っている）", advice: "powerOn" });
+    scenes.wb = Object.assign({}, base, { title: "つながる途中（3 台のうち 2 台）", allOffNone: false,
+      devices: [dev({ serial: S(1), tail: "0001", battery: 82, state: "wait", host: true }),
+                dev({ serial: S(2), tail: "0002", battery: 64, state: "wait" })] });
+    scenes.wc = Object.assign({}, base, { title: "つながらないまま 30 秒たった", advice: "retry" });
+    scenes.wd = Object.assign({}, base, { title: "ペアリング済みのトラッカーがない", advice: "firstPair" });
+    scenes.we = Object.assign({}, base, { title: "ペアリング済みのトラッカーがない（ペアリングが範囲にない）", advice: "firstPairTry" });
+
+    // A client could not join the host's Wi-Fi after its retries (ClientWifiFailed; mvp-integrated.md 2.10.2 3).
+    // wf: one client: its notice takes the line, its row is 異常, the whole is 異常 (m1.md 2.3).
+    // wg: two clients: one notice each; the first takes the line, the other is a card of the list.
+    const host = dev({ serial: S(1), tail: "0001", battery: 82, state: "ok", host: true });
+    const c2 = (o) => dev(Object.assign({ serial: S(2), tail: "0002", battery: 64, state: "ok" }, o));
+    const c3 = (o) => dev(Object.assign({ serial: S(3), tail: "0003", battery: 71, state: "ok" }, o));
+    const f2 = X.clientWifi(X.label(c2())), f3 = X.clientWifi(X.label(c3()));
+    scenes.wf = { title: "トラッカーがほかのトラッカーとつながらない", overall: "fault", line: { fault: f3 }, faults: [f3],
+      dongle: "on", map: "ok", calib: "ok", devices: [host, c2(), c3({ state: "fault" })], size: [1000, 600] };
+    scenes.wg = { title: "同じ（2 台）", overall: "fault", line: { fault: f2 }, faults: [f2, f3],
+      dongle: "on", map: "ok", calib: "ok", devices: [host, c2({ state: "fault" }), c3({ state: "fault" })], size: [1000, 600] };
+  }
+
   // A client cannot get the Wi-Fi details because the host is not known (mvp-integrated.md 2.4.2 3, 2.4.3 the second
   // row). Two trackers were connected before OpenUT started (no serial, no star: 2.4.2 4) and track; the third
   // connected in this run (no VIVE Hub number from the dongle) and waits. t: the advice takes the line.
