@@ -656,3 +656,15 @@ fn check_saved_stop_boundary(phase: StopPhase) {
     transport.step(256, 1234, &mut tracker, Vec::new());
     assert!(transport.take_logs().is_empty());
 }
+
+#[test]
+fn a_transport_without_a_startup_wake_keeps_its_guidance_unavailable() {
+    let transport = K4Transport::shadow(0, Current::default(), Trial::K4.scope());
+    assert_eq!(
+        transport.wake_view(),
+        openut_runtime::wake::WakeView {
+            startup: openut_runtime::wake::StartupWakeOutcome::Unavailable,
+            recorded_slots: None,
+        }
+    );
+}

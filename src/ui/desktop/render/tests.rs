@@ -105,7 +105,7 @@ fn advice_text<'a>(
     shapes: &'a [egui::epaint::ClippedShape],
     text: &str,
 ) -> &'a egui::epaint::TextShape {
-    let text = text.replace('|', "");
+    let text = text.replace(['|', '\n'], "");
     let matches = shapes
         .iter()
         .filter_map(|clipped| match &clipped.shape {
@@ -123,7 +123,7 @@ fn advice_text<'a>(
 
 fn assert_advice_breakpoints(shape: &egui::epaint::TextShape, source: &str) {
     let ends = source
-        .split('|')
+        .split(['|', '\n'])
         .scan(0, |total, segment| {
             *total += segment.len();
             Some(*total)
@@ -146,6 +146,10 @@ fn connection_advice_uses_the_panel_and_only_approved_breakpoints_at_supported_s
     use openut_core::display::ConnectionAdvice;
 
     for advice in [
+        ConnectionAdvice::PowerOn,
+        ConnectionAdvice::Retry,
+        ConnectionAdvice::FirstPair,
+        ConnectionAdvice::FirstPairTry,
         ConnectionAdvice::Reconnect,
         ConnectionAdvice::Pair,
         ConnectionAdvice::UnknownHost,
@@ -184,6 +188,42 @@ fn connection_advice_uses_the_panel_and_only_approved_breakpoints_at_supported_s
                 );
             }
         }
+    }
+}
+
+#[test]
+fn retry_notice_keeps_both_action_lines_inside_its_card() {
+    use crate::ui::view;
+    use openut_core::display::{ConnectionAdvice, FaultRow, Line};
+    use openut_core::rules::{RuleId, Step};
+    use openut_core::tracker::TrackerLabel;
+    for (width, height) in [(1000.0, 600.0), (1120.0, 640.0)] {
+        let mut display = view::waiting();
+        let fault = FaultRow {
+            rule: RuleId::R4,
+            step: Step::Raised,
+            target: TrackerLabel::default(),
+            host: None,
+            repetitions: 1,
+        };
+        display.overall = openut_core::display::Overall::Fault;
+        display.line = Some(Line::Fault(fault.clone()));
+        display.faults = vec![fault];
+        display.connection_advice = Some(ConnectionAdvice::Retry);
+        let shapes = advice_shapes(&display, width, height);
+        let headline = advice_text(&shapes, ConnectionAdvice::Retry.headline());
+        let action = advice_text(&shapes, ConnectionAdvice::Retry.action());
+        assert!(action.galley.rows.len() >= 2);
+        let bounds = Rect::from_min_size(headline.pos, headline.galley.size())
+            .union(Rect::from_min_size(action.pos, action.galley.size()));
+        assert!(
+            shapes.iter().any(|shape| matches!(&shape.shape,
+                Shape::Rect(rect) if rect.fill == PANEL && rect.rect.contains_rect(bounds)
+                    && (rect.rect.width() - (width - 40.0)).abs() <= 0.01
+            )),
+            "the complete retry instruction must fit inside its notice card"
+        );
+        assert_advice_breakpoints(action, ConnectionAdvice::Retry.action());
     }
 }
 

@@ -17,7 +17,7 @@ use openut_runtime::setup::Stage;
 
 use super::pairing::{Dialogs, notice_text};
 use super::settings::SettingsWindow;
-use super::{exit, render, setup::blocked_dialog, shell, windows_motion};
+use super::{exit, frame, render, setup::blocked_dialog, shell, windows_motion};
 use crate::ui::setup::{self, HostHeader, SetupUi, audio::SetupAudio, model};
 use crate::ui::{exit::ActionEffect, pairing::row_action, view};
 
@@ -368,11 +368,13 @@ impl Window {
         let reason_visible =
             self.dialog.visible() || self.blocked.is_some() || self.power_reason.is_some();
         if !reason_visible
-            && ui
-                .add_enabled_ui(!exit_visible, |ui| {
-                    self.settings.as_mut().is_some_and(|s| s.draw_if_open(ui))
-                })
-                .inner
+            && frame::show_if_open(
+                ui,
+                self.settings.as_ref().is_some_and(SettingsWindow::is_open),
+                !exit_visible,
+                |ui| self.settings.as_mut().is_some_and(|s| s.draw_if_open(ui)),
+            )
+            .unwrap_or(false)
         {
             if exit_visible {
                 self.draw_exit(ui, session);

@@ -311,7 +311,7 @@ fn departing_slots_are_excluded_from_startup_wake_and_rechecked_at_both_gates() 
     let current = runtime.current();
     let (_, send) = recorded_wake(current);
     assert!(!send.selected()[A as usize]);
-    let (wake, queued) = recorded_wake(Current::default());
+    let (mut wake, queued) = recorded_wake(Current::default());
     assert!(queued.selected()[A as usize]);
     let narrowed = wake
         .recheck(queued, wake_facts(current))

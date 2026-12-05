@@ -387,6 +387,57 @@ fn text_message(decoder: &mut Decoder, text: &str) -> TrackerMessage {
 }
 
 #[test]
+fn unknown_numeric_notices_retain_only_the_approved_kind() {
+    let mut decoder = Decoder::default();
+    for (text, kind) in [
+        ("p83:17,29", "p83"),
+        ("p083:synthetic-private-value", "p083"),
+        ("2p94:synthetic-private-value", "p94"),
+        ("p100:synthetic-private-value", "p100"),
+        ("p00:", "p00"),
+        ("p999:synthetic-private-value:second-field", "p999"),
+    ] {
+        let message = text_message(&mut decoder, text);
+        assert_eq!(
+            message,
+            TrackerMessage::Unknown {
+                prefix: kind.to_owned(),
+            },
+        );
+        assert_eq!(
+            format!("{message:?}"),
+            format!("Unknown {{ prefix: {kind:?} }}")
+        );
+    }
+}
+
+#[test]
+fn unknown_numeric_notice_kinds_require_a_raw_colon_boundary() {
+    let mut decoder = Decoder::default();
+    for text in [
+        "p8:synthetic-private-value",
+        "p1000:synthetic-private-value",
+        "P83:synthetic-private-value",
+        "p8x:synthetic-private-value",
+        "p83synthetic-alias",
+        "p831",
+        "p83",
+        "p:83:synthetic-private-value",
+    ] {
+        assert_eq!(
+            text_message(&mut decoder, text),
+            TrackerMessage::Unknown {
+                prefix: text[..2].to_owned(),
+            },
+        );
+    }
+    assert!(matches!(
+        decoder.decode(&tracker_report(ADDRESS, 0x0101, b"p83:private\nvalue")),
+        DongleEvent::Malformed { .. }
+    ));
+}
+
+#[test]
 fn decodes_documented_device_info_fields() {
     let mut decoder = Decoder::default();
     for (text, expected_field, expected_value) in [

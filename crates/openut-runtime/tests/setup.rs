@@ -199,9 +199,9 @@ impl Harness {
             self.after(1, map(host, MapReport::Status(2)));
         }
         assert_eq!(kinds(self.after(1, Input::Button(host))), [Send::SetCenter]);
-        assert_eq!(kinds(self.tick(4_000)), [Send::StartLowScan]);
+        assert!(kinds(self.tick(4_000)).is_empty());
         self.finish_height();
-        assert_eq!(kinds(self.tick(4_000)), [Send::StartHighScan]);
+        assert!(kinds(self.tick(4_000)).is_empty());
         self.finish_height();
         assert_eq!(self.setup.view().stage, Stage::Refining);
     }
@@ -364,8 +364,8 @@ fn recorded_mapless_setup_routes_only_to_the_chosen_host_and_saves_once() {
             (3_000, Send::WifiCountry, a),
             (3_000, Send::StartMapping, a),
             (6_304, Send::SetCenter, a),
-            (10_304, Send::StartLowScan, a),
-            (18_304, Send::StartHighScan, a),
+            (10_804, Send::StartLowScan, a),
+            (19_304, Send::StartHighScan, a),
             (22_304, Send::EndScan, a),
             (25_501, Send::SaveMap, a),
         ]
@@ -1189,4 +1189,359 @@ fn cancelled_and_failed_scans_release_occupation_while_retaining_their_progress_
         assert_eq!(run.setup.view().stage, Stage::Identify);
         assert!(run.setup.operation_active());
     }
+}
+
+fn log_rows(run: &Harness) -> Vec<&openut_runtime::setup::SetupLog> {
+    run.trace
+        .iter()
+        .filter_map(|output| match output {
+            Output::Log(row) => Some(row.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn low_notification_requires_each_direction_and_not_four_total_marks() {
+    use openut_runtime::setup::{QueueReason, SetupLogKind as Log};
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(SetupConfig::default());
+    run.reach_center(host);
+    run.after(1, Input::Button(host));
+    assert!(kinds(run.tick(4_000)).is_empty());
+    for (left, up) in [(0.0, 90.0), (0.0, 90.0), (0.0, -90.0), (90.0, 0.0)] {
+        run.after(2_000, pose(host, PoseStatus::Ok, Some(FRONT)));
+        run.after(2_000, pose(host, PoseStatus::Ok, Some(looking(left, up))));
+        run.after(200, pose(host, PoseStatus::Ok, Some(looking(left, up))));
+    }
+    assert_eq!(run.setup.view().marks, [2, 1, 1, 0]);
+    assert!(!kinds(&run.trace).contains(&Send::StartLowScan));
+    run.after(2_000, pose(host, PoseStatus::Ok, Some(FRONT)));
+    run.after(2_000, pose(host, PoseStatus::Ok, Some(looking(-90.0, 0.0))));
+    assert_eq!(
+        kinds(run.after(200, pose(host, PoseStatus::Ok, Some(looking(-90.0, 0.0))))),
+        [Send::StartLowScan]
+    );
+    assert!(log_rows(&run).iter().any(|row| matches!(
+        row.kind,
+        Log::Queued {
+            command: Send::StartLowScan,
+            reason: QueueReason::FirstDirections
+        }
+    )));
+}
+
+#[test]
+fn timer_notification_waits_for_half_and_pose_timeout_uses_fallback_reason() {
+    use openut_runtime::setup::{QueueReason, SetupLogKind as Log};
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(timer_config());
+    run.reach_center(host);
+    run.after(1, Input::Button(host));
+    run.tick(4_000);
+    assert!(kinds(run.tick(499)).is_empty());
+    assert_eq!(kinds(run.tick(1)), [Send::StartLowScan]);
+    assert!(kinds(run.tick(500)).is_empty());
+    let mut run = Harness::new(SetupConfig::default());
+    run.reach_center(host);
+    run.after(1, Input::Button(host));
+    run.tick(4_000);
+    assert_eq!(kinds(run.tick(60_000)), [Send::StartLowScan]);
+    assert!(log_rows(&run).iter().any(|row| matches!(
+        row.kind,
+        Log::Queued {
+            command: Send::StartLowScan,
+            reason: QueueReason::FirstAreaFinished
+        }
+    )));
+}
+
+#[test]
+fn center_loss_hint_countdown_and_negative_status_are_precise() {
+    use openut_runtime::setup::{SetupHint, SetupLogKind as Log, SetupLost};
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(SetupConfig::default());
+    run.reach_center(host);
+    run.after(1, pose(host, PoseStatus::Other(-1), None));
+    assert_eq!(run.setup.view().hint, Some(SetupHint::TrackingLost));
+    assert!(run.setup.view().lost.is_none());
+    assert!(kinds(run.after(1, Input::Button(host))).is_empty());
+    run.tick(498);
+    assert!(run.setup.view().lost.is_none());
+    run.tick(1);
+    assert_eq!(
+        run.setup.view().lost,
+        Some(SetupLost {
+            elapsed_s: 0,
+            remaining_s: 20
+        })
+    );
+    assert!(
+        log_rows(&run)
+            .iter()
+            .any(|row| matches!(row.kind, Log::TrackingLost { status: -1, .. }))
+    );
+    run.tick(19_499);
+    assert!(run.setup.view().failure.is_none());
+    assert!(kinds(run.tick(1)).is_empty());
+    assert_eq!(
+        run.setup.view().failure,
+        Some(Failure::TrackingNotRecovered)
+    );
+    assert_eq!(run.setup.view().start_sent, StartSent::Maybe);
+    assert_eq!(run.display(), (MapView::Needed, CalibrationView::NeedsMap));
+}
+
+#[test]
+fn loss_spans_intro_and_scan_ticks_without_waiting_for_another_pose() {
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(timer_config());
+    run.reach_center(host);
+    run.after(1, Input::Button(host));
+    run.after(
+        1,
+        pose(host, PoseStatus::RecentlyLost, Some(looking(30.0, 0.0))),
+    );
+    let cut = run.at;
+    assert!(kinds(run.tick(3_999)).is_empty());
+    assert_eq!(run.setup.view().stage, Stage::LowScan);
+    run.tick(10_000);
+    assert_eq!(run.setup.view().marks, [0; 4]);
+    assert!(!run.setup.view().area_done);
+    run.feed(cut + 19_999, Input::Tick);
+    assert!(run.setup.view().failure.is_none());
+    assert!(kinds(run.feed(cut + 20_000, Input::Tick)).is_empty());
+    assert_eq!(
+        run.setup.view().failure,
+        Some(Failure::TrackingNotRecovered)
+    );
+    assert!(!kinds(&run.trace).contains(&Send::StartLowScan));
+}
+
+#[test]
+fn loss_logs_are_bounded_but_area_summary_keeps_twenty_one_intervals() {
+    use openut_runtime::setup::SetupLogKind as Log;
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(timer_config());
+    run.reach_center(host);
+    run.after(1, Input::Button(host));
+    run.tick(4_000);
+    for _ in 0..21 {
+        run.after(1, pose(host, PoseStatus::RecentlyLost, Some(FRONT)));
+        run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+    }
+    run.tick(1_000);
+    let rows = log_rows(&run);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(row.kind, Log::TrackingLost { .. }))
+            .count(),
+        20
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(row.kind, Log::TrackingRecovered { .. }))
+            .count(),
+        20
+    );
+    assert!(rows.iter().any(|row| matches!(
+        row.kind,
+        Log::AreaFinished {
+            area: 0,
+            loss_count: 21,
+            lost_ms: 21,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn unknown_notice_kinds_keep_digit_identity_and_never_accept_wrong_contexts() {
+    use openut_runtime::setup::SetupLogKind as Log;
+    let (host, other) = demo_connections();
+    let mut run = Harness::new(SetupConfig::default());
+    let _ = run.begin(host, PoseStatus::Lost);
+    for (kind, digits) in [(83, 2), (83, 3), (0, 2)] {
+        run.after(
+            1,
+            Input::UnknownNotice {
+                connection: host,
+                kind,
+                digits,
+            },
+        );
+    }
+    for (target, kind, digits) in [
+        (other, 94, 2),
+        (host, 83, 1),
+        (host, 999, 2),
+        (host, 1000, 3),
+    ] {
+        run.after(
+            1,
+            Input::UnknownNotice {
+                connection: target,
+                kind,
+                digits,
+            },
+        );
+    }
+    let rows: Vec<_> = log_rows(&run)
+        .into_iter()
+        .filter(|row| matches!(row.kind, Log::UnknownNotice { .. }))
+        .collect();
+    assert_eq!(rows.len(), 3);
+    for (row, expected) in rows.into_iter().zip(["p83", "p083", "p00"]) {
+        assert!(row.to_string().ends_with(expected));
+        assert!(!row.to_string().contains("p83:9:8"));
+    }
+    run.after(1, Input::Cancel);
+    assert!(
+        !run.after(
+            1,
+            Input::UnknownNotice {
+                connection: host,
+                kind: 94,
+                digits: 2
+            }
+        )
+        .iter()
+        .any(
+            |row| matches!(row, Output::Log(log) if matches!(log.kind, Log::UnknownNotice { .. }))
+        )
+    );
+}
+
+#[test]
+fn starting_stop_reports_missing_proofs_and_center_buttons_log_rejections() {
+    use openut_runtime::setup::{SetupLogKind as Log, StartProgress};
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(SetupConfig::default());
+    run.begin(host, PoseStatus::Lost);
+    run.tick(30_000);
+    assert!(log_rows(&run).iter().any(|row| matches!(
+        row.kind,
+        Log::StartProgress(StartProgress::Missing {
+            mapping_result: true,
+            marker: true,
+            settled: true
+        })
+    )));
+    let mut run = Harness::new(SetupConfig::default());
+    run.reach_center(host);
+    run.after(1, pose(host, PoseStatus::Ok, Some(looking(0.0, 60.0))));
+    run.after(1, Input::Button(host));
+    assert!(log_rows(&run).iter().any(|row| matches!(
+        row.kind,
+        Log::CenterButton {
+            accepted: false,
+            tracked: true,
+            angle_tenths: Some(600)
+        }
+    )));
+}
+
+#[test]
+fn disarming_is_logged_on_the_actual_transition_without_pose_spam() {
+    use openut_runtime::setup::SetupLogKind as Log;
+    let (host, _) = demo_connections();
+    for show_ms in [0, 500] {
+        let mut run = Harness::new(SetupConfig {
+            lost_show_ms: show_ms,
+            ..SetupConfig::default()
+        });
+        run.reach_center(host);
+        run.after(1, Input::Button(host));
+        run.tick(4_000);
+        run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+        assert!(run.setup.view().armed);
+        run.after(1, pose(host, PoseStatus::RecentlyLost, Some(FRONT)));
+        if show_ms == 0 {
+            assert!(
+                log_rows(&run)
+                    .iter()
+                    .any(|row| matches!(row.kind, Log::TrackingLost { disarmed: true, .. }))
+            );
+        } else {
+            assert!(run.setup.view().armed);
+            run.tick(500);
+            assert!(!run.setup.view().armed);
+            assert_eq!(
+                log_rows(&run)
+                    .iter()
+                    .filter(|row| matches!(row.kind, Log::TrackingDisarmed { .. }))
+                    .count(),
+                1
+            );
+            let before = log_rows(&run).len();
+            run.tick(100);
+            run.after(
+                100,
+                pose(host, PoseStatus::RecentlyLost, Some(looking(30.0, 0.0))),
+            );
+            assert_eq!(log_rows(&run).len(), before);
+        }
+    }
+}
+
+#[test]
+fn center_loss_counters_do_not_leak_into_refining_or_save_stage_summaries() {
+    use openut_runtime::setup::SetupLogKind as Log;
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(timer_config());
+    run.reach_center(host);
+    run.after(1, pose(host, PoseStatus::RecentlyLost, Some(FRONT)));
+    run.after(10, pose(host, PoseStatus::Ok, Some(FRONT)));
+    run.after(1, map(host, MapReport::Status(2)));
+    run.after(1, Input::Button(host));
+    run.tick(4_000);
+    run.finish_height();
+    run.tick(4_000);
+    run.finish_height();
+    assert_eq!(run.setup.view().stage, Stage::Refining);
+    run.after(1, pose(host, PoseStatus::Lost, None));
+    run.tick(20_000);
+    assert!(run.setup.view().failure.is_none());
+    assert!(run.setup.view().lost.is_none());
+    run.tick(3_000);
+    let save = run.last_send(Send::SaveMap);
+    run.ack(1, save, SendOutcome::Sent);
+    run.after(1, map(host, MapReport::Status(4)));
+    assert!(log_rows(&run).iter().any(|row| matches!(
+        row.kind,
+        Log::StageChanged {
+            from: Stage::Center,
+            losses: 1,
+            recoveries: 1,
+            lost_ms: 10,
+            ..
+        }
+    )));
+    for row in log_rows(&run) {
+        if let Log::StageChanged {
+            from: Stage::Refining | Stage::Result | Stage::Saving,
+            losses,
+            recoveries,
+            lost_ms,
+            ..
+        } = row.kind
+        {
+            assert_eq!((losses, recoveries, lost_ms), (0, 0, 0));
+        }
+    }
+}
+
+#[test]
+fn restarting_after_done_logs_the_actual_previous_stage() {
+    use openut_runtime::setup::SetupLogKind as Log;
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(timer_config());
+    let save = run.reach_saving(host, true);
+    run.ack(1, save, SendOutcome::Sent);
+    run.after(1, map(host, MapReport::Status(4)));
+    assert_eq!(run.setup.view().stage, Stage::Done);
+    let output = run.after(1, Input::Start);
+    assert!(output.iter().any(|row| matches!(row, Output::Log(log) if matches!(log.kind, Log::StageChanged { from: Stage::Done, to: Stage::Identify, .. }))));
+    assert_eq!(run.setup.view().stage, Stage::Identify);
+    assert_eq!(run.setup.view().start_sent, StartSent::NotYet);
 }

@@ -2,6 +2,9 @@
 
 mod reconnect;
 
+#[path = "wake_view.rs"]
+mod view;
+
 #[path = "wake_refresh.rs"]
 mod refresh;
 

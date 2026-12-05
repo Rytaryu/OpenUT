@@ -284,6 +284,8 @@ struct SetupFile {
     settle_s: Option<f64>,
     start_wait_s: Option<f64>,
     intro_s: Option<f64>,
+    lost_show_s: Option<f64>,
+    lost_max_s: Option<f64>,
     refine_wait_s: Option<f64>,
     save_delay_s: Option<f64>,
     save_wait_s: Option<f64>,
@@ -452,6 +454,8 @@ impl SetupFile {
                 settle_ms: setup_ms(self.settle_s, defaults.settle_ms)?,
                 start_wait_ms: setup_ms(self.start_wait_s, defaults.start_wait_ms)?,
                 intro_ms: setup_ms(self.intro_s, defaults.intro_ms)?,
+                lost_show_ms: setup_ms(self.lost_show_s, defaults.lost_show_ms)?,
+                lost_max_ms: setup_ms(self.lost_max_s, defaults.lost_max_ms)?,
                 refine_wait_ms: setup_ms(self.refine_wait_s, defaults.refine_wait_ms)?,
                 save_delay_ms: setup_ms(self.save_delay_s, defaults.save_delay_ms)?,
                 save_wait_ms: setup_ms(self.save_wait_s, defaults.save_wait_ms)?,
@@ -1522,6 +1526,7 @@ mod tests {
         let config = RunConfig::parse(concat!(
             "[setup]\nbutton_short_s = 0.75\nidentify_every_s = 2.8\nsettle_s = 2\nstart_wait_s = 31\n",
             "intro_s = 4.25\nrefine_wait_s = 6\nsave_delay_s = 3.125\n",
+            "lost_show_s = 0.625\nlost_max_s = 21.5\n",
             "save_wait_s = 32\nsync_grace_s = 183\nmax_s = 901\n",
             "camera_axis = '-X'\nhandedness = 'left'\nprogress = 'timer'\n",
             "level_deg = 24\nreach_tol_deg = 21\nfront_deg = 31\nturn_min_deg = 61\n",
@@ -1554,6 +1559,8 @@ mod tests {
                 settle_ms: 2_000,
                 start_wait_ms: 31_000,
                 intro_ms: 4_250,
+                lost_show_ms: 625,
+                lost_max_ms: 21_500,
                 refine_wait_ms: 6_000,
                 save_delay_ms: 3_125,
                 save_wait_ms: 32_000,
@@ -1561,6 +1568,20 @@ mod tests {
                 max_ms: 901_000,
             }
         );
+    }
+
+    #[test]
+    fn setup_tracking_loss_durations_have_the_approved_defaults() {
+        for source in ["", "[setup]\n", "[setup]\nintro_s = 5\n"] {
+            let setup = RunConfig::parse(source).unwrap().setup;
+            assert_eq!(setup.lost_show_ms, 500);
+            assert_eq!(setup.lost_max_ms, 20_000);
+        }
+        let setup = RunConfig::parse("[setup]\nlost_show_s = 0\nlost_max_s = 0\n")
+            .unwrap()
+            .setup;
+        assert_eq!(setup.lost_show_ms, 0);
+        assert_eq!(setup.lost_max_ms, 0);
     }
 
     #[test]
@@ -1603,6 +1624,10 @@ mod tests {
             "button_short_s = inf",
             "identify_every_s = -1",
             "settle_s = inf",
+            "lost_show_s = -0.5",
+            "lost_show_s = nan",
+            "lost_max_s = inf",
+            "lost_max_s = 1.0e30",
             "max_s = 1.0e30",
             "area_max_s = 0",
             "camera_axis = 'unknown'",

@@ -19,6 +19,7 @@ use winit::window::WindowId;
 use crate::ui::probe_state::{OpenWindow, ProbeState};
 
 use super::{fonts, frame};
+use crate::ui::exit::QuitOrigin;
 pub(super) use crate::ui::exit::{End, Request, Response, TrialState, WindowVisibility};
 use crate::ui::window_frame::WindowFrame;
 
@@ -108,7 +109,7 @@ pub(in crate::ui) struct Refresh {
 #[derive(Clone, Copy)]
 enum TrayAction {
     Open,
-    Quit,
+    Quit(QuitOrigin),
 }
 
 pub(super) struct TrialHooks {
@@ -125,7 +126,18 @@ struct Window {
     context: OnceCell<Context>,
     state: RefCell<ProbeState>,
     overall: Cell<Option<Overall>>,
-    minimized: Cell<bool>,
+    native: OnceCell<Arc<winit::window::Window>>,
+}
+
+impl Window {
+    fn visibility(&self, origin: QuitOrigin) -> WindowVisibility {
+        let native = self.native.get();
+        origin.visibility(
+            self.state.borrow().visible()
+                && native.and_then(|window| window.is_visible()) != Some(false),
+            native.and_then(|window| window.is_minimized()),
+        )
+    }
 }
 
 struct WindowApp<F> {
@@ -134,21 +146,26 @@ struct WindowApp<F> {
     frame: frame::Frame,
     send: Sender<TrayAction>,
     proxy: EventLoopProxy<UserEvent>,
+    activation: openut::restart::foreground::Activation,
 }
 
 impl<F: FnMut(&mut egui::Ui, u32)> eframe::App for WindowApp<F> {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let openings = {
             let window = self.window.state.borrow();
             window.visible().then_some(window.openings)
         };
         if let Some(openings) = openings {
+            if let Some(native) = frame.winit_window() {
+                self.window.native.get_or_init(|| Arc::clone(native));
+                self.activation.show(native);
+            }
             self.frame.reserve(ui);
             (self.draw)(ui, openings);
             if self
                 .frame
                 .show(ui, self.window.overall.get().unwrap_or(Overall::Waiting))
-                && self.send.send(TrayAction::Quit).is_ok()
+                && self.send.send(TrayAction::Quit(QuitOrigin::Window)).is_ok()
             {
                 let _ = self.proxy.send_event(UserEvent::RequestRepaint {
                     viewport_id: tray_wake_id(),
@@ -194,12 +211,14 @@ impl TrayWindow {
             Response::Show => self.open(event_loop),
             Response::Hide => self.hide(),
             Response::Minimize => {
-                self.window.minimized.set(true);
                 if let Some(ctx) = self.window.context.get() {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 }
             }
             Response::End(end) => {
+                if end == End::Restart {
+                    openut::restart::foreground::prepare_restart();
+                }
                 self.end = Some(end);
                 self.tray.take();
                 if let Some(ctx) = self.window.context.get() {
@@ -210,14 +229,10 @@ impl TrayWindow {
         }
     }
 
-    fn request(&mut self, event_loop: &ActiveEventLoop, request: Request) {
-        let visibility = if !self.window.state.borrow().visible() {
-            WindowVisibility::Hidden
-        } else if self.window.minimized.get() {
-            WindowVisibility::Minimized
-        } else {
-            WindowVisibility::Visible
-        };
+    fn request(&mut self, event_loop: &ActiveEventLoop, request: Request, origin: QuitOrigin) {
+        // Read the OS before Show restores the window. Resize events also occur
+        // during minimization and cannot represent its current native state.
+        let visibility = self.window.visibility(origin);
         let response = self.trial.as_mut().map_or_else(
             || crate::ui::exit::watcher_request(request),
             |trial| (trial.action)(request, visibility),
@@ -226,7 +241,6 @@ impl TrayWindow {
     }
 
     fn open(&mut self, event_loop: &ActiveEventLoop) {
-        self.window.minimized.set(false);
         let opening = self.window.state.borrow_mut().open();
         match opening {
             OpenWindow::Create => self.app.resumed(event_loop),
@@ -311,7 +325,7 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
             while let Ok(action) = self.actions.try_recv() {
                 match action {
                     TrayAction::Open => self.open(event_loop),
-                    TrayAction::Quit => self.request(event_loop, Request::Quit),
+                    TrayAction::Quit(origin) => self.request(event_loop, Request::Quit, origin),
                 }
                 if event_loop.exiting() {
                     break;
@@ -325,13 +339,8 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.window.context.get().is_some() {
             if matches!(event, WindowEvent::CloseRequested) {
-                self.request(event_loop, Request::Quit);
+                self.request(event_loop, Request::Quit, QuitOrigin::Window);
             } else {
-                if let WindowEvent::Resized(size) = &event {
-                    self.window
-                        .minimized
-                        .set(size.width == 0 || size.height == 0);
-                }
                 self.app.window_event(event_loop, id, event);
             }
         }
@@ -435,6 +444,7 @@ fn run_inner(
     finished: Option<Box<dyn Fn() -> bool>>,
     trial: Option<TrialHooks>,
 ) -> Result<End, String> {
+    let activation = openut::restart::foreground::startup();
     let font_definitions = fonts::load()?;
     let mut event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
@@ -446,6 +456,11 @@ fn run_inner(
     let (send, actions) = mpsc::channel();
     let frame_send = send.clone();
     let frame_proxy = event_loop.create_proxy();
+    let viewport = if openut::restart::is_restarted() {
+        viewport.with_active(false)
+    } else {
+        viewport
+    };
     let options = eframe::NativeOptions {
         viewport: frame::viewport(viewport, window_frame).with_icon(icon.clone()),
         ..Default::default()
@@ -460,12 +475,16 @@ fn run_inner(
             ctx.set_visuals(super::render::visuals());
             ctx.global_style_mut(|style| style.spacing.scroll.bar_width = 4.0);
             window_for_app.context.get_or_init(|| ctx.clone());
+            if let Some(native) = creation.winit_window() {
+                window_for_app.native.get_or_init(|| Arc::clone(native));
+            }
             Ok(Box::new(WindowApp {
                 window: window_for_app,
                 draw,
                 frame: frame::Frame::new(window_frame),
                 send: frame_send,
                 proxy: frame_proxy,
+                activation,
             }))
         }),
         &event_loop,
@@ -583,7 +602,7 @@ fn create_tray(
         if event.id == open_id {
             menu_notify(TrayAction::Open);
         } else if event.id == quit_id {
-            menu_notify(TrayAction::Quit);
+            menu_notify(TrayAction::Quit(QuitOrigin::Tray));
         }
     })));
 

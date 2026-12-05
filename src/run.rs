@@ -726,6 +726,11 @@ mod windows {
                         // The cut reaches the engine before its matching power mark, with exactly
                         // the same timestamp even when a worker receipt is processed later.
                         let (connected, unknown_host_wifi) = tracking.connection_advice_state();
+                        progress.display.update_connection_runtime(
+                            tracking
+                                .connection_runtime_view()
+                                .with_wake(transport.wake_view()),
+                        );
                         for notice in progress.display.apply_with_connection_advice(
                             input_ms,
                             events.iter().cloned(),
@@ -1236,6 +1241,11 @@ mod windows {
                         report_notice(&line, &mut console, log)?;
                     }
                     progress.display.update_batteries(&tracking);
+                    progress.display.update_connection_runtime(
+                        tracking
+                            .connection_runtime_view()
+                            .with_wake(transport.wake_view()),
+                    );
                     for notice in progress.display.apply_with_connection_advice(
                         now_ms,
                         outputs,
@@ -1662,6 +1672,7 @@ mod windows {
                     calibration.keep_setup_invalidation(config, pipeline, log)
                 }
                 SetupOutput::SuppressSync(on) => display.set_sync_suppressed(now_ms, on),
+                SetupOutput::Log(line) => log.write(format_args!("{line}")),
                 SetupOutput::Send(_) | SetupOutput::ChangeHost(_) => {}
             }
         }

@@ -62,6 +62,165 @@ fn commands(output: &egui::FullOutput) -> &[ViewportCommand] {
     &output.viewport_output[&ViewportId::ROOT].commands
 }
 
+#[cfg(feature = "unverified-commands")]
+fn solid_pixel(primitives: &[egui::ClippedPrimitive], at: Pos2) -> Color32 {
+    let mut pixel = [0.0, 0.0, 0.0, 255.0];
+    for clipped in primitives {
+        if !clipped.clip_rect.contains(at) {
+            continue;
+        }
+        let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
+            panic!("the frame has no paint callbacks");
+        };
+        for indices in mesh.indices.as_chunks::<3>().0 {
+            let [a, mut b, mut c] = indices.map(|index| &mesh.vertices[index as usize]);
+            let cross = |a: Pos2, b: Pos2, c: Pos2| {
+                let ab = b - a;
+                let ac = c - a;
+                ab.x * ac.y - ab.y * ac.x
+            };
+            let mut area = cross(a.pos, b.pos, c.pos);
+            if area < 0.0 {
+                std::mem::swap(&mut b, &mut c);
+                area = -area;
+            }
+            if area < f32::EPSILON {
+                continue;
+            }
+            let edges = [
+                cross(b.pos, c.pos, at),
+                cross(c.pos, a.pos, at),
+                cross(a.pos, b.pos, at),
+            ];
+            let top_left = |a: Pos2, b: Pos2| b.y < a.y || (b.y == a.y && b.x > a.x);
+            let included = [
+                top_left(b.pos, c.pos),
+                top_left(c.pos, a.pos),
+                top_left(a.pos, b.pos),
+            ];
+            if (0..3).any(|index| edges[index] < 0.0 || (edges[index] == 0.0 && !included[index])) {
+                continue;
+            }
+            let weights = edges.map(|edge| edge / area);
+            // Boundary rows contain only solid fills, away from text and icons.
+            for vertex in [a, b, c] {
+                assert_eq!(vertex.uv, egui::epaint::WHITE_UV);
+            }
+            let colors = [a.color, b.color, c.color].map(|color| color.to_array());
+            let source: [f32; 4] = std::array::from_fn(|channel| {
+                (0..3)
+                    .map(|index| colors[index][channel] as f32 * weights[index])
+                    .sum()
+            });
+            for channel in 0..4 {
+                pixel[channel] = source[channel] + pixel[channel] * (1.0 - source[3] / 255.0);
+            }
+        }
+    }
+    Color32::from_rgba_premultiplied(
+        pixel[0].round() as u8,
+        pixel[1].round() as u8,
+        pixel[2].round() as u8,
+        pixel[3].round() as u8,
+    )
+}
+
+#[cfg(feature = "unverified-commands")]
+#[test]
+fn settings_probe_leaves_no_unpainted_rows_below_the_custom_strip_at_both_dpis() {
+    use crate::ui::desktop::render;
+    use crate::ui::view::{DeviceTone, StatusValue, WindowView, settings::SettingsState};
+    for scale in [1.0, 1.5] {
+        for open in [false, true] {
+            for enabled in [false, true] {
+                let ctx = Context::default();
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.families.insert(
+                    super::super::fonts::bold_family(),
+                    fonts.families[&egui::FontFamily::Proportional].clone(),
+                );
+                ctx.set_fonts(fonts);
+                ctx.set_visuals(render::visuals());
+                let mut frame = Frame::new(WindowFrame::Custom);
+                let mut settings = SettingsState::default();
+                for pass in 0..2 {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 672.0))),
+                        time: Some(pass as f64),
+                        ..Default::default()
+                    };
+                    input
+                        .viewports
+                        .get_mut(&ViewportId::ROOT)
+                        .unwrap()
+                        .native_pixels_per_point = Some(scale);
+                    let mut output = ctx.run_ui(input, |ui| {
+                        frame.reserve(ui);
+                        let shown = show_if_open(ui, open, enabled, |ui| {
+                            assert_eq!(ui.is_enabled(), enabled);
+                            let mut notify = openut::config::NotifyConfig::default();
+                            let mut autostart = false;
+                            render::settings(
+                                ui,
+                                &mut settings,
+                                &mut notify,
+                                &mut autostart,
+                                "synthetic",
+                                &[],
+                                None,
+                            );
+                        });
+                        assert_eq!(shown.is_some(), open);
+                        if shown.is_none() {
+                            assert_eq!(ui.available_rect_before_wrap().top(), HEIGHT);
+                            let status = || StatusValue {
+                                text: "synthetic",
+                                tone: Some(DeviceTone::Ok),
+                            };
+                            let view = WindowView {
+                                overall: Overall::Waiting,
+                                line: None,
+                                notices: vec![],
+                                dongle: status(),
+                                map: status(),
+                                calibration: status(),
+                                devices: vec![],
+                                count: None,
+                                greyed: false,
+                                pick_folder: false,
+                            };
+                            render::draw(ui, &view, None, None, None, false, None);
+                        }
+                        frame.show(ui, Overall::Waiting);
+                    });
+                    output.textures_delta.clear();
+                    if pass == 0 {
+                        continue;
+                    }
+                    assert_eq!(output.pixels_per_point, scale);
+                    let primitives = ctx.tessellate(output.shapes, scale);
+                    let body_fill = solid_pixel(&primitives, pos2(560.0, 40.0));
+                    assert_ne!(body_fill, Color32::BLACK);
+                    if !open || enabled {
+                        assert_eq!(body_fill, BG);
+                    }
+                    for row in (31.0 * scale) as u32..(36.0 * scale) as u32 {
+                        for column in 0..(1120.0 * scale) as u32 {
+                            let at =
+                                pos2((column as f32 + 0.5) / scale, (row as f32 + 0.5) / scale);
+                            assert_eq!(
+                                solid_pixel(&primitives, at),
+                                if at.y < HEIGHT { BG } else { body_fill },
+                                "scale={scale} open={open} enabled={enabled} pixel={column},{row}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn native_frame_builder_and_content_reservation_match_both_modes() {
     for mode in [WindowFrame::Custom, WindowFrame::System] {

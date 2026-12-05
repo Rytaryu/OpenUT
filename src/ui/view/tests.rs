@@ -41,15 +41,19 @@ fn runtime_client_wifi_failures_have_one_action_per_tracker_outside_m1_faults() 
         .collect();
     let view = window(&display, 60);
     assert!(display.faults.is_empty());
-    assert_eq!(view.notices.len(), 2);
-    for (notice, tail) in view.notices.iter().zip(["A001", "A002"]) {
+    assert_eq!(view.overall, Overall::Fault);
+    assert_eq!(view.notices.len(), 1);
+    for (notice, tail) in std::iter::once(view.line.as_ref().unwrap())
+        .chain(view.notices.iter())
+        .zip(["A001", "A002"])
+    {
         assert_eq!(
             notice.headline.replace('|', ""),
-            format!("トラッカー（…{tail}）がホストのWi-Fiにつながりません")
+            format!("トラッカー（…{tail}）がほかのトラッカーとつながりません")
         );
         assert_eq!(
             notice.action.as_ref().unwrap().replace('|', ""),
-            format!("トラッカー（…{tail}）の電源を入れ直してください")
+            "電源を入れ直してください"
         );
         assert_eq!(notice.tone, Some(Overall::Fault));
         assert!(!notice.headline.contains('8'));
@@ -71,12 +75,18 @@ fn client_wifi_action_uses_the_same_notice_privacy_filter_as_other_actions() {
         });
         let view = window(&display, 60);
         assert_eq!(
-            view.notices[0].headline.replace('|', ""),
-            "トラッカーがホストのWi-Fiにつながりません"
+            view.line.as_ref().unwrap().headline.replace('|', ""),
+            "トラッカーがほかのトラッカーとつながりません"
         );
         assert_eq!(
-            view.notices[0].action.as_ref().unwrap().replace('|', ""),
-            "トラッカーの電源を入れ直してください"
+            view.line
+                .as_ref()
+                .unwrap()
+                .action
+                .as_ref()
+                .unwrap()
+                .replace('|', ""),
+            "電源を入れ直してください"
         );
     }
 }
@@ -94,6 +104,26 @@ fn typed_connection_advice_preserves_the_requested_action_without_device_details
     display.devices.push(retained);
 
     for (advice, headline, action) in [
+        (
+            ConnectionAdvice::PowerOn,
+            "ペアリング済みの|トラッカーを|待っています",
+            "使う|トラッカーの|電源を|入れてください",
+        ),
+        (
+            ConnectionAdvice::Retry,
+            "トラッカーが|つながっていません",
+            "電源を|入れ直してください。\nそれでも|つながらないときは、|新規ペアリングを|開いてください",
+        ),
+        (
+            ConnectionAdvice::FirstPair,
+            "ペアリング済みの|トラッカーが|ありません",
+            "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください",
+        ),
+        (
+            ConnectionAdvice::FirstPairTry,
+            "ペアリング済みの|トラッカーが|ありません",
+            "openut run --try MVPで|起動し直してください",
+        ),
         (
             ConnectionAdvice::Reconnect,
             "トラッカーが|つながっていません",
@@ -116,6 +146,9 @@ fn typed_connection_advice_preserves_the_requested_action_without_device_details
         let line = view.line.unwrap();
         assert_eq!(advice.headline(), headline);
         assert_eq!(advice.action(), action);
+        let mock = include_str!("../../../docs/design/ui/mock/text.js");
+        assert!(mock.contains(&format!("headline: \"{headline}\"")));
+        assert!(mock.contains(&format!("action: \"{}\"", action.replace('\n', "\\n"))));
         assert_eq!(line.headline, headline);
         assert_eq!(line.action.as_deref(), Some(action));
         assert_eq!(line.tone, Some(Overall::Waiting));
@@ -132,7 +165,7 @@ fn typed_connection_advice_preserves_the_requested_action_without_device_details
             assert!(!text.contains("SYNTHETIC"));
         }
         let plain_headline = headline.replace('|', "");
-        let plain_action = action.replace('|', "");
+        let plain_action = action.replace(['|', '\n'], "");
         assert_eq!(
             advice.message(),
             format!("{plain_headline}。{plain_action}")
@@ -153,6 +186,10 @@ fn typed_connection_advice_preserves_the_requested_action_without_device_details
                     .unwrap();
                 assert!(open < press);
             }
+            ConnectionAdvice::PowerOn
+            | ConnectionAdvice::Retry
+            | ConnectionAdvice::FirstPair
+            | ConnectionAdvice::FirstPairTry => {}
             ConnectionAdvice::UnknownHost => {
                 assert!(plain_headline.contains("OpenUTの起動前につながった"));
                 assert!(plain_action.contains("すべてのトラッカーの電源を入れ直してください"));
@@ -164,6 +201,45 @@ fn typed_connection_advice_preserves_the_requested_action_without_device_details
     assert!(window(&display, 60).line.is_none());
     assert!(window(&display, 60).notices.is_empty());
     assert_eq!(tray(&display, 60).tooltip, "待機中");
+}
+
+#[test]
+fn client_failure_priority_is_between_existing_notices_and_connection_advice() {
+    let mut display = waiting();
+    display.client_wifi_failures = ["A001", "A002"]
+        .into_iter()
+        .map(|tail| TrackerLabel {
+            serial_tail: Some(tail.to_owned()),
+            ..Default::default()
+        })
+        .collect();
+    display.connection_advice = Some(ConnectionAdvice::UnknownHost);
+    let shown = window(&display, 60);
+    assert!(shown.line.unwrap().headline.contains("A001"));
+    assert!(shown.notices[0].headline.contains("A002"));
+    assert_eq!(
+        shown.notices[1].headline,
+        ConnectionAdvice::UnknownHost.headline()
+    );
+    assert_eq!(
+        tray(&display, 60).tooltip,
+        "異常：トラッカー（…A001）がほかのトラッカーとつながりません"
+    );
+
+    let selected = fault(RuleId::R4, Step::Raised);
+    let second = fault(RuleId::R5, Step::Raised);
+    display.line = Some(Line::Fault(selected.clone()));
+    display.faults = vec![selected, second];
+    let shown = window(&display, 60);
+    assert!(!shown.line.unwrap().headline.contains("ほかの"));
+    assert!(!shown.notices[0].headline.contains("ほかの"));
+    assert!(shown.notices[1].headline.contains("A001"));
+    assert!(shown.notices[2].headline.contains("A002"));
+    assert_eq!(
+        shown.notices[3].headline,
+        ConnectionAdvice::UnknownHost.headline()
+    );
+    assert!(!tray(&display, 60).tooltip.contains("ほかの"));
 }
 
 #[test]
