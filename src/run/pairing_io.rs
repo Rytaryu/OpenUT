@@ -61,7 +61,7 @@ mod windows {
     use openut_core::display::DisplayModel;
     use openut_core::state::Connection;
     use openut_dongle::run::{ReadOutcome, ReportSource};
-    use openut_runtime::pairing::{PairingNotice, PairingView, UnpairKind};
+    use openut_runtime::pairing::{PairingNotice, PairingView};
 
     use crate::run::send_safety::{SafetyReason, SendSafety};
 
@@ -252,15 +252,10 @@ mod windows {
     ) {
         display.devices.retain(|row| {
             row.connection != Connection::Disconnected
-                || row.serial.as_ref().is_some_and(|serial| {
-                    pairing.slots.iter().any(|slot| {
-                        matches!(
-                            slot.unpair_action(),
-                            Some(PairingAction::Unpair { kind: UnpairKind::Named(known), .. })
-                                if known == *serial
-                        )
-                    })
-                })
+                || row
+                    .serial
+                    .as_ref()
+                    .is_some_and(|serial| pairing.row_unpair_action(serial).is_some())
         });
         runtime.publish(display, pairing);
     }

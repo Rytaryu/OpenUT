@@ -1,27 +1,48 @@
 //! The UI carries the slot revision and identity from the rendered snapshot to the runtime.
 
 use openut_core::tracker::Serial;
-use openut_runtime::pairing::{PairingAction, PairingView, UnpairKind};
+use openut_runtime::ConnId;
+use openut_runtime::pairing::{PairingAction, PairingView};
 
 pub(super) fn row_action(view: &PairingView, serial: Option<&Serial>) -> Option<PairingAction> {
-    let serial = serial?;
-    let mut matching = view.slots.iter().filter_map(|slot| {
-        let action = slot.unpair_action()?;
-        match &action {
-            PairingAction::Unpair {
-                kind: UnpairKind::Named(known),
-                ..
-            } if known == serial => Some(action),
-            _ => None,
+    view.row_unpair_action(serial?)
+}
+
+/// Remembers appearance times only while this dialog is open.
+#[derive(Default)]
+pub(super) struct CardMotion {
+    previous: Option<Vec<ConnId>>,
+    started: Vec<(ConnId, f64)>,
+}
+
+impl CardMotion {
+    pub(super) fn frame(&mut self, connections: &[ConnId], now: f64, enabled: bool) {
+        self.started
+            .retain(|(conn, start)| enabled && connections.contains(conn) && now - start < 0.25);
+        if enabled && let Some(previous) = &self.previous {
+            for &conn in connections {
+                if !previous.contains(&conn) {
+                    self.started.push((conn, now));
+                }
+            }
         }
-    });
-    let action = matching.next()?;
-    matching.next().is_none().then_some(action)
+        self.previous = Some(connections.to_vec());
+    }
+
+    pub(super) fn opacity(&self, conn: ConnId, now: f64) -> f32 {
+        self.started
+            .iter()
+            .find(|(known, _)| *known == conn)
+            .map_or(1.0, |(_, start)| {
+                let progress = ((now - start) / 0.25).clamp(0.0, 1.0) as f32;
+                1.0 - (1.0 - progress).powi(2)
+            })
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput, UnpairEntry};
+    use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput, UnpairEntry, UnpairKind};
     use openut_runtime::{ConnId, Slot};
 
     use super::*;
@@ -32,7 +53,7 @@ mod tests {
         let slot = Slot::new(2).unwrap();
         let conn = ConnId(1);
         pairing.apply(0, PairingInput::Connected { slot, conn }, Ok(()));
-        assert_eq!(pairing.view().slots[2].unpair, UnpairEntry::None);
+        assert_eq!(pairing.view().trackers[0].unpair, UnpairEntry::None);
         let serial = Serial("SYNTHETIC-A0001".to_owned());
         pairing.apply(
             1,
@@ -44,10 +65,10 @@ mod tests {
             Ok(()),
         );
         let rendered = pairing.view();
-        assert_eq!(rendered.slots[2].unpair, UnpairEntry::Named);
+        assert_eq!(rendered.trackers[0].unpair, UnpairEntry::Named);
         let expected = PairingAction::Unpair {
             slot,
-            rev: rendered.slots[2].rev,
+            rev: rendered.trackers[0].rev,
             kind: UnpairKind::Named(serial.clone()),
         };
         assert_eq!(row_action(&rendered, Some(&serial)), Some(expected.clone()));
@@ -75,13 +96,59 @@ mod tests {
         pairing.apply(0, PairingInput::Connected { slot, conn }, Ok(()));
         pairing.apply(1, PairingInput::IdentityComplete { slot, conn }, Ok(()));
         let view = pairing.view();
-        assert_eq!(view.slots[2].unpair, UnpairEntry::Unnamed);
-        assert!(view.slots[2].unpair_action().is_some());
+        assert_eq!(view.trackers[0].unpair, UnpairEntry::Unnamed);
+        assert!(view.trackers[0].unpair_action().is_some());
         assert_eq!(row_action(&view, None), None);
         assert_eq!(
             row_action(&view, Some(&Serial("SYNTHETIC-0001".to_owned()))),
             None
         );
+    }
+
+    #[test]
+    fn disconnected_named_rows_keep_the_guarded_action_while_the_dialog_hides_them() {
+        let mut pairing = Pairing::new(PairingConfig::default());
+        let slot = Slot::new(2).unwrap();
+        let conn = ConnId(1);
+        let serial = Serial("SYNTHAAAA0001".into());
+        pairing.apply(0, PairingInput::Connected { slot, conn }, Ok(()));
+        pairing.apply(
+            1,
+            PairingInput::Serial {
+                slot,
+                conn,
+                serial: serial.clone(),
+            },
+            Ok(()),
+        );
+        let action = row_action(&pairing.view(), Some(&serial));
+        pairing.apply(2, PairingInput::Disconnected { slot, conn }, Ok(()));
+        let view = pairing.view();
+        assert!(view.trackers.is_empty());
+        assert!(view.offline.is_empty());
+        assert_eq!(view.free, 4);
+        assert_eq!(row_action(&view, Some(&serial)), action);
+    }
+
+    #[test]
+    fn duplicate_serials_do_not_choose_an_arbitrary_slot_for_a_table_row() {
+        let mut pairing = Pairing::new(PairingConfig::default());
+        let serial = Serial("SYNTHAAAA0001".into());
+        for index in [1, 3] {
+            let slot = Slot::new(index).unwrap();
+            let conn = ConnId(u64::from(index));
+            pairing.apply(0, PairingInput::Connected { slot, conn }, Ok(()));
+            pairing.apply(
+                1,
+                PairingInput::Serial {
+                    slot,
+                    conn,
+                    serial: serial.clone(),
+                },
+                Ok(()),
+            );
+        }
+        assert_eq!(row_action(&pairing.view(), Some(&serial)), None);
     }
 
     #[test]
@@ -104,7 +171,7 @@ mod tests {
             disabled,
         );
         let view = pairing.view();
-        assert_eq!(view.slots[2].unpair, UnpairEntry::None);
+        assert_eq!(view.trackers[0].unpair, UnpairEntry::None);
         assert_eq!(row_action(&view, Some(&serial)), None);
     }
 
@@ -129,5 +196,49 @@ mod tests {
         pairing.reject_action(PairingBlock::TrialDisabled);
         assert_eq!(pairing.view().blocked, Some(PairingBlock::TrialDisabled));
         assert_eq!(row_action(&pairing.view(), Some(&serial)), Some(shown));
+    }
+}
+
+#[cfg(test)]
+mod motion_tests {
+    use super::*;
+
+    #[test]
+    fn initial_cards_are_visible_and_new_connections_fade_at_the_right_edge() {
+        let mut motion = CardMotion::default();
+        motion.frame(&[ConnId(3), ConnId(1)], 2.0, true);
+        assert_eq!(motion.opacity(ConnId(3), 2.0), 1.0);
+        assert_eq!(motion.opacity(ConnId(1), 2.0), 1.0);
+        motion.frame(&[ConnId(3), ConnId(1), ConnId(4)], 3.0, true);
+        assert_eq!(motion.opacity(ConnId(4), 3.0), 0.0);
+        assert_eq!(motion.opacity(ConnId(4), 3.125), 0.75);
+        assert_eq!(motion.opacity(ConnId(3), 3.0), 1.0);
+        motion.frame(&[ConnId(3), ConnId(1), ConnId(4)], 3.25, true);
+        assert_eq!(motion.opacity(ConnId(4), 3.25), 1.0);
+    }
+
+    #[test]
+    fn identity_updates_and_compaction_do_not_restart_a_fade() {
+        let mut motion = CardMotion::default();
+        motion.frame(&[ConnId(1), ConnId(2), ConnId(3)], 0.0, true);
+        motion.frame(&[ConnId(1), ConnId(2), ConnId(3)], 1.0, true);
+        assert_eq!(motion.opacity(ConnId(2), 1.0), 1.0);
+        motion.frame(&[ConnId(1), ConnId(3)], 2.0, true);
+        assert_eq!(motion.opacity(ConnId(3), 2.0), 1.0);
+        motion.frame(&[ConnId(1), ConnId(3), ConnId(4)], 3.0, true);
+        assert_eq!(motion.opacity(ConnId(4), 3.0), 0.0);
+    }
+
+    #[test]
+    fn disabled_motion_and_reopening_start_with_fully_visible_cards() {
+        let mut motion = CardMotion::default();
+        motion.frame(&[], 0.0, true);
+        motion.frame(&[ConnId(1)], 1.0, true);
+        motion.frame(&[ConnId(1), ConnId(2)], 1.1, false);
+        assert_eq!(motion.opacity(ConnId(1), 1.1), 1.0);
+        assert_eq!(motion.opacity(ConnId(2), 1.1), 1.0);
+        motion = CardMotion::default();
+        motion.frame(&[ConnId(1), ConnId(2)], 2.0, true);
+        assert_eq!(motion.opacity(ConnId(1), 2.0), 1.0);
     }
 }

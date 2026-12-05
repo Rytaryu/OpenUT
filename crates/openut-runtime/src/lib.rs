@@ -225,17 +225,9 @@ impl<W> Runtime<W> {
         &mut self.pairing
     }
 
-    /// Project observed serials for the local UI without changing pairing authorization.
+    /// The pairing flow exposes only identities verified for the same connection.
     pub fn pairing_view(&self) -> pairing::PairingView {
-        let mut view = self.pairing.view();
-        for (index, row) in view.slots.iter_mut().enumerate() {
-            if row.serial.is_none() && row.state == pairing::PairingSlotState::PairedConnected {
-                row.serial = self.slots[index]
-                    .as_ref()
-                    .and_then(|slot| slot.serial.clone());
-            }
-        }
-        view
+        self.pairing.view()
     }
 
     pub fn is_current(&self, send: &Send) -> bool {

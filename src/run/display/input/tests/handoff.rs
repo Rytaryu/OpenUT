@@ -201,7 +201,11 @@ fn trial_restart_restores_named_pairing_entries_without_sending_anything() {
     assert_no_control(&trace, &adapter);
     let view = adapter.pairing_view();
     for slot in 0..3 {
-        let row = &view.slots[usize::from(slot)];
+        let row = view
+            .trackers
+            .iter()
+            .find(|row| row.slot.number() == slot)
+            .unwrap();
         assert_eq!(
             row.serial.as_ref().map(|value| &value.0),
             Some(&serial(slot))
@@ -241,10 +245,23 @@ fn a_real_serial_after_handoff_replaces_the_display_and_named_pairing_identity()
     }));
     let view = adapter.pairing_view();
     assert_eq!(
-        view.slots[0].serial.as_ref().map(|value| value.0.as_str()),
+        view.trackers
+            .iter()
+            .find(|row| row.slot.number() == 0)
+            .unwrap()
+            .serial
+            .as_ref()
+            .map(|value| value.0.as_str()),
         Some("synthetic-real-9999")
     );
-    assert_eq!(view.slots[0].unpair, UnpairEntry::Named);
+    assert_eq!(
+        view.trackers
+            .iter()
+            .find(|row| row.slot.number() == 0)
+            .unwrap()
+            .unpair,
+        UnpairEntry::Named
+    );
     assert_no_control(&trace, &adapter);
 }
 
@@ -483,9 +500,18 @@ fn a_second_restart_uses_the_active_processes_new_host_and_moved_tracker_only() 
             .all(|row| row.serial.as_ref().is_none_or(|value| value.0 != serial(1)))
     );
     let view = third.pairing_view();
-    assert!(view.slots[..2].iter().all(|row| row.serial.is_none()));
+    assert!(
+        view.trackers
+            .iter()
+            .filter(|row| row.slot.number() < 2)
+            .all(|row| row.serial.is_none())
+    );
     for (slot, source) in [(2, 2), (3, 0)] {
-        let row = &view.slots[slot];
+        let row = view
+            .trackers
+            .iter()
+            .find(|row| row.slot.number() as usize == slot)
+            .unwrap();
         assert_eq!(
             row.serial.as_ref().map(|value| &value.0),
             Some(&serial(source))

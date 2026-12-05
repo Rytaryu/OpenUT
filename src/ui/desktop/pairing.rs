@@ -20,6 +20,7 @@ pub(super) struct Dialogs {
     block: Option<PairingBlock>,
     notice: Option<PairingNotice>,
     pending: Option<Request>,
+    motion: crate::ui::pairing::CardMotion,
 }
 
 impl Dialogs {
@@ -27,6 +28,7 @@ impl Dialogs {
         match reply {
             Ok(false) => return false,
             Ok(true) => {
+                self.motion = Default::default();
                 self.admission = true;
                 self.focus_admission = true;
                 self.reason = None;
@@ -55,7 +57,7 @@ impl Dialogs {
     }
 
     pub(super) fn draw_behind_exit(
-        &self,
+        &mut self,
         ui: &mut egui::Ui,
         view: Option<&PairingView>,
         serial_tail_length: usize,
@@ -64,13 +66,14 @@ impl Dialogs {
             && let Some(view) = view
         {
             // Keep admission visible without consuming Escape or changing its focus state.
-            let _ = pairing::admission(ui, view, serial_tail_length, false, true);
+            let _ = pairing::admission(ui, view, serial_tail_length, &mut self.motion, false, true);
         }
     }
 
     pub(super) fn request(&mut self, action: &PairingAction) {
         self.pending = Some(match action {
             PairingAction::Open => {
+                self.motion = Default::default();
                 self.admission = true;
                 self.focus_admission = true;
                 Request::Open
@@ -128,7 +131,14 @@ impl Dialogs {
             && let Some(view) = view
         {
             let focus = !overlay && std::mem::take(&mut self.focus_admission);
-            pairing::admission(ui, view, serial_tail_length, focus, overlay)
+            pairing::admission(
+                ui,
+                view,
+                serial_tail_length,
+                &mut self.motion,
+                focus,
+                overlay,
+            )
         } else {
             None
         };

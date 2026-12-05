@@ -7,8 +7,7 @@ use super::super::windows_motion::animations_enabled;
 use super::*;
 use eframe::egui::{self, Id, Key, Modifiers};
 use openut_runtime::pairing::{
-    PairingAction, PairingBlock, PairingNotice, PairingSlotState, PairingSlotView, PairingState,
-    PairingView,
+    PairingAction, PairingBlock, PairingNotice, PairingTrackerView, PairingView,
 };
 
 const TITLE: &str = "トラッカーのペアリング";
@@ -31,9 +30,17 @@ pub(in crate::ui::desktop) fn admission(
     ui: &mut egui::Ui,
     view: &PairingView,
     serial_tail_length: usize,
+    motion: &mut crate::ui::pairing::CardMotion,
     focus: bool,
     reason_visible: bool,
 ) -> Option<PairingAction> {
+    let enabled = animations_enabled();
+    let now = ui.input(|input| input.time);
+    let connections: Vec<_> = view.trackers.iter().map(|tracker| tracker.conn).collect();
+    motion.frame(&connections, now, enabled);
+    if enabled {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
     let id = Id::unique("tracker-pairing");
     let response = super::super::frame::show_modal(
         ui,
@@ -51,12 +58,18 @@ pub(in crate::ui::desktop) fn admission(
             let (header, _) = ui.allocate_exact_size(vec2(648.0, 32.0), Sense::hover());
             label(ui.painter(), header.left_center(), TITLE, 16.0, true, INK);
             let close_button =
-                Rect::from_min_size(header.right_top() - vec2(32.0, 0.0), vec2(32.0, 32.0));
+                Rect::from_min_size(header.right_top() - vec2(12.0, 8.0), vec2(32.0, 32.0));
             let close_clicked = cross_button(ui, close_button, CLOSE, "close", 20.0, PANEL_2);
             ui.add_space(20.0);
             steps(ui, view);
-            ui.add_space(24.0);
-            let remove = slots(ui, view, serial_tail_length);
+            let offline_remove = offline(ui, view, serial_tail_length);
+            let card_remove = if !view.trackers.is_empty() || view.waiting {
+                ui.add_space(24.0);
+                cards(ui, view, serial_tail_length, motion, now, enabled)
+            } else {
+                None
+            };
+            let remove = card_remove.or(offline_remove);
             ui.add_space(28.0);
             let done_clicked = primary(ui, DONE, 148.0, focus && !reason_visible);
             if close_clicked || done_clicked {
@@ -165,10 +178,16 @@ fn steps(ui: &mut egui::Ui, view: &PairingView) {
             "受け付けを終えました",
             "もう一度ペアリングするには、閉じてから開き直してください",
         ))
-    } else if view.state == PairingState::Full {
+    } else if view.free == 0 {
         Some((
             "空きがありません",
-            "使わないトラッカーのペアリングを解除してください",
+            if !view.unpair_available() {
+                "VIVE Hubで、使わないトラッカーのペアリングを解除してください"
+            } else if view.offline.is_empty() {
+                "ペアリングできるのは5台までです"
+            } else {
+                "使わないトラッカーのペアリングを解除してください"
+            },
         ))
     } else {
         None
@@ -208,41 +227,76 @@ fn steps(ui: &mut egui::Ui, view: &PairingView) {
     }
 }
 
-fn slots(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<PairingAction> {
-    let serials: Vec<_> = view
-        .slots
-        .iter()
-        .map(|slot| slot_serial(ui.painter(), slot, tail_length))
-        .collect();
-    let height = serials
-        .iter()
-        .flatten()
-        .map(|serial| 16.0 + 48.0 + 10.0 + serial.size().y + 14.0)
-        .fold(SLOT_HEIGHT, f32::max);
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let light_color = if view.slots.iter().any(|slot| slot.first_waiting) && animations_enabled() {
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
-        let time = ui.input(|input| input.time);
-        WAIT.gamma_multiply(0.825 + 0.175 * (TAU * (time % 1.6) as f32 / 1.6).cos())
-    } else {
-        WAIT
-    };
+fn offline(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<PairingAction> {
+    if view.offline.is_empty() || !view.unpair_available() {
+        return None;
+    }
+    ui.add_space(12.0);
+    let (area, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 44.0 * view.offline.len() as f32),
+        Sense::hover(),
+    );
+    ui.painter().rect_filled(area, 6, PANEL_2);
     let mut action = None;
-    for (index, slot) in view.slots.iter().enumerate() {
-        let min = row.min + vec2(index as f32 * (SLOT_WIDTH + SLOT_GAP), 0.0);
-        let bounds = Rect::from_min_size(min, vec2(SLOT_WIDTH, height));
-        draw_slot(
-            ui,
-            bounds,
-            index,
-            slot,
-            serials[index].as_ref(),
-            light_color,
+    for (index, entry) in view.offline.iter().enumerate() {
+        let row = Rect::from_min_size(
+            area.min + vec2(0.0, 44.0 * index as f32),
+            vec2(area.width(), 44.0),
         );
-        if let Some(remove) = slot.unpair_action() {
-            let button =
-                Rect::from_min_size(bounds.right_top() + vec2(-28.0, 4.0), vec2(24.0, 24.0));
-            if cross_button(ui, button, REMOVE, (index, slot.rev.0), 14.0, LINE) {
+        if index > 0 {
+            ui.painter()
+                .line_segment([row.left_top(), row.right_top()], Stroke::new(1.0, LINE));
+        }
+        draw_tracker_scaled(
+            ui.painter(),
+            row.left_center() + vec2(12.0, -12.0),
+            DARK_BODY,
+            IDLE,
+            2.0 / 3.0,
+        );
+        let serial = ui.painter().layout_job(serial_job(
+            entry.serial.as_ref(),
+            tail_length,
+            row.width() - 228.0,
+        ));
+        let position = row.left_center() + vec2(54.0, -serial.size().y / 2.0);
+        ui.interact(
+            Rect::from_min_size(position, serial.size()),
+            ui.scope_id().with(("offline-serial", entry.slot.index())),
+            Sense::hover(),
+        )
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, serial.text()));
+        ui.painter().galley(position, serial, INK);
+        if let Some(remove) = entry.unpair_action() {
+            let bounds =
+                Rect::from_min_size(row.right_center() - vec2(154.0, 14.0), vec2(142.0, 28.0));
+            let response = ui.interact(
+                bounds,
+                ui.scope_id()
+                    .with(("offline-unpair", entry.slot.index(), entry.rev.0)),
+                Sense::click(),
+            );
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, REMOVE));
+            ui.painter().rect(
+                bounds,
+                6,
+                if response.hovered() {
+                    LINE
+                } else {
+                    Color32::TRANSPARENT
+                },
+                Stroke::new(1.0, IDLE),
+                StrokeKind::Inside,
+            );
+            ui.painter().text(
+                bounds.center(),
+                Align2::CENTER_CENTER,
+                REMOVE,
+                font(13.0, true),
+                INK,
+            );
+            focus_ring(ui.painter(), bounds, response.has_focus());
+            if response.clicked() {
                 action = Some(remove);
             }
         }
@@ -250,88 +304,126 @@ fn slots(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<Pa
     action
 }
 
-fn draw_slot(
-    ui: &egui::Ui,
-    bounds: Rect,
-    index: usize,
-    slot: &PairingSlotView,
-    serial: Option<&std::sync::Arc<egui::Galley>>,
-    light_color: Color32,
-) {
-    let painter = ui.painter();
-    match slot.state {
-        PairingSlotState::Empty | PairingSlotState::Waiting => {
-            painter.rect_filled(bounds, 8, BG);
-            let stroke = if slot.first_waiting {
-                Stroke::new(2.0, WAIT)
-            } else {
-                Stroke::new(1.5, IDLE)
-            };
-            let outline = [
-                bounds.left_top(),
-                bounds.right_top(),
-                bounds.right_bottom(),
-                bounds.left_bottom(),
-                bounds.left_top(),
-            ];
-            painter.extend(Shape::dashed_line(&outline, stroke, 6.0, 4.0));
-            if slot.first_waiting {
-                light(painter, bounds.center(), 24.0, true, light_color);
-            }
-        }
-        PairingSlotState::PairedConnected | PairingSlotState::PairedDisconnected => {
-            let connected = slot.state == PairingSlotState::PairedConnected;
-            let edge = if slot.just_paired {
-                Stroke::new(2.0, OK)
-            } else {
-                Stroke::NONE
-            };
-            painter.rect(bounds, 8, PANEL_2, edge, StrokeKind::Inside);
-            let icon_origin = bounds.center_top() + vec2(-30.0, 16.0);
-            draw_tracker_scaled(
-                painter,
-                icon_origin,
-                if connected { INK } else { DARK_BODY },
-                if connected { PANEL } else { IDLE },
-                4.0 / 3.0,
-            );
-            if connected {
-                let mark = icon_origin + vec2(51.0, 41.0);
-                painter.circle_filled(mark, 8.0, PANEL_2);
-                painter.circle_filled(mark, 6.0, OK);
-            }
-            if let Some(serial) = serial {
-                let text_bounds = Rect::from_min_size(
-                    pos2(
-                        bounds.center().x - serial.size().x / 2.0,
-                        bounds.top() + 74.0,
-                    ),
-                    serial.size(),
-                );
-                ui.interact(
-                    text_bounds,
-                    ui.scope_id().with(("pairing-serial", index)),
-                    Sense::hover(),
-                )
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, serial.text()));
-                painter.galley(text_bounds.min, std::sync::Arc::clone(serial), INK);
+fn cards(
+    ui: &mut egui::Ui,
+    view: &PairingView,
+    tail_length: usize,
+    motion: &crate::ui::pairing::CardMotion,
+    now: f64,
+    enabled: bool,
+) -> Option<PairingAction> {
+    let serials: Vec<_> = view
+        .trackers
+        .iter()
+        .map(|tracker| {
+            ui.painter().layout_job(serial_job(
+                if tracker.pending {
+                    None
+                } else {
+                    tracker.serial.as_ref()
+                },
+                tail_length,
+                SLOT_WIDTH - 16.0,
+            ))
+        })
+        .collect();
+    let height = serials
+        .iter()
+        .map(|serial| 16.0 + 48.0 + 10.0 + serial.size().y + 14.0)
+        .fold(SLOT_HEIGHT, f32::max);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let mut action = None;
+    for (index, tracker) in view.trackers.iter().enumerate() {
+        let bounds = Rect::from_min_size(
+            row.min + vec2(index as f32 * (SLOT_WIDTH + SLOT_GAP), 0.0),
+            vec2(SLOT_WIDTH, height),
+        );
+        let mut card_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(bounds)
+                .id_salt(("pairing-card", tracker.conn.0)),
+        );
+        card_ui.multiply_opacity(motion.opacity(tracker.conn, now));
+        draw_tracker_card(&card_ui, bounds, tracker, &serials[index]);
+        if !tracker.pending
+            && let Some(remove) = tracker.unpair_action()
+        {
+            let button =
+                Rect::from_min_size(bounds.right_top() + vec2(-28.0, 4.0), vec2(24.0, 24.0));
+            if unpair_button(&mut card_ui, button, tracker.rev.0) {
+                action = Some(remove);
             }
         }
     }
+    if view.waiting {
+        let min = row.min + vec2(view.trackers.len() as f32 * (SLOT_WIDTH + SLOT_GAP), 0.0);
+        let bounds = Rect::from_min_size(min, vec2(SLOT_WIDTH, height));
+        let painter = ui.painter();
+        painter.rect_filled(bounds, 8, BG);
+        let outline = [
+            bounds.left_top(),
+            bounds.right_top(),
+            bounds.right_bottom(),
+            bounds.left_bottom(),
+            bounds.left_top(),
+        ];
+        painter.extend(Shape::dashed_line(
+            &outline,
+            Stroke::new(2.0, WAIT),
+            6.0,
+            4.0,
+        ));
+        let light_color = if enabled {
+            WAIT.gamma_multiply(0.825 + 0.175 * (TAU * (now % 1.6) as f32 / 1.6).cos())
+        } else {
+            WAIT
+        };
+        light(painter, bounds.center(), 24.0, true, light_color);
+    }
+    action
 }
 
-fn slot_serial(
-    painter: &egui::Painter,
-    slot: &PairingSlotView,
+fn draw_tracker_card(
+    ui: &egui::Ui,
+    bounds: Rect,
+    tracker: &PairingTrackerView,
+    serial: &std::sync::Arc<egui::Galley>,
+) {
+    let painter = ui.painter();
+    painter.rect(bounds, 8, PANEL_2, Stroke::new(2.0, OK), StrokeKind::Inside);
+    draw_tracker_scaled(
+        painter,
+        bounds.center_top() + vec2(-30.0, 16.0),
+        INK,
+        PANEL,
+        4.0 / 3.0,
+    );
+    let text_bounds = Rect::from_min_size(
+        pos2(
+            bounds.center().x - serial.size().x / 2.0,
+            bounds.top() + 74.0,
+        ),
+        serial.size(),
+    );
+    ui.interact(
+        text_bounds,
+        ui.scope_id().with(("pairing-serial", tracker.conn.0)),
+        Sense::hover(),
+    )
+    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, serial.text()));
+    painter.galley(text_bounds.min, std::sync::Arc::clone(serial), INK);
+}
+
+fn serial_job(
+    serial: Option<&openut_core::tracker::Serial>,
     tail_length: usize,
-) -> Option<std::sync::Arc<egui::Galley>> {
-    Some(painter.layout_job(slot_serial_job(slot.serial.as_ref()?, tail_length)))
-}
-
-fn slot_serial_job(serial: &openut_core::tracker::Serial, tail_length: usize) -> LayoutJob {
-    let (prefix, tail) = crate::ui::view::serial_parts(serial, tail_length);
+    width: f32,
+) -> LayoutJob {
+    let (prefix, tail) = serial.map_or(("—", ""), |serial| {
+        crate::ui::view::serial_parts(serial, tail_length)
+    });
     let mut job = LayoutJob::default();
-    job.wrap.max_width = SLOT_WIDTH - 16.0;
+    job.wrap.max_width = width;
     job.wrap.break_anywhere = true;
     for (text, bold, color) in [(prefix, false, INK_2), (tail, true, INK)] {
         job.append(
@@ -346,6 +438,50 @@ fn slot_serial_job(serial: &openut_core::tracker::Serial, tail_length: usize) ->
         );
     }
     job
+}
+
+#[cfg(test)]
+fn slot_serial_job(serial: &openut_core::tracker::Serial, tail_length: usize) -> LayoutJob {
+    serial_job(Some(serial), tail_length, SLOT_WIDTH - 16.0)
+}
+
+fn unpair_button(ui: &mut egui::Ui, bounds: Rect, revision: u64) -> bool {
+    let response = ui
+        .interact(
+            bounds,
+            ui.scope_id().with(("unpair", revision)),
+            Sense::click(),
+        )
+        .on_hover_text(REMOVE);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, REMOVE));
+    if response.hovered() {
+        ui.painter().rect_filled(bounds, 4, LINE);
+    }
+    let stroke = Stroke::new(1.7 * 0.8, if response.hovered() { INK } else { INK_2 });
+    let point = |x: f32, y: f32| {
+        let (x, y) = (x - 10.0, y - 10.0);
+        bounds.center()
+            + vec2(
+                (x + y) * std::f32::consts::FRAC_1_SQRT_2,
+                (y - x) * std::f32::consts::FRAC_1_SQRT_2,
+            ) * 0.8
+    };
+    for mirror in [false, true] {
+        let transform = |x: f32, y: f32| point(if mirror { 20.0 - x } else { x }, y);
+        let mut points = vec![transform(8.1, 6.7), transform(5.3, 6.7)];
+        for step in 1..=16 {
+            let angle = (-90.0 - 180.0 * step as f32 / 16.0).to_radians();
+            points.push(transform(5.3 + 3.3 * angle.cos(), 10.0 + 3.3 * angle.sin()));
+        }
+        points.push(transform(8.1, 13.3));
+        ui.painter().add(Shape::line(points, stroke));
+    }
+    for (from, to) in [((10.0, 2.8), (10.0, 4.8)), ((10.0, 15.2), (10.0, 17.2))] {
+        ui.painter()
+            .line_segment([point(from.0, from.1), point(to.0, to.1)], stroke);
+    }
+    focus_ring(ui.painter(), bounds, response.has_focus());
+    response.clicked()
 }
 
 fn cross_button(
@@ -428,12 +564,26 @@ mod tests {
     #[test]
     fn long_pairing_serials_wrap_inside_equal_height_cards() {
         use openut_core::tracker::Serial;
+        use openut_runtime::pairing::PairingInput;
         use openut_runtime::pairing::{Pairing, PairingConfig};
-        let mut view = Pairing::new(PairingConfig::default()).view();
-        view.slots[0].state = PairingSlotState::PairedConnected;
-        view.slots[0].serial = Some(Serial("W".repeat(32)));
-        view.slots[1].state = PairingSlotState::PairedDisconnected;
-        view.slots[1].serial = Some(Serial("AB12".into()));
+        use openut_runtime::{ConnId, Slot};
+        let mut flow = Pairing::new(PairingConfig::default());
+        for (index, value) in ["W".repeat(32), "AB12".into()].into_iter().enumerate() {
+            let slot = Slot::new(index as u8).unwrap();
+            let conn = ConnId(index as u64 + 1);
+            flow.apply(0, PairingInput::Connected { slot, conn }, Ok(()));
+            flow.apply(
+                1,
+                PairingInput::Serial {
+                    slot,
+                    conn,
+                    serial: Serial(value),
+                },
+                Ok(()),
+            );
+        }
+        let mut view = flow.view();
+        view.waiting = true;
         let context = egui::Context::default();
         let mut fonts = egui::FontDefinitions::default();
         let regular = fonts.families[&egui::FontFamily::Proportional].clone();
@@ -448,7 +598,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    slots(ui, &view, 4);
+                    cards(ui, &view, 4, &Default::default(), 0.0, false);
                 },
             );
             output.textures_delta.clear();
@@ -465,7 +615,7 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(cards.len(), 5);
+            assert_eq!(cards.len(), 3);
             assert!(cards[0].height() > SLOT_HEIGHT);
             assert!(cards.iter().all(|card| card.height() == cards[0].height()));
             for text in ["W".repeat(32), "AB12".into()] {
@@ -481,6 +631,177 @@ mod tests {
                 assert!(serial.pos.y + serial.galley.size().y <= cards[0].bottom() - 14.0 + 0.001);
             }
         }
+    }
+
+    fn synthetic_view(count: usize, waiting: bool, all_recorded: bool) -> PairingView {
+        use openut_core::tracker::Serial;
+        use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput};
+        use openut_runtime::{ConnId, Slot};
+        let mut flow = Pairing::new(PairingConfig::default());
+        if all_recorded {
+            flow.apply(
+                0,
+                PairingInput::Slots(
+                    [openut_dongle::decode::SlotStatus {
+                        status: 8,
+                        timeout_ms: 0,
+                        flags: 2,
+                    }; 5],
+                ),
+                Ok(()),
+            );
+        }
+        for index in 0..count {
+            let slot = Slot::new(index as u8).unwrap();
+            let conn = ConnId(index as u64 + 1);
+            flow.apply(1, PairingInput::Connected { slot, conn }, Ok(()));
+            flow.apply(
+                2,
+                PairingInput::Serial {
+                    slot,
+                    conn,
+                    serial: Serial(format!("SYNTHAAAA{:04}", index + 1)),
+                },
+                Ok(()),
+            );
+        }
+        let mut view = flow.view();
+        view.waiting = waiting;
+        view
+    }
+
+    fn render_contents(view: &PairingView) -> egui::FullOutput {
+        let context = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts
+            .families
+            .insert(super::super::fonts::bold_family(), regular);
+        context.set_fonts(fonts);
+        let mut output = egui::FullOutput::default();
+        for _ in 0..2 {
+            output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(648.0, 500.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    steps(ui, view);
+                    offline(ui, view, 4);
+                    if !view.trackers.is_empty() || view.waiting {
+                        cards(ui, view, 4, &Default::default(), 0.0, false);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+        }
+        output
+    }
+
+    #[test]
+    fn connected_cards_are_left_packed_and_only_one_blue_waiting_card_is_added() {
+        for count in [0, 1, 3, 5] {
+            let view = synthetic_view(count, count < 5, false);
+            let output = render_contents(&view);
+            let cards: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Rect(shape)
+                        if shape.rect.width() == SLOT_WIDTH
+                            && [BG, PANEL_2].contains(&shape.fill) =>
+                    {
+                        Some(shape)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(cards.len(), count + usize::from(count < 5));
+            for (index, card) in cards.iter().enumerate() {
+                assert_eq!(
+                    card.rect.left(),
+                    cards[0].rect.left() + index as f32 * (SLOT_WIDTH + SLOT_GAP)
+                );
+                assert_eq!(card.rect.height(), cards[0].rect.height());
+                if index < count {
+                    assert_eq!(card.stroke, Stroke::new(2.0, OK));
+                    assert_eq!(card.stroke_kind, StrokeKind::Inside);
+                } else {
+                    assert_eq!(card.fill, BG);
+                }
+            }
+            assert!(
+                !output.shapes.iter().any(
+                    |clipped| matches!(&clipped.shape, Shape::Circle(shape) if shape.fill == OK)
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn pending_identity_is_a_dash_without_an_unpair_icon_and_late_identity_keeps_the_card() {
+        let mut view = synthetic_view(1, true, false);
+        view.trackers[0].pending = true;
+        let output = render_contents(&view);
+        assert!(output.shapes.iter().any(
+            |clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "—")
+        ));
+        assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text().starts_with("SYNTH"))));
+        let unpair_strokes = |output: &egui::FullOutput| {
+            output.shapes.iter().filter(|clipped| matches!(&clipped.shape, Shape::Path(shape) if (shape.stroke.width - 1.36).abs() < 0.001)).count()
+        };
+        assert_eq!(unpair_strokes(&output), 0);
+        view.trackers[0].pending = false;
+        let identified = render_contents(&view);
+        assert!(unpair_strokes(&identified) > 0);
+    }
+
+    #[test]
+    fn full_offline_records_are_a_separate_list_and_disabled_scope_hides_its_actions() {
+        let view = synthetic_view(3, false, true);
+        assert_eq!(view.offline.len(), 2);
+        let output = render_contents(&view);
+        let texts: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) => Some(shape.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.iter().filter(|&&text| text == REMOVE).count(), 2);
+        assert!(texts.contains(&"使わないトラッカーのペアリングを解除してください"));
+        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Rect(shape) if shape.rect.height() == 88.0 && shape.rect.width() == 648.0 && shape.fill == PANEL_2)));
+        let full = render_contents(&synthetic_view(5, false, false));
+        assert!(full.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "ペアリングできるのは5台までです")));
+        use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput};
+        let mut disabled = Pairing::new(PairingConfig::default());
+        disabled.apply(
+            0,
+            PairingInput::Slots(
+                [openut_dongle::decode::SlotStatus {
+                    status: 8,
+                    timeout_ms: 0,
+                    flags: 2,
+                }; 5],
+            ),
+            Err(PairingBlock::TrialDisabled),
+        );
+        let hidden = render_contents(&disabled.view());
+        assert!(!hidden.shapes.iter().any(
+            |clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == REMOVE)
+        ));
+        assert!(hidden.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "VIVE Hubで、使わないトラッカーのペアリングを解除してください")));
+    }
+
+    #[test]
+    fn expired_admission_has_no_waiting_card_and_explains_how_to_start_again() {
+        let mut view = synthetic_view(3, false, false);
+        view.notice = Some(PairingNotice::OpenExpired);
+        let output = render_contents(&view);
+        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "受け付けを終えました")));
+        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "もう一度ペアリングするには、閉じてから開き直してください")));
+        assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Rect(shape) if shape.rect.width() == SLOT_WIDTH && shape.fill == BG)));
     }
 
     #[test]
@@ -504,7 +825,7 @@ mod tests {
     }
 
     #[test]
-    fn registered_offline_slots_leave_unknown_identity_blank_without_connected_indicator() {
+    fn offline_records_with_free_space_do_not_render_cards_or_an_offline_panel() {
         use openut_dongle::decode::SlotStatus;
         use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput};
 
@@ -535,7 +856,8 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    slots(ui, &view, 4);
+                    cards(ui, &view, 4, &Default::default(), 0.0, false);
+                    offline(ui, &view, 4);
                 },
             );
             output.textures_delta.clear();
@@ -546,7 +868,7 @@ mod tests {
                     .any(|clipped| matches!(&clipped.shape, Shape::Text(_)))
             );
             assert!(!output.shapes.iter().any(|clipped| matches!(
-                &clipped.shape, Shape::Circle(shape) if shape.fill == OK
+                &clipped.shape, Shape::Rect(shape) if [BG, PANEL_2].contains(&shape.fill)
             )));
         }
     }

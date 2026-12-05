@@ -632,9 +632,12 @@ fn assembly_rechecks_connection_and_post_reply_unpair_without_losing_remaining_t
     let mut replay = Replay::new(Trial::Mvp, 100, 0, WakeConfig::default());
     replay.tick(3_000);
     replay.feed(statuses(3_001, p0()));
-    let action = replay.tracking.pairing_view().slots[2]
-        .unpair_action()
-        .unwrap();
+    // Exercise the transport exclusion independently of offline cleanup visibility.
+    let action = PairingAction::Unpair {
+        slot: Slot::new(2).unwrap(),
+        rev: replay.tracking.current().slot_revisions[2],
+        kind: openut_runtime::pairing::UnpairKind::Unnamed,
+    };
     let output = replay.tracking.pairing_action(3_002, action, Ok(()));
     replay.transport.note_unpair(3_002, Slot::new(2).unwrap());
     replay.settle(3_002, output);

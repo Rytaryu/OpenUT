@@ -2,7 +2,7 @@ use openut_command::CommandId;
 use openut_dongle::decode::SlotStatus;
 use openut_runtime::pairing::{
     Pairing, PairingAction, PairingConfig, PairingInput, PairingOutput, PairingRefreshChange,
-    PairingSend, PairingSlotState, PairingState,
+    PairingSend, PairingState,
 };
 use openut_runtime::{ConnId, DropReason, SendOutcome, Slot};
 
@@ -65,13 +65,16 @@ fn dialog_connection_changes_coalesce_by_generation_and_original_time() {
     assert!(!pairing.refresh_context().busy);
     assert_eq!(pairing.refresh_context().change, None);
     for (at_ms, index, conn) in [(100, 1, ConnId(1)), (200, 2, ConnId(2))] {
-        apply(
-            &mut pairing,
-            at_ms,
-            PairingInput::Connected {
-                slot: slot(index),
-                conn,
-            },
+        assert!(
+            apply(
+                &mut pairing,
+                at_ms,
+                PairingInput::Connected {
+                    slot: slot(index),
+                    conn,
+                },
+            )
+            .is_empty()
         );
     }
     assert_eq!(
@@ -96,16 +99,19 @@ fn dialog_connection_changes_coalesce_by_generation_and_original_time() {
             conn: ConnId(2),
         },
     ] {
-        apply(&mut pairing, 300, input);
+        assert!(apply(&mut pairing, 300, input).is_empty());
     }
     assert_eq!(pairing.refresh_context().change.unwrap().generation, 2);
-    apply(
-        &mut pairing,
-        400,
-        PairingInput::Disconnected {
-            slot: slot(2),
-            conn: ConnId(2),
-        },
+    assert!(
+        apply(
+            &mut pairing,
+            400,
+            PairingInput::Disconnected {
+                slot: slot(2),
+                conn: ConnId(2),
+            },
+        )
+        .is_empty()
     );
     assert_eq!(
         pairing.refresh_context().change,
@@ -141,6 +147,11 @@ fn k5_query_and_admission_outcome_keep_refresh_busy_until_completed() {
     outcome(&mut pairing, 3, admit, SendOutcome::Sent);
     assert!(!pairing.refresh_context().busy);
     assert!(pairing.refresh_context().active);
+    let view = pairing.view();
+    assert!(view.trackers.is_empty());
+    assert!(view.waiting);
+    assert_eq!(view.free, 5);
+    assert!(view.offline.is_empty());
 }
 
 #[test]
@@ -150,7 +161,12 @@ fn unpair_result_restarts_refresh_and_no_status_or_timer_creates_a_change() {
     assert_eq!(pairing.refresh_context().change, None);
     apply(&mut pairing, 60_001, PairingInput::Slots([PAIRED; 5]));
     assert_eq!(pairing.refresh_context().change, None);
-    let action = pairing.view().slots[1]
+    let action = pairing
+        .view()
+        .offline
+        .into_iter()
+        .find(|row| row.slot == slot(1))
+        .expect("full dialog includes the registered offline tracker")
         .unpair_action()
         .expect("registered synthetic tracker");
     let unpair = send(
@@ -210,9 +226,16 @@ fn fresh_slot_snapshot_removes_old_registration_without_fabricating_connection()
     );
     let mut slots = [PAIRED; 5];
     slots[1] = EMPTY;
-    apply(&mut pairing, 1_100, PairingInput::Slots(slots));
+    assert!(apply(&mut pairing, 1_100, PairingInput::Slots(slots)).is_empty());
     let view = pairing.view();
-    assert_eq!(view.slots[1].state, PairingSlotState::Empty);
-    assert_eq!(view.slots[2].state, PairingSlotState::PairedDisconnected);
-    assert_eq!(view.slots[4].state, PairingSlotState::PairedConnected);
+    assert_eq!(view.free, 1);
+    assert!(!view.waiting);
+    assert!(view.offline.is_empty());
+    assert_eq!(view.trackers.len(), 1);
+    assert_eq!(view.trackers[0].slot, slot(4));
+    assert_eq!(view.trackers[0].conn, ConnId(1));
+    // A freshly freed registration has not been admitted by the user's open
+    // request. Refresh only updates the projection; it never sends DC-03a.
+    assert!(pairing.advance_to(1_101, Ok(())).is_empty());
+    assert!(!pairing.view().waiting);
 }

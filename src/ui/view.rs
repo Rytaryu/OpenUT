@@ -171,12 +171,16 @@ pub(super) fn trial_serial_tail_length(
             .devices
             .iter()
             .filter_map(|row| row.serial.as_ref())
-            .chain(
-                pairing
-                    .into_iter()
-                    .flat_map(|view| view.slots.iter())
-                    .filter_map(|slot| slot.serial.as_ref()),
-            ),
+            .chain(pairing.into_iter().flat_map(|view| {
+                view.trackers
+                    .iter()
+                    .filter_map(|tracker| tracker.serial.as_ref())
+                    .chain(
+                        view.offline
+                            .iter()
+                            .filter_map(|entry| entry.serial.as_ref()),
+                    )
+            })),
     )
 }
 
@@ -426,8 +430,16 @@ pub(super) fn trial_notice_tail<'a>(
     safe_notice_tail(tail, display).filter(|tail| {
         !pairing
             .into_iter()
-            .flat_map(|view| view.slots.iter())
-            .filter_map(|slot| slot.serial.as_ref())
+            .flat_map(|view| {
+                view.trackers
+                    .iter()
+                    .filter_map(|tracker| tracker.serial.as_ref())
+                    .chain(
+                        view.offline
+                            .iter()
+                            .filter_map(|entry| entry.serial.as_ref()),
+                    )
+            })
             .any(|serial| !serial.0.is_empty() && tail.contains(&serial.0))
     })
 }

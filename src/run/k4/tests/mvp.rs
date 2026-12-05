@@ -520,7 +520,13 @@ fn k4_keeps_passive_pairing_metadata_but_rejects_open_and_unpair_without_queries
     replay.feed(connected(10, 0));
     replay.feed(text(11, 0, b"NADSsynthetic-k4-passive-1001"));
     let connection = replay.tracker.current().connections[0].unwrap();
-    let shown = replay.tracker.pairing_view().slots[0].clone();
+    let shown = replay
+        .tracker
+        .pairing_view()
+        .trackers
+        .into_iter()
+        .find(|row| row.slot.number() == 0)
+        .unwrap();
     let unpair = shown
         .unpair_action()
         .expect("passive identity keeps the row menu metadata");
@@ -542,7 +548,16 @@ fn k4_keeps_passive_pairing_metadata_but_rejects_open_and_unpair_without_queries
             .pairing_action(at_ms, action, Err(pairing_block(reason)));
         assert!(output.is_empty());
         replay.flush(at_ms, output);
-        assert_eq!(replay.tracker.pairing_view().slots[0], shown);
+        assert_eq!(
+            replay
+                .tracker
+                .pairing_view()
+                .trackers
+                .into_iter()
+                .find(|row| row.slot.number() == 0)
+                .unwrap(),
+            shown
+        );
         assert_eq!(replay.tracker.current().connections[0], Some(connection));
         assert_eq!(
             replay.tracker.pairing_view().blocked,

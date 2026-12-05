@@ -513,14 +513,26 @@ fn trial_window_and_setup_show_full_serials_with_the_shared_bold_suffix() {
 
 #[test]
 fn pairing_serials_outside_the_display_roster_share_the_same_suffix_width() {
-    use openut_runtime::pairing::{Pairing, PairingConfig};
+    use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput};
     let mut display = waiting();
     let mut tracker = row(Connection::Dongle, Some(UserState::Ok));
     tracker.serial = Some(Serial("SYNTHAAAA0001".into()));
     display.devices.push(tracker);
     assert_eq!(trial_serial_tail_length(&display, None), 4);
-    let mut pairing = Pairing::new(PairingConfig::default()).view();
-    pairing.slots[0].serial = Some(Serial("SYNTHBBBB0001".into()));
+    let mut flow = Pairing::new(PairingConfig::default());
+    let slot = openut_runtime::Slot::new(0).unwrap();
+    let conn = openut_runtime::ConnId(1);
+    flow.apply(0, PairingInput::Connected { slot, conn }, Ok(()));
+    flow.apply(
+        1,
+        PairingInput::Serial {
+            slot,
+            conn,
+            serial: Serial("SYNTHBBBB0001".into()),
+        },
+        Ok(()),
+    );
+    let pairing = flow.view();
     let width = trial_serial_tail_length(&display, Some(&pairing));
     assert_eq!(width, 5);
     assert_eq!(
@@ -532,7 +544,7 @@ fn pairing_serials_outside_the_display_roster_share_the_same_suffix_width() {
             == Some(("SYNTHAAA", "A0001"))
     );
     assert!(
-        serial_parts(pairing.slots[0].serial.as_ref().unwrap(), width) == ("SYNTHBBB", "B0001")
+        serial_parts(pairing.trackers[0].serial.as_ref().unwrap(), width) == ("SYNTHBBB", "B0001")
     );
 }
 
@@ -684,10 +696,25 @@ fn full_display_serials_never_become_power_or_setup_guidance_tails() {
     assert!(!notice.headline.contains("SYNTHAB12"));
     assert_eq!(safe_notice_tail(Some(""), &display), None);
     assert_eq!(safe_notice_tail(Some("BAD\nTAIL"), &display), None);
-    let mut pairing =
-        openut_runtime::pairing::Pairing::new(openut_runtime::pairing::PairingConfig::default())
-            .view();
-    pairing.slots[0].serial = Some(Serial("0003".into()));
+    let mut flow =
+        openut_runtime::pairing::Pairing::new(openut_runtime::pairing::PairingConfig::default());
+    let slot = Slot::new(0).unwrap();
+    let conn = ConnId(1);
+    flow.apply(
+        0,
+        openut_runtime::pairing::PairingInput::Connected { slot, conn },
+        Ok(()),
+    );
+    flow.apply(
+        1,
+        openut_runtime::pairing::PairingInput::Serial {
+            slot,
+            conn,
+            serial: Serial("0003".into()),
+        },
+        Ok(()),
+    );
+    let pairing = flow.view();
     assert_eq!(
         trial_notice_tail(Some("-0003"), &display, Some(&pairing)),
         None
