@@ -1758,3 +1758,238 @@ fn console_status_displays_only_the_safe_tracker_label_and_fields() {
     }
     assert!(status.contains("推定枠 1"));
 }
+
+fn departing_notice(at_us: u64, endpoint: u8, reset: bool) -> RawReport {
+    let mut report = serial_report(at_us, endpoint, "");
+    report.bytes.truncate(12);
+    report.bytes[11] = 3;
+    report.bytes.extend(if reset { b"APR" } else { b"APF" });
+    report
+}
+
+#[test]
+fn departing_tail_replay_keeps_the_roster_and_invalidates_the_device_immediately() {
+    for (reset, tail_count, gap_us) in [
+        (false, 12, 4_110_000),
+        (false, 1, 8_000),
+        (true, 12, 4_110_000),
+    ] {
+        let directory = NamingDirectory::new();
+        let path = directory.names_path();
+        let (mut pipeline, _) = stored_pipeline(&path);
+        identify(&mut pipeline, 10, 1, "FIXTURE-DEPARTING-TRACKER");
+        first_frame(&mut pipeline, 1, 20);
+        let table_before = fs::read(&path).unwrap();
+        let header = Header {
+            tool: "synthetic departing-tail replay".into(),
+            mode: Mode::Record,
+            started_wall_ms: 0,
+            device: Device {
+                vid: 0,
+                pid: 0,
+                interface: 0,
+                usage_page: 0,
+                usage: 0,
+            },
+            server_running_at_start: false,
+            anonymized: false,
+        };
+        let mut recording = RecordWriter::new(Vec::new(), &header).unwrap();
+        recording
+            .write_record(&Record::Input(departing_notice(100_000, 1, reset)))
+            .unwrap();
+        for index in 1..=tail_count {
+            recording
+                .write_record(&Record::Input(tracker_report(
+                    100_000 + index * 8_000,
+                    1,
+                    index as u8,
+                    [1.0; 3],
+                )))
+                .unwrap();
+        }
+        let cut_at = 100_000 + gap_us;
+        recording
+            .write_record(&Record::Input(pair_report(cut_at, 1, true)))
+            .unwrap();
+        recording
+            .write_record(&Record::Footer {
+                mono_us: cut_at,
+                wall_ms: Some(0),
+                reports: tail_count + 2,
+                malformed: 0,
+                estimated_lost: None,
+                dropped_reports: None,
+                reason: EndReason::Complete,
+                time_reversed: 0,
+            })
+            .unwrap();
+        let output = replay_raw(
+            &mut pipeline,
+            &String::from_utf8(recording.into_inner()).unwrap(),
+        );
+        let poses: Vec<_> = output
+            .iter()
+            .filter_map(|(at, packet)| match &packet.payload {
+                Payload::Pose(pose) => Some((*at, pose)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(poses.len(), 1, "only the explicit invalidation is sent");
+        assert_eq!(poses[0].0, 100_000);
+        assert_eq!(poses[0].1.device, 0);
+        assert_eq!(poses[0].1.state, TrackingState::Invalid);
+        assert_eq!(pipeline.device_count(), 1);
+        assert_eq!(pipeline.calibration_devices().len(), 1);
+        assert!(!pipeline.calibration_devices()[0].connected);
+        assert_eq!(pipeline.stats().departing_poses, tail_count);
+        assert_eq!(pipeline.take_identity_notice(), None);
+        assert_eq!(fs::read(&path).unwrap(), table_before);
+    }
+}
+
+#[test]
+fn departing_same_tracker_reconnects_to_the_same_device_on_either_slot() {
+    for endpoint in [1, 2] {
+        let mut pipeline = pipeline();
+        identify(&mut pipeline, 10, 1, "FIXTURE-DEPART-RECONNECT");
+        assert_eq!(last_pose(&first_frame(&mut pipeline, 1, 20)).device, 0);
+        feed(&mut pipeline, departing_notice(30, 1, false));
+        assert!(!pipeline.calibration_devices()[0].connected);
+        feed(&mut pipeline, pair_report(40, 1, true));
+        identify(&mut pipeline, 50, endpoint, "FIXTURE-DEPART-RECONNECT");
+        assert_eq!(
+            last_pose(&first_frame(&mut pipeline, endpoint, 60)).device,
+            0
+        );
+        assert_eq!(pipeline.device_count(), 1);
+        assert!(pipeline.calibration_devices()[0].connected);
+    }
+}
+
+#[test]
+fn departing_different_identity_is_ignored_once_and_cancel_preserves_the_original() {
+    let mut pipeline = pipeline();
+    identify(&mut pipeline, 10, 1, "FIXTURE-DEPART-ORIGINAL");
+    first_frame(&mut pipeline, 1, 20);
+    feed(&mut pipeline, departing_notice(100, 1, false));
+    for at in [200, 300] {
+        feed(
+            &mut pipeline,
+            serial_report(at, 1, "FIXTURE-DEPART-DIFFERENT"),
+        );
+    }
+    let ignored = pipeline.take_identity_notice().unwrap();
+    assert_eq!(
+        ignored,
+        IdentityNotice::DepartingIdentityIgnored {
+            label: TrackerLabel('A')
+        }
+    );
+    assert!(!format!("{ignored:?} {ignored}").contains("FIXTURE"));
+    assert_eq!(pipeline.take_identity_notice(), None);
+    // The report exactly one second before the hold limit still counts as live.
+    assert!(
+        first_frame(&mut pipeline, 1, 9_000_100)
+            .iter()
+            .all(|packet| !matches!(packet.payload, Payload::Pose(_)))
+    );
+    pipeline.advance_to(10_000_100);
+    assert_eq!(
+        pipeline.take_identity_notice(),
+        Some(IdentityNotice::DepartingCancelled {
+            label: TrackerLabel('A')
+        })
+    );
+    assert_eq!(
+        last_pose(&first_frame(&mut pipeline, 1, 10_000_101)).device,
+        0
+    );
+    assert_eq!(pipeline.device_count(), 1);
+    // An alternate slot presenting the original identity sees an occupied device;
+    // the ignored NADS did not replace the original serial.
+    identify(&mut pipeline, 10_000_102, 2, "FIXTURE-DEPART-ORIGINAL");
+    assert!(
+        first_frame(&mut pipeline, 2, 10_000_104)
+            .iter()
+            .all(|packet| !matches!(packet.payload, Payload::Pose(_)))
+    );
+    assert_eq!(
+        pipeline.take_identity_notice(),
+        Some(IdentityNotice::Duplicate)
+    );
+}
+
+#[test]
+fn departing_hold_ends_silent_connection_and_repeated_notices_do_not_extend_it() {
+    let mut pipeline = pipeline();
+    identify(&mut pipeline, 10, 1, "FIXTURE-DEPART-SILENT");
+    first_frame(&mut pipeline, 1, 20);
+    feed(&mut pipeline, departing_notice(100, 1, false));
+    feed(&mut pipeline, departing_notice(200, 1, true));
+    first_frame(&mut pipeline, 1, 9_000_099);
+    pipeline.advance_to(10_000_099);
+    assert_eq!(pipeline.take_identity_notice(), None);
+    pipeline.advance_to(10_000_100);
+    assert_eq!(
+        pipeline.take_identity_notice(),
+        Some(IdentityNotice::DepartingEnded {
+            label: TrackerLabel('A')
+        })
+    );
+    assert!(!pipeline.calibration_devices()[0].connected);
+    assert_eq!(pipeline.device_count(), 1);
+    pipeline.advance_to(20_000_000);
+    assert_eq!(pipeline.take_identity_notice(), None);
+}
+
+#[test]
+fn departing_pair_notice_starts_a_new_connection_before_the_hold_limit() {
+    let mut pipeline = pipeline();
+    identify(&mut pipeline, 10, 1, "FIXTURE-DEPART-NEW-CONNECTION");
+    first_frame(&mut pipeline, 1, 20);
+    feed(&mut pipeline, departing_notice(30, 1, false));
+    identify(&mut pipeline, 40, 1, "FIXTURE-DEPART-NEW-CONNECTION");
+    assert_eq!(last_pose(&first_frame(&mut pipeline, 1, 50)).device, 0);
+    assert_eq!(pipeline.device_count(), 1);
+    pipeline.advance_to(10_000_030);
+    assert_eq!(pipeline.take_identity_notice(), None);
+}
+
+#[test]
+fn departing_pose_returns_no_calibration_sample_or_tracker_button() {
+    let mut pipeline = pipeline();
+    identify(&mut pipeline, 10, 1, "FIXTURE-DEPART-NO-SAMPLE");
+    first_frame(&mut pipeline, 1, 20);
+    feed(&mut pipeline, departing_notice(30, 1, false));
+    let raw = tracker_report(40, 1, 1, [1.0; 3]);
+    let (packets, sample) = pipeline.report_with_sample(&raw, 40);
+    assert!(
+        packets
+            .iter()
+            .all(|packet| !matches!(packet.payload, Payload::Pose(_)))
+    );
+    assert!(sample.is_none());
+    assert!(pipeline.take_tracker_button().is_none());
+    assert_eq!(pipeline.stats().departing_poses, 1);
+}
+
+#[test]
+fn departing_deadline_is_observed_before_a_report_arriving_after_the_hold() {
+    let mut pipeline = pipeline();
+    identify(&mut pipeline, 10, 1, "FIXTURE-DEPART-LATE-RETURN");
+    first_frame(&mut pipeline, 1, 20);
+    feed(&mut pipeline, departing_notice(100, 1, false));
+    // No intermediate ticks: the ten-second deadline still precedes this pose.
+    let late = first_frame(&mut pipeline, 1, 12_000_100);
+    assert_eq!(
+        pipeline.take_identity_notice(),
+        Some(IdentityNotice::DepartingEnded {
+            label: TrackerLabel('A')
+        })
+    );
+    assert_eq!(pipeline.stats().departing_poses, 0);
+    // The late, unidentified connection cannot reuse a device with a known serial.
+    assert_eq!(last_pose(&late).device, 1);
+    assert_eq!(pipeline.device_count(), 2);
+}

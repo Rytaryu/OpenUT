@@ -81,6 +81,30 @@ impl PowerRuntime {
         self.apply(at_ms, input);
     }
 
+    /// Use only notices already tied to a live tracking connection by the report adapter.
+    pub(super) fn observe_events(&mut self, at_ms: u64, events: &[openut_runtime::Output]) {
+        for event in events {
+            let openut_runtime::Output::Event(openut_core::event::Event::PowerOffNotice {
+                tracker,
+            }) = event
+            else {
+                continue;
+            };
+            let Some(slot) = u8::try_from(tracker.0).ok().and_then(Slot::new) else {
+                continue;
+            };
+            if let Some(connection) = self.connections[slot.index()] {
+                self.apply(
+                    at_ms,
+                    PowerInput::PowerOffNotice {
+                        slot,
+                        conn: connection.conn,
+                    },
+                );
+            }
+        }
+    }
+
     /// Call at the report timestamp, before consuming any later worker receipt.
     pub(super) fn update_connections(&mut self, at_ms: u64, tracking: &TrackerEvents) {
         let connections = tracking.setup_connections();

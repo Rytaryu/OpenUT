@@ -8,9 +8,11 @@ use openut_core::event::Event;
 
 use crate::exit::{
     EXIT_MARGIN_MS, ExitFailure, ExitFailureReason, ExitLog, ExitLogKind, ExitNotSentReason,
-    ExitProgress, ExitResult,
+    ExitProgress, ExitResult, ExitSuccess,
 };
 use crate::{ConnId, DropReason, SendOutcome, SendSeq, Slot, Target, Validity};
+
+pub const NOTICE_CUT_MS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PowerConfig {
@@ -56,6 +58,10 @@ pub enum PowerInput {
         usb: bool,
     },
     Disconnected {
+        slot: Slot,
+        conn: ConnId,
+    },
+    PowerOffNotice {
         slot: Slot,
         conn: ConnId,
     },
@@ -139,6 +145,7 @@ pub enum PowerLogKind {
     Pressed,
     Queued,
     SendOutcome { outcome: SendOutcome, matched: bool },
+    Confirmed,
     TimedOut,
 }
 
@@ -180,7 +187,7 @@ struct ExitMember {
     seq: Option<SendSeq>,
     issued: bool,
     disconnected: bool,
-    result: Option<Result<(), ExitFailureReason>>,
+    result: Option<Result<ExitSuccess, ExitFailureReason>>,
 }
 
 struct ExitSession {
@@ -210,10 +217,15 @@ enum Phase {
     Queued {
         send: PowerSend,
         ended_at_ms: Option<u64>,
+        noticed_at_ms: Option<u64>,
     },
     Sending {
         send: PowerSend,
         sent_at_ms: u64,
+    },
+    Confirmed {
+        send: PowerSend,
+        noticed_at_ms: u64,
     },
     Failed {
         conn: ConnId,
@@ -225,7 +237,7 @@ impl Phase {
     fn view(self) -> PowerState {
         match self {
             Self::Idle => PowerState::Idle,
-            Self::Queued { .. } | Self::Sending { .. } => PowerState::Busy,
+            Self::Queued { .. } | Self::Sending { .. } | Self::Confirmed { .. } => PowerState::Busy,
             Self::Failed { .. } => PowerState::Failed,
         }
     }
@@ -349,6 +361,9 @@ impl Power {
             PowerInput::Disconnected { slot, conn } => {
                 self.disconnected(slot, conn, at_ms, &mut output)
             }
+            PowerInput::PowerOffNotice { slot, conn } => {
+                self.notice(slot, conn, at_ms, &mut output)
+            }
             PowerInput::SendOutcome { send, outcome } => {
                 self.outcome(send, outcome, at_ms, allowed, &mut output)
             }
@@ -408,6 +423,7 @@ impl Power {
                 && let Phase::Queued {
                     send,
                     ended_at_ms: Some(ended_at_ms),
+                    ..
                 } = self.phases[index]
                 && send.conn != connection.conn
             {
@@ -422,7 +438,9 @@ impl Power {
                     Some(send.seq),
                     !self.scheduled.iter().any(|queued| *queued == send),
                 ),
-                Phase::Sending { send, .. } => (Some(send.seq), true),
+                Phase::Sending { send, .. } | Phase::Confirmed { send, .. } => {
+                    (Some(send.seq), true)
+                }
                 Phase::Idle | Phase::Failed { .. } => (None, false),
             };
             let result = if let Err(reason) = allowed {
@@ -435,6 +453,9 @@ impl Power {
                 Some(Err(ExitFailureReason::NotSent(
                     ExitNotSentReason::Unpairing,
                 )))
+            } else if matches!(self.phases[index], Phase::Confirmed { .. }) {
+                wait_count += 1;
+                Some(Ok(ExitSuccess::Notice))
             } else if seq.is_some() {
                 wait_count += 1;
                 None
@@ -565,7 +586,7 @@ impl Power {
                         && member.conn == mark.conn
                         && member.result.is_none()
                     {
-                        member.result = Some(Ok(()));
+                        member.result = Some(Ok(ExitSuccess::Disconnected));
                     }
                 }
                 PowerOutput::Log(log) => {
@@ -579,6 +600,9 @@ impl Power {
                                 matched: true,
                             } => {
                                 member.result = Some(Err(ExitFailureReason::Dropped(reason)));
+                            }
+                            PowerLogKind::Confirmed => {
+                                member.result = Some(Ok(ExitSuccess::Notice));
                             }
                             PowerLogKind::TimedOut => {
                                 member.result = Some(Err(ExitFailureReason::Failed))
@@ -602,7 +626,9 @@ impl Power {
                 continue;
             }
             let current_attempt = match self.phases[index] {
-                Phase::Queued { send, .. } | Phase::Sending { send, .. } => Some(send.seq),
+                Phase::Queued { send, .. }
+                | Phase::Sending { send, .. }
+                | Phase::Confirmed { send, .. } => Some(send.seq),
                 _ => None,
             };
             if current_attempt == member.seq {
@@ -633,6 +659,9 @@ impl Power {
             return;
         }
         let result = ExitResult {
+            successes: session
+                .members
+                .map(|member| member.and_then(|member| member.result.and_then(Result::ok))),
             failures: session.members.map(|member| {
                 member.and_then(|member| match member.result {
                     Some(Err(reason)) => Some(ExitFailure {
@@ -721,6 +750,7 @@ impl Power {
             self.phases[index] = Phase::Queued {
                 send,
                 ended_at_ms: None,
+                noticed_at_ms: None,
             };
             self.scheduled.push_back(send);
             output.push(PowerOutput::Log(PowerLog {
@@ -767,7 +797,7 @@ impl Power {
                 .pop_front()
                 .expect("checked scheduled command");
             let index = send.target.slot.index();
-            if !matches!(self.phases[index], Phase::Queued { send: current, ended_at_ms: None } if current == send)
+            if !matches!(self.phases[index], Phase::Queued { send: current, ended_at_ms: None, .. } if current == send)
             {
                 continue;
             }
@@ -781,6 +811,7 @@ impl Power {
             self.phases[index] = Phase::Queued {
                 send,
                 ended_at_ms: None,
+                noticed_at_ms: None,
             };
             output.push(PowerOutput::Send(send));
             output.push(PowerOutput::Log(PowerLog {
@@ -819,6 +850,7 @@ impl Power {
             Phase::Queued {
                 send,
                 ended_at_ms: None,
+                noticed_at_ms,
             } if send.conn == conn => {
                 if self.scheduled.iter().any(|queued| *queued == send) {
                     self.phases[index] = Phase::Idle;
@@ -827,10 +859,11 @@ impl Power {
                     self.phases[index] = Phase::Queued {
                         send,
                         ended_at_ms: Some(at_ms),
+                        noticed_at_ms,
                     };
                 }
             }
-            Phase::Sending { send, .. } if send.conn == conn => {
+            Phase::Sending { send, .. } | Phase::Confirmed { send, .. } if send.conn == conn => {
                 self.mark(send, at_ms, at_ms, output)
             }
             Phase::Failed { conn: failed, .. } if failed == conn => {
@@ -838,6 +871,46 @@ impl Power {
             }
             _ => {}
         }
+    }
+
+    fn notice(&mut self, slot: Slot, conn: ConnId, at_ms: u64, output: &mut Vec<PowerOutput>) {
+        let index = slot.index();
+        match self.phases[index] {
+            Phase::Queued {
+                send,
+                ended_at_ms,
+                noticed_at_ms,
+            } if send.conn == conn => {
+                self.phases[index] = Phase::Queued {
+                    send,
+                    ended_at_ms,
+                    noticed_at_ms: noticed_at_ms.or(Some(at_ms)),
+                };
+            }
+            Phase::Sending { send, .. } if send.conn == conn => {
+                self.confirm(send, at_ms, at_ms, output);
+            }
+            _ => {}
+        }
+    }
+
+    fn confirm(
+        &mut self,
+        send: PowerSend,
+        noticed_at_ms: u64,
+        at_ms: u64,
+        output: &mut Vec<PowerOutput>,
+    ) {
+        self.phases[send.target.slot.index()] = Phase::Confirmed {
+            send,
+            noticed_at_ms,
+        };
+        output.push(PowerOutput::Log(PowerLog {
+            at_ms,
+            seq: send.seq,
+            target: send.target,
+            kind: PowerLogKind::Confirmed,
+        }));
     }
 
     fn outcome(
@@ -873,13 +946,22 @@ impl Power {
             }
             return;
         }
-        let Phase::Queued { ended_at_ms, .. } = self.phases[index] else {
+        let Phase::Queued {
+            ended_at_ms,
+            noticed_at_ms,
+            ..
+        } = self.phases[index]
+        else {
             return;
         };
         match outcome {
             SendOutcome::Sent | SendOutcome::Failed => {
                 if let Some(ended_at_ms) = ended_at_ms {
                     self.mark(send, ended_at_ms, at_ms, output);
+                } else if let Some(noticed_at_ms) = noticed_at_ms
+                    && at_ms <= noticed_at_ms.saturating_add(self.config.off_wait_ms)
+                {
+                    self.confirm(send, noticed_at_ms, at_ms, output);
                 } else {
                     self.phases[index] = Phase::Sending {
                         send,
@@ -925,6 +1007,23 @@ impl Power {
                     if sent_at_ms.saturating_add(self.config.off_wait_ms) < at_ms =>
                 {
                     let deadline = sent_at_ms.saturating_add(self.config.off_wait_ms);
+                    *phase = Phase::Failed {
+                        conn: send.conn,
+                        until_ms: deadline
+                            .saturating_add(self.config.fail_show_s.saturating_mul(1_000)),
+                    };
+                    output.push(PowerOutput::Log(PowerLog {
+                        at_ms: deadline,
+                        seq: send.seq,
+                        target: send.target,
+                        kind: PowerLogKind::TimedOut,
+                    }));
+                }
+                Phase::Confirmed {
+                    send,
+                    noticed_at_ms,
+                } if noticed_at_ms.saturating_add(NOTICE_CUT_MS) < at_ms => {
+                    let deadline = noticed_at_ms.saturating_add(NOTICE_CUT_MS);
                     *phase = Phase::Failed {
                         conn: send.conn,
                         until_ms: deadline

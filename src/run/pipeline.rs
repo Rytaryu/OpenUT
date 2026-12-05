@@ -1,6 +1,11 @@
 //! Transform read-only tracker reports into the local SteamVR bridge stream.
 
-use std::{collections::BTreeMap, fmt, io, num::NonZeroU32, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fmt, io,
+    num::NonZeroU32,
+    time::Duration,
+};
 
 use openut_bridge::{DeviceEntry, MAX_DEVICES, Packet, Payload, Pose as BridgePose, TrackingState};
 use openut_core::time::{LogDate, LogTime, UtcOffset};
@@ -18,6 +23,8 @@ use crate::tracker_names::{TrackerNames, TrackerSerial};
 
 const DEVICE_LIST_INTERVAL_US: u64 = 1_000_000;
 const REBIND_QUIET_US: u64 = 1_000_000;
+const DEPART_HOLD_US: u64 = 10_000_000;
+const DEPART_LIVE_US: u64 = 1_000_000;
 const DONGLE_SLOT_COUNT: u8 = 5;
 const MAX_VELOCITY_M_S: f64 = 10.0;
 const MAX_ANGULAR_VELOCITY_RAD_S: f64 = 20.0;
@@ -30,6 +37,8 @@ pub struct PipelineStats {
     /// Decoded poses for endpoints outside the bridge's registered roster capacity.
     pub routing_capacity_poses: u64,
     pub identify_wait_poses: u64,
+    /// Poses discarded while their connection is departing.
+    pub departing_poses: u64,
     pub invalid_pose_samples: u64,
     /// Eligible velocity vectors replaced with zero by the finite/speed checks.
     pub zeroed_velocity_samples: u64,
@@ -149,6 +158,7 @@ struct Connection {
     preferred_number: Option<u64>,
     name_checked_on: Option<LogDate>,
     duplicate_noted: bool,
+    departing: Option<Departure>,
 }
 
 impl Connection {
@@ -160,12 +170,22 @@ impl Connection {
             preferred_number: None,
             name_checked_on: None,
             duplicate_noted: false,
+            departing: None,
         }
     }
 }
 
+#[derive(Debug)]
+struct Departure {
+    since_us: u64,
+    different_serial_noted: bool,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IdentityNotice {
+    DepartingIdentityIgnored { label: TrackerLabel },
+    DepartingCancelled { label: TrackerLabel },
+    DepartingEnded { label: TrackerLabel },
     Rebound { number: u64 },
     Duplicate,
     SessionName { current: u64, next: Option<u64> },
@@ -174,6 +194,15 @@ pub enum IdentityNotice {
 impl fmt::Display for IdentityNotice {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
+            Self::DepartingIdentityIgnored { label } => write!(
+                f, "トラッカー {}: 電源を切る知らせのあとに届いた別の名乗りは使いません。", safe_label(label),
+            ),
+            Self::DepartingCancelled { label } => write!(
+                f, "トラッカー {}: 電源を切る知らせのあとも報告が届いているため、同じ接続で続けます。", safe_label(label),
+            ),
+            Self::DepartingEnded { label } => write!(
+                f, "トラッカー {}: 電源を切る知らせのあとで報告が止まったため、接続を終えました。", safe_label(label),
+            ),
             Self::Rebound { number } => write!(
                 f,
                 "トラッカー（名前の番号 {number}）が、別の枠でつながり直しました。同じデバイスとして続けます。"
@@ -218,6 +247,7 @@ pub struct Pipeline {
     routing_capacity_notice_taken: bool,
     tracker_button: Option<TrackerButton>,
     identity_notice: Option<IdentityNotice>,
+    departure_notices: VecDeque<IdentityNotice>,
 }
 
 impl Pipeline {
@@ -248,6 +278,7 @@ impl Pipeline {
             routing_capacity_notice_taken: false,
             tracker_button: None,
             identity_notice: None,
+            departure_notices: VecDeque::new(),
         }
     }
 
@@ -315,7 +346,9 @@ impl Pipeline {
     }
 
     pub fn take_identity_notice(&mut self) -> Option<IdentityNotice> {
-        self.identity_notice.take()
+        self.departure_notices
+            .pop_front()
+            .or_else(|| self.identity_notice.take())
     }
 
     pub fn report(&mut self, report: &RawReport, sending_us: u64) -> Vec<Packet> {
@@ -371,10 +404,42 @@ impl Pipeline {
     ) -> (Vec<Packet>, Option<(u32, TimedSample)>) {
         self.tracker_button = None;
         let changes = self.table.apply(received_us, event);
+        // The monitor treats these notices as unpaired; bridge identity waits for
+        // the dongle's actual unpair notice so tail reports keep this connection.
+        let notice_label = match event {
+            DongleEvent::Text {
+                tracker,
+                message: TrackerMessage::PowerOff | TrackerMessage::Reset,
+            } => Some(*tracker),
+            _ => None,
+        };
+        let changes: Vec<_> = changes
+            .into_iter()
+            .filter(|change| !(change.to == Link::Unpaired && Some(change.tracker) == notice_label))
+            .collect();
         self.observe_link_changes(&changes);
+        let departing_device = match event {
+            DongleEvent::Text {
+                tracker,
+                message: TrackerMessage::PowerOff | TrackerMessage::Reset,
+            } => self
+                .connections
+                .get(&tracker.0)
+                .filter(|c| c.departing.is_none())
+                .and_then(|c| c.device),
+            _ => None,
+        };
+        self.expire_departures(false);
         self.observe_connection_event(event, date);
+        let departing_pose = matches!(event, DongleEvent::Pose { tracker, .. }
+            if self.connections.get(&tracker.0).is_some_and(|c| c.departing.is_some()));
+        self.expire_departures(true);
         let previously_known = self.devices.len();
         let (pose, sample) = match event {
+            DongleEvent::Pose { .. } if departing_pose => {
+                self.stats.departing_poses = self.stats.departing_poses.saturating_add(1);
+                (None, None)
+            }
             DongleEvent::Pose { tracker, sample } => {
                 let (pose, raw) = self
                     .pose(
@@ -414,8 +479,22 @@ impl Pipeline {
         };
 
         let list = self.device_list(self.devices.len() != previously_known);
+        let invalid = departing_device.map(|device| {
+            self.packet(Payload::Pose(BridgePose {
+                device,
+                state: TrackingState::Invalid,
+                age_us: 0,
+                position: [0.0; 3],
+                rotation: [1.0, 0.0, 0.0, 0.0],
+                velocity: [0.0; 3],
+                angular_velocity: [0.0; 3],
+            }))
+        });
         let pose = pose.map(|pose| self.packet(Payload::Pose(pose)));
-        (list.into_iter().chain(pose).collect(), sample)
+        (
+            list.into_iter().chain(invalid).chain(pose).collect(),
+            sample,
+        )
     }
 
     /// A redacted record can still identify an incoming tracker report.
@@ -423,9 +502,11 @@ impl Pipeline {
         self.tracker_button = None;
         let changes = self.table.receive_omitted(at_us, label);
         self.observe_link_changes(&changes);
+        self.expire_departures(false);
         if let Some(connection) = self.connections.get_mut(&label.0) {
             connection.last_report_us = self.table.now_us();
         }
+        self.expire_departures(true);
         self.device_list(false).into_iter().collect()
     }
 
@@ -433,6 +514,7 @@ impl Pipeline {
         self.tracker_button = None;
         let changes = self.table.advance(now_us);
         self.observe_link_changes(&changes);
+        self.expire_departures(true);
         self.device_list(false).into_iter().collect()
     }
 
@@ -535,12 +617,23 @@ impl Pipeline {
             DongleEvent::Pair {
                 tracker,
                 unpaired: true,
-            }
-            | DongleEvent::Text {
+            } => self.end_connection(*tracker),
+            DongleEvent::Text {
                 tracker,
                 message: TrackerMessage::PowerOff | TrackerMessage::Reset,
             } => {
-                self.end_connection(*tracker);
+                if let Some(connection) = self.connections.get_mut(&tracker.0) {
+                    connection.last_report_us = now_us;
+                    if connection.departing.is_none() {
+                        connection.departing = Some(Departure {
+                            since_us: now_us,
+                            different_serial_noted: false,
+                        });
+                        if let Some(device) = connection.device.take() {
+                            self.devices[usize::from(device)].reset_pose();
+                        }
+                    }
+                }
             }
             DongleEvent::Pose { tracker, .. } | DongleEvent::Text { tracker, .. } => {
                 let connection = self
@@ -548,6 +641,29 @@ impl Pipeline {
                     .entry(tracker.0)
                     .or_insert_with(|| Connection::new(Identification::Unavailable, now_us));
                 connection.last_report_us = now_us;
+                if connection.departing.is_some() {
+                    if let DongleEvent::Text {
+                        message:
+                            TrackerMessage::DeviceInfo {
+                                field: DeviceInfoField::Nads,
+                                value,
+                            },
+                        ..
+                    } = event
+                        && let Some(serial) = TrackerSerial::new(value.expose())
+                        && connection
+                            .identification
+                            .serial()
+                            .is_some_and(|previous| previous != &serial)
+                        && let Some(departure) = connection.departing.as_mut()
+                        && !std::mem::replace(&mut departure.different_serial_noted, true)
+                    {
+                        self.departure_notices.push_back(
+                            IdentityNotice::DepartingIdentityIgnored { label: *tracker },
+                        );
+                    }
+                    return;
+                }
                 if let DongleEvent::Text { message, .. } = event {
                     if let TrackerMessage::DeviceInfo {
                         field: DeviceInfoField::Nads,
@@ -568,6 +684,35 @@ impl Pipeline {
                 self.touch_known_name(*tracker, date);
             }
             _ => {}
+        }
+    }
+
+    fn expire_departures(&mut self, include_boundary: bool) {
+        let now_us = self.table.now_us();
+        let expired: Vec<_> = self
+            .connections
+            .iter()
+            .filter_map(|(&label, connection)| {
+                let departure = connection.departing.as_ref()?;
+                let deadline = departure.since_us.saturating_add(DEPART_HOLD_US);
+                (now_us > deadline || (include_boundary && now_us == deadline)).then_some((
+                    TrackerLabel(label),
+                    deadline.saturating_sub(connection.last_report_us) <= DEPART_LIVE_US,
+                ))
+            })
+            .collect();
+        for (label, live) in expired {
+            if live {
+                if let Some(connection) = self.connections.get_mut(&label.0) {
+                    connection.departing = None;
+                }
+                self.departure_notices
+                    .push_back(IdentityNotice::DepartingCancelled { label });
+            } else {
+                self.end_connection(label);
+                self.departure_notices
+                    .push_back(IdentityNotice::DepartingEnded { label });
+            }
         }
     }
 
@@ -767,6 +912,9 @@ impl Pipeline {
 
     fn device(&mut self, tracker: TrackerLabel, date: Option<LogDate>) -> Option<u8> {
         let connection = self.connections.get_mut(&tracker.0)?;
+        if connection.departing.is_some() {
+            return None;
+        }
         if let Some(device) = connection.device {
             if let Some(date) = date
                 && connection.name_checked_on != Some(date)
@@ -1016,4 +1164,12 @@ fn raw_pose(sample: &PoseSample) -> Option<Pose> {
         Vec3::ZERO
     };
     Some(Pose { position, rotation })
+}
+
+fn safe_label(label: TrackerLabel) -> char {
+    if label.0.is_ascii_uppercase() {
+        label.0
+    } else {
+        '?'
+    }
 }

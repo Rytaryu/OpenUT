@@ -504,3 +504,73 @@ fn t0_requests_the_new_connection_while_an_ended_old_connection_awaits_its_resul
         }
     }
 }
+
+#[test]
+fn exit_finishes_on_notices_without_waiting_for_physical_disconnects() {
+    for missing in [None, Some(0)] {
+        let mut power = Power::new(PowerConfig::default());
+        connected(&mut power, 0, 0, true, false);
+        connected(&mut power, 0, 1, false, false);
+        connected(&mut power, 0, 2, false, false);
+        let mut sends_now = sends(&power.begin_exit(120_000, Ok(()), [false; 5]));
+        let deadline = power.exit_progress().unwrap().deadline_ms;
+        assert_eq!(deadline, Some(125_200), "outer EX-1 limit is unchanged");
+        let mut sequence = Vec::new();
+        for offset in [0, 100, 200] {
+            if offset != 0 {
+                sends_now.extend(sends(&tick(&mut power, 120_000 + offset)));
+            }
+            let send = sends_now.pop().unwrap();
+            sequence.push(send.target.slot.number());
+            outcome(&mut power, send.at_ms, send, SendOutcome::Sent);
+            if missing != Some(send.target.slot.number()) {
+                power.apply(
+                    send.at_ms + 40,
+                    PowerInput::PowerOffNotice {
+                        slot: send.target.slot,
+                        conn: send.conn,
+                    },
+                    Ok(()),
+                );
+            }
+        }
+        assert_eq!(sequence, [1, 2, 0]);
+        if missing.is_none() {
+            assert!(power.exit_result().unwrap().all_off());
+            assert_eq!(
+                power.exit_result().unwrap().successes[..3],
+                [Some(openut_runtime::exit::ExitSuccess::Notice); 3]
+            );
+        } else {
+            assert!(power.exit_result().is_none());
+            tick(&mut power, 123_201);
+            assert_eq!(power.exit_result().unwrap().failed_count(), 1);
+            assert_eq!(
+                power.exit_result().unwrap().failures[0].unwrap().reason,
+                ExitFailureReason::Failed
+            );
+        }
+    }
+}
+
+#[test]
+fn exit_inherits_an_already_confirmed_power_action_as_notice_success() {
+    let mut power = one();
+    let send = sends(&power.apply(100, PowerInput::Action(PowerAction::AllOff), Ok(())))[0];
+    outcome(&mut power, 110, send, SendOutcome::Sent);
+    power.apply(
+        140,
+        PowerInput::PowerOffNotice {
+            slot: slot(0),
+            conn: conn(0),
+        },
+        Ok(()),
+    );
+    let output = power.begin_exit(150, Ok(()), [false; 5]);
+    assert!(sends(&output).is_empty());
+    assert!(power.exit_result().unwrap().all_off());
+    assert_eq!(
+        power.exit_result().unwrap().successes[0],
+        Some(openut_runtime::exit::ExitSuccess::Notice)
+    );
+}
