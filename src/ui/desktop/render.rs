@@ -288,7 +288,9 @@ fn notice_row(ui: &mut egui::Ui, notice: &ActionText, greyed: bool) {
         .as_ref()
         .is_some_and(|action| headline.size().x + action.size().x + 16.0 <= text_width);
     let height = if inline {
-        20.0_f32.max(headline.size().y)
+        20.0_f32
+            .max(headline.size().y)
+            .max(action.as_ref().map_or(0.0, |action| action.size().y))
     } else {
         20.0_f32.max(headline.size().y)
             + action

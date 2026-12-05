@@ -176,6 +176,17 @@ impl K4Transport {
         self
     }
 
+    pub(super) fn wake_view(&self) -> openut_runtime::wake::WakeView {
+        #[cfg(feature = "unverified-commands")]
+        {
+            self.wake.as_ref().map_or_else(Default::default, Wake::view)
+        }
+        #[cfg(not(feature = "unverified-commands"))]
+        {
+            Default::default()
+        }
+    }
+
     #[cfg(feature = "unverified-commands")]
     pub(super) fn with_rewake(mut self, enabled: bool) -> Self {
         self.wake = self.wake.take().map(|wake| wake.with_rewake(enabled));
@@ -451,6 +462,10 @@ impl K4Transport {
             Some(Ok(Some(result))) if self.in_flight == Some(result.seq) => {
                 self.in_flight = None;
                 #[cfg(feature = "unverified-commands")]
+                if let Some(reply) = result.pairing_slots {
+                    tracker.observe_received_slots(reply);
+                }
+                #[cfg(feature = "unverified-commands")]
                 if self.setup_in_flight.take().is_some() {
                     let _ = self.gate.set_setup_permit(None);
                 }
@@ -570,7 +585,7 @@ impl K4Transport {
         #[cfg(feature = "unverified-commands")]
         let wake_facts = self.wake_facts(tracker);
         #[cfg(feature = "unverified-commands")]
-        let wake = &self.wake;
+        let wake = &mut self.wake;
         #[cfg(feature = "unverified-commands")]
         let wake_unpairs = self.wake_unpairs;
         #[cfg(feature = "unverified-commands")]
@@ -593,7 +608,7 @@ impl K4Transport {
                         facts.unpairing[index] |= latest.is_some_and(|pressed| pressed >= intent.at_ms());
                     }
                 }
-                let narrowed = wake.as_ref().and_then(|wake| wake.recheck(intent, facts));
+                let narrowed = wake.as_mut().and_then(|wake| wake.recheck(intent, facts));
                 let selected = narrowed.map(|send| send.selected()).unwrap_or([false; openut_runtime::Slot::COUNT]);
                 let removed: [bool; openut_runtime::Slot::COUNT] = std::array::from_fn(|index| intent.selected()[index] && !selected[index]);
                 let connected = std::array::from_fn(|index| removed[index] && facts.current.connections[index].is_some());

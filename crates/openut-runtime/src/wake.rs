@@ -35,6 +35,23 @@ impl Default for WakeConfig {
     }
 }
 
+/// The startup sequence alone determines waiting guidance for this run.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum StartupWakeOutcome {
+    Pending,
+    Woken,
+    NotNeeded,
+    #[default]
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WakeView {
+    pub startup: StartupWakeOutcome,
+    /// Any recorded slot in the latest received 0x1E report, or no report yet.
+    pub recorded_slots: Option<bool>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WakeFacts {
     pub current: Current,
@@ -318,6 +335,8 @@ pub struct Wake {
     pending_departures: [Option<WakeSend>; Slot::COUNT],
     departure_outcomes: [Option<(ConnId, SendOutcome)>; Slot::COUNT],
     startup_done: bool,
+    startup_outcome: StartupWakeOutcome,
+    latest_records: Option<(u64, bool)>,
     next_seq: u64,
     next_disconnect: u64,
     pending_disconnects: [Option<DisconnectMark>; Slot::COUNT],
@@ -348,6 +367,12 @@ impl Wake {
             pending_departures: [None; Slot::COUNT],
             departure_outcomes: [None; Slot::COUNT],
             startup_done: !config.enabled,
+            startup_outcome: if config.enabled {
+                StartupWakeOutcome::Pending
+            } else {
+                StartupWakeOutcome::Unavailable
+            },
+            latest_records: None,
             next_seq: 0,
             next_disconnect: 0,
             pending_disconnects: [None; Slot::COUNT],
@@ -370,6 +395,31 @@ impl Wake {
             disabled_log_pending: !config.enabled,
             pending_wake: None,
             unpair_pressed: [false; Slot::COUNT],
+        }
+    }
+
+    pub fn view(&self) -> WakeView {
+        WakeView {
+            startup: self.startup_outcome,
+            recorded_slots: self.latest_records.map(|(_, recorded)| recorded),
+        }
+    }
+
+    fn observe_records(&mut self, report: ReceivedSlots) {
+        if self
+            .latest_records
+            .is_none_or(|(at, _)| report.received_at_us >= at)
+        {
+            self.latest_records = Some((
+                report.received_at_us,
+                report.slots.iter().any(|slot| slot.flags & (1 << 1) != 0),
+            ));
+        }
+    }
+
+    fn finish_startup(&mut self, outcome: StartupWakeOutcome) {
+        if self.startup_outcome == StartupWakeOutcome::Pending {
+            self.startup_outcome = outcome;
         }
     }
 
@@ -411,6 +461,15 @@ impl Wake {
     /// A reply at the deadline is accepted. Only an actual query send starts it.
     pub fn apply(&mut self, at_ms: u64, input: WakeInput, facts: WakeFacts) -> Vec<WakeOutput> {
         self.now_ms = self.now_ms.max(at_ms);
+        // Display evidence is independent of query authorization and survives stops.
+        match input {
+            WakeInput::Statuses(report)
+            | WakeInput::QuerySent {
+                reply: Some(report),
+                ..
+            } => self.observe_records(report),
+            _ => {}
+        }
         let mut output = Vec::new();
         if std::mem::take(&mut self.disabled_log_pending) {
             output.push(WakeOutput::Log(WakeLog::Disabled));
@@ -428,6 +487,7 @@ impl Wake {
         }
 
         if matches!(input, WakeInput::PowerExit) {
+            self.finish_startup(StartupWakeOutcome::Unavailable);
             self.refresh.cancel();
             self.power_exiting = true;
             self.phase = Phase::Done;
@@ -447,6 +507,16 @@ impl Wake {
                 .is_some_and(|pending| pending.seq == send.seq)
         {
             // A stopped or paused queue still owns its outstanding receipt.
+            if send.cycle == WakeCycle::Startup
+                && matches!(send.command, WakeCommand::Recorded { .. })
+            {
+                if outcome == SendOutcome::Sent {
+                    // The receipt is physical evidence, even if stop arrived first.
+                    self.startup_outcome = StartupWakeOutcome::Woken;
+                } else {
+                    self.finish_startup(StartupWakeOutcome::Unavailable);
+                }
+            }
             self.pending_wake = None;
             self.gap_until_ms = self.now_ms.saturating_add(REWAKE_GAP_MS);
             match outcome {
@@ -479,6 +549,7 @@ impl Wake {
         }
 
         if matches!(input, WakeInput::Stop) || !facts.permitted {
+            self.finish_startup(StartupWakeOutcome::Unavailable);
             self.refresh.cancel();
             self.cancelled = true;
             self.phase = Phase::Done;
@@ -669,6 +740,9 @@ impl Wake {
             self.unpair_pressed = [false; Slot::COUNT];
             output.push(WakeOutput::Send(send));
         } else {
+            if cycle == WakeCycle::Startup {
+                self.finish_startup(StartupWakeOutcome::NotNeeded);
+            }
             self.finish_cycle(cycle);
             output.push(WakeOutput::Log(if cycle == WakeCycle::Rewake {
                 WakeLog::RewakeNoTargets
@@ -794,6 +868,7 @@ impl Wake {
             self.refresh.finished(request, None, Current::default());
         }
         if cycle == WakeCycle::Startup {
+            self.finish_startup(StartupWakeOutcome::Unavailable);
             self.startup_done = true;
             if self.pending_disconnects.iter().any(Option::is_some) {
                 self.rewake_ready_ms = Some(self.now_ms.saturating_add(REWAKE_DELAY_MS));
@@ -804,7 +879,7 @@ impl Wake {
 
     /// At (A), only remove original targets that have connected or been unpaired.
     /// The caller logs any removed mask, including the case where none remain.
-    pub fn recheck(&self, mut send: WakeSend, facts: WakeFacts) -> Option<WakeSend> {
+    pub fn recheck(&mut self, mut send: WakeSend, facts: WakeFacts) -> Option<WakeSend> {
         if self.cancelled || self.power_exiting || !facts.permitted {
             return None;
         }
@@ -846,7 +921,11 @@ impl Wake {
                         || facts.unpairing[index]
                         || self.unpair_pressed[index];
                 }
-                send.selected().contains(&true).then_some(send)
+                let selected = send.selected().contains(&true);
+                if !selected && send.cycle == WakeCycle::Startup {
+                    self.finish_startup(StartupWakeOutcome::NotNeeded);
+                }
+                selected.then_some(send)
             }
         }
     }
