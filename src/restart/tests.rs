@@ -131,6 +131,11 @@ impl ProcessHost for FakeHost {
         }
         result
     }
+
+    fn allow_foreground(&mut self, child: &usize) {
+        assert_eq!(self.active, Some(*child));
+        self.events.borrow_mut().push("foreground");
+    }
 }
 
 #[test]
@@ -164,12 +169,15 @@ fn the_original_parent_waits_before_every_next_spawn_and_preserves_the_exit_code
             "closed",
             "log_and_close_log",
             "spawn",
+            "foreground",
             "wait",
             "log_and_close_log",
             "spawn",
+            "foreground",
             "wait",
             "log_and_close_log",
             "spawn",
+            "foreground",
             "wait",
         ]
     );
@@ -185,7 +193,7 @@ fn an_interrupted_wait_does_not_launch_another_child_or_return_early() {
     assert_eq!(host.attempts, 1);
     assert_eq!(
         *host.events.borrow(),
-        vec!["closed", "spawn", "wait", "wait"]
+        vec!["closed", "spawn", "foreground", "wait", "wait"]
     );
 }
 

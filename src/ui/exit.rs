@@ -31,6 +31,22 @@ pub(super) enum WindowVisibility {
     Minimized,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum QuitOrigin {
+    Window,
+    Tray,
+}
+
+impl QuitOrigin {
+    pub(super) fn visibility(self, visible: bool, minimized: Option<bool>) -> WindowVisibility {
+        match (self, visible, minimized) {
+            (Self::Tray, false, _) => WindowVisibility::Hidden,
+            (Self::Tray, true, Some(true)) => WindowVisibility::Minimized,
+            _ => WindowVisibility::Visible,
+        }
+    }
+}
+
 pub(super) struct TrialState {
     pub(super) quit_enabled: bool,
     pub(super) response: Response,
@@ -180,6 +196,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_tray_quit_restores_hidden_or_current_native_minimization() {
+        for (visible, minimized, tray_cancel) in [
+            (false, None, WindowVisibility::Hidden),
+            (false, Some(false), WindowVisibility::Hidden),
+            (false, Some(true), WindowVisibility::Hidden),
+            (true, None, WindowVisibility::Visible),
+            (true, Some(false), WindowVisibility::Visible),
+            (true, Some(true), WindowVisibility::Minimized),
+        ] {
+            assert_eq!(QuitOrigin::Tray.visibility(visible, minimized), tray_cancel);
+            assert_eq!(
+                QuitOrigin::Window.visibility(visible, minimized),
+                WindowVisibility::Visible
+            );
+        }
+    }
+
+    #[test]
     fn watcher_close_uses_the_user_quit_cleanup_path() {
         assert_eq!(watcher_request(Request::Quit), Response::End(End::UserQuit));
     }
@@ -187,6 +221,38 @@ mod tests {
     #[cfg(feature = "unverified-commands")]
     mod trial {
         use super::*;
+
+        #[test]
+        fn replay_cancel_preserves_each_quit_origin_before_revealing_the_dialog() {
+            for power_off in [false, true] {
+                let mut dialog = DialogState::default();
+                // The taskbar and Windows shortcuts can minimize without an app command.
+                for (origin, visible, native_minimized, expected) in [
+                    (QuitOrigin::Tray, true, Some(true), Response::Minimize),
+                    (QuitOrigin::Tray, true, Some(false), Response::None),
+                    (QuitOrigin::Tray, false, None, Response::Hide),
+                    (QuitOrigin::Window, true, Some(true), Response::None),
+                ] {
+                    let prior = origin.visibility(visible, native_minimized);
+                    assert_eq!(
+                        dialog.request(Request::Quit, prior, power_off),
+                        Response::Show
+                    );
+                    // Opening restores the native window; a later close must not replace prior.
+                    assert_eq!(
+                        dialog.request(
+                            Request::Quit,
+                            QuitOrigin::Window.visibility(true, Some(false)),
+                            !power_off,
+                        ),
+                        Response::None
+                    );
+                    dialog.action(Action::Cancel);
+                    assert_eq!(dialog.state().response, expected);
+                    assert_eq!(dialog.state().response, Response::None);
+                }
+            }
+        }
 
         #[test]
         fn both_dialogs_ignore_repeated_close_requests_and_preserve_their_choices() {

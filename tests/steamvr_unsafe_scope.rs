@@ -9,6 +9,7 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
     let desktop = src.join("ui/desktop/console.rs");
     let motion = src.join("ui/desktop/windows_motion.rs");
     let audio = src.join("ui/setup/audio/wave_out.rs");
+    let foreground = src.join("restart/foreground/windows.rs");
     check_source(
         &src,
         &[
@@ -17,6 +18,7 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
             desktop.clone(),
             motion.clone(),
             audio,
+            foreground,
         ],
     );
 

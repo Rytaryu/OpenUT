@@ -67,6 +67,10 @@ impl SettingsWindow {
         self.state.closed();
     }
 
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// Returns true when this frame belongs to the settings, including its closing frame.
     pub(super) fn draw_if_open(&mut self, ui: &mut egui::Ui) -> bool {
         if !self.open {
