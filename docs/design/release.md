@@ -5,6 +5,7 @@ Issue #582 の設計と、#593 の B の追補（オーナーの決定。D-227�
 - **根拠**: `RELEASE.md`、PRD の W-13・L-1〜L-5・R-10、D-11・D-13・D-45・D-46・D-96・D-97・D-174・D-227・D-228（PM の PR #594 の案）、#593 の B、`commands.md` の 6〜8 章、`crates/openut-command/src/table.rs`・`tests/design_guard.rs`、`walkthrough.md` の 1.8・3.1、`mvp-integrated.md` の 1 章・2.9.4.4、`k4-tracking.md` の 6.1、`settings-power.md` の 2 章、`m2-dongle-reader.md` の 8.4.2、いまの main（`9bcdaf2`）のコード（`src/main.rs`、`src/cli.rs`、`src/driver_reg.rs`、`src/paths.rs`、`src/config.rs`、`src/autostart.rs`、`src/restart.rs`、`src/run.rs`、`src/run/recording.rs`、`src/run/trial_scope.rs`、`src/ui/desktop.rs`、`src/ui/desktop/trial.rs`、`src/ui/desktop/console.rs`、`.github/workflows/build.yml`、`.github/scripts/trial-package.sh`）。外の仕組みの条件は、公式の文書で確かめた（2026-12-05 に読んだ。出どころは 12 章）。
 - **変えないこと**（D-227）: 実機に送る命令を足さない。命令ごとの区分（`commands.md`）、送ってよい時点、利用者の操作のときだけ送る決まり（D-77、D-85）、禁止の命令の組み立てる関数を作らないこと（D-45）、VIVE Hub のサーバーが動いているときに送らないこと、送った命令の記録は、変えない。**リリースで送るのは、オーナーが実機で確かめ、`commands.md` に記録した命令だけ**（1.3）。利用者の情報を外へ送らない。外へつなぐのは、4 章の GitHub への問い合わせと、4.8 の新しい版のダウンロードだけ。
 - **#593 の B で書き直した所**（オーナーの決定。D-227・D-228。2026-12-05）: 初版は、試し用のビルドがある形で書いた。この版で、ビルドを通常の 1 つだけにし、試し用のビルドと `--try` をなくした（1.2〜1.4、1.8、3 章、6.4、6.7）。試し用のビルドに代わる、確かめる前の命令の扱いと、新しい命令を足すときの決まりは 1.3。畳むものと、ほかの文書の読み替え、PM に頼む直しは 1.8。アプリの中の操作で更新する形は 4.8（初版の「その先」の見込みを置き換えた）。番号に付記を付けない決定（D-229）は、#588 のレビューで入れた（3.1、3.4）。
+- **#617 で足した所**（2026-12-06）: SHA-256 の計算に使うクレート（`sha2`。4.8.3 の 1）。初版は、4.8.2 で「読みながら SHA-256 を計算する」と決めたのに、計算に使うものを決めておらず、`implementation-plan.md` の 25 章に「REL-9 はクレートを足さない」と書いていた。
 
 | 章 | 決めること | 実装の項目（`implementation-plan.md` の 25 章） |
 |---|---|---|
@@ -401,6 +402,11 @@ OpenUT 0.1.0-beta.1
 #### 4.8.3 確かめ
 
 1. **SHA-256**: 落とした zip の SHA-256 が、(a) `digest` の値と、(b) `.sha256` のファイルの値の、両方と同じ（16 進の大文字と小文字は区別しない）。違えば、zip を消して失敗。(a) は GitHub が受け取ったときに計算した値で、運ぶあいだの壊れと、置き場のファイルの取り違えを見つける。(b) は `release.yml` が組み立てた直後に計算した値で（6.5）、組み立てたものと置いたものが同じことを見る。
+   - **計算に使うクレート**（#617。2026-12-06）: **`sha2` 0.11.3**（RustCrypto。MIT か Apache-2.0。2026-11-30）を、`default-features = false` で、ふつうの依存として足す（Windows でなくても、計算と照合をテストするため。既定の `alloc`・`oid` は使わない）。版は `=0.11.3` で固定する（0.11 から、パッチの版でも最低の Rust の版を上げうると CHANGELOG にある。0.11.3 の最低の版は 1.88 で、`rust-toolchain.toml` の 1.100.0 を満たす。上げるときは、別の PR で確かめる）。増えるクレートは `sha2`・`digest`・`block-buffer`・`crypto-common`・`hybrid-array`・`typenum`・`cpufeatures`（どれも MIT か Apache-2.0 で、ライセンスの文のファイルを持つ。`cfg-if` はもうある）。暗号の計算は自作しない。
+   - **置く所**: 計算は `src/update/install.rs`（入出力なし）にまとめる（`sha2` を包み、バイト列を順に足して、最後に 32 バイトを返す）。`install_io.rs` は、4.8.2 の読みのたびに、`.partial` に書くのと同じバイト列を足すだけにする。照合は、計算した 32 バイトと、`digest` の欄と、`.sha256` の中身を受けて、よい、か、理由を返す関数にする。
+   - **計算を誤ったとき**: どちらの値とも合わなくなり、更新が止まる（違うファイルを通す向きには働かない）。誤りは、REL-9 のテスト（NIST の例の値、分けて足した値）で見つける。
+   - 選ばなかったもの: `ring` の `digest`（`ureq` の rustls で Windows の組み立てには入るが、SHA-256 の計算が、HTTPS の部品の選び方に結びつく。4.7 のとおり、`ureq` の次の版は aws-lc-rs に替える予定。Windows だけの依存にすると Linux でテストできず、ふつうの依存にすると Linux でも C の組み立てが増える）。Windows の CNG（BCrypt。呼ぶのに `unsafe` が要る）。`certutil`・PowerShell の `Get-FileHash` を起動する形（ほかのプログラムの出力を読む形になり、テストしにくい）。
+   - `sha2` の中には、CPU の命令を使う所に `unsafe` がある（`ring` も同じ）。OpenUT のコードには `unsafe` を書かない（AGENTS.md）。
 2. **zip の中身**（展開の前に、zip の目録だけで決める。入出力のない関数。入力: 項目ごとの名前・展開したときの大きさ・種類と、番号。出力: よい、か、理由）:
    - どの項目も、`zip` クレートの `enclosed_name` で場所にでき（絶対の場所と、外へ出る `..` を断る。12 章）、最初の部分が `OpenUT-<番号>` と同じ。名前に `:` を含まない（NTFS の別のストリームと、ドライブの書き方を断る）。シンボリックリンクでない。
    - 大文字と小文字を区別しないで、同じ名前が 2 つない。
@@ -658,7 +664,7 @@ PM のリリース用の PR（`Cargo.toml` の番号、`CHANGELOG.md`、`release
 - ドライバーの「すること」の関数（2.1 の表の行ごと。場所のくらべの大文字と小文字、`/` と `\`、末尾の区切り。マニフェストの名前が読めない登録。VIVE Hub の登録の有無と `enable` と `ask_hub_off` の組）。
 - 番号と種類（3.1。リリース、開発版。どちらでも、番号に付記を付けない。`OPENUT_RELEASE_TAG` の食い違い）。`--version` の 4 行と、開発版の 5 行目。
 - 更新の選び方（4.3 の例をすべて。下書き、形の違うタグ、ビルドの付記つきのタグ、プレリリースと一般の版の組、空の一覧）。応答の扱い（4.4。大きすぎる、JSON でない、URL が違う、`body` が `null`・長い・制御文字）。通信は切り離して、応答の文字列を入れて確かめる。
-- 更新（4.8）: 押せるかの関数（4.8.1）、落とすファイルの決まり（4.8.2。名前、`state`、`size`、`digest` の形、URL の食い違い、`.sha256` の中身）、SHA-256 の照合（2 つのどちらかが違う）、zip の目録の確かめ（4.8.3 の 2。外へ出る名前、`:`、シンボリックリンク、同じ名前、数と大きさの上限、要るファイルがない）、`VERSION.txt` の確かめ、置き場所の決め方（4.8.4。親のないフォルダー、もうあるフォルダー・ファイルを、中が正しくても使わずに断る。押したときと名前を替える直前の 2 回）、4.8.5 の 1 のもう一度の確かめに当たったときに作りかけを消して新しい版のフォルダーを作らないこと、`やめる`（画面はその場で戻る。スレッドが終わるまで押し直せない。1 回の読みの上限）、起動のしかたの関数（4.8.5。引数、相対の `--config`、作業フォルダー、環境変数に `OPENUT_RESTARTED` がない）、閉じる・起動する・終える順番と、起動できなかったときにいまの版で起動し直すこと（偽のプロセス）、`OPENUT_UPDATED_FROM` の読み取り。通信は切り離して確かめる。
+- 更新（4.8）: 押せるかの関数（4.8.1）、落とすファイルの決まり（4.8.2。名前、`state`、`size`、`digest` の形、URL の食い違い、`.sha256` の中身）、SHA-256 の計算（NIST の例の値、分けて足した値。4.8.3 の 1）と照合（2 つのどちらかが違う）、zip の目録の確かめ（4.8.3 の 2。外へ出る名前、`:`、シンボリックリンク、同じ名前、数と大きさの上限、要るファイルがない）、`VERSION.txt` の確かめ、置き場所の決め方（4.8.4。親のないフォルダー、もうあるフォルダー・ファイルを、中が正しくても使わずに断る。押したときと名前を替える直前の 2 回）、4.8.5 の 1 のもう一度の確かめに当たったときに作りかけを消して新しい版のフォルダーを作らないこと、`やめる`（画面はその場で戻る。スレッドが終わるまで押し直せない。1 回の読みの上限）、起動のしかたの関数（4.8.5。引数、相対の `--config`、作業フォルダー、環境変数に `OPENUT_RESTARTED` がない）、閉じる・起動する・終える順番と、起動できなかったときにいまの版で起動し直すこと（偽のプロセス）、`OPENUT_UPDATED_FROM` の読み取り。通信は切り離して確かめる。
 - 報告の束（5 章。`environment.txt` に自由な文字の値を書かない、場所の中の名前を長さによらず置き換える、1〜2 文字の架空の PC の名前・利用者の名前・Wi-Fi の名前とパスワードを含む入力から、その値を出さない、置き換えと確かめ、残っていたら入れない、上限、ヘッダーと終わりの完全な行、上限を当てた記録を読み直せる、zip の中の名前、5 つだけ残す）。`次の起動で記録を残す` の書き戻し（書けないときは取らない）。
 - 確かめた組み合わせ（7 章。一覧が空、ある、ない、空白）。
 - 設定（8 章。3 つの項目の既定、型の違い、知らない項目を残して書き直す）。
@@ -696,6 +702,8 @@ PM のリリース用の PR（`Cargo.toml` の番号、`CHANGELOG.md`、`release
 | リリースのファイルの `digest`（`sha256:…`。GitHub が計算する）、`state`、`size`、`browser_download_url`。ファイルは 302 で転送されうる | https://docs.github.com/en/rest/releases/assets 、https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/ |
 | `ureq` の `https_only`、`max_redirects`、`timeout_connect`・`timeout_recv_response`・`timeout_recv_body`、`timeout_per_read`（読みごとに数え直す。既定は `None`） | https://docs.rs/ureq/3.5.2/ureq/config/struct.ConfigBuilder.html 、https://docs.rs/ureq/3.5.2/ureq/config/struct.Timeouts.html |
 | `zip` の `enclosed_name`（絶対の場所と、外へ出る場所を断る）、`is_symlink` | https://docs.rs/zip/9.9.0/zip/read/struct.ZipFile.html |
+| `sha2` 0.11.3 の版・ライセンス・最低の Rust の版（1.88）・日付と依存のクレート、0.11 からパッチの版でも最低の Rust の版を上げうること、0.11.2 は取り下げられ、0.11.3 の直しは AArch64 と RISC-V の部品だけであること（4.8.3 の 1。2026-12-06 に読んだ） | https://crates.io/crates/sha2/0.11.3 、https://docs.rs/sha2/0.11.3/sha2/ 、https://github.com/RustCrypto/hashes/blob/master/sha2/CHANGELOG.md |
+| SHA-256 の例の値（`abc`、56 文字の値） | https://csrc.nist.gov/projects/cryptographic-standards-and-guidelines/example-values |
 | `sigstore` 0.15.1（2026-11-22。Apache-2.0。実験的。来歴の証明の確かめには、まだ対応していない。`tokio` を要る） | https://docs.rs/crate/sigstore/latest |
 | `gh attestation verify` の `--signer-workflow` | https://cli.github.com/manual/gh_attestation_verify |
 | WinHTTP は `unsafe` で呼ぶ | https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Networking/WinHttp/fn.WinHttpOpen.html |
