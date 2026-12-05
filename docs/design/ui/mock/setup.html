@@ -523,9 +523,15 @@
     // (the user turned right from it). The model has swung to the left.
     s4Lc: { title: "手順 4 位置を見失っている。トラッカーをコンピューターに向けて持っている", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, lost: true, pic: "aim",
             marks: { up: 2, right: 1, left: 1 }, armed: false, aim: { x: 84, y: -4 }, roll: -4, buttons: [B.cancel] },
-    // Back (lost has no value again): the scan, as it was. armed is false, so back to the front first (design 4.9 2).
+    // Back (lost has no value again): the scan, as it was, with the line that armed gives at that moment (2.5).
+    // Held towards the computer (on the left in this area): not at the front, armed is false, so back to the front
+    // first (design 4.9 2).
     s4Lb: { title: "手順 4 位置が戻った直後（続きから。正面に戻すまで数えない）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.back, pic: "aim",
             marks: { up: 2, right: 1, left: 1 }, armed: false, aim: { x: 84, y: -4 }, roll: -4, buttons: [B.cancel] },
+    // The first area: the computer is at the front, so held towards it, the first report is at the front and armed
+    // rises with it (design 4.9 2). The swing line at once.
+    s4Lbf: { title: "手順 4 位置が戻った直後（エリア 1 つ目。正面で戻ったので、すぐに振る）", step: 4, phase: "scan", area: 0, areas: ends(0), host: HOST, now: U.scan, pic: "aim",
+             marks: { up: 1, right: 2, down: 1 }, armed: true, aim: { x: 3, y: -4 }, roll: 2, buttons: [B.cancel] },
     // Not back within setup.lost_max_s (design 4.9 3, 6.2): stopped, nothing sent.
     s4Lx: { title: "止まった（位置を取り戻せなかった）", step: 4, stopped: true, host: HOST, mark: "fault", now: U.fail.lost, next: U.failNext.lost, pic: "fault", buttons: [B.closeO, B.retry] },
     // High row, third area: the computer is behind, so the camera towards it is almost straight behind (no aim): the
@@ -702,13 +708,26 @@
   // L loses the position (design 4.9; setup.md 2.5) and L again brings it back. Nothing counts while it is lost; after
   // setup.lost_show_s (0.5 s) the lost screen shows and armed falls; back, the scan goes on from where it was. Lost for
   // setup.lost_max_s (20 s), setup stops; L then starts again from the first area.
+  // Sounds held back (sound.md 4; setup.md 5.2): connect and disconnect do not play again until 3 s have passed since
+  // the same sound last played (2.999 s: held back; 3 s: plays). A sound held back does not move that time. The other
+  // sounds are never held back. The screen follows lost either way. The time is kept even before the first click (the
+  // app would have played it; only the browser keeps the page quiet). setup-sound.js checks this.
+  const SOUND_GAP_S = { connect: 3, disconnect: 3 };
+  function soundGate(last, name, t) {
+    const gap = SOUND_GAP_S[name];
+    if (gap != null && last[name] != null && t - last[name] < gap) return false;
+    last[name] = t;
+    return true;
+  }
+  window.__soundGate = soundGate;
   function tryScan() {
     const k = FIELD.ring / FIELD.deg, zero = () => ({ up: 0, right: 0, down: 0, left: 0 });
     const S = { area: 0, areas: ends(0), marks: zero(), hold: zero(), armed: false, phase: "scan", doneAt: 0, armedAt: 0,
                 aim: { x: 0, y: 0 }, goal: { x: 0, y: 0 }, roll: 0, goalRoll: 0, fast: false, slowUntil: -1, pop: null, popAt: 0, sound: false, last: null,
-                lostAt: null, lostShown: false, stopped: false };
-    const play = (name, vary) => {
-      if (!S.sound) return;
+                lostAt: null, lostShown: false, stopped: false, played: {} };
+    // t: seconds on the clock of performance.now() (the frames and the keys share it).
+    const play = (name, t, vary) => {
+      if (!soundGate(S.played, name, t) || !S.sound) return;
       try {
         const a = new Audio(`../sound/${name}.wav`);
         if (vary) { a.preservesPitch = false; a.playbackRate = Math.pow(2, (Math.random() * 24 - 12) / 1200); a.volume = Math.min(1, 0.85 * Math.pow(10, (Math.random() * 1.6 - 0.8) / 20)); }
@@ -732,7 +751,7 @@
         const t = performance.now() / 1000;
         if (S.stopped) Object.assign(S, { stopped: false, lostAt: null, lostShown: false, area: 0, areas: ends(0), marks: zero(), hold: zero(), armed: false, phase: "scan" });
         else if (S.lostAt == null) S.lostAt = t;
-        else { if (S.lostShown) play("connect"); S.lostAt = null; S.lostShown = false; }
+        else { if (S.lostShown) play("connect", t); S.lostAt = null; S.lostShown = false; }
       }
     });
     const band = () => `<div class="band" style="width:1120px"><span>${esc("マウスで右の四角を指すと、カメラがそこを向きます。ホイール（Q・E）で傾き、ダブルクリックで戻ります。Lで位置を見失う・戻る。")}</span>` +
@@ -742,7 +761,7 @@
       S.last = t;
       // Lost (design 4.9): shown after setup.lost_show_s, stopped after setup.lost_max_s.
       const notTracking = S.lostAt != null;
-      if (notTracking && !S.lostShown && t - S.lostAt >= 0.5) { S.lostShown = true; S.armed = false; play("disconnect"); }
+      if (notTracking && !S.lostShown && t - S.lostAt >= 0.5) { S.lostShown = true; S.armed = false; play("disconnect", t); }
       if (notTracking && !S.stopped && t - S.lostAt >= 20) S.stopped = true;
       // The hand: the drawing follows the pointer with the smoothing of 5.1 (80 ms).
       const a = 1 - Math.exp(-dt / 0.08), prev = { x: S.aim.x, y: S.aim.y };
@@ -763,8 +782,8 @@
           if (S.hold[d] >= 0.2) {
             S.marks[d]++; S.armed = false; S.hold[d] = 0; S.pop = { d, n: S.marks[d] }; S.popAt = t;
             const n = total(S.marks);
-            if (n < 8) play(`setup-mark-${n}`, true);
-            else { play("setup-area-done"); S.phase = "turn"; S.doneAt = t; S.areas = S.areas.map((e, i) => (i === S.area ? "Done" : e)); }
+            if (n < 8) play(`setup-mark-${n}`, t, true);
+            else { play("setup-area-done", t); S.phase = "turn"; S.doneAt = t; S.areas = S.areas.map((e, i) => (i === S.area ? "Done" : e)); }
             break;
           }
         }
@@ -772,7 +791,7 @@
         S.area = (S.area + 1) % 8;
         if (S.area === 0) S.areas = ends(0);
         S.marks = zero(); S.hold = zero(); S.armed = false; S.phase = "scan"; S.pop = null;
-        play("setup-area-start");
+        play("setup-area-start", t);
       }
       if (S.pop && t - S.popAt > 0.24) S.pop = null;
       const first = (S.area === 0 || S.area === 4) && total(S.marks) === 0;
@@ -796,7 +815,7 @@
         phase: S.phase, marks: S.marks, aim: S.aim, roll: S.roll }, v), band());
       setTimeout(() => requestAnimationFrame(step), 1000 / 30 - 4);
     }
-    play("setup-area-start");
+    play("setup-area-start", performance.now() / 1000);
     requestAnimationFrame(step);
   }
 
