@@ -13,6 +13,8 @@ mod display;
 pub mod exit_io;
 pub mod frequency;
 #[cfg(any(windows, test))]
+pub mod handoff;
+#[cfg(any(windows, test))]
 mod hub_status;
 #[cfg(any(windows, test))]
 mod k4;
@@ -206,7 +208,7 @@ mod windows {
     use super::stop_windows::ConsoleStop;
     use crate::bridge_out::BridgeOut;
     use crate::config::{K4Settings, RunConfig};
-    use crate::paths::{AppPaths, TrackerNamesFile, TrackerNamesLoadNotice};
+    use crate::paths::{AppPaths, RestartHandoffFile, TrackerNamesFile, TrackerNamesLoadNotice};
     #[cfg(feature = "unverified-commands")]
     use openut_runtime::power::{PowerAction, PowerConfig, PowerInput, PowerOutput};
 
@@ -304,11 +306,13 @@ mod windows {
         {
             report_notice(notice, &mut io::stdout().lock(), &mut log)?;
         }
+        let handoff_file = RestartHandoffFile::new(paths.tracker_names.as_deref());
         let result = run_with(
             RunSettings { config, frequency },
             options.trial,
             options.record,
             TrackerNamesFile::new(paths.tracker_names),
+            handoff_file,
             &mut log,
             #[cfg(feature = "unverified-commands")]
             ui,
@@ -325,6 +329,7 @@ mod windows {
         trial_mode: Option<Trial>,
         record: bool,
         mut names_file: TrackerNamesFile,
+        handoff_file: RestartHandoffFile,
         log: &mut AppLog,
         #[cfg(feature = "unverified-commands")] ui: TrialUi,
     ) -> Result<(), String> {
@@ -336,6 +341,23 @@ mod windows {
             exit: mut exit_ui,
         } = ui;
         let RunSettings { config, frequency } = settings;
+        let (names, name_load_notice) = names_file.load();
+        if let Some(notice) = name_load_notice {
+            if notice == TrackerNamesLoadNotice::Busy {
+                return Err(notice.message().to_owned());
+            }
+            report_notice(notice.message(), &mut io::stdout().lock(), log)?;
+        }
+        // Consume restart data before any probe can open the dongle.
+        let (handoff, handoff_notices) = handoff_file.take(
+            crate::restart::is_restarted(),
+            crate::restart::current_generation(),
+            wall_time().0,
+            &names,
+        );
+        for notice in handoff_notices {
+            report_notice(notice, &mut io::stdout().lock(), log)?;
+        }
         let guard = ServerGuard::default();
         let mut processes =
             ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
@@ -415,13 +437,6 @@ mod windows {
         if let Some((setup, ui)) = setup.as_mut().zip(setup_ui.as_ref()) {
             setup.attach_ui(ui);
         }
-        let (names, name_load_notice) = names_file.load();
-        if let Some(notice) = name_load_notice {
-            if notice == TrackerNamesLoadNotice::Busy {
-                return Err(notice.message().to_owned());
-            }
-            report_notice(notice.message(), &mut io::stdout().lock(), log)?;
-        }
         let mut bridge = BridgeOut::bind(config.port)
             .map_err(|error| format!("SteamVR への送信を準備できません（{}）。", error.kind()))?;
         #[cfg(feature = "unverified-commands")]
@@ -447,6 +462,7 @@ mod windows {
             return Ok(());
         }
         let mut tracking = make_tracker(config.k4, physical);
+        tracking.install_handoff(handoff);
         #[cfg(feature = "unverified-commands")]
         let mut power = operation_scope
             .power
@@ -559,14 +575,6 @@ mod windows {
             trial_mode.is_some_and(|trial| trial.scope().operation_scope().pairing),
         );
         let mut console = io::stdout().lock();
-        let mut events = tracking.start(0);
-        #[cfg(feature = "unverified-commands")]
-        if power.is_some() {
-            for notice in progress.display.apply(0, events.iter().cloned()) {
-                writeln!(console, "{notice}").map_err(console_error)?;
-            }
-            events.retain(|output| !matches!(output, openut_runtime::Output::Event(_)));
-        }
         let calibration_origin = runtime_clock.0;
         let startup_log = &mut *log;
         let result = capture_prepared(
@@ -587,9 +595,26 @@ mod windows {
                 let calibration =
                     CalibrationRuntime::start(calibration_origin, config, startup_log);
                 calibration.apply_to(&mut pipeline);
-                Ok((pipeline, calibration, startup_log))
+                Ok((
+                    pipeline,
+                    calibration,
+                    startup_log,
+                    runtime_clock.mono_us() / 1_000,
+                ))
             },
-            |(mut pipeline, mut calibration, log), stream, dropped| {
+            |(mut pipeline, mut calibration, log, reading_started_ms), stream, dropped| {
+                let mut events = tracking.start(reading_started_ms);
+                #[cfg(feature = "unverified-commands")]
+                if power.is_some() {
+                    for notice in progress
+                        .display
+                        .apply(reading_started_ms, events.iter().cloned())
+                    {
+                        writeln!(console, "{notice}").map_err(console_error)?;
+                    }
+                    events.retain(|output| !matches!(output, openut_runtime::Output::Event(_)));
+                }
+
                 #[cfg(feature = "unverified-commands")]
                 if physical && trial_mode.is_some() && !startup_hub_running {
                     transport = transport.with_wake(
@@ -1184,6 +1209,9 @@ mod windows {
                         setup.print(now_ms, &mut console).map_err(console_error)?;
                     }
                     let (connected, unknown_host_wifi) = tracking.connection_advice_state();
+                    for line in tracking.take_handoff_logs() {
+                        report_notice(&line, &mut console, log)?;
+                    }
                     progress.display.update_batteries(&tracking);
                     for notice in progress.display.apply_with_connection_advice(
                         now_ms,
@@ -1259,6 +1287,17 @@ mod windows {
                         .map_err(console_error)?;
                 })();
                 let stopped_at = runtime_clock.mono_us() / 1_000;
+                #[cfg(feature = "unverified-commands")]
+                if let Some(exit) = &exit_ui {
+                    let prepared = pipeline
+                        .tracker_names()
+                        .map(|names| tracking.prepare_handoff(stopped_at, names))
+                        .unwrap_or_default();
+                    exit.prepare_handoff(crate::paths::RestartHandoffWrite::new(
+                        handoff_file,
+                        prepared,
+                    ));
+                }
                 #[cfg(feature = "unverified-commands")]
                 {
                     if let Some(setup) = setup.as_mut() {

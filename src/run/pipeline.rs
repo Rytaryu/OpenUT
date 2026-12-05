@@ -301,6 +301,11 @@ impl Pipeline {
         self
     }
 
+    /// Read the private table without changing names or SteamVR device bindings.
+    pub fn tracker_names(&self) -> Option<&TrackerNames> {
+        self.names.as_ref().map(|names| &names.table)
+    }
+
     /// The number of table rows and the number added during this run.
     pub fn tracker_name_counts(&self) -> (usize, usize) {
         self.names.as_ref().map_or((0, 0), |names| {

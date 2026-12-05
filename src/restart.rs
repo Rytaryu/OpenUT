@@ -14,10 +14,12 @@ pub const RESTARTED_ENV: &str = "OPENUT_RESTARTED";
 
 /// The original launch, captured before the running application can change it.
 /// This deliberately has no Debug implementation: paths and arguments are private.
+#[derive(Clone)]
 pub struct Launch {
     executable: PathBuf,
     arguments: Vec<OsString>,
     directory: PathBuf,
+    generation: u64,
 }
 
 impl Launch {
@@ -26,6 +28,7 @@ impl Launch {
             executable: std::env::current_exe()?,
             arguments: std::env::args_os().skip(1).collect(),
             directory: std::env::current_dir()?,
+            generation: 1,
         })
     }
 
@@ -34,6 +37,7 @@ impl Launch {
             executable,
             arguments,
             directory,
+            generation: 1,
         }
     }
 
@@ -49,12 +53,16 @@ impl Launch {
         &self.directory
     }
 
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     fn command(&self) -> Command {
         let mut command = Command::new(&self.executable);
         command
             .args(&self.arguments)
             .current_dir(&self.directory)
-            .env(RESTARTED_ENV, "1")
+            .env(RESTARTED_ENV, self.generation.to_string())
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
@@ -64,6 +72,26 @@ impl Launch {
 
 pub fn is_restarted() -> bool {
     std::env::var_os(RESTARTED_ENV).is_some()
+}
+
+/// A present but malformed marker is still a restarted launch, without reusable identity.
+pub fn current_generation() -> Option<u64> {
+    parse_generation(std::env::var_os(RESTARTED_ENV).as_deref())
+}
+
+pub fn next_generation() -> Option<u64> {
+    match std::env::var_os(RESTARTED_ENV) {
+        None => Some(1),
+        Some(value) => parse_generation(Some(&value))?.checked_add(1),
+    }
+}
+
+fn parse_generation(value: Option<&std::ffi::OsStr>) -> Option<u64> {
+    let text = value?.to_str()?;
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u64>().ok().filter(|value| *value > 0)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,11 +198,14 @@ pub fn after_close_with(
     let mut flow = Restart::new(0, restarted);
     let mut output = VecDeque::from(flow.apply(0, RestartInput::Closed));
     let mut spawn_failure = None;
+    let mut generation = 1_u64;
     while let Some(next) = output.pop_front() {
         match next {
             RestartOutput::Spawn => {
                 before_spawn();
-                let mut child = match host.spawn(launch) {
+                let mut next_launch = launch.clone();
+                next_launch.generation = generation;
+                let mut child = match host.spawn(&next_launch) {
                     Ok(child) => child,
                     Err(error) => {
                         spawn_failure = Some(Failure::spawn(&error));
@@ -191,6 +222,10 @@ pub fn after_close_with(
                     }
                 };
                 output.extend(flow.apply(0, RestartInput::ChildExited(code)));
+                generation = generation.checked_add(1).ok_or(Failure::Wait {
+                    kind: io::ErrorKind::InvalidInput,
+                    code: None,
+                })?;
             }
             RestartOutput::Exit(code) => return Ok(code),
             RestartOutput::Failure(reason) => {

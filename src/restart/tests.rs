@@ -76,6 +76,7 @@ struct FakeHost {
     waits: VecDeque<io::Result<i32>>,
     spawn_error: Option<io::Error>,
     attempts: usize,
+    generations: Vec<u64>,
     active: Option<usize>,
     launches: Vec<(PathBuf, Vec<OsString>, PathBuf)>,
     events: Rc<RefCell<Vec<&'static str>>>,
@@ -87,6 +88,7 @@ impl FakeHost {
             waits: waits.into_iter().collect(),
             spawn_error: None,
             attempts: 0,
+            generations: Vec::new(),
             active: None,
             launches: Vec::new(),
             events: Rc::new(RefCell::new(vec!["closed"])),
@@ -101,6 +103,7 @@ impl ProcessHost for FakeHost {
         assert!(self.active.is_none(), "a second child overlapped the first");
         self.events.borrow_mut().push("spawn");
         self.attempts += 1;
+        self.generations.push(launch.generation());
         if let Some(error) = self.spawn_error.take() {
             return Err(error);
         }
@@ -153,6 +156,7 @@ fn the_original_parent_waits_before_every_next_spawn_and_preserves_the_exit_code
     });
     assert_eq!(result, Ok(37));
     assert_eq!(host.attempts, 3);
+    assert_eq!(host.generations, vec![1, 2, 3]);
     assert_eq!(host.active, None);
     assert_eq!(
         *host.events.borrow(),
@@ -268,5 +272,163 @@ fn an_early_failure_is_reported_only_by_the_restarted_child_with_the_console_lin
         } else {
             assert!(notices.is_empty());
         }
+    }
+}
+
+#[test]
+fn generation_marker_rejects_empty_zero_non_numbers_and_overflow() {
+    use std::ffi::OsStr;
+    assert_eq!(parse_generation(None), None);
+    for value in [
+        "",
+        "0",
+        "-1",
+        "+1",
+        "1.0",
+        " 1",
+        "no",
+        "18446744073709551616",
+    ] {
+        assert_eq!(parse_generation(Some(OsStr::new(value))), None);
+    }
+    assert_eq!(parse_generation(Some(OsStr::new("1"))), Some(1));
+    assert_eq!(parse_generation(Some(OsStr::new("2"))), Some(2));
+}
+
+#[test]
+fn repeated_restarts_consume_the_active_childs_generation_without_parent_rewrites() {
+    use crate::run::handoff::{Candidates, Observation, Prepared};
+    use crate::tracker_names::{TrackerNames, TrackerSerial};
+    use openut_core::time::LogDate;
+    use openut_core::tracker::Serial;
+    use openut_dongle::decode::TrackerAddress;
+    use openut_runtime::Slot;
+
+    fn address(slot: u8) -> TrackerAddress {
+        TrackerAddress::from_identifier([0xfb, 0xfc, 0xfd, 0xfe, slot])
+    }
+    fn make(names: &TrackerNames, slots: &[u8], host: u8) -> Prepared {
+        Prepared::collect(
+            0,
+            names,
+            slots.iter().map(|&slot| Observation {
+                slot: Slot::new(slot).unwrap(),
+                last_report_ms: Some(0),
+                departed: false,
+                serial: Some(Serial(format!("RESTART-SYNTHETIC-{slot}"))),
+                address: Some(address(slot)),
+                firmware: Some("1.2.3".into()),
+                host: slot == host,
+            }),
+        )
+    }
+    struct MemoryHost {
+        bytes: Option<Vec<u8>>,
+        names: TrackerNames,
+        generations: Vec<u64>,
+        observed: Vec<Vec<(u8, bool)>>,
+        fail_write: bool,
+        leave_old_file: bool,
+        change_rows: bool,
+    }
+    impl ProcessHost for MemoryHost {
+        type Child = usize;
+        fn spawn(&mut self, launch: &Launch) -> io::Result<usize> {
+            self.generations.push(launch.generation());
+            let bytes = if self.leave_old_file {
+                self.bytes.clone()
+            } else {
+                self.bytes.take()
+            };
+            let mut rows = Vec::new();
+            if let Some(bytes) = bytes
+                && let Ok(mut candidates) =
+                    Candidates::read(&bytes, 101_500, Some(launch.generation()), &self.names)
+            {
+                candidates.start(0);
+                for number in 0..5 {
+                    if let Some(identity) =
+                        candidates.take(800, Slot::new(number).unwrap(), Some(address(number)))
+                    {
+                        rows.push((number, identity.host));
+                    }
+                }
+            }
+            self.observed.push(rows);
+            Ok(self.generations.len())
+        }
+        fn wait(&mut self, child: &mut usize) -> io::Result<i32> {
+            if *child != 1 {
+                return Ok(0);
+            }
+            // The running child writes its own current state after closing. The
+            // waiting parent has no access to this write operation.
+            if self.fail_write {
+                if !self.leave_old_file {
+                    self.bytes = None;
+                }
+            } else {
+                let slots: &[u8] = if self.change_rows {
+                    &[2, 3]
+                } else {
+                    &[0, 1, 2]
+                };
+                self.bytes = Some(
+                    make(&self.names, slots, if self.change_rows { 2 } else { 1 })
+                        .encode(101_000, 2)
+                        .unwrap(),
+                );
+            }
+            Ok(RESTART_EXIT)
+        }
+    }
+
+    for (fail_write, leave_old_file, change_rows) in [
+        (false, false, false),
+        (false, false, true),
+        (true, false, false),
+        (true, true, false),
+    ] {
+        let mut names = TrackerNames::default();
+        for slot in 0..4 {
+            names.observe_serial(
+                address(slot),
+                &TrackerSerial::new(&format!("RESTART-SYNTHETIC-{slot}")).unwrap(),
+                LogDate::from_days_since_epoch(20_000).unwrap(),
+                |_| Ok(()),
+            );
+        }
+        let initial = make(&names, &[0, 1, 2], 1).encode(100_000, 1).unwrap();
+        let mut parent_writes = 0;
+        let bytes = {
+            parent_writes += 1;
+            Some(initial)
+        };
+        let mut host = MemoryHost {
+            bytes,
+            names,
+            generations: Vec::new(),
+            observed: Vec::new(),
+            fail_write,
+            leave_old_file,
+            change_rows,
+        };
+        let mut restart_lines = 0;
+        assert_eq!(
+            after_close_with(&launch(), false, &mut host, || restart_lines += 1),
+            Ok(0)
+        );
+        assert_eq!(parent_writes, 1);
+        assert_eq!(restart_lines, 2);
+        assert_eq!(host.generations, vec![1, 2]);
+        assert_eq!(host.observed[0], vec![(0, false), (1, true), (2, false)]);
+        let expected = if fail_write {
+            Vec::new()
+        } else if change_rows {
+            vec![(2, true), (3, false)]
+        } else {
+            vec![(0, false), (1, true), (2, false)]
+        };
+        assert_eq!(host.observed[1], expected);
     }
 }
