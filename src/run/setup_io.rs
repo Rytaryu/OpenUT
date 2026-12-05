@@ -635,7 +635,12 @@ mod tests {
         let pose = SetupInput::Pose {
             connection,
             status: PoseStatus::Ok,
-            orientation: Some(Quat::IDENTITY),
+            orientation: Some(Quat::new(
+                std::f64::consts::FRAC_1_SQRT_2,
+                -std::f64::consts::FRAC_1_SQRT_2,
+                0.0,
+                0.0,
+            )),
         };
         setup.apply(0, pose);
         setup.apply(1, SetupInput::Start);

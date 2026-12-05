@@ -18,7 +18,13 @@ use SetupOutput as Output;
 use SetupSendKind as Send;
 
 const TRACE: &str = include_str!("../../../tests/replay/k6-setup/confirm-save.trace");
-const FRONT: Quat = Quat::IDENTITY;
+// A mounted tracker: body +Z points up and its camera (-Y) points forward.
+const FRONT: Quat = Quat::new(
+    std::f64::consts::FRAC_1_SQRT_2,
+    -std::f64::consts::FRAC_1_SQRT_2,
+    0.0,
+    0.0,
+);
 const TRIAL: SetupGate = SetupGate {
     trial_enabled: true,
     dongle_present: true,
@@ -41,7 +47,7 @@ fn demo_connections() -> (SetupConnection, SetupConnection) {
 
 fn looking(left: f64, up: f64) -> Quat {
     let (sin, cos) = (-up.to_radians() * 0.5).sin_cos();
-    Quat::yaw(left.to_radians()) * Quat::new(cos, sin, 0.0, 0.0)
+    Quat::yaw(left.to_radians()) * Quat::new(cos, sin, 0.0, 0.0) * FRONT
 }
 
 fn pose(connection: SetupConnection, status: PoseStatus, orientation: Option<Quat>) -> Input {
