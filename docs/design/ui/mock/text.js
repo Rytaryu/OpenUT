@@ -113,11 +113,13 @@
   // identify: the identity has not come for k4.identify_hint_ms (mvp-integrated.md 2.12.2 2). The state word says
   //   準備中, so the action names it: wait, and power it again if the word stays.
   // standby: p83:0:11 came (2.12.4 (3) 1). Power it again (U-77: a short press is not checked yet).
+  // Both name the tracker's own power button (#649; settings-power.md 4.9): the row's power button only switches a
+  //   tracker off, and on a row of 準備中 it cannot be pressed at all.
   // loss: the pose has been lost for k4.loss_hint_s or longer (2.12.4 (3) 4). The words of R5 for the length; the
   //   action says what to do before the tracker goes to standby, so the consequence needs no sentence of its own.
   function rowHint(d) {
-    if (d.hint === "standby") return { lead: null, action: "電源を|入れ直してください" };
-    if (d.hint === "identify") return { lead: null, action: "しばらく|待っても|準備中の|ままなら、|電源を|入れ直してください" };
+    if (d.hint === "standby") return { lead: null, action: "トラッカーの|電源ボタンで|入れ直してください" };
+    if (d.hint === "identify") return { lead: null, action: "しばらく|待っても|準備中の|ままなら、|トラッカーの|電源ボタンで|入れ直してください" };
     if (d.hint === "loss") return { lead: `トラッキングが|${lossSpan(d.lostS)}|止まっています`, action: "スタンバイに|入る前に、|トラッカーを|部屋が|見える方へ|向けてください" };
     return null;
   }

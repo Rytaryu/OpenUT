@@ -225,10 +225,11 @@
     // The menu exists only in the form for later (?act=menu): it holds what is not the power or the unpair button.
     const open = actMenu && sc.menuOpen === i;
     const popup = open ? `<div class="popup"><div class="hl">${W.menu.example}</div></div>` : "";
-    // Power (screens.md 3.1): not pressable on a row that is not connected; a busy mark while the tracker goes off.
+    // Power (screens.md 3.1): not pressable on a row that is not connected, nor on a row whose identity has not come
+    // yet (identifying: on the way and 準備中; #649, settings-power.md 4.9); a busy mark while the tracker goes off.
     const busy = (sc.pending || []).includes(i);
     const powerBtn = noPower ? `<span class="gap"></span>` : busy ? `<span class="ib dis" title="${W.powerOff}">${I.busy("var(--ink-2)")}</span>`
-      : `<span class="ib${off ? " dis" : ""}" title="${W.powerOff}">${I.power()}</span>`;
+      : `<span class="ib${off || d.identifying ? " dis" : ""}" title="${W.powerOff}">${I.power()}</span>`;
     // Unpair (screens.md 3.2, #500): one press, no confirmation. Only on a row whose slot has a confirmed serial in this
     // run (k5-pairing.md 2.2, Named): a row with no serial (a tracker kept from before OpenUT started) has none, and the
     // place stays empty. Not connected rows keep it: a tracker that is off can be unpaired.
