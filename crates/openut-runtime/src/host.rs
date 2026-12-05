@@ -17,6 +17,7 @@ const INITIAL_COMMANDS: [SendKind; 5] = [
 ];
 const WIFI_COMMANDS: [SendKind; 2] = [SendKind::ShareWifi, SendKind::Fw1];
 const CLIENT_LINK_WAIT_MS: u64 = 5_000;
+const HOST_SWITCH_WAIT_MS: u64 = 8_000;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
@@ -297,6 +298,11 @@ impl<W> Runtime<W> {
             return;
         };
         let was_initialized = state.phase.is_client();
+        let wifi_wait_ms = if reason == SendReason::HostChanged || !state.claims_host {
+            HOST_SWITCH_WAIT_MS
+        } else {
+            self.config.host_wifi_wait_ms
+        };
         state.phase = SlotPhase::StartingHost;
         state.wifi_requested = false;
         state.client_waiting = false;
@@ -305,7 +311,7 @@ impl<W> Runtime<W> {
         self.inherited_host = None;
         self.host = Some(Host {
             slot,
-            wifi: HostWifi::InitialWait(at_ms.saturating_add(self.config.host_wifi_wait_ms)),
+            wifi: HostWifi::InitialWait(at_ms.saturating_add(wifi_wait_ms)),
         });
         output.push(Output::Event(Event::HostAssigned {
             tracker: slot.tracker_key(),

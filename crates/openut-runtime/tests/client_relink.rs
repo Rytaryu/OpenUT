@@ -214,6 +214,13 @@ fn unanswered_requests_wait_for_the_original_host_deadline() {
         ..Config::default()
     });
     replay.connected(0, H);
+    replay.apply(
+        0,
+        Input::HostClaim {
+            slot: slot(H),
+            host: true,
+        },
+    );
     replay.advance(1);
     replay.connected(1, C);
     for at in [100, 700, 2_999, 3_000] {
@@ -484,7 +491,7 @@ fn host_departure_cancels_old_client_attempts_while_the_replacement_waits_for_wi
         replay.connected(200, D);
         replay.apply(1_000, input);
         assert_eq!(replay.runtime.snapshot().host, Some(slot(C)));
-        assert_eq!(replay.runtime.next_deadline_ms(), Some(4_000));
+        assert_eq!(replay.runtime.next_deadline_ms(), Some(9_000));
         let output = replay.advance(30_000);
         assert!(relinks(&output).is_empty());
         assert_eq!(failures(&output, C), 0);
@@ -617,14 +624,14 @@ fn host_change_discards_old_attempt_and_waits_for_new_wh_without_resending_tc12(
 fn missing_replacement_wh_keeps_clients_silent_until_host_timeout() {
     let mut replay = waiting_client(2, true);
     add_tracking_replacement(&mut replay);
-    replay.apply(1_100, Input::Disconnected(slot(H)));
-    let output = replay.advance(7_101);
+    replay.apply(1_000, Input::Disconnected(slot(H)));
+    let output = replay.advance(12_001);
     assert_eq!(
         sends(&output)
             .filter(|send| send.kind == SendKind::StartHost)
             .map(|send| send.at_ms)
             .collect::<Vec<_>>(),
-        [4_100]
+        [9_000]
     );
     assert_eq!(
         output

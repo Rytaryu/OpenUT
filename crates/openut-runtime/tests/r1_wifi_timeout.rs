@@ -56,6 +56,11 @@ fn exhausted_host_wifi_retry_raises_r1_once_in_the_default_engine() {
     );
     ingest(
         &mut engine,
+        19,
+        runtime.apply(19, Input::HostClaim { slot, host: true }),
+    );
+    ingest(
+        &mut engine,
         20,
         runtime.apply(20, Input::IdentityComplete(slot)),
     );
@@ -146,6 +151,17 @@ fn initialized(config: Config) -> (Runtime<()>, Engine) {
         &mut engine,
         1,
         runtime.apply(1, Input::Connected(target(2))),
+    );
+    ingest(
+        &mut engine,
+        19,
+        runtime.apply(
+            19,
+            Input::HostClaim {
+                slot: target(2).slot,
+                host: true,
+            },
+        ),
     );
     ingest(
         &mut engine,

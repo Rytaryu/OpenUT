@@ -152,12 +152,12 @@ fn a_missing_host_wifi_report_gives_host_only_advice_after_the_restart_deadline(
     replay.report(&identity);
 
     let advice = "の電源だけを入れ直してください";
-    for at_ms in [1041, 4040, 4041, 7040] {
+    for at_ms in [1041, 9040, 9041, 12040] {
         assert!(!replay.advance_to(at_ms).join("\n").contains(advice));
     }
-    let notice = replay.advance_to(7041).join("\n");
+    let notice = replay.advance_to(12041).join("\n");
     assert!(notice.contains("トラッキングが始まりません"));
     assert!(notice.contains("1001"));
     assert!(notice.contains(advice));
-    assert!(!replay.advance_to(7042).join("\n").contains(advice));
+    assert!(!replay.advance_to(12042).join("\n").contains(advice));
 }
