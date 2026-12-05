@@ -147,11 +147,12 @@
       `<div class="body">${t.body}</div><div class="foot"><span class="btn fill focus">${t.ok}</span></div>`);
   }
 
-  // Pairing (4.2, 4.3; #521). cards: the trackers connected through the dongle, in the order of the table (a tracker that
-  // connects while the dialog is open is added at the right end), each { d, hover, confirming }. The card that waits for
-  // the next tracker follows them, unless no tracker can be added (full). A tracker with no serial in this run (kept from
-  // before OpenUT started) shows "—", as its row does. c.confirming: the serial of its new connection may still come
-  // (Pending, about 2 s): no remove button yet. c.hover: the pointer is on its remove button (with the tooltip).
+  // Pairing (4.2, 4.3; #521, #537). cards: the trackers connected through the dongle, in the order of the table when the
+  // dialog opened (a tracker that connects while it is open is added at the right end; see pk), each
+  // { d, hover, confirming }. The card that waits for the next tracker follows them, unless no tracker can be added
+  // (full). A tracker with no serial in this run (kept from before OpenUT started) shows "—", as its row does.
+  // c.confirming: the serial of its new connection may still come (pending, about 2 s): no remove button yet.
+  // c.hover: the pointer is on its remove button (with the tooltip).
   // o.dim: the light of the waiting card at the darkest point of its blink (4.4). o.noRemove: no remove button (3.5).
   // o.fade: the opacity of the last tracker card, to show it while it fades in (4.4).
   const DIM = 0.65;
@@ -232,6 +233,9 @@
     pj: { bg: "x", html: pairDlg(shown("x"), false, { ended: true }) },
     // ph: a tracker kept from before OpenUT started, whose serial is not known in this run: "—", as in its row.
     ph: { bg: "w", html: pairDlg(shown("w")) },
+    // pk: opened with 0001, 0003 and 0004 connected (in the order of the table), then 0002 connected: its card is added
+    // at the right end, not between 0001 and 0003 where its row is behind (4.3; design 2.11.6 2, #537).
+    pk: { bg: "p2r", html: pairDlg([0, 2, 3, 1].map((i) => shown("p2r")[i])) },
     // Quitting from the tray (3.6). xa: the choice. xb: switching the trackers off; their rows spin behind. xc: two did
     // not go off (the host and the third), listed in the dialog.
     xa: { bg: "x", top: true, html: exitDlg("choose") },

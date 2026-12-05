@@ -317,6 +317,13 @@
       overall: "ok", line: null, faults: [], dongle: "on",
       devices: [h(), b(), c(), d(4), d(5)],
     };
+    // p2r: the dialog was opened with 0001, 0003 and 0004 connected; then 0002, switched on again, connected (its row
+    // is still syncing). The table keeps the order of the serials; the dialog adds its card at the right end (4.3).
+    scenes.p2r = {
+      title: "ペアリング（開いたあとに、電源を入れ直した 0002 がつながった）",
+      overall: "wait", line: null, faults: [], dongle: "on",
+      devices: [h(), b({ state: "wait", battery: 90 }), c(), d(4)],
+    };
   }
 
   window.OpenUTScenes = scenes;
