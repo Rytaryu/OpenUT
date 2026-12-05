@@ -1672,6 +1672,7 @@ mod windows {
                     calibration.keep_setup_invalidation(config, pipeline, log)
                 }
                 SetupOutput::SuppressSync(on) => display.set_sync_suppressed(now_ms, on),
+                SetupOutput::Log(line) => log.write(format_args!("{line}")),
                 SetupOutput::Send(_) | SetupOutput::ChangeHost(_) => {}
             }
         }

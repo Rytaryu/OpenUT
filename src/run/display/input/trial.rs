@@ -5,7 +5,7 @@ use openut_command::{
     WifiSecret as CommandWifi, tracker_builder,
 };
 use openut_core::event::PoseStatus;
-use openut_dongle::decode::{DongleEvent, WifiSecret};
+use openut_dongle::decode::{DongleEvent, TrackerMessage, WifiSecret};
 use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_runtime::setup::{MapReport, SetupConnection, SetupInput};
 use openut_runtime::{Config, Output, Send, SendKind, Slot};
@@ -89,6 +89,11 @@ impl TrackerEvents {
                     }
                 }
                 SetupObservation::Map(report) => SetupInput::Map { connection, report },
+                SetupObservation::UnknownNotice { kind, digits } => SetupInput::UnknownNotice {
+                    connection,
+                    kind,
+                    digits,
+                },
             })
         });
         (outputs, setup_input, button_input)
@@ -232,6 +237,7 @@ impl TrackerEvents {
 enum SetupObservation {
     Pose(PoseStatus, Option<Quat>, Option<bool>),
     Map(MapReport),
+    UnknownNotice { kind: u16, digits: u8 },
 }
 
 fn setup_observation(event: &DongleEvent) -> Option<(TrackerLabel, SetupObservation)> {
@@ -248,6 +254,19 @@ fn setup_observation(event: &DongleEvent) -> Option<(TrackerLabel, SetupObservat
             ))
         }
         DongleEvent::Text { tracker, message } => {
+            if let TrackerMessage::Unknown { prefix } = message
+                && (3..=4).contains(&prefix.len())
+                && let Some(digits) = prefix.strip_prefix('p')
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return Some((
+                    *tracker,
+                    SetupObservation::UnknownNotice {
+                        kind: digits.parse().ok()?,
+                        digits: u8::try_from(digits.len()).ok()?,
+                    },
+                ));
+            }
             let status = u8::try_from(tracker_map_status(message)?)
                 .ok()
                 .filter(|status| *status <= 10)?;
@@ -468,6 +487,63 @@ mod tests {
         assert!(adapter.setup_address(second).is_none());
         assert!(adapter.setup_prepare_host(17, second).is_empty());
         assert!(adapter.setup_select_host(17, second).is_empty());
+    }
+
+    #[test]
+    fn setup_unknown_notices_keep_only_the_kind_and_current_connection() {
+        let mut adapter = TrackerEvents::trial();
+        adapter.start(0);
+        adapter.report(&pair(1, 2, 1, false));
+        let first = adapter.setup_connections()[2].unwrap();
+        for (at_ms, payload, kind, digits) in [
+            (2, b"p83:17,29".as_slice(), 83, 2),
+            (3, b"2p94:synthetic-private-value".as_slice(), 94, 2),
+            (4, b"p100:synthetic-private-value".as_slice(), 100, 3),
+            (4, b"p083:synthetic-private-value".as_slice(), 83, 3),
+            (4, b"p00:synthetic-private-value".as_slice(), 0, 2),
+        ] {
+            let (_, notice, button) = adapter.report_with_setup(&text(at_ms, 2, 1, payload));
+            assert_eq!(
+                notice,
+                Some(SetupInput::UnknownNotice {
+                    connection: first,
+                    kind,
+                    digits,
+                })
+            );
+            assert_eq!(button, None);
+            assert!(!format!("{notice:?}").contains("synthetic-private-value"));
+        }
+        for payload in [
+            b"P83:synthetic-private-value".as_slice(),
+            b"p8:synthetic-private-value",
+            b"p1000:synthetic-private-value",
+            b"p83synthetic-alias",
+            b"p831",
+        ] {
+            assert_eq!(adapter.report_with_setup(&text(5, 2, 1, payload)).1, None);
+        }
+        // A report from another identity cannot borrow an occupied slot's connection.
+        assert_eq!(
+            adapter.report_with_setup(&text(6, 2, 3, b"p83:17,29")).1,
+            None
+        );
+        adapter.report(&pair(7, 2, 1, true));
+        adapter.report(&pair(8, 2, 3, false));
+        let second = adapter.setup_connections()[2].unwrap();
+        assert_ne!(second.conn, first.conn);
+        assert_eq!(
+            adapter.report_with_setup(&text(9, 2, 1, b"p94:17,29")).1,
+            None
+        );
+        assert_eq!(
+            adapter.report_with_setup(&text(10, 2, 3, b"p94:17,29")).1,
+            Some(SetupInput::UnknownNotice {
+                connection: second,
+                kind: 94,
+                digits: 2,
+            }),
+        );
     }
 
     #[test]

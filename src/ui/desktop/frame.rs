@@ -20,6 +20,17 @@ const INK_2: Color32 = Color32::from_rgb(0xa2, 0xab, 0xba);
 const CLOSE_HOVER: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
 const CLOSE_PRESS: Color32 = Color32::from_rgb(0xa1, 0x25, 0x1a);
 
+#[cfg(feature = "unverified-commands")]
+pub(super) fn show_if_open<R>(
+    ui: &mut Ui,
+    open: bool,
+    enabled: bool,
+    draw: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    // Even an empty egui scope advances the parent by its item spacing.
+    open.then(|| ui.add_enabled_ui(enabled, draw).inner)
+}
+
 pub(super) fn viewport(
     mut viewport: egui::ViewportBuilder,
     frame: WindowFrame,

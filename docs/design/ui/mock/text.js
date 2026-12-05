@@ -289,6 +289,12 @@
       // hint of the view (design 7.2): too fast, not tracking, not level. room may take 2 lines at the minimum size
       // (setup.md 8); it breaks only between the camera and what to do with it.
       hint: { slow: "ゆっくり|動かしてください", room: "トラッカーのカメラを|部屋に向けてください", level: "まっすぐ|持ってください" },
+      // lost of the view (design 4.9, #560): the tracker has lost its position during steps 3 to 5. The big line says
+      // what happened (the words of fail.noPose); the line under it says what to do, in the words of steps 2 and 3
+      // (chest height, towards the computer, held still). Back from lost, the screen is the scan again (armed is false,
+      // so the big line is back or face): no words of its own. setup.md 2.5.
+      lost: "トラッカーが|位置を|見失いました",
+      lostNext: "胸の高さで、|トラッカーを|コンピューターに|向けて、|動かさずに持ってください",
       // The two lengths drawn in the picture of step 3 (VIVE Hub's numbers).
       dist: "約150cm",
       height: "120cm以上",
@@ -322,6 +328,8 @@
         data: "データを|取りこぼしたので、|セットアップを|止めました",
         noPose: "トラッカーが|位置を|出せませんでした",
         timeout: "セットアップが|時間内に|終わりませんでした",
+        // the tracker stayed lost for setup.lost_max_s (design 4.9 3, 6.2; #560): the pair of lost above
+        lost: "トラッカーが|位置を|取り戻せませんでした",
       },
       failNext: {
         host: "もう一度|セットアップしてください",
@@ -330,6 +338,8 @@
         data: "OpenUTを|起動し直してください",
         noPose: "トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください",
         timeout: "もう一度|セットアップしてください",
+        // the cause is not known (design U-72), so nothing more than to start again (design 4.9 3)
+        lost: "もう一度|セットアップしてください",
       },
       cancel: "取り消す",
       close: "閉じる",
