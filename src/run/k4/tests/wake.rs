@@ -1,5 +1,7 @@
 //! Startup wake through the real decoder, shared queue, worker, and final send gate.
 
+mod reconnect;
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};

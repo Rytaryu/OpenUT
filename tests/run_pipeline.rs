@@ -1773,6 +1773,7 @@ fn departing_tail_replay_keeps_the_roster_and_invalidates_the_device_immediately
         (false, 12, 4_110_000),
         (false, 1, 8_000),
         (true, 12, 4_110_000),
+        (true, 1, 8_000),
     ] {
         let directory = NamingDirectory::new();
         let path = directory.names_path();

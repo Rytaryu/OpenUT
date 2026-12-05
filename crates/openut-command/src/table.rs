@@ -94,6 +94,7 @@ catalog! {
     Dc03b => ("DC-03b", StateChanging, DeviceAnalysis),
     Dc03c => ("DC-03c", UserActionOnly, DeviceAnalysis),
     Dc03w => ("DC-03w", StateChanging, DeviceAnalysis),
+    Dc03p => ("DC-03p", StateChanging, DeviceAnalysis),
     Dc03d => ("DC-03d", ProhibitedEraseOrWrite, Analysis),
     Dc03e => ("DC-03e", UserActionOnly, Analysis),
     Dc04 => ("DC-04", UserActionOnly, DeviceAnalysis),

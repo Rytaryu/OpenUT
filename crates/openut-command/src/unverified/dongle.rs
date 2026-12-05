@@ -117,6 +117,27 @@ pub fn wake_recorded_slots(slots: &RecordedPairingSlots) -> Option<Report> {
         .then(|| assemble_slot_command(SlotAction::Close, slots.0))
 }
 
+/// DC-03p: wake the one slot whose connection announced power-off or reset.
+///
+/// The runtime supplies the slot from the departing connection, and revalidates
+/// its connection generation before transport. A multi-slot wake permission
+/// cannot authorize this command.
+///
+/// ```compile_fail
+/// let slots = openut_command::RecordedPairingSlots::from_statuses([None; 5], [false; 5]);
+/// let _ = openut_command::wake_departing_slot(&slots);
+/// ```
+///
+/// ```compile_fail
+/// let slot = openut_command::PairingSlot::new(0).unwrap();
+/// let _ = openut_command::wake_departing_slot([slot, slot]);
+/// ```
+pub fn wake_departing_slot(slot: PairingSlot) -> Report {
+    let mut selected = [false; SLOT_COUNT];
+    selected[usize::from(slot.0)] = true;
+    assemble_slot_command(SlotAction::Close, selected)
+}
+
 /// DC-03a: start accepting pairing on the empty slots. Returns `None` if all are paired.
 pub fn open_pairing(slots: &EmptyPairingSlots) -> Option<Report> {
     assemble_admission(SlotAction::Open, slots)

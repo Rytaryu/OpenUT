@@ -98,6 +98,8 @@ pub enum SendReason {
     UserPower,
     Setup,
     StartupWake,
+    ReconnectWake,
+    DepartureWake,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -115,12 +117,20 @@ impl From<WakeSend> for Send {
         Self {
             seq: intent.seq(),
             kind: SendKind::Wake(intent),
-            reason: SendReason::StartupWake,
+            reason: if intent.departure().is_some() {
+                SendReason::DepartureWake
+            } else if intent.is_rewake() {
+                SendReason::ReconnectWake
+            } else {
+                SendReason::StartupWake
+            },
             target: Target {
-                slot: Slot::FIRST,
+                slot: intent.departure().map_or(Slot::FIRST, |(slot, _)| slot),
                 label: openut_dongle::record::TrackerLabel('?'),
             },
-            valid: if intent.id() == CommandId::Dc04w {
+            valid: if let Some((_, conn)) = intent.departure() {
+                Validity::DepartureSlot { conn }
+            } else if intent.id() == CommandId::Dc04w {
                 Validity::Dongle
             } else {
                 Validity::VacantSlots(intent.selected())
@@ -156,6 +166,7 @@ pub enum LogKind {
     ClientWifiRequestPending,
     Departing,
     DepartureTimedOut,
+    DepartureTimedOutWake { outcome: Option<SendOutcome> },
     DepartureEnded,
     ClientWifiHandover,
     ClientWifiHandoverTimedOut,
@@ -187,6 +198,9 @@ impl fmt::Display for RuntimeLog {
             LogKind::ClientWifiRequestPending => "ホストの Wi-Fi 情報を待っています",
             LogKind::Departing => "電源を切る知らせを受けたため、この接続への命令を止めました",
             LogKind::DepartureTimedOut => "電源を切る知らせのあと、切れた知らせが届きません",
+            LogKind::DepartureTimedOutWake { .. } => {
+                "電源を切る知らせのあと、切れた知らせが届きません"
+            }
             LogKind::DepartureEnded => "電源を切る知らせを受けた接続が終わりました",
             LogKind::ClientWifiHandover => "新しいホストの Wi-Fi 情報を渡します",
             LogKind::ClientWifiHandoverTimedOut => "新しいホストの Wi-Fi につながりません",
@@ -201,6 +215,15 @@ impl fmt::Display for RuntimeLog {
             }
         }
         write!(f, " {message}")?;
+        if let LogKind::DepartureTimedOutWake { outcome } = self.kind {
+            let result = match outcome {
+                Some(SendOutcome::Sent) => "送信済み",
+                Some(SendOutcome::Failed) => "送信失敗",
+                Some(SendOutcome::Dropped(_)) => "送信前に取り消し",
+                None => "結果未確認",
+            };
+            write!(f, "（DC-03p: {result}）")?;
+        }
         if let LogKind::ClientRelinked { attempt } = self.kind {
             write!(f, "（{attempt} 回目）")?;
         }
