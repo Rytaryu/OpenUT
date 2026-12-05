@@ -115,7 +115,18 @@ fn p0_wakes_recorded_slots_once_after_the_actual_source_open_watch() {
         logs(sent(&mut wake, 11_007, send, facts())),
         [WakeLog::Woke(send.selected())]
     );
-    for at_ms in [11_008, 15_000, 600_000] {
+    assert!(wake.apply(12_006, WakeInput::Tick, facts()).is_empty());
+    let refresh = one(
+        wake.apply(12_007, WakeInput::Tick, facts()),
+        CommandId::Dc04w,
+    );
+    assert!(refresh.is_refresh());
+    assert!(sent(&mut wake, 12_008, refresh, facts()).is_empty());
+    assert!(
+        wake.apply(12_009, statuses(12_009, p0()), facts())
+            .is_empty()
+    );
+    for at_ms in [12_010, 15_000, 600_000] {
         assert!(wake.apply(at_ms, statuses(at_ms, p0()), facts()).is_empty());
         assert!(wake.apply(at_ms, WakeInput::Tick, facts()).is_empty());
     }

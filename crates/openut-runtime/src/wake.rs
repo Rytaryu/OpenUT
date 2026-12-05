@@ -2,9 +2,15 @@
 
 use std::fmt;
 
+mod refresh;
+
+pub use refresh::{PAIR_REFRESH_AFTER_MS, PAIR_REFRESH_RETRY_MS, REWAKE_CHECK_MS};
+use refresh::{RefreshRequest, RefreshState};
+
 use openut_command::{CommandId, Report};
 use openut_dongle::decode::SlotStatus;
 
+use crate::pairing::PairingRefreshContext;
 use crate::{ConnId, Current, DropReason, SendOutcome, SendSeq, Slot, Validity};
 
 pub const REWAKE_DELAY_MS: u64 = 1_000;
@@ -49,6 +55,8 @@ pub enum WakeInput {
     Disconnected(Slot),
     /// Pairing (including its closing phase) or setup currently owns the dongle.
     RewakePaused(bool),
+    /// Dialog changes and K5 query ownership, observed before ticking the clock.
+    PairingRefresh(PairingRefreshContext),
     /// The exit flow entered its power-off stage; wake commands stay disabled.
     PowerExit,
     /// The runtime just changed this connection to Departing after APF or APR.
@@ -76,6 +84,7 @@ pub enum WakeInput {
 enum WakeCycle {
     Startup,
     Rewake,
+    Refresh(RefreshRequest),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,6 +134,10 @@ impl WakeSend {
 
     pub const fn is_rewake(self) -> bool {
         matches!(self.cycle, WakeCycle::Rewake)
+    }
+
+    pub const fn is_refresh(self) -> bool {
+        matches!(self.cycle, WakeCycle::Refresh(_))
     }
 
     pub const fn at_ms(self) -> u64 {
@@ -296,6 +309,7 @@ struct DisconnectMark {
 }
 
 pub struct Wake {
+    refresh: RefreshState,
     enabled: bool,
     rewake_enabled: bool,
     rewake_paused: bool,
@@ -325,6 +339,7 @@ pub struct Wake {
 impl Wake {
     pub fn new(config: WakeConfig, opened_ms: u64) -> Self {
         Self {
+            refresh: RefreshState::default(),
             enabled: config.enabled,
             rewake_enabled: config.enabled,
             rewake_paused: false,
@@ -375,14 +390,22 @@ impl Wake {
         if self.cancelled || self.power_exiting {
             return None;
         }
-        match self.phase {
+        let wake_deadline = match self.phase {
             Phase::Watching { until_ms } => Some(until_ms),
             Phase::WaitingReply { until_us, .. } => Some(until_us / 1_000 + 1),
             Phase::Done if self.can_begin_rewake() => self
                 .rewake_ready_ms
                 .map(|ready| ready.max(self.gap_until_ms)),
             _ => None,
-        }
+        };
+        wake_deadline
+            .into_iter()
+            .chain(
+                self.can_begin_refresh()
+                    .then(|| self.refresh.due_ms())
+                    .flatten(),
+            )
+            .min()
     }
 
     /// A reply at the deadline is accepted. Only an actual query send starts it.
@@ -405,6 +428,7 @@ impl Wake {
         }
 
         if matches!(input, WakeInput::PowerExit) {
+            self.refresh.cancel();
             self.power_exiting = true;
             self.phase = Phase::Done;
             self.early_statuses.clear();
@@ -427,6 +451,9 @@ impl Wake {
             self.gap_until_ms = self.now_ms.saturating_add(REWAKE_GAP_MS);
             match outcome {
                 SendOutcome::Sent => {
+                    if !send.is_rewake() || self.rewake_enabled {
+                        self.refresh.wake_sent(self.now_ms);
+                    }
                     output.push(WakeOutput::Log(if send.is_rewake() {
                         WakeLog::Rewoke(send.selected())
                     } else {
@@ -452,6 +479,7 @@ impl Wake {
         }
 
         if matches!(input, WakeInput::Stop) || !facts.permitted {
+            self.refresh.cancel();
             self.cancelled = true;
             self.phase = Phase::Done;
             self.early_statuses.clear();
@@ -465,6 +493,7 @@ impl Wake {
         }
 
         match input {
+            WakeInput::PairingRefresh(context) => self.refresh.pairing(context),
             WakeInput::Disconnected(slot) if self.rewake_enabled => {
                 self.next_disconnect = self.next_disconnect.saturating_add(1);
                 self.pending_disconnects[slot.index()] = Some(DisconnectMark {
@@ -517,6 +546,10 @@ impl Wake {
             && self.now_ms >= ready.max(self.gap_until_ms)
         {
             self.begin_query(WakeCycle::Rewake, ready.max(self.gap_until_ms), &mut output);
+        } else if self.can_begin_refresh()
+            && let Some(request) = self.refresh.take_due(self.now_ms)
+        {
+            self.begin_query(WakeCycle::Refresh(request), self.now_ms, &mut output);
         }
 
         match input {
@@ -592,6 +625,9 @@ impl Wake {
         else {
             if self.captured_through_us > until_us {
                 self.finish_cycle(cycle);
+                if matches!(cycle, WakeCycle::Refresh(_)) {
+                    return output;
+                }
                 output.push(WakeOutput::Log(if cycle == WakeCycle::Rewake {
                     WakeLog::RewakeReplyTimedOut
                 } else {
@@ -601,6 +637,10 @@ impl Wake {
             return output;
         };
         self.phase = Phase::Done;
+        if let WakeCycle::Refresh(request) = cycle {
+            self.refresh.finished(request, Some(reply), facts.current);
+            return output;
+        }
         // This status snapshot also covers cuts observed while its query was pending.
         for (pending, covered) in self
             .pending_disconnects
@@ -703,6 +743,15 @@ impl Wake {
             && self.pending_disconnects.iter().any(Option::is_some)
     }
 
+    fn can_begin_refresh(&self) -> bool {
+        self.enabled
+            && self.startup_done
+            && !self.cancelled
+            && !self.power_exiting
+            && matches!(self.phase, Phase::Done)
+            && self.pending_wake.is_none()
+    }
+
     fn begin_query(&mut self, cycle: WakeCycle, at_ms: u64, output: &mut Vec<WakeOutput>) {
         let send = WakeSend {
             seq: self.allocate_seq(),
@@ -714,7 +763,7 @@ impl Wake {
             self.cycle_disconnects =
                 std::mem::replace(&mut self.pending_disconnects, [None; Slot::COUNT]);
             self.rewake_ready_ms = None;
-        } else {
+        } else if cycle == WakeCycle::Startup {
             self.cycle_disconnects = self.pending_disconnects;
         }
         self.early_statuses.clear();
@@ -741,6 +790,9 @@ impl Wake {
 
     fn finish_cycle(&mut self, cycle: WakeCycle) {
         self.phase = Phase::Done;
+        if let WakeCycle::Refresh(request) = cycle {
+            self.refresh.finished(request, None, Current::default());
+        }
         if cycle == WakeCycle::Startup {
             self.startup_done = true;
             if self.pending_disconnects.iter().any(Option::is_some) {
@@ -757,6 +809,11 @@ impl Wake {
             return None;
         }
         if send.is_rewake() && self.rewake_paused {
+            return None;
+        }
+        if let WakeCycle::Refresh(request) = send.cycle
+            && !self.refresh.allowed(request)
+        {
             return None;
         }
         match &mut send.command {
