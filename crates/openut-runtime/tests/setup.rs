@@ -91,6 +91,7 @@ fn suppresses(outputs: &[Output], paused: bool) -> bool {
 
 struct Harness {
     setup: Setup,
+    settle_ms: u64,
     at: u64,
     trace: Vec<Output>,
 }
@@ -99,6 +100,7 @@ impl Harness {
     fn new(config: SetupConfig) -> Self {
         Self {
             setup: Setup::new(config),
+            settle_ms: config.settle_ms,
             at: 0,
             trace: Vec::new(),
         }
@@ -176,9 +178,11 @@ impl Harness {
         self.ack(1, burst[2], SendOutcome::Sent);
         self.after(1, pose(host, PoseStatus::Lost, None));
         self.after(10, pose(host, PoseStatus::Ok, Some(FRONT)));
-        self.after(2_999, pose(host, PoseStatus::Ok, Some(FRONT)));
-        assert_eq!(self.setup.view().stage, Stage::Starting);
-        self.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+        if self.settle_ms > 0 {
+            self.after(self.settle_ms - 1, pose(host, PoseStatus::Ok, Some(FRONT)));
+            assert_eq!(self.setup.view().stage, Stage::Starting);
+            self.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+        }
         assert_eq!(self.setup.view().stage, Stage::Center);
     }
 
@@ -231,6 +235,8 @@ impl Harness {
 
 fn timer_config() -> SetupConfig {
     SetupConfig {
+        // The saved trace predates the immediate post-creation tracking default.
+        settle_ms: 3_000,
         scan: ScanConfig::try_from(ScanSettings {
             progress: ProgressMode::Timer,
             area_timer: Duration::from_secs(1),
@@ -536,7 +542,10 @@ fn a_start_timeout_marks_maybe_once_even_if_all_three_drops_arrive_late() {
 fn a_late_start_ack_requires_fresh_evidence_and_an_unbroken_tracking_interval() {
     let (host, other) = demo_connections();
     for valid_evidence in [false, true] {
-        let mut run = Harness::new(SetupConfig::default());
+        let mut run = Harness::new(SetupConfig {
+            settle_ms: 3_000,
+            ..SetupConfig::default()
+        });
         let [fw, wifi, start] = run.begin(host, PoseStatus::Ok);
         assert_eq!(count_clears(run.ack(100, fw, SendOutcome::Sent)), 1);
         run.ack(100, wifi, SendOutcome::Sent);
@@ -883,7 +892,9 @@ fn pose_scanning_reports_completion_and_timeout_in_the_same_area_snapshot() {
 
     for height in 0_u8..2 {
         if height == 1 {
-            run.tick(4_000);
+            run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+            run.tick(4_899);
+            assert_eq!(run.setup.view().stage, Stage::HighScan);
         }
         for wall in if height == 0 { 1..4 } else { 0..4 } {
             if wall > 0 {
@@ -891,6 +902,8 @@ fn pose_scanning_reports_completion_and_timeout_in_the_same_area_snapshot() {
                 run.after(2_000, pose(host, PoseStatus::Ok, Some(previous)));
                 let next = looking(-90.0 * f64::from(wall), 0.0);
                 run.after(2_000, pose(host, PoseStatus::Ok, Some(next)));
+                assert!(!run.setup.view().next_area_started);
+                run.tick(1_000);
                 assert!(run.setup.view().next_area_started);
             }
             run.tick(60_000);
@@ -968,6 +981,253 @@ fn a_new_map_marker_requires_tracking_evidence_after_it() {
         assert_eq!(run.setup.view().stage, Stage::Center);
         assert_eq!(run.setup.view().start_sent, StartSent::Maybe);
     }
+}
+
+#[test]
+fn zero_settle_admits_the_first_post_marker_pose_and_logs_both_proofs_together() {
+    use openut_runtime::setup::{SetupLogKind as Log, StartProgress};
+
+    assert_eq!(SetupConfig::default().settle_ms, 0);
+    let (host, _) = demo_connections();
+    for outcome in [SendOutcome::Sent, SendOutcome::Failed] {
+        for map_marker in [false, true] {
+            let mut run = Harness::new(SetupConfig::default());
+            let [fw, _, start] = run.begin(host, PoseStatus::Ok);
+            run.ack(1, fw, SendOutcome::Sent);
+            // Neither old tracking nor a marker before the map-start receipt
+            // can establish creation of the current map.
+            run.after(1, map(host, MapReport::Status(2)));
+            run.after(1, pose(host, PoseStatus::Lost, None));
+            run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+            run.ack(1, start, outcome);
+            run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+            run.tick(100);
+            assert_eq!(run.setup.view().stage, Stage::Starting);
+
+            let marker = if map_marker {
+                map(host, MapReport::Status(2))
+            } else {
+                pose(host, PoseStatus::RecentlyLost, Some(FRONT))
+            };
+            run.after(1, marker);
+            run.tick(100);
+            assert_eq!(run.setup.view().stage, Stage::Starting);
+            let outputs = run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+            let progress: Vec<_> = outputs
+                .iter()
+                .filter_map(|output| match output {
+                    Output::Log(row) => match row.kind {
+                        Log::StartProgress(progress) => Some((row.at_ms, progress)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                progress,
+                [
+                    (run.at, StartProgress::TrackingStarted),
+                    (run.at, StartProgress::Settled),
+                ]
+            );
+            assert_eq!(run.setup.view().stage, Stage::Center);
+        }
+    }
+}
+
+#[test]
+fn configured_settle_interval_begins_at_fresh_tracking_and_resets_on_loss() {
+    use openut_runtime::setup::{SetupLogKind as Log, StartProgress};
+
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(SetupConfig {
+        settle_ms: 2_000,
+        ..SetupConfig::default()
+    });
+    let [_, _, start] = run.begin(host, PoseStatus::Ok);
+    run.ack(1, start, SendOutcome::Sent);
+    run.after(1, map(host, MapReport::Status(2)));
+    run.tick(5_000);
+    run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+    run.tick(1_999);
+    assert_eq!(run.setup.view().stage, Stage::Starting);
+    run.after(0, pose(host, PoseStatus::Lost, None));
+    run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+    run.tick(1_999);
+    assert_eq!(run.setup.view().stage, Stage::Starting);
+    run.tick(1);
+    assert_eq!(run.setup.view().stage, Stage::Center);
+    let progress: Vec<_> = log_rows(&run)
+        .into_iter()
+        .filter_map(|row| match row.kind {
+            Log::StartProgress(
+                progress @ (StartProgress::TrackingStarted
+                | StartProgress::TrackingReset
+                | StartProgress::Settled),
+            ) => Some(progress),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        progress,
+        [
+            StartProgress::TrackingStarted,
+            StartProgress::TrackingReset,
+            StartProgress::TrackingStarted,
+            StartProgress::Settled,
+        ]
+    );
+}
+
+#[test]
+fn low_intro_waits_for_a_level_target_hold_after_its_minimum() {
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(SetupConfig::default());
+    run.reach_center(host);
+    run.after(1, Input::Button(host));
+    run.after(1, pose(host, PoseStatus::Ok, Some(looking(45.0, 0.0))));
+    run.tick(4_000);
+    assert_eq!(run.setup.view().stage, Stage::LowIntro);
+    assert!(run.setup.view().area.is_none());
+    assert_eq!(run.setup.view().marks, [0; 4]);
+    assert!(!kinds(&run.trace).contains(&Send::StartLowScan));
+
+    run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+    run.tick(999);
+    assert_eq!(run.setup.view().stage, Stage::LowIntro);
+    // Facing the right heading while tilted beyond the level limit resets
+    // the hold, even though the intro's minimum has already elapsed.
+    run.after(0, pose(host, PoseStatus::Ok, Some(looking(0.0, 30.0))));
+    run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+    run.tick(999);
+    assert_eq!(run.setup.view().stage, Stage::LowIntro);
+    let outputs = run.tick(1);
+    assert!(kinds(outputs).is_empty());
+    let view = run.setup.view();
+    assert_eq!(view.stage, Stage::LowScan);
+    assert_eq!(view.area.map(|area| area.index), Some(0));
+    assert!(view.next_area_started && view.armed);
+    assert_eq!(view.marks, [0; 4]);
+}
+
+#[test]
+fn a_pending_height_has_no_area_timeout_and_still_honors_cancel_and_overall_timeout() {
+    let (host, _) = demo_connections();
+    for cancel in [false, true] {
+        let mut run = Harness::new(SetupConfig {
+            scan: ScanConfig::try_from(ScanSettings {
+                area_max: Duration::from_millis(1),
+                ..ScanSettings::default()
+            })
+            .unwrap(),
+            max_ms: 10_000,
+            ..SetupConfig::default()
+        });
+        run.reach_center(host);
+        run.after(1, Input::Button(host));
+        run.after(1, pose(host, PoseStatus::Ok, Some(looking(90.0, 0.0))));
+        run.tick(5_000);
+        assert_eq!(run.setup.view().stage, Stage::LowIntro);
+        assert!(run.setup.view().area.is_none());
+        assert!(run.setup.view().failure.is_none());
+        if cancel {
+            run.after(1, Input::Cancel);
+            assert!(run.setup.view().cancelled);
+        } else {
+            run.tick(5_000);
+            assert_eq!(run.setup.view().failure, Some(Failure::TimedOut));
+        }
+        run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+        run.tick(1_000);
+        assert_eq!(run.setup.view().stage, Stage::LowIntro);
+        assert!(run.setup.view().area.is_none());
+        assert!(!kinds(&run.trace).contains(&Send::StartLowScan));
+        assert!(!kinds(&run.trace).contains(&Send::SaveMap));
+    }
+}
+
+#[test]
+fn pose_height_admission_retains_completion_and_all_phases_can_still_save() {
+    let (host, _) = demo_connections();
+    let mut run = Harness::new(SetupConfig {
+        scan: ScanConfig::try_from(ScanSettings {
+            area_max: Duration::from_millis(500),
+            ..ScanSettings::default()
+        })
+        .unwrap(),
+        ..SetupConfig::default()
+    });
+    run.reach_center(host);
+    run.after(1, map(host, MapReport::Status(2)));
+    run.after(1, Input::Button(host));
+    run.tick(3_999);
+    assert_eq!(run.setup.view().stage, Stage::LowIntro);
+    run.tick(1);
+    assert_eq!(run.setup.view().stage, Stage::LowScan);
+
+    for area in 0..4 {
+        run.tick(500);
+        assert_eq!(run.setup.view().area.map(|area| area.index), Some(area));
+        assert!(run.setup.view().area_done);
+        if area < 3 {
+            run.after(
+                1,
+                pose(
+                    host,
+                    PoseStatus::Ok,
+                    Some(looking(-90.0 * f64::from(area + 1), 0.0)),
+                ),
+            );
+            run.tick(4_399);
+            assert!(run.setup.view().next_area_started);
+        }
+    }
+    assert_eq!(run.setup.view().stage, Stage::HighIntro);
+    run.tick(4_899);
+    assert_eq!(run.setup.view().stage, Stage::HighIntro);
+    run.tick(1);
+    // The previous area's heading never admits the next height by time alone.
+    assert_eq!(run.setup.view().stage, Stage::HighIntro);
+    assert_eq!(run.setup.view().area.map(|area| area.index), Some(3));
+    assert!(run.setup.view().area_done);
+    assert!(!kinds(&run.trace).contains(&Send::StartHighScan));
+    run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+    run.tick(999);
+    run.after(0, pose(host, PoseStatus::RecentlyLost, Some(FRONT)));
+    run.after(1, pose(host, PoseStatus::Ok, Some(FRONT)));
+    run.tick(999);
+    assert_eq!(run.setup.view().stage, Stage::HighIntro);
+    run.tick(1);
+    assert_eq!(run.setup.view().stage, Stage::HighScan);
+    assert_eq!(run.setup.view().area.map(|area| area.index), Some(4));
+
+    for area in 4..8 {
+        run.tick(500);
+        assert_eq!(run.setup.view().area.map(|area| area.index), Some(area));
+        if area < 7 {
+            run.after(
+                1,
+                pose(
+                    host,
+                    PoseStatus::Ok,
+                    Some(looking(-90.0 * f64::from(area - 3), 0.0)),
+                ),
+            );
+            run.tick(4_399);
+            assert!(run.setup.view().next_area_started);
+        }
+    }
+    assert_eq!(run.setup.view().stage, Stage::Refining);
+    assert_eq!(run.setup.view().areas, [AreaOutcome::TimedOut; 8]);
+    run.tick(5_000);
+    assert_eq!(run.setup.view().stage, Stage::Result);
+    run.tick(3_000);
+    let save = run.last_send(Send::SaveMap);
+    run.ack(1, save, SendOutcome::Sent);
+    run.after(1, map(host, MapReport::Status(4)));
+    assert_eq!(run.setup.view().stage, Stage::Done);
+    assert_eq!(run.setup.view().saving, Some(Saving::Saved));
+    run.assert_one_save();
 }
 
 #[test]

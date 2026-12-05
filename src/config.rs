@@ -148,7 +148,7 @@ impl ConfigWarning {
             }
             Self::SetupOption => "セットアップの設定値が不正なため、既定値を使います。",
             Self::SetupScanAngles => {
-                "セットアップの正面・目標・旋回の角度が判定の条件を満たさないため、その 3 つに既定値を使います。"
+                "セットアップの角度が判定の条件を満たさないため、上・下・左右・旋回の4つに既定値を使います。"
             }
             Self::WatchOption => "監視の設定値が不正なため、既定値を使います。",
             Self::UnknownEngineOption => "規則・集計・通知の設定名を読み取れません。",
@@ -284,6 +284,9 @@ struct SetupFile {
     settle_s: Option<f64>,
     start_wait_s: Option<f64>,
     intro_s: Option<f64>,
+    next_area_s: Option<f64>,
+    high_next_s: Option<f64>,
+    turn_hold_s: Option<f64>,
     lost_show_s: Option<f64>,
     lost_max_s: Option<f64>,
     refine_wait_s: Option<f64>,
@@ -292,9 +295,9 @@ struct SetupFile {
     sync_grace_s: Option<f64>,
     max_s: Option<f64>,
     level_deg: Option<f64>,
-    reach_tol_deg: Option<f64>,
-    front_deg: Option<f64>,
-    turn_min_deg: Option<f64>,
+    reach_up_deg: Option<f64>,
+    reach_down_deg: Option<f64>,
+    reach_side_deg: Option<f64>,
     turn_tol_deg: Option<f64>,
     max_turn_deg_s: Option<f64>,
     hold_s: Option<f64>,
@@ -420,24 +423,28 @@ impl SetupFile {
                 _ => return Err(ConfigWarning::SetupOption),
             },
             level_deg: self.level_deg.unwrap_or(scan_defaults.level_deg),
-            reach_tol_deg: self.reach_tol_deg.unwrap_or(scan_defaults.reach_tol_deg),
-            front_deg: self.front_deg.unwrap_or(scan_defaults.front_deg),
-            turn_min_deg: self.turn_min_deg.unwrap_or(scan_defaults.turn_min_deg),
+            reach_up_deg: self.reach_up_deg.unwrap_or(scan_defaults.reach_up_deg),
+            reach_down_deg: self.reach_down_deg.unwrap_or(scan_defaults.reach_down_deg),
+            reach_side_deg: self.reach_side_deg.unwrap_or(scan_defaults.reach_side_deg),
             turn_tol_deg: self.turn_tol_deg.unwrap_or(scan_defaults.turn_tol_deg),
             max_turn_deg_s: self.max_turn_deg_s.unwrap_or(scan_defaults.max_turn_deg_s),
             hold: setup_duration(self.hold_s, scan_defaults.hold)?,
             overspeed_hold: setup_duration(self.overspeed_hold_s, scan_defaults.overspeed_hold)?,
             area_max: setup_duration(self.area_max_s, scan_defaults.area_max)?,
             area_timer: setup_duration(self.area_timer_s, scan_defaults.area_timer)?,
+            next_area: setup_duration(self.next_area_s, scan_defaults.next_area)?,
+            high_next: setup_duration(self.high_next_s, scan_defaults.high_next)?,
+            turn_hold: setup_duration(self.turn_hold_s, scan_defaults.turn_hold)?,
             ..scan_defaults
         };
         let (scan, warning) = match ScanConfig::try_from(scan) {
             Ok(scan) => (scan, None),
             Err(_) => {
                 let fallback = ScanSettings {
-                    reach_tol_deg: scan_defaults.reach_tol_deg,
-                    front_deg: scan_defaults.front_deg,
-                    turn_min_deg: scan_defaults.turn_min_deg,
+                    reach_up_deg: scan_defaults.reach_up_deg,
+                    reach_down_deg: scan_defaults.reach_down_deg,
+                    reach_side_deg: scan_defaults.reach_side_deg,
+                    turn_tol_deg: scan_defaults.turn_tol_deg,
                     ..scan
                 };
                 (
@@ -1529,9 +1536,10 @@ mod tests {
             "lost_show_s = 0.625\nlost_max_s = 21.5\n",
             "save_wait_s = 32\nsync_grace_s = 183\nmax_s = 901\n",
             "camera_axis = '-X'\nhandedness = 'left'\nprogress = 'timer'\n",
-            "level_deg = 24\nreach_tol_deg = 21\nfront_deg = 31\nturn_min_deg = 61\n",
+            "level_deg = 24\nreach_up_deg = 41\nreach_down_deg = 26\nreach_side_deg = 46\n",
             "turn_tol_deg = 29\nmax_turn_deg_s = 175\nhold_s = 0.125\n",
             "overspeed_hold_s = 1.5\narea_max_s = 65\narea_timer_s = 23\n",
+            "next_area_s = 4.75\nhigh_next_s = 5.25\nturn_hold_s = 0.875\n",
         ))
         .unwrap();
         assert_eq!(
@@ -1543,15 +1551,18 @@ mod tests {
                     handedness: Handedness::Reversing,
                     progress: ProgressMode::Timer,
                     level_deg: 24.0,
-                    reach_tol_deg: 21.0,
-                    front_deg: 31.0,
-                    turn_min_deg: 61.0,
+                    reach_up_deg: 41.0,
+                    reach_down_deg: 26.0,
+                    reach_side_deg: 46.0,
                     turn_tol_deg: 29.0,
                     max_turn_deg_s: 175.0,
                     hold: Duration::from_millis(125),
                     overspeed_hold: Duration::from_millis(1_500),
                     area_max: Duration::from_secs(65),
                     area_timer: Duration::from_secs(23),
+                    next_area: Duration::from_millis(4_750),
+                    high_next: Duration::from_millis(5_250),
+                    turn_hold: Duration::from_millis(875),
                     ..ScanSettings::default()
                 })
                 .unwrap(),
@@ -1585,22 +1596,44 @@ mod tests {
     }
 
     #[test]
-    fn setup_reverts_only_the_three_incompatible_angles() -> io::Result<()> {
+    fn setup_reverts_the_four_scan_angles_together_without_losing_other_settings() -> io::Result<()>
+    {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
-        for angles in [
-            "reach_tol_deg = 40\nfront_deg = 55",
-            "reach_tol_deg = 63\nfront_deg = 20",
-            "front_deg = 35\nturn_min_deg = 35",
+        for (name, invalid) in [
+            ("reach_up_deg", "0"),
+            ("reach_up_deg", "90.01"),
+            ("reach_up_deg", "nan"),
+            ("reach_down_deg", "-1"),
+            ("reach_down_deg", "91"),
+            ("reach_down_deg", "inf"),
+            ("reach_side_deg", "0"),
+            ("reach_side_deg", "91"),
+            ("reach_side_deg", "-inf"),
+            ("turn_tol_deg", "0"),
+            ("turn_tol_deg", "45"),
+            ("turn_tol_deg", "nan"),
         ] {
+            let angles = [
+                ("reach_up_deg", "42"),
+                ("reach_down_deg", "27"),
+                ("reach_side_deg", "49"),
+                ("turn_tol_deg", "21"),
+            ]
+            .map(|(key, valid)| format!("{key} = {}", if key == name { invalid } else { valid }))
+            .join("\n");
             fs::write(
                 &path,
                 format!(
-                    "[bridge]\nport = 32167\n[setup]\n{angles}\nprogress = 'button'\nlevel_deg = 26\nintro_s = 5"
+                    "[bridge]\nport = 32167\n[setup]\n{angles}\nprogress = 'button'\nlevel_deg = 26\nintro_s = 5\nnext_area_s = 6\nhigh_next_s = 7\nturn_hold_s = 0.5"
                 ),
             )?;
             let (config, warning) = RunConfig::read(Some(&path));
-            assert_eq!(warning, Some(ConfigWarning::SetupScanAngles));
+            assert_eq!(
+                warning,
+                Some(ConfigWarning::SetupScanAngles),
+                "{name}={invalid}"
+            );
             assert_eq!(config.port, 32_167);
             assert_eq!(config.setup.intro_ms, 5_000);
             assert_eq!(
@@ -1608,11 +1641,79 @@ mod tests {
                 ScanConfig::try_from(ScanSettings {
                     level_deg: 26.0,
                     progress: ProgressMode::Button,
+                    next_area: Duration::from_secs(6),
+                    high_next: Duration::from_secs(7),
+                    turn_hold: Duration::from_millis(500),
                     ..ScanSettings::default()
                 })
-                .unwrap()
+                .unwrap(),
+                "all four angles reset together for {name}={invalid}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn setup_reads_boundary_angles_and_zero_new_durations() {
+        let setup = RunConfig::parse(concat!(
+            "[setup]\nreach_up_deg = 90\nreach_down_deg = 90\nreach_side_deg = 90\n",
+            "turn_tol_deg = 44.999\nnext_area_s = 0\nhigh_next_s = 0\nturn_hold_s = 0\n",
+        ))
+        .unwrap()
+        .setup;
+        assert_eq!(
+            setup.scan,
+            ScanConfig::try_from(ScanSettings {
+                reach_up_deg: 90.0,
+                reach_down_deg: 90.0,
+                reach_side_deg: 90.0,
+                turn_tol_deg: 44.999,
+                next_area: Duration::ZERO,
+                high_next: Duration::ZERO,
+                turn_hold: Duration::ZERO,
+                ..ScanSettings::default()
+            })
+            .unwrap()
+        );
+        let defaults = RunConfig::parse("[setup]\n").unwrap().setup;
+        assert_eq!(defaults.settle_ms, 0);
+        assert_eq!(defaults.scan.reach_angles().up_deg, 40.0);
+        assert_eq!(defaults.scan.reach_angles().down_deg, 25.0);
+        assert_eq!(defaults.scan.reach_angles().side_deg, 45.0);
+        assert_eq!(
+            defaults.scan.next_area_delay(),
+            Duration::from_millis(4_400)
+        );
+        assert_eq!(
+            defaults.scan.high_next_delay(),
+            Duration::from_millis(4_900)
+        );
+    }
+
+    #[test]
+    fn retired_setup_angle_keys_are_ignored_without_a_warning() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        fs::write(
+            &path,
+            concat!(
+                "[setup]\nfront_deg = 'retired'\nreach_tol_deg = nan\nturn_min_deg = -1000\n",
+                "reach_up_deg = 43\nreach_down_deg = 28\nreach_side_deg = 47\nturn_tol_deg = 22\n",
+            ),
+        )?;
+        let (config, warning) = RunConfig::read(Some(&path));
+        assert_eq!(warning, None);
+        assert_eq!(
+            config.setup.scan,
+            ScanConfig::try_from(ScanSettings {
+                reach_up_deg: 43.0,
+                reach_down_deg: 28.0,
+                reach_side_deg: 47.0,
+                turn_tol_deg: 22.0,
+                ..ScanSettings::default()
+            })
+            .unwrap()
+        );
         Ok(())
     }
 
@@ -1624,6 +1725,12 @@ mod tests {
             "button_short_s = inf",
             "identify_every_s = -1",
             "settle_s = inf",
+            "next_area_s = -0.1",
+            "high_next_s = -1",
+            "turn_hold_s = -1",
+            "next_area_s = nan",
+            "high_next_s = inf",
+            "turn_hold_s = 1.0e30",
             "lost_show_s = -0.5",
             "lost_show_s = nan",
             "lost_max_s = inf",

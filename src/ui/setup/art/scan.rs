@@ -1,13 +1,12 @@
 //! Draw the live scan ring and the mirrored tracker inside it.
 
-use openut_runtime::setup::scan::Aim;
+use openut_runtime::setup::scan::{Aim, ReachAngles, reached_direction};
 use openut_space::Quat;
 
 use super::super::model::ScanCue;
 use super::*;
 
 const RING: f32 = 184.0;
-const DIRECTION: [(f64, f64); 4] = [(0.0, 90.0), (0.0, -90.0), (90.0, 0.0), (-90.0, 0.0)];
 const RING_ANGLE: [f32; 4] = [-90.0, 90.0, 180.0, 0.0];
 const ARC_LENGTH: [f32; 3] = [0.0, 36.0, 80.0];
 
@@ -33,10 +32,12 @@ impl Motion {
         canvas: &Canvas<'_>,
         view: &SetupView,
         cue: ScanCue,
-        reach_tol_deg: f64,
+        reach_angles: ReachAngles,
         now: f64,
         animate: bool,
     ) -> bool {
+        let lost = super::super::model::tracking_lost(view);
+        let ring_color = |color| if lost { opacity(color, 0.55) } else { color };
         let area = view.area.map(|area| area.index);
         let marks = view.marks.map(|count| count.min(2));
         let closed = marks == [2; 4];
@@ -63,10 +64,17 @@ impl Motion {
         let center = canvas.point(200.0, 200.0);
         let radius = RING * canvas.scale;
         field(canvas);
-        painter.circle_stroke(center, radius, Stroke::new(4.0 * canvas.scale, LINE));
+        painter.circle_stroke(
+            center,
+            radius,
+            Stroke::new(4.0 * canvas.scale, ring_color(LINE)),
+        );
         let mut repaint = false;
         if closed {
-            if animate && let Some(elapsed) = recent(self.completed_at, now, AREA_FINISH_SECONDS) {
+            if !lost
+                && animate
+                && let Some(elapsed) = recent(self.completed_at, now, AREA_FINISH_SECONDS)
+            {
                 let glow = opacity(
                     OK,
                     (0.28 - 0.17 * (elapsed / AREA_FINISH_SECONDS) as f32).max(0.0),
@@ -74,10 +82,14 @@ impl Motion {
                 painter.circle_stroke(center, radius, Stroke::new(24.0 * canvas.scale, glow));
                 repaint = true;
             }
-            painter.circle_stroke(center, radius, Stroke::new(10.0 * canvas.scale, OK));
+            painter.circle_stroke(
+                center,
+                radius,
+                Stroke::new(10.0 * canvas.scale, ring_color(OK)),
+            );
         } else {
-            let holding = if view.armed && view.hint.is_none() && !view.area_done {
-                holding_direction(marks, view.aim, reach_tol_deg)
+            let holding = if !lost && view.armed && view.hint.is_none() && !view.area_done {
+                holding_direction(marks, view.aim, reach_angles)
             } else {
                 None
             };
@@ -96,7 +108,10 @@ impl Motion {
                 }
                 if count > 0 {
                     let mut width = 10.0;
-                    if animate && let Some(elapsed) = recent(self.mark_times[index], now, 0.24) {
+                    if !lost
+                        && animate
+                        && let Some(elapsed) = recent(self.mark_times[index], now, 0.24)
+                    {
                         width += 4.0 * (1.0 - (2.0 * elapsed as f32 / 0.24 - 1.0).abs());
                         repaint = true;
                     }
@@ -107,19 +122,19 @@ impl Motion {
                         radius,
                         angle - half,
                         angle + half,
-                        Stroke::new(width * canvas.scale, OK),
+                        Stroke::new(width * canvas.scale, ring_color(OK)),
                     );
                 } else if !is_holding {
                     painter.circle_filled(
                         on_circle(center, radius, angle),
                         5.0 * canvas.scale,
-                        IDLE,
+                        ring_color(IDLE),
                     );
                 }
             }
         }
 
-        if cue == ScanCue::TurnRight {
+        if !lost && cue == ScanCue::TurnRight {
             canvas.path(&[(178.0, 132.0), (246.0, 200.0), (178.0, 268.0)], 20.0, INK);
             self.pose = None;
         } else {
@@ -145,13 +160,25 @@ impl Motion {
                 }
                 _ => target,
             };
-            super::tracker::paint(
+            let bounds = super::tracker::paint(
                 painter,
                 center + pose.offset * canvas.scale,
                 canvas.scale,
                 pose.orientation,
-                view.hint.is_some(),
+                lost || view.hint.is_some(),
             );
+            if lost {
+                let center = bounds.right_top() + vec2(2.0, -2.0) * canvas.scale;
+                painter.circle_filled(center, 34.0 * canvas.scale, BG);
+                mark(
+                    painter,
+                    center - vec2(0.0, 2.0) * canvas.scale,
+                    54.0 * canvas.scale,
+                    Mark::Fault,
+                    FAULT,
+                    BG,
+                );
+            }
             self.pose = Some(pose);
         }
         self.last_redraw_at = Some(now);
@@ -165,11 +192,8 @@ fn recent(since: Option<f64>, now: f64, length: f64) -> Option<f64> {
         .filter(|&dt| (0.0..length).contains(&dt))
 }
 
-fn holding_direction(marks: [u8; 4], aim: Option<Aim>, reach_tol_deg: f64) -> Option<usize> {
-    let aim = aim?;
-    DIRECTION.iter().enumerate().find_map(|(index, &(x, y))| {
-        (marks[index] < 2 && (aim.x - x).hypot(aim.y - y) <= reach_tol_deg).then_some(index)
-    })
+fn holding_direction(marks: [u8; 4], aim: Option<Aim>, reach_angles: ReachAngles) -> Option<usize> {
+    reached_direction(aim, reach_angles).filter(|&index| marks[index] < 2)
 }
 
 fn quaternion_alignment(a: Quat, b: Quat) -> f64 {
@@ -260,11 +284,44 @@ mod tests {
     }
 
     #[test]
-    fn holding_uses_the_live_reach_tolerance_and_done_counts() {
-        let right = Aim { x: -72.0, y: 0.0 };
-        assert_eq!(holding_direction([0; 4], Some(right), 20.0), Some(3));
-        assert_eq!(holding_direction([0; 4], Some(right), 17.0), None);
-        assert_eq!(holding_direction([0, 0, 0, 2], Some(right), 20.0), None);
-        assert_eq!(holding_direction([0; 4], None, 20.0), None);
+    fn holding_uses_the_shared_direction_and_live_angles_before_filtering_done_counts() {
+        use openut_runtime::setup::scan::{ScanConfig, ScanSettings};
+        let defaults = ScanConfig::default().reach_angles();
+        let custom = ScanConfig::try_from(ScanSettings {
+            reach_up_deg: 42.0,
+            reach_down_deg: 28.0,
+            reach_side_deg: 47.0,
+            ..ScanSettings::default()
+        })
+        .unwrap()
+        .reach_angles();
+        let cases = [
+            Aim { x: 0.0, y: 41.0 },
+            Aim { x: 0.0, y: 39.0 },
+            Aim { x: 0.0, y: -26.0 },
+            Aim { x: 0.0, y: -24.0 },
+            Aim { x: 46.0, y: 0.0 },
+            Aim { x: 44.0, y: 0.0 },
+            Aim { x: -46.0, y: 0.0 },
+            Aim { x: -44.0, y: 0.0 },
+            Aim { x: 50.0, y: 42.0 },
+            Aim { x: 45.0, y: 45.0 },
+            Aim { x: 0.0, y: 120.0 },
+        ];
+        for angles in [defaults, custom] {
+            for aim in cases.map(Some).into_iter().chain([None]) {
+                let expected = reached_direction(aim, angles);
+                assert_eq!(holding_direction([0; 4], aim, angles), expected);
+                if let Some(index) = expected {
+                    let mut marks = [0; 4];
+                    marks[index] = 2;
+                    assert_eq!(holding_direction(marks, aim, angles), None);
+                }
+            }
+        }
+        assert_eq!(holding_direction([0; 4], Some(cases[0]), defaults), Some(0));
+        assert_eq!(holding_direction([0; 4], Some(cases[0]), custom), None);
+        assert_eq!(holding_direction([0; 4], Some(cases[8]), defaults), Some(2));
+        assert_eq!(holding_direction([0; 4], Some(cases[9]), defaults), Some(0));
     }
 }

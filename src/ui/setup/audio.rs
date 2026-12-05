@@ -3,7 +3,7 @@
 pub(in crate::ui) use openut::run::setup_cue::SetupCue as Cue;
 
 const SAMPLE_RATE: u32 = 48_000;
-const WAVS: [&[u8]; 9] = [
+const WAVS: [&[u8]; 11] = [
     include_bytes!("../../../docs/design/ui/sound/setup-mark-1.wav"),
     include_bytes!("../../../docs/design/ui/sound/setup-mark-2.wav"),
     include_bytes!("../../../docs/design/ui/sound/setup-mark-3.wav"),
@@ -13,6 +13,8 @@ const WAVS: [&[u8]; 9] = [
     include_bytes!("../../../docs/design/ui/sound/setup-mark-7.wav"),
     include_bytes!("../../../docs/design/ui/sound/setup-area-done.wav"),
     include_bytes!("../../../docs/design/ui/sound/setup-area-start.wav"),
+    include_bytes!("../../../docs/design/ui/sound/disconnect.wav"),
+    include_bytes!("../../../docs/design/ui/sound/connect.wav"),
 ];
 
 fn cue_index(cue: Cue) -> Option<usize> {
@@ -20,6 +22,8 @@ fn cue_index(cue: Cue) -> Option<usize> {
         Cue::Mark(n @ 1..=7) => Some(usize::from(n - 1)),
         Cue::AreaDone => Some(7),
         Cue::AreaStarted => Some(8),
+        Cue::TrackingLost => Some(9),
+        Cue::TrackingRestored => Some(10),
         Cue::Mark(_) => None,
     }
 }
@@ -174,7 +178,7 @@ mod playback {
 
     fn add_voice<'a>(
         cue: Cue,
-        sounds: &'a [Option<Vec<[f32; 2]>>; 9],
+        sounds: &'a [Option<Vec<[f32; 2]>>],
         random: &mut u64,
         voices: &mut Vec<Voice<'a>>,
     ) {
@@ -213,10 +217,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adopts_seven_marks_and_two_area_sounds() {
+    fn adopts_the_success_sounds_and_existing_tracking_sounds() {
         for (index, cue) in (1..=7)
             .map(Cue::Mark)
-            .chain([Cue::AreaDone, Cue::AreaStarted])
+            .chain([
+                Cue::AreaDone,
+                Cue::AreaStarted,
+                Cue::TrackingLost,
+                Cue::TrackingRestored,
+            ])
             .enumerate()
         {
             assert_eq!(cue_index(cue), Some(index));
@@ -235,8 +244,14 @@ mod tests {
             let (speed, gain) = pitch_gain(Cue::Mark(1), unit, unit);
             assert!((speed.log2() * 1200.0 - 12.0 * f64::from(sign)).abs() < 0.001);
             assert!((gain.log10() * 20.0 - 0.8 * sign).abs() < 0.001);
-            assert_eq!(pitch_gain(Cue::AreaDone, unit, unit), (1.0, 1.0));
-            assert_eq!(pitch_gain(Cue::AreaStarted, unit, unit), (1.0, 1.0));
+            for cue in [
+                Cue::AreaDone,
+                Cue::AreaStarted,
+                Cue::TrackingLost,
+                Cue::TrackingRestored,
+            ] {
+                assert_eq!(pitch_gain(cue, unit, unit), (1.0, 1.0));
+            }
         }
     }
 
