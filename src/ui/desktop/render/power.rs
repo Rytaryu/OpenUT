@@ -136,21 +136,21 @@ pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, block: PowerBlock, focus
                     spread: 0,
                     color: Color32::from_black_alpha(115),
                 }),
-        )
-        .show(ui.ctx(), |ui| {
-            ui.set_width(392.0);
-            ui.label(RichText::new(title).font(font(16.0, true)).color(INK));
-            ui.add_space(6.0);
-            ui.label(RichText::new(body).font(font(14.0, false)).color(INK_2));
-            ui.add_space(24.0);
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-            let button = Rect::from_min_size(row.right_top() - vec2(88.0, 0.0), vec2(88.0, 34.0));
-            let clicked = pill(ui, button, CLOSE, true, true);
-            if focus {
-                ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(CLOSE)));
-            }
-            clicked
-        });
+        );
+    let response = super::super::frame::show_modal(ui, response, |ui| {
+        ui.set_width(392.0);
+        ui.label(RichText::new(title).font(font(16.0, true)).color(INK));
+        ui.add_space(6.0);
+        ui.label(RichText::new(body).font(font(14.0, false)).color(INK_2));
+        ui.add_space(24.0);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        let button = Rect::from_min_size(row.right_top() - vec2(88.0, 0.0), vec2(88.0, 34.0));
+        let clicked = pill(ui, button, CLOSE, true, true);
+        if focus {
+            ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(CLOSE)));
+        }
+        clicked
+    });
     response.inner
         || (response.is_top_modal
             && !response.any_popup_open

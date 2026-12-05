@@ -35,34 +35,37 @@ pub(in crate::ui::desktop) fn admission(
     reason_visible: bool,
 ) -> Option<PairingAction> {
     let id = Id::unique("tracker-pairing");
-    let response = modal(
-        id,
-        Margin {
-            left: 36,
-            right: 36,
-            top: 24,
-            bottom: 28,
+    let response = super::super::frame::show_modal(
+        ui,
+        modal(
+            id,
+            Margin {
+                left: 36,
+                right: 36,
+                top: 24,
+                bottom: 28,
+            },
+        ),
+        |ui| {
+            ui.set_width(648.0);
+            let (header, _) = ui.allocate_exact_size(vec2(648.0, 32.0), Sense::hover());
+            label(ui.painter(), header.left_center(), TITLE, 16.0, true, INK);
+            let close_button =
+                Rect::from_min_size(header.right_top() - vec2(32.0, 0.0), vec2(32.0, 32.0));
+            let close_clicked = cross_button(ui, close_button, CLOSE, "close", 20.0, PANEL_2);
+            ui.add_space(20.0);
+            steps(ui, view);
+            ui.add_space(24.0);
+            let remove = slots(ui, view, serial_tail_length);
+            ui.add_space(28.0);
+            let done_clicked = primary(ui, DONE, 148.0, focus && !reason_visible);
+            if close_clicked || done_clicked {
+                Some(PairingAction::Close)
+            } else {
+                remove
+            }
         },
-    )
-    .show(ui.ctx(), |ui| {
-        ui.set_width(648.0);
-        let (header, _) = ui.allocate_exact_size(vec2(648.0, 32.0), Sense::hover());
-        label(ui.painter(), header.left_center(), TITLE, 16.0, true, INK);
-        let close_button =
-            Rect::from_min_size(header.right_top() - vec2(32.0, 0.0), vec2(32.0, 32.0));
-        let close_clicked = cross_button(ui, close_button, CLOSE, "close", 20.0, PANEL_2);
-        ui.add_space(20.0);
-        steps(ui, view);
-        ui.add_space(24.0);
-        let remove = slots(ui, view, serial_tail_length);
-        ui.add_space(28.0);
-        let done_clicked = primary(ui, DONE, 148.0, focus && !reason_visible);
-        if close_clicked || done_clicked {
-            Some(PairingAction::Close)
-        } else {
-            remove
-        }
-    });
+    );
     if !reason_visible && wants_escape(ui, response.is_top_modal, response.any_popup_open) {
         Some(PairingAction::Close)
     } else {
@@ -72,14 +75,18 @@ pub(in crate::ui::desktop) fn admission(
 
 pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus: bool) -> bool {
     let (title, body) = reason_text(problem);
-    let response = modal(Id::unique("pairing-reason"), Margin::same(24)).show(ui.ctx(), |ui| {
-        ui.set_width(392.0);
-        ui.label(RichText::new(title).font(font(16.0, true)).color(INK));
-        ui.add_space(6.0);
-        ui.label(RichText::new(body).font(font(14.0, false)).color(INK_2));
-        ui.add_space(24.0);
-        primary(ui, CLOSE, 88.0, focus)
-    });
+    let response = super::super::frame::show_modal(
+        ui,
+        modal(Id::unique("pairing-reason"), Margin::same(24)),
+        |ui| {
+            ui.set_width(392.0);
+            ui.label(RichText::new(title).font(font(16.0, true)).color(INK));
+            ui.add_space(6.0);
+            ui.label(RichText::new(body).font(font(14.0, false)).color(INK_2));
+            ui.add_space(24.0);
+            primary(ui, CLOSE, 88.0, focus)
+        },
+    );
     response.inner || wants_escape(ui, response.is_top_modal, response.any_popup_open)
 }
 

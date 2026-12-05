@@ -19,7 +19,7 @@ use super::pairing::{Dialogs, notice_text};
 use super::settings::SettingsWindow;
 use super::{exit, render, setup::blocked_dialog, shell, windows_motion};
 use crate::ui::setup::{self, HostHeader, SetupUi, audio::SetupAudio, model};
-use crate::ui::{pairing::row_action, view};
+use crate::ui::{exit::ActionEffect, pairing::row_action, view};
 
 const TRACKING_WAIT_S: u64 = 60;
 
@@ -60,10 +60,10 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
         })),
         Some(Box::new(move || finished.finished())),
         shell::TrialHooks {
-            action: Box::new(move |request, visible| {
+            action: Box::new(move |request, visibility| {
                 action_window
                     .borrow_mut()
-                    .shell_request(request, visible, &action_session)
+                    .shell_request(request, visibility, &action_session)
             }),
             state: Box::new(move || state_window.borrow_mut().exit.state()),
         },
@@ -183,16 +183,27 @@ impl Window {
     fn shell_request(
         &mut self,
         request: shell::Request,
-        visible: bool,
+        visibility: shell::WindowVisibility,
         session: &TrialUiSession,
     ) -> shell::Response {
         self.observe(session);
         let can_power_off = session
             .exit_snapshot()
             .is_some_and(|snapshot| snapshot.can_power_off);
-        let response = self.exit.request(request, visible, can_power_off);
-        if response == shell::Response::End(shell::End::Restart) {
-            session.request_restart();
+        self.exit_request(request, visibility, can_power_off)
+    }
+
+    fn exit_request(
+        &mut self,
+        request: shell::Request,
+        visibility: shell::WindowVisibility,
+        can_power_off: bool,
+    ) -> shell::Response {
+        let response = self.exit.request(request, visibility, can_power_off);
+        if response == shell::Response::Show {
+            self.blocked = None;
+            self.power_reason = None;
+            self.dialog.dismiss_reason();
         }
         response
     }
@@ -300,8 +311,8 @@ impl Window {
         if let Some(settings) = &mut self.settings {
             settings.observe_openings(openings);
         }
-        let stage_open = !self.exit.visible()
-            && self.setup_open
+        let exit_visible = self.exit.visible();
+        let stage_open = self.setup_open
             && self
                 .setup
                 .as_ref()
@@ -321,19 +332,27 @@ impl Window {
                 );
                 shown
             });
-            let action = setup::draw(
-                ui,
-                &snapshot.view,
-                host.as_ref().map(|host| HostHeader {
-                    name: &host.name,
-                    serial: host.serial,
-                    notice_tail: host.notice_tail,
-                }),
-                &mut self.setup_state,
-                windows_motion::animations_enabled(),
-                snapshot.reach_tol_deg,
-                snapshot.restart_required,
-            );
+            let action = ui
+                .add_enabled_ui(!exit_visible, |ui| {
+                    setup::draw(
+                        ui,
+                        &snapshot.view,
+                        host.as_ref().map(|host| HostHeader {
+                            name: &host.name,
+                            serial: host.serial,
+                            notice_tail: host.notice_tail,
+                        }),
+                        &mut self.setup_state,
+                        windows_motion::animations_enabled(),
+                        snapshot.reach_tol_deg,
+                        snapshot.restart_required,
+                    )
+                })
+                .inner;
+            if exit_visible {
+                self.draw_exit(ui, session);
+                return;
+            }
             if let Some(action) = action {
                 match self.setup_command(action) {
                     Some(SetupAction::Start) => self.start(session),
@@ -346,11 +365,18 @@ impl Window {
             }
             return;
         }
-        let reason_visible = self.exit.visible()
-            || self.dialog.visible()
-            || self.blocked.is_some()
-            || self.power_reason.is_some();
-        if !reason_visible && self.settings.as_mut().is_some_and(|s| s.draw_if_open(ui)) {
+        let reason_visible =
+            self.dialog.visible() || self.blocked.is_some() || self.power_reason.is_some();
+        if !reason_visible
+            && ui
+                .add_enabled_ui(!exit_visible, |ui| {
+                    self.settings.as_mut().is_some_and(|s| s.draw_if_open(ui))
+                })
+                .inner
+        {
+            if exit_visible {
+                self.draw_exit(ui, session);
+            }
             return;
         }
         let display = self.display();
@@ -387,19 +413,12 @@ impl Window {
                     row_actions: actions,
                 }),
         );
-        if self.exit.visible() {
-            if let Some(action) = self.exit.draw(ui) {
-                if action == exit::Action::Restart {
-                    session.request_restart();
-                }
-                if self.exit.action(action)
-                    && let Err(error) = session.power_off_and_exit()
-                {
-                    self.exit.rejected();
-                    self.error = Some(error);
-                }
-                ui.ctx().request_repaint();
-            }
+        if exit_visible {
+            ui.add_enabled_ui(false, |ui| {
+                self.dialog
+                    .draw_behind_exit(ui, pairing, serial_tail_length);
+            });
+            self.draw_exit(ui, session);
             return;
         }
         if self.dialog.visible() {
@@ -439,6 +458,22 @@ impl Window {
                 ui.ctx().request_repaint();
             }
             Some(render::Action::Folder) | None => {}
+        }
+    }
+
+    fn draw_exit(&mut self, ui: &mut egui::Ui, session: &TrialUiSession) {
+        if let Some(action) = self.exit.draw(ui) {
+            match self.exit.action(action) {
+                ActionEffect::Restart => session.request_restart(),
+                ActionEffect::PowerOff => {
+                    if let Err(error) = session.power_off_and_exit() {
+                        self.exit.rejected();
+                        self.error = Some(error);
+                    }
+                }
+                ActionEffect::None => {}
+            }
+            ui.ctx().request_repaint();
         }
     }
 
@@ -491,6 +526,39 @@ mod tests {
             restart_required: None,
             host: None,
             reach_tol_deg: 20.0,
+        }
+    }
+
+    #[test]
+    fn exit_cancel_keeps_pairing_and_setup_and_dismisses_only_reason_dialogs() {
+        for can_power_off in [false, true] {
+            let mut window = Window {
+                setup: Some(snapshot(Stage::Identify)),
+                setup_open: true,
+                blocked: Some(model::restart_required(
+                    openut_runtime::setup::Failure::HubAppeared,
+                )),
+                power_reason: Some(PowerBlock::DongleStopped),
+                error: Some("設定を保存できませんでした".into()),
+                ..Window::default()
+            };
+            window.dialog.open_reply(Ok(true));
+            let setup = window.setup.clone();
+            assert_eq!(
+                window.exit_request(
+                    shell::Request::Quit,
+                    shell::WindowVisibility::Visible,
+                    can_power_off,
+                ),
+                shell::Response::Show
+            );
+            assert!(window.blocked.is_none() && window.power_reason.is_none());
+            window.exit.action(exit::Action::Cancel);
+            assert_eq!(window.exit.state().response, shell::Response::None);
+            assert!(!window.exit.visible());
+            assert!(window.dialog.visible() && window.setup_open);
+            assert_eq!(window.setup, setup);
+            assert_eq!(window.error.as_deref(), Some("設定を保存できませんでした"));
         }
     }
 

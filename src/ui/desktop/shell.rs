@@ -1,4 +1,4 @@
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,9 @@ use winit::window::WindowId;
 
 use crate::ui::probe_state::{OpenWindow, ProbeState};
 
-use super::fonts;
+use super::{fonts, frame};
+pub(super) use crate::ui::exit::{End, Request, Response, TrialState, WindowVisibility};
+use crate::ui::window_frame::WindowFrame;
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -106,46 +108,15 @@ pub(in crate::ui) struct Refresh {
 #[derive(Clone, Copy)]
 enum TrayAction {
     Open,
-    Restart,
     Quit,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum End {
-    UserQuit,
-    Restart,
-    RuntimeFinished,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Request {
-    Quit,
-    Restart,
-    Hide,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum Response {
-    #[default]
-    None,
-    Show,
-    Hide,
-    End(End),
-}
-
-pub(super) struct TrialState {
-    pub(super) restart_enabled: bool,
-    pub(super) quit_enabled: bool,
-    pub(super) response: Response,
 }
 
 pub(super) struct TrialHooks {
-    pub(super) action: Box<dyn FnMut(Request, bool) -> Response>,
+    pub(super) action: Box<dyn FnMut(Request, WindowVisibility) -> Response>,
     pub(super) state: Box<dyn FnMut() -> TrialState>,
 }
 
 struct TrayMenu {
-    restart: Option<MenuItem>,
     quit: MenuItem,
 }
 
@@ -153,11 +124,16 @@ struct TrayMenu {
 struct Window {
     context: OnceCell<Context>,
     state: RefCell<ProbeState>,
+    overall: Cell<Option<Overall>>,
+    minimized: Cell<bool>,
 }
 
 struct WindowApp<F> {
     window: Rc<Window>,
     draw: F,
+    frame: frame::Frame,
+    send: Sender<TrayAction>,
+    proxy: EventLoopProxy<UserEvent>,
 }
 
 impl<F: FnMut(&mut egui::Ui, u32)> eframe::App for WindowApp<F> {
@@ -167,7 +143,19 @@ impl<F: FnMut(&mut egui::Ui, u32)> eframe::App for WindowApp<F> {
             window.visible().then_some(window.openings)
         };
         if let Some(openings) = openings {
+            self.frame.reserve(ui);
             (self.draw)(ui, openings);
+            if self
+                .frame
+                .show(ui, self.window.overall.get().unwrap_or(Overall::Waiting))
+                && self.send.send(TrayAction::Quit).is_ok()
+            {
+                let _ = self.proxy.send_event(UserEvent::RequestRepaint {
+                    viewport_id: tray_wake_id(),
+                    when: Instant::now(),
+                    cumulative_pass_nr: 0,
+                });
+            }
         }
     }
 }
@@ -205,6 +193,12 @@ impl TrayWindow {
             Response::None => {}
             Response::Show => self.open(event_loop),
             Response::Hide => self.hide(),
+            Response::Minimize => {
+                self.window.minimized.set(true);
+                if let Some(ctx) = self.window.context.get() {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                }
+            }
             Response::End(end) => {
                 self.end = Some(end);
                 self.tray.take();
@@ -217,19 +211,22 @@ impl TrayWindow {
     }
 
     fn request(&mut self, event_loop: &ActiveEventLoop, request: Request) {
-        let visible = self.window.state.borrow().visible();
+        let visibility = if !self.window.state.borrow().visible() {
+            WindowVisibility::Hidden
+        } else if self.window.minimized.get() {
+            WindowVisibility::Minimized
+        } else {
+            WindowVisibility::Visible
+        };
         let response = self.trial.as_mut().map_or_else(
-            || match request {
-                Request::Quit => Response::End(End::UserQuit),
-                Request::Hide => Response::Hide,
-                Request::Restart => Response::None,
-            },
-            |trial| (trial.action)(request, visible),
+            || crate::ui::exit::watcher_request(request),
+            |trial| (trial.action)(request, visibility),
         );
         self.respond(event_loop, response);
     }
 
     fn open(&mut self, event_loop: &ActiveEventLoop) {
+        self.window.minimized.set(false);
         let opening = self.window.state.borrow_mut().open();
         match opening {
             OpenWindow::Create => self.app.resumed(event_loop),
@@ -251,6 +248,7 @@ impl TrayWindow {
         let Some(update) = self.refresh.as_mut().and_then(|refresh| refresh()) else {
             return Ok(());
         };
+        self.window.overall.set(Some(update.overall));
         let icon_changed = update.overall != self.overall;
         if let Some(tray) = &self.tray {
             if update.tooltip != self.tooltip {
@@ -287,12 +285,7 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
                 .primary_monitor()
                 .map(|monitor| monitor.scale_factor());
             let tray = image(Overall::Waiting, self.scale).and_then(|icon| {
-                let (tray, menu) = create_tray(
-                    &icon,
-                    self.send.clone(),
-                    self.proxy.clone(),
-                    self.trial.is_some(),
-                )?;
+                let (tray, menu) = create_tray(&icon, self.send.clone(), self.proxy.clone())?;
                 self.menu = Some(menu);
                 self.icon = Arc::new(icon);
                 Ok(tray)
@@ -319,7 +312,6 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
                 match action {
                     TrayAction::Open => self.open(event_loop),
                     TrayAction::Quit => self.request(event_loop, Request::Quit),
-                    TrayAction::Restart => self.request(event_loop, Request::Restart),
                 }
                 if event_loop.exiting() {
                     break;
@@ -333,8 +325,13 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.window.context.get().is_some() {
             if matches!(event, WindowEvent::CloseRequested) {
-                self.request(event_loop, Request::Hide);
+                self.request(event_loop, Request::Quit);
             } else {
+                if let WindowEvent::Resized(size) = &event {
+                    self.window
+                        .minimized
+                        .set(size.width == 0 || size.height == 0);
+                }
                 self.app.window_event(event_loop, id, event);
             }
         }
@@ -350,9 +347,6 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
         if let Some(trial) = &mut self.trial {
             let state = (trial.state)();
             if let Some(menu) = &self.menu {
-                if let Some(restart) = &menu.restart {
-                    restart.set_enabled(state.restart_enabled);
-                }
                 menu.quit.set_enabled(state.quit_enabled);
             }
             self.respond(event_loop, state.response);
@@ -448,8 +442,12 @@ fn run_inner(
     let window = Rc::new(Window::default());
     let window_for_app = Rc::clone(&window);
     let icon = Arc::new(image(Overall::Waiting, None)?);
+    let window_frame = WindowFrame::default();
+    let (send, actions) = mpsc::channel();
+    let frame_send = send.clone();
+    let frame_proxy = event_loop.create_proxy();
     let options = eframe::NativeOptions {
-        viewport: viewport.with_icon(icon.clone()),
+        viewport: frame::viewport(viewport, window_frame).with_icon(icon.clone()),
         ..Default::default()
     };
     let app = eframe::create_native(
@@ -465,11 +463,13 @@ fn run_inner(
             Ok(Box::new(WindowApp {
                 window: window_for_app,
                 draw,
+                frame: frame::Frame::new(window_frame),
+                send: frame_send,
+                proxy: frame_proxy,
             }))
         }),
         &event_loop,
     );
-    let (send, actions) = mpsc::channel();
     let mut desktop = TrayWindow {
         app,
         window,
@@ -539,7 +539,7 @@ fn icon_png(overall: Overall, scale: Option<f64>) -> &'static [u8] {
     }
 }
 
-fn image(overall: Overall, scale: Option<f64>) -> Result<egui::IconData, String> {
+pub(super) fn image(overall: Overall, scale: Option<f64>) -> Result<egui::IconData, String> {
     eframe::icon_data::from_png_bytes(icon_png(overall, scale)).map_err(|error| error.to_string())
 }
 
@@ -551,17 +551,11 @@ fn create_tray(
     icon: &egui::IconData,
     send: Sender<TrayAction>,
     proxy: EventLoopProxy<UserEvent>,
-    integrated: bool,
 ) -> Result<(TrayIcon, TrayMenu), String> {
     let open = MenuItem::new("OpenUTを開く", true, None);
-    let restart = integrated.then(|| MenuItem::new("OpenUTを再起動", true, None));
     let quit = MenuItem::new("終了", true, None);
     let separator = PredefinedMenuItem::separator();
-    let menu = match &restart {
-        Some(restart) => Menu::with_items(&[&open, &separator, restart, &quit]),
-        None => Menu::with_items(&[&open, &separator, &quit]),
-    }
-    .map_err(|error| error.to_string())?;
+    let menu = Menu::with_items(&[&open, &separator, &quit]).map_err(|error| error.to_string())?;
     let tray = TrayIconBuilder::new()
         .with_icon(tray_icon(icon)?)
         .with_menu(Box::new(menu))
@@ -584,15 +578,12 @@ fn create_tray(
     };
     let open_id = open.id().clone();
     let quit_id = quit.id().clone();
-    let restart_id = restart.as_ref().map(|item| item.id().clone());
     let menu_notify = notify.clone();
     MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
         if event.id == open_id {
             menu_notify(TrayAction::Open);
         } else if event.id == quit_id {
             menu_notify(TrayAction::Quit);
-        } else if restart_id.as_ref() == Some(&event.id) {
-            menu_notify(TrayAction::Restart);
         }
     })));
 
@@ -610,7 +601,7 @@ fn create_tray(
             notify(TrayAction::Open);
         }
     }));
-    Ok((tray, TrayMenu { restart, quit }))
+    Ok((tray, TrayMenu { quit }))
 }
 
 #[cfg(test)]

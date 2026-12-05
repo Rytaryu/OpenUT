@@ -1,5 +1,7 @@
 #[cfg(windows)]
 mod desktop;
+#[cfg(any(windows, test))]
+mod exit;
 
 #[cfg(windows)]
 static TRIAL_WINDOW_SHOWN: std::sync::atomic::AtomicBool =
@@ -32,6 +34,8 @@ mod setup;
 mod style;
 #[cfg(any(windows, test))]
 mod view;
+#[cfg(any(windows, test))]
+mod window_frame;
 
 #[cfg(windows)]
 pub(crate) fn run_desktop(launch: openut::autostart::DesktopLaunch) -> Result<(), String> {
