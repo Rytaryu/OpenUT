@@ -1051,3 +1051,6 @@ fn angle_deg(a: Vec3, b: Vec3) -> f64 {
 fn within(value: f64, limit: f64) -> bool {
     value <= limit + ANGLE_EPSILON
 }
+
+#[cfg(test)]
+mod varied_replay_tests;
