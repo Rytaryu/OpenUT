@@ -53,6 +53,8 @@ impl Default for Config {
 pub struct RuntimeView {
     pub slots: [SlotPhase; 5],
     pub host: Option<Slot>,
+    /// A previous launch's host, for display only; never used to select a role.
+    pub inherited_host: Option<Slot>,
     pub host_wifi_available: bool,
     pub waiting: bool,
 }
@@ -65,6 +67,7 @@ pub struct Runtime<W = ()> {
     next_connection: ConnId,
     next_send: SendSeq,
     host: Option<Host>,
+    inherited_host: Option<(Slot, ConnId)>,
     host_wifi: Option<W>,
     host_generation: HostGen,
     wifi_generation: WifiGen,
@@ -94,6 +97,7 @@ impl<W> Runtime<W> {
             next_connection: ConnId(0),
             next_send: SendSeq(0),
             host: None,
+            inherited_host: None,
             host_wifi: None,
             host_generation: HostGen(0),
             wifi_generation: WifiGen(0),
@@ -279,6 +283,24 @@ impl<W> Runtime<W> {
             .any(|state| state.phase == SlotPhase::Attached)
     }
 
+    pub fn mark_inherited_host(&mut self, slot: Slot, conn: ConnId) {
+        if self.host.is_none()
+            && self.is_attached(slot)
+            && self.current().connections[slot.index()] == Some(conn)
+        {
+            self.inherited_host = Some((slot, conn));
+        }
+    }
+
+    pub fn clear_inherited_host(&mut self, slot: Slot) {
+        if self
+            .inherited_host
+            .is_some_and(|(previous, _)| previous == slot)
+        {
+            self.inherited_host = None;
+        }
+    }
+
     pub fn snapshot(&self) -> RuntimeView {
         RuntimeView {
             slots: self
@@ -286,6 +308,14 @@ impl<W> Runtime<W> {
                 .each_ref()
                 .map(|slot| slot.as_ref().map_or(SlotPhase::Empty, |state| state.phase)),
             host: self.host.map(|host| host.slot),
+            inherited_host: self
+                .inherited_host
+                .filter(|(slot, conn)| {
+                    self.host.is_none()
+                        && self.is_attached(*slot)
+                        && self.current().connections[slot.index()] == Some(*conn)
+                })
+                .map(|(slot, _)| slot),
             host_wifi_available: self.host_wifi.is_some(),
             waiting: self.running && self.slots.iter().all(Option::is_none),
         }
@@ -383,6 +413,7 @@ impl<W> Runtime<W> {
             }
             Input::Pose { slot, status } => self.pose(slot, status, output),
             Input::PowerOff(slot) => {
+                self.clear_inherited_host(slot);
                 if self.depart(slot, at_ms, output) {
                     output.push(Output::Event(Event::PowerOffNotice {
                         tracker: slot.tracker_key(),
@@ -390,6 +421,7 @@ impl<W> Runtime<W> {
                 }
             }
             Input::Reset(slot) => {
+                self.clear_inherited_host(slot);
                 self.depart(slot, at_ms, output);
             }
         }
@@ -444,6 +476,7 @@ impl<W> Runtime<W> {
     }
 
     fn disconnect(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
+        self.clear_inherited_host(slot);
         let Some(state) = self.slots[slot.index()].take() else {
             return;
         };
@@ -519,6 +552,7 @@ impl<W> Runtime<W> {
     }
 
     fn clear_connections(&mut self) {
+        self.inherited_host = None;
         self.slots.fill_with(|| None);
         self.clear_host();
         self.pick_until_ms = None;

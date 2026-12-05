@@ -33,6 +33,7 @@ pub(super) struct TrackingDisplay {
     batteries: [Option<Battery>; Slot::COUNT],
     client_wifi_failures: BTreeSet<TrackerKey>,
     pending_client_wifi_failures: Vec<TrackerKey>,
+    inherited_host: Option<Slot>,
 }
 
 impl TrackingDisplay {
@@ -45,6 +46,7 @@ impl TrackingDisplay {
             batteries: [None; Slot::COUNT],
             client_wifi_failures: BTreeSet::new(),
             pending_client_wifi_failures: Vec::new(),
+            inherited_host: None,
         }
     }
 
@@ -55,11 +57,17 @@ impl TrackingDisplay {
     /// Keep passive battery observations out of the notice engine.
     pub(super) fn update_batteries(&mut self, tracking: &input::TrackerEvents) {
         self.batteries = tracking.batteries();
+        self.inherited_host = tracking.inherited_host();
     }
 
     fn snapshot(&self) -> Snapshot {
         let mut snapshot = self.engine.snapshot();
         for device in &mut snapshot.devices {
+            if self.inherited_host.is_some_and(|slot| {
+                device.key == Some(openut_core::tracker::TrackerKey(u16::from(slot.number())))
+            }) {
+                device.host = true;
+            }
             device.battery = device
                 .key
                 .and_then(|key| u8::try_from(key.0).ok())

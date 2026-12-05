@@ -163,11 +163,14 @@ impl Replay {
 
     fn feed(&mut self, raw: RawReport) {
         let at_ms = raw.mono_us / 1_000;
-        let (output, measurement) = self.tracker.report_with_setup(&raw);
+        let (output, measurement, button) = self.tracker.report_with_setup(&raw);
         self.power.update_connections(at_ms, &self.tracker);
         self.setup.update_connections(at_ms, &self.tracker);
         if let Some(measurement) = measurement {
             self.setup.apply(at_ms, measurement);
+        }
+        if let Some(button) = button {
+            self.setup.observe_button(at_ms, button);
         }
         self.power
             .apply(at_ms, openut_runtime::power::PowerInput::Tick);

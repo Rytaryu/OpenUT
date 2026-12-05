@@ -138,6 +138,7 @@ impl<W> Runtime<W> {
         } else {
             HostWifi::Setup
         };
+        self.inherited_host = None;
         self.host = Some(Host { slot, wifi });
         if let Some(selected) = &mut self.slots[slot.index()] {
             if !unchanged {
@@ -301,6 +302,7 @@ impl<W> Runtime<W> {
         state.client_waiting = false;
         state.client_attempt = None;
         self.host_generation.0 = self.host_generation.0.saturating_add(1);
+        self.inherited_host = None;
         self.host = Some(Host {
             slot,
             wifi: HostWifi::InitialWait(at_ms.saturating_add(self.config.host_wifi_wait_ms)),
@@ -357,6 +359,7 @@ impl<W> Runtime<W> {
             HostWifi::RestartWait(_) => {
                 // An expired host can no longer accept any queued role commands.
                 self.host_generation.0 = self.host_generation.0.saturating_add(1);
+                self.inherited_host = None;
                 self.host = Some(Host {
                     slot: host.slot,
                     wifi: HostWifi::Failed,
@@ -434,6 +437,7 @@ impl<W> Runtime<W> {
     }
 
     pub(crate) fn request_host_wifi(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
+        self.clear_inherited_host(slot);
         if self.host.is_some_and(|host| host.slot == slot) {
             return;
         }
