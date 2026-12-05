@@ -10,6 +10,7 @@ use super::view;
 
 mod console;
 pub(super) mod fonts;
+pub(super) mod frame;
 #[cfg(feature = "unverified-commands")]
 mod pairing;
 pub(super) mod render;

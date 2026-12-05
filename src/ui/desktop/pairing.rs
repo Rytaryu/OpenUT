@@ -49,6 +49,25 @@ impl Dialogs {
         *self = Self::default();
     }
 
+    pub(super) fn dismiss_reason(&mut self) {
+        self.reason = None;
+        self.focus_reason = false;
+    }
+
+    pub(super) fn draw_behind_exit(
+        &self,
+        ui: &mut egui::Ui,
+        view: Option<&PairingView>,
+        serial_tail_length: usize,
+    ) {
+        if self.admission
+            && let Some(view) = view
+        {
+            // Keep admission visible without consuming Escape or changing its focus state.
+            let _ = pairing::admission(ui, view, serial_tail_length, false, true);
+        }
+    }
+
     pub(super) fn request(&mut self, action: &PairingAction) {
         self.pending = Some(match action {
             PairingAction::Open => {
@@ -140,6 +159,19 @@ mod tests {
     use openut_runtime::{Slot, SlotRev};
 
     use super::*;
+
+    #[test]
+    fn exit_dismisses_the_reason_without_closing_admission() {
+        let mut dialogs = Dialogs {
+            admission: true,
+            reason: Some(pairing::Problem::Blocked(PairingBlock::TrialDisabled)),
+            focus_reason: true,
+            ..Default::default()
+        };
+        dialogs.dismiss_reason();
+        assert!(dialogs.admission && dialogs.visible());
+        assert!(dialogs.reason.is_none() && !dialogs.focus_reason);
+    }
 
     #[test]
     fn ignored_open_does_not_reopen_a_closing_dialog_or_erase_an_allowed_reply() {

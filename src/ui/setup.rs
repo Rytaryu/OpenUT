@@ -59,7 +59,7 @@ pub(in crate::ui) struct HostHeader<'a> {
 
 #[cfg(windows)]
 pub(in crate::ui) fn update_zoom(ctx: &egui::Context, open: bool) {
-    let viewport = ctx.content_rect().size() * ctx.zoom_factor();
+    let viewport = crate::ui::desktop::frame::content_rect(ctx).size() * ctx.zoom_factor();
     let factor = if open {
         logical_zoom(viewport.x, viewport.y)
     } else {
@@ -109,9 +109,10 @@ pub(in crate::ui) fn draw(
             stage_panel(ui, view, &screen, state, animations, reach_tol_deg);
             clicked.or_else(|| {
                 screen.escape.filter(|_| {
-                    ui.input_mut(|input| {
-                        input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
-                    })
+                    ui.is_enabled()
+                        && ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                        })
                 })
             })
         })

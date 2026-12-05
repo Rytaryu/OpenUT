@@ -23,7 +23,8 @@ pub(in crate::ui::desktop) fn settings(
     frequency: Option<FrequencyView>,
 ) -> SettingsResponse {
     let mut result = SettingsResponse {
-        closed: ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)),
+        closed: ui.is_enabled()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)),
         ..Default::default()
     };
     let frame = egui::Frame::NONE
@@ -31,23 +32,40 @@ pub(in crate::ui::desktop) fn settings(
         .inner_margin(egui::Margin::symmetric(20, 16));
     egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-        label(ui.painter(), header.left_center(), "設定", 22.0, true, INK);
-        let close_rect =
-            Rect::from_min_size(header.right_top() - vec2(32.0, -4.0), vec2(32.0, 32.0));
+        let back_rect =
+            Rect::from_center_size(header.left_center() + vec2(16.0, 0.0), vec2(32.0, 32.0));
+        label(
+            ui.painter(),
+            back_rect.right_center() + vec2(8.0, 0.0),
+            "設定",
+            22.0,
+            true,
+            INK,
+        );
         let button = ui
-            .interact(close_rect, ui.scope_id().with("close"), Sense::click())
+            .interact(back_rect, ui.scope_id().with("back"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("閉じる");
-        button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "閉じる"));
+            .on_hover_text("戻る");
+        button
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "戻る"));
         if button.hovered() {
-            ui.painter().rect_filled(close_rect, 6, PANEL_2);
+            ui.painter().rect_filled(back_rect, 6, PANEL_2);
         }
-        let center = close_rect.center();
-        for delta in [vec2(6.0, 6.0), vec2(-6.0, 6.0)] {
-            ui.painter()
-                .line_segment([center - delta, center + delta], Stroke::new(1.6, INK_2));
+        let ink = if button.hovered() { INK } else { INK_2 };
+        let icon = back_rect.center() - vec2(10.0, 10.0);
+        let tip = icon + vec2(4.5, 10.0);
+        let end = icon + vec2(15.5, 10.0);
+        let upper = icon + vec2(9.5, 5.0);
+        let lower = icon + vec2(9.5, 15.0);
+        ui.painter().line_segment([tip, end], Stroke::new(1.7, ink));
+        ui.painter().add(egui::Shape::line(
+            vec![upper, tip, lower],
+            Stroke::new(1.7, ink),
+        ));
+        for point in [tip, end, upper, lower] {
+            ui.painter().circle_filled(point, 0.85, ink);
         }
-        focus_ring(ui.painter(), close_rect, button.has_focus());
+        focus_ring(ui.painter(), back_rect, button.has_focus());
         result.closed |= button.clicked();
 
         ui.add_space(12.0);
@@ -427,6 +445,51 @@ mod tests {
     use super::*;
     use crate::ui::view::settings::{FREQUENCY_PENDING_TEXT, general_rows, version_text};
 
+    #[test]
+    fn settings_behind_exit_preserves_errors_and_leaves_escape_for_the_exit_dialog() {
+        let ctx = egui::Context::default();
+        let mut state = SettingsState {
+            save_error: Some(SettingRow::Startup),
+            ..Default::default()
+        };
+        let before = state.clone();
+        let mut notify = NotifyConfig::default();
+        let mut autostart = false;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let response = ui
+                    .add_enabled_ui(false, |ui| {
+                        settings(
+                            ui,
+                            &mut state,
+                            &mut notify,
+                            &mut autostart,
+                            "0.1.0",
+                            general_rows(true, false, false),
+                            None,
+                        )
+                    })
+                    .inner;
+                assert!(!response.closed);
+                assert!(ui.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                }));
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(state, before);
+    }
+
     fn paint(width: f32, mut state: SettingsState, trial: bool) -> Vec<egui::epaint::ClippedShape> {
         let ctx = egui::Context::default();
         let mut notify = NotifyConfig::default();
@@ -628,6 +691,69 @@ mod tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }]
+    }
+
+    #[test]
+    fn back_header_matches_the_design_and_returns_from_both_settings_pages() {
+        for page in [SettingsPage::General, SettingsPage::Version] {
+            let ctx = egui::Context::default();
+            let mut state = SettingsState {
+                page,
+                save_error: Some(SettingRow::Startup),
+                ..Default::default()
+            };
+            let before = state.clone();
+            let frequency = FrequencyView {
+                hz: 60,
+                pending: false,
+            };
+            frequency_frame(&ctx, 1000.0, &mut state, frequency, Vec::new());
+            let (_, shapes) = frequency_frame(
+                &ctx,
+                1000.0,
+                &mut state,
+                frequency,
+                vec![egui::Event::PointerMoved(pos2(36.0, 36.0))],
+            );
+            let title = text_rect(&shapes, "設定");
+            assert_eq!(title.left(), 60.0);
+            assert!((title.center().y - 36.0).abs() <= 0.01);
+            assert!(shapes.iter().any(|shape| matches!(&shape.shape,
+                Shape::Rect(rect) if rect.fill == PANEL_2
+                    && rect.rect == Rect::from_min_size(pos2(20.0, 20.0), vec2(32.0, 32.0))
+                    && rect.corner_radius == egui::CornerRadius::same(6)
+            )));
+            assert!(shapes.iter().any(|shape| matches!(&shape.shape,
+                Shape::LineSegment { points, stroke }
+                    if *points == [pos2(30.5, 36.0), pos2(41.5, 36.0)]
+                        && *stroke == Stroke::new(1.7, INK)
+            )));
+            // The former right-hand close target no longer closes the settings.
+            for pressed in [true, false] {
+                let (response, _) = frequency_frame(
+                    &ctx,
+                    1000.0,
+                    &mut state,
+                    frequency,
+                    pointer(pos2(964.0, 36.0), pressed),
+                );
+                assert!(!response.closed);
+            }
+            for pressed in [true, false] {
+                let (response, _) = frequency_frame(
+                    &ctx,
+                    1000.0,
+                    &mut state,
+                    frequency,
+                    pointer(pos2(36.0, 36.0), pressed),
+                );
+                assert_eq!(response.closed, !pressed);
+            }
+            let (response, _) =
+                frequency_frame(&ctx, 1000.0, &mut state, frequency, key(egui::Key::Escape));
+            assert!(response.closed);
+            assert_eq!(state, before);
+        }
     }
 
     #[test]

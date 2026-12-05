@@ -5,7 +5,9 @@ use eframe::egui::{
 };
 use openut::run::exit_io::{ExitSnapshot, ExitStage};
 
-use super::shell::{End, Request, Response, TrialState};
+use super::shell::{Request, Response, TrialState, WindowVisibility};
+pub(super) use crate::ui::exit::Action;
+use crate::ui::exit::{ActionEffect, DialogState, Phase};
 use crate::ui::view;
 
 const WIDTH: f32 = 480.0;
@@ -28,109 +30,53 @@ const RESTART: &str = "OpenUTを再起動";
 const POWER_OFF: &str = "電源を切って終了";
 const FINISH: &str = "終了";
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum Phase {
-    #[default]
-    Idle,
-    Choosing,
-    Powering,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Action {
-    Cancel,
-    Restart,
-    PowerOff,
-    Finish,
-}
-
 #[derive(Default)]
 pub(super) struct Dialog {
-    phase: Phase,
-    restore_hidden: bool,
+    state: DialogState,
     focus_changed: bool,
     failures: Vec<String>,
-    pending: Response,
 }
 
 impl Dialog {
     pub(super) fn visible(&self) -> bool {
-        self.phase != Phase::Idle
+        self.state.visible()
     }
 
     pub(super) fn request(
         &mut self,
         request: Request,
-        visible: bool,
+        visibility: WindowVisibility,
         can_power_off: bool,
     ) -> Response {
-        match (self.phase, request) {
-            (Phase::Powering, Request::Quit | Request::Restart) => Response::None,
-            (Phase::Failed, Request::Restart) => Response::None,
-            (Phase::Failed, Request::Quit | Request::Hide) => Response::End(End::UserQuit),
-            (Phase::Choosing, Request::Quit) => Response::Show,
-            (Phase::Choosing, Request::Hide) => self.cancel(),
-            (_, Request::Restart) => Response::End(End::Restart),
-            (Phase::Idle, Request::Quit) if can_power_off => {
-                self.phase = Phase::Choosing;
-                self.restore_hidden = !visible;
-                self.focus_changed = true;
-                Response::Show
-            }
-            (Phase::Idle, Request::Quit) => Response::End(End::UserQuit),
-            (_, Request::Hide) => Response::Hide,
+        let response = self.state.request(request, visibility, can_power_off);
+        if response == Response::Show {
+            self.focus_changed = true;
         }
+        response
     }
 
-    fn cancel(&mut self) -> Response {
-        self.phase = Phase::Idle;
-        if std::mem::take(&mut self.restore_hidden) {
-            Response::Hide
-        } else {
-            Response::None
+    pub(super) fn action(&mut self, action: Action) -> ActionEffect {
+        let effect = self.state.action(action);
+        if effect == ActionEffect::PowerOff {
+            self.focus_changed = true;
         }
-    }
-
-    pub(super) fn action(&mut self, action: Action) -> bool {
-        match (self.phase, action) {
-            (Phase::Choosing, Action::Cancel) => self.pending = self.cancel(),
-            (Phase::Choosing, Action::Restart) => self.pending = Response::End(End::Restart),
-            (Phase::Choosing, Action::PowerOff) => {
-                self.phase = Phase::Powering;
-                self.focus_changed = true;
-                return true;
-            }
-            (Phase::Failed, Action::Finish) => self.pending = Response::End(End::UserQuit),
-            _ => {}
-        }
-        false
+        effect
     }
 
     pub(super) fn rejected(&mut self) {
-        if self.phase == Phase::Powering {
-            self.phase = Phase::Choosing;
-            self.focus_changed = true;
-        }
+        self.state.rejected();
+        self.focus_changed = true;
     }
 
     pub(super) fn observe(&mut self, snapshot: Option<&ExitSnapshot>) -> bool {
         let Some(snapshot) = snapshot else {
             return false;
         };
-        if self.phase != Phase::Powering {
-            return false;
-        }
         match snapshot.stage {
-            ExitStage::Complete => {
-                self.pending = Response::End(End::UserQuit);
-                true
-            }
-            ExitStage::Failed if self.phase != Phase::Failed => {
-                self.phase = Phase::Failed;
+            ExitStage::Complete => self.state.power_complete(),
+            ExitStage::Failed if self.state.power_failed() => {
                 self.failures = failure_names(snapshot);
                 self.focus_changed = true;
-                self.pending = Response::Show;
                 true
             }
             ExitStage::Idle | ExitStage::Powering | ExitStage::Failed => false,
@@ -138,18 +84,14 @@ impl Dialog {
     }
 
     pub(super) fn state(&mut self) -> TrialState {
-        TrialState {
-            restart_enabled: !matches!(self.phase, Phase::Powering | Phase::Failed),
-            quit_enabled: self.phase != Phase::Powering,
-            response: std::mem::take(&mut self.pending),
-        }
+        self.state.state()
     }
 
     pub(super) fn draw(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        if self.phase == Phase::Idle {
+        if matches!(self.state.phase, Phase::Idle | Phase::Ending) {
             return None;
         }
-        let phase = self.phase;
+        let phase = self.state.phase;
         let focus_changed = std::mem::take(&mut self.focus_changed);
         if focus_changed {
             ui.memory_mut(|memory| {
@@ -177,66 +119,81 @@ impl Dialog {
                         spread: 0,
                         color: Color32::from_black_alpha(115),
                     }),
-            )
-            .show(ui.ctx(), |ui| {
-                ui.set_width(CONTENT);
-                ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-                match phase {
-                    Phase::Choosing => {
-                        heading(ui, "トラッカーの電源が入っています");
-                        ui.add_space(24.0);
-                        buttons(
-                            ui,
-                            &[
-                                (CANCEL, Action::Cancel, false),
-                                (RESTART, Action::Restart, false),
-                                (POWER_OFF, Action::PowerOff, true),
-                            ],
-                            false,
-                        )
-                    }
-                    Phase::Powering => {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            ui.add(egui::Spinner::new().size(20.0).color(INK_2));
-                            heading(ui, "トラッカーの電源を切っています");
-                        });
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(80));
-                        None
-                    }
-                    Phase::Failed => {
-                        heading(
-                            ui,
-                            &format!(
-                                "{}台のトラッカーの電源を切れませんでした",
-                                self.failures.len()
+            );
+        let response = super::frame::show_modal(ui, response, |ui| {
+            ui.set_width(CONTENT);
+            ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+            match phase {
+                Phase::Choosing { power_off } => {
+                    heading(
+                        ui,
+                        if power_off {
+                            "トラッカーの電源が入っています"
+                        } else {
+                            "OpenUTを終了しますか？"
+                        },
+                    );
+                    ui.add_space(24.0);
+                    buttons(
+                        ui,
+                        &[
+                            (CANCEL, Action::Cancel, false),
+                            (RESTART, Action::Restart, false),
+                            (
+                                if power_off { POWER_OFF } else { FINISH },
+                                if power_off {
+                                    Action::PowerOff
+                                } else {
+                                    Action::Finish
+                                },
+                                true,
                             ),
-                        );
-                        ui.add_space(12.0);
-                        egui::Frame::NONE
-                            .fill(PANEL_2)
-                            .corner_radius(6)
-                            .inner_margin(Margin::symmetric(12, 6))
-                            .show(ui, |ui| {
-                                ui.set_width(CONTENT - 24.0);
-                                for name in &self.failures {
-                                    failure_row(ui, name);
-                                }
-                            });
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("トラッカーの電源ボタンで切ってください")
-                                .font(font(14.0, false))
-                                .color(INK_2)
-                                .line_height(Some(20.0)),
-                        );
-                        ui.add_space(24.0);
-                        buttons(ui, &[(FINISH, Action::Finish, true)], focus_changed)
-                    }
-                    Phase::Idle => None,
+                        ],
+                        false,
+                    )
                 }
-            });
+                Phase::Powering => {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.add(egui::Spinner::new().size(20.0).color(INK_2));
+                        heading(ui, "トラッカーの電源を切っています");
+                    });
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(80));
+                    None
+                }
+                Phase::Failed => {
+                    heading(
+                        ui,
+                        &format!(
+                            "{}台のトラッカーの電源を切れませんでした",
+                            self.failures.len()
+                        ),
+                    );
+                    ui.add_space(12.0);
+                    egui::Frame::NONE
+                        .fill(PANEL_2)
+                        .corner_radius(6)
+                        .inner_margin(Margin::symmetric(12, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(CONTENT - 24.0);
+                            for name in &self.failures {
+                                failure_row(ui, name);
+                            }
+                        });
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("トラッカーの電源ボタンで切ってください")
+                            .font(font(14.0, false))
+                            .color(INK_2)
+                            .line_height(Some(20.0)),
+                    );
+                    ui.add_space(24.0);
+                    buttons(ui, &[(FINISH, Action::Finish, true)], focus_changed)
+                }
+                Phase::Idle | Phase::Ending => None,
+            }
+        });
         if response.inner.is_some() {
             return response.inner;
         }
@@ -245,9 +202,9 @@ impl Dialog {
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
             match phase {
-                Phase::Choosing => return Some(Action::Cancel),
+                Phase::Choosing { .. } => return Some(Action::Cancel),
                 Phase::Failed => return Some(Action::Finish),
-                Phase::Powering | Phase::Idle => {}
+                Phase::Powering | Phase::Idle | Phase::Ending => {}
             }
         }
         None
@@ -361,57 +318,6 @@ fn buttons(ui: &mut egui::Ui, buttons: &[(&str, Action, bool)], focus: bool) -> 
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_explicit_power_choice_starts_the_power_request() {
-        for action in [Action::Cancel, Action::Restart] {
-            let mut dialog = Dialog::default();
-            assert_eq!(dialog.request(Request::Quit, true, true), Response::Show);
-            assert!(!dialog.action(action));
-        }
-        let mut dialog = Dialog::default();
-        assert_eq!(dialog.request(Request::Quit, true, true), Response::Show);
-        assert!(dialog.action(Action::PowerOff));
-        assert!(!dialog.action(Action::PowerOff));
-        assert_eq!(dialog.request(Request::Quit, true, true), Response::None);
-        assert_eq!(dialog.request(Request::Restart, true, true), Response::None);
-        let state = dialog.state();
-        assert!(!state.restart_enabled && !state.quit_enabled);
-        assert_eq!(dialog.request(Request::Hide, true, true), Response::Hide);
-        assert_eq!(dialog.phase, Phase::Powering);
-    }
-
-    #[test]
-    fn cancellation_restores_hidden_window_and_tray_restart_ignores_power_eligibility() {
-        for was_visible in [false, true] {
-            let mut dialog = Dialog::default();
-            assert_eq!(
-                dialog.request(Request::Quit, was_visible, true),
-                Response::Show
-            );
-            assert_eq!(
-                dialog.request(Request::Hide, true, true),
-                if was_visible {
-                    Response::None
-                } else {
-                    Response::Hide
-                }
-            );
-            assert!(!dialog.visible());
-        }
-        for eligible in [false, true] {
-            let mut dialog = Dialog::default();
-            assert_eq!(
-                dialog.request(Request::Restart, false, eligible),
-                Response::End(End::Restart)
-            );
-        }
-        let mut dialog = Dialog::default();
-        assert_eq!(
-            dialog.request(Request::Quit, true, false),
-            Response::End(End::UserQuit)
-        );
-    }
-
     fn snapshot(stage: ExitStage) -> ExitSnapshot {
         ExitSnapshot {
             can_power_off: true,
@@ -419,30 +325,6 @@ mod tests {
             display: view::waiting(),
             failed_rows: vec![],
         }
-    }
-
-    #[test]
-    fn completed_power_exit_ends_once_and_failure_disables_restart_until_exit() {
-        let mut dialog = Dialog::default();
-        dialog.request(Request::Quit, true, true);
-        dialog.action(Action::PowerOff);
-        assert!(dialog.observe(Some(&snapshot(ExitStage::Complete))));
-        assert_eq!(dialog.state().response, Response::End(End::UserQuit));
-        assert_eq!(dialog.state().response, Response::None);
-        let mut failed = Dialog::default();
-        failed.request(Request::Quit, true, true);
-        failed.action(Action::PowerOff);
-        assert!(failed.observe(Some(&snapshot(ExitStage::Failed))));
-        assert!(!failed.state().restart_enabled);
-        assert_eq!(failed.request(Request::Restart, true, true), Response::None);
-        assert_eq!(
-            failed.request(Request::Quit, true, true),
-            Response::End(End::UserQuit)
-        );
-        assert_eq!(
-            failed.request(Request::Hide, true, true),
-            Response::End(End::UserQuit)
-        );
     }
 
     #[test]
@@ -535,7 +417,7 @@ mod tests {
     fn keyboard_never_chooses_a_new_dialog_and_escape_follows_each_stage() {
         let context = context();
         let mut dialog = Dialog::default();
-        dialog.request(Request::Quit, true, true);
+        dialog.request(Request::Quit, WindowVisibility::Visible, true);
         assert_eq!(frame(&context, &mut dialog, vec![key(Key::Enter)]).0, None);
         assert!(context.memory(|memory| memory.focused()).is_none());
         assert_eq!(
@@ -555,14 +437,17 @@ mod tests {
     #[test]
     fn all_dialog_stages_keep_the_same_top_edge_and_width() {
         for (phase, count) in [
-            (Phase::Choosing, 0),
+            (Phase::Choosing { power_off: true }, 0),
+            (Phase::Choosing { power_off: false }, 0),
             (Phase::Powering, 0),
             (Phase::Failed, 2),
             (Phase::Failed, 5),
         ] {
             let context = context();
+            let mut state = DialogState::default();
+            state.phase = phase;
             let mut dialog = Dialog {
-                phase,
+                state,
                 failures: (1..=count)
                     .map(|n| format!("トラッカー{n}（…000{n}）"))
                     .collect(),
@@ -589,14 +474,14 @@ mod tests {
             assert!((panel.top() - 16.0).abs() <= 0.01);
             assert!(panel.bottom() <= 568.0);
             let height = match phase {
-                Phase::Choosing => 128.0,
+                Phase::Choosing { .. } => 128.0,
                 Phase::Powering => 70.0,
                 Phase::Failed => 184.0 + count as f32 * 24.0,
-                Phase::Idle => unreachable!(),
+                Phase::Idle | Phase::Ending => unreachable!(),
             };
             assert!((panel.height() - height).abs() <= 0.01);
-            if phase == Phase::Choosing {
-                for text in [CANCEL, RESTART, POWER_OFF] {
+            if let Phase::Choosing { power_off } = phase {
+                for text in [CANCEL, RESTART, if power_off { POWER_OFF } else { FINISH }] {
                     assert!(shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text_shape) if text_shape.galley.text() == text)));
                 }
             }
