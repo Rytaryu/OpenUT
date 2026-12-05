@@ -54,12 +54,14 @@ OpenUT が動作確認しているファームウェアや SteamVR などのバ�
 
 > 開発に使っていないもう 1 台の PC での SmartScreen の出方は、まだ確認中です。
 
-### Smart App Control（スマート アプリ コントロール）で止められた場合
+### Smart App Control（スマート アプリ コントロール）でブロックされた場合
 
-Windows の Smart App Control が「オン」になっている PC では、コード署名のない `OpenUT.exe` の起動がブロックされます。
+クローズドベータ版にはコード署名が付いていないため、Windows の Smart App Control によって `OpenUT.exe` の起動がブロックされることがあります。
 
-- この場合、その PC ではクローズドベータ版を実行できません。
-- Smart App Control を「オフ」にすると起動できるようになりますが、一度オフにすると Windows を再インストールするまでオンに戻せないため、ご注意ください。
+- ブロックされた場合は、そのままでは起動できません。
+- Smart App Control をオフにしたあとで再びオンに戻せるかどうかは、お使いの Windows の更新状況や設定条件によって異なります（以前は Windows の再インストールが必要とされていましたが、環境によっては再インストールせずに戻せる場合があります）。設定を変更する場合は、事前に [Microsoft 公式 FAQ（Smart App Control に関してよく寄せられる質問）](https://support.microsoft.com/ja-jp/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions) を確認してください。
+
+> Smart App Control が有効な環境での OpenUT の実際の表示や起動の可否は、まだ確認中です。
 
 ### 起動時のドライバー登録と VIVE Hub の確認
 
@@ -89,10 +91,11 @@ VIVE Hub でファームウェアを更新したいときや、一時的に VIVE
 
 1. SteamVR が起動している場合は、終了します。
 2. OpenUT のメインウィンドウ右上にある歯車アイコン（設定）を押します。
-3. 左側のメニューから `SteamVR` を選びます。
-4. `VIVE Hubのドライバー` の行にある `VIVE Hubに戻す` を押します。
-5. 状態が `有効` に変わったことを確かめてから、OpenUT を終了します。
-6. VIVE Hub を起動して使います。
+3. 左側のメニューから `SteamVR` を選び、`VIVE Hubのドライバー` の状態を確認します。
+   - 状態が `無効` の場合: `VIVE Hubに戻す` を押し、状態が `有効` に変わったことを確かめます。
+   - 状態がすでに `有効` の場合（初回起動時のダイアログで `今はしない` などを選んだ場合）: 操作は不要です。そのまま次の手順へ進みます。
+4. OpenUT を終了します。
+5. VIVE Hub を起動して使います。
 
 > OpenUT のドライバー（`OpenUTのドライバー`）が `登録済み` のままでも、OpenUT を起動していなければトラッカーは二重に出ません。OpenUT を完全にやめたい場合は、[更新とアンインストール](update-and-uninstall.md) の「使うのをやめるとき」をご覧ください。
 
