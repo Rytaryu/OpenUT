@@ -576,6 +576,7 @@ mod windows {
         );
         let mut console = io::stdout().lock();
         let calibration_origin = runtime_clock.0;
+        let preparation_clock = runtime_clock;
         let startup_log = &mut *log;
         let result = capture_prepared(
             source,
@@ -599,7 +600,7 @@ mod windows {
                     pipeline,
                     calibration,
                     startup_log,
-                    runtime_clock.mono_us() / 1_000,
+                    preparation_clock.mono_us() / 1_000,
                 ))
             },
             |(mut pipeline, mut calibration, log, reading_started_ms), stream, dropped| {
