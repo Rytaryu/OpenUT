@@ -3,9 +3,10 @@
 use openut_core::event::Event;
 
 use crate::setup::SetupConnection;
-use crate::slot::ClientAttempt;
+use crate::slot::{ClientAttempt, HandoverWait};
 use crate::{
-    LogKind, Output, Runtime, Send, SendKind, SendReason, SendSeq, Slot, SlotPhase, Validity,
+    ConnId, LogKind, Output, Runtime, Send, SendKind, SendReason, SendSeq, Slot, SlotPhase,
+    Validity,
 };
 
 const INITIAL_COMMANDS: [SendKind; 5] = [
@@ -23,6 +24,8 @@ const HOST_SWITCH_WAIT_MS: u64 = 8_000;
 pub(crate) struct Host {
     pub(crate) slot: Slot,
     pub(crate) wifi: HostWifi,
+    // Capture the connections that had joined the previous host before replacement.
+    pub(crate) handover_clients: Option<[Option<ConnId>; Slot::COUNT]>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -140,7 +143,11 @@ impl<W> Runtime<W> {
             HostWifi::Setup
         };
         self.inherited_host = None;
-        self.host = Some(Host { slot, wifi });
+        self.host = Some(Host {
+            slot,
+            wifi,
+            handover_clients: None,
+        });
         if let Some(selected) = &mut self.slots[slot.index()] {
             if !unchanged {
                 selected.phase = SlotPhase::StartingHost;
@@ -291,6 +298,14 @@ impl<W> Runtime<W> {
         reason: SendReason,
         output: &mut Vec<Output>,
     ) {
+        let handover_clients = (reason == SendReason::HostChanged).then(|| {
+            self.slots.each_ref().map(|state| {
+                state
+                    .as_ref()
+                    .filter(|state| state.ever_wc1 && state.phase.is_client())
+                    .map(|state| state.connection)
+            })
+        });
         let Some(state) = self.slots[slot.index()]
             .as_mut()
             .filter(|state| !matches!(state.phase, SlotPhase::Attached | SlotPhase::Departing))
@@ -312,6 +327,7 @@ impl<W> Runtime<W> {
         self.host = Some(Host {
             slot,
             wifi: HostWifi::InitialWait(at_ms.saturating_add(wifi_wait_ms)),
+            handover_clients,
         });
         output.push(Output::Event(Event::HostAssigned {
             tracker: slot.tracker_key(),
@@ -369,6 +385,7 @@ impl<W> Runtime<W> {
                 self.host = Some(Host {
                     slot: host.slot,
                     wifi: HostWifi::Failed,
+                    handover_clients: None,
                 });
                 output.push(Output::Event(Event::HostWifiTimedOut {
                     host: host.slot.tracker_key(),
@@ -419,6 +436,7 @@ impl<W> Runtime<W> {
         if host.slot != slot || host.wifi == HostWifi::Failed {
             return;
         }
+        let handover_clients = host.handover_clients.take();
         host.wifi = HostWifi::Available;
         self.host_wifi = Some(info);
         self.wifi_generation.0 = self.wifi_generation.0.saturating_add(1);
@@ -431,12 +449,22 @@ impl<W> Runtime<W> {
             host: Some(slot.tracker_key()),
         }));
         for index in 0..self.slots.len() {
-            if let Some(state) = &self.slots[index]
-                && state.phase != SlotPhase::Attached
-                && state.phase != SlotPhase::Departing
-                && state.wifi_requested
+            let Some(state) = &self.slots[index] else {
+                continue;
+            };
+            if state.phase == SlotPhase::Attached || state.phase == SlotPhase::Departing {
+                continue;
+            }
+            let target_slot = state.target.slot;
+            if state.wifi_requested {
+                self.emit_wifi(target_slot, at_ms, output);
+            } else if self.config.handover
+                && state.phase.is_client()
+                && state.ever_wc1
+                && handover_clients.is_some_and(|clients| clients[index] == Some(state.connection))
+                && !self.client_setup_controlled(target_slot)
             {
-                self.emit_wifi(state.target.slot, at_ms, output);
+                self.emit_handover(target_slot, at_ms, output);
             }
         }
         self.refresh_client_attempts(at_ms);
@@ -463,8 +491,8 @@ impl<W> Runtime<W> {
             return;
         }
         state.wifi_requested = true;
-        state.client_waiting = true;
-        if state.phase != SlotPhase::Tracking {
+        state.client_waiting = !state.ever_wc1;
+        if !state.ever_wc1 && state.phase != SlotPhase::Tracking {
             state.phase = SlotPhase::WaitingForWifi;
         }
         if self.host_wifi.is_some() {
@@ -504,6 +532,73 @@ impl<W> Runtime<W> {
         );
     }
 
+    fn client_setup_controlled(&self, slot: Slot) -> bool {
+        [self.pending_setup_host, self.active_setup_host]
+            .iter()
+            .flatten()
+            .any(|connection| {
+                connection.target.slot == slot
+                    || self
+                        .host
+                        .is_some_and(|host| connection.target.slot == host.slot)
+            })
+    }
+
+    fn emit_handover(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
+        let Some(state) = &mut self.slots[slot.index()] else {
+            return;
+        };
+        state.client_waiting = false;
+        state.client_attempt = None;
+        state.handover_wait = Some(HandoverWait {
+            host: self.host_generation,
+            deadline_ms: at_ms.saturating_add(CLIENT_LINK_WAIT_MS),
+        });
+        Self::log(
+            output,
+            at_ms,
+            Some(state.target),
+            LogKind::ClientWifiHandover,
+        );
+        self.emit(
+            slot,
+            &[
+                SendKind::Fw2,
+                SendKind::WifiHandover,
+                SendKind::WifiCountry,
+                SendKind::ShareWifi,
+                SendKind::Fw1,
+            ],
+            at_ms,
+            SendReason::WifiHandover,
+            output,
+        );
+    }
+
+    pub(crate) fn handover_wifi_deadline(
+        &mut self,
+        slot: Slot,
+        at_ms: u64,
+        output: &mut Vec<Output>,
+    ) {
+        let Some(state) = &mut self.slots[slot.index()] else {
+            return;
+        };
+        if state
+            .handover_wait
+            .as_ref()
+            .is_some_and(|wait| wait.deadline_ms == at_ms)
+        {
+            state.handover_wait = None;
+            Self::log(
+                output,
+                at_ms,
+                Some(state.target),
+                LogKind::ClientWifiHandoverTimedOut,
+            );
+        }
+    }
+
     /// Attempts follow the decision clock, independently of sender outcomes.
     pub(crate) fn refresh_client_attempts(&mut self, at_ms: u64) {
         let host = self.host;
@@ -515,10 +610,22 @@ impl<W> Runtime<W> {
         });
         let controlled = [self.pending_setup_host, self.active_setup_host];
         for state in self.slots.iter_mut().flatten() {
+            if state.handover_wait.as_ref().is_some_and(|wait| {
+                wait.host != self.host_generation
+                    || state.phase == SlotPhase::Departing
+                    || !state.phase.is_client()
+                    || controlled.iter().flatten().any(|connection| {
+                        connection.target.slot == state.target.slot
+                            || host.is_some_and(|host| connection.target.slot == host.slot)
+                    })
+            }) {
+                state.handover_wait = None;
+            }
             let eligible = self.running
                 && wifi_available
                 && !host_departed
                 && state.client_waiting
+                && !state.ever_wc1
                 && state.phase.is_client()
                 && state.phase != SlotPhase::Departing
                 && host.is_some_and(|host| host.slot != state.target.slot)
@@ -595,7 +702,10 @@ impl<W> Runtime<W> {
 
     pub(crate) fn revalidate_role(&mut self, send: &Send, at_ms: u64, output: &mut Vec<Output>) {
         // A consumed retry budget is never reissued after transport invalidation.
-        if send.reason == SendReason::ClientRelinked {
+        if matches!(
+            send.reason,
+            SendReason::ClientRelinked | SendReason::WifiHandover
+        ) {
             return;
         }
         if !matches!(
@@ -662,23 +772,27 @@ impl<W> Runtime<W> {
             return;
         }
         for &kind in commands {
-            let (host, wifi) = match kind {
-                SendKind::AssignNumber
-                | SendKind::Atw
-                | SendKind::CameraRate
-                | SendKind::SyncClock
-                | SendKind::WifiCountry => (None, None),
-                SendKind::Fw2
-                | SendKind::StartHost
-                | SendKind::StartClient
-                | SendKind::DisableAutoSleep => (Some(self.host_generation), None),
-                SendKind::ShareWifi | SendKind::Fw1 => {
-                    (Some(self.host_generation), Some(self.wifi_generation))
+            let (host, wifi) = if reason == SendReason::WifiHandover {
+                (Some(self.host_generation), Some(self.wifi_generation))
+            } else {
+                match kind {
+                    SendKind::AssignNumber
+                    | SendKind::Atw
+                    | SendKind::CameraRate
+                    | SendKind::SyncClock
+                    | SendKind::WifiCountry => (None, None),
+                    SendKind::Fw2
+                    | SendKind::StartHost
+                    | SendKind::StartClient
+                    | SendKind::DisableAutoSleep => (Some(self.host_generation), None),
+                    SendKind::ShareWifi | SendKind::Fw1 | SendKind::WifiHandover => {
+                        (Some(self.host_generation), Some(self.wifi_generation))
+                    }
+                    SendKind::Pairing(_)
+                    | SendKind::Setup(_)
+                    | SendKind::Power(_)
+                    | SendKind::Wake(_) => continue,
                 }
-                SendKind::Pairing(_)
-                | SendKind::Setup(_)
-                | SendKind::Power(_)
-                | SendKind::Wake(_) => continue,
             };
             let Some(next) = self.next_send.0.checked_add(1) else {
                 break;

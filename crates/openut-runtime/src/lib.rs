@@ -35,6 +35,7 @@ pub struct Config {
     pub host_wifi_wait_ms: u64,
     pub restart_wait_ms: u64,
     pub client_relink_max: u8,
+    pub handover: bool,
 }
 
 impl Default for Config {
@@ -45,6 +46,7 @@ impl Default for Config {
             host_wifi_wait_ms: 3_000,
             restart_wait_ms: 3_000,
             client_relink_max: 2,
+            handover: true,
         }
     }
 }
@@ -85,6 +87,7 @@ enum Timer {
     HostWifi,
     ClientWifi(Slot),
     Departure(Slot),
+    HandoverWifi(Slot),
 }
 
 impl<W> Runtime<W> {
@@ -179,6 +182,9 @@ impl<W> Runtime<W> {
                             LogKind::DepartureTimedOut,
                         );
                     }
+                }
+                Timer::HandoverWifi(slot) => {
+                    self.handover_wifi_deadline(slot, deadline, &mut output)
                 }
             }
         }
@@ -357,6 +363,12 @@ impl<W> Runtime<W> {
                 state
                     .depart_until_ms
                     .map(|deadline| (deadline, Timer::Departure(state.target.slot)))
+            }))
+            .chain(self.slots.iter().flatten().filter_map(|state| {
+                state
+                    .handover_wait
+                    .as_ref()
+                    .map(|wait| (wait.deadline_ms, Timer::HandoverWifi(state.target.slot)))
             }))
             .min_by_key(|(deadline, _)| *deadline)
     }
@@ -572,6 +584,8 @@ impl<W> Runtime<W> {
             return;
         };
         if connected {
+            state.ever_wc1 = true;
+            state.handover_wait = None;
             state.wifi_requested = false;
             state.client_waiting = false;
             state.wifi_failed_reported = false;

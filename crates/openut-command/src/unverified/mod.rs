@@ -19,8 +19,8 @@ pub(crate) fn lookup(id: CommandId) -> Option<TrackerBuilder> {
     }
     use CommandId::*;
     match id {
-        Tc02 | Tc05 | Tc06 | Tc07 | Tc08 | Tc09 | Tc10 | Tc11 | Tc12 | Tc02m | Tc33 | Tc34
-        | Tc41 | Tc50 => Some(TrackerBuilder(id)),
+        Tc02 | Tc05 | Tc06 | Tc07 | Tc08 | Tc09 | Tc10 | Tc11 | Tc12 | Tc14 | Tc02m | Tc33
+        | Tc34 | Tc41 | Tc50 => Some(TrackerBuilder(id)),
         _ => None,
     }
 }

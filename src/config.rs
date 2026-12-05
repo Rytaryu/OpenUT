@@ -244,6 +244,7 @@ struct K4File {
     host_wifi_wait_ms: Option<u64>,
     restart_wait_ms: Option<u64>,
     client_relink_max: Option<Value>,
+    handover: Option<Value>,
     send_gap_ms: Option<u64>,
     hub_check_ms: Option<u64>,
     wake: Option<Value>,
@@ -316,6 +317,11 @@ impl K4Settings {
                 .unwrap_or(defaults.runtime.restart_wait_ms),
             client_relink_max: configured_client_relink_max(k4.client_relink_max.as_ref())
                 .unwrap_or(defaults.runtime.client_relink_max),
+            handover: match k4.handover {
+                None => defaults.runtime.handover,
+                Some(Value::Boolean(value)) => value,
+                _ => return Err(ConfigWarning::K4Option),
+            },
         };
         let send_gap_ms = k4.send_gap_ms.unwrap_or(defaults.send_gap_ms);
         let hub_check_ms = k4.hub_check_ms.unwrap_or(defaults.hub_check_ms);
@@ -527,15 +533,17 @@ impl RunConfig {
             return (Self::default(), None);
         };
         let mut wake_disabled = false;
+        let mut handover_disabled = false;
         let result = match std::fs::read_to_string(path) {
             Ok(text) => {
                 // An explicit off switch survives unrelated validation failures.
-                wake_disabled = toml::from_str::<Value>(&text).ok().and_then(|value| {
-                    value
-                        .get("k4")
-                        .and_then(|k4| k4.get("wake"))
-                        .and_then(Value::as_bool)
-                }) == Some(false);
+                if let Some(k4) = toml::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|value| value.get("k4").cloned())
+                {
+                    wake_disabled = k4.get("wake").and_then(Value::as_bool) == Some(false);
+                    handover_disabled = k4.get("handover").and_then(Value::as_bool) == Some(false);
+                }
                 Self::parse_with_warning(&text)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -549,6 +557,9 @@ impl RunConfig {
                 let mut fallback = Self::default();
                 if wake_disabled {
                     fallback.k4.wake = false;
+                }
+                if handover_disabled {
+                    fallback.k4.runtime.handover = false;
                 }
                 (fallback, Some(warning))
             }
@@ -1201,6 +1212,7 @@ mod tests {
                     host_wifi_wait_ms: 3_000,
                     restart_wait_ms: 3_000,
                     client_relink_max: 2,
+                    handover: true,
                 },
                 send_gap_ms: 10,
                 hub_check_ms: 250,
@@ -1227,6 +1239,7 @@ mod tests {
                     host_wifi_wait_ms: 3_800,
                     restart_wait_ms: 3_900,
                     client_relink_max: 2,
+                    handover: true,
                 },
                 send_gap_ms: 16,
                 hub_check_ms: 160,
@@ -1294,6 +1307,52 @@ mod tests {
             RunConfig::parse("[k4]\nwake = true\ntry = 'MVP'\n").unwrap(),
             RunConfig::default()
         );
+    }
+
+    #[test]
+    fn handover_accepts_only_booleans_and_defaults_to_enabled() {
+        assert!(RunConfig::default().k4.runtime.handover);
+        for enabled in [false, true] {
+            let config = RunConfig::parse(&format!("[k4]\nhandover = {enabled}\n")).unwrap();
+            assert_eq!(config.k4.runtime.handover, enabled);
+        }
+        for value in ["0", "1", "'false'", "[]", "1.0"] {
+            assert_eq!(
+                RunConfig::parse(&format!("[k4]\nhandover = {value}\n")),
+                Err(ConfigWarning::K4Option)
+            );
+        }
+    }
+
+    #[test]
+    fn handover_off_survives_other_invalid_settings() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for (text, warning) in [
+            (
+                "[k4]\nhandover = false\nwake_watch_ms = 499\n",
+                ConfigWarning::K4Option,
+            ),
+            (
+                "[bridge]\nport = 0\n[k4]\nhandover = false\n",
+                ConfigWarning::Port,
+            ),
+            (
+                "[k4]\nhandover = false\nidentify_wait_ms = 'synthetic-private-value'\n",
+                ConfigWarning::Syntax,
+            ),
+        ] {
+            fs::write(&path, text)?;
+            let mut fallback = RunConfig::default();
+            fallback.k4.runtime.handover = false;
+            assert_eq!(RunConfig::read(Some(&path)), (fallback, Some(warning)));
+        }
+        fs::write(&path, "[k4]\nhandover = 'false'\n")?;
+        assert_eq!(
+            RunConfig::read(Some(&path)),
+            (RunConfig::default(), Some(ConfigWarning::K4Option))
+        );
+        Ok(())
     }
 
     #[test]

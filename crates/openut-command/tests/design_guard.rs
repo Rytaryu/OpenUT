@@ -112,6 +112,7 @@ fn lookup_only_exposes_approved_trial_tracker_builders_in_an_opt_in_build() {
         CommandId::Tc10,
         CommandId::Tc11,
         CommandId::Tc12,
+        CommandId::Tc14,
         CommandId::Tc02m,
         CommandId::Tc33,
         CommandId::Tc34,
@@ -143,6 +144,12 @@ fn lookup_only_exposes_approved_trial_tracker_builders_in_an_opt_in_build() {
         assert!(id.spec().owner_confirmation.is_none(), "{id}");
     }
     assert!(CommandId::Dc03d.spec().risk.is_prohibited());
+    assert!(tracker_builder(CommandId::Tc22).is_none());
+    assert_eq!(CommandId::Tc22.spec().risk, Risk::Query);
+    assert_eq!(
+        CommandId::Tc22.spec().confidence,
+        Confidence::DeviceAnalysis
+    );
     for id in [CommandId::Tc02m, CommandId::Tc33, CommandId::Tc34] {
         assert_eq!(id.spec().risk, Risk::UserActionOnly, "{id}");
     }
