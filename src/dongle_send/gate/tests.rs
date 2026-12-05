@@ -232,12 +232,20 @@ fn default_gate_fails_closed_even_for_preassembled_valid_handoffs() {
 
 #[test]
 fn release_policy_is_rechecked_at_the_sink_for_every_operation_without_a_queue() {
-    use openut_command::COMMANDS;
+    use openut_command::{COMMANDS, CommandSpec};
+
+    let catalog: Vec<_> = COMMANDS
+        .iter()
+        .map(|spec| CommandSpec {
+            owner_confirmation: None,
+            ..*spec
+        })
+        .collect();
 
     for opted_in in [false, true] {
-        let features = FeatureSet::available(true, opted_in, COMMANDS);
+        let features = FeatureSet::available(true, opted_in, &catalog);
         for handoff in forged_operation_handoffs() {
-            // These operations are still unconfirmed in the current catalog.
+            // Keep every unconfirmed operation denied as the real catalog gains proof.
             assert!(!features.allows(handoff.send.id()));
             let gate = SendGate::with_features(ORIGINAL, features);
             gate.set_setup_permit(Some(handoff.seq)).unwrap();
@@ -251,6 +259,31 @@ fn release_policy_is_rechecked_at_the_sink_for_every_operation_without_a_queue()
                 SendOutcome::Dropped(DropReason::CommandNotAllowed)
             );
             assert_eq!(sink.0, 0);
+        }
+    }
+}
+
+#[test]
+fn current_catalog_allows_only_tc41_at_the_sink_without_development_opt_in() {
+    for (release, opted_in) in [(true, false), (true, true), (false, false)] {
+        let features = FeatureSet::available(release, opted_in, openut_command::COMMANDS);
+        for handoff in forged_operation_handoffs() {
+            let is_power = handoff.send.id() == CommandId::Tc41;
+            assert_eq!(features.allows(handoff.send.id()), is_power);
+            assert_eq!(
+                handoff.send.valid.check(handoff.send.target, &ORIGINAL),
+                Ok(())
+            );
+            let gate = SendGate::with_features(ORIGINAL, features);
+            gate.set_setup_permit(Some(handoff.seq)).unwrap();
+            let mut sink = CountingSink(0);
+            let expected = if is_power {
+                SendOutcome::Sent
+            } else {
+                SendOutcome::Dropped(DropReason::CommandNotAllowed)
+            };
+            assert_eq!(gate.send_checked(&mut sink, handoff), expected);
+            assert_eq!(sink.0, usize::from(is_power));
         }
     }
 }
