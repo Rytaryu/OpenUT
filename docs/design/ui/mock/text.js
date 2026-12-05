@@ -49,14 +49,36 @@
   // The one line of the status bar when VIVE Hub is not running or its logs are not found (design 7.4, G1).
   const hubLine = "VIVE Hubを|起動してください";
 
-  // Advice when no tracker connects, or when trackers connected before OpenUT started keep a client from starting
-  // (mvp-integrated.md 2.4.3; m1.md 2.3, 3.2). A headline and an action, like a notice. Shown only: nothing is sent.
-  // pair: pairing is in range (mvp-integrated.md 1.2). reconnect: it is not. unknownHost: the second row of 2.4.3.
+  // Advice while no tracker is connected, or when trackers connected before OpenUT started keep a client from starting
+  // (mvp-integrated.md 2.4.3, 2.10.8; m1.md 2.3, 3.2; #529). A headline and an action, like a notice. Shown only:
+  // nothing is sent. Which one is shown is in the table of m1.md 2.3.
+  // powerOn: no tracker yet, and the wake of this run woke the paired slots or had none to wake: power on first, with
+  //   no word of pairing (2.10.8 1).
+  // retry: still none after k4.reconnect_hint_s: power on again, and pairing only as the later step (2.10.8 2). The
+  //   pairing dialog shows the long press itself (screens.md 4.2), so the advice only says to open it. The headline
+  //   names the trackers, so the action does not (it then fits one card of the list, m1.md 2.8).
+  // pair: the wake could not run (2.10.8 3): the advice of #410, pairing first. Unchanged.
+  // reconnect: retry and pair when pairing is not in range (mvp-integrated.md 1.2, 2.4.3). Unchanged.
+  // firstPair: no slot holds a pairing record (2.10.8 4). firstPairTry: the same when pairing is not in range
+  //   (provisional, #529): pairing is the only way, and this run cannot do it.
+  // unknownHost: the second row of 2.4.3. Unchanged.
   const advice = {
+    powerOn: { headline: "ペアリング済みの|トラッカーを|待っています", action: "使う|トラッカーの|電源を|入れてください" },
+    retry: { headline: "トラッカーが|つながっていません", action: "電源を|入れ直してください。\nそれでも|つながらないときは、|新規ペアリングを|開いてください" },
     pair: { headline: "トラッカーが|つながっていません", action: "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください" },
     reconnect: { headline: "トラッカーが|つながっていません", action: "トラッカーの|電源を|入れ直してください" },
+    firstPair: { headline: "ペアリング済みの|トラッカーが|ありません", action: "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください" },
+    firstPairTry: { headline: "ペアリング済みの|トラッカーが|ありません", action: "openut run --try MVPで|起動し直してください" },
     unknownHost: { headline: "OpenUTの|起動前に|つながった|トラッカーが|あります", action: "すべての|トラッカーの|電源を|入れ直してください" },
   };
+
+  // A client that could not join the host's Wi-Fi after its retries (mvp-integrated.md 2.10.2 3, ClientWifiFailed;
+  // m1.md 2.3, 3.1; #529). One notice per tracker. The word "ホスト" is not used (1.3): the trackers link with each
+  // other, which is what the user can picture. The action does not repeat {T} (10.14): the headline names one tracker.
+  function clientWifi(T) {
+    T = (T || "").replace("（", "|（");
+    return { headline: `${T}が|ほかの|トラッカーと|つながりません`, action: "電源を|入れ直してください" };
+  }
 
   // Problems on the side of the app (design 7.4): the line only.
   const health = {
@@ -324,5 +346,5 @@
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, advice, health, cardWord, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, advice, clientWifi, health, cardWord, tracking, words, plain };
 })();
