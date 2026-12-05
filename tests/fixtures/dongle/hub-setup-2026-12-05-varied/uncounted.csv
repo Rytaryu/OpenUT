@@ -1,0 +1,8 @@
+t_s,attempt,area,direction,peak_deg,returned_to_deg
+153.1,1,1,right,93,7
+157.3,1,1,right,99,9
+162.6,1,1,right,110,4
+244.4,2,1,right,88,7
+310.4,2,3,down,68,-9
+338.6,2,4,down,45,10
+340.6,2,4,down,49,0
