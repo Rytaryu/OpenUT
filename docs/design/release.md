@@ -1,6 +1,6 @@
 # クローズドベータの配布と更新
 
-Issue #582 の設計。クローズドベータ（最初のリリース。#396）で、オーナーの知り合いが、PM の助けなしに、配布物を入れて使い、更新を知り、困ったら報告できるようにする。方針は PM の `docs/product/RELEASE.md`（PR #581。この設計を書いた時点では main に入っていない。この文書の「`RELEASE.md` の N 章」は、PR #581 の版 `3a10c48` の章。「版 `4e856db`」と書いたものは、その前の版の章）。**最初は要るものだけにし、あとから足せる形にする**（オーナーの指示。2026-12-05）。
+Issue #582 の設計。クローズドベータ（最初のリリース。#396）で、オーナーの知り合いが、PM の助けなしに、配布物を入れて使い、更新を知り、困ったら報告できるようにする。方針は PM の `docs/product/RELEASE.md`（PR #581。main に入っている。この文書の「`RELEASE.md` の N 章」は、PR #581 の版 `3a10c48`〔main に入った版と同じ〕の章。「版 `4e856db`」と書いたものは、その前の版の章）。**最初は要るものだけにし、あとから足せる形にする**（オーナーの指示。2026-12-05）。
 
 - **根拠**: `RELEASE.md`、PRD の W-13・L-1〜L-5・R-10、D-11・D-13・D-45・D-46・D-96・D-97・D-174、`walkthrough.md` の 1.8・3.1、`mvp-integrated.md` の 1 章・2.9.4.4、`k4-tracking.md` の 6.1、`settings-power.md` の 2 章、`m2-dongle-reader.md` の 8.4.2、いまの main（`9bcdaf2`）のコード（`src/main.rs`、`src/cli.rs`、`src/driver_reg.rs`、`src/paths.rs`、`src/config.rs`、`src/autostart.rs`、`src/restart.rs`、`src/run.rs`、`src/run/recording.rs`、`src/run/trial_scope.rs`、`src/ui/desktop.rs`、`src/ui/desktop/trial.rs`、`src/ui/desktop/console.rs`、`.github/workflows/build.yml`、`.github/scripts/trial-package.sh`）。外の仕組みの条件は、公式の文書で確かめた（2026-12-05 に読んだ。出どころは 12 章）。
 - **変えないこと**: 実機に送る命令を足さない。区分も、送る時点も変えない（D-13）。通常のビルドの既定で送る命令が増えるのは、確かめた命令を通常のビルドへ移す PR（`RELEASE.md` の版 `4e856db` の 8 章の 3。オーナーの了承のあと。`commands.md` の 7 章）だけで、この設計の項目では増えない（1.3）。利用者の情報を外へ送らない。外へつなぐのは、4 章の GitHub への問い合わせだけ。試し用の印の検査（D-45）は、リリースにも引き継ぐ（6.4）。

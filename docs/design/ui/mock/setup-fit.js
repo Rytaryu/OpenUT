@@ -63,6 +63,11 @@ const path = require("path");
     // Step 3 has the line under the big one (how to hold the tracker) and may show the hint; it has no room picture.
     const c3 = wrap(U.center, F(700, 30), MIN.left).length, n3 = wrap(U.centerNote, F(400, 22), MIN.left).length;
     add(`左の列の高さ（手順 3。いますること ${c3} 行 ＋ 1 行 ${n3} 行 ＋ ヒント）`, c3 * 42 + 10 + n3 * 30 + 24 + 50, MIN.ih);
+    // Lost (2.5): the mark, the heading, the line under it; at stages 5 and 7 the picture of what to do takes the place
+    // of the room box (as high, 376 / 274 as wide; setup.html LOSTPIC).
+    const l1 = wrap(U.lost, F(700, 30), MIN.left - 44).length, l2 = wrap(U.lostNext, F(400, 22), MIN.left - 44).length;
+    add("左の列の絵（位置を見失った。幅。高さ " + roomH(MIN) + " のとき）", (roomH(MIN) * 376) / 274, MIN.left);
+    add(`左の列の高さ（位置を見失った。見出し ${l1} 行 ＋ 次にすること ${l2} 行 ＋ 16 ＋ 絵）`, l1 * 42 + 10 + l2 * 30 + 16 + roomH(MIN), MIN.ih);
     // The reasons setup did not start (2.3): the dialog of screens.md 1.4, 440 wide, 24 inside, so 392 for the words.
     for (const [k, t] of Object.entries({ noTracker: U.noTracker, adopted: U.adopted })) {
       add(`始められない ${k} の題（16 Bold）`, m(700, 16, t.title), 440 - 48);
@@ -98,6 +103,8 @@ const path = require("path");
     // The hints, in the pill (22 Bold, the left column less 62).
     for (const [k, n] of [["slow", "速すぎる"], ["room", "位置を出せていない"], ["level", "水平でない"]])
       lines.push({ name: `ヒント（${n}）`, size: "22 Bold", min: hintLines(U.hint[k], MIN), first: hintLines(U.hint[k], FIRST) });
+    say30("位置を見失った", U.lost, true);
+    say22("位置を見失った（次にすること）", U.lostNext, true);
     say30("スキャンが終わった", U.scanned);
     say30("保存している", U.saving, true);
     say30("保存した", U.saved, true);
@@ -113,7 +120,7 @@ const path = require("path");
     const T = X.label({ tail: "0001", hub: 2 }), TL = X.label({ tail: "A7KWM3X9QH2VT8ND4ZR6BY0PC5FJ0001", hub: 2 });
     say30("止まった（接続）", U.fail.host(T), true);
     say30("止まった（接続。末尾が 32 文字）", U.fail.host(TL), true);
-    for (const k of ["hub", "dongle", "data", "noPose", "timeout"]) { say30(`止まった（${k}）`, U.fail[k], true); say22(`止まった（${k}。次にすること）`, U.failNext[k], true); }
+    for (const k of ["hub", "dongle", "data", "noPose", "timeout", "lost"]) { say30(`止まった（${k}）`, U.fail[k], true); say22(`止まった（${k}。次にすること）`, U.failNext[k], true); }
     say22("もう一度", U.again, true);
     return { MIN, FIRST, rows, lines };
   });

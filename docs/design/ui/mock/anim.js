@@ -1,5 +1,6 @@
-// Usage: node docs/design/ui/mock/anim.js <out.gif> [<out.mp4>]   Needs Playwright and ffmpeg.
+// Usage: node docs/design/ui/mock/anim.js <out.gif> [<out.mp4>] [<scene>]   Needs Playwright and ffmpeg.
 // Draws setup.html?s=anim (one area of the low scan, simulated with the rules of the design; setup.md 0) frame by frame
+// (<scene> "lost": setup.html?s=lost, the position lost and back during the scan; setup.md 2.5)
 // and joins the frames into a GIF (10 frames a second). With <out.mp4>, also writes the same clip at 20 frames a second
 // with the WAV files of ../sound/ laid on it at the times the screen gives (sound.md 4), mixed by ffmpeg without changing
 // their level. The band under the window is not part of the app: it says what the hand does and which sound plays.
@@ -12,11 +13,12 @@ const path = require("path");
 (async () => {
   const gif = path.resolve(process.argv[2] || "setup-scan.gif");
   const mp4 = process.argv[3] ? path.resolve(process.argv[3]) : null;
+  const scene = process.argv[4] || "anim";
   const fps = 20;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openut-anim-"));
   const browser = await chromium.launch();
   const page = await browser.newPage({ deviceScaleFactor: 1, viewport: { width: 1300, height: 900 } });
-  await page.goto("file://" + path.resolve(__dirname, "setup.html") + "?s=anim&t=0");
+  await page.goto("file://" + path.resolve(__dirname, "setup.html") + `?s=${scene}&t=0`);
   await page.evaluate(() => document.fonts.ready);
   const anim = await page.evaluate(() => window.__anim);
   const n = Math.ceil(anim.end * fps) + 1;

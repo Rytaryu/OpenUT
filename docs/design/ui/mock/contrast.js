@@ -166,6 +166,11 @@ add('セットアップ: 模型のいちばん明るい面（どの姿勢でも�
 add('　（止めているとき。灰色）', '図形', worst('grey', ['shell', 'band', 'plate', 'back'], 180), t.panel, 3);
 add('セットアップ: 模型のカメラの面取りのいちばん明るい所 / カメラの窓（最も暗い姿勢）', '図形', lens[0], lens[1], 3);
 add('セットアップ: 右への矢印 / 向ける場所の地', '図形', t.ink, t.bg, 3);
+// Lost (setup.md 2.5): the fault mark on the model sits on a disc of --bg; the ring is drawn at LOST.dim (0.55).
+add('セットアップ: 位置を見失ったときの模型の異常の印 / 印の下の円', '図形', t.fault, t.bg, 3);
+add('セットアップ: 印の下の円 / 模型（灰色）のいちばん暗い面', '図形', t.bg, T3.LOOK.grey.shell.map((v) => Math.round(v * T3.LOOK.grey.flat[0])), 3);
+add('セットアップ: 位置を見失ったときの輪の済んだ部分（緑を 0.55）/ スキャンの地（輪のあたり）', '図形', over(hex(t.ok), 0.55, hex(t.bg)), t.bg, 3);
+add('セットアップ: 位置を見失ったときの左上の異常の印 / パネル', '図形', t.fault, t.panel, 3);
 add('セットアップ: エリアが済んだときの縁（緑）/ パネル', '図形', t.ok, t.panel, 3);
 // The room as a box (setup.md 4.3): the faces while scanning, then the three grades and the legend of the result.
 const doneFill = '#1E3A35', timeoutFill = '#432A2F', okIn = '#3EA776', fairIn = '#CB8D3D', faultIn = '#D6635B';

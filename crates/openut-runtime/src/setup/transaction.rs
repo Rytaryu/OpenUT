@@ -38,6 +38,13 @@ pub(super) struct StartUpdate {
     pub(super) stop_reason: Option<DropReason>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct StartProgressView {
+    pub(super) mapping_result: bool,
+    pub(super) marker: bool,
+    pub(super) tracked: bool,
+}
+
 pub(super) struct StartAttempt {
     sequences: [SendSeq; 3],
     outcomes: [Option<SendOutcome>; 3],
@@ -60,6 +67,18 @@ impl StartAttempt {
             tracked_since_ms: None,
             tracked_after_marker: false,
         }
+    }
+
+    pub(super) fn progress(&self) -> StartProgressView {
+        StartProgressView {
+            mapping_result: self.map_start_may_have_sent(),
+            marker: self.saw_start_marker,
+            tracked: self.tracked_after_marker,
+        }
+    }
+
+    pub(super) fn mapping_sequence(&self, seq: SendSeq) -> bool {
+        self.sequences[2] == seq
     }
 
     pub(super) fn sent(&self) -> StartSent {
@@ -200,6 +219,13 @@ impl SaveAttempt {
             interrupted: false,
             resolution: SaveDecision::AwaitOutcome,
         }
+    }
+
+    pub(super) fn log_evidence(&self) -> (bool, bool) {
+        (
+            self.resolution != SaveDecision::AwaitOutcome,
+            self.evidence.can_attribute_save(),
+        )
     }
 
     /// The original connection or exclusive access has been lost for this attempt.

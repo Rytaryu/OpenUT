@@ -121,6 +121,17 @@ pub(super) fn wifi_secret(bytes: &[u8]) -> Option<WifiSecret> {
     (!body.is_empty()).then(|| WifiSecret(body.into()))
 }
 
+/// Returns the kind's byte length, excluding the colon and private value.
+pub(crate) fn unknown_numeric_prefix(bytes: &[u8]) -> Option<usize> {
+    if !bytes.iter().all(|byte| (b' '..=b'~').contains(byte)) {
+        return None;
+    }
+    let colon = bytes.iter().position(|byte| *byte == b':')?;
+    let kind = &bytes[..colon];
+    ((3..=4).contains(&kind.len()) && kind[0] == b'p' && kind[1..].iter().all(u8::is_ascii_digit))
+        .then_some(colon)
+}
+
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) struct WifiFieldShape {
     pub(crate) digits_only: bool,
@@ -210,7 +221,8 @@ pub(super) fn decode(bytes: &[u8]) -> Result<TrackerMessage, &'static str> {
     }
 
     Ok(Unknown {
-        prefix: text[..text.len().min(2)].to_owned(),
+        prefix: text[..unknown_numeric_prefix(text.as_bytes()).unwrap_or(text.len().min(2))]
+            .to_owned(),
     })
 }
 
