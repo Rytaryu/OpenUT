@@ -555,6 +555,185 @@ fn stopping_an_all_off_queue_returns_one_dropped_receipt_for_every_original_targ
 }
 
 #[test]
+fn power_only_replay_sends_manual_apf_without_automatic_tracking_reports() {
+    use openut_runtime::power::{PowerAction, PowerConfig, PowerState};
+
+    use crate::run::power_io::PowerRuntime;
+    use crate::run::send_safety::{operation_gate, operation_state, power_allowed};
+
+    struct ObservedPower {
+        runtime: PowerRuntime,
+        intents: Vec<PowerSend>,
+    }
+
+    impl PowerSender for ObservedPower {
+        fn take_sends(&mut self) -> Vec<PowerSend> {
+            let sends = self.runtime.take_sends();
+            self.intents.extend(sends.iter().copied());
+            sends
+        }
+
+        fn is_current(&self, send: PowerSend) -> bool {
+            PowerSender::is_current(&self.runtime, send)
+        }
+
+        fn assemble(
+            &self,
+            send: PowerSend,
+            tracker: &TrackerEvents,
+        ) -> Result<Vec<Report>, DropReason> {
+            PowerSender::assemble(&self.runtime, send, tracker)
+        }
+
+        fn outcome(&mut self, at_ms: u64, send: PowerSend, outcome: SendOutcome) {
+            PowerSender::outcome(&mut self.runtime, at_ms, send, outcome);
+        }
+    }
+
+    let features =
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Power]);
+    let mut tracker = TrackerEvents::with_features(openut_runtime::Config::default(), features);
+    let gate = Arc::new(SendGate::with_features(tracker.current(), features));
+    let (reports, observed) = mpsc::channel();
+    let worker = SendWorker::spawn(Arc::clone(&gate), move || {
+        Some(CaptureSink {
+            reports,
+            succeeds: true,
+        })
+    })
+    .unwrap();
+    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
+    let mut power = ObservedPower {
+        runtime: PowerRuntime::new(PowerConfig::default()),
+        intents: Vec::new(),
+    };
+    power
+        .runtime
+        .set_allowed(0, power_allowed(None, false, transport.active()));
+    let initial = tracker.start(0);
+    transport.step_with_power(0, 0, &mut tracker, initial, &mut power);
+    let mut connection = None;
+    for report in fixture() {
+        let at_ms = report.mono_us / 1_000;
+        let outputs = tracker.report(&report);
+        power.runtime.update_connections(at_ms, &tracker);
+        connection =
+            connection.or_else(|| tracker.setup_connections().into_iter().flatten().next());
+        transport.step_with_power(at_ms, 0, &mut tracker, outputs, &mut power);
+    }
+    let connection = connection.expect("synthetic replay connects a tracker");
+    assert!(tracker.power_address(connection).is_some());
+    assert!(tracker.setup_address(connection).is_none());
+    assert!(transport.active());
+    assert!(observed.try_iter().next().is_none());
+    let automatic_logs = transport.take_logs();
+    assert!(!automatic_logs.is_empty());
+    assert!(automatic_logs.iter().all(|log| matches!(
+        log.action,
+        LogAction::Dropped {
+            reason: DropReason::CommandNotAllowed,
+            ..
+        }
+    )));
+
+    let operations = operation_state(&tracker, None, Some(&power.runtime));
+    let gate = operation_gate(
+        crate::run::operation_scope(features),
+        None,
+        false,
+        true,
+        false,
+        tracker.has_attached(),
+    );
+    power.runtime.action_checked(
+        1_700,
+        PowerAction::Off {
+            slot: connection.target.slot,
+            conn: connection.conn,
+        },
+        operations,
+        gate,
+    );
+    assert_eq!(
+        power.runtime.view().slots[connection.target.slot.index()],
+        PowerState::Busy
+    );
+    transport.step_with_power(1_700, 0, &mut tracker, Vec::new(), &mut power);
+    let [intent] = power.intents.as_slice() else {
+        panic!("one real power intent must be queued");
+    };
+    let intent = *intent;
+    let deadline = Instant::now() + LIMIT;
+    // Each main-loop tick retires one rejected automatic intent before APF can
+    // reach the worker. Continue ticking instead of blocking the sender queue.
+    while transport.needs_tick() {
+        assert!(
+            Instant::now() < deadline,
+            "power-only worker did not finish"
+        );
+        transport.step_with_power(1_701, 0, &mut tracker, Vec::new(), &mut power);
+        thread::yield_now();
+    }
+    assert_eq!(observed.recv_timeout(LIMIT).unwrap(), b"APF");
+    assert_eq!(
+        transport
+            .take_logs()
+            .iter()
+            .filter(|log| log.id == CommandId::Tc41 && log.action == LogAction::Sent)
+            .count(),
+        1
+    );
+    assert!(observed.try_iter().next().is_none());
+
+    let mut leave = fixture().remove(0);
+    leave.mono_us = 1_702_000;
+    leave.bytes[5] = 1;
+    let outputs = tracker.report(&leave);
+    power.runtime.update_connections(1_702, &tracker);
+    assert!(matches!(
+        PowerSender::assemble(&power, intent, &tracker),
+        Err(DropReason::Disconnected)
+    ));
+    transport.step_with_power(1_702, 0, &mut tracker, outputs, &mut power);
+    leave.mono_us = 1_703_000;
+    leave.bytes[5] = 0;
+    tracker.report(&leave);
+    let mut data = fixture().remove(1);
+    data.mono_us = 1_703_000;
+    tracker.report(&data);
+    let replacement = tracker.setup_connections()[connection.target.slot.index()].unwrap();
+    assert_ne!(replacement.conn, connection.conn);
+    assert!(tracker.power_address(replacement).is_some());
+    assert!(matches!(
+        PowerSender::assemble(&power, intent, &tracker),
+        Err(DropReason::Disconnected)
+    ));
+    power.runtime.update_connections(1_703, &tracker);
+    let operations = operation_state(&tracker, None, Some(&power.runtime));
+    power.runtime.action_checked(
+        1_703,
+        PowerAction::Off {
+            slot: replacement.target.slot,
+            conn: replacement.conn,
+        },
+        operations,
+        gate,
+    );
+    let replacement_intents = PowerSender::take_sends(&mut power);
+    let [replacement_intent] = replacement_intents.as_slice() else {
+        panic!("reconnection must produce one real power intent");
+    };
+    let replacement_intent = *replacement_intent;
+    assert!(PowerSender::assemble(&power, replacement_intent, &tracker).is_ok());
+    transport.stop_with_power(1_704, &mut tracker, &mut power);
+    assert!(matches!(
+        PowerSender::assemble(&power, replacement_intent, &tracker),
+        Err(DropReason::Disconnected)
+    ));
+    assert!(observed.try_iter().next().is_none());
+}
+
+#[test]
 fn real_power_adapter_sends_apf_once_and_matches_disconnect_before_receipt() {
     use openut_runtime::power::{PowerAction, PowerConfig, PowerOutput, PowerState};
 

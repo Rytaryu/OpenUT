@@ -28,6 +28,18 @@ impl WifiObservation {
 }
 
 impl TrackerEvents {
+    /// Keep manual power addressing independent of tracking's private Wi-Fi data.
+    #[cfg(any(windows, test))]
+    pub(crate) fn with_features(config: Config, features: openut_command::FeatureSet) -> Self {
+        let mut adapter = if features.contains(openut_command::Operation::Tracking) {
+            Self::trial_with_config(config)
+        } else {
+            Self::with_config(config)
+        };
+        adapter.power_addresses = features.contains(openut_command::Operation::Power);
+        adapter
+    }
+
     #[cfg(test)]
     pub(crate) fn trial() -> Self {
         Self::trial_with_config(Config::default())
@@ -41,6 +53,7 @@ impl TrackerEvents {
 
     pub(crate) fn downgrade(&mut self) {
         self.trial = false;
+        self.power_addresses = false;
         if let Some(wifi) = self.runtime.host_wifi() {
             wifi.forget();
         }
@@ -53,7 +66,7 @@ impl TrackerEvents {
     }
 
     pub(super) fn observe_address(&mut self, slot: Slot, departure_notice: bool) {
-        if self.trial
+        if (self.trial || self.power_addresses)
             && let Some(observation) = &mut self.slots[slot.index()]
         {
             // Called only for a report accepted for this connection. The decoder's
@@ -112,8 +125,22 @@ impl TrackerEvents {
 
     /// Only resolve an address for the same connection while sending is authorized.
     pub(crate) fn setup_address(&self, connection: SetupConnection) -> Option<TrackerAddress> {
+        if !self.trial {
+            return None;
+        }
+        self.connection_address(connection)
+    }
+
+    pub(crate) fn power_address(&self, connection: SetupConnection) -> Option<TrackerAddress> {
+        if !self.trial && !self.power_addresses {
+            return None;
+        }
+        self.connection_address(connection)
+    }
+
+    fn connection_address(&self, connection: SetupConnection) -> Option<TrackerAddress> {
         let slot = connection.target.slot;
-        if !self.trial || self.runtime.setup_connection(slot) != Some(connection) {
+        if self.runtime.setup_connection(slot) != Some(connection) {
             return None;
         }
         let observation = self.slots[slot.index()].as_ref()?;
@@ -428,6 +455,60 @@ mod tests {
             Output::Send(send) => Some(send),
             _ => None,
         })
+    }
+
+    #[test]
+    fn power_only_addresses_do_not_enable_tracking_setup_or_private_wifi() {
+        let features =
+            openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Power]);
+        let mut adapter = TrackerEvents::with_features(Config::default(), features);
+        let mut outputs = adapter.start(0);
+        outputs.extend(adapter.report(&pair(1, 2, 1, false)));
+        outputs.extend(adapter.report(&text(1, 2, 1, b"2NAZZ")));
+        let first = adapter.setup_connections()[2].unwrap();
+        assert!(adapter.power_address(first).is_some());
+        assert!(adapter.setup_address(first).is_none());
+        assert!(adapter.setup_select_host(1, first).is_empty());
+        assert!(adapter.setup_prepare_host(1, first).is_empty());
+        adapter.enable_pairing();
+        assert!(!adapter.pairing_send_allowed());
+        outputs.extend(adapter.advance_tracking_to(1_002));
+        let automatic: Vec<_> = sends(outputs).collect();
+        assert!(!automatic.is_empty());
+        assert!(
+            automatic
+                .into_iter()
+                .all(|send| compile(&adapter, send).is_none())
+        );
+
+        let (_, wifi) = adapter.decode(&text(1_003, 2, 1, b"WHsynthetic-name,synthetic-pass,5975"));
+        assert!(wifi.expect("passive Wi-Fi presence").0.borrow().is_none());
+
+        adapter.report(&pair(1_004, 2, 1, true));
+        assert!(adapter.power_address(first).is_none());
+        adapter.report(&pair(1_005, 2, 1, false));
+        adapter.report(&text(1_006, 2, 1, b"2NAZZ"));
+        let second = adapter.setup_connections()[2].unwrap();
+        assert_ne!(second.conn, first.conn);
+        assert!(adapter.power_address(first).is_none());
+        assert!(adapter.power_address(second).is_some());
+        assert!(adapter.setup_address(second).is_none());
+
+        adapter.downgrade();
+        assert!(adapter.power_address(second).is_none());
+        adapter.report(&text(1_007, 2, 1, b"2NAZZ"));
+        assert!(adapter.power_address(second).is_none());
+
+        let mut passive =
+            TrackerEvents::with_features(Config::default(), openut_command::FeatureSet::none());
+        passive.start(0);
+        passive.report(&pair(1, 2, 1, false));
+        passive.report(&text(1, 2, 1, b"2NAZZ"));
+        assert!(
+            passive
+                .power_address(passive.setup_connections()[2].unwrap())
+                .is_none()
+        );
     }
 
     #[test]

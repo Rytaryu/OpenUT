@@ -46,6 +46,7 @@ pub(crate) struct TrackerEvents {
     pairing: Option<pairing::PairingTracking>,
 
     trial: bool,
+    power_addresses: bool,
 
     rf_status: Option<ReceivedSlots>,
 }
@@ -70,6 +71,7 @@ impl TrackerEvents {
             pairing: None,
 
             trial: false,
+            power_addresses: false,
 
             rf_status: None,
         }
