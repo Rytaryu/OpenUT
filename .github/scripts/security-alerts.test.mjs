@@ -334,9 +334,9 @@ test('PAUSED performs zero API calls and dry run performs zero mutations', async
 
 test('workflow declares only required permissions, fixed main reads, triggers and no secrets', async () => {
   const workflow = await readFile(new URL('../workflows/security-alerts.yml', import.meta.url), 'utf8');
-  assert.match(workflow, /'37 3,9,15,21 \* \* \*'/);
-  for (const name of ['schedule:', 'workflow_run:', 'push:', 'workflow_dispatch:', 'dry_run:', 'concurrency:', 'cancel-in-progress: false']) assert.ok(workflow.includes(name));
-  assert.match(workflow, /head_branch == 'main'/);
+  // D-233: the periodic summary is retired; the workflow runs only on demand.
+  for (const name of ['workflow_dispatch:', 'dry_run:', 'concurrency:', 'cancel-in-progress: false']) assert.ok(workflow.includes(name));
+  for (const name of ['schedule:', 'workflow_run:', 'push:']) assert.ok(!workflow.includes(name));
   assert.match(workflow, /ref: \$\{\{ github.event.repository.default_branch \}\}/);
   assert.match(workflow, /node-version: '22'/);
   assert.doesNotMatch(workflow, /secrets\./);

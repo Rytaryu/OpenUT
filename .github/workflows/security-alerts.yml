@@ -1,16 +1,8 @@
 name: Security alerts
 
+# Code Scanning alerts are reviewed by the owner in the Security tab (D-233).
+# The periodic summary issue is retired; this workflow now runs only on demand.
 on:
-  schedule:
-    - cron: '37 3,9,15,21 * * *'
-  workflow_run:
-    workflows: [CodeQL]
-    types: [completed]
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/security-alerts.yml
-      - .github/scripts/security-alerts*.mjs
   workflow_dispatch:
     inputs:
       dry_run:
@@ -22,7 +14,6 @@ permissions: {}
 
 jobs:
   monitor:
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
