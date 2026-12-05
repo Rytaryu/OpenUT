@@ -85,7 +85,8 @@ impl ReleaseDesktop {
             .collect();
         for device in &display.devices {
             if let Some(serial) = &device.serial {
-                self.known_values.add(SecretKind::Tracker, serial.as_str());
+                self.known_values
+                    .add(SecretKind::Tracker, serial.0.as_str());
             }
         }
     }

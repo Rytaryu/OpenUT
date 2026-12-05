@@ -81,7 +81,7 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
             }
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
-                    egui::Id::new("release-cards"),
+                    egui::Id::unique("release-cards"),
                     Vec::<crate::ui::release::Card>::new(),
                 )
             });

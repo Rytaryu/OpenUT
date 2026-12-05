@@ -129,7 +129,9 @@ pub(super) fn draw(
             let release_cards = ui
                 .ctx()
                 .data(|data| {
-                    data.get_temp::<Vec<crate::ui::release::Card>>(egui::Id::new("release-cards"))
+                    data.get_temp::<Vec<crate::ui::release::Card>>(egui::Id::unique(
+                        "release-cards",
+                    ))
                 })
                 .unwrap_or_default();
             release::cards(ui, &release_cards);
@@ -539,7 +541,7 @@ fn table(
                 }
             }
 
-            { action }
+            action
         })
         .inner
 }

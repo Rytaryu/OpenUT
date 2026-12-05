@@ -3,7 +3,7 @@ pub(in crate::ui::desktop) mod release;
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use openut::config::NotifyConfig;
 
-use super::{BG, IDLE, INK, INK_2, LINE, PANEL, PANEL_2, focus_ring, font, label, pill};
+use super::{BG, IDLE, INK, INK_2, LINE, PANEL, PANEL_2, focus_ring, font, label};
 
 use crate::ui::view::settings::{
     FrequencyView, SAVE_ERROR_TEXT, SettingRow, SettingsPage, SettingsState, pages_for,

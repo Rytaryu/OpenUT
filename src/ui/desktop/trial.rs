@@ -531,7 +531,7 @@ impl Window {
         if let Some(settings) = &mut self.settings {
             let cards = settings.cards(ui.ctx());
             ui.ctx()
-                .data_mut(|data| data.insert_temp(egui::Id::new("release-cards"), cards));
+                .data_mut(|data| data.insert_temp(egui::Id::unique("release-cards"), cards));
         }
         let display = self.display();
         let pairing = self.pairing.as_ref().map(|snapshot| &snapshot.pairing);

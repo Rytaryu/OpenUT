@@ -45,19 +45,19 @@ pub(super) fn viewport(
 
 /// Content publishes only presentation state; the frame keeps it outside the drag rectangle.
 pub(super) fn release_banner(context: &Context, shown: bool, modal: bool) {
-    context.data_mut(|data| data.insert_temp(Id::new("release-banner"), (shown, modal)));
+    context.data_mut(|data| data.insert_temp(Id::unique("release-banner"), (shown, modal)));
 }
 
 pub(super) fn take_release_open(context: &Context) -> bool {
     context
-        .data_mut(|data| data.remove_temp::<bool>(Id::new("release-open-version")))
+        .data_mut(|data| data.remove_temp::<bool>(Id::unique("release-open-version")))
         .unwrap_or(false)
 }
 
 fn update_banner(ui: &mut Ui, strip: Rect, scale: f32) -> Option<Rect> {
     let (shown, modal) = ui
         .ctx()
-        .data(|data| data.get_temp::<(bool, bool)>(Id::new("release-banner")))
+        .data(|data| data.get_temp::<(bool, bool)>(Id::unique("release-banner")))
         .unwrap_or_default();
     if !shown {
         return None;
@@ -75,7 +75,7 @@ fn update_banner(ui: &mut Ui, strip: Rect, scale: f32) -> Option<Rect> {
         size,
     );
     let response = ui
-        .interact(rect, Id::new("release-banner-button"), Sense::CLICK)
+        .interact(rect, Id::unique("release-banner-button"), Sense::CLICK)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     if response.hovered() {
@@ -109,7 +109,7 @@ fn update_banner(ui: &mut Ui, strip: Rect, scale: f32) -> Option<Rect> {
     );
     if response.clicked() && !modal {
         ui.ctx()
-            .data_mut(|data| data.insert_temp(Id::new("release-open-version"), true));
+            .data_mut(|data| data.insert_temp(Id::unique("release-open-version"), true));
         ui.ctx().request_repaint();
     }
     Some(rect)
