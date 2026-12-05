@@ -10,9 +10,6 @@ pub use dongle::{
 pub(crate) use tracker::build_setup_intent;
 pub use tracker::{CameraRate, FwStage, SetupCommand, TrackerCommand, TrackingRole, WifiSecret};
 
-/// Identifies binaries that opt in to unverified commands. The trial launcher uses it in its banner.
-pub const TRIAL_BUILD_MARKER: &str = "OPENUT-UNVERIFIED-COMMANDS-BUILD";
-
 pub(crate) fn lookup(id: CommandId) -> Option<TrackerBuilder> {
     if id.spec().risk.is_prohibited() {
         return None;

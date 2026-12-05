@@ -33,7 +33,7 @@ impl PowerRuntime {
         Self {
             flow: Power::new(config),
             connections: [None; Slot::COUNT],
-            allowed: Err(PowerBlock::TrialDisabled),
+            allowed: Err(PowerBlock::FeatureUnavailable),
             sends: Vec::new(),
             effects: Vec::new(),
             now_ms: 0,

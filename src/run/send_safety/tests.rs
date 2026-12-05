@@ -6,12 +6,14 @@ use openut_runtime::Current;
 
 use super::{SafetyReason, SendGate, SendSafety, StopNotice, monitor};
 
-#[cfg(feature = "unverified-commands")]
 mod boundaries;
 
 #[test]
 fn monitor_stops_on_its_first_probe_if_the_server_is_running() {
-    let safety = SendSafety::new(Arc::new(SendGate::new(Current::default())));
+    let safety = SendSafety::new(Arc::new(SendGate::with_features(
+        Current::default(),
+        openut_command::FeatureSet::all(),
+    )));
     monitor(
         &safety,
         250,
@@ -31,7 +33,10 @@ fn monitor_stops_on_its_first_probe_if_the_server_is_running() {
 
 #[test]
 fn monitor_probes_immediately_and_accounts_for_probe_time() {
-    let safety = SendSafety::new(Arc::new(SendGate::new(Current::default())));
+    let safety = SendSafety::new(Arc::new(SendGate::with_features(
+        Current::default(),
+        openut_command::FeatureSet::all(),
+    )));
     let clock = Cell::new(10);
     let mut probe_times = Vec::new();
     monitor(
@@ -55,7 +60,10 @@ fn monitor_probes_immediately_and_accounts_for_probe_time() {
 
 #[test]
 fn the_first_cause_survives_later_requests() {
-    let safety = SendSafety::new(Arc::new(SendGate::new(Current::default())));
+    let safety = SendSafety::new(Arc::new(SendGate::with_features(
+        Current::default(),
+        openut_command::FeatureSet::all(),
+    )));
     safety.trip(10, SafetyReason::CaptureOverflow);
     safety.trip(9, SafetyReason::HubAppeared);
     assert_eq!(
@@ -75,7 +83,10 @@ fn prepared_output_and_later_validity_updates_do_not_reopen_a_safety_stop() {
         SafetyReason::HubAppeared,
         SafetyReason::DongleRemoved,
     ] {
-        let gate = Arc::new(SendGate::new(Current::default()));
+        let gate = Arc::new(SendGate::with_features(
+            Current::default(),
+            openut_command::FeatureSet::all(),
+        ));
         let safety = SendSafety::new(Arc::clone(&gate));
         safety.trip(10, reason);
         let stopped = safety.notice();
@@ -88,7 +99,6 @@ fn prepared_output_and_later_validity_updates_do_not_reopen_a_safety_stop() {
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn latched_actions_keep_the_cause_ahead_of_generic_blocks_and_current_hub_wins() {
     use openut_runtime::pairing::PairingBlock;
@@ -150,18 +160,17 @@ fn latched_actions_keep_the_cause_ahead_of_generic_blocks_and_current_hub_wins()
     );
     assert_eq!(
         pairing_allowed(None, false, false),
-        Err(PairingBlock::TrialDisabled)
+        Err(PairingBlock::FeatureUnavailable)
     );
     assert_eq!(
         power_allowed(None, false, false),
-        Err(PowerBlock::TrialDisabled)
+        Err(PowerBlock::FeatureUnavailable)
     );
     assert_eq!(pairing_allowed(None, false, true), Ok(()));
     assert_eq!(power_allowed(None, false, true), Ok(()));
     assert_eq!(setup_restart_required(None, false, true), None);
 }
 
-#[cfg(feature = "unverified-commands")]
 mod transport {
     use std::io::{self, Write};
     use std::sync::Mutex;
@@ -273,12 +282,16 @@ mod transport {
         let (received, worker_before_check) = channel();
         let (resume_worker, may_check) = channel();
         let may_check = Mutex::new(may_check);
-        let gate = Arc::new(SendGate::with_hook(current(), move |point| {
-            if point == HookPoint::BeforeCheckLock {
-                received.send(()).unwrap();
-                may_check.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
-            }
-        }));
+        let gate = Arc::new(SendGate::with_hook(
+            current(),
+            openut_command::FeatureSet::all(),
+            move |point| {
+                if point == HookPoint::BeforeCheckLock {
+                    received.send(()).unwrap();
+                    may_check.lock().unwrap().recv_timeout(TIMEOUT).unwrap();
+                }
+            },
+        ));
         let safety = Arc::new(SendSafety::new(Arc::clone(&gate)));
         let clock = Arc::new(AtomicU64::new(0));
         let (wait_interval, monitor_waiting) = channel();
@@ -353,7 +366,10 @@ mod transport {
 
     #[test]
     fn trip_keeps_the_accepted_marker_even_after_the_worker_clears_it() {
-        let gate = Arc::new(SendGate::new(current()));
+        let gate = Arc::new(SendGate::with_features(
+            current(),
+            openut_command::FeatureSet::all(),
+        ));
         let safety = SendSafety::new(Arc::clone(&gate));
         let calls = Arc::new(AtomicUsize::new(0));
         let sink_calls = Arc::clone(&calls);
@@ -398,14 +414,15 @@ mod transport {
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn actual_scope_and_latched_stop_do_not_depend_on_transport_activity() {
     use super::operation_gate;
-    use crate::run::Trial;
     use openut_runtime::operations::{BlockReason, Decision, Operation, Operations};
 
-    let scope = Trial::W14.scope().operation_scope();
+    let scope = crate::run::operation_scope(openut_command::FeatureSet::all().restricted_to(&[
+        openut_command::Operation::Tracking,
+        openut_command::Operation::Power,
+    ]));
     let slot = openut_runtime::Slot::new(0).unwrap();
     let gate = operation_gate(scope, None, false, false, false, false);
     assert_eq!(
@@ -426,7 +443,9 @@ fn actual_scope_and_latched_stop_do_not_depend_on_transport_activity() {
         );
     }
     let gate = operation_gate(
-        Trial::K4.scope().operation_scope(),
+        crate::run::operation_scope(
+            openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+        ),
         None,
         false,
         true,
@@ -439,11 +458,9 @@ fn actual_scope_and_latched_stop_do_not_depend_on_transport_activity() {
     );
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn pairing_admission_uses_the_live_snapshot_without_replacing_continuation_safety() {
     use super::{operation_gate, operation_state};
-    use crate::run::Trial;
     use crate::run::display::input::TrackerEvents;
     use openut_runtime::operations::{Conflict, Decision, Operation};
     use openut_runtime::pairing::{PairingAction, PairingBlock};
@@ -454,7 +471,10 @@ fn pairing_admission_uses_the_live_snapshot_without_replacing_continuation_safet
     tracker.set_pairing_allowed(0, Ok(()));
     assert!(!tracker.has_attached());
     let gate = operation_gate(
-        Trial::K5.scope().operation_scope(),
+        crate::run::operation_scope(openut_command::FeatureSet::all().restricted_to(&[
+            openut_command::Operation::Tracking,
+            openut_command::Operation::Pairing,
+        ])),
         None,
         false,
         true,
@@ -491,7 +511,6 @@ fn pairing_admission_uses_the_live_snapshot_without_replacing_continuation_safet
     );
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn source_exit_wait_rechecks_live_hub_without_replacing_or_rearming_the_latched_stop() {
     use openut_runtime::pairing::PairingBlock;
@@ -500,7 +519,10 @@ fn source_exit_wait_rechecks_live_hub_without_replacing_or_rearming_the_latched_
 
     use super::{missing_dongle_reason, pairing_block, power_block, setup_block};
 
-    let gate = Arc::new(SendGate::new(Current::default()));
+    let gate = Arc::new(SendGate::with_features(
+        Current::default(),
+        openut_command::FeatureSet::all(),
+    ));
     let safety = SendSafety::new(Arc::clone(&gate));
     safety.trip(10, SafetyReason::DongleRemoved);
     let original = safety.notice();

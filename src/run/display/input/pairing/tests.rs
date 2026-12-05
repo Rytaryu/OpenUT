@@ -819,7 +819,7 @@ fn hub_appearance_and_read_only_mode_do_not_emit_pairing_commands() {
     assert_eq!(unapproved.pairing_view().state, PairingState::Stopped);
     assert_eq!(
         unapproved.pairing_view().blocked,
-        Some(PairingBlock::TrialDisabled)
+        Some(PairingBlock::FeatureUnavailable)
     );
     assert!(!unapproved.pairing_send_allowed());
 

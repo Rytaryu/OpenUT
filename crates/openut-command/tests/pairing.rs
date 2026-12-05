@@ -1,5 +1,3 @@
-#![cfg(feature = "unverified-commands")]
-
 use openut_command::{
     EmptyPairingSlots, PairingSlot, Report, close_pairing, open_pairing, query_pairing_slots,
     unpair_slot,

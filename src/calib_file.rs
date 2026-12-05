@@ -99,13 +99,13 @@ pub fn invalidate(path: &Path) -> io::Result<()> {
 
 /// A persisted map-setup marker and the original file contents. Dropping this
 /// value keeps the marker.
-#[cfg(any(all(windows, feature = "unverified-commands"), test))]
+#[cfg(any(windows, test))]
 pub(crate) struct SetupInvalidation {
     path: PathBuf,
     previous: Option<Vec<u8>>,
 }
 
-#[cfg(any(all(windows, feature = "unverified-commands"), test))]
+#[cfg(any(windows, test))]
 impl SetupInvalidation {
     pub(crate) fn prepare(path: &Path) -> io::Result<Self> {
         let previous = read_bytes(path)?;

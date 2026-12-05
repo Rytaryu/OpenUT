@@ -1,6 +1,11 @@
 #[allow(unsafe_code)]
-pub(super) fn detach() {
-    // SAFETY: FreeConsole takes no arguments and detaches only the calling process.
-    // A process started without a console can continue when the call returns zero.
-    unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+pub(super) fn attach_parent() {
+    // SAFETY: ATTACH_PARENT_PROCESS is the documented sentinel, not a pointer.
+    // This changes only this process's console attachment. Failure (including
+    // no parent console or an existing attachment) leaves normal dispatch usable.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(
+            windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
+        )
+    };
 }

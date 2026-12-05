@@ -424,7 +424,6 @@ pub(super) fn run_until(
     run_inner(title, viewport, draw, refresh, finished, None)
 }
 
-#[cfg(feature = "unverified-commands")]
 pub(super) fn run_trial_until(
     title: &str,
     viewport: egui::ViewportBuilder,

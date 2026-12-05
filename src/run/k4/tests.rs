@@ -8,21 +8,19 @@ use openut_dongle::record::{RawReport, Record, RecordReader};
 
 use super::*;
 use crate::dongle_send::queue::LogAction;
-use crate::run::Trial;
 
-#[cfg(feature = "unverified-commands")]
 mod exit;
-#[cfg(feature = "unverified-commands")]
+
 mod frequency;
-#[cfg(feature = "unverified-commands")]
+
 mod mvp;
-#[cfg(feature = "unverified-commands")]
+
 mod pairing;
-#[cfg(feature = "unverified-commands")]
+
 mod power;
-#[cfg(feature = "unverified-commands")]
+
 mod setup;
-#[cfg(feature = "unverified-commands")]
+
 mod wake;
 
 const RECORDING: &str =
@@ -101,7 +99,6 @@ fn replay_reports(
     (outputs, logs)
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn trial_recording_keeps_private_fields_out_of_console_logs_and_shared_output() {
     use std::fs;
@@ -159,10 +156,12 @@ fn trial_recording_keeps_private_fields_out_of_console_logs_and_shared_output() 
     reports.insert(1, identity);
 
     let mut tracker = TrackerEvents::trial();
-    let gate = Arc::new(SendGate::new(tracker.current()));
+    let gate = Arc::new(SendGate::with_features(
+        tracker.current(),
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+    ));
     let worker = SendWorker::spawn(Arc::clone(&gate), || Some(FakeSink)).unwrap();
-    let mut transport =
-        K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K4.scope());
+    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
     let mut display = TrackingDisplay::new();
     let mut console = Vec::new();
     let (_, logs) = replay_reports(&mut tracker, &mut transport, reports, |at, raw, batch| {
@@ -264,7 +263,11 @@ fn expected_commands() -> Vec<CommandId> {
 #[test]
 fn shadow_replays_the_command_order_without_a_transport_or_physical_wifi_event() {
     let mut tracker = TrackerEvents::new();
-    let mut transport = K4Transport::shadow(0, tracker.current(), Trial::K4.scope());
+    let mut transport = K4Transport::shadow(
+        0,
+        tracker.current(),
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+    );
     assert!(!transport.active());
     let (outputs, logs) = replay(&mut tracker, &mut transport);
     assert_eq!(commands(&logs, Mode::Shadow), expected_commands());
@@ -281,7 +284,6 @@ fn shadow_replays_the_command_order_without_a_transport_or_physical_wifi_event()
     assert!(!transport.needs_tick());
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn trial_replays_the_same_logical_order_and_the_real_physical_reports() {
     use std::sync::mpsc::{self, Sender};
@@ -303,12 +305,14 @@ fn trial_replays_the_same_logical_order_and_the_real_physical_reports() {
     }
 
     let mut tracker = TrackerEvents::trial();
-    let gate = Arc::new(SendGate::new(tracker.current()));
+    let gate = Arc::new(SendGate::with_features(
+        tracker.current(),
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+    ));
     let (report_tx, report_rx) = mpsc::channel();
     let worker = SendWorker::spawn(Arc::clone(&gate), move || Some(RecordingSink(report_tx)))
         .expect("create synthetic sender");
-    let mut transport =
-        K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K4.scope());
+    let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
     assert!(transport.active());
     let (outputs, logs) = replay(&mut tracker, &mut transport);
     assert_eq!(commands(&logs, Mode::Device), expected_commands());
@@ -353,7 +357,6 @@ fn trial_replays_the_same_logical_order_and_the_real_physical_reports() {
     assert!(!transport.active());
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn rejected_wifi_shape_logs_only_a_reason_and_does_not_send_the_wifi_tail() {
     use std::sync::mpsc::{self, Sender};
@@ -393,12 +396,14 @@ fn rejected_wifi_shape_logs_only_a_reason_and_does_not_send_the_wifi_tail() {
     let mut name_failure_line = None;
     for (fields, expected) in cases {
         let mut tracker = TrackerEvents::trial();
-        let gate = Arc::new(SendGate::new(tracker.current()));
+        let gate = Arc::new(SendGate::with_features(
+            tracker.current(),
+            openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+        ));
         let (report_tx, report_rx) = mpsc::channel();
         let worker = SendWorker::spawn(Arc::clone(&gate), move || Some(RecordingSink(report_tx)))
             .expect("create synthetic sender");
-        let mut transport =
-            K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR", Trial::K4.scope());
+        let mut transport = K4Transport::with_worker(0, gate, worker, CameraRate::Hz50, *b"FR");
         let (outputs, logs) = replay_reports(
             &mut tracker,
             &mut transport,
@@ -464,31 +469,26 @@ fn rejected_wifi_shape_logs_only_a_reason_and_does_not_send_the_wifi_tail() {
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn stopping_drains_the_accepted_receipt_without_waiting_or_submitting_the_tail() {
     check_saved_stop_boundary(StopPhase::DuringCall);
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn delayed_notice_keeps_the_started_boundary_after_the_receipt_is_reaped() {
     check_saved_stop_boundary(StopPhase::AfterCall);
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn earlier_safety_stop_owns_the_boundary_when_the_foreground_disconnects() {
     check_saved_stop_boundary(StopPhase::BeforeInvalidation);
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn saved_stop_does_not_repeat_a_previously_logged_invalidation() {
     check_saved_stop_boundary(StopPhase::AfterInvalidation);
 }
 
-#[cfg(feature = "unverified-commands")]
 enum StopPhase {
     DuringCall,
     AfterCall,
@@ -496,7 +496,6 @@ enum StopPhase {
     AfterInvalidation,
 }
 
-#[cfg(feature = "unverified-commands")]
 fn check_saved_stop_boundary(phase: StopPhase) {
     use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -531,7 +530,10 @@ fn check_saved_stop_boundary(phase: StopPhase) {
         host_pick_ms: 100,
         ..Config::default()
     });
-    let gate = Arc::new(SendGate::new(tracker.current()));
+    let gate = Arc::new(SendGate::with_features(
+        tracker.current(),
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+    ));
     let (entered, did_enter) = mpsc::channel();
     let (release, resume) = mpsc::channel();
     let (closed, did_close) = mpsc::channel();
@@ -543,14 +545,8 @@ fn check_saved_stop_boundary(phase: StopPhase) {
         })
     })
     .unwrap();
-    let mut transport = K4Transport::with_worker(
-        0,
-        Arc::clone(&gate),
-        worker,
-        CameraRate::Hz50,
-        *b"FR",
-        Trial::K4.scope(),
-    );
+    let mut transport =
+        K4Transport::with_worker(0, Arc::clone(&gate), worker, CameraRate::Hz50, *b"FR");
     let initial = tracker.start(0);
     transport.step(0, 1234, &mut tracker, initial);
     for report in fixture().into_iter().take(2) {
@@ -659,7 +655,11 @@ fn check_saved_stop_boundary(phase: StopPhase) {
 
 #[test]
 fn a_transport_without_a_startup_wake_keeps_its_guidance_unavailable() {
-    let transport = K4Transport::shadow(0, Current::default(), Trial::K4.scope());
+    let transport = K4Transport::shadow(
+        0,
+        Current::default(),
+        openut_command::FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking]),
+    );
     assert_eq!(
         transport.wake_view(),
         openut_runtime::wake::WakeView {

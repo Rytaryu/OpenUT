@@ -12,8 +12,8 @@ use crate::driver_reg::{external_drivers, registry_path};
 use crate::paths::{StagedFile, replace_file, stage_file};
 
 use super::{
-    Original, RestoreRecord, SETTINGS_FILE, driver_state, is_hub_driver, is_openut_driver,
-    restore_enable, set_enable, settings_path,
+    HubDriverState, Original, RestoreRecord, SETTINGS_FILE, driver_state, is_hub_driver,
+    is_openut_driver, restore_enable, set_enable, settings_path,
 };
 
 #[cfg(test)]
@@ -144,12 +144,22 @@ impl HubDriver {
 
     /// Read at startup only. An unavailable settings file cannot prove the warning applies.
     pub fn startup_notice(&self) -> Option<&'static str> {
-        let registry = self.registry().ok()?;
+        (self.state().ok()? == HubDriverState::Enabled).then_some(DUPLICATE_TRACKERS)
+    }
+
+    /// Read the state needed by release startup and settings, without writing.
+    pub fn state(&self) -> Result<HubDriverState, HubDriverError> {
+        let registry = self.registry()?;
         if !external_drivers(&registry).any(is_hub_driver) {
-            return None;
+            return Ok(HubDriverState::Absent);
         }
-        let state = read_settings(&settings_path(&registry)?).ok()?.state;
-        (state != Original::Disabled).then_some(DUPLICATE_TRACKERS)
+        let path = settings_path(&registry).ok_or(HubDriverError::MissingSettings)?;
+        let state = read_settings(&path)?.state;
+        Ok(if state == Original::Disabled {
+            HubDriverState::Disabled
+        } else {
+            HubDriverState::Enabled
+        })
     }
 
     /// Apply one explicit user request. No filesystem writes are needed for status or startup.

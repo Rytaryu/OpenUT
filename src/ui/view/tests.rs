@@ -120,9 +120,9 @@ fn typed_connection_advice_preserves_the_requested_action_without_device_details
             "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください",
         ),
         (
-            ConnectionAdvice::FirstPairTry,
+            ConnectionAdvice::FirstPairHub,
             "ペアリング済みの|トラッカーが|ありません",
-            "openut run --try MVPで|起動し直してください",
+            "VIVE Hubで|ペアリングしてから、|OpenUTを|起動し直してください",
         ),
         (
             ConnectionAdvice::Reconnect,
@@ -189,7 +189,7 @@ fn typed_connection_advice_preserves_the_requested_action_without_device_details
             ConnectionAdvice::PowerOn
             | ConnectionAdvice::Retry
             | ConnectionAdvice::FirstPair
-            | ConnectionAdvice::FirstPairTry => {}
+            | ConnectionAdvice::FirstPairHub => {}
             ConnectionAdvice::UnknownHost => {
                 assert!(plain_headline.contains("OpenUTの起動前につながった"));
                 assert!(plain_action.contains("すべてのトラッカーの電源を入れ直してください"));
@@ -725,7 +725,6 @@ fn watcher_status_rows_keep_the_last_text_with_muted_indicators() {
     }
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn full_display_serials_never_become_power_or_setup_guidance_tails() {
     use openut_runtime::power::{PowerAction, PowerState, PowerView};

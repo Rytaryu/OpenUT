@@ -430,7 +430,6 @@ pub(in crate::ui) struct Blocked {
 
 pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
     let (heading, detail) = match reason {
-        Failure::SendingDisabled => super::super::operation_reason::TRIAL_DISABLED,
         Failure::Conflict(reason) => super::super::operation_reason::conflict(reason),
         Failure::DongleStopped => super::super::operation_reason::DONGLE_STOPPED,
         Failure::AttachedTrackers => (

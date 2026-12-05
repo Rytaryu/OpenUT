@@ -206,7 +206,10 @@ mod tests {
     fn opens_and_closes_even_a_non_send_sink_on_the_worker() {
         let (opened, open_thread) = mpsc::channel();
         let (closed, close_thread) = mpsc::channel();
-        let gate = Arc::new(SendGate::new(Current::default()));
+        let gate = Arc::new(SendGate::with_features(
+            Current::default(),
+            openut_command::FeatureSet::all(),
+        ));
         let worker = SendWorker::spawn(gate, move || {
             opened.send(thread::current().id()).unwrap();
             Some(NoSendSink {
@@ -225,7 +228,10 @@ mod tests {
 
     #[test]
     fn open_failure_returns_only_a_startup_reason() {
-        let gate = Arc::new(SendGate::new(Current::default()));
+        let gate = Arc::new(SendGate::with_features(
+            Current::default(),
+            openut_command::FeatureSet::all(),
+        ));
         assert!(matches!(
             SendWorker::spawn(gate, || None::<NoSendSink>),
             Err(WorkerStartError::Open)
@@ -251,12 +257,18 @@ mod tests {
         }
         let (entered, closing) = mpsc::channel();
         let (release, released) = mpsc::channel();
-        let worker = SendWorker::spawn(Arc::new(SendGate::new(Current::default())), move || {
-            Some(ClosingSink {
-                entered,
-                release: released,
-            })
-        })
+        let worker = SendWorker::spawn(
+            Arc::new(SendGate::with_features(
+                Current::default(),
+                openut_command::FeatureSet::all(),
+            )),
+            move || {
+                Some(ClosingSink {
+                    entered,
+                    release: released,
+                })
+            },
+        )
         .unwrap();
         let closed = worker.closed_signal();
         assert!(!closed.load(Ordering::Acquire));
@@ -271,7 +283,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "unverified-commands")]
     mod trial {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -315,7 +326,7 @@ mod tests {
 
         fn handed(seq: u64) -> Handed {
             let report = tracker_builder(CommandId::Tc09)
-                .expect("trial command")
+                .expect("offline command builder")
                 .build(
                     TrackerAddress::from_bytes([0, 0, 0, 0, 1]),
                     TrackerCommand::FwStage(FwStage::BeforeTracking),
@@ -358,7 +369,10 @@ mod tests {
         fn returns_one_result_for_each_accepted_report_and_does_not_retry() {
             let mut current = Current::default();
             current.connections[0] = Some(ConnId(1));
-            let gate = Arc::new(SendGate::new(current));
+            let gate = Arc::new(SendGate::with_features(
+                current,
+                openut_command::FeatureSet::all(),
+            ));
             let calls = Arc::new(AtomicUsize::new(0));
             let sink_calls = Arc::clone(&calls);
             let mut worker =
@@ -397,7 +411,10 @@ mod tests {
             let first = handed(1);
             let mut current = Current::default();
             current.connections[0] = Some(ConnId(1));
-            let gate = Arc::new(SendGate::new(current));
+            let gate = Arc::new(SendGate::with_features(
+                current,
+                openut_command::FeatureSet::all(),
+            ));
             let mut worker = SendWorker::spawn(gate, move || {
                 Some(BlockingSink {
                     entered,
@@ -442,9 +459,13 @@ mod tests {
             let closed_on_worker = Arc::clone(&sink_closed);
             let mut current = Current::default();
             current.connections[0] = Some(ConnId(1));
-            let mut worker = SendWorker::spawn(Arc::new(SendGate::new(current)), move || {
-                Some(PanickingSink(closed_on_worker))
-            })
+            let mut worker = SendWorker::spawn(
+                Arc::new(SendGate::with_features(
+                    current,
+                    openut_command::FeatureSet::all(),
+                )),
+                move || Some(PanickingSink(closed_on_worker)),
+            )
             .unwrap();
             let closed = worker.closed_signal();
             worker.try_submit(handed(1)).unwrap();

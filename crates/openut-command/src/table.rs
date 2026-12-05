@@ -21,6 +21,14 @@ pub enum Risk {
 }
 
 impl Risk {
+    /// Only these documented categories may carry an owner's confirmation.
+    pub const fn can_be_confirmed(self) -> bool {
+        matches!(
+            self,
+            Self::StateChanging | Self::Query | Self::UserActionOnly
+        )
+    }
+
     /// Identifies explicit prohibitions, including a prohibited subcommand in a group.
     pub const fn is_prohibited(self) -> bool {
         matches!(
@@ -60,7 +68,9 @@ pub struct CommandSpec {
 }
 
 macro_rules! catalog {
-    ($($id:ident => ($name:literal, $risk:ident, $confidence:ident),)+) => {
+    (@owner) => { None };
+    (@owner $confirmation:expr) => { $confirmation };
+    ($($id:ident => ($name:literal, $risk:ident, $confidence:ident $(, $confirmation:expr)?),)+) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub enum CommandId { $($id,)+ }
 
@@ -81,7 +91,7 @@ macro_rules! catalog {
                 id: CommandId::$id,
                 risk: Risk::$risk,
                 confidence: Confidence::$confidence,
-                owner_confirmation: None,
+                owner_confirmation: catalog!(@owner $($confirmation)?),
             },)+
         ];
     };

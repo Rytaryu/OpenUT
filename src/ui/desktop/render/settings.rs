@@ -1,16 +1,19 @@
+pub(in crate::ui::desktop) mod release;
+
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use openut::config::NotifyConfig;
 
-use super::{BG, IDLE, INK, INK_2, LINE, PANEL, PANEL_2, focus_ring, font, label, pill};
+use super::{BG, IDLE, INK, INK_2, LINE, PANEL, PANEL_2, focus_ring, font, label};
 
 use crate::ui::view::settings::{
-    FrequencyView, SAVE_ERROR_TEXT, SettingRow, SettingsPage, SettingsState, pages,
+    FrequencyView, SAVE_ERROR_TEXT, SettingRow, SettingsPage, SettingsState, pages_for,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(in crate::ui::desktop) struct SettingsResponse {
     pub(in crate::ui::desktop) closed: bool,
     pub(in crate::ui::desktop) frequency: Option<u8>,
+    pub(in crate::ui::desktop) action: Option<crate::ui::release::Action>,
 }
 
 pub(in crate::ui::desktop) fn settings(
@@ -72,9 +75,11 @@ pub(in crate::ui::desktop) fn settings(
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = vec2(20.0, 2.0);
             ui.vertical(|ui| {
-                for option in pages() {
+                for &option in pages_for(state.release.integrated) {
                     let name = match option {
                         SettingsPage::General => "全般",
+                        SettingsPage::SteamVr => "SteamVR",
+                        SettingsPage::Report => "問題の報告",
                         SettingsPage::Version => "バージョン情報",
                     };
                     if tab(ui, name, state.page == option) {
@@ -93,9 +98,18 @@ pub(in crate::ui::desktop) fn settings(
                                 rows,
                                 state.save_error,
                                 frequency,
+                                state.release.integrated,
                             );
                         }
-                        SettingsPage::Version => version_information(ui, version, state),
+                        SettingsPage::Version => {
+                            result.action = release::version(ui, version, state);
+                        }
+                        SettingsPage::SteamVr => {
+                            result.action = release::steamvr(ui, &state.release);
+                        }
+                        SettingsPage::Report => {
+                            result.action = release::report(ui, state);
+                        }
                     }
                 });
             });
@@ -138,8 +152,10 @@ fn general_settings(
     rows: &[SettingRow],
     save_error: Option<SettingRow>,
     frequency: Option<FrequencyView>,
+    integrated: bool,
 ) -> Option<u8> {
     if rows.contains(&SettingRow::Startup) {
+        let startup_notice = integrated && *autostart && save_error != Some(SettingRow::Startup);
         switches(
             ui,
             [(
@@ -148,6 +164,7 @@ fn general_settings(
                 autostart,
             )],
             save_error,
+            startup_notice,
         );
         ui.add_space(12.0);
     }
@@ -166,7 +183,7 @@ fn general_settings(
             &mut notify.desktop,
         ));
     }
-    switches(ui, notifications, save_error);
+    switches(ui, notifications, save_error, false);
     if rows.contains(&SettingRow::PowerFrequency) {
         ui.add_space(12.0);
         frequency_row(
@@ -306,6 +323,7 @@ fn switches<'a>(
     ui: &mut egui::Ui,
     rows: impl IntoIterator<Item = (SettingRow, &'static str, &'a mut bool)>,
     save_error: Option<SettingRow>,
+    startup_notice: bool,
 ) {
     let rows: Vec<_> = rows.into_iter().collect();
     if rows.is_empty() {
@@ -316,6 +334,7 @@ fn switches<'a>(
     } else {
         0.0
     };
+    let extra = extra + if startup_notice { 28.0 } else { 0.0 };
     let width = ui.available_width();
     let (panel, _) = ui.allocate_exact_size(
         vec2(width, rows.len() as f32 * 52.0 + extra),
@@ -375,46 +394,18 @@ fn switches<'a>(
             inline_error(ui, row, SAVE_ERROR_TEXT);
             top += 28.0;
         }
-    }
-}
-
-fn version_information(ui: &mut egui::Ui, version: &str, state: &mut SettingsState) {
-    let license_error = state.license_error;
-    let height = 156.0 + if license_error.is_some() { 28.0 } else { 0.0 };
-    let (panel, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(panel, 8, PANEL);
-    let left = panel.left() + 20.0;
-    let right = panel.right() - 16.0;
-    let top = panel.top();
-    label(p, pos2(left, top + 26.0), "OpenUT", 14.0, false, INK);
-    let mut field_right = right;
-    for text in version.rsplit("  ") {
-        let galley = p.layout_no_wrap(text.to_owned(), font(14.0, false), INK_2);
-        let width = galley.size().x;
-        let position = pos2(field_right - width, top + 26.0 - galley.size().y / 2.0);
-        p.galley(position, galley, INK_2);
-        field_right -= width + 16.0;
-    }
-    p.hline(panel.x_range(), top + 52.0, Stroke::new(1.0, LINE));
-    label(p, pos2(left, top + 78.0), "ヘルプ", 14.0, false, INK);
-    p.hline(panel.x_range(), top + 104.0, Stroke::new(1.0, LINE));
-    label(p, pos2(left, top + 130.0), "ライセンス", 14.0, false, INK);
-    let button = Rect::from_min_size(pos2(right - 132.0, top + 61.0), vec2(132.0, 34.0));
-    if pill(ui, button, "GitHubで開く", true, false) {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(
-            openut::build_info::current().guide_url(),
-        ));
-    }
-
-    let button = Rect::from_min_size(pos2(right - 132.0, top + 113.0), vec2(132.0, 34.0));
-    if pill(ui, button, "フォルダーを開く", true, false) {
-        state.license_result(crate::ui::licenses::open());
-        ui.ctx().request_repaint();
-    }
-    if let Some(error) = license_error {
-        let row = Rect::from_min_size(pos2(panel.left(), top + 104.0), vec2(panel.width(), 52.0));
-        inline_error(ui, row, error);
+        if kind == SettingRow::Startup && startup_notice {
+            release::notice(
+                ui,
+                panel,
+                row.bottom() - 6.0,
+                &crate::ui::release::Inline::new(
+                    crate::ui::release::Tone::Info,
+                    crate::ui::release::AUTOSTART_NOTICE,
+                ),
+            );
+            top += 28.0;
+        }
     }
 }
 
@@ -948,28 +939,32 @@ mod tests {
                             page: SettingsPage::Version,
                             save_error: Some(SettingRow::Startup),
                             license_error: error,
+                            ..Default::default()
                         },
                         trial,
                     );
                     let panels = cards(&shapes);
-                    assert_eq!(panels.len(), 1);
+                    assert_eq!(panels.len(), 2);
                     let panel = panels[0];
+                    let links = panels[1];
+                    assert_eq!(panel.height(), 104.0);
                     assert_eq!(
-                        panel.height(),
-                        156.0 + if error.is_some() { 28.0 } else { 0.0 }
+                        links.height(),
+                        104.0 + if error.is_some() { 28.0 } else { 0.0 }
                     );
                     for text in [
                         "OpenUT",
-                        "ヘルプ",
-                        "ライセンス",
-                        "GitHubで開く",
-                        "フォルダーを開く",
                         "0.1.0",
                         version_info(trial).kind.label(),
                         "コミット 1234567",
                     ] {
                         assert!(panel.contains_rect(text_rect(&shapes, text)), "{text}");
                     }
+                    for text in ["ヘルプ", "ライセンス", "GitHubで開く", "フォルダーを開く"]
+                    {
+                        assert!(links.contains_rect(text_rect(&shapes, text)), "{text}");
+                    }
+                    assert!(panel.contains_rect(text_rect(&shapes, "新しいバージョンを確認する")));
                     let version = text_rect(&shapes, "0.1.0");
                     let kind = text_rect(&shapes, version_info(trial).kind.label());
                     let commit = text_rect(&shapes, "コミット 1234567");
@@ -978,8 +973,8 @@ mod tests {
                     assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), 0);
                     if let Some(error) = error {
                         let rect = text_rect(&shapes, error);
-                        assert!(panel.contains_rect(rect));
-                        assert_eq!(rect.left(), panel.left() + 44.0);
+                        assert!(links.contains_rect(rect));
+                        assert_eq!(rect.left(), links.left() + 44.0);
                         assert!(rect.top() > text_rect(&shapes, "ライセンス").bottom());
                     }
                 }

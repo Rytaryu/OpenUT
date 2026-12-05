@@ -4,6 +4,8 @@
 pub(crate) enum SettingsPage {
     #[default]
     General,
+    SteamVr,
+    Report,
     Version,
 }
 
@@ -13,6 +15,9 @@ pub(crate) enum SettingRow {
     SteamVrNotification,
     DesktopNotification,
     PowerFrequency,
+    UpdateCheck,
+    RecordNextStart,
+    UnconfirmedCommands,
 }
 
 pub(crate) const SAVE_ERROR_TEXT: &str = "設定を保存できませんでした";
@@ -30,8 +35,22 @@ impl FrequencyView {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn pages() -> [SettingsPage; 2] {
     [SettingsPage::General, SettingsPage::Version]
+}
+
+pub(crate) fn pages_for(integrated: bool) -> &'static [SettingsPage] {
+    if integrated {
+        &[
+            SettingsPage::General,
+            SettingsPage::SteamVr,
+            SettingsPage::Report,
+            SettingsPage::Version,
+        ]
+    } else {
+        &[SettingsPage::General, SettingsPage::Version]
+    }
 }
 
 /// The caller supplies whether TC-07 is permitted in the current build and session.
@@ -65,6 +84,7 @@ pub(crate) struct SettingsState {
     pub(crate) page: SettingsPage,
     pub(crate) save_error: Option<SettingRow>,
     pub(crate) license_error: Option<&'static str>,
+    pub(crate) release: crate::ui::release::ReleaseState,
 }
 
 impl SettingsState {
@@ -80,6 +100,7 @@ impl SettingsState {
     pub(crate) fn change_page(&mut self, page: SettingsPage) {
         if self.page != page {
             self.license_error = None;
+            self.release.clear_feedback();
         }
         self.page = page;
     }
@@ -87,6 +108,7 @@ impl SettingsState {
     pub(crate) fn closed(&mut self) {
         self.save_error = None;
         self.license_error = None;
+        self.release.clear_feedback();
     }
 
     pub(crate) fn hidden(&mut self) {
@@ -103,6 +125,16 @@ mod tests {
 
     #[test]
     fn frequency_row_requires_tracking_and_permission_in_each_build() {
+        assert_eq!(
+            pages_for(true),
+            &[
+                SettingsPage::General,
+                SettingsPage::SteamVr,
+                SettingsPage::Report,
+                SettingsPage::Version
+            ]
+        );
+        assert_eq!(pages_for(false), &pages());
         assert_eq!(pages(), [SettingsPage::General, SettingsPage::Version]);
         for trial in [false, true] {
             for tracking in [false, true] {
@@ -128,6 +160,23 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn release_preference_save_failures_follow_the_same_rollback_feedback_contract() {
+        for row in [
+            SettingRow::UpdateCheck,
+            SettingRow::RecordNextStart,
+            SettingRow::UnconfirmedCommands,
+        ] {
+            let mut state = SettingsState::default();
+            state.save_result(row, Err("fake denied write".to_owned()));
+            assert_eq!(state.save_error, Some(row));
+            state.change_page(SettingsPage::Version);
+            assert_eq!(state.save_error, Some(row));
+            state.closed();
+            assert_eq!(state.save_error, None);
         }
     }
 

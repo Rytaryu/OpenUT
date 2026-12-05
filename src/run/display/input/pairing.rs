@@ -97,7 +97,7 @@ impl TrackerEvents {
             return Vec::new();
         };
         let allowed = if allowed.is_ok() && !self.trial {
-            Err(PairingBlock::TrialDisabled)
+            Err(PairingBlock::FeatureUnavailable)
         } else {
             allowed
         };

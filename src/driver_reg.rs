@@ -12,6 +12,12 @@ use crate::run::AppLog;
 use crate::steamvr_settings::HubDriver;
 use crate::steamvr_settings::HubToggle;
 
+mod release;
+pub use release::{
+    DriverRegistration, ExternalDriver, RegistrationAudit, RegistrationPlan, StartupPlan,
+    registration, startup_plan,
+};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DriverAction {
     Register,
@@ -38,6 +44,7 @@ enum Failure {
     FindExecutable(io::ErrorKind),
     StartUtility(io::ErrorKind),
     UtilityExit(Option<i32>),
+    Verify,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -99,6 +106,7 @@ impl fmt::Display for DriverError {
             Failure::UtilityExit(None) => {
                 write!(f, "SteamVR の vrpathreg.exe が途中で終了しました。")
             }
+            Failure::Verify => write!(f, "SteamVR のドライバーの登録を確認できませんでした。"),
         }?;
         if let Some(action) = self.manual {
             write!(
@@ -149,35 +157,12 @@ pub fn run(action: DriverAction) -> Result<(), DriverError> {
     if !cfg!(windows) {
         return Err(Failure::UnsupportedPlatform.into());
     }
-    let registry = std::env::var_os("LOCALAPPDATA")
-        .filter(|directory| !directory.is_empty())
-        .map(|directory| registry_path(Path::new(&directory)))
-        .ok_or_else(|| DriverError::from(Failure::MissingLocalAppData).with_manual(action))?;
-    let utility = find_vrpathreg(&registry).map_err(|error| error.with_manual(action))?;
-    if !utility.is_file() {
-        return Err(DriverError::from(Failure::MissingUtility).with_manual(action));
+    let registration = registration().map_err(|error| error.with_manual(action))?;
+    match action {
+        DriverAction::Register => registration.register(|_| {}).map(|_| ()),
+        DriverAction::Unregister => registration.unregister(|_| {}).map(|_| ()),
     }
-    let executable =
-        std::env::current_exe().map_err(|error| Failure::FindExecutable(error.kind()))?;
-    let directory = executable
-        .parent()
-        .ok_or(Failure::FindExecutable(io::ErrorKind::NotFound))?
-        .join("openut");
-    let status = Command::new(utility)
-        .arg(action.argument())
-        .arg(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|error| {
-            DriverError::from(Failure::StartUtility(error.kind())).with_manual(action)
-        })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Failure::UtilityExit(status.code()).into())
-    }
+    .map_err(|error| error.with_manual(action))
 }
 
 #[cfg(not(windows))]
@@ -195,28 +180,62 @@ pub(crate) fn hub_driver() -> Result<HubDriver, String> {
 }
 
 #[cfg(windows)]
-fn steamvr_running() -> io::Result<bool> {
+pub fn steamvr_running() -> io::Result<bool> {
     use openut_dongle::process_windows::ProcessList;
 
     // Use a fresh snapshot for each check so a reused PID cannot retain its old name.
     ProcessList::new()?.any_running(&["vrserver.exe", "vrmonitor.exe"])
 }
 
+#[cfg(not(windows))]
+pub fn steamvr_running() -> io::Result<bool> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// Read the Hub driver's state without exposing installation paths.
+pub fn hub_state()
+-> Result<crate::steamvr_settings::HubDriverState, crate::steamvr_settings::HubDriverError> {
+    #[cfg(windows)]
+    {
+        hub_driver()
+            .map_err(|_| crate::steamvr_settings::HubDriverError::MissingSettings)?
+            .state()
+    }
+    #[cfg(not(windows))]
+    {
+        Err(crate::steamvr_settings::HubDriverError::ProcessUnavailable)
+    }
+}
+
 pub fn toggle_hub(action: HubToggle) -> Result<&'static str, String> {
     #[cfg(windows)]
     {
-        let driver = hub_driver()?;
-        let mut log = AppLog::open();
-        driver
-            .toggle(action, steamvr_running, |line| {
-                log.write(format_args!("{line}"))
-            })
-            .map_err(|error| error.to_string())
+        toggle_hub_typed(action).map_err(|error| error.to_string())
     }
     #[cfg(not(windows))]
     {
         let _ = action;
         Err(HUB_DRIVER_WINDOWS_ONLY.to_owned())
+    }
+}
+
+/// Apply the same guarded Hub toggle while retaining the UI's error category.
+pub fn toggle_hub_typed(
+    action: HubToggle,
+) -> Result<&'static str, crate::steamvr_settings::HubDriverError> {
+    #[cfg(windows)]
+    {
+        let driver =
+            hub_driver().map_err(|_| crate::steamvr_settings::HubDriverError::MissingSettings)?;
+        let mut log = AppLog::open();
+        driver.toggle(action, steamvr_running, |line| {
+            log.write(format_args!("{line}"))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = action;
+        Err(crate::steamvr_settings::HubDriverError::ProcessUnavailable)
     }
 }
 

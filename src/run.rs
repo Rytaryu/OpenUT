@@ -8,9 +8,10 @@ mod calibration;
 mod capture;
 #[cfg(any(windows, test))]
 mod display;
-#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+#[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod exit_io;
+mod feature_scope;
 pub mod frequency;
 #[cfg(any(windows, test))]
 pub mod handoff;
@@ -20,24 +21,26 @@ mod hub_status;
 mod k4;
 #[cfg(any(windows, test))]
 mod latency;
-#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+#[cfg(any(test, windows))]
 pub mod pairing_io;
 pub mod pipeline;
-#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+#[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod trial_io;
-pub mod trial_scope;
-pub use trial_scope::{Trial, TrialScope};
-#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+pub use feature_scope::{
+    FeatureSet, SelectedFeatures, enabled_features, operation_scope, prepare_options,
+    starting_unconfirmed,
+};
+#[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod power_io;
 #[cfg(any(windows, test))]
 mod recording;
-#[cfg(any(all(windows, feature = "unverified-commands"), test))]
+#[cfg(any(windows, test))]
 mod send_safety;
-#[cfg(feature = "unverified-commands")]
+
 pub mod setup_cue;
-#[cfg(all(any(windows, test), feature = "unverified-commands"))]
+#[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod setup_io;
 #[cfg(windows)]
@@ -49,13 +52,15 @@ pub(crate) use windows::AppLog;
 pub struct RunOptions {
     pub config_path: Option<PathBuf>,
     pub record: bool,
-    pub trial: Option<Trial>,
+    pub integrated: bool,
+    pub autostart: bool,
+    pub selection: Option<SelectedFeatures>,
 }
 
-/// Keep a callback installed while the original process waits for its child.
+/// Console supervisors retain their callback; desktop supervisors need no console API.
 #[cfg(windows)]
-pub fn hold_console_for_restart() -> Result<impl Drop, String> {
-    stop_windows::ConsoleStop::install()
+pub fn hold_console_for_restart(desktop: bool) -> Result<impl Drop, String> {
+    stop_windows::ConsoleStop::for_desktop(desktop)
         .map_err(|_| "Ctrl+C で終了する準備ができませんでした。".to_owned())
 }
 
@@ -70,17 +75,21 @@ pub fn restart_notice(message: &str) {
 #[cfg(any(windows, test))]
 fn effective_settings_line(
     bridge: crate::config::BridgeSettings,
-    trial: Option<Trial>,
+    features: FeatureSet,
     camera_rate: crate::hub_camera_rate::CameraRate,
     wake: bool,
 ) -> String {
-    let trial = trial.map_or("off", Trial::as_str);
+    let features = if features == FeatureSet::none() {
+        "なし".to_owned()
+    } else {
+        features.labels().join("、")
+    };
     let angular_velocity = match bridge.angular_velocity {
         crate::config::AngularVelocity::Off => "off",
         crate::config::AngularVelocity::Body => "body",
     };
     format!(
-        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} identify_wait_ms={} --try={trial} camera_fps={} Hz wake={wake}",
+        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} identify_wait_ms={} features={features} camera_fps={} Hz wake={wake}",
         bridge.send_velocity,
         bridge.extra_prediction_ms,
         bridge.identify_wait_ms,
@@ -88,16 +97,47 @@ fn effective_settings_line(
     )
 }
 
-pub const TRIAL_UNAVAILABLE: &str =
-    "この版には、確かめる前の命令が入っていないため、K4 を試せません。";
-pub const PAIRING_TRIAL_UNAVAILABLE: &str =
-    "この版には、確かめる前の命令が入っていないため、K5 を試せません。";
-pub const SETUP_TRIAL_UNAVAILABLE: &str =
-    "この版には、確かめる前の命令が入っていないため、K6 を試せません。";
-pub const MVP_TRIAL_UNAVAILABLE: &str =
-    "この版には、確かめる前の命令が入っていないため、MVP を試せません。";
-pub const POWER_TRIAL_UNAVAILABLE: &str =
-    "この版には、確かめる前の命令が入っていないため、W14 を試せません。";
+#[cfg(any(windows, test))]
+fn development_stamp(
+    kind: crate::build_info::BuildKind,
+    enabled: bool,
+    catalog: &[openut_command::CommandSpec],
+) -> Option<String> {
+    use openut_command::Operation;
+    if kind != crate::build_info::BuildKind::Development {
+        return None;
+    }
+    let confirmed = FeatureSet::available(true, false, catalog);
+    let operations: Vec<_> = Operation::ALL
+        .into_iter()
+        .filter(|operation| !confirmed.contains(*operation))
+        .collect();
+    if operations.is_empty() {
+        return None;
+    }
+    if !enabled {
+        return Some("確かめる前の命令　使わない（設定）".to_owned());
+    }
+    let labels = operations
+        .iter()
+        .map(|operation| operation.label())
+        .collect::<Vec<_>>()
+        .join("、");
+    let mut ids = Vec::new();
+    for operation in operations {
+        for id in operation.commands() {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+    }
+    let ids = ids
+        .into_iter()
+        .map(|id| id.as_str())
+        .collect::<Vec<_>>()
+        .join("、");
+    Some(format!("確かめる前の命令を使う機能　{labels}（{ids}）"))
+}
 
 pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
     run_with_options(RunOptions {
@@ -107,18 +147,6 @@ pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
 }
 
 pub fn run_with_options(options: RunOptions) -> Result<(), String> {
-    if !cfg!(feature = "unverified-commands")
-        && let Some(trial) = options.trial
-    {
-        let notice = match trial {
-            Trial::K4 => TRIAL_UNAVAILABLE,
-            Trial::K5 => PAIRING_TRIAL_UNAVAILABLE,
-            Trial::K6 => SETUP_TRIAL_UNAVAILABLE,
-            Trial::W14 => POWER_TRIAL_UNAVAILABLE,
-            Trial::Mvp => MVP_TRIAL_UNAVAILABLE,
-        };
-        return Err(notice.to_owned());
-    }
     #[cfg(windows)]
     {
         windows::start(options)
@@ -160,7 +188,7 @@ mod windows {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc::RecvTimeoutError;
-    #[cfg(feature = "unverified-commands")]
+
     use std::sync::mpsc::{self, Sender};
     use std::thread;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -172,44 +200,44 @@ mod windows {
     use openut_dongle::record::EndReason;
     use openut_dongle::run::{Clock, Stamp};
     use openut_dongle::source_windows::DeviceList;
-    #[cfg(feature = "unverified-commands")]
+
     use openut_dongle::source_windows::HidReportSource;
-    #[cfg(feature = "unverified-commands")]
+
     use openut_runtime::operations::{BlockReason, Decision, Operation};
-    #[cfg(feature = "unverified-commands")]
+
     use openut_runtime::pairing::PairingAction;
-    #[cfg(feature = "unverified-commands")]
+
     use openut_runtime::setup::Failure;
 
-    use super::Trial;
     use super::calibration::CalibrationRuntime;
     use super::capture::{CaptureItem, capture_prepared, drain_after_stop};
     use super::display::{TrackingDisplay, input::TrackerEvents};
-    #[cfg(feature = "unverified-commands")]
+    use openut_command::{FeatureSet, Operation as Feature};
+
     use super::exit_io::ExitUiRuntime;
     use super::frequency::FrequencySettings;
     use super::hub_status::HubStatus;
     use super::k4::K4Transport;
-    #[cfg(feature = "unverified-commands")]
+
     use super::k4::{PowerSender, SetupSender};
-    #[cfg(feature = "unverified-commands")]
+
     use super::pairing_io::{PairingRuntime, PairingSource, Tick, publish_display};
     use super::pipeline::Pipeline;
-    #[cfg(feature = "unverified-commands")]
+
     use super::power_io::{PowerRuntime, PowerSnapshot, PowerUiRuntime};
     use super::recording::{PRIVATE_RECORDING_NOTICE, RECORDING_LIMIT_NOTICE, Recording};
-    #[cfg(feature = "unverified-commands")]
+
     use super::send_safety::{
         SafetyReason, SendSafety, missing_dongle_reason, monitor, operation_gate, operation_state,
         pairing_allowed, pairing_block, power_allowed, power_block, setup_restart_required,
     };
-    #[cfg(feature = "unverified-commands")]
+
     use super::setup_io::{SetupAction, SetupRuntime, SetupSnapshot, SetupUiRuntime, probe_source};
     use super::stop_windows::ConsoleStop;
     use crate::bridge_out::BridgeOut;
     use crate::config::{K4Settings, RunConfig};
     use crate::paths::{AppPaths, RestartHandoffFile, TrackerNamesFile, TrackerNamesLoadNotice};
-    #[cfg(feature = "unverified-commands")]
+
     use openut_runtime::power::{PowerAction, PowerConfig, PowerInput, PowerOutput};
 
     const IDLE_POLL: Duration = Duration::from_millis(100);
@@ -218,13 +246,15 @@ mod windows {
     const LOG_INTERVAL_US: u64 = 10_000_000;
     const TRACKER_NAMES_SAVE_NOTICE: &str = "トラッカーの名前の表を保存できませんでした。この起動では、新しいトラッカーには届いた順の名前を使います。";
 
-    #[cfg(feature = "unverified-commands")]
     #[derive(Default)]
-    struct TrialUi {
-        pairing: Option<PairingRuntime>,
-        setup: Option<SetupUiRuntime>,
-        power: Option<PowerUiRuntime>,
-        exit: Option<ExitUiRuntime>,
+    pub(super) struct RuntimeUi {
+        pub(super) pairing: Option<PairingRuntime>,
+        pub(super) setup: Option<SetupUiRuntime>,
+        pub(super) power: Option<PowerUiRuntime>,
+        pub(super) exit: Option<ExitUiRuntime>,
+        pub(super) firmware: Option<Arc<std::sync::Mutex<Vec<crate::verified::FirmwareNotice>>>>,
+        pub(super) known_values: Option<Arc<std::sync::Mutex<crate::report::KnownValues>>>,
+        pub(super) steamvr: Option<Arc<std::sync::Mutex<super::trial_io::SteamVrConnection>>>,
     }
 
     struct RunSettings {
@@ -233,49 +263,28 @@ mod windows {
     }
 
     pub fn start(options: super::RunOptions) -> Result<(), String> {
-        if options.trial == Some(Trial::K5) {
-            return Err("ペアリングの試験はメインウィンドウから操作してください。".to_owned());
-        }
-        start_internal(
-            options,
-            #[cfg(feature = "unverified-commands")]
-            TrialUi::default(),
-        )
+        start_internal(options, RuntimeUi::default())
     }
 
-    #[cfg(feature = "unverified-commands")]
-    pub(super) fn start_trial(
+    pub(super) fn start_integrated(
         options: super::RunOptions,
-        pairing: PairingRuntime,
-        setup: SetupUiRuntime,
-        power: PowerUiRuntime,
-        exit: ExitUiRuntime,
+        ui: RuntimeUi,
     ) -> Result<(), String> {
-        start_internal(
-            options,
-            TrialUi {
-                pairing: Some(pairing),
-                setup: Some(setup),
-                power: Some(power),
-                exit: Some(exit),
-            },
-        )
+        start_internal(options, ui)
     }
 
-    fn start_internal(
-        options: super::RunOptions,
-        #[cfg(feature = "unverified-commands")] ui: TrialUi,
-    ) -> Result<(), String> {
+    fn start_internal(options: super::RunOptions, ui: RuntimeUi) -> Result<(), String> {
+        let options = super::prepare_options(options);
+        let features = super::enabled_features(&options);
+        let unconfirmed = super::starting_unconfirmed(&options);
         let paths = AppPaths::resolve(options.config_path.as_deref(), None);
-        #[cfg(feature = "unverified-commands")]
+
         let frequency = ui
             .pairing
             .as_ref()
             .map(PairingRuntime::frequency)
             .or_else(|| ui.setup.as_ref().map(SetupUiRuntime::frequency))
             .or_else(|| ui.power.as_ref().map(PowerUiRuntime::frequency));
-        #[cfg(not(feature = "unverified-commands"))]
-        let frequency: Option<FrequencySettings> = None;
         let frequency =
             frequency.unwrap_or_else(|| FrequencySettings::open(paths.config.as_deref()));
         let mut log = AppLog::open();
@@ -283,17 +292,13 @@ mod windows {
             "{}",
             crate::build_info::current().startup_line()
         ));
-        #[cfg(feature = "unverified-commands")]
-        {
-            let marker = openut_command::TRIAL_BUILD_MARKER;
-            println!("{marker}　試し用の版");
-            log.write(format_args!("{marker}　試し用の版"));
-            if let Some(trial) = options.trial {
-                for line in trial.scope().startup_lines() {
-                    println!("{line}");
-                    log.write(format_args!("{line}"));
-                }
-            }
+
+        if let Some(stamp) = super::development_stamp(
+            crate::build_info::current().kind,
+            unconfirmed,
+            openut_command::COMMANDS,
+        ) {
+            log.write(format_args!("{stamp}"));
         }
         log.write(format_args!("OpenUT を起動します。"));
         let (config, warning) = RunConfig::read(paths.config.as_deref());
@@ -304,21 +309,33 @@ mod windows {
                 log.write(format_args!("{}", warning.message()));
             }
         }
-        if let Some(notice) = crate::driver_reg::hub_driver()
-            .ok()
-            .and_then(|driver| driver.startup_notice())
+        if !options.integrated
+            && let Some(notice) = crate::driver_reg::hub_driver()
+                .ok()
+                .and_then(|driver| driver.startup_notice())
         {
             report_notice(notice, &mut io::stdout().lock(), &mut log)?;
         }
+        let record_next =
+            match crate::config::ReleaseSettings::take_record_next_start(paths.config.as_deref()) {
+                Ok(record) => record,
+                Err(error) => {
+                    log.write(format_args!(
+                        "次の起動で記録を残す設定を書き戻せませんでした（{:?}）。",
+                        error.kind()
+                    ));
+                    false
+                }
+            };
+        let record = options.record || record_next;
         let handoff_file = RestartHandoffFile::new(paths.tracker_names.as_deref());
         let result = run_with(
             RunSettings { config, frequency },
-            options.trial,
-            options.record,
+            features,
+            record,
             TrackerNamesFile::new(paths.tracker_names),
             handoff_file,
             &mut log,
-            #[cfg(feature = "unverified-commands")]
             ui,
         );
         match &result {
@@ -330,21 +347,29 @@ mod windows {
 
     fn run_with(
         settings: RunSettings,
-        trial_mode: Option<Trial>,
+        features: FeatureSet,
         record: bool,
         mut names_file: TrackerNamesFile,
         handoff_file: RestartHandoffFile,
         log: &mut AppLog,
-        #[cfg(feature = "unverified-commands")] ui: TrialUi,
+        ui: RuntimeUi,
     ) -> Result<(), String> {
-        #[cfg(feature = "unverified-commands")]
-        let TrialUi {
+        let RuntimeUi {
             mut pairing,
             setup: setup_ui,
             power: power_ui,
             exit: mut exit_ui,
+            firmware: firmware_ui,
+            known_values: report_known_values,
+            steamvr: steamvr_ui,
         } = ui;
         let RunSettings { config, frequency } = settings;
+        let mut firmware_notices = crate::verified::FirmwareNotices::new(
+            crate::verified::Verified::embedded()
+                .map_err(|_| "確かめたファームウェアの一覧を読み取れませんでした。".to_owned())?,
+        );
+        let mut private_report_values = crate::report::KnownValues::default();
+        let mut private_report_decoder = openut_dongle::decode::Decoder::default();
         let (names, name_load_notice) = names_file.load();
         if let Some(notice) = name_load_notice {
             if notice == TrackerNamesLoadNotice::Busy {
@@ -366,26 +391,30 @@ mod windows {
         let mut processes =
             ProcessList::new().map_err(|_| "VIVE Hub の動作を確認できませんでした。".to_owned())?;
         let initially_running = processes.server_running(&guard);
-        #[cfg(feature = "unverified-commands")]
+
         let startup_hub_running = initially_running;
-        let console_stop = create_console_stop()?;
-        #[cfg(feature = "unverified-commands")]
+        let desktop = pairing.is_some();
+        let console_stop = create_console_stop(desktop)?;
+
         let (initially_running, setup_source) = if let Some(pairing) = pairing.as_mut() {
-            let source = wait_for_trial_source(
+            let source = wait_for_desktop_source(
                 pairing,
                 setup_ui.as_ref(),
                 power_ui.as_ref(),
                 exit_ui.as_ref(),
                 &console_stop,
                 || {
-                    probe_source(processes.server_running(&guard), || {
-                        DeviceList::new()
-                            .and_then(|devices| {
-                                devices.open_dongle().map(|source| (devices, source))
-                            })
-                            .inspect_err(|error| log.write(format_args!("{error}")))
-                            .ok()
-                    })
+                    probe_source(
+                        features != FeatureSet::none() && processes.server_running(&guard),
+                        || {
+                            DeviceList::new()
+                                .and_then(|devices| {
+                                    devices.open_dongle().map(|source| (devices, source))
+                                })
+                                .inspect_err(|error| log.write(format_args!("{error}")))
+                                .ok()
+                        },
+                    )
                 },
             )?;
             let Some(source) = source else {
@@ -395,88 +424,46 @@ mod windows {
         } else {
             (initially_running, None)
         };
-        if let Some(trial @ (Trial::K4 | Trial::K6)) = trial_mode
-            && initially_running
-        {
-            return Err(hub_already_running(trial));
-        }
         let mut runtime_clock = RuntimeClock(Instant::now());
         let mut hub = HubStatus::new(initially_running, Instant::now());
-        let physical = trial_mode.is_some() && !initially_running;
-        #[cfg(feature = "unverified-commands")]
-        let operation_scope = trial_mode
-            .map(|trial| trial.scope().operation_scope())
-            .unwrap_or_default();
-        let startup = match (trial_mode, physical) {
-            (Some(Trial::K4), true) => {
-                "VIVE Hub のサーバーが停止しています。K4 の試験送信を準備します。"
-            }
-            (Some(Trial::K5), true) => {
-                "VIVE Hub のサーバーが停止しています。K5 の試験送信を準備します。"
-            }
-            (Some(Trial::K6), true) => {
-                "VIVE Hub のサーバーが停止しています。K6 の試験送信を準備します。"
-            }
-            (Some(Trial::Mvp), true) => {
-                "VIVE Hub のサーバーが停止しています。MVP の試験送信を準備します。"
-            }
-            (Some(Trial::W14), true) => {
-                "VIVE Hub のサーバーが停止しています。W14 の試験送信を準備します。"
-            }
-            _ => hub.message(),
-        };
-        report_notice(startup, &mut io::stdout().lock(), log)?;
-        #[cfg(feature = "unverified-commands")]
-        let mut setup = if operation_scope.setup {
-            Some(if setup_ui.is_some() {
-                SetupRuntime::new(config.setup)
-            } else {
-                SetupRuntime::open(config.setup)
-                    .map_err(|_| "K6 の試験には入力できるコンソールが必要です。".to_owned())?
-            })
-        } else {
-            None
-        };
-        #[cfg(feature = "unverified-commands")]
+        let physical = features != FeatureSet::none() && !initially_running;
+
+        let operation_scope = super::operation_scope(features);
+        report_notice(hub.message(), &mut io::stdout().lock(), log)?;
+
+        let mut setup = operation_scope
+            .setup
+            .then(|| SetupRuntime::new(config.setup));
+
         if let Some((setup, ui)) = setup.as_mut().zip(setup_ui.as_ref()) {
             setup.attach_ui(ui);
         }
         let mut bridge = BridgeOut::bind(config.port)
             .map_err(|error| format!("SteamVR への送信を準備できません（{}）。", error.kind()))?;
-        #[cfg(feature = "unverified-commands")]
+
         let stop = setup_ui
             .as_ref()
             .map(SetupUiRuntime::stop_flag)
             .or_else(|| power_ui.as_ref().map(PowerUiRuntime::stop_flag));
-        #[cfg(not(feature = "unverified-commands"))]
-        let stop: Option<Arc<AtomicBool>> = None;
         let stop = stop.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-        #[cfg(feature = "unverified-commands")]
-        let pairing_trial = pairing.is_some();
-        #[cfg(not(feature = "unverified-commands"))]
-        let pairing_trial = false;
-        if pairing_trial {
-            println!("終了するには、トレイの「終了」を選ぶか、Ctrl+C を押してください。");
-        } else if matches!(trial_mode, Some(Trial::K6 | Trial::W14)) {
-            println!("終了するには、Ctrl+C を押してください。");
-        } else {
+
+        if !desktop {
             install_console_stop(&stop)?;
         }
         if stop_requested(&stop, &console_stop) {
             return Ok(());
         }
-        let mut tracking = make_tracker(config.k4, physical);
+        let mut tracking =
+            make_tracker(config.k4, physical && features.contains(Feature::Tracking));
         tracking.install_handoff(handoff);
-        #[cfg(feature = "unverified-commands")]
+
         let mut power = operation_scope
             .power
             .then(|| PowerRuntime::new(PowerConfig::default()));
-        #[cfg(feature = "unverified-commands")]
+
         if pairing.is_some() {
             tracking.enable_pairing();
         }
-        #[cfg(not(feature = "unverified-commands"))]
-        let setup_source: Option<(DeviceList, _)> = None;
         let (devices, source) = match setup_source {
             Some((devices, source)) => (devices, Ok(source)),
             None => {
@@ -492,7 +479,7 @@ mod windows {
         let camera_rate = frequency.snapshot().rate;
         log.write(format_args!(
             "{}",
-            super::effective_settings_line(config.bridge, trial_mode, camera_rate, config.k4.wake)
+            super::effective_settings_line(config.bridge, features, camera_rate, config.k4.wake)
         ));
         log.write(format_args!(
             "K4 の設定　client_relink_max={}",
@@ -502,32 +489,26 @@ mod windows {
             config.k4,
             camera_rate,
             physical,
-            trial_mode.unwrap_or(Trial::K4).scope(),
+            features,
             &devices,
             tracking.current(),
             runtime_clock,
         )?
         .with_frequency(frequency);
-        #[cfg(feature = "unverified-commands")]
+
         if let Some(exit) = &exit_ui {
             exit.sender_signal(transport.closed_signal());
         }
-        #[cfg(feature = "unverified-commands")]
+
         let safety = physical.then(|| Arc::new(SendSafety::new(transport.safety_gate())));
-        #[cfg(feature = "unverified-commands")]
+
         let _monitor = safety
             .as_ref()
-            .zip(trial_mode)
-            .map(|(safety, mode)| {
-                HubMonitor::start(
-                    Arc::clone(safety),
-                    runtime_clock,
-                    config.k4.hub_check_ms,
-                    mode,
-                )
+            .map(|safety| {
+                HubMonitor::start(Arc::clone(safety), runtime_clock, config.k4.hub_check_ms)
             })
             .transpose()?;
-        #[cfg(feature = "unverified-commands")]
+
         let source = PairingSource::new(
             source,
             safety
@@ -562,7 +543,6 @@ mod windows {
         let record_deadline = recording.as_ref().map(Recording::deadline_us);
         let recorded_dropped = AtomicU64::new(0);
         let on_overflow = |stamp: Stamp| {
-            #[cfg(feature = "unverified-commands")]
             if let Some(safety) = &safety {
                 safety.trip(stamp.mono_us / 1_000, SafetyReason::CaptureOverflow);
             }
@@ -576,7 +556,7 @@ mod windows {
         let mut progress = Progress::new();
         progress.display.configure_connection_advice(
             config.k4.reconnect_hint_s.saturating_mul(1_000),
-            trial_mode.is_some_and(|trial| trial.scope().operation_scope().pairing),
+            operation_scope.pairing,
         );
         let mut console = io::stdout().lock();
         let calibration_origin = runtime_clock.0;
@@ -609,7 +589,8 @@ mod windows {
             },
             |(mut pipeline, mut calibration, log, reading_started_ms), stream, dropped| {
                 let mut events = tracking.start(reading_started_ms);
-                #[cfg(feature = "unverified-commands")]
+                publish_firmware_notices(&mut firmware_notices, &events, firmware_ui.as_ref(), log);
+
                 if power.is_some() {
                     for notice in progress
                         .display
@@ -620,8 +601,7 @@ mod windows {
                     events.retain(|output| !matches!(output, openut_runtime::Output::Event(_)));
                 }
 
-                #[cfg(feature = "unverified-commands")]
-                if physical && trial_mode.is_some() && !startup_hub_running {
+                if physical && features.contains(Feature::Tracking) && !startup_hub_running {
                     transport = transport
                         .with_wake(
                             runtime_clock.mono_us() / 1_000,
@@ -636,15 +616,20 @@ mod windows {
                 let mut pose_latency = super::latency::PoseLatency::new(runtime_clock.mono_us());
                 let mut resume_shadow = false;
                 let mut pending_capture = None;
-                #[cfg(feature = "unverified-commands")]
+
                 let mut observed_stop = false;
-                #[cfg(feature = "unverified-commands")]
+
                 let mut exit_selected_at = None;
                 let interrupted =
-                    || stop.load(Ordering::Relaxed) || (!pairing_trial && console_stop.requested());
+                    || stop.load(Ordering::Relaxed) || (!desktop && console_stop.requested());
                 let run: Result<(), String> = (|| loop {
                     if interrupted() {
                         break Ok(());
+                    }
+                    if let Some(shared) = &steamvr_ui
+                        && let Ok(mut state) = shared.lock()
+                    {
+                        state.observe(calibration.client_state());
                     }
                     if !transport.active()
                         && let Some(message) =
@@ -652,13 +637,11 @@ mod windows {
                     {
                         report_notice(message, &mut console, log)?;
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     let calibration_allowed = !calibration.has_pending_setup_invalidation()
                         && !setup.as_ref().is_some_and(SetupRuntime::blocks_calibration);
-                    #[cfg(not(feature = "unverified-commands"))]
-                    let calibration_allowed = true;
                     let button_start_allowed = calibration_allowed && !hub.running();
-                    #[cfg(feature = "unverified-commands")]
+
                     let button_start_allowed = button_start_allowed
                         && !setup
                             .as_ref()
@@ -687,15 +670,24 @@ mod windows {
                     if interrupted() {
                         break Ok(());
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     let mut setup_observation = None;
-                    #[cfg(feature = "unverified-commands")]
+
                     let mut setup_button_observation = None;
                     match &pending_capture {
                         Some(CaptureItem::Report(report)) => {
-                            #[cfg(feature = "unverified-commands")]
+                            if private_report_values
+                                .observe_report(&mut private_report_decoder, report)
+                                && let Some(shared) = &report_known_values
+                                && let Ok(mut values) = shared.lock()
+                            {
+                                *values = private_report_values.clone();
+                            }
+                            if let Some(notice) = firmware_notices.observe_nav1_report(report) {
+                                publish_firmware_notice(notice, firmware_ui.as_ref(), log);
+                            }
                             transport.observe_wake_capture(report.mono_us);
-                            #[cfg(feature = "unverified-commands")]
+
                             if setup.is_some() {
                                 let (outputs, observation, button) =
                                     tracking.report_with_setup(report);
@@ -706,11 +698,8 @@ mod windows {
                             } else {
                                 events.extend(tracking.report(report));
                             }
-                            #[cfg(not(feature = "unverified-commands"))]
-                            events.extend(tracking.report(report));
                         }
                         Some(CaptureItem::Idle(at)) => {
-                            #[cfg(feature = "unverified-commands")]
                             transport.observe_wake_capture(at.mono_us);
                             events.extend(tracking.advance_to(at.mono_us / 1_000))
                         }
@@ -719,7 +708,13 @@ mod windows {
                     if interrupted() {
                         break Ok(());
                     }
-                    #[cfg(feature = "unverified-commands")]
+
+                    publish_firmware_notices(
+                        &mut firmware_notices,
+                        &events,
+                        firmware_ui.as_ref(),
+                        log,
+                    );
                     if let Some(power) = power.as_mut() {
                         let input_ms = match &pending_capture {
                             Some(CaptureItem::Report(report)) => report.mono_us / 1_000,
@@ -753,7 +748,7 @@ mod windows {
                     let now_ms = now.mono_us / 1_000;
                     let was_active = transport.active();
                     let unix_s = u64::try_from(now.wall_ms).unwrap_or(0) / 1_000;
-                    #[cfg(feature = "unverified-commands")]
+
                     if exit_selected_at.is_none()
                         && exit_ui.as_ref().is_some_and(ExitUiRuntime::power_requested)
                     {
@@ -782,7 +777,7 @@ mod windows {
                             ));
                         }
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     if exit_selected_at.is_some() && console_stop.requested() {
                         transport.begin_exit();
                         if let Some(power) = power.as_mut() {
@@ -790,7 +785,7 @@ mod windows {
                         }
                         break Ok(());
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some(pairing) = pairing.as_mut() {
                         let allowed = pairing_allowed(
                             safety.as_ref().and_then(|state| state.notice()),
@@ -871,7 +866,7 @@ mod windows {
                             }
                         }
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     let exiting = pairing.as_ref().is_some_and(PairingRuntime::exiting)
                         || setup_ui
                             .as_ref()
@@ -879,7 +874,7 @@ mod windows {
                         || power_ui
                             .as_ref()
                             .is_some_and(PowerUiRuntime::quit_requested);
-                    #[cfg(feature = "unverified-commands")]
+
                     if exiting && exit_selected_at.is_none() {
                         transport.begin_exit();
                         if let Some(setup) = setup.as_mut() {
@@ -890,7 +885,7 @@ mod windows {
                             power.stop(now_ms, None);
                         }
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some(power) = power.as_mut() {
                         // Check the Hub immediately before accepting a user action as well as in
                         // the independent monitor. The physical gate performs its own final check.
@@ -949,12 +944,12 @@ mod windows {
                             transport.begin_exit();
                         }
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     let setup_action = setup_ui
                         .as_ref()
                         .and_then(SetupUiRuntime::next_action)
                         .filter(|_| exit_selected_at.is_none());
-                    #[cfg(feature = "unverified-commands")]
+
                     if setup.is_none() && setup_action == Some(SetupAction::Start) {
                         let hub_running = hub.running() || processes.server_running(&guard);
                         let gate = operation_gate(
@@ -973,13 +968,13 @@ mod windows {
                             ui.reply_to_start(Err(super::setup_io::start_error(reason)));
                         }
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some(setup) = setup.as_mut() {
                         use openut_runtime::setup::{SetupGate, SetupInput};
 
                         let notice = safety.as_ref().and_then(|safety| safety.notice());
                         let gate = SetupGate {
-                            trial_enabled: was_active && notice.is_none(),
+                            feature_enabled: was_active && notice.is_none(),
                             dongle_present: !notice
                                 .is_some_and(|notice| notice.reason == SafetyReason::DongleRemoved),
                             hub_running: notice
@@ -1007,7 +1002,7 @@ mod windows {
                                 setup.set_gate(
                                     now_ms,
                                     SetupGate {
-                                        trial_enabled: false,
+                                        feature_enabled: false,
                                         hub_running: true,
                                         ..gate
                                     },
@@ -1025,26 +1020,7 @@ mod windows {
                             );
                             ui.reply_to_start(setup.start_checked(now_ms, operations, gate));
                         }
-                        let operations = operation_state(&tracking, Some(setup), power.as_ref());
-                        let has_trackers = setup.flow().has_trackers();
-                        let console_host = setup.poll_control_checked(now_ms, operations, || {
-                            let hub_running = hub.running() || processes.server_running(&guard);
-                            if hub_running
-                                && let Some(safety) = &safety
-                                && safety.notice().is_none()
-                            {
-                                safety.trip(now_ms, SafetyReason::HubAppeared);
-                            }
-                            operation_gate(
-                                operation_scope,
-                                safety.as_ref().and_then(|state| state.notice()),
-                                hub_running,
-                                true,
-                                has_trackers,
-                                tracking.has_attached(),
-                            )
-                        });
-                        if let Some(host) = button_host.or(console_host) {
+                        if let Some(host) = button_host {
                             match setup.prepare_selected_host(now_ms, || {
                                 calibration.prepare_setup_invalidation()
                             }) {
@@ -1077,7 +1053,7 @@ mod windows {
                             log,
                         );
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     let outputs = transport.step_with_operations(
                         now_ms,
                         unix_s,
@@ -1086,7 +1062,7 @@ mod windows {
                         setup.as_mut().map(|flow| flow as &mut dyn SetupSender),
                         power.as_mut().map(|flow| flow as &mut dyn PowerSender),
                     );
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some(setup) = setup.as_mut() {
                         events.extend(setup.reconcile_host(now_ms, &mut tracking));
                         apply_setup_effects(
@@ -1099,12 +1075,9 @@ mod windows {
                             log,
                         );
                     }
-                    #[cfg(not(feature = "unverified-commands"))]
-                    let outputs =
-                        transport.step(now_ms, unix_s, &mut tracking, std::mem::take(&mut events));
                     let stop_message = (was_active && !transport.active())
                         .then_some("K4 の送り口を停止しました。読み取りを続けます。");
-                    #[cfg(feature = "unverified-commands")]
+
                     let stop_message = if !observed_stop
                         && let Some(notice) = safety.as_ref().and_then(|state| state.notice())
                     {
@@ -1139,7 +1112,7 @@ mod windows {
                     for status in tracking.take_rf_status_logs() {
                         log.write(format_args!("{status}"));
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some(power) = power.as_mut() {
                         apply_power_effects(power, &mut progress.display, power_ui.as_ref(), log);
                     }
@@ -1151,7 +1124,7 @@ mod windows {
                         transport = K4Transport::shadow(
                             config.k4.send_gap_ms,
                             tracking.current(),
-                            trial_mode.unwrap_or(Trial::K4).scope(),
+                            features,
                         );
                         resume_shadow = false;
                     }
@@ -1170,11 +1143,8 @@ mod windows {
                             let (packets, sample) =
                                 pipeline.report_with_sample(&report, runtime_clock.mono_us());
                             if let Some(button) = pipeline.take_tracker_button() {
-                                #[cfg(feature = "unverified-commands")]
                                 let reserved =
                                     setup.as_ref().is_some_and(SetupRuntime::reserves_buttons);
-                                #[cfg(not(feature = "unverified-commands"))]
-                                let reserved = false;
                                 if !reserved {
                                     calibration.add_button(
                                         button.tracker,
@@ -1236,7 +1206,7 @@ mod windows {
                     if let Some(summary) = pose_latency.advance(runtime_clock.mono_us()) {
                         log.write(format_args!("{summary}"));
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some(setup) = setup.as_mut() {
                         setup.print(now_ms, &mut console).map_err(console_error)?;
                     }
@@ -1259,20 +1229,18 @@ mod windows {
                     ) {
                         writeln!(console, "{notice}").map_err(console_error)?;
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     let setup_flow = setup.as_ref().map(SetupRuntime::flow);
-                    #[cfg(not(feature = "unverified-commands"))]
-                    let setup_flow = None;
                     progress.display.update_map_and_calibration(
                         tracking.host_map(),
                         calibration.usable_for_current_space(),
                         setup_flow,
                     );
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some(pairing) = pairing.as_mut() {
                         publish_display(pairing, progress.display.model(), tracking.pairing_view());
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some((ui, setup)) = setup_ui.as_ref().zip(setup.as_ref()) {
                         publish_setup(
                             ui,
@@ -1286,11 +1254,11 @@ mod windows {
                             ),
                         );
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some((ui, power)) = power_ui.as_ref().zip(power.as_ref()) {
                         publish_power(ui, power, &progress.display);
                     }
-                    #[cfg(feature = "unverified-commands")]
+
                     if let Some(exit) = exit_ui.as_mut() {
                         let notice = safety.as_ref().and_then(|safety| safety.notice());
                         let can_power_off = openut_runtime::exit::should_confirm_exit(
@@ -1324,7 +1292,7 @@ mod windows {
                         .map_err(console_error)?;
                 })();
                 let stopped_at = runtime_clock.mono_us() / 1_000;
-                #[cfg(feature = "unverified-commands")]
+
                 if let Some(exit) = &exit_ui {
                     let prepared = pipeline
                         .tracker_names()
@@ -1335,7 +1303,7 @@ mod windows {
                         prepared,
                     ));
                 }
-                #[cfg(feature = "unverified-commands")]
+
                 {
                     if let Some(setup) = setup.as_mut() {
                         setup.set_gate(stopped_at, openut_runtime::setup::SetupGate::default());
@@ -1370,7 +1338,7 @@ mod windows {
                         power.as_mut().map(|flow| flow as &mut dyn PowerSender),
                     );
                 }
-                #[cfg(feature = "unverified-commands")]
+
                 if let Some(setup) = setup.as_mut() {
                     use openut_runtime::setup::{SetupInput, Stage, StartSent};
 
@@ -1423,11 +1391,11 @@ mod windows {
                         );
                     }
                 }
-                #[cfg(feature = "unverified-commands")]
+
                 if let Some(power) = power.as_mut() {
                     apply_power_effects(power, &mut progress.display, power_ui.as_ref(), log);
                 }
-                #[cfg(feature = "unverified-commands")]
+
                 if let Some(exit) = &exit_ui {
                     if let Some(result) = power.as_ref().and_then(PowerRuntime::exit_result) {
                         exit.publish(false, progress.display.model(), Some(result));
@@ -1435,10 +1403,8 @@ mod windows {
                         exit.unavailable(progress.display.model());
                     }
                 }
-                #[cfg(not(feature = "unverified-commands"))]
-                transport.stop(stopped_at, &mut tracking);
                 stop.store(true, Ordering::Relaxed);
-                #[cfg(feature = "unverified-commands")]
+
                 if !observed_stop
                     && let Some(notice) = safety.as_ref().and_then(|state| state.notice())
                 {
@@ -1478,7 +1444,7 @@ mod windows {
             &mut io::stdout().lock(),
             log,
         );
-        #[cfg(feature = "unverified-commands")]
+
         if let Some(pairing) = pairing.as_mut()
             && safety
                 .as_ref()
@@ -1491,7 +1457,7 @@ mod windows {
                 log.write(format_args!("{error}"));
             }
             stop.store(false, Ordering::Relaxed);
-            return wait_for_trial_quit(
+            return wait_for_desktop_quit(
                 (pairing, setup_ui.as_ref(), power_ui.as_ref()),
                 exit_ui.as_ref(),
                 &mut tracking,
@@ -1508,8 +1474,7 @@ mod windows {
         result.and(finish)
     }
 
-    #[cfg(feature = "unverified-commands")]
-    fn blocked_trial_tick(
+    fn blocked_desktop_tick(
         at_ms: u64,
         ui: (
             &mut PairingRuntime,
@@ -1561,8 +1526,7 @@ mod windows {
         Ok(true)
     }
 
-    #[cfg(feature = "unverified-commands")]
-    fn wait_for_trial_source(
+    fn wait_for_desktop_source(
         pairing: &mut PairingRuntime,
         setup: Option<&SetupUiRuntime>,
         power: Option<&PowerUiRuntime>,
@@ -1581,7 +1545,7 @@ mod windows {
                 Err(_) => BlockReason::DongleMissing,
             };
             let at_ms = u64::try_from(clock.elapsed().as_millis()).unwrap_or(u64::MAX);
-            if !blocked_trial_tick(
+            if !blocked_desktop_tick(
                 at_ms,
                 (pairing, setup, power),
                 exit,
@@ -1596,8 +1560,7 @@ mod windows {
         }
     }
 
-    #[cfg(feature = "unverified-commands")]
-    fn wait_for_trial_quit(
+    fn wait_for_desktop_quit(
         ui: (
             &mut PairingRuntime,
             Option<&SetupUiRuntime>,
@@ -1613,7 +1576,7 @@ mod windows {
         let mut display = TrackingDisplay::new();
         loop {
             let at_ms = clock.mono_us() / 1_000;
-            if !blocked_trial_tick(
+            if !blocked_desktop_tick(
                 at_ms,
                 (pairing, setup, power),
                 exit,
@@ -1628,7 +1591,6 @@ mod windows {
         }
     }
 
-    #[cfg(feature = "unverified-commands")]
     fn publish_setup(
         ui: &SetupUiRuntime,
         setup: &SetupRuntime,
@@ -1649,7 +1611,6 @@ mod windows {
         });
     }
 
-    #[cfg(feature = "unverified-commands")]
     fn note_dongle_removed(display: &mut TrackingDisplay, at_ms: u64) {
         display.apply(
             at_ms,
@@ -1659,7 +1620,6 @@ mod windows {
         );
     }
 
-    #[cfg(feature = "unverified-commands")]
     fn apply_setup_effects(
         setup: &mut SetupRuntime,
         now_ms: u64,
@@ -1685,31 +1645,52 @@ mod windows {
         }
     }
 
-    fn make_tracker(config: K4Settings, trial: bool) -> TrackerEvents {
-        #[cfg(feature = "unverified-commands")]
-        if trial {
-            return TrackerEvents::trial_with_config(config.runtime);
+    fn publish_firmware_notices(
+        notices: &mut crate::verified::FirmwareNotices,
+        events: &[openut_runtime::Output],
+        output: Option<&Arc<std::sync::Mutex<Vec<crate::verified::FirmwareNotice>>>>,
+        log: &mut AppLog,
+    ) {
+        for notice in notices.observe_events(events) {
+            publish_firmware_notice(notice, output, log);
         }
-        let _ = trial;
-        TrackerEvents::with_config(config.runtime)
+    }
+
+    fn publish_firmware_notice(
+        notice: crate::verified::FirmwareNotice,
+        output: Option<&Arc<std::sync::Mutex<Vec<crate::verified::FirmwareNotice>>>>,
+        log: &mut AppLog,
+    ) {
+        log.write(format_args!("{}", notice.message()));
+        if let Some(output) = output
+            && let Ok(mut queue) = output.lock()
+        {
+            queue.push(notice);
+        }
+    }
+
+    fn make_tracker(config: K4Settings, tracking_allowed: bool) -> TrackerEvents {
+        if tracking_allowed {
+            TrackerEvents::trial_with_config(config.runtime)
+        } else {
+            TrackerEvents::with_config(config.runtime)
+        }
     }
 
     fn open_transport(
         config: K4Settings,
         camera_rate: crate::hub_camera_rate::CameraRate,
-        trial: bool,
-        scope: super::TrialScope,
+        physical: bool,
+        features: FeatureSet,
         devices: &DeviceList,
         current: openut_runtime::Current,
         runtime_clock: RuntimeClock,
     ) -> Result<K4Transport, String> {
-        #[cfg(feature = "unverified-commands")]
-        if trial {
+        if physical {
             use crate::dongle_send::{SendGate, spawn_windows_worker};
             use openut_command::CameraRate;
-
             let endpoint = devices.dongle_path().map_err(|error| error.to_string())?;
-            let gate = Arc::new(SendGate::new(current));
+            let gate = Arc::new(SendGate::with_features(current, features));
             let worker = spawn_windows_worker(Arc::clone(&gate), endpoint.to_owned(), move || {
                 runtime_clock.mono_us()
             })
@@ -1724,14 +1705,11 @@ mod windows {
                 worker,
                 rate,
                 config.wifi_country,
-                scope,
             ));
         }
-        let _ = (trial, devices, camera_rate, runtime_clock);
-        Ok(K4Transport::shadow(config.send_gap_ms, current, scope))
+        Ok(K4Transport::shadow(config.send_gap_ms, current, features))
     }
 
-    #[cfg(feature = "unverified-commands")]
     fn apply_power_effects(
         power: &mut PowerRuntime,
         display: &mut TrackingDisplay,
@@ -1753,12 +1731,10 @@ mod windows {
         }
     }
 
-    #[cfg(feature = "unverified-commands")]
     fn publish_power(ui: &PowerUiRuntime, power: &PowerRuntime, display: &TrackingDisplay) {
         ui.publish(power_snapshot(power, display));
     }
 
-    #[cfg(feature = "unverified-commands")]
     fn power_snapshot(power: &PowerRuntime, display: &TrackingDisplay) -> PowerSnapshot {
         let model = display.model();
         let actions = power.actions();
@@ -1785,29 +1761,19 @@ mod windows {
         for line in transport.take_logs() {
             log.write(format_args!("{line}"));
         }
-        #[cfg(feature = "unverified-commands")]
+
         for line in transport.take_wake_logs() {
             log.write(format_args!("{line}"));
         }
     }
 
-    fn hub_already_running(trial: Trial) -> String {
-        format!(
-            "VIVE Hub が動いているため、{} の試験を開始できません。",
-            trial.as_str()
-        )
-    }
-
-    #[cfg(feature = "unverified-commands")]
     struct HubMonitor(Sender<()>);
 
-    #[cfg(feature = "unverified-commands")]
     impl HubMonitor {
         fn start(
             safety: Arc<SendSafety>,
             clock: RuntimeClock,
             interval_ms: u64,
-            trial: Trial,
         ) -> Result<Self, String> {
             let (cancel, stop) = mpsc::channel();
             let (ready, first_probe) = mpsc::sync_channel(1);
@@ -1837,20 +1803,20 @@ mod windows {
             // Keep the send loop idle until the monitor completes a clean initial check.
             match first_probe.recv() {
                 Ok(false) => Ok(Self(cancel)),
-                Ok(true) => Err(hub_already_running(trial)),
+                Ok(true) => {
+                    Err("VIVE Hub が動いているため、命令の送信を開始できません。".to_owned())
+                }
                 Err(_) => Err("VIVE Hub の動作を確認できませんでした。".to_owned()),
             }
         }
     }
 
-    #[cfg(feature = "unverified-commands")]
     impl Drop for HubMonitor {
         fn drop(&mut self) {
             let _ = self.0.send(());
         }
     }
 
-    #[cfg(feature = "unverified-commands")]
     fn safety_stop_message(reason: SafetyReason) -> &'static str {
         match reason {
             SafetyReason::HubAppeared => {
@@ -1867,8 +1833,8 @@ mod windows {
         console_stop.requested() || stop.load(Ordering::Relaxed)
     }
 
-    fn create_console_stop() -> Result<ConsoleStop, String> {
-        ConsoleStop::install().map_err(|error| {
+    fn create_console_stop(desktop: bool) -> Result<ConsoleStop, String> {
+        ConsoleStop::for_desktop(desktop).map_err(|error| {
             format!(
                 "Ctrl+C で終了する準備ができませんでした（{}）。",
                 error.kind()
@@ -2142,19 +2108,19 @@ mod startup_tests {
             extra_prediction_ms: 37,
             identify_wait_ms: 12_000,
         };
-        for (trial, name) in [
-            (None, "off"),
-            (Some(Trial::K4), "K4"),
-            (Some(Trial::K5), "K5"),
-            (Some(Trial::K6), "K6"),
-            (Some(Trial::W14), "W14"),
+        for (features, name) in [
+            (FeatureSet::none(), "なし".to_owned()),
+            (
+                FeatureSet::all(),
+                "トラッキング、ペアリング、セットアップ、電源の操作".to_owned(),
+            ),
         ] {
             for rate in [CameraRate::Hz50, CameraRate::Hz60] {
-                let line = effective_settings_line(bridge, trial, rate, true);
+                let line = effective_settings_line(bridge, features, rate, true);
                 assert_eq!(
                     line,
                     format!(
-                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 identify_wait_ms=12000 --try={name} camera_fps={} Hz wake=true",
+                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 identify_wait_ms=12000 features={name} camera_fps={} Hz wake=true",
                         rate.fps()
                     )
                 );
@@ -2162,8 +2128,57 @@ mod startup_tests {
             }
         }
         assert_eq!(
-            effective_settings_line(BridgeSettings::default(), None, CameraRate::Hz60, false),
-            "起動時の設定　send_velocity=true angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 --try=off camera_fps=60 Hz wake=false"
+            effective_settings_line(
+                BridgeSettings::default(),
+                FeatureSet::none(),
+                CameraRate::Hz60,
+                false
+            ),
+            "起動時の設定　send_velocity=true angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
+        );
+    }
+
+    #[test]
+    fn development_log_stamp_follows_the_captured_opt_in_and_catalogue() {
+        use crate::build_info::BuildKind;
+        let catalog: Vec<_> = openut_command::COMMANDS
+            .iter()
+            .map(|spec| openut_command::CommandSpec {
+                owner_confirmation: None,
+                ..*spec
+            })
+            .collect();
+        assert_eq!(development_stamp(BuildKind::Release, true, &catalog), None);
+        assert_eq!(
+            development_stamp(BuildKind::Development, false, &catalog).as_deref(),
+            Some("確かめる前の命令　使わない（設定）")
+        );
+        let line = development_stamp(BuildKind::Development, true, &catalog).unwrap();
+        assert!(line.starts_with(
+            "確かめる前の命令を使う機能　トラッキング、ペアリング、セットアップ、電源の操作（"
+        ));
+        for command in FeatureSet::all().commands() {
+            assert!(line.contains(command.as_str()));
+        }
+        assert_eq!(
+            line.matches("TC-11").count(),
+            1,
+            "shared IDs are listed once"
+        );
+        assert_eq!(line.lines().count(), 1);
+        let mut confirmed_catalog = catalog;
+        for spec in &mut confirmed_catalog {
+            if FeatureSet::all().commands().contains(&spec.id) {
+                spec.owner_confirmation = Some(openut_command::OwnerConfirmation {
+                    date: "2026-01-01",
+                    issue_or_pr: 1,
+                });
+                spec.risk = openut_command::Risk::StateChanging;
+            }
+        }
+        assert_eq!(
+            development_stamp(BuildKind::Development, true, &confirmed_catalog),
+            None
         );
     }
 
@@ -2179,17 +2194,17 @@ mod startup_tests {
             ),
         ] {
             assert_eq!(
-                effective_settings_line(config.bridge, None, CameraRate::Hz60, false),
+                effective_settings_line(config.bridge, FeatureSet::none(), CameraRate::Hz60, false),
                 format!(
-                    "起動時の設定　send_velocity={enabled} angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 --try=off camera_fps=60 Hz wake=false"
+                    "起動時の設定　send_velocity={enabled} angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
                 )
             );
         }
         let invalid = RunConfig::parse("[bridge]\nsend_velocity = 'invalid'\n").unwrap();
         assert_eq!(invalid.bridge, defaults.bridge);
         assert_eq!(
-            effective_settings_line(invalid.bridge, None, CameraRate::Hz60, false),
-            effective_settings_line(defaults.bridge, None, CameraRate::Hz60, false)
+            effective_settings_line(invalid.bridge, FeatureSet::none(), CameraRate::Hz60, false),
+            effective_settings_line(defaults.bridge, FeatureSet::none(), CameraRate::Hz60, false)
         );
     }
 }

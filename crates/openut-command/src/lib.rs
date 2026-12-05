@@ -1,51 +1,21 @@
 //! Metadata and offline assembly for documented OpenUT commands.
-#![cfg_attr(
-    not(feature = "unverified-commands"),
-    doc = r#"
-Startup wake assembly is unavailable in a normal build.
 
-```compile_fail
-use openut_command::query_wake_slots;
-```
-
-```compile_fail
-use openut_command::wake_recorded_slots;
-```
-
-```compile_fail
-use openut_command::RecordedPairingSlots;
-```
-
-```compile_fail
-use openut_command::wake_departing_slot;
-```
-
-The TC-14 tracker command is unavailable in a normal build.
-
-```compile_fail
-use openut_command::TrackerCommand;
-let _ = TrackerCommand::WifiHandover;
-```
-"#
-)]
-
+mod features;
 mod report;
 mod table;
-
-#[cfg(feature = "unverified-commands")]
 mod unverified;
 
+pub use features::{FeatureSet, Operation};
 pub use report::{AssemblyError, Report, TrackerAddress};
 pub use table::{COMMANDS, CommandId, CommandSpec, Confidence, OwnerConfirmation, Risk};
 
-#[cfg(feature = "unverified-commands")]
 pub use unverified::{
     CameraRate, EmptyPairingSlots, FwStage, PairingSlot, RecordedPairingSlots, SetupCommand,
-    TRIAL_BUILD_MARKER, TrackerCommand, TrackingRole, WifiSecret, close_pairing, open_pairing,
-    query_pairing_slots, query_wake_slots, unpair_slot, wake_departing_slot, wake_recorded_slots,
+    TrackerCommand, TrackingRole, WifiSecret, close_pairing, open_pairing, query_pairing_slots,
+    query_wake_slots, unpair_slot, wake_departing_slot, wake_recorded_slots,
 };
 
-/// A builder selected from the command catalog. Building is available only in trial builds.
+/// A builder selected from the command catalog. Transport applies feature permissions separately.
 #[derive(Clone, Copy, Debug)]
 pub struct TrackerBuilder(CommandId);
 
@@ -55,17 +25,9 @@ impl TrackerBuilder {
     }
 }
 
-/// Finds a documented tracking or setup command builder compiled for trial use.
+/// Finds a documented tracking or setup command builder without authorizing transport.
 pub fn tracker_builder(id: CommandId) -> Option<TrackerBuilder> {
-    #[cfg(feature = "unverified-commands")]
-    {
-        unverified::lookup(id)
-    }
-    #[cfg(not(feature = "unverified-commands"))]
-    {
-        let _ = id;
-        None
-    }
+    unverified::lookup(id)
 }
 
 /// A typed command intent from tracker map setup.
@@ -100,14 +62,7 @@ impl SetupIntent {
 pub type SetupReportBuilder =
     fn(SetupIntent, TrackerAddress, [u8; 2]) -> Result<Vec<Report>, AssemblyError>;
 
-/// Selects the offline setup report builder compiled for trial use.
+/// Selects the offline setup report builder without authorizing transport.
 pub fn setup_report_builder() -> Option<SetupReportBuilder> {
-    #[cfg(feature = "unverified-commands")]
-    {
-        Some(unverified::build_setup_intent)
-    }
-    #[cfg(not(feature = "unverified-commands"))]
-    {
-        None
-    }
+    Some(unverified::build_setup_intent)
 }

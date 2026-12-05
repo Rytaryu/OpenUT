@@ -2,7 +2,7 @@ use openut_core::display::ConnectionAdvice;
 use openut_dongle::decode::SlotStatus;
 
 use super::{TrackerEvents, TrackingDisplay, fixture_report, pair, pose, text};
-use crate::run::Trial;
+use openut_command::FeatureSet;
 use openut_runtime::{Output, Slot};
 
 struct Replay {
@@ -14,17 +14,17 @@ struct Replay {
 }
 
 impl Replay {
-    fn new(trial: Option<Trial>, delay_ms: u64) -> Self {
+    fn new(features: Option<FeatureSet>, delay_ms: u64) -> Self {
         let mut tracker = TrackerEvents::new();
-        #[cfg(feature = "unverified-commands")]
-        if trial.is_some() {
+
+        if features.is_some() {
             tracker = TrackerEvents::trial();
             tracker.enable_pairing();
         }
         let mut display = TrackingDisplay::new();
         display.configure_connection_advice(
             delay_ms,
-            trial.is_some_and(|trial| trial.scope().operation_scope().pairing),
+            features.is_some_and(|features| features.contains(openut_command::Operation::Pairing)),
         );
         let trace = tracker.start(0);
         display.apply(0, trace.iter().cloned());
@@ -90,11 +90,10 @@ fn slots() -> [SlotStatus; Slot::COUNT] {
     }; Slot::COUNT]
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn slot_record_guidance_replay_uses_latest_receipt_and_does_not_adopt_rf_connections() {
     use openut_runtime::wake::ReceivedSlots;
-    let mut replay = Replay::new(Some(Trial::Mvp), 30_000);
+    let mut replay = Replay::new(Some(FeatureSet::all()), 30_000);
     assert_eq!(
         replay.tracker.connection_runtime_view().recorded_slots,
         None
@@ -154,22 +153,33 @@ fn rf(at_ms: u64, slots: [SlotStatus; Slot::COUNT]) -> openut_dongle::record::Ra
 
 #[test]
 fn reconnect_advice_uses_runtime_connections_and_the_selected_scope_without_sending() {
-    for trial in [
+    for features in [
         None,
-        Some(Trial::K4),
-        Some(Trial::K5),
-        Some(Trial::K6),
-        Some(Trial::W14),
-        Some(Trial::Mvp),
+        Some(FeatureSet::all().restricted_to(&[openut_command::Operation::Tracking])),
+        Some(FeatureSet::all().restricted_to(&[
+            openut_command::Operation::Tracking,
+            openut_command::Operation::Pairing,
+        ])),
+        Some(FeatureSet::all().restricted_to(&[
+            openut_command::Operation::Tracking,
+            openut_command::Operation::Setup,
+        ])),
+        Some(FeatureSet::all().restricted_to(&[
+            openut_command::Operation::Tracking,
+            openut_command::Operation::Power,
+        ])),
+        Some(FeatureSet::all()),
     ] {
-        let mut replay = Replay::new(trial, 30_000);
+        let mut replay = Replay::new(features, 30_000);
         // Stale RF state 8 establishes no runtime connection and cannot stop the clock.
         replay.report(rf(1, slots()));
         replay.advance(29_999);
         assert_eq!(replay.advice(), None);
         assert!(!replay.display.lines().join("\n").contains("電源を入れ直し"));
         replay.advance(30_000);
-        let expected = if trial.is_some_and(|trial| trial.scope().operation_scope().pairing) {
+        let expected = if features
+            .is_some_and(|features| features.contains(openut_command::Operation::Pairing))
+        {
             ConnectionAdvice::Pair
         } else {
             ConnectionAdvice::Reconnect
@@ -276,8 +286,8 @@ fn runtime_unknown_host_requests_do_not_use_the_watchers_r1_request_counting() {
     use openut_core::rules::RuleId;
     use openut_core::time::{LogTime, UtcOffset};
 
-    for trial in [None, Some(Trial::Mvp)] {
-        let mut replay = Replay::new(trial, 30_000);
+    for features in [None, Some(FeatureSet::all())] {
+        let mut replay = Replay::new(features, 30_000);
         let mut watcher = Engine::new(EngineConfig::default());
         for report in std::iter::once(pose(1, 1, 1, 1, 2))
             .chain((0..=27).map(|index| text(2 + index * 7_500, 1, 1, b"WS")))
@@ -330,7 +340,7 @@ fn runtime_unknown_host_requests_do_not_use_the_watchers_r1_request_counting() {
                 .any(|output| matches!(output, Output::Send(_)))
         );
         println!(
-            "unknown-host replay trial={trial:?}: 28 WS over 202500ms; runtime unanswered=0, M1 control R1=true, runtime display R1=false, UnknownHost=true; sends=0"
+            "unknown-host replay features={features:?}: 28 WS over 202500ms; runtime unanswered=0, M1 control R1=true, runtime display R1=false, UnknownHost=true; sends=0"
         );
     }
 }
@@ -339,8 +349,8 @@ fn runtime_unknown_host_requests_do_not_use_the_watchers_r1_request_counting() {
 fn an_exhausted_known_host_retry_still_raises_r1_in_the_runtime_display() {
     use openut_core::rules::RuleId;
 
-    for trial in [None, Some(Trial::Mvp)] {
-        let mut replay = Replay::new(trial, 30_000);
+    for features in [None, Some(FeatureSet::all())] {
+        let mut replay = Replay::new(features, 30_000);
         replay.report(pair(1, 2, 1, false));
         replay.report(text(2, 2, 1, b"NADSsynthetic-host-1001"));
         // This fixture models a host that advertised its existing host role.
@@ -371,8 +381,8 @@ fn a_prior_real_r1_is_hidden_only_in_the_unknown_host_presentation() {
     use openut_core::display::{Line, Overall, UserState};
     use openut_core::rules::RuleId;
 
-    for trial in [None, Some(Trial::Mvp)] {
-        let mut replay = failed_host(trial);
+    for features in [None, Some(FeatureSet::all())] {
+        let mut replay = failed_host(features);
         replay.report(pose(7_007, 1, 2, 1, 2));
         // A connection lasting over 30s also produces a genuine, independent R4.
         replay.advance(40_007);
@@ -411,7 +421,7 @@ fn a_prior_real_r1_is_hidden_only_in_the_unknown_host_presentation() {
         assert_eq!(replay.advice(), Some(ConnectionAdvice::UnknownHost));
         assert_eq!(sends(&replay), sends_before);
         println!(
-            "prior R1 replay trial={trial:?}: hidden only in UnknownHost presentation, independent R4 retained, normal 60s quiet expiry, sends unchanged"
+            "prior R1 replay features={features:?}: hidden only in UnknownHost presentation, independent R4 retained, normal 60s quiet expiry, sends unchanged"
         );
     }
 }
@@ -420,8 +430,8 @@ fn a_prior_real_r1_is_hidden_only_in_the_unknown_host_presentation() {
 fn an_r1_escalation_on_the_unknown_host_transition_is_hidden_and_can_resolve_later() {
     use openut_core::rules::{RuleId, Step};
 
-    for trial in [None, Some(Trial::Mvp)] {
-        let mut replay = failed_host(trial);
+    for features in [None, Some(FeatureSet::all())] {
+        let mut replay = failed_host(features);
         let episode = live_r1(&replay).unwrap().episode;
         replay.report(pose(7_007, 1, 2, 1, 2));
         // A second inherited tracker becomes this run's Wi-Fi-waiting client
@@ -511,7 +521,7 @@ fn an_r1_escalation_on_the_unknown_host_transition_is_hidden_and_can_resolve_lat
         );
         assert_eq!(r1_push_count(&replay), r1_pushes_before);
         println!(
-            "R1 escalation replay trial={trial:?}: transition-tick push hidden, engine episode retained, R1 returns without push, later host WH resolves normally"
+            "R1 escalation replay features={features:?}: transition-tick push hidden, engine episode retained, R1 returns without push, later host WH resolves normally"
         );
     }
 }
@@ -527,8 +537,8 @@ fn r1_push_count(replay: &Replay) -> usize {
         .count()
 }
 
-fn failed_host(trial: Option<Trial>) -> Replay {
-    let mut replay = Replay::new(trial, 30_000);
+fn failed_host(features: Option<FeatureSet>) -> Replay {
+    let mut replay = Replay::new(features, 30_000);
     replay.report(pair(1, 2, 1, false));
     replay.report(text(2, 2, 1, b"NADSsynthetic-host-1001"));
     // This fixture models a host that advertised its existing host role.
@@ -570,17 +580,17 @@ fn sends(replay: &Replay) -> Vec<openut_runtime::Send> {
 
 #[test]
 fn console_connection_advice_joins_the_ux_heading_and_action_without_break_markers() {
-    for (trial, expected) in [
+    for (features, expected) in [
         (
             None,
             "トラッカーがつながっていません。トラッカーの電源を入れ直してください",
         ),
         (
-            Some(Trial::Mvp),
+            Some(FeatureSet::all()),
             "トラッカーがつながっていません。新規ペアリングを開いてから、トラッカーの電源ボタンを2秒長押ししてください",
         ),
     ] {
-        let mut replay = Replay::new(trial, 30_000);
+        let mut replay = Replay::new(features, 30_000);
         replay.advance(30_000);
         let lines = replay.display.lines();
         assert_eq!(

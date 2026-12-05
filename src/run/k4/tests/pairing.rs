@@ -14,7 +14,6 @@ use openut_runtime::{ConnId, Current, DropReason, Send, SendKind, SendOutcome, S
 use crate::dongle_send::gate::HookPoint;
 use crate::dongle_send::queue::{CheckSite, LogAction, Mode, QueuePoll};
 use crate::dongle_send::{FeatureSink, SendGate, SendQueue, SendWorker, WorkerResult};
-use crate::run::Trial;
 use crate::run::display::input::TrackerEvents;
 use crate::run::k4::K4Transport;
 
@@ -141,14 +140,30 @@ fn unpair_checks_live_slot_revision_at_the_worker_boundary() {
             };
             let (gate, after_acceptance) = if boundary == Boundary::BeforeAcceptance {
                 let before_acceptance = Mutex::new(Some(checkpoint));
-                let gate = SendGate::with_hook(current, move |point| {
-                    if point == HookPoint::BeforeCheckLock {
-                        before_acceptance.lock().unwrap().take().unwrap().wait();
-                    }
-                });
+                let gate = SendGate::with_hook(
+                    current,
+                    openut_command::FeatureSet::all().restricted_to(&[
+                        openut_command::Operation::Tracking,
+                        openut_command::Operation::Pairing,
+                    ]),
+                    move |point| {
+                        if point == HookPoint::BeforeCheckLock {
+                            before_acceptance.lock().unwrap().take().unwrap().wait();
+                        }
+                    },
+                );
                 (gate, None)
             } else {
-                (SendGate::new(current), Some(checkpoint))
+                (
+                    SendGate::with_features(
+                        current,
+                        openut_command::FeatureSet::all().restricted_to(&[
+                            openut_command::Operation::Tracking,
+                            openut_command::Operation::Pairing,
+                        ]),
+                    ),
+                    Some(checkpoint),
+                )
             };
             let gate = Arc::new(gate);
             let (sent, physical_calls) = mpsc::channel();
@@ -159,7 +174,14 @@ fn unpair_checks_live_slot_revision_at_the_worker_boundary() {
                 })
             })
             .unwrap();
-            let mut queue = SendQueue::new(0, Mode::Device, Trial::K5.scope());
+            let mut queue = SendQueue::new(
+                0,
+                Mode::Device,
+                openut_command::FeatureSet::all().restricted_to(&[
+                    openut_command::Operation::Tracking,
+                    openut_command::Operation::Pairing,
+                ]),
+            );
             assert!(queue.enqueue(send, 3).is_none());
             let QueuePoll::Handoff(request) = queue.poll(&gate, current, 3, |send| {
                 let SendKind::Pairing(intent) = send.kind else {
@@ -267,7 +289,13 @@ fn pairing_feature_reply_completes_the_original_request_on_the_shared_worker() {
     tracker.start(0);
     tracker.enable_pairing();
     assert!(tracker.set_pairing_allowed(0, Ok(())).is_empty());
-    let gate = Arc::new(SendGate::new(tracker.current()));
+    let gate = Arc::new(SendGate::with_features(
+        tracker.current(),
+        openut_command::FeatureSet::all().restricted_to(&[
+            openut_command::Operation::Tracking,
+            openut_command::Operation::Pairing,
+        ]),
+    ));
     let (sent, receipts) = mpsc::channel();
     let worker = SendWorker::spawn(Arc::clone(&gate), move || {
         Some(QuerySink {
@@ -276,14 +304,8 @@ fn pairing_feature_reply_completes_the_original_request_on_the_shared_worker() {
         })
     })
     .unwrap();
-    let mut transport = K4Transport::with_worker(
-        0,
-        gate,
-        worker,
-        openut_command::CameraRate::Hz50,
-        *b"FR",
-        Trial::K5.scope(),
-    );
+    let mut transport =
+        K4Transport::with_worker(0, gate, worker, openut_command::CameraRate::Hz50, *b"FR");
     let outputs = tracker.pairing_input(1, PairingInput::Action(PairingAction::Open));
     transport.step(1, 0, &mut tracker, outputs);
     let deadline = Instant::now() + WAIT;
