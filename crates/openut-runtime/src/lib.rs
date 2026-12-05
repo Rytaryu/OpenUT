@@ -66,6 +66,7 @@ pub struct Runtime<W = ()> {
     now_ms: u64,
     running: bool,
     slots: [Option<SlotState>; 5],
+    latest_connections: [Option<ConnId>; Slot::COUNT],
     next_connection: ConnId,
     next_send: SendSeq,
     host: Option<Host>,
@@ -97,6 +98,7 @@ impl<W> Runtime<W> {
             now_ms: 0,
             running: false,
             slots: std::array::from_fn(|_| None),
+            latest_connections: [None; Slot::COUNT],
             next_connection: ConnId(0),
             next_send: SendSeq(0),
             host: None,
@@ -203,6 +205,7 @@ impl<W> Runtime<W> {
                 .slots
                 .each_ref()
                 .map(|slot| slot.as_ref().map(|s| s.connection)),
+            latest_connections: self.latest_connections,
             departing: self.slots.each_ref().map(|slot| {
                 slot.as_ref()
                     .is_some_and(|state| state.phase == SlotPhase::Departing)
@@ -454,6 +457,7 @@ impl<W> Runtime<W> {
             return;
         };
         self.next_connection = ConnId(next);
+        self.latest_connections[slot.index()] = Some(self.next_connection);
         self.slots[slot.index()] = Some(SlotState::new(
             target,
             self.next_connection,
@@ -474,6 +478,7 @@ impl<W> Runtime<W> {
             return;
         };
         self.next_connection = ConnId(next);
+        self.latest_connections[target.slot.index()] = Some(self.next_connection);
         self.slots[target.slot.index()] = Some(SlotState::attached(target, self.next_connection));
         output.push(Output::Event(Event::TrackerAdded {
             tracker: target.slot.tracker_key(),

@@ -77,6 +77,7 @@ pub struct K4Settings {
     pub send_gap_ms: u64,
     pub hub_check_ms: u64,
     pub wake: bool,
+    pub rewake: bool,
     pub wake_watch_ms: u64,
     pub wake_reply_ms: u64,
     pub reconnect_hint_s: u64,
@@ -92,6 +93,7 @@ impl Default for K4Settings {
             send_gap_ms: 10,
             hub_check_ms: 250,
             wake: true,
+            rewake: true,
             wake_watch_ms: 3_000,
             wake_reply_ms: 1_000,
             reconnect_hint_s: 30,
@@ -248,6 +250,7 @@ struct K4File {
     send_gap_ms: Option<u64>,
     hub_check_ms: Option<u64>,
     wake: Option<Value>,
+    rewake: Option<Value>,
     wake_watch_ms: Option<Value>,
     wake_reply_ms: Option<Value>,
     reconnect_hint_s: Option<Value>,
@@ -330,6 +333,11 @@ impl K4Settings {
             Some(Value::Boolean(value)) => value,
             _ => return Err(ConfigWarning::K4Option),
         };
+        let rewake = match k4.rewake {
+            None => defaults.rewake,
+            Some(Value::Boolean(value)) => value,
+            _ => return Err(ConfigWarning::K4Option),
+        };
         let wake_ms =
             |value: Option<Value>, fallback, range: std::ops::RangeInclusive<u64>| match value {
                 None => Ok(fallback),
@@ -375,6 +383,7 @@ impl K4Settings {
             send_gap_ms,
             hub_check_ms,
             wake,
+            rewake,
             wake_watch_ms,
             wake_reply_ms,
             reconnect_hint_s,
@@ -533,6 +542,7 @@ impl RunConfig {
             return (Self::default(), None);
         };
         let mut wake_disabled = false;
+        let mut rewake_disabled = false;
         let mut handover_disabled = false;
         let result = match std::fs::read_to_string(path) {
             Ok(text) => {
@@ -542,6 +552,7 @@ impl RunConfig {
                     .and_then(|value| value.get("k4").cloned())
                 {
                     wake_disabled = k4.get("wake").and_then(Value::as_bool) == Some(false);
+                    rewake_disabled = k4.get("rewake").and_then(Value::as_bool) == Some(false);
                     handover_disabled = k4.get("handover").and_then(Value::as_bool) == Some(false);
                 }
                 Self::parse_with_warning(&text)
@@ -557,6 +568,9 @@ impl RunConfig {
                 let mut fallback = Self::default();
                 if wake_disabled {
                     fallback.k4.wake = false;
+                }
+                if rewake_disabled {
+                    fallback.k4.rewake = false;
                 }
                 if handover_disabled {
                     fallback.k4.runtime.handover = false;
@@ -1217,6 +1231,7 @@ mod tests {
                 send_gap_ms: 10,
                 hub_check_ms: 250,
                 wake: true,
+                rewake: true,
                 wake_watch_ms: 3_000,
                 wake_reply_ms: 1_000,
                 reconnect_hint_s: 30,
@@ -1244,6 +1259,7 @@ mod tests {
                 send_gap_ms: 16,
                 hub_check_ms: 160,
                 wake: true,
+                rewake: true,
                 wake_watch_ms: 3_000,
                 wake_reply_ms: 1_000,
                 reconnect_hint_s: 30,
@@ -1348,6 +1364,54 @@ mod tests {
             assert_eq!(RunConfig::read(Some(&path)), (fallback, Some(warning)));
         }
         fs::write(&path, "[k4]\nhandover = 'false'\n")?;
+        assert_eq!(
+            RunConfig::read(Some(&path)),
+            (RunConfig::default(), Some(ConfigWarning::K4Option))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rewake_accepts_only_booleans_and_defaults_to_enabled() {
+        assert!(RunConfig::default().k4.rewake);
+        for enabled in [false, true] {
+            let config = RunConfig::parse(&format!("[k4]\nrewake = {enabled}\n")).unwrap();
+            assert_eq!(config.k4.rewake, enabled);
+        }
+        for value in ["0", "1", "'false'", "[]", "1.0"] {
+            assert_eq!(
+                RunConfig::parse(&format!("[k4]\nrewake = {value}\n")),
+                Err(ConfigWarning::K4Option)
+            );
+        }
+    }
+
+    #[test]
+    fn explicit_reconnect_off_switches_survive_validation_fallback() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for (text, warning) in [
+            (
+                "[k4]\nwake = false\nrewake = false\nhandover = false\nwake_watch_ms = 499\n",
+                ConfigWarning::K4Option,
+            ),
+            (
+                "[bridge]\nport = 0\n[k4]\nwake = false\nrewake = false\nhandover = false\n",
+                ConfigWarning::Port,
+            ),
+            (
+                "[k4]\nwake = false\nrewake = false\nhandover = false\nidentify_wait_ms = 'synthetic-private-value'\n",
+                ConfigWarning::Syntax,
+            ),
+        ] {
+            fs::write(&path, text)?;
+            let mut fallback = RunConfig::default();
+            fallback.k4.wake = false;
+            fallback.k4.rewake = false;
+            fallback.k4.runtime.handover = false;
+            assert_eq!(RunConfig::read(Some(&path)), (fallback, Some(warning)));
+        }
+        fs::write(&path, "[k4]\nrewake = 'false'\n")?;
         assert_eq!(
             RunConfig::read(Some(&path)),
             (RunConfig::default(), Some(ConfigWarning::K4Option))

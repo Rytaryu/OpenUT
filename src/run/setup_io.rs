@@ -448,6 +448,10 @@ impl SetupRuntime {
 }
 
 impl SetupSender for SetupRuntime {
+    fn blocks_rewake(&self) -> bool {
+        self.flow.operation_active()
+    }
+
     fn take_sends(&mut self) -> Vec<SetupSend> {
         std::mem::take(&mut self.sends)
     }

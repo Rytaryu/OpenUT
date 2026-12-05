@@ -42,18 +42,24 @@ pub struct SendLog {
 impl fmt::Display for SendLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ms {}", self.at_ms, self.id.as_str())?;
-        if self.reason != Some(SendReason::StartupWake)
-            && (matches!(
-                self.action,
-                LogAction::Dropped {
-                    reason: DropReason::CommandNotAllowed,
-                    ..
-                }
-            ) || !matches!(
-                self.reason,
-                Some(SendReason::UserPairing | SendReason::UserPower | SendReason::StartupWake)
-            ))
-        {
+        if !matches!(
+            self.reason,
+            Some(SendReason::StartupWake | SendReason::ReconnectWake)
+        ) && (matches!(
+            self.action,
+            LogAction::Dropped {
+                reason: DropReason::CommandNotAllowed,
+                ..
+            }
+        ) || !matches!(
+            self.reason,
+            Some(
+                SendReason::UserPairing
+                    | SendReason::UserPower
+                    | SendReason::StartupWake
+                    | SendReason::ReconnectWake
+            )
+        )) {
             let label = self.target.label.0;
             let alias = if label.is_ascii_uppercase() {
                 label

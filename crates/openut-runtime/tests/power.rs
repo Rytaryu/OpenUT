@@ -967,3 +967,81 @@ fn queued_notice_then_cut_then_receipt_keeps_the_cut_timestamp() {
         assert_idle(&power, 0);
     }
 }
+
+#[test]
+fn fast_notice_and_cut_preserve_the_actual_marker_time_and_suppress_r4() {
+    use openut_core::engine::{Engine, EngineConfig, Output};
+    use openut_core::event::{PoseStatus, Timed};
+    use openut_core::rules::{RuleId, Step};
+    use openut_core::time::{LogTime, UtcOffset};
+    use openut_core::tracker::Serial;
+
+    let mut power = connected();
+    let send = press(&mut power, 120_000);
+    outcome(&mut power, 120_000, send, SendOutcome::Sent);
+    assert_eq!(confirmed(&notice(&mut power, 120_035, 0, A)), 1);
+    assert_eq!(power.view().slots[0], PowerState::Busy);
+    let output = disconnect(&mut power, 120_043, 0, A);
+    assert_eq!(marks(&output), [(slot(0), A, 120_043, 120_043)]);
+    assert_idle(&power, 0);
+
+    let raised = |forward_marker| {
+        let mut config = EngineConfig::default();
+        config.rules.r4.burst_s = 0;
+        let mut engine = Engine::new(config);
+        let timed = |at, event| Timed {
+            at: LogTime(at),
+            offset: UtcOffset(0),
+            event,
+        };
+        engine.apply(timed(0, Event::ServerStarted));
+        engine.apply(timed(
+            0,
+            Event::TrackerAdded {
+                tracker: TrackerKey(0),
+                usb: false,
+            },
+        ));
+        engine.apply(timed(
+            0,
+            Event::SerialKnown {
+                tracker: TrackerKey(0),
+                serial: Serial("SYNTHETIC-FAST-POWER".into()),
+                hub_number: None,
+                firmware: None,
+            },
+        ));
+        engine.apply(timed(
+            1,
+            Event::Pose {
+                tracker: TrackerKey(0),
+                status: PoseStatus::Ok,
+            },
+        ));
+        engine.apply(timed(
+            120_043,
+            Event::TrackerRemoved {
+                tracker: TrackerKey(0),
+                usb: false,
+            },
+        ));
+        if forward_marker {
+            for item in &output {
+                if let PowerOutput::UserPowerOff(mark) = item {
+                    engine.apply_ordered(
+                        timed(mark.at_ms as i64, mark.event()),
+                        LogTime(mark.ordered_at_ms as i64),
+                    );
+                }
+            }
+        }
+        engine.advance_to(LogTime(200_000));
+        engine.drain().into_iter().filter(|row|matches!(row, Output::Detection(detection) if detection.rule == RuleId::R4 && detection.step == Step::Raised)).count()
+    };
+    assert_eq!(raised(true), 0);
+    assert_eq!(
+        raised(false),
+        1,
+        "control confirms the replay can detect an unmarked cut"
+    );
+}

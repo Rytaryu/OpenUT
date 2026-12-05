@@ -30,6 +30,11 @@ use super::frequency::FrequencySettings;
 use super::send_safety::StopNotice;
 
 pub(super) trait SetupSender {
+    #[cfg(feature = "unverified-commands")]
+    fn blocks_rewake(&self) -> bool {
+        false
+    }
+
     fn take_sends(&mut self) -> Vec<SetupSend>;
 
     #[cfg(feature = "unverified-commands")]
@@ -89,6 +94,8 @@ pub(super) struct K4Transport {
     wake_logs: Vec<WakeLog>,
     #[cfg(feature = "unverified-commands")]
     wake_unpairs: [Option<u64>; openut_runtime::Slot::COUNT],
+    #[cfg(feature = "unverified-commands")]
+    wake_observed: Current,
 }
 
 impl K4Transport {
@@ -123,6 +130,8 @@ impl K4Transport {
             wake_logs: Vec::new(),
             #[cfg(feature = "unverified-commands")]
             wake_unpairs: [None; openut_runtime::Slot::COUNT],
+            #[cfg(feature = "unverified-commands")]
+            wake_observed: current,
         }
     }
 
@@ -155,18 +164,21 @@ impl K4Transport {
             wake_capture_us: None,
             wake_logs: Vec::new(),
             wake_unpairs: [None; openut_runtime::Slot::COUNT],
+            wake_observed: Current::default(),
         }
     }
 
     #[cfg(feature = "unverified-commands")]
     pub(super) fn with_wake(mut self, opened_ms: u64, config: WakeConfig) -> Self {
         if self.active() && self.wake.is_none() {
-            if config.enabled {
-                self.wake = Some(Wake::new(config, opened_ms));
-            } else {
-                self.wake_logs.push(WakeLog::Disabled);
-            }
+            self.wake = Some(Wake::new(config, opened_ms));
         }
+        self
+    }
+
+    #[cfg(feature = "unverified-commands")]
+    pub(super) fn with_rewake(mut self, enabled: bool) -> Self {
+        self.wake = self.wake.take().map(|wake| wake.with_rewake(enabled));
         self
     }
 
@@ -369,9 +381,44 @@ impl K4Transport {
         let mut results = self
             .queue
             .publish(&self.gate, tracker.current(), false, at_ms);
+        #[cfg(feature = "unverified-commands")]
+        {
+            if self.allow_exit_power {
+                results.extend(self.wake_input(at_ms, WakeInput::PowerExit, tracker));
+            }
+            let paused = tracker.pairing_operations().0
+                || setup.as_deref().is_some_and(SetupSender::blocks_rewake);
+            results.extend(self.wake_input(at_ms, WakeInput::RewakePaused(paused), tracker));
+            let current = tracker.current();
+            // Slot commands precede this input's new-host tracker commands.
+            for index in 0..openut_runtime::Slot::COUNT {
+                if current.departing[index]
+                    && (!self.wake_observed.departing[index]
+                        || current.connections[index] != self.wake_observed.connections[index])
+                    && let Some(conn) = current.connections[index]
+                    && let Some(slot) = openut_runtime::Slot::new(index as u8)
+                {
+                    results.extend(self.wake_input(
+                        at_ms,
+                        WakeInput::Departing { slot, conn },
+                        tracker,
+                    ));
+                }
+            }
+        }
         results.extend(self.enqueue_outputs(at_ms, outputs, &mut display));
         #[cfg(feature = "unverified-commands")]
         {
+            let current = tracker.current();
+            for index in 0..openut_runtime::Slot::COUNT {
+                if self.wake_observed.connections[index].is_some()
+                    && current.connections[index].is_none()
+                    && let Some(slot) = openut_runtime::Slot::new(index as u8)
+                {
+                    results.extend(self.wake_input(at_ms, WakeInput::Disconnected(slot), tracker));
+                }
+            }
+            self.wake_observed = current;
             if let Some(status) = tracker.take_rf_status() {
                 results.extend(self.wake_input(at_ms, WakeInput::Statuses(status), tracker));
             }
@@ -468,6 +515,23 @@ impl K4Transport {
             Some(Ok(None)) | None => {}
         }
 
+        #[cfg(feature = "unverified-commands")]
+        {
+            // A close/setup receipt can release the operation in this same step.
+            // Start the reconnect delay at that release, not at the next input.
+            let paused = tracker.pairing_operations().0
+                || setup.as_deref().is_some_and(SetupSender::blocks_rewake);
+            let results = self.wake_input(at_ms, WakeInput::RewakePaused(paused), tracker);
+            self.apply_results(
+                at_ms,
+                tracker,
+                results,
+                &mut display,
+                &mut setup,
+                &mut power,
+            );
+        }
+
         if self.queue.is_stopped() {
             if self.in_flight.is_none() {
                 drop(self.worker.take());
@@ -511,7 +575,8 @@ impl K4Transport {
                 let Some(intent) = narrowed else { return Err(DropReason::SlotChanged); };
                 let mut send = send;
                 send.kind = SendKind::Wake(intent);
-                send.valid = if intent.id() == openut_command::CommandId::Dc04w { Validity::Dongle }
+                send.valid = if let Some((_, conn)) = intent.departure() { Validity::DepartureSlot { conn } }
+                    else if intent.id() == openut_command::CommandId::Dc04w { Validity::Dongle }
                     else { Validity::VacantSlots(intent.selected()) };
                 return Ok(send);
             }
@@ -792,6 +857,15 @@ impl K4Transport {
                         self.camera_rates.entry(send.seq.0).or_insert(selected);
                     }
                     results.extend(self.queue.enqueue(send, at_ms));
+                }
+                #[cfg(feature = "unverified-commands")]
+                Output::Log(mut log) if log.kind == openut_runtime::LogKind::DepartureTimedOut => {
+                    let outcome = log.target.and_then(|target| {
+                        let conn = self.wake_observed.connections[target.slot.index()]?;
+                        self.wake.as_ref()?.departure_outcome(target.slot, conn)
+                    });
+                    log.kind = openut_runtime::LogKind::DepartureTimedOutWake { outcome };
+                    display.push(Output::Log(log));
                 }
                 _ => display.push(output),
             }

@@ -158,6 +158,7 @@ fn lookup_only_exposes_approved_trial_tracker_builders_in_an_opt_in_build() {
     for (id, risk) in [
         (CommandId::Dc04w, Risk::Query),
         (CommandId::Dc03w, Risk::StateChanging),
+        (CommandId::Dc03p, Risk::StateChanging),
         (CommandId::Dc03b, Risk::StateChanging),
     ] {
         assert_eq!(id.spec().risk, risk);
@@ -239,6 +240,7 @@ fn only_documented_pairing_and_startup_wake_builders_are_exposed() {
             "query_pairing_slots",
             "query_wake_slots",
             "unpair_slot",
+            "wake_departing_slot",
             "wake_recorded_slots"
         ]),
     );
@@ -257,7 +259,11 @@ fn startup_wake_builders_are_called_only_in_the_wake_runtime() {
             .expect("read Rust source")
             .split_whitespace()
             .collect();
-        for builder in ["query_wake_slots(", "wake_recorded_slots("] {
+        for builder in [
+            "query_wake_slots(",
+            "wake_recorded_slots(",
+            "wake_departing_slot(",
+        ] {
             assert_eq!(
                 source.matches(builder).count(),
                 usize::from(path == wake),
