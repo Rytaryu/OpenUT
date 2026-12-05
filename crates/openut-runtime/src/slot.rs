@@ -45,11 +45,18 @@ pub(crate) struct SlotState {
     pub(crate) wifi_request_logged: bool,
     pub(crate) client_waiting: bool,
     pub(crate) depart_until_ms: Option<u64>,
+    pub(crate) ever_wc1: bool,
+    pub(crate) handover_wait: Option<HandoverWait>,
     pub(crate) client_attempt: Option<ClientAttempt>,
     pub(crate) wifi_failed_reported: bool,
     pub(crate) role_generation: Option<HostGen>,
     pub(crate) serial: Option<Serial>,
     pub(crate) firmware: Option<String>,
+}
+
+pub(crate) struct HandoverWait {
+    pub(crate) host: HostGen,
+    pub(crate) deadline_ms: u64,
 }
 
 pub(crate) struct ClientAttempt {
@@ -73,6 +80,8 @@ impl SlotState {
             wifi_request_logged: false,
             client_waiting: false,
             depart_until_ms: None,
+            ever_wc1: false,
+            handover_wait: None,
             client_attempt: None,
             wifi_failed_reported: false,
             role_generation: None,

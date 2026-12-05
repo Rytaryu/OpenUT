@@ -15,6 +15,17 @@ use openut_command::wake_recorded_slots;
 ```compile_fail
 use openut_command::RecordedPairingSlots;
 ```
+
+```compile_fail
+use openut_command::wake_departing_slot;
+```
+
+The TC-14 tracker command is unavailable in a normal build.
+
+```compile_fail
+use openut_command::TrackerCommand;
+let _ = TrackerCommand::WifiHandover;
+```
 "#
 )]
 
@@ -31,7 +42,7 @@ pub use table::{COMMANDS, CommandId, CommandSpec, Confidence, OwnerConfirmation,
 pub use unverified::{
     CameraRate, EmptyPairingSlots, FwStage, PairingSlot, RecordedPairingSlots, SetupCommand,
     TRIAL_BUILD_MARKER, TrackerCommand, TrackingRole, WifiSecret, close_pairing, open_pairing,
-    query_pairing_slots, query_wake_slots, unpair_slot, wake_recorded_slots,
+    query_pairing_slots, query_wake_slots, unpair_slot, wake_departing_slot, wake_recorded_slots,
 };
 
 /// A builder selected from the command catalog. Building is available only in trial builds.

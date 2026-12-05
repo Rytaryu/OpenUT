@@ -287,6 +287,15 @@ fn an_exhausted_known_host_retry_still_raises_r1_in_the_runtime_display() {
         let mut replay = Replay::new(trial, 30_000);
         replay.report(pair(1, 2, 1, false));
         replay.report(text(2, 2, 1, b"NADSsynthetic-host-1001"));
+        // This fixture models a host that advertised its existing host role.
+        let claim = replay.tracker.runtime.apply(
+            2,
+            openut_runtime::Input::HostClaim {
+                slot: Slot::new(2).unwrap(),
+                host: true,
+            },
+        );
+        replay.apply(2, claim);
         replay.report(text(3, 2, 1, b"NAZZ"));
         for at_ms in [1_004, 4_005, 7_006] {
             replay.advance(at_ms);
@@ -466,6 +475,15 @@ fn failed_host(trial: Option<Trial>) -> Replay {
     let mut replay = Replay::new(trial, 30_000);
     replay.report(pair(1, 2, 1, false));
     replay.report(text(2, 2, 1, b"NADSsynthetic-host-1001"));
+    // This fixture models a host that advertised its existing host role.
+    let claim = replay.tracker.runtime.apply(
+        2,
+        openut_runtime::Input::HostClaim {
+            slot: Slot::new(2).unwrap(),
+            host: true,
+        },
+    );
+    replay.apply(2, claim);
     replay.report(text(3, 2, 1, b"NAZZ"));
     for at_ms in [1_004, 4_005, 7_006] {
         replay.advance(at_ms);

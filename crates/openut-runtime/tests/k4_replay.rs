@@ -351,9 +351,16 @@ fn host_departure_promotes_a_tracking_client_before_a_lower_slot() {
 
 #[test]
 fn missing_host_wifi_restarts_once_then_reports_the_fault() {
-    let setup = || -> [(u64, Input); 2] {
+    let setup = || -> [(u64, Input); 3] {
         [
             (1, Input::Connected(target(0))),
+            (
+                19,
+                Input::HostClaim {
+                    slot: slot(0),
+                    host: true,
+                },
+            ),
             (20, Input::IdentityComplete(slot(0))),
         ]
     };

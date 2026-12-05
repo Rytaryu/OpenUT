@@ -68,7 +68,7 @@ impl TrialOperation {
         use CommandId::*;
         match self {
             Self::Tracking => &[
-                Dc04w, Dc03w, Tc05, Tc08, Tc07, Tc06, Tc11, Tc09, Tc02, Tc10, Tc12,
+                Dc04w, Dc03w, Dc03p, Tc05, Tc08, Tc07, Tc06, Tc11, Tc09, Tc02, Tc10, Tc14, Tc12,
             ],
             Self::Pairing => &[Dc04, Dc03a, Dc03c, Dc03e],
             Self::Setup => &[Tc50, Tc09, Tc11, Tc02m, Tc34, Tc33],
@@ -224,13 +224,13 @@ mod tests {
             let unique: BTreeSet<_> = commands.iter().collect();
             assert_eq!(commands.len(), unique.len(), "{name}");
         }
-        assert_eq!(Trial::K6.scope().commands().len(), 15);
+        assert_eq!(Trial::K6.scope().commands().len(), 17);
         assert_eq!(
             Trial::K6.scope().operations(),
             &[TrialOperation::Tracking, TrialOperation::Setup],
         );
         let mvp = Trial::Mvp.scope();
-        assert_eq!(mvp.commands().len(), 20);
+        assert_eq!(mvp.commands().len(), 22);
         assert_eq!(
             mvp.operation_scope(),
             openut_runtime::operations::Scope {
@@ -245,11 +245,14 @@ mod tests {
     #[test]
     fn startup_wake_is_in_every_tracking_scope_without_authorizing_other_dongle_commands() {
         use CommandId::*;
-        for ((trial, name), count) in TRIAL_NAMES.into_iter().zip([11, 15, 15, 12, 20]) {
+        for ((trial, name), count) in TRIAL_NAMES.into_iter().zip([13, 17, 17, 14, 22]) {
             let scope = trial.scope();
             assert_eq!(scope.commands().len(), count, "{name}");
-            assert!(scope.commands().starts_with(&[Dc04w, Dc03w]), "{name}");
-            for id in [Dc03b, Dc03d, Dc02, Dc05, Dc14, Dc17] {
+            assert!(
+                scope.commands().starts_with(&[Dc04w, Dc03w, Dc03p]),
+                "{name}"
+            );
+            for id in [Dc03b, Dc03d, Dc02, Dc05, Dc14, Dc17, Tc22] {
                 assert!(!scope.allows(id), "{name}: {id}");
             }
         }

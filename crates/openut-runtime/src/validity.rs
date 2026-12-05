@@ -49,6 +49,8 @@ pub struct SlotRev(pub u64);
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Current {
     pub connections: [Option<ConnId>; Slot::COUNT],
+    /// Latest generation remains after a cut, so an older departure cannot cross a reconnect.
+    pub latest_connections: [Option<ConnId>; Slot::COUNT],
     /// A departing connection still occupies its slot, but accepts no tracker commands.
     pub departing: [bool; Slot::COUNT],
     pub host: HostGen,
@@ -66,6 +68,10 @@ impl Current {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Validity {
     Dongle,
+    /// The noticed departing generation, including its vacant slot after its cut.
+    DepartureSlot {
+        conn: ConnId,
+    },
     Connection {
         conn: ConnId,
         host: Option<HostGen>,
@@ -101,6 +107,17 @@ impl Validity {
         let (conn, host, wifi) =
             match *self {
                 Self::Dongle => return Ok(()),
+                Self::DepartureSlot { conn } => {
+                    return if now.latest_connections[index] != Some(conn) {
+                        Err(DropReason::Disconnected)
+                    } else if now.connections[index].is_none()
+                        || (now.connections[index] == Some(conn) && now.departing[index])
+                    {
+                        Ok(())
+                    } else {
+                        Err(DropReason::Departing)
+                    };
+                }
                 Self::Connection { conn, host, wifi } => (conn, host, wifi),
                 Self::Slot(revision) if now.slot_revisions[index] == revision => return Ok(()),
                 Self::Slot(_) => return Err(DropReason::SlotChanged),

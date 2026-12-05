@@ -35,6 +35,7 @@ pub struct Config {
     pub host_wifi_wait_ms: u64,
     pub restart_wait_ms: u64,
     pub client_relink_max: u8,
+    pub handover: bool,
 }
 
 impl Default for Config {
@@ -45,6 +46,7 @@ impl Default for Config {
             host_wifi_wait_ms: 3_000,
             restart_wait_ms: 3_000,
             client_relink_max: 2,
+            handover: true,
         }
     }
 }
@@ -64,6 +66,7 @@ pub struct Runtime<W = ()> {
     now_ms: u64,
     running: bool,
     slots: [Option<SlotState>; 5],
+    latest_connections: [Option<ConnId>; Slot::COUNT],
     next_connection: ConnId,
     next_send: SendSeq,
     host: Option<Host>,
@@ -85,6 +88,7 @@ enum Timer {
     HostWifi,
     ClientWifi(Slot),
     Departure(Slot),
+    HandoverWifi(Slot),
 }
 
 impl<W> Runtime<W> {
@@ -94,6 +98,7 @@ impl<W> Runtime<W> {
             now_ms: 0,
             running: false,
             slots: std::array::from_fn(|_| None),
+            latest_connections: [None; Slot::COUNT],
             next_connection: ConnId(0),
             next_send: SendSeq(0),
             host: None,
@@ -180,6 +185,9 @@ impl<W> Runtime<W> {
                         );
                     }
                 }
+                Timer::HandoverWifi(slot) => {
+                    self.handover_wifi_deadline(slot, deadline, &mut output)
+                }
             }
         }
         self.now_ms = at_ms;
@@ -197,6 +205,7 @@ impl<W> Runtime<W> {
                 .slots
                 .each_ref()
                 .map(|slot| slot.as_ref().map(|s| s.connection)),
+            latest_connections: self.latest_connections,
             departing: self.slots.each_ref().map(|slot| {
                 slot.as_ref()
                     .is_some_and(|state| state.phase == SlotPhase::Departing)
@@ -358,6 +367,12 @@ impl<W> Runtime<W> {
                     .depart_until_ms
                     .map(|deadline| (deadline, Timer::Departure(state.target.slot)))
             }))
+            .chain(self.slots.iter().flatten().filter_map(|state| {
+                state
+                    .handover_wait
+                    .as_ref()
+                    .map(|wait| (wait.deadline_ms, Timer::HandoverWifi(state.target.slot)))
+            }))
             .min_by_key(|(deadline, _)| *deadline)
     }
 
@@ -442,6 +457,7 @@ impl<W> Runtime<W> {
             return;
         };
         self.next_connection = ConnId(next);
+        self.latest_connections[slot.index()] = Some(self.next_connection);
         self.slots[slot.index()] = Some(SlotState::new(
             target,
             self.next_connection,
@@ -462,6 +478,7 @@ impl<W> Runtime<W> {
             return;
         };
         self.next_connection = ConnId(next);
+        self.latest_connections[target.slot.index()] = Some(self.next_connection);
         self.slots[target.slot.index()] = Some(SlotState::attached(target, self.next_connection));
         output.push(Output::Event(Event::TrackerAdded {
             tracker: target.slot.tracker_key(),
@@ -572,6 +589,8 @@ impl<W> Runtime<W> {
             return;
         };
         if connected {
+            state.ever_wc1 = true;
+            state.handover_wait = None;
             state.wifi_requested = false;
             state.client_waiting = false;
             state.wifi_failed_reported = false;

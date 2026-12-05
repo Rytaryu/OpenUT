@@ -28,6 +28,22 @@ pub struct PairingConfig {
     pub open_max_s: u64,
 }
 
+/// The latest dialog change which can authorize a bounded DC-04w refresh.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PairingRefreshChange {
+    pub generation: u64,
+    pub at_ms: u64,
+}
+
+/// Pairing facts consumed by the independent slot-status refresh coordinator.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PairingRefreshContext {
+    pub active: bool,
+    /// K5 still owns a DC-04 reply or a DC-03 transport outcome.
+    pub busy: bool,
+    pub change: Option<PairingRefreshChange>,
+}
+
 impl Default for PairingConfig {
     fn default() -> Self {
         Self {
@@ -452,6 +468,8 @@ pub struct Pairing {
     unpair_enabled: bool,
     blocked: Option<PairingBlock>,
     notice: Option<PairingNotice>,
+    refresh_generation: u64,
+    refresh_change: Option<PairingRefreshChange>,
 }
 
 impl Pairing {
@@ -473,6 +491,8 @@ impl Pairing {
             unpair_enabled: false,
             blocked: None,
             notice: None,
+            refresh_generation: 0,
+            refresh_change: None,
         }
     }
 
@@ -493,6 +513,21 @@ impl Pairing {
             self.state,
             PairingState::Opening | PairingState::Open | PairingState::Full | PairingState::Closing
         )
+    }
+
+    /// Observing these facts does not consume an event or authorize a K5 command.
+    pub fn refresh_context(&self) -> PairingRefreshContext {
+        PairingRefreshContext {
+            active: self.admission_active(),
+            busy: self.query.is_some()
+                || self.admission_send.is_some()
+                || self
+                    .unpair
+                    .iter()
+                    .flatten()
+                    .any(|attempt| matches!(attempt.stage, UnpairStage::Queued { .. })),
+            change: self.refresh_change,
+        }
     }
 
     pub fn unpairing_slots(&self) -> SlotMask {
@@ -583,6 +618,7 @@ impl Pairing {
         allowed: Result<(), PairingBlock>,
     ) -> Vec<PairingOutput> {
         self.now_ms = self.now_ms.max(at_ms);
+        let unpair_notices = self.unpair_notices;
         // Ownership loss takes priority over timers that could request a send.
         match input {
             PairingInput::HubAppeared => {
@@ -627,6 +663,7 @@ impl Pairing {
             PairingInput::Connected { slot, conn } => {
                 let index = slot.index();
                 if self.slots[index].connected(*conn) {
+                    self.note_refresh_change();
                     self.observe_query_slot(index);
                     if self.open_slots[index].take().is_some() {
                         self.just_paired[index] = true;
@@ -654,6 +691,7 @@ impl Pairing {
             PairingInput::Disconnected { slot, conn } => {
                 let index = slot.index();
                 if self.slots[index].connected_conn == Some(conn) {
+                    self.note_refresh_change();
                     self.observe_query_slot(index);
                     self.slots[index].disconnected(conn);
                 }
@@ -678,6 +716,7 @@ impl Pairing {
         if allowed.is_ok() {
             self.start_query(&mut output);
         }
+        self.note_unpair_refresh_change(unpair_notices);
         output
     }
 
@@ -687,12 +726,34 @@ impl Pairing {
         allowed: Result<(), PairingBlock>,
     ) -> Vec<PairingOutput> {
         self.now_ms = self.now_ms.max(at_ms);
+        let unpair_notices = self.unpair_notices;
         let mut output = Vec::new();
         self.advance_due(allowed, &mut output);
         if allowed.is_ok() {
             self.start_query(&mut output);
         }
+        self.note_unpair_refresh_change(unpair_notices);
         output
+    }
+
+    fn note_refresh_change(&mut self) {
+        if self.admission_active() {
+            self.refresh_generation = self.refresh_generation.saturating_add(1);
+            self.refresh_change = Some(PairingRefreshChange {
+                generation: self.refresh_generation,
+                at_ms: self.now_ms,
+            });
+        }
+    }
+
+    fn note_unpair_refresh_change(&mut self, previous: [Option<PairingNotice>; Slot::COUNT]) {
+        if previous
+            .into_iter()
+            .zip(self.unpair_notices)
+            .any(|(before, after)| before != after && after.is_some())
+        {
+            self.note_refresh_change();
+        }
     }
 
     fn advance_due(&mut self, allowed: Result<(), PairingBlock>, output: &mut Vec<PairingOutput>) {
@@ -975,6 +1036,7 @@ impl Pairing {
         self.open_slots = [None; Slot::COUNT];
         self.just_paired = [false; Slot::COUNT];
         self.refresh = false;
+        self.refresh_change = None;
     }
 
     fn receive_detach(&mut self, slot: Slot) {

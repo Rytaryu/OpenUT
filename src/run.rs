@@ -618,14 +618,16 @@ mod windows {
 
                 #[cfg(feature = "unverified-commands")]
                 if physical && trial_mode.is_some() && !startup_hub_running {
-                    transport = transport.with_wake(
-                        runtime_clock.mono_us() / 1_000,
-                        openut_runtime::wake::WakeConfig {
-                            enabled: config.k4.wake,
-                            watch_ms: config.k4.wake_watch_ms,
-                            reply_ms: config.k4.wake_reply_ms,
-                        },
-                    );
+                    transport = transport
+                        .with_wake(
+                            runtime_clock.mono_us() / 1_000,
+                            openut_runtime::wake::WakeConfig {
+                                enabled: config.k4.wake,
+                                watch_ms: config.k4.wake_watch_ms,
+                                reply_ms: config.k4.wake_reply_ms,
+                            },
+                        )
+                        .with_rewake(config.k4.rewake);
                 }
                 let mut pose_latency = super::latency::PoseLatency::new(runtime_clock.mono_us());
                 let mut resume_shadow = false;

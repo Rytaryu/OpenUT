@@ -61,6 +61,12 @@ impl TrackerEvents {
         (pairing.admission_active(), pairing.unpairing_slots())
     }
 
+    pub(in crate::run) fn pairing_refresh_context(
+        &self,
+    ) -> openut_runtime::pairing::PairingRefreshContext {
+        self.runtime.pairing().refresh_context()
+    }
+
     pub(in crate::run) fn pairing_action(
         &mut self,
         at_ms: u64,

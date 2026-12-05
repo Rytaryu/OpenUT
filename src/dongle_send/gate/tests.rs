@@ -15,6 +15,7 @@ use super::*;
 const TIMEOUT: Duration = Duration::from_secs(10);
 const ORIGINAL: Current = Current {
     connections: [None, None, Some(ConnId(3)), None, None],
+    latest_connections: [None, None, Some(ConnId(3)), None, None],
     departing: [false; Slot::COUNT],
     host: HostGen(7),
     wifi: WifiGen(9),

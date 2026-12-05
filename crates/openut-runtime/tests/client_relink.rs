@@ -214,6 +214,13 @@ fn unanswered_requests_wait_for_the_original_host_deadline() {
         ..Config::default()
     });
     replay.connected(0, H);
+    replay.apply(
+        0,
+        Input::HostClaim {
+            slot: slot(H),
+            host: true,
+        },
+    );
     replay.advance(1);
     replay.connected(1, C);
     for at in [100, 700, 2_999, 3_000] {
@@ -384,7 +391,7 @@ fn zero_relink_budget_reports_failure_at_the_first_deadline() {
 }
 
 #[test]
-fn wc1_then_ws_starts_a_new_wait_even_while_the_client_was_tracking() {
+fn wc1_then_ws_only_replies_without_starting_a_new_wait() {
     let mut replay = waiting_client(0, true);
     replay.wc1(200, C);
     replay.apply(
@@ -403,8 +410,9 @@ fn wc1_then_ws_starts_a_new_wait_even_while_the_client_was_tracking() {
         trace(&replay.apply(1_000, Input::WifiRequest(slot(C)))),
         expected(1_000, C, &WIFI)
     );
-    assert_eq!(replay.runtime.next_deadline_ms(), Some(6_000));
-    assert_eq!(failures(&replay.advance(6_001), C), 1);
+    assert_eq!(replay.runtime.next_deadline_ms(), None);
+    assert_eq!(failures(&replay.advance(60_000), C), 0);
+    assert!(relinks(&replay.output).is_empty());
 }
 
 #[test]
@@ -484,7 +492,7 @@ fn host_departure_cancels_old_client_attempts_while_the_replacement_waits_for_wi
         replay.connected(200, D);
         replay.apply(1_000, input);
         assert_eq!(replay.runtime.snapshot().host, Some(slot(C)));
-        assert_eq!(replay.runtime.next_deadline_ms(), Some(4_000));
+        assert_eq!(replay.runtime.next_deadline_ms(), Some(9_000));
         let output = replay.advance(30_000);
         assert!(relinks(&output).is_empty());
         assert_eq!(failures(&output, C), 0);
@@ -617,14 +625,14 @@ fn host_change_discards_old_attempt_and_waits_for_new_wh_without_resending_tc12(
 fn missing_replacement_wh_keeps_clients_silent_until_host_timeout() {
     let mut replay = waiting_client(2, true);
     add_tracking_replacement(&mut replay);
-    replay.apply(1_100, Input::Disconnected(slot(H)));
-    let output = replay.advance(7_101);
+    replay.apply(1_000, Input::Disconnected(slot(H)));
+    let output = replay.advance(12_001);
     assert_eq!(
         sends(&output)
             .filter(|send| send.kind == SendKind::StartHost)
             .map(|send| send.at_ms)
             .collect::<Vec<_>>(),
-        [4_100]
+        [9_000]
     );
     assert_eq!(
         output
@@ -644,9 +652,12 @@ fn an_already_linked_client_does_not_restart_on_host_change_without_ws() {
     replay.wc1(101, C);
     add_tracking_replacement(&mut replay);
     replay.apply(1_100, Input::Disconnected(slot(H)));
-    replay.apply(2_100, Input::HostWifi(slot(D), ()));
-    assert_eq!(replay.runtime.next_deadline_ms(), None);
-    assert!(relinks(&replay.advance(30_000)).is_empty());
+    let handover = replay.apply(2_100, Input::HostWifi(slot(D), ()));
+    assert_eq!(replay.runtime.next_deadline_ms(), Some(7_100));
+    assert!(sends(&handover).any(|send| send.kind == SendKind::WifiHandover));
+    let late = replay.advance(30_000);
+    assert!(relinks(&late).is_empty());
+    assert_eq!(late.iter().filter(|item| matches!(item, Output::Log(row) if row.kind == LogKind::ClientWifiHandoverTimedOut)).count(), 1);
     assert_eq!(failures(&replay.output, C), 0);
 }
 
