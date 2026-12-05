@@ -2,7 +2,10 @@
 
 #![allow(unsafe_code)]
 
-use super::SAMPLE_RATE;
+use super::{
+    SAMPLE_RATE,
+    queue::{self, BUFFER_COUNT, FRAMES, Samples},
+};
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Media::Audio::{
@@ -12,8 +15,6 @@ use windows_sys::Win32::Media::Audio::{
 };
 use windows_sys::Win32::Media::MMSYSERR_NOERROR;
 
-const FRAMES: usize = 512;
-type Samples = [[i16; 2]; FRAMES];
 const HEADER_SIZE: u32 = size_of::<WAVEHDR>() as u32;
 
 struct Packet {
@@ -80,7 +81,7 @@ impl Buffer {
 
 pub(super) struct Device {
     handle: HWAVEOUT,
-    buffers: [Buffer; 2],
+    buffers: [Buffer; BUFFER_COUNT],
 }
 
 impl Device {
@@ -108,22 +109,21 @@ impl Device {
         self.buffers.iter().all(|buffer| !buffer.prepared)
     }
 
-    pub(super) fn feed(&mut self, mut render: impl FnMut() -> Option<Samples>) -> Result<(), ()> {
-        for buffer in &mut self.buffers {
-            if buffer.ready(self.handle)?
-                && let Some(samples) = render()
-            {
-                buffer.submit(self.handle, samples)?;
-            }
-        }
-        Ok(())
+    pub(super) fn feed(&mut self, render: impl FnMut() -> Option<Samples>) -> Result<(), ()> {
+        queue::feed(
+            &mut self.buffers,
+            |buffer| buffer.ready(self.handle),
+            render,
+            |buffer, samples| buffer.submit(self.handle, samples),
+        )
     }
 }
 
 impl Drop for Device {
     fn drop(&mut self) {
-        // SAFETY: this thread owns the open handle and its buffers. Reset
-        // returns queued buffers so each can be unprepared before releasing it.
+        // SAFETY: this thread owns the open handle and its buffers. Attempt
+        // reset, but free each packet only after successful unprepare below,
+        // including when reset fails and the driver may still use its memory.
         unsafe { waveOutReset(self.handle) };
         for buffer in &mut self.buffers {
             if buffer.ready(self.handle) == Ok(true) {
