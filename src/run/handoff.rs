@@ -29,6 +29,29 @@ struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     firmware: Option<String>,
     host: bool,
+    wifi_connected: bool,
+}
+
+/// Only the intended successor may consume a handoff; versions are public metadata.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum Target {
+    Restart(u64),
+    Update(String),
+}
+
+impl Target {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Restart(generation) => *generation != 0,
+            Self::Update(version) => semver::Version::parse(version).is_ok(),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -36,7 +59,7 @@ struct Row {
 struct File {
     schema: u8,
     written_at_utc_ms: i64,
-    generation: u64,
+    target: Target,
     rows: Vec<Row>,
 }
 
@@ -49,6 +72,7 @@ pub(crate) struct Observation {
     pub address: Option<TrackerAddress>,
     pub firmware: Option<String>,
     pub host: bool,
+    pub wifi_connected: bool,
 }
 
 impl Prepared {
@@ -77,6 +101,7 @@ impl Prepared {
                 number,
                 firmware: observation.firmware.filter(|value| valid_firmware(value)),
                 host: observation.host,
+                wifi_connected: !observation.host && observation.wifi_connected,
             });
         }
         rows.sort_by_key(|row| row.slot);
@@ -92,13 +117,17 @@ impl Prepared {
     }
 
     pub fn encode(&self, written_at_utc_ms: i64, generation: u64) -> Result<Vec<u8>, Rejected> {
-        if generation == 0 {
+        self.encode_for(written_at_utc_ms, &Target::Restart(generation))
+    }
+
+    pub fn encode_for(&self, written_at_utc_ms: i64, target: &Target) -> Result<Vec<u8>, Rejected> {
+        if !target.valid() {
             return Err(Rejected::Generation);
         }
         serde_json::to_vec(&File {
-            schema: 1,
+            schema: 2,
             written_at_utc_ms,
-            generation,
+            target: target.clone(),
             rows: self.rows.clone(),
         })
         .map_err(|_| Rejected::Format)
@@ -119,7 +148,7 @@ impl Rejected {
             Self::Format => "起動し直す前の名乗りを使いませんでした（読み取れない形式）。",
             Self::Stale => "起動し直す前の名乗りを使いませんでした（30 秒より前）。",
             Self::Future => "起動し直す前の名乗りを使いませんでした（未来の時刻）。",
-            Self::Generation => "起動し直す前の名乗りを使いませんでした（起動の回が異なる）。",
+            Self::Generation => "再起動前の機器情報を使いませんでした（受け渡す先が異なる）。",
         }
     }
 }
@@ -128,6 +157,7 @@ pub(crate) struct Identity {
     pub serial: Serial,
     pub firmware: Option<String>,
     pub host: bool,
+    pub wifi_connected: bool,
 }
 
 impl fmt::Debug for Identity {
@@ -196,14 +226,26 @@ impl Candidates {
         generation: Option<u64>,
         names: &TrackerNames,
     ) -> Result<Self, Rejected> {
+        let target = generation
+            .map(Target::Restart)
+            .ok_or(Rejected::Generation)?;
+        Self::read_for(bytes, now_utc_ms, &target, names)
+    }
+
+    pub(crate) fn read_for(
+        bytes: &[u8],
+        now_utc_ms: i64,
+        target: &Target,
+        names: &TrackerNames,
+    ) -> Result<Self, Rejected> {
         if bytes.len() > MAX_BYTES {
             return Err(Rejected::Format);
         }
         let file: File = serde_json::from_slice(bytes).map_err(|_| Rejected::Format)?;
-        if file.schema != 1 || file.rows.len() > Slot::COUNT {
+        if file.schema != 2 || file.rows.len() > Slot::COUNT {
             return Err(Rejected::Format);
         }
-        if file.generation == 0 || generation != Some(file.generation) {
+        if !target.valid() || !file.target.valid() || file.target != *target {
             return Err(Rejected::Generation);
         }
         if file.written_at_utc_ms > now_utc_ms.saturating_add(SKEW_MS) {
@@ -228,6 +270,7 @@ impl Candidates {
                     .firmware
                     .as_ref()
                     .is_some_and(|value| !valid_firmware(value))
+                || (row.host && row.wifi_connected)
             {
                 return Err(Rejected::Format);
             }
@@ -239,6 +282,7 @@ impl Candidates {
                     serial: Serial(serial),
                     firmware: row.firmware,
                     host: row.host,
+                    wifi_connected: row.wifi_connected,
                 },
                 address,
             });

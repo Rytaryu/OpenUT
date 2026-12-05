@@ -76,6 +76,7 @@ pub enum SendKind {
     DisableAutoSleep,
     ShareWifi,
     WifiHandover,
+    QueryHostWifi,
     Fw1,
     Pairing(PairingSend),
     Setup(SetupIntent),
@@ -96,6 +97,7 @@ impl SendKind {
             Self::DisableAutoSleep => CommandId::Tc10,
             Self::ShareWifi => CommandId::Tc12,
             Self::WifiHandover => CommandId::Tc14,
+            Self::QueryHostWifi => CommandId::Tc22,
             Self::Pairing(send) => send.id,
             Self::Setup(intent) => intent.id(),
             Self::Power(send) => send.id(),
@@ -110,6 +112,7 @@ pub enum SendReason {
     HostSelected,
     HostChanged,
     HostRestarted,
+    HostWifiQuery,
     ClientRelinked,
     WifiRequested,
     WifiHandover,
@@ -184,6 +187,14 @@ pub enum LogKind {
     IdentifyStalled,
     HostWifiUnavailable,
     HostRestarted,
+    HostQueryStarted,
+    HostQueryAnswered {
+        elapsed_ms: u64,
+    },
+    HostQueryTimedOut,
+    HostQueryUnavailable {
+        reason: HostQueryUnavailable,
+    },
     ClientRelinked {
         attempt: u8,
     },
@@ -208,6 +219,13 @@ pub enum IdentifyCompletion {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HostQueryUnavailable {
+    Disabled,
+    Unavailable,
+    SendFailed,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeLog {
     pub at_ms: u64,
     pub target: Option<Target>,
@@ -229,6 +247,10 @@ impl fmt::Display for RuntimeLog {
             }
             LogKind::HostWifiUnavailable => "ホストの Wi-Fi 情報が届きませんでした",
             LogKind::HostRestarted => "ホストの開始をやり直します",
+            LogKind::HostQueryStarted => "ホストに Wi-Fi 情報を問い合わせます",
+            LogKind::HostQueryAnswered { .. } => "ホストへの問い合わせで Wi-Fi 情報を受信しました",
+            LogKind::HostQueryTimedOut => "ホストへの Wi-Fi 情報の問い合わせがタイムアウトしました",
+            LogKind::HostQueryUnavailable { .. } => "ホストへの Wi-Fi 情報の問い合わせを使えません",
             LogKind::ClientRelinked { .. } => "クライアントの開始をやり直します",
             LogKind::ClientWifiFailed => "クライアントが Wi-Fi につながりませんでした",
             LogKind::ClientWifiDisconnected => "Wi-Fi の接続失敗の知らせを受けました",
@@ -270,6 +292,17 @@ impl fmt::Display for RuntimeLog {
                 IdentifyCompletion::QuietPeriod => "NAZZ なしの待機期限",
             };
             write!(f, "（理由: {reason}、接続から {elapsed_ms} ms）")?;
+        }
+        if let LogKind::HostQueryAnswered { elapsed_ms } = self.kind {
+            write!(f, "（問い合わせから {elapsed_ms} ms）")?;
+        }
+        if let LogKind::HostQueryUnavailable { reason } = self.kind {
+            let reason = match reason {
+                HostQueryUnavailable::Disabled => "設定で無効",
+                HostQueryUnavailable::Unavailable => "機能または送信を利用できない",
+                HostQueryUnavailable::SendFailed => "送信できない",
+            };
+            write!(f, "（理由: {reason}）")?;
         }
         Ok(())
     }

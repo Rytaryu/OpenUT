@@ -29,6 +29,7 @@ fn observation(slot: u8) -> Observation {
         address: Some(address(slot)),
         firmware: Some("1.2.3".into()),
         host: slot == 1,
+        wifi_connected: slot != 1,
     }
 }
 
@@ -52,6 +53,7 @@ fn row_only_roundtrip_keeps_private_values_out_of_bytes_debug_and_summary() {
         assert_eq!(identity.serial.0, format!("SYNTHETIC-S{slot}"));
         assert_eq!(identity.firmware.as_deref(), Some("1.2.3"));
         assert_eq!(identity.host, slot == 1);
+        assert_eq!(identity.wifi_connected, slot != 1);
         assert!(!format!("{identity:?}").contains("SYNTHETIC"));
         assert!(
             candidates
@@ -113,7 +115,7 @@ fn wrong_generation_schema_corruption_and_clock_bounds_are_rejected() {
         Err(Rejected::Format)
     ));
     let mut bad: Value = serde_json::from_slice(&bytes).unwrap();
-    bad["schema"] = json!(2);
+    bad["schema"] = json!(1);
     assert!(matches!(
         Candidates::read(&serde_json::to_vec(&bad).unwrap(), 101_500, Some(1), &names),
         Err(Rejected::Format)
@@ -166,6 +168,7 @@ fn two_host_candidates_keep_their_names_without_a_host_marker() {
     let names = names();
     let mut prepared = prepared(&names);
     prepared.rows[0].host = true;
+    prepared.rows[0].wifi_connected = false;
     let mut candidates = Candidates::read(
         &prepared.encode(100_000, 1).unwrap(),
         101_500,
@@ -215,4 +218,104 @@ fn duplicate_slots_numbers_excess_rows_and_untrusted_firmware_are_rejected() {
         Candidates::read(&vec![b' '; MAX_BYTES + 1], 101_500, Some(1), &names),
         Err(Rejected::Format)
     ));
+}
+
+#[test]
+fn schema_two_contains_only_row_metadata_and_preserves_client_wifi_markers() {
+    let names = names();
+    let prepared = prepared(&names);
+    let file: Value = serde_json::from_slice(&prepared.encode(100_000, 1).unwrap()).unwrap();
+    assert_eq!(file["schema"], 2);
+    assert_eq!(file["target"], json!({"kind":"restart","value":1}));
+    assert!(file.get("generation").is_none());
+    for (slot, row) in file["rows"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(row["wifi_connected"], slot != 1);
+        let keys: std::collections::BTreeSet<_> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            ["slot", "number", "firmware", "host", "wifi_connected"]
+                .into_iter()
+                .collect()
+        );
+    }
+    // A host must never carry a client's WC1 state, even if the caller supplies it.
+    let mut host = observation(1);
+    host.wifi_connected = true;
+    let one = Prepared::collect(10_000, &names, [host]);
+    assert!(!one.rows[0].wifi_connected);
+}
+
+#[test]
+fn an_update_handoff_is_accepted_only_by_its_exact_semantic_version() {
+    let names = names();
+    let target = Target::Update("0.1.1-beta.2".into());
+    let bytes = prepared(&names).encode_for(100_000, &target).unwrap();
+    let mut candidates = Candidates::read_for(&bytes, 101_500, &target, &names).unwrap();
+    candidates.start(0);
+    let host = candidates
+        .take(800, Slot::new(1).unwrap(), Some(address(1)))
+        .unwrap();
+    assert!(host.host);
+    for wrong in [Target::Update("0.1.1-beta.1".into()), Target::Restart(1)] {
+        assert_eq!(
+            Candidates::read_for(&bytes, 101_500, &wrong, &names).unwrap_err(),
+            Rejected::Generation
+        );
+    }
+    assert!(matches!(
+        Candidates::read_for(&bytes, 130_001, &target, &names),
+        Err(Rejected::Stale)
+    ));
+    assert!(
+        prepared(&names)
+            .encode_for(100_000, &Target::Update("not a version".into()))
+            .is_err()
+    );
+    let restart = prepared(&names).encode(100_000, 1).unwrap();
+    assert_eq!(
+        Candidates::read_for(&restart, 101_500, &target, &names).unwrap_err(),
+        Rejected::Generation
+    );
+}
+
+#[test]
+fn version_one_and_missing_or_invalid_client_markers_are_rejected() {
+    let names = names();
+    let original: Value =
+        serde_json::from_slice(&prepared(&names).encode(100_000, 1).unwrap()).unwrap();
+    for mode in 0..4 {
+        let mut file = original.clone();
+        match mode {
+            0 => {
+                file["schema"] = json!(1);
+            }
+            1 => {
+                file["rows"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("wifi_connected");
+            }
+            2 => {
+                file["rows"][0]["wifi_connected"] = json!(1);
+            }
+            _ => {
+                file["rows"][1]["wifi_connected"] = json!(true);
+            }
+        }
+        assert_eq!(
+            Candidates::read(
+                &serde_json::to_vec(&file).unwrap(),
+                101_500,
+                Some(1),
+                &names
+            )
+            .unwrap_err(),
+            Rejected::Format
+        );
+    }
 }

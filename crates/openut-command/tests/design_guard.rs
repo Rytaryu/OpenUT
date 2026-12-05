@@ -178,6 +178,34 @@ fn feature_commands_match_the_protocol_design() {
     }
 }
 
+#[test]
+fn host_wifi_query_is_a_separate_unconfirmed_feature_in_both_design_tables() {
+    let operation = Operation::HostWifiQuery;
+    // Read the release design at runtime: its migration section quotes an
+    // obsolete executable marker that must not be linked into this test binary.
+    let release_design =
+        fs::read_to_string(Path::new(CRATE_ROOT).join("../../docs/design/release.md"))
+            .expect("read release feature design");
+    for document in [PROTOCOL_DESIGN, &release_design] {
+        let row = document
+            .lines()
+            .find(|line| line.starts_with(&format!("| {} |", operation.label())))
+            .expect("the host Wi-Fi query has a feature row");
+        let documented: BTreeSet<_> = row
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+            .filter(|token| token.starts_with("TC-") || token.starts_with("DC-"))
+            .collect();
+        assert_eq!(documented, BTreeSet::from(["TC-09", "TC-22"]));
+    }
+    assert_eq!(CommandId::Tc22.spec().risk, Risk::Query);
+    assert_eq!(
+        CommandId::Tc22.spec().confidence,
+        Confidence::DeviceAnalysis
+    );
+    assert!(CommandId::Tc22.spec().owner_confirmation.is_none());
+    assert!(!Operation::Tracking.commands().contains(&CommandId::Tc22));
+}
+
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).expect("read command source directory") {
         let entry = entry.expect("read command source directory entry");

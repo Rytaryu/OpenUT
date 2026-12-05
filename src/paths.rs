@@ -384,15 +384,29 @@ impl RestartHandoffWrite {
     }
 
     /// Called once by the active process after its runtime and sender have closed.
-    pub fn finish(self) -> String {
-        let generation = crate::restart::next_generation();
+    pub fn finish(&self) -> String {
+        self.finish_for(crate::restart::next_generation().map(crate::run::handoff::Target::Restart))
+    }
+
+    /// Publish after close, immediately before starting the selected new version.
+    pub fn finish_update(&self, version: &str) -> String {
+        self.finish_for(Some(crate::run::handoff::Target::Update(
+            version.to_owned(),
+        )))
+    }
+
+    fn finish_for(&self, target: Option<crate::run::handoff::Target>) -> String {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| {
                 i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
             });
-        match generation.and_then(|generation| self.file.save(&self.prepared, now, generation).ok())
-        {
+        // Windows rename does not replace an existing destination. A failed
+        // update may retarget the same snapshot for the old supervisor.
+        let saved = self.file.clear().ok().and_then(|()| {
+            target.and_then(|target| self.file.save_for(&self.prepared, now, &target).ok())
+        });
+        match saved {
             Some(count) => format!("起動し直す前の名乗りを書きました（{count} 台）。"),
             None => {
                 let _ = self.file.clear();
@@ -445,16 +459,38 @@ impl RestartHandoffFile {
         now_utc_ms: i64,
         names: &TrackerNames,
     ) -> (crate::run::handoff::Candidates, Vec<&'static str>) {
-        use crate::run::handoff::Candidates;
+        use crate::run::handoff::Target;
+        let target = if restarted {
+            Some(Target::Restart(generation.unwrap_or(0)))
+        } else if crate::restart::update::is_updated() {
+            Some(Target::Update(crate::VERSION.to_owned()))
+        } else {
+            None
+        };
+        self.take_for(target.as_ref(), now_utc_ms, names)
+    }
+
+    fn take_for(
+        &self,
+        target: Option<&crate::run::handoff::Target>,
+        now_utc_ms: i64,
+        names: &TrackerNames,
+    ) -> (crate::run::handoff::Candidates, Vec<&'static str>) {
+        use crate::run::handoff::{Candidates, Target};
         let mut notices = Vec::new();
-        let candidates = if restarted {
+        let candidates = if let Some(target) = target {
             match self.path.as_ref().map(|path| {
                 use std::io::Read as _;
                 let mut bytes = Vec::new();
                 File::open(path)?.take(65_537).read_to_end(&mut bytes)?;
                 Ok::<_, io::Error>(bytes)
             }) {
-                Some(Ok(bytes)) => match Candidates::read(&bytes, now_utc_ms, generation, names) {
+                Some(Ok(bytes)) => match match target {
+                    Target::Restart(generation) => {
+                        Candidates::read(&bytes, now_utc_ms, Some(*generation), names)
+                    }
+                    Target::Update(_) => Candidates::read_for(&bytes, now_utc_ms, target, names),
+                } {
                     Ok(candidates) => candidates,
                     Err(reason) => {
                         notices.push(reason.message());
@@ -476,17 +512,31 @@ impl RestartHandoffFile {
         (candidates, notices)
     }
 
+    #[cfg(test)]
     pub(crate) fn save(
         &self,
         prepared: &crate::run::handoff::Prepared,
         now_utc_ms: i64,
         generation: u64,
     ) -> Result<usize, ()> {
+        self.save_for(
+            prepared,
+            now_utc_ms,
+            &crate::run::handoff::Target::Restart(generation),
+        )
+    }
+
+    fn save_for(
+        &self,
+        prepared: &crate::run::handoff::Prepared,
+        now_utc_ms: i64,
+        target: &crate::run::handoff::Target,
+    ) -> Result<usize, ()> {
         let result = (|| {
             let path = self.path.as_deref().ok_or(())?;
             let parent = path.parent().ok_or(())?;
             fs::create_dir_all(parent).map_err(|_| ())?;
-            let bytes = prepared.encode(now_utc_ms, generation).map_err(|_| ())?;
+            let bytes = prepared.encode_for(now_utc_ms, target).map_err(|_| ())?;
             let temporary = Self::temporary(path);
             let mut file = OpenOptions::new()
                 .write(true)
@@ -516,7 +566,7 @@ mod handoff_tests {
 
     fn prepared() -> Prepared {
         serde_json::from_value(
-            json!({"rows":[{"slot":0,"number":1,"firmware":"1.2.3","host":true}]}),
+            json!({"rows":[{"slot":0,"number":1,"firmware":"1.2.3","host":true,"wifi_connected":false}]}),
         )
         .unwrap()
     }
@@ -580,5 +630,34 @@ mod handoff_tests {
             notices,
             vec![crate::run::handoff::Rejected::Generation.message()]
         );
+    }
+
+    #[test]
+    fn update_target_is_checked_and_every_startup_deletes_both_handoff_files() {
+        use crate::run::handoff::Target;
+        let directory = TestDirectory::new().unwrap();
+        let names_path = directory.0.join("tracker-names.json");
+        let file = RestartHandoffFile::new(Some(&names_path));
+        let path = directory.0.join("restart-handoff.json");
+        let target = Target::Update("0.1.1-beta.2".into());
+        for (read_target, rejected) in [
+            (Some(target.clone()), false),
+            (Some(Target::Update("0.1.1-beta.1".into())), true),
+            (Some(Target::Restart(1)), true),
+            (None, false),
+        ] {
+            file.save_for(&prepared(), 100_000, &target).unwrap();
+            fs::write(RestartHandoffFile::temporary(&path), b"unfinished").unwrap();
+            let (_, notices) =
+                file.take_for(read_target.as_ref(), 101_000, &TrackerNames::default());
+            assert_eq!(!notices.is_empty(), rejected);
+            assert!(!path.exists());
+            assert!(!RestartHandoffFile::temporary(&path).exists());
+        }
+        // A normal launch does not parse even corrupt leftover data.
+        fs::write(&path, b"not JSON and not a handoff").unwrap();
+        let (_, notices) = file.take_for(None, 101_000, &TrackerNames::default());
+        assert!(notices.is_empty());
+        assert!(!path.exists());
     }
 }

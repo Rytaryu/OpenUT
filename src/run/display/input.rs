@@ -111,6 +111,7 @@ impl TrackerEvents {
                         firmware: observation.firmware.clone(),
                         host: (view.host == Some(slot) && view.host_wifi_available)
                             || view.inherited_host == Some(slot),
+                        wifi_connected: self.runtime.handoff_wifi_connected(slot),
                     })
                 }),
         )
@@ -264,7 +265,7 @@ impl TrackerEvents {
     }
 
     pub(crate) fn has_attached(&self) -> bool {
-        self.runtime.has_attached()
+        self.runtime.has_attached() || self.runtime.has_inherited_connections()
     }
 
     pub(in crate::run) fn host_map(&self) -> MapView {
@@ -554,9 +555,13 @@ impl TrackerEvents {
                             serial: identity.serial,
                         },
                     ));
-                    if identity.host {
-                        self.runtime.mark_inherited_host(target.slot, conn);
-                    }
+                    output.extend(self.runtime.inherit_connection(
+                        at_ms,
+                        target.slot,
+                        conn,
+                        identity.host,
+                        identity.wifi_connected,
+                    ));
                 }
             }
         }
@@ -589,6 +594,13 @@ impl TrackerEvents {
 
     fn suppress_passive_wifi_timeout(&self, output: &mut Vec<Output>) {
         if self.trial {
+            return;
+        }
+
+        let view = self.runtime.snapshot();
+        if view.host.is_some() && view.host == view.inherited_host {
+            // Tracking evidence predates the restart. It does not establish
+            // that a reconnecting client can obtain the host's Wi-Fi data.
             return;
         }
 

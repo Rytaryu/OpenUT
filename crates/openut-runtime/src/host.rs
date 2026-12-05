@@ -19,6 +19,7 @@ const INITIAL_COMMANDS: [SendKind; 5] = [
 const WIFI_COMMANDS: [SendKind; 2] = [SendKind::ShareWifi, SendKind::Fw1];
 const CLIENT_LINK_WAIT_MS: u64 = 5_000;
 const HOST_SWITCH_WAIT_MS: u64 = 8_000;
+const HOST_QUERY_WAIT_MS: u64 = 2_000;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Host {
@@ -35,18 +36,105 @@ pub(crate) enum HostWifi {
     Setup,
     Available,
     Failed,
+    Inherited,
+    QueryWait {
+        started_at_ms: u64,
+        deadline_ms: u64,
+    },
+    QueryFailed,
 }
 
 impl HostWifi {
     pub(crate) const fn deadline(self) -> Option<u64> {
         match self {
             Self::InitialWait(at) | Self::RestartWait(at) => Some(at),
-            Self::Setup | Self::Available | Self::Failed => None,
+            Self::QueryWait { deadline_ms, .. } => Some(deadline_ms),
+            Self::Setup | Self::Available | Self::Failed | Self::Inherited | Self::QueryFailed => {
+                None
+            }
         }
     }
 }
 
 impl<W> Runtime<W> {
+    /// Adopt only handoff rows verified against this exact passive connection.
+    /// A client row alone cannot establish the previous launch's host.
+    pub fn inherit_connection(
+        &mut self,
+        at_ms: u64,
+        slot: Slot,
+        conn: ConnId,
+        host: bool,
+        wifi_connected: bool,
+    ) -> Vec<Output> {
+        let Some(state) = self.slots[slot.index()].as_mut().filter(|state| {
+            state.connection == conn
+                && !state.connection_observed
+                && state.phase != SlotPhase::Departing
+        }) else {
+            return Vec::new();
+        };
+        self.now_ms = self.now_ms.max(at_ms);
+        state.handoff_wc1 = Some(!host && wifi_connected);
+        if !self.config.handoff_roles {
+            if host {
+                self.mark_inherited_host(slot, conn);
+            }
+            return Vec::new();
+        }
+        if host {
+            // A late handoff must never replace a host selected by this process.
+            if self.host.is_some() {
+                return Vec::new();
+            }
+            self.host_generation.0 = self.host_generation.0.saturating_add(1);
+            self.inherited_host = Some((slot, conn));
+            self.host = Some(Host {
+                slot,
+                wifi: HostWifi::Inherited,
+                handover_clients: None,
+            });
+            // The verified slot has not been removed or replaced above.
+            let Some(state) = self.slots[slot.index()].as_mut() else {
+                return Vec::new();
+            };
+            state.phase = SlotPhase::Host;
+            state.inherited = true;
+            state.ever_wc1 = false;
+            state.client_waiting = false;
+            state.wifi_requested = false;
+        }
+        let Some(inherited_host) = self.host.filter(|host| {
+            self.slots[host.slot.index()]
+                .as_ref()
+                .is_some_and(|state| state.inherited)
+        }) else {
+            return Vec::new();
+        };
+        for state in self.slots.iter_mut().flatten() {
+            if state.target.slot == inherited_host.slot
+                || state.connection_observed
+                || state.phase == SlotPhase::Departing
+            {
+                continue;
+            }
+            let Some(wc1) = state.handoff_wc1 else {
+                continue;
+            };
+            state.inherited = true;
+            state.ever_wc1 |= wc1;
+            state.phase = if state.wifi_requested {
+                SlotPhase::WaitingForWifi
+            } else {
+                SlotPhase::Tracking
+            };
+            state.client_waiting = state.wifi_requested && !state.ever_wc1;
+        }
+        let mut output = Vec::new();
+        self.query_inherited_host(self.now_ms, &mut output);
+        output
+    }
+
     /// Suppress client retries while setup owns either endpoint of the link.
     pub fn set_setup_control(
         &mut self,
@@ -76,6 +164,7 @@ impl<W> Runtime<W> {
         let slot = connection.target.slot;
         if !self.running
             || self.has_attached()
+            || self.has_inherited_connections()
             || self.pending_setup_host == Some(connection)
             || self.setup_connection(slot) != Some(connection)
         {
@@ -121,6 +210,7 @@ impl<W> Runtime<W> {
         let slot = connection.target.slot;
         if self.pending_setup_host != Some(connection)
             || self.has_attached()
+            || self.has_inherited_connections()
             || self.setup_connection(slot) != Some(connection)
         {
             return Vec::new();
@@ -226,6 +316,10 @@ impl<W> Runtime<W> {
     pub(crate) fn finish_host_pick(&mut self, at_ms: u64, output: &mut Vec<Output>) {
         self.pick_until_ms = None;
         let claims_only = std::mem::take(&mut self.pick_claims_only);
+        if self.host.is_some() {
+            self.initialize_waiting_clients(at_ms, output);
+            return;
+        }
         if self.has_attached() || claims_only {
             // Only a fresh connection explicitly reporting its previous host
             // role can resolve the unknown host. Missing claims stay clients.
@@ -410,7 +504,12 @@ impl<W> Runtime<W> {
                     .map(|state| state.target);
                 Self::log(output, at_ms, target, LogKind::HostWifiUnavailable);
             }
-            HostWifi::Setup | HostWifi::Available | HostWifi::Failed => {}
+            HostWifi::QueryWait { .. } => self.fail_host_query(at_ms, None, output),
+            HostWifi::Setup
+            | HostWifi::Available
+            | HostWifi::Failed
+            | HostWifi::Inherited
+            | HostWifi::QueryFailed => {}
         }
     }
 
@@ -452,6 +551,10 @@ impl<W> Runtime<W> {
             return;
         }
         let handover_clients = host.handover_clients.take();
+        let query_elapsed = match host.wifi {
+            HostWifi::QueryWait { started_at_ms, .. } => Some(at_ms.saturating_sub(started_at_ms)),
+            _ => None,
+        };
         host.wifi = HostWifi::Available;
         self.host_wifi = Some(info);
         self.wifi_generation.0 = self.wifi_generation.0.saturating_add(1);
@@ -463,6 +566,15 @@ impl<W> Runtime<W> {
         output.push(Output::Event(Event::HostWifiObtained {
             host: Some(slot.tracker_key()),
         }));
+        if let Some(elapsed_ms) = query_elapsed {
+            let target = self.slots[slot.index()].as_ref().map(|state| state.target);
+            Self::log(
+                output,
+                at_ms,
+                target,
+                LogKind::HostQueryAnswered { elapsed_ms },
+            );
+        }
         for index in 0..self.slots.len() {
             let Some(state) = &self.slots[index] else {
                 continue;
@@ -486,10 +598,10 @@ impl<W> Runtime<W> {
     }
 
     pub(crate) fn request_host_wifi(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
-        self.clear_inherited_host(slot);
         if self.host.is_some_and(|host| host.slot == slot) {
             return;
         }
+        self.clear_inherited_host(slot);
         let Some(state) = &mut self.slots[slot.index()] else {
             return;
         };
@@ -512,7 +624,10 @@ impl<W> Runtime<W> {
         }
         if self.host_wifi.is_some() {
             self.emit_wifi(slot, at_ms, output);
-        } else if self.host.is_some_and(|host| host.wifi == HostWifi::Failed) {
+        } else if self
+            .host
+            .is_some_and(|host| matches!(host.wifi, HostWifi::Failed | HostWifi::QueryFailed))
+        {
             output.push(Output::Event(Event::WifiRequestUnanswered {
                 tracker: Some(slot.tracker_key()),
             }));
@@ -525,6 +640,80 @@ impl<W> Runtime<W> {
                 LogKind::ClientWifiRequestPending,
             );
         }
+        self.query_inherited_host(at_ms, output);
+    }
+
+    fn query_inherited_host(&mut self, at_ms: u64, output: &mut Vec<Output>) {
+        let Some(host) = self.host.filter(|host| host.wifi == HostWifi::Inherited) else {
+            return;
+        };
+        if !self
+            .slots
+            .iter()
+            .flatten()
+            .any(|state| state.phase.is_client() && state.wifi_requested)
+        {
+            return;
+        }
+        if !self.config.host_query {
+            self.fail_host_query(at_ms, Some(crate::HostQueryUnavailable::Disabled), output);
+            return;
+        }
+        if !self.config.host_query_available {
+            self.fail_host_query(
+                at_ms,
+                Some(crate::HostQueryUnavailable::Unavailable),
+                output,
+            );
+            return;
+        }
+        if let Some(host) = self.host.as_mut() {
+            host.wifi = HostWifi::QueryWait {
+                started_at_ms: at_ms,
+                deadline_ms: at_ms.saturating_add(HOST_QUERY_WAIT_MS),
+            };
+        }
+        let target = self.slots[host.slot.index()]
+            .as_ref()
+            .map(|state| state.target);
+        Self::log(output, at_ms, target, LogKind::HostQueryStarted);
+        self.emit(
+            host.slot,
+            &[SendKind::Fw2, SendKind::QueryHostWifi],
+            at_ms,
+            SendReason::HostWifiQuery,
+            output,
+        );
+    }
+
+    pub(crate) fn fail_host_query(
+        &mut self,
+        at_ms: u64,
+        unavailable: Option<crate::HostQueryUnavailable>,
+        output: &mut Vec<Output>,
+    ) {
+        let Some(host) = self
+            .host
+            .as_mut()
+            .filter(|host| matches!(host.wifi, HostWifi::Inherited | HostWifi::QueryWait { .. }))
+        else {
+            return;
+        };
+        host.wifi = HostWifi::QueryFailed;
+        let slot = host.slot;
+        output.push(Output::Event(Event::HostWifiTimedOut {
+            host: slot.tracker_key(),
+        }));
+        let target = self.slots[slot.index()].as_ref().map(|state| state.target);
+        Self::log(
+            output,
+            at_ms,
+            target,
+            match unavailable {
+                Some(reason) => LogKind::HostQueryUnavailable { reason },
+                None => LogKind::HostQueryTimedOut,
+            },
+        );
     }
 
     fn emit_wifi(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
@@ -719,7 +908,7 @@ impl<W> Runtime<W> {
         // A consumed retry budget is never reissued after transport invalidation.
         if matches!(
             send.reason,
-            SendReason::ClientRelinked | SendReason::WifiHandover
+            SendReason::ClientRelinked | SendReason::WifiHandover | SendReason::HostWifiQuery
         ) {
             return;
         }
@@ -800,6 +989,7 @@ impl<W> Runtime<W> {
                     | SendKind::StartHost
                     | SendKind::StartClient
                     | SendKind::DisableAutoSleep => (Some(self.host_generation), None),
+                    SendKind::QueryHostWifi => (Some(self.host_generation), None),
                     SendKind::ShareWifi | SendKind::Fw1 | SendKind::WifiHandover => {
                         (Some(self.host_generation), Some(self.wifi_generation))
                     }
