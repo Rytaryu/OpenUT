@@ -1363,6 +1363,32 @@ mod tests {
     }
 
     #[test]
+    fn setup_camera_axis_defaults_to_negative_y_and_accepts_the_legacy_positive_z() {
+        let negative_y = ScanConfig::try_from(ScanSettings {
+            camera_axis: SignedAxis::NegY,
+            ..ScanSettings::default()
+        })
+        .unwrap();
+        for source in ["", "[setup]\n", "[setup]\nintro_s = 5\n"] {
+            assert_eq!(RunConfig::parse(source).unwrap().setup.scan, negative_y);
+        }
+        let positive_z = ScanConfig::try_from(ScanSettings {
+            camera_axis: SignedAxis::PosZ,
+            ..ScanSettings::default()
+        })
+        .unwrap();
+        assert_eq!(
+            RunConfig::parse("[setup]\ncamera_axis = '+Z'\n")
+                .unwrap()
+                .setup
+                .scan,
+            positive_z
+        );
+        assert!(positive_z.level_ok(openut_space::Quat::IDENTITY));
+        assert!(!negative_y.level_ok(openut_space::Quat::IDENTITY));
+    }
+
+    #[test]
     fn run_config_reads_setup_timings_and_scan_settings() {
         let config = RunConfig::parse(concat!(
             "[setup]\nidentify_every_s = 2.8\nsettle_s = 2\nstart_wait_s = 31\n",
