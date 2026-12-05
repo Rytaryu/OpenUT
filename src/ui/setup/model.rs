@@ -213,20 +213,22 @@ fn running(view: &SetupView) -> Screen {
             screen
         }
         Stage::Starting => Screen::new(
-            "カメラを|コンピューターに|向けて、|動かさずに|持ってください",
+            "トラッカーを|コンピューターに|向けて、|動かさずに|持ってください",
             Picture::HoldStill,
         ),
-        Stage::Center => Screen::new(
-            "部屋の中心に|立ち、|胸の高さで、|カメラを|コンピューターに|向けて、|電源ボタンを|押してください",
-            Picture::Center,
-        ),
+        Stage::Center => {
+            let mut screen =
+                Screen::new("部屋の中心で、|電源ボタンを押してください", Picture::Center);
+            screen.detail = Some("胸の高さで、|トラッカーを|コンピューターに|向けてください");
+            screen
+        }
         Stage::LowIntro => intro(
-            "しゃがんで、|カメラを|コンピューターに|向けてください",
+            "しゃがんで、|トラッカーを|コンピューターに|向けてください",
             Picture::Lower,
             0,
         ),
         Stage::HighIntro => intro(
-            "立ち上がって、|カメラを|コンピューターに|向けてください",
+            "立ち上がって、|トラッカーを|コンピューターに|向けてください",
             Picture::Raise,
             4,
         ),
@@ -265,7 +267,7 @@ fn running(view: &SetupView) -> Screen {
     screen.hint = view.hint.and_then(|hint| match (view.stage, hint) {
         (Stage::Center, SetupHint::HoldLevel) => Some("まっすぐ|持ってください"),
         (Stage::LowScan | Stage::HighScan, SetupHint::TrackingLost) => {
-            Some("カメラを|部屋に|向けてください")
+            Some("トラッカーのカメラを|部屋に向けてください")
         }
         (Stage::LowScan | Stage::HighScan, SetupHint::MoveSlowly) => {
             Some("ゆっくり|動かしてください")
@@ -297,7 +299,7 @@ fn scan(view: &SetupView) -> Screen {
         ),
         (false, false) if matches!(area, Some(0 | 4)) && view.marks == [0; 4] => (
             ScanCue::FaceComputer,
-            "カメラを|コンピューターに|向けてください",
+            "トラッカーを|コンピューターに|向けてください",
         ),
         (_, false) => (ScanCue::ReturnFront, "トラッカーを|正面に|戻してください"),
     };
@@ -368,7 +370,7 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
         ),
         Failure::NotTracking => (
             "トラッカーが|位置を|出せませんでした".into(),
-            "カメラを|部屋に|向けて、|もう一度|やり直してください",
+            "トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください",
         ),
         Failure::TimedOut => ("セットアップが|時間内に|終わりませんでした".into(), RETRY),
         Failure::SaveFailed => ("トラッカーマップを|保存できませんでした".into(), RETRY),
