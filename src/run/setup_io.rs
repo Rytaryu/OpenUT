@@ -28,7 +28,7 @@ mod readiness;
 mod ui;
 
 #[cfg(windows)]
-use super::setup_cue::{self, SetupCue};
+use super::setup_cue::{SetupCue, SetupCues};
 #[cfg(windows)]
 pub(super) use readiness::probe_source;
 #[cfg(windows)]
@@ -98,6 +98,8 @@ pub(super) struct SetupRuntime {
     start_blocked: Option<Failure>,
     #[cfg(windows)]
     cue_sender: Option<mpsc::SyncSender<SetupCue>>,
+    #[cfg(windows)]
+    cues: SetupCues,
 }
 
 impl SetupRuntime {
@@ -141,6 +143,8 @@ impl SetupRuntime {
             start_blocked: None,
             #[cfg(windows)]
             cue_sender: None,
+            #[cfg(windows)]
+            cues: SetupCues::default(),
         }
     }
 
@@ -200,7 +204,7 @@ impl SetupRuntime {
         }
         #[cfg(windows)]
         if let Some((sender, previous)) = self.cue_sender.as_ref().zip(previous) {
-            setup_cue::emit(previous, self.flow.view(), |cue| {
+            self.cues.emit(at_ms, previous, self.flow.view(), |cue| {
                 let _ = sender.try_send(cue);
             });
         }

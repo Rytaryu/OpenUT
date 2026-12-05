@@ -699,8 +699,12 @@ fn current_hints_and_result_quality_use_the_design_words() {
 }
 
 #[test]
-fn loss_hint_uses_the_existing_copy_in_all_affected_stages_without_showing_loss_metadata() {
+fn loss_uses_the_approved_words_and_keeps_the_current_step_without_a_countdown() {
     use openut_runtime::setup::SetupLost;
+    let heading = "トラッカーが|位置を|見失いました";
+    let detail = "胸の高さで、|トラッカーを|コンピューターに|向けて、|動かさずに持ってください";
+    assert_eq!(mock_word("", "lost"), heading);
+    assert_eq!(mock_word("", "lostNext"), detail);
     for (stage, step) in [
         (Stage::Center, 3),
         (Stage::LowIntro, 4),
@@ -710,45 +714,171 @@ fn loss_hint_uses_the_existing_copy_in_all_affected_stages_without_showing_loss_
     ] {
         let mut view = snapshot(stage, step);
         view.hint = Some(SetupHint::TrackingLost);
-        let existing = screen(&view);
+        let ordinary = screen(&view);
+        assert!(!ordinary.lost);
         assert_eq!(
-            existing.hint,
+            ordinary.hint,
             Some("トラッカーのカメラを|部屋に向けてください")
         );
-        for lost in [
-            SetupLost {
-                elapsed_s: 0,
-                remaining_s: 20,
-            },
-            SetupLost {
-                elapsed_s: 19,
-                remaining_s: 1,
-            },
-        ] {
-            view.lost = Some(lost);
-            assert_eq!(screen(&view), existing, "{stage:?}");
-        }
+        view.lost = Some(SetupLost {
+            elapsed_s: 0,
+            remaining_s: 20,
+        });
+        let lost = screen(&view);
+        assert!(lost.lost);
+        assert_eq!(lost.heading, heading);
+        assert_eq!(lost.detail, Some(detail));
+        assert_eq!(lost.hint, None);
+        assert_eq!(lost.mark, Mark::Fault);
+        assert_eq!(lost.picture, ordinary.picture);
+        assert_eq!(lost.room, ordinary.room);
+        assert_eq!(lost.steps, ordinary.steps);
+        assert_eq!(lost.steps[usize::from(step - 1)], StepState::Current);
+        assert_eq!(lost.buttons, CANCEL);
+        assert_eq!((lost.focus, lost.escape), (None, None));
+        view.lost = Some(SetupLost {
+            elapsed_s: 19,
+            remaining_s: 1,
+        });
+        assert_eq!(
+            screen(&view),
+            lost,
+            "loss seconds must not change the screen"
+        );
         view.lost = None;
-        assert_eq!(screen(&view), existing);
+        assert_eq!(
+            screen(&view),
+            ordinary,
+            "recovery has no remembered display state"
+        );
     }
 }
 
 #[test]
-fn tracking_not_recovered_uses_the_existing_not_tracking_failure_screen() {
+fn recovered_scan_instructions_follow_the_current_snapshot_at_every_area() {
+    use openut_runtime::setup::SetupLost;
+    for index in 0..8 {
+        for area_done in [false, true] {
+            for armed in [false, true] {
+                let stage = if index < 4 {
+                    Stage::LowScan
+                } else {
+                    Stage::HighScan
+                };
+                let mut view = snapshot(stage, if index < 4 { 4 } else { 5 });
+                view.area = Some(area(index));
+                view.area_done = area_done;
+                view.armed = armed;
+                view.marks = [2, 1, 2, 1];
+                view.lost = Some(SetupLost {
+                    elapsed_s: 4,
+                    remaining_s: 16,
+                });
+                assert_eq!(screen(&view).heading, mock_word("", "lost"));
+                view.lost = None;
+                view.hint = None;
+                let recovered = screen(&view);
+                assert!(!recovered.lost);
+                assert_eq!(recovered.hint, None);
+                let expected = match (area_done, armed, index % 4 == 3) {
+                    (false, true, _) => mock_word("", "scan"),
+                    (true, true, false) => mock_word("", "turn"),
+                    (true, true, true) => mock_word("", "scanned"),
+                    (_, false, _) => mock_word("      scan:", "back"),
+                };
+                assert_eq!(
+                    recovered.heading, expected,
+                    "area={index} done={area_done} armed={armed}"
+                );
+                assert_eq!(
+                    recovered,
+                    screen(&view),
+                    "missing intermediate frames has no effect"
+                );
+            }
+        }
+    }
+    for (stage, step, index) in [(Stage::LowScan, 4, 0), (Stage::HighScan, 5, 4)] {
+        let mut view = snapshot(stage, step);
+        view.area = Some(area(index));
+        view.armed = false;
+        assert_eq!(screen(&view).heading, mock_word("", "face"));
+        view.armed = true;
+        assert_eq!(screen(&view).heading, mock_word("", "scan"));
+    }
+}
+
+#[test]
+fn stale_loss_metadata_never_overrides_cancellation_failure_or_other_stages() {
+    use openut_runtime::setup::SetupLost;
+    let lost = SetupLost {
+        elapsed_s: 19,
+        remaining_s: 1,
+    };
+    for stage in [
+        Stage::Identify,
+        Stage::Starting,
+        Stage::Refining,
+        Stage::Result,
+        Stage::Saving,
+        Stage::Done,
+        Stage::SaveUnconfirmed,
+    ] {
+        let mut view = snapshot(stage, 6);
+        let ordinary = screen(&view);
+        view.lost = Some(lost);
+        assert!(!tracking_lost(&view));
+        assert_eq!(screen(&view), ordinary, "{stage:?}");
+    }
+    for cancelled in [false, true] {
+        for failure in [
+            None,
+            Some(Failure::NotTracking),
+            Some(Failure::TrackingNotRecovered),
+        ] {
+            if !cancelled && failure.is_none() {
+                continue;
+            }
+            let mut view = snapshot(Stage::LowScan, 4);
+            view.cancelled = cancelled;
+            view.failure = failure;
+            let ordinary = screen(&view);
+            view.lost = Some(lost);
+            assert!(!tracking_lost(&view));
+            assert_eq!(screen(&view), ordinary);
+        }
+    }
+}
+
+#[test]
+fn tracking_not_recovered_has_its_approved_failure_copy_and_retry_controls() {
     for (stage, step) in [
         (Stage::Center, 3),
         (Stage::LowScan, 4),
         (Stage::HighScan, 5),
     ] {
         let mut view = snapshot(stage, step);
-        view.failure = Some(Failure::NotTracking);
-        let existing = screen(&view);
         view.failure = Some(Failure::TrackingNotRecovered);
-        assert_eq!(screen(&view), existing);
-        assert_eq!(existing.heading, "トラッカーが|位置を|出せませんでした");
+        let stopped = screen(&view);
+        assert_eq!(stopped.heading, mock_word("      fail: {", "lost"));
+        assert_eq!(stopped.detail, Some(mock_word("      failNext: {", "lost")));
+        assert_eq!(stopped.picture, Picture::Fault);
+        assert_eq!(stopped.mark, Mark::Fault);
+        assert!(!stopped.lost);
+        assert_eq!(stopped.hint, None);
+        assert_eq!(stopped.buttons, RESTART);
         assert_eq!(
-            existing.detail,
-            Some("トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください")
+            (stopped.focus, stopped.escape),
+            (Some(Action::Retry), Some(Action::Close))
         );
+        assert_eq!(stopped.steps[usize::from(step - 1)], StepState::Stopped);
+        view.failure = Some(Failure::NotTracking);
+        let not_tracking = screen(&view);
+        assert_eq!(not_tracking.heading, mock_word("      fail: {", "noPose"));
+        assert_eq!(
+            not_tracking.detail,
+            Some(mock_word("      failNext: {", "noPose"))
+        );
+        assert_ne!(stopped, not_tracking);
     }
 }

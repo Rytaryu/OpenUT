@@ -18,6 +18,8 @@ pub(super) mod render;
 mod settings;
 #[cfg(feature = "unverified-commands")]
 mod setup;
+#[cfg(all(test, feature = "unverified-commands"))]
+mod setup_loss_tests;
 pub(super) mod shell;
 #[cfg(feature = "unverified-commands")]
 mod trial;

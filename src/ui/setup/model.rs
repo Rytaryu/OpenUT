@@ -6,6 +6,8 @@ use openut_runtime::setup::scan::AreaQuality;
 use openut_runtime::setup::{Failure, Saving, SetupHint, SetupView, Stage, StartSent};
 
 #[cfg(test)]
+mod replay_tests;
+#[cfg(test)]
 mod tests;
 
 pub(in crate::ui) const TITLE: &str = "トラッカーのセットアップ";
@@ -135,6 +137,7 @@ pub(in crate::ui) struct Screen {
     pub(in crate::ui) mark: Mark,
     pub(in crate::ui) picture: Picture,
     pub(in crate::ui) room: Option<Room>,
+    pub(in crate::ui) lost: bool,
     pub(in crate::ui) buttons: &'static [Button],
     pub(in crate::ui) escape: Option<Action>,
     pub(in crate::ui) focus: Option<Action>,
@@ -150,6 +153,7 @@ impl Screen {
             mark: Mark::None,
             picture,
             room: None,
+            lost: false,
             buttons: &[],
             escape: None,
             focus: None,
@@ -200,6 +204,16 @@ pub(in crate::ui) fn present(view: &SetupView, host_name: Option<&str>) -> Optio
         })
         .map(|button| button.action);
     Some(screen)
+}
+
+pub(in crate::ui) fn tracking_lost(view: &SetupView) -> bool {
+    view.lost.is_some()
+        && view.failure.is_none()
+        && !view.cancelled
+        && matches!(
+            view.stage,
+            Stage::Center | Stage::LowIntro | Stage::LowScan | Stage::HighIntro | Stage::HighScan
+        )
 }
 
 fn running(view: &SetupView) -> Screen {
@@ -275,6 +289,14 @@ fn running(view: &SetupView) -> Screen {
         }
         _ => None,
     });
+    screen.lost = tracking_lost(view);
+    if screen.lost {
+        screen.heading = "トラッカーが|位置を|見失いました".into();
+        screen.detail =
+            Some("胸の高さで、|トラッカーを|コンピューターに|向けて、|動かさずに持ってください");
+        screen.mark = Mark::Fault;
+        screen.hint = None;
+    }
     screen
 }
 
@@ -369,10 +391,11 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
             "ドングルが|外れたので、|セットアップを|止めました".into(),
             "ドングルをPCに接続し、|OpenUTを起動し直してください",
         ),
-        Failure::NotTracking | Failure::TrackingNotRecovered => (
+        Failure::NotTracking => (
             "トラッカーが|位置を|出せませんでした".into(),
             "トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください",
         ),
+        Failure::TrackingNotRecovered => ("トラッカーが|位置を|取り戻せませんでした".into(), RETRY),
         Failure::TimedOut => ("セットアップが|時間内に|終わりませんでした".into(), RETRY),
         Failure::SaveFailed => ("トラッカーマップを|保存できませんでした".into(), RETRY),
         Failure::SendingDisabled | Failure::NoTrackers => (
