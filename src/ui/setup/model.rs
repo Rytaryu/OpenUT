@@ -61,8 +61,6 @@ pub(in crate::ui) enum Picture {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::ui) enum ScanCue {
     Swing,
-    FaceComputer,
-    ReturnFront,
     TurnRight,
     AreaFinished,
 }
@@ -313,18 +311,13 @@ fn scan(view: &SetupView) -> Screen {
     let area = view.area.map(|area| area.index).filter(|index| *index < 8);
     let done = view.area_done && !view.next_area_started;
     let next = area.filter(|area| area % 4 != 3).map(|area| area + 1);
-    let (cue, heading) = match (done, view.armed) {
-        (true, true) if next.is_some() => (ScanCue::TurnRight, "右へ|90度|向きを|変えてください"),
-        (true, true) => (ScanCue::AreaFinished, "スキャンが|終わりました"),
-        (false, true) => (
+    let (cue, heading) = match (done, next.is_some()) {
+        (true, true) => (ScanCue::TurnRight, "右へ|90度|向きを|変えてください"),
+        (true, false) => (ScanCue::AreaFinished, "スキャンが|終わりました"),
+        (false, _) => (
             ScanCue::Swing,
-            "トラッカーを|上、|下、|左、|右に|90度|振ってください",
+            "トラッカーを|上、|下、|左、|右に|振ってください",
         ),
-        (false, false) if matches!(area, Some(0 | 4)) && view.marks == [0; 4] => (
-            ScanCue::FaceComputer,
-            "トラッカーを|コンピューターに|向けてください",
-        ),
-        (_, false) => (ScanCue::ReturnFront, "トラッカーを|正面に|戻してください"),
     };
     let mut screen = Screen::new(heading, Picture::Scan(cue));
     screen.room = Some(if done {

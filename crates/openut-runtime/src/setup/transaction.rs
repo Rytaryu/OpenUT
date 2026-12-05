@@ -150,16 +150,15 @@ impl StartAttempt {
         }
     }
 
-    pub(super) fn note_map(&mut self, at_ms: u64, report: MapReport, last_pose_tracked: bool) {
+    pub(super) fn note_map(&mut self, report: MapReport) {
         if self.map_start_may_have_sent() && !self.saw_start_marker && report.marks_start() {
             self.saw_start_marker = true;
-            self.tracked_since_ms = last_pose_tracked.then_some(at_ms);
         }
     }
 
     pub(super) fn settled(&self, at_ms: u64, settle_ms: u64) -> bool {
-        // A map marker can start the clock from an already tracked pose. The
-        // tracked status still has to be confirmed by a pose after that marker.
+        // Only poses processed after this attempt's start marker count toward
+        // the interval. A cached pose can still belong to the previous map.
         self.tracked_after_marker
             && self
                 .tracked_since_ms

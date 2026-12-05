@@ -45,9 +45,9 @@ pub enum SaveReason {
     MissingStartEvidence,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SetupLogKind {
-    Started(SetupConfig),
+    Started(Box<SetupConfig>),
     StageChanged {
         from: Stage,
         to: Stage,
@@ -122,7 +122,7 @@ pub enum SetupLogKind {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SetupLog {
     pub at_ms: u64,
     pub elapsed_ms: u64,
@@ -140,11 +140,11 @@ impl fmt::Display for SetupLog {
         if let Some(host) = self.host {
             write!(f, " host={} slot={}", host.label.0, host.slot.number())?;
         }
-        match self.kind {
+        match &self.kind {
             SetupLogKind::UnknownNotice { kind, digits } => write!(
                 f,
                 " unknown_notice=p{kind:0width$}",
-                width = usize::from(digits.clamp(2, 3))
+                width = usize::from((*digits).clamp(2, 3))
             ),
             SetupLogKind::Queued { command, reason } => {
                 let command = match command {
