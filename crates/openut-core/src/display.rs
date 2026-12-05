@@ -62,7 +62,7 @@ pub enum ConnectionAdvice {
     Reconnect,
     Pair,
     FirstPair,
-    FirstPairTry,
+    FirstPairHub,
     UnknownHost,
 }
 
@@ -71,7 +71,7 @@ impl ConnectionAdvice {
         match self {
             Self::PowerOn => "ペアリング済みの|トラッカーを|待っています",
             Self::Retry | Self::Reconnect | Self::Pair => "トラッカーが|つながっていません",
-            Self::FirstPair | Self::FirstPairTry => "ペアリング済みの|トラッカーが|ありません",
+            Self::FirstPair | Self::FirstPairHub => "ペアリング済みの|トラッカーが|ありません",
             Self::UnknownHost => "OpenUTの|起動前に|つながった|トラッカーが|あります",
         }
     }
@@ -86,7 +86,7 @@ impl ConnectionAdvice {
             Self::Pair | Self::FirstPair => {
                 "新規ペアリングを|開いてから、|トラッカーの|電源ボタンを2秒長押ししてください"
             }
-            Self::FirstPairTry => "openut run --try MVPで|起動し直してください",
+            Self::FirstPairHub => "VIVE Hubで|ペアリングしてから、|OpenUTを|起動し直してください",
             Self::UnknownHost => "すべての|トラッカーの|電源を|入れ直してください",
         }
     }

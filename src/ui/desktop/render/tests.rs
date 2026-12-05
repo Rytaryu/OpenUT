@@ -149,7 +149,7 @@ fn connection_advice_uses_the_panel_and_only_approved_breakpoints_at_supported_s
         ConnectionAdvice::PowerOn,
         ConnectionAdvice::Retry,
         ConnectionAdvice::FirstPair,
-        ConnectionAdvice::FirstPairTry,
+        ConnectionAdvice::FirstPairHub,
         ConnectionAdvice::Reconnect,
         ConnectionAdvice::Pair,
         ConnectionAdvice::UnknownHost,
@@ -354,12 +354,20 @@ fn three_tracker_rows_keep_text_and_dividers_apart_with_pairing_actions() {
 }
 
 #[test]
-fn integrated_trial_controls_follow_scope_and_dispatch_the_clicked_entry() {
-    use openut::run::Trial;
+fn integrated_controls_follow_permissions_and_dispatch_only_visible_entries() {
+    use openut_command::{FeatureSet, Operation};
     use openut_runtime::power::{PowerAction, PowerState, PowerView};
     use openut_runtime::{ConnId, Slot};
 
-    for trial in [Trial::K4, Trial::K5, Trial::K6, Trial::W14, Trial::Mvp] {
+    for mask in 0..8 {
+        let operations: Vec<_> = [Operation::Pairing, Operation::Setup, Operation::Power]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, operation)| (mask & (1 << index) != 0).then_some(operation))
+            .collect();
+        let features = FeatureSet::all().restricted_to(&operations);
+        let pairing_visible = features.contains(Operation::Pairing);
+        let setup_visible = features.contains(Operation::Setup);
         for width in [1000.0, 1120.0] {
             let context = egui::Context::default();
             let mut fonts = egui::FontDefinitions::default();
@@ -382,7 +390,7 @@ fn integrated_trial_controls_follow_scope_and_dispatch_the_clicked_entry() {
                     })
                 })
                 .collect::<Vec<_>>();
-            let power_visible = trial.scope().operation_scope().power;
+            let power_visible = features.contains(Operation::Power);
             let frame = |events| {
                 let mut action = None;
                 let mut output = context.run_ui(
@@ -397,11 +405,11 @@ fn integrated_trial_controls_follow_scope_and_dispatch_the_clicked_entry() {
                             &window,
                             None,
                             None,
-                            Some(PairingControls {
+                            pairing_visible.then_some(PairingControls {
                                 open_available: true,
                                 unpair_actions: &unpair,
                             }),
-                            true,
+                            setup_visible,
                             power_visible.then_some(PowerControls {
                                 view: &power,
                                 row_actions: &actions,
@@ -414,15 +422,33 @@ fn integrated_trial_controls_follow_scope_and_dispatch_the_clicked_entry() {
             };
             frame(vec![]);
             let (_, shapes) = frame(vec![]);
-            let pair_at = text_bounds(&shapes, "新規ペアリング").center();
-            let setup_at = text_bounds(&shapes, "設定の開始").center();
+            let find_text = |text: &str| {
+                shapes.iter().find_map(|shape| match &shape.shape {
+                    Shape::Text(shape) if shape.galley.text() == text => {
+                        Some(Rect::from_min_size(shape.pos, shape.galley.size()).center())
+                    }
+                    _ => None,
+                })
+            };
+            let pair_at = find_text("新規ペアリング");
+            let setup_at = find_text("設定の開始");
+            assert_eq!(pair_at.is_some(), pairing_visible);
+            assert_eq!(setup_at.is_some(), setup_visible);
+            assert_eq!(
+                find_text("トラッカーのペアリング").is_some(),
+                pairing_visible
+            );
+            assert_eq!(
+                find_text("トラッカーのセットアップ").is_some(),
+                setup_visible
+            );
             let all_off = shapes.iter().find_map(|shape| match &shape.shape {
                 Shape::Text(t) if t.galley.text() == "すべてオフにする" => {
                     Some(Rect::from_min_size(t.pos, t.galley.size()).center())
                 }
                 _ => None,
             });
-            assert_eq!(all_off.is_some(), power_visible, "{trial:?}");
+            assert_eq!(all_off.is_some(), power_visible, "{features:?}");
             let mut dividers = shapes
                 .iter()
                 .filter_map(|shape| match &shape.shape {
@@ -460,15 +486,27 @@ fn integrated_trial_controls_follow_scope_and_dispatch_the_clicked_entry() {
                 frame(pointer(true));
                 frame(pointer(false))
             };
-            assert!(matches!(
-                click(pair_at).0,
-                Some(Action::Pairing(PairingAction::Open))
-            ));
-            assert!(matches!(click(setup_at).0, Some(Action::Setup)));
-            assert!(matches!(
-                click(pos2(width - 46.0, pair_at.y)).0,
-                Some(Action::Settings)
-            ));
+            if let Some(at) = pair_at {
+                assert!(matches!(
+                    click(at).0,
+                    Some(Action::Pairing(PairingAction::Open))
+                ));
+            }
+            if let Some(at) = setup_at {
+                assert!(matches!(click(at).0, Some(Action::Setup)));
+            }
+            let settings_at = shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Path(shape)
+                        if shape.points.len() == 32 && (shape.stroke.width - 1.6).abs() < 0.01 =>
+                    {
+                        Some(Rect::from_points(&shape.points).center())
+                    }
+                    _ => None,
+                })
+                .expect("settings gear remains available");
+            assert!(matches!(click(settings_at).0, Some(Action::Settings)));
             if let Some(at) = all_off {
                 assert!(matches!(
                     click(at).0,
@@ -491,14 +529,18 @@ fn integrated_trial_controls_follow_scope_and_dispatch_the_clicked_entry() {
                     matches!(click(power_at).0,Some(Action::Power(PowerAction::Off{slot,..})) if slot.index()==0)
                 );
             }
-            let menu_at = text_bounds(&shapes, "…").center();
-            click(menu_at);
-            let (_, menu) = frame(vec![]);
-            let unpair_at = text_bounds(&menu, "ペアリングを解除").center();
-            assert!(matches!(
-                click(unpair_at).0,
-                Some(Action::Pairing(PairingAction::Unpair { .. }))
-            ));
+            if pairing_visible {
+                let menu_at = text_bounds(&shapes, "…").center();
+                click(menu_at);
+                let (_, menu) = frame(vec![]);
+                let unpair_at = text_bounds(&menu, "ペアリングを解除").center();
+                assert!(matches!(
+                    click(unpair_at).0,
+                    Some(Action::Pairing(PairingAction::Unpair { .. }))
+                ));
+            } else {
+                assert!(find_text("…").is_none());
+            }
         }
     }
 }

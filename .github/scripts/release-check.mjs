@@ -1,0 +1,169 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const repository = fileURLToPath(new URL('../../', import.meta.url));
+
+export function isReleaseVersion(version) {
+  if (typeof version !== 'string') return false;
+  const match = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(version);
+  return !!match && (!match[4] || match[4].split('.').every(value =>
+    !/^[0-9]+$/.test(value) || value === '0' || !value.startsWith('0')));
+}
+
+export function changelogSection(source, version) {
+  const lines = source.replaceAll('\r\n', '\n').split('\n');
+  const starts = lines.flatMap((line, index) => line === `## ${version}` ? [index] : []);
+  if (starts.length !== 1) throw new Error('CHANGELOG.md must have exactly one heading for the release');
+  const start = starts[0];
+  const later = lines.findIndex((line, index) => index > start && line.startsWith('## '));
+  return lines.slice(start, later < 0 ? lines.length : later).join('\n').trimEnd() + '\n';
+}
+
+export function verifiedList(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)
+      || !Array.isArray(value.firmware) || !value.firmware.length
+      || value.firmware.some(item => typeof item !== 'string' || !item.trim()
+        || /[\u0000-\u001f\u007f]/.test(item.trim()))) {
+    throw new Error('release/verified.toml must list at least one checked firmware version');
+  }
+  if (value.tested !== undefined && (!value.tested || typeof value.tested !== 'object'
+      || Array.isArray(value.tested) || Object.values(value.tested).some(item => typeof item !== 'string'))) {
+    throw new Error('release/verified.toml tested values must be strings');
+  }
+  return {
+    firmware: value.firmware.map(item => item.trim()),
+    tested: Object.fromEntries(['vive_hub', 'steamvr', 'headset']
+      .map(name => [name, value.tested?.[name]?.trim() ?? ''])),
+  };
+}
+
+export function prepareRelease({ tag, version, mainAncestor, changelog, verified }) {
+  if (!isReleaseVersion(version)) throw new Error('the package version must be SemVer without build metadata');
+  if (tag !== `v${version}`) throw new Error('the release tag differs from the package version');
+  if (mainAncestor !== true) throw new Error('the release commit is not in main history');
+  const section = changelogSection(changelog, version);
+  const checked = verifiedList(verified);
+  return {
+    tag,
+    version,
+    prerelease: version.includes('-'),
+    folder: `OpenUT-${version}`,
+    zip: `OpenUT-${version}-windows-x64.zip`,
+    changelog: section,
+    ...checked,
+  };
+}
+
+export function validateVersionOutput(source, version) {
+  const normalized = source.replaceAll('\r\n', '\n');
+  const lines = (normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized).split('\n');
+  if (lines.length !== 4 || lines[0] !== `OpenUT ${version}` || lines[2] !== '種類 リリース') {
+    throw new Error('--version must contain four release lines with the matching version');
+  }
+  return lines.join('\n') + '\n';
+}
+
+export function validateChecksum(source, filename) {
+  if (!/^OpenUT-[0-9A-Za-z.-]+-windows-x64\.zip$/.test(filename)) {
+    throw new Error('the checksum must name a release zip without a directory');
+  }
+  const match = /^([0-9a-fA-F]{64}) {2}([^\r\n]+)\r?\n?$/.exec(source);
+  if (!match || match[2] !== filename) {
+    throw new Error('the checksum must contain 64 hexadecimal digits, two spaces and the zip basename');
+  }
+  return `${match[1].toLowerCase()}  ${filename}\n`;
+}
+
+export function renderReadme(template, version) {
+  if (!isReleaseVersion(version)) throw new Error('invalid package version');
+  return template.replaceAll('{version}', version);
+}
+
+export function releaseNotes(plan, header, versionOutput, checksum) {
+  const output = validateVersionOutput(versionOutput, plan.version);
+  const sum = validateChecksum(checksum, plan.zip);
+  if (!header.trim()) throw new Error('the closed-beta notice is missing');
+  const value = name => plan.tested[name] || '記載なし';
+  return `${renderReadme(header, plan.version).trimEnd()}\n\n${plan.changelog.trimEnd()}\n\n`
+    + `## 確かめた組み合わせ\n\n`
+    + `- トラッカーのファームウェア: ${plan.firmware.join('、')}\n`
+    + `- VIVE Hubのランタイム: ${value('vive_hub')}\n`
+    + `- SteamVR: ${value('steamvr')}\n`
+    + `- ヘッドセット: ${value('headset')}\n\n`
+    + `## ビルド\n\n\`\`\`text\n${output}\`\`\`\n\n`
+    + `## SHA-256\n\n\`\`\`text\n${sum}\`\`\`\n\n`
+    + `来歴の証明は、zipを展開する前に次のコマンドで確認できます。\n\n`
+    + `\`\`\`sh\ngh attestation verify ${plan.zip} --repo Rytaryu/OpenUT --signer-workflow Rytaryu/OpenUT/.github/workflows/release.yml\n\`\`\`\n`;
+}
+
+export function draftArguments(plan, notes) {
+  if (!isReleaseVersion(plan.version) || plan.tag !== `v${plan.version}`
+      || plan.zip !== `OpenUT-${plan.version}-windows-x64.zip`) {
+    throw new Error('invalid release plan');
+  }
+  return ['release', 'create', plan.tag, '--draft', '--verify-tag', '--title', `OpenUT ${plan.version}`,
+    '--notes-file', notes, plan.zip, `${plan.zip}.sha256`, ...(plan.version.includes('-') ? ['--prerelease'] : [])];
+}
+
+export function parseVerifiedFile(path) {
+  // Python's standard TOML parser validates the entire file, including tables
+  // the application does not read. No npm dependency or hand-written TOML parser.
+  try {
+    const python = process.platform === 'win32' ? 'python' : 'python3';
+    const output = execFileSync(python, ['-c',
+      'import json,sys,tomllib; print(json.dumps(tomllib.load(open(sys.argv[1],"rb"))))', path],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    return JSON.parse(output);
+  } catch {
+    throw new Error('release/verified.toml is not readable TOML');
+  }
+}
+
+function preflight(tag, output) {
+  const metadata = JSON.parse(execFileSync('cargo',
+    ['metadata', '--no-deps', '--format-version', '1'], { cwd: repository, encoding: 'utf8' }));
+  const packages = metadata.packages.filter(pkg => pkg.name === 'openut');
+  if (packages.length !== 1) throw new Error('cargo metadata must contain one openut package');
+  const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/main'],
+    { cwd: repository, stdio: 'ignore' });
+  if (ancestor.error || ![0, 1].includes(ancestor.status)) throw new Error('could not check main history');
+  const plan = prepareRelease({
+    tag,
+    version: packages[0].version,
+    mainAncestor: ancestor.status === 0,
+    changelog: readFileSync(resolve(repository, 'CHANGELOG.md'), 'utf8'),
+    verified: parseVerifiedFile(resolve(repository, 'release/verified.toml')),
+  });
+  mkdirSync(dirname(output), { recursive: true });
+  writeFileSync(output, JSON.stringify(plan, null, 2) + '\n');
+  if (process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT,
+      `version=${plan.version}\nfolder=${plan.folder}\nzip=${plan.zip}\nprerelease=${plan.prerelease}\n`);
+  }
+}
+
+export function main(args) {
+  const [command, ...rest] = args;
+  if (command === 'preflight' && rest.length === 2) return preflight(...rest);
+  const plan = rest[0] && JSON.parse(readFileSync(rest[0], 'utf8'));
+  if (command === 'version' && rest.length === 2) {
+    validateVersionOutput(readFileSync(rest[1], 'utf8'), plan.version);
+  } else if (command === 'checksum' && rest.length === 2) {
+    validateChecksum(readFileSync(rest[1], 'utf8'), plan.zip);
+  } else if (command === 'readme' && rest.length === 3) {
+    writeFileSync(rest[2], renderReadme(readFileSync(rest[1], 'utf8'), plan.version));
+  } else if (command === 'notes' && rest.length === 5) {
+    writeFileSync(rest[4], releaseNotes(plan, readFileSync(rest[3], 'utf8'),
+      readFileSync(rest[1], 'utf8'), readFileSync(rest[2], 'utf8')));
+  } else if (command === 'draft' && rest.length === 2) {
+    execFileSync('gh', draftArguments(plan, rest[1]), { stdio: 'inherit' });
+  } else {
+    throw new Error('usage: release-check.mjs preflight|version|checksum|readme|notes|draft <arguments>');
+  }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main(process.argv.slice(2));
+}

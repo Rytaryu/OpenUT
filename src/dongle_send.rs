@@ -32,7 +32,7 @@ pub trait FeatureSink {
     }
 }
 
-#[cfg(all(windows, feature = "unverified-commands"))]
+#[cfg(windows)]
 mod windows {
     use std::ffi::CString;
     use std::sync::Arc;
@@ -186,5 +186,5 @@ mod windows {
     }
 }
 
-#[cfg(all(windows, feature = "unverified-commands"))]
+#[cfg(windows)]
 pub use windows::spawn_windows_worker;

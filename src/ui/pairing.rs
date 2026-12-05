@@ -295,7 +295,7 @@ mod tests {
         let slot = Slot::new(2).unwrap();
         let conn = ConnId(1);
         let serial = Serial("SYNTHETIC-0001".to_owned());
-        let disabled = Err(PairingBlock::TrialDisabled);
+        let disabled = Err(PairingBlock::FeatureUnavailable);
         pairing.apply(0, PairingInput::Connected { slot, conn }, disabled);
         pairing.apply(
             1,
@@ -329,8 +329,11 @@ mod tests {
             Ok(()),
         );
         let shown = row_action(&pairing.view(), Some(&serial)).expect("observed named row");
-        pairing.reject_action(PairingBlock::TrialDisabled);
-        assert_eq!(pairing.view().blocked, Some(PairingBlock::TrialDisabled));
+        pairing.reject_action(PairingBlock::FeatureUnavailable);
+        assert_eq!(
+            pairing.view().blocked,
+            Some(PairingBlock::FeatureUnavailable)
+        );
         assert_eq!(row_action(&pairing.view(), Some(&serial)), Some(shown));
     }
 }

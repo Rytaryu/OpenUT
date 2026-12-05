@@ -1,10 +1,9 @@
 use std::{collections::VecDeque, fmt};
 
-use openut_command::{AssemblyError, CommandId, Report};
+use openut_command::{AssemblyError, CommandId, FeatureSet, Report};
 use openut_runtime::{Current, DropReason, Send, SendKind, SendOutcome, SendReason, Target};
 
 use super::gate::{Applied, GateBroken, Handed, SendGate, SendSeq, Started};
-use crate::run::TrialScope;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -147,7 +146,7 @@ impl Batch {
 /// Main-thread scheduler. Only one report can be outstanding, including within TC-12.
 pub struct SendQueue {
     mode: Mode,
-    scope: TrialScope,
+    features: FeatureSet,
     gap_ms: u64,
     next_at_ms: u64,
     next_seq: u64,
@@ -161,10 +160,10 @@ pub struct SendQueue {
 }
 
 impl SendQueue {
-    pub fn new(gap_ms: u64, mode: Mode, scope: TrialScope) -> Self {
+    pub fn new(gap_ms: u64, mode: Mode, features: FeatureSet) -> Self {
         Self {
             mode,
-            scope,
+            features,
             gap_ms,
             next_at_ms: 0,
             next_seq: 0,
@@ -288,7 +287,7 @@ impl SendQueue {
         };
         let send = batch.send;
 
-        if !self.scope.allows(send.id()) {
+        if !self.features.allows(send.id()) {
             self.active = None;
             return QueuePoll::Finished(vec![self.drop_queued(
                 send,

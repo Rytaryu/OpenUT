@@ -1,7 +1,7 @@
 use std::process::Command;
 
 #[test]
-fn version_is_four_lines_without_starting_the_runtime() {
+fn version_lists_identity_and_catalogued_features_without_starting_the_runtime() {
     let output = Command::new(env!("CARGO_BIN_EXE_openut"))
         .arg("--version")
         .output()
@@ -10,7 +10,11 @@ fn version_is_four_lines_without_starting_the_runtime() {
     assert!(output.stderr.is_empty());
     let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(text, openut::build_info::current().version_output());
-    assert_eq!(text.lines().count(), 4);
+    let extra_line = openut::build_info::current().kind
+        == openut::build_info::BuildKind::Development
+        && !openut::build_info::unconfirmed_features().is_empty();
+    assert_eq!(text.lines().count(), 4 + usize::from(extra_line));
+    assert!(text.starts_with(&openut::build_info::current().environment_header()));
     assert_eq!(
         text.lines().next(),
         Some(format!("OpenUT {}", openut::VERSION).as_str())

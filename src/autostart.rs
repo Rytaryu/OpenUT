@@ -1,4 +1,4 @@
-//! User-controlled startup for the Windows log watcher.
+//! User-controlled Windows startup for the integrated application.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DesktopLaunch {
@@ -7,6 +7,18 @@ pub enum DesktopLaunch {
 }
 
 impl DesktopLaunch {
+    pub fn from_autostart(autostart: bool) -> Self {
+        if autostart {
+            Self::Autostart
+        } else {
+            Self::Manual
+        }
+    }
+
+    pub fn opens_initial_window(self) -> bool {
+        self == Self::Manual
+    }
+
     pub fn opens_on_status(self, missing_folder: bool, watcher_error: bool) -> bool {
         self == Self::Manual && (missing_folder || watcher_error)
     }
@@ -42,12 +54,6 @@ mod settings {
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    enum Build {
-        Normal,
-        Trial,
-    }
-
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     struct Startup {
         enabled: bool,
         repair: bool,
@@ -60,8 +66,8 @@ mod settings {
     }
 
     fn startup(
-        build: Build,
         launch: DesktopLaunch,
+        updated: bool,
         registered: Option<&RunValue>,
         expected: Option<&[u16]>,
     ) -> Startup {
@@ -72,10 +78,7 @@ mod settings {
         );
         Startup {
             enabled,
-            repair: enabled
-                && build == Build::Normal
-                && launch == DesktopLaunch::Manual
-                && !matches,
+            repair: enabled && (launch == DesktopLaunch::Manual || updated) && !matches,
         }
     }
 
@@ -97,8 +100,8 @@ mod settings {
     impl Switch {
         fn start(
             registry: &impl Registry,
-            build: Build,
             launch: DesktopLaunch,
+            updated: bool,
             expected: Option<&[u16]>,
         ) -> (Self, Option<io::ErrorKind>) {
             let Ok(registered) = registry.read_openut() else {
@@ -110,7 +113,7 @@ mod settings {
                     None,
                 );
             };
-            let plan = startup(build, launch, registered.as_ref(), expected);
+            let plan = startup(launch, updated, registered.as_ref(), expected);
             let repair_error = plan
                 .repair
                 .then(|| write_registration(registry, expected))
@@ -227,16 +230,15 @@ mod settings {
 
         impl AutostartSettings {
             pub fn start(launch: DesktopLaunch) -> Self {
+                Self::start_after_update(launch, crate::restart::update::is_updated())
+            }
+
+            pub fn start_after_update(launch: DesktopLaunch, updated: bool) -> Self {
                 let command = std::env::current_exe().ok().and_then(|executable| {
                     command_for(&executable.as_os_str().encode_wide().collect::<Vec<_>>())
                 });
-                let build = if cfg!(feature = "unverified-commands") {
-                    Build::Trial
-                } else {
-                    Build::Normal
-                };
                 let (switch, repair_error) =
-                    Switch::start(&UserRegistry, build, launch, command.as_deref());
+                    Switch::start(&UserRegistry, launch, updated, command.as_deref());
                 if let Some(error) = repair_error {
                     crate::run::AppLog::open().write(format_args!(
                         "Windows の自動起動の登録を起動時に修復できませんでした（{error:?}）。"
@@ -286,6 +288,14 @@ pub use settings::AutostartSettings;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integrated_start_opens_only_for_manual_launches() {
+        for automatic in [false, true] {
+            let launch = DesktopLaunch::from_autostart(automatic);
+            assert_eq!(launch.opens_initial_window(), !automatic);
+        }
+    }
 
     #[test]
     fn autostart_has_no_window_open_from_watcher_state() {

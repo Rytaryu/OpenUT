@@ -2,11 +2,6 @@
 
 use openut_runtime::operations::Conflict;
 
-pub(super) const TRIAL_DISABLED: (&str, &str) = (
-    "--try MVPを付けずに起動しています",
-    "openut run --try MVPで起動し直してください",
-);
-
 pub(super) const DONGLE_STOPPED: (&str, &str) = (
     "ドングルが外れたので、操作を止めています",
     "ドングルをPCに接続し、OpenUTを起動し直してください",

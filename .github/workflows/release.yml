@@ -1,0 +1,118 @@
+name: Release candidate
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  candidate:
+    name: Build a draft release
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      WINDOWS_TARGET: x86_64-pc-windows-msvc
+      OPENUT_RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Check the tag, main history and reviewed release data
+        id: plan
+        shell: bash
+        run: node .github/scripts/release-check.mjs preflight "$OPENUT_RELEASE_TAG" target/release-plan.json
+      - name: Build the application
+        shell: bash
+        run: |
+          cargo build --release --locked --target "$WINDOWS_TARGET" -p openut --bin openut \
+            --message-format=json-render-diagnostics > target/release-app.jsonl
+      - name: Build the SteamVR driver
+        shell: bash
+        run: |
+          cargo build --release --locked --target "$WINDOWS_TARGET" -p openut-driver \
+            --message-format=json-render-diagnostics > target/release-driver.jsonl
+      - name: Collect the application, driver, notices and version
+        shell: bash
+        env:
+          RELEASE_FOLDER: ${{ steps.plan.outputs.folder }}
+        run: |
+          release_dir="target/$WINDOWS_TARGET/release"
+          destination="dist/$RELEASE_FOLDER"
+          mkdir -p "$destination"
+          # Make the driver folder before OpenUT.exe (Git Bash's .exe lookup).
+          cp -r crates/openut-driver/package/openut "$destination/openut"
+          mkdir -p "$destination/openut/bin/win64"
+          cp "$release_dir/driver_openut.dll" "$destination/openut/bin/win64/driver_openut.dll"
+          cp crates/openut-driver/LICENSE-openvr "$destination/openut/LICENSE-openvr"
+          test -f "$destination/openut/driver.vrdrivermanifest"
+          cp "$release_dir/openut.exe" "$destination/OpenUT.exe"
+          sysroot="$(rustc --print sysroot)"
+          rust_docs="$(cygpath -m "${sysroot%$'\r'}")/share/doc/rust"
+          node .github/scripts/package-licenses.mjs "$release_dir" \
+            "$destination/licenses" "$rust_docs" target/release-app.jsonl target/release-driver.jsonl
+          node .github/scripts/release-check.mjs readme target/release-plan.json \
+            .github/release-package/README.txt "$destination/README.txt"
+          "./$destination/OpenUT.exe" --version > "$destination/VERSION.txt"
+          node .github/scripts/release-check.mjs version target/release-plan.json "$destination/VERSION.txt"
+      - name: Create the versioned zip
+        shell: pwsh
+        working-directory: dist
+        env:
+          RELEASE_FOLDER: ${{ steps.plan.outputs.folder }}
+          RELEASE_ZIP: ${{ steps.plan.outputs.zip }}
+        run: Compress-Archive -LiteralPath $env:RELEASE_FOLDER -DestinationPath $env:RELEASE_ZIP -CompressionLevel Optimal
+      - name: Calculate the zip checksum
+        shell: bash
+        working-directory: dist
+        env:
+          RELEASE_ZIP: ${{ steps.plan.outputs.zip }}
+        run: |
+          sha256sum "$RELEASE_ZIP" > "$RELEASE_ZIP.sha256"
+          node ../.github/scripts/release-check.mjs checksum ../target/release-plan.json "$RELEASE_ZIP.sha256"
+      - name: Attest the zip's build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/${{ steps.plan.outputs.zip }}
+          create-storage-record: false
+      - name: Verify provenance before creating a draft
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ZIP: ${{ steps.plan.outputs.zip }}
+        run: |
+          gh attestation verify "$RELEASE_ZIP" --repo Rytaryu/OpenUT \
+            --signer-workflow Rytaryu/OpenUT/.github/workflows/release.yml
+      - name: Assemble the release notes
+        shell: bash
+        working-directory: dist
+        env:
+          RELEASE_FOLDER: ${{ steps.plan.outputs.folder }}
+          RELEASE_ZIP: ${{ steps.plan.outputs.zip }}
+        run: |
+          node ../.github/scripts/release-check.mjs notes ../target/release-plan.json \
+            "$RELEASE_FOLDER/VERSION.txt" "$RELEASE_ZIP.sha256" \
+            ../.github/release-package/notes-header.md notes.md
+      - name: Create a draft for the owner's hardware checks
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node ../.github/scripts/release-check.mjs draft ../target/release-plan.json notes.md

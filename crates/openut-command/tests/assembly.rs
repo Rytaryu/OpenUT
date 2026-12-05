@@ -1,5 +1,3 @@
-#![cfg(feature = "unverified-commands")]
-
 use openut_command::{
     AssemblyError, CameraRate, CommandId, FwStage, Report, SetupCommand, TrackerAddress,
     TrackerCommand, TrackingRole, WifiSecret, tracker_builder,

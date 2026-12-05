@@ -3,15 +3,8 @@ name: Windows build
 # for checks on real hardware (PRD chapter 4; D-41). Nothing is released or
 # published: the files are kept as workflow artifacts for 30 days.
 #
-# Two artifacts (D-45; docs/design/walkthrough.md 3.1):
-#   openut-windows-x64        the default build. It holds no code that sends a
-#                             command the owner has not checked yet.
-#   openut-windows-x64-trial  the same package with openut.exe built with the
-#                             feature `unverified-commands`. It sends only when
-#                             started with `--try <milestone>`.
-# The build fails if the default package contains the trial build marker.
-# The trial artifact is uploaded only when the marker was found in the trial
-# openut.exe (.github/scripts/trial-package.sh).
+# One development package (D-227). Capabilities are selected at startup from
+# owner-confirmed commands and the development-only opt-in setting.
 on:
   push:
     branches: [main]
@@ -24,8 +17,6 @@ on:
       - 'src/**'
       - 'crates/**'
       - '.github/workflows/build.yml'
-      - '.github/trial-package/**'
-      - '.github/scripts/trial-package.sh'
       - '.github/scripts/package-licenses.mjs'
   workflow_dispatch:
 
@@ -92,47 +83,14 @@ jobs:
           rust_docs="$(cygpath -m "${sysroot%$'\r'}")/share/doc/rust"
           node .github/scripts/package-licenses.mjs "target/$WINDOWS_TARGET/release" \
             dist/licenses "$rust_docs" target/release-bins.jsonl target/release-driver.jsonl
-      - name: Build the trial executable (feature unverified-commands)
-        # Runs after the default package has been collected: this build
-        # replaces the default openut.exe in the target directory.
-        shell: bash
-        run: |
-          cargo build --release --locked --target "$WINDOWS_TARGET" -p openut --bin openut \
-            --features unverified-commands --message-format=json-render-diagnostics > target/release-trial.jsonl
-      - name: Check the build marker and assemble the trial package
-        # Fails if the default package contains the marker. Assembles
-        # dist-trial/ only when the marker was found in the trial executable.
-        id: trial
-        shell: bash
-        run: bash .github/scripts/trial-package.sh dist "target/$WINDOWS_TARGET/release/openut.exe" dist-trial
-      - name: Collect trial package licenses
-        if: steps.trial.outputs.trial_package == 'true'
-        shell: bash
-        run: |
-          sysroot="$(rustc --print sysroot)"
-          rust_docs="$(cygpath -m "${sysroot%$'\r'}")/share/doc/rust"
-          # The trial package inherits the default application and driver
-          # notices. Add any crates linked only into the trial executable.
-          node .github/scripts/package-licenses.mjs "target/$WINDOWS_TARGET/release" \
-            dist-trial/licenses "$rust_docs" target/release-trial.jsonl
-      - name: List the packages
+      - name: List the package
         shell: bash
         run: |
           find dist -type f | sort
-          if [ -d dist-trial ]; then
-            find dist-trial -type f | sort
-          fi
       - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:
           name: openut-windows-x64
           path: dist/
-          if-no-files-found: error
-          retention-days: 30
-      - uses: actions/upload-artifact@v7
-        if: github.ref == 'refs/heads/main' && steps.trial.outputs.trial_package == 'true'
-        with:
-          name: openut-windows-x64-trial
-          path: dist-trial/
           if-no-files-found: error
           retention-days: 30

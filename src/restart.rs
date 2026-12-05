@@ -2,6 +2,7 @@
 
 pub mod desktop;
 pub mod foreground;
+pub mod update;
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -63,6 +64,7 @@ impl Launch {
         command
             .args(&self.arguments)
             .current_dir(&self.directory)
+            .env_remove(update::UPDATED_FROM_ENV)
             .env(RESTARTED_ENV, self.generation.to_string())
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())

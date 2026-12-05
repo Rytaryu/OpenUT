@@ -477,10 +477,7 @@ fn departure_notice_wakes_exactly_its_connection_once_without_waiting_for_startu
     assert_eq!(send.departure(), Some((slot(4), ConnId(40))));
     assert_eq!(send.selected(), [false, false, false, false, true]);
     assert!(!send.is_rewake());
-    assert_eq!(
-        send.build().is_some(),
-        cfg!(feature = "unverified-commands")
-    );
+    assert!(send.build().is_some());
     assert!(wake.apply(1_001, notice, observed).is_empty());
     assert_eq!(
         receipt(&mut wake, 1_002, send, observed),

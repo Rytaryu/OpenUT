@@ -1,6 +1,6 @@
 [package]
 name = "openut-command"
-description = "Command catalog and feature-gated tracker report assembly for OpenUT"
+description = "Command catalog and offline tracker report assembly for OpenUT"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,8 +12,4 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-openut-dongle = { path = "../openut-dongle", optional = true }
-
-[features]
-default = []
-unverified-commands = ["dep:openut-dongle"]
+openut-dongle = { path = "../openut-dongle" }

@@ -671,7 +671,7 @@ fn gates_block_actions_and_report_multiple_dropped_sends_only_once() {
         PowerBlock::CaptureOverflow,
         PowerBlock::DongleStopped,
         PowerBlock::DongleMissing,
-        PowerBlock::TrialDisabled,
+        PowerBlock::FeatureUnavailable,
         PowerBlock::Conflict(openut_runtime::operations::Conflict::Unpair),
     ] {
         for all_off in [false, true] {
@@ -777,7 +777,6 @@ fn send_validity_cannot_survive_a_reused_slot_or_depend_on_host_and_wifi_changes
     );
 }
 
-#[cfg(feature = "unverified-commands")]
 #[test]
 fn a_power_intent_builds_only_one_addressed_apf_report_offline() {
     use openut_command::{Risk, TrackerAddress};

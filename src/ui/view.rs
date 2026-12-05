@@ -157,7 +157,7 @@ pub(super) fn trial_window(display: &DisplayModel, tracking_wait_s: u64) -> Wind
     )
 }
 
-#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+#[cfg(any(test, windows))]
 pub(super) fn trial_window_with_tail_length(
     display: &DisplayModel,
     tracking_wait_s: u64,
@@ -168,7 +168,7 @@ pub(super) fn trial_window_with_tail_length(
     })
 }
 
-#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+#[cfg(any(test, windows))]
 pub(super) fn trial_serial_tail_length(
     display: &DisplayModel,
     pairing: Option<&openut_runtime::pairing::PairingView>,
@@ -395,7 +395,7 @@ fn device(row: &DeviceRow) -> DeviceView<'_> {
     device_with_serial(row, serial)
 }
 
-#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+#[cfg(any(test, windows))]
 pub(super) fn trial_device(row: &DeviceRow, tail_length: usize) -> DeviceView<'_> {
     let serial = row
         .serial
@@ -444,7 +444,7 @@ pub(super) fn safe_notice_tail<'a>(
     })
 }
 
-#[cfg(any(test, all(windows, feature = "unverified-commands")))]
+#[cfg(any(test, windows))]
 pub(super) fn trial_notice_tail<'a>(
     tail: Option<&'a str>,
     display: &DisplayModel,

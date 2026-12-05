@@ -1,0 +1,7 @@
+# PMが、オーナーの実機で確かめた版をリリース用のPRで記入します。
+firmware = []
+
+[tested]
+vive_hub = ""
+steamvr = ""
+headset = ""
