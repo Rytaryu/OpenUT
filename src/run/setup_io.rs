@@ -643,10 +643,11 @@ mod tests {
             scan: ScanConfig::try_from(ScanSettings {
                 progress,
                 area_timer: Duration::from_millis(10),
+                turn_hold: Duration::ZERO,
                 ..ScanSettings::default()
             })
             .unwrap(),
-            settle_ms: 1,
+            settle_ms: 0,
             intro_ms: 1,
             refine_wait_ms: 1,
             save_delay_ms: 1,

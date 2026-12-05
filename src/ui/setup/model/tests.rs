@@ -87,14 +87,22 @@ fn holding_and_centering_words_match_the_approved_mock_character_for_character()
 }
 
 #[test]
-fn facing_and_camera_words_match_the_approved_mock_character_for_character() {
-    let expected = "トラッカーを|コンピューターに|向けてください";
-    for (stage, step, index) in [(Stage::LowScan, 4, 0), (Stage::HighScan, 5, 4)] {
-        let mut view = snapshot(stage, step);
-        view.area = Some(area(index));
-        assert_eq!(screen(&view).heading, expected);
+fn scan_and_camera_words_match_the_approved_mock_character_for_character() {
+    let expected = "トラッカーを|上、|下、|左、|右に|振ってください";
+    for index in 0..8 {
+        let (stage, step) = if index < 4 {
+            (Stage::LowScan, 4)
+        } else {
+            (Stage::HighScan, 5)
+        };
+        for armed in [false, true] {
+            let mut view = snapshot(stage, step);
+            view.area = Some(area(index));
+            view.armed = armed;
+            assert_eq!(screen(&view).heading, expected);
+        }
     }
-    assert_eq!(mock_word("", "face"), expected);
+    assert_eq!(mock_word("", "scan"), expected);
 
     let mut view = snapshot(Stage::LowScan, 4);
     view.hint = Some(SetupHint::TrackingLost);
@@ -116,9 +124,9 @@ fn setup_steps_keep_their_places_and_only_identify_esc_cancels() {
         (Stage::Starting, 2, Picture::HoldStill),
         (Stage::Center, 3, Picture::Center),
         (Stage::LowIntro, 4, Picture::Lower),
-        (Stage::LowScan, 4, Picture::Scan(ScanCue::ReturnFront)),
+        (Stage::LowScan, 4, Picture::Scan(ScanCue::Swing)),
         (Stage::HighIntro, 5, Picture::Raise),
-        (Stage::HighScan, 5, Picture::Scan(ScanCue::ReturnFront)),
+        (Stage::HighScan, 5, Picture::Scan(ScanCue::Swing)),
         (Stage::Refining, 6, Picture::Room),
         (Stage::Result, 6, Picture::Result),
     ];
@@ -616,7 +624,7 @@ fn late_latches_preserve_cancelled_and_saved_map_outcomes_including_stage_ten_sa
 }
 
 #[test]
-fn scan_instructions_follow_arming_and_area_transitions() {
+fn scan_instructions_follow_area_transitions_without_front_or_arming_prompts() {
     let mut view = snapshot(Stage::HighIntro, 5);
     view.area = Some(area(3)); // The preceding scanner area can remain during the intro.
     assert_eq!(
@@ -630,7 +638,7 @@ fn scan_instructions_follow_arming_and_area_transitions() {
     view.stage = Stage::HighScan;
     view.area = Some(area(4));
     view.next_area_started = true;
-    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::FaceComputer));
+    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::Swing));
     assert_eq!(
         screen(&view).room,
         Some(Room {
@@ -644,12 +652,12 @@ fn scan_instructions_follow_arming_and_area_transitions() {
     assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::Swing));
     view.armed = false;
     view.marks = [1, 0, 0, 0];
-    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::ReturnFront));
+    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::Swing));
 
     view.area_done = true;
     view.areas[4] = AreaOutcome::TimedOut;
     let timed_out = screen(&view);
-    assert_eq!(timed_out.picture, Picture::Scan(ScanCue::ReturnFront));
+    assert_eq!(timed_out.picture, Picture::Scan(ScanCue::TurnRight));
     assert_eq!(
         timed_out.room,
         Some(Room {
@@ -659,6 +667,9 @@ fn scan_instructions_follow_arming_and_area_transitions() {
     );
     view.armed = true;
     assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::TurnRight));
+    view.next_area_started = true;
+    assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::Swing));
+    view.next_area_started = false;
 
     view.area = Some(area(7));
     assert_eq!(screen(&view).picture, Picture::Scan(ScanCue::AreaFinished));
@@ -780,11 +791,10 @@ fn recovered_scan_instructions_follow_the_current_snapshot_at_every_area() {
                 let recovered = screen(&view);
                 assert!(!recovered.lost);
                 assert_eq!(recovered.hint, None);
-                let expected = match (area_done, armed, index % 4 == 3) {
-                    (false, true, _) => mock_word("", "scan"),
-                    (true, true, false) => mock_word("", "turn"),
-                    (true, true, true) => mock_word("", "scanned"),
-                    (_, false, _) => mock_word("      scan:", "back"),
+                let expected = match (area_done, index % 4 == 3) {
+                    (false, _) => mock_word("", "scan"),
+                    (true, false) => mock_word("", "turn"),
+                    (true, true) => mock_word("", "scanned"),
                 };
                 assert_eq!(
                     recovered.heading, expected,
@@ -802,7 +812,7 @@ fn recovered_scan_instructions_follow_the_current_snapshot_at_every_area() {
         let mut view = snapshot(stage, step);
         view.area = Some(area(index));
         view.armed = false;
-        assert_eq!(screen(&view).heading, mock_word("", "face"));
+        assert_eq!(screen(&view).heading, mock_word("", "scan"));
         view.armed = true;
         assert_eq!(screen(&view).heading, mock_word("", "scan"));
     }

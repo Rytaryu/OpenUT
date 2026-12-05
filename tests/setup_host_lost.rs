@@ -13,7 +13,7 @@ use openut_runtime::setup::{
     SetupSend, SetupSendKind, SetupView, Stage, StartSent,
 };
 use openut_runtime::{ConnId, SendOutcome, Slot, Target};
-use openut_space::Quat;
+use openut_space::{Quat, Vec3};
 
 const RECORDING: &str = include_str!("fixtures/dongle/k6-setup-2026-12-05/host-lost.record.jsonl");
 const LOST_AT: u64 = 208_510;
@@ -98,6 +98,7 @@ fn recorded_host_loss_keeps_orientation_live_and_stops_without_saving() {
     let mut replay = Replay::new(Cursor::new(RECORDING)).unwrap();
     let mut last_at = started_at;
     let mut pose_count = 0;
+    let mut first_above_sixty = None;
     while let Some(step) = replay.read_step().unwrap() {
         let at_ms = step.mono_us / 1_000;
         assert!(at_ms >= last_at, "the fixture must stay chronological");
@@ -129,6 +130,15 @@ fn recorded_host_loss_keeps_orientation_live_and_stops_without_saving() {
                     },
                 );
             }
+            if first_above_sixty.is_none()
+                && attempt.setup.view().stage == Stage::LowScan
+                && let Some(orientation) = Quat::new(w, x, y, z).normalized()
+            {
+                let facing = orientation.rotate(Vec3::new(0.0, -1.0, 0.0));
+                if facing.y.clamp(-1.0, 1.0).asin().to_degrees() > 60.0 {
+                    first_above_sixty = Some(at_ms);
+                }
+            }
         } else {
             attempt.feed(at_ms, SetupInput::Tick);
         }
@@ -153,6 +163,35 @@ fn recorded_host_loss_keeps_orientation_live_and_stops_without_saving() {
             | SetupSendKind::EndScan
             | SetupSendKind::SaveMap
     )));
+
+    let low_started_at = attempt
+        .views
+        .iter()
+        .find(|(_, view)| view.stage == Stage::LowScan)
+        .unwrap()
+        .0;
+    let first_input_after_reference = attempt
+        .views
+        .iter()
+        .find(|(at, _)| *at >= 204_629)
+        .unwrap()
+        .0;
+    assert!(
+        low_started_at.abs_diff(first_input_after_reference) <= 100,
+        "area 0 starts at {low_started_at}ms, near the recorded 204629ms reference"
+    );
+    let first_upper_mark = attempt
+        .views
+        .iter()
+        .find(|(_, view)| view.area.is_some_and(|area| area.index == 0) && view.marks[0] == 1)
+        .unwrap()
+        .0;
+    let first_above_sixty =
+        first_above_sixty.expect("the recorded first swing crosses sixty degrees");
+    assert!(
+        first_upper_mark < first_above_sixty,
+        "upper mark {first_upper_mark}ms must precede the deep swing at {first_above_sixty}ms"
+    );
 
     let (_, before_loss) = attempt
         .views
@@ -232,7 +271,7 @@ fn recorded_host_loss_keeps_orientation_live_and_stops_without_saving() {
     assert!(attempt.logs.iter().all(|line| line.starts_with("setup:")));
     assert!(attempt.logs.len() < 200, "never log every pose");
     println!(
-        "Recorded setup: {pose_count} poses; SC at {}ms; loss at {}ms; notice at {}ms; stopped at {}ms; {} bounded log rows",
+        "Recorded setup: {pose_count} poses; SC at {}ms; area 0 at {low_started_at}ms; upper mark at {first_upper_mark}ms; first over sixty at {first_above_sixty}ms; loss at {}ms; notice at {}ms; stopped at {}ms; {} bounded log rows",
         center_sends[0].at_ms,
         first_loss_at,
         first_notice_at,

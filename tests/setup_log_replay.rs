@@ -64,6 +64,7 @@ fn complete_setup_logs_all_areas_marks_commands_and_save_without_per_pose_rows()
     let config = SetupConfig {
         scan: ScanConfig::try_from(ScanSettings {
             progress: ProgressMode::Button,
+            high_next: std::time::Duration::from_millis(2),
             ..ScanSettings::default()
         })
         .expect("valid synthetic button settings"),
@@ -161,8 +162,8 @@ fn complete_setup_logs_all_areas_marks_commands_and_save_without_per_pose_rows()
         replay
             .logs
             .iter()
-            .filter_map(|row| match row.kind {
-                SetupLogKind::Started(settings) => Some(settings),
+            .filter_map(|row| match &row.kind {
+                SetupLogKind::Started(settings) => Some(**settings),
                 _ => None,
             })
             .collect::<Vec<_>>(),
