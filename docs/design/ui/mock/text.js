@@ -108,12 +108,16 @@
     menu: { unpair: "ペアリングを解除", example: "トラッカーの入れ直しの手順" },
     settings: "設定",
     pickFolder: "フォルダーを選ぶ",
+    // The strip of the main window (m1.md 2.1.1; #521): the names of its three buttons, shown as tooltips and read by screen
+    // readers. The × ends OpenUT, so it is named with the tray's word for that (trayQuit), not Windows' "閉じる".
+    frame: { minimize: "最小化", maximize: "最大化", restore: "元に戻す", close: "終了" },
+    // The settings screen goes back to the main view with this button at the left of its title (screens.md 2.2; #521).
+    back: "戻る",
     trayOpen: "OpenUTを開く",
     trayQuit: "終了",
-    // The tray menu of the integrated app (openut run) only, between the separator and "終了" (m1.md 4.3; screens.md
-    // 3.6): starts OpenUT again at any time, also when the dialog of quitting is not shown (mvp-integrated.md
-    // 2.9.4.4 (5)). The same words as the button of that dialog (words.exit.restart).
-    trayRestart: "OpenUTを再起動",
+    // The tray menu no longer has "OpenUTを再起動" (#521): restarting has one way in, the button of the dialog that "終了"
+    // and the window's × open (words.exit.restart; screens.md 3.6). The tray menu is "OpenUTを開く", a separator, "終了"
+    // in every run.
 
     // Settings (screens.md, chapter 2).
     set: {
@@ -181,7 +185,12 @@
     pair: {
       title: "トラッカーのペアリング",
       steps: ["電源ボタンを押して、電源を入れてください", "電源ボタンを2秒長押ししてください"],
+      // No free slot (#521; design mvp-integrated.md 2.11.6 4). full: some slot holds the record of a tracker that is not
+      // connected; the list under these lines unpairs them one by one. fullFive: five trackers are connected.
       full: ["空きがありません", "使わないトラッカーのペアリングを解除してください"],
+      fullFive: ["空きがありません", "ペアリングできるのは5台までです"],
+      // The dongle stopped taking new trackers after pair.open_max_s (k5-pairing.md 2.1; design 2.11.6 3).
+      ended: ["受け付けを終えました", "もう一度ペアリングするには、閉じてから開き直してください"],
       // While unpairing is not in the default build (3.5, provisional): the slots have no remove button.
       fullNoRemove: ["空きがありません", "VIVE Hubで、使わないトラッカーのペアリングを解除してください"],
       remove: "ペアリングを解除",

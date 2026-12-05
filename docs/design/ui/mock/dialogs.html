@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, trial, stophub, stopdata, stopdongle, bp, bs, bpw, bu, nt, ad, pa, pb, pc, pd, pe, pf, pg,
+  /* Values: docs/design/ui/screens.md, chapters 3 and 4. Open with ?s=hub, dongle, trial, stophub, stopdata, stopdongle, bp, bs, bpw, bu, nt, ad, pa, pb, pc, pd, pe, pf, pg, ph, pi, pj,
      the dialog of quitting from the tray (3.6): xa, xb, xc, and from the window's × (3.7): xw, xq. Its tray menu and the
      message boxes of a restart that failed are drawn by Windows: restart.html.
      The main window (window.html) is drawn behind, dimmed; the dialog sits in the middle of its client area. */
@@ -54,26 +54,33 @@
   .step .n { width: 14px; margin: 0 8px 0 12px; font-weight: 700; color: var(--ink-2); }
   .step.full b { font-weight: 700; }
   .step.full span { color: var(--ink-2); }
-  .slots { display: grid; grid-template-columns: repeat(5, 120px); gap: 12px; margin-top: 24px; }
-  .slot { position: relative; min-height: 112px; border-radius: 8px; background: var(--bg);
-          display: flex; flex-direction: column; align-items: center; padding: 16px 8px 14px; }
-  .slot.filled { background: var(--panel-2); }
-  /* The edge of a filled slot says whether its tracker is connected (4.3, #500): a solid ok line of 2 when it is,
-     a solid idle line of 1.5 when it is paired but not connected. Empty slots keep the dashed edges. */
-  .slot.filled.on { box-shadow: inset 0 0 0 2px var(--ok); }
-  .slot.filled.off { box-shadow: inset 0 0 0 1.5px var(--idle); }
-  .slot .ser.unk { color: var(--ink-2); }
-  .slot .pw { position: relative; width: 60px; height: 48px; }
-  .slot .dot { position: absolute; right: -2px; bottom: -2px; width: 16px; height: 16px; border-radius: 50%;
-               background: var(--panel-2); display: grid; place-items: center; }
-  .slot .ser { margin-top: 10px; text-align: center; }
-  .slot .rm { position: absolute; right: 4px; top: 4px; width: 24px; height: 24px; border-radius: 4px; display: grid;
+  /* The trackers (4.2, 4.3; #521): only the trackers connected through the dongle, left-aligned in the order they are in
+     the row, then the card that waits for the next one. No empty places, no slot of the dongle is shown. */
+  .cards { display: flex; gap: 12px; margin-top: 24px; align-items: stretch; }
+  .card { position: relative; width: 120px; min-height: 112px; border-radius: 8px; display: flex; flex-direction: column;
+          align-items: center; padding: 16px 8px 14px; }
+  /* A connected tracker: panel-2, a solid ok edge of 2 inside the card (its light is green), the bright picture. */
+  .card.trk { background: var(--panel-2); box-shadow: inset 0 0 0 2px var(--ok); }
+  .card .pw { width: 60px; height: 48px; }
+  .card .ser { margin-top: 10px; text-align: center; }
+  .card .ser.unk { color: var(--ink-2); }
+  .card .rm { position: absolute; right: 4px; top: 4px; width: 24px; height: 24px; border-radius: 4px; display: grid;
               place-items: center; color: var(--ink-2); }
-  .slot .rm.hover { background: var(--line); color: var(--ink); }
+  .card .rm.hover { background: var(--line); color: var(--ink); }
   .tip { position: absolute; z-index: 3; background: var(--panel-2); border-radius: 6px; box-shadow: 0 0 0 1px var(--line), 0 8px 24px rgba(0, 0, 0, 0.4);
          padding: 5px 8px; font-size: 13px; line-height: 18px; color: var(--ink); white-space: nowrap; }
-  .slot.wait { justify-content: center; }
-  .slot svg.edge { position: absolute; inset: 0; }
+  /* The card that waits: the ground of the window, a dashed wait edge of 2, the blinking light in the middle. */
+  .card.wait { background: var(--bg); justify-content: center; padding: 0; }
+  .card svg.edge { position: absolute; inset: 0; }
+  /* No free slot, some records of trackers that are not connected (4.3; design 2.11.6 4): a list under the two lines,
+     one row per record, each with its own unpair button. Not in the row of trackers, so they are not counted there. */
+  .off { margin-top: 12px; padding: 0 12px; border-radius: 6px; background: var(--panel-2); }
+  .off .r { height: 44px; display: flex; align-items: center; gap: 12px; }
+  .off .r + .r { border-top: 1px solid var(--line); }
+  .off .r .ser { flex: 1; }
+  .off .ub { height: 28px; padding: 0 12px; border-radius: 6px; display: inline-flex; align-items: center;
+             box-shadow: inset 0 0 0 1px var(--idle); font-size: 13px; font-weight: 700; color: var(--ink); white-space: nowrap; }
+  .off .ub.hover { background: var(--line); }
 </style>
 </head>
 <body>
@@ -130,6 +137,9 @@
     if (state === "quit")
       return box(head(E.quitTitle) + `<div class="foot"><span class="btn">${E.cancel}</span><span class="btn">${E.restart}</span>` +
         `<span class="btn fill">${E.quit}</span></div>`);
+    // Plan 2 of 3.7 (not taken): the dialog asks only about the trackers' power; restarting is a button of the strip.
+    if (state === "power")
+      return box(head(E.title) + `<div class="foot"><span class="btn">${E.cancel}</span><span class="btn fill">${E.off}</span></div>`);
     if (state === "offing") return box(head(E.offing, true));
     const t = E.failed(failed.length);
     const item = (d) => X.label(d).split(/(?=（)/).map((p) => `<span>${esc(p)}</span>`).join("<wbr>");
@@ -137,42 +147,48 @@
       `<div class="body">${t.body}</div><div class="foot"><span class="btn fill focus">${t.ok}</span></div>`);
   }
 
-  // Pairing (4.2). slots: five entries: a device, "wait" (the next free slot while the dongle waits), or null (free).
-  // A device with no serial is a slot with no confirmed tracker in this run (k5-pairing.md 2.3): its serial line shows
-  // "—", as a row with no serial does in the table (4.3, #500). s.confirming: the serial of its new connection may still
-  // come (Pending, about 2 s): no remove button yet. s.hover: the pointer is on its remove button (with the tooltip).
-  // o.dim: draw the light of the waiting slot at the darkest point of its blink (4.4). o.noRemove: no remove button (3.5).
+  // Pairing (4.2, 4.3; #521, #537). cards: the trackers connected through the dongle, in the order of the table when the
+  // dialog opened (a tracker that connects while it is open is added at the right end; see pk), each
+  // { d, hover, confirming }. The card that waits for the next tracker follows them, unless no tracker can be added
+  // (full). A tracker with no serial in this run (kept from before OpenUT started) shows "—", as its row does.
+  // c.confirming: the serial of its new connection may still come (pending, about 2 s): no remove button yet.
+  // c.hover: the pointer is on its remove button (with the tooltip).
+  // o.dim: the light of the waiting card at the darkest point of its blink (4.4). o.noRemove: no remove button (3.5).
+  // o.fade: the opacity of the last tracker card, to show it while it fades in (4.4).
   const DIM = 0.65;
-  function slotHtml(s, o) {
-    if (s === null)
-      return `<div class="slot free"><svg class="edge" width="120" height="112" aria-hidden="true">` +
-        `<rect x="0.75" y="0.75" width="118.5" height="110.5" rx="7.25" fill="none" stroke="var(--idle)" stroke-width="1.5" stroke-dasharray="6 4"/></svg></div>`;
-    if (s === "wait")
-      return `<div class="slot wait"><svg class="edge" width="120" height="100%" aria-hidden="true">` +
-        `<rect x="1" y="1" width="118" height="110" rx="7" fill="none" stroke="var(--wait)" stroke-width="2" stroke-dasharray="6 4"/></svg>` +
-        `<span style="display:grid;opacity:${o.dim ? DIM : 1}">${I.led("blink", 24, "var(--wait)")}</span></div>`;
-    const d = s.d, on = d.link !== "none";
-    const rm = o.noRemove || s.confirming ? ""
-      : `<span class="rm${s.hover ? " hover" : ""}" title="${W.pair.remove}">${I.unpair(null, 16)}</span>`;
-    const tip = s.hover ? `<span class="tip" style="right:4px;top:32px">${W.pair.remove}</span>` : "";
-    return `<div class="slot filled ${on ? "on" : "off"}">` + rm +
-      `<div class="pw">${I.tracker(on ? "on" : "off", 1)}` +
-        (on ? `<span class="dot">${I.state("ok", 12, "var(--ok)")}</span>` : "") + `</div>` +
+  function cardHtml(c, o, last) {
+    const d = c.d;
+    const rm = o.noRemove || c.confirming ? ""
+      : `<span class="rm${c.hover ? " hover" : ""}" title="${W.pair.remove}">${I.unpair(null, 16)}</span>`;
+    const tip = c.hover ? `<span class="tip" style="right:4px;top:32px">${W.pair.remove}</span>` : "";
+    const op = last && o.fade != null ? ` style="opacity:${o.fade}"` : "";
+    return `<div class="card trk"${op}>` + rm + `<div class="pw">${I.tracker("on", 1)}</div>` +
       (d.serial ? `<div class="ser">${serialHtml(d.serial, d.tail, 104)}</div>` : `<div class="ser unk">${W.unknown}</div>`) + tip + `</div>`;
   }
-  function pairDlg(slots, full, o = {}) {
-    const P = W.pair, F = o.noRemove ? P.fullNoRemove : P.full;
-    const steps = full
-      ? `<div class="step full"><b>${F[0]}</b></div><div class="step full"><span>${F[1]}</span></div>`
+  const waitCard = (o) => `<div class="card wait"><svg class="edge" width="120" height="112" aria-hidden="true">` +
+    `<rect x="1" y="1" width="118" height="110" rx="7" fill="none" stroke="var(--wait)" stroke-width="2" stroke-dasharray="6 4"/></svg>` +
+    `<span style="display:grid;opacity:${o.dim ? DIM : 1}">${I.led("blink", 24, "var(--wait)")}</span></div>`;
+  // full: no free slot. o.offline: the records of trackers that are not connected (only when full; design 2.11.6 4),
+  // each { d, hover }. o.ended: the dongle stopped taking new trackers (600 s): no waiting card, the two lines say so.
+  function pairDlg(cards, full, o = {}) {
+    const P = W.pair, off = o.offline || [];
+    const F = o.noRemove ? P.fullNoRemove : off.length ? P.full : P.fullFive;
+    const two = (L) => `<div class="step full"><b>${L[0]}</b></div><div class="step full"><span>${L[1]}</span></div>`;
+    const steps = full ? two(F) : o.ended ? two(P.ended)
       : P.steps.map((t, i) => `<div class="step">${I.led(i ? "blink" : "steady", 16, "var(--wait)")}<span class="n">${i + 1}</span><span>${t}</span></div>`).join("");
+    const list = full && off.length && !o.noRemove
+      ? `<div class="off">${off.map((c) => `<div class="r">${I.tracker("off", 0.5)}` +
+          (c.d.serial ? `<span class="ser">${serialHtml(c.d.serial, c.d.tail, 400)}</span>` : `<span class="ser unk" style="color:var(--ink-2)">${W.unknown}</span>`) +
+          `<span class="ub${c.hover ? " hover" : ""}">${W.pair.remove}</span></div>`).join("")}</div>` : "";
     return `<div class="dlg pair"><h2>${P.title}</h2><span class="ib x" title="${W.set.close}">${I.close()}</span>` +
-      `<div class="steps">${steps}</div><div class="slots">${slots.map((s) => slotHtml(s, o)).join("")}</div>` +
+      `<div class="steps">${steps}</div>${list}<div class="cards">${cards.map((c, i) => cardHtml(c, o, i === cards.length - 1)).join("")}` +
+      `${full || o.ended ? "" : waitCard(o)}</div>` +
       `<div class="foot" style="margin-top:28px"><span class="btn fill">${P.done}</span></div></div>`;
   }
+  // The trackers of a scene that the dialog shows: connected through the dongle (a tracker on USB only is not paired
+  // through the dongle at this moment; 4.3).
+  const shown = (sc) => S[sc].devices.filter((d) => d.link === "dongle").map((d) => ({ d }));
 
-  const a = S.a.devices, c = S.c.devices, p = S.p.devices, g = S.w.devices;
-  // Paired in an earlier run, not connected, no serial known in this run (4.3; #398 6).
-  const unnamed = { d: { link: "none" } };
   const scenes = {
     hub: { bg: "a", html: blockedDlg(W.dlg.hub) },
     dongle: { bg: "a", html: blockedDlg(W.dlg.dongle) },
@@ -194,19 +210,32 @@
     nt: { bg: "d", html: blockedDlg(W.setup.noTracker) },
     // Setup cannot start: a tracker connected before OpenUT started is still connected (setup.md 2.3; #415).
     ad: { bg: "o", html: blockedDlg(W.setup.adopted) },
-    pa: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null]) },
-    // The fourth tracker has just connected: it looks like any other connected slot (4.3, #500). The table behind has its row.
-    pb: { bg: "p", html: pairDlg([{ d: p[1] }, { d: p[0] }, { d: p[2] }, { d: p[3] }, "wait"]) },
-    pc: { bg: "c", html: pairDlg([c[1], c[0], c[2], c[3], c[4]].map((d) => ({ d })), true) },
-    pd: { bg: "a", html: pairDlg([{ d: a[1] }, { d: a[0] }, { d: a[2] }, "wait", null], false, { dim: true }) },
-    pe: { bg: "c", bgQuery: "&menu=0", html: pairDlg([c[1], c[0], c[2], c[3], c[4]].map((d) => ({ d })), true, { noRemove: true }) },
-    // Right after start, no tracker connected: slots 0, 1 and 3 were paired in an earlier run. No serial is known in
-    // this run: "—" and the remove button, which unpairs whichever tracker is paired there (4.3; k5-pairing.md 4.3).
-    pf: { bg: "q", html: pairDlg([unnamed, unnamed, "wait", unnamed, null]) },
-    // Every look of a filled slot at once (4.3, #500): connected with a serial; connected with no serial (kept from
-    // before OpenUT started); paired with a serial, not connected; paired with no serial, not connected (the slot the
-    // owner called a false tracker: a record only), the pointer on its remove button; and the waiting slot.
-    pg: { bg: "w", html: pairDlg([{ d: g[0] }, { d: g[1] }, { d: g[2] }, Object.assign({ hover: true }, unnamed), "wait"]) },
+    // Pairing (4.2, 4.3; #521): the connected trackers, left-aligned, then the card that waits. No slot of the dongle is
+    // shown: a slot whose tracker is switched off (its row is 未接続 behind) does not appear.
+    // pa: three connected. pd: the same, the waiting light at its darkest (4.4).
+    pa: { bg: "x", html: pairDlg(shown("x")) },
+    pd: { bg: "x", html: pairDlg(shown("x"), false, { dim: true }) },
+    // pb: right after the fourth tracker connected: its card takes the place of the waiting card, which moves one to the
+    // right. Its row is added behind, still syncing.
+    pb: { bg: "p4", html: pairDlg(shown("p4")) },
+    // pc: five connected: no room for another. pe: the same while unpairing is not in the default build (3.5).
+    pc: { bg: "p5", html: pairDlg(shown("p5"), true) },
+    pe: { bg: "p5", bgQuery: "&menu=0", html: pairDlg(shown("p5"), true, { noRemove: true }) },
+    // pf: no tracker connected yet (right after start): only the card that waits.
+    pf: { bg: "q", html: pairDlg([]) },
+    // pg: one connected; two more are paired but switched off (未接続 in the table behind): they are not shown. The
+    // pointer is on the remove button of the card, with its name.
+    pg: { bg: "p1", html: pairDlg(shown("p1").map((c) => Object.assign(c, { hover: true }))) },
+    // pi: three connected, and the other two slots hold records of trackers that are not connected (0004 switched off;
+    // one not seen in this run, no row behind): no free slot, so the records are listed to unpair one by one.
+    pi: { bg: "p3o", html: pairDlg(shown("p3o"), true, { offline: [{ d: S.p3o.devices[3] }, { d: {} }] }) },
+    // pj: the dialog was left open for 600 s and the dongle stopped taking new trackers: no waiting card.
+    pj: { bg: "x", html: pairDlg(shown("x"), false, { ended: true }) },
+    // ph: a tracker kept from before OpenUT started, whose serial is not known in this run: "—", as in its row.
+    ph: { bg: "w", html: pairDlg(shown("w")) },
+    // pk: opened with 0001, 0003 and 0004 connected (in the order of the table), then 0002 connected: its card is added
+    // at the right end, not between 0001 and 0003 where its row is behind (4.3; design 2.11.6 2, #537).
+    pk: { bg: "p2r", html: pairDlg([0, 2, 3, 1].map((i) => shown("p2r")[i])) },
     // Quitting from the tray (3.6). xa: the choice. xb: switching the trackers off; their rows spin behind. xc: two did
     // not go off (the host and the third), listed in the dialog.
     xa: { bg: "x", top: true, html: exitDlg("choose") },
@@ -216,6 +245,9 @@
     // all three were switched off with すべてオフにする): ending or starting again. The pointer is still on the ×.
     xw: { bg: "x", bgQuery: "&xhover=1", top: true, html: exitDlg("choose") },
     xq: { bg: "ex", bgQuery: "&xhover=1", top: true, html: exitDlg("quit") },
+    // Plan 2 of 3.7, for the sheet of plans only (exit-options.html; not taken): a restart button in the strip, and the
+    // dialog of the × asking only about the power.
+    x2: { bg: "x", bgQuery: "&xhover=1&restartbtn=1", top: true, html: exitDlg("power") },
   };
   const sc = scenes[key];
   const [ww, wh] = S[sc.bg].size || [1120, 640];
@@ -224,8 +256,8 @@
   shot.style.height = wh + 32 + "px";
   shot.innerHTML = `<iframe src="window.html?s=${sc.bg}${sc.bgQuery || ""}" width="${ww + 48}" height="${wh + 32 + 48}"></iframe>` +
     `<div class="scrim${sc.top ? " top" : ""}">${sc.html}</div>`;
-  // The dashed edge of the waiting slot follows the height of the row of slots.
-  document.querySelectorAll(".slot svg.edge").forEach((svg) => {
+  // The dashed edge of the waiting card follows the height of the row of cards.
+  document.querySelectorAll(".card svg.edge").forEach((svg) => {
     const h = svg.parentElement.offsetHeight, r = svg.querySelector("rect");
     svg.setAttribute("height", h);
     r.setAttribute("height", h - 2 * parseFloat(r.getAttribute("y")));

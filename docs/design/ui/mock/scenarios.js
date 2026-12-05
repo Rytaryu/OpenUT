@@ -289,6 +289,41 @@
       overall: "ok", line: null, faults: [], dongle: "on",
       devices: [h(), b(off), c()], failed: [0, 2],
     };
+
+    // Behind the pairing dialog of #521 (screens.md 4.2, 4.3): only the trackers connected through the dongle are shown
+    // in the dialog, left-aligned; the table keeps every row. p1: one connected, two paired and switched off (their rows
+    // are 未接続; the dialog does not show them). p4: right after a fourth tracker connected (its row is still syncing).
+    // p5: five connected through the dongle: no room for another.
+    const d = (n, o) => dev(Object.assign({ serial: S(n), tail: `000${n}`, hub: n, battery: 60 + n * 5, state: "ok" }, o));
+    scenes.p1 = {
+      title: "ペアリング（1 台がつながっている。2 台は電源が切れている）",
+      overall: "ok", line: null, faults: [], dongle: "on",
+      devices: [h(), b(off), c(off)],
+    };
+    scenes.p4 = {
+      title: "ペアリングの直後（4 台目）",
+      overall: "wait", line: null, faults: [], dongle: "on",
+      devices: [h(), b(), c(), d(4, { hub: 4, battery: 90, state: "wait" })],
+    };
+    // p3o: three connected; the fourth (0004) is paired and switched off, and one more slot holds a record whose tracker
+    // was not seen in this run (no row). No free slot: the dialog lists the two records to unpair (screens.md 4.3).
+    scenes.p3o = {
+      title: "ペアリング（3 台がつながっていて、空きがない）",
+      overall: "ok", line: null, faults: [], dongle: "on",
+      devices: [h(), b(), c(), d(4, Object.assign({}, off))],
+    };
+    scenes.p5 = {
+      title: "ペアリング（5 台がつながっている）",
+      overall: "ok", line: null, faults: [], dongle: "on",
+      devices: [h(), b(), c(), d(4), d(5)],
+    };
+    // p2r: the dialog was opened with 0001, 0003 and 0004 connected; then 0002, switched on again, connected (its row
+    // is still syncing). The table keeps the order of the serials; the dialog adds its card at the right end (4.3).
+    scenes.p2r = {
+      title: "ペアリング（開いたあとに、電源を入れ直した 0002 がつながった）",
+      overall: "wait", line: null, faults: [], dongle: "on",
+      devices: [h(), b({ state: "wait", battery: 90 }), c(), d(4)],
+    };
   }
 
   window.OpenUTScenes = scenes;

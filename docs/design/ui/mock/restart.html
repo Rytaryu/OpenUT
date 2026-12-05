@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="tokens.css">
 <script src="text.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md 3.6. Open with ?s=menu (the tray menu of openut run) or ?s=fail (the message
+  /* Values: docs/design/ui/screens.md 3.6. Open with ?s=menu (the tray menu; the same in every run since #521) or ?s=fail (the message
      boxes when OpenUT could not start again). Both are drawn by Windows (tray-icon's menu, rfd::MessageDialog); they
      are shown here for the wording and the order only, in the light look of Windows 11. */
   body { padding: 24px; }
@@ -48,11 +48,10 @@
   const shot = document.getElementById("shot");
   shot.className = key;
 
-  // The tray menu of openut run (m1.md 4.3; screens.md 3.6): open, a separator, restart, quit. The log monitor keeps
-  // open, a separator, quit (tray.html). While the trackers are being switched off for quitting, restart and quit are
-  // greyed out; when some did not go off, quit is back (it is the 終了 of the dialog) and restart stays greyed.
-  const menu = (cls) => `<div class="wmenu"><div>${W.trayOpen}</div><hr>` +
-    `<div class="${cls[0]}">${W.trayRestart}</div><div class="${cls[1]}">${W.trayQuit}</div></div>`;
+  // The tray menu (m1.md 4.3; screens.md 3.6; #521): open, a separator, quit, in openut run as in the log monitor.
+  // Restarting has one way in: the dialog that 終了 opens (the same one as the window's ×). While the trackers are being
+  // switched off for quitting, 終了 is greyed out; when some did not go off, it is back (it is the 終了 of the dialog).
+  const menu = (cls) => `<div class="wmenu"><div>${W.trayOpen}</div><hr><div class="${cls}">${W.trayQuit}</div></div>`;
 
   // The message boxes of mvp-integrated.md 2.9.4.4 (8). Caption "OpenUT", the error icon, the lines, the OK of Windows.
   const icon = `<svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="15" fill="#C42B1C"/>` +
@@ -64,8 +63,8 @@
 
   const cell = (cap, html) => `<div><div class="cap">${cap}</div>${html}</div>`;
   shot.innerHTML = key === "menu"
-    ? cell("トレイの右クリック（openut run）", menu(["on", ""])) +
-      cell("終了のときに、電源を切っているあいだ", menu(["off", "off"]))
+    ? cell("トレイの右クリック", menu("on")) +
+      cell("終了のときに、電源を切っているあいだ", menu("off"))
     : cell("ドングルとの接続を閉じられなかった", box([R.head, R.close, R.again])) +
       cell("新しいOpenUTを起動できなかった（実行ファイルがない）", box([R.head, R.notFound, R.again])) +
       cell("新しいOpenUTが、メインウィンドウを出す前に終わった（VIVE Hubが動いている）", box([R.head, hubLine]));

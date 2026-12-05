@@ -5,26 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenUT 終え方の案</title>
 <link rel="stylesheet" href="tokens.css">
+<script src="text.js"></script>
 <style>
-  /* The two plans for ending OpenUT from the main window (screens.md 3.7; #500, D-195), side by side, for the owner and
-     the PM. Not a screen of OpenUT: the frames are the mockups (dialogs.html, settings.html) at half size. */
+  /* The plans for one way in to ending and one way in to restarting OpenUT (screens.md 3.7; #521, D-200), side by side,
+     for the owner and the PM. Not a screen of OpenUT: the frames are the mockups (dialogs.html) at half size, and the
+     tray menus are drawn by Windows (shown for the wording and the order only). */
   body { padding: 24px; }
-  #sheet { display: inline-grid; grid-template-columns: repeat(2, 560px); column-gap: 40px; row-gap: 0;
+  #sheet { display: inline-grid; grid-template-columns: repeat(2, 560px); column-gap: 40px;
            padding: 28px 32px 32px; background: var(--bg); border-radius: 8px; box-shadow: 0 0 0 1px #2A303B; }
   .plan h2 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 700; }
   .plan p { margin: 4px 0 0; font-size: 14px; line-height: 20px; color: var(--ink-2); }
-  /* How many presses each way takes, the count in Bold. */
-  .steps { margin: 16px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: auto 1fr; column-gap: 16px; row-gap: 6px;
+  /* How many presses each way takes, from the window and from the tray. */
+  .count { margin-top: 16px; display: grid; grid-template-columns: auto 1fr 1fr; column-gap: 16px; row-gap: 6px;
            font-size: 13px; line-height: 18px; }
-  .steps dt { color: var(--ink-2); }
-  .steps dd { margin: 0; }
-  .steps b { font-weight: 700; }
-  .case { margin-top: 24px; font-size: 13px; line-height: 18px; color: var(--ink-2); }
+  .count .h { color: var(--ink-2); }
+  .count b { font-weight: 700; }
+  .case { margin-top: 20px; font-size: 13px; line-height: 18px; color: var(--ink-2); }
   .frame { margin-top: 8px; width: 560px; height: 336px; overflow: hidden; border-radius: 6px; box-shadow: 0 0 0 1px #2A303B; position: relative; }
-  .frame iframe { position: absolute; left: 0; top: 0; border: 0; transform: scale(0.5); transform-origin: 0 0; }
-  .note { position: absolute; inset: 0; display: grid; place-items: center; font-size: 15px; line-height: 22px; color: var(--ink-2);
-          background: #0C0F14; text-align: center; }
-  .now { grid-column: 1 / -1; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; line-height: 18px; color: var(--ink-2); }
+  .frame iframe { position: absolute; border: 0; transform: scale(0.5); transform-origin: 0 0; }
+  /* Windows 11 context menu (as in restart.html), small. */
+  .tray { margin-top: 8px; display: inline-block; width: 168px; padding: 4px; border-radius: 8px; background: #F9F9F9;
+          font-size: 13px; color: #1B1B1B; box-shadow: 0 0 0 1px #DADADA; }
+  .tray div { padding: 5px 10px; border-radius: 4px; }
+  .tray hr { border: 0; border-top: 1px solid #E5E5E5; margin: 4px 0; }
+  .now { grid-column: 1 / -1; margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 13px; line-height: 20px; color: var(--ink-2); }
   .now b { color: var(--ink); font-weight: 700; }
 </style>
 </head>
@@ -32,22 +36,35 @@
 <div id="sheet" data-shot></div>
 <script>
 (() => {
-  // A frame of a mockup page at half size. The pages draw their window 24 from their top left corner.
-  const frame = (src) => `<div class="frame"><iframe src="${src}" width="${(1120 + 48) * 1}" height="${(672 + 48) * 1}" ` +
+  const W = window.OpenUTText.words;
+  // A mockup page at half size. The pages draw their window 24 from their top left corner.
+  const frame = (src) => `<div class="frame"><iframe src="${src}" width="${1120 + 48}" height="${672 + 48}" ` +
     `style="left:-12px;top:-12px"></iframe></div>`;
-  const plan = (name, line, steps, cases) => `<div class="plan"><h2>${name}</h2><p>${line}</p>` +
-    `<dl class="steps">${steps.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>` +
+  // The menus are put in a box of one height, so the frames under them line up across the two plans.
+  const tray = (items) => `<div style="height:116px"><div class="tray"><div>${W.trayOpen}</div><hr>${items.map((t) => `<div>${t}</div>`).join("")}</div></div>`;
+  const count = (rows) => `<div class="count"><span></span><span class="h">ウィンドウから</span><span class="h">トレイから</span>` +
+    rows.map(([k, a, b]) => `<span class="h">${k}</span><span>${a}</span><span>${b}</span>`).join("") + `</div>`;
+  const plan = (name, line, rows, cases) => `<div class="plan"><h2>${name}</h2><p>${line}</p>${count(rows)}` +
     cases.map(([c, f]) => `<div class="case">${c}</div>${f}`).join("") + `</div>`;
+  const R = W.exit.restart, Q = W.trayQuit, O = W.exit.off;
   document.getElementById("sheet").innerHTML =
-    plan("案 A（勧める）", "× で、いつも終え方を選ぶダイアログを出す",
-      [["終了", "× → 終了　<b>2 回</b>"], ["電源を切って終了", "× → 電源を切って終了　<b>2 回</b>"], ["再起動", "× → OpenUTを再起動　<b>2 回</b>（いつでも）"]],
-      [["トラッカーの電源を切れるとき", frame("dialogs.html?s=xw")], ["電源を切れるトラッカーがないとき", frame("dialogs.html?s=xq")]]) +
-    plan("案 B", "× は、トラッカーの電源を聞くときだけダイアログを出す",
-      [["終了", "×　<b>1 回</b>（電源を切れるトラッカーがないとき）"], ["電源を切って終了", "× → 電源を切って終了　<b>2 回</b>"],
-       ["再起動", "設定 → 再起動　<b>2 回</b>（電源を切れるトラッカーがあれば × からも）"]],
-      [["トラッカーの電源を切れるとき", frame("dialogs.html?s=xw")],
-       ["電源を切れるトラッカーがないとき: × ですぐに終わる。再起動は設定の画面から", frame("settings.html?s=r")]]) +
-    `<div class="now">いまの形: トレイのアイコンを右クリック → 終了 → ダイアログで選ぶ　<b>3 回</b>（トラッカーの電源が入っていないときは 2 回）。× はウィンドウを隠すだけ</div>`;
+    plan("案 1（採る）", "×とトレイの「終了」で、同じダイアログを出す。再起動はダイアログの中だけ",
+      [["終了", `× → ${Q}　<b>2 回</b>`, `${Q} → ${Q}　<b>3 回</b>`],
+       ["電源を切って終了", `× → ${O}　<b>2 回</b>`, `${Q} → ${O}　<b>3 回</b>`],
+       ["再起動", `× → ${R}　<b>2 回</b>`, `${Q} → ${R}　<b>3 回</b>`]],
+      [["トレイのメニュー", tray([Q])],
+       ["×、トレイの「終了」（電源を切れるトラッカーがあるとき）", frame("dialogs.html?s=xw")],
+       ["同じ（電源を切れるトラッカーがないとき）", frame("dialogs.html?s=xq")]]) +
+    plan("案 2", "再起動を、帯のボタンとトレイの項目に分ける。ダイアログは電源のことだけを聞く",
+      [["終了", `×　<b>1 回</b>`, `${Q}　<b>2 回</b>`],
+       ["電源を切って終了", `× → ${O}　<b>2 回</b>`, `${Q} → ${O}　<b>3 回</b>`],
+       ["再起動", `帯の ${R}　<b>1 回</b>`, `${R}　<b>2 回</b>`]],
+      [["トレイのメニュー", tray([R, Q])],
+       ["×、トレイの「終了」（電源を切れるトラッカーがあるとき）", frame("dialogs.html?s=x2")],
+       ["電源を切れるトラッカーがないとき", `<div class="frame" style="display:grid;place-items:center;font-size:15px;color:var(--ink-2)">聞かずに終わる</div>`]]) +
+    `<div class="now">いまの形: 再起動に 2 通り（トレイの <b>${R}</b> と、トレイの <b>${Q}</b> → <b>${R}</b>）。` +
+    `×のダイアログにも <b>${R}</b> がある。終了は × → 終了、トレイの ${Q} の 1 通りずつ<br>` +
+    `回数は、トレイのアイコンの右クリックを 1 回と数えた。終了の行は、電源を切れるトラッカーがないとき</div>`;
 })();
 </script>
 </body>

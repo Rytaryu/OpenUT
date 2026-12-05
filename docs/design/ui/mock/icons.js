@@ -133,9 +133,35 @@
   }
 
   // Close, 20 x 20: two lines from (5, 5) to (15, 15) and from (15, 5) to (5, 15). Line 1.7, round ends (screens.md 1.3).
-  function close(color) {
+  // s scales the box and the line (the × of the window's strip draws it at 16, line 1.4; m1.md 2.1, #521).
+  function close(color, s) {
+    const c = color || "currentColor", k = (s || 20) / 20, f = (v) => (v * k).toFixed(2);
+    return svg(s || 20, s || 20, `<path d="M${f(5)} ${f(5)}L${f(15)} ${f(15)}M${f(15)} ${f(5)}L${f(5)} ${f(15)}" stroke="${c}" ` +
+      `stroke-width="${(1.7 * k).toFixed(2)}" stroke-linecap="round"/>`, "ic");
+  }
+
+  // Minimize, 16 x 16: one line from (3.5, 8) to (12.5, 8). Line 1.4, round ends (the window's strip; m1.md 2.1, #521).
+  function minimize(color) {
     const c = color || "currentColor";
-    return svg(20, 20, `<path d="M5 5L15 15M15 5L5 15" stroke="${c}" stroke-width="1.7" stroke-linecap="round"/>`, "ic");
+    return svg(16, 16, `<path d="M3.5 8L12.5 8" stroke="${c}" stroke-width="1.4" stroke-linecap="round"/>`, "ic");
+  }
+
+  // Maximize, 16 x 16: a square from (3.5, 3.5) to (12.5, 12.5), corner 1. Restore: the same square made smaller
+  // ((3.5, 5.5) to (10.5, 12.5)) with the corner of a second one behind it ((5.5, 5.5) up to (5.5, 3.5), across to
+  // (12.5, 3.5), down to (12.5, 10.5), back to (10.5, 10.5)). Line 1.4 (the window's strip; m1.md 2.1.1, #521).
+  function maximize(color, restore) {
+    const c = color || "currentColor", a = `fill="none" stroke="${c}" stroke-width="1.4" stroke-linejoin="round"`;
+    return restore
+      ? svg(16, 16, `<rect x="3.5" y="5.5" width="7" height="7" rx="1" ${a}/><path d="M5.5 5.5V3.5H12.5V10.5H10.5" ${a} stroke-linecap="round"/>`, "ic")
+      : svg(16, 16, `<rect x="3.5" y="3.5" width="9" height="9" rx="1" ${a}/>`, "ic");
+  }
+
+  // Back, 20 x 20: a line from (4.5, 10) to (15.5, 10) and a head from (9.5, 5) through (4.5, 10) to (9.5, 15). Line 1.7,
+  // round ends and joins (the settings screen goes back to the main view; screens.md 1.3, 2.2, #521).
+  function back(color) {
+    const c = color || "currentColor";
+    return svg(20, 20, `<path d="M4.5 10L15.5 10M9.5 5L4.5 10L9.5 15" fill="none" stroke="${c}" stroke-width="1.7" ` +
+      `stroke-linecap="round" stroke-linejoin="round"/>`, "ic");
   }
 
   // Unpair, 20 x 20 (screens.md 1.3, #500): a chain link broken in the middle. Drawn in a frame turned by -45 degrees
@@ -198,5 +224,5 @@
       `<rect x="${f(bx + sw + pad)}" y="${f(by + sw + pad)}" width="${f(fw)}" height="${f(bh - 2 * sw - 2 * pad)}" rx="${f(0.03 * s)}" fill="${fill}"/>`, "g");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, unpair, busy, led, arc, batteryLow, check };
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, minimize, maximize, back, unpair, busy, led, arc, batteryLow, check };
 })();

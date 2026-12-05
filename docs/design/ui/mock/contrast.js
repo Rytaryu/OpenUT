@@ -60,25 +60,27 @@ add('ダイアログ: 題 / ダイアログ', '文字', t.ink, t.panel, 4.5);
 add('ダイアログ: 1 行 / ダイアログ', '文字', t.ink2, t.panel, 4.5);
 add('ペアリング: 手順の番号 / ダイアログ', '文字', t.ink2, t.panel, 4.5);
 add('ペアリング: ライトの印（青）/ ダイアログ', '図形', t.wait, t.panel, 3);
-add('ペアリング: 待っている枠の破線（明滅しない）/ 枠の地', '図形', t.wait, t.bg, 3);
-add('ペアリング: 待っている枠の破線（明滅しない）/ ダイアログ', '図形', t.wait, t.panel, 3);
-add('ペアリング: 待っている枠のライトの印（いちばん明るいとき）/ 枠の地', '図形', t.wait, t.bg, 3);
-add('ペアリング: 待っている枠のライトの印（いちばん暗いとき。不透明度 0.65）/ 枠の地', '図形', over(hex(t.wait), 0.65, hex(t.bg)), t.bg, 3);
-add('ペアリング: 空いた枠の破線 / ダイアログ', '図形', t.idle, t.panel, 3);
-add('ペアリング: 埋まった枠のシリアル番号の前の部分 / 枠', '文字', t.ink2, t.panel2, 4.5);
-add('ペアリング: 埋まった枠の末尾 / 枠', '文字', t.ink, t.panel2, 4.5);
-add('ペアリング: つながったトラッカーの胴 / 枠', '図形', t.ink, t.panel2, 3);
-add('ペアリング: つながっていないトラッカーの輪郭 / 枠', '図形', t.idle, t.panel2, 3);
-add('ペアリング: 正常の印 / 枠', '図形', t.ok, t.panel2, 3);
-// The edge of a filled slot (screens.md 4.3, #500): ok when its tracker is connected, idle when it is not. Drawn inside
-// the slot, so it lies on the slot (panel-2) and meets the dialog (panel) outside.
-add('ペアリング: つながっている枠の縁 / 枠', '図形', t.ok, t.panel2, 3);
-add('ペアリング: つながっている枠の縁 / ダイアログ', '図形', t.ok, t.panel, 3);
-add('ペアリング: つながっていない枠の縁 / 枠', '図形', t.idle, t.panel2, 3);
-add('ペアリング: つながっていない枠の縁 / ダイアログ', '図形', t.idle, t.panel, 3);
-add('ペアリング: シリアル番号が分からない枠の「—」/ 枠', '文字', t.ink2, t.panel2, 4.5);
-add('ペアリング: 枠の解除のボタン / 枠', '図形', t.ink2, t.panel2, 3);
-add('ペアリング: 枠の解除のボタン（指を置いたとき）/ その地', '図形', t.ink, t.line, 3);
+// The pairing cards (screens.md 4.3, #521): only connected trackers, on panel-2 with a solid ok edge drawn inside; the
+// card that waits for the next one, on bg with a dashed wait edge that does not blink.
+add('ペアリング: 待っているカードの破線（明滅しない）/ カードの地', '図形', t.wait, t.bg, 3);
+add('ペアリング: 待っているカードの破線（明滅しない）/ ダイアログ', '図形', t.wait, t.panel, 3);
+add('ペアリング: 待っているカードのライトの印（いちばん明るいとき）/ カードの地', '図形', t.wait, t.bg, 3);
+add('ペアリング: 待っているカードのライトの印（いちばん暗いとき。不透明度 0.65）/ カードの地', '図形', over(hex(t.wait), 0.65, hex(t.bg)), t.bg, 3);
+add('ペアリング: カードのシリアル番号の前の部分 / カード', '文字', t.ink2, t.panel2, 4.5);
+add('ペアリング: カードのシリアル番号の末尾 / カード', '文字', t.ink, t.panel2, 4.5);
+add('ペアリング: トラッカーの胴 / カード', '図形', t.ink, t.panel2, 3);
+add('ペアリング: カードの縁 / カード', '図形', t.ok, t.panel2, 3);
+add('ペアリング: カードの縁 / ダイアログ', '図形', t.ok, t.panel, 3);
+add('ペアリング: シリアル番号が分からないカードの「—」/ カード', '文字', t.ink2, t.panel2, 4.5);
+add('ペアリング: カードの解除のボタン / カード', '図形', t.ink2, t.panel2, 3);
+add('ペアリング: カードの解除のボタン（指を置いたとき）/ その地', '図形', t.ink, t.line, 3);
+// No free slot: the list of records of trackers that are not connected (screens.md 4.3, #521), on panel-2.
+add('ペアリング: 記録の一覧のシリアル番号の前の部分・「—」/ 一覧の地', '文字', t.ink2, t.panel2, 4.5);
+add('ペアリング: 記録の一覧のシリアル番号の末尾 / 一覧の地', '文字', t.ink, t.panel2, 4.5);
+add('ペアリング: 記録の一覧のトラッカーの輪郭（暗い絵）/ 一覧の地', '図形', t.idle, t.panel2, 3);
+add('ペアリング: 記録の一覧の「ペアリングを解除」の文字 / 一覧の地', '文字', t.ink, t.panel2, 4.5);
+add('ペアリング: 記録の一覧の「ペアリングを解除」の枠線 / 一覧の地', '図形', t.idle, t.panel2, 3);
+add('ペアリング: 記録の一覧の「ペアリングを解除」の文字（指を置いたとき）/ その地', '文字', t.ink, t.line, 4.5);
 add('表: 電源を切っている印 / 表', '図形', t.ink2, t.panel, 3);
 add('表: 押せない電源のボタン / 表', '図形', t.idle, t.panel, 3);
 // The row's unpair button (screens.md 3.2, #500) and the tooltip that names it.
@@ -87,6 +89,16 @@ add('表: 解除のボタン（指を置いたとき）/ その地', '図形', t
 add('表: ボタンの名前（ツールチップ）/ その地', '文字', t.ink, t.panel2, 4.5);
 add('押せない「すべてオフにする」の文字 / 背景', '文字', t.muted, t.bg, 4.5);
 add('終了のダイアログ: 切れなかったトラッカーの呼び名 / 一覧の地', '文字', t.ink, t.panel2, 4.5);
+// The strip at the top of the window (m1.md 2.1.1, #521) and the back button of the settings screen (screens.md 2.2).
+// The × under the pointer and pressed takes the red of Windows' close button, with a white ×.
+add('帯: 「OpenUT」/ 帯', '文字', t.ink2, t.bg, 4.5);
+add('帯: ボタンのアイコン / 帯', '図形', t.ink2, t.bg, 3);
+add('帯: 最小化・最大化のアイコン（指を置いたとき）/ その地', '図形', t.ink, t.panel2, 3);
+add('帯: × のアイコン（指を置いたとき）/ その地', '図形', '#FFFFFF', '#C42B1C', 3);
+add('帯: × のアイコン（押しているとき）/ その地', '図形', '#FFFFFF', '#A1251A', 3);
+add('帯: ボタンの名前（ツールチップ）/ その地', '文字', t.ink, t.panel2, 4.5);
+add('設定: 戻るボタン / 背景', '図形', t.ink2, t.bg, 3);
+add('設定: 戻るボタン（指を置いたとき）/ その地', '図形', t.ink, t.panel2, 3);
 // Setup (setup.md, chapter 7). fair: the middle grade of the scan result; waitFill: the share of the current area.
 const fair = '#F2A541', waitFill = '#356BA6';
 add('セットアップ: いますること・題 / パネル', '文字', t.ink, t.panel, 4.5);

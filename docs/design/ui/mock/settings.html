@@ -8,20 +8,17 @@
 <script src="glyph.js"></script>
 <script src="icons.js"></script>
 <script src="text.js"></script>
+<script src="frame.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapter 2. Open with ?s=a .. ?s=f. The settings page replaces the content of the
-     main window (the same window, the same title bar); "×" or Esc goes back to the main view. */
+  /* Values: docs/design/ui/screens.md, chapter 2. Open with ?s=a .. ?s=g. The settings page replaces the content of the
+     main window (the same window, the same strip at the top); the back button at the left of the title, or Esc, goes
+     back to the main view (#521: no × here, so it is not taken for the × of the strip, which ends OpenUT). */
   body { padding: 24px; }
   #win { display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
-  .titlebar { height: 32px; background: #0F1218; display: flex; align-items: center; padding-left: 12px;
-              font-size: 12px; color: #C9CED6; gap: 8px; }
-  .titlebar .mk { width: 16px; height: 16px; }
-  .titlebar .btns { margin-left: auto; display: flex; height: 100%; }
-  .titlebar .btns span { width: 46px; display: grid; place-items: center; color: #AEB5BF; font-size: 12px; }
   .client { background: var(--bg); padding: 16px 20px; }
 
-  /* Head: the page's name and the close button (2.2). */
-  .head { height: 40px; display: flex; align-items: center; justify-content: space-between; }
+  /* Head: the back button, then the page's name (2.2; #521). The back button's left edge is the content's (20). */
+  .head { height: 40px; display: flex; align-items: center; gap: 8px; }
   .head h1 { margin: 0; font-size: 22px; line-height: 30px; font-weight: 700; }
   .ib { width: 32px; height: 32px; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); }
   .ib.hover { background: var(--panel-2); color: var(--ink); }
@@ -80,7 +77,7 @@
     a: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 1 } },
     b: { page: "report", size: [1120, 640] },
     c: { page: "about", size: [1120, 640] },
-    d: { page: "general", size: [1000, 600], v: { autostart: true, vr: true, desktop: false, freq: 0 }, focus: "autostart", hoverClose: true },
+    d: { page: "general", size: [1000, 600], v: { autostart: true, vr: true, desktop: false, freq: 0 }, focus: "autostart", hoverBack: true },
     // 60Hz was changed to 50Hz while three trackers were connected: they keep 60 until they are switched on again
     // (settings-power.md 3.3). Then turning on the start with Windows could not be written, so the switch is back to off.
     e: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 0 },
@@ -91,7 +88,6 @@
     g: { page: "about", size: [1120, 640], notes: { license: ["fault", T.licenseCannotOpen] } },
     // For the comparison of exit-options.html only (screens.md 3.7, plan B, not adopted): a way to start OpenUT again
     // from the settings, for a window whose × ends OpenUT without asking.
-    r: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 1 }, restartRow: true },
   };
   const sc = scenes[key];
   const [ww, wh] = sc.size;
@@ -106,8 +102,7 @@
     // 全般: start with Windows; where notices go (moved here from the main window, m1.md 10.1-5); the power frequency (W-13).
     general: () => {
       const v = sc.v;
-      return (sc.restartRow ? group(row("OpenUTを再起動する", `<span class="btn">再起動</span>`)) : "") +
-        group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
+      return group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
         group(row(T.notifyVr, sw(v.vr, "vr"), "vr"), row(T.notifyDesktop, sw(v.desktop, "desktop"), "desktop")) +
         group(row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`, "freq"));
     },
@@ -119,9 +114,9 @@
   };
 
   document.getElementById("win").innerHTML =
-    `<div class="titlebar"><canvas class="mk" data-glyph="ok" data-size="32" data-dpr="2" data-color="--icon-ok"></canvas><span>OpenUT</span><div class="btns"><span>—</span><span>☐</span><span>✕</span></div></div>` +
+    window.OpenUTFrame.strip({ glyph: "ok" }) +
     `<div class="client" style="width:${ww}px;height:${wh}px">` +
-      `<div class="head"><h1>${T.title}</h1><span class="ib${sc.hoverClose ? " hover" : ""}" title="${T.close}">${I.close()}</span></div>` +
+      `<div class="head"><span class="ib${sc.hoverBack ? " hover" : ""}" title="${W.back}">${I.back()}</span><h1>${T.title}</h1></div>` +
       `<div class="cols"><nav class="nav">` +
         ["general", "report", "about"].map((k) => `<a class="${k === sc.page ? "sel" : ""}">${T.nav[k]}</a>`).join("") +
       `</nav><div class="page">${pages[sc.page]()}</div></div>` +

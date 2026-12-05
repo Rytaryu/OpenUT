@@ -10,19 +10,13 @@
 <script src="icons.js"></script>
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
+<script src="frame.js"></script>
 <style>
   /* Values: docs/design/ui/m1.md, chapter 2 (7th version). Open with ?s=a .. ?s=n, ?s=p (scenes in scenarios.js). */
   body { padding: 24px; }
   #win { display: inline-block; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
 
-  /* Windows draws the title bar (dark, 2.1). Shown here only for the frame. */
-  .titlebar { height: 32px; background: #0F1218; display: flex; align-items: center; padding-left: 12px;
-              font-size: 12px; color: #C9CED6; gap: 8px; }
-  .titlebar .mk { width: 16px; height: 16px; }
-  .titlebar .btns { margin-left: auto; display: flex; height: 100%; }
-  .titlebar .btns span { width: 46px; display: grid; place-items: center; color: #AEB5BF; font-size: 12px; }
-  /* ?xhover=1: the pointer is on the window's close button, as Windows 11 draws it (screens.md 3.7). */
-  .titlebar .btns span.xh { background: #C42B1C; color: #FFFFFF; }
+  /* The strip at the top is OpenUT's own (2.1, #521): frame.js. */
 
   /* One column that scrolls as a whole (2.2). */
   .client { background: var(--bg); position: relative; overflow: hidden; }
@@ -126,8 +120,11 @@
   // back at the right end, 12 after the unpair button, and the column grows from 96 to 120.
   const actMenu = new URLSearchParams(location.search).get("act") === "menu";
   const ACT = actMenu ? 120 : 96;
-  // ?xhover=1: the pointer is on the close button of the title bar (screens.md 3.7).
-  const xHover = new URLSearchParams(location.search).get("xhover") === "1";
+  // The strip at the top (2.1; #521). ?xhover=1: the pointer is on its × (screens.md 3.7); ?minhover=1: on minimize;
+  // &tip=1: with the button's name as a tooltip. ?frame=os: the title bar of Windows, as before #521 (for comparing).
+  const q = new URLSearchParams(location.search);
+  const stripOpts = { hover: q.get("xhover") === "1" ? "x" : q.get("minhover") === "1" ? "min" : null,
+    tip: q.get("tip") === "1", os: q.get("frame") === "os", restartBtn: q.get("restartbtn") === "1" };
   const sc = Object.assign({}, window.OpenUTScenes[key]);
   // ?map=unconfirmed: the tracker map while setup confirms the save (setup.md 7.2; design k6-setup.md 8, Unconfirmed).
   const mapQ = new URLSearchParams(location.search).get("map");
@@ -281,7 +278,7 @@
   const overall = sc.overall;
 
   document.getElementById("win").innerHTML =
-    `<div class="titlebar"><canvas class="mk" data-glyph="${overall}" data-size="32" data-dpr="2" data-color="--icon-${overall}"></canvas><span>OpenUT</span><div class="btns"><span>—</span><span>☐</span><span${xHover ? ' class="xh"' : ""}>✕</span></div></div>` +
+    window.OpenUTFrame.strip(Object.assign({ glyph: overall }, stripOpts)) +
     `<div class="client${grey ? " grey" : ""}" style="width:${ww}px;height:${wh}px"><div class="scroll">` +
       `<div class="status"><div class="overall" style="color:${col[overall]}">${I.state(overall, 22, col[overall])}<span>${W.overall[overall]}</span></div>` +
         `<div class="line">${lineHtml()}</div>` +

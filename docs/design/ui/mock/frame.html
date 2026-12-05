@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUT ウィンドウの帯</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="glyph.js"></script>
+<script src="icons.js"></script>
+<script src="text.js"></script>
+<script src="frame.js"></script>
+<style>
+  /* The strip at the top of the main window (m1.md 2.1; screens.md 3.7; #521). Open with ?s=states (the strip in each of
+     its looks, at the width of the window) or ?s=zones (where the window is moved and resized: a diagram over the main
+     window, for the implementer; not a screen of OpenUT). */
+  body { padding: 24px; }
+  #shot { display: inline-block; background: #0C0F14; }
+  .rows { display: grid; row-gap: 0; padding: 20px 0 8px; width: 1120px; }
+  .cap { font-size: 13px; line-height: 18px; color: var(--ink-2); margin: 0 0 6px; padding-left: 20px; }
+  .row { margin-bottom: 52px; border-radius: 8px 8px 0 0; overflow: visible; box-shadow: 0 0 0 1px #2A303B; }
+  .row .under { height: 16px; background: var(--bg); }
+
+  /* The diagram of the zones (?s=zones). */
+  .zones { position: relative; width: 1120px; height: 672px; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; }
+  .zones iframe { position: absolute; left: -24px; top: -24px; border: 0; }
+  .z { position: absolute; }
+  .z.edge { background: rgba(75, 163, 255, 0.55); }
+  .z.corner { background: rgba(75, 163, 255, 0.9); }
+  .z.drag { left: 6px; right: 138px; top: 6px; height: 26px; background: rgba(69, 196, 134, 0.22);
+            box-shadow: inset 0 0 0 1.5px var(--ok); }
+  .z.btn { top: 6px; height: 26px; width: 46px; box-shadow: inset 0 0 0 1.5px var(--ink); }
+  .lab { position: absolute; font-size: 13px; line-height: 18px; color: var(--ink); background: rgba(12, 15, 20, 0.92);
+         padding: 4px 8px; border-radius: 4px; box-shadow: 0 0 0 1px var(--line); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="shot" data-shot></div>
+<script>
+(() => {
+  const F = window.OpenUTFrame, W = window.OpenUTText.words;
+  const key = new URLSearchParams(location.search).get("s") || "states";
+  const shot = document.getElementById("shot");
+  if (key === "states") {
+    // Each look of the strip, at the width of the window (1120). A little of the content's ground stays under it.
+    const row = (cap, o) => `<div class="cap">${cap}</div><div class="row">${F.strip(Object.assign({ glyph: "ok" }, o))}<div class="under"></div></div>`;
+    shot.innerHTML = `<div class="rows">` +
+      row("ふだん", {}) +
+      row(`最小化に指を置いたところ（名前 ${W.frame.minimize}）`, { hover: "min", tip: true }) +
+      row(`最大化しているときに、真ん中のボタンに指を置いたところ（名前 ${W.frame.restore}）`, { hover: "max", tip: true, maximized: true }) +
+      row(`×に指を置いたところ（名前 ${W.frame.close}）`, { hover: "x", tip: true }) +
+      row("×を押しているところ", { press: "x" }) +
+      row("前の形（Windowsのタイトルバー。名前は Windows の「閉じる」）", { os: true, hover: "x", tip: true }) +
+      `</div>`;
+  } else {
+    // Where the pointer moves and resizes the window (m1.md 2.1). Not to scale for the bands: 6 is drawn as 6.
+    const E = 6, C = 12, w = 1120, h = 672;
+    const z = (cls, l, t, ww, hh) => `<div class="z ${cls}" style="left:${l}px;top:${t}px;width:${ww}px;height:${hh}px"></div>`;
+    shot.innerHTML = `<div class="zones"><iframe src="window.html?s=x" width="${w + 48}" height="${h + 48}"></iframe>` +
+      z("edge", C, 0, w - 2 * C, E) + z("edge", C, h - E, w - 2 * C, E) + z("edge", 0, C, E, h - 2 * C) + z("edge", w - E, C, E, h - 2 * C) +
+      z("corner", 0, 0, C, C) + z("corner", w - C, 0, C, C) + z("corner", 0, h - C, C, C) + z("corner", w - C, h - C, C, C) +
+      `<div class="z drag"></div>` +
+      `<div class="z btn" style="left:${w - 138}px"></div><div class="z btn" style="left:${w - 92}px"></div><div class="z btn" style="left:${w - 46}px"></div>` +
+      `<span class="lab" style="left:380px;top:40px">帯のドラッグで移動。ダブルクリックで最大化と元に戻す</span>` +
+      `<span class="lab" style="right:12px;top:40px">${W.frame.minimize}、${W.frame.maximize}、${W.frame.close}</span>` +
+      `<span class="lab" style="left:20px;bottom:20px">縁の内側 6 と角 12 × 12 で、大きさを変える（最大化しているときはない）</span></div>`;
+  }
+  window.OpenUTGlyph.paintAll(shot);
+  document.title = "OpenUT ウィンドウの帯 " + key;
+})();
+</script>
+</body>
+</html>
