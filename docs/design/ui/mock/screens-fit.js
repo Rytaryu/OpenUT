@@ -1,6 +1,6 @@
 // Usage: node docs/design/ui/mock/screens-fit.js   (prints the table in screens.md, chapter 6). Needs Playwright.
 // Measures, in the font of the mockups, whether the words of the settings page, the dialogs and the pairing dialog fit
-// at the minimum size of the main window (1000 x 600), and how many lines a serial number takes in a slot (4.2).
+// at the minimum size of the main window (1000 x 600), and how many lines a serial number takes in a card (4.2).
 const { chromium } = require("playwright");
 const path = require("path");
 
@@ -20,6 +20,8 @@ const path = require("path");
     // Settings (2.2): content 960 = side bar 200 + 20 + page 740. A row: 20 + name + 24 + control + 16.
     const PAGE = 1000 - 40 - 200 - 20;
     const sw = 12 + 40 + Math.max(m(400, 14, T.on), m(400, 14, T.off));
+    // The head of the settings screen (2.2, #521): the back button 32, 8, then "設定" (22 Bold), in the content's width.
+    add(`設定の上の行（戻るボタン 32 ＋ 8 ＋ 22 Bold「${T.title}」）`, 32 + 8 + m(700, 22, T.title), 1000 - 40);
     for (const k of ["general", "report", "about"]) add(`設定のサイドバー「${T.nav[k]}」（16 ＋ 14 Bold ＋ 16。幅 200）`, 16 + m(700, 14, T.nav[k]) + 16, 200);
     for (const s of [T.autostart, T.notifyVr, T.notifyDesktop]) add(`設定の行「${s}」（20 ＋ 14 ＋ 24 ＋ スイッチ ＋ 16）`, 20 + m(400, 14, s) + 24 + sw + 16, PAGE);
     add(`設定の行「${T.freq}」（20 ＋ 14 ＋ 24 ＋ 64 × 2 ＋ 16）`, 20 + m(400, 14, T.freq) + 24 + 128 + 16, PAGE);
@@ -64,23 +66,29 @@ const path = require("path");
     add(`ペアリングの空きがない 1 行目（14 Bold）`, m(700, 14, W.pair.full[0]), PIN);
     add(`ペアリングの空きがない 2 行目（14）`, m(400, 14, W.pair.full[1]), PIN);
     add(`ペアリングの空きがない 2 行目、解除の入口がないとき（14）`, m(400, 14, W.pair.fullNoRemove[1]), PIN);
-    add("ペアリングの枠 5 つ（120 × 5 ＋ 12 × 4）", 120 * 5 + 12 * 4, PIN);
+    // The cards (4.2, #521): at most five at a time (four trackers and the waiting card, or five trackers).
+    add("ペアリングのカード 5 つ（120 × 5 ＋ 12 × 4）", 120 * 5 + 12 * 4, PIN);
     add(`ペアリングの完了のボタン（14 Bold）`, btn(W.pair.done), PIN);
     // The row's actions (3.2, #500): power 32, 12, unpair 32 in the column of 96; later, with the menu, 12 and 32 more in 120.
     add("行の操作（電源 32 ＋ 12 ＋ 解除 32。列 96）", 32 + 12 + 32, 96);
     add("行の操作、3 つ目を足したとき（電源 32 ＋ 12 ＋ 解除 32 ＋ 12 ＋ メニュー 32。列 120）", 32 + 12 + 32 + 12 + 32, 120);
     add("同じとき、最初の列の文字の幅（最小の大きさ。名前 ★ 14 ＋ 4 ＋ 16 Bold「VIVE Ultimate Tracker 99」）",
       14 + 4 + m(700, 16, "VIVE Ultimate Tracker 99"), 1000 - 40 - 32 - 128 - 120 - 168 - 120 - 45 - 14);
-    add("枠の「—」（13。幅 104）", m(400, 13, W.unknown), 104);
-    // A serial number in a slot (4.2): 120 - 16 wide, cut into lines from the end like the table (m1.md 2.5).
+    add("カードの「—」（13。幅 104）", m(400, 13, W.unknown), 104);
+    // The strip at the top of the window (m1.md 2.1.1, #521), at the minimum width 1000: 20 + mark 16 + 8 + "OpenUT"
+    // (12) on the left, three buttons of 46 on the right. The names of the buttons as tooltips (13, inside 8 + 8): the
+    // tooltip under a button keeps inside the window (frame.js puts its right edge 6 from the window's under the ×).
+    add("帯（20 ＋ マーク 16 ＋ 8 ＋ 12「OpenUT」＋ ボタン 46 × 3）", 20 + 16 + 8 + m(400, 12, "OpenUT") + 138, 1000);
+    for (const k of ["minimize", "maximize", "restore", "close"]) add(`帯のツールチップ「${W.frame[k]}」（8 ＋ 13 ＋ 8）`, 8 + m(400, 13, W.frame[k]) + 8, 138);
+    // A serial number in a card (4.2): 120 - 16 wide, cut into lines from the end like the table (m1.md 2.5).
     const SW = 104, S32 = window.OpenUTLong32[0];
     const E = (what, s, tailLen) => {
       const ls = wrapFromEnd(s, `700 13px ${fam}`, SW);
       lines.push({ what, n: ls.length, text: ls.join(" / ") });
     };
-    E("枠のシリアル番号 13 文字（13。末尾 4 文字が Bold。Bold で測る）", "00XX0000A0001", 4);
-    E("枠のシリアル番号 32 文字（13 Bold。見本 j）", S32, 32);
-    E("枠のシリアル番号 32 文字（13 Bold。W だけ）", "W".repeat(32), 32);
+    E("カードのシリアル番号 13 文字（13。末尾 4 文字が Bold。Bold で測る）", "00XX0000A0001", 4);
+    E("カードのシリアル番号 32 文字（13 Bold。見本 j）", S32, 32);
+    E("カードのシリアル番号 32 文字（13 Bold。W だけ）", "W".repeat(32), 32);
     return { rows, lines };
   });
   console.log("| 確かめたこと | 要る幅 | ある幅 | 結果 |");

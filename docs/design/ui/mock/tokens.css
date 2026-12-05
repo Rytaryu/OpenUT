@@ -17,6 +17,10 @@
   --idle: #6B7588;      /* not connected: the outline of a tracker, the empty ring */
   --dark-body: #252B36; /* not connected: the body of a tracker or dongle, close to the panel */
   --on-ink: #10131A;    /* text on a filled ink button ("フォルダーを選ぶ") */
+  /* The × of the window's strip under the pointer and pressed (m1.md 2.1, #521): the red every Windows window uses for its
+     close button, with a white ×. Not a state colour; it is used nowhere else. */
+  --close-hover: #C42B1C;
+  --close-press: #A1251A;
 
   /* The three states of W-10, in the colours VIVE Hub uses (green done, blue syncing), red added by OpenUT */
   --ok: #45C486;        /* 正常、接続済み */
