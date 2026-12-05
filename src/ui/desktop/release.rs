@@ -15,8 +15,8 @@ use openut::update::{CheckFailure, CheckSchedule, CheckTicket, ReleaseNotice};
 use openut_core::display::DisplayModel;
 
 use crate::ui::release::{
-    self as model, Action, AvailableRelease, Busy, Inline, InstallPhase, Omitted,
-    RegistrationNotice, ReleaseState, Tone, UpdateFailure,
+    self as model, Action, AvailableRelease, Busy, InstallPhase, Omitted, RegistrationNotice,
+    ReleaseState, UpdateFailure,
 };
 use crate::ui::view::settings::{SettingRow, SettingsState};
 
@@ -66,7 +66,7 @@ impl ReleaseDesktop {
             driver: integrated.then(|| worker(move || startup(ask))),
             report: None,
             environment: Environment {
-                windows_version: sysinfo::System::os_version(),
+                windows_version: sysinfo::System::os_version().ok(),
                 ..Environment::default()
             },
             known_values: KnownValues::default(),

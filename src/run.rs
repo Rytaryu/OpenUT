@@ -1020,26 +1020,7 @@ mod windows {
                             );
                             ui.reply_to_start(setup.start_checked(now_ms, operations, gate));
                         }
-                        let operations = operation_state(&tracking, Some(setup), power.as_ref());
-                        let has_trackers = setup.flow().has_trackers();
-                        let console_host = setup.poll_control_checked(now_ms, operations, || {
-                            let hub_running = hub.running() || processes.server_running(&guard);
-                            if hub_running
-                                && let Some(safety) = &safety
-                                && safety.notice().is_none()
-                            {
-                                safety.trip(now_ms, SafetyReason::HubAppeared);
-                            }
-                            operation_gate(
-                                operation_scope,
-                                safety.as_ref().and_then(|state| state.notice()),
-                                hub_running,
-                                true,
-                                has_trackers,
-                                tracking.has_attached(),
-                            )
-                        });
-                        if let Some(host) = button_host.or(console_host) {
+                        if let Some(host) = button_host {
                             match setup.prepare_selected_host(now_ms, || {
                                 calibration.prepare_setup_invalidation()
                             }) {

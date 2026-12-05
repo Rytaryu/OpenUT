@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
-use super::super::{IDLE, INK, INK_2, LINE, PANEL, PANEL_2, focus_ring, font, label, pill};
+use super::super::{IDLE, INK, INK_2, LINE, PANEL, focus_ring, font, label, pill};
 use crate::ui::release::{self, Action, Inline, InstallPhase, ReleaseState, Tone};
 use crate::ui::view::settings::{SAVE_ERROR_TEXT, SettingRow, SettingsState};
 

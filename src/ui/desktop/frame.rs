@@ -420,7 +420,6 @@ pub(in crate::ui) fn content_rect(ctx: &Context) -> Rect {
 
 /// Keep egui's modal focus and Escape handling, with a backdrop confined below
 /// the custom frame. The area anchor is relative to the same content rectangle.
-
 pub(super) fn show_modal<T>(
     ui: &Ui,
     modal: egui::Modal,

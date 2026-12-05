@@ -124,7 +124,6 @@ impl CalibrationRuntime {
     }
 
     /// Persists the marker before a map-start command is handed to the worker.
-
     pub(super) fn prepare_setup_invalidation(&mut self) -> io::Result<()> {
         let path = self.path.as_deref().ok_or(io::ErrorKind::NotFound)?;
         self.setup_invalidation = Some(calib_file::SetupInvalidation::prepare(path)?);
@@ -137,7 +136,6 @@ impl CalibrationRuntime {
 
     /// Once the worker might have sent a start command, keep the saved marker
     /// and remove the old transform from the running pipeline as well.
-
     pub(super) fn keep_setup_invalidation(
         &mut self,
         config: RunConfig,
@@ -158,7 +156,6 @@ impl CalibrationRuntime {
 
     /// When all start commands are known to have been dropped, the old map and
     /// the running transform are still valid. Restore the saved transform too.
-
     pub(super) fn restore_unsent_setup(&mut self, log: &mut AppLog) {
         if let Some(invalidation) = self.setup_invalidation.take()
             && let Err(error) = invalidation.restore()

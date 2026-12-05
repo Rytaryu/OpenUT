@@ -12,8 +12,7 @@ use crate::calib_flow::CalibrationRecord;
 use super::*;
 
 fn staged_start() -> SetupRuntime {
-    let (sender, console) = mpsc::sync_channel(1);
-    let mut setup = SetupRuntime::with_console(SetupConfig::default(), console);
+    let mut setup = SetupRuntime::new(SetupConfig::default());
     let slot = Slot::new(0).unwrap();
     let connection = SetupConnection {
         target: Target {
@@ -40,10 +39,12 @@ fn staged_start() -> SetupRuntime {
             orientation: Some(Quat::IDENTITY),
         },
     );
-    setup.apply(1, SetupInput::Start);
+    setup.start_from_ui(1).unwrap();
     setup.take_sends();
-    sender.send(Control::Select(slot)).unwrap();
-    assert_eq!(setup.poll_control(2), Some(connection));
+    assert_eq!(
+        setup.observe_button(2, SetupInput::Button(connection)),
+        Some(connection)
+    );
     assert_eq!(setup.flow().view().start_sent, StartSent::Pending);
     setup
 }
