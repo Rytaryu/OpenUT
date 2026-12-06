@@ -1058,12 +1058,20 @@ fn invalid_write(_: serde_json::Error) -> io::Error {
 }
 
 fn reserve_file(directory: &Path, start_ms: u64) -> io::Result<(PathBuf, PathBuf, File)> {
-    let mut sequence = attempt_files(directory)?
+    let sequence = attempt_files(directory)?
         .into_iter()
         .filter_map(|((time, sequence), _)| (time == start_ms).then_some(sequence))
         .max()
         .map_or(Ok(0), next_sequence)?;
 
+    reserve_file_from_sequence(directory, start_ms, sequence)
+}
+
+fn reserve_file_from_sequence(
+    directory: &Path,
+    start_ms: u64,
+    mut sequence: u64,
+) -> io::Result<(PathBuf, PathBuf, File)> {
     loop {
         let name = format!("attempt-{start_ms:020}-{sequence:020}.json");
         let destination = directory.join(&name);
@@ -1085,9 +1093,23 @@ fn reserve_file(directory: &Path, start_ms: u64) -> io::Result<(PathBuf, PathBuf
                 }
             },
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                // Another writer can commit after the initial directory scan. On
+                // Windows, reusing its temporary name while deletion is pending
+                // yields AccessDenied rather than AlreadyExists. Only skip when
+                // the final name is demonstrably occupied; other errors propagate.
+                check_occupied_name(error, fs::symlink_metadata(&destination))?;
+            }
         }
         sequence = next_sequence(sequence)?;
+    }
+}
+
+fn check_occupied_name(error: io::Error, destination: io::Result<fs::Metadata>) -> io::Result<()> {
+    if error.kind() == io::ErrorKind::PermissionDenied && destination.is_ok() {
+        Ok(())
+    } else {
+        Err(error)
     }
 }
 

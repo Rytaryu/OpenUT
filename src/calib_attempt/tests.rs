@@ -151,9 +151,14 @@ fn retains_the_latest_twenty_by_start_and_keeps_unrelated_files() {
 fn simultaneous_writes_with_the_same_start_time_keep_separate_traces() {
     let directory = TestDirectory::new().unwrap();
     let path = &directory.0;
+    let start = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         for millis in [1, 2, 3, 4] {
-            scope.spawn(move || write(path, &trace(100, Duration::from_millis(millis))).unwrap());
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                write(path, &trace(100, Duration::from_millis(millis))).unwrap();
+            });
         }
     });
     let mut traces: Vec<_> = attempt_files(path)
@@ -164,6 +169,149 @@ fn simultaneous_writes_with_the_same_start_time_keep_separate_traces() {
     traces.sort_unstable();
     assert_eq!(traces, [1, 2, 3, 4]);
     assert_eq!(fs::read_dir(path).unwrap().count(), traces.len());
+}
+
+#[test]
+fn a_name_committed_after_the_initial_scan_is_not_overwritten() {
+    let directory = TestDirectory::new().unwrap();
+    let original = trace(100, Duration::from_millis(1));
+    write(&directory.0, &original).unwrap();
+    let committed = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    let bytes = fs::read(&committed).unwrap();
+
+    // A writer may already have selected zero when another writer commits it.
+    let (destination, temporary, file) = reserve_file_from_sequence(&directory.0, 100, 0).unwrap();
+    assert_eq!(
+        attempt_order(destination.file_name().unwrap().to_str().unwrap()),
+        Some((100, 1))
+    );
+    drop(file);
+    fs::remove_file(temporary).unwrap();
+    assert_eq!(fs::read(&committed).unwrap(), bytes);
+    assert_eq!(read(&committed).unwrap(), original);
+}
+
+#[test]
+fn concurrent_writes_keep_the_latest_twenty_and_unrelated_files() {
+    let directory = TestDirectory::new().unwrap();
+    let unrelated = directory.0.join("keep.json");
+    fs::write(&unrelated, b"other data").unwrap();
+    for start_ms in 1..=19 {
+        write(&directory.0, &trace(start_ms, Duration::ZERO)).unwrap();
+    }
+    let start = std::sync::Barrier::new(4);
+    let path = &directory.0;
+    std::thread::scope(|scope| {
+        for millis in [1, 2, 3, 4] {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                write(path, &trace(100, Duration::from_millis(millis))).unwrap();
+            });
+        }
+    });
+    let traces: Vec<_> = attempt_files(path)
+        .unwrap()
+        .into_iter()
+        .map(|(_, path)| read(&path).unwrap())
+        .collect();
+    assert_eq!(traces.len(), 20);
+    let mut old: Vec<_> = traces
+        .iter()
+        .filter(|trace| trace.started_at_unix_ms != 100)
+        .map(|trace| trace.started_at_unix_ms)
+        .collect();
+    old.sort_unstable();
+    assert_eq!(old, (4..=19).collect::<Vec<_>>());
+    let mut new: Vec<_> = traces
+        .iter()
+        .filter(|trace| trace.started_at_unix_ms == 100)
+        .map(|trace| trace.elapsed.as_millis())
+        .collect();
+    new.sort_unstable();
+    assert_eq!(new, [1, 2, 3, 4]);
+    assert_eq!(fs::read(unrelated).unwrap(), b"other data");
+    assert_eq!(fs::read_dir(path).unwrap().count(), 21);
+}
+
+#[cfg(windows)]
+fn delete_pending_file(path: &Path) -> File {
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    // A held handle makes the name delete-pending under Windows DeleteFile.
+    let error = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(5));
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    file
+}
+
+#[cfg(windows)]
+#[test]
+fn delete_pending_temporary_name_is_skipped_only_for_an_occupied_final_name() {
+    let directory = TestDirectory::new().unwrap();
+    let original = trace(100, Duration::from_millis(1));
+    write(&directory.0, &original).unwrap();
+    let committed = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    let temporary = directory
+        .0
+        .join(".attempt-00000000000000000100-00000000000000000000.json.tmp");
+    let pending = delete_pending_file(&temporary);
+
+    let (destination, temporary, file) = reserve_file_from_sequence(&directory.0, 100, 0).unwrap();
+    assert_eq!(
+        attempt_order(destination.file_name().unwrap().to_str().unwrap()),
+        Some((100, 1))
+    );
+    drop(file);
+    fs::remove_file(temporary).unwrap();
+    assert_eq!(read(&committed).unwrap(), original);
+    drop(pending);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn delete_pending_temporary_without_a_committed_name_returns_access_denied() {
+    let directory = TestDirectory::new().unwrap();
+    let temporary = directory
+        .0
+        .join(".attempt-00000000000000000100-00000000000000000000.json.tmp");
+    let pending = delete_pending_file(&temporary);
+    let error = reserve_file_from_sequence(&directory.0, 100, 0).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(5));
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(attempt_files(&directory.0).unwrap().is_empty());
+    drop(pending);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+}
+
+#[test]
+fn unconfirmed_collisions_preserve_the_reservation_error() {
+    for metadata_error in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+        let error = check_occupied_name(
+            io::Error::new(io::ErrorKind::PermissionDenied, "reservation denied"),
+            Err(metadata_error.into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.to_string(), "reservation denied");
+    }
+    let directory = TestDirectory::new().unwrap();
+    let error = check_occupied_name(
+        io::Error::new(io::ErrorKind::WriteZero, "reservation failed"),
+        fs::symlink_metadata(&directory.0),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    assert_eq!(error.to_string(), "reservation failed");
 }
 
 #[test]
