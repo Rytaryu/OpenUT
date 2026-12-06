@@ -8,6 +8,7 @@ fn fixture() -> (WindowView<'static>, Vec<Option<PairingAction>>) {
     use openut_core::display::Overall;
 
     let mut view = WindowView {
+        integrated: true,
         overall: Overall::Ok,
         line: None,
         notices: Vec::new(),
@@ -321,10 +322,7 @@ fn disconnected_standby_keeps_a_bright_name_and_a_crescent_beside_its_status() {
             assert!(band.contains_rect(bounds));
             assert_eq!(band.left(), name.pos.x);
             assert_eq!(band.height(), 28.0);
-            assert_eq!(
-                band.right(),
-                width - if with_actions { 148.0 } else { 52.0 }
-            );
+            assert_eq!(band.right(), width - 148.0);
             assert!(bounds.bottom() < text_bounds(&shapes, "VIVE Ultimate Tracker 2").top());
         }
     }
@@ -585,6 +583,84 @@ fn three_tracker_rows_keep_text_and_dividers_apart_with_pairing_actions() {
 }
 
 #[test]
+fn integrated_action_column_stays_96_pixels_without_actions_or_trackers_and_log_watch_hides_it() {
+    use crate::ui::view;
+    use openut_core::display::{DeviceRow, UserState};
+    use openut_core::tracker::{HubNumber, TrackerLabel};
+
+    for width in [1000.0, 1120.0] {
+        for count in [0, 3] {
+            let mut display = view::waiting();
+            display.devices = (0..count)
+                .map(|index| DeviceRow {
+                    identify_stalled: false,
+                    standby: false,
+                    tracking_loss_ms: None,
+                    label: TrackerLabel {
+                        hub_number: Some(HubNumber(index + 1)),
+                        ..Default::default()
+                    },
+                    serial: None,
+                    connection: Connection::Dongle,
+                    battery: None,
+                    state: Some(UserState::Waiting),
+                    firmware: None,
+                    host: false,
+                })
+                .collect();
+            let actions = vec![None; usize::from(count)];
+            for integrated in [false, true] {
+                let view = if integrated {
+                    view::trial_window_with_tail_length(&display, 60, 4)
+                } else {
+                    view::window(&display, 60)
+                };
+                for pairing_visible in [false, true] {
+                    if !integrated && pairing_visible {
+                        continue;
+                    }
+                    let shapes = tracker_shapes(&view, &actions, width, pairing_visible);
+                    let action_heading = shapes.iter().find_map(|clipped| match &clipped.shape {
+                        Shape::Text(shape) if shape.galley.text() == "アクション" => {
+                            Some(shape.pos)
+                        }
+                        _ => None,
+                    });
+                    assert_eq!(action_heading.is_some(), integrated);
+                    assert!(unpair_icon_centers(&shapes).is_empty());
+                    let row_right = shapes
+                        .iter()
+                        .find_map(|clipped| match &clipped.shape {
+                            Shape::LineSegment { points, stroke }
+                                if points[0].y == points[1].y
+                                    && points[1].x - points[0].x > 700.0
+                                    && stroke.color == LINE =>
+                            {
+                                Some(points[1].x)
+                            }
+                            _ => None,
+                        })
+                        .expect("tracker table divider, including an empty placeholder row");
+                    let status_x = text_bounds(&shapes, "状態").left();
+                    assert_eq!(
+                        status_x,
+                        row_right - 416.0 - if integrated { 96.0 } else { 0.0 }
+                    );
+                    assert_eq!(text_bounds(&shapes, "バッテリー").left(), status_x + 128.0);
+                    assert_eq!(
+                        text_bounds(&shapes, "ファームウェア").left(),
+                        status_x + 248.0
+                    );
+                    if let Some(heading) = action_heading {
+                        assert_eq!(heading.x, row_right - 96.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn integrated_controls_follow_permissions_and_dispatch_only_visible_entries() {
     use openut_command::{FeatureSet, Operation};
     use openut_runtime::power::{PowerAction, PowerState, PowerView};
@@ -663,6 +739,8 @@ fn integrated_controls_follow_permissions_and_dispatch_only_visible_entries() {
             };
             let pair_at = find_text("新規ペアリング");
             let setup_at = find_text("設定の開始");
+            assert!(find_text("アクション").is_some());
+            assert_eq!(text_bounds(&shapes, "状態").left(), width - 548.0);
             assert_eq!(pair_at.is_some(), pairing_visible);
             assert_eq!(setup_at.is_some(), setup_visible);
             assert_eq!(
@@ -877,10 +955,7 @@ fn row_unpair_dispatches_the_matching_identity_and_preserves_empty_cells_and_pow
                 .collect::<Vec<_>>();
             assert_eq!(dividers.len(), 3);
             for (at, index) in icons.iter().zip([0, 2]) {
-                assert_eq!(
-                    at.x,
-                    dividers[index].x - if power_visible { 52.0 } else { 96.0 } + 16.0
-                );
+                assert_eq!(at.x, dividers[index].x - 52.0 + 16.0);
                 assert!(at.y > dividers[index].y);
                 assert!(frame(&unpair, pointer(*at, true)).0.is_none());
                 match frame(&unpair, pointer(*at, false)).0 {

@@ -463,8 +463,7 @@ fn table(
     pairing_actions: Option<&[Option<PairingAction>]>,
     power: Option<&PowerControls<'_>>,
 ) -> Option<Action> {
-    let has_actions = power.is_some()
-        || pairing_actions.is_some_and(|actions| actions.iter().any(Option::is_some));
+    let has_actions = view.integrated;
     let frame = egui::Frame::NONE
         .fill(PANEL)
         .corner_radius(8)
@@ -536,7 +535,7 @@ fn table(
                 if let Some(unpair @ PairingAction::Unpair { slot, rev, .. }) = pairing_actions
                     .and_then(|actions| actions.get(row_index))
                     .and_then(Option::as_ref)
-                    && unpair::row(ui, row, power.is_some(), (row_index, slot.index(), rev.0))
+                    && unpair::row(ui, row, (row_index, slot.index(), rev.0))
                 {
                     action = Some(Action::Pairing(unpair.clone()));
                 }

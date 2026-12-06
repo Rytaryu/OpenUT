@@ -7,20 +7,12 @@ mod tests;
 
 pub(super) const LABEL: &str = "ペアリングを解除";
 
-fn row_bounds(row: Rect, power_visible: bool) -> Rect {
-    Rect::from_min_size(
-        row.right_center() - vec2(if power_visible { 52.0 } else { 96.0 }, 16.0),
-        vec2(32.0, 32.0),
-    )
+fn row_bounds(row: Rect) -> Rect {
+    Rect::from_min_size(row.right_center() - vec2(52.0, 16.0), vec2(32.0, 32.0))
 }
 
-pub(super) fn row(
-    ui: &mut egui::Ui,
-    row: Rect,
-    power_visible: bool,
-    identity: (usize, usize, u64),
-) -> bool {
-    let bounds = row_bounds(row, power_visible);
+pub(super) fn row(ui: &mut egui::Ui, row: Rect, identity: (usize, usize, u64)) -> bool {
+    let bounds = row_bounds(row);
     let response = ui
         .interact(
             bounds,

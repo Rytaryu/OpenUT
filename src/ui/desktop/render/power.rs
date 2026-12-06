@@ -336,7 +336,7 @@ mod tests {
         for width in [1_000.0, 1_109.0] {
             let context = egui::Context::default();
             let display = crate::ui::view::waiting();
-            let mut window = crate::ui::view::window(&display, 10);
+            let mut window = crate::ui::view::trial_window(&display, 10);
             window.devices.push(device());
             window.count = Some("1台が接続されています（全1台）".to_owned());
             let mut view = view();
@@ -393,8 +393,11 @@ mod tests {
                 draw(ui, &window, None, None, None, false, None);
                 false
             });
+            assert!(shapes.iter().any(|clipped| matches!(
+                &clipped.shape, Shape::Text(shape) if shape.galley.text() == "アクション"
+            )));
             assert!(!shapes.iter().any(|clipped| matches!(
-                &clipped.shape, Shape::Text(shape) if ["アクション", ALL_OFF, title].contains(&shape.galley.text())
+                &clipped.shape, Shape::Text(shape) if [ALL_OFF, title].contains(&shape.galley.text())
             )));
             assert!(power_bar(&shapes).is_none());
         }
@@ -406,7 +409,7 @@ mod tests {
             let positions = |state| {
                 let context = egui::Context::default();
                 let display = crate::ui::view::waiting();
-                let mut window = crate::ui::view::window(&display, 10);
+                let mut window = crate::ui::view::trial_window(&display, 10);
                 let mut second = device();
                 second.name = "VIVE Ultimate Tracker 4".to_owned();
                 second.serial = Some(("SYNTHETIC-", "0004"));
