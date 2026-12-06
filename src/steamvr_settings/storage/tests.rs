@@ -5,6 +5,112 @@ use crate::paths::TestDirectory;
 use super::*;
 
 #[test]
+fn replays_backup_times_without_reusing_removed_suffixes() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let driver = HubDriver::new(&root.0, &root.0.join("openut.exe"));
+    let folder = driver.data.join(BACKUP_DIRECTORY);
+    let mut saved = Vec::new();
+    let mut previous_time = None;
+    let mut lines =
+        include_str!("../../../tests/fixtures/steamvr-settings/backup-times.csv").lines();
+    assert_eq!(lines.next(), Some("time_ms,value"));
+    for line in lines {
+        let (millis, value) = line.split_once(',').unwrap();
+        let millis = millis.parse::<i64>().unwrap();
+        let value = value.parse::<usize>().unwrap();
+        if let Some(previous) = previous_time {
+            assert!(millis >= previous, "replay stays in timestamp order");
+        }
+        previous_time = Some(millis);
+        driver.archive_at(
+            value.to_string().as_bytes(),
+            &mut |path, bytes| {
+                assert!(!path.exists(), "never overwrite an existing backup");
+                assert!(
+                    !saved.contains(&path.to_path_buf()),
+                    "never reuse a deleted name"
+                );
+                saved.push(path.to_path_buf());
+                replace_file(path, bytes)
+            },
+            millis,
+        )?;
+        let mut backups = fs::read_dir(&folder)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect::<io::Result<Vec<_>>>()?;
+        backups.sort_unstable();
+        let values = backups
+            .iter()
+            .map(|path| Ok(fs::read_to_string(path)?.parse::<usize>().unwrap()))
+            .collect::<io::Result<Vec<_>>>()?;
+        assert_eq!(
+            values,
+            (value.saturating_sub(4)..=value).collect::<Vec<_>>()
+        );
+        assert!(
+            backups
+                .iter()
+                .all(|path| is_backup_name(path.file_name().unwrap().to_str().unwrap()))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn backup_sequence_uses_only_its_timestamp_and_preserves_existing_files() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let driver = HubDriver::new(&root.0, &root.0.join("openut.exe"));
+    let folder = driver.data.join(BACKUP_DIRECTORY);
+    fs::create_dir_all(&folder)?;
+    let existing = [
+        ("1970-01-01T000000.999Z-9999", "older timestamp"),
+        ("1970-01-01T000001.000Z-0003", "earlier suffix"),
+        ("1970-01-01T000001.000Z-0008", "latest suffix"),
+        ("1970-01-01T000001.000Z-9999.keep", "unrelated extension"),
+        ("1970-01-01T000001.000Z-10000", "unrelated digit count"),
+        ("keep", "unrelated file"),
+    ];
+    for (name, bytes) in existing {
+        fs::write(folder.join(format!("{SETTINGS_FILE}.{name}")), bytes)?;
+    }
+    driver.archive_at(b"same timestamp", &mut replace_file, 1000)?;
+    driver.archive_at(b"next timestamp", &mut replace_file, 1001)?;
+    assert_eq!(
+        fs::read(folder.join(format!("{SETTINGS_FILE}.1970-01-01T000001.000Z-0009")))?,
+        b"same timestamp"
+    );
+    assert_eq!(
+        fs::read(folder.join(format!("{SETTINGS_FILE}.1970-01-01T000001.001Z-0000")))?,
+        b"next timestamp"
+    );
+    for (name, bytes) in existing {
+        assert_eq!(
+            fs::read_to_string(folder.join(format!("{SETTINGS_FILE}.{name}")))?,
+            bytes
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn exhausted_backup_suffixes_do_not_wrap_or_overwrite_existing_files() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let driver = HubDriver::new(&root.0, &root.0.join("openut.exe"));
+    let folder = driver.data.join(BACKUP_DIRECTORY);
+    fs::create_dir_all(&folder)?;
+    let existing = folder.join(format!("{SETTINGS_FILE}.1970-01-01T000001.000Z-9999"));
+    fs::write(&existing, b"existing")?;
+    let error = driver
+        .archive_at(b"new", &mut |_, _| panic!("must not write"), 1000)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(error.to_string(), "SteamVR backup names exhausted");
+    assert_eq!(fs::read(existing)?, b"existing");
+    assert_eq!(fs::read_dir(folder)?.count(), 1);
+    Ok(())
+}
+
+#[test]
 fn failed_record_and_settings_writes_keep_the_original_settings() -> io::Result<()> {
     let root = TestDirectory::new()?;
     let driver = HubDriver::new(&root.0, &root.0.join("openut.exe"));

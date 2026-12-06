@@ -175,6 +175,7 @@ fn settings_probe_leaves_no_unpainted_rows_below_the_custom_strip_at_both_dpis()
                                 tone: Some(DeviceTone::Ok),
                             };
                             let view = WindowView {
+                                integrated: false,
                                 overall: Overall::Waiting,
                                 line: None,
                                 notices: vec![],
