@@ -175,6 +175,13 @@ pub fn start_failure_message(failure: Failure) -> String {
     lines.join("\n")
 }
 
+pub fn early_error_message(console_line: &str) -> String {
+    format!(
+        "OpenUT {}を起動できませんでした\n{console_line}\n前のバージョンは前のフォルダーに残っています。\nそのOpenUT.exeを開くと、前のバージョンを使えます",
+        crate::VERSION
+    )
+}
+
 pub fn notify_early_error_with(
     marker: Option<&OsStr>,
     console_line: &str,
@@ -183,10 +190,7 @@ pub fn notify_early_error_with(
     if updated_from(marker).is_none() {
         return false;
     }
-    show(&format!(
-        "OpenUT {}を起動できませんでした\n{console_line}\n前のバージョンは前のフォルダーに残っています。\nそのOpenUT.exeを開くと、前のバージョンを使えます",
-        crate::VERSION
-    ));
+    show(&early_error_message(console_line));
     true
 }
 

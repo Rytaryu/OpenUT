@@ -12,9 +12,12 @@ pub mod config;
 pub mod discover;
 pub mod dongle_send;
 pub mod driver_reg;
+pub mod early_error;
 pub mod hmd_distance;
 pub mod hub_camera_rate;
 pub mod hub_process;
+pub mod installer;
+pub mod installer_io;
 pub mod notify;
 pub mod paths;
 pub mod pose_compare;
@@ -32,6 +35,7 @@ pub mod update;
 pub mod update_io;
 pub mod verified;
 pub mod watcher;
+mod windows_path;
 
 /// The version of this build, from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -5,6 +5,207 @@ use crate::paths::TestDirectory;
 use super::*;
 
 #[test]
+fn uninstall_without_a_restore_record_does_not_read_or_write_settings() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let driver = HubDriver::new(&root.0, &root.0.join("OpenUT.exe"));
+    let mut log = String::new();
+    assert_eq!(
+        driver.restore_recorded(
+            || panic!("no process check without a saved change"),
+            |line| {
+                log = line.to_owned();
+            }
+        ),
+        Ok(false)
+    );
+    assert!(!driver.data.exists());
+    assert!(!driver.registry.exists());
+    assert!(!log.contains(&root.0.to_string_lossy().to_string()));
+
+    fs::create_dir_all(driver.registry.parent().unwrap())?;
+    fs::write(&driver.registry, json!({"config": [&root.0]}).to_string())?;
+    let path = root.0.join(SETTINGS_FILE);
+    let disabled = json!({"driver_vive_ultimate_tracker": {"enable": false}}).to_string();
+    fs::write(&path, &disabled)?;
+    assert_eq!(driver.restore_recorded(|| Ok(false), |_| {}), Ok(false));
+    assert_eq!(fs::read_to_string(path)?, disabled);
+    assert!(
+        !driver.data.exists(),
+        "no lock, backup, or data directory was created"
+    );
+    Ok(())
+}
+
+#[test]
+fn uninstall_restores_only_saved_enable_state_and_removes_the_record() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let driver = HubDriver::new(&root.0, &root.0.join("OpenUT.exe"));
+    fs::create_dir_all(driver.registry.parent().unwrap())?;
+    fs::write(&driver.registry, json!({"config": [&root.0]}).to_string())?;
+    let path = root.0.join(SETTINGS_FILE);
+    let record = driver.data.join(RECORD_FILE);
+    for before in [
+        Original::NoSection,
+        Original::NoEnable,
+        Original::Enabled,
+        Original::Disabled,
+    ] {
+        let initial = match before {
+            Original::NoSection => json!({"other": 7}),
+            Original::NoEnable => {
+                json!({"driver_vive_ultimate_tracker": {"retained": 8}, "other": 7})
+            }
+            Original::Enabled => {
+                json!({"driver_vive_ultimate_tracker": {"enable": true, "retained": 8}, "other": 7})
+            }
+            Original::Disabled => {
+                json!({"driver_vive_ultimate_tracker": {"enable": false, "retained": 8}, "other": 7})
+            }
+        };
+        fs::write(&path, initial.to_string())?;
+        driver.toggle(HubToggle::Off, || Ok(false), |_| {}).unwrap();
+        let mut after_off: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        after_off["driver_vive_ultimate_tracker"]["added_later"] = json!(9);
+        fs::write(&path, after_off.to_string())?;
+        let mut log = String::new();
+        assert_eq!(
+            driver.restore_recorded(|| Ok(false), |line| log = line.to_owned()),
+            Ok(true)
+        );
+        assert!(!record.exists());
+        let actual: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert_eq!(actual["other"], json!(7));
+        assert_eq!(
+            actual["driver_vive_ultimate_tracker"]["added_later"],
+            json!(9)
+        );
+        assert_eq!(
+            actual["driver_vive_ultimate_tracker"].get("enable"),
+            if matches!(before, Original::Enabled | Original::Disabled) {
+                Some(&Value::Bool(true))
+            } else {
+                None
+            }
+        );
+        assert!(!log.contains(&root.0.to_string_lossy().to_string()));
+    }
+    Ok(())
+}
+
+#[test]
+fn uninstall_preserves_unreadable_unbound_and_mismatched_restore_records() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let driver = HubDriver::new(&root.0, &root.0.join("OpenUT.exe"));
+    fs::create_dir_all(driver.registry.parent().unwrap())?;
+    fs::create_dir_all(&driver.data)?;
+    fs::write(&driver.registry, json!({"config": [&root.0]}).to_string())?;
+    let settings = root.0.join(SETTINGS_FILE);
+    let disabled = json!({"driver_vive_ultimate_tracker": {"enable": false}}).to_string();
+    fs::write(&settings, &disabled)?;
+    let record = driver.data.join(RECORD_FILE);
+    for (bytes, error) in [
+        (
+            b"invalid json".to_vec(),
+            HubDriverError::RestoreRecord(io::ErrorKind::InvalidData),
+        ),
+        (
+            json!({"schema": 1, "before": "enabled", "destination": null})
+                .to_string()
+                .into_bytes(),
+            HubDriverError::UnboundRecord,
+        ),
+        (
+            encode(&RestoreRecord::new(
+                Original::Enabled,
+                &root.0.join("other.vrsettings"),
+            ))
+            .unwrap(),
+            HubDriverError::RecordDestination,
+        ),
+    ] {
+        fs::write(&record, &bytes)?;
+        assert_eq!(driver.restore_recorded(|| Ok(false), |_| {}), Err(error));
+        assert_eq!(fs::read(&record)?, bytes);
+        assert_eq!(fs::read_to_string(&settings)?, disabled);
+    }
+    Ok(())
+}
+
+#[test]
+fn uninstall_restore_failure_keeps_the_saved_record_and_settings() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let driver = HubDriver::new(&root.0, &root.0.join("OpenUT.exe"));
+    fs::create_dir_all(driver.registry.parent().unwrap())?;
+    fs::create_dir_all(&driver.data)?;
+    fs::write(&driver.registry, json!({"config": [&root.0]}).to_string())?;
+    let settings = root.0.join(SETTINGS_FILE);
+    let disabled = json!({"driver_vive_ultimate_tracker": {"enable": false}}).to_string();
+    fs::write(&settings, &disabled)?;
+    let record = driver.data.join(RECORD_FILE);
+    let bytes = encode(&RestoreRecord::new(
+        Original::Enabled,
+        &settings.canonicalize()?,
+    ))
+    .unwrap();
+    fs::write(&record, &bytes)?;
+    assert_eq!(
+        driver.restore_recorded(|| Ok(true), |_| {}),
+        Err(HubDriverError::SteamVrRunning)
+    );
+    assert_eq!(
+        driver.restore_recorded(|| Err(io::ErrorKind::PermissionDenied.into()), |_| {}),
+        Err(HubDriverError::ProcessUnavailable)
+    );
+    assert_eq!(fs::read(&record)?, bytes);
+    assert_eq!(fs::read_to_string(&settings)?, disabled);
+    let directory = root.0.join("record-directory");
+    fs::create_dir(&directory)?;
+    assert!(matches!(
+        remove_restore_record(&directory),
+        Err(HubDriverError::RestoreRecord(_))
+    ));
+    assert!(directory.is_dir());
+    Ok(())
+}
+
+#[test]
+fn uninstall_does_not_restore_or_remove_a_record_replaced_during_the_check() -> io::Result<()> {
+    let root = TestDirectory::new()?;
+    let driver = HubDriver::new(&root.0, &root.0.join("OpenUT.exe"));
+    fs::create_dir_all(driver.registry.parent().unwrap())?;
+    fs::create_dir_all(&driver.data)?;
+    fs::write(&driver.registry, json!({"config": [&root.0]}).to_string())?;
+    let settings = root.0.join(SETTINGS_FILE);
+    let disabled = json!({"driver_vive_ultimate_tracker": {"enable": false}}).to_string();
+    fs::write(&settings, &disabled)?;
+    let record = driver.data.join(RECORD_FILE);
+    let destination = settings.canonicalize()?;
+    fs::write(
+        &record,
+        encode(&RestoreRecord::new(Original::Enabled, &destination)).unwrap(),
+    )?;
+    let replacement = encode(&RestoreRecord::new(Original::NoEnable, &destination)).unwrap();
+    let mut checks = 0;
+    assert_eq!(
+        driver.restore_recorded(
+            || {
+                checks += 1;
+                if checks == 3 {
+                    fs::write(&record, &replacement)?;
+                }
+                Ok(false)
+            },
+            |_| {},
+        ),
+        Err(HubDriverError::Changed)
+    );
+    assert_eq!(checks, 3);
+    assert_eq!(fs::read(&record)?, replacement);
+    assert_eq!(fs::read_to_string(settings)?, disabled);
+    Ok(())
+}
+
+#[test]
 fn replays_backup_times_without_reusing_removed_suffixes() -> io::Result<()> {
     let root = TestDirectory::new()?;
     let driver = HubDriver::new(&root.0, &root.0.join("openut.exe"));

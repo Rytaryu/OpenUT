@@ -15,7 +15,7 @@ use crate::steamvr_settings::HubToggle;
 mod release;
 pub use release::{
     DriverRegistration, ExternalDriver, RegistrationAudit, RegistrationPlan, StartupPlan,
-    registration, startup_plan,
+    registration, startup_plan, uninstall_plan,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +41,7 @@ enum Failure {
     InvalidRegistry,
     MissingRuntime,
     MissingUtility,
+    ReadUtility(io::ErrorKind),
     FindExecutable(io::ErrorKind),
     StartUtility(io::ErrorKind),
     UtilityExit(Option<i32>),
@@ -91,6 +92,10 @@ impl fmt::Display for DriverError {
             Failure::MissingUtility => {
                 write!(f, "SteamVR の vrpathreg.exe が見つかりませんでした。")
             }
+            Failure::ReadUtility(kind) => write!(
+                f,
+                "SteamVR の vrpathreg.exe を確認できませんでした（{kind}）。"
+            ),
             Failure::FindExecutable(kind) => write!(
                 f,
                 "OpenUT の実行ファイルの場所を取得できませんでした（{kind}）。"

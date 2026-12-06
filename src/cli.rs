@@ -147,6 +147,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             };
         }
         Some("driver") => run_driver(args),
+        Some("installer") => return run_installer(args),
         Some("--autostart") => {
             Err("Windowsの起動時に起動する機能はWindowsで利用できます。".to_owned())
         }
@@ -173,6 +174,87 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         _ => Err(format!("{DESKTOP_USAGE}\nopenut --help")),
     };
     result.map(|()| 0)
+}
+
+#[derive(Debug)]
+pub(crate) struct CommandError {
+    pub(crate) scene: openut::early_error::Scene,
+    pub(crate) line: String,
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn argument_error(line: String) -> CommandError {
+    CommandError {
+        scene: if line == TRY_REMOVED {
+            openut::early_error::Scene::RemovedTry
+        } else {
+            openut::early_error::Scene::Arguments
+        },
+        line,
+    }
+}
+
+/// Classify the command, not its private operands. Only the removed --try
+/// diagnostic escapes a recognized subcommand's console-only error path.
+pub(crate) fn dispatch_checked(args: impl Iterator<Item = OsString>) -> Result<i32, CommandError> {
+    use openut::early_error::Scene;
+    let args: Vec<_> = args.collect();
+    // Add future command handlers (such as installer) here with dispatch.
+    let subcommand = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .is_some_and(|name| {
+            matches!(
+                name,
+                "anonymize"
+                    | "watch"
+                    | "replay"
+                    | "calib-replay"
+                    | "bundle"
+                    | "pose-compare"
+                    | "summarize"
+                    | "run"
+                    | "driver"
+                    | "installer"
+            ) || (name == "ui-probe" && cfg!(feature = "ui-probe"))
+        });
+    dispatch(args.into_iter()).map_err(|line| CommandError {
+        scene: if line == TRY_REMOVED {
+            Scene::RemovedTry
+        } else if subcommand {
+            Scene::Subcommand
+        } else {
+            Scene::Arguments
+        },
+        line,
+    })
+}
+
+fn run_installer(args: impl Iterator<Item = OsString>) -> Result<i32, String> {
+    run_installer_with(args, openut::installer_io::run)
+}
+
+fn run_installer_with(
+    mut args: impl Iterator<Item = OsString>,
+    execute: impl FnOnce(openut::installer::Operation, Option<&Path>) -> i32,
+) -> Result<i32, String> {
+    use openut::installer::Operation;
+
+    let invalid = || "インストーラーの引数を確認できませんでした。".to_owned();
+    match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("prepare") => {
+            let folder = args
+                .next()
+                .filter(|folder| !folder.is_empty())
+                .ok_or_else(invalid)?;
+            if args.next().is_some() {
+                return Err(invalid());
+            }
+            Ok(execute(Operation::Prepare, Some(Path::new(&folder))))
+        }
+        Some("uninstall") if args.next().is_none() => Ok(execute(Operation::Uninstall, None)),
+        _ => Err(invalid()),
+    }
 }
 
 fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -744,6 +826,96 @@ fn map_error(error: &io::Error) -> String {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    fn installer_exit_codes_and_arguments_are_passed_through_without_runtime_io() {
+        use openut::installer::Operation;
+
+        for code in [0, 1, 10, 11, 12, 20, 21, 22] {
+            assert_eq!(
+                run_installer_with(
+                    ["prepare", r"C:\Apps\OpenUT"]
+                        .map(OsString::from)
+                        .into_iter(),
+                    |operation, folder| {
+                        assert_eq!(operation, Operation::Prepare);
+                        assert_eq!(folder, Some(Path::new(r"C:\Apps\OpenUT")));
+                        code
+                    }
+                ),
+                Ok(code)
+            );
+            assert_eq!(
+                run_installer_with(
+                    ["uninstall"].map(OsString::from).into_iter(),
+                    |operation, folder| {
+                        assert_eq!(operation, Operation::Uninstall);
+                        assert!(folder.is_none());
+                        code
+                    }
+                ),
+                Ok(code)
+            );
+        }
+    }
+
+    #[test]
+    fn visible_launch_errors_are_distinct_from_failures_inside_subcommands() {
+        use openut::early_error::Scene;
+        for (args, scene) in [
+            (vec!["--bogus"], Scene::Arguments),
+            (vec!["unknown-command"], Scene::Arguments),
+            (vec!["--versoin"], Scene::Arguments),
+            (vec!["unrecognized-command"], Scene::Arguments),
+            (vec!["--version", "extra"], Scene::Arguments),
+            (vec!["--try"], Scene::RemovedTry),
+            (vec!["run", "--try", "MVP"], Scene::RemovedTry),
+            (
+                vec!["run", "--try", "K4", "--try", "MVP"],
+                Scene::RemovedTry,
+            ),
+            (vec!["run", "--bogus"], Scene::Subcommand),
+            (vec!["driver", "unknown-action"], Scene::Subcommand),
+            (vec!["installer"], Scene::Subcommand),
+            (vec!["installer", "prepare"], Scene::Subcommand),
+            (vec!["installer", "uninstall", "extra"], Scene::Subcommand),
+            (vec!["replay"], Scene::Subcommand),
+            (
+                vec!["replay", "synthetic-private-missing-record"],
+                Scene::Subcommand,
+            ),
+        ] {
+            let error = dispatch_checked(args.into_iter().map(OsString::from)).unwrap_err();
+            assert_eq!(error.scene, scene);
+            assert!(!error.line.contains("synthetic-private-missing-record"));
+            let context = openut::early_error::Context {
+                scene: error.scene,
+                autostart: false,
+                desktop: Default::default(),
+                restarted: false,
+                updated: false,
+            };
+            assert_eq!(
+                openut::early_error::message(context, &error.line),
+                match scene {
+                    Scene::Arguments =>
+                        Some(format!("起動の引数が正しくありません\n{}", error.line)),
+                    Scene::RemovedTry => Some(TRY_REMOVED.to_owned()),
+                    Scene::Subcommand => None,
+                    Scene::Desktop => unreachable!(),
+                }
+            );
+        }
+        for args in [
+            vec!["--autostart", "--autostart"],
+            vec!["--log-watch", "--record"],
+        ] {
+            let error = desktop_request(&mut args.into_iter().map(OsString::from).peekable())
+                .err()
+                .unwrap();
+            assert_eq!(argument_error(error).scene, Scene::Arguments);
+        }
+    }
 
     #[test]
     fn desktop_defaults_to_integrated_and_autostart_keeps_all_other_options() {
