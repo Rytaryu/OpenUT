@@ -10,6 +10,7 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
     let motion = src.join("ui/desktop/windows_motion.rs");
     let audio = src.join("ui/setup/audio/wave_out.rs");
     let foreground = src.join("restart/foreground/windows.rs");
+    let path_compare = src.join("windows_path/ordinal_windows.rs");
     check_source(
         &src,
         &[
@@ -19,10 +20,11 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
             motion.clone(),
             audio,
             foreground,
+            path_compare.clone(),
         ],
     );
 
-    for path in [console, desktop, motion] {
+    for path in [console, desktop, motion, path_compare] {
         let source = fs::read_to_string(&path).expect("read platform boundary source");
         let unsafe_blocks = source
             .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
