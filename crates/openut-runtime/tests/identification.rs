@@ -24,6 +24,45 @@ fn target(index: u8) -> Target {
     }
 }
 
+#[test]
+fn power_readiness_belongs_to_the_connection_and_survives_only_completed_identity() {
+    let mut runtime: Runtime = Runtime::new(Default::default());
+    runtime.start(0);
+    let slot = target(2).slot;
+    runtime.apply(0, Input::Connected(target(2)));
+    let first = runtime.current().connections[slot.index()].unwrap();
+    assert!(!runtime.is_identified(slot));
+    runtime.apply(1, Input::IdentityComplete(slot));
+    assert!(runtime.is_identified(slot));
+    runtime.apply(2, Input::PowerOff(slot));
+    assert_eq!(runtime.snapshot().slots[2], SlotPhase::Departing);
+    assert!(runtime.is_identified(slot));
+    runtime.apply(3, Input::Connected(target(2)));
+    assert_ne!(runtime.current().connections[slot.index()], Some(first));
+    assert!(!runtime.is_identified(slot));
+    runtime.apply(4, Input::PowerOff(slot));
+    assert_eq!(runtime.snapshot().slots[2], SlotPhase::Departing);
+    assert!(!runtime.is_identified(slot));
+}
+
+#[test]
+fn power_readiness_accepts_a_quiet_identity_field_and_unnamed_attached_trackers() {
+    let mut runtime: Runtime = Runtime::new(Default::default());
+    runtime.start(0);
+    let slot = target(2).slot;
+    runtime.apply(0, Input::Connected(target(2)));
+    runtime.advance_to(30_000);
+    assert!(!runtime.is_identified(slot));
+    runtime.apply(30_001, Input::IdentityField(slot));
+    runtime.advance_to(32_001);
+    assert!(!runtime.is_identified(slot));
+    runtime.advance_to(32_002);
+    assert!(runtime.is_identified(slot));
+    let inherited = target(0).slot;
+    runtime.apply(32_003, Input::Attached(target(0)));
+    assert!(runtime.is_identified(inherited));
+}
+
 fn sends(trace: &[Output]) -> Vec<(u64, u8, SendKind)> {
     trace
         .iter()

@@ -1,0 +1,14 @@
+time_ms,event,slot,conn,identified,host,send_slot,ignored_slot
+0,connected,0,10,true,false,-,-
+1,connected,1,20,true,true,-,-
+2,connected,2,30,false,false,-,-
+3,off,2,30,false,false,-,2
+10,all_off,0,0,false,false,0,2
+50,connected,2,30,true,false,-,-
+60,connected,2,30,false,false,-,-
+109,tick,0,0,false,false,-,-
+110,tick,0,0,false,false,1,-
+111,off,2,30,false,false,2,-
+120,connected,2,31,false,false,-,-
+121,off,2,30,false,false,-,-
+122,off,2,31,false,false,-,2

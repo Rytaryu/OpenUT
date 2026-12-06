@@ -131,6 +131,11 @@ impl TrackerEvents {
         self.runtime.setup_connection(self.runtime.snapshot().host?)
     }
 
+    pub(crate) fn power_identified(&self, connection: SetupConnection) -> bool {
+        self.runtime.setup_connection(connection.target.slot) == Some(connection)
+            && self.runtime.is_identified(connection.target.slot)
+    }
+
     /// Only resolve an address for the same connection while sending is authorized.
     pub(crate) fn setup_address(&self, connection: SetupConnection) -> Option<TrackerAddress> {
         if !self.trial {
