@@ -223,7 +223,7 @@ mod tests {
         };
         assert_eq!(
             development.version_output(),
-            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 開発版\n使える機能 電源の操作\n確かめる前 トラッキング、ペアリング、セットアップ（設定で入れたときだけ）\n"
+            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 開発版\n使える機能 電源の操作\n確かめる前 トラッキング、ペアリング、セットアップ、ホストへの問い合わせ（設定で入れたときだけ）\n"
         );
         assert_eq!(development.environment_header().lines().count(), 4);
     }
