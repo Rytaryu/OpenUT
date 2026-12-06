@@ -1,10 +1,10 @@
 // The strip at the top of the main window (m1.md 2.1; screens.md 3.7; #521). OpenUT draws it itself: the window has no
-// title bar of Windows (egui: ViewportBuilder::with_decorations(false)). Left: the mark (the window's icon, notify.md 5.1)
-// and "OpenUT"; right: minimize, maximize (restore when maximized) and ×, 46 x 32 each, flush with the right edge. The strip has the window's ground (bg),
+// title bar of Windows (egui: ViewportBuilder::with_decorations(false)). Left: the logo symbol (brand.md 1.2: always the
+// same, in the colour for dark grounds; the state is shown by the status panel under it) and "OpenUT"; right: minimize, maximize (restore when maximized) and ×, 46 x 32 each, flush with the right edge. The strip has the window's ground (bg),
 // so it runs on into the content with no line. The scrim of a dialog starts under it (screens.md 1.4).
 //
 // OpenUTFrame.strip(o):
-//   o.glyph  the mark's state: "ok", "wait" or "fault" (the window's icon follows the overall state).
+//   o.glyph  ignored since #704 (the mark used to follow the overall state); callers may still pass it.
 //   o.hover  "min", "max" or "x": the pointer is on that button. o.tip: also show its name as egui's tooltip does.
 //   o.maximized  the window is maximized: the middle button restores.
 //   o.press  "x": the button is pressed.
@@ -50,7 +50,7 @@
   function strip(o) {
     o = o || {};
     const I = window.OpenUTIcons, F = window.OpenUTText.words.frame;
-    const mark = `<canvas class="mk" data-glyph="${o.glyph || "ok"}" data-size="32" data-dpr="2" data-color="--icon-${o.glyph || "ok"}"></canvas>`;
+    const mark = `<canvas class="mk" data-glyph="logo" data-size="32" data-dpr="2" data-color="--ok"></canvas>`;
     if (o.os)
       return `<div class="ostb">${mark}<span>OpenUT</span><div class="btns"><span>—</span><span>☐</span>` +
         `<span${o.hover === "x" ? ' class="xh"' : ""}>✕</span></div>${o.hover === "x" && o.tip ? `<span class="tip">閉じる</span>` : ""}</div>`;

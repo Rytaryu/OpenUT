@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUT アイコン</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="glyph.js"></script>
+<script src="icons.js"></script>
+<script src="wrap.js"></script>
+<script src="text.js"></script>
+<script src="frame.js"></script>
+<style>
+  /* Values: docs/design/ui/brand.md 1.2. Every canvas uses data-dpr="2": one icon pixel = one device pixel in a
+     screenshot taken at deviceScaleFactor 2, so sizes in this CSS are half the device pixels.
+     The Windows taskbar and the SteamVR dashboard are approximations drawn for placing the icons; Windows and SteamVR
+     draw them, not OpenUT. The other apps on the taskbar and the other dashboard tabs are blank grey tiles. */
+  body { padding: 24px; background: #D5DBE3; }
+  .sheet { display: inline-grid; gap: 14px; padding: 18px; background: #E9EDF2; color: #1B2230; }
+  .cap { font-size: 12px; color: #4D5768; margin: 0 0 5px; }
+  .cols { display: grid; grid-template-columns: auto auto; gap: 18px; }
+  .rows { display: grid; gap: 6px; }
+
+  /* Windows 11 taskbar at 150 %: 72 device px high, app icons 36 in 66 x 60 buttons, tray icons 24. */
+  .tb { width: 380px; height: 36px; display: flex; align-items: center; padding: 0 6px; position: relative; }
+  .tb.light { background: #F3F3F3; box-shadow: inset 0 0.5px 0 #D9D9D9; color: #1B1B1B; }
+  .tb.dark { background: #1C1C1C; box-shadow: inset 0 0.5px 0 #2E2E2E; color: #FFFFFF; }
+  .apps { display: flex; gap: 0; margin: 0 auto; }
+  .apps span { width: 33px; height: 30px; display: grid; place-items: center; border-radius: 3px; position: relative; }
+  .apps span i { width: 18px; height: 18px; border-radius: 4px; background: #8A8F98; opacity: .55; }
+  .apps span.run { background: rgba(127, 127, 127, .12); }
+  .apps span.run::after { content: ""; position: absolute; bottom: 1px; left: 50%; width: 8px; height: 1.5px; margin-left: -4px;
+                          border-radius: 1px; background: #8A8F98; }
+  .apps canvas { width: 18px; height: 18px; }
+  .sys { position: absolute; right: 6px; top: 0; height: 36px; display: flex; align-items: center; gap: 9px; font-size: 9px; }
+  .sys .chev { font-size: 8px; opacity: .7; }
+  .sys .clock { text-align: right; line-height: 11px; }
+  .state { font-size: 11px; color: #4D5768; width: 44px; }
+  .line { display: flex; align-items: center; }
+
+  .win { width: 520px; border-radius: 6px; overflow: hidden; box-shadow: 0 0 0 1px #2A303B; background: var(--bg); }
+  .win .body { height: 12px; background: var(--bg); padding: 0 20px; display: flex; align-items: center; gap: 8px;
+               font-size: 12px; color: var(--ink-2); }
+
+  /* SteamVR dashboard tabs (approximation): blank tiles, OpenUT's thumbnail selected. */
+  .dock { display: flex; gap: 8px; padding: 10px 12px; border-radius: 10px; background: #1B1F26; align-items: center; }
+  .dock i { width: 44px; height: 44px; border-radius: 8px; background: #2A2F38; display: grid; place-items: center; }
+  .dock i.on { background: #3A414D; box-shadow: 0 0 0 1.5px #ECEFF4; }
+  .dock b { font-weight: 400; font-size: 11px; color: #ECEFF4; margin-left: 6px; }
+
+  .grid { display: flex; gap: 10px; align-items: end; padding: 10px 12px; border-radius: 6px; }
+  .grid.light { background: #FFFFFF; }
+  .grid.dark { background: #202020; }
+  .grid figure { margin: 0; display: grid; justify-items: center; gap: 4px; font-size: 9px; color: #6B7588; }
+  .grid.dark figure { color: #9AA3B2; }
+  .zoom canvas[data-scale] { box-shadow: 0 0 0 0.5px #C4CDD8; }
+</style>
+</head>
+<body>
+<div id="out"></div>
+<script>
+(() => {
+  const C = (v, n, color, extra) =>
+    `<canvas data-glyph="${v}" data-size="${n}" data-dpr="2" data-color="${color || "--icon-ok"}"${extra || ""}></canvas>`;
+  const looks = [["正常", "logo"], ["待機中", "logo-wait"], ["異常", "logo-fault"]];
+  const taskbar = (theme, tray) =>
+    `<div class="tb ${theme}"><div class="apps"><span><i></i></span><span><i></i></span><span><i></i></span>` +
+    `<span class="run">${C("logo", 36)}</span><span><i></i></span></div>` +
+    `<div class="sys"><span class="chev">︿</span>${C(tray, 24)}<span class="clock">14:53<br>2026/12/06</span></div></div>`;
+  const column = (theme, cap) => `<div><p class="cap">${cap}</p><div class="rows">` +
+    looks.map(([name, v]) => `<div class="line"><span class="state">${name}</span>${taskbar(theme, v)}</div>`).join("") + `</div></div>`;
+
+  const places = `<div class="sheet" id="icon-places">` +
+    `<div class="cols">${column("light", "明るいタスクバー（拡大率 150%）")}${column("dark", "暗いタスクバー（拡大率 150%）")}</div>` +
+    `<div class="cols"><div><p class="cap">メインウィンドウの上の帯</p><div class="win">${window.OpenUTFrame.strip({})}` +
+    `<div class="body"></div></div></div>` +
+    `<div><p class="cap">SteamVR のダッシュボード（OpenUT を選んだところ）</p><div class="dock"><i></i><i></i><i></i>` +
+    `<i class="on"><canvas data-glyph="logo" data-size="128" data-dpr="3.5556" data-color="--ok"></canvas></i><i></i><b>OpenUT</b></div></div></div></div>`;
+
+  const ico = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256];
+  const row = (theme) => `<div class="grid ${theme}">` +
+    ico.map((n) => `<figure>${C("logo", n)}<figcaption>${n}</figcaption></figure>`).join("") + `</div>`;
+  const zoom = (theme) => `<div class="grid ${theme} zoom">` +
+    [["logo", "アプリ、正常"], ["logo-wait", "待機中"], ["logo-fault", "異常"]].map(([v, cap]) =>
+      `<figure>${C(v, 16, null, ' data-scale="8"')}<figcaption>${cap}（16 の拡大）</figcaption></figure>`).join("") +
+    [["logo", "直った"], ["logo-fault", "異常"], ["logo-battery", "バッテリー"]].map(([v, cap]) =>
+      `<figure>${C(v, 96)}<figcaption>トースト：${cap}</figcaption></figure>`).join("") + `</div>`;
+  const sizes = `<div class="sheet" id="icon-sizes">` +
+    `<div><p class="cap">アプリのアイコン（.ico の 14 の大きさ。明るい背景と暗い背景）</p><div class="rows">${row("light")}${row("dark")}</div></div>` +
+    `<div><p class="cap">トレイ（16 の拡大）とトースト通知のロゴ（96）</p><div class="rows">${zoom("light")}${zoom("dark")}</div></div></div>`;
+
+  document.getElementById("out").innerHTML = places + `<div style="height:24px"></div>` + sizes;
+})();
+</script>
+</body>
+</html>

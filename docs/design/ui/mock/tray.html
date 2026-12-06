@@ -40,11 +40,12 @@
 <body>
 <div id="tray"></div>
 <script>
-  // Three looks (notify.md 5.1): ok, wait, fault, in the shapes of the main window's marks. Each in one colour that works
-  // on both taskbars (m1.md 1.2).
+  // Three looks (notify.md 5.1; brand.md 1.2): the logo symbol, with no badge when normal, and with the main window's
+  // waiting or fault mark as a badge in its opening. Colours that work on both taskbars (m1.md 1.2).
   const looks = ["ok", "wait", "fault"];
+  const glyph = { ok: "logo", wait: "logo-wait", fault: "logo-fault" };
   const sizes = [16, 20, 24, 32];
-  const icon = (v, n, extra) => `<canvas data-glyph="${v}" data-size="${n}" data-dpr="2" data-color="--icon-${v}"${extra || ""}></canvas>`;
+  const icon = (v, n, extra) => `<canvas data-glyph="${glyph[v]}" data-size="${n}" data-dpr="2" data-color="--icon-ok"${extra || ""}></canvas>`;
   const bars = (cls) => looks.map((v, i) =>
     `<div class="bar ${cls}"${i ? ' style="margin-top:10px"' : ""}>${sizes.map((n) => icon(v, n)).join("")}</div>`).join("");
   const zoom = (cls) => `<div class="zoom ${cls}">${looks.map((v) => icon(v, 16, ' data-scale="8"')).join("")}</div>`;
