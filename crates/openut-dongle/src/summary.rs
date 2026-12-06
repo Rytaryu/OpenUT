@@ -679,7 +679,7 @@ fn text_kind(message: &TrackerMessage) -> Option<TextKind> {
         PowerOff => Timed("APF"),
         Reset => Timed("APR"),
         TrackerStatus { .. } => Timed("p83"),
-        Unknown { .. } => return None,
+        MapQuality { .. } | Unknown { .. } => return None,
     })
 }
 

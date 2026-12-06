@@ -249,6 +249,13 @@ fn complete_setup_logs_all_areas_marks_commands_and_save_without_per_pose_rows()
     replay.feed(1, pose);
     replay.feed(2, SetupInput::Tick);
     assert_eq!(replay.setup.view().stage, Stage::Center);
+    replay.feed(
+        0,
+        SetupInput::MapQuality {
+            connection: host,
+            values: [70; 8],
+        },
+    );
     replay.feed(1, SetupInput::Button(host));
     replay.feed(2, SetupInput::Tick);
     assert_eq!(replay.setup.view().stage, Stage::LowScan);

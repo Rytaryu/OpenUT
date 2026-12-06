@@ -67,6 +67,27 @@ fn recording_with_notices(notices: &[&[u8]]) -> String {
 }
 
 #[test]
+fn decoded_map_quality_preserves_the_previous_kind_only_export_json_and_summary() {
+    let source = recording_with_notices(&[b"p94:0:0:FKFFFFUP"]);
+    let unknown = recording_with_notices(&[b"p94:1:0:FKFFFFUP"]);
+    let export = anonymize_recording(Cursor::new(&source), None).unwrap();
+    let previous = anonymize_recording(Cursor::new(&unknown), None).unwrap();
+    assert_eq!(export.as_bytes(), previous.as_bytes());
+    let summarize = |record: &[u8]| {
+        let mut output = Vec::new();
+        summary::write_summary(Cursor::new(record), &mut output, None).unwrap();
+        output
+    };
+    assert_eq!(summarize(source.as_bytes()), summarize(unknown.as_bytes()));
+    assert_eq!(summarize(source.as_bytes()), summarize(export.as_bytes()));
+    let mut replay = Replay::new(Cursor::new(source)).unwrap();
+    let step = replay.read_step().unwrap().unwrap();
+    let row = openut_dongle::view::event_json(0, None, &step.event.unwrap());
+    assert_eq!(row["message"], json!({"type": "unknown"}));
+    assert!(!row.to_string().contains("FKFFFFUP"));
+}
+
+#[test]
 fn known_tracker_status_codes_keep_their_meaning_but_not_other_subject_numbers() {
     use openut_dongle::decode::{TrackerMessage, TrackerStatusSubject};
     let notices: &[&[u8]] = &[
