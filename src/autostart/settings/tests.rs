@@ -10,6 +10,10 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().collect()
 }
 
+fn owns_command(command: &[u16], executable: &[u16]) -> bool {
+    owns_command_with(command, executable, crate::windows_path::equal).unwrap()
+}
+
 #[test]
 fn command_quotes_a_path_and_bounds_utf16_without_trial_arguments() {
     let expected = command_for(&wide(FIRST)).unwrap();
@@ -105,6 +109,118 @@ fn uninstall_removes_only_the_owned_run_value_and_propagates_io_errors() {
 }
 
 #[test]
+fn uninstall_unicode_ownership_and_removal_use_the_injected_comparison() {
+    use crate::windows_path::tests::fixture_equal;
+
+    let registry = FakeRegistry::default();
+    for (registered, own, owned) in [
+        (r"C:\Équipe\OpenUT.exe", r"c:/équipe/openut.exe", true),
+        (r"C:\Ärea\OpenUT.exe", r"C:\ärea\OpenUT.exe", true),
+        (r"C:\Straße\OpenUT.exe", r"C:\STRASSE\OpenUT.exe", false),
+        (r"C:\ʏ\OpenUT.exe", r"C:\Y\OpenUT.exe", false),
+        (r"C:\é\OpenUT.exe", "C:\\e\u{301}\\OpenUT.exe", false),
+    ] {
+        let command = command_for(&wide(registered)).unwrap();
+        assert_eq!(
+            owns_command_with(&command, &wide(own), fixture_equal),
+            Ok(owned)
+        );
+        let original = RunValue::Command(command);
+        registry
+            .values
+            .borrow_mut()
+            .insert("OpenUT", original.clone());
+        assert_eq!(
+            remove_owned_with(&registry, &wide(own), fixture_equal).unwrap(),
+            owned
+        );
+        assert_eq!(
+            registry.read_openut().unwrap(),
+            if owned { None } else { Some(original) }
+        );
+    }
+}
+
+#[test]
+fn uninstall_comparison_failure_preserves_run_values_without_writing() {
+    let registry = FakeRegistry::default();
+    let original = RunValue::Command(command_for(&wide(FIRST)).unwrap());
+    let unrelated = RunValue::Command(wide("another application"));
+    registry
+        .values
+        .borrow_mut()
+        .insert("OpenUT", original.clone());
+    registry
+        .values
+        .borrow_mut()
+        .insert("Other", unrelated.clone());
+    let comparisons = Cell::new(0);
+    let error = remove_owned_with(&registry, &wide(FIRST), |_, _| {
+        comparisons.set(comparisons.get() + 1);
+        Err(crate::windows_path::CompareError::Unavailable)
+    })
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert_eq!(comparisons.get(), 1);
+    assert_eq!(registry.writes.get(), 0);
+    assert_eq!(
+        *registry.values.borrow(),
+        BTreeMap::from([("OpenUT", original), ("Other", unrelated)])
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn uninstall_does_not_guess_non_ascii_ordinal_case_without_windows() {
+    let registry = FakeRegistry::default();
+    let original = RunValue::Command(command_for(&wide(r"C:\Équipe\OpenUT.exe")).unwrap());
+    registry
+        .values
+        .borrow_mut()
+        .insert("OpenUT", original.clone());
+    assert_eq!(
+        owns_command_with(
+            &command_for(&wide(r"C:\Équipe\OpenUT.exe")).unwrap(),
+            &wide(r"C:\équipe\OpenUT.exe"),
+            crate::windows_path::equal,
+        ),
+        Ok(false)
+    );
+    assert!(!remove_owned(&registry, &wide(r"C:\équipe\OpenUT.exe")).unwrap());
+    assert_eq!(registry.writes.get(), 0);
+    assert_eq!(registry.read_openut().unwrap(), Some(original));
+}
+
+#[cfg(windows)]
+#[test]
+fn uninstall_native_ordinal_comparison_controls_the_actual_run_value_removal() {
+    let registry = FakeRegistry::default();
+    for (registered, own, owned) in [
+        (r"C:\Équipe\OpenUT.exe", r"c:/équipe/openut.exe", true),
+        (r"C:\Ärea\OpenUT.exe", r"C:\ärea\OpenUT.exe", true),
+        (r"C:\Straße\OpenUT.exe", r"C:\STRASSE\OpenUT.exe", false),
+        (r"C:\ʏ\OpenUT.exe", r"C:\Y\OpenUT.exe", false),
+        (r"C:\é\OpenUT.exe", "C:\\e\u{301}\\OpenUT.exe", false),
+    ] {
+        let command = command_for(&wide(registered)).unwrap();
+        assert_eq!(
+            owns_command_with(&command, &wide(own), crate::windows_path::equal),
+            Ok(owned)
+        );
+        let original = RunValue::Command(command);
+        registry
+            .values
+            .borrow_mut()
+            .insert("OpenUT", original.clone());
+        assert_eq!(remove_owned(&registry, &wide(own)).unwrap(), owned);
+        assert_eq!(
+            registry.read_openut().unwrap(),
+            if owned { None } else { Some(original) }
+        );
+    }
+}
+
+#[test]
 fn startup_repair_requires_a_present_mismatch_and_manual_or_updated_launch() {
     let first = command_for(&wide(FIRST)).unwrap();
     let exact = RunValue::Command(first.clone());
@@ -138,6 +254,7 @@ struct FakeRegistry {
     values: RefCell<BTreeMap<&'static str, RunValue>>,
     read_failure: Cell<bool>,
     write_failure: Cell<bool>,
+    writes: Cell<usize>,
 }
 
 impl Registry for FakeRegistry {
@@ -147,6 +264,7 @@ impl Registry for FakeRegistry {
     }
 
     fn write_openut(&self, command: &[u16]) -> io::Result<()> {
+        self.writes.set(self.writes.get() + 1);
         permit(self.write_failure.get())?;
         self.values
             .borrow_mut()
@@ -155,6 +273,7 @@ impl Registry for FakeRegistry {
     }
 
     fn remove_openut(&self) -> io::Result<()> {
+        self.writes.set(self.writes.get() + 1);
         permit(self.write_failure.get())?;
         self.values.borrow_mut().remove("OpenUT");
         Ok(())

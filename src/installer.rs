@@ -1,8 +1,10 @@
-//! Pure installer lifecycle decisions; no device, configuration, or OS access.
+//! Installer lifecycle decisions without device, configuration, or filesystem IO.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use crate::windows_path::{self, CompareError};
 
 pub const APP_ID: &str = "{85D42131-E667-4ED4-A17F-1886E05D6D74}";
 pub const APP_USER_MODEL_ID: &str = "Rytaryu.OpenUT";
@@ -63,22 +65,6 @@ impl CheckResult {
     }
 }
 
-fn normalized(path: &Path) -> Vec<u8> {
-    let mut bytes: Vec<_> = path
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .map(|byte| match byte {
-            b'\\' => b'/',
-            other => other.to_ascii_lowercase(),
-        })
-        .collect();
-    while bytes.last() == Some(&b'/') {
-        bytes.pop();
-    }
-    bytes
-}
-
 fn absolute(path: &Path) -> bool {
     if path.as_os_str().as_encoded_bytes().contains(&0) {
         return false;
@@ -100,18 +86,37 @@ fn absolute(path: &Path) -> bool {
 
 /// Compare the application's own registry value with its executable's directory.
 pub fn is_installed(registered: Option<&Path>, executable: &Path) -> bool {
+    installed_with(registered, executable, &windows_path::equal).unwrap_or(false)
+}
+
+fn installed_with(
+    registered: Option<&Path>,
+    executable: &Path,
+    compare: &impl Fn(&[u16], &[u16]) -> Result<bool, CompareError>,
+) -> Result<bool, CompareError> {
     let Some(registered) = registered.filter(|path| absolute(path)) else {
-        return false;
+        return Ok(false);
     };
     if !absolute(executable) {
-        return false;
+        return Ok(false);
     }
-    let executable = normalized(executable);
-    let Some(separator) = executable.iter().rposition(|byte| *byte == b'/') else {
-        return false;
+    let mut executable = windows_path::units(executable)?;
+    while matches!(executable.last(), Some(47 | 92)) {
+        executable.pop();
+    }
+    let Some(separator) = executable.iter().rposition(|unit| matches!(*unit, 47 | 92)) else {
+        return Ok(false);
     };
-    executable[separator + 1..] == *b"openut.exe"
-        && normalized(registered) == executable[..separator]
+    let name = &executable[separator + 1..];
+    if name.len() != b"openut.exe".len()
+        || !name
+            .iter()
+            .zip(b"openut.exe")
+            .all(|(&unit, expected)| unit <= 127 && (unit as u8).eq_ignore_ascii_case(expected))
+    {
+        return Ok(false);
+    }
+    compare(&windows_path::units(registered)?, &executable[..separator])
 }
 
 pub fn check(
@@ -121,6 +126,26 @@ pub fn check(
     driver_folder_exists: bool,
     elapsed: Duration,
     processes: Result<&[Process], ()>,
+) -> CheckResult {
+    check_with(
+        operation,
+        folder,
+        own_pid,
+        driver_folder_exists,
+        elapsed,
+        processes,
+        &windows_path::equal,
+    )
+}
+
+fn check_with(
+    operation: Operation,
+    folder: &Path,
+    own_pid: u32,
+    driver_folder_exists: bool,
+    elapsed: Duration,
+    processes: Result<&[Process], ()>,
+    compare: &impl Fn(&[u16], &[u16]) -> Result<bool, CompareError>,
 ) -> CheckResult {
     if !absolute(folder) {
         return CheckResult::Unknown;
@@ -136,7 +161,10 @@ pub fn check(
         steamvr_running |= name.eq_ignore_ascii_case(b"vrserver.exe")
             || name.eq_ignore_ascii_case(b"vrmonitor.exe");
         match process.executable.as_deref().filter(|path| absolute(path)) {
-            Some(path) => openut_running |= is_installed(Some(folder), path),
+            Some(path) => match installed_with(Some(folder), path, compare) {
+                Ok(same) => openut_running |= same,
+                Err(_) => unknown = true,
+            },
             None if name.eq_ignore_ascii_case(b"openut.exe") => unknown = true,
             None => {}
         }
@@ -166,6 +194,7 @@ pub struct Cleanup {
     pub autostart_removed: bool,
     pub driver_failed: bool,
     pub hub_failed: bool,
+    /// Startup-value cleanup failures are audited without changing the driver/Hub result.
     pub other_failed: bool,
 }
 
@@ -175,7 +204,6 @@ impl Cleanup {
             (true, true) => 22,
             (true, false) => 20,
             (false, true) => 21,
-            (false, false) if self.other_failed => 1,
             (false, false) => 0,
         }
     }
@@ -350,6 +378,105 @@ mod tests {
     }
 
     #[test]
+    fn portable_unicode_comparison_routes_installed_and_waiting_without_expansion() {
+        let compare = crate::windows_path::tests::fixture_equal;
+        for (left, right, same) in [
+            ("Équipe", "équipe", true),
+            ("Ärea", "ärea", true),
+            ("Straße", "STRASSE", false),
+            ("ʏ", "Y", false),
+            ("é", "e\u{0301}", false),
+        ] {
+            let folder = PathBuf::from(format!(r"C:\Apps\{left}"));
+            let executable = PathBuf::from(format!(r"c:\apps\{right}\OpenUT.exe"));
+            assert_eq!(
+                installed_with(Some(&folder), &executable, &compare),
+                Ok(same)
+            );
+            let entries = [Process {
+                pid: 2,
+                name: "OpenUT.exe".into(),
+                executable: Some(executable),
+            }];
+            for operation in [Operation::Prepare, Operation::Uninstall] {
+                assert_eq!(
+                    check_with(
+                        operation,
+                        &folder,
+                        1,
+                        true,
+                        Duration::ZERO,
+                        Ok(&entries),
+                        &compare
+                    ),
+                    if same {
+                        CheckResult::Wait
+                    } else {
+                        CheckResult::Ready
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn failed_path_comparison_cannot_prove_a_running_installation_stopped() {
+        let folder = Path::new(r"C:\Apps\Équipe");
+        let executable = Path::new(r"C:\Apps\équipe\OpenUT.exe");
+        let fail = |_: &[u16], _: &[u16]| Err(CompareError::Unavailable);
+        assert_eq!(
+            installed_with(Some(folder), executable, &fail),
+            Err(CompareError::Unavailable)
+        );
+        let entries = [process(2, "OpenUT.exe", Some(r"C:\Apps\équipe\OpenUT.exe"))];
+        for operation in [Operation::Prepare, Operation::Uninstall] {
+            assert_eq!(
+                check_with(
+                    operation,
+                    folder,
+                    1,
+                    true,
+                    Duration::ZERO,
+                    Ok(&entries),
+                    &fail
+                ),
+                CheckResult::Unknown
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_unicode_paths_are_installed_and_waited_for_without_expansion() {
+        for (left, right, same) in [
+            ("Équipe", "équipe", true),
+            ("Ärea", "ärea", true),
+            ("Straße", "STRASSE", false),
+            ("ʏ", "Y", false),
+            ("é", "e\u{0301}", false),
+        ] {
+            let folder = PathBuf::from(format!(r"C:\Apps\{left}"));
+            let executable = PathBuf::from(format!(r"c:\apps\{right}\OpenUT.exe"));
+            assert_eq!(is_installed(Some(&folder), &executable), same);
+            let entries = [Process {
+                pid: 2,
+                name: "OpenUT.exe".into(),
+                executable: Some(executable),
+            }];
+            for operation in [Operation::Prepare, Operation::Uninstall] {
+                assert_eq!(
+                    check(operation, &folder, 1, true, Duration::ZERO, Ok(&entries)),
+                    if same {
+                        CheckResult::Wait
+                    } else {
+                        CheckResult::Ready
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn cleanup_codes_preserve_both_independent_failures_and_path_free_audit() {
         for (driver_failed, hub_failed, expected) in [
             (false, false, 0),
@@ -371,7 +498,7 @@ mod tests {
                 ..Default::default()
             }
             .exit_code(),
-            1
+            0
         );
     }
 }

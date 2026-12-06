@@ -35,6 +35,7 @@ pub mod update;
 pub mod update_io;
 pub mod verified;
 pub mod watcher;
+mod windows_path;
 
 /// The version of this build, from `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

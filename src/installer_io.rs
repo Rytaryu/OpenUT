@@ -67,6 +67,7 @@ fn execute(host: &mut impl Host, operation: Operation, folder: &Path, own_pid: u
     }
     match host.remove_autostart() {
         Ok(removed) => result.autostart_removed = removed,
+        // Run-value cleanup is audit-only; driver/Hub failures retain their codes.
         Err(_) => result.other_failed = true,
     }
     host.log(&result.line());
@@ -366,10 +367,14 @@ mod tests {
     #[test]
     fn independent_cleanup_failures_do_not_skip_later_steps() {
         for (cleanup, expected) in [
+            ([true, true, true], 0),
             ([false, true, true], 20),
             ([true, false, true], 21),
             ([false, false, true], 22),
-            ([true, true, false], 1),
+            ([true, true, false], 0),
+            ([false, true, false], 20),
+            ([true, false, false], 21),
+            ([false, false, false], 22),
         ] {
             let mut fake = Fake {
                 cleanup,
@@ -385,6 +390,9 @@ mod tests {
                 expected
             );
             assert_eq!(fake.calls, ["drivers", "hub", "autostart"]);
+            assert_eq!(fake.logs.len(), 1);
+            assert!(!fake.logs[0].contains(['\\', '/']));
+            assert_eq!(fake.logs[0].contains("その他の失敗 true"), !cleanup[2]);
         }
     }
 }
