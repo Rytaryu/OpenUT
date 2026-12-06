@@ -252,6 +252,7 @@ mod windows {
     ) {
         display.devices.retain(|row| {
             row.connection != Connection::Disconnected
+                || row.standby
                 || row
                     .serial
                     .as_ref()
@@ -293,9 +294,9 @@ mod windows {
 #[cfg(any(windows, test))]
 pub use windows::PairingSnapshot;
 #[cfg(windows)]
-pub(in crate::run) use windows::{PairingRuntime, PairingSource, publish_display};
+pub(in crate::run) use windows::{PairingRuntime, PairingSource};
 #[cfg(any(windows, test))]
-pub(in crate::run) use windows::{PairingUiControl, Tick, channel};
+pub(in crate::run) use windows::{PairingUiControl, Tick, channel, publish_display};
 
 #[cfg(test)]
 mod tests {
