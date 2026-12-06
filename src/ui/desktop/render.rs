@@ -23,6 +23,7 @@ pub(super) mod power;
 pub(super) mod release;
 pub(super) mod settings;
 pub(super) use settings::settings;
+mod unpair;
 
 const BG: Color32 = Color32::from_rgb(0x14, 0x18, 0x21);
 const PANEL: Color32 = Color32::from_rgb(0x1c, 0x21, 0x2b);
@@ -535,7 +536,7 @@ fn table(
                 if let Some(unpair @ PairingAction::Unpair { slot, rev, .. }) = pairing_actions
                     .and_then(|actions| actions.get(row_index))
                     .and_then(Option::as_ref)
-                    && unpair_menu(ui, row, power.is_some(), (row_index, slot.index(), rev.0))
+                    && unpair::row(ui, row, power.is_some(), (row_index, slot.index(), rev.0))
                 {
                     action = Some(Action::Pairing(unpair.clone()));
                 }
@@ -544,28 +545,6 @@ fn table(
             action
         })
         .inner
-}
-
-fn unpair_menu(
-    ui: &mut egui::Ui,
-    row: Rect,
-    power_visible: bool,
-    identity: (usize, usize, u64),
-) -> bool {
-    let left_top = row.right_center() - vec2(if power_visible { 60.0 } else { 96.0 }, 14.0);
-    let bounds = Rect::from_min_size(left_top, vec2(32.0, 28.0));
-    let mut clicked = false;
-    let mut menu_ui = ui.new_child(egui::UiBuilder::new().max_rect(bounds).id_salt(identity));
-    let menu = menu_ui.menu_button("…", |ui| {
-        if ui.button("ペアリングを解除").clicked() {
-            clicked = true;
-            ui.close();
-        }
-    });
-    menu.response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "その他の操作"));
-    menu.response.on_hover_text("その他の操作");
-    clicked
 }
 
 fn tracker_row(
