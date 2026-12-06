@@ -68,13 +68,13 @@ OpenUT はトラッカーのファームウェアの書き換えや、トラッ�
 クローズドベータ版を受け取った方は、以下のガイドをご覧ください。
 
 - [はじめに（導入・初めての起動・VIVE Hub に戻す手順）](docs/guide/getting-started.md)
+- [毎日の使い方](docs/guide/daily-use.md)
+- [ペアリング](docs/guide/pairing.md)
+- [セットアップ（トラッカーマップの作成）](docs/guide/setup.md)
 - [更新とアンインストール](docs/guide/update-and-uninstall.md)
 
 以下のガイドは順次整備する予定です（準備中）。
 
-- 毎日の使い方（`docs/guide/daily-use.md`）
-- ペアリング（`docs/guide/pairing.md`）
-- セットアップ（`docs/guide/setup.md`）
 - 困ったとき（`docs/guide/troubleshooting.md`）
 - 分かっている制約と、確かめた組み合わせ（`docs/guide/known-issues.md`）
 
