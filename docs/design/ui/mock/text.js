@@ -492,6 +492,14 @@
       earlyHead: (v) => `OpenUT ${v}を起動できませんでした`,
       earlyTail: "前のバージョンは前のフォルダーに残っています。\nそのOpenUT.exeを開くと、前のバージョンを使えます",
       noTry: "--tryはなくなりました。\n引数を付けずに起動してください",
+      // #680 C1 (design release.md 1.9, rows 2 and 3). The first line says what happened; the console line follows as
+      // it is. A wrong argument: the usage line of src/cli.rs follows.
+      argsHead: "起動の引数が正しくありません",
+      // A second OpenUT (the tracker-name table is locked): these two lines replace the console line as well.
+      runningHead: "OpenUTはすでに起動しています",
+      runningTray: "トレイのOpenUTのアイコンから開いてください",
+      // Any other error of the integrated or log-watch form, before the main window or after it (the same line).
+      endHead: "エラーのため、OpenUTを終了します",
     },
   };
 
