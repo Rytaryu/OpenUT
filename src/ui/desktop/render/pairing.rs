@@ -767,7 +767,7 @@ mod tests {
         assert!(!hidden.shapes.iter().any(
             |clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == REMOVE)
         ));
-        assert!(hidden.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "VIVE Hubで、使わないトラッカーのペアリングを解除してください")));
+        assert!(hidden.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "使わないトラッカーのペアリングを解除してください")));
     }
 
     fn pairing_for_render_after_query(

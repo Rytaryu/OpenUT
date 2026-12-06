@@ -40,11 +40,11 @@ jobs:
           OPENUT_UI_CAPTURE_DIR: ${{ runner.os == 'Windows' && format('{0}/openut-ui-captures', runner.temp) || '' }}
         run: bash .github/scripts/verify.sh
       - name: Rasterize the actual egui Windows captures
-        if: runner.os == 'Windows'
+        if: always() && runner.os == 'Windows'
         shell: bash
         run: node .github/scripts/capture-egui.mjs "${{ runner.temp }}/openut-ui-captures"
       - uses: actions/upload-artifact@v7
-        if: runner.os == 'Windows'
+        if: always() && runner.os == 'Windows'
         with:
           name: openut-copy-714
           path: ${{ runner.temp }}/openut-ui-captures/*.png
