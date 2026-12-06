@@ -26,14 +26,14 @@ var I: Integer;
 begin
   Result := '"';
   for I := 1 to Length(Value) do
-    case Value[I] of
-      '"': Result := Result + '\"';
-      '\': Result := Result + '\\';
-      #8: Result := Result + '\b';
-      #9: Result := Result + '\t';
-      #10: Result := Result + '\n';
-      #12: Result := Result + '\f';
-      #13: Result := Result + '\r';
+    case Ord(Value[I]) of
+      34: Result := Result + '\"';
+      92: Result := Result + '\\';
+      8: Result := Result + '\b';
+      9: Result := Result + '\t';
+      10: Result := Result + '\n';
+      12: Result := Result + '\f';
+      13: Result := Result + '\r';
     else
       Result := Result + Value[I];
     end;
