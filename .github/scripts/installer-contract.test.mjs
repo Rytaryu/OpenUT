@@ -126,9 +126,10 @@ test('the new helper is extracted first and private payload can replace newer fi
   assert.equal(files[0].DestName, 'openut-setup-check.exe');
   assert.equal(files[0].Flags, 'dontcopy');
   for (const entry of files.slice(1)) assert.ok(entry.Flags.split(' ').includes('ignoreversion'));
-  assert.deepEqual(lines('UninstallDelete').map(fields), [{
-    Type: 'filesandordirs', Name: '{localappdata}\\OpenUT\\updates',
-  }]);
+  assert.deepEqual(lines('UninstallDelete').map(fields), [
+    { Type: 'filesandordirs', Name: '{localappdata}\\OpenUT\\updates' },
+    { Type: 'filesandordirs', Name: '{localappdata}\\OpenUT\\dongle\\sessions' },
+  ], 'only update files and automatic sessions are deleted; manual recordings and other data stay');
 });
 
 test('failed launches are distinguished from every actual application exit code', () => {

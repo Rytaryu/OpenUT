@@ -64,6 +64,7 @@ Root: HKCU; Subkey: "Software\OpenUT"; ValueType: string; ValueName: "InstallDir
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\OpenUT\updates"
+Type: filesandordirs; Name: "{localappdata}\OpenUT\dongle\sessions"
 
 [Run]
 Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchOpenUt}"; Flags: postinstall nowait skipifsilent; Check: IsInteractiveLaunch
