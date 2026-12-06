@@ -7,11 +7,12 @@ Issue #582 の設計と、#593 の B の追補（オーナーの決定。D-227�
 - **#593 の B で書き直した所**（オーナーの決定。D-227・D-228。2026-12-05）: 初版は、試し用のビルドがある形で書いた。この版で、ビルドを通常の 1 つだけにし、試し用のビルドと `--try` をなくした（1.2〜1.4、1.8、3 章、6.4、6.7）。試し用のビルドに代わる、確かめる前の命令の扱いと、新しい命令を足すときの決まりは 1.3。畳むものと、ほかの文書の読み替え、PM に頼む直しは 1.8。アプリの中の操作で更新する形は 4.8（初版の「その先」の見込みを置き換えた）。番号に付記を付けない決定（D-229）は、#588 のレビューで入れた（3.1、3.4）。
 - **#617 で足した所**（2026-12-06）: SHA-256 の計算に使うクレート（`sha2`。4.8.3 の 1）。初版は、4.8.2 で「読みながら SHA-256 を計算する」と決めたのに、計算に使うものを決めておらず、`implementation-plan.md` の 25 章に「REL-9 はクレートを足さない」と書いていた。
 - **#667 で書き直した所**（2026-12-06。D-267）: `0.1.0-beta.1` から、zip ではなくインストーラーで配布する。インストーラーの形は 14 章。合わせて、1.2（引数 `--updated-from`、サブコマンド `installer`）、1.5、2.2、2.6、4.3、4.8（アプリの中の更新を、インストーラーで同じ場所に上書きする形に）、5.1、6 章（`release.yml` がインストーラーを作る）、8 章、9 章の 9・11、11 章、13 章を直した。実装は `implementation-plan.md` の 31 章（INS-1〜INS-4）。
+- **#724 で足した所**（2026-12-06）: 場所の比較方法（2.7）。ASCII 以外の文字の大文字と小文字も区別しないように、Windows の `CompareStringOrdinal` を使い、比較できなかったときの扱いを使う所ごとに決めた。`unsafe` の関数を 1 つ、`windows` の機能 `Win32_Globalization` を足す（クレートは足さない）。合わせて、2.2、11.1、12 章、13 章（U-R18）、14.5.1、14.5.2、14.7 を直した。
 
 | 章 | 決めること | 実装の項目（`implementation-plan.md` の 25 章） |
 |---|---|---|
 | 1 | ふつうの起動。ビルドを 1 つにする（1.3、1.8） | REL-2、REL-8 |
-| 2 | SteamVR のドライバー（初めての起動） | REL-3 |
+| 2 | SteamVR のドライバー（初めての起動）。場所の比較方法（2.7。#724） | REL-3、INS-1 |
 | 3 | バージョン | REL-1 |
 | 4 | 更新の確かめと、アプリの中での更新（4.8。#667 でインストーラーの形に） | REL-4、REL-9、INS-3 |
 | 5 | 報告の束 | REL-5 |
@@ -239,7 +240,7 @@ GUI のサブシステムで組み立てる（1.4）ので、統合版とログ�
 ### 2.2 OpenUT のドライバーの登録
 
 - **聞かずに登録する**（`RELEASE.md` の 3 章「アプリが受け持つ」）。SteamVR の道具（`vrpathreg.exe adddriver`）で SteamVR の登録のファイルを書き換えるだけで、機器には何も送らない（`walkthrough.md` の 1.8）。登録したら、メインウィンドウに 1 行（意味:「SteamVR に OpenUT を登録しました」。SteamVR が動いていれば「SteamVR を起動し直すと、トラッカーが出ます」を続ける。2.4）。
-- **OpenUT の登録の見分け方**: `external_drivers` のフォルダーのうち、`driver.vrdrivermanifest` の `name` が `openut` のもの（`crates/openut-driver/package/openut/driver.vrdrivermanifest`）。フォルダーがもうない登録は、最後のフォルダーの名前が `openut` のものを、OpenUT の登録とみなす。場所のくらべは、大文字と小文字を区別せず、`/` と `\` をそろえ、末尾の区切りを除いてから行う。
+- **OpenUT の登録の見分け方**: `external_drivers` のフォルダーのうち、`driver.vrdrivermanifest` の `name` が `openut` のもの（`crates/openut-driver/package/openut/driver.vrdrivermanifest`）。フォルダーがもうない登録は、最後のフォルダーの名前が `openut` のものを、OpenUT の登録とみなす。場所の比較は、大文字と小文字を区別せず、`/` と `\` をそろえ、末尾の区切りを除いてから行う（比較方法と、比較できなかったときの扱いは 2.7。#724）。
 - **ほかの場所の登録を外す**: OpenUT の登録のうち、この場所でないものを `vrpathreg.exe removedriver <その場所>` で外してから、この場所を `adddriver` する。同じ名前のドライバーが 2 つ登録されているときに SteamVR がどちらを読み込むかは分からないので（未確認）、古い登録を残さない。外すのは OpenUT の登録だけで、VIVE Hub やほかのドライバーの登録には触らない。
 - 登録と外しのあと、`openvrpaths.vrpath` を読み直して、OpenUT の登録がこの場所の 1 つだけになっていることを確かめる。違えば失敗として扱う（2.5）。
 - アプリのログに 1 行（登録した・していない、外した数、確かめた結果）。場所（フォルダーの名前）は書かない（利用者のフォルダー名を含みうるため。`k4-tracking.md` の 6.1 の 6 と同じ）。
@@ -278,6 +279,34 @@ GUI のサブシステムで組み立てる（1.4）ので、統合版とログ�
 
 - `VIVE Hub に戻す` は `hub-on` だけを行い、OpenUT の登録は外さない。OpenUT のドライバーは、OpenUT から姿勢が届いた台だけを SteamVR に足すので（`walkthrough.md` の 1.3.4 の台の表）、OpenUT を動かさなければ何も出さない。SteamVR が動いていれば、書き換えずに 1 行（2.3 と同じ）。
 - ~~OpenUT をやめる手順は、文書に書く（`RELEASE.md` の 6 章の 7。ドキュメント担当）: 設定の `登録を解除` と `VIVE Hub に戻す` → OpenUT を終了 → フォルダーを消す → 要らなければ `%APPDATA%\OpenUT` と `%LOCALAPPDATA%\OpenUT` を消す。Windows の起動時の起動を入れていたら、先に切る。~~ **#667**: OpenUT をやめる手順は、OpenUT と SteamVR を終了 → Windows の「インストールされているアプリ」から OpenUT をアンインストール、の 2 つにする。SteamVR の登録、VIVE Hub のドライバー（OpenUT が切っていたとき）、Windows の起動時の起動は、アンインストールが片づける（14.5.2、14.8）。設定とデータは残るので、要らなければ `%APPDATA%\OpenUT` と `%LOCALAPPDATA%\OpenUT` を消す（文書。ドキュメント担当）。設定の `登録を解除` と `VIVE Hub に戻す` は、アンインストールせずに VIVE Hub に戻るときのために残す。
+
+### 2.7 場所の比較方法（#724）
+
+2 つの場所が同じかを判定する所は、すべてこの 1 つの関数を使う: 2.2 の登録の見分け（起動のたびの登録）、インストールした OpenUT の見分け（14.7 の 1）、インストーラーの待ち（14.5.1 の 1、14.5.2 の 1）、外す登録の選び方（14.5.2 の 3）、起動時の起動の値（14.5.2 の 5）。Windows のファイル名と同じく、ASCII 以外の文字の大文字と小文字も区別しない（PR #723 のレビューで、`C:\Apps\Équipe` と `C:\Apps\équipe\OpenUT.exe` を別の場所と判定し、待つべきところを `進めてよい` にしていた）。
+
+1. **正規化**: `/` を `\` にし、末尾の区切り文字をすべて除く。ほかは変えない。`.` と `..`、`\\?\` の接頭辞、8.3 形式の短い名前、ジャンクションとシンボリックリンク、Unicode の正規化（`é` の 1 文字と、`e` と結合文字の 2 文字）は扱わない（文字列が違えば、違う場所とする）。
+2. **長さ**: UTF-16 に変換した長さが違えば、OS を呼ばずに違う場所とする（3 はコードユニットを 1 つずつ大文字に変換して比較するので、長さの違う 2 つが同じになることはない）。長さが 32,767（Windows のパスの長さの上限）を超えれば、比較できない（エラー）。
+3. **比較**: Windows の `CompareStringOrdinal`（`bIgnoreCase` を真）。OS の大文字変換テーブルで大文字にしてから、コードユニットを 1 つずつ比較する。言語の規則を使わず、地域の設定によらない。`CSTR_EQUAL` なら同じ、`CSTR_LESS_THAN`・`CSTR_GREATER_THAN` なら違う。0（失敗）とそのほかの値は、比較できない（エラー）。Microsoft は、NTFS のファイル名のような言語によらない文字列を、この関数で比較するよう書いている（12 章）。
+4. **Windows 以外**（Linux の CI でのビルドとテストだけ。配布しない）: 1 と 2 のあと、ASCII の大文字と小文字だけを区別しない比較（いまの形）。
+
+- **`unsafe` と依存**: `CompareStringOrdinal` を呼ぶのは、`#[allow(unsafe_code)]` を付けた関数 1 つだけにする。その関数を置くファイルを 1 つ作り（正規化・長さ・Windows 以外の形は、別のファイルに置く）、`tests/steamvr_unsafe_scope.rs` の許可の一覧と、`unsafe` が 1 つであることを確認する一覧に足す（いまの `AttachConsole` と同じ形。14.9 の 2 も同じ）。依存は、いまの `windows`（`=0.62.2`。MIT か Apache-2.0）に機能 `Win32_Globalization` を足すだけで、クレートは足さない。`windows` 0.62.2 の `CompareStringOrdinal` は、`&[u16]` を 2 つと `bool` を受け取り、長さを `i32` に変換できなければ panic する。2 の長さの上限で、panic しないようにする。`windows-sys` の同じ関数（ポインターと長さを渡す形）は使わない（`unsafe` の中で確認することが増えるため）。
+- **比較できなかったとき**（2 の上限、3 のエラー）: 同じとも違うとも判定せず、その場所に関わる登録や値を変更しない。使う所ごとの扱いは次の表のとおり。
+
+| 使う所 | 比較できなかったとき |
+|---|---|
+| インストールした OpenUT の見分け（14.7 の 1。INS-3 の `更新する` と 14.9 の ID も、この結果を使う） | インストールした OpenUT としない（`InstallDir` を読めないときと同じ） |
+| インストーラーの待ち（14.5.1 の 1、14.5.2 の 1） | プロセスの一覧を読めないときと同じ扱い（`確認できない`。待たず、`進めてよい` にもしない） |
+| 外す登録の選び方（14.5.2 の 3） | その登録を外さない。OpenUT の登録（2.2 の見分け方）なら、残っている可能性があるので、結果を 20 にする |
+| 起動のたびの登録（2.2） | その登録を、この場所ともほかの場所ともせず、外さない。読み直しの確認で残っていれば、失敗として扱う（2.5） |
+| 起動時の起動の値（14.5.2 の 5） | 消さない。終了コードは変えない（14.5.2 の表は、起動時の起動を数えない）。アプリのログの 1 行に、確認できなかったことを書く（場所は書かない） |
+
+- **決まった ASCII の名前との比較**（`openut.exe`、`openut`、`vrserver.exe`、`vrmonitor.exe`、`vive_ultimate_tracker`）は、いまのまま ASCII の大文字と小文字だけを区別しない比較でよい（この関数を使わない）。
+- **テストの形**: 判定の関数（入出力なし。14.5.3）は、この関数を引数（trait か関数）で受け取る。どの OS のテストでも、ASCII 以外の大文字と小文字を同じとみなす偽の関数と、エラーを返す偽の関数を渡して、使う所ごとの結果を確認する。OS の関数そのもののテストは、Windows の CI で動かす（`implementation-plan.md` の 31 章の INS-1 の (j)〜(l)）。
+- **採らなかった形**:
+  - Rust の `to_uppercase`・`to_lowercase`: 1 文字が 2 文字以上になることがある（`ß` → `SS`）ので、別の場所（`Straße` と `STRASSE`）を同じと判定する。Unicode の版も、OS の大文字変換テーブルと違う。
+  - `CompareStringEx`・`lstrcmpi`（言語の規則による比較）: 正規化の違う文字列や、重みのない文字を同じとみなし、地域の設定で結果が変わる。Microsoft は、ファイル名のような言語によらない文字列には `CompareStringOrdinal` を使うよう書いている（12 章）。
+  - `std::fs::canonicalize`（ディスク上の実際の名前にそろえる）: 場所がなければ使えない（フォルダーのない登録、消したフォルダーを指す `InstallDir`・起動時の起動の値）。ジャンクションの先にそろえるので、「同じ場所」の意味が変わる。判定の関数の中に入出力が入る。
+  - `HSTRING` の `==`: 大文字と小文字を区別する。
 
 ## 3. バージョン（`RELEASE.md` の 2 章）
 
@@ -694,7 +723,7 @@ PM のリリース用の PR（`Cargo.toml` の番号、`CHANGELOG.md`、`release
 ### 11.1 自動のテスト（実装の項目ごと。`implementation-plan.md` の 25 章）
 
 - 起動の引数の読み取り（1.2 の表の行ごと。`--try` の 1 行）。使える機能を決める関数（1.3。種類と設定の組ごと）と、照合のテストの直し（1.8.2）。
-- ドライバーの「すること」の関数（2.1 の表の行ごと。場所のくらべの大文字と小文字、`/` と `\`、末尾の区切り。マニフェストの名前が読めない登録。VIVE Hub の登録の有無と `enable` と `ask_hub_off` の組）。
+- ドライバーの「すること」の関数（2.1 の表の行ごと。場所の比較の大文字と小文字〔ASCII 以外の文字も。2.7〕、`/` と `\`、末尾の区切り。比較できなかった登録を外さないこと。マニフェストの名前が読めない登録。VIVE Hub の登録の有無と `enable` と `ask_hub_off` の組）。
 - 番号と種類（3.1。リリース、開発版。どちらでも、番号に付記を付けない。`OPENUT_RELEASE_TAG` の食い違い）。`--version` の 4 行と、開発版の 5 行目。
 - 更新の選び方（4.3 の例をすべて。下書き、形の違うタグ、ビルドの付記つきのタグ、プレリリースと一般の版の組、空の一覧）。応答の扱い（4.4。大きすぎる、JSON でない、URL が違う、`body` が `null`・長い・制御文字）。通信は切り離して、応答の文字列を入れて確かめる。
 - 更新（4.8）: 押せるかの関数（4.8.1）、落とすファイルの決まり（4.8.2。名前、`state`、`size`、`digest` の形、URL の食い違い、`.sha256` の中身）、SHA-256 の計算（NIST の例の値、分けて足した値。4.8.3 の 1）と照合（2 つのどちらかが違う）、zip の目録の確かめ（4.8.3 の 2。外へ出る名前、`:`、シンボリックリンク、同じ名前、数と大きさの上限、要るファイルがない）、`VERSION.txt` の確かめ、置き場所の決め方（4.8.4。親のないフォルダー、もうあるフォルダー・ファイルを、中が正しくても使わずに断る。押したときと名前を替える直前の 2 回）、4.8.5 の 1 のもう一度の確かめに当たったときに作りかけを消して新しい版のフォルダーを作らないこと、`やめる`（画面はその場で戻る。スレッドが終わるまで押し直せない。1 回の読みの上限）、起動のしかたの関数（4.8.5。引数、相対の `--config`、作業フォルダー、環境変数に `OPENUT_RESTARTED` がない）、閉じる・起動する・終える順番と、起動できなかったときにいまの版で起動し直すこと（偽のプロセス）、`OPENUT_UPDATED_FROM` の読み取り。通信は切り離して確かめる。
@@ -748,6 +777,8 @@ PM のリリース用の PR（`Cargo.toml` の番号、`CHANGELOG.md`、`release
 | GitHub Actions の Windows のランナーの道具（Windows Server 2025 の image 20261129 に Inno Setup 6.7.1、WiX 3.14。NSIS はない。Windows Server 2022 の image に NSIS 3.10） | https://github.com/actions/runner-images/blob/main/images/windows/Windows2025-Readme.md 、https://github.com/actions/runner-images/blob/main/images/windows/Windows2022-Readme.md |
 | WiX の Open Source Maintenance Fee（v6 から）と、EULA の明示の受け入れ（v7 から） | https://docs.firegiant.com/wix/osmf/ |
 | AppUserModelID（プロセス、ショートカット、ウィンドウに同じ ID を付ける。デスクトップのトースト通知は、ID 付きのスタートメニューのショートカットが要る） | https://learn.microsoft.com/en-us/windows/win32/shell/appids 、https://learn.microsoft.com/en-us/windows/win32/shell/enable-desktop-toast-with-appusermodelid |
+| `CompareStringOrdinal`（`bIgnoreCase` を真にすると、OS の大文字変換テーブルで大文字にして比較する。地域の設定によらない。失敗は 0 で、`GetLastError` は `ERROR_INVALID_PARAMETER`。Windows Vista から）。NTFS のファイル名のような言語によらない文字列は `CompareStringOrdinal` で比較する。正規化の違う文字列（`å` の 1 文字と、`a` と結合文字）や、`ʏ`（U+028F）と `Y` は、大文字と小文字を区別しなくても違う（2.7。2026-12-06 に読んだ） | https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-comparestringordinal 、https://learn.microsoft.com/en-us/windows/win32/intl/handling-sorting-in-your-applications |
+| `windows` 0.62.2（2025-10-06。MIT か Apache-2.0。いまの依存）の `CompareStringOrdinal` の形（`&[u16]` を 2 つと `bool` を受け取り、`COMPARESTRING_RESULT` を返す。長さを `i32` に直せなければ panic する）、機能 `Win32_Globalization`（2.7。2026-12-06 に、crates.io のクレートの中身〔`src/Windows/Win32/Globalization/mod.rs`、`Cargo.toml`〕で確認した） | https://crates.io/crates/windows/0.62.2 、https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Globalization/fn.CompareStringOrdinal.html |
 | Artifact Signing（個人は米国とカナダだけ）、署名の方法と費用、SmartScreen | https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart 、https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options 、https://azure.microsoft.com/en-us/pricing/details/artifact-signing/ 、https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation |
 | Smart App Control の判定の順（クラウドの判定 → 有効な署名）、アプリごとに許可する方法がないこと、切ったあとで戻せる条件（2026-12-06 に確認。#662） | https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003 |
 
@@ -772,6 +803,7 @@ PM のリリース用の PR（`Cargo.toml` の番号、`CHANGELOG.md`、`release
 | U-R15 | 自分の ID（`Rytaryu.OpenUT`）のトースト通知を押したときに、Windows が OpenUT を起動するか（起動すると、2 つ目の OpenUT が「別の OpenUT が…」を出して終わる。14.9） | 14.12 の 2 の 8。起動するなら、2 つ目の OpenUT が先に開いている OpenUT を前に出す形（1.2 の「あとで足せる」）を、PM に戻す |
 | U-R16 | インストーラーが上書きの途中で失敗したとき（ディスクがいっぱい、ほかのプログラムがファイルを使っている）に、前の版のファイルが戻るか（Inno Setup の文書で確かめていない） | 戻らなくても、どの版のインストーラーを開き直しても、全部のファイルが置き換わって直る（文書に書く。ドキュメント担当） |
 | U-R17 | `PrivilegesRequired=lowest` のインストーラーを開いたときに、UAC の確認が出ないこと（Windows は、名前に `setup` を含む 32 ビットのプログラムを、インストーラーとみなして昇格を求めることがある。Inno Setup の setup は、実行の権限を宣言した manifest を持ち、`SetupArchitecture=x64` で 64 ビットにするので、当たらない見込み） | 14.12 の 2 の 1 |
+| U-R18 | OS の大文字変換テーブル（2.7 の 3）と、NTFS のボリュームが持つ大文字変換テーブル（フォーマットした時の Windows の版で決まる）が、一部の文字で違いうること。フォルダーごとに大文字と小文字を区別する設定（`fsutil file setCaseSensitiveInfo`）を入れたフォルダーの中では、大文字と小文字だけが違う 2 つのフォルダーを、OpenUT は同じ場所とみなすこと | 調べない（入れる場所は `%LOCALAPPDATA%\Programs\OpenUT` で、どちらも起きにくい）。起きたと報告があれば、2.7 を見直す |
 | U-R5（#667） | 上の U-R5 は、zip ではなくインストーラー（ブラウザーで落とした、Mark of the Web のある `setup.exe`）を開いたときの SmartScreen と Smart App Control の出方として見る | 14.12 の 2 の 3 |
 | U-R9（#667） | 上の U-R9 は、アプリが落とした（Mark of the Web のない）署名のないインストーラーを起動したときの出方として見る | 14.12 の 2 の 6 |
 
@@ -862,7 +894,7 @@ Issue #667 の設計。クローズドベータ（`0.1.0-beta.1`）から、Open
 
 - 台本は、`[Files]` の先頭に `OpenUT.exe` をもう 1 つ、別の名前（例: `DestName: "openut-setup-check.exe"`）と `Flags: dontcopy` で置き、`ExtractTemporaryFile` で `{tmp}` に取り出して動かす（これから入れる版の判定を使う。はじめてのインストールでは、`{app}` にまだ何もないため）。画面なし（`SW_HIDE`）で、終わるのを待つ。
 - サブコマンドがすること（入出力のない関数。入力: 入れる場所、動いているプロセスの一覧〔プロセスの番号と実行ファイルの場所〕、自分のプロセスの番号、`<入れる場所>\openut` があるか、経った時間。出力: 下の結果のどれか）:
-  1. 入れる場所の `OpenUT.exe` から動いている OpenUT（自分を除く。場所のくらべは 2.2 と同じ: 大文字と小文字を区別せず、`/` と `\` をそろえ、末尾の区切りを除く）があれば、**30 秒まで、0.5 秒ごとに見直して、終わるのを待つ**（アプリの中の更新では、前の OpenUT が、インストーラーを起動してすぐに終わるため。4.8.5 の 6）。30 秒を過ぎても動いていれば `OpenUT が動いている`。
+  1. 入れる場所の `OpenUT.exe` から動いている OpenUT（自分を除く。場所の比較は 2.7: 大文字と小文字を区別せず、`/` と `\` をそろえ、末尾の区切りを除く）があれば、**30 秒まで、0.5 秒ごとに見直して、終わるのを待つ**（アプリの中の更新では、前の OpenUT が、インストーラーを起動してすぐに終わるため。4.8.5 の 6）。30 秒を過ぎても動いていれば `OpenUT が動いている`。
   2. `<入れる場所>\openut` があり（前の版が入っている）、SteamVR（`vrserver.exe`、`vrmonitor.exe`。いまの `steamvr_running` と同じ見つけ方）が動いていれば `SteamVR が動いている`（SteamVR がそのフォルダーのドライバーの DLL を使っているので、上書きできない）。はじめてのインストール（`openut` がない）では、SteamVR が動いていても進める（アプリが登録し、SteamVR の次の起動から効く。2.4）。
   3. どれにも当たらなければ `進めてよい`。プロセスの一覧を読めなければ `確認できない`。
 - ほかの場所で動いている OpenUT（zip の開発版など）は、止める理由にしない（入れる場所のファイルを使っていない）。完了の画面から OpenUT を開くと、2 つ目の OpenUT は、いまのとおり「別の OpenUT が…」を出して終わる（1.2）。
@@ -885,7 +917,7 @@ Issue #667 の設計。クローズドベータ（`0.1.0-beta.1`）から、Open
   2. SteamVR が動いていれば `SteamVR が動いている` で終わる（何もしない。ドライバーの DLL を消せず、VIVE Hub のドライバーの設定も書き換えられないため。`k4-tracking.md` の 6.1 の 2）。
   3. **SteamVR の登録を外す**（2.2 の外し方と同じ関数）: `external_drivers` のうち、(a) `<自分のフォルダー>\openut` の登録と、(b) フォルダーがなく、最後のフォルダーの名前が `openut` の登録（どこかで消された古い OpenUT。2.2 の見分け方）を、`vrpathreg.exe removedriver` で外す。ほかの場所にある OpenUT（フォルダーがあるもの。zip の開発版など）の登録は外さない。SteamVR が見つからなければ、何もしない（成功）。外したあと読み直して、(a) と (b) が残っていないことを確認する。
   4. **VIVE Hub のドライバーを戻す**: OpenUT が切ったときの記録（`%LOCALAPPDATA%\OpenUT\hub-driver.json`。`k4-tracking.md` の 6.1 の 3 の (ii)）があるときだけ、`hub-on` と同じことをする（記録に従って `enable` だけを戻し、記録を消す）。記録がない（OpenUT が切っていない、利用者が自分で切った）ときは触らない。いまの `hub-on` の「記録がないときに `false` を `true` にする」動き（`k4-tracking.md` の 6.1 の 4）は、ここでは使わない（利用者の選択を変えないため）。
-  5. **Windows の起動時の起動**（1.5）: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` の `OpenUT` の値が、自分のフォルダーの `OpenUT.exe` を指していれば消す。ほかを指していれば触らない。
+  5. **Windows の起動時の起動**（1.5）: `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` の `OpenUT` の値が、自分のフォルダーの `OpenUT.exe` を指していれば消す（比較は 2.7）。ほかを指していれば触らない。
   6. アプリのログに 1 行（外した登録の数、VIVE Hub のドライバーを戻したか、起動時の起動を消したか、結果。場所は書かない）。
 
 | 終了コード | 意味 | 台本がすること |
@@ -935,7 +967,7 @@ Issue #667 の設計。クローズドベータ（`0.1.0-beta.1`）から、Open
 
 くわしい流れは 4.8（#667 で、インストーラーの形に書き直した）。初版との違い:
 
-1. **インストールした OpenUT だけが更新できる**: `HKCU\Software\OpenUT` の `InstallDir` が、いま動いている `OpenUT.exe` のフォルダーと同じとき（くらべ方は 2.2 と同じ）を、**インストールした OpenUT** とする（入出力のない関数。入力: 値、実行ファイルの場所）。値が読めないとき、違うとき（zip の開発版、手で写したフォルダー）は、インストールした OpenUT でない。そのときは `更新する` を出さず、通知とダウンロードのページのボタンだけにする（4.8.1。ログ監視の形と同じ）。
+1. **インストールした OpenUT だけが更新できる**: `HKCU\Software\OpenUT` の `InstallDir` が、いま動いている `OpenUT.exe` のフォルダーと同じとき（比較方法は 2.7）を、**インストールした OpenUT** とする（入出力のない関数。入力: 値、実行ファイルの場所）。値が読めないとき、違うとき（zip の開発版、手で写したフォルダー）は、インストールした OpenUT でない。そのときは `更新する` を出さず、通知とダウンロードのページのボタンだけにする（4.8.1。ログ監視の形と同じ）。
 2. **落とすもの**: `OpenUT-<番号>-windows-x64-setup.exe` と `.sha256`（4.8.2）。確認は、いまの SHA-256 の 2 重（`digest` と `.sha256`。4.8.3 の 1）だけ。zip の目録と `VERSION.txt` の確認、隣のフォルダーへの展開（初版の 4.8.3 の 2・3、4.8.4）は、なくす。
 3. **置き換えるのはインストーラー**: OpenUT は、閉じて（4.8.5 の 2）、受け渡しを書いて（4.8.5 の 3）、インストーラーを起動し、待たずに終わる。インストーラーは、前の OpenUT が終わるのを待ち（14.5.1 の 1）、同じ場所に上書きし、新しい版を起動する（14.5.4）。
 4. **インストーラーの引数**（入出力のない関数で作る。入力: いまの起動の引数〔`restart::Launch`〕、いまの作業フォルダー、前の番号、新しい番号、置き場所〔`updates\`〕。出力: 引数の並び）:
