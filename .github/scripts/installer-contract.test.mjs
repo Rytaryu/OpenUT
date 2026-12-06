@@ -35,6 +35,40 @@ const constant = name => {
 const code = name => sections.get('Code').match(new RegExp(
   `^(?:function|procedure) ${name}\\b[\\s\\S]*?(?=^(?:function|procedure) |$(?![\\s\\S]))`, 'm'))?.[0];
 
+test('installer and uninstaller copy matches the approved Japanese messages exactly', () => {
+  const messages = Object.fromEntries(sections.get('CustomMessages').split(/\r?\n/)
+    .filter(line => line && !line.startsWith(';')).map(line => {
+      const equal = line.indexOf('=');
+      return [line.slice(0, equal), line.slice(equal + 1)];
+    }));
+  assert.deepEqual(messages, {
+    PrepareOpenUtRunning: 'OpenUT を終了してから、やり直してください。',
+    PrepareSteamVrRunning: 'SteamVR を終了してから、やり直してください。',
+    UninstallOpenUtRunning: 'OpenUT を終了してから、もう一度アンインストールしてください。',
+    UninstallSteamVrRunning: 'SteamVR を終了してから、もう一度アンインストールしてください。',
+    UninstallUnknown: 'OpenUT と SteamVR を終了してから、もう一度アンインストールしてください。くり返し出るときは、次のページを見てください。',
+    UnregisterFailed: 'SteamVR に残った OpenUT の登録を、次のページの手順で外してください。',
+    RestoreHubFailed: 'VIVE Hub の SteamVR ドライバーを、次のページの手順で有効に戻してください。',
+    CleanupUnknown: 'SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバーを、次のページの手順で確認してください。',
+    LaunchOpenUt: 'OpenUT を起動する',
+  });
+  assert.deepEqual(lines('Messages'), [
+    'SelectTasksLabel2=[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。',
+  ], 'only the task explanation is overridden; standard button translations remain available');
+  assert.deepEqual(lines('Tasks').map(fields), [{
+    Name: 'desktopicon', Description: '{cm:CreateDesktopIcon}',
+    GroupDescription: '{cm:AdditionalIcons}', Flags: 'unchecked',
+  }]);
+});
+
+test('the last task page says Install and other pages restore their standard captions', () => {
+  assert.equal(setup.DisableReadyPage, 'yes');
+  const pageChanged = code('CurPageChanged');
+  assert.ok(pageChanged, 'the wizard page-change callback is present');
+  assert.match(pageChanged, /if CurPageID in \[wpSelectTasks, wpReady\] then\s+WizardForm\.NextButton\.Caption := SetupMessage\(msgButtonInstall\)\s+else if CurPageID = wpFinished then\s+WizardForm\.NextButton\.Caption := SetupMessage\(msgButtonFinish\)\s+else\s+WizardForm\.NextButton\.Caption := SetupMessage\(msgButtonNext\);/);
+  assert.equal([...pageChanged.matchAll(/NextButton\.Caption\s*:=/g)].length, 3);
+});
+
 test('installer identity and InstallDir registration match the application constants', () => {
   assert.equal(setup.AppId, `{${constant('APP_ID')}`);
   const registrations = lines('Registry').map(fields);
@@ -133,9 +167,10 @@ test('launched unknown uninstall codes always abort outside exception and silent
 test('interactive and update launches are exclusive and ordinary silent installs do not launch', () => {
   const entries = lines('Run').map(fields);
   assert.equal(entries.length, 2);
+  assert.equal(entries[0].Description, '{cm:LaunchOpenUt}');
   assert.equal(entries[0].Check, 'IsInteractiveLaunch');
   assert.equal(entries[0].Parameters, undefined);
-  assert.ok(entries[0].Flags.split(' ').includes('skipifsilent'));
+  assert.equal(entries[0].Flags, 'postinstall nowait skipifsilent');
   assert.equal(entries[1].Check, 'HasUpdateMarker');
   assert.equal(entries[1].Parameters, '{code:UpdatedArguments}');
   assert.equal(entries[1].Flags, 'nowait');

@@ -42,6 +42,9 @@ WizardSmallImageFile={#SourcePath}\..\docs\design\ui\icons\setup-small-58.png,{#
 [Languages]
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
+[Messages]
+SelectTasksLabel2=[name] インストール時に実行する追加タスクを選択して、「インストール」をクリックしてください。
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
@@ -63,22 +66,33 @@ Root: HKCU; Subkey: "Software\OpenUT"; ValueType: string; ValueName: "InstallDir
 Type: filesandordirs; Name: "{localappdata}\OpenUT\updates"
 
 [Run]
-Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,OpenUT}"; Flags: postinstall nowait skipifsilent; Check: IsInteractiveLaunch
+Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchOpenUt}"; Flags: postinstall nowait skipifsilent; Check: IsInteractiveLaunch
 Filename: "{app}\OpenUT.exe"; Parameters: "{code:UpdatedArguments}"; WorkingDir: "{app}"; Flags: nowait; Check: HasUpdateMarker
 
 [CustomMessages]
-PrepareOpenUtRunning=OpenUT を終了してから、もう一度インストーラーを開いてください。
-PrepareSteamVrRunning=SteamVR を終了してから、もう一度インストーラーを開いてください。
+PrepareOpenUtRunning=OpenUT を終了してから、やり直してください。
+PrepareSteamVrRunning=SteamVR を終了してから、やり直してください。
 UninstallOpenUtRunning=OpenUT を終了してから、もう一度アンインストールしてください。
 UninstallSteamVrRunning=SteamVR を終了してから、もう一度アンインストールしてください。
-UninstallUnknown=OpenUT が終了しているかを確認できませんでした。OpenUT と SteamVR を終了してから、もう一度アンインストールしてください。くり返し出るときは、次のページを確認してください。
-UnregisterFailed=SteamVR に OpenUT の登録が残っています。次のページの手順で外してください。
-RestoreHubFailed=VIVE Hub の SteamVR ドライバーを有効に戻せませんでした。次のページの手順で戻してください。
-CleanupUnknown=SteamVR の登録などを片づけられたか確認できませんでした。次のページを確認してください。
+UninstallUnknown=OpenUT と SteamVR を終了してから、もう一度アンインストールしてください。くり返し出るときは、次のページを見てください。
+UnregisterFailed=SteamVR に残った OpenUT の登録を、次のページの手順で外してください。
+RestoreHubFailed=VIVE Hub の SteamVR ドライバーを、次のページの手順で有効に戻してください。
+CleanupUnknown=SteamVR への OpenUT の登録と、VIVE Hub の SteamVR ドライバーを、次のページの手順で確認してください。
+LaunchOpenUt=OpenUT を起動する
 
 [Code]
 var
   CleanupResult: Integer;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID in [wpSelectTasks, wpReady] then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall)
+  else if CurPageID = wpFinished then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonFinish)
+  else
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonNext);
+end;
 
 { Preserve one Windows argv value, including quotes and trailing backslashes.
   AddQuotes alone does not escape either before the closing quote. }
