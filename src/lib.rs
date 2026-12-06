@@ -16,6 +16,8 @@ pub mod early_error;
 pub mod hmd_distance;
 pub mod hub_camera_rate;
 pub mod hub_process;
+pub mod installer;
+pub mod installer_io;
 pub mod notify;
 pub mod paths;
 pub mod pose_compare;

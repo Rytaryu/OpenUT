@@ -26,6 +26,85 @@ fn command_quotes_a_path_and_bounds_utf16_without_trial_arguments() {
 }
 
 #[test]
+fn uninstall_matches_only_the_complete_executable_at_the_start_of_the_command() {
+    for command in [
+        r#""c:/PROGRAM FILES/Open UT/OpenUT.EXE" --autostart"#,
+        r#"  "C:\Program Files\Open UT\openut.exe" --record --config "C:\Config\a.toml""#,
+        r#""C:\Program Files\Open UT\openut.exe""#,
+    ] {
+        assert!(owns_command(&wide(command), &wide(FIRST)), "{command}");
+    }
+    for command in [
+        r#""C:\other\openut.exe" --autostart"#,
+        r#""C:\Program Files\Open UT\openut.exe.backup" --autostart"#,
+        r#""C:\Program Files\Open UT\openut.exe"suffix"#,
+        r#""C:\Program Files\Open UT\openut.exe --autostart"#,
+        r"C:\Program Files\Open UT\openut.exe --autostart",
+        r#"cmd.exe /c "C:\Program Files\Open UT\openut.exe""#,
+        r#""OpenUT.exe" --autostart"#,
+        "",
+    ] {
+        assert!(!owns_command(&wide(command), &wide(FIRST)), "{command}");
+    }
+    assert!(owns_command(
+        &wide(r"c:/TOOLS/OpenUT/OpenUT.EXE --autostart"),
+        &wide(MOVED)
+    ));
+    assert!(!owns_command(
+        &wide(r"C:\Tools\OpenUT\openut.exe.other"),
+        &wide(MOVED)
+    ));
+    assert!(!owns_command(&[0xd800], &wide(MOVED)));
+    assert!(!owns_command(
+        &wide(&format!("{MOVED}\0 --autostart")),
+        &wide(MOVED)
+    ));
+}
+
+#[test]
+fn uninstall_removes_only_the_owned_run_value_and_propagates_io_errors() {
+    let registry = FakeRegistry::default();
+    let unrelated = RunValue::Command(wide("another application"));
+    registry
+        .values
+        .borrow_mut()
+        .insert("Other", unrelated.clone());
+    for value in [
+        None,
+        Some(RunValue::Other),
+        Some(RunValue::Command(command_for(&wide(MOVED)).unwrap())),
+    ] {
+        registry.values.borrow_mut().remove("OpenUT");
+        if let Some(value) = value.clone() {
+            registry.values.borrow_mut().insert("OpenUT", value);
+        }
+        registry.write_failure.set(true);
+        assert!(!remove_owned(&registry, &wide(FIRST)).unwrap());
+        assert_eq!(registry.read_openut().unwrap(), value);
+    }
+    registry.values.borrow_mut().insert(
+        "OpenUT",
+        RunValue::Command(command_for(&wide(FIRST)).unwrap()),
+    );
+    assert_eq!(
+        remove_owned(&registry, &wide(FIRST)).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert!(registry.read_openut().unwrap().is_some());
+    registry.write_failure.set(false);
+    assert!(remove_owned(&registry, &wide(FIRST)).unwrap());
+    assert_eq!(
+        *registry.values.borrow(),
+        BTreeMap::from([("Other", unrelated)])
+    );
+    registry.read_failure.set(true);
+    assert_eq!(
+        remove_owned(&registry, &wide(FIRST)).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+}
+
+#[test]
 fn startup_repair_requires_a_present_mismatch_and_manual_or_updated_launch() {
     let first = command_for(&wide(FIRST)).unwrap();
     let exact = RunValue::Command(first.clone());

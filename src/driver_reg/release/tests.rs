@@ -75,6 +75,25 @@ fn duplicate_and_equivalent_old_paths_are_removed_once_before_one_add() {
 }
 
 #[test]
+fn uninstall_plan_removes_only_this_installation_and_missing_openut_folders() {
+    let own = "C:/New/OpenUT/openut";
+    let external = [
+        entry(r"c:\NEW\OpenUT\OPENUT\\", true, None),
+        entry(own, true, Some("openut")),
+        entry("C:/missing/openut", false, None),
+        entry(r"c:\MISSING\OPENUT\", false, None),
+        entry("C:/other/openut", true, Some("openut")),
+        entry("C:/unreadable/openut", true, None),
+        entry("C:/renamed/driver", true, Some("openut")),
+        entry("C:/missing/other", false, None),
+        entry("C:/Hub/vive_ultimate_tracker", false, None),
+    ];
+    let selected = uninstall_plan(&external, own);
+    assert!(!selected.add);
+    assert!(selected.remove == [external[0].path.clone(), external[2].path.clone()]);
+}
+
+#[test]
 fn hub_prompt_truth_table_keeps_registration_separate() {
     for (state, ask, expected) in [
         (HubDriverState::Absent, false, false),
@@ -255,6 +274,166 @@ fn unreadable_manifest_is_retained_and_a_failed_remove_never_adds() {
         .unwrap_err();
     assert_eq!(error.failure, Failure::UtilityExit(Some(9)));
     assert_eq!(calls, [(DriverAction::Unregister, fixture.old.clone())]);
+}
+
+#[test]
+fn uninstall_fake_utility_preserves_other_installations_and_rechecks_registration() {
+    let fixture = Fixture::new();
+    let stale = fixture.root.join("missing/openut");
+    let unrelated = fixture.root.join("missing/other");
+    fixture.write(&[
+        fixture.current.clone(),
+        fixture.current.clone(),
+        fixture.old.clone(),
+        fixture.other.clone(),
+        stale.clone(),
+        unrelated.clone(),
+    ]);
+    let mut calls = Vec::new();
+    let mut log = String::new();
+    let audit = fixture
+        .registration()
+        .uninstall_using(
+            |utility, action, path| {
+                assert_eq!(utility, fixture.runtime.join("bin/win64/vrpathreg.exe"));
+                calls.push((action, path.to_owned()));
+                fixture.apply(action, path);
+                Ok(())
+            },
+            |line| log = line.to_owned(),
+        )
+        .unwrap();
+    assert_eq!(
+        calls,
+        [
+            (DriverAction::Unregister, fixture.current.clone()),
+            (DriverAction::Unregister, stale),
+        ]
+    );
+    assert_eq!(
+        audit,
+        RegistrationAudit {
+            changed: true,
+            removed: 2,
+        }
+    );
+    let actual: serde_json::Value =
+        serde_json::from_slice(&fs::read(&fixture.registry).unwrap()).unwrap();
+    let retained: Vec<_> = external_drivers(&actual).collect();
+    assert_eq!(retained.len(), 3);
+    for path in [&fixture.old, &fixture.other, &unrelated] {
+        assert!(
+            retained
+                .iter()
+                .any(|actual| same_path(actual, &path.to_string_lossy()))
+        );
+    }
+    assert!(log.contains("外した数 2"));
+    assert!(!log.contains(&fixture.root.to_string_lossy().into_owned()));
+
+    // A second snapshot has nothing left to remove and never invokes the utility.
+    let unchanged = fixture
+        .registration()
+        .uninstall_using(|_, _, _| panic!("no selected registration"), |_| {})
+        .unwrap();
+    assert_eq!(
+        unchanged,
+        RegistrationAudit {
+            changed: false,
+            removed: 0,
+        }
+    );
+}
+
+#[test]
+fn uninstall_rejects_a_successful_utility_that_left_a_selected_registration() {
+    let fixture = Fixture::new();
+    fixture.write(std::slice::from_ref(&fixture.current));
+    let mut log = String::new();
+    let error = fixture
+        .registration()
+        .uninstall_using(|_, _, _| Ok(()), |line| log = line.to_owned())
+        .unwrap_err();
+    assert_eq!(error.failure, Failure::Verify);
+    assert!(log.contains("確認 失敗"));
+    assert!(!log.contains(&fixture.root.to_string_lossy().into_owned()));
+}
+
+#[test]
+fn uninstall_propagates_utility_and_registry_reread_failures() {
+    let fixture = Fixture::new();
+    let stale = fixture.root.join("missing/openut");
+    fixture.write(&[fixture.current.clone(), stale]);
+    let mut calls = 0;
+    let error = fixture
+        .registration()
+        .uninstall_using(
+            |_, _, _| {
+                calls += 1;
+                Err(Failure::UtilityExit(Some(8)).into())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(calls, 1);
+    assert_eq!(error.failure, Failure::UtilityExit(Some(8)));
+
+    fixture.write(std::slice::from_ref(&fixture.current));
+    let error = fixture
+        .registration()
+        .uninstall_using(
+            |_, _, _| {
+                fs::write(&fixture.registry, "not json").unwrap();
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+    assert_eq!(error.failure, Failure::InvalidRegistry);
+}
+
+#[test]
+fn uninstall_without_steamvr_is_a_noop_but_malformed_state_is_an_error() {
+    let fixture = Fixture::new();
+    let driver = fixture.registration();
+    let no_execute = |_: &Path, _: DriverAction, _: &Path| -> Result<(), DriverError> {
+        panic!("SteamVR is unavailable")
+    };
+    fs::remove_file(&fixture.registry).unwrap();
+    assert_eq!(
+        driver.uninstall_using(no_execute, |_| {}).unwrap(),
+        RegistrationAudit {
+            changed: false,
+            removed: 0,
+        }
+    );
+    for registry in [serde_json::json!({}), serde_json::json!({"runtime": []})] {
+        fs::write(&fixture.registry, registry.to_string()).unwrap();
+        assert_eq!(
+            driver.uninstall_using(no_execute, |_| {}).unwrap().removed,
+            0
+        );
+    }
+    fixture.write(std::slice::from_ref(&fixture.current));
+    fs::remove_file(fixture.runtime.join("bin/win64/vrpathreg.exe")).unwrap();
+    assert_eq!(
+        driver.uninstall_using(no_execute, |_| {}).unwrap().removed,
+        0
+    );
+
+    for malformed in [
+        "not json",
+        "[]",
+        r#"{"runtime":"missing"}"#,
+        r#"{"runtime":["relative"]}"#,
+        r#"{"runtime":[null]}"#,
+    ] {
+        fs::write(&fixture.registry, malformed).unwrap();
+        assert!(driver.uninstall_using(no_execute, |_| {}).is_err());
+    }
+    fs::remove_file(&fixture.registry).unwrap();
+    fs::create_dir(&fixture.registry).unwrap();
+    assert!(driver.uninstall_using(no_execute, |_| {}).is_err());
 }
 
 #[test]
