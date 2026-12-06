@@ -3,7 +3,9 @@
 use std::fmt;
 
 use super::scan::{AreaQuality, AreaStartTrigger, ScanHeight, TurnDirection};
-use super::{AreaOutcome, Failure, MapReport, SetupConfig, SetupSendKind, Stage, StartSent};
+use super::{
+    AreaOutcome, Failure, MapQuality, MapReport, SetupConfig, SetupSendKind, Stage, StartSent,
+};
 use crate::{SendOutcome, Target};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +49,16 @@ pub enum SaveReason {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SetupLogKind {
+    MapQuality {
+        values: [u8; 8],
+        used: bool,
+    },
+    MapQualityJudged {
+        result: MapQuality,
+        values: Option<[u8; 8]>,
+        below_threshold: Option<u8>,
+        age_ms: Option<u64>,
+    },
     Started(Box<SetupConfig>),
     StageChanged {
         from: Stage,
@@ -152,6 +164,20 @@ impl fmt::Display for SetupLog {
             write!(f, " host={} slot={}", host.label.0, host.slot.number())?;
         }
         match &self.kind {
+            SetupLogKind::MapQuality { values, used } => {
+                write!(f, " map_quality_values={values:?} used={used}")
+            }
+            SetupLogKind::MapQualityJudged {
+                result,
+                values,
+                below_threshold,
+                age_ms,
+            } => {
+                write!(
+                    f,
+                    " map_quality={result:?} values={values:?} below_70={below_threshold:?} age_ms={age_ms:?}"
+                )
+            }
             SetupLogKind::TrackerStatus { own, code } => write!(
                 f,
                 " tracker_status=p83 subject={} code={}",

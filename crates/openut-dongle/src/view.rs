@@ -100,7 +100,7 @@ fn message_json(message: &TrackerMessage) -> Value {
         TrackerMessage::WifiSetting(_) => "wifi_setting",
         TrackerMessage::PowerOff => "power_off",
         TrackerMessage::Reset => "reset",
-        TrackerMessage::Unknown { .. } => "unknown",
+        TrackerMessage::MapQuality { .. } | TrackerMessage::Unknown { .. } => "unknown",
     };
     json!({"type": kind})
 }

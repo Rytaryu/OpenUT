@@ -79,6 +79,9 @@ pub enum TrackerMessage {
         a: i32,
         b: i32,
     },
+    MapQuality {
+        values: [u8; 8],
+    },
     LambdaStatus(Vec<i32>),
     SlamAttributes(Redactable),
     SlamStatus {
@@ -190,6 +193,13 @@ pub(super) fn decode(bytes: &[u8]) -> Result<TrackerMessage, &'static str> {
         return Ok(message);
     }
 
+    if let Some(body) = text.strip_prefix("p94:0:0:")
+        && let Ok(values) = <[u8; 8]>::try_from(body.as_bytes())
+        && values.iter().all(|value| (b'!'..=b'~').contains(value))
+    {
+        return Ok(MapQuality { values });
+    }
+
     if let Some((subject, code)) = tracker_status_fields(text) {
         return Ok(TrackerStatus {
             subject: if subject.bytes().all(|byte| byte == b'0') {
@@ -292,6 +302,47 @@ fn number_pair<A: FromStr, B: FromStr>(text: &str) -> Result<(A, B), &'static st
 #[cfg(test)]
 mod tests {
     use super::{TrackerMessage, TrackerStatusSubject, decode, wifi_secret};
+
+    #[test]
+    fn map_quality_accepts_only_eight_printable_nonspace_values_without_private_diagnostics() {
+        for (wire, values) in [
+            (
+                b"p94:0:0:FKFFFFUP".as_slice(),
+                [70, 75, 70, 70, 70, 70, 85, 80],
+            ),
+            (
+                b"2p94:0:0:F((F(F7F".as_slice(),
+                [70, 40, 40, 70, 40, 70, 55, 70],
+            ),
+            (
+                b"p94:0:0:!~~~~~~~".as_slice(),
+                [33, 126, 126, 126, 126, 126, 126, 126],
+            ),
+        ] {
+            assert_eq!(decode(wire), Ok(TrackerMessage::MapQuality { values }));
+        }
+        for wire in [
+            b"p94:0:0:FFFFFFF".as_slice(),
+            b"p94:0:0:FFFFFFFFF",
+            b"p94:1:0:FFFFFFFF",
+            b"p94:0:1:FFFFFFFF",
+            b"p94:0:0:FFF FFFF",
+            b"p94:00:0:FFFFFFFF",
+            b"p94:0:0:PRIVATE_PAYLOAD",
+        ] {
+            let decoded = decode(wire);
+            assert_eq!(
+                decoded,
+                Ok(TrackerMessage::Unknown {
+                    prefix: "p94".into()
+                })
+            );
+            assert!(!format!("{decoded:?}").contains("PRIVATE_PAYLOAD"));
+        }
+        for wire in [b"p94:0:0:FFFF\x7fFFF".as_slice(), b"p94:0:0:FFFF\xffFFF"] {
+            assert_eq!(decode(wire), Err("tracker text is not printable ASCII"));
+        }
+    }
 
     #[test]
     fn tracker_status_keeps_only_the_subject_category_and_bounded_code() {

@@ -18,7 +18,9 @@ use scan::{ProgressMode, ScanConfig, ScanHeight, ScanUpdate, Scanner};
 pub use send::{SetupSend, SetupSendKind};
 use transaction::{MapEvidence, SaveAttempt, SaveDecision, StartAttempt};
 pub use transaction::{MapReport, StartSent};
-pub use view::{AreaOutcome, Saving, SetupArea, SetupHint, SetupLost, SetupResult, SetupView};
+pub use view::{
+    AreaOutcome, MapQuality, Saving, SetupArea, SetupHint, SetupLost, SetupResult, SetupView,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SetupConfig {
@@ -108,6 +110,10 @@ pub enum SetupInput {
     Map {
         connection: SetupConnection,
         report: MapReport,
+    },
+    MapQuality {
+        connection: SetupConnection,
+        values: [u8; 8],
     },
     Overspeed(SetupConnection),
     Refined(SetupConnection),
@@ -203,6 +209,8 @@ pub enum Failure {
     TrackingNotRecovered,
     TimedOut,
     SaveFailed,
+    MapQualityLow,
+    MapQualityMissing,
     SendingDisabled,
     NoTrackers,
     DongleStopped,
@@ -251,6 +259,8 @@ struct Attempt {
     logged_marks: [u8; 4],
     last_save_report: Option<MapReport>,
     save_interruption: Option<SaveReason>,
+    map_quality: Option<([u8; 8], u64)>,
+    map_quality_result: Option<MapQuality>,
 }
 
 impl Attempt {
@@ -281,6 +291,8 @@ impl Attempt {
             logged_marks: [0; 4],
             last_save_report: None,
             save_interruption: None,
+            map_quality: None,
+            map_quality_result: None,
         }
     }
 
@@ -444,6 +456,26 @@ impl Setup {
                 orientation,
             } => self.pose(connection, status, orientation, &mut out),
             SetupInput::Map { connection, report } => self.map(connection, report),
+            SetupInput::MapQuality { connection, values }
+                if self.is_host(connection)
+                    && (!self.attempt.stopped()
+                        || matches!(
+                            self.attempt.failure,
+                            Some(Failure::MapQualityLow | Failure::MapQualityMissing)
+                        ))
+                    && (self.attempt.stage.creating() || self.attempt.stage == Stage::Saving) =>
+            {
+                let used = !self.attempt.stopped()
+                    && !matches!(
+                        self.attempt.stage,
+                        Stage::Starting | Stage::Result | Stage::Saving
+                    );
+                if used {
+                    self.attempt.map_quality = Some((values, self.now_ms));
+                }
+                self.log(SetupLogKind::MapQuality { values, used });
+            }
+            SetupInput::MapQuality { .. } => {}
             SetupInput::UnknownNotice {
                 connection,
                 kind,
@@ -484,7 +516,7 @@ impl Setup {
                     && !self.attempt.stopped()
                     && self.attempt.stage == Stage::Refining =>
             {
-                self.enter(Stage::Result);
+                self.finish_refining(&mut out);
             }
             SetupInput::SendResult { seq, outcome } => self.send_result(seq, outcome, &mut out),
             SetupInput::Overspeed(_) | SetupInput::Refined(_) => {}
@@ -1129,7 +1161,7 @@ impl Setup {
                 }
             }
             Stage::Refining if self.elapsed_on_stage(self.config.refine_wait_ms) => {
-                self.enter(Stage::Result);
+                self.finish_refining(out);
             }
             Stage::Result if self.elapsed_on_stage(self.config.save_delay_ms) => {
                 self.queue_save(out);
@@ -1251,6 +1283,33 @@ impl Setup {
         self.attempt.save = Some(SaveAttempt::new(seq, deadline, self.attempt.evidence));
         self.attempt.saving = Some(Saving::Saving);
         self.enter(Stage::Saving);
+    }
+
+    fn finish_refining(&mut self, out: &mut Vec<SetupOutput>) {
+        let values = self.attempt.map_quality.map(|(values, _)| values);
+        let below_threshold =
+            values.map(|values| values.iter().filter(|value| **value < 70).count() as u8);
+        let result = match below_threshold {
+            Some(0) => MapQuality::Pass,
+            Some(_) => MapQuality::Low,
+            None => MapQuality::Missing,
+        };
+        self.attempt.map_quality_result = Some(result);
+        self.enter(Stage::Result);
+        self.log(SetupLogKind::MapQualityJudged {
+            result,
+            values,
+            below_threshold,
+            age_ms: self
+                .attempt
+                .map_quality
+                .map(|(_, at)| self.now_ms.saturating_sub(at)),
+        });
+        match result {
+            MapQuality::Pass => {}
+            MapQuality::Low => self.stop(Failure::MapQualityLow, out),
+            MapQuality::Missing => self.stop(Failure::MapQualityMissing, out),
+        }
     }
 
     fn apply_save(&mut self, out: &mut Vec<SetupOutput>) {

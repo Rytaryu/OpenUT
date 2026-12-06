@@ -390,7 +390,9 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
         ),
         Failure::TrackingNotRecovered => ("トラッカーが|位置を|取り戻せませんでした".into(), RETRY),
         Failure::TimedOut => ("セットアップが|時間内に|終わりませんでした".into(), RETRY),
-        Failure::SaveFailed => ("トラッカーマップを|保存できませんでした".into(), RETRY),
+        Failure::SaveFailed | Failure::MapQualityLow | Failure::MapQualityMissing => {
+            ("トラッカーマップを|保存できませんでした".into(), RETRY)
+        }
         Failure::SendingDisabled | Failure::NoTrackers => (
             "セットアップを|完了できませんでした".into(),
             if reason == Failure::NoTrackers {

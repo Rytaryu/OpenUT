@@ -105,6 +105,9 @@ impl TrackerEvents {
                     }
                 }
                 SetupObservation::Map(report) => SetupInput::Map { connection, report },
+                SetupObservation::MapQuality(values) => {
+                    SetupInput::MapQuality { connection, values }
+                }
                 SetupObservation::UnknownNotice { kind, digits } => SetupInput::UnknownNotice {
                     connection,
                     kind,
@@ -278,6 +281,7 @@ impl TrackerEvents {
 enum SetupObservation {
     Pose(PoseStatus, Option<Quat>, Option<bool>),
     Map(MapReport),
+    MapQuality([u8; 8]),
     UnknownNotice { kind: u16, digits: u8 },
     TrackerStatus { own: bool, code: u16 },
 }
@@ -296,6 +300,9 @@ fn setup_observation(event: &DongleEvent) -> Option<(TrackerLabel, SetupObservat
             ))
         }
         DongleEvent::Text { tracker, message } => {
+            if let TrackerMessage::MapQuality { values } = message {
+                return Some((*tracker, SetupObservation::MapQuality(*values)));
+            }
             if let TrackerMessage::TrackerStatus { subject, code } = message {
                 return Some((
                     *tracker,
@@ -736,6 +743,48 @@ mod tests {
                 kind: 94,
                 digits: 2,
             }),
+        );
+    }
+
+    #[test]
+    fn map_quality_observations_are_bound_to_the_accepted_current_identity() {
+        let mut adapter = TrackerEvents::trial();
+        adapter.start(0);
+        adapter.report(&pair(1, 2, 1, false));
+        let first = adapter.setup_connections()[2].unwrap();
+        assert_eq!(
+            adapter
+                .report_with_setup(&text(2, 2, 1, b"p94:0:0:FFFFFFFF"))
+                .1,
+            Some(SetupInput::MapQuality {
+                connection: first,
+                values: [70; 8]
+            })
+        );
+        assert_eq!(
+            adapter
+                .report_with_setup(&text(3, 2, 3, b"p94:0:0:FFFFFFFF"))
+                .1,
+            None
+        );
+        adapter.report(&pair(4, 2, 1, true));
+        adapter.report(&pair(5, 2, 3, false));
+        let second = adapter.setup_connections()[2].unwrap();
+        assert_ne!(first.conn, second.conn);
+        assert_eq!(
+            adapter
+                .report_with_setup(&text(6, 2, 1, b"p94:0:0:FFFFFFFF"))
+                .1,
+            None
+        );
+        assert_eq!(
+            adapter
+                .report_with_setup(&text(7, 2, 3, b"p94:0:0:FFFFFFFF"))
+                .1,
+            Some(SetupInput::MapQuality {
+                connection: second,
+                values: [70; 8]
+            })
         );
     }
 

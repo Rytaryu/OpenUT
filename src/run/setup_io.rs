@@ -350,7 +350,9 @@ fn status(view: SetupView) -> &'static str {
                 "トラッカーが位置を出せませんでした"
             }
             Failure::TimedOut => "時間内に完了できませんでした",
-            Failure::SaveFailed => "トラッカーマップを保存できませんでした",
+            Failure::SaveFailed | Failure::MapQualityLow | Failure::MapQualityMissing => {
+                "トラッカーマップを保存できませんでした"
+            }
             Failure::SendingDisabled => "セットアップを開始できませんでした",
             Failure::CaptureOverflow => "ドングルへの送信が停止しています",
             Failure::NoTrackers => "つながっているトラッカーがありません",
@@ -563,6 +565,13 @@ mod tests {
         );
         setup.apply(5, pose);
         assert_eq!(setup.flow().view().stage, Stage::Center);
+        setup.apply(
+            5,
+            SetupInput::MapQuality {
+                connection,
+                values: [70; 8],
+            },
+        );
         assert_eq!(
             setup.observe_button(6, SetupInput::Button(connection)),
             None

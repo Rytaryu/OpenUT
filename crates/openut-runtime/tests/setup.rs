@@ -18,6 +18,8 @@ use SetupOutput as Output;
 use SetupSendKind as Send;
 
 const TRACE: &str = include_str!("../../../tests/replay/k6-setup/confirm-save.trace");
+#[path = "setup/map_quality.rs"]
+mod map_quality;
 // A mounted tracker: body +Z points up and its camera (-Y) points forward.
 const FRONT: Quat = Quat::new(
     std::f64::consts::FRAC_1_SQRT_2,
@@ -199,6 +201,13 @@ impl Harness {
 
     fn reach_refining(&mut self, host: SetupConnection, map_evidence: bool) {
         self.reach_center(host);
+        self.after(
+            0,
+            Input::MapQuality {
+                connection: host,
+                values: [70; 8],
+            },
+        );
         if map_evidence {
             self.after(1, map(host, MapReport::Status(2)));
         }
@@ -274,6 +283,10 @@ fn replay_trace_through(last_at: u64) -> Harness {
             }
             ["tick"] => Input::Tick,
             ["refined", label] => Input::Refined(target(label)),
+            ["quality", label] => Input::MapQuality {
+                connection: target(label),
+                values: [70; 8],
+            },
             ["map", label, raw] => map(
                 target(label),
                 MapReport::Status(raw.parse().expect("synthetic map status")),
@@ -1158,6 +1171,13 @@ fn pose_height_admission_retains_completion_and_all_phases_can_still_save() {
         ..SetupConfig::default()
     });
     run.reach_center(host);
+    run.after(
+        0,
+        Input::MapQuality {
+            connection: host,
+            values: [70; 8],
+        },
+    );
     run.after(1, map(host, MapReport::Status(2)));
     run.after(1, Input::Button(host));
     run.tick(3_999);
@@ -1825,6 +1845,13 @@ fn center_loss_counters_do_not_leak_into_refining_or_save_stage_summaries() {
     let (host, _) = demo_connections();
     let mut run = Harness::new(timer_config());
     run.reach_center(host);
+    run.after(
+        0,
+        Input::MapQuality {
+            connection: host,
+            values: [70; 8],
+        },
+    );
     run.after(1, pose(host, PoseStatus::RecentlyLost, Some(FRONT)));
     run.after(10, pose(host, PoseStatus::Ok, Some(FRONT)));
     run.after(1, map(host, MapReport::Status(2)));
