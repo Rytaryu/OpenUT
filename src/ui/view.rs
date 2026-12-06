@@ -21,6 +21,7 @@ pub(super) struct TrayView {
 }
 
 pub(super) struct WindowView<'a> {
+    pub(super) integrated: bool,
     pub(super) overall: Overall,
     pub(super) line: Option<ActionText>,
     pub(super) notices: Vec<ActionText>,
@@ -147,7 +148,7 @@ pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
 }
 
 pub(super) fn window(display: &DisplayModel, tracking_wait_s: u64) -> WindowView<'_> {
-    window_with_devices(display, tracking_wait_s, device)
+    window_with_devices(display, tracking_wait_s, false, device)
 }
 
 #[cfg(test)]
@@ -165,7 +166,7 @@ pub(super) fn trial_window_with_tail_length(
     tracking_wait_s: u64,
     tail_length: usize,
 ) -> WindowView<'_> {
-    window_with_devices(display, tracking_wait_s, |row| {
+    window_with_devices(display, tracking_wait_s, true, |row| {
         trial_device(row, tail_length)
     })
 }
@@ -206,6 +207,7 @@ pub(super) fn serial_parts(serial: &Serial, tail_length: usize) -> (&str, &str) 
 fn window_with_devices<'a>(
     display: &'a DisplayModel,
     tracking_wait_s: u64,
+    integrated: bool,
     device: impl Fn(&'a DeviceRow) -> DeviceView<'a>,
 ) -> WindowView<'a> {
     let selected = display.line.as_ref().and_then(|line| match line {
@@ -250,6 +252,7 @@ fn window_with_devices<'a>(
     }
 
     WindowView {
+        integrated,
         overall: visible_overall(display),
         line,
         notices,
