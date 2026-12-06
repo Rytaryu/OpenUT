@@ -3,6 +3,17 @@ use crate::steamvr::client::fake_pose_diagnostics;
 
 use super::*;
 
+thread_local! {
+    static BEFORE_RETENTION_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+pub(super) fn before_retention_remove() {
+    if let Some(hook) = BEFORE_RETENTION_REMOVE.with_borrow_mut(Option::take) {
+        hook();
+    }
+}
+
 fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
     AttemptTrace {
         started_at_unix_ms: start_ms,
@@ -15,6 +26,21 @@ fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
         steamvr: None,
         dashboard: None,
     }
+}
+
+#[test]
+fn a_poisoned_write_lock_returns_an_error_without_panicking() {
+    let lock = Mutex::new(());
+    let poisoned = std::panic::catch_unwind(|| {
+        let _guard = lock.lock().unwrap();
+        panic!("synthetic write lock poison");
+    });
+    assert!(poisoned.is_err());
+    let failure = lock_write(&lock).unwrap_err();
+    assert_eq!(failure.operation(), "write_lock");
+    assert_eq!(failure.kind(), io::ErrorKind::Other);
+    assert_eq!(failure.raw_os_error(), None);
+    assert_eq!(failure.into_io_error().kind(), io::ErrorKind::Other);
 }
 
 #[test]
@@ -251,6 +277,72 @@ fn a_name_committed_after_the_initial_scan_is_not_overwritten() {
 #[test]
 fn concurrent_writes_keep_the_latest_twenty_and_unrelated_files() {
     concurrent_retention_cohort();
+}
+
+#[test]
+fn a_save_holds_the_write_lock_until_retention_finishes() {
+    let directory = TestDirectory::new().unwrap();
+    let path = &directory.0;
+    let unrelated = path.join("keep.json");
+    fs::write(&unrelated, b"other data").unwrap();
+    for start_ms in 1..=20 {
+        write(path, &trace(start_ms, Duration::ZERO)).unwrap();
+    }
+
+    std::thread::scope(|scope| {
+        let (pruning, at_prune) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let first = scope.spawn(move || {
+            BEFORE_RETENTION_REMOVE.with_borrow_mut(|hook| {
+                *hook = Some(Box::new(move || {
+                    // This is the real delete boundary, after rename and pruning's snapshot.
+                    assert!(matches!(
+                        WRITE_LOCK.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    pruning.send(()).unwrap();
+                    let _ = released.recv();
+                }));
+            });
+            write_detailed(path, &trace(100, Duration::from_millis(1))).unwrap();
+        });
+        at_prune.recv().unwrap();
+        let (contending, contended) = std::sync::mpsc::channel();
+        let second = scope.spawn(move || {
+            assert!(matches!(
+                WRITE_LOCK.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            contending.send(()).unwrap();
+            write_detailed(path, &trace(100, Duration::from_millis(2))).unwrap();
+        });
+        contended.recv().unwrap();
+        // The first committed trace is visible, but its old deletion target still exists.
+        let before_delete = attempt_files(path);
+        release.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        let before_delete = before_delete.unwrap();
+        assert_eq!(before_delete.len(), 21);
+        assert!(before_delete.iter().any(|(order, _)| *order == (1, 0)));
+        assert!(before_delete.iter().any(|(order, _)| *order == (100, 0)));
+        assert!(!before_delete.iter().any(|(order, _)| *order == (100, 1)));
+    });
+
+    let mut actual: Vec<_> = attempt_files(path)
+        .unwrap()
+        .into_iter()
+        .map(|(_, path)| {
+            let saved = read(&path).unwrap();
+            (saved.started_at_unix_ms, saved.elapsed.as_millis())
+        })
+        .collect();
+    actual.sort_unstable();
+    let mut expected: Vec<_> = (3..=20).map(|start_ms| (start_ms, 0)).collect();
+    expected.extend([(100, 1), (100, 2)]);
+    assert_eq!(actual, expected);
+    assert_eq!(fs::read(unrelated).unwrap(), b"other data");
+    assert_eq!(fs::read_dir(path).unwrap().count(), 21);
 }
 
 #[test]

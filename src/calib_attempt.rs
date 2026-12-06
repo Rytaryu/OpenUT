@@ -5,6 +5,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use openut_space::calib::{
@@ -23,6 +24,7 @@ use crate::steamvr::client::PoseDiagnostics;
 const VERSION: u32 = 3;
 const RETAINED_ATTEMPTS: usize = 20;
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 type AttemptFile = ((u64, u64), PathBuf);
 
@@ -870,6 +872,7 @@ pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, b
 }
 
 /// Commits a complete trace to its own file and keeps the 20 newest attempts.
+/// Saves within this process are serialized through retention.
 pub fn write(directory: &Path, trace: &AttemptTrace) -> io::Result<()> {
     write_detailed(directory, trace).map_err(WriteFailure::into_io_error)
 }
@@ -921,6 +924,8 @@ impl fmt::Debug for WriteFailure {
 }
 
 pub(crate) fn write_detailed(directory: &Path, trace: &AttemptTrace) -> Result<(), WriteFailure> {
+    // Reservation and retention must observe one complete in-process save at a time.
+    let _guard = lock_write(&WRITE_LOCK)?;
     if !trace_values_are_finite(trace) {
         return Err(WriteFailure::new(
             "validate_trace",
@@ -974,6 +979,8 @@ pub(crate) fn write_detailed(directory: &Path, trace: &AttemptTrace) -> Result<(
     )?;
     files.sort_unstable_by_key(|(order, _)| Reverse(*order));
     for (_, path) in files.into_iter().skip(RETAINED_ATTEMPTS) {
+        #[cfg(test)]
+        tests::before_retention_remove();
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -981,6 +988,15 @@ pub(crate) fn write_detailed(directory: &Path, trace: &AttemptTrace) -> Result<(
         }
     }
     Ok(())
+}
+
+fn lock_write(lock: &Mutex<()>) -> Result<MutexGuard<'_, ()>, WriteFailure> {
+    lock.lock().map_err(|_| {
+        WriteFailure::new(
+            "write_lock",
+            io::Error::other("calibration attempt write lock is poisoned"),
+        )
+    })
 }
 
 fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
