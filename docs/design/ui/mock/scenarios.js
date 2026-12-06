@@ -186,7 +186,8 @@
     ],
   };
 
-  // Calibrating in SteamVR (m1.md 2.3, provisional): the map is ready, the calibration is in progress.
+  // OpenUT's own calibration in SteamVR (m1.md 2.3; Calibrating, k6-setup.md 8.2, #680): the map is ready, the
+  // calibration flow is collecting or saving.
   scenes.n = {
     title: "キャリブレーションをしているところ",
     overall: "ok", line: null, faults: [], dongle: "on", map: "ok", calib: "wait",
