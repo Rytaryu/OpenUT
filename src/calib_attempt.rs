@@ -1,6 +1,7 @@
 //! Versioned calibration samples without device or computer identifiers.
 
 use std::cmp::Reverse;
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,8 @@ use crate::steamvr::client::PoseDiagnostics;
 const VERSION: u32 = 3;
 const RETAINED_ATTEMPTS: usize = 20;
 const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+
+type AttemptFile = ((u64, u64), PathBuf);
 
 /// Aggregate measurements only; stored alongside an attempt without device identities.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -868,8 +871,61 @@ pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, b
 
 /// Commits a complete trace to its own file and keeps the 20 newest attempts.
 pub fn write(directory: &Path, trace: &AttemptTrace) -> io::Result<()> {
+    write_detailed(directory, trace).map_err(WriteFailure::into_io_error)
+}
+
+/// The operation is fixed text; formatting never exposes the source error's message.
+pub(crate) struct WriteFailure {
+    operation: &'static str,
+    error: io::Error,
+}
+
+impl WriteFailure {
+    fn new(operation: &'static str, error: io::Error) -> Self {
+        Self { operation, error }
+    }
+
+    pub(crate) fn operation(&self) -> &'static str {
+        self.operation
+    }
+
+    pub(crate) fn kind(&self) -> io::ErrorKind {
+        self.error.kind()
+    }
+
+    pub(crate) fn raw_os_error(&self) -> Option<i32> {
+        self.error.raw_os_error()
+    }
+
+    fn into_io_error(self) -> io::Error {
+        self.error
+    }
+}
+
+impl fmt::Display for WriteFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}: kind={}, os={:?}",
+            self.operation(),
+            self.kind(),
+            self.raw_os_error()
+        )
+    }
+}
+
+impl fmt::Debug for WriteFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, formatter)
+    }
+}
+
+pub(crate) fn write_detailed(directory: &Path, trace: &AttemptTrace) -> Result<(), WriteFailure> {
     if !trace_values_are_finite(trace) {
-        return Err(io::ErrorKind::InvalidInput.into());
+        return Err(WriteFailure::new(
+            "validate_trace",
+            io::ErrorKind::InvalidInput.into(),
+        ));
     }
     let saved = SavedTrace {
         version: VERSION,
@@ -883,28 +939,45 @@ pub fn write(directory: &Path, trace: &AttemptTrace) -> io::Result<()> {
         steamvr: trace.steamvr.clone(),
         dashboard: trace.dashboard.clone(),
     };
-    let mut bytes = serde_json::to_vec(&saved).map_err(invalid_write)?;
+    let mut bytes = serde_json::to_vec(&saved)
+        .map_err(invalid_write)
+        .map_err(|error| WriteFailure::new("serialize_trace", error))?;
     bytes.push(b'\n');
     if bytes.len() > MAX_FILE_BYTES {
-        return Err(io::ErrorKind::InvalidInput.into());
+        return Err(WriteFailure::new(
+            "validate_size",
+            io::ErrorKind::InvalidInput.into(),
+        ));
     }
-    fs::create_dir_all(directory)?;
+    fs::create_dir_all(directory).map_err(|error| WriteFailure::new("create_directory", error))?;
     let (destination, temporary, mut file) = reserve_file(directory, trace.started_at_unix_ms)?;
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+    let written = file
+        .write_all(&bytes)
+        .map_err(|error| WriteFailure::new("write_temporary", error))
+        .and_then(|()| {
+            file.sync_all()
+                .map_err(|error| WriteFailure::new("sync_temporary", error))
+        });
     drop(file);
-    let committed = written.and_then(|()| fs::rename(&temporary, destination));
+    let committed = written.and_then(|()| {
+        fs::rename(&temporary, destination)
+            .map_err(|error| WriteFailure::new("rename_temporary", error))
+    });
     if committed.is_err() {
         let _ = fs::remove_file(temporary);
     }
     committed?;
 
-    let mut files = attempt_files(directory)?;
+    let mut files = attempt_files_detailed(
+        directory,
+        ["retention_list", "retention_entry", "retention_file_type"],
+    )?;
     files.sort_unstable_by_key(|(order, _)| Reverse(*order));
     for (_, path) in files.into_iter().skip(RETAINED_ATTEMPTS) {
         match fs::remove_file(path) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => return Err(WriteFailure::new("retention_remove", error)),
         }
     }
     Ok(())
@@ -1057,12 +1130,20 @@ fn invalid_write(_: serde_json::Error) -> io::Error {
     io::ErrorKind::InvalidInput.into()
 }
 
-fn reserve_file(directory: &Path, start_ms: u64) -> io::Result<(PathBuf, PathBuf, File)> {
-    let sequence = attempt_files(directory)?
-        .into_iter()
-        .filter_map(|((time, sequence), _)| (time == start_ms).then_some(sequence))
-        .max()
-        .map_or(Ok(0), next_sequence)?;
+fn reserve_file(directory: &Path, start_ms: u64) -> Result<(PathBuf, PathBuf, File), WriteFailure> {
+    let sequence = attempt_files_detailed(
+        directory,
+        [
+            "reservation_list",
+            "reservation_entry",
+            "reservation_file_type",
+        ],
+    )?
+    .into_iter()
+    .filter_map(|((time, sequence), _)| (time == start_ms).then_some(sequence))
+    .max()
+    .map_or(Ok(0), next_sequence)
+    .map_err(|error| WriteFailure::new("reservation_sequence", error))?;
 
     reserve_file_from_sequence(directory, start_ms, sequence)
 }
@@ -1071,7 +1152,7 @@ fn reserve_file_from_sequence(
     directory: &Path,
     start_ms: u64,
     mut sequence: u64,
-) -> io::Result<(PathBuf, PathBuf, File)> {
+) -> Result<(PathBuf, PathBuf, File), WriteFailure> {
     loop {
         let name = format!("attempt-{start_ms:020}-{sequence:020}.json");
         let destination = directory.join(&name);
@@ -1088,8 +1169,9 @@ fn reserve_file_from_sequence(
                 }
                 result => {
                     drop(file);
-                    fs::remove_file(temporary)?;
-                    result?;
+                    fs::remove_file(temporary)
+                        .map_err(|error| WriteFailure::new("discard_temporary", error))?;
+                    result.map_err(|error| WriteFailure::new("inspect_destination", error))?;
                 }
             },
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -1098,10 +1180,12 @@ fn reserve_file_from_sequence(
                 // Windows, reusing its temporary name while deletion is pending
                 // yields AccessDenied rather than AlreadyExists. Only skip when
                 // the final name is demonstrably occupied; other errors propagate.
-                check_occupied_name(error, fs::symlink_metadata(&destination))?;
+                check_occupied_name(error, fs::symlink_metadata(&destination))
+                    .map_err(|error| WriteFailure::new("reserve_temporary", error))?;
             }
         }
-        sequence = next_sequence(sequence)?;
+        sequence = next_sequence(sequence)
+            .map_err(|error| WriteFailure::new("reservation_sequence", error))?;
     }
 }
 
@@ -1119,13 +1203,25 @@ fn next_sequence(sequence: u64) -> io::Result<u64> {
         .ok_or_else(|| io::ErrorKind::AlreadyExists.into())
 }
 
-fn attempt_files(directory: &Path) -> io::Result<Vec<((u64, u64), PathBuf)>> {
+#[cfg(test)]
+fn attempt_files(directory: &Path) -> io::Result<Vec<AttemptFile>> {
+    attempt_files_detailed(directory, ["list", "entry", "file_type"])
+        .map_err(WriteFailure::into_io_error)
+}
+
+fn attempt_files_detailed(
+    directory: &Path,
+    operations: [&'static str; 3],
+) -> Result<Vec<AttemptFile>, WriteFailure> {
     let mut files = Vec::new();
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
+    for entry in fs::read_dir(directory).map_err(|error| WriteFailure::new(operations[0], error))? {
+        let entry = entry.map_err(|error| WriteFailure::new(operations[1], error))?;
         let name = entry.file_name();
         if let Some(order) = name.to_str().and_then(attempt_order)
-            && entry.file_type()?.is_file()
+            && entry
+                .file_type()
+                .map_err(|error| WriteFailure::new(operations[2], error))?
+                .is_file()
         {
             files.push((order, entry.path()));
         }

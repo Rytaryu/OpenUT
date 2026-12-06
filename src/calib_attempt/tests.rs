@@ -18,6 +18,63 @@ fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
 }
 
 #[test]
+fn write_failure_preserves_the_original_os_error() {
+    let source = io::Error::from_raw_os_error(5);
+    let kind = source.kind();
+    let message = source.to_string();
+    let failure = WriteFailure::new("retention_remove", source);
+    assert_eq!(failure.operation(), "retention_remove");
+    assert_eq!(failure.kind(), kind);
+    assert_eq!(failure.raw_os_error(), Some(5));
+    assert!(failure.to_string().contains("retention_remove"));
+    assert!(format!("{failure:?}").contains("os=Some(5)"));
+
+    let source = failure.into_io_error();
+    assert_eq!(source.kind(), kind);
+    assert_eq!(source.raw_os_error(), Some(5));
+    assert_eq!(source.to_string(), message);
+}
+
+#[test]
+fn write_failure_diagnostics_hide_private_messages_without_ignoring_permission_errors() {
+    let private_message = "synthetic-private-message private/location/trace.json";
+    let failure = WriteFailure::new(
+        "reserve_temporary",
+        io::Error::new(io::ErrorKind::PermissionDenied, private_message),
+    );
+    // The runtime logs this Display value; Debug also appears in failed test output.
+    for diagnostic in [
+        format!("キャリブレーションの試行を保存できません（{failure}）。"),
+        format!("{failure:?}"),
+    ] {
+        assert!(diagnostic.contains("reserve_temporary"));
+        assert!(diagnostic.contains(&io::ErrorKind::PermissionDenied.to_string()));
+        assert!(!diagnostic.contains("synthetic-private-message"));
+        assert!(!diagnostic.contains("private/location"));
+    }
+    let source = failure.into_io_error();
+    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(source.to_string(), private_message);
+}
+
+#[test]
+fn detailed_write_identifies_directory_creation_and_public_write_keeps_its_io_error() {
+    let directory = TestDirectory::new().unwrap();
+    let blocked = directory.0.join("not-a-directory");
+    fs::write(&blocked, b"unrelated").unwrap();
+    let original = fs::create_dir_all(&blocked).unwrap_err();
+    let failure = write_detailed(&blocked, &trace(100, Duration::ZERO)).unwrap_err();
+    assert_eq!(failure.operation(), "create_directory");
+    assert_eq!(failure.kind(), original.kind());
+    assert_eq!(failure.raw_os_error(), original.raw_os_error());
+    let public_error: io::Error = write(&blocked, &trace(100, Duration::ZERO)).unwrap_err();
+    assert_eq!(public_error.kind(), original.kind());
+    assert_eq!(public_error.raw_os_error(), original.raw_os_error());
+    assert_eq!(public_error.to_string(), original.to_string());
+    assert_eq!(fs::read(blocked).unwrap(), b"unrelated");
+}
+
+#[test]
 fn preserves_original_sample_order_and_float_bits_without_identity_fields() {
     let directory = TestDirectory::new().unwrap();
     let mut input = trace(100, Duration::from_secs(20));
@@ -157,7 +214,7 @@ fn simultaneous_writes_with_the_same_start_time_keep_separate_traces() {
             let start = &start;
             scope.spawn(move || {
                 start.wait();
-                write(path, &trace(100, Duration::from_millis(millis))).unwrap();
+                write_detailed(path, &trace(100, Duration::from_millis(millis))).unwrap();
             });
         }
     });
@@ -206,7 +263,7 @@ fn concurrent_writes_keep_the_latest_twenty_and_unrelated_files() {
             let start = &start;
             scope.spawn(move || {
                 start.wait();
-                write(path, &trace(100, Duration::from_millis(millis))).unwrap();
+                write_detailed(path, &trace(100, Duration::from_millis(millis))).unwrap();
             });
         }
     });
