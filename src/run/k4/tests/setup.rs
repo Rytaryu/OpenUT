@@ -113,6 +113,10 @@ impl TestSetup {
                 }
                 ["tick"] => SetupInput::Tick,
                 ["refined", label] => SetupInput::Refined(target(label)),
+                ["quality", label] => SetupInput::MapQuality {
+                    connection: target(label),
+                    values: [70; 8],
+                },
                 ["map", label, value] => SetupInput::Map {
                     connection: target(label),
                     report: MapReport::Status(value.parse().unwrap()),

@@ -18,6 +18,24 @@ fn row(connection: Connection, state: Option<UserState>) -> DeviceRow {
 }
 
 #[test]
+fn window_mode_distinguishes_integrated_and_log_watch_without_inferring_available_actions() {
+    for pick_folder in [false, true] {
+        for has_tracker in [false, true] {
+            let mut display = waiting();
+            display.pick_folder = pick_folder;
+            if has_tracker {
+                display
+                    .devices
+                    .push(row(Connection::Dongle, Some(UserState::Waiting)));
+            }
+            assert!(!window(&display, 60).integrated);
+            assert!(trial_window(&display, 60).integrated);
+            assert!(trial_window_with_tail_length(&display, 60, 4).integrated);
+        }
+    }
+}
+
+#[test]
 fn delayed_identity_guidance_is_on_only_the_connected_tracker_row() {
     let mut display = waiting();
     let mut preparing = row(Connection::Dongle, Some(UserState::Waiting));
@@ -871,6 +889,7 @@ fn full_display_serials_never_become_power_or_setup_guidance_tails() {
     assert_eq!(shown.devices[1].notice_tail, None);
     assert_eq!(shown.devices[2].notice_tail, Some("-0003"));
     let power = PowerView {
+        identifying: [false; 5],
         slots: [PowerState::Idle; Slot::COUNT],
         all_off_enabled: true,
         failures: [true; Slot::COUNT],

@@ -10,7 +10,7 @@ use openut_runtime::pairing::{PairingAction, PairingBlock, PairingTrackerView, P
 
 const TITLE: &str = "トラッカーのペアリング";
 const DONE: &str = "これで完了です";
-const REMOVE: &str = "ペアリングを解除";
+const REMOVE: &str = super::unpair::LABEL;
 const CLOSE: &str = "閉じる";
 const SLOT_WIDTH: f32 = 120.0;
 const SLOT_HEIGHT: f32 = 112.0;
@@ -455,29 +455,12 @@ fn unpair_button(ui: &mut egui::Ui, bounds: Rect, revision: u64) -> bool {
     if response.hovered() {
         ui.painter().rect_filled(bounds, 4, LINE);
     }
-    let stroke = Stroke::new(1.7 * 0.8, if response.hovered() { INK } else { INK_2 });
-    let point = |x: f32, y: f32| {
-        let (x, y) = (x - 10.0, y - 10.0);
-        bounds.center()
-            + vec2(
-                (x + y) * std::f32::consts::FRAC_1_SQRT_2,
-                (y - x) * std::f32::consts::FRAC_1_SQRT_2,
-            ) * 0.8
-    };
-    for mirror in [false, true] {
-        let transform = |x: f32, y: f32| point(if mirror { 20.0 - x } else { x }, y);
-        let mut points = vec![transform(8.1, 6.7), transform(5.3, 6.7)];
-        for step in 1..=16 {
-            let angle = (-90.0 - 180.0 * step as f32 / 16.0).to_radians();
-            points.push(transform(5.3 + 3.3 * angle.cos(), 10.0 + 3.3 * angle.sin()));
-        }
-        points.push(transform(8.1, 13.3));
-        ui.painter().add(Shape::line(points, stroke));
-    }
-    for (from, to) in [((10.0, 2.8), (10.0, 4.8)), ((10.0, 15.2), (10.0, 17.2))] {
-        ui.painter()
-            .line_segment([point(from.0, from.1), point(to.0, to.1)], stroke);
-    }
+    super::unpair::icon(
+        ui.painter(),
+        bounds.center(),
+        16.0,
+        if response.hovered() { INK } else { INK_2 },
+    );
     focus_ring(ui.painter(), bounds, response.has_focus());
     response.clicked()
 }

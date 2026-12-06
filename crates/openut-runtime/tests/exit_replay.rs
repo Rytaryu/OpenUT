@@ -70,6 +70,7 @@ fn replay(power_off: bool, forward_marks: bool) -> (Vec<PowerSend>, u64, usize, 
                         conn,
                         host: columns[3] == "host",
                         usb: false,
+                        identified: true,
                     },
                     Ok(()),
                 )

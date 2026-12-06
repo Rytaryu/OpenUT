@@ -284,6 +284,7 @@ impl<W> Runtime<W> {
         let target = state.target;
         let elapsed_ms = at_ms.saturating_sub(state.connected_at_ms);
         state.identify_until_ms = None;
+        state.identified = true;
         state.phase = SlotPhase::ChoosingHost;
         Self::log(
             output,

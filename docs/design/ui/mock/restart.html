@@ -63,15 +63,27 @@
 
   const cell = (cap, html) => `<div><div class="cap">${cap}</div>${html}</div>`;
   // #583 (release.md 5): after 「更新して再起動」. The new version could not be started (design 4.8.5 7); the new version
-  // ended before its main window (design 4.8.6; the console line here is the one of src/paths.rs); --try was given
+  // ended before its main window (design 4.8.6; the console line here is the one of src/paths.rs, worded as in release.md 5 since #680); --try was given
   // (design 1.2), shown the same way when no console is attached.
   const B = W.rel.box, plainLines = (s) => s.split("\n");
   if (key === "upd") {
     shot.innerHTML = cell("新しいバージョンを起動できなかった（実行ファイルがない）", box([B.launchHead, R.notFound, B.launchTail])) +
       cell("新しいバージョンが、メインウィンドウを出す前に終わった（別のOpenUTが動いている）",
-        box([B.earlyHead("0.1.0-beta.2"), "別の OpenUT がトラッカーの名前の表を使っています。先に起動した OpenUT を終了してください。"].concat(plainLines(B.earlyTail)))) +
+        box([B.earlyHead("0.1.0-beta.2"), B.runningHead, B.runningTray].concat(plainLines(B.earlyTail)))) +
       cell("--tryを付けて起動した（コンソールがない）", box(plainLines(B.noTry)));
     document.title = "OpenUT 更新 " + key;
+    return;
+  }
+  // #680 C1 (release.md 5; design 1.9, rows 2 and 3): started by hand (or after the main window was opened from the
+  // tray), OpenUT ended with an error. The console lines are the ones of src/run/trial_io.rs and src/cli.rs.
+  if (key === "early") {
+    shot.innerHTML = cell("2つ目のOpenUTを開いた（先に起動したOpenUTがトレイにある）", box([B.runningHead, B.runningTray])) +
+      cell("メインウィンドウを出す前に終わった（ドングルを読む処理を始められなかった）",
+        box([B.endHead, "OpenUTの処理を開始できませんでした。"])) +
+      cell("メインウィンドウを出したあとに止まった（ドングルを読む処理が止まった）",
+        box([B.endHead, "OpenUTの処理が中断されました。"])) +
+      cell("知らない引数を付けて起動した", box([B.argsHead, "openut [--autostart] [--record] [--config FILE] | openut --log-watch", "openut --help"]));
+    document.title = "OpenUT 起動の失敗 " + key;
     return;
   }
   shot.innerHTML = key === "menu"

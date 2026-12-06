@@ -35,6 +35,7 @@ fn connect(power: &mut Power, number: u8, conn: ConnId, host: bool, usb: bool) {
             conn,
             host,
             usb,
+            identified: true,
         },
     );
     assert_no_effects(&output);
@@ -162,6 +163,139 @@ fn assert_no_effects(output: &[PowerOutput]) {
 fn assert_idle(power: &Power, number: usize) {
     assert_eq!(power.view().slots[number], PowerState::Idle);
     assert!(!power.view().failures[number]);
+}
+
+fn identifying_logs(output: &[PowerOutput]) -> Vec<Slot> {
+    output
+        .iter()
+        .filter_map(|item| match item {
+            PowerOutput::Log(log) if log.kind == PowerLogKind::IgnoredIdentifying => {
+                let line = log.to_string();
+                assert!(line.contains("名乗り待ちのため送らなかった"));
+                assert!(line.contains(&format!(
+                    "枠 {}（{}）",
+                    log.target.slot.number(),
+                    log.target.label.0
+                )));
+                assert!(!line.contains("serial") && !line.contains("ConnId"));
+                Some(log.target.slot)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn identifying_off_is_ignored_before_admission_without_a_failure_or_reason_dialog() {
+    for allowed in [Ok(()), Err(PowerBlock::HubRunning)] {
+        let mut power = Power::new(PowerConfig::default());
+        assert_no_effects(&apply(
+            &mut power,
+            0,
+            PowerInput::Connected {
+                target: target(2),
+                conn: B,
+                host: false,
+                usb: false,
+                identified: false,
+            },
+        ));
+        assert!(power.view().identifying[2]);
+        assert!(!power.view().all_off_enabled);
+        let output = power.apply(
+            1,
+            PowerInput::Action(PowerAction::Off {
+                slot: slot(2),
+                conn: B,
+            }),
+            allowed,
+        );
+        assert_no_effects(&output);
+        assert_eq!(output.len(), 1, "one anonymous ignored-action log");
+        assert_eq!(identifying_logs(&output), [slot(2)]);
+        assert_idle(&power, 2);
+        assert_eq!(power.view().blocked, None);
+        assert!(power.view().identifying[2]);
+    }
+}
+
+#[test]
+fn saved_identification_events_keep_all_off_selection_and_connection_readiness() {
+    let mut power = Power::new(PowerConfig::default());
+    let mut previous_time = None;
+    let mut issued = Vec::new();
+    let mut lines = include_str!("fixtures/power-identification.csv").lines();
+    assert_eq!(
+        lines.next(),
+        Some("time_ms,event,slot,conn,identified,host,send_slot,ignored_slot")
+    );
+    for (index, line) in lines.enumerate() {
+        let fields = line.split(',').collect::<Vec<_>>();
+        assert_eq!(fields.len(), 8);
+        let at_ms = fields[0].parse::<u64>().unwrap();
+        if let Some(previous) = previous_time {
+            assert!(at_ms >= previous, "saved events stay in timestamp order");
+        }
+        previous_time = Some(at_ms);
+        let number = fields[2].parse::<u8>().unwrap();
+        let conn = ConnId(fields[3].parse().unwrap());
+        let input = match fields[1] {
+            "connected" => PowerInput::Connected {
+                target: target(number),
+                conn,
+                host: fields[5].parse().unwrap(),
+                usb: false,
+                identified: fields[4].parse().unwrap(),
+            },
+            "off" => PowerInput::Action(PowerAction::Off {
+                slot: slot(number),
+                conn,
+            }),
+            "all_off" => PowerInput::Action(PowerAction::AllOff),
+            "tick" => PowerInput::Tick,
+            event => panic!("unknown saved event: {event}"),
+        };
+        let output = apply(&mut power, at_ms, input);
+        let expected_slot = |field: &str| match field {
+            "-" => Vec::new(),
+            value => vec![slot(value.parse().unwrap())],
+        };
+        let sent = sends(&output);
+        assert_eq!(
+            sent.iter().map(|send| send.target.slot).collect::<Vec<_>>(),
+            expected_slot(fields[6]),
+            "saved CSV line {}",
+            index + 2
+        );
+        assert_eq!(
+            identifying_logs(&output),
+            expected_slot(fields[7]),
+            "saved CSV line {}",
+            index + 2
+        );
+        assert!(blocks(&output).is_empty());
+        assert!(marks(&output).is_empty());
+        issued.extend(sent);
+    }
+    assert_eq!(
+        issued
+            .iter()
+            .map(|send| (send.at_ms, send.target.slot, send.conn))
+            .collect::<Vec<_>>(),
+        [
+            (10, slot(0), A),
+            (110, slot(1), B),
+            (111, slot(2), ConnId(30))
+        ]
+    );
+    assert!(issued.iter().all(|send| send.id() == CommandId::Tc41));
+    assert!(
+        power.view().identifying[2],
+        "a new connection starts unready"
+    );
+    assert!(!power.is_identifying(slot(2), ConnId(30)));
+    assert!(power.is_identifying(slot(2), ConnId(31)));
+    assert!(!power.view().failures[2]);
 }
 
 #[test]
@@ -372,6 +506,7 @@ fn marks_are_bound_to_the_selected_connection_and_the_matching_sequence() {
             conn: B,
             host: false,
             usb: false,
+            identified: true,
         },
     ));
     assert_no_effects(&disconnect(&mut power, 120_060, 0, B));
@@ -389,6 +524,7 @@ fn marks_are_bound_to_the_selected_connection_and_the_matching_sequence() {
             conn: B,
             host: false,
             usb: false,
+            identified: true,
         },
     ));
     assert_eq!(
@@ -947,6 +1083,7 @@ fn next_connection_notice_cannot_confirm_an_old_request() {
             conn: B,
             host: false,
             usb: false,
+            identified: true,
         },
     );
     assert_eq!(confirmed(&notice(&mut power, 30, 0, B)), 0);

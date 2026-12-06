@@ -22,6 +22,7 @@ pub const fn should_confirm_exit(
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExitNotSentReason {
+    Identifying,
     Unpairing,
     Blocked(PowerBlock),
     Disconnected,
@@ -103,6 +104,11 @@ impl fmt::Display for ExitLog {
             ExitLogKind::Finished(result) => {
                 write!(f, "切れなかった={}", result.failed_count())?;
                 for failure in result.failures.into_iter().flatten() {
+                    if failure.reason == ExitFailureReason::NotSent(ExitNotSentReason::Identifying)
+                    {
+                        write!(f, " 枠{}:名乗り待ち", failure.target.slot.number())?;
+                        continue;
+                    }
                     write!(
                         f,
                         " 枠{}:{:?}",

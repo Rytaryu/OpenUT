@@ -11,6 +11,25 @@ fn snapshot(stage: Stage, step: u8) -> SetupView {
     view
 }
 
+#[test]
+fn low_or_missing_map_quality_uses_existing_save_failure_copy_with_a_fault_picture() {
+    for reason in [Failure::MapQualityLow, Failure::MapQualityMissing] {
+        let mut view = snapshot(Stage::Result, 6);
+        view.failure = Some(reason);
+        let shown = screen(&view);
+        assert_eq!(shown.heading, "トラッカーマップを|保存できませんでした");
+        assert_eq!(shown.detail, Some("もう一度|セットアップしてください"));
+        assert_eq!(shown.picture, Picture::Fault);
+        assert_eq!(shown.buttons, RESTART);
+        assert_eq!(
+            present_with_restart(&view, None, Some(Failure::DongleStopped))
+                .unwrap()
+                .picture,
+            Picture::Fault
+        );
+    }
+}
+
 fn area(index: u8) -> SetupArea {
     SetupArea {
         index,

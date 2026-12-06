@@ -314,10 +314,6 @@
       // with armed (#593, D-225): there is no "back to the front" and no "towards the computer" inside the scan; the
       // first area of a row starts only once the tracker faces the computer (the intro screens wait for it).
       scan: "トラッカーを|上、|下、|左、|右に|振ってください",
-      // Not shown since #597 (the scan no longer asks to face the computer; stages 4 and 6 do). Kept only because the
-      // tests of src/ui/setup/model.rs read it while ScanCue::FaceComputer is there; remove it once the implementation
-      // drops that (setup.md 12.21).
-      face: "トラッカーを|コンピューターに|向けてください",
       // From area_done to next_area_started, whatever armed is (design 7.3 3); also after the minimum length, until the
       // user has turned (D-226).
       turn: "右へ|90度|向きを|変えてください",
@@ -492,6 +488,14 @@
       earlyHead: (v) => `OpenUT ${v}を起動できませんでした`,
       earlyTail: "前のバージョンは前のフォルダーに残っています。\nそのOpenUT.exeを開くと、前のバージョンを使えます",
       noTry: "--tryはなくなりました。\n引数を付けずに起動してください",
+      // #680 C1 (design release.md 1.9, rows 2 and 3). The first line says what happened; the console line follows as
+      // it is. A wrong argument: the usage line of src/cli.rs follows.
+      argsHead: "起動の引数が正しくありません",
+      // A second OpenUT (the tracker-name table is locked): these two lines replace the console line as well.
+      runningHead: "OpenUTはすでに起動しています",
+      runningTray: "トレイのOpenUTのアイコンから開いてください",
+      // Any other error of the integrated or log-watch form, before the main window or after it (the same line).
+      endHead: "エラーのため、OpenUTを終了します",
     },
   };
 

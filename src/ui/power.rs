@@ -22,6 +22,9 @@ pub(super) fn row_control(
         return RowControl::Disabled;
     }
     match action {
+        Some(PowerAction::Off { slot, .. }) if view.identifying[slot.index()] => {
+            RowControl::Disabled
+        }
         Some(PowerAction::Off { slot, .. }) if view.slots[slot.index()] == PowerState::Busy => {
             RowControl::Busy
         }
@@ -98,6 +101,7 @@ mod tests {
 
     fn view() -> PowerView {
         PowerView {
+            identifying: [false; 5],
             slots: [PowerState::Idle; Slot::COUNT],
             all_off_enabled: true,
             failures: [false; Slot::COUNT],
@@ -138,6 +142,13 @@ mod tests {
             row_control(Connection::Dongle, Some(action()), &view),
             RowControl::Enabled
         );
+        view.identifying[2] = true;
+        assert_eq!(
+            row_control(Connection::Dongle, Some(action()), &view),
+            RowControl::Disabled
+        );
+        assert!(!view.failures[2]);
+        view.identifying[2] = false;
         for connection in [Connection::Usb, Connection::Disconnected] {
             assert_eq!(
                 row_control(connection, Some(action()), &view),

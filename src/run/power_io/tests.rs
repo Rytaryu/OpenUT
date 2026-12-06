@@ -18,6 +18,85 @@ const CONNECTION: ConnId = ConnId(10);
 const KEY: TrackerKey = TrackerKey(2);
 const SERIAL: &str = "SYNTHETIC_POWER_0002";
 
+#[test]
+fn same_connection_identity_completion_enables_power_but_departure_does_not() {
+    let pair = openut_dongle::record::RawReport {
+        mono_us: 1_000,
+        wall_ms: 0,
+        bytes: vec![0x18, 12, 0, 0, 0, 0, 0, 0xa2, 0, 0, 0, 1],
+    };
+    let text = |at_ms: u64, payload: &[u8]| {
+        let mut bytes = vec![0x28, 0, 0, 0, 0xa2, 0, 0, 0, 1, 1, 1, payload.len() as u8];
+        bytes.extend_from_slice(payload);
+        openut_dongle::record::RawReport {
+            mono_us: at_ms * 1000,
+            wall_ms: 0,
+            bytes,
+        }
+    };
+    for completion in ["end-marker", "quiet", "depart"] {
+        let mut tracking = TrackerEvents::trial();
+        tracking.start(0);
+        tracking.report(&pair);
+        let mut power = PowerRuntime::new(PowerConfig::default());
+        power.set_allowed(0, Ok(()));
+        power.update_connections(1, &tracking);
+        let connection = power.connections[2].unwrap();
+        let action = PowerAction::Off {
+            slot: slot(),
+            conn: connection.conn,
+        };
+        assert!(power.view().identifying[2]);
+        assert!(!power.view().all_off_enabled);
+        power.action_checked(
+            2,
+            action,
+            openut_runtime::operations::Operations {
+                setup: true,
+                ..Default::default()
+            },
+            admission_gate(),
+        );
+        assert!(power.take_sends().is_empty());
+        let effects = power.take_effects();
+        assert_eq!(effects.len(), 1);
+        assert!(
+            matches!(effects[0], PowerOutput::Log(log) if log.kind == openut_runtime::power::PowerLogKind::IgnoredIdentifying)
+        );
+        match completion {
+            "end-marker" => {
+                tracking.report(&text(10, b"NAZZ"));
+            }
+            "quiet" => {
+                tracking.report(&text(10, b"NADSsynthetic-power"));
+                tracking.report(&text(20, b"NAV11.2.3"));
+                tracking.advance_to(2021);
+            }
+            _ => {
+                tracking.report(&text(10, b"APF"));
+            }
+        }
+        power.update_connections(2022, &tracking);
+        assert_eq!(power.connections[2], Some(connection));
+        let ready = completion != "depart";
+        assert_eq!(power.view().identifying[2], !ready);
+        assert_eq!(power.view().all_off_enabled, ready);
+        power.action(2023, action);
+        let sends = power.take_sends();
+        assert_eq!(sends.len(), usize::from(ready), "{completion}");
+        if ready {
+            assert_eq!(sends[0].conn, connection.conn);
+            assert_eq!(sends[0].id(), CommandId::Tc41);
+        }
+        assert!(
+            !power
+                .take_effects()
+                .iter()
+                .any(|output| matches!(output, PowerOutput::Blocked(_)))
+        );
+    }
+}
+
 fn slot() -> Slot {
     Slot::new(2).expect("synthetic slot")
 }
@@ -78,6 +157,7 @@ impl Replay {
                 conn: CONNECTION,
                 host: false,
                 usb: false,
+                identified: true,
             },
         );
         replay.events(
@@ -229,6 +309,7 @@ fn latched_reasons_reject_individual_and_all_power_actions_after_fresh_observati
                     conn: CONNECTION,
                     host: false,
                     usb: false,
+                    identified: true,
                 },
             );
             replay.runtime.action(at_ms, action);
@@ -666,6 +747,7 @@ fn all_off_excludes_unpair_slots_and_keeps_the_remaining_host_last_gap() {
                 conn: ConnId(u64::from(index) + 1),
                 host: index == 0,
                 usb: false,
+                identified: true,
             },
         );
     }

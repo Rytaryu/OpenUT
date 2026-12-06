@@ -22,6 +22,39 @@ fn version_lists_identity_and_catalogued_features_without_starting_the_runtime()
 }
 
 #[test]
+fn version_reports_only_power_as_confirmed_from_the_actual_catalog() {
+    use openut_command::Operation;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_openut"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines[3], "使える機能 電源の操作");
+    assert_eq!(
+        openut::build_info::confirmed_features().operations(),
+        [Operation::Power]
+    );
+    assert_eq!(
+        openut::build_info::unconfirmed_features(),
+        [Operation::Tracking, Operation::Pairing, Operation::Setup]
+    );
+    match openut::build_info::current().kind {
+        openut::build_info::BuildKind::Release => assert_eq!(lines.len(), 4),
+        openut::build_info::BuildKind::Development => {
+            assert_eq!(lines.len(), 5);
+            assert_eq!(
+                lines[4],
+                "確かめる前 トラッキング、ペアリング、セットアップ（設定で入れたときだけ）"
+            );
+        }
+    }
+}
+
+#[test]
 fn unknown_arguments_do_not_succeed_as_version_requests() {
     for args in [
         ["--versoin"].as_slice(),

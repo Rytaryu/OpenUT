@@ -210,6 +210,25 @@ mod tests {
     }
 
     #[test]
+    fn actual_catalog_reports_only_power_for_release_and_development() {
+        let release =
+            BuildInfo::from_environment("0.1.0-beta.1", Some(SHA), Some("v0.1.0-beta.1")).unwrap();
+        assert_eq!(
+            release.version_output(),
+            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 リリース\n使える機能 電源の操作\n"
+        );
+        let development = BuildInfo {
+            kind: BuildKind::Development,
+            ..release
+        };
+        assert_eq!(
+            development.version_output(),
+            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 開発版\n使える機能 電源の操作\n確かめる前 トラッキング、ペアリング、セットアップ（設定で入れたときだけ）\n"
+        );
+        assert_eq!(development.environment_header().lines().count(), 4);
+    }
+
+    #[test]
     fn the_same_metadata_is_kept_separate_in_every_representation() {
         let info =
             BuildInfo::from_environment("0.1.0-beta.1", Some(SHA), Some("v0.1.0-beta.1")).unwrap();

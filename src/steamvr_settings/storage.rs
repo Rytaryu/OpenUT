@@ -360,15 +360,42 @@ impl HubDriver {
         bytes: &[u8],
         replace: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
     ) -> io::Result<()> {
-        let folder = self.data.join(BACKUP_DIRECTORY);
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
         let millis = i64::try_from(time.as_millis()).map_err(io::Error::other)?;
+        self.archive_at(bytes, replace, millis)
+    }
+
+    fn archive_at(
+        &self,
+        bytes: &[u8],
+        replace: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
+        millis: i64,
+    ) -> io::Result<()> {
+        let folder = self.data.join(BACKUP_DIRECTORY);
         let (date, clock) = LogTime(millis).to_local(UtcOffset(0));
         let timestamp = format!("{date}T{clock}Z").replace(':', "");
         let prefix = format!("{SETTINGS_FILE}.{timestamp}-");
-        let path = (0..10_000)
+        let mut index = 0;
+        match fs::read_dir(&folder) {
+            Ok(entries) => {
+                for entry in entries {
+                    let name = entry?.file_name();
+                    if let Some(suffix) = name
+                        .to_str()
+                        .filter(|name| is_backup_name(name))
+                        .and_then(|name| name.strip_prefix(&prefix))
+                    {
+                        // Retention removes low suffixes; reusing them would sort a new backup last.
+                        index = index.max(suffix.parse::<usize>().map_err(io::Error::other)? + 1);
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let path = (index..10_000)
             .map(|index| folder.join(format!("{prefix}{index:04}")))
             .find(|path| !path.exists())
             .ok_or_else(|| io::Error::other("SteamVR backup names exhausted"))?;

@@ -104,6 +104,7 @@ fn real_t0_and_its_terminal_result_take_precedence_over_preparation_display() {
         runtime.freeze(PowerSnapshot {
             display: t0.clone(),
             power: PowerView {
+                identifying: [false; 5],
                 slots: [PowerState::Idle; 5],
                 all_off_enabled: true,
                 blocked: None,
@@ -123,6 +124,7 @@ fn real_t0_and_its_terminal_result_take_precedence_over_preparation_display() {
         runtime.freeze(PowerSnapshot {
             display: connected_display(5),
             power: PowerView {
+                identifying: [false; 5],
                 slots: [PowerState::Idle; 5],
                 all_off_enabled: true,
                 blocked: None,
@@ -166,6 +168,7 @@ fn real_t0_and_its_terminal_result_take_precedence_over_preparation_display() {
         runtime.freeze(PowerSnapshot {
             display: t0.clone(),
             power: PowerView {
+                identifying: [false; 5],
                 slots: [PowerState::Idle; 5],
                 all_off_enabled: true,
                 blocked: None,
@@ -225,6 +228,49 @@ fn losing_the_reader_finishes_a_pending_request_without_rewriting_a_result() {
 }
 
 #[test]
+fn an_identifying_tracker_still_confirms_exit_and_uses_its_original_unnamed_row() {
+    let (control, mut runtime) = channel();
+    let mut before = connected_display(1);
+    before.devices[0].serial = None;
+    runtime.publish(true, before.clone(), None);
+    assert!(control.snapshot().unwrap().can_power_off);
+    let slot = Slot::new(2).unwrap();
+    let conn = ConnId(42);
+    let mut identifying = [false; 5];
+    identifying[2] = true;
+    runtime.freeze(PowerSnapshot {
+        display: before,
+        power: PowerView {
+            slots: [PowerState::Idle; 5],
+            identifying,
+            all_off_enabled: false,
+            blocked: None,
+            failures: [false; 5],
+        },
+        row_actions: vec![Some(PowerAction::Off { slot, conn })],
+    });
+    control.power_off().unwrap();
+    let mut result = ExitResult {
+        successes: [None; 5],
+        failures: [None; 5],
+    };
+    result.failures[2] = Some(ExitFailure {
+        target: Target {
+            slot,
+            label: openut_dongle::record::TrackerLabel('C'),
+        },
+        conn,
+        reason: ExitFailureReason::NotSent(openut_runtime::exit::ExitNotSentReason::Identifying),
+    });
+    runtime.publish(true, display(), Some(&result));
+    let shown = control.snapshot().unwrap();
+    assert_eq!(shown.stage, ExitStage::Failed);
+    assert_eq!(shown.failed_rows, vec![0]);
+    assert_eq!(shown.display.devices.len(), 1);
+    assert!(shown.display.devices[0].serial.is_none());
+}
+
+#[test]
 fn failures_keep_the_t0_identity_and_row_order_after_live_rows_change() {
     let (control, mut runtime) = channel();
     let mut before = display();
@@ -252,6 +298,7 @@ fn failures_keep_the_t0_identity_and_row_order_after_live_rows_change() {
     runtime.freeze(PowerSnapshot {
         display: before.clone(),
         power: PowerView {
+            identifying: [false; 5],
             slots: [PowerState::Idle; 5],
             all_off_enabled: true,
             blocked: None,
@@ -281,6 +328,7 @@ fn failures_keep_the_t0_identity_and_row_order_after_live_rows_change() {
     runtime.freeze(PowerSnapshot {
         display: display(),
         power: PowerView {
+            identifying: [false; 5],
             slots: [PowerState::Idle; 5],
             all_off_enabled: false,
             blocked: None,
@@ -295,6 +343,7 @@ fn failures_keep_the_t0_identity_and_row_order_after_live_rows_change() {
     partial_runtime.freeze(PowerSnapshot {
         display: before,
         power: PowerView {
+            identifying: [false; 5],
             slots: [PowerState::Idle; 5],
             all_off_enabled: true,
             blocked: None,

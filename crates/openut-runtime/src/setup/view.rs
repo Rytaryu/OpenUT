@@ -39,9 +39,17 @@ pub struct SetupArea {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MapQuality {
+    Pass,
+    Low,
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SetupResult {
     pub areas: [AreaQuality; 8],
     pub overall: AreaQuality,
+    pub map_quality: MapQuality,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,6 +137,7 @@ impl Setup {
             quality.into_iter().max().map(|overall| SetupResult {
                 areas: quality,
                 overall,
+                map_quality: attempt.map_quality_result.unwrap_or(MapQuality::Missing),
             })
         } else {
             None

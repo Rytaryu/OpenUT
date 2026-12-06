@@ -14,8 +14,9 @@ pub(crate) const AUTOSTART_NOTICE: &str =
 pub(crate) const NEXT_RECORD_NOTICE: &str = "次にOpenUTを起動したときに、記録を取ります";
 #[cfg(windows)]
 pub(crate) const DEVELOPER_NOTICE: &str = "OpenUTを起動し直すと切り替わります";
-#[cfg(windows)]
-pub(crate) const ISSUE_URL: &str = "https://github.com/Rytaryu/OpenUT/issues/new/choose";
+#[cfg(any(windows, test))]
+pub(crate) const ISSUE_URL: &str =
+    "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report.yml";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Tone {
@@ -601,6 +602,14 @@ pub(crate) enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_url_opens_the_bug_report_template() {
+        assert_eq!(
+            ISSUE_URL,
+            "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report.yml"
+        );
+    }
 
     fn latest() -> AvailableRelease {
         AvailableRelease {
