@@ -40,7 +40,12 @@ fn version_reports_only_power_as_confirmed_from_the_actual_catalog() {
     );
     assert_eq!(
         openut::build_info::unconfirmed_features(),
-        [Operation::Tracking, Operation::Pairing, Operation::Setup]
+        [
+            Operation::Tracking,
+            Operation::Pairing,
+            Operation::Setup,
+            Operation::HostWifiQuery,
+        ]
     );
     match openut::build_info::current().kind {
         openut::build_info::BuildKind::Release => assert_eq!(lines.len(), 4),
@@ -48,7 +53,7 @@ fn version_reports_only_power_as_confirmed_from_the_actual_catalog() {
             assert_eq!(lines.len(), 5);
             assert_eq!(
                 lines[4],
-                "確かめる前 トラッキング、ペアリング、セットアップ（設定で入れたときだけ）"
+                "確かめる前 トラッキング、ペアリング、セットアップ、ホストへの問い合わせ（設定で入れたときだけ）"
             );
         }
     }
