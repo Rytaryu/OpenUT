@@ -171,13 +171,13 @@ pub fn start_failure_message(failure: Failure) -> String {
         },
         Failure::CloseTimedOut => lines.push("ドングルとの接続を閉じられませんでした".into()),
     }
-    lines.push("いまのバージョンで起動し直します".into());
+    lines.push("いまのバージョンで再起動します".into());
     lines.join("\n")
 }
 
 pub fn early_error_message(console_line: &str) -> String {
     format!(
-        "OpenUT {}を起動できませんでした\n{console_line}\n前のバージョンは前のフォルダーに残っています。\nそのOpenUT.exeを開くと、前のバージョンを使えます",
+        "OpenUT {}を起動できませんでした\n{console_line}\n前のフォルダーのOpenUT.exeを開くと、前のバージョンを使えます",
         crate::VERSION
     )
 }

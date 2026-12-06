@@ -337,8 +337,8 @@ fn status_action(line: Option<&Line>) -> Option<&'static str> {
         Line::HubStopped | Line::Health(WatchHealth::NotFound) => {
             Some("VIVE Hubを起動してください")
         }
-        Line::Health(WatchHealth::Unreadable) => Some("OpenUTを起動し直してください"),
-        Line::Health(WatchHealth::Stalled) => Some("VIVE Hubを起動し直してください"),
+        Line::Health(WatchHealth::Unreadable) => Some("OpenUTを再起動してください"),
+        Line::Health(WatchHealth::Stalled) => Some("VIVE Hubを再起動してください"),
         Line::Health(WatchHealth::FormatMismatch) => Some("OpenUTを新しいバージョンにしてください"),
         Line::Health(WatchHealth::Ok) | Line::Fault(_) => None,
     }
@@ -419,7 +419,7 @@ fn device_with_serial<'a>(
     };
     let preparing = row.identify_stalled && row.connection != Connection::Disconnected;
     let (status, tone) = if row.standby {
-        ("スタンバイ", DeviceTone::Standby)
+        ("電源オフ", DeviceTone::Standby)
     } else if preparing {
         ("準備中", DeviceTone::Waiting)
     } else {
@@ -441,7 +441,7 @@ fn device_with_serial<'a>(
         row_advice: if row.standby {
             Some(ActionText {
                 headline: String::new(),
-                action: Some("トラッカーの|電源ボタンで|入れ直してください".into()),
+                action: Some("トラッカーの|電源ボタンを押して、|電源を入れてください".into()),
                 tone: None,
             })
         } else if preparing {
@@ -456,8 +456,7 @@ fn device_with_serial<'a>(
                 .map(|elapsed| ActionText {
                     headline: format!("トラッキングが|{}|止まっています", loss_duration(elapsed)),
                     action: Some(
-                        "スタンバイに|入る前に、|トラッカーを|部屋が|見える方へ|向けてください"
-                            .into(),
+                        "カメラが|隠れていないか、|周りが|暗くないかを|確認してください".into(),
                     ),
                     tone: None,
                 })

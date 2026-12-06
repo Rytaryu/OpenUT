@@ -115,11 +115,11 @@ pub(super) fn screen(view: CalibrationView) -> Screen {
                 }
                 Completion::Waiting => {
                     screen.action =
-                        "枠で囲んだトラッカーを、カメラを外向きにして、胸の前に持ってください";
+                        "線で囲んだトラッカーを、カメラを外向きにして、胸の前に持ってください";
                 }
                 Completion::Fault => {
                     screen.action =
-                        "枠で囲んだトラッカーの案内を、メインウィンドウで確かめてください";
+                        "線で囲んだトラッカーの案内を、メインウィンドウで確かめてください";
                 }
                 Completion::Unknown => {}
             }
@@ -198,7 +198,7 @@ pub(super) fn failure(
             screen.action = "プレイエリアを変えずに、もう一度やり直してください";
         }
         Some("SpaceUnavailable") => {
-            screen.action = "SteamVRを起動し直してください";
+            screen.action = "SteamVRを再起動してください";
             screen.center = Center::None;
         }
         Some("SaveFailed") => {

@@ -236,7 +236,7 @@ fn tracker_shapes(
     for frame in 0..2 {
         let mut output = context.run_ui(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 640.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
                 time: Some(frame as f64),
                 ..Default::default()
             },
@@ -278,17 +278,17 @@ fn disconnected_standby_keeps_a_bright_name_and_a_crescent_beside_its_status() {
     first.host = false;
     first.connection = Connection::Disconnected;
     first.tone = DeviceTone::Standby;
-    first.status = "スタンバイ";
+    first.status = "電源オフ";
     first.row_advice = Some(ActionText {
         headline: String::new(),
-        action: Some("トラッカーの|電源ボタンで|入れ直してください".to_owned()),
+        action: Some("トラッカーの|電源ボタンを押して、|電源を入れてください".to_owned()),
         tone: None,
     });
     for width in [1000.0, 1120.0] {
         for with_actions in [false, true] {
             let shapes = tracker_shapes(&view, &actions, width, with_actions);
             let name = advice_text(&shapes, "VIVE Ultimate Tracker 1");
-            let status = advice_text(&shapes, "スタンバイ");
+            let status = advice_text(&shapes, "電源オフ");
             for text in [name, status] {
                 assert!(
                     text.galley
@@ -317,7 +317,10 @@ fn disconnected_standby_keeps_a_bright_name_and_a_crescent_beside_its_status() {
                         && (shape.center - crescent.center - vec2(2.4, -1.92)).length() < 0.01
             )));
             let band = row_advice_band(&shapes);
-            let action = advice_text(&shapes, "トラッカーの|電源ボタンで|入れ直してください");
+            let action = advice_text(
+                &shapes,
+                "トラッカーの|電源ボタンを押して、|電源を入れてください",
+            );
             let bounds = Rect::from_min_size(action.pos, action.galley.size());
             assert!(band.contains_rect(bounds));
             assert_eq!(band.left(), name.pos.x);
@@ -330,7 +333,7 @@ fn disconnected_standby_keeps_a_bright_name_and_a_crescent_beside_its_status() {
 
 #[test]
 fn loss_duration_band_wraps_without_moving_the_first_row_actions_or_clipping_the_next_row() {
-    const ACTION: &str = "スタンバイに|入る前に、|トラッカーを|部屋が|見える方へ|向けてください";
+    const ACTION: &str = "カメラが|隠れていないか、|周りが|暗くないかを|確認してください";
     for width in [1000.0, 1120.0] {
         let (mut view, actions) = fixture();
         let baseline = tracker_shapes(&view, &actions, width, true);
@@ -703,7 +706,7 @@ fn integrated_controls_follow_permissions_and_dispatch_only_visible_entries() {
                 let mut action = None;
                 let mut output = context.run_ui(
                     egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 640.0))),
                         events,
                         ..Default::default()
                     },
@@ -902,7 +905,7 @@ fn row_unpair_dispatches_the_matching_identity_and_preserves_empty_cells_and_pow
                 let mut action = None;
                 let mut output = context.run_ui(
                     egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 640.0))),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0))),
                         events,
                         ..Default::default()
                     },

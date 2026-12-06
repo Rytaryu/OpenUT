@@ -32,8 +32,8 @@ mod settings {
 
     const COMMAND_LIMIT: usize = 260;
     const QUOTE: u16 = b'"' as u16;
-    const READ_FAILED: &str = "Windowsの起動時に起動する設定を読み取れませんでした。";
-    const WRITE_FAILED: &str = "Windowsの起動時に起動する設定を変更できませんでした。";
+    const READ_FAILED: &str = "Windowsの起動時に起動する設定を読み取れませんでした";
+    const WRITE_FAILED: &str = "Windowsの起動時に起動する設定を変更できませんでした";
 
     fn command_for(executable: &[u16]) -> Option<Vec<u16>> {
         if !executable_path(executable) {

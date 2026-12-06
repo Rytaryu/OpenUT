@@ -120,17 +120,17 @@ fn reason_text(problem: Problem) -> Option<(&'static str, &'static str)> {
             "ドングルをPCに接続してから、やり直してください",
         ),
         Problem::Blocked(PairingBlock::CaptureOverflow) => (
-            "データを取りこぼしたので、操作を止めています",
-            "OpenUTを起動し直してください",
+            "ドングルとの通信に問題が起きたので、操作を止めています",
+            "OpenUTを再起動してください",
         ),
         Problem::Blocked(PairingBlock::HubAppeared) => (
             "VIVE Hubが起動したので、操作を止めています",
-            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+            "VIVE Hubを終了してから、OpenUTを再起動してください",
         ),
         Problem::Blocked(PairingBlock::FeatureUnavailable) => return None,
         Problem::OpenFailed => (
             "ペアリングを始められませんでした",
-            "ドングルを差し直すか、OpenUTを起動し直してください",
+            "ドングルを差し直すか、OpenUTを再起動してください",
         ),
     })
 }
@@ -173,19 +173,13 @@ fn primary(ui: &mut egui::Ui, text: &str, width: f32, focus: bool) -> bool {
 fn steps(ui: &mut egui::Ui, view: &PairingView) {
     let message = if crate::ui::pairing::admission_ended(view) {
         Some((
-            "受け付けを終えました",
+            "ペアリングの受付が終わりました",
             "もう一度ペアリングするには、閉じてから開き直してください",
         ))
     } else if view.free == 0 {
         Some((
-            "空きがありません",
-            if !view.unpair_available() {
-                "VIVE Hubで、使わないトラッカーのペアリングを解除してください"
-            } else if view.offline.is_empty() {
-                "ペアリングできるのは5台までです"
-            } else {
-                "使わないトラッカーのペアリングを解除してください"
-            },
+            "ペアリングできるのは5台までです",
+            "使わないトラッカーのペアリングを解除してください",
         ))
     } else {
         None
@@ -834,7 +828,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(texts.contains(&"受け付けを終えました"));
+        assert!(texts.contains(&"ペアリングの受付が終わりました"));
         assert!(texts.contains(&"もう一度ペアリングするには、閉じてから開き直してください"));
         assert!(!texts.contains(&"電源ボタンを2秒長押ししてください"));
         assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape,
@@ -889,10 +883,10 @@ mod tests {
         assert_eq!(full.free, 0);
         let output = render_contents(&full);
         assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
-            Shape::Text(shape) if shape.galley.text() == "空きがありません"
+            Shape::Text(shape) if shape.galley.text() == "ペアリングできるのは5台までです"
         )));
         assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape,
-            Shape::Text(shape) if shape.galley.text() == "受け付けを終えました"
+            Shape::Text(shape) if shape.galley.text() == "ペアリングの受付が終わりました"
         )));
         assert!(
             flow.apply(
@@ -917,6 +911,33 @@ mod tests {
     }
 
     #[test]
+    fn full_admission_always_offers_the_same_unpair_instruction() {
+        for connected in [0, 3, 5] {
+            let view = synthetic_view(connected, false, true);
+            assert_eq!(view.free, 0);
+            assert_eq!(view.offline.is_empty(), connected == 5);
+            let output = render_contents(&view);
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(shape) => Some(shape.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                texts
+                    .iter()
+                    .filter(|&&text| text == "ペアリングできるのは5台までです")
+                    .count(),
+                1
+            );
+            assert!(texts.contains(&"使わないトラッカーのペアリングを解除してください"));
+            assert!(!texts.iter().any(|text| text.contains("VIVE Hub")));
+        }
+    }
+
+    #[test]
     fn opening_query_keeps_pairing_instructions_until_admission_is_decided() {
         use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput, PairingState};
         let mut flow = Pairing::new(PairingConfig::default());
@@ -929,7 +950,7 @@ mod tests {
             Shape::Text(shape) if shape.galley.text() == "電源ボタンを2秒長押ししてください"
         )));
         assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape,
-            Shape::Text(shape) if shape.galley.text() == "受け付けを終えました"
+            Shape::Text(shape) if shape.galley.text() == "ペアリングの受付が終わりました"
         )));
     }
 
@@ -938,7 +959,7 @@ mod tests {
         let mut view = synthetic_view(3, false, false);
         view.notice = Some(PairingNotice::OpenExpired);
         let output = render_contents(&view);
-        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "受け付けを終えました")));
+        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "ペアリングの受付が終わりました")));
         assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text() == "もう一度ペアリングするには、閉じてから開き直してください")));
         assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape, Shape::Rect(shape) if shape.rect.width() == SLOT_WIDTH && shape.fill == BG)));
     }
@@ -1034,14 +1055,14 @@ mod tests {
         for block in [PairingBlock::CaptureOverflow, PairingBlock::HubAppeared] {
             let (title, body) = reason_text(Problem::Blocked(block)).unwrap();
             assert!(title.contains("操作を止めています"));
-            assert!(body.contains("OpenUT") && body.contains("起動し直してください"));
+            assert!(body.contains("OpenUT") && body.contains("再起動してください"));
             assert!(!body.contains("--try"));
         }
         assert!(
             reason_text(Problem::Blocked(PairingBlock::CaptureOverflow))
                 .unwrap()
                 .0
-                .contains("データを取りこぼしたので")
+                .contains("ドングルとの通信に問題が起きたので")
         );
         assert!(
             reason_text(Problem::Blocked(PairingBlock::HubAppeared))

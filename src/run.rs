@@ -530,7 +530,7 @@ mod windows {
         );
         let mut recording = if record {
             let local = env::var_os("LOCALAPPDATA")
-                .ok_or_else(|| "記録の保存先が見つかりません。".to_owned())?;
+                .ok_or_else(|| "データを保存するフォルダーが見つかりません。".to_owned())?;
             let dongle = devices.dongle().map_err(|error| error.to_string())?;
             let recording = Recording::open(
                 &PathBuf::from(local),
@@ -1706,7 +1706,7 @@ mod windows {
             let worker = spawn_windows_worker(Arc::clone(&gate), endpoint.to_owned(), move || {
                 runtime_clock.mono_us()
             })
-            .map_err(|_| "ドングルの送り口を開けませんでした。".to_owned())?;
+            .map_err(|_| "ドングルに接続できませんでした。".to_owned())?;
             let rate = match camera_rate {
                 crate::hub_camera_rate::CameraRate::Hz50 => CameraRate::Hz50,
                 crate::hub_camera_rate::CameraRate::Hz60 => CameraRate::Hz60,
@@ -1815,9 +1815,10 @@ mod windows {
             // Keep the send loop idle until the monitor completes a clean initial check.
             match first_probe.recv() {
                 Ok(false) => Ok(Self(cancel)),
-                Ok(true) => {
-                    Err("VIVE Hub が動いているため、命令の送信を開始できません。".to_owned())
-                }
+                Ok(true) => Err(
+                    "VIVE Hubが起動しています。VIVE Hubを終了してから、OpenUTを起動してください。"
+                        .to_owned(),
+                ),
                 Err(_) => Err("VIVE Hub の動作を確認できませんでした。".to_owned()),
             }
         }
@@ -1905,7 +1906,7 @@ mod windows {
     }
 
     fn recording_error(error: io::Error) -> String {
-        format!("記録を書き込めませんでした（{}）。", error.kind())
+        format!("データを書き込めませんでした（{}）。", error.kind())
     }
 
     fn console_error(_: io::Error) -> String {

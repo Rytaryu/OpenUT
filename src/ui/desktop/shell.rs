@@ -472,7 +472,7 @@ fn run_inner_result(
     let font_definitions = fonts::load()?;
     let mut event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
-        .map_err(|error| format!("イベントループを開始できませんでした。{error}"))?;
+        .map_err(|error| format!("ウィンドウを表示できませんでした。{error}"))?;
     let window = Rc::new(Window::default());
     let window_for_app = Rc::clone(&window);
     let icon = Arc::new(image(Overall::Waiting, None)?);
@@ -542,7 +542,7 @@ fn run_inner_result(
     state.window_opened = desktop.window.state.borrow().openings > 0;
     state.end = end_choice.or(end).unwrap_or_default();
     finish_native_desktop(desktop, &mut event_loop, &mut DesktopCleanup::default())?;
-    run_result.map_err(|error| format!("ウィンドウとトレイを実行できませんでした。{error}"))?;
+    run_result.map_err(|error| format!("ウィンドウを表示できませんでした。{error}"))?;
     if let Some(error) = tray_error {
         return Err(format!("トレイを表示できませんでした。{error}"));
     }

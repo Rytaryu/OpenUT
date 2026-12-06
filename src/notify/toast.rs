@@ -53,15 +53,13 @@ mod tests {
         assert_eq!(toast.title, "トラッキングが始まりません");
         assert_eq!(
             toast.body.as_deref(),
-            Some(
-                "トラッカー2（…0001）の電源だけを入れ直してください。\nほかのトラッカーとドングルは、そのままにしてください。\n"
-            )
+            Some("トラッカー2（…0001）の電源だけを入れ直してください。\n")
         );
         assert_eq!(toast.attribution, None);
 
         notice.step = Step::Resolved;
         let toast = toast_text(&notice, 30, true).unwrap();
-        assert_eq!(toast.title, "トラッキングが始まらない問題が直りました");
+        assert_eq!(toast.title, "トラッキングが始まりました");
         assert_eq!(toast.body, None);
         assert_eq!(toast.attribution, Some("OpenUT"));
     }

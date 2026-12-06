@@ -121,7 +121,7 @@ mod windows {
         pub(in crate::run) fn action(&self, action: PairingAction) -> Result<(), String> {
             self.requests
                 .send(Request::Action(action))
-                .map_err(|_| "ペアリングの試験は終了しました。".to_owned())
+                .map_err(|_| "操作を受け付けられませんでした。もう一度押してください".to_owned())
         }
 
         pub(in crate::run) fn quit(&self, user_quit: bool) {

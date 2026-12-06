@@ -94,7 +94,7 @@ fn standby_advice_has_priority_and_never_occupies_the_notice_panel() {
         assert_eq!(model.overall, Overall::Ok);
         assert_eq!(model.count.as_deref(), Some("現在トラッキング中：1 / 2"));
         let standby = &model.devices[0];
-        assert_eq!(standby.status, "スタンバイ");
+        assert_eq!(standby.status, "電源オフ");
         assert_eq!(standby.tone, DeviceTone::Standby);
         assert_eq!(
             crate::ui::style::indicator(standby.tone),
@@ -104,7 +104,7 @@ fn standby_advice_has_priority_and_never_occupies_the_notice_panel() {
         assert!(advice.headline.is_empty());
         assert_eq!(
             advice.action.as_deref(),
-            Some("トラッカーの|電源ボタンで|入れ直してください")
+            Some("トラッカーの|電源ボタンを押して、|電源を入れてください")
         );
         assert_eq!(advice.tone, None);
         assert_eq!(tray(&display, 60).tooltip, "正常 1/1");
@@ -130,7 +130,7 @@ fn loss_advice_truncates_minutes_and_never_overrides_preparation() {
         );
         assert_eq!(
             advice.action.as_deref(),
-            Some("スタンバイに|入る前に、|トラッカーを|部屋が|見える方へ|向けてください")
+            Some("カメラが|隠れていないか、|周りが|暗くないかを|確認してください")
         );
         assert_eq!(advice.tone, None);
         assert_eq!(view.status, "同期中");
@@ -488,7 +488,7 @@ fn tray_distinguishes_ok_waiting_fault_and_unavailable_data() {
     display.line = Some(Line::Health(WatchHealth::Stalled));
     let stale = tray(&display, 60);
     assert_eq!(stale.overall, Overall::Waiting);
-    assert_eq!(stale.tooltip, "待機中：VIVE Hubを起動し直してください");
+    assert_eq!(stale.tooltip, "待機中：VIVE Hubを再起動してください");
     display.line = None;
     assert_eq!(tray(&display, 60).tooltip, "待機中");
 
@@ -543,11 +543,11 @@ fn window_only_shows_display_lines_and_prescribed_user_actions() {
         ),
         (
             Line::Health(WatchHealth::Unreadable),
-            "OpenUTを起動し直してください",
+            "OpenUTを再起動してください",
         ),
         (
             Line::Health(WatchHealth::Stalled),
-            "VIVE Hubを起動し直してください",
+            "VIVE Hubを再起動してください",
         ),
         (
             Line::Health(WatchHealth::FormatMismatch),

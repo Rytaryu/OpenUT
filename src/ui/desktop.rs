@@ -9,6 +9,8 @@ use openut_core::display::DisplayModel;
 use super::view;
 
 mod console;
+#[cfg(test)]
+mod copy_screenshots;
 pub(super) mod fonts;
 pub(super) mod frame;
 

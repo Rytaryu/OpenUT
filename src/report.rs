@@ -682,15 +682,15 @@ impl Omission {
     pub fn message(self) -> &'static str {
         match self {
             Self::EnvironmentPrivacy => {
-                "環境の情報は、個人の情報を除けなかったため、入れていません"
+                "environment.txt は、個人の情報を除けなかったため、入れていません"
             }
             Self::LogsPrivacy => {
                 "アプリのログの一部は、個人の情報を除けなかったため、入れていません"
             }
             Self::RecordingPrivacy => {
-                "ドングルの記録は、個人の情報を除けなかったため、入れていません"
+                "dongle/record.jsonl は、個人の情報を除けなかったため、入れていません"
             }
-            Self::RecordingSize => "ドングルの記録は、大きすぎるため、入れていません",
+            Self::RecordingSize => "dongle/record.jsonl は、大きすぎるため、入れていません",
             Self::LogsSize => "大きさの上限を超えるアプリのログは、入れていません",
             Self::UnreadableLog => "読めないアプリのログは、入れていません",
         }
@@ -739,7 +739,7 @@ impl PreparedBundle {
         }
         if self.omitted_record_lines > 0 {
             text.push_str(&format!(
-                "ドングルの記録の途中から{}行を除きました。\n",
+                "dongle/record.jsonl の途中から{}行を除きました。\n",
                 self.omitted_record_lines
             ));
         }
