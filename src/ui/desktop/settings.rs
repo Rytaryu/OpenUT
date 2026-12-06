@@ -45,6 +45,7 @@ impl SettingsWindow {
             preferences,
         );
         release_state.starting_unconfirmed = starting_unconfirmed;
+        release_state.installed = openut::installer_io::is_installed();
         if !launch.opens_initial_window() {
             release_state.hub_question.defer();
         }

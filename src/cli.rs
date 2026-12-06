@@ -27,7 +27,8 @@ mod watcher;
 
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
-const DESKTOP_USAGE: &str = "openut [--autostart] [--record] [--config FILE] | openut --log-watch";
+pub(crate) const DESKTOP_USAGE: &str =
+    "openut [--autostart] [--record] [--config FILE] | openut --log-watch";
 const RUN_USAGE: &str = "openut run [--config FILE] [--record]";
 const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けずに起動してください";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
@@ -64,15 +65,27 @@ pub(crate) enum DesktopRequest {
 }
 
 #[cfg(any(windows, test))]
+pub(crate) fn is_desktop_arguments(first: Option<&std::ffi::OsStr>) -> bool {
+    first.is_none_or(|flag| {
+        matches!(
+            flag.to_str(),
+            Some(
+                "--autostart"
+                    | "--record"
+                    | "--config"
+                    | "--log-watch"
+                    | "--try"
+                    | "--updated-from"
+            )
+        )
+    })
+}
+
+#[cfg(any(windows, test))]
 pub(crate) fn desktop_request(
     args: &mut Peekable<impl Iterator<Item = OsString>>,
 ) -> Result<Option<DesktopRequest>, String> {
-    let desktop = args.peek().is_none_or(|flag| {
-        matches!(
-            flag.to_str(),
-            Some("--autostart" | "--record" | "--config" | "--log-watch" | "--try")
-        )
-    });
+    let desktop = is_desktop_arguments(args.peek().map(OsString::as_os_str));
     if !desktop {
         return Ok(None);
     }
@@ -976,6 +989,7 @@ mod command_tests {
             vec!["--config", "a.toml", "--config", "b.toml"],
             vec!["--config"],
             vec!["--config", "--record"],
+            vec!["--config", "--updated-from", "0.1.0", "synthetic.toml"],
             vec!["--autostart", "--unknown"],
             vec!["--record", "extra"],
         ] {

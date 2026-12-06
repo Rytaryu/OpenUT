@@ -7,7 +7,35 @@ mod cli;
 mod ui;
 
 fn main() -> ExitCode {
-    let args = std::env::args_os().skip(1);
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    let args = if cli::is_desktop_arguments(args.first().map(std::ffi::OsString::as_os_str)) {
+        match openut::restart::update::initialize_startup(args) {
+            Ok(args) => args,
+            Err(_) => {
+                ui::attach_parent_console();
+                eprintln!("{}", cli::DESKTOP_USAGE);
+                return failure_exit(
+                    cli::argument_error(cli::DESKTOP_USAGE.to_owned()),
+                    Default::default(),
+                    false,
+                );
+            }
+        }
+    } else {
+        args
+    };
+    #[cfg(windows)]
+    if openut::restart::update::is_updated() {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+            openut::update::install_io::cleanup_after_update(
+                &std::path::PathBuf::from(local)
+                    .join("OpenUT")
+                    .join("updates"),
+            );
+        }
+    }
+    let args = args.into_iter();
     #[cfg(windows)]
     let args = {
         let mut args = args.peekable();

@@ -1,19 +1,4 @@
 use super::*;
-pub(super) fn inventory() -> Vec<ArchiveEntry> {
-    [
-        "OpenUT-0.2.0/OpenUT.exe",
-        "OpenUT-0.2.0/VERSION.txt",
-        "OpenUT-0.2.0/openut/driver.vrdrivermanifest",
-    ]
-    .into_iter()
-    .map(|name| ArchiveEntry {
-        name: name.into(),
-        size: 10,
-        kind: EntryKind::File,
-        enclosed: true,
-    })
-    .collect()
-}
 
 #[test]
 fn every_busy_operation_blocks_before_download_and_cancelling_has_its_own_reason() {
@@ -70,7 +55,7 @@ fn every_busy_operation_blocks_before_download_and_cancelling_has_its_own_reason
 #[test]
 fn both_sha256_sources_must_match_and_hexadecimal_case_is_ignored() {
     let actual = [0xab; 32];
-    let checksum = format!("{}  test.zip\n", "AB".repeat(32));
+    let checksum = format!("{}  test-setup.exe\n", "AB".repeat(32));
     assert_eq!(verify_checksum(actual, actual, checksum.as_bytes()), Ok(()));
     assert_eq!(
         verify_checksum([0; 32], actual, checksum.as_bytes()),
@@ -89,104 +74,6 @@ fn both_sha256_sources_must_match_and_hexadecimal_case_is_ignored() {
             Err(InstallFailure::InvalidFile)
         );
     }
-}
-
-#[test]
-fn archive_inventory_rejects_each_escape_alias_type_and_size_violation_before_extraction() {
-    assert_eq!(validate_inventory("0.2.0", &inventory()).unwrap().len(), 3);
-    for name in [
-        "../outside",
-        "/OpenUT-0.2.0/OpenUT.exe",
-        "OpenUT-0.2.0/../outside",
-        "OpenUT-0.2.0/C:stream",
-        "Other/OpenUT.exe",
-        "OpenUT-0.2.0/CON",
-        "OpenUT-0.2.0/file.",
-        "OpenUT-0.2.0\\outside",
-    ] {
-        let mut entries = inventory();
-        entries.push(ArchiveEntry {
-            name: name.into(),
-            size: 1,
-            kind: EntryKind::File,
-            enclosed: true,
-        });
-        assert!(validate_inventory("0.2.0", &entries).is_err(), "{name}");
-    }
-    let mut duplicate = inventory();
-    duplicate.push(ArchiveEntry {
-        name: "OpenUT-0.2.0/openut.EXE".into(),
-        size: 1,
-        kind: EntryKind::File,
-        enclosed: true,
-    });
-    assert!(validate_inventory("0.2.0", &duplicate).is_err());
-    let mut nested = inventory();
-    nested.push(ArchiveEntry {
-        name: "OpenUT-0.2.0/OpenUT.exe/child".into(),
-        size: 1,
-        kind: EntryKind::File,
-        enclosed: true,
-    });
-    assert!(validate_inventory("0.2.0", &nested).is_err());
-    let mut symbolic = inventory();
-    symbolic[0].kind = EntryKind::Symlink;
-    assert!(validate_inventory("0.2.0", &symbolic).is_err());
-    let mut not_enclosed = inventory();
-    not_enclosed[0].enclosed = false;
-    assert!(validate_inventory("0.2.0", &not_enclosed).is_err());
-    let mut too_large = inventory();
-    too_large[0].size = EXPANDED_LIMIT;
-    assert!(validate_inventory("0.2.0", &too_large).is_err());
-    let too_many = vec![inventory()[0].clone(); ENTRY_LIMIT + 1];
-    assert!(validate_inventory("0.2.0", &too_many).is_err());
-    for missing in 0..3 {
-        let mut entries = inventory();
-        entries.remove(missing);
-        assert!(validate_inventory("0.2.0", &entries).is_err());
-    }
-}
-
-#[test]
-fn extracted_version_and_manifest_are_checked_without_running_the_executable() {
-    assert_eq!(
-        verify_version_file(
-            "0.2.0",
-            "OpenUT 0.2.0\ncommit xyz\n種類 リリース\nfeatures\n".as_bytes()
-        ),
-        Ok(())
-    );
-    assert!(
-        verify_version_file(
-            "0.2.0",
-            "OpenUT 0.1.0\ncommit xyz\n種類 リリース\n".as_bytes()
-        )
-        .is_err()
-    );
-    assert!(
-        verify_version_file(
-            "0.2.0",
-            "OpenUT 0.2.0\ncommit xyz\n種類 開発版\n".as_bytes()
-        )
-        .is_err()
-    );
-    assert!(verify_version_file("0.2.0", b"\xff").is_err());
-    assert_eq!(verify_manifest(br#"{"name":"openut"}"#), Ok(()));
-    assert!(verify_manifest(br#"{"name":"other"}"#).is_err());
-}
-
-#[test]
-fn side_by_side_paths_refuse_reuse_and_keep_the_current_directory() {
-    let paths = install_paths(Path::new("/apps/old/OpenUT.exe"), "0.2.0").unwrap();
-    assert_eq!(paths.destination, Path::new("/apps/OpenUT-0.2.0"));
-    assert_eq!(paths.partial, Path::new("/apps/OpenUT-0.2.0.partial"));
-    assert_eq!(
-        paths.extracted_root,
-        Path::new("/apps/OpenUT-0.2.0.partial/OpenUT-0.2.0")
-    );
-    let direct = install_paths(Path::new("/OpenUT.exe"), "0.2.0").unwrap();
-    assert_eq!(direct.destination, Path::new("/OpenUT-0.2.0"));
-    assert!(refuse_existing(true).is_err());
 }
 
 #[test]

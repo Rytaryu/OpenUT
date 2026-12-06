@@ -203,6 +203,25 @@ function Invoke-SmokeCase {
     }
 }
 
+function Install-InnoCompiler([string]$Scratch) {
+    $tool = Join-Path $scratch 'inno'
+    $download = Join-Path $scratch 'innosetup-7.1.1-x64.exe'
+    Invoke-WebRequest -Uri $script:InnoUrl -OutFile $download
+    $signature = Get-AuthenticodeSignature -LiteralPath $download
+    $publisher = if ($null -ne $signature.SignerCertificate) {
+        $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+    } else { '' }
+    Invoke-VerifiedInno @{ Hash = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash; Status = [string]$signature.Status; Publisher = $publisher } {
+        Invoke-Native $download @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$tool")
+    }
+    $iscc = Join-Path $tool 'ISCC.exe'
+    $compilerVersion = @(& $iscc --version)
+    if ($LASTEXITCODE -ne 0 -or $compilerVersion.Count -ne 1 -or $compilerVersion[0] -cne '7.1.1') {
+        throw 'The private Inno compiler is not exactly 7.1.1.'
+    }
+    return $iscc
+}
+
 function Invoke-InstallerBuild {
     Assert-CiContext $IsWindows $env:GITHUB_ACTIONS $env:RUNNER_OS
     Assert-BuildInputs $Version $VersionInfoVersion $SourceDir $OutputDir $OutputBaseName
@@ -219,21 +238,7 @@ function Invoke-InstallerBuild {
     New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
     $scratch = Join-Path $env:RUNNER_TEMP ("openut-inno-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $scratch | Out-Null
-    $tool = Join-Path $scratch 'inno'
-    $download = Join-Path $scratch 'innosetup-7.1.1-x64.exe'
-    Invoke-WebRequest -Uri $script:InnoUrl -OutFile $download
-    $signature = Get-AuthenticodeSignature -LiteralPath $download
-    $publisher = if ($null -ne $signature.SignerCertificate) {
-        $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
-    } else { '' }
-    Invoke-VerifiedInno @{ Hash = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash; Status = [string]$signature.Status; Publisher = $publisher } {
-        Invoke-Native $download @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/DIR=$tool")
-    }
-    $iscc = Join-Path $tool 'ISCC.exe'
-    $compilerVersion = @(& $iscc --version)
-    if ($LASTEXITCODE -ne 0 -or $compilerVersion.Count -ne 1 -or $compilerVersion[0] -cne '7.1.1') {
-        throw 'The private Inno compiler is not exactly 7.1.1.'
-    }
+    $iscc = Install-InnoCompiler $scratch
     $compilerArguments = @("/DAppVersion=$Version", "/DVersionInfoVersion=$VersionInfoVersion", "/DSourceDir=$SourceDir",
         "/DOutputDir=$OutputDir", "/DOutputBaseName=$OutputBaseName", (Join-Path $PSScriptRoot '..\..\installer\openut.iss'))
     & $iscc @compilerArguments

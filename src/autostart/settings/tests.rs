@@ -221,7 +221,7 @@ fn uninstall_native_ordinal_comparison_controls_the_actual_run_value_removal() {
 }
 
 #[test]
-fn startup_repair_requires_a_present_mismatch_and_manual_or_updated_launch() {
+fn startup_repair_requires_a_present_mismatch_and_manual_launch() {
     let first = command_for(&wide(FIRST)).unwrap();
     let exact = RunValue::Command(first.clone());
     let moved = RunValue::Command(command_for(&wide(MOVED)).unwrap());
@@ -242,7 +242,7 @@ fn startup_repair_requires_a_present_mismatch_and_manual_or_updated_launch() {
                     plan.repair,
                     registered.is_some()
                         && registered != Some(&exact)
-                        && (launch == DesktopLaunch::Manual || updated)
+                        && launch == DesktopLaunch::Manual
                 );
             }
         }
@@ -322,7 +322,7 @@ fn explicit_switch_changes_only_openut() {
 }
 
 #[test]
-fn ordinary_autostart_does_not_repair_but_manual_and_first_updated_launch_do() {
+fn neither_ordinary_nor_first_updated_autostart_repairs_but_manual_launch_does() {
     let registry = FakeRegistry::default();
     let replacement = command_for(&wide(MOVED)).unwrap();
     for original in [
@@ -362,7 +362,11 @@ fn ordinary_autostart_does_not_repair_but_manual_and_first_updated_launch_do() {
             assert_eq!(repair_error, None);
             assert_eq!(
                 registry.read_openut().unwrap(),
-                Some(RunValue::Command(replacement.clone()))
+                Some(if launch == DesktopLaunch::Manual {
+                    RunValue::Command(replacement.clone())
+                } else {
+                    original.clone()
+                })
             );
         }
     }
@@ -380,8 +384,8 @@ fn replaying_manual_start_update_and_later_autostart_keeps_the_new_registration(
     for (at, launch, updated, expected, actual) in [
         (0, DesktopLaunch::Autostart, false, &new, &old),
         (10, DesktopLaunch::Manual, false, &new, &new),
-        (20, DesktopLaunch::Autostart, true, &old, &old),
-        (30, DesktopLaunch::Autostart, false, &new, &old),
+        (20, DesktopLaunch::Autostart, true, &old, &new),
+        (30, DesktopLaunch::Autostart, false, &new, &new),
     ] {
         let (_, error) = Switch::start(&registry, launch, updated, Some(expected));
         assert_eq!(error, None, "event at {at}");

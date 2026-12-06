@@ -33,12 +33,25 @@ jobs:
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install
+      - name: Prepare the native Inno argument probe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .github/scripts/prepare-installer-argv-probe.ps1
       - name: Verify
         shell: bash
         env:
           OPENUT_SKIP_SCRIPT_TESTS: '1'
           OPENUT_UI_CAPTURE_DIR: ${{ runner.os == 'Windows' && format('{0}/openut-ui-captures', runner.temp) || '' }}
         run: bash .github/scripts/verify.sh
+      - name: Check Rust arguments in the actual Inno parser
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $test = 'restart::update::tests::installer_arguments_round_trip_through_inno'
+          $tests = @(cargo test --locked --lib -- --list)
+          if ($LASTEXITCODE -ne 0 -or "$test`: test" -cnotin $tests) { throw 'Native Inno test is missing.' }
+          cargo test --locked --lib $test -- --ignored --exact
+          if ($LASTEXITCODE -ne 0) { throw 'Native Inno argument test failed.' }
       - name: Rasterize the actual egui Windows captures
         if: always() && runner.os == 'Windows'
         shell: bash
