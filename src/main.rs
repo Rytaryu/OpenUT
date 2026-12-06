@@ -26,14 +26,14 @@ fn main() -> ExitCode {
         args
     };
     #[cfg(windows)]
-    if openut::restart::update::is_updated() {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
-            openut::update::install_io::cleanup_after_update(
-                &std::path::PathBuf::from(local)
-                    .join("OpenUT")
-                    .join("updates"),
-            );
-        }
+    if openut::restart::update::is_updated()
+        && let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty())
+    {
+        openut::update::install_io::cleanup_after_update(
+            &std::path::PathBuf::from(local)
+                .join("OpenUT")
+                .join("updates"),
+        );
     }
     let args = args.into_iter();
     #[cfg(windows)]
