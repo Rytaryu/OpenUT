@@ -50,7 +50,8 @@ impl CheckResult {
             Self::Ready => 0,
             Self::OpenUtRunning => 10,
             Self::SteamVrRunning => 11,
-            Self::Wait | Self::Unknown => 1,
+            Self::Wait => 1,
+            Self::Unknown => 12,
         }
     }
 
@@ -176,11 +177,10 @@ fn check_with(
             CheckResult::OpenUtRunning
         };
     }
-    if unknown {
-        return CheckResult::Unknown;
-    }
     if steamvr_running && (operation == Operation::Uninstall || driver_folder_exists) {
         CheckResult::SteamVrRunning
+    } else if unknown {
+        CheckResult::Unknown
     } else {
         CheckResult::Ready
     }
@@ -350,7 +350,8 @@ mod tests {
             ),
             CheckResult::Unknown
         );
-        assert!(![0, 10, 11].contains(&CheckResult::Unknown.exit_code()));
+        assert_eq!(CheckResult::Unknown.exit_code(), 12);
+        assert_eq!(CheckResult::Wait.exit_code(), 1);
     }
 
     #[test]
@@ -372,6 +373,76 @@ mod tests {
                         Ok(&entries)
                     ),
                     expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn known_steamvr_stop_takes_priority_over_unknown_candidate_paths() {
+        let fail = |_: &[u16], _: &[u16]| Err(CompareError::Unavailable);
+        for name in ["vrserver.exe", "vrmonitor.exe"] {
+            for path in [None, Some(r"C:\Other\OpenUT.exe")] {
+                let entries = [
+                    process(2, "OpenUT.exe", path),
+                    process(3, name, Some(&format!(r"C:\SteamVR\{name}"))),
+                ];
+                for entries in [entries.to_vec(), entries.into_iter().rev().collect()] {
+                    for (operation, exists, expected) in [
+                        (Operation::Prepare, true, CheckResult::SteamVrRunning),
+                        (Operation::Prepare, false, CheckResult::Unknown),
+                        (Operation::Uninstall, true, CheckResult::SteamVrRunning),
+                        (Operation::Uninstall, false, CheckResult::SteamVrRunning),
+                    ] {
+                        let result = check_with(
+                            operation,
+                            Path::new(r"C:\Apps\OpenUT"),
+                            1,
+                            exists,
+                            Duration::ZERO,
+                            Ok(&entries),
+                            &fail,
+                        );
+                        assert_eq!(result, expected);
+                        assert_eq!(result.exit_code(), expected.exit_code());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn known_openut_wait_and_deadline_take_priority_over_unknown_candidates() {
+        let compare = |left: &[u16], right: &[u16]| {
+            if left == right {
+                Ok(true)
+            } else {
+                Err(CompareError::Unavailable)
+            }
+        };
+        let entries = [
+            process(2, "OpenUT.exe", Some(r"C:\Apps\OpenUT\OpenUT.exe")),
+            process(3, "OpenUT.exe", Some(r"C:\Other\OpenUT.exe")),
+            process(4, "vrserver.exe", Some(r"C:\SteamVR\vrserver.exe")),
+        ];
+        for operation in [Operation::Prepare, Operation::Uninstall] {
+            for (elapsed, expected) in [
+                (operation.timeout() - POLL_INTERVAL, CheckResult::Wait),
+                (operation.timeout(), CheckResult::OpenUtRunning),
+            ] {
+                let result = check_with(
+                    operation,
+                    Path::new(r"C:\Apps\OpenUT"),
+                    1,
+                    true,
+                    elapsed,
+                    Ok(&entries),
+                    &compare,
+                );
+                assert_eq!(result, expected);
+                assert_eq!(
+                    result.exit_code(),
+                    if expected == CheckResult::Wait { 1 } else { 10 }
                 );
             }
         }
@@ -430,18 +501,17 @@ mod tests {
         );
         let entries = [process(2, "OpenUT.exe", Some(r"C:\Apps\équipe\OpenUT.exe"))];
         for operation in [Operation::Prepare, Operation::Uninstall] {
-            assert_eq!(
-                check_with(
-                    operation,
-                    folder,
-                    1,
-                    true,
-                    Duration::ZERO,
-                    Ok(&entries),
-                    &fail
-                ),
-                CheckResult::Unknown
+            let result = check_with(
+                operation,
+                folder,
+                1,
+                true,
+                Duration::ZERO,
+                Ok(&entries),
+                &fail,
             );
+            assert_eq!(result, CheckResult::Unknown);
+            assert_eq!(result.exit_code(), 12);
         }
     }
 

@@ -69,6 +69,7 @@ PrepareOpenUtRunning=OpenUT を終了してから、もう一度インストー�
 PrepareSteamVrRunning=SteamVR を終了してから、もう一度インストーラーを開いてください。
 UninstallOpenUtRunning=OpenUT を終了してから、もう一度アンインストールしてください。
 UninstallSteamVrRunning=SteamVR を終了してから、もう一度アンインストールしてください。
+UninstallUnknown=OpenUT が終了しているかを確認できませんでした。OpenUT と SteamVR を終了してから、もう一度アンインストールしてください。くり返し出るときは、次のページを確認してください。
 UnregisterFailed=SteamVR に OpenUT の登録が残っています。次のページの手順で外してください。
 RestoreHubFailed=VIVE Hub の SteamVR ドライバーを有効に戻せませんでした。次のページの手順で戻してください。
 CleanupUnknown=SteamVR の登録などを片づけられたか確認できませんでした。次のページを確認してください。
@@ -152,14 +153,17 @@ begin
 end;
 
 { Exec false returns a Windows error, not an application exit code. }
-function ExecuteHidden(const Filename, Parameters, WorkingDirectory: String): Integer;
+function ExecuteHidden(const Filename, Parameters, WorkingDirectory: String;
+  var Launched: Boolean): Integer;
 var
   ExitCode: Integer;
 begin
   Result := -1;
+  Launched := False;
   try
-    if Exec(Filename, Parameters, WorkingDirectory, SW_HIDE,
-      ewWaitUntilTerminated, ExitCode) then
+    Launched := Exec(Filename, Parameters, WorkingDirectory, SW_HIDE,
+      ewWaitUntilTerminated, ExitCode);
+    if Launched then
       Result := ExitCode;
   except
     Log('OpenUT installer helper could not run.');
@@ -169,13 +173,14 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ExitCode: Integer;
+  Launched: Boolean;
 begin
   Result := '';
   try
     ExtractTemporaryFile('openut-setup-check.exe');
     ExitCode := ExecuteHidden(ExpandConstant('{tmp}\openut-setup-check.exe'),
       'installer prepare ' + QuoteArgument(ExpandConstant('{app}')),
-      ExpandConstant('{tmp}'));
+      ExpandConstant('{tmp}'), Launched);
     case ExitCode of
       0: Log('OpenUT installer preparation succeeded.');
       10: Result := CustomMessage('PrepareOpenUtRunning');
@@ -208,11 +213,12 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Warning: String;
+  Launched: Boolean;
 begin
   if CurUninstallStep = usUninstall then
   begin
     CleanupResult := ExecuteHidden(ExpandConstant('{app}\OpenUT.exe'),
-      'installer uninstall', ExpandConstant('{app}'));
+      'installer uninstall', ExpandConstant('{app}'), Launched);
     { Keep Abort outside ExecuteHidden's exception handler: no files are removed. }
     if CleanupResult = 10 then
     begin
@@ -222,6 +228,15 @@ begin
     if CleanupResult = 11 then
     begin
       SuppressibleMsgBox(CustomMessage('UninstallSteamVrRunning'), mbError, MB_OK, IDOK);
+      Abort;
+    end;
+    { An unexpected application exit cannot prove that the process check finished. }
+    if Launched and (CleanupResult <> 0) and (CleanupResult <> 20) and
+      (CleanupResult <> 21) and (CleanupResult <> 22) then
+    begin
+      SuppressibleMsgBox(CustomMessage('UninstallUnknown') + #13#10#13#10 +
+        'https://github.com/Rytaryu/OpenUT/blob/v{#AppVersion}/docs/guide/update-and-uninstall.md',
+        mbError, MB_OK, IDOK);
       Abort;
     end;
     if CleanupResult <> 0 then

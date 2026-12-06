@@ -84,7 +84,7 @@ pub fn run(operation: Operation, folder: Option<&Path>) -> i32 {
     {
         let _ = (operation, folder);
         println!("{}", CheckResult::Unknown.line());
-        1
+        CheckResult::Unknown.exit_code()
     }
 }
 
@@ -195,7 +195,7 @@ mod windows {
             Ok((mut host, folder)) => execute(&mut host, operation, &folder, std::process::id()),
             Err(_) => {
                 println!("{}", CheckResult::Unknown.line());
-                1
+                CheckResult::Unknown.exit_code()
             }
         }
     }
@@ -307,31 +307,122 @@ mod tests {
     #[test]
     fn deadlines_and_unknown_snapshots_never_clean_up() {
         for operation in [Operation::Prepare, Operation::Uninstall] {
+            for mixed_unknown in [false, true] {
+                let mut fake = Fake {
+                    snapshots: (0..=operation.timeout().as_millis() / 500)
+                        .map(|_| {
+                            let mut entries = vec![target()];
+                            if mixed_unknown {
+                                entries.push(Process {
+                                    pid: 3,
+                                    executable: None,
+                                    ..target()
+                                });
+                                entries.push(Process {
+                                    pid: 4,
+                                    name: "vrserver.exe".into(),
+                                    executable: None,
+                                });
+                            }
+                            Ok(entries)
+                        })
+                        .collect(),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    execute(&mut fake, operation, Path::new(r"C:\Apps\OpenUT"), 1),
+                    10
+                );
+                assert_eq!(fake.at, operation.timeout());
+                assert!(fake.calls.is_empty());
+            }
+        }
+        for operation in [Operation::Prepare, Operation::Uninstall] {
+            for wait_first in [false, true] {
+                let mut fake = Fake::default();
+                if wait_first {
+                    fake.snapshots.push_back(Ok(vec![target()]));
+                }
+                fake.snapshots.push_back(Err(io::Error::other("snapshot")));
+                assert_eq!(
+                    execute(&mut fake, operation, Path::new(r"C:\Apps\OpenUT"), 1),
+                    12
+                );
+                assert_eq!(
+                    fake.at,
+                    if wait_first {
+                        installer::POLL_INTERVAL
+                    } else {
+                        Duration::ZERO
+                    }
+                );
+                assert!(fake.calls.is_empty());
+                assert_eq!(fake.logs, [CheckResult::Unknown.line()]);
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_candidates_keep_known_stop_reasons_and_never_run_cleanup() {
+        for name in ["vrserver.exe", "vrmonitor.exe"] {
+            for (operation, exists, expected) in [
+                (Operation::Prepare, true, 11),
+                (Operation::Prepare, false, 12),
+                (Operation::Uninstall, false, 11),
+            ] {
+                let mut fake = Fake {
+                    exists,
+                    snapshots: [Ok(vec![
+                        Process {
+                            executable: None,
+                            ..target()
+                        },
+                        Process {
+                            pid: 3,
+                            name: name.into(),
+                            executable: Some(PathBuf::from(format!(r"C:\SteamVR\{name}"))),
+                        },
+                    ])]
+                    .into(),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    execute(&mut fake, operation, Path::new(r"C:\Apps\OpenUT"), 1),
+                    expected
+                );
+                assert_eq!(fake.at, Duration::ZERO);
+                assert!(fake.calls.is_empty());
+                assert_eq!(fake.logs.len(), 1);
+                assert!(!fake.logs[0].contains(['\\', '/']));
+            }
+        }
+    }
+
+    #[test]
+    fn a_comparison_failure_returns_unknown_without_running_cleanup() {
+        let folder = PathBuf::from(format!(r"C:\{}", "a".repeat(32_768)));
+        for operation in [Operation::Prepare, Operation::Uninstall] {
             let mut fake = Fake {
-                snapshots: (0..=operation.timeout().as_millis() / 500)
-                    .map(|_| Ok(vec![target()]))
-                    .collect(),
+                snapshots: [Ok(vec![Process {
+                    executable: Some(folder.join("OpenUT.exe")),
+                    ..target()
+                }])]
+                .into(),
                 ..Default::default()
             };
-            assert_eq!(
-                execute(&mut fake, operation, Path::new(r"C:\Apps\OpenUT"), 1),
-                10
-            );
-            assert_eq!(fake.at, operation.timeout());
+            assert_eq!(execute(&mut fake, operation, &folder, 1), 12);
+            assert_eq!(fake.at, Duration::ZERO);
             assert!(fake.calls.is_empty());
+            assert_eq!(fake.logs, [CheckResult::Unknown.line()]);
         }
-        let mut fake = Fake::default();
-        fake.snapshots.push_back(Err(io::Error::other("snapshot")));
-        assert_eq!(
-            execute(
-                &mut fake,
-                Operation::Uninstall,
-                Path::new(r"C:\Apps\OpenUT"),
-                1
-            ),
-            1
-        );
-        assert!(fake.calls.is_empty());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn unsupported_platform_returns_the_unknown_code() {
+        for operation in [Operation::Prepare, Operation::Uninstall] {
+            assert_eq!(run(operation, None), 12);
+        }
     }
 
     #[test]
