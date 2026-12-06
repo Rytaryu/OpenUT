@@ -314,10 +314,6 @@
       // with armed (#593, D-225): there is no "back to the front" and no "towards the computer" inside the scan; the
       // first area of a row starts only once the tracker faces the computer (the intro screens wait for it).
       scan: "トラッカーを|上、|下、|左、|右に|振ってください",
-      // Not shown since #597 (the scan no longer asks to face the computer; stages 4 and 6 do). Kept only because the
-      // tests of src/ui/setup/model.rs read it while ScanCue::FaceComputer is there; remove it once the implementation
-      // drops that (setup.md 12.21).
-      face: "トラッカーを|コンピューターに|向けてください",
       // From area_done to next_area_started, whatever armed is (design 7.3 3); also after the minimum length, until the
       // user has turned (D-226).
       turn: "右へ|90度|向きを|変えてください",

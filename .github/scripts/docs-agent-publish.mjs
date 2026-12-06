@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createGithubClient, SIGN } from './docs-agent-gate.mjs';
 import { assertClosingIssue, DOCS_BOT, hasSecrets, isInScope, marker, OUTCOMES, OWNER, parseMarkers, sanitize } from './docs-agent-lib.mjs';
-import { FILE_BYTES, MAX_FILES, OUTPUT_BYTES } from './docs-agent-run.mjs';
+import { FILE_BYTES, MAX_FILES, MAX_TOTAL_TOKENS, OUTPUT_BYTES } from './docs-agent-run.mjs';
 
 const REPO = 'Rytaryu/OpenUT';
 const SHA = /^[0-9a-f]{40}$/;
@@ -22,7 +22,7 @@ const TRUNCATED = '\n（長いため、ここで省略しました。）';
 const FAILURE_TEXT = {
   cancelled: '完了しませんでした。サーバーの側で取り消されました。原因はこちらからは分かりません。',
   failed: 'エージェントが完了しませんでした。',
-  incomplete: 'トークンの上限（40 万）で止まりました。',
+  incomplete: `トークンの上限（${MAX_TOTAL_TOKENS.toLocaleString('ja-JP')}）で止まりました。`,
   timeout: '30 分で終わらなかったので、取り消しを要求しました。',
   other_status: 'エージェントが続けられない状態で止まりました。',
   api_error: 'API の呼び出しに失敗しました。',
@@ -229,7 +229,13 @@ function section(text, name) {
 }
 
 function metrics(result, url) {
-  return `実行: ${url}${Number.isFinite(result.elapsedMs) ? `（${(result.elapsedMs / 1000).toFixed(1)} 秒、トークン ${Number.isFinite(result.usage?.total_tokens) ? result.usage.total_tokens : '不明'}）` : ''}`;
+  const total = result.usage?.total_tokens;
+  const cached = result.usage?.total_cached_tokens;
+  const validCount = (value) => Number.isSafeInteger(value) && value >= 0;
+  const tokens = validCount(total) && validCount(cached) && cached <= total
+    ? `${total.toLocaleString('ja-JP')}（キャッシュを除くと ${(total - cached).toLocaleString('ja-JP')}。上限 ${MAX_TOTAL_TOKENS.toLocaleString('ja-JP')}）`
+    : validCount(total) ? total : '不明';
+  return `実行: ${url}${Number.isFinite(result.elapsedMs) ? `（${(result.elapsedMs / 1000).toFixed(1)} 秒、トークン ${tokens}）` : ''}`;
 }
 
 function bounded(text, maximum) {

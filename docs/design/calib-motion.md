@@ -331,7 +331,7 @@
 
 ## 8. 採ると決まったときの実装と UI の項目（PM に渡す形）
 
-オーナーが採ると決めたら、設計の追補の PR で、次を `implementation-plan.md` に移し、`walkthrough.md` の 4.3、4.3.5、8 章を直す（いまは書かない。決まる前に実装の順に入らないように）。CM は calibration motion の頭文字。
+オーナーが採ると決めたら、設計の追補の PR で、次を `implementation-plan.md` に移し、`walkthrough.md` の 4.3、4.3.5、8 章を直す（いまは書かない。決まる前に実装の順に入らないように）。CM は calibration motion の頭文字（`implementation-plan.md` の 28 章の CM-1・CM-2〔命令の区分〕とは別のもの。移すときは、番号が重ならないように付け直す）。
 
 | 項目 | ファイル | 直すこと | 確認の条件 |
 |---|---|---|---|

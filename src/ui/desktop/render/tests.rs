@@ -8,6 +8,7 @@ fn fixture() -> (WindowView<'static>, Vec<Option<PairingAction>>) {
     use openut_core::display::Overall;
 
     let mut view = WindowView {
+        integrated: true,
         overall: Overall::Ok,
         line: None,
         notices: Vec::new(),
@@ -67,6 +68,27 @@ fn text_bounds(shapes: &[egui::epaint::ClippedShape], text: &str) -> Rect {
             _ => None,
         })
         .unwrap_or_else(|| panic!("missing {text}"))
+}
+
+fn unpair_icon_centers(shapes: &[egui::epaint::ClippedShape]) -> Vec<Pos2> {
+    let links = shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Path(path)
+                if path.points.len() == 19 && (path.stroke.width - 1.7).abs() < 0.001 =>
+            {
+                Some(Rect::from_points(&path.points))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(links.len() % 2, 0, "two halves per unlink icon");
+    links
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|halves| halves[0].union(halves[1]).center())
+        .collect()
 }
 
 fn advice_shapes(
@@ -300,10 +322,7 @@ fn disconnected_standby_keeps_a_bright_name_and_a_crescent_beside_its_status() {
             assert!(band.contains_rect(bounds));
             assert_eq!(band.left(), name.pos.x);
             assert_eq!(band.height(), 28.0);
-            assert_eq!(
-                band.right(),
-                width - if with_actions { 148.0 } else { 52.0 }
-            );
+            assert_eq!(band.right(), width - 148.0);
             assert!(bounds.bottom() < text_bounds(&shapes, "VIVE Ultimate Tracker 2").top());
         }
     }
@@ -315,7 +334,7 @@ fn loss_duration_band_wraps_without_moving_the_first_row_actions_or_clipping_the
     for width in [1000.0, 1120.0] {
         let (mut view, actions) = fixture();
         let baseline = tracker_shapes(&view, &actions, width, true);
-        let first_menu = text_bounds(&baseline, "…").center();
+        let first_unpair = unpair_icon_centers(&baseline)[0];
         for duration in ["1分", "59分", "1時間35分", "5124095576030時間25分"] {
             let source = format!("トラッキングが|{duration}|止まっています");
             view.devices[0].status = "同期中";
@@ -345,7 +364,7 @@ fn loss_duration_band_wraps_without_moving_the_first_row_actions_or_clipping_the
                 egui::FontFamily::Proportional
             );
             assert!(band.bottom() < text_bounds(&shapes, "VIVE Ultimate Tracker 2").top());
-            assert_eq!(text_bounds(&shapes, "…").center(), first_menu);
+            assert_eq!(unpair_icon_centers(&shapes)[0], first_unpair);
             if headline.pos.y == action.pos.y {
                 assert!(headline.pos.x + headline.galley.size().x + 16.0 <= action.pos.x + 0.01);
             } else {
@@ -553,18 +572,91 @@ fn three_tracker_rows_keep_text_and_dividers_apart_with_pairing_actions() {
                 assert!(serial.bottom() < *next, "serial crosses the next divider");
             }
         }
-        assert_eq!(
-            output
-                .shapes
-                .iter()
-                .filter(|clipped| matches!(
-                    &clipped.shape, Shape::Text(shape) if shape.galley.text() == "…"
-                ))
-                .count(),
-            3
-        );
+        assert_eq!(unpair_icon_centers(&output.shapes).len(), 3);
+        assert!(!output.shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            Shape::Text(shape) if ["…", "その他の操作"].contains(&shape.galley.text())
+        )));
         let primitives = context.tessellate(output.shapes, output.pixels_per_point);
         assert!(!primitives.is_empty());
+    }
+}
+
+#[test]
+fn integrated_action_column_stays_96_pixels_without_actions_or_trackers_and_log_watch_hides_it() {
+    use crate::ui::view;
+    use openut_core::display::{DeviceRow, UserState};
+    use openut_core::tracker::{HubNumber, TrackerLabel};
+
+    for width in [1000.0, 1120.0] {
+        for count in [0, 3] {
+            let mut display = view::waiting();
+            display.devices = (0..count)
+                .map(|index| DeviceRow {
+                    identify_stalled: false,
+                    standby: false,
+                    tracking_loss_ms: None,
+                    label: TrackerLabel {
+                        hub_number: Some(HubNumber(index + 1)),
+                        ..Default::default()
+                    },
+                    serial: None,
+                    connection: Connection::Dongle,
+                    battery: None,
+                    state: Some(UserState::Waiting),
+                    firmware: None,
+                    host: false,
+                })
+                .collect();
+            let actions = vec![None; usize::from(count)];
+            for integrated in [false, true] {
+                let view = if integrated {
+                    view::trial_window_with_tail_length(&display, 60, 4)
+                } else {
+                    view::window(&display, 60)
+                };
+                for pairing_visible in [false, true] {
+                    if !integrated && pairing_visible {
+                        continue;
+                    }
+                    let shapes = tracker_shapes(&view, &actions, width, pairing_visible);
+                    let action_heading = shapes.iter().find_map(|clipped| match &clipped.shape {
+                        Shape::Text(shape) if shape.galley.text() == "アクション" => {
+                            Some(shape.pos)
+                        }
+                        _ => None,
+                    });
+                    assert_eq!(action_heading.is_some(), integrated);
+                    assert!(unpair_icon_centers(&shapes).is_empty());
+                    let row_right = shapes
+                        .iter()
+                        .find_map(|clipped| match &clipped.shape {
+                            Shape::LineSegment { points, stroke }
+                                if points[0].y == points[1].y
+                                    && points[1].x - points[0].x > 700.0
+                                    && stroke.color == LINE =>
+                            {
+                                Some(points[1].x)
+                            }
+                            _ => None,
+                        })
+                        .expect("tracker table divider, including an empty placeholder row");
+                    let status_x = text_bounds(&shapes, "状態").left();
+                    assert_eq!(
+                        status_x,
+                        row_right - 416.0 - if integrated { 96.0 } else { 0.0 }
+                    );
+                    assert_eq!(text_bounds(&shapes, "バッテリー").left(), status_x + 128.0);
+                    assert_eq!(
+                        text_bounds(&shapes, "ファームウェア").left(),
+                        status_x + 248.0
+                    );
+                    if let Some(heading) = action_heading {
+                        assert_eq!(heading.x, row_right - 96.0);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -647,6 +739,8 @@ fn integrated_controls_follow_permissions_and_dispatch_only_visible_entries() {
             };
             let pair_at = find_text("新規ペアリング");
             let setup_at = find_text("設定の開始");
+            assert!(find_text("アクション").is_some());
+            assert_eq!(text_bounds(&shapes, "状態").left(), width - 548.0);
             assert_eq!(pair_at.is_some(), pairing_visible);
             assert_eq!(setup_at.is_some(), setup_visible);
             assert_eq!(
@@ -744,17 +838,169 @@ fn integrated_controls_follow_permissions_and_dispatch_only_visible_entries() {
                     matches!(click(power_at).0,Some(Action::Power(PowerAction::Off{slot,..})) if slot.index()==0)
                 );
             }
-            if pairing_visible {
-                let menu_at = text_bounds(&shapes, "…").center();
-                click(menu_at);
-                let (_, menu) = frame(vec![]);
-                let unpair_at = text_bounds(&menu, "ペアリングを解除").center();
-                assert!(matches!(
-                    click(unpair_at).0,
-                    Some(Action::Pairing(PairingAction::Unpair { .. }))
-                ));
-            } else {
-                assert!(find_text("…").is_none());
+            let unpair_at = unpair_icon_centers(&shapes);
+            assert_eq!(unpair_at.len(), if pairing_visible { 3 } else { 0 });
+            assert!(find_text("…").is_none());
+            assert!(find_text("その他の操作").is_none());
+            for (index, at) in unpair_at.into_iter().enumerate() {
+                match click(at).0 {
+                    Some(Action::Pairing(action)) => {
+                        assert_eq!(action, *unpair[index].as_ref().unwrap())
+                    }
+                    _ => panic!("one click must dispatch this row's unpair action"),
+                }
+                assert!(frame(vec![]).0.is_none(), "the action must not repeat");
+            }
+        }
+    }
+}
+
+#[test]
+fn row_unpair_dispatches_the_matching_identity_and_preserves_empty_cells_and_power_positions() {
+    use openut_runtime::ConnId;
+    use openut_runtime::power::{PowerAction, PowerState, PowerView};
+
+    for width in [1000.0, 1120.0] {
+        for power_visible in [false, true] {
+            let context = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+            fonts.families.insert(super::fonts::bold_family(), regular);
+            context.set_fonts(fonts);
+            context.set_visuals(visuals());
+            let (window, _) = fixture();
+            let unpair = [
+                Some(PairingAction::Unpair {
+                    slot: Slot::new(2).unwrap(),
+                    rev: SlotRev(11),
+                    kind: UnpairKind::Named(Serial("SYNTHETIC-UNPAIR".to_owned())),
+                }),
+                None,
+                Some(PairingAction::Unpair {
+                    slot: Slot::new(4).unwrap(),
+                    rev: SlotRev(33),
+                    kind: UnpairKind::Unnamed,
+                }),
+            ];
+            let power = PowerView {
+                slots: [PowerState::Idle; Slot::COUNT],
+                all_off_enabled: true,
+                failures: [false; Slot::COUNT],
+                blocked: None,
+            };
+            let power_actions = (0..3)
+                .map(|index| {
+                    Some(PowerAction::Off {
+                        slot: Slot::new(index).unwrap(),
+                        conn: ConnId(100 + u64::from(index)),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let frame = |unpair_actions: &[Option<PairingAction>], events| {
+                let mut action = None;
+                let mut output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 640.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        action = draw(
+                            ui,
+                            &window,
+                            None,
+                            None,
+                            Some(PairingControls {
+                                open_available: true,
+                                unpair_actions,
+                            }),
+                            false,
+                            power_visible.then_some(PowerControls {
+                                view: &power,
+                                row_actions: &power_actions,
+                            }),
+                        );
+                    },
+                );
+                output.textures_delta.clear();
+                (action, output.shapes)
+            };
+            let pointer = |at, pressed| {
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            };
+            frame(&unpair, vec![]);
+            let (_, shapes) = frame(&unpair, vec![]);
+            let icons = unpair_icon_centers(&shapes);
+            assert_eq!(icons.len(), 2, "an actionless row has no unpair glyph");
+            let dividers = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::LineSegment { points, stroke }
+                        if points[0].y == points[1].y
+                            && points[1].x - points[0].x > 700.0
+                            && stroke.color == LINE =>
+                    {
+                        Some(points[1])
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(dividers.len(), 3);
+            for (at, index) in icons.iter().zip([0, 2]) {
+                assert_eq!(at.x, dividers[index].x - 52.0 + 16.0);
+                assert!(at.y > dividers[index].y);
+                assert!(frame(&unpair, pointer(*at, true)).0.is_none());
+                match frame(&unpair, pointer(*at, false)).0 {
+                    Some(Action::Pairing(action)) => {
+                        assert_eq!(action, *unpair[index].as_ref().unwrap())
+                    }
+                    _ => panic!("a single click must dispatch the complete row identity"),
+                }
+                assert!(frame(&unpair, vec![]).0.is_none());
+            }
+            let empty_at = pos2(icons[0].x, (icons[0].y + icons[1].y) / 2.0);
+            assert!(frame(&unpair, pointer(empty_at, true)).0.is_none());
+            assert!(frame(&unpair, pointer(empty_at, false)).0.is_none());
+
+            if power_visible {
+                let power_centers = |shapes: &[egui::epaint::ClippedShape]| {
+                    shapes
+                        .iter()
+                        .filter_map(|clipped| match &clipped.shape {
+                            Shape::LineSegment { points, stroke }
+                                if points[0].x == points[1].x
+                                    && (points[1].y - points[0].y - 7.0).abs() < 0.01
+                                    && (stroke.width - 1.7).abs() < 0.01 =>
+                            {
+                                Some(points[0] + vec2(0.0, 7.0))
+                            }
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let power_at = power_centers(&shapes);
+                assert_eq!(power_at.len(), 3);
+                let (_, without_unpair) = frame(&[None, None, None], vec![]);
+                assert_eq!(power_centers(&without_unpair), power_at);
+                for (index, at) in power_at.into_iter().enumerate() {
+                    assert_eq!(at.x, dividers[index].x - 80.0);
+                    assert!(frame(&unpair, pointer(at, true)).0.is_none());
+                    match frame(&unpair, pointer(at, false)).0 {
+                        Some(Action::Power(action)) => {
+                            assert_eq!(action, power_actions[index].unwrap())
+                        }
+                        _ => panic!("the power cell must retain its own action"),
+                    }
+                    assert!(frame(&unpair, vec![]).0.is_none());
+                }
             }
         }
     }
