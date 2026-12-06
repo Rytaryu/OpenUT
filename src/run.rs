@@ -57,6 +57,18 @@ pub struct RunOptions {
     pub selection: Option<SelectedFeatures>,
 }
 
+#[cfg(any(windows, test))]
+fn record_runtime_logs(
+    outputs: &[openut_runtime::Output],
+    mut record: impl FnMut(&openut_runtime::RuntimeLog),
+) {
+    for output in outputs {
+        if let openut_runtime::Output::Log(line) = output {
+            record(line);
+        }
+    }
+}
+
 /// Console supervisors retain their callback; desktop supervisors need no console API.
 #[cfg(windows)]
 pub fn hold_console_for_restart(desktop: bool) -> Result<impl Drop, String> {
@@ -1219,6 +1231,7 @@ mod windows {
                             .connection_runtime_view()
                             .with_wake(transport.wake_view()),
                     );
+                    super::record_runtime_logs(&outputs, |line| log.write(format_args!("{line}")));
                     for notice in progress.display.apply_with_connection_advice(
                         now_ms,
                         outputs,

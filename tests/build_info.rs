@@ -40,7 +40,12 @@ fn version_reports_only_power_as_confirmed_from_the_actual_catalog() {
     );
     assert_eq!(
         openut::build_info::unconfirmed_features(),
-        [Operation::Tracking, Operation::Pairing, Operation::Setup]
+        [
+            Operation::Tracking,
+            Operation::Pairing,
+            Operation::Setup,
+            Operation::HostWifiQuery,
+        ]
     );
     match openut::build_info::current().kind {
         openut::build_info::BuildKind::Release => assert_eq!(lines.len(), 4),
@@ -48,12 +53,16 @@ fn version_reports_only_power_as_confirmed_from_the_actual_catalog() {
             assert_eq!(lines.len(), 5);
             assert_eq!(
                 lines[4],
-                "確かめる前 トラッキング、ペアリング、セットアップ（設定で入れたときだけ）"
+                "確かめる前 トラッキング、ペアリング、セットアップ、ホストへの問い合わせ（設定で入れたときだけ）"
             );
         }
     }
 }
 
+// Windows launch errors open a synchronous native dialog. Keep the real-binary
+// assertion here on other platforms; cli::command_tests and early_error::tests
+// cover classification, notification text, and fake exit order on every OS.
+#[cfg(not(windows))]
 #[test]
 fn unknown_arguments_do_not_succeed_as_version_requests() {
     for args in [

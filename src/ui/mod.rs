@@ -3,19 +3,6 @@ mod desktop;
 #[cfg(any(windows, test))]
 mod exit;
 
-#[cfg(windows)]
-static TRIAL_WINDOW_SHOWN: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(windows)]
-pub(crate) fn trial_window_was_opened() -> bool {
-    TRIAL_WINDOW_SHOWN.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(windows)]
-pub(in crate::ui) fn note_trial_window_opened() {
-    TRIAL_WINDOW_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
-}
 #[cfg(any(windows, test))]
 mod licenses;
 #[cfg(any(windows, test))]
@@ -40,13 +27,21 @@ mod view;
 mod window_frame;
 
 #[cfg(windows)]
-pub(crate) fn run_desktop(launch: openut::autostart::DesktopLaunch) -> Result<(), String> {
+pub(crate) fn run_desktop_report(
+    launch: openut::autostart::DesktopLaunch,
+) -> openut::early_error::DesktopOutcome {
     desktop::run(launch)
 }
 
 #[cfg(windows)]
 pub(crate) fn run_integrated(options: openut::run::RunOptions) -> Result<i32, String> {
-    TRIAL_WINDOW_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
+    run_integrated_report(options).result
+}
+
+#[cfg(windows)]
+pub(crate) fn run_integrated_report(
+    options: openut::run::RunOptions,
+) -> openut::early_error::DesktopOutcome {
     desktop::run_integrated(options)
 }
 
