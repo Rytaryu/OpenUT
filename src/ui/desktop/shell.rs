@@ -87,7 +87,7 @@ fn finish_native_desktop<T>(
     // Windows Window::drop posts its DestroyWindow request. Keep the loop alive
     // and process through a later FIFO message before spawning or waiting for
     // a child. A single zero-duration pump can stop early after a redraw.
-    openut::restart::desktop::finish_desktop(
+    let result = openut::restart::desktop::finish_desktop(
         desktop,
         Duration::from_millis(openut_runtime::exit::RESTART_CLOSE_MS),
         || proxy.send_event(marker).map_err(|_| ()),
@@ -96,8 +96,8 @@ fn finish_native_desktop<T>(
             PumpStatus::Exit(0) if cleanup.complete => Ok(true),
             PumpStatus::Exit(_) => Err(()),
         },
-    )
-    .map_err(|_| "ウィンドウとトレイの処理が途中で終了しました。".to_owned())
+    );
+    openut::early_error::native_cleanup(result)
 }
 
 pub(in crate::ui) struct Refresh {
@@ -405,6 +405,7 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
     }
 }
 
+#[cfg(feature = "ui-probe")]
 pub(in crate::ui) fn run(
     title: &str,
     viewport: egui::ViewportBuilder,
@@ -414,6 +415,7 @@ pub(in crate::ui) fn run(
     run_until(title, viewport, draw, refresh, None).map(|_| ())
 }
 
+#[cfg(feature = "ui-probe")]
 pub(super) fn run_until(
     title: &str,
     viewport: egui::ViewportBuilder,
@@ -421,7 +423,16 @@ pub(super) fn run_until(
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
 ) -> Result<End, String> {
-    run_inner(title, viewport, draw, refresh, finished, None)
+    run_inner(title, viewport, draw, refresh, finished, None).result
+}
+
+pub(super) fn run_report(
+    title: &str,
+    viewport: egui::ViewportBuilder,
+    draw: impl FnMut(&mut egui::Ui, u32) + 'static,
+    refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
+) -> crate::ui::exit::ShellOutcome {
+    run_inner(title, viewport, draw, refresh, None, None)
 }
 
 pub(super) fn run_trial_until(
@@ -431,7 +442,7 @@ pub(super) fn run_trial_until(
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
     trial: TrialHooks,
-) -> Result<End, String> {
+) -> crate::ui::exit::ShellOutcome {
     run_inner(title, viewport, draw, refresh, finished, Some(trial))
 }
 
@@ -442,6 +453,20 @@ fn run_inner(
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
     trial: Option<TrialHooks>,
+) -> crate::ui::exit::ShellOutcome {
+    crate::ui::exit::capture_shell(|state| {
+        run_inner_result(title, viewport, draw, refresh, finished, trial, state)
+    })
+}
+
+fn run_inner_result(
+    title: &str,
+    viewport: egui::ViewportBuilder,
+    draw: impl FnMut(&mut egui::Ui, u32) + 'static,
+    refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
+    finished: Option<Box<dyn Fn() -> bool>>,
+    trial: Option<TrialHooks>,
+    state: &mut openut::early_error::DesktopState,
 ) -> Result<End, String> {
     let activation = openut::restart::foreground::startup();
     let font_definitions = fonts::load()?;
@@ -510,6 +535,12 @@ fn run_inner(
     let run_result = event_loop.run_app_on_demand(&mut desktop);
     let tray_error = desktop.tray_error.take();
     let end = desktop.end;
+    let end_choice = desktop
+        .trial
+        .as_mut()
+        .and_then(|trial| (trial.state)().end_choice);
+    state.window_opened = desktop.window.state.borrow().openings > 0;
+    state.end = end_choice.or(end).unwrap_or_default();
     finish_native_desktop(desktop, &mut event_loop, &mut DesktopCleanup::default())?;
     run_result.map_err(|error| format!("ウィンドウとトレイを実行できませんでした。{error}"))?;
     if let Some(error) = tray_error {

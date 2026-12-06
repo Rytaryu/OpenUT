@@ -281,17 +281,22 @@ pub fn after_close_with(
     })
 }
 
+pub fn early_error_message(console_line: &str) -> String {
+    format!("OpenUTを再起動できませんでした\n{console_line}")
+}
+
 pub fn notify_early_error_with(restarted: bool, console_line: &str, mut show: impl FnMut(&str)) {
     if restarted {
-        show(&format!("OpenUTを再起動できませんでした\n{console_line}"));
+        show(&early_error_message(console_line));
     }
 }
 
 #[cfg(windows)]
-fn show_dialog(message: &str) {
+pub(crate) fn show_dialog(message: &str) {
     rfd::MessageDialog::new()
         .set_title("OpenUT")
         .set_level(rfd::MessageLevel::Error)
+        .set_buttons(rfd::MessageButtons::Ok)
         .set_description(message)
         .show();
 }
