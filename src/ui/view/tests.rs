@@ -889,6 +889,7 @@ fn full_display_serials_never_become_power_or_setup_guidance_tails() {
     assert_eq!(shown.devices[1].notice_tail, None);
     assert_eq!(shown.devices[2].notice_tail, Some("-0003"));
     let power = PowerView {
+        identifying: [false; 5],
         slots: [PowerState::Idle; Slot::COUNT],
         all_off_enabled: true,
         failures: [true; Slot::COUNT],

@@ -170,6 +170,7 @@ mod tests {
 
     fn view() -> PowerView {
         PowerView {
+            identifying: [false; 5],
             slots: [PowerState::Idle; Slot::COUNT],
             all_off_enabled: true,
             blocked: None,
@@ -235,15 +236,17 @@ mod tests {
         assert_eq!(bounds.size(), vec2(32.0, 32.0));
         assert_eq!(bounds.left(), row_rect.right() - 96.0);
         assert_eq!(bounds.center().y, row_rect.center().y);
-        for (connection, state, enabled) in [
-            (Connection::Dongle, PowerState::Idle, true),
-            (Connection::Dongle, PowerState::Failed, true),
-            (Connection::Dongle, PowerState::Busy, false),
-            (Connection::Disconnected, PowerState::Idle, false),
-            (Connection::Usb, PowerState::Idle, false),
+        for (connection, state, identifying, enabled) in [
+            (Connection::Dongle, PowerState::Idle, false, true),
+            (Connection::Dongle, PowerState::Failed, false, true),
+            (Connection::Dongle, PowerState::Busy, false, false),
+            (Connection::Disconnected, PowerState::Idle, false, false),
+            (Connection::Usb, PowerState::Idle, false, false),
+            (Connection::Dongle, PowerState::Idle, true, false),
         ] {
             let mut view = view();
             view.slots[2] = state;
+            view.identifying[2] = identifying;
             let context = egui::Context::default();
             let paint = |ui: &mut egui::Ui| row(ui, row_rect, 0, connection, Some(action()), &view);
             frame(&context, 1_000.0, vec![], paint);

@@ -1,6 +1,9 @@
 use openut_command::CommandId;
 use openut_dongle::record::TrackerLabel;
-use openut_runtime::exit::{EXIT_MARGIN_MS, ExitFailureReason, ExitLogKind, ExitNotSentReason};
+use openut_runtime::exit::{
+    EXIT_MARGIN_MS, ExitFailureReason, ExitLogKind, ExitNotSentReason, ExitSuccess,
+    should_confirm_exit,
+};
 use openut_runtime::power::{
     Power, PowerAction, PowerBlock, PowerConfig, PowerInput, PowerLogKind, PowerOutput, PowerSend,
 };
@@ -29,6 +32,7 @@ fn connected(power: &mut Power, at: u64, index: u8, host: bool, usb: bool) {
             conn: conn(index),
             host,
             usb,
+            identified: true,
         },
         Ok(()),
     );
@@ -68,6 +72,147 @@ fn one() -> Power {
     let mut power = Power::new(PowerConfig::default());
     connected(&mut power, 0, 0, false, false);
     power
+}
+
+fn identification(power: &mut Power, at: u64, index: u8, identified: bool) -> Vec<PowerOutput> {
+    power.apply(
+        at,
+        PowerInput::Connected {
+            target: target(index),
+            conn: conn(index),
+            host: false,
+            usb: false,
+            identified,
+        },
+        Ok(()),
+    )
+}
+
+#[test]
+fn t0_identifying_members_are_skipped_and_stay_failures_after_later_identification() {
+    let mut power = one();
+    assert!(sends(&identification(&mut power, 0, 2, false)).is_empty());
+    let mut output = power.begin_exit(120_000, Ok(()), [false; Slot::COUNT]);
+    let queued = sends(&output);
+    assert_eq!(queued.len(), 1);
+    assert_eq!((queued[0].target, queued[0].conn), (target(0), conn(0)));
+    let progress = power.exit_progress().unwrap();
+    assert_eq!(
+        (
+            progress.send_count,
+            progress.wait_count,
+            progress.skipped_count
+        ),
+        (1, 0, 1)
+    );
+    assert_eq!(progress.deadline_ms, Some(125_000));
+    assert!(power.exit_result().is_none());
+
+    let identified = identification(&mut power, 120_005, 2, true);
+    assert!(sends(&identified).is_empty(), "T0 membership is fixed");
+    output.extend(identified);
+    output.extend(outcome(&mut power, 120_010, queued[0], SendOutcome::Sent));
+    output.extend(power.apply(
+        120_020,
+        PowerInput::PowerOffNotice {
+            slot: slot(0),
+            conn: conn(0),
+        },
+        Ok(()),
+    ));
+    let result = *power.exit_result().unwrap();
+    assert_eq!(result.failed_count(), 1);
+    assert_eq!(result.successes[0], Some(ExitSuccess::Notice));
+    let failure = result.failures[2].unwrap();
+    assert_eq!((failure.target, failure.conn), (target(2), conn(2)));
+    assert_eq!(
+        failure.reason,
+        ExitFailureReason::NotSent(ExitNotSentReason::Identifying)
+    );
+    let lines = output
+        .iter()
+        .filter_map(|item| match item {
+            PowerOutput::ExitLog(log) => Some(log.to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].contains("T0 送る=1 待つ=0 送らなかった=1 上限まで=5000 ms"));
+    assert!(lines[1].contains("切れなかった=1 枠2:名乗り待ち"));
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("serial") || line.contains("ConnId"))
+    );
+    assert!(sends(&tick(&mut power, 200_000)).is_empty());
+    assert_eq!(power.exit_result(), Some(&result));
+}
+
+#[test]
+fn identifying_only_exit_still_requires_confirmation_but_finishes_without_waiting() {
+    let mut power = Power::new(PowerConfig::default());
+    identification(&mut power, 0, 2, false);
+    assert!(!power.view().all_off_enabled);
+    assert!(
+        should_confirm_exit(true, None, false, 1),
+        "the exit dialog counts identifying dongle connections"
+    );
+    assert!(power.prepare_exit());
+    let output = power.begin_exit(120_000, Ok(()), [false; Slot::COUNT]);
+    assert!(sends(&output).is_empty());
+    let progress = power.exit_progress().unwrap();
+    assert_eq!(
+        (
+            progress.t0_ms,
+            progress.send_count,
+            progress.wait_count,
+            progress.skipped_count,
+            progress.deadline_ms,
+        ),
+        (120_000, 0, 0, 1, None)
+    );
+    let result = power.exit_result().unwrap();
+    assert_eq!(result.failed_count(), 1);
+    assert_eq!(
+        result.failures[2].unwrap().reason,
+        ExitFailureReason::NotSent(ExitNotSentReason::Identifying)
+    );
+    assert_eq!(
+        output
+            .iter()
+            .filter(|item| matches!(item, PowerOutput::ExitLog(_)))
+            .count(),
+        2,
+        "T0 and the immediate result are both logged"
+    );
+}
+
+#[test]
+fn identification_completed_during_cleanup_is_selected_when_t0_begins() {
+    let mut power = Power::new(PowerConfig::default());
+    identification(&mut power, 0, 2, false);
+    assert!(power.prepare_exit());
+    assert!(sends(&identification(&mut power, 123_000, 2, true)).is_empty());
+    assert!(!power.view().identifying[2]);
+    assert!(power.exit_progress().is_none());
+    let output = power.begin_exit(124_000, Ok(()), [false; Slot::COUNT]);
+    let queued = sends(&output);
+    assert_eq!(queued.len(), 1);
+    assert_eq!(
+        (queued[0].target, queued[0].conn, queued[0].at_ms),
+        (target(2), conn(2), 124_000)
+    );
+    let progress = power.exit_progress().unwrap();
+    assert_eq!(
+        (
+            progress.send_count,
+            progress.wait_count,
+            progress.skipped_count
+        ),
+        (1, 0, 0)
+    );
+    assert_eq!(progress.deadline_ms, Some(129_000));
+    assert!(power.exit_result().is_none());
 }
 
 #[test]
@@ -345,6 +490,7 @@ fn reused_connections_and_silent_queued_expiry_cannot_leave_exit_pending() {
             conn: ConnId(99),
             host: false,
             usb: false,
+            identified: true,
         },
         Ok(()),
     );
@@ -459,6 +605,7 @@ fn t0_requests_the_new_connection_while_an_ended_old_connection_awaits_its_resul
                 conn: ConnId(99),
                 host: false,
                 usb: false,
+                identified: true,
             },
             Ok(()),
         );

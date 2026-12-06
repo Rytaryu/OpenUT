@@ -56,6 +56,7 @@ pub enum PowerInput {
         conn: ConnId,
         host: bool,
         usb: bool,
+        identified: bool,
     },
     Disconnected {
         slot: Slot,
@@ -134,6 +135,7 @@ pub enum PowerState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PowerView {
     pub slots: [PowerState; Slot::COUNT],
+    pub identifying: [bool; Slot::COUNT],
     pub all_off_enabled: bool,
     pub blocked: Option<PowerBlock>,
     pub failures: [bool; Slot::COUNT],
@@ -141,6 +143,7 @@ pub struct PowerView {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PowerLogKind {
+    IgnoredIdentifying,
     Pressed,
     Queued,
     SendOutcome { outcome: SendOutcome, matched: bool },
@@ -158,6 +161,15 @@ pub struct PowerLog {
 
 impl fmt::Display for PowerLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.kind == PowerLogKind::IgnoredIdentifying {
+            return write!(
+                f,
+                "{} ms TC-41 枠 {}（{}） 名乗り待ちのため送らなかった",
+                self.at_ms,
+                self.target.slot.number(),
+                self.target.label.0
+            );
+        }
         write!(
             f,
             "{} ms TC-41 seq={} 枠 {}（{}） {:?}",
@@ -207,6 +219,7 @@ struct Connection {
     conn: ConnId,
     host: bool,
     usb: bool,
+    identified: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -333,6 +346,7 @@ impl Power {
                 conn,
                 host,
                 usb,
+                identified,
             } => {
                 let index = target.slot.index();
                 if self.connections[index].is_none_or(|old| old.conn.0 <= conn.0) {
@@ -354,6 +368,9 @@ impl Power {
                         conn,
                         host,
                         usb,
+                        identified: identified
+                            || self.connections[index]
+                                .is_some_and(|old| old.conn == conn && old.identified),
                     });
                 }
             }
@@ -372,7 +389,11 @@ impl Power {
                     return output;
                 }
                 self.blocked = None;
-                if let Err(reason) = allowed {
+                if let PowerAction::Off { slot, conn } = action
+                    && self.is_identifying(slot, conn)
+                {
+                    self.log_identifying(at_ms, slot, &mut output);
+                } else if let Err(reason) = allowed {
                     self.block(reason, &mut output);
                 } else {
                     self.action(action, at_ms, selection, &mut output);
@@ -442,7 +463,12 @@ impl Power {
                 }
                 Phase::Idle | Phase::Failed { .. } => (None, false),
             };
-            let result = if let Err(reason) = allowed {
+            let result = if !connection.identified {
+                skipped_count += 1;
+                Some(Err(ExitFailureReason::NotSent(
+                    ExitNotSentReason::Identifying,
+                )))
+            } else if let Err(reason) = allowed {
                 skipped_count += 1;
                 Some(Err(ExitFailureReason::NotSent(ExitNotSentReason::Blocked(
                     reason,
@@ -687,17 +713,36 @@ impl Power {
                 .iter()
                 .enumerate()
                 .any(|(index, connection)| {
-                    connection.is_some_and(|connection| !connection.usb)
+                    connection.is_some_and(|connection| !connection.usb && connection.identified)
                         && slots[index] != PowerState::Busy
                 }),
             failures: slots.map(|state| state == PowerState::Failed),
             slots,
+            identifying: self
+                .connections
+                .map(|connection| connection.is_some_and(|connection| !connection.identified)),
             blocked: self.blocked,
         }
     }
 
     pub fn busy_slots(&self) -> [bool; Slot::COUNT] {
         self.phases.map(|phase| phase.view() == PowerState::Busy)
+    }
+
+    pub fn is_identifying(&self, slot: Slot, conn: ConnId) -> bool {
+        self.connections[slot.index()]
+            .is_some_and(|connection| connection.conn == conn && !connection.identified)
+    }
+
+    fn log_identifying(&self, at_ms: u64, slot: Slot, output: &mut Vec<PowerOutput>) {
+        if let Some(connection) = self.connections[slot.index()] {
+            output.push(PowerOutput::Log(PowerLog {
+                at_ms,
+                seq: SendSeq(self.next_seq),
+                target: connection.target,
+                kind: PowerLogKind::IgnoredIdentifying,
+            }));
+        }
     }
 
     fn block(&mut self, reason: PowerBlock, output: &mut Vec<PowerOutput>) {
@@ -714,10 +759,23 @@ impl Power {
         selection: [bool; Slot::COUNT],
         output: &mut Vec<PowerOutput>,
     ) {
+        if action == PowerAction::AllOff {
+            for connection in self.connections.iter().flatten() {
+                if selection[connection.target.slot.index()]
+                    && !connection.usb
+                    && !connection.identified
+                {
+                    self.log_identifying(at_ms, connection.target.slot, output);
+                }
+            }
+        }
         let mut selected = match action {
             PowerAction::Off { slot, conn } => self.connections[slot.index()]
                 .filter(|connection| {
-                    selection[slot.index()] && connection.conn == conn && !connection.usb
+                    selection[slot.index()]
+                        && connection.conn == conn
+                        && !connection.usb
+                        && connection.identified
                 })
                 .into_iter()
                 .collect::<Vec<_>>(),
@@ -725,7 +783,11 @@ impl Power {
                 .connections
                 .iter()
                 .flatten()
-                .filter(|connection| selection[connection.target.slot.index()] && !connection.usb)
+                .filter(|connection| {
+                    selection[connection.target.slot.index()]
+                        && !connection.usb
+                        && connection.identified
+                })
                 .copied()
                 .collect(),
         };

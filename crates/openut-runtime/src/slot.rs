@@ -38,6 +38,7 @@ pub(crate) struct SlotState {
     pub(crate) connection: ConnId,
     pub(crate) phase: SlotPhase,
     pub(crate) connection_observed: bool,
+    pub(crate) identified: bool,
     pub(crate) connected_at_ms: u64,
     pub(crate) identify_until_ms: Option<u64>,
     pub(crate) identify_stalled: bool,
@@ -78,6 +79,7 @@ impl SlotState {
             connection,
             phase: SlotPhase::Identifying,
             connection_observed: true,
+            identified: false,
             connected_at_ms,
             identify_until_ms: None,
             identify_stalled: false,
@@ -104,6 +106,7 @@ impl SlotState {
         Self {
             phase: SlotPhase::Attached,
             connection_observed: false,
+            identified: true,
             identify_until_ms: None,
             ..Self::new(target, connection, 0)
         }

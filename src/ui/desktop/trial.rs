@@ -860,6 +860,7 @@ mod tests {
         let snapshot = PowerSnapshot {
             display: old.clone(),
             power: PowerView {
+                identifying: [false; 5],
                 slots: [PowerState::Idle; 5],
                 all_off_enabled: true,
                 failures: [false; 5],

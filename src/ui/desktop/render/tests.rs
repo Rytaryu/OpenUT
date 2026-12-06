@@ -684,6 +684,7 @@ fn integrated_controls_follow_permissions_and_dispatch_only_visible_entries() {
             context.set_visuals(visuals());
             let (window, unpair) = fixture();
             let power = PowerView {
+                identifying: [false; 5],
                 slots: [PowerState::Idle; 5],
                 all_off_enabled: true,
                 failures: [false; 5],
@@ -883,6 +884,7 @@ fn row_unpair_dispatches_the_matching_identity_and_preserves_empty_cells_and_pow
                 }),
             ];
             let power = PowerView {
+                identifying: [false; 5],
                 slots: [PowerState::Idle; Slot::COUNT],
                 all_off_enabled: true,
                 failures: [false; Slot::COUNT],

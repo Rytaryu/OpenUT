@@ -129,6 +129,7 @@ impl PowerRuntime {
                         host: tracking.setup_current_host() == Some(connection),
                         // K4 exposes only wireless dongle slots; USB devices have no slot here.
                         usb: false,
+                        identified: tracking.power_identified(connection),
                     },
                 );
             }
@@ -150,6 +151,12 @@ impl PowerRuntime {
         gate: openut_runtime::operations::Gate,
     ) {
         use openut_runtime::operations::{Decision, Operation};
+        if let PowerAction::Off { slot, conn } = action
+            && self.flow.is_identifying(slot, conn)
+        {
+            self.apply(at_ms, PowerInput::Action(action));
+            return;
+        }
         let selected = match action {
             PowerAction::Off { slot, .. } => {
                 match operations.decide(Operation::Power(slot), gate) {

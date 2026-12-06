@@ -322,6 +322,14 @@ impl<W> Runtime<W> {
             .is_some_and(|state| state.phase == SlotPhase::Attached)
     }
 
+    /// Whether this connection has left identity collection, including adopted links.
+    /// Departure alone never completes identity collection.
+    pub fn is_identified(&self, slot: Slot) -> bool {
+        self.slots[slot.index()]
+            .as_ref()
+            .is_some_and(|state| state.identified)
+    }
+
     /// Identity verification still requires an actual connection notice after WS.
     pub fn has_connection_notice(&self, slot: Slot) -> bool {
         self.slots[slot.index()]
