@@ -419,8 +419,6 @@
       extract: "新しいバージョンを展開できませんでした",
       place: "このフォルダーの場所には新しいバージョンを置けません。\nダウンロードページから入れてください",
     },
-    // Development builds only (design 1.3): the switch for the commands the owner has not confirmed yet.
-    dev: { name: "確かめる前の命令を使う", pending: "OpenUTを起動し直すと切り替わります" },
     // 全般: the line under the start with Windows while it is on (release.md 3.2; design 1.5, #589 6).
     autostartOn: "サインインすると、OpenUTがトレイで起動します",
 

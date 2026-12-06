@@ -122,8 +122,8 @@
     e: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, freq: 0 },
          notes: { freq: ["wait", T.freqPending], autostart: ["fault", T.saveFailed] } },
     // A development build (was the trial build until D-227), and its licenses folder is missing (settings-power.md 2.6).
-    // The switch of the commands not confirmed yet was turned on: it works from the next start (design 1.3).
-    f: { page: "about", size: [1120, 640], build: "dev", dev: true, notes: { license: ["fault", T.licenseMissing], dev: ["wait", R.dev.pending] } },
+    // #703: the switch of the commands not confirmed yet is gone (D-271), so this page is the same as a release's.
+    f: { page: "about", size: [1120, 640], build: "dev", notes: { license: ["fault", T.licenseMissing] } },
     // The licenses folder is there, but Explorer could not be started (settings-power.md 2.6, #269).
     g: { page: "about", size: [1120, 640], notes: { license: ["fault", T.licenseCannotOpen] } },
     // #583: the start with Windows is on; the line under it says what happens at sign-in (design 1.5, #589 6).
