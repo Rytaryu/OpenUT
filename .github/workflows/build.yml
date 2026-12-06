@@ -18,6 +18,9 @@ on:
       - 'crates/**'
       - '.github/workflows/build.yml'
       - '.github/scripts/package-licenses.mjs'
+      - '.github/scripts/release-check.mjs'
+      - '.github/scripts/build-installer*.ps1'
+      - 'installer/**'
   workflow_dispatch:
 
 permissions:
@@ -83,6 +86,27 @@ jobs:
           rust_docs="$(cygpath -m "${sysroot%$'\r'}")/share/doc/rust"
           node .github/scripts/package-licenses.mjs "target/$WINDOWS_TARGET/release" \
             dist/licenses "$rust_docs" target/release-bins.jsonl target/release-driver.jsonl
+      - name: Prepare development installer metadata
+        id: plan
+        shell: bash
+        run: |
+          cargo metadata --no-deps --format-version 1 > target/installer-workspace.json
+          version="$(node -e 'const fs = require("node:fs"); const m = JSON.parse(fs.readFileSync("target/installer-workspace.json", "utf8")); const p = m.packages.find(p => p.name === "openut"); if (!p) process.exit(1); process.stdout.write(p.version);')"
+          node .github/scripts/release-check.mjs metadata "$version" target/development-installer-plan.json
+      - name: Build and smoke-test the installer
+        shell: pwsh
+        env:
+          INSTALLER_VERSION: ${{ steps.plan.outputs.version }}
+          INSTALLER_RESOURCE_VERSION: ${{ steps.plan.outputs.version_info_version }}
+          INSTALLER_BASENAME: ${{ steps.plan.outputs.output_base_name }}
+        run: |
+          # Keep all installer-only files outside the unchanged dist artifact.
+          $stage = Join-Path $env:RUNNER_TEMP 'openut-installer-stage'
+          Copy-Item -LiteralPath dist -Destination $stage -Recurse
+          $app = Join-Path $stage 'OpenUT.exe'
+          $process = Start-Process -FilePath $app -ArgumentList '--version' -NoNewWindow -Wait -PassThru -RedirectStandardOutput (Join-Path $stage 'VERSION.txt')
+          if ($process.ExitCode -ne 0) { throw 'The staged application version check failed.' }
+          & .github/scripts/build-installer.ps1 -Version $env:INSTALLER_VERSION -VersionInfoVersion $env:INSTALLER_RESOURCE_VERSION -SourceDir $stage -OutputDir (Join-Path $env:RUNNER_TEMP 'openut-development-installer') -OutputBaseName $env:INSTALLER_BASENAME
       - name: List the package
         shell: bash
         run: |
