@@ -83,7 +83,9 @@ fn unpair_icon_centers(shapes: &[egui::epaint::ClippedShape]) -> Vec<Pos2> {
         .collect::<Vec<_>>();
     assert_eq!(links.len() % 2, 0, "two halves per unlink icon");
     links
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|halves| halves[0].union(halves[1]).center())
         .collect()
 }
