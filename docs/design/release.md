@@ -651,7 +651,7 @@ PM のリリース用の PR（`Cargo.toml` の番号、`CHANGELOG.md`、`release
 | 2 | リリース用の PR で、確かめた組み合わせの一覧 `release/verified.toml`（7 章）も変える | そのとおり（`RELEASE.md` の 2 章） | 6.1、7 章のまま |
 | 3 | 報告の束のドングルの記録は、`次の起動で記録を残す` で取った記録（24 時間以内のいちばん新しいもの）だけ。報告を読んだ PM が、要るときに頼む | そのとおり（`RELEASE.md` の 7 章） | 5.5 のまま |
 | 4 | zip の中に `OpenUT-<番号>\` のフォルダーを 1 つ置く（展開し直すたびに、前の版と別のフォルダーになる） | そのとおり。アプリの中の操作での更新にも使う（`RELEASE.md` の 3 章） | 6.3 のまま。更新での使い方は 4.8.4（いまの版のフォルダーの隣に、`OpenUT-<番号>\` を置く） |
-| 5 | エクスプローラーで zip を展開したときの Mark of the Web と SmartScreen の出方は、公式の文書で確かめられなかった。Smart App Control が入っている PC では、署名のないファイルの起動が止められる | 文書の「はじめに」に書く。もう 1 台の PC の確かめで見る（`RELEASE.md` の 1 章の 4、3 章） | 11.2 の 1、U-R5 のまま |
+| 5 | エクスプローラーで zip を展開したときの Mark of the Web と SmartScreen の出方は、公式の文書で確かめられなかった。Smart App Control が有効な PC では、起動が止められることがある（クラウドの判定で安全と判断できず、有効な署名もないアプリを止める。署名がないだけで必ず止められるわけではない。アプリごとに許可する方法はない。切ったあとで戻せるかは、Windows の更新の状況と診断データの設定で変わる。Microsoft の Smart App Control の FAQ。2026-12-06 に確認。#662） | 文書の「はじめに」に書く。もう 1 台の PC の確かめで見る（`RELEASE.md` の 1 章の 4、3 章） | 11.2 の 1、U-R5 のまま |
 | 6 | Windows の起動時の起動で、統合版がトレイで始まり、起動のときに送る命令がサインインのときにも出る | 既定が切で、利用者が自分で入れる設定なので、それでよい。設定の説明に書く（`RELEASE.md` の 3 章） | 1.5 に足した。文は UI/UX デザイン（9 章の 8） |
 | 7 | ログ監視だけの形は、引数 `--log-watch` だけ（設定の行は作らない） | そのとおり（`RELEASE.md` の 3 章） | 1.6 のまま |
 | 8 | コード署名の方法と費用（Artifact Signing は月 9.99 ドルからで、個人で使えるのは米国とカナダの開発者だけ。OV 証明書は年 150〜300 ドル。SignPath Foundation の無料の署名。EV 証明書でも SmartScreen の警告はすぐには消えない。12 章の Microsoft の文書） | `RELEASE.md` の 3 章に写した。最初は署名しない（D-228）。一般に公開する前に、オーナーに聞く（`RELEASE.md` の 8 章の 2） | 署名しない形で、4.8 を書いた。更新で落としたものは、SHA-256 で確かめ、来歴の証明は `release.yml` で確かめる（4.8.3 の 4。#600） |
@@ -709,6 +709,7 @@ PM のリリース用の PR（`Cargo.toml` の番号、`CHANGELOG.md`、`release
 | `gh attestation verify` の `--signer-workflow` | https://cli.github.com/manual/gh_attestation_verify |
 | WinHTTP は `unsafe` で呼ぶ | https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Networking/WinHttp/fn.WinHttpOpen.html |
 | Artifact Signing（個人は米国とカナダだけ）、署名の方法と費用、SmartScreen | https://learn.microsoft.com/en-us/azure/artifact-signing/quickstart 、https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options 、https://azure.microsoft.com/en-us/pricing/details/artifact-signing/ 、https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation |
+| Smart App Control の判定の順（クラウドの判定 → 有効な署名）、アプリごとに許可する方法がないこと、切ったあとで戻せる条件（2026-12-06 に確認。#662） | https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003 |
 
 ## 13. 確かめていないこと
 
