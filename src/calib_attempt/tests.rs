@@ -236,18 +236,24 @@ fn concurrent_writes_keep_the_latest_twenty_and_unrelated_files() {
 
 #[cfg(windows)]
 fn delete_pending_file(path: &Path) -> File {
-    let file = OpenOptions::new()
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let delete_on_close = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
         .open(path)
         .unwrap();
-    fs::remove_file(path).unwrap();
-    // A held handle makes the name delete-pending under Windows DeleteFile.
-    let error = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .unwrap_err();
+    // A separate open creates another file object; try_clone would share one.
+    let file = File::open(path).unwrap();
+    drop(delete_on_close);
+    // Closing the delete-on-close object marks deletion while this one survives.
+    // Avoid remove_file: Windows may unlink its name immediately with POSIX deletion.
+    let error = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Err(error) => error,
+        Ok(_) => panic!("the delete-on-close fixture must keep the name reserved"),
+    };
     assert_eq!(error.raw_os_error(), Some(5));
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     file
@@ -285,7 +291,10 @@ fn delete_pending_temporary_without_a_committed_name_returns_access_denied() {
         .0
         .join(".attempt-00000000000000000100-00000000000000000000.json.tmp");
     let pending = delete_pending_file(&temporary);
-    let error = reserve_file_from_sequence(&directory.0, 100, 0).unwrap_err();
+    let error = match reserve_file_from_sequence(&directory.0, 100, 0) {
+        Err(error) => error,
+        Ok(_) => panic!("an uncommitted name must preserve the reservation error"),
+    };
     assert_eq!(error.raw_os_error(), Some(5));
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     assert!(attempt_files(&directory.0).unwrap().is_empty());
