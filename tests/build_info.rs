@@ -59,6 +59,10 @@ fn version_reports_only_power_as_confirmed_from_the_actual_catalog() {
     }
 }
 
+// Windows launch errors open a synchronous native dialog. Keep the real-binary
+// assertion here on other platforms; cli::command_tests and early_error::tests
+// cover classification, notification text, and fake exit order on every OS.
+#[cfg(not(windows))]
 #[test]
 fn unknown_arguments_do_not_succeed_as_version_requests() {
     for args in [
