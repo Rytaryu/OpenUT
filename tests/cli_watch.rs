@@ -12,6 +12,7 @@ const MIDNIGHT_CASE: &str = "synthetic-midnight";
 const PREVIOUS_LOG: &str = "ViveTrackerServer_20261127.txt";
 const NEXT_LOG: &str = "ViveTrackerServer_20261128.txt";
 const RUN_USAGE: &str = "openut run [--config FILE] [--record]";
+#[cfg(not(windows))]
 const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けずに起動してください";
 
 #[test]
@@ -41,6 +42,9 @@ fn help_preserves_main_commands_with_the_optional_ui_probe() {
     );
 }
 
+// These launch errors deliberately show a blocking native dialog on Windows.
+// All platforms retain parser/classification tests and the fake dialog/exit tests.
+#[cfg(not(windows))]
 #[test]
 fn removed_trial_argument_is_rejected_before_config_or_recording_io() {
     let directory = TestDirectory::new();
@@ -62,6 +66,7 @@ fn removed_trial_argument_is_rejected_before_config_or_recording_io() {
     assert!(fs::read_dir(&directory.0).unwrap().next().is_none());
 }
 
+#[cfg(not(windows))]
 #[test]
 fn removed_trial_names_are_rejected_before_runtime_startup() {
     let directory = TestDirectory::new();

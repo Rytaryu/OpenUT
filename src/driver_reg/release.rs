@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::steamvr_settings::{HubDriverState, should_ask_hub_off};
+use crate::windows_path::CompareError;
 
 /// The information read from one external-driver registration.
 #[derive(Clone, Eq, PartialEq)]
@@ -52,19 +53,43 @@ pub fn startup_plan(
     hub: HubDriverState,
     ask_hub_off: bool,
 ) -> StartupPlan {
-    if !steamvr_available {
-        return StartupPlan {
-            steamvr_available: false,
-            registration: RegistrationPlan::default(),
-            ask_hub_off: false,
-        };
+    startup_plan_with(
+        steamvr_available,
+        external,
+        own_driver,
+        hub,
+        ask_hub_off,
+        &mut same_path,
+    )
+    .unwrap_or_else(|_| unavailable_plan())
+}
+
+fn unavailable_plan() -> StartupPlan {
+    StartupPlan {
+        steamvr_available: false,
+        registration: RegistrationPlan::default(),
+        ask_hub_off: false,
     }
+}
+
+fn startup_plan_with(
+    steamvr_available: bool,
+    external: &[ExternalDriver],
+    own_driver: &str,
+    hub: HubDriverState,
+    ask_hub_off: bool,
+    compare: &mut impl FnMut(&str, &str) -> Result<bool, CompareError>,
+) -> Result<StartupPlan, CompareError> {
+    if !steamvr_available {
+        return Ok(unavailable_plan());
+    }
+    compare(own_driver, own_driver)?;
     let mut own_count = 0;
     let mut remove: Vec<String> = Vec::new();
     for driver in external.iter().filter(|driver| driver.is_openut()) {
-        if same_path(&driver.path, own_driver) {
+        if compare(&driver.path, own_driver)? {
             own_count += 1;
-        } else if !remove.iter().any(|path| same_path(path, &driver.path)) {
+        } else if !contains_path(&remove, &driver.path, compare)? {
             remove.push(driver.path.clone());
         }
     }
@@ -73,11 +98,46 @@ pub fn startup_plan(
         remove.push(own_driver.to_owned());
     }
     let add = own_count != 1 || !remove.is_empty();
-    StartupPlan {
+    Ok(StartupPlan {
         steamvr_available: true,
         registration: RegistrationPlan { remove, add },
         ask_hub_off: should_ask_hub_off(hub, ask_hub_off),
+    })
+}
+
+/// Remove this installation and missing OpenUT folders, retaining every other installation.
+pub fn uninstall_plan(external: &[ExternalDriver], own_driver: &str) -> RegistrationPlan {
+    uninstall_plan_with(external, own_driver, &mut same_path).unwrap_or_default()
+}
+
+fn uninstall_plan_with(
+    external: &[ExternalDriver],
+    own_driver: &str,
+    compare: &mut impl FnMut(&str, &str) -> Result<bool, CompareError>,
+) -> Result<RegistrationPlan, CompareError> {
+    compare(own_driver, own_driver)?;
+    let mut remove: Vec<String> = Vec::new();
+    for driver in external {
+        let selected = compare(&driver.path, own_driver)?
+            || (!driver.folder_exists
+                && last_component(&driver.path).eq_ignore_ascii_case("openut"));
+        if selected && !contains_path(&remove, &driver.path, compare)? {
+            remove.push(driver.path.clone());
+        }
     }
+    Ok(RegistrationPlan { remove, add: false })
+}
+
+fn contains_path(
+    paths: &[String],
+    expected: &str,
+    compare: &mut impl FnMut(&str, &str) -> Result<bool, CompareError>,
+) -> Result<bool, CompareError> {
+    let mut found = false;
+    for path in paths {
+        found |= compare(path, expected)?;
+    }
+    Ok(found)
 }
 
 fn last_component(path: &str) -> &str {
@@ -87,10 +147,11 @@ fn last_component(path: &str) -> &str {
         .unwrap_or_default()
 }
 
-fn same_path(left: &str, right: &str) -> bool {
-    left.replace('\\', "/")
-        .trim_end_matches('/')
-        .eq_ignore_ascii_case(right.replace('\\', "/").trim_end_matches('/'))
+fn same_path(left: &str, right: &str) -> Result<bool, CompareError> {
+    crate::windows_path::equal(
+        &left.encode_utf16().collect::<Vec<_>>(),
+        &right.encode_utf16().collect::<Vec<_>>(),
+    )
 }
 
 /// A path-free result suitable for UI decisions and audit logging.
@@ -119,13 +180,10 @@ impl DriverRegistration {
         let Ok((_, drivers)) = self.snapshot() else {
             return startup_plan(false, &[], "", hub, ask_hub_off);
         };
-        startup_plan(
-            true,
-            &drivers,
-            &self.own_driver.to_string_lossy(),
-            hub,
-            ask_hub_off,
-        )
+        let Some(own) = self.own_driver.to_str() else {
+            return unavailable_plan();
+        };
+        startup_plan(true, &drivers, own, hub, ask_hub_off)
     }
 
     /// Remove other OpenUT installations, add this one, then re-read the registry.
@@ -135,15 +193,32 @@ impl DriverRegistration {
 
     fn register_using(
         &self,
+        execute: impl FnMut(&Path, DriverAction, &Path) -> Result<(), DriverError>,
+        log: impl FnOnce(&str),
+    ) -> Result<RegistrationAudit, DriverError> {
+        self.register_with(execute, same_path, log)
+    }
+
+    fn register_with(
+        &self,
         mut execute: impl FnMut(&Path, DriverAction, &Path) -> Result<(), DriverError>,
+        mut compare: impl FnMut(&str, &str) -> Result<bool, CompareError>,
         log: impl FnOnce(&str),
     ) -> Result<RegistrationAudit, DriverError> {
         let mut removed = 0;
         let mut changed = false;
         let result = (|| {
             let (utility, drivers) = self.snapshot()?;
-            let own = self.own_driver.to_string_lossy();
-            let plan = startup_plan(true, &drivers, &own, HubDriverState::Absent, false);
+            let own = self.own_driver.to_str().ok_or(Failure::Verify)?;
+            let plan = startup_plan_with(
+                true,
+                &drivers,
+                own,
+                HubDriverState::Absent,
+                false,
+                &mut compare,
+            )
+            .map_err(|_| Failure::Verify)?;
             for path in &plan.registration.remove {
                 execute(&utility, DriverAction::Unregister, Path::new(path))?;
                 removed += 1;
@@ -155,7 +230,9 @@ impl DriverRegistration {
             }
             let (_, actual) = self.snapshot()?;
             let registered: Vec<_> = actual.iter().filter(|driver| driver.is_openut()).collect();
-            if registered.len() != 1 || !same_path(&registered[0].path, &own) {
+            if registered.len() != 1
+                || !compare(&registered[0].path, own).map_err(|_| Failure::Verify)?
+            {
                 return Err(Failure::Verify.into());
             }
             Ok(RegistrationAudit { changed, removed })
@@ -172,14 +249,23 @@ impl DriverRegistration {
 
     /// Remove this installation only, retaining other drivers and installations.
     pub fn unregister(&self, log: impl FnOnce(&str)) -> Result<RegistrationAudit, DriverError> {
+        self.unregister_with(run_utility, same_path, log)
+    }
+
+    fn unregister_with(
+        &self,
+        mut execute: impl FnMut(&Path, DriverAction, &Path) -> Result<(), DriverError>,
+        mut compare: impl FnMut(&str, &str) -> Result<bool, CompareError>,
+        log: impl FnOnce(&str),
+    ) -> Result<RegistrationAudit, DriverError> {
         let result = (|| {
-            let (utility, _) = self.snapshot()?;
-            run_utility(&utility, DriverAction::Unregister, &self.own_driver)?;
+            let (utility, drivers) = self.snapshot()?;
+            let own = self.own_driver.to_str().ok_or(Failure::Verify)?;
+            // Validate comparisons before invoking a mutating utility, even for a no-op removal.
+            registered_here(&drivers, own, &mut compare).map_err(|_| Failure::Verify)?;
+            execute(&utility, DriverAction::Unregister, &self.own_driver)?;
             let (_, actual) = self.snapshot()?;
-            if actual
-                .iter()
-                .any(|driver| same_path(&driver.path, &self.own_driver.to_string_lossy()))
-            {
+            if registered_here(&actual, own, &mut compare).map_err(|_| Failure::Verify)? {
                 return Err(Failure::Verify.into());
             }
             Ok(RegistrationAudit {
@@ -194,6 +280,94 @@ impl DriverRegistration {
         result
     }
 
+    /// Remove this installation and stale registrations before its files are deleted.
+    pub fn uninstall(&self, log: impl FnOnce(&str)) -> Result<RegistrationAudit, DriverError> {
+        self.uninstall_using(run_utility, log)
+    }
+
+    fn uninstall_using(
+        &self,
+        execute: impl FnMut(&Path, DriverAction, &Path) -> Result<(), DriverError>,
+        log: impl FnOnce(&str),
+    ) -> Result<RegistrationAudit, DriverError> {
+        self.uninstall_with(execute, same_path, log)
+    }
+
+    fn uninstall_with(
+        &self,
+        mut execute: impl FnMut(&Path, DriverAction, &Path) -> Result<(), DriverError>,
+        mut compare: impl FnMut(&str, &str) -> Result<bool, CompareError>,
+        log: impl FnOnce(&str),
+    ) -> Result<RegistrationAudit, DriverError> {
+        let mut removed = 0;
+        let result = (|| {
+            let Some((utility, drivers)) = self.uninstall_snapshot()? else {
+                return Ok(RegistrationAudit {
+                    changed: false,
+                    removed: 0,
+                });
+            };
+            let own = self.own_driver.to_str().ok_or(Failure::Verify)?;
+            let plan =
+                uninstall_plan_with(&drivers, own, &mut compare).map_err(|_| Failure::Verify)?;
+            for path in &plan.remove {
+                execute(&utility, DriverAction::Unregister, Path::new(path))?;
+                removed += 1;
+            }
+            // Once SteamVR was found, disappearing or unreadable state cannot prove success.
+            let (_, actual) = self.snapshot()?;
+            if !uninstall_plan_with(&actual, own, &mut compare)
+                .map_err(|_| Failure::Verify)?
+                .remove
+                .is_empty()
+            {
+                return Err(Failure::Verify.into());
+            }
+            Ok(RegistrationAudit {
+                changed: removed != 0,
+                removed,
+            })
+        })();
+        log(&format!(
+            "SteamVRドライバー解除　外した数 {removed}　確認 {}",
+            result
+                .as_ref()
+                .map_or_else(|error| format!("失敗（{error}）"), |_| "成功".to_owned()),
+        ));
+        result
+    }
+
+    fn uninstall_snapshot(&self) -> Result<Option<(PathBuf, Vec<ExternalDriver>)>, DriverError> {
+        let bytes = match fs::read(&self.registry) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(Failure::ReadRegistry(error.kind()).into()),
+        };
+        let registry: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRegistry)?;
+        let object = registry.as_object().ok_or(Failure::InvalidRegistry)?;
+        let runtime = match object.get("runtime") {
+            None => return Ok(None),
+            Some(serde_json::Value::Array(entries)) if entries.is_empty() => return Ok(None),
+            Some(serde_json::Value::Array(entries)) => entries
+                .first()
+                .and_then(serde_json::Value::as_str)
+                .filter(|entry| !entry.is_empty() && !entry.contains('\0'))
+                .map(Path::new)
+                .filter(|path| path.is_absolute())
+                .ok_or(Failure::MissingRuntime)?,
+            Some(_) => return Err(Failure::MissingRuntime.into()),
+        };
+        let utility = runtime.join("bin").join("win64").join("vrpathreg.exe");
+        match fs::metadata(&utility) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Err(Failure::MissingUtility.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(Failure::ReadUtility(error.kind()).into()),
+        }
+        Ok(Some((utility, driver_entries(&registry))))
+    }
+
     fn snapshot(&self) -> Result<(PathBuf, Vec<ExternalDriver>), DriverError> {
         let utility = find_vrpathreg(&self.registry)?;
         if !utility.is_file() {
@@ -203,28 +377,44 @@ impl DriverRegistration {
             fs::read(&self.registry).map_err(|error| Failure::ReadRegistry(error.kind()))?;
         let registry: serde_json::Value =
             serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRegistry)?;
-        let drivers = external_drivers(&registry)
-            .map(|path| {
-                let directory = Path::new(path);
-                let manifest_name = fs::read(directory.join("driver.vrdrivermanifest"))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                    .and_then(|value| {
-                        value
-                            .get("name")
-                            .and_then(|name| name.as_str())
-                            .map(str::to_owned)
-                    });
-                ExternalDriver {
-                    path: path.to_owned(),
-                    // An unreadable directory is not proof that it disappeared.
-                    folder_exists: directory.try_exists().unwrap_or(true),
-                    manifest_name,
-                }
-            })
-            .collect();
-        Ok((utility, drivers))
+        Ok((utility, driver_entries(&registry)))
     }
+}
+
+fn registered_here(
+    drivers: &[ExternalDriver],
+    own_driver: &str,
+    compare: &mut impl FnMut(&str, &str) -> Result<bool, CompareError>,
+) -> Result<bool, CompareError> {
+    compare(own_driver, own_driver)?;
+    let mut found = false;
+    for driver in drivers {
+        found |= compare(&driver.path, own_driver)?;
+    }
+    Ok(found)
+}
+
+fn driver_entries(registry: &serde_json::Value) -> Vec<ExternalDriver> {
+    external_drivers(registry)
+        .map(|path| {
+            let directory = Path::new(path);
+            let manifest_name = fs::read(directory.join("driver.vrdrivermanifest"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|value| {
+                    value
+                        .get("name")
+                        .and_then(|name| name.as_str())
+                        .map(str::to_owned)
+                });
+            ExternalDriver {
+                path: path.to_owned(),
+                // An unreadable directory is not proof that it disappeared.
+                folder_exists: directory.try_exists().unwrap_or(true),
+                manifest_name,
+            }
+        })
+        .collect()
 }
 
 fn run_utility(utility: &Path, action: DriverAction, directory: &Path) -> Result<(), DriverError> {

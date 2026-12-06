@@ -65,7 +65,7 @@ impl TrackerNamesLoadNotice {
     pub fn message(self) -> &'static str {
         match self {
             Self::Busy => {
-                "別の OpenUT がトラッカーの名前の表を使っています。先に起動した OpenUT を終了してください。"
+                "OpenUTはすでに起動しています\nトレイのOpenUTのアイコンから開いてください"
             }
             Self::Recreated => {
                 "トラッカーの名前の表が壊れているか、対応していない版です。元の表を退避し、新しい表を使います。"

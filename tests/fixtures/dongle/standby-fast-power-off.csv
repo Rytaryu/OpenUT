@@ -1,0 +1,18 @@
+# Synthetic identities; elapsed times reproduce Issue #701's observed sequence.
+# Lost at 158824 ms; own status 11, power_off 32 ms later, cut 8 ms later.
+# One synthetic duplicate notice also checks per-connection log deduplication.
+# at_ms,kind,slot,synthetic_identity,value
+158824,pose,1,2,4
+1059444,text,1,2,p83:0:11
+1059445,text,1,2,p83:0:11
+1059476,text,1,2,APF
+1059484,pair,1,2,1
+1060000,tick,0,0,0
+1119603,pair,1,2,0
+1119620,text,1,2,NADSST-SYNTHETIC-1001
+1119621,text,1,2,NAV11.2.3
+1119630,text,1,2,NAZZ
+1120700,text,1,2,WS
+1120750,text,1,2,WC1
+1120800,text,1,2,MS0,6
+1124603,pose,1,2,2

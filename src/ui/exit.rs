@@ -1,12 +1,19 @@
 //! Desktop exit decisions, independent of the native window and runtime worker.
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum End {
-    UserQuit,
-    Restart,
-    Update,
-    #[cfg_attr(not(windows), allow(dead_code))]
-    RuntimeFinished,
+pub(super) use openut::early_error::DesktopEnd as End;
+
+pub(super) struct ShellOutcome {
+    pub(super) result: Result<End, String>,
+    pub(super) state: openut::early_error::DesktopState,
+}
+
+/// Preserve the lifetime/exit observations even when native teardown fails.
+pub(super) fn capture_shell(
+    run: impl FnOnce(&mut openut::early_error::DesktopState) -> Result<End, String>,
+) -> ShellOutcome {
+    let mut state = openut::early_error::DesktopState::default();
+    let result = run(&mut state);
+    ShellOutcome { result, state }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,6 +58,7 @@ impl QuitOrigin {
 pub(super) struct TrialState {
     pub(super) quit_enabled: bool,
     pub(super) response: Response,
+    pub(super) end_choice: Option<End>,
 }
 
 pub(super) fn watcher_request(_request: Request) -> Response {
@@ -188,6 +196,11 @@ mod trial {
         pub(in crate::ui) fn state(&mut self) -> TrialState {
             TrialState {
                 quit_enabled: !matches!(self.phase, Phase::Powering | Phase::Ending),
+                end_choice: match (self.phase, self.pending) {
+                    (Phase::Powering | Phase::Failed, _) => Some(End::UserQuit),
+                    (_, Response::End(end)) => Some(end),
+                    _ => None,
+                },
                 response: std::mem::take(&mut self.pending),
             }
         }
@@ -197,6 +210,75 @@ mod trial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_failures_preserve_window_lifetime_and_current_exit_choice() {
+        use crate::ui::probe_state::ProbeState;
+        use openut::early_error::{Context, Scene, message};
+
+        for opened in [false, true] {
+            for end in [
+                End::RuntimeFinished,
+                End::UserQuit,
+                End::Restart,
+                End::Update,
+            ] {
+                let outcome = capture_shell(|state| {
+                    let mut window = ProbeState::default();
+                    if opened {
+                        window.open();
+                        window.hide();
+                        assert!(!window.visible());
+                    }
+                    state.window_opened = window.openings > 0;
+                    state.end = end;
+                    // This error stands for the native close barrier, after the UI ends.
+                    Err("ウィンドウを閉じられませんでした。".to_owned())
+                });
+                assert!(outcome.result.is_err());
+                assert_eq!(outcome.state.window_opened, opened);
+                assert_eq!(outcome.state.end, end);
+                let context = Context {
+                    scene: Scene::Desktop,
+                    autostart: true,
+                    desktop: outcome.state,
+                    restarted: false,
+                    updated: false,
+                };
+                assert_eq!(
+                    message(context, outcome.result.as_ref().unwrap_err()).is_some(),
+                    opened && end == End::RuntimeFinished
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn power_exit_choice_survives_a_runtime_stop_but_rejection_and_cancel_clear_it() {
+        let mut dialog = DialogState::default();
+        dialog.request(Request::Quit, WindowVisibility::Visible, true);
+        assert_eq!(dialog.state().end_choice, None);
+        dialog.action(Action::PowerOff);
+        assert_eq!(dialog.state().end_choice, Some(End::UserQuit));
+        let outcome = capture_shell(|state| {
+            state.window_opened = true;
+            // The worker stops before a final End response or native teardown completes.
+            state.end = dialog.state().end_choice.unwrap_or(End::RuntimeFinished);
+            Err("処理が途中で終了しました。".to_owned())
+        });
+        assert_eq!(outcome.state.end, End::UserQuit);
+        dialog.power_failed();
+        assert_eq!(dialog.state().end_choice, Some(End::UserQuit));
+
+        let mut dialog = DialogState::default();
+        dialog.request(Request::Quit, WindowVisibility::Visible, true);
+        dialog.action(Action::PowerOff);
+        dialog.rejected();
+        assert_eq!(dialog.state().end_choice, None);
+        dialog.action(Action::Cancel);
+        assert_eq!(dialog.state().end_choice, None);
+        assert!(!dialog.visible());
+    }
 
     #[test]
     fn only_tray_quit_restores_hidden_or_current_native_minimization() {

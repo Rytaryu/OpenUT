@@ -83,7 +83,7 @@ impl fmt::Display for HubDriverError {
                 write!(f, "SteamVR の設定の写しを保存できませんでした（{kind}）。")
             }
             Self::RestoreRecord(kind) => {
-                write!(f, "設定を戻すための記録を保存できませんでした（{kind}）。")
+                write!(f, "設定を戻すための記録を処理できませんでした（{kind}）。")
             }
             Self::RecordDestination => f.write_str(
                 "現在の SteamVR の設定は復元用の記録と一致しません。復元用の記録を残しました。",
@@ -172,6 +172,42 @@ impl HubDriver {
         self.toggle_using(action, processes, replace_file, stage_file, log)
     }
 
+    /// Restore only a saved change during uninstall, preserving an unrecorded user choice.
+    pub fn restore_recorded(
+        &self,
+        mut processes: impl FnMut() -> io::Result<bool>,
+        log: impl FnOnce(&str),
+    ) -> Result<bool, HubDriverError> {
+        let mut audit = Audit::default();
+        let result = match self.record() {
+            Record::Missing => Ok(false),
+            Record::Unreadable => Err(HubDriverError::RestoreRecord(io::ErrorKind::InvalidData)),
+            Record::Valid(_) => self
+                .change(
+                    HubToggle::On,
+                    true,
+                    &mut processes,
+                    &mut replace_file,
+                    stage_file,
+                    &mut audit,
+                )
+                .map(|_| true),
+        };
+        log(&format!(
+            "VIVE Hubドライバー復元　復元 {}　結果 {}",
+            if result == Ok(true) {
+                "した"
+            } else {
+                "していない"
+            },
+            match &result {
+                Ok(_) => "成功".to_owned(),
+                Err(error) => format!("失敗（{error}）"),
+            },
+        ));
+        result
+    }
+
     fn toggle_using(
         &self,
         action: HubToggle,
@@ -181,7 +217,14 @@ impl HubDriver {
         log: impl FnOnce(&str),
     ) -> Result<&'static str, HubDriverError> {
         let mut audit = Audit::default();
-        let result = self.change(action, &mut processes, &mut replace, stage, &mut audit);
+        let result = self.change(
+            action,
+            false,
+            &mut processes,
+            &mut replace,
+            stage,
+            &mut audit,
+        );
         let outcome = match &result {
             Ok(message) => (*message).to_owned(),
             Err(error) => error
@@ -204,6 +247,7 @@ impl HubDriver {
     fn change(
         &self,
         action: HubToggle,
+        recorded_only: bool,
         processes: &mut impl FnMut() -> io::Result<bool>,
         replace: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>,
         stage: impl FnOnce(&Path, &[u8]) -> io::Result<StagedFile>,
@@ -219,6 +263,15 @@ impl HubDriver {
             return Err(HubDriverError::Changed);
         }
         let record = self.record();
+        if recorded_only {
+            match &record {
+                Record::Missing => return Err(HubDriverError::Changed),
+                Record::Unreadable => {
+                    return Err(HubDriverError::RestoreRecord(io::ErrorKind::InvalidData));
+                }
+                Record::Valid(_) => {}
+            }
+        }
         let recorded_before = record.original_for(&path)?;
         let SettingsSnapshot {
             bytes,
@@ -271,8 +324,15 @@ impl HubDriver {
             None
         };
 
-        let ready =
-            ensure_stopped(processes).and_then(|()| self.ensure_settings_unchanged(&path, &bytes));
+        let ready = ensure_stopped(processes)
+            .and_then(|()| self.ensure_settings_unchanged(&path, &bytes))
+            .and_then(|()| {
+                if recorded_only && self.record() != record {
+                    Err(HubDriverError::Changed)
+                } else {
+                    Ok(())
+                }
+            });
         if let Err(error) = ready {
             if let Some(record) = new_record {
                 audit.record = cancel_record(&record_path, &record);
@@ -301,12 +361,20 @@ impl HubDriver {
         }
 
         if action == HubToggle::On {
-            audit.record = match fs::remove_file(&record_path) {
-                Ok(()) if record == Record::Unreadable => "読めない記録を削除しました",
-                Ok(()) => "削除しました",
-                Err(error) if error.kind() == io::ErrorKind::NotFound => "記録なし",
-                Err(_) => "削除できませんでした",
-            };
+            if recorded_only {
+                if self.record() != record {
+                    return Err(HubDriverError::Changed);
+                }
+                remove_restore_record(&record_path)?;
+                audit.record = "削除しました";
+            } else {
+                audit.record = match fs::remove_file(&record_path) {
+                    Ok(()) if record == Record::Unreadable => "読めない記録を削除しました",
+                    Ok(()) => "削除しました",
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => "記録なし",
+                    Err(_) => "削除できませんでした",
+                };
+            }
         }
         Ok(match (action, changed) {
             (HubToggle::Off, true) => "VIVE Hub の SteamVR ドライバーを切りました。",
@@ -416,6 +484,10 @@ impl HubDriver {
         }
         Ok(())
     }
+}
+
+fn remove_restore_record(path: &Path) -> Result<(), HubDriverError> {
+    fs::remove_file(path).map_err(|error| HubDriverError::RestoreRecord(error.kind()))
 }
 
 #[derive(PartialEq, Eq)]
