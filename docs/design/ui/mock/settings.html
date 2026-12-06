@@ -185,11 +185,10 @@
   const ctl = (...b) => `<span class="ctl">${b.join("")}</span>`;
 
   const pages = {
-    // 全般: start with Windows (with what it does while it is on, release.md 3.2); notices; the power frequency (W-13).
+    // 全般: start with Windows (no line under it while it is on: the owner, #717; release.md 3.2); notices; the power frequency (W-13).
     general: () => {
       const v = sc.v;
-      const on = v.autostart && !notes.autostart ? noteOf(["info", R.autostartOn]) : "";
-      return group(row(T.autostart, sw(v.autostart, "autostart"), "autostart", on)) +
+      return group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
         group(row(T.notifyVr, sw(v.vr, "vr"), "vr"), row(T.notifyDesktop, sw(v.desktop, "desktop"), "desktop")) +
         group(row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`, "freq"));
     },

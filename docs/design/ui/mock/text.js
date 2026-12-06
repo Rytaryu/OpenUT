@@ -419,9 +419,6 @@
       extract: "新しいバージョンを展開できませんでした",
       place: "このフォルダーの場所には新しいバージョンを置けません。\nダウンロードページから入れてください",
     },
-    // 全般: the line under the start with Windows while it is on (release.md 3.2; design 1.5, #589 6).
-    autostartOn: "サインインすると、OpenUTがトレイで起動します",
-
     // The SteamVR page (release.md 3.3; design 2.6).
     vr: {
       openut: "OpenUTのドライバー", registered: "登録済み", unregistered: "未登録", noVr: "SteamVRが見つかりません",

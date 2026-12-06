@@ -46,7 +46,7 @@ const path = require("path");
     add(`「${R.report.send}」と ${R.report.sendButton}`, 20 + m(400, 14, R.report.send) + 24 + btn(R.report.sendButton) + 16, PAGE);
     // Lines under a row (release.md 3.6): 20 + mark 16 + 8 + each sentence (14) + 16; with a small button, 4 + button.
     const NOTE = PAGE - 20 - 16 - 8 - 16;
-    const noteLines = [R.autostartOn, R.cancelled, ...Object.values(R.why).map((f) => (typeof f === "function" ? f(V) : f)),
+    const noteLines = [R.cancelled, ...Object.values(R.why).map((f) => (typeof f === "function" ? f(V) : f)),
       ...Object.values(R.fail), vr.restartVr, vr.quitVr, vr.unregFailed, ...Object.values(vr.hubErr),
       R.report.recordPending, R.report.making, R.report.done, R.report.doneDongle,
       ...Object.values(R.report.what).map(R.report.left), R.report.tooBig, R.report.failed, R.report.notOpened];
