@@ -12,6 +12,19 @@ const setup = Object.fromEntries(lines('Setup').map(line => {
   const equal = line.indexOf('=');
   return [line.slice(0, equal), line.slice(equal + 1)];
 }));
+
+test('installer uses the approved symbol and all seven native-DPI wizard images', () => {
+  assert.equal(setup.SetupIconFile, '{#SourcePath}\\..\\docs\\design\\ui\\icons\\openut.ico');
+  assert.deepEqual(setup.WizardSmallImageFile.split(','), [58, 77, 97, 116, 124, 143, 159]
+    .map(size => `{#SourcePath}\\..\\docs\\design\\ui\\icons\\setup-small-${size}.png`));
+  // SourcePath belongs to the root .iss, not the staged payload SourceDir.
+  // The same paths must work in build.yml and release.yml's private staging.
+  for (const file of [setup.SetupIconFile, ...setup.WizardSmallImageFile.split(',')]) {
+    const relative = file.replace('{#SourcePath}\\..\\', '../../').replaceAll('\\', '/');
+    const bytes = readFileSync(new URL(relative, import.meta.url));
+    assert.ok(bytes.length > 0);
+  }
+});
 const fields = line => Object.fromEntries([...line.matchAll(/(?:^|;)\s*(\w+):\s*(?:"([^"]*)"|([^;]*))/g)]
   .map(([, name, quoted, plain]) => [name, quoted ?? plain.trim()]));
 const constant = name => {

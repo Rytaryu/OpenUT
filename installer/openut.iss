@@ -36,6 +36,8 @@ SetupMutex=OpenUTSetup
 UninstallDisplayIcon={app}\OpenUT.exe
 OutputDir={#OutputDir}
 OutputBaseFilename={#OutputBaseName}
+SetupIconFile={#SourcePath}\..\docs\design\ui\icons\openut.ico
+WizardSmallImageFile={#SourcePath}\..\docs\design\ui\icons\setup-small-58.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-77.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-97.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-116.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-124.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-143.png,{#SourcePath}\..\docs\design\ui\icons\setup-small-159.png
 
 [Languages]
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"

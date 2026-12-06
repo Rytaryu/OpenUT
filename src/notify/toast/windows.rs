@@ -3,29 +3,27 @@ use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use openut_core::notice::Notice;
-use openut_core::rules::{RuleId, Step};
 use tauri_winrt_notification::{IconCrop, Toast};
 
-use super::toast_text;
+use super::{Logo, toast_text};
 use crate::notify::NoticeSink;
 use crate::paths::replace_file;
-
-const FAULT_ICON: &[u8] = include_bytes!("../../../docs/design/ui/icons/toast-fault-96.png");
-const OK_ICON: &[u8] = include_bytes!("../../../docs/design/ui/icons/toast-ok-96.png");
 
 /// Windows delivery for the watcher. Construct only when desktop notifications are enabled.
 pub struct DesktopToast {
     tracking_wait_s: u64,
     fault_icon: Option<PathBuf>,
     ok_icon: Option<PathBuf>,
+    battery_icon: Option<PathBuf>,
 }
 
 impl DesktopToast {
     pub fn new(tracking_wait_s: u64, icons: Option<&Path>) -> Self {
         Self {
             tracking_wait_s,
-            fault_icon: icons.and_then(|dir| prepare_icon(dir, "toast-fault-96.png", FAULT_ICON)),
-            ok_icon: icons.and_then(|dir| prepare_icon(dir, "toast-ok-96.png", OK_ICON)),
+            fault_icon: prepare_logo(icons, Logo::Fault),
+            ok_icon: prepare_logo(icons, Logo::Ok),
+            battery_icon: prepare_logo(icons, Logo::Battery),
         }
     }
 }
@@ -42,16 +40,21 @@ impl NoticeSink for DesktopToast {
         if let Some(attribution) = text.attribution {
             toast = toast.text2(attribution);
         }
-        let icon = if notice.rule == RuleId::R1 && notice.step == Step::Resolved {
-            &self.ok_icon
-        } else {
-            &self.fault_icon
+        let icon = match text.logo {
+            Logo::Ok => &self.ok_icon,
+            Logo::Fault => &self.fault_icon,
+            Logo::Battery => &self.battery_icon,
         };
         if let Some(icon) = icon {
             toast = toast.icon(icon, IconCrop::Square, "");
         }
         toast.show().map_err(io::Error::other)
     }
+}
+
+fn prepare_logo(icons: Option<&Path>, logo: Logo) -> Option<PathBuf> {
+    let (name, bytes) = logo.asset();
+    icons.and_then(|dir| prepare_icon(dir, name, bytes))
 }
 
 fn prepare_icon(dir: &Path, name: &str, image: &[u8]) -> Option<PathBuf> {
