@@ -28,7 +28,7 @@ impl Launch {
     pub fn capture() -> io::Result<Self> {
         Ok(Self {
             executable: std::env::current_exe()?,
-            arguments: std::env::args_os().skip(1).collect(),
+            arguments: update::restart_arguments(),
             directory: std::env::current_dir()?,
             generation: 1,
         })

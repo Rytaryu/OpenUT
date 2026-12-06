@@ -151,8 +151,6 @@ fn finish_update(
     use openut::restart::update::{UpdateEvent, UpdateLaunch};
     use openut::restart::{Failure, update};
 
-    let launch = original
-        .and_then(|original| UpdateLaunch::new(&original, &ready.directory, openut::VERSION));
     let handoff = std::cell::RefCell::new(None);
     let close = || {
         let prepared = session
@@ -164,15 +162,17 @@ fn finish_update(
         *handoff.borrow_mut() = prepared;
         Ok(())
     };
-    let launch = match launch {
-        Ok(launch) => launch,
+    let original = match original {
+        Ok(original) => original,
         Err(error) => {
             close()?;
             return Err(Failure::spawn(&error));
         }
     };
+    let launch = UpdateLaunch::new(&original, &ready.installer, openut::VERSION, &ready.version);
     update::close_and_launch(
-        &launch,
+        &original,
+        launch,
         openut::restart::is_restarted(),
         close,
         |event| match event {
@@ -181,7 +181,7 @@ fn finish_update(
                     openut::run::restart_notice(&handoff.finish_update(&ready.version.to_string()));
                 }
                 openut::run::restart_notice(&format!(
-                    "更新　{} → {}　新しいバージョンを起動します",
+                    "更新　{} → {}　インストーラーを起動します",
                     openut::VERSION,
                     ready.version,
                 ));

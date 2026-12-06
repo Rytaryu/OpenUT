@@ -115,32 +115,55 @@ pub(crate) struct Busy {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UpdateFailure {
+    NotInstalled,
     SteamVr,
     Pairing,
     Setup,
     Power,
     Stopping,
-    ExistingFolder,
     Location,
     Download,
     InvalidFile,
-    Extract,
 }
 
 impl UpdateFailure {
-    pub(crate) fn inline(self, version: &str) -> Inline {
+    pub(crate) fn inline(self, _version: &str) -> Inline {
         use UpdateFailure as F;
         let (tone, text) = match self {
-            F::SteamVr => (Tone::Waiting, "SteamVRを終了してから、もう一度押してください".to_owned()),
-            F::Pairing => (Tone::Waiting, "ペアリングが終わってから、もう一度押してください".to_owned()),
-            F::Setup => (Tone::Waiting, "セットアップが終わってから、もう一度押してください".to_owned()),
-            F::Power => (Tone::Waiting, "トラッカーの電源が切れてから、もう一度押してください".to_owned()),
-            F::Stopping => (Tone::Waiting, "少し待ってから、もう一度押してください".to_owned()),
-            F::ExistingFolder => (Tone::Waiting, format!("新しいバージョンのフォルダー（OpenUT-{version}）が、もうあります。\nそのOpenUT.exeを開くか、フォルダーを消してから、もう一度押してください")),
-            F::Location => (Tone::Fault, "このフォルダーの場所には新しいバージョンを置けません。\nダウンロードページから入れてください".to_owned()),
+            F::NotInstalled => (
+                Tone::Waiting,
+                "このOpenUTでは更新できません。\nダウンロードページから入れてください".to_owned(),
+            ),
+            F::SteamVr => (
+                Tone::Waiting,
+                "SteamVRを終了してから、もう一度押してください".to_owned(),
+            ),
+            F::Pairing => (
+                Tone::Waiting,
+                "ペアリングが終わってから、もう一度押してください".to_owned(),
+            ),
+            F::Setup => (
+                Tone::Waiting,
+                "セットアップが終わってから、もう一度押してください".to_owned(),
+            ),
+            F::Power => (
+                Tone::Waiting,
+                "トラッカーの電源が切れてから、もう一度押してください".to_owned(),
+            ),
+            F::Stopping => (
+                Tone::Waiting,
+                "少し待ってから、もう一度押してください".to_owned(),
+            ),
+            F::Location => (
+                Tone::Fault,
+                "インストーラーを保存できませんでした。\nダウンロードページから入れてください"
+                    .to_owned(),
+            ),
             F::Download => (Tone::Fault, "ダウンロードできませんでした".to_owned()),
-            F::InvalidFile => (Tone::Fault, "ダウンロードしたファイルが正しくありません".to_owned()),
-            F::Extract => (Tone::Fault, "新しいバージョンを展開できませんでした".to_owned()),
+            F::InvalidFile => (
+                Tone::Fault,
+                "ダウンロードしたファイルが正しくありません".to_owned(),
+            ),
         };
         Inline::new(tone, text)
     }
@@ -405,7 +428,12 @@ impl Cards {
             });
         }
         if let Some(version) = &self.updated_version {
-            result.push(Card { tone: Tone::Ok, headline: format!("OpenUT {version}に更新しました"), action: Some(format!("次からは、OpenUT-{version}のフォルダーにあるOpenUT.exeを開いてください。\nショートカットとピン留めは作り直してください")), help: false });
+            result.push(Card {
+                tone: Tone::Ok,
+                headline: format!("OpenUT {version}に更新しました"),
+                action: None,
+                help: false,
+            });
         }
         result.extend(self.firmware.iter().map(|version| Card {
             tone: Tone::Info,
@@ -432,6 +460,7 @@ fn registration_disconnected(
 pub(crate) struct ReleaseState {
     pub(crate) integrated: bool,
     pub(crate) development: bool,
+    pub(crate) installed: bool,
     pub(crate) preferences: ReleaseSettings,
     pub(crate) starting_unconfirmed: bool,
     pub(crate) available: Option<AvailableRelease>,
@@ -456,6 +485,7 @@ impl ReleaseState {
         Self {
             integrated,
             development,
+            installed: false,
             starting_unconfirmed: preferences.unconfirmed_commands,
             preferences,
             available: None,
@@ -475,6 +505,7 @@ impl ReleaseState {
     }
     pub(crate) fn can_offer_install(&self) -> bool {
         self.integrated
+            && self.installed
             && self
                 .available
                 .as_ref()
@@ -499,7 +530,9 @@ impl ReleaseState {
     }
 
     pub(crate) fn begin_install(&mut self, busy: Busy) -> bool {
-        let reason = if self.install_worker_active {
+        let reason = if !self.installed {
+            Some(UpdateFailure::NotInstalled)
+        } else if self.install_worker_active {
             Some(UpdateFailure::Stopping)
         } else if busy.steamvr {
             Some(UpdateFailure::SteamVr)
@@ -623,6 +656,7 @@ mod tests {
     #[test]
     fn disabled_check_drops_banner_and_old_results_until_enabled() {
         let mut state = ReleaseState::new(true, true, ReleaseSettings::default());
+        state.installed = true;
         state.checked(Some(latest()));
         assert!(state.banner());
         state.check_enabled(false);
@@ -638,12 +672,19 @@ mod tests {
     }
 
     #[test]
-    fn log_watch_releases_are_download_page_only_and_developer_switch_is_not_a_release_control() {
+    fn only_installed_integrated_releases_offer_update_regardless_of_developer_switch() {
         for integrated in [false, true] {
             for development in [false, true] {
                 let mut state =
                     ReleaseState::new(integrated, development, ReleaseSettings::default());
                 state.checked(Some(latest()));
+                assert!(!state.can_offer_install());
+                assert!(!state.begin_install(Busy::default()));
+                assert_eq!(
+                    state.update_notice.as_ref().unwrap().text,
+                    "このOpenUTでは更新できません。\nダウンロードページから入れてください"
+                );
+                state.installed = true;
                 assert_eq!(state.can_offer_install(), integrated);
                 state.preferences.unconfirmed_commands = true;
                 assert_eq!(state.developer_pending(), development);
@@ -654,6 +695,7 @@ mod tests {
     #[test]
     fn cancellation_restores_buttons_before_worker_exit_but_cannot_start_another_worker() {
         let mut state = ReleaseState::new(true, true, ReleaseSettings::default());
+        state.installed = true;
         state.checked(Some(latest()));
         assert!(state.begin_install(Busy::default()));
         state.cancel_install();
@@ -707,6 +749,7 @@ mod tests {
             ),
         ] {
             let mut state = ReleaseState::new(true, true, ReleaseSettings::default());
+            state.installed = true;
             state.checked(Some(latest()));
             assert!(!state.begin_install(busy));
             assert!(!state.install_worker_active);
@@ -717,11 +760,6 @@ mod tests {
     #[test]
     fn install_failure_copy_keeps_recoverable_conditions_separate_from_failed_operations() {
         for (reason, expected, tone) in [
-            (
-                UpdateFailure::ExistingFolder,
-                "OpenUT-0.1.0-beta.2",
-                Tone::Waiting,
-            ),
             (
                 UpdateFailure::Location,
                 "ダウンロードページから入れてください",
@@ -735,11 +773,6 @@ mod tests {
             (
                 UpdateFailure::InvalidFile,
                 "ダウンロードしたファイルが正しくありません",
-                Tone::Fault,
-            ),
-            (
-                UpdateFailure::Extract,
-                "新しいバージョンを展開できませんでした",
                 Tone::Fault,
             ),
         ] {
@@ -946,12 +979,7 @@ mod tests {
         assert_eq!(output.len(), 3);
         assert!(output[0].help);
         assert!(output[1].headline.contains("に更新しました"));
-        assert_eq!(
-            output[1].action.as_deref(),
-            Some(
-                "次からは、OpenUT-0.1.0-beta.2のフォルダーにあるOpenUT.exeを開いてください。\nショートカットとピン留めは作り直してください"
-            )
-        );
+        assert_eq!(output[1].action, None);
         assert_eq!(output[2].tone, Tone::Info);
     }
 }
@@ -963,6 +991,7 @@ mod replay_tests {
     #[test]
     fn recorded_desktop_events_preserve_prompts_and_cancelled_worker_order() {
         let mut state = ReleaseState::new(true, true, ReleaseSettings::default());
+        state.installed = true;
         let mut previous = 0;
         for line in include_str!("../../tests/fixtures/release/desktop-flow.csv")
             .lines()
