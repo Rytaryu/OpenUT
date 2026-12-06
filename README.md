@@ -72,11 +72,8 @@ OpenUT はトラッカーのファームウェアの書き換えや、トラッ�
 - [ペアリング](docs/guide/pairing.md)
 - [セットアップ（トラッカーマップの作成）](docs/guide/setup.md)
 - [更新とアンインストール](docs/guide/update-and-uninstall.md)
-
-以下のガイドは順次整備する予定です（準備中）。
-
-- 困ったとき（`docs/guide/troubleshooting.md`）
-- 分かっている制約と、確かめた組み合わせ（`docs/guide/known-issues.md`）
+- [困ったとき](docs/guide/troubleshooting.md)
+- [分かっている制約と、確かめた組み合わせ](docs/guide/known-issues.md)
 
 ## これからの予定
 
