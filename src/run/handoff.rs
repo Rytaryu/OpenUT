@@ -12,6 +12,7 @@ use crate::tracker_names::TrackerNames;
 pub const LIVE_MS: u64 = 1_000;
 pub const ATTACH_MS: u64 = 3_000;
 pub const MAX_AGE_MS: i64 = 30_000;
+pub const UPDATE_MAX_AGE_MS: i64 = 120_000;
 pub const SKEW_MS: i64 = 2_000;
 const MAX_BYTES: usize = 65_536;
 
@@ -251,7 +252,11 @@ impl Candidates {
         if file.written_at_utc_ms > now_utc_ms.saturating_add(SKEW_MS) {
             return Err(Rejected::Future);
         }
-        if now_utc_ms.saturating_sub(file.written_at_utc_ms) > MAX_AGE_MS {
+        let max_age_ms = match target {
+            Target::Restart(_) => MAX_AGE_MS,
+            Target::Update(_) => UPDATE_MAX_AGE_MS,
+        };
+        if now_utc_ms.saturating_sub(file.written_at_utc_ms) > max_age_ms {
             return Err(Rejected::Stale);
         }
         let mut candidates = Self {

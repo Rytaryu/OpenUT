@@ -14,7 +14,7 @@ pub const RELEASES_PAGE: &str = "https://github.com/Rytaryu/OpenUT/releases";
 pub const RESPONSE_LIMIT: usize = 1_048_576;
 pub const INITIAL_DELAY: Duration = Duration::from_secs(10);
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
-pub const ZIP_LIMIT: u64 = 256 * 1024 * 1024;
+pub const INSTALLER_LIMIT: u64 = 256 * 1024 * 1024;
 pub const CHECKSUM_LIMIT: u64 = 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -26,7 +26,7 @@ pub struct DownloadAsset {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InstallAssets {
-    pub zip: DownloadAsset,
+    pub installer: DownloadAsset,
     pub checksum: DownloadAsset,
     pub digest: [u8; 32],
 }
@@ -178,7 +178,7 @@ pub fn parse_digest(text: &str) -> Option<[u8; 32]> {
 
 fn install_assets(version: &str, tag: &str, assets: Option<&Value>) -> Option<InstallAssets> {
     let assets = assets?.as_array()?;
-    let name = format!("OpenUT-{version}-windows-x64.zip");
+    let name = format!("OpenUT-{version}-windows-x64-setup.exe");
     let checksum_name = format!("{name}.sha256");
     let asset = |name: &str, limit: u64| -> Option<(&Value, DownloadAsset)> {
         let mut matches = assets
@@ -205,11 +205,11 @@ fn install_assets(version: &str, tag: &str, assets: Option<&Value>) -> Option<In
             },
         ))
     };
-    let (entry, zip) = asset(&name, ZIP_LIMIT)?;
+    let (entry, installer) = asset(&name, INSTALLER_LIMIT)?;
     let digest = parse_digest(entry.get("digest")?.as_str()?.strip_prefix("sha256:")?)?;
     let (_, checksum) = asset(&checksum_name, CHECKSUM_LIMIT)?;
     Some(InstallAssets {
-        zip,
+        installer,
         checksum,
         digest,
     })

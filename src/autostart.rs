@@ -67,7 +67,7 @@ mod settings {
 
     fn startup(
         launch: DesktopLaunch,
-        updated: bool,
+        _updated: bool,
         registered: Option<&RunValue>,
         expected: Option<&[u16]>,
     ) -> Startup {
@@ -78,7 +78,7 @@ mod settings {
         );
         Startup {
             enabled,
-            repair: enabled && (launch == DesktopLaunch::Manual || updated) && !matches,
+            repair: enabled && launch == DesktopLaunch::Manual && !matches,
         }
     }
 

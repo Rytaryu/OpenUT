@@ -12,7 +12,7 @@ pub(super) fn release(version: &str) -> Value {
 
 pub(super) fn installable(version: &str) -> Value {
     let mut entry = release(version);
-    let name = format!("OpenUT-{version}-windows-x64.zip");
+    let name = format!("OpenUT-{version}-windows-x64-setup.exe");
     entry["assets"] = json!([
         {"name":name,"state":"uploaded","size":123,"digest":format!("sha256:{}","ab".repeat(32)),"browser_download_url":format!("{RELEASES_PAGE}/download/v{version}/{name}")},
         {"name":format!("{name}.sha256"),"state":"uploaded","size":100,"digest":null,"browser_download_url":format!("{RELEASES_PAGE}/download/v{version}/{name}.sha256")}
@@ -104,7 +104,7 @@ fn each_asset_requirement_is_enforced_independently() {
         (0, "name", json!("wrong.zip")),
         (0, "state", json!("new")),
         (0, "size", json!(0)),
-        (0, "size", json!(ZIP_LIMIT + 1)),
+        (0, "size", json!(INSTALLER_LIMIT + 1)),
         (0, "digest", json!(null)),
         (0, "digest", json!(format!("sha256:{}", "x".repeat(64)))),
         (0, "digest", json!(format!("sha256:{}", "a".repeat(63)))),
@@ -217,4 +217,39 @@ fn chronological_polling_replay_drops_disabled_results_and_retains_announced_ver
     let fifth = schedule.tick(Duration::from_secs(386_401)).unwrap();
     assert!(schedule.complete(fifth, Ok(None)));
     assert!(schedule.notice().is_none());
+}
+
+#[test]
+fn latest_zip_only_release_is_announced_without_selecting_an_older_installer() {
+    let mut zip_only = installable("0.3.0");
+    for asset in zip_only["assets"].as_array_mut().unwrap() {
+        for key in ["name", "browser_download_url"] {
+            let old = asset[key].as_str().unwrap();
+            asset[key] = json!(old.replace("-setup.exe", ".zip"));
+        }
+    }
+    let notice = select("0.1.0", vec![installable("0.2.0"), zip_only]).unwrap();
+    assert_eq!(notice.version, "0.3.0");
+    assert_eq!(notice.page_url, format!("{RELEASES_PAGE}/tag/v0.3.0"));
+    assert!(notice.assets.is_none());
+}
+
+#[test]
+fn asset_sizes_accept_both_inclusive_limits_and_reject_mismatched_https_urls() {
+    for (setup, checksum) in [(1, 1), (INSTALLER_LIMIT, CHECKSUM_LIMIT)] {
+        let mut valid = installable("0.2.0");
+        valid["assets"][0]["size"] = json!(setup);
+        valid["assets"][1]["size"] = json!(checksum);
+        assert!(select("0.1.0", vec![valid]).unwrap().assets.is_some());
+    }
+    for index in [0, 1] {
+        for url in [
+            "https://github.com/Rytaryu/OpenUT/releases/download/v9.9.9/other.exe",
+            "https://github.com/Rytaryu/OpenUT/releases/download/v0.2.0/other.exe",
+        ] {
+            let mut invalid = installable("0.2.0");
+            invalid["assets"][index]["browser_download_url"] = json!(url);
+            assert!(select("0.1.0", vec![invalid]).unwrap().assets.is_none());
+        }
+    }
 }

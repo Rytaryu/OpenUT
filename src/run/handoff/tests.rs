@@ -38,6 +38,36 @@ fn prepared(names: &TrackerNames) -> Prepared {
 }
 
 #[test]
+fn installer_handoff_has_two_minutes_without_extending_restart_or_clock_bounds() {
+    let names = names();
+    let target = Target::Update("0.2.0".to_owned());
+    let bytes = prepared(&names).encode_for(100_000, &target).unwrap();
+    for age in [30_001, 100_000, 120_000] {
+        assert!(Candidates::read_for(&bytes, 100_000 + age, &target, &names).is_ok());
+    }
+    assert!(matches!(
+        Candidates::read_for(&bytes, 220_001, &target, &names),
+        Err(Rejected::Stale)
+    ));
+    assert!(matches!(
+        Candidates::read_for(&bytes, 97_999, &target, &names),
+        Err(Rejected::Future)
+    ));
+    assert!(matches!(
+        Candidates::read_for(&bytes, 200_000, &Target::Update("0.2.1".to_owned()), &names),
+        Err(Rejected::Generation)
+    ));
+    let restart = prepared(&names).encode(100_000, 1).unwrap();
+    assert!(Candidates::read(&restart, 130_000, Some(1), &names).is_ok());
+    for age in [30_001, 100_000] {
+        assert!(matches!(
+            Candidates::read(&restart, 100_000 + age, Some(1), &names),
+            Err(Rejected::Stale)
+        ));
+    }
+}
+
+#[test]
 fn row_only_roundtrip_keeps_private_values_out_of_bytes_debug_and_summary() {
     let names = names();
     let original = names.to_json().unwrap();
@@ -268,7 +298,7 @@ fn an_update_handoff_is_accepted_only_by_its_exact_semantic_version() {
         );
     }
     assert!(matches!(
-        Candidates::read_for(&bytes, 130_001, &target, &names),
+        Candidates::read_for(&bytes, 220_001, &target, &names),
         Err(Rejected::Stale)
     ));
     assert!(
