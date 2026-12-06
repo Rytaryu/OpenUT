@@ -250,7 +250,7 @@
 | 行 | 部品 | 押したとき |
 |---|---|---|
 | `報告用のファイル` | ボタン `作る` | 設計の 5.4 の束を作る。作っているあいだは押せない（`screens.md` の 2.4 の押せない見え方。文字 `muted`、枠 `line`） |
-| `報告する` | ボタン `GitHubで開く` | 既定のブラウザーで、Issue を作るページ（`https://github.com/Rytaryu/OpenUT/issues/new/choose`。仮の決め。テンプレートが決まったら、その URL にする）を開く |
+| `報告する` | ボタン `GitHubで開く` | 既定のブラウザーで、不具合の報告のテンプレート（`.github/ISSUE_TEMPLATE/bug_report.yml`。PR #631）で Issue を作るページ（`https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report.yml`）を開く。前の版は、テンプレートが決まるまでの仮の決めで、テンプレートを選ぶページ（`issues/new/choose`）を開いていた（9 章。#670） |
 | `次の起動のときだけ、ドングルの記録を残す` | スイッチ（既定はオフ） | 設計の 5.5 |
 
 - 2 つの行を、することの順（ファイルを作る → GitHub で報告する）に上から並べた。番号は付けない（行の並びで分かる）。
@@ -438,7 +438,7 @@
 
 ### 6.3 ほかの画面の文書の読み替え
 
-`screens.md`、`m1.md`、`setup.md` のうち、いまの決まりを書いた表（`screens.md` の 0 章・2.5・2.6、`m1.md` の 2.3 の `FirstPairTry`、`setup.md` の 2.3）は、この PR で直した。ほかの所（変えた点の記録、8・9・11 章の問いと答え）は、書いた時の記録なので書き直さず、次のとおり読む。
+`screens.md`、`m1.md`、`setup.md` のうち、いまの決まりを書いた表（`screens.md` の 0 章・2.5・2.6、`m1.md` の 2.3 の `FirstPairTry`、`setup.md` の 2.3）は、この PR で直した。残っていた `screens.md` の 3.4・3.5・3.7・4.2・4.5 と、`setup.md` の 2.3 の最後の箇条は、#670 で直した。ほかの所（変えた点の記録、8・9・11 章の問いと答え）は、書いた時の記録なので書き直さず、次のとおり読む。
 
 | 書いてあること | 読み方 |
 |---|---|
@@ -517,7 +517,7 @@
 
 **仮の決め**（設計が決めていないこと。いちばん戻しやすい形にした）
 
-1. `報告する` の URL（3.4）: Issue のテンプレートを選ぶページ（`issues/new/choose`）。テンプレートの名前は PM が決めるので、決まったら、そのテンプレートの URL にする。直すときは、3.4 の表の URL だけ。
+1. `報告する` の URL（3.4）: Issue のテンプレートを選ぶページ（`issues/new/choose`）。テンプレートの名前は PM が決めるので、決まったら、そのテンプレートの URL にする。直すときは、3.4 の表の URL だけ。→ 解けた。PM が不具合の報告のテンプレート（`bug_report.yml`。PR #631）を入れたので、3.4 の URL をそのテンプレートの URL にした（#670。実装の直しは #670 の一覧）。
 2. `手順を開く` のページ（2.2、3.3）: 文書のページはドキュメント担当が決めるので、決まるまでは `docs/guide/` を開く。
 
 利用者から見える選び方は #614 で PM に知らせた。
@@ -542,7 +542,7 @@
 | `mock/restart.html` | `?s=upd`（5 章） |
 | `mock/frame.js` | 帯。`update` を足した |
 | `mock/icons.js` | `info`、`download` を足した |
-| `mock/text.js` | `words.rel` を足した。`words.set` の `nav`、`docs` を直し、`report`、`trial` をなくした。`advice.firstPairHub` を足した（`advice.firstPairTry` は、アプリのテスト〔`src/ui/view/tests.rs`〕が読むので、#584 で消すまで残す） |
+| `mock/text.js` | `words.rel` を足した。`words.set` の `nav`、`docs` を直し、`report`、`trial` をなくした。`advice.firstPairHub` を足した（`advice.firstPairTry` は、#584 の実装のあとで消した。`mock/fit.js` の名前も #670 で消した） |
 | `mock/scenarios.js` | `fw`（確かめていないファームウェアの台がある）を足した。`we` を 6.1 の場面にした |
 | `mock/release-fit.js` | 7 章の表を出す |
 | `shots/settings-{a..h}.png`、`shots/release-*.png`、`shots/wait-e.png` | 0 章の画像 |
