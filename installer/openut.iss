@@ -1,0 +1,236 @@
+; Inno Setup 7.1.1. Both workflows supply these five definitions.
+#ifndef AppVersion
+  #error AppVersion is required
+#endif
+#ifndef VersionInfoVersion
+  #error VersionInfoVersion is required
+#endif
+#ifndef SourceDir
+  #error SourceDir is required
+#endif
+#ifndef OutputDir
+  #error OutputDir is required
+#endif
+#ifndef OutputBaseName
+  #error OutputBaseName is required
+#endif
+
+[Setup]
+AppId={{85D42131-E667-4ED4-A17F-1886E05D6D74}
+AppName=OpenUT
+AppVersion={#AppVersion}
+AppPublisher=OpenUT
+AppSupportURL=https://github.com/Rytaryu/OpenUT
+VersionInfoVersion={#VersionInfoVersion}
+VersionInfoTextVersion={#AppVersion}
+DefaultDirName={autopf}\OpenUT
+PrivilegesRequired=lowest
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableWelcomePage=yes
+DisableReadyPage=yes
+ShowLanguageDialog=no
+SetupArchitecture=x64
+CloseApplications=no
+SetupMutex=OpenUTSetup
+UninstallDisplayIcon={app}\OpenUT.exe
+OutputDir={#OutputDir}
+OutputBaseFilename={#OutputBaseName}
+
+[Languages]
+Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+
+[Files]
+; Extract the new version's check before touching the installed application.
+Source: "{#SourceDir}\OpenUT.exe"; DestDir: "{tmp}"; DestName: "openut-setup-check.exe"; Flags: dontcopy
+Source: "{#SourceDir}\OpenUT.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\openut\*"; DestDir: "{app}\openut"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\OpenUT"; Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\OpenUT"; Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+
+[Registry]
+Root: HKCU; Subkey: "Software\OpenUT"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\OpenUT\updates"
+
+[Run]
+Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,OpenUT}"; Flags: postinstall nowait skipifsilent; Check: IsInteractiveLaunch
+Filename: "{app}\OpenUT.exe"; Parameters: "{code:UpdatedArguments}"; WorkingDir: "{app}"; Flags: nowait; Check: HasUpdateMarker
+
+[CustomMessages]
+PrepareOpenUtRunning=OpenUT を終了してから、もう一度インストーラーを開いてください。
+PrepareSteamVrRunning=SteamVR を終了してから、もう一度インストーラーを開いてください。
+UninstallOpenUtRunning=OpenUT を終了してから、もう一度アンインストールしてください。
+UninstallSteamVrRunning=SteamVR を終了してから、もう一度アンインストールしてください。
+UnregisterFailed=SteamVR に OpenUT の登録が残っています。次のページの手順で外してください。
+RestoreHubFailed=VIVE Hub の SteamVR ドライバーを有効に戻せませんでした。次のページの手順で戻してください。
+CleanupUnknown=SteamVR の登録などを片づけられたか確認できませんでした。次のページを確認してください。
+
+[Code]
+var
+  CleanupResult: Integer;
+
+{ Preserve one Windows argv value, including quotes and trailing backslashes.
+  AddQuotes alone does not escape either before the closing quote. }
+function QuoteArgument(const Value: String): String;
+var
+  I, J, Slashes: Integer;
+begin
+  Result := '"';
+  Slashes := 0;
+  for I := 1 to Length(Value) do
+  begin
+    if Value[I] = '\' then
+      Slashes := Slashes + 1
+    else
+    begin
+      if Value[I] = '"' then
+        Slashes := Slashes * 2 + 1;
+      for J := 1 to Slashes do
+        Result := Result + '\';
+      Result := Result + Value[I];
+      Slashes := 0;
+    end;
+  end;
+  for J := 1 to Slashes * 2 do
+    Result := Result + '\';
+  Result := Result + '"';
+end;
+
+{ First occurrence wins. Do not reinterpret or append the original command tail. }
+function ReadOption(const Name: String; var Value: String): Boolean;
+var
+  I: Integer;
+  Prefix, Argument: String;
+begin
+  Result := False;
+  Value := '';
+  Prefix := '/' + Name + '=';
+  for I := 1 to ParamCount do
+  begin
+    Argument := ParamStr(I);
+    if CompareText(Copy(Argument, 1, Length(Prefix)), Prefix) = 0 then
+    begin
+      Value := Copy(Argument, Length(Prefix) + 1, Length(Argument));
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function HasUpdateMarker: Boolean;
+var
+  Value: String;
+begin
+  Result := ReadOption('OPENUTUPDATE', Value);
+end;
+
+function IsInteractiveLaunch: Boolean;
+begin
+  Result := not HasUpdateMarker;
+end;
+
+function UpdatedArguments(Param: String): String;
+var
+  Value: String;
+begin
+  ReadOption('OPENUTUPDATE', Value);
+  Result := '--updated-from ' + QuoteArgument(Value);
+  if ReadOption('OPENUTAUTOSTART', Value) and (Value = '1') then
+    Result := Result + ' --autostart';
+  if ReadOption('OPENUTRECORD', Value) and (Value = '1') then
+    Result := Result + ' --record';
+  if ReadOption('OPENUTCONFIG', Value) then
+    Result := Result + ' --config ' + QuoteArgument(Value);
+end;
+
+{ Exec false returns a Windows error, not an application exit code. }
+function ExecuteHidden(const Filename, Parameters, WorkingDirectory: String): Integer;
+var
+  ExitCode: Integer;
+begin
+  Result := -1;
+  try
+    if Exec(Filename, Parameters, WorkingDirectory, SW_HIDE,
+      ewWaitUntilTerminated, ExitCode) then
+      Result := ExitCode;
+  except
+    Log('OpenUT installer helper could not run.');
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ExitCode: Integer;
+begin
+  Result := '';
+  try
+    ExtractTemporaryFile('openut-setup-check.exe');
+    ExitCode := ExecuteHidden(ExpandConstant('{tmp}\openut-setup-check.exe'),
+      'installer prepare ' + QuoteArgument(ExpandConstant('{app}')),
+      ExpandConstant('{tmp}'));
+    case ExitCode of
+      0: Log('OpenUT installer preparation succeeded.');
+      10: Result := CustomMessage('PrepareOpenUtRunning');
+      11: Result := CustomMessage('PrepareSteamVrRunning');
+    else
+      Log('OpenUT installer preparation could not be checked; continuing.');
+    end;
+  except
+    Result := '';
+    Log('OpenUT installer preparation helper could not be extracted; continuing.');
+  end;
+end;
+
+function CleanupWarning: String;
+begin
+  case CleanupResult of
+    0: Result := '';
+    20: Result := CustomMessage('UnregisterFailed');
+    21: Result := CustomMessage('RestoreHubFailed');
+    22: Result := CustomMessage('UnregisterFailed') + #13#10#13#10 +
+      CustomMessage('RestoreHubFailed');
+  else
+    Result := CustomMessage('CleanupUnknown');
+  end;
+  if Result <> '' then
+    Result := Result + #13#10#13#10 +
+      'https://github.com/Rytaryu/OpenUT/blob/v{#AppVersion}/docs/guide/update-and-uninstall.md';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Warning: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    CleanupResult := ExecuteHidden(ExpandConstant('{app}\OpenUT.exe'),
+      'installer uninstall', ExpandConstant('{app}'));
+    { Keep Abort outside ExecuteHidden's exception handler: no files are removed. }
+    if CleanupResult = 10 then
+    begin
+      SuppressibleMsgBox(CustomMessage('UninstallOpenUtRunning'), mbError, MB_OK, IDOK);
+      Abort;
+    end;
+    if CleanupResult = 11 then
+    begin
+      SuppressibleMsgBox(CustomMessage('UninstallSteamVrRunning'), mbError, MB_OK, IDOK);
+      Abort;
+    end;
+    if CleanupResult <> 0 then
+      Log('OpenUT uninstall cleanup did not finish successfully; continuing.');
+  end
+  else if CurUninstallStep = usPostUninstall then
+  begin
+    Warning := CleanupWarning;
+    if Warning <> '' then
+      SuppressibleMsgBox(Warning, mbError, MB_OK, IDOK);
+  end;
+end;
