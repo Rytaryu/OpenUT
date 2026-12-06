@@ -552,7 +552,7 @@ fn rasterizes_an_opaque_dashboard_when_a_local_japanese_font_is_available() {
             .iter()
             .all(|pixel| pixel[3] == 255)
     );
-    assert_eq!(pixels::thumbnail(&font).len(), 128 * 128 * 4);
+    assert_eq!(pixels::thumbnail().len(), 128 * 128 * 4);
 }
 
 fn ready_board() -> BoardOverlay {

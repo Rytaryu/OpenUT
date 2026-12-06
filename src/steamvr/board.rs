@@ -98,7 +98,7 @@ impl Dashboard {
             |epoch, command| client.overlay_for_epoch(epoch, command),
             |view, frame, interval_ms, hovered| match view {
                 Some(view) => pixels::board(&self.font, view, frame, interval_ms, hovered),
-                None => pixels::thumbnail(&self.font),
+                None => pixels::thumbnail(),
             },
         )
     }

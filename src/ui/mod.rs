@@ -2,6 +2,8 @@
 mod desktop;
 #[cfg(any(windows, test))]
 mod exit;
+#[cfg(any(windows, test))]
+mod icons;
 
 #[cfg(any(windows, test))]
 mod licenses;

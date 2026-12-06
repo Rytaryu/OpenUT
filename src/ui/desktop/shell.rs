@@ -192,7 +192,7 @@ struct TrayWindow {
     scale: Option<f64>,
     overall: Overall,
     tooltip: String,
-    icon: Arc<egui::IconData>,
+    window_icon: Arc<egui::IconData>,
     end: Option<End>,
     tray_error: Option<String>,
 }
@@ -253,7 +253,7 @@ impl TrayWindow {
             }
         }
         if let Some(ctx) = self.window.context.get() {
-            ctx.send_viewport_cmd(ViewportCommand::Icon(Some(self.icon.clone())));
+            ctx.send_viewport_cmd(ViewportCommand::Icon(Some(self.window_icon.clone())));
             ctx.request_repaint();
         }
     }
@@ -274,7 +274,6 @@ impl TrayWindow {
                 let icon = image(update.overall, self.scale)?;
                 tray.set_icon(Some(tray_icon(&icon)?))
                     .map_err(|error| error.to_string())?;
-                self.icon = Arc::new(icon);
                 self.overall = update.overall;
             }
         }
@@ -283,10 +282,15 @@ impl TrayWindow {
         } else if self.window.state.borrow().visible()
             && let Some(ctx) = self.window.context.get()
         {
-            if icon_changed {
-                ctx.send_viewport_cmd(ViewportCommand::Icon(Some(self.icon.clone())));
-            }
             ctx.request_repaint();
+        }
+        Ok(())
+    }
+
+    fn update_window_icon(&mut self, scale: Option<f64>) -> Result<(), String> {
+        self.window_icon = Arc::new(window_image(scale)?);
+        if let Some(ctx) = self.window.context.get() {
+            ctx.send_viewport_cmd(ViewportCommand::Icon(Some(self.window_icon.clone())));
         }
         Ok(())
     }
@@ -298,12 +302,14 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
             self.scale = event_loop
                 .primary_monitor()
                 .map(|monitor| monitor.scale_factor());
-            let tray = image(Overall::Waiting, self.scale).and_then(|icon| {
-                let (tray, menu) = create_tray(&icon, self.send.clone(), self.proxy.clone())?;
-                self.menu = Some(menu);
-                self.icon = Arc::new(icon);
-                Ok(tray)
-            });
+            let tray = self
+                .update_window_icon(self.scale)
+                .and_then(|()| image(Overall::Waiting, self.scale))
+                .and_then(|icon| {
+                    let (tray, menu) = create_tray(&icon, self.send.clone(), self.proxy.clone())?;
+                    self.menu = Some(menu);
+                    Ok(tray)
+                });
             match tray {
                 Ok(tray) => self.tray = Some(tray),
                 Err(error) => {
@@ -338,6 +344,13 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.window.context.get().is_some() {
+            if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = &event
+                && let Err(error) = self.update_window_icon(Some(*scale_factor))
+            {
+                self.tray_error = Some(error);
+                event_loop.exit();
+                return;
+            }
             if matches!(event, WindowEvent::CloseRequested) {
                 self.request(event_loop, Request::Quit, QuitOrigin::Window);
             } else {
@@ -475,7 +488,7 @@ fn run_inner_result(
         .map_err(|error| format!("ウィンドウを表示できませんでした。{error}"))?;
     let window = Rc::new(Window::default());
     let window_for_app = Rc::clone(&window);
-    let icon = Arc::new(image(Overall::Waiting, None)?);
+    let icon = Arc::new(window_image(None)?);
     let window_frame = WindowFrame::default();
     let (send, actions) = mpsc::channel();
     let frame_send = send.clone();
@@ -528,7 +541,7 @@ fn run_inner_result(
         scale: None,
         overall: Overall::Waiting,
         tooltip: "待機中".to_owned(),
-        icon,
+        window_icon: icon,
         end: None,
         tray_error: None,
     };
@@ -555,37 +568,12 @@ fn tray_wake_id() -> ViewportId {
 }
 
 fn icon_png(overall: Overall, scale: Option<f64>) -> &'static [u8] {
-    macro_rules! icons {
-        ($name:literal) => {
-            match scale {
-                Some(1.0) => include_bytes!(concat!(
-                    "../../../docs/design/ui/icons/tray-",
-                    $name,
-                    "-16.png"
-                )),
-                Some(1.25) => include_bytes!(concat!(
-                    "../../../docs/design/ui/icons/tray-",
-                    $name,
-                    "-20.png"
-                )),
-                Some(1.5) => include_bytes!(concat!(
-                    "../../../docs/design/ui/icons/tray-",
-                    $name,
-                    "-24.png"
-                )),
-                _ => include_bytes!(concat!(
-                    "../../../docs/design/ui/icons/tray-",
-                    $name,
-                    "-32.png"
-                )),
-            }
-        };
-    }
-    match overall {
-        Overall::Ok => icons!("ok"),
-        Overall::Waiting => icons!("wait"),
-        Overall::Fault => icons!("fault"),
-    }
+    crate::ui::icons::select(overall, scale).tray.bytes
+}
+
+fn window_image(scale: Option<f64>) -> Result<egui::IconData, String> {
+    let png = crate::ui::icons::select(Overall::Ok, scale).window;
+    eframe::icon_data::from_png_bytes(png.bytes).map_err(|error| error.to_string())
 }
 
 pub(super) fn image(overall: Overall, scale: Option<f64>) -> Result<egui::IconData, String> {

@@ -197,8 +197,7 @@ fn all_states_rasterize_opaque_rgba_and_all_lines_fit_the_approved_boxes() {
 
 #[test]
 fn thumbnail_has_a_transparent_background_and_only_the_normal_mark() {
-    let Some(font) = local_font() else { return };
-    let image = thumbnail(font);
+    let image = thumbnail();
     assert_eq!(image.len(), THUMBNAIL as usize * THUMBNAIL as usize * 4);
     assert_eq!(&image[..4], &[0, 0, 0, 0]);
     assert_eq!(image[(64 * 128 + 64) * 4 + 3], 255);
@@ -209,8 +208,66 @@ fn thumbnail_has_a_transparent_background_and_only_the_normal_mark() {
             .0
             .iter()
             .filter(|pixel| pixel[3] != 0)
-            .all(|pixel| pixel[..3] == INK)
+            .all(|pixel| pixel[..3] == OK)
     );
+    assert_eq!(image[(32 * 128 + 96) * 4 + 3], 0, "open quarter of ring");
+    assert_eq!(image[(60 * 128 + 68) * 4 + 3], 255, "centre dot remains");
+}
+
+#[test]
+fn thumbnail_matches_every_alpha_value_of_the_approved_design_png() {
+    use std::io::Read;
+
+    // The checked-in design export is RGBA8 with filter 0 on every row. Keep
+    // this fixture decoder deliberately limited to that documented exporter.
+    let png = include_bytes!("../../../../docs/design/ui/icons/steamvr-thumbnail-128.png");
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(
+        u32::from_be_bytes(png[16..20].try_into().unwrap()),
+        THUMBNAIL
+    );
+    assert_eq!(
+        u32::from_be_bytes(png[20..24].try_into().unwrap()),
+        THUMBNAIL
+    );
+    assert_eq!(&png[24..29], &[8, 6, 0, 0, 0]);
+    let mut compressed = Vec::new();
+    let mut at = 8;
+    while at < png.len() {
+        let length = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+        if &png[at + 4..at + 8] == b"IDAT" {
+            compressed.extend_from_slice(&png[at + 8..at + 8 + length]);
+        }
+        at += length + 12;
+    }
+    let mut decoded = Vec::new();
+    flate2::read::ZlibDecoder::new(compressed.as_slice())
+        .read_to_end(&mut decoded)
+        .unwrap();
+    let stride = THUMBNAIL as usize * 4;
+    assert_eq!(decoded.len(), (stride + 1) * THUMBNAIL as usize);
+    let reference: Vec<_> = decoded
+        .chunks_exact(stride + 1)
+        .flat_map(|row| {
+            assert_eq!(row[0], 0);
+            row[1..].iter().copied()
+        })
+        .collect();
+    let actual = thumbnail();
+    let maximum = actual
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(reference.as_chunks::<4>().0.iter())
+        .map(|(actual, expected)| {
+            if actual[3] != 0 {
+                assert_eq!(&actual[..3], &expected[..3]);
+            }
+            actual[3].abs_diff(expected[3])
+        })
+        .max()
+        .unwrap();
+    assert!(maximum <= 2, "maximum alpha difference: {maximum}");
 }
 
 #[test]
