@@ -164,17 +164,40 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_risks_do_not_enable_the_current_catalog_without_owner_confirmation() {
-        assert!(
-            COMMANDS
-                .iter()
-                .all(|spec| spec.owner_confirmation.is_none())
+    fn tc41_is_the_only_owner_confirmed_command_in_the_current_catalog() {
+        let proof = Some(OwnerConfirmation {
+            date: "2026-12-05",
+            issue_or_pr: 629,
+        });
+        for spec in COMMANDS {
+            let expected = if spec.id == CommandId::Tc41 {
+                proof
+            } else {
+                None
+            };
+            assert_eq!(spec.owner_confirmation, expected, "{}", spec.id);
+        }
+        assert_eq!(CommandId::Tc41.spec().risk, Risk::UserActionOnly);
+        assert_eq!(
+            CommandId::Tc41.spec().confidence,
+            crate::Confidence::Analysis
         );
+    }
+
+    #[test]
+    fn current_catalog_enables_only_power_without_the_development_opt_in() {
         for (release, opt_in) in [(true, false), (true, true), (false, false)] {
             let available = FeatureSet::available(release, opt_in, COMMANDS);
-            assert_eq!(available, FeatureSet::none());
-            assert!(available.operations().is_empty());
-            assert!(available.commands().is_empty());
+            assert_eq!(available.operations(), [Operation::Power]);
+            assert_eq!(available.commands(), [CommandId::Tc41]);
+            for spec in COMMANDS {
+                assert_eq!(
+                    available.allows(spec.id),
+                    spec.id == CommandId::Tc41,
+                    "{}",
+                    spec.id
+                );
+            }
         }
         assert_eq!(
             FeatureSet::available(false, true, COMMANDS),

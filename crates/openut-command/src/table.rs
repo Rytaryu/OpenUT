@@ -150,7 +150,10 @@ catalog! {
     Tc35 => ("TC-35", StateChanging, Analysis),
     Tc36 => ("TC-36", Unknown, Unverified),
     Tc40 => ("TC-40", StateChanging, DeviceAnalysis),
-    Tc41 => ("TC-41", UserActionOnly, Analysis),
+    Tc41 => ("TC-41", UserActionOnly, Analysis, Some(OwnerConfirmation {
+        date: "2026-12-05",
+        issue_or_pr: 629,
+    })),
     Tc42 => ("TC-42", ProhibitedRestart, Analysis),
     Tc43 => ("TC-43", ProhibitedEraseOrWrite, Analysis),
     Tc44 => ("TC-44", ProhibitedEraseOrWrite, Analysis),
