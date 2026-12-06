@@ -250,6 +250,18 @@ fn a_name_committed_after_the_initial_scan_is_not_overwritten() {
 
 #[test]
 fn concurrent_writes_keep_the_latest_twenty_and_unrelated_files() {
+    concurrent_retention_cohort();
+}
+
+#[test]
+fn sixty_four_concurrent_retention_cohorts() {
+    // Each cohort uses a fresh directory; failure ends this fixed observation run.
+    for _ in 0..64 {
+        concurrent_retention_cohort();
+    }
+}
+
+fn concurrent_retention_cohort() {
     let directory = TestDirectory::new().unwrap();
     let unrelated = directory.0.join("keep.json");
     fs::write(&unrelated, b"other data").unwrap();
