@@ -469,17 +469,17 @@ fn stop_cases() -> [(Failure, &'static str, &'static str); 3] {
         (
             Failure::HubAppeared,
             "VIVE Hubが起動したので、セットアップを止めました",
-            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+            "VIVE Hubを終了してから、OpenUTを再起動してください",
         ),
         (
             Failure::DongleStopped,
             "ドングルが外れたので、セットアップを止めました",
-            "ドングルをPCに接続し、OpenUTを起動し直してください",
+            "ドングルをPCに接続し、OpenUTを再起動してください",
         ),
         (
             Failure::CaptureOverflow,
-            "データを取りこぼしたので、セットアップを止めました",
-            "OpenUTを起動し直してください",
+            "ドングルとの通信に問題が起きたので、セットアップを止めました",
+            "OpenUTを再起動してください",
         ),
     ]
 }
@@ -518,13 +518,13 @@ fn restart_dialogs_use_the_approved_reason_specific_heading_and_details() {
             Failure::HubRunning,
             Failure::HubAppeared,
             "VIVE Hubが起動したので、操作を止めています",
-            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+            "VIVE Hubを終了してから、OpenUTを再起動してください",
         ),
         (
             Failure::DongleRemoved,
             Failure::DongleStopped,
             "ドングルが外れたので、操作を止めています",
-            "ドングルをPCに接続し、OpenUTを起動し直してください",
+            "ドングルをPCに接続し、OpenUTを再起動してください",
         ),
     ] {
         assert_eq!(restart_required(reason), blocked(mapped));
@@ -632,7 +632,7 @@ fn late_latches_preserve_cancelled_and_saved_map_outcomes_including_stage_ten_sa
             assert!(
                 restart_required(latched)
                     .detail
-                    .contains("起動し直してください")
+                    .contains("再起動してください")
             );
         }
     }

@@ -370,10 +370,10 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
         ),
         Failure::HubRunning | Failure::HubAppeared => (
             "VIVE Hubが|起動したので、|セットアップを|止めました".into(),
-            "VIVE Hubを終了してから、|OpenUTを起動し直してください",
+            "VIVE Hubを終了してから、|OpenUTを再起動してください",
         ),
         Failure::CaptureOverflow => (
-            "データを|取りこぼしたので、|セットアップを|止めました".into(),
+            "ドングルとの|通信に|問題が起きたので、|セットアップを|止めました".into(),
             blocked(Failure::CaptureOverflow).detail,
         ),
         Failure::Conflict(_) | Failure::AttachedTrackers => {
@@ -382,7 +382,7 @@ fn failed(reason: Failure, host_name: Option<&str>) -> Screen {
         }
         Failure::DongleRemoved | Failure::DongleStopped => (
             "ドングルが|外れたので、|セットアップを|止めました".into(),
-            "ドングルをPCに接続し、|OpenUTを起動し直してください",
+            "ドングルをPCに接続し、|OpenUTを再起動してください",
         ),
         Failure::NotTracking => (
             "トラッカーが|位置を|出せませんでした".into(),
@@ -441,11 +441,11 @@ pub(in crate::ui) fn blocked(reason: Failure) -> Blocked {
         Failure::HubRunning => ("VIVE Hubが起動しています", HUB_RETRY),
         Failure::HubAppeared => (
             "VIVE Hubが起動したので、操作を止めています",
-            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+            "VIVE Hubを終了してから、OpenUTを再起動してください",
         ),
         Failure::CaptureOverflow => (
-            "データを取りこぼしたので、操作を止めています",
-            "OpenUTを起動し直してください",
+            "ドングルとの通信に問題が起きたので、操作を止めています",
+            "OpenUTを再起動してください",
         ),
         Failure::DongleRemoved => ("ドングルが接続されていません", DONGLE_RETRY),
         Failure::NoTrackers => ("トラッカーが接続されていません", TRACKER_RETRY),

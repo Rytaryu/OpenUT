@@ -517,7 +517,7 @@ fn an_r1_escalation_on_the_unknown_host_transition_is_hidden_and_can_resolve_lat
             replay
                 .notices
                 .iter()
-                .any(|line| line == "トラッキングが始まらない問題が直りました。")
+                .any(|line| line == "トラッキングが始まりました。")
         );
         assert_eq!(r1_push_count(&replay), r1_pushes_before);
         println!(

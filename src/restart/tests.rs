@@ -232,7 +232,7 @@ fn restart_failures_use_the_approved_lines_and_notify_exactly_once() {
     for (failure, message) in [
         (
             Failure::CloseTimedOut,
-            "OpenUTを再起動できませんでした\nドングルとの接続を閉じられませんでした\nOpenUTをもう一度起動してください",
+            "OpenUTを再起動できませんでした\nOpenUTをもう一度起動してください",
         ),
         (
             Failure::Spawn {

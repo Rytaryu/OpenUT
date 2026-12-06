@@ -74,7 +74,7 @@ impl CalibrationRuntime {
             Ok(client) => Some(client),
             Err(error) => {
                 log.write(format_args!(
-                    "SteamVR の接続を監視できません（{}）。",
+                    "SteamVRの状態を確認できません（{}）。",
                     error.kind()
                 ));
                 None

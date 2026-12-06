@@ -168,7 +168,7 @@ fn observe(events: &Rc<RefCell<Vec<&'static str>>>, event: UpdateEvent) {
         UpdateEvent::StartFailed(failure) => {
             let message = start_failure_message(failure);
             assert!(message.starts_with("新しいバージョンを起動できませんでした\n"));
-            assert!(message.ends_with("いまのバージョンで起動し直します"));
+            assert!(message.ends_with("いまのバージョンで再起動します"));
             assert!(!message.contains("synthetic-private-path"));
             "show failure"
         }
@@ -324,7 +324,7 @@ fn updated_early_error_uses_the_compiled_version_without_echoing_the_marker() {
         "OpenUT {}を起動できませんでした\n",
         crate::VERSION
     )));
-    assert!(messages[0].contains("前のバージョンは前のフォルダーに残っています。"));
+    assert!(messages[0].contains("前のフォルダーのOpenUT.exeを開くと、前のバージョンを使えます"));
     assert!(!messages[0].contains("9.9.9"));
     assert!(!notify_early_error_with(
         Some(OsStr::new("not a version")),

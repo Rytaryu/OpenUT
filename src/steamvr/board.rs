@@ -603,7 +603,7 @@ impl BoardOverlay {
             Stage::Create => {
                 let Some(CreatedOverlay::Dashboard(handles)) = response else {
                     return Err(BoardError::Overlay(
-                        "オーバーレイのハンドルを受け取れませんでした。".into(),
+                        "SteamVRにオーバーレイを作れませんでした。".into(),
                     ));
                 };
                 self.handles = Some(handles);

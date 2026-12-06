@@ -67,7 +67,7 @@ pub(crate) fn hub_error(error: &HubDriverError) -> Inline {
         ),
         E::RecordDestination | E::UnboundRecord => (
             Tone::Fault,
-            "前に無効にしたときの記録が、いまの設定と合いません",
+            "VIVE Hubのドライバーを自動で切り替えられませんでした",
             true,
         ),
         E::Changed => (
@@ -135,7 +135,7 @@ impl UpdateFailure {
             F::Pairing => (Tone::Waiting, "ペアリングが終わってから、もう一度押してください".to_owned()),
             F::Setup => (Tone::Waiting, "セットアップが終わってから、もう一度押してください".to_owned()),
             F::Power => (Tone::Waiting, "トラッカーの電源が切れてから、もう一度押してください".to_owned()),
-            F::Stopping => (Tone::Waiting, "前のダウンロードを止めています。\n少し待ってから、もう一度押してください".to_owned()),
+            F::Stopping => (Tone::Waiting, "少し待ってから、もう一度押してください".to_owned()),
             F::ExistingFolder => (Tone::Waiting, format!("新しいバージョンのフォルダー（OpenUT-{version}）が、もうあります。\nそのOpenUT.exeを開くか、フォルダーを消してから、もう一度押してください")),
             F::Location => (Tone::Fault, "このフォルダーの場所には新しいバージョンを置けません。\nダウンロードページから入れてください".to_owned()),
             F::Download => (Tone::Fault, "ダウンロードできませんでした".to_owned()),
@@ -380,14 +380,14 @@ impl Cards {
                 }
                 RegistrationNotice::RegisteredWhileRunning => (
                     Tone::Waiting,
-                    "SteamVRにOpenUTを登録しました",
-                    Some("SteamVRを起動し直すと、トラッカーが出ます"),
+                    "SteamVRを再起動すると、トラッカーが出ます",
+                    None,
                     false,
                 ),
                 RegistrationNotice::Missing => (
                     Tone::Waiting,
                     "SteamVRが見つかりません",
-                    Some("SteamVRを入れてから、OpenUTを起動し直してください"),
+                    Some("SteamVRを入れてから、OpenUTを再起動してください"),
                     false,
                 ),
                 RegistrationNotice::Failed => (
@@ -405,7 +405,7 @@ impl Cards {
             });
         }
         if let Some(version) = &self.updated_version {
-            result.push(Card { tone: Tone::Ok, headline: format!("OpenUT {version}に更新しました"), action: Some(format!("次からは、OpenUT-{version}のフォルダーにあるOpenUT.exeを開いてください。\nショートカットとピン留めは作り直してください。\n前のバージョンは前のフォルダーに残っています")), help: false });
+            result.push(Card { tone: Tone::Ok, headline: format!("OpenUT {version}に更新しました"), action: Some(format!("次からは、OpenUT-{version}のフォルダーにあるOpenUT.exeを開いてください。\nショートカットとピン留めは作り直してください")), help: false });
         }
         result.extend(self.firmware.iter().map(|version| Card {
             tone: Tone::Info,
@@ -538,7 +538,7 @@ impl ReleaseState {
 
     pub(crate) fn cancel_install(&mut self) {
         self.install_phase = InstallPhase::Idle;
-        self.update_notice = Some(Inline::new(Tone::Info, "更新をやめました"));
+        self.update_notice = None;
     }
 
     pub(crate) fn worker_finished(&mut self) {
@@ -555,7 +555,7 @@ impl ReleaseState {
             self.driver.registered = !unregister;
             self.driver.registration_notice = running
                 .unwrap_or(true)
-                .then(|| Inline::new(Tone::Waiting, "SteamVRを起動し直すと切り替わります"));
+                .then(|| Inline::new(Tone::Waiting, "SteamVRを再起動すると切り替わります"));
             if !unregister && self.cards.registration == Some(RegistrationNotice::Failed) {
                 self.cards.registration = None;
             }
@@ -658,6 +658,7 @@ mod tests {
         assert!(state.begin_install(Busy::default()));
         state.cancel_install();
         assert_eq!(state.install_phase, InstallPhase::Idle);
+        assert!(state.update_notice.is_none());
         assert!(state.install_worker_active);
         assert!(!state.begin_install(Busy::default()));
         assert_eq!(state.update_notice.as_ref().unwrap().tone, Tone::Waiting);
@@ -667,7 +668,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .text
-                .contains("前のダウンロードを止めています")
+                .contains("少し待ってから、もう一度押してください")
         );
         state.worker_finished();
         assert!(state.begin_install(Busy::default()));
@@ -854,10 +855,13 @@ mod tests {
         };
         assert!(!cards.observe_connection(Some(true)));
         assert!(!cards.observe_connection(Some(false)));
+        let visible = cards.visible(Duration::from_secs(900), Some(false));
+        assert_eq!(visible.len(), 1);
         assert_eq!(
-            cards.visible(Duration::from_secs(900), Some(false)).len(),
-            1
+            visible[0].headline,
+            "SteamVRを再起動すると、トラッカーが出ます"
         );
+        assert!(visible[0].action.is_none());
         for connected in [None, Some(false), None] {
             assert!(!cards.observe_connection(connected));
         }
@@ -942,12 +946,11 @@ mod tests {
         assert_eq!(output.len(), 3);
         assert!(output[0].help);
         assert!(output[1].headline.contains("に更新しました"));
-        assert!(
-            output[1]
-                .action
-                .as_ref()
-                .unwrap()
-                .contains("前のフォルダー")
+        assert_eq!(
+            output[1].action.as_deref(),
+            Some(
+                "次からは、OpenUT-0.1.0-beta.2のフォルダーにあるOpenUT.exeを開いてください。\nショートカットとピン留めは作り直してください"
+            )
         );
         assert_eq!(output[2].tone, Tone::Info);
     }

@@ -321,7 +321,7 @@ impl VrNotices {
             Err(error) => {
                 log.write(
                     now,
-                    &format!("SteamVR の接続を監視できません（{}）。", error.kind()),
+                    &format!("SteamVRの状態を確認できません（{}）。", error.kind()),
                 );
                 None
             }
@@ -393,7 +393,7 @@ fn check_output_paths(
     writes_config: bool,
 ) -> Result<(), String> {
     let input_absolute = std::path::absolute(input)
-        .map_err(|_| "VIVE Hub のログフォルダーを確認できませんでした。".to_owned())?;
+        .map_err(|_| "VIVE Hubのログのフォルダーを確認できませんでした".to_owned())?;
     let input_resolved = fs::canonicalize(&input_absolute).ok();
     for output in [
         paths.summary_dir.as_deref(),
@@ -405,7 +405,7 @@ fn check_output_paths(
     .flatten()
     {
         let output = std::path::absolute(output)
-            .map_err(|_| "OpenUT の保存先を確認できませんでした。".to_owned())?;
+            .map_err(|_| "OpenUTの保存先を確認できませんでした".to_owned())?;
         let aliases_input = input_resolved.as_ref().is_some_and(|root| {
             output
                 .ancestors()
@@ -414,7 +414,8 @@ fn check_output_paths(
         });
         if output.starts_with(&input_absolute) || aliases_input {
             return Err(
-                "VIVE Hub のログフォルダーの外に OpenUT の保存先を指定してください。".to_owned(),
+                "このフォルダーにはOpenUTのデータのフォルダーが入っています。\n選び直してください"
+                    .to_owned(),
             );
         }
     }

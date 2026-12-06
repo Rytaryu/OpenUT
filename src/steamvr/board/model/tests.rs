@@ -229,7 +229,7 @@ fn every_current_failure_uses_the_approved_action_and_step() {
         ),
         (
             CalibrationFailure::SpaceUnavailable,
-            "SteamVRを起動し直してください",
+            "SteamVRを再起動してください",
             None,
             Center::None,
         ),
@@ -347,14 +347,14 @@ fn completion_uses_waiting_then_fault_then_ready_and_ignores_disconnected_tracke
             vec![Fault, Waiting, Tracking, Disconnected, Waiting],
             Mark::Waiting,
             "キャリブレーションが完了しました",
-            "枠で囲んだトラッカーを、カメラを外向きにして、胸の前に持ってください",
+            "線で囲んだトラッカーを、カメラを外向きにして、胸の前に持ってください",
             vec![1, 4],
         ),
         (
             vec![Tracking, Fault, Disconnected, Fault],
             Mark::Waiting,
             "キャリブレーションが完了しました",
-            "枠で囲んだトラッカーの案内を、メインウィンドウで確かめてください",
+            "線で囲んだトラッカーの案内を、メインウィンドウで確かめてください",
             vec![1, 3],
         ),
     ] {

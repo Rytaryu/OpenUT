@@ -129,7 +129,7 @@ impl Failure {
     pub fn message(self) -> String {
         let mut lines = vec!["OpenUTを再起動できませんでした".to_owned()];
         match self {
-            Self::CloseTimedOut => lines.push("ドングルとの接続を閉じられませんでした".into()),
+            Self::CloseTimedOut => {}
             Self::Spawn { kind, code } | Self::Wait { kind, code } => match kind {
                 io::ErrorKind::NotFound => {
                     lines.push("OpenUTの実行ファイルが見つかりません".into());

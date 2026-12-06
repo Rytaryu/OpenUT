@@ -20,7 +20,7 @@ pub(super) fn load() -> Result<FontDefinitions, String> {
         .filter(|path| !path.is_empty())
         .or_else(|| env::var_os("SystemRoot").filter(|path| !path.is_empty()))
         .map(PathBuf::from)
-        .ok_or_else(|| "Windows の書体のフォルダーが見つかりません。".to_owned())?;
+        .ok_or_else(|| "Windowsのフォントのフォルダーが見つかりません。".to_owned())?;
     let folder = windows.join("Fonts");
     let (regular, bold) = [
         ("yugothm.ttc", Some("yugothb.ttc"), "Yu Gothic UI"),
@@ -36,7 +36,10 @@ pub(super) fn load() -> Result<FontDefinitions, String> {
         };
         Some((regular, bold))
     })
-    .ok_or_else(|| "表示に使う Windows の日本語の書体が見つかりません。".to_owned())?;
+    .ok_or_else(|| {
+        "表示に使うフォント（Yu Gothic UI、Meiryo UI、MS Gothic）がどれも見つかりません。"
+            .to_owned()
+    })?;
 
     let mut fonts = FontDefinitions::empty();
     fonts.font_data.insert(REGULAR.into(), Arc::new(regular));
