@@ -87,6 +87,12 @@
   .cut::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 28px;
                 background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
   .vbar { position: absolute; right: 6px; width: 4px; border-radius: 2px; background: var(--idle); }
+  /* #703 (copy.md; #702, D-275 (2)): the SteamVR rows put the state and the button in two columns of fixed width, the
+     same in both rows: state 176 (left aligned; fits SteamVRが見つかりません), 16, button 112 (label centred). With no
+     button (SteamVRが見つかりません, なし) the button column stays empty. */
+  .vrc { display: grid; grid-template-columns: 176px 112px; column-gap: 16px; align-items: center; }
+  .vrc .val { white-space: nowrap; }
+  .vrc .btn { justify-content: center; padding: 0; }
 </style>
 </head>
 <body>
@@ -128,6 +134,10 @@
     // VIVE Hub's driver is off; 「VIVE Hubに戻す」 was pressed while SteamVR runs (design 2.6, 2.3).
     vb: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "off" }, notes: { hub: ["wait", R.vr.quitVr] } },
     vc: { page: "steamvr", size: [1120, 640], vr: { openut: "novr", hub: "none" } },
+    // #703: registered, VIVE Hub's driver off (有効にする), nothing pressed yet.
+    vf: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "off" } },
+    // #703: the switch of VIVE Hub's driver could not be done by OpenUT (was the record that does not match).
+    vg: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "off" }, notes: { hub: ["fault", R.vr.hubErr.record, R.vr.howto] } },
     // Not registered: registering at start did not work, and 「登録する」 did not either (design 2.5).
     vd: { page: "steamvr", size: [1120, 640], vr: { openut: "off", hub: "none" }, notes: { openut: ["fault", R.vr.regFailed, R.vr.howto] } },
     // 「登録を解除」 while SteamVR runs; 「VIVE Hubに戻す」 found a record that does not match (design 2.6; storage.rs).
@@ -136,7 +146,7 @@
 
     // 問題の報告 (design 5).
     ra: { page: "report", size: [1120, 640], rep: { making: true }, notes: { file: ["busy", R.report.making] } },
-    rb: { page: "report", size: [1120, 640], notes: { file: ["ok", R.report.done + "。\n" + R.report.doneDongle] } },
+    rb: { page: "report", size: [1120, 640], notes: { file: ["ok", R.report.done] } },
     rc: { page: "report", size: [1120, 640], notes: { file: ["ok", R.report.done], file2: ["info", R.report.left(R.report.what.dongle)] } },
     rd: { page: "report", size: [1120, 640], notes: { file: ["fault", R.report.failed] } },
     re: { page: "report", size: [1120, 640], rep: { record: true }, notes: { record: ["wait", R.report.recordPending] } },
@@ -186,19 +196,15 @@
     // SteamVR (release.md 3.3; design 2.6): OpenUT's driver, VIVE Hub's driver.
     steamvr: () => {
       const v = sc.vr, X = R.vr;
-      const o = v.openut === "novr" ? `<span class="val">${X.noVr}</span>`
-        : v.openut === "on" ? ctl(`<span class="val">${X.registered}</span>`, `<span style="width:0"></span>`, btn(X.reregister), btn(X.unregister))
-        : ctl(`<span class="val">${X.unregistered}</span>`, `<span style="width:0"></span>`, btn(X.register));
-      const h = v.hub === "none" ? `<span class="val">${X.none}</span>`
-        : v.hub === "on" ? ctl(`<span class="val">${X.enabled}</span>`, `<span style="width:0"></span>`, btn(X.disable))
-        : ctl(`<span class="val">${X.disabled}</span>`, `<span style="width:0"></span>`, btn(X.restore));
+      const cells = (state, button) => `<span class="vrc"><span class="val">${state}</span>${button ? btn(button) : "<span></span>"}</span>`;
+      const o = v.openut === "novr" ? cells(X.noVr) : v.openut === "on" ? cells(X.registered, X.unregister) : cells(X.unregistered, X.register);
+      const h = v.hub === "none" ? cells(X.none) : v.hub === "on" ? cells(X.enabled, X.disable) : cells(X.disabled, X.restore);
       return group(row(X.openut, o, "openut"), row(X.hub, h, "hub"));
     },
     // 問題の報告 (release.md 3.4; design 5): make the file, then report on GitHub; the record of the next start.
     report: () => {
       const r = sc.rep || {}, X = R.report;
-      return group(row(X.file, btn(X.make, r.making ? "dis" : ""), "file"), row(X.send, btn(X.sendButton), "send")) +
-        group(row(X.record, sw(!!r.record, "record"), "record"));
+      return group(row(X.file, btn(X.make, r.making ? "dis" : ""), "file"), row(X.send, btn(X.sendButton), "send"));
     },
     // バージョン情報 (release.md 3.5): a newer version first when there is one, then this version and the check,
     // then help and licences; the switch of development builds last.
@@ -213,11 +219,9 @@
           : ctl(`<span class="prog">${I.busy("var(--ink-2)")}<span>${R.restarting}</span></span>`);
         top = group(row(`<span class="newer">${R.newer}<b>${u.v}</b></span>`, right, "upd", `<div class="chg">${u.body}</div>`));
       }
-      const kind = R.kind[build];
-      const ver = `<span class="vals"><span>${V}</span><span>${kind}</span><span>${R.commit(C)}</span></span>`;
+      const ver = `<span class="vals"><span>${V}</span></span>`;
       return top + group(row(T.app, ver, "app"), row(R.check, sw(sc.check !== false, "check"), "check")) +
-        group(row(T.docs.name, btn(T.docs.button), "docs"), row(T.license.name, btn(T.license.button), "license")) +
-        (build === "dev" ? group(row(R.dev.name, sw(!!sc.dev, "dev"), "dev")) : "");
+        group(row(T.docs.name, btn(T.docs.button), "docs"), row(T.license.name, btn(T.license.button), "license"));
     },
   };
 

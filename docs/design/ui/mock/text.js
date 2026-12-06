@@ -30,18 +30,18 @@
     // A label may break before its "（" (5.4), so a long tail does not break inside the brackets.
     T = (T || "").replace("（", "|（");
     H = (H || "").replace("（", "|（");
-    const R1A = `${H}の|電源だけを|入れ直してください。\nほかの|トラッカーと|ドングルは、|そのままに|してください`;
+    const R1A = `${H}の|電源だけを|入れ直してください`;
     const t = {
       "R1 Raised": [`トラッキングが|始まりません${more}`, R1A],
       "R1 Escalated": [`まだ|トラッキングが|始まりません${more}`, R1A],
-      "R1 Resolved": [`トラッキングが|始まらない|問題が|直りました${more}`, null],
+      "R1 Resolved": [`トラッキングが|始まりました${more}`, null],
       "R2 Raised": [`${T}の|準備に|時間が|かかっています${more}`, `${H}の|近くに|置いて、|待ってください`],
       // R3: the meaning of the VIVE Hub notice (camera facing out, held in front of the chest). PM, 2026-11-28 23:01.
       "R3 Raised": [`${T}の|トラッキングが|始まりません${more}`, `カメラを|外向きにして、|胸の前に|持ってください`],
       "R4 Raised": [`${T}の|接続が|切れました${more}`, `電源が|入っているか|確かめてください`],
       // Only in the list of the main window's status bar, for 30 seconds: not pushed (design 7.1, m1.md 2.3).
       "R4 Resolved": [`${T}が|つながりました${more}`, null],
-      "R5 Raised": [`${T}の|トラッキングが|${span(o.wait || 60)}以上|止まっています${more}`, `カメラの前を|あけて、|明るい方へ|向けてください`],
+      "R5 Raised": [`${T}の|トラッキングが|${span(o.wait || 60)}以上|止まっています${more}`, `カメラが|隠れていないか、|周りが|暗くないかを|確認してください`],
     }[`${rule} ${stage}`];
     return { headline: t[0], action: t[1] };
   }
@@ -83,17 +83,17 @@
 
   // Problems on the side of the app (design 7.4): the line only.
   const health = {
-    Unreadable: "OpenUTを|起動し直してください",
-    Stalled: "VIVE Hubを|起動し直してください",
+    Unreadable: "OpenUTを|再起動してください",
+    Stalled: "VIVE Hubを|再起動してください",
     FormatMismatch: "OpenUTを|新しい|バージョンに|してください",
   };
 
   // The word in the state column of a tracker row (2.5): one word for the connection and the state together, in the words of
   // VIVE Hub where known (provisional, to be checked by the owner: m1.md 8.1).
-  // #648 (m1.md 2.5): スタンバイ for a tracker that went to standby, until it connects again (connected or not);
+  // #648 (m1.md 2.5): 電源オフ (#703, copy.md; was スタンバイ) for a tracker that went to standby, until it connects again;
   // 準備中 for a tracker whose identity has not come for k4.identify_hint_ms (mvp-integrated.md 2.12.2 2, 2.12.4 (3)).
   function cardWord(d) {
-    if (d.hint === "standby") return "スタンバイ";
+    if (d.hint === "standby") return "電源オフ";
     if (d.link === "none") return "未接続";
     if (d.state === "fault") return "異常";
     if (d.hint === "identify") return "準備中";
@@ -112,15 +112,15 @@
   // standby, identify, loss. lead: the bold part (or none); action: what to do, one sentence. Nothing is pushed.
   // identify: the identity has not come for k4.identify_hint_ms (mvp-integrated.md 2.12.2 2). The state word says
   //   準備中, so the action names it: wait, and power it again if the word stays.
-  // standby: p83:0:11 came (2.12.4 (3) 1). Power it again (U-77: a short press is not checked yet).
+  // standby: p83:0:11 came (2.12.4 (3) 1). The tracker switched itself off: switch it on (#701: a short press reconnects).
   // Both name the tracker's own power button (#649; settings-power.md 4.9): the row's power button only switches a
   //   tracker off, and on a row of 準備中 it cannot be pressed at all.
-  // loss: the pose has been lost for k4.loss_hint_s or longer (2.12.4 (3) 4). The words of R5 for the length; the
-  //   action says what to do before the tracker goes to standby, so the consequence needs no sentence of its own.
+  // loss: the pose has been lost for k4.loss_hint_s or longer (2.12.4 (3) 4). The words of R5 for the length and, since
+  //   #703 (D-275 (4)), for the action too: a check that holds for every kind of loss the PC cannot tell apart.
   function rowHint(d) {
-    if (d.hint === "standby") return { lead: null, action: "トラッカーの|電源ボタンで|入れ直してください" };
+    if (d.hint === "standby") return { lead: null, action: "トラッカーの|電源ボタンを|押して、|電源を|入れてください" };
     if (d.hint === "identify") return { lead: null, action: "しばらく|待っても|準備中の|ままなら、|トラッカーの|電源ボタンで|入れ直してください" };
-    if (d.hint === "loss") return { lead: `トラッキングが|${lossSpan(d.lostS)}|止まっています`, action: "スタンバイに|入る前に、|トラッカーを|部屋が|見える方へ|向けてください" };
+    if (d.hint === "loss") return { lead: `トラッキングが|${lossSpan(d.lostS)}|止まっています`, action: "カメラが|隠れていないか、|周りが|暗くないかを|確認してください" };
     return null;
   }
 
@@ -213,13 +213,13 @@
       // sends can start until OpenUT is started again, so the line says to restart, not to retry. The title gives the
       // reason in the user's words and the state that holds now ("止めています"), the same tail for both reasons.
       // stopHub: the stop reason is HubAppeared, or the VIVE Hub server is running now (screens.md 3.4).
-      stopHub: { title: "VIVE Hubが起動したので、操作を止めています", body: "VIVE Hubを終了してから、OpenUTを起動し直してください", ok: "閉じる" },
+      stopHub: { title: "VIVE Hubが起動したので、操作を止めています", body: "VIVE Hubを終了してから、OpenUTを再起動してください", ok: "閉じる" },
       // stopData: the stop reason is CaptureOverflow (OpenUT could not take every report the dongle sent).
-      stopData: { title: "データを取りこぼしたので、操作を止めています", body: "OpenUTを起動し直してください", ok: "閉じる" },
+      stopData: { title: "ドングルとの通信に問題が起きたので、操作を止めています", body: "OpenUTを再起動してください", ok: "閉じる" },
       // stopDongle: the stop reason is DongleRemoved, and the VIVE Hub server is not running now (mvp-integrated.md 1.5, 2;
       // #420). Reconnecting the dongle does not lift the stop, so the line says to connect it and then start OpenUT again,
       // in that order. "接続し、" and not "接続してから、" (the form of stopHub's line): that one needs 415 of the 392.
-      stopDongle: { title: "ドングルが外れたので、操作を止めています", body: "ドングルをPCに接続し、OpenUTを起動し直してください", ok: "閉じる" },
+      stopDongle: { title: "ドングルが外れたので、操作を止めています", body: "ドングルをPCに接続し、OpenUTを再起動してください", ok: "閉じる" },
       // Another operation is running (mvp-integrated.md 1.4, 1.5, 5; #420). It ends by itself or by the user, and then
       // the press works, so the line ends with "やり直してください" like hub and dongle. The verb is intransitive
       // ("終わってから"): the pairing reason is mostly met right after the dialog was closed (Closing, k5-pairing.md 2.1),
@@ -356,7 +356,7 @@
         host: (T) => `${(T || "").replace("（", "|（")}の|接続が|切れました`,
         hub: "VIVE Hubが|起動したので、|セットアップを|止めました",
         dongle: "ドングルが|外れたので、|セットアップを|止めました",
-        data: "データを|取りこぼしたので、|セットアップを|止めました",
+        data: "ドングルとの|通信に|問題が|起きたので、|セットアップを|止めました",
         noPose: "トラッカーが|位置を|出せませんでした",
         timeout: "セットアップが|時間内に|終わりませんでした",
         // the tracker stayed lost for setup.lost_max_s (design 4.9 3, 6.2; #560): the pair of lost above
@@ -364,9 +364,9 @@
       },
       failNext: {
         host: "もう一度|セットアップしてください",
-        hub: "VIVE Hubを|終了してから、|OpenUTを|起動し直してください",
-        dongle: "ドングルを|PCに|接続し、|OpenUTを|起動し直してください",
-        data: "OpenUTを|起動し直してください",
+        hub: "VIVE Hubを|終了してから、|OpenUTを|再起動してください",
+        dongle: "ドングルを|PCに|接続し、|OpenUTを|再起動してください",
+        data: "OpenUTを|再起動してください",
         noPose: "トラッカーの|カメラを|部屋に|向けて、|もう一度やり直してください",
         timeout: "もう一度|セットアップしてください",
         // the cause is not known (design U-72), so nothing more than to start again (design 4.9 3)
@@ -409,7 +409,7 @@
       pair: "ペアリングが終わってから、もう一度押してください",
       setup: "セットアップが終わってから、もう一度押してください",
       power: "トラッカーの電源が切れてから、もう一度押してください",
-      stopping: "前のダウンロードを止めています。\n少し待ってから、もう一度押してください",
+      stopping: "少し待ってから、もう一度押してください",
       exists: (v) => `新しいバージョンのフォルダー（OpenUT-${v}）が、もうあります。\nそのOpenUT.exeを開くか、フォルダーを消してから、もう一度押してください`,
     },
     // The update did not work (design 4.8.8): the fault mark. OpenUT goes on with the version it runs.
@@ -422,16 +422,16 @@
     // Development builds only (design 1.3): the switch for the commands the owner has not confirmed yet.
     dev: { name: "確かめる前の命令を使う", pending: "OpenUTを起動し直すと切り替わります" },
     // 全般: the line under the start with Windows while it is on (release.md 3.2; design 1.5, #589 6).
-    autostartOn: "サインインすると、OpenUTがトレイで始まり、トラッカーを起こす命令も送ります",
+    autostartOn: "サインインすると、OpenUTがトレイで起動します",
 
     // The SteamVR page (release.md 3.3; design 2.6).
     vr: {
       openut: "OpenUTのドライバー", registered: "登録済み", unregistered: "未登録", noVr: "SteamVRが見つかりません",
-      register: "登録する", reregister: "登録し直す", unregister: "登録を解除",
+      register: "登録", reregister: "登録し直す", unregister: "登録を解除",
       hub: "VIVE Hubのドライバー", enabled: "有効", disabled: "無効", none: "なし",
-      disable: "無効にする", restore: "VIVE Hubに戻す",
+      disable: "無効にする", restore: "有効にする",
       howto: "手順を開く",
-      restartVr: "SteamVRを起動し直すと切り替わります",
+      restartVr: "SteamVRを再起動すると切り替わります",
       quitVr: "SteamVRを終了してから、もう一度押してください",
       regFailed: "登録できませんでした",
       unregFailed: "登録を解除できませんでした",
@@ -440,7 +440,7 @@
         read: "SteamVRの設定を読めませんでした",
         check: "SteamVRが終了しているかを確かめられませんでした",
         write: "SteamVRの設定を書き換えられませんでした",
-        record: "前に無効にしたときの記録が、いまの設定と合いません",
+        record: "VIVE Hubのドライバーを自動で切り替えられませんでした",
         changed: "SteamVRの設定が変わりました。\nもう一度押してください",
       },
     },
@@ -459,7 +459,7 @@
       record: "次の起動のときだけ、ドングルの記録を残す",
       recordPending: "次にOpenUTを起動したときに、記録を取ります",
       making: "ファイルを作っています",
-      done: "ファイルを作りました。\nまだどこにも送っていません。\nシリアル番号やPCの名前は除いてあります。\n中身を確かめてから、報告に添えてください",
+      done: "匿名化した報告用のファイルを作成しました",
       doneDongle: "ドングルの記録には、トラッカーの位置と向き（体の動き）が入っています",
       left: (what) => `${what}は、個人の情報を除けなかったため、入れていません`,
       what: { dongle: "ドングルの記録", log: "アプリのログの一部", env: "環境の情報" },
@@ -471,8 +471,8 @@
     // Cards in the list of notices of the main window (release.md 2.2; design 2.1, 2.2, 2.5, 4.8.6, 7).
     card: {
       registered: { headline: "SteamVRに|OpenUTを|登録しました", kind: "ok" },
-      registeredVr: { headline: "SteamVRに|OpenUTを|登録しました", action: "SteamVRを|起動し直すと、|トラッカーが|出ます", kind: "wait" },
-      noVr: { headline: "SteamVRが|見つかりません", action: "SteamVRを|入れてから、|OpenUTを|起動し直してください", kind: "wait" },
+      registeredVr: { headline: "SteamVRを|再起動すると、|トラッカーが|出ます", kind: "wait" },
+      noVr: { headline: "SteamVRが|見つかりません", action: "SteamVRを|入れてから、|OpenUTを|再起動してください", kind: "wait" },
       regFailed: { headline: "SteamVRに|OpenUTを|登録できませんでした", kind: "fault", button: "手順を開く" },
       updated: (v) => ({ headline: `OpenUT ${v}に|更新しました`, kind: "ok",
         action: `次からは、|OpenUT-${v}の|フォルダーにある|OpenUT.exeを|開いてください。\nショートカットと|ピン留めは|作り直してください。\n前のバージョンは|前のフォルダーに|残っています` }),
@@ -484,7 +484,7 @@
     // Message boxes of Windows (release.md 5; design 4.8.5 7, 4.8.6, 1.2).
     box: {
       launchHead: "新しいバージョンを起動できませんでした",
-      launchTail: "いまのバージョンで起動し直します",
+      launchTail: "いまのバージョンで再起動します",
       earlyHead: (v) => `OpenUT ${v}を起動できませんでした`,
       earlyTail: "前のバージョンは前のフォルダーに残っています。\nそのOpenUT.exeを開くと、前のバージョンを使えます",
       noTry: "--tryはなくなりました。\n引数を付けずに起動してください",
