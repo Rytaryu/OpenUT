@@ -831,7 +831,7 @@ mod command_tests {
     fn installer_exit_codes_and_arguments_are_passed_through_without_runtime_io() {
         use openut::installer::Operation;
 
-        for code in [0, 1, 10, 11, 20, 21, 22] {
+        for code in [0, 1, 10, 11, 12, 20, 21, 22] {
             assert_eq!(
                 run_installer_with(
                     ["prepare", r"C:\Apps\OpenUT"]
