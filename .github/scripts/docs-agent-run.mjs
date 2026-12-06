@@ -15,6 +15,7 @@ export const REQUEST_BYTES = 200_000;
 export const FILE_BYTES = 200_000;
 export const OUTPUT_BYTES = 64_000;
 export const MAX_FILES = 20;
+export const MAX_TOTAL_TOKENS = 800_000;
 export const WAIT_MS = 30 * 60_000;
 export const COLLECT_MS = 5 * 60_000;
 export const POLL_MS = 20_000;
@@ -274,7 +275,7 @@ export async function runAgent({ gate, repoDir, outDir, summaryPath, key, gh, ap
     }
     inline('/workspace/task/request.md', request);
     inline('/workspace/task/start.sh', START_SCRIPT);
-    const body = { agent: 'antigravity-preview-09-2026', agent_config: { type: 'antigravity', model: 'gemini-4-hydrogen', max_total_tokens: 400000 },
+    const body = { agent: 'antigravity-preview-09-2026', agent_config: { type: 'antigravity', model: 'gemini-4-hydrogen', max_total_tokens: MAX_TOTAL_TOKENS },
       tools: [{ type: 'code_execution' }], background: true, input: INPUT,
       environment: { type: 'remote', network: 'disabled', sources } };
     screen(body);

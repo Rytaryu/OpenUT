@@ -181,7 +181,8 @@ test('the production request pins the base, separates owner text, and puts its k
   assert.equal(f.state.created.length, 1);
   const request = f.state.created[0];
   assert.equal(request.agent, 'antigravity-preview-09-2026');
-  assert.deepEqual(request.agent_config, { type: 'antigravity', model: 'gemini-4-hydrogen', max_total_tokens: 400000 });
+  assert.deepEqual(request.agent_config, { type: 'antigravity', model: 'gemini-4-hydrogen', max_total_tokens: 800000 });
+  assert.equal(WAIT_MS, 30 * 60_000);
   assert.deepEqual(request.tools, [{ type: 'code_execution' }]);
   assert.equal(request.background, true);
   assert.equal(request.environment.type, 'remote');

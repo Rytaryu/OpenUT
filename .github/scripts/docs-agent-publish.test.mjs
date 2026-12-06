@@ -145,6 +145,68 @@ const labelWrites = (f) => f.state.writes.filter((call) => call.path.includes('/
 const markerEntries = (f) => comments(f).flatMap((call) => parseMarkers({ user: { login: BOT }, body: call.body.body }));
 const treeWrites = (f) => f.state.writes.filter((call) => call.path === '/git/trees');
 
+test('result comments show total, uncached, and limit tokens for the six measured runs', async (t) => {
+  const runs = [
+    ['47554276159', 'incomplete', 'issue', 473383, 0, '473,383（キャッシュを除くと 473,383。上限 800,000）'],
+    ['47575927846', 'incomplete', 'issue', 2486781, 2060375, '2,486,781（キャッシュを除くと 426,406。上限 800,000）'],
+    ['47581527224', 'pr', 'issue', 1090331, 856693, '1,090,331（キャッシュを除くと 233,638。上限 800,000）'],
+    ['47583497014', 'revised', 'pr', 351643, 273507, '351,643（キャッシュを除くと 78,136。上限 800,000）'],
+    ['47584927449', 'incomplete', 'issue', 760871, 305827, '760,871（キャッシュを除くと 455,044。上限 800,000）'],
+    ['47602444338', 'pr', 'issue', 1867849, 1701388, '1,867,849（キャッシュを除くと 166,461。上限 800,000）'],
+  ];
+  for (const [run, outcome, kind, total, cached, expected] of runs) {
+    await t.test(run, async (t) => {
+      const f = fixture(t, { kind, outcome, result: { usage: { total_tokens: total, total_cached_tokens: cached } } });
+      assert.equal((await f.publish()).outcome, outcome);
+      const body = comments(f).at(-1).body.body;
+      assert.ok(body.includes(`トークン ${expected}`), body);
+      if (outcome === 'incomplete') {
+        assert.match(body, /トークンの上限（800,000）で止まりました。/);
+        assert.doesNotMatch(body, /40 万/);
+      } else if (outcome === 'pr') {
+        const pr = f.state.writes.find((call) => call.path === '/pulls');
+        assert.ok(pr.body.body.includes(`トークン ${expected}`));
+      }
+    });
+  }
+});
+
+test('missing or invalid usage keeps a safe total-only display without guessing cached tokens', async (t) => {
+  const cases = [
+    ['missing', undefined, '不明'],
+    ['null', null, '不明'],
+    ['empty', {}, '不明'],
+    ['total only', { total_tokens: 1000 }, '1000'],
+    ['cached only', { total_cached_tokens: 100 }, '不明'],
+    ['string total', { total_tokens: '1000', total_cached_tokens: 100 }, '不明'],
+    ['negative total', { total_tokens: -1, total_cached_tokens: 0 }, '不明'],
+    ['fractional total', { total_tokens: 1.5, total_cached_tokens: 0 }, '不明'],
+    ['unsafe total', { total_tokens: Number.MAX_SAFE_INTEGER + 1, total_cached_tokens: 0 }, '不明'],
+    ['null cached', { total_tokens: 1000, total_cached_tokens: null }, '1000'],
+    ['string cached', { total_tokens: 1000, total_cached_tokens: '100' }, '1000'],
+    ['negative cached', { total_tokens: 1000, total_cached_tokens: -1 }, '1000'],
+    ['fractional cached', { total_tokens: 1000, total_cached_tokens: 1.5 }, '1000'],
+    ['cached exceeds total', { total_tokens: 1000, total_cached_tokens: 1001 }, '1000'],
+  ];
+  for (const [name, usage, expected] of cases) {
+    await t.test(name, async (t) => {
+      const f = fixture(t, { result: { usage } });
+      assert.equal((await f.publish()).outcome, 'pr');
+      const body = comments(f).at(-1).body.body;
+      assert.ok(body.includes(`（2.0 秒、トークン ${expected}）`), body);
+      assert.doesNotMatch(body, /キャッシュを除くと|NaN|Infinity/);
+    });
+  }
+});
+
+test('zero and fully cached usage are valid token counts', async (t) => {
+  for (const [total, expected] of [[0, '0'], [1000, '1,000']]) {
+    const f = fixture(t, { result: { usage: { total_tokens: total, total_cached_tokens: total } } });
+    assert.equal((await f.publish()).outcome, 'pr');
+    assert.ok(comments(f).at(-1).body.body.includes(`トークン ${expected}（キャッシュを除くと 0。上限 800,000）`));
+  }
+});
+
 test('start consumes the real gate plan and applies its fixed actions in order', async (t) => {
   const f = fixture(t);
   const gate = await planGate({ gh: f.gh, repo: REPO, sha: SHA, runId: RUN, now: NOW });
