@@ -3,6 +3,8 @@ use crate::steamvr::client::fake_pose_diagnostics;
 
 use super::*;
 
+mod original_io;
+
 thread_local! {
     static BEFORE_RETENTION_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
