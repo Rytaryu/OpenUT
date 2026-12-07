@@ -1244,9 +1244,7 @@ mod tests {
         let advice = apply(&mut display, 4, [Event::HostWifiTimedOut { host: HOST }]);
         assert_eq!(
             advice,
-            [
-                "トラッキングが始まりません。トラッカー（…0001）の電源だけを入れ直してください。ほかのトラッカーとドングルは、そのままにしてください。"
-            ],
+            ["トラッキングが始まりません。トラッカー（…0001）の電源だけを入れ直してください。"],
         );
         assert_eq!(display.lines(), ["★ VIVE Ultimate Tracker（…0001） 異常"]);
         assert!(display.apply(5, []).is_empty());
@@ -1298,9 +1296,7 @@ mod tests {
         let advice = apply(&mut display, 4, [Event::HostWifiTimedOut { host: HOST }]);
         assert_eq!(
             advice,
-            [
-                "トラッキングが始まりません。★マークのトラッカーの電源だけを入れ直してください。ほかのトラッカーとドングルは、そのままにしてください。"
-            ],
+            ["トラッキングが始まりません。★マークのトラッカーの電源だけを入れ直してください。"],
         );
         assert_eq!(
             display.lines(),

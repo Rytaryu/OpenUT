@@ -1,6 +1,7 @@
 //! Format desktop notices and deliver them through the Windows notification center.
 
 use openut_core::notice::{Channel, Notice};
+use openut_core::rules::{RuleId, Step};
 
 use super::message::notice_text;
 
@@ -13,6 +14,33 @@ struct ToastText {
     title: String,
     body: Option<String>,
     attribution: Option<&'static str>,
+    logo: Logo,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Logo {
+    Ok,
+    Fault,
+    Battery,
+}
+
+impl Logo {
+    fn asset(self) -> (&'static str, &'static [u8]) {
+        match self {
+            Self::Ok => (
+                "toast-ok-96.png",
+                include_bytes!("../../docs/design/ui/icons/toast-ok-96.png"),
+            ),
+            Self::Fault => (
+                "toast-fault-96.png",
+                include_bytes!("../../docs/design/ui/icons/toast-fault-96.png"),
+            ),
+            Self::Battery => (
+                "toast-battery-96.png",
+                include_bytes!("../../docs/design/ui/icons/toast-battery-96.png"),
+            ),
+        }
+    }
 }
 
 fn toast_text(notice: &Notice, tracking_wait_s: u64, use_powershell_id: bool) -> Option<ToastText> {
@@ -36,6 +64,13 @@ fn toast_text(notice: &Notice, tracking_wait_s: u64, use_powershell_id: bool) ->
             .action
             .map(|action| format!("{}。\n", action.replace('。', "。\n"))),
         attribution: use_powershell_id.then_some("OpenUT"),
+        logo: if notice.rule == RuleId::B1 {
+            Logo::Battery
+        } else if notice.rule == RuleId::R1 && notice.step == Step::Resolved {
+            Logo::Ok
+        } else {
+            Logo::Fault
+        },
     })
 }
 
@@ -53,15 +88,13 @@ mod tests {
         assert_eq!(toast.title, "トラッキングが始まりません");
         assert_eq!(
             toast.body.as_deref(),
-            Some(
-                "トラッカー2（…0001）の電源だけを入れ直してください。\nほかのトラッカーとドングルは、そのままにしてください。\n"
-            )
+            Some("トラッカー2（…0001）の電源だけを入れ直してください。\n")
         );
         assert_eq!(toast.attribution, None);
 
         notice.step = Step::Resolved;
         let toast = toast_text(&notice, 30, true).unwrap();
-        assert_eq!(toast.title, "トラッキングが始まらない問題が直りました");
+        assert_eq!(toast.title, "トラッキングが始まりました");
         assert_eq!(toast.body, None);
         assert_eq!(toast.attribution, Some("OpenUT"));
     }
@@ -77,6 +110,7 @@ mod tests {
         );
         assert_eq!(toast.body.as_deref(), Some("充電してください。\n"));
         assert_eq!(toast.attribution, Some("OpenUT"));
+        assert_eq!(toast.logo, Logo::Battery);
 
         notice.channel = Some(Channel::Vr);
         assert!(toast_text(&notice, 30, false).is_none());
@@ -86,5 +120,34 @@ mod tests {
         notice.push = true;
         notice.channel = None;
         assert!(toast_text(&notice, 30, false).is_none());
+    }
+
+    #[test]
+    fn desktop_notices_select_the_approved_battery_fault_and_resolved_assets() {
+        for (rule, step, expected, bytes) in [
+            (
+                RuleId::B1,
+                Step::Raised,
+                "toast-battery-96.png",
+                include_bytes!("../../docs/design/ui/icons/toast-battery-96.png").as_slice(),
+            ),
+            (
+                RuleId::R1,
+                Step::Raised,
+                "toast-fault-96.png",
+                include_bytes!("../../docs/design/ui/icons/toast-fault-96.png").as_slice(),
+            ),
+            (
+                RuleId::R1,
+                Step::Resolved,
+                "toast-ok-96.png",
+                include_bytes!("../../docs/design/ui/icons/toast-ok-96.png").as_slice(),
+            ),
+        ] {
+            let mut notice = notice(rule);
+            notice.step = step;
+            let text = toast_text(&notice, 30, true).unwrap();
+            assert_eq!(text.logo.asset(), (expected, bytes));
+        }
     }
 }

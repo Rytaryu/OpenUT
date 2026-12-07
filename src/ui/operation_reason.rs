@@ -4,7 +4,7 @@ use openut_runtime::operations::Conflict;
 
 pub(super) const DONGLE_STOPPED: (&str, &str) = (
     "ドングルが外れたので、操作を止めています",
-    "ドングルをPCに接続し、OpenUTを起動し直してください",
+    "ドングルをPCに接続し、OpenUTを再起動してください",
 );
 
 pub(super) const fn conflict(reason: Conflict) -> (&'static str, &'static str) {
@@ -49,7 +49,7 @@ mod tests {
         assert!(
             DONGLE_STOPPED
                 .1
-                .contains("接続し、OpenUTを起動し直してください")
+                .contains("接続し、OpenUTを再起動してください")
         );
     }
 }

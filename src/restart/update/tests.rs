@@ -18,14 +18,17 @@ fn original(arguments: &[&str]) -> Launch {
 fn plan(arguments: &[&str]) -> UpdateLaunch {
     UpdateLaunch::new(
         &original(arguments),
-        &std::env::temp_dir().join("synthetic new version"),
+        &std::env::temp_dir()
+            .join("synthetic updates")
+            .join("OpenUT-0.2.0-windows-x64-setup.exe"),
         "0.1.0-beta.1",
+        "0.2.0",
     )
     .unwrap()
 }
 
 #[test]
-fn update_preserves_arguments_with_an_absolute_config_and_a_new_working_directory() {
+fn installer_arguments_preserve_values_and_resolve_config_from_the_original_directory() {
     let arguments = [
         "--record",
         "--config",
@@ -33,17 +36,25 @@ fn update_preserves_arguments_with_an_absolute_config_and_a_new_working_director
         "--autostart",
     ];
     let launch = plan(&arguments);
-    assert_eq!(launch.executable(), launch.directory().join("OpenUT.exe"));
-    assert_eq!(launch.arguments()[0], "--record");
-    assert_eq!(launch.arguments()[1], "--config");
     assert_eq!(
-        launch.arguments()[2],
-        original(&arguments)
+        launch.executable(),
+        launch
             .directory()
-            .join(arguments[2])
-            .as_os_str()
+            .join("OpenUT-0.2.0-windows-x64-setup.exe")
     );
-    assert_eq!(launch.arguments()[3], "--autostart");
+    assert_eq!(
+        &launch.arguments()[..4],
+        ["/SILENT", "/NOCANCEL", "/NORESTART", "/SP-"]
+    );
+    let mut log = OsString::from("/LOG=");
+    log.push(launch.directory().join("setup-0.2.0.log"));
+    assert_eq!(launch.arguments()[4], log);
+    assert_eq!(launch.arguments()[5], "/OPENUTUPDATE=0.1.0-beta.1");
+    let mut config = OsString::from("/OPENUTCONFIG=");
+    config.push(original(&arguments).directory().join(arguments[2]));
+    assert_eq!(launch.arguments()[6], config);
+    assert_eq!(launch.arguments()[7], "/OPENUTAUTOSTART=1");
+    assert!(!launch.arguments().iter().any(|value| value.to_string_lossy().contains("RECORD") || value == "/SUPPRESSMSGBOXES"));
     assert_ne!(launch.directory(), launch.original.directory());
     let absolute = std::env::temp_dir().join("synthetic-config.toml");
     let original = original(&[]);
@@ -52,13 +63,36 @@ fn update_preserves_arguments_with_an_absolute_config_and_a_new_working_director
         vec!["--config".into(), absolute.clone().into_os_string()],
         original.directory().to_owned(),
     );
-    let launch = UpdateLaunch::new(&with_config, launch.directory(), "0.1.0").unwrap();
-    assert_eq!(launch.arguments()[1], absolute.as_os_str());
-    assert!(UpdateLaunch::new(&original, Path::new("relative"), "0.1.0").is_err());
-    assert!(UpdateLaunch::new(&original, launch.directory(), "bad version").is_err());
+    let launch = UpdateLaunch::new(&with_config, launch.executable(), "0.1.0", "0.2.0").unwrap();
+    let mut expected = OsString::from("/OPENUTCONFIG=");
+    expected.push(&absolute);
+    assert_eq!(launch.arguments()[6], expected);
+    assert!(UpdateLaunch::new(&original, Path::new("relative"), "0.1.0", "0.2.0").is_err());
+    assert!(UpdateLaunch::new(&original, launch.executable(), "bad version", "0.2.0").is_err());
     assert!(
-        UpdateLaunch::new(&self::original(&["--config"]), launch.directory(), "0.1.0").is_err()
+        UpdateLaunch::new(
+            &self::original(&["--config"]),
+            launch.executable(),
+            "0.1.0",
+            "0.2.0"
+        )
+        .is_err()
     );
+    for arguments in [
+        ["--autostart", "--autostart"],
+        ["--bogus", "value"],
+        ["--updated-from", "0.1.0"],
+    ] {
+        assert!(
+            UpdateLaunch::new(
+                &self::original(&arguments),
+                launch.executable(),
+                "0.1.0",
+                "0.2.0"
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]
@@ -68,10 +102,7 @@ fn update_launch_removes_restart_markers_instead_of_adding_a_generation() {
     assert_eq!(command.get_program(), launch.executable().as_os_str());
     assert_eq!(command.get_current_dir(), Some(launch.directory()));
     let environment: BTreeMap<_, _> = command.get_envs().collect();
-    assert_eq!(
-        environment.get(OsStr::new(UPDATED_FROM_ENV)),
-        Some(&Some(OsStr::new("0.1.0-beta.1")))
-    );
+    assert_eq!(environment.get(OsStr::new(UPDATED_FROM_ENV)), Some(&None));
     for name in [
         RESTARTED_ENV,
         "OPENUT_RESTART_SUPERVISOR",
@@ -100,6 +131,194 @@ fn update_marker_accepts_only_a_readable_semantic_version() {
         use std::os::unix::ffi::OsStringExt;
         assert_eq!(updated_from(Some(&OsString::from_vec(vec![0xff]))), None);
     }
+}
+
+#[test]
+fn legacy_environment_marker_does_not_activate_updated_startup() {
+    // The CI/command harness can set the legacy variable without mutating this
+    // process's environment or initializing the one-shot startup state.
+    assert!(!is_updated());
+}
+
+#[test]
+fn startup_consumes_one_marker_and_preserves_only_the_restartable_flags() {
+    let invalid_config = ["--config", "--updated-from", "0.1.0", "synthetic.toml"];
+    let parsed = parse_startup(invalid_config.map(OsString::from).to_vec()).unwrap();
+    assert_eq!(parsed.previous_version, None);
+    assert_eq!(parsed.arguments, invalid_config);
+    for arguments in [
+        vec![
+            "--updated-from",
+            "0.1.0",
+            "--autostart",
+            "--config",
+            "synthetic 日本語/settings.toml",
+        ],
+        vec![
+            "--autostart",
+            "--updated-from",
+            "0.1.0",
+            "--config",
+            "synthetic 日本語/settings.toml",
+        ],
+        vec![
+            "--autostart",
+            "--config",
+            "synthetic 日本語/settings.toml",
+            "--updated-from",
+            "0.1.0",
+        ],
+    ] {
+        let parsed = parse_startup(arguments.into_iter().map(OsString::from).collect()).unwrap();
+        assert_eq!(parsed.previous_version.as_deref(), Some("0.1.0"));
+        assert_eq!(
+            parsed.arguments,
+            ["--autostart", "--config", "synthetic 日本語/settings.toml"]
+        );
+        let original = original(&[]);
+        let launch = Launch::from_parts(
+            original.executable().to_owned(),
+            parsed.arguments,
+            original.directory().to_owned(),
+        );
+        assert!(
+            !launch
+                .arguments()
+                .iter()
+                .any(|argument| argument == "--updated-from")
+        );
+        assert!(UpdateLaunch::new(&launch, plan(&[]).executable(), "0.1.0", "0.2.0").is_ok());
+    }
+    for value in ["", "not a version", "v0.1.0", "0.1.0\n"] {
+        let parsed = parse_startup(vec![
+            "--updated-from".into(),
+            value.into(),
+            "--autostart".into(),
+        ])
+        .unwrap();
+        assert_eq!(parsed.previous_version, None);
+        assert_eq!(parsed.arguments, ["--autostart"]);
+    }
+    let ordinary = parse_startup(vec!["--autostart".into()]).unwrap();
+    assert_eq!(ordinary.previous_version, None);
+    for arguments in [
+        vec!["--updated-from"],
+        vec!["--updated-from", "--autostart"],
+        vec!["--updated-from", "0.1.0", "--updated-from", "0.1.1"],
+        vec!["--updated-from", "invalid", "--updated-from", "0.1.1"],
+        vec!["--log-watch", "--updated-from", "0.1.0"],
+    ] {
+        assert!(parse_startup(arguments.into_iter().map(OsString::from).collect()).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn drive_relative_config_is_not_forwarded_as_an_absolute_installer_value() {
+    let installer = plan(&[]);
+    for value in [r"C:relative.toml", r"\root-relative.toml"] {
+        let launch = UpdateLaunch::new(
+            &original(&["--config", value]),
+            installer.executable(),
+            "0.1.0",
+            "0.2.0",
+        );
+        if let Ok(launch) = launch {
+            let value = launch
+                .arguments()
+                .iter()
+                .find_map(|value| value.to_str()?.strip_prefix("/OPENUTCONFIG="))
+                .unwrap();
+            assert!(Path::new(value).is_absolute());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "the Windows CI prepares and executes the fixed Inno Setup probe explicitly"]
+fn installer_arguments_round_trip_through_inno() {
+    let installer = PathBuf::from(
+        std::env::var_os("OPENUT_INNO_ARGV_PROBE")
+            .expect("CI must prepare the actual Inno Setup probe"),
+    );
+    let result = PathBuf::from(
+        std::env::var_os("OPENUT_ARGV_PROBE_RESULT")
+            .expect("CI must provide the private capture file"),
+    );
+    if result.exists() {
+        std::fs::remove_file(&result).unwrap();
+    }
+    let previous_directory = result.parent().unwrap().join("previous working directory");
+    let config = previous_directory
+        .join("日本語 settings")
+        .join("config.toml");
+    let original = Launch::from_parts(
+        previous_directory.join("OpenUT.exe"),
+        vec![
+            "--autostart".into(),
+            "--config".into(),
+            config.clone().into_os_string(),
+            "--record".into(),
+        ],
+        previous_directory,
+    );
+    let launch = UpdateLaunch::new(&original, &installer, "0.1.0-beta.1", "0.1.0-beta.2").unwrap();
+    assert!(
+        launch.directory().to_str().unwrap().contains(' '),
+        "the actual log path must contain spaces"
+    );
+    // Waiting is test-only. The production SystemHost drops Child immediately.
+    let mut child = launch.command().spawn().unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() >= std::time::Duration::from_secs(30) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the no-install Inno Setup probe did not finish within 30 seconds");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "the probe must abort before installation"
+    );
+    let bytes = std::fs::read(result).unwrap();
+    let capture: serde_json::Value =
+        serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes)).unwrap();
+    let expected = launch
+        .arguments()
+        .iter()
+        .map(|value| value.to_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(capture["arguments"], serde_json::json!(expected));
+    assert_eq!(capture["options"]["config"], config.to_str().unwrap());
+    assert_eq!(
+        capture["options"]["log"],
+        launch
+            .directory()
+            .join("setup-0.1.0-beta.2.log")
+            .to_str()
+            .unwrap()
+    );
+    assert_eq!(capture["options"]["autostart"], "1");
+    assert_eq!(capture["options"]["update"], "0.1.0-beta.1");
+    assert_eq!(
+        capture["updated_arguments"],
+        format!(
+            "--updated-from \"0.1.0-beta.1\" --autostart --config \"{}\"",
+            config.display()
+        )
+    );
+    assert!(
+        !expected
+            .iter()
+            .any(|value| value.contains("RECORD") || value.contains("SUPPRESSMSGBOXES"))
+    );
 }
 
 struct OldHost {
@@ -167,8 +386,8 @@ fn observe(events: &Rc<RefCell<Vec<&'static str>>>, event: UpdateEvent) {
         UpdateEvent::StartingNew => "log new",
         UpdateEvent::StartFailed(failure) => {
             let message = start_failure_message(failure);
-            assert!(message.starts_with("新しいバージョンを起動できませんでした\n"));
-            assert!(message.ends_with("いまのバージョンで起動し直します"));
+            assert!(message.starts_with("インストーラーを起動できませんでした\n"));
+            assert!(message.ends_with("いまのバージョンで再起動します"));
             assert!(!message.contains("synthetic-private-path"));
             "show failure"
         }
@@ -210,6 +429,41 @@ fn close_failure_does_not_start_either_version() {
         Err(Failure::CloseTimedOut)
     );
     assert!(events.borrow().is_empty());
+}
+
+#[test]
+fn an_invalid_installer_plan_closes_then_uses_the_same_current_version_fallback() {
+    for restarted in [false, true] {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let original = original(&[]);
+        let invalid =
+            UpdateLaunch::new(&original, Path::new("relative-setup.exe"), "0.1.0", "0.2.0");
+        assert!(invalid.is_err());
+        let mut host = host(&events, false);
+        let result = close_and_launch_planned_with(
+            &original,
+            invalid,
+            restarted,
+            || {
+                events.borrow_mut().push("closed");
+                Ok(())
+            },
+            &mut host,
+            |event| {
+                if matches!(event, UpdateEvent::StartFailed(_)) {
+                    events.borrow_mut().push("retarget handoff");
+                }
+                observe(&events, event);
+            },
+        );
+        assert_eq!(result, Ok(if restarted { RESTART_EXIT } else { 0 }));
+        let mut expected = vec!["closed", "retarget handoff", "show failure"];
+        if !restarted {
+            expected.extend(["log current", "spawn current", "wait current"]);
+        }
+        assert_eq!(*events.borrow(), expected);
+        assert_eq!(host.old.spawns, usize::from(!restarted));
+    }
 }
 
 #[test]
@@ -324,7 +578,9 @@ fn updated_early_error_uses_the_compiled_version_without_echoing_the_marker() {
         "OpenUT {}を起動できませんでした\n",
         crate::VERSION
     )));
-    assert!(messages[0].contains("前のバージョンは前のフォルダーに残っています。"));
+    assert!(
+        messages[0].contains("前のバージョンのインストーラーを開くと、前のバージョンを使えます")
+    );
     assert!(!messages[0].contains("9.9.9"));
     assert!(!notify_early_error_with(
         Some(OsStr::new("not a version")),

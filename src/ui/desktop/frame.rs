@@ -117,7 +117,7 @@ fn update_banner(ui: &mut Ui, strip: Rect, scale: f32) -> Option<Rect> {
 
 pub(super) struct Frame {
     mode: WindowFrame,
-    texture: Option<(Overall, egui::TextureHandle)>,
+    texture: Option<(u32, egui::TextureHandle)>,
     close_frame: Option<u64>,
 }
 
@@ -272,20 +272,24 @@ impl Frame {
     }
 
     fn update_texture(&mut self, ctx: &Context, overall: Overall) {
+        // The strip uses physical 16px at native 100% DPI, independent of
+        // egui's content zoom. Only the source resolution changes with DPI.
+        let native_scale = f64::from(ctx.pixels_per_point() / ctx.zoom_factor());
+        let png = crate::ui::icons::select(overall, Some(native_scale)).frame;
         if self
             .texture
             .as_ref()
-            .is_some_and(|(state, _)| *state == overall)
+            .is_some_and(|(size, _)| *size == png.size)
         {
             return;
         }
-        if let Ok(icon) = super::shell::image(overall, Some(1.0)) {
+        if let Ok(icon) = eframe::icon_data::from_png_bytes(png.bytes) {
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [icon.width as usize, icon.height as usize],
                 &icon.rgba,
             );
             self.texture = Some((
-                overall,
+                png.size,
                 ctx.load_texture("window-frame-mark", image, egui::TextureOptions::LINEAR),
             ));
         }

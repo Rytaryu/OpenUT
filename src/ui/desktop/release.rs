@@ -225,6 +225,9 @@ impl ReleaseDesktop {
             changed = true;
         }
         if let Some(download) = &self.download {
+            // Observing completion before draining prevents dropping a terminal
+            // event that arrives between the last receive and the completion check.
+            let finished = download.is_finished();
             while let Some(event) = download.try_event() {
                 let cancelled = state.install_phase == InstallPhase::Idle;
                 match event {
@@ -235,6 +238,15 @@ impl ReleaseDesktop {
                         state.install_phase = InstallPhase::Preparing
                     }
                     DownloadEvent::Ready(prepared) if !cancelled => {
+                        state.installed = openut::installer_io::is_installed();
+                        if !state.installed {
+                            drop(prepared);
+                            openut::run::restart_notice(
+                                "更新　停止　インストールしたOpenUTではない",
+                            );
+                            state.install_failed(UpdateFailure::NotInstalled);
+                            continue;
+                        }
                         let context = install_context(self.busy);
                         match prepared.commit(context) {
                             Ok(ready) => {
@@ -249,7 +261,7 @@ impl ReleaseDesktop {
                 }
                 changed = true;
             }
-            if download.is_finished() {
+            if finished {
                 self.download = None;
                 state.worker_finished();
                 changed = true;
@@ -381,6 +393,7 @@ impl ReleaseDesktop {
                 }));
             }
             Action::Update => {
+                release.installed = openut::installer_io::is_installed();
                 let mut busy = self.busy;
                 busy.steamvr = driver_reg::steamvr_running().unwrap_or(true);
                 if !release.begin_install(busy) {
@@ -404,15 +417,9 @@ impl ReleaseDesktop {
                     release.install_failed(UpdateFailure::Location);
                     return;
                 };
-                let Ok(executable) = std::env::current_exe() else {
-                    release.worker_finished();
-                    release.install_failed(UpdateFailure::Location);
-                    return;
-                };
                 self.download = Some(openut::update::install_io::start_download(
                     latest.version.clone(),
                     assets,
-                    executable,
                     updates,
                 ));
             }
@@ -520,11 +527,9 @@ fn fail_install(state: &mut ReleaseState, failure: InstallFailure) {
             BlockReason::Power => UpdateFailure::Power,
             BlockReason::Updating | BlockReason::Cancelling => UpdateFailure::Stopping,
         },
-        InstallFailure::AlreadyExists => UpdateFailure::ExistingFolder,
         InstallFailure::CannotPlace => UpdateFailure::Location,
         InstallFailure::Download => UpdateFailure::Download,
         InstallFailure::InvalidFile => UpdateFailure::InvalidFile,
-        InstallFailure::Extract => UpdateFailure::Extract,
         InstallFailure::Cancelled => {
             state.cancel_install();
             return;

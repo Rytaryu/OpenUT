@@ -9,6 +9,8 @@ use openut_core::display::DisplayModel;
 use super::view;
 
 mod console;
+#[cfg(test)]
+mod copy_screenshots;
 pub(super) mod fonts;
 pub(super) mod frame;
 
@@ -33,7 +35,16 @@ pub(super) fn attach_parent_console() {
     console::attach_parent();
 }
 
-pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
+pub(super) fn run(launch: DesktopLaunch) -> openut::early_error::DesktopOutcome {
+    let mut state = openut::early_error::DesktopState::default();
+    let result = run_inner(launch, &mut state);
+    openut::early_error::DesktopOutcome { result, state }
+}
+
+fn run_inner(
+    launch: DesktopLaunch,
+    state: &mut openut::early_error::DesktopState,
+) -> Result<i32, String> {
     let session = Rc::new(WatchSession::spawn()?);
     let window_session = Rc::clone(&session);
     let display = Rc::new(RefCell::new(Display::new(launch)));
@@ -66,7 +77,7 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
     let mut previous_openings = 0;
     let mut operation_error = None;
 
-    shell::run(
+    let outcome = shell::run_report(
         "OpenUT",
         egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 640.0])
@@ -205,7 +216,9 @@ pub(super) fn run(launch: DesktopLaunch) -> Result<(), String> {
                 refreshed
             }
         })),
-    )
+    );
+    *state = outcome.state;
+    outcome.result.map(|_| 0)
 }
 
 struct Display {

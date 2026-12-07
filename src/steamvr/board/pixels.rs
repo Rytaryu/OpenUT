@@ -272,11 +272,20 @@ pub(super) fn board(
     canvas.pixels
 }
 
-pub(super) fn thumbnail(_font: &DashboardFont) -> Vec<u8> {
+pub(super) fn thumbnail() -> Vec<u8> {
     let mut canvas = Canvas::new(THUMBNAIL, THUMBNAIL, None);
     let center = (64.0, 64.0);
-    canvas.ring(center, 128.0 * 0.34, 128.0 * 0.16, INK);
-    canvas.circle(center, 128.0 * 0.13, INK);
+    // notify.md 5.2: cut the top-right quarter from the ring, not from the
+    // centre dot. The even pixel size puts both cuts on pixel boundaries.
+    canvas.shape(Rect::new(0.0, 0.0, 128.0, 128.0), OK, 255, |p| {
+        let radius = (p.0 - center.0).hypot(p.1 - center.1);
+        let ring = if p.0 > center.0 && p.1 < center.1 {
+            f32::INFINITY
+        } else {
+            (radius - 128.0 * 0.34).abs() - 128.0 * 0.08
+        };
+        ring.min(radius - 128.0 * 0.13)
+    });
     canvas.pixels
 }
 

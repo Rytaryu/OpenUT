@@ -23,7 +23,16 @@ use crate::ui::{exit::ActionEffect, pairing::row_action, view};
 
 const TRACKING_WAIT_S: u64 = 60;
 
-pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
+pub(in crate::ui) fn run(options: RunOptions) -> openut::early_error::DesktopOutcome {
+    let mut state = openut::early_error::DesktopState::default();
+    let result = run_inner(options, &mut state);
+    openut::early_error::DesktopOutcome { result, state }
+}
+
+fn run_inner(
+    options: RunOptions,
+    state: &mut openut::early_error::DesktopState,
+) -> Result<i32, String> {
     let options = openut::run::prepare_options(options);
     let desktop_launch = openut::autostart::DesktopLaunch::from_autostart(options.autostart);
     let launch = openut::restart::Launch::capture();
@@ -64,7 +73,6 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
             .with_inner_size([1120.0, 640.0])
             .with_min_inner_size([1000.0, 600.0]),
         move |ui, openings| {
-            crate::ui::note_trial_window_opened();
             window.borrow_mut().draw(ui, openings, &drawing);
         },
         Some(Box::new(move || {
@@ -88,9 +96,12 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
             state: Box::new(move || state_window.borrow_mut().exit.state()),
         },
     );
+    *state = result.state;
+    let result = result.result;
     let session =
         Rc::try_unwrap(session).map_err(|_| "OpenUTの処理を終了できませんでした。".to_owned())?;
     if let Some(ready) = ready_update.take() {
+        state.end = shell::End::Update;
         // run_trial_until returns only after the bounded native close barrier.
         // Even a failed barrier must finish the runtime with its bounded close.
         return Ok(restart_result(finish_update(
@@ -100,9 +111,11 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
             matches!(result, Ok(shell::End::Update)),
         )));
     }
-    if matches!(result, Ok(shell::End::Restart)) {
-        let outcome = match session.finish_restart() {
+    if state.end == shell::End::Restart {
+        let finished = session.finish_restart();
+        let outcome = match finished {
             Err(_) => Err(openut::restart::Failure::CloseTimedOut),
+            Ok(_) if result.is_err() => Err(openut::restart::Failure::CloseTimedOut),
             Ok(handoff) => {
                 if let Some(handoff) = handoff {
                     openut::run::restart_notice(&handoff.finish());
@@ -125,7 +138,7 @@ pub(in crate::ui) fn run(options: RunOptions) -> Result<i32, String> {
         };
         return Ok(restart_result(outcome));
     }
-    let outcome = session.finish(matches!(result, Ok(shell::End::UserQuit)));
+    let outcome = session.finish(state.end == shell::End::UserQuit);
     result.map(|_| 0).and(outcome.map(|()| 0))
 }
 
@@ -138,8 +151,6 @@ fn finish_update(
     use openut::restart::update::{UpdateEvent, UpdateLaunch};
     use openut::restart::{Failure, update};
 
-    let launch = original
-        .and_then(|original| UpdateLaunch::new(&original, &ready.directory, openut::VERSION));
     let handoff = std::cell::RefCell::new(None);
     let close = || {
         let prepared = session
@@ -151,15 +162,17 @@ fn finish_update(
         *handoff.borrow_mut() = prepared;
         Ok(())
     };
-    let launch = match launch {
-        Ok(launch) => launch,
+    let original = match original {
+        Ok(original) => original,
         Err(error) => {
             close()?;
             return Err(Failure::spawn(&error));
         }
     };
+    let launch = UpdateLaunch::new(&original, &ready.installer, openut::VERSION, &ready.version);
     update::close_and_launch(
-        &launch,
+        &original,
+        launch,
         openut::restart::is_restarted(),
         close,
         |event| match event {
@@ -168,7 +181,7 @@ fn finish_update(
                     openut::run::restart_notice(&handoff.finish_update(&ready.version.to_string()));
                 }
                 openut::run::restart_notice(&format!(
-                    "更新　{} → {}　新しいバージョンを起動します",
+                    "更新　{} → {}　インストーラーを起動します",
                     openut::VERSION,
                     ready.version,
                 ));
