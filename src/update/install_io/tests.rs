@@ -3,7 +3,7 @@ use std::io::{self, Cursor};
 use std::sync::atomic::AtomicU64;
 
 use super::*;
-use crate::update::install::{ArchiveHash, BlockReason};
+use crate::update::install::BlockReason;
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 struct Temp(PathBuf);
@@ -14,56 +14,20 @@ impl Temp {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(path.join("old")).unwrap();
+        fs::create_dir_all(&path).unwrap();
         Self(path)
     }
-    fn executable(&self) -> PathBuf {
-        self.0.join("old/OpenUT.exe")
-    }
     fn cache(&self) -> PathBuf {
-        self.0.join("cache")
+        self.0.join("updates")
     }
-    fn target(&self) -> PathBuf {
-        self.0.join("OpenUT-0.2.0")
-    }
-    fn partial(&self) -> PathBuf {
-        self.0.join("OpenUT-0.2.0.partial")
+    fn setup(&self) -> PathBuf {
+        self.cache().join("OpenUT-0.2.0-windows-x64-setup.exe")
     }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn archive(version_file: &str, manifest: &str) -> Vec<u8> {
-    let cursor = Cursor::new(Vec::new());
-    let mut writer = zip::ZipWriter::new(cursor);
-    for (name, content) in [
-        ("OpenUT-0.2.0/OpenUT.exe", b"not an executable".as_slice()),
-        ("OpenUT-0.2.0/VERSION.txt", version_file.as_bytes()),
-        (
-            "OpenUT-0.2.0/openut/driver.vrdrivermanifest",
-            manifest.as_bytes(),
-        ),
-    ] {
-        writer
-            .start_file(
-                name,
-                zip::write::SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Stored),
-            )
-            .unwrap();
-        writer.write_all(content).unwrap();
-    }
-    writer.finish().unwrap().into_inner()
-}
-
-fn valid_archive() -> Vec<u8> {
-    archive(
-        "OpenUT 0.2.0\nコミット 不明\n種類 リリース\n確かめた機能 なし（読むだけ）\n",
-        r#"{"name":"openut"}"#,
-    )
 }
 
 struct Fake {
@@ -78,9 +42,12 @@ impl DownloadTransport for Fake {
     ) -> Result<Box<dyn Read + Send>, InstallFailure> {
         self.calls += 1;
         assert_eq!(policy, download_policy());
-        assert_eq!(policy.per_read_timeout, Duration::from_secs(30));
         assert!(policy.https_only);
         assert_eq!(policy.max_redirects, 10);
+        assert_eq!(policy.connect_timeout, Duration::from_secs(10));
+        assert_eq!(policy.response_timeout, Duration::from_secs(30));
+        assert_eq!(policy.body_timeout, Duration::from_secs(1800));
+        assert_eq!(policy.per_read_timeout, Duration::from_secs(30));
         assert!(
             asset
                 .url
@@ -89,84 +56,58 @@ impl DownloadTransport for Fake {
         Ok(Box::new(Cursor::new(self.replies.pop_front().unwrap())))
     }
 }
-fn inputs(zip: Vec<u8>) -> (InstallAssets, Fake) {
+
+fn inputs(bytes: Vec<u8>) -> (InstallAssets, Fake) {
     let mut hash = ArchiveHash::default();
-    hash.add(&zip);
+    hash.add(&bytes);
     let digest = hash.finish();
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    let name = "OpenUT-0.2.0-windows-x64.zip";
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let name = "OpenUT-0.2.0-windows-x64-setup.exe";
     let checksum = format!("{hex}  {name}\n").into_bytes();
+    let asset = |name: &str, size| DownloadAsset {
+        name: name.into(),
+        size,
+        url: format!("https://github.com/Rytaryu/OpenUT/releases/download/v0.2.0/{name}"),
+    };
     let assets = InstallAssets {
-        zip: DownloadAsset {
-            name: name.into(),
-            url: format!("https://github.com/Rytaryu/OpenUT/releases/download/v0.2.0/{name}"),
-            size: zip.len() as u64,
-        },
-        checksum: DownloadAsset {
-            name: format!("{name}.sha256"),
-            url: format!(
-                "https://github.com/Rytaryu/OpenUT/releases/download/v0.2.0/{name}.sha256"
-            ),
-            size: checksum.len() as u64,
-        },
+        installer: asset(name, bytes.len() as u64),
+        checksum: asset(&format!("{name}.sha256"), checksum.len() as u64),
         digest,
     };
     (
         assets,
         Fake {
-            replies: VecDeque::from([zip, checksum]),
+            replies: VecDeque::from([bytes, checksum]),
             calls: 0,
         },
     )
 }
 
-#[test]
-fn existing_file_directory_or_partial_release_is_never_reused_or_written() {
-    for kind in 0..3 {
-        let temp = Temp::new();
-        if kind == 0 {
-            fs::write(temp.target(), b"keep").unwrap();
-        } else {
-            fs::create_dir(temp.target()).unwrap();
-            if kind == 2 {
-                fs::write(temp.target().join("OpenUT.exe"), b"existing").unwrap();
-                fs::write(
-                    temp.target().join("VERSION.txt"),
-                    "OpenUT 0.2.0\ncommit\n種類 リリース".as_bytes(),
-                )
-                .unwrap();
-            }
-        }
-        let (assets, mut fake) = inputs(valid_archive());
-        let result = prepare_with(
-            "0.2.0",
-            &assets,
-            &temp.executable(),
-            &temp.cache(),
-            &mut fake,
-            &AtomicBool::new(false),
-            |_| {},
-        );
-        assert!(matches!(result, Err(InstallFailure::AlreadyExists)));
-        assert_eq!(fake.calls, 0);
-        assert!(!temp.cache().exists());
-        assert!(!temp.partial().exists());
-        if kind == 0 {
-            assert_eq!(fs::read(temp.target()).unwrap(), b"keep");
-        }
-    }
+fn prepared(temp: &Temp) -> PreparedUpdate {
+    let (assets, mut fake) = inputs(b"synthetic installer bytes".to_vec());
+    prepare_with(
+        "0.2.0",
+        &assets,
+        &temp.cache(),
+        &mut fake,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap()
 }
 
 #[test]
-fn side_by_side_prepare_checks_then_commits_without_touching_old_release() {
+fn verifies_exact_downloaded_bytes_and_commits_the_setup_in_updates() {
     let temp = Temp::new();
-    fs::write(temp.executable(), b"old").unwrap();
-    let (assets, mut fake) = inputs(valid_archive());
+    let old = temp.0.join("old/OpenUT.exe");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(&old, b"unchanged").unwrap();
+    let bytes: Vec<_> = (0..=255).cycle().take(150_000).collect();
+    let (assets, mut fake) = inputs(bytes.clone());
     let mut progress = Vec::new();
-    let prepared = prepare_with(
+    let update = prepare_with(
         "0.2.0",
         &assets,
-        &temp.executable(),
         &temp.cache(),
         &mut fake,
         &AtomicBool::new(false),
@@ -178,132 +119,160 @@ fn side_by_side_prepare_checks_then_commits_without_touching_old_release() {
     )
     .unwrap();
     assert_eq!(fake.calls, 2);
-    assert!(temp.partial().exists());
-    assert!(!temp.target().exists());
-    assert_eq!(progress.last(), Some(&(assets.zip.size, assets.zip.size)));
-    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
-    let ready = prepared.commit(InstallContext::default()).unwrap();
-    assert_eq!(ready.directory, temp.target());
-    assert_eq!(ready.version, "0.2.0");
-    assert!(!temp.partial().exists());
-    assert_eq!(fs::read(temp.executable()).unwrap(), b"old");
-    assert!(
-        temp.target()
-            .join("openut/driver.vrdrivermanifest")
-            .is_file()
+    assert_eq!(
+        progress.last(),
+        Some(&(assets.installer.size, assets.installer.size))
     );
+    assert_eq!(update.installer(), temp.setup());
+    assert_eq!(update.version(), "0.2.0");
+    assert_eq!(fs::read(temp.setup()).unwrap(), bytes);
+    assert!(!temp.0.join("OpenUT-0.2.0").exists());
+    assert!(!temp.0.join("OpenUT-0.2.0.partial").exists());
+    assert_eq!(fs::read_dir(temp.cache()).unwrap().count(), 2);
+    let ready = update.commit(InstallContext::default()).unwrap();
+    assert_eq!(ready.installer, temp.setup());
+    assert_eq!(ready.version, "0.2.0");
+    assert_eq!(fs::read(old).unwrap(), b"unchanged");
 }
 
 #[test]
-fn fresh_operation_or_existing_target_at_commit_discards_staging_and_preserves_destination() {
-    for existing in [false, true] {
+fn a_fresh_block_at_commit_and_an_abandoned_result_delete_the_verified_setup() {
+    for commit in [false, true] {
         let temp = Temp::new();
-        let (assets, mut fake) = inputs(valid_archive());
-        let prepared = prepare_with(
-            "0.2.0",
-            &assets,
-            &temp.executable(),
-            &temp.cache(),
-            &mut fake,
-            &AtomicBool::new(false),
-            |_| {},
-        )
-        .unwrap();
-        let context = if existing {
-            fs::create_dir(temp.target()).unwrap();
-            fs::write(temp.target().join("keep"), b"keep").unwrap();
-            InstallContext::default()
-        } else {
-            InstallContext {
-                steamvr_running: true,
-                ..InstallContext::default()
-            }
-        };
-        let result = prepared.commit(context);
-        if existing {
-            assert!(matches!(result, Err(InstallFailure::AlreadyExists)));
-            assert!(temp.target().join("keep").is_file());
-        } else {
+        let update = prepared(&temp);
+        assert!(temp.setup().is_file());
+        if commit {
             assert!(matches!(
-                result,
+                update.commit(InstallContext {
+                    steamvr_running: true,
+                    ..InstallContext::default()
+                }),
                 Err(InstallFailure::Blocked(BlockReason::SteamVr))
             ));
-            assert!(!temp.target().exists());
+        } else {
+            drop(update);
         }
-        assert!(!temp.partial().exists());
-    }
-}
-
-#[test]
-fn malformed_download_checksum_version_and_manifest_remove_only_staging() {
-    for kind in 0..7 {
-        let temp = Temp::new();
-        fs::write(temp.executable(), b"old").unwrap();
-        let zip = match kind {
-            4 => archive(
-                "OpenUT 9.0.0\ncommit\n種類 リリース",
-                r#"{"name":"openut"}"#,
-            ),
-            5 => archive("OpenUT 0.2.0\ncommit\n種類 リリース", r#"{"name":"other"}"#),
-            6 => b"not a ZIP archive".to_vec(),
-            _ => valid_archive(),
-        };
-        let (mut assets, mut fake) = inputs(zip);
-        match kind {
-            0 => assets.zip.size += 1,
-            1 => assets.zip.size -= 1,
-            2 => assets.digest = [0; 32],
-            3 => fake.replies[1][0] = b'x',
-            _ => {}
-        }
-        let result = prepare_with(
-            "0.2.0",
-            &assets,
-            &temp.executable(),
-            &temp.cache(),
-            &mut fake,
-            &AtomicBool::new(false),
-            |_| {},
-        );
-        assert!(result.is_err(), "case {kind}");
-        assert!(!temp.target().exists());
-        assert!(!temp.partial().exists());
-        assert_eq!(fs::read(temp.executable()).unwrap(), b"old");
         assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
     }
 }
 
 #[test]
-fn cancellation_is_checked_between_reads_and_before_extraction_and_cleans_staging() {
-    let temp = Temp::new();
-    let (assets, mut fake) = inputs(valid_archive());
-    let cancel = AtomicBool::new(false);
-    let result = prepare_with(
-        "0.2.0",
-        &assets,
-        &temp.executable(),
-        &temp.cache(),
-        &mut fake,
-        &cancel,
-        |event| {
-            if matches!(event, DownloadEvent::Progress { .. }) {
-                cancel.store(true, Ordering::Release);
+fn declared_lengths_and_both_hash_sources_are_required_and_failures_remove_downloads() {
+    for kind in 0..8 {
+        let temp = Temp::new();
+        let (mut assets, mut fake) = inputs(vec![42; 100]);
+        match kind {
+            0 => assets.installer.size += 1,
+            1 => assets.installer.size -= 1,
+            2 => assets.digest = [0; 32],
+            3 => fake.replies[1][0] = b'x',
+            4 => assets.checksum.size += 1,
+            5 => assets.checksum.size -= 1,
+            6 => {
+                fake.replies[1][0] = if fake.replies[1][0] == b'a' {
+                    b'b'
+                } else {
+                    b'a'
+                }
             }
-        },
-    );
-    assert!(matches!(result, Err(InstallFailure::Cancelled)));
-    assert!(!temp.partial().exists());
-    assert!(!temp.target().exists());
-    assert_eq!(fake.calls, 1);
-    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+            7 => fake.replies[0][0] ^= 1,
+            _ => unreachable!(),
+        }
+        assert!(
+            prepare_with(
+                "0.2.0",
+                &assets,
+                &temp.cache(),
+                &mut fake,
+                &AtomicBool::new(false),
+                |_| {}
+            )
+            .is_err(),
+            "case {kind}"
+        );
+        assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+    }
 }
 
 #[test]
-fn read_failure_and_abandoned_prepared_result_leave_old_version_usable() {
+fn invalid_asset_metadata_and_version_are_rejected_before_io() {
+    for kind in 0..12 {
+        let temp = Temp::new();
+        let (mut assets, mut fake) = inputs(vec![1]);
+        let version = match kind {
+            10 => "../0.2.0",
+            11 => "0.2.0+meta",
+            _ => "0.2.0",
+        };
+        match kind {
+            0 => assets.installer.name = "wrong.exe".into(),
+            1 => assets.installer.name = "../outside".into(),
+            2 => assets.installer.url = "https://example.invalid/setup.exe".into(),
+            3 => assets.checksum.name = "wrong.sha256".into(),
+            4 => assets.checksum.url = "http://github.com/other".into(),
+            5 => assets.installer.size = 0,
+            6 => assets.installer.size = INSTALLER_LIMIT + 1,
+            7 => assets.checksum.size = 0,
+            8 => assets.checksum.size = CHECKSUM_LIMIT + 1,
+            9 => assets.installer.url.push_str("?extra=1"),
+            _ => {}
+        }
+        assert!(
+            matches!(
+                prepare_with(
+                    version,
+                    &assets,
+                    &temp.cache(),
+                    &mut fake,
+                    &AtomicBool::new(false),
+                    |_| {}
+                ),
+                Err(InstallFailure::InvalidFile)
+            ),
+            "case {kind}"
+        );
+        assert_eq!(fake.calls, 0);
+        assert!(!temp.cache().exists());
+    }
+}
+
+#[test]
+fn cancellation_is_checked_before_reads_verification_and_finalization() {
+    for when in 0..3 {
+        let temp = Temp::new();
+        let (assets, mut fake) = inputs(vec![2; 150_000]);
+        let cancel = AtomicBool::new(when == 0);
+        let result = prepare_with(
+            "0.2.0",
+            &assets,
+            &temp.cache(),
+            &mut fake,
+            &cancel,
+            |event| {
+                if (when == 1 && matches!(event, DownloadEvent::Progress { .. }))
+                    || (when == 2 && matches!(event, DownloadEvent::Preparing))
+                {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+        );
+        assert!(matches!(result, Err(InstallFailure::Cancelled)));
+        assert_eq!(fake.calls, [0, 1, 2][when]);
+        if temp.cache().exists() {
+            assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+        }
+    }
+}
+
+#[test]
+fn a_read_timeout_keeps_private_errors_out_of_the_failure_and_removes_partial_files() {
     struct Broken;
     impl Read for Broken {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::new(io::ErrorKind::TimedOut, "private text"))
+            Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "synthetic private path",
+            ))
         }
     }
     struct BrokenTransport;
@@ -317,32 +286,159 @@ fn read_failure_and_abandoned_prepared_result_leave_old_version_usable() {
         }
     }
     let temp = Temp::new();
-    let (assets, _) = inputs(valid_archive());
+    let (assets, _) = inputs(vec![1]);
+    let failure = prepare_with(
+        "0.2.0",
+        &assets,
+        &temp.cache(),
+        &mut BrokenTransport,
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .err()
+    .unwrap();
+    assert_eq!(failure, InstallFailure::Download);
+    assert!(!failure.log_category().contains("private"));
+    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+}
+
+#[test]
+fn cleanup_matches_complete_versioned_names_and_startup_retains_setup_logs() {
+    let temp = Temp::new();
+    fs::create_dir(temp.cache()).unwrap();
+    let setup = "OpenUT-0.2.0-windows-x64-setup.exe";
+    for name in [
+        setup.to_owned(),
+        format!("{setup}.sha256"),
+        format!("{setup}.partial"),
+        format!("{setup}.sha256.partial"),
+    ] {
+        fs::write(temp.cache().join(&name), b"discard").unwrap();
+    }
+    let retained = [
+        "setup-0.2.0.log",
+        "setup-not-a-version.log",
+        "OpenUT-garbage-windows-x64-setup.exe",
+        "OpenUT-0.2.0+meta-windows-x64-setup.exe",
+        "OpenUT-0.2.0-windows-x64-setup.exe.bak",
+        "notes.partial",
+        "keep.txt",
+    ];
+    for name in retained {
+        fs::write(temp.cache().join(name), b"keep").unwrap();
+    }
+    let nested = temp.cache().join("nested");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join(setup), b"nested keep").unwrap();
+    cleanup_after_update(&temp.cache());
+    assert!(!temp.setup().exists());
+    for name in retained {
+        assert_eq!(fs::read(temp.cache().join(name)).unwrap(), b"keep");
+    }
+    assert_eq!(fs::read(nested.join(setup)).unwrap(), b"nested keep");
+    clean_download_cache(&temp.cache(), true);
+    assert!(!temp.cache().join("setup-0.2.0.log").exists());
+    for name in &retained[1..] {
+        assert!(temp.cache().join(name).is_file());
+    }
+}
+
+#[test]
+fn failed_cleanup_of_a_directory_does_not_stop_later_cleanup_or_fresh_download() {
+    let temp = Temp::new();
+    fs::create_dir_all(
+        temp.cache()
+            .join("OpenUT-0.1.0-windows-x64-setup.exe.partial"),
+    )
+    .unwrap();
+    fs::write(
+        temp.cache()
+            .join("OpenUT-0.1.0-windows-x64-setup.exe.partial/keep"),
+        b"keep",
+    )
+    .unwrap();
+    fs::write(temp.cache().join("setup-0.1.0.log"), b"discard").unwrap();
+    let update = prepared(&temp);
+    assert!(!temp.cache().join("setup-0.1.0.log").exists());
+    assert_eq!(
+        fs::read(
+            temp.cache()
+                .join("OpenUT-0.1.0-windows-x64-setup.exe.partial/keep")
+        )
+        .unwrap(),
+        b"keep"
+    );
+    drop(update);
+    cleanup_after_update(&temp.0.join("missing"));
+    cleanup_after_update(&temp.cache().join("setup-0.1.0.log"));
+}
+
+#[test]
+fn same_name_leftovers_are_replaced_but_an_unwritable_partial_is_never_reused() {
+    let temp = Temp::new();
+    fs::create_dir(temp.cache()).unwrap();
+    fs::write(temp.setup(), b"stale setup").unwrap();
+    let update = prepared(&temp);
+    assert_eq!(
+        fs::read(temp.setup()).unwrap(),
+        b"synthetic installer bytes"
+    );
+    drop(update);
+    let partial = temp
+        .cache()
+        .join("OpenUT-0.2.0-windows-x64-setup.exe.partial");
+    fs::create_dir(&partial).unwrap();
+    fs::write(partial.join("keep"), b"keep").unwrap();
+    let (assets, mut fake) = inputs(vec![3]);
     assert!(matches!(
         prepare_with(
             "0.2.0",
             &assets,
-            &temp.executable(),
             &temp.cache(),
-            &mut BrokenTransport,
+            &mut fake,
             &AtomicBool::new(false),
             |_| {}
         ),
-        Err(InstallFailure::Download)
+        Err(InstallFailure::CannotPlace)
     ));
-    assert!(!temp.partial().exists());
-    let (assets, mut fake) = inputs(valid_archive());
-    let prepared = prepare_with(
-        "0.2.0",
-        &assets,
-        &temp.executable(),
-        &temp.cache(),
-        &mut fake,
-        &AtomicBool::new(false),
-        |_| {},
+    assert_eq!(fs::read(partial.join("keep")).unwrap(), b"keep");
+    assert!(!temp.setup().exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_unlinks_known_file_and_directory_symlinks_without_touching_targets() {
+    let temp = Temp::new();
+    let outside = temp.0.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("keep"), b"keep").unwrap();
+    fs::create_dir(temp.cache()).unwrap();
+    std::os::unix::fs::symlink(outside.join("keep"), temp.setup()).unwrap();
+    std::os::unix::fs::symlink(
+        &outside,
+        temp.cache()
+            .join("OpenUT-0.1.0-windows-x64-setup.exe.partial"),
     )
     .unwrap();
-    assert!(temp.partial().exists());
-    drop(prepared);
-    assert!(!temp.partial().exists());
+    cleanup_after_update(&temp.cache());
+    assert!(!temp.setup().exists());
+    assert!(fs::read_dir(temp.cache()).unwrap().next().is_none());
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
+    fs::remove_dir(temp.cache()).unwrap();
+    std::os::unix::fs::symlink(&outside, temp.cache()).unwrap();
+    cleanup_after_update(&temp.cache());
+    let (assets, mut fake) = inputs(vec![1]);
+    assert!(matches!(
+        prepare_with(
+            "0.2.0",
+            &assets,
+            &temp.cache(),
+            &mut fake,
+            &AtomicBool::new(false),
+            |_| {}
+        ),
+        Err(InstallFailure::CannotPlace)
+    ));
+    assert_eq!(fake.calls, 0);
+    assert_eq!(fs::read(outside.join("keep")).unwrap(), b"keep");
 }

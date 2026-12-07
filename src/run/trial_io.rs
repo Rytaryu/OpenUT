@@ -199,7 +199,7 @@ impl TrialUiSession {
         let selected = self
             .exit
             .restart_at()
-            .ok_or_else(|| "起動し直しの時刻を取得できませんでした。".to_owned())?;
+            .ok_or_else(|| "再起動の時刻を取得できませんでした。".to_owned())?;
         self.quit.store(true, Ordering::Relaxed);
         self.pairing.quit(true);
         loop {

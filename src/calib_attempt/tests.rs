@@ -3,6 +3,19 @@ use crate::steamvr::client::fake_pose_diagnostics;
 
 use super::*;
 
+mod original_io;
+
+thread_local! {
+    static BEFORE_RETENTION_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
+pub(super) fn before_retention_remove() {
+    if let Some(hook) = BEFORE_RETENTION_REMOVE.with_borrow_mut(Option::take) {
+        hook();
+    }
+}
+
 fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
     AttemptTrace {
         started_at_unix_ms: start_ms,
@@ -15,6 +28,78 @@ fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
         steamvr: None,
         dashboard: None,
     }
+}
+
+#[test]
+fn a_poisoned_write_lock_returns_an_error_without_panicking() {
+    let lock = Mutex::new(());
+    let poisoned = std::panic::catch_unwind(|| {
+        let _guard = lock.lock().unwrap();
+        panic!("synthetic write lock poison");
+    });
+    assert!(poisoned.is_err());
+    let failure = lock_write(&lock).unwrap_err();
+    assert_eq!(failure.operation(), "write_lock");
+    assert_eq!(failure.kind(), io::ErrorKind::Other);
+    assert_eq!(failure.raw_os_error(), None);
+    assert_eq!(failure.into_io_error().kind(), io::ErrorKind::Other);
+}
+
+#[test]
+fn write_failure_preserves_the_original_os_error() {
+    let source = io::Error::from_raw_os_error(5);
+    let kind = source.kind();
+    let message = source.to_string();
+    let failure = WriteFailure::new("retention_remove", source);
+    assert_eq!(failure.operation(), "retention_remove");
+    assert_eq!(failure.kind(), kind);
+    assert_eq!(failure.raw_os_error(), Some(5));
+    assert!(failure.to_string().contains("retention_remove"));
+    assert!(format!("{failure:?}").contains("os=Some(5)"));
+
+    let source = failure.into_io_error();
+    assert_eq!(source.kind(), kind);
+    assert_eq!(source.raw_os_error(), Some(5));
+    assert_eq!(source.to_string(), message);
+}
+
+#[test]
+fn write_failure_diagnostics_hide_private_messages_without_ignoring_permission_errors() {
+    let private_message = "synthetic-private-message private/location/trace.json";
+    let failure = WriteFailure::new(
+        "reserve_temporary",
+        io::Error::new(io::ErrorKind::PermissionDenied, private_message),
+    );
+    // The runtime logs this Display value; Debug also appears in failed test output.
+    for diagnostic in [
+        format!("キャリブレーションの試行を保存できません（{failure}）。"),
+        format!("{failure:?}"),
+    ] {
+        assert!(diagnostic.contains("reserve_temporary"));
+        assert!(diagnostic.contains(&io::ErrorKind::PermissionDenied.to_string()));
+        assert!(!diagnostic.contains("synthetic-private-message"));
+        assert!(!diagnostic.contains("private/location"));
+    }
+    let source = failure.into_io_error();
+    assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(source.to_string(), private_message);
+}
+
+#[test]
+fn detailed_write_identifies_directory_creation_and_public_write_keeps_its_io_error() {
+    let directory = TestDirectory::new().unwrap();
+    let blocked = directory.0.join("not-a-directory");
+    fs::write(&blocked, b"unrelated").unwrap();
+    let original = fs::create_dir_all(&blocked).unwrap_err();
+    let failure = write_detailed(&blocked, &trace(100, Duration::ZERO)).unwrap_err();
+    assert_eq!(failure.operation(), "create_directory");
+    assert_eq!(failure.kind(), original.kind());
+    assert_eq!(failure.raw_os_error(), original.raw_os_error());
+    let public_error: io::Error = write(&blocked, &trace(100, Duration::ZERO)).unwrap_err();
+    assert_eq!(public_error.kind(), original.kind());
+    assert_eq!(public_error.raw_os_error(), original.raw_os_error());
+    assert_eq!(public_error.to_string(), original.to_string());
+    assert_eq!(fs::read(blocked).unwrap(), b"unrelated");
 }
 
 #[test]
@@ -151,9 +236,14 @@ fn retains_the_latest_twenty_by_start_and_keeps_unrelated_files() {
 fn simultaneous_writes_with_the_same_start_time_keep_separate_traces() {
     let directory = TestDirectory::new().unwrap();
     let path = &directory.0;
+    let start = std::sync::Barrier::new(4);
     std::thread::scope(|scope| {
         for millis in [1, 2, 3, 4] {
-            scope.spawn(move || write(path, &trace(100, Duration::from_millis(millis))).unwrap());
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                write_detailed(path, &trace(100, Duration::from_millis(millis))).unwrap();
+            });
         }
     });
     let mut traces: Vec<_> = attempt_files(path)
@@ -164,6 +254,236 @@ fn simultaneous_writes_with_the_same_start_time_keep_separate_traces() {
     traces.sort_unstable();
     assert_eq!(traces, [1, 2, 3, 4]);
     assert_eq!(fs::read_dir(path).unwrap().count(), traces.len());
+}
+
+#[test]
+fn a_name_committed_after_the_initial_scan_is_not_overwritten() {
+    let directory = TestDirectory::new().unwrap();
+    let original = trace(100, Duration::from_millis(1));
+    write(&directory.0, &original).unwrap();
+    let committed = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    let bytes = fs::read(&committed).unwrap();
+
+    // A writer may already have selected zero when another writer commits it.
+    let (destination, temporary, file) = reserve_file_from_sequence(&directory.0, 100, 0).unwrap();
+    assert_eq!(
+        attempt_order(destination.file_name().unwrap().to_str().unwrap()),
+        Some((100, 1))
+    );
+    drop(file);
+    fs::remove_file(temporary).unwrap();
+    assert_eq!(fs::read(&committed).unwrap(), bytes);
+    assert_eq!(read(&committed).unwrap(), original);
+}
+
+#[test]
+fn concurrent_writes_keep_the_latest_twenty_and_unrelated_files() {
+    concurrent_retention_cohort();
+}
+
+#[test]
+fn a_save_holds_the_write_lock_until_retention_finishes() {
+    let directory = TestDirectory::new().unwrap();
+    let path = &directory.0;
+    let unrelated = path.join("keep.json");
+    fs::write(&unrelated, b"other data").unwrap();
+    for start_ms in 1..=20 {
+        write(path, &trace(start_ms, Duration::ZERO)).unwrap();
+    }
+
+    std::thread::scope(|scope| {
+        let (pruning, at_prune) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let first = scope.spawn(move || {
+            BEFORE_RETENTION_REMOVE.with_borrow_mut(|hook| {
+                *hook = Some(Box::new(move || {
+                    // This is the real delete boundary, after rename and pruning's snapshot.
+                    assert!(matches!(
+                        WRITE_LOCK.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    pruning.send(()).unwrap();
+                    let _ = released.recv();
+                }));
+            });
+            write_detailed(path, &trace(100, Duration::from_millis(1))).unwrap();
+        });
+        at_prune.recv().unwrap();
+        let (contending, contended) = std::sync::mpsc::channel();
+        let second = scope.spawn(move || {
+            assert!(matches!(
+                WRITE_LOCK.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            contending.send(()).unwrap();
+            write_detailed(path, &trace(100, Duration::from_millis(2))).unwrap();
+        });
+        contended.recv().unwrap();
+        // The first committed trace is visible, but its old deletion target still exists.
+        let before_delete = attempt_files(path);
+        release.send(()).unwrap();
+        first.join().unwrap();
+        second.join().unwrap();
+        let before_delete = before_delete.unwrap();
+        assert_eq!(before_delete.len(), 21);
+        assert!(before_delete.iter().any(|(order, _)| *order == (1, 0)));
+        assert!(before_delete.iter().any(|(order, _)| *order == (100, 0)));
+        assert!(!before_delete.iter().any(|(order, _)| *order == (100, 1)));
+    });
+
+    let mut actual: Vec<_> = attempt_files(path)
+        .unwrap()
+        .into_iter()
+        .map(|(_, path)| {
+            let saved = read(&path).unwrap();
+            (saved.started_at_unix_ms, saved.elapsed.as_millis())
+        })
+        .collect();
+    actual.sort_unstable();
+    let mut expected: Vec<_> = (3..=20).map(|start_ms| (start_ms, 0)).collect();
+    expected.extend([(100, 1), (100, 2)]);
+    assert_eq!(actual, expected);
+    assert_eq!(fs::read(unrelated).unwrap(), b"other data");
+    assert_eq!(fs::read_dir(path).unwrap().count(), 21);
+}
+
+#[test]
+fn sixty_four_concurrent_retention_cohorts() {
+    // Each cohort uses a fresh directory; failure ends this fixed observation run.
+    for _ in 0..64 {
+        concurrent_retention_cohort();
+    }
+}
+
+fn concurrent_retention_cohort() {
+    let directory = TestDirectory::new().unwrap();
+    let unrelated = directory.0.join("keep.json");
+    fs::write(&unrelated, b"other data").unwrap();
+    for start_ms in 1..=19 {
+        write(&directory.0, &trace(start_ms, Duration::ZERO)).unwrap();
+    }
+    let start = std::sync::Barrier::new(4);
+    let path = &directory.0;
+    std::thread::scope(|scope| {
+        for millis in [1, 2, 3, 4] {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                write_detailed(path, &trace(100, Duration::from_millis(millis))).unwrap();
+            });
+        }
+    });
+    let traces: Vec<_> = attempt_files(path)
+        .unwrap()
+        .into_iter()
+        .map(|(_, path)| read(&path).unwrap())
+        .collect();
+    assert_eq!(traces.len(), 20);
+    let mut old: Vec<_> = traces
+        .iter()
+        .filter(|trace| trace.started_at_unix_ms != 100)
+        .map(|trace| trace.started_at_unix_ms)
+        .collect();
+    old.sort_unstable();
+    assert_eq!(old, (4..=19).collect::<Vec<_>>());
+    let mut new: Vec<_> = traces
+        .iter()
+        .filter(|trace| trace.started_at_unix_ms == 100)
+        .map(|trace| trace.elapsed.as_millis())
+        .collect();
+    new.sort_unstable();
+    assert_eq!(new, [1, 2, 3, 4]);
+    assert_eq!(fs::read(unrelated).unwrap(), b"other data");
+    assert_eq!(fs::read_dir(path).unwrap().count(), 21);
+}
+
+#[cfg(windows)]
+fn delete_pending_file(path: &Path) -> File {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let delete_on_close = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(path)
+        .unwrap();
+    // A separate open creates another file object; try_clone would share one.
+    let file = File::open(path).unwrap();
+    drop(delete_on_close);
+    // Closing the delete-on-close object marks deletion while this one survives.
+    // Avoid remove_file: Windows may unlink its name immediately with POSIX deletion.
+    let error = match OpenOptions::new().write(true).create_new(true).open(path) {
+        Err(error) => error,
+        Ok(_) => panic!("the delete-on-close fixture must keep the name reserved"),
+    };
+    assert_eq!(error.raw_os_error(), Some(5));
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    file
+}
+
+#[cfg(windows)]
+#[test]
+fn delete_pending_temporary_name_is_skipped_only_for_an_occupied_final_name() {
+    let directory = TestDirectory::new().unwrap();
+    let original = trace(100, Duration::from_millis(1));
+    write(&directory.0, &original).unwrap();
+    let committed = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    let temporary = directory
+        .0
+        .join(".attempt-00000000000000000100-00000000000000000000.json.tmp");
+    let pending = delete_pending_file(&temporary);
+
+    let (destination, temporary, file) = reserve_file_from_sequence(&directory.0, 100, 0).unwrap();
+    assert_eq!(
+        attempt_order(destination.file_name().unwrap().to_str().unwrap()),
+        Some((100, 1))
+    );
+    drop(file);
+    fs::remove_file(temporary).unwrap();
+    assert_eq!(read(&committed).unwrap(), original);
+    drop(pending);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn delete_pending_temporary_without_a_committed_name_returns_access_denied() {
+    let directory = TestDirectory::new().unwrap();
+    let temporary = directory
+        .0
+        .join(".attempt-00000000000000000100-00000000000000000000.json.tmp");
+    let pending = delete_pending_file(&temporary);
+    let error = match reserve_file_from_sequence(&directory.0, 100, 0) {
+        Err(error) => error,
+        Ok(_) => panic!("an uncommitted name must preserve the reservation error"),
+    };
+    assert_eq!(error.raw_os_error(), Some(5));
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(attempt_files(&directory.0).unwrap().is_empty());
+    drop(pending);
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 0);
+}
+
+#[test]
+fn unconfirmed_collisions_preserve_the_reservation_error() {
+    for metadata_error in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+        let error = check_occupied_name(
+            io::Error::new(io::ErrorKind::PermissionDenied, "reservation denied"),
+            Err(metadata_error.into()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(error.to_string(), "reservation denied");
+    }
+    let directory = TestDirectory::new().unwrap();
+    let error = check_occupied_name(
+        io::Error::new(io::ErrorKind::WriteZero, "reservation failed"),
+        fs::symlink_metadata(&directory.0),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+    assert_eq!(error.to_string(), "reservation failed");
 }
 
 #[test]

@@ -32,8 +32,8 @@ mod settings {
 
     const COMMAND_LIMIT: usize = 260;
     const QUOTE: u16 = b'"' as u16;
-    const READ_FAILED: &str = "Windowsの起動時に起動する設定を読み取れませんでした。";
-    const WRITE_FAILED: &str = "Windowsの起動時に起動する設定を変更できませんでした。";
+    const READ_FAILED: &str = "Windowsの起動時に起動する設定を読み取れませんでした";
+    const WRITE_FAILED: &str = "Windowsの起動時に起動する設定を変更できませんでした";
 
     fn command_for(executable: &[u16]) -> Option<Vec<u16>> {
         if !executable_path(executable) {
@@ -67,7 +67,7 @@ mod settings {
 
     fn startup(
         launch: DesktopLaunch,
-        updated: bool,
+        _updated: bool,
         registered: Option<&RunValue>,
         expected: Option<&[u16]>,
     ) -> Startup {
@@ -78,7 +78,7 @@ mod settings {
         );
         Startup {
             enabled,
-            repair: enabled && (launch == DesktopLaunch::Manual || updated) && !matches,
+            repair: enabled && launch == DesktopLaunch::Manual && !matches,
         }
     }
 
@@ -86,6 +86,61 @@ mod settings {
         fn read_openut(&self) -> io::Result<Option<RunValue>>;
         fn write_openut(&self, command: &[u16]) -> io::Result<()>;
         fn remove_openut(&self) -> io::Result<()>;
+    }
+
+    fn owns_command_with(
+        command: &[u16],
+        executable: &[u16],
+        compare: impl Fn(&[u16], &[u16]) -> Result<bool, crate::windows_path::CompareError>,
+    ) -> Result<bool, crate::windows_path::CompareError> {
+        if !executable_path(executable) || command.contains(&0) {
+            return Ok(false);
+        }
+        let Ok(command) = String::from_utf16(command) else {
+            return Ok(false);
+        };
+        if String::from_utf16(executable).is_err() {
+            return Ok(false);
+        }
+        let command = command.trim_start();
+        let target = if let Some(quoted) = command.strip_prefix('"') {
+            let Some((target, arguments)) = quoted.split_once('"') else {
+                return Ok(false);
+            };
+            if !arguments.is_empty() && !arguments.starts_with(char::is_whitespace) {
+                return Ok(false);
+            }
+            target
+        } else {
+            command.split_whitespace().next().unwrap_or_default()
+        };
+        let target: Vec<_> = target.encode_utf16().collect();
+        if !executable_path(&target) {
+            return Ok(false);
+        }
+        compare(&target, executable)
+    }
+
+    fn remove_owned(registry: &impl Registry, executable: &[u16]) -> io::Result<bool> {
+        remove_owned_with(registry, executable, crate::windows_path::equal)
+    }
+
+    fn remove_owned_with(
+        registry: &impl Registry,
+        executable: &[u16],
+        compare: impl Fn(&[u16], &[u16]) -> Result<bool, crate::windows_path::CompareError>,
+    ) -> io::Result<bool> {
+        let owned = match registry.read_openut()? {
+            Some(RunValue::Command(command)) => owns_command_with(&command, executable, compare)
+                .map_err(|_| {
+                    io::Error::other("Windowsの自動起動の登録先を比較できませんでした。")
+                })?,
+            Some(RunValue::Other) | None => false,
+        };
+        if owned {
+            registry.remove_openut()?;
+        }
+        Ok(owned)
     }
 
     fn write_registration(registry: &impl Registry, command: Option<&[u16]>) -> io::Result<()> {
@@ -167,6 +222,13 @@ mod settings {
         const OPENUT: &str = "OpenUT";
 
         struct UserRegistry;
+
+        pub fn remove_if_owned(executable: &std::path::Path) -> io::Result<bool> {
+            remove_owned(
+                &UserRegistry,
+                &executable.as_os_str().encode_wide().collect::<Vec<_>>(),
+            )
+        }
 
         impl Registry for UserRegistry {
             fn read_openut(&self) -> io::Result<Option<RunValue>> {
@@ -276,14 +338,14 @@ mod settings {
     }
 
     #[cfg(windows)]
-    pub use windows::AutostartSettings;
+    pub use windows::{AutostartSettings, remove_if_owned};
 
     #[cfg(test)]
     mod tests;
 }
 
 #[cfg(windows)]
-pub use settings::AutostartSettings;
+pub use settings::{AutostartSettings, remove_if_owned};
 
 #[cfg(test)]
 mod tests {

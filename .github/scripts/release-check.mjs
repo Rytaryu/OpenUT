@@ -12,6 +12,25 @@ export function isReleaseVersion(version) {
     !/^[0-9]+$/.test(value) || value === '0' || !value.startsWith('0')));
 }
 
+// Shared by release candidates and untagged development installer smoke tests.
+// Release authorization remains in prepareRelease, not in this pure derivation.
+export function installerMetadata(version) {
+  if (!isReleaseVersion(version)) throw new Error('the package version must be SemVer without build metadata');
+  const core = version.split('-')[0];
+  if (core.split('.').some(component => Number(component) > 65535)) {
+    throw new Error('VersionInfoVersion components must be at most 65535');
+  }
+  const outputBaseName = `OpenUT-${version}-windows-x64-setup`;
+  return {
+    version,
+    prerelease: version.includes('-'),
+    folder: `OpenUT-${version}`,
+    installer: `${outputBaseName}.exe`,
+    output_base_name: outputBaseName,
+    version_info_version: `${core}.0`,
+  };
+}
+
 export function changelogSection(source, version) {
   const lines = source.replaceAll('\r\n', '\n').split('\n');
   const starts = lines.flatMap((line, index) => line === `## ${version}` ? [index] : []);
@@ -40,17 +59,14 @@ export function verifiedList(value) {
 }
 
 export function prepareRelease({ tag, version, mainAncestor, changelog, verified }) {
-  if (!isReleaseVersion(version)) throw new Error('the package version must be SemVer without build metadata');
+  const metadata = installerMetadata(version);
   if (tag !== `v${version}`) throw new Error('the release tag differs from the package version');
   if (mainAncestor !== true) throw new Error('the release commit is not in main history');
   const section = changelogSection(changelog, version);
   const checked = verifiedList(verified);
   return {
     tag,
-    version,
-    prerelease: version.includes('-'),
-    folder: `OpenUT-${version}`,
-    zip: `OpenUT-${version}-windows-x64.zip`,
+    ...metadata,
     changelog: section,
     ...checked,
   };
@@ -66,27 +82,24 @@ export function validateVersionOutput(source, version) {
 }
 
 export function validateChecksum(source, filename) {
-  if (!/^OpenUT-[0-9A-Za-z.-]+-windows-x64\.zip$/.test(filename)) {
-    throw new Error('the checksum must name a release zip without a directory');
+  const name = typeof filename === 'string' && /^OpenUT-(.+)-windows-x64-setup\.exe$/.exec(filename);
+  if (!name || !isReleaseVersion(name[1]) || installerMetadata(name[1]).installer !== filename) {
+    throw new Error('the checksum must name a release installer without a directory');
   }
   const match = /^([0-9a-fA-F]{64}) {2}([^\r\n]+)\r?\n?$/.exec(source);
   if (!match || match[2] !== filename) {
-    throw new Error('the checksum must contain 64 hexadecimal digits, two spaces and the zip basename');
+    throw new Error('the checksum must contain 64 hexadecimal digits, two spaces and the installer basename');
   }
   return `${match[1].toLowerCase()}  ${filename}\n`;
 }
 
-export function renderReadme(template, version) {
-  if (!isReleaseVersion(version)) throw new Error('invalid package version');
-  return template.replaceAll('{version}', version);
-}
-
 export function releaseNotes(plan, header, versionOutput, checksum) {
+  if (plan.installer !== installerMetadata(plan.version).installer) throw new Error('invalid release plan');
   const output = validateVersionOutput(versionOutput, plan.version);
-  const sum = validateChecksum(checksum, plan.zip);
+  const sum = validateChecksum(checksum, plan.installer);
   if (!header.trim()) throw new Error('the closed-beta notice is missing');
   const value = name => plan.tested[name] || '記載なし';
-  return `${renderReadme(header, plan.version).trimEnd()}\n\n${plan.changelog.trimEnd()}\n\n`
+  return `${header.replaceAll('{version}', plan.version).trimEnd()}\n\n${plan.changelog.trimEnd()}\n\n`
     + `## 確かめた組み合わせ\n\n`
     + `- トラッカーのファームウェア: ${plan.firmware.join('、')}\n`
     + `- VIVE Hubのランタイム: ${value('vive_hub')}\n`
@@ -94,17 +107,17 @@ export function releaseNotes(plan, header, versionOutput, checksum) {
     + `- ヘッドセット: ${value('headset')}\n\n`
     + `## ビルド\n\n\`\`\`text\n${output}\`\`\`\n\n`
     + `## SHA-256\n\n\`\`\`text\n${sum}\`\`\`\n\n`
-    + `来歴の証明は、zipを展開する前に次のコマンドで確認できます。\n\n`
-    + `\`\`\`sh\ngh attestation verify ${plan.zip} --repo Rytaryu/OpenUT --signer-workflow Rytaryu/OpenUT/.github/workflows/release.yml\n\`\`\`\n`;
+    + `来歴の証明は、インストーラーを開く前に次のコマンドで確認できます。\n\n`
+    + `\`\`\`sh\ngh attestation verify ${plan.installer} --repo Rytaryu/OpenUT --signer-workflow Rytaryu/OpenUT/.github/workflows/release.yml\n\`\`\`\n`;
 }
 
 export function draftArguments(plan, notes) {
-  if (!isReleaseVersion(plan.version) || plan.tag !== `v${plan.version}`
-      || plan.zip !== `OpenUT-${plan.version}-windows-x64.zip`) {
+  if (plan.tag !== `v${plan.version}`
+      || plan.installer !== installerMetadata(plan.version).installer) {
     throw new Error('invalid release plan');
   }
   return ['release', 'create', plan.tag, '--draft', '--verify-tag', '--title', `OpenUT ${plan.version}`,
-    '--notes-file', notes, plan.zip, `${plan.zip}.sha256`, ...(plan.version.includes('-') ? ['--prerelease'] : [])];
+    '--notes-file', notes, plan.installer, `${plan.installer}.sha256`, ...(plan.version.includes('-') ? ['--prerelease'] : [])];
 }
 
 export function parseVerifiedFile(path) {
@@ -136,31 +149,37 @@ function preflight(tag, output) {
     changelog: readFileSync(resolve(repository, 'CHANGELOG.md'), 'utf8'),
     verified: parseVerifiedFile(resolve(repository, 'release/verified.toml')),
   });
+  writePlan(plan, output);
+}
+
+function writePlan(plan, output) {
   mkdirSync(dirname(output), { recursive: true });
   writeFileSync(output, JSON.stringify(plan, null, 2) + '\n');
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT,
-      `version=${plan.version}\nfolder=${plan.folder}\nzip=${plan.zip}\nprerelease=${plan.prerelease}\n`);
+      ['version', 'prerelease', 'folder', 'installer', 'output_base_name', 'version_info_version']
+        .map(key => `${key}=${plan[key]}\n`).join(''));
   }
 }
 
 export function main(args) {
   const [command, ...rest] = args;
+  if (command === 'metadata' && rest.length === 2) return writePlan(installerMetadata(rest[0]), rest[1]);
   if (command === 'preflight' && rest.length === 2) return preflight(...rest);
+  const arities = { version: 2, checksum: 2, notes: 5, draft: 2 };
+  if (!Object.hasOwn(arities, command) || rest.length !== arities[command]) {
+    throw new Error('usage: release-check.mjs metadata|preflight|version|checksum|notes|draft <arguments>');
+  }
   const plan = rest[0] && JSON.parse(readFileSync(rest[0], 'utf8'));
   if (command === 'version' && rest.length === 2) {
     validateVersionOutput(readFileSync(rest[1], 'utf8'), plan.version);
   } else if (command === 'checksum' && rest.length === 2) {
-    validateChecksum(readFileSync(rest[1], 'utf8'), plan.zip);
-  } else if (command === 'readme' && rest.length === 3) {
-    writeFileSync(rest[2], renderReadme(readFileSync(rest[1], 'utf8'), plan.version));
+    validateChecksum(readFileSync(rest[1], 'utf8'), plan.installer);
   } else if (command === 'notes' && rest.length === 5) {
     writeFileSync(rest[4], releaseNotes(plan, readFileSync(rest[3], 'utf8'),
       readFileSync(rest[1], 'utf8'), readFileSync(rest[2], 'utf8')));
   } else if (command === 'draft' && rest.length === 2) {
     execFileSync('gh', draftArguments(plan, rest[1]), { stdio: 'inherit' });
-  } else {
-    throw new Error('usage: release-check.mjs preflight|version|checksum|readme|notes|draft <arguments>');
   }
 }
 

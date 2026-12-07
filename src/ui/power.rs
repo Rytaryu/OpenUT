@@ -71,11 +71,11 @@ pub(super) const fn reason(block: PowerBlock) -> Option<(&'static str, &'static 
         ),
         PowerBlock::HubAppeared => (
             "VIVE Hubが起動したので、操作を止めています",
-            "VIVE Hubを終了してから、OpenUTを起動し直してください",
+            "VIVE Hubを終了してから、OpenUTを再起動してください",
         ),
         PowerBlock::CaptureOverflow => (
-            "データを取りこぼしたので、操作を止めています",
-            "OpenUTを起動し直してください",
+            "ドングルとの通信に問題が起きたので、操作を止めています",
+            "OpenUTを再起動してください",
         ),
         PowerBlock::DongleMissing => (
             "ドングルが接続されていません",
@@ -251,14 +251,14 @@ mod tests {
             reason(PowerBlock::HubAppeared),
             Some((
                 "VIVE Hubが起動したので、操作を止めています",
-                "VIVE Hubを終了してから、OpenUTを起動し直してください"
+                "VIVE Hubを終了してから、OpenUTを再起動してください"
             ))
         );
         assert_eq!(
             reason(PowerBlock::CaptureOverflow),
             Some((
-                "データを取りこぼしたので、操作を止めています",
-                "OpenUTを起動し直してください"
+                "ドングルとの通信に問題が起きたので、操作を止めています",
+                "OpenUTを再起動してください"
             ))
         );
         assert_ne!(

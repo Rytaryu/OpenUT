@@ -49,11 +49,9 @@ fn rule_text(
                 _ => "まだトラッキングが始まりません",
             }
             .into(),
-            Some(format!(
-                "{target}の電源だけを入れ直してください。ほかのトラッカーとドングルは、そのままにしてください"
-            )),
+            Some(format!("{target}の電源だけを入れ直してください")),
         ),
-        (RuleId::R1, Step::Resolved) => ("トラッキングが始まらない問題が直りました".into(), None),
+        (RuleId::R1, Step::Resolved) => ("トラッキングが始まりました".into(), None),
         (RuleId::R2, Step::Raised) => {
             let host = host.map_or_else(|| UNKNOWN_HOST.into(), tracker_label);
             (
@@ -75,7 +73,7 @@ fn rule_text(
                 "{target}のトラッキングが{}以上止まっています",
                 duration(tracking_wait_s)
             ),
-            Some("カメラの前をあけて、明るい方へ向けてください".into()),
+            Some("カメラが隠れていないか、周りが暗くないかを確認してください".into()),
         ),
         (RuleId::B1, Step::Raised) => {
             let mut headline = format!("{target}の電池が少なくなっています");
@@ -152,18 +150,11 @@ pub(super) mod tests {
         use RuleId::*;
         use Step::*;
 
-        let reset = Some(
-            "トラッカー2（…0001）の電源だけを入れ直してください。ほかのトラッカーとドングルは、そのままにしてください",
-        );
+        let reset = Some("トラッカー2（…0001）の電源だけを入れ直してください");
         let cases = [
             (R1, Raised, "トラッキングが始まりません", reset),
             (R1, Escalated, "まだトラッキングが始まりません", reset),
-            (
-                R1,
-                Resolved,
-                "トラッキングが始まらない問題が直りました",
-                None,
-            ),
+            (R1, Resolved, "トラッキングが始まりました", None),
             (
                 R2,
                 Raised,
@@ -187,7 +178,7 @@ pub(super) mod tests {
                 R5,
                 Raised,
                 "トラッカー2（…0001）のトラッキングが1時間1分30秒以上止まっています",
-                Some("カメラの前をあけて、明るい方へ向けてください"),
+                Some("カメラが隠れていないか、周りが暗くないかを確認してください"),
             ),
             (
                 B1,

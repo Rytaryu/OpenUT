@@ -67,48 +67,48 @@ jobs:
           rust_docs="$(cygpath -m "${sysroot%$'\r'}")/share/doc/rust"
           node .github/scripts/package-licenses.mjs "$release_dir" \
             "$destination/licenses" "$rust_docs" target/release-app.jsonl target/release-driver.jsonl
-          node .github/scripts/release-check.mjs readme target/release-plan.json \
-            .github/release-package/README.txt "$destination/README.txt"
           "./$destination/OpenUT.exe" --version > "$destination/VERSION.txt"
           node .github/scripts/release-check.mjs version target/release-plan.json "$destination/VERSION.txt"
-      - name: Create the versioned zip
+      - name: Build and smoke-test the installer
         shell: pwsh
-        working-directory: dist
         env:
           RELEASE_FOLDER: ${{ steps.plan.outputs.folder }}
-          RELEASE_ZIP: ${{ steps.plan.outputs.zip }}
-        run: Compress-Archive -LiteralPath $env:RELEASE_FOLDER -DestinationPath $env:RELEASE_ZIP -CompressionLevel Optimal
-      - name: Calculate the zip checksum
+          INSTALLER_VERSION: ${{ steps.plan.outputs.version }}
+          INSTALLER_RESOURCE_VERSION: ${{ steps.plan.outputs.version_info_version }}
+          INSTALLER_BASENAME: ${{ steps.plan.outputs.output_base_name }}
+        run: |
+          & .github/scripts/build-installer.ps1 -Version $env:INSTALLER_VERSION -VersionInfoVersion $env:INSTALLER_RESOURCE_VERSION -SourceDir (Join-Path (Resolve-Path dist).Path $env:RELEASE_FOLDER) -OutputDir (Resolve-Path dist).Path -OutputBaseName $env:INSTALLER_BASENAME
+      - name: Calculate the installer checksum
         shell: bash
         working-directory: dist
         env:
-          RELEASE_ZIP: ${{ steps.plan.outputs.zip }}
+          RELEASE_INSTALLER: ${{ steps.plan.outputs.installer }}
         run: |
-          sha256sum "$RELEASE_ZIP" > "$RELEASE_ZIP.sha256"
-          node ../.github/scripts/release-check.mjs checksum ../target/release-plan.json "$RELEASE_ZIP.sha256"
-      - name: Attest the zip's build provenance
+          sha256sum "$RELEASE_INSTALLER" > "$RELEASE_INSTALLER.sha256"
+          node ../.github/scripts/release-check.mjs checksum ../target/release-plan.json "$RELEASE_INSTALLER.sha256"
+      - name: Attest the installer build provenance
         uses: actions/attest@v4
         with:
-          subject-path: dist/${{ steps.plan.outputs.zip }}
+          subject-path: dist/${{ steps.plan.outputs.installer }}
           create-storage-record: false
       - name: Verify provenance before creating a draft
         shell: bash
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_ZIP: ${{ steps.plan.outputs.zip }}
+          RELEASE_INSTALLER: ${{ steps.plan.outputs.installer }}
         run: |
-          gh attestation verify "$RELEASE_ZIP" --repo Rytaryu/OpenUT \
+          gh attestation verify "$RELEASE_INSTALLER" --repo Rytaryu/OpenUT \
             --signer-workflow Rytaryu/OpenUT/.github/workflows/release.yml
       - name: Assemble the release notes
         shell: bash
         working-directory: dist
         env:
           RELEASE_FOLDER: ${{ steps.plan.outputs.folder }}
-          RELEASE_ZIP: ${{ steps.plan.outputs.zip }}
+          RELEASE_INSTALLER: ${{ steps.plan.outputs.installer }}
         run: |
           node ../.github/scripts/release-check.mjs notes ../target/release-plan.json \
-            "$RELEASE_FOLDER/VERSION.txt" "$RELEASE_ZIP.sha256" \
+            "$RELEASE_FOLDER/VERSION.txt" "$RELEASE_INSTALLER.sha256" \
             ../.github/release-package/notes-header.md notes.md
       - name: Create a draft for the owner's hardware checks
         shell: bash

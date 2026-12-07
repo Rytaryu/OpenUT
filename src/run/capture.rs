@@ -73,7 +73,7 @@ pub(super) fn capture(
                             }
                             SourceItem::ReadError { os_code, .. } => {
                                 result = Err(format!(
-                                    "ドングルの読み取りに失敗しました（OS 番号 {os_code}）。"
+                                    "ドングルの読み取りに失敗しました（エラーコード {os_code}）。"
                                 ));
                                 return false;
                             }

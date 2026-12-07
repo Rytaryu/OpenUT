@@ -90,7 +90,7 @@ impl WatchSession {
                     worker_state.lock().error = Some(error);
                 }
             })
-            .map_err(|_| "ログ監視を開始できませんでした。".to_owned())?;
+            .map_err(|_| "VIVE Hubのログを読み始められませんでした。".to_owned())?;
         Ok(Self {
             paths,
             state,
@@ -146,7 +146,7 @@ impl WatchSession {
             .paths
             .config
             .as_deref()
-            .ok_or("設定の保存先を確認できませんでした。")?;
+            .ok_or("設定の保存先を確認できませんでした")?;
         let discovered = discover::log_dir(None, selections.log_dir.as_deref());
         let icons = toast_icon_dir(&self.paths);
         for input in selections.log_dir.iter().chain(discovered.iter()) {

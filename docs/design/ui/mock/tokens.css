@@ -3,8 +3,10 @@
 
 :root {
   /* One family (owner policy). The app loads Yu Gothic UI from the Windows font folder.
-     The screenshots in shots/ were taken on Linux with Noto Sans JP standing in. */
-  --font: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", sans-serif;
+     On Linux, Noto Sans JP or Noto Sans CJK JP (fonts-noto-cjk) stands in for the screenshots in shots/.
+     Name a Japanese family before the generic one: fontconfig's sans-serif for Japanese can be a Chinese font
+     (WenQuanYi Zen Hei), which draws kanji such as 化 with Chinese shapes (#717). shot.js stops on such a font. */
+  --font: "Yu Gothic UI", "Meiryo UI", "Noto Sans JP", "Noto Sans CJK JP", sans-serif;
 
   /* Main window: one dark navy theme, quiet like the VR apps it sits next to (1.2) */
   --bg: #141821;        /* window ground */

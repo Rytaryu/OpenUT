@@ -15,6 +15,28 @@ fn now() -> i64 {
         .0
 }
 
+#[test]
+fn readme_omission_lines_name_the_affected_export_files() {
+    let bundle = PreparedBundle {
+        entries: Vec::new(),
+        omissions: vec![Omission::EnvironmentPrivacy, Omission::RecordingPrivacy],
+        omitted_record_lines: 12,
+        omitted_log_lines: 0,
+        includes_recording: false,
+        created_ms: now(),
+    };
+    let readme = bundle.readme();
+    assert!(readme.contains("environment.txt は、個人の情報を除けなかったため、入れていません\n"));
+    assert!(
+        readme.contains("dongle/record.jsonl は、個人の情報を除けなかったため、入れていません\n")
+    );
+    assert!(readme.contains("dongle/record.jsonl の途中から12行を除きました。\n"));
+    assert_eq!(
+        Omission::RecordingSize.message(),
+        "dongle/record.jsonl は、大きすぎるため、入れていません"
+    );
+}
+
 fn known_short_values() -> KnownValues {
     let mut known = KnownValues::default();
     for (kind, value) in [

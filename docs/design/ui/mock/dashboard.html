@@ -420,7 +420,7 @@
   const FOCAL = 600 / Math.tan((50 * Math.PI) / 180), DIST = 2.5;
   function hmdFrame(v, widthM) {
     const tabs = [0, 1, 2, 3, 4].map((i) => i === 3
-      ? `<i class="on"><canvas data-glyph="ok" data-size="44" data-dpr="2" data-color="--ink"></canvas></i>` : `<i></i>`).join("");
+      ? `<i class="on"><canvas data-glyph="logo" data-size="44" data-dpr="2" data-color="--ok"></canvas></i>` : `<i></i>`).join("");
     const zoom = ((FOCAL * widthM) / DIST / 1280).toFixed(4);
     return `<div class="hmd"><div class="board">${dash(v).replace('<div class="dash">', `<div class="dash" style="zoom:${zoom}">`)}` +
       `<div class="dock">${tabs}</div></div><svg class="laser" viewBox="0 0 1200 675" width="1200" height="675"></svg></div>`;
@@ -437,7 +437,7 @@
       hmdFrame(scenes.count, 1.15) + hmdFrame(scenes.count, 2.5);
   } else if (key === "thumb") {
     shot.style.gridTemplateColumns = "auto";
-    shot.innerHTML = `<div class="thumb"><canvas data-glyph="ok" data-size="128" data-dpr="4" data-color="--ink"></canvas></div>`;
+    shot.innerHTML = `<div class="thumb"><canvas data-glyph="logo" data-size="128" data-dpr="4" data-color="--ok"></canvas></div>`;
   } else if (key === "flow") {
     shot.className = "sheet";
     shot.innerHTML = flow.map(([v, why, then], i) =>

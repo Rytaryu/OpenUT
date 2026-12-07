@@ -1,4 +1,4 @@
-//! Bounded downloads and side-by-side extraction, with replaceable network input.
+//! Bounded, verified installer downloads, with replaceable network input.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -8,12 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use super::install::{
-    ArchiveEntry, ArchiveHash, EntryKind, InstallContext, InstallFailure, InstallPaths,
-    install_paths, may_install, refuse_existing, validate_inventory, verify_checksum,
-    verify_manifest, verify_version_file,
-};
-use super::{CHECKSUM_LIMIT, DownloadAsset, InstallAssets, ZIP_LIMIT};
+use semver::Version;
+
+use super::install::{ArchiveHash, InstallContext, InstallFailure, may_install, verify_checksum};
+use super::{CHECKSUM_LIMIT, DownloadAsset, INSTALLER_LIMIT, InstallAssets};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DownloadPolicy {
@@ -71,10 +69,11 @@ impl DownloadHandle {
     }
 }
 
-/// Dropping an abandoned result removes only this update's exact staging directory.
+/// An uncommitted result owns only its verified setup and checksum files.
 pub struct PreparedUpdate {
     version: String,
-    paths: InstallPaths,
+    installer: PathBuf,
+    checksum: PathBuf,
     committed: bool,
 }
 
@@ -83,20 +82,16 @@ impl PreparedUpdate {
         &self.version
     }
 
-    pub fn destination(&self) -> &Path {
-        &self.paths.destination
+    pub fn installer(&self) -> &Path {
+        &self.installer
     }
 
-    /// Called on the UI thread after obtaining a fresh operation/process snapshot.
+    /// Recheck the current operation/process snapshot before handing off to setup.
     pub fn commit(mut self, context: InstallContext) -> Result<ReadyUpdate, InstallFailure> {
         may_install(context).map_err(InstallFailure::Blocked)?;
-        refuse_existing(path_exists(&self.paths.destination)?)?;
-        fs::rename(&self.paths.extracted_root, &self.paths.destination)
-            .map_err(|_| InstallFailure::Extract)?;
         self.committed = true;
-        let _ = fs::remove_dir(&self.paths.partial);
         Ok(ReadyUpdate {
-            directory: self.paths.destination.clone(),
+            installer: self.installer.clone(),
             version: self.version.clone(),
         })
     }
@@ -105,13 +100,14 @@ impl PreparedUpdate {
 impl Drop for PreparedUpdate {
     fn drop(&mut self) {
         if !self.committed {
-            remove_exact_partial(&self.paths.partial);
+            remove_known_file(&self.installer);
+            remove_known_file(&self.checksum);
         }
     }
 }
 
 pub struct ReadyUpdate {
-    pub directory: PathBuf,
+    pub installer: PathBuf,
     pub version: String,
 }
 
@@ -119,13 +115,11 @@ pub struct ReadyUpdate {
 pub fn start_download(
     version: String,
     assets: InstallAssets,
-    current_executable: PathBuf,
     updates_dir: PathBuf,
 ) -> DownloadHandle {
     start_download_with(
         version,
         assets,
-        current_executable,
         updates_dir,
         crate::update_io::HttpTransport,
     )
@@ -134,7 +128,6 @@ pub fn start_download(
 pub fn start_download_with(
     version: String,
     assets: InstallAssets,
-    current_executable: PathBuf,
     updates_dir: PathBuf,
     mut transport: impl DownloadTransport + 'static,
 ) -> DownloadHandle {
@@ -147,7 +140,6 @@ pub fn start_download_with(
         let result = prepare_with(
             &version,
             &assets,
-            &current_executable,
             &updates_dir,
             &mut transport,
             &worker_cancel,
@@ -175,83 +167,89 @@ pub fn start_download_with(
 pub fn prepare_with(
     version: &str,
     assets: &InstallAssets,
-    current_executable: &Path,
     updates_dir: &Path,
     transport: &mut impl DownloadTransport,
     cancel: &AtomicBool,
     mut emit: impl FnMut(DownloadEvent),
 ) -> Result<PreparedUpdate, InstallFailure> {
-    let paths = install_paths(current_executable, version)?;
-    // This precedes every network call and every write, even cleaning old partials.
-    refuse_existing(path_exists(&paths.destination)?)?;
     validate_assets(version, assets)?;
     cancelled(cancel)?;
     fs::create_dir_all(updates_dir).map_err(|_| InstallFailure::CannotPlace)?;
-    clean_download_cache(updates_dir)?;
-    remove_exact_partial(&paths.partial);
-    fs::create_dir(&paths.partial).map_err(|_| InstallFailure::CannotPlace)?;
-    let zip_path = updates_dir.join(format!("{}.partial", assets.zip.name));
-    let checksum_path = updates_dir.join(format!("{}.partial", assets.checksum.name));
+    let metadata = fs::symlink_metadata(updates_dir).map_err(|_| InstallFailure::CannotPlace)?;
+    if metadata.is_symlink() || !metadata.is_dir() {
+        return Err(InstallFailure::CannotPlace);
+    }
+    clean_download_cache(updates_dir, true);
+    let installer = updates_dir.join(&assets.installer.name);
+    let checksum = updates_dir.join(&assets.checksum.name);
+    let partial_installer = updates_dir.join(format!("{}.partial", assets.installer.name));
+    let partial_checksum = updates_dir.join(format!("{}.partial", assets.checksum.name));
     let result = (|| {
-        let actual = download_file(transport, &assets.zip, &zip_path, cancel, |read| {
-            emit(DownloadEvent::Progress {
-                read,
-                total: assets.zip.size,
-            });
-        })?;
-        download_file(transport, &assets.checksum, &checksum_path, cancel, |_| {})?;
-        cancelled(cancel)?;
-        let checksum = fs::read(&checksum_path).map_err(|_| InstallFailure::Download)?;
-        verify_checksum(actual, assets.digest, &checksum)?;
-        emit(DownloadEvent::Preparing);
-        extract_archive(version, &zip_path, &paths.partial, cancel)?;
-        cancelled(cancel)?;
-        let version_bytes = read_small(&paths.extracted_root.join("VERSION.txt"), 4096)?;
-        verify_version_file(version, &version_bytes)?;
-        let manifest = read_small(
-            &paths.extracted_root.join("openut/driver.vrdrivermanifest"),
-            65_536,
+        let actual = download_file(
+            transport,
+            &assets.installer,
+            &partial_installer,
+            cancel,
+            |read| {
+                emit(DownloadEvent::Progress {
+                    read,
+                    total: assets.installer.size,
+                });
+            },
         )?;
-        verify_manifest(&manifest)?;
+        download_file(
+            transport,
+            &assets.checksum,
+            &partial_checksum,
+            cancel,
+            |_| {},
+        )?;
+        cancelled(cancel)?;
+        let checksum_bytes = read_small(&partial_checksum, CHECKSUM_LIMIT)?;
+        verify_checksum(actual, assets.digest, &checksum_bytes)?;
+        emit(DownloadEvent::Preparing);
+        cancelled(cancel)?;
+        fs::rename(&partial_checksum, &checksum).map_err(|_| InstallFailure::CannotPlace)?;
+        fs::rename(&partial_installer, &installer).map_err(|_| InstallFailure::CannotPlace)?;
+        cancelled(cancel)?;
         Ok(())
     })();
-    let _ = fs::remove_file(&zip_path);
-    let _ = fs::remove_file(&checksum_path);
+    remove_known_file(&partial_installer);
+    remove_known_file(&partial_checksum);
     match result {
         Ok(()) => Ok(PreparedUpdate {
             version: version.to_owned(),
-            paths,
+            installer,
+            checksum,
             committed: false,
         }),
         Err(failure) => {
-            remove_exact_partial(&paths.partial);
+            remove_known_file(&installer);
+            remove_known_file(&checksum);
             Err(failure)
         }
     }
 }
 
+fn valid_version(version: &str) -> bool {
+    Version::parse(version).is_ok_and(|value| value.build.is_empty())
+}
+
 fn validate_assets(version: &str, assets: &InstallAssets) -> Result<(), InstallFailure> {
-    let zip_name = format!("OpenUT-{version}-windows-x64.zip");
-    let checksum_name = format!("{zip_name}.sha256");
+    let installer_name = format!("OpenUT-{version}-windows-x64-setup.exe");
+    let checksum_name = format!("{installer_name}.sha256");
     let prefix = format!("https://github.com/Rytaryu/OpenUT/releases/download/v{version}/");
-    if assets.zip.name != zip_name
+    if !valid_version(version)
+        || assets.installer.name != installer_name
         || assets.checksum.name != checksum_name
-        || assets.zip.url != format!("{prefix}{zip_name}")
+        || assets.installer.url != format!("{prefix}{installer_name}")
         || assets.checksum.url != format!("{prefix}{checksum_name}")
-        || !(1..=ZIP_LIMIT).contains(&assets.zip.size)
+        || !(1..=INSTALLER_LIMIT).contains(&assets.installer.size)
         || !(1..=CHECKSUM_LIMIT).contains(&assets.checksum.size)
     {
         return Err(InstallFailure::InvalidFile);
     }
     Ok(())
-}
-
-fn path_exists(path: &Path) -> Result<bool, InstallFailure> {
-    match fs::symlink_metadata(path) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(InstallFailure::CannotPlace),
-    }
 }
 
 fn read_small(path: &Path, limit: u64) -> Result<Vec<u8>, InstallFailure> {
@@ -275,34 +273,53 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), InstallFailure> {
     }
 }
 
-fn remove_exact_partial(path: &Path) {
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if metadata.is_symlink() || metadata.is_file() {
-            let _ = fs::remove_file(path);
-        } else if metadata.is_dir() {
-            let _ = fs::remove_dir_all(path);
+fn remove_known_file(path: &Path) {
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && (metadata.is_file() || metadata.is_symlink())
+    {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn known_download_name(name: &str, include_logs: bool) -> bool {
+    if include_logs
+        && let Some(version) = name
+            .strip_prefix("setup-")
+            .and_then(|name| name.strip_suffix(".log"))
+    {
+        return valid_version(version);
+    }
+    let name = name.strip_suffix(".partial").unwrap_or(name);
+    let name = name.strip_suffix(".sha256").unwrap_or(name);
+    name.strip_prefix("OpenUT-")
+        .and_then(|name| name.strip_suffix("-windows-x64-setup.exe"))
+        .is_some_and(valid_version)
+}
+
+fn clean_download_cache(directory: &Path, include_logs: bool) {
+    let Ok(metadata) = fs::symlink_metadata(directory) else {
+        return;
+    };
+    if metadata.is_symlink() || !metadata.is_dir() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| known_download_name(name, include_logs))
+        {
+            remove_known_file(&entry.path());
         }
     }
 }
 
-fn clean_download_cache(directory: &Path) -> Result<(), InstallFailure> {
-    for entry in fs::read_dir(directory).map_err(|_| InstallFailure::CannotPlace)? {
-        let entry = entry.map_err(|_| InstallFailure::CannotPlace)?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name.starts_with("OpenUT-")
-            && (name.ends_with(".zip")
-                || name.ends_with(".zip.partial")
-                || name.ends_with(".zip.sha256.partial"))
-        {
-            let metadata =
-                fs::symlink_metadata(entry.path()).map_err(|_| InstallFailure::CannotPlace)?;
-            if metadata.is_file() || metadata.is_symlink() {
-                fs::remove_file(entry.path()).map_err(|_| InstallFailure::CannotPlace)?;
-            }
-        }
-    }
-    Ok(())
+/// Startup cleanup never delays startup on failures and leaves setup logs intact.
+pub fn cleanup_after_update(directory: &Path) {
+    clean_download_cache(directory, false);
 }
 
 fn download_file(
@@ -345,88 +362,6 @@ fn download_file(
     }
     file.flush().map_err(|_| InstallFailure::CannotPlace)?;
     Ok(digest.finish())
-}
-
-fn extract_archive(
-    version: &str,
-    zip_path: &Path,
-    directory: &Path,
-    cancel: &AtomicBool,
-) -> Result<(), InstallFailure> {
-    let mut archive =
-        zip::ZipArchive::new(File::open(zip_path).map_err(|_| InstallFailure::InvalidFile)?)
-            .map_err(|_| InstallFailure::InvalidFile)?;
-    if archive.len() > super::install::ENTRY_LIMIT {
-        return Err(InstallFailure::InvalidFile);
-    }
-    let mut entries = Vec::with_capacity(archive.len());
-    for index in 0..archive.len() {
-        let entry = archive
-            .by_index(index)
-            .map_err(|_| InstallFailure::InvalidFile)?;
-        if entry.encrypted() {
-            return Err(InstallFailure::InvalidFile);
-        }
-        entries.push(ArchiveEntry {
-            name: entry
-                .name()
-                .map_err(|_| InstallFailure::InvalidFile)?
-                .into_owned(),
-            size: entry.size(),
-            kind: if entry.is_symlink() {
-                EntryKind::Symlink
-            } else if entry.is_dir() {
-                EntryKind::Directory
-            } else {
-                EntryKind::File
-            },
-            enclosed: entry.enclosed_name().is_some(),
-        });
-    }
-    let paths = validate_inventory(version, &entries)?;
-    // The complete inventory has been accepted before opening any output file.
-    for (index, path) in paths.iter().enumerate() {
-        cancelled(cancel)?;
-        let entry_info = &entries[index];
-        let output = directory.join(path);
-        if entry_info.kind == EntryKind::Directory {
-            fs::create_dir_all(output).map_err(|_| InstallFailure::Extract)?;
-            continue;
-        }
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent).map_err(|_| InstallFailure::Extract)?;
-        }
-        let mut entry = archive
-            .by_index(index)
-            .map_err(|_| InstallFailure::InvalidFile)?;
-        let mut target = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(output)
-            .map_err(|_| InstallFailure::Extract)?;
-        let mut read = 0_u64;
-        let mut buffer = [0_u8; 65_536];
-        loop {
-            cancelled(cancel)?;
-            let length = entry
-                .read(&mut buffer)
-                .map_err(|_| InstallFailure::InvalidFile)?;
-            if length == 0 {
-                break;
-            }
-            read = read
-                .checked_add(length as u64)
-                .filter(|read| *read <= entry_info.size)
-                .ok_or(InstallFailure::InvalidFile)?;
-            target
-                .write_all(&buffer[..length])
-                .map_err(|_| InstallFailure::Extract)?;
-        }
-        if read != entry_info.size {
-            return Err(InstallFailure::InvalidFile);
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

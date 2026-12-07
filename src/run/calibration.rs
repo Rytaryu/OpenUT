@@ -74,7 +74,7 @@ impl CalibrationRuntime {
             Ok(client) => Some(client),
             Err(error) => {
                 log.write(format_args!(
-                    "SteamVR の接続を監視できません（{}）。",
+                    "SteamVRの状態を確認できません（{}）。",
                     error.kind()
                 ));
                 None
@@ -462,10 +462,10 @@ fn write_pending_attempt(
     }
     match path {
         Some(path) => {
-            if let Err(error) = calib_attempt::write(path, &attempt.trace) {
+            if let Err(error) = calib_attempt::write_detailed(path, &attempt.trace) {
                 log.write(format_args!(
                     "キャリブレーションの試行を保存できません（{}）。",
-                    error.kind()
+                    error
                 ));
             }
         }

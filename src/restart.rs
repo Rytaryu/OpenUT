@@ -28,7 +28,7 @@ impl Launch {
     pub fn capture() -> io::Result<Self> {
         Ok(Self {
             executable: std::env::current_exe()?,
-            arguments: std::env::args_os().skip(1).collect(),
+            arguments: update::restart_arguments(),
             directory: std::env::current_dir()?,
             generation: 1,
         })
@@ -129,7 +129,7 @@ impl Failure {
     pub fn message(self) -> String {
         let mut lines = vec!["OpenUTを再起動できませんでした".to_owned()];
         match self {
-            Self::CloseTimedOut => lines.push("ドングルとの接続を閉じられませんでした".into()),
+            Self::CloseTimedOut => {}
             Self::Spawn { kind, code } | Self::Wait { kind, code } => match kind {
                 io::ErrorKind::NotFound => {
                     lines.push("OpenUTの実行ファイルが見つかりません".into());
@@ -281,17 +281,22 @@ pub fn after_close_with(
     })
 }
 
+pub fn early_error_message(console_line: &str) -> String {
+    format!("OpenUTを再起動できませんでした\n{console_line}")
+}
+
 pub fn notify_early_error_with(restarted: bool, console_line: &str, mut show: impl FnMut(&str)) {
     if restarted {
-        show(&format!("OpenUTを再起動できませんでした\n{console_line}"));
+        show(&early_error_message(console_line));
     }
 }
 
 #[cfg(windows)]
-fn show_dialog(message: &str) {
+pub(crate) fn show_dialog(message: &str) {
     rfd::MessageDialog::new()
         .set_title("OpenUT")
         .set_level(rfd::MessageLevel::Error)
+        .set_buttons(rfd::MessageButtons::Ok)
         .set_description(message)
         .show();
 }

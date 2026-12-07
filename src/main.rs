@@ -7,7 +7,35 @@ mod cli;
 mod ui;
 
 fn main() -> ExitCode {
-    let args = std::env::args_os().skip(1);
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    #[cfg(windows)]
+    let args = if cli::is_desktop_arguments(args.first().map(std::ffi::OsString::as_os_str)) {
+        match openut::restart::update::initialize_startup(args) {
+            Ok(args) => args,
+            Err(_) => {
+                ui::attach_parent_console();
+                eprintln!("{}", cli::DESKTOP_USAGE);
+                return failure_exit(
+                    cli::argument_error(cli::DESKTOP_USAGE.to_owned()),
+                    Default::default(),
+                    false,
+                );
+            }
+        }
+    } else {
+        args
+    };
+    #[cfg(windows)]
+    if openut::restart::update::is_updated()
+        && let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty())
+    {
+        openut::update::install_io::cleanup_after_update(
+            &std::path::PathBuf::from(local)
+                .join("OpenUT")
+                .join("updates"),
+        );
+    }
+    let args = args.into_iter();
     #[cfg(windows)]
     let args = {
         let mut args = args.peekable();
@@ -17,24 +45,27 @@ fn main() -> ExitCode {
             Err(error) => {
                 ui::attach_parent_console();
                 eprintln!("{error}");
-                show_early_error(&error);
-                return ExitCode::FAILURE;
+                return failure_exit(cli::argument_error(error), Default::default(), false);
             }
         }
         args
     };
     #[cfg(windows)]
     ui::attach_parent_console();
-    match cli::dispatch(args) {
+    match cli::dispatch_checked(args) {
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => std::process::exit(code),
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("{}", error.line);
             #[cfg(windows)]
-            if !ui::trial_window_was_opened() {
-                show_early_error(&error);
+            {
+                failure_exit(error, Default::default(), false)
             }
-            ExitCode::FAILURE
+            #[cfg(not(windows))]
+            {
+                let _scene = error.scene;
+                ExitCode::FAILURE
+            }
         }
     }
 }
@@ -44,29 +75,44 @@ fn desktop(request: cli::DesktopRequest) -> ExitCode {
     let background =
         matches!(&request, cli::DesktopRequest::Integrated(options) if options.autostart);
     let result = match request {
-        cli::DesktopRequest::Integrated(options) => ui::run_integrated(options),
+        cli::DesktopRequest::Integrated(options) => ui::run_integrated_report(options),
         cli::DesktopRequest::LogWatch => {
-            ui::run_desktop(openut::autostart::DesktopLaunch::Manual).map(|()| 0)
+            ui::run_desktop_report(openut::autostart::DesktopLaunch::Manual)
         }
     };
-    match result {
+    match result.result {
         Ok(0) => ExitCode::SUCCESS,
         Ok(code) => std::process::exit(code),
         Err(error) => {
             eprintln!("{error}");
-            if !ui::trial_window_was_opened()
-                && (!background || openut::restart::update::is_updated())
-            {
-                show_early_error(&error);
-            }
-            ExitCode::FAILURE
+            failure_exit(
+                cli::CommandError {
+                    scene: openut::early_error::Scene::Desktop,
+                    line: error,
+                },
+                result.state,
+                background,
+            )
         }
     }
 }
 
 #[cfg(windows)]
-fn show_early_error(error: &str) {
-    if !openut::restart::update::show_early_error(error) {
-        openut::restart::show_early_error(openut::restart::is_restarted(), error);
-    }
+fn failure_exit(
+    error: cli::CommandError,
+    desktop: openut::early_error::DesktopState,
+    autostart: bool,
+) -> ExitCode {
+    openut::early_error::finish_with(
+        openut::early_error::Context {
+            scene: error.scene,
+            autostart,
+            desktop,
+            restarted: openut::restart::is_restarted(),
+            updated: openut::restart::update::is_updated(),
+        },
+        &error.line,
+        openut::early_error::show,
+        || ExitCode::FAILURE,
+    )
 }

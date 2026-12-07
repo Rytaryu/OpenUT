@@ -156,9 +156,13 @@ impl Dialogs {
 
 pub(super) fn notice_text(notice: Option<PairingNotice>) -> Option<&'static str> {
     match notice {
-        Some(PairingNotice::CloseFailed) => Some("ペアリングの受け付けを停止できませんでした"),
-        Some(PairingNotice::TrackerChanged) => Some("トラッカーが変わったかもしれません"),
-        Some(PairingNotice::UnpairFailed) => Some("ペアリングを解除できませんでした"),
+        Some(PairingNotice::CloseFailed) => Some("ペアリングの受付を終了できませんでした"),
+        Some(PairingNotice::TrackerChanged) => {
+            Some("ペアリングを解除できませんでした。もう一度押してください")
+        }
+        Some(PairingNotice::UnpairFailed) => {
+            Some("ペアリングを解除できませんでした。もう一度押してください")
+        }
         _ => None,
     }
 }

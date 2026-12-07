@@ -19,6 +19,14 @@ fn main() {
             .unwrap_or_else(|error| fail(&error.to_string()));
     println!("cargo:rustc-env=OPENUT_BUILD_COMMIT={}", info.commit);
     println!("cargo:rustc-env=OPENUT_BUILD_KIND={}", info.kind.label());
+
+    println!("cargo:rerun-if-changed=docs/design/ui/icons/openut.ico");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        winresource::WindowsResource::new()
+            .set_icon("docs/design/ui/icons/openut.ico")
+            .compile_for("openut")
+            .unwrap_or_else(|error| fail(&format!("could not embed the OpenUT icon: {error}")));
+    }
 }
 
 fn fail(message: &str) -> ! {
