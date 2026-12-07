@@ -2,6 +2,8 @@
 
 use std::process::ExitCode;
 
+#[cfg(windows)]
+mod app_id_windows;
 mod cli;
 #[cfg(any(windows, feature = "ui-probe", test))]
 mod ui;
@@ -39,7 +41,18 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     let args = {
         let mut args = args.peekable();
-        match cli::desktop_request(&mut args) {
+        let request = cli::desktop_request(&mut args);
+        if let Ok(request) = &request
+            && request.is_some()
+            && cli::use_process_app_id(request.as_ref(), openut::installer_io::is_installed())
+            && let Err(error) = app_id_windows::set_process_id()
+        {
+            eprintln!(
+                "OpenUT の通知とタスクバーの識別子を設定できませんでした（エラーコード 0x{:08X}）。",
+                error.code().0 as u32
+            );
+        }
+        match request {
             Ok(Some(launch)) => return desktop(launch),
             Ok(None) => {}
             Err(error) => {

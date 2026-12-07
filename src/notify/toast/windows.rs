@@ -5,12 +5,13 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use openut_core::notice::Notice;
 use tauri_winrt_notification::{IconCrop, Toast};
 
-use super::{Logo, toast_text};
+use super::{Logo, ToastIdentity, toast_identity, toast_text};
 use crate::notify::NoticeSink;
 use crate::paths::replace_file;
 
 /// Windows delivery for the watcher. Construct only when desktop notifications are enabled.
 pub struct DesktopToast {
+    identity: ToastIdentity,
     tracking_wait_s: u64,
     fault_icon: Option<PathBuf>,
     ok_icon: Option<PathBuf>,
@@ -20,6 +21,10 @@ pub struct DesktopToast {
 impl DesktopToast {
     pub fn new(tracking_wait_s: u64, icons: Option<&Path>) -> Self {
         Self {
+            identity: toast_identity(
+                crate::installer_io::is_installed(),
+                Toast::POWERSHELL_APP_ID,
+            ),
             tracking_wait_s,
             fault_icon: prepare_logo(icons, Logo::Fault),
             ok_icon: prepare_logo(icons, Logo::Ok),
@@ -30,10 +35,10 @@ impl DesktopToast {
 
 impl NoticeSink for DesktopToast {
     fn push(&mut self, notice: &Notice) -> io::Result<()> {
-        let Some(text) = toast_text(notice, self.tracking_wait_s, true) else {
+        let Some(text) = toast_text(notice, self.tracking_wait_s, self.identity) else {
             return Ok(());
         };
-        let mut toast = Toast::new(Toast::POWERSHELL_APP_ID).title(&text.title);
+        let mut toast = Toast::new(text.app_id).title(&text.title);
         if let Some(body) = &text.body {
             toast = toast.text1(body);
         }

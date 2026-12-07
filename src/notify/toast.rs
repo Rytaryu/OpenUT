@@ -11,10 +11,28 @@ mod windows;
 pub use windows::DesktopToast;
 
 struct ToastText {
+    app_id: &'static str,
     title: String,
     body: Option<String>,
     attribution: Option<&'static str>,
     logo: Logo,
+}
+
+#[derive(Clone, Copy)]
+struct ToastIdentity {
+    app_id: &'static str,
+    attribution: Option<&'static str>,
+}
+
+fn toast_identity(installed: bool, powershell_id: &'static str) -> ToastIdentity {
+    ToastIdentity {
+        app_id: if installed {
+            crate::installer::APP_USER_MODEL_ID
+        } else {
+            powershell_id
+        },
+        attribution: (!installed).then_some("OpenUT"),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,7 +61,7 @@ impl Logo {
     }
 }
 
-fn toast_text(notice: &Notice, tracking_wait_s: u64, use_powershell_id: bool) -> Option<ToastText> {
+fn toast_text(notice: &Notice, tracking_wait_s: u64, identity: ToastIdentity) -> Option<ToastText> {
     if !notice.push || notice.channel != Some(Channel::Desktop) {
         return None;
     }
@@ -59,11 +77,12 @@ fn toast_text(notice: &Notice, tracking_wait_s: u64, use_powershell_id: bool) ->
         }
     }
     Some(ToastText {
+        app_id: identity.app_id,
         title,
         body: message
             .action
             .map(|action| format!("{}。\n", action.replace('。', "。\n"))),
-        attribution: use_powershell_id.then_some("OpenUT"),
+        attribution: identity.attribution,
         logo: if notice.rule == RuleId::B1 {
             Logo::Battery
         } else if notice.rule == RuleId::R1 && notice.step == Step::Resolved {
@@ -81,10 +100,31 @@ mod tests {
     use super::super::message::tests::notice;
     use super::*;
 
+    // The platform adapter supplies Toast::POWERSHELL_APP_ID unchanged.
+    const POWERSHELL_ID: &str = "WindowsPowerShell";
+
+    #[test]
+    fn installed_identity_changes_only_the_id_and_attribution() {
+        for step in [Step::Raised, Step::Resolved] {
+            let mut notice = notice(RuleId::R1);
+            notice.step = step;
+            let installed = toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).unwrap();
+            let portable = toast_text(&notice, 30, toast_identity(false, POWERSHELL_ID)).unwrap();
+            assert_eq!(installed.app_id, "Rytaryu.OpenUT");
+            assert_eq!(installed.attribution, None);
+            assert_eq!(portable.app_id, POWERSHELL_ID);
+            assert_eq!(portable.attribution, Some("OpenUT"));
+            assert_eq!(installed.title, portable.title);
+            assert_eq!(installed.body, portable.body);
+            assert_eq!(installed.logo, portable.logo);
+        }
+    }
+
     #[test]
     fn formats_the_title_action_and_optional_powershell_attribution() {
         let mut notice = notice(RuleId::R1);
-        let toast = toast_text(&notice, 30, false).unwrap();
+        let toast = toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).unwrap();
+        assert_eq!(toast.app_id, "Rytaryu.OpenUT");
         assert_eq!(toast.title, "トラッキングが始まりません");
         assert_eq!(
             toast.body.as_deref(),
@@ -93,7 +133,8 @@ mod tests {
         assert_eq!(toast.attribution, None);
 
         notice.step = Step::Resolved;
-        let toast = toast_text(&notice, 30, true).unwrap();
+        let toast = toast_text(&notice, 30, toast_identity(false, POWERSHELL_ID)).unwrap();
+        assert_eq!(toast.app_id, POWERSHELL_ID);
         assert_eq!(toast.title, "トラッキングが始まりました");
         assert_eq!(toast.body, None);
         assert_eq!(toast.attribution, Some("OpenUT"));
@@ -103,7 +144,7 @@ mod tests {
     fn keeps_the_grouped_count_together_and_filters_other_notices() {
         let mut notice = notice(RuleId::B1);
         notice.other_count = 12;
-        let toast = toast_text(&notice, 30, true).unwrap();
+        let toast = toast_text(&notice, 30, toast_identity(false, POWERSHELL_ID)).unwrap();
         assert_eq!(
             toast.title,
             "トラッカー2（…0001）の電池が少なくなっています（残り19%）（\u{2060}ほ\u{2060}か\u{2060}1\u{2060}2\u{2060}件\u{2060}）"
@@ -113,13 +154,13 @@ mod tests {
         assert_eq!(toast.logo, Logo::Battery);
 
         notice.channel = Some(Channel::Vr);
-        assert!(toast_text(&notice, 30, false).is_none());
+        assert!(toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).is_none());
         notice.channel = Some(Channel::Desktop);
         notice.push = false;
-        assert!(toast_text(&notice, 30, false).is_none());
+        assert!(toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).is_none());
         notice.push = true;
         notice.channel = None;
-        assert!(toast_text(&notice, 30, false).is_none());
+        assert!(toast_text(&notice, 30, toast_identity(true, POWERSHELL_ID)).is_none());
     }
 
     #[test]
@@ -146,7 +187,7 @@ mod tests {
         ] {
             let mut notice = notice(rule);
             notice.step = step;
-            let text = toast_text(&notice, 30, true).unwrap();
+            let text = toast_text(&notice, 30, toast_identity(false, POWERSHELL_ID)).unwrap();
             assert_eq!(text.logo.asset(), (expected, bytes));
         }
     }

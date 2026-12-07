@@ -56,8 +56,8 @@ Source: "{#SourceDir}\openut\*"; DestDir: "{app}\openut"; Flags: ignoreversion r
 Source: "{#SourceDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\OpenUT"; Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\OpenUT"; Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autoprograms}\OpenUT"; Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; AppUserModelID: "Rytaryu.OpenUT"
+Name: "{autodesktop}\OpenUT"; Filename: "{app}\OpenUT.exe"; WorkingDir: "{app}"; Tasks: desktopicon; AppUserModelID: "Rytaryu.OpenUT"
 
 [Registry]
 Root: HKCU; Subkey: "Software\OpenUT"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletevalue uninsdeletekeyifempty

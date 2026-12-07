@@ -80,6 +80,13 @@ test('installer identity and InstallDir registration match the application const
   assert.equal(registration.ValueData, '{app}');
   assert.ok(registration.Flags.includes('uninsdeletevalue'));
   assert.ok(registration.Flags.includes('uninsdeletekeyifempty'));
+  const shortcuts = lines('Icons').map(fields);
+  assert.deepEqual(shortcuts, [
+    { Name: '{autoprograms}\\OpenUT', Filename: '{app}\\OpenUT.exe', WorkingDir: '{app}',
+      AppUserModelID: constant('APP_USER_MODEL_ID') },
+    { Name: '{autodesktop}\\OpenUT', Filename: '{app}\\OpenUT.exe', WorkingDir: '{app}',
+      Tasks: 'desktopicon', AppUserModelID: constant('APP_USER_MODEL_ID') },
+  ]);
 });
 
 test('installer branches and continuation codes match the Rust exit-code mappings', () => {
@@ -117,7 +124,7 @@ test('installation remains per-user and never closes applications automatically'
     DisableDirPage: 'yes', CloseApplications: 'no', SetupArchitecture: 'x64', SetupMutex: 'OpenUTSetup',
   })) assert.equal(setup[key], value, key);
   assert.equal(setup.PrivilegesRequiredOverridesAllowed, undefined);
-  assert.doesNotMatch(script, /AppUserModelID\s*:/i);
+  assert.doesNotMatch(script, /AppUserModelToastActivatorCLSID\s*:/i);
 });
 
 test('the new helper is extracted first and private payload can replace newer files', () => {
