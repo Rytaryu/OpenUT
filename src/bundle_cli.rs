@@ -2097,7 +2097,7 @@ struct AlignRecording {
 }
 
 fn align_recording(
-    mut reader: RecordReader<BufReader<File>>,
+    mut reader: RecordReader<impl io::BufRead>,
     tracker: TrackerLabel,
     mode: AlignMode,
 ) -> Result<AlignRecording, String> {
@@ -2275,9 +2275,10 @@ fn run_align(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Resu
     let Some(options) = parse_align(args)? else {
         return writeln!(out, "{ALIGN_USAGE}").map_err(read_error);
     };
-    let reader = RecordReader::new(BufReader::new(
-        File::open(&options.recording).map_err(|_| recording_error())?,
-    ))
+    let reader = RecordReader::new(
+        openut_dongle::record::session::open_recording(&options.recording)
+            .map_err(|_| recording_error())?,
+    )
     .map_err(|_| recording_error())?;
     match (options.mode, reader.header().anonymized) {
         (AlignMode::Public, false) => {

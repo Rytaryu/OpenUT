@@ -50,6 +50,7 @@ pub(crate) use windows::AppLog;
 #[derive(Default)]
 pub struct RunOptions {
     pub config_path: Option<PathBuf>,
+    /// Retains legacy CLI parsing; runtime recording is always enabled.
     pub record: bool,
     pub integrated: bool,
     pub autostart: bool,
@@ -194,7 +195,7 @@ mod windows {
     use super::pipeline::Pipeline;
 
     use super::power_io::{PowerRuntime, PowerSnapshot, PowerUiRuntime};
-    use super::recording::{PRIVATE_RECORDING_NOTICE, RECORDING_LIMIT_NOTICE, Recording};
+    use super::recording::{PRIVATE_RECORDING_NOTICE, Recording};
 
     use super::send_safety::{
         SafetyReason, SendSafety, missing_dongle_reason, monitor, operation_gate, operation_state,
@@ -276,23 +277,10 @@ mod windows {
         {
             report_notice(notice, &mut io::stdout().lock(), &mut log)?;
         }
-        let record_next =
-            match crate::config::ReleaseSettings::take_record_next_start(paths.config.as_deref()) {
-                Ok(record) => record,
-                Err(error) => {
-                    log.write(format_args!(
-                        "次の起動で記録を残す設定を書き戻せませんでした（{:?}）。",
-                        error.kind()
-                    ));
-                    false
-                }
-            };
-        let record = options.record || record_next;
         let handoff_file = RestartHandoffFile::new(paths.tracker_names.as_deref());
         let result = run_with(
             RunSettings { config, frequency },
             features,
-            record,
             TrackerNamesFile::new(paths.tracker_names),
             handoff_file,
             &mut log,
@@ -308,7 +296,6 @@ mod windows {
     fn run_with(
         settings: RunSettings,
         features: FeatureSet,
-        record: bool,
         mut names_file: TrackerNamesFile,
         handoff_file: RestartHandoffFile,
         log: &mut AppLog,
@@ -475,38 +462,49 @@ mod windows {
                 .cloned(),
             move || runtime_clock.mono_us() / 1_000,
         );
-        let mut recording = if record {
-            let local = env::var_os("LOCALAPPDATA")
-                .ok_or_else(|| "データを保存するフォルダーが見つかりません。".to_owned())?;
-            let dongle = devices.dongle().map_err(|error| error.to_string())?;
-            let recording = Recording::open(
-                &PathBuf::from(local),
-                runtime_clock.now(),
-                dongle,
-                initially_running,
-            )
-            .map_err(recording_error)?;
-            report_notice(
-                &format!(
-                    "記録を開始しました。保存先は {} です。",
-                    recording.destination()
-                ),
-                &mut io::stdout().lock(),
-                log,
-            )?;
-            Some(recording)
-        } else {
-            None
+        let mut recording = match env::var_os("LOCALAPPDATA") {
+            None => {
+                log.write(format_args!(
+                    "記録の保存先が見つからないため、記録を取りません。"
+                ));
+                None
+            }
+            Some(local) => match devices.dongle() {
+                Ok(device) => match Recording::open(
+                    &PathBuf::from(local),
+                    runtime_clock.now(),
+                    device,
+                    initially_running,
+                ) {
+                    Ok(recording) => {
+                        if !desktop {
+                            writeln!(io::stdout().lock(), "{PRIVATE_RECORDING_NOTICE}")
+                                .map_err(console_error)?;
+                        }
+                        Some(recording)
+                    }
+                    Err(error) => {
+                        log.write(format_args!(
+                            "記録を開始できなかったため、記録を取りません（{:?}）。",
+                            error.kind()
+                        ));
+                        None
+                    }
+                },
+                Err(_) => {
+                    log.write(format_args!(
+                        "記録に使うドングルの情報を読めないため、記録を取りません。"
+                    ));
+                    None
+                }
+            },
         };
-        let record_deadline = recording.as_ref().map(Recording::deadline_us);
         let recorded_dropped = AtomicU64::new(0);
         let on_overflow = |stamp: Stamp| {
             if let Some(safety) = &safety {
                 safety.trip(stamp.mono_us / 1_000, SafetyReason::CaptureOverflow);
             }
-            if record_deadline.is_some_and(|deadline| stamp.mono_us < deadline) {
-                recorded_dropped.fetch_add(1, Ordering::Relaxed);
-            }
+            recorded_dropped.fetch_add(1, Ordering::Relaxed);
         };
 
         // Prepare the output consumer before the reader can fill its bounded
@@ -1808,54 +1806,31 @@ mod windows {
         recording: &mut Option<Recording>,
         item: &CaptureItem,
         dropped_reports: u64,
-        console: &mut impl Write,
+        _console: &mut impl Write,
         log: &mut AppLog,
     ) -> Result<(), String> {
-        let Some(writer) = recording else {
-            return Ok(());
-        };
-        let stamp = match item {
-            CaptureItem::Report(report) => Stamp {
-                mono_us: report.mono_us,
-                wall_ms: report.wall_ms,
-            },
-            CaptureItem::Idle(stamp) => *stamp,
-        };
-        if writer.expired(stamp) {
-            writer.set_dropped_reports(dropped_reports);
-            return close_recording(recording.take(), stamp, EndReason::Duration, console, log);
+        if let Some(writer) = recording {
+            writer.capture(item, dropped_reports);
+            for notice in writer.notices() {
+                log.write(format_args!("{notice}"));
+            }
         }
-        match item {
-            CaptureItem::Report(report) => writer.report(report),
-            CaptureItem::Idle(_) => writer.tick(stamp),
-        }
-        .map_err(recording_error)
+        Ok(())
     }
 
     fn close_recording(
         recording: Option<Recording>,
         at: Stamp,
         reason: EndReason,
-        console: &mut impl Write,
+        _console: &mut impl Write,
         log: &mut AppLog,
     ) -> Result<(), String> {
-        let Some(recording) = recording else {
-            return Ok(());
-        };
-        let destination = recording.finish(at, reason).map_err(recording_error)?;
-        if reason == EndReason::Duration {
-            report_notice(RECORDING_LIMIT_NOTICE, console, log)?;
+        if let Some(recording) = recording {
+            for notice in recording.finish(at, reason) {
+                log.write(format_args!("{notice}"));
+            }
         }
-        report_notice(
-            &format!("記録を保存しました。保存先は {destination} です。"),
-            console,
-            log,
-        )?;
-        report_notice(PRIVATE_RECORDING_NOTICE, console, log)
-    }
-
-    fn recording_error(error: io::Error) -> String {
-        format!("データを書き込めませんでした（{}）。", error.kind())
+        Ok(())
     }
 
     fn console_error(_: io::Error) -> String {

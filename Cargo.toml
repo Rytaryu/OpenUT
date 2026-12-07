@@ -57,7 +57,7 @@ fontdue = { version = "=0.9.5", default-features = false, features = ["std"] }
 hidapi = { version = "2.6.7", default-features = false, features = ["windows-native"] }
 openvr_sys = "=2.1.4"
 rfd = { version = "=0.18.0", default-features = false }
-sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40.4", default-features = false, features = ["system", "disk"] }
 tauri-winrt-notification = "=0.8.1"
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
 windows-registry = "=0.6.1"

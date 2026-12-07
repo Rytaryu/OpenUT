@@ -1,6 +1,6 @@
 //! Background release work and its UI boundary. No diagnostic upload exists.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +21,6 @@ use crate::ui::release::{
 use crate::ui::view::settings::{SettingRow, SettingsState};
 
 type CheckResult = Result<Option<ReleaseNotice>, CheckFailure>;
-type SaveFlag = fn(&Path, bool) -> std::io::Result<()>;
 
 enum DriverReply {
     Startup {
@@ -248,44 +247,25 @@ impl ReleaseDesktop {
     pub(super) fn action(&mut self, action: Action, state: &mut SettingsState) {
         let release = &mut state.release;
         match action {
-            Action::Check(value) | Action::Record(value) => {
-                let (row, previous, save): (SettingRow, bool, SaveFlag) =
-                    if matches!(action, Action::Check(_)) {
-                        (
-                            SettingRow::UpdateCheck,
-                            self.checks.enabled(),
-                            ReleaseSettings::set_update_check,
-                        )
-                    } else {
-                        (
-                            SettingRow::RecordNextStart,
-                            ReleaseSettings::read(self.config.as_deref()).record_next_start,
-                            ReleaseSettings::set_record_next_start,
-                        )
-                    };
+            Action::Check(value) => {
+                let previous = self.checks.enabled();
                 let result = self
                     .config
                     .as_deref()
                     .ok_or(std::io::ErrorKind::NotFound.into())
-                    .and_then(|path| save(path, value));
+                    .and_then(|path| ReleaseSettings::set_update_check(path, value));
                 match &result {
                     Ok(()) => {
-                        if row == SettingRow::UpdateCheck {
-                            self.checks.set_enabled(value, self.origin.elapsed());
-                            release.check_enabled(value);
-                        }
+                        self.checks.set_enabled(value, self.origin.elapsed());
+                        release.check_enabled(value);
                     }
                     Err(error) => {
-                        if row == SettingRow::UpdateCheck {
-                            release.preferences.update_check = previous;
-                        } else {
-                            release.preferences.record_next_start = previous;
-                        }
+                        release.preferences.update_check = previous;
                         openut::watcher::log_ui_failure("設定の保存", error.kind());
                     }
                 }
                 state.save_result(
-                    row,
+                    SettingRow::UpdateCheck,
                     result.map_err(|_| "設定を保存できませんでした".to_owned()),
                 );
             }

@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 mod hex;
 mod reader;
+pub mod session;
 
 pub use reader::{ReadError, ReadStats, RecordReader};
 
@@ -164,6 +165,7 @@ pub enum EndReason {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Note {
+    RecordGap(u128),
     ServerAppeared,
     ReadError(i32),
     DeviceRemoved,
@@ -179,6 +181,12 @@ pub enum Note {
 impl Serialize for Note {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let word = match self {
+            Self::RecordGap(count) if *count < 100_000_000_000_000_000_000 => {
+                return serializer.collect_str(&format_args!("record_gap:{count}"));
+            }
+            Self::RecordGap(_) => {
+                return Err(serde::ser::Error::custom("invalid recording gap count"));
+            }
             Self::ServerAppeared => "server_appeared",
             Self::ReadError(code) => {
                 return serializer.collect_str(&format_args!("read_error:{code}"));
@@ -210,6 +218,19 @@ impl<'de> Deserialize<'de> for Note {
             "window_probe_start" => Self::WindowProbeStart,
             "window_probe_end" => Self::WindowProbeEnd,
             "probe_server_stopped" => Self::ProbeServerStopped,
+            _ if word.starts_with("record_gap:") => {
+                let digits = &word["record_gap:".len()..];
+                if !(1..=20).contains(&digits.len())
+                    || !digits.bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return Err(de::Error::custom("invalid recording gap count"));
+                }
+                Self::RecordGap(
+                    digits
+                        .parse()
+                        .map_err(|_| de::Error::custom("invalid recording gap count"))?,
+                )
+            }
             _ => {
                 let (kind, code) = word
                     .split_once(':')

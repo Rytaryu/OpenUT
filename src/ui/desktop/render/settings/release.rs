@@ -261,24 +261,6 @@ pub(super) fn report(ui: &mut egui::Ui, state: &mut SettingsState) -> Option<Act
         ui.ctx()
             .open_url(egui::OpenUrl::new_tab(release::ISSUE_URL));
     }
-    ui.add_space(12.0);
-    let mut values = Vec::new();
-    if state.save_error == Some(SettingRow::RecordNextStart) {
-        values.push(Inline::new(Tone::Fault, SAVE_ERROR_TEXT));
-    }
-    if state.release.preferences.record_next_start {
-        values.push(Inline::new(Tone::Waiting, release::NEXT_RECORD_NOTICE));
-    }
-    let third = panel(ui, 1, &values);
-    if toggle(
-        ui,
-        row(third, 0),
-        "次の起動のときだけ、ドングルの記録を残す",
-        &mut state.release.preferences.record_next_start,
-    ) {
-        result = Some(Action::Record(state.release.preferences.record_next_start));
-    }
-    notices(ui, third, 1, &values);
     result
 }
 
@@ -485,4 +467,63 @@ pub(super) fn version(
     }
     notices(ui, links, 2, &license_errors);
     action
+}
+
+#[cfg(test)]
+mod recording_preference_tests {
+    use super::*;
+
+    #[test]
+    fn report_page_keeps_report_actions_without_one_shot_recording_controls() {
+        use egui::epaint::Shape;
+
+        fn collect_text(shape: &Shape, text: &mut String) {
+            match shape {
+                Shape::Text(shape) => text.push_str(shape.galley.text()),
+                Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        collect_text(shape, text);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for working in [false, true] {
+            let context = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+            fonts
+                .families
+                .insert(crate::ui::desktop::fonts::bold_family(), regular);
+            context.set_fonts(fonts);
+            context.set_visuals(super::super::super::visuals());
+            let mut state = SettingsState::default();
+            state.release.report.working = working;
+            let mut shapes = Vec::new();
+            for frame in 0..2 {
+                let output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(1000.0, 600.0),
+                        )),
+                        time: Some(frame as f64),
+                        ..Default::default()
+                    },
+                    |ui| assert_eq!(report(ui, &mut state), None),
+                );
+                shapes = output.shapes;
+            }
+            let mut text = String::new();
+            for clipped in shapes {
+                collect_text(&clipped.shape, &mut text);
+            }
+            assert!(text.contains("報告用のファイル"));
+            assert!(text.contains("作る"));
+            assert!(text.contains("GitHubで開く"));
+            assert!(!text.contains("次の起動"));
+            assert!(!text.contains("記録を取ります"));
+        }
+    }
 }

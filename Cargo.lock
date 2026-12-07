@@ -2172,6 +2172,7 @@ dependencies = [
 name = "openut-dongle"
 version = "0.1.0-beta.1"
 dependencies = [
+ "flate2",
  "hidapi",
  "openut-anonymize",
  "openut-core",

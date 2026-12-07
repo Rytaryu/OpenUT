@@ -3,7 +3,7 @@
 use std::io::{self, BufRead};
 
 use crate::decode::{Decoder, DongleEvent};
-use crate::record::{Header, ReadError, ReadStats, Record, RecordReader, TrackerLabel};
+use crate::record::{Header, Note, ReadError, ReadStats, Record, RecordReader, TrackerLabel};
 use crate::tracker::{TrackerTable, Transition};
 
 #[derive(Debug)]
@@ -20,6 +20,8 @@ pub struct ReplayStep {
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ReplayStats {
+    /// Stream items omitted by the recorder's queue or storage budget.
+    pub record_gap_items: u128,
     pub rows: ReadStats,
     /// Incoming report rows, including reports the decoder rejects.
     pub reports: u64,
@@ -106,7 +108,13 @@ impl<R: BufRead> Replay<R> {
                 };
                 (Some(report.wall_ms), Some(event), None, transitions)
             }
-            Record::Tick { wall_ms, .. } | Record::Note { wall_ms, .. } => {
+            Record::Tick { wall_ms, .. } => {
+                (Some(wall_ms), None, None, self.table.advance(mono_us))
+            }
+            Record::Note { wall_ms, text, .. } => {
+                if let Note::RecordGap(count) = text {
+                    self.stats.record_gap_items = self.stats.record_gap_items.saturating_add(count);
+                }
                 (Some(wall_ms), None, None, self.table.advance(mono_us))
             }
             Record::Omitted {
