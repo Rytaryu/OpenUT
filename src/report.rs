@@ -285,7 +285,6 @@ fn setting_kind(key: &str) -> Option<SettingKind> {
         | "space.axis_map"
         | "space.body_rotation"
         | "calibration.fix_scale"
-        | "k4.identify_wait_ms"
         | "k4.host_pick_ms"
         | "k4.host_wifi_wait_ms"
         | "k4.restart_wait_ms"

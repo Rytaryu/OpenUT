@@ -394,7 +394,10 @@ fn silent_identification_keeps_waiting_without_resetting_or_unpairing() {
         direct
             .outputs
             .iter()
-            .any(|output| matches!(output, Output::Log(log) if log.at_ms == 20_100 && log.kind == LogKind::IdentifyStalled))
+            .any(|output| matches!(output, Output::Log(log) if log.at_ms == 20_100 && matches!(log.kind, LogKind::IdentifyStalled {
+                field_count: 0,
+                since_last_field_ms: None,
+            })))
     );
     assert_eq!(direct.outputs, replay(setup(), 30_101, true).outputs);
 }

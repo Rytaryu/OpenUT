@@ -32,7 +32,6 @@ const IDENTIFY_HINT_MS: u64 = 20_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Config {
-    pub identify_wait_ms: u64,
     pub host_pick_ms: u64,
     pub host_wifi_wait_ms: u64,
     pub restart_wait_ms: u64,
@@ -47,7 +46,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            identify_wait_ms: 2_000,
             host_pick_ms: 1_000,
             host_wifi_wait_ms: 3_000,
             restart_wait_ms: 3_000,
@@ -104,7 +102,6 @@ pub struct Runtime<W = ()> {
 }
 
 enum Timer {
-    Identify(Slot),
     IdentifyHint(Slot),
     PickHost,
     HostWifi,
@@ -188,14 +185,6 @@ impl<W> Runtime<W> {
                 break;
             }
             match timer {
-                Timer::Identify(slot) => {
-                    self.identify_complete(
-                        slot,
-                        deadline,
-                        IdentifyCompletion::QuietPeriod,
-                        &mut output,
-                    );
-                }
                 Timer::IdentifyHint(slot) => {
                     if let Some(state) = &mut self.slots[slot.index()] {
                         state.identify_stalled = true;
@@ -204,7 +193,12 @@ impl<W> Runtime<W> {
                             &mut output,
                             deadline,
                             Some(target),
-                            LogKind::IdentifyStalled,
+                            LogKind::IdentifyStalled {
+                                field_count: state.identity_field_count,
+                                since_last_field_ms: state
+                                    .last_identity_field_ms
+                                    .map(|last| deadline.saturating_sub(last)),
+                            },
                         );
                         output.push(Output::Event(Event::IdentifyStalled {
                             tracker: slot.tracker_key(),
@@ -410,31 +404,16 @@ impl<W> Runtime<W> {
     }
 
     fn next_timer(&self) -> Option<(u64, Timer)> {
-        // Identity completions at the end of a host-selection window count as
-        // candidates, including an identification timeout at that same instant.
         self.slots
             .iter()
             .flatten()
-            .filter(|state| state.phase == SlotPhase::Identifying)
-            .filter_map(|state| {
-                state
-                    .identify_until_ms
-                    .map(|deadline| (deadline, Timer::Identify(state.target.slot)))
+            .filter(|state| state.phase == SlotPhase::Identifying && !state.identify_stalled)
+            .map(|state| {
+                (
+                    state.connected_at_ms.saturating_add(IDENTIFY_HINT_MS),
+                    Timer::IdentifyHint(state.target.slot),
+                )
             })
-            .chain(
-                self.slots
-                    .iter()
-                    .flatten()
-                    .filter(|state| {
-                        state.phase == SlotPhase::Identifying && !state.identify_stalled
-                    })
-                    .map(|state| {
-                        (
-                            state.connected_at_ms.saturating_add(IDENTIFY_HINT_MS),
-                            Timer::IdentifyHint(state.target.slot),
-                        )
-                    }),
-            )
             .chain(
                 self.pick_until_ms
                     .filter(|_| self.pending_setup_host.is_none())
@@ -477,9 +456,7 @@ impl<W> Runtime<W> {
             Input::Attached(target) => self.attach(target, at_ms, output),
             Input::Disconnected(slot) => self.disconnect(slot, at_ms, output),
             Input::IdentityField(slot) => self.identity_field(slot, at_ms),
-            Input::IdentityComplete(slot) => {
-                self.identify_complete(slot, at_ms, IdentifyCompletion::EndMarker, output)
-            }
+            Input::IdentityComplete(slot) => self.identify_complete(slot, at_ms, output),
             Input::Serial { slot, serial } => {
                 self.identity_field(slot, at_ms);
                 if let Some(state) = &mut self.slots[slot.index()]
@@ -589,7 +566,8 @@ impl<W> Runtime<W> {
         if let Some(state) = &mut self.slots[slot.index()]
             && state.phase == SlotPhase::Identifying
         {
-            state.identify_until_ms = Some(at_ms.saturating_add(self.config.identify_wait_ms));
+            state.identity_field_count = state.identity_field_count.saturating_add(1);
+            state.last_identity_field_ms = Some(at_ms);
         }
     }
 
@@ -659,7 +637,6 @@ impl<W> Runtime<W> {
         }
         state.phase = SlotPhase::Departing;
         state.depart_until_ms = Some(at_ms.saturating_add(DEPART_HOLD_MS));
-        state.identify_until_ms = None;
         state.wifi_requested = false;
         state.client_waiting = false;
         state.client_attempt = None;

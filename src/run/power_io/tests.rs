@@ -19,7 +19,7 @@ const KEY: TrackerKey = TrackerKey(2);
 const SERIAL: &str = "SYNTHETIC_POWER_0002";
 
 #[test]
-fn same_connection_identity_completion_enables_power_but_departure_does_not() {
+fn same_connection_requires_nazz_before_power_and_rejects_departure() {
     let pair = openut_dongle::record::RawReport {
         mono_us: 1_000,
         wall_ms: 0,
@@ -78,7 +78,7 @@ fn same_connection_identity_completion_enables_power_but_departure_does_not() {
         }
         power.update_connections(2022, &tracking);
         assert_eq!(power.connections[2], Some(connection));
-        let ready = completion != "depart";
+        let ready = completion == "end-marker";
         assert_eq!(power.view().identifying[2], !ready);
         assert_eq!(power.view().all_off_enabled, ready);
         power.action(2023, action);
@@ -94,6 +94,17 @@ fn same_connection_identity_completion_enables_power_but_departure_does_not() {
                 .iter()
                 .any(|output| matches!(output, PowerOutput::Blocked(_)))
         );
+        if completion == "quiet" {
+            tracking.report(&text(2_030, b"NAZZ"));
+            power.update_connections(2_030, &tracking);
+            assert!(!power.view().identifying[2]);
+            assert!(power.view().all_off_enabled);
+            power.action(2_031, action);
+            let sends = power.take_sends();
+            assert_eq!(sends.len(), 1);
+            assert_eq!(sends[0].conn, connection.conn);
+            assert_eq!(sends[0].id(), CommandId::Tc41);
+        }
     }
 }
 

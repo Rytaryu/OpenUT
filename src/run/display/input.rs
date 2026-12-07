@@ -432,15 +432,20 @@ impl TrackerEvents {
                 }
             }
             DongleEvent::Text { message, .. } => {
-                if matches!(&message, TrackerMessage::DeviceInfo { .. }) {
-                    output.extend(self.runtime.apply(at_ms, Input::IdentityField(slot)));
-                }
+                let identity_field = matches!(&message, TrackerMessage::DeviceInfo { .. });
                 if let Some(map) = map_status(&message)
                     && let Some(observation) = &mut self.slots[slot.index()]
                 {
                     observation.map = map;
                 }
-                text_input(slot, message)
+                let input = text_input(slot, message);
+                // Typed identity inputs count their own field in the runtime.
+                if identity_field
+                    && !matches!(&input, Some(Input::Serial { .. } | Input::Firmware { .. }))
+                {
+                    output.extend(self.runtime.apply(at_ms, Input::IdentityField(slot)));
+                }
+                input
             }
             DongleEvent::Pose { sample, .. } => {
                 output.extend(self.observe_pairing_pose(at_ms, slot));
@@ -793,7 +798,7 @@ mod tests {
             Output::Event(Event::HostAssigned { .. })
                 | Output::Log(openut_runtime::RuntimeLog {
                     kind: openut_runtime::LogKind::IdentifyCompleted { .. }
-                        | openut_runtime::LogKind::IdentifyStalled,
+                        | openut_runtime::LogKind::IdentifyStalled { .. },
                     ..
                 })
         )));

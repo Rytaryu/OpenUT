@@ -268,13 +268,7 @@ impl<W> Runtime<W> {
         outputs
     }
 
-    pub(crate) fn identify_complete(
-        &mut self,
-        slot: Slot,
-        at_ms: u64,
-        reason: IdentifyCompletion,
-        output: &mut Vec<Output>,
-    ) {
+    pub(crate) fn identify_complete(&mut self, slot: Slot, at_ms: u64, output: &mut Vec<Output>) {
         let Some(state) = &mut self.slots[slot.index()] else {
             return;
         };
@@ -283,14 +277,16 @@ impl<W> Runtime<W> {
         }
         let target = state.target;
         let elapsed_ms = at_ms.saturating_sub(state.connected_at_ms);
-        state.identify_until_ms = None;
         state.identified = true;
         state.phase = SlotPhase::ChoosingHost;
         Self::log(
             output,
             at_ms,
             Some(target),
-            LogKind::IdentifyCompleted { reason, elapsed_ms },
+            LogKind::IdentifyCompleted {
+                reason: IdentifyCompletion::EndMarker,
+                elapsed_ms,
+            },
         );
 
         if self.setup_controls_slot(slot) && self.host.is_some() {
