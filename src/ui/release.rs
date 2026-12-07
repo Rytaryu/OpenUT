@@ -196,18 +196,15 @@ impl ReportState {
     pub(crate) fn finished(&mut self, result: Result<(bool, bool, Vec<Omitted>), ()>) {
         self.working = false;
         self.notices.clear();
-        let Ok((recording, explorer_opened, omitted)) = result else {
+        let Ok((_recording, explorer_opened, omitted)) = result else {
             self.notices
                 .push(Inline::new(Tone::Fault, "ファイルを作れませんでした"));
             return;
         };
-        let mut text = "ファイルを作りました。\nまだどこにも送っていません。\nシリアル番号やPCの名前は除いてあります。\n中身を確かめてから、報告に添えてください".to_owned();
-        if recording {
-            text.push_str(
-                "。\nドングルの記録には、トラッカーの位置と向き（体の動き）が入っています",
-            );
-        }
-        self.notices.push(Inline::new(Tone::Ok, text));
+        self.notices.push(Inline::new(
+            Tone::Ok,
+            "匿名化した報告用のファイルを作成しました",
+        ));
         for omission in omitted {
             let text = match omission {
                 Omitted::Environment => {
@@ -263,7 +260,6 @@ pub(crate) struct HubQuestion {
     shown: bool,
     deferred: bool,
     pub(crate) visible: bool,
-    pub(crate) focus_later: bool,
     pub(crate) notice: Option<Inline>,
 }
 
@@ -297,7 +293,6 @@ impl HubQuestion {
             self.pending = false;
             self.shown = true;
             self.visible = true;
-            self.focus_later = true;
             self.notice = None;
             return true;
         }
@@ -798,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn report_results_explain_local_only_and_motion_and_each_omission() {
+    fn report_success_is_one_line_and_keeps_omissions_and_folder_errors() {
         let mut state = ReportState::default();
         assert!(state.begin());
         assert!(!state.begin());
@@ -814,8 +809,10 @@ mod tests {
         )));
         assert!(!state.working);
         assert_eq!(state.notices.len(), 6);
-        assert!(state.notices[0].text.contains("まだどこにも送っていません"));
-        assert!(state.notices[0].text.contains("体の動き"));
+        assert_eq!(
+            state.notices[0],
+            Inline::new(Tone::Ok, "匿名化した報告用のファイルを作成しました")
+        );
         assert_eq!(state.notices[1].tone, Tone::Info);
         assert_eq!(state.notices.last().unwrap().tone, Tone::Fault);
         assert!(
@@ -835,6 +832,22 @@ mod tests {
     }
 
     #[test]
+    fn report_success_copy_does_not_depend_on_recording_contents() {
+        for recording in [false, true] {
+            let mut report = ReportState::default();
+            assert!(report.begin());
+            report.finished(Ok((recording, true, Vec::new())));
+            assert_eq!(
+                report.notices,
+                vec![Inline::new(
+                    Tone::Ok,
+                    "匿名化した報告用のファイルを作成しました"
+                )]
+            );
+        }
+    }
+
+    #[test]
     fn hub_question_waits_for_visible_main_window_and_other_dialogs_and_keeps_failures_open() {
         let mut question = HubQuestion::default();
         question.queue(true);
@@ -843,7 +856,6 @@ mod tests {
         assert!(question.needs_recheck());
         question.rechecked(true);
         assert!(question.show_when_available(true, false));
-        assert!(question.focus_later);
         assert!(question.choose(HubChoice::Disable));
         question.disabled(Err(&HubDriverError::SteamVrRunning));
         assert!(question.visible);

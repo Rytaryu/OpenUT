@@ -139,6 +139,18 @@ fn value(ui: &egui::Ui, rect: Rect, right: f32, text: &str) {
         INK_2,
     );
 }
+
+fn driver_status(ui: &egui::Ui, rect: Rect, text: &str) {
+    let status_left = rect.right() - 16.0 - 112.0 - 16.0 - 176.0;
+    label(
+        ui.painter(),
+        pos2(status_left, rect.center().y),
+        text,
+        14.0,
+        false,
+        INK_2,
+    );
+}
 fn line(ui: &egui::Ui, rect: Rect) {
     ui.painter()
         .hline(rect.x_range(), rect.top(), Stroke::new(1.0, LINE));
@@ -191,26 +203,15 @@ pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Actio
     name(ui, first_row, "OpenUTのドライバー");
     let right = first.right() - 16.0;
     if !state.steamvr_available {
-        value(ui, first_row, right, "SteamVRが見つかりません");
+        driver_status(ui, first_row, "SteamVRが見つかりません");
     } else if state.registered {
-        value(ui, first_row, right - 228.0, "登録済み");
-        if button(
-            ui,
-            first_row,
-            right - 110.0,
-            104.0,
-            "登録し直す",
-            true,
-            false,
-        ) {
-            result = Some(Action::Register);
-        }
-        if button(ui, first_row, right, 102.0, "登録を解除", true, false) {
+        driver_status(ui, first_row, "登録済み");
+        if button(ui, first_row, right, 112.0, "登録を解除", true, false) {
             result = Some(Action::Unregister);
         }
     } else {
-        value(ui, first_row, right - 114.0, "未登録");
-        if button(ui, first_row, right, 98.0, "登録する", true, false) {
+        driver_status(ui, first_row, "未登録");
+        if button(ui, first_row, right, 112.0, "登録", true, false) {
             result = Some(Action::Register);
         }
     }
@@ -223,16 +224,16 @@ pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Actio
     use openut::steamvr_settings::HubDriverState as H;
     let right = second.right() - 16.0;
     match state.hub {
-        H::Absent => value(ui, second_row, right, "なし"),
+        H::Absent => driver_status(ui, second_row, "なし"),
         H::Enabled => {
-            value(ui, second_row, right - 120.0, "有効");
-            if button(ui, second_row, right, 104.0, "無効にする", true, false) {
+            driver_status(ui, second_row, "有効");
+            if button(ui, second_row, right, 112.0, "無効にする", true, false) {
                 result = Some(Action::DisableHub);
             }
         }
         H::Disabled => {
-            value(ui, second_row, right - 150.0, "無効");
-            if button(ui, second_row, right, 134.0, "VIVE Hubに戻す", true, false) {
+            driver_status(ui, second_row, "無効");
+            if button(ui, second_row, right, 112.0, "有効にする", true, false) {
                 result = Some(Action::RestoreHub);
             }
         }
@@ -448,19 +449,7 @@ pub(super) fn version(
     let current = panel(ui, 2, &errors);
     let first = row(current, 0);
     name(ui, first, "OpenUT");
-    let mut right = current.right() - 16.0;
-    for field in version.rsplit("  ") {
-        let galley = ui
-            .painter()
-            .layout_no_wrap(field.to_owned(), font(14.0, false), INK_2);
-        let width = galley.size().x;
-        ui.painter().galley(
-            pos2(right - width, first.center().y - galley.size().y / 2.0),
-            galley,
-            INK_2,
-        );
-        right -= width + 16.0;
-    }
+    value(ui, first, current.right() - 16.0, version);
     let check_row = row(current, 1);
     line(ui, check_row);
     if toggle(

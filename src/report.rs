@@ -721,12 +721,6 @@ impl PreparedBundle {
             text.push_str(&entry.name);
             text.push('\n');
         }
-        text.push_str("\nまだどこにも送っていません。中身を確かめてから、報告に添えてください。\n");
-        if self.includes_recording {
-            text.push_str(
-                "ドングルの記録には、トラッカーの位置と向き（体の動き）が入っています。\n",
-            );
-        }
         for omission in &self.omissions {
             text.push_str(omission.message());
             text.push('\n');

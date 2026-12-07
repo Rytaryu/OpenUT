@@ -198,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn version_uses_the_supplied_build_kind_and_preserves_the_package_value() {
+    fn version_shows_only_the_unmodified_package_value_for_every_build_kind() {
         use openut::build_info::{BuildInfo, BuildKind};
         for kind in [BuildKind::Development, BuildKind::Release] {
             let info = BuildInfo {
@@ -206,10 +206,7 @@ mod tests {
                 commit: "1234567",
                 kind,
             };
-            assert_eq!(
-                version_text(info),
-                format!("0.1.0-beta.1  {}  コミット 1234567", kind.label())
-            );
+            assert_eq!(version_text(info), "0.1.0-beta.1");
         }
     }
 
