@@ -952,12 +952,7 @@ mod tests {
                         links.height(),
                         104.0 + if error.is_some() { 28.0 } else { 0.0 }
                     );
-                    for text in [
-                        "OpenUT",
-                        "0.1.0",
-                        version_info(trial).kind.label(),
-                        "コミット 1234567",
-                    ] {
+                    for text in ["OpenUT", "0.1.0"] {
                         assert!(panel.contains_rect(text_rect(&shapes, text)), "{text}");
                     }
                     for text in ["ヘルプ", "ライセンス", "GitHubで開く", "フォルダーを開く"]
@@ -966,10 +961,10 @@ mod tests {
                     }
                     assert!(panel.contains_rect(text_rect(&shapes, "新しいバージョンを確認する")));
                     let version = text_rect(&shapes, "0.1.0");
-                    let kind = text_rect(&shapes, version_info(trial).kind.label());
-                    let commit = text_rect(&shapes, "コミット 1234567");
-                    assert!((kind.left() - version.right() - 16.0).abs() < 0.01);
-                    assert!((commit.left() - kind.right() - 16.0).abs() < 0.01);
+                    assert!((panel.right() - version.right() - 16.0).abs() < 0.01);
+                    for text in ["開発版", "リリース", "コミット 1234567"] {
+                        assert_eq!(text_count(&shapes, text), 0);
+                    }
                     assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), 0);
                     if let Some(error) = error {
                         let rect = text_rect(&shapes, error);

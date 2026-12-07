@@ -339,7 +339,7 @@ fn hub_question_capture_has_no_initial_focus_and_escape_selects_later() {
         [1000, 600],
     );
     let mut choice = None;
-    let _ = ctx.run_ui(
+    let mut escape_output = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
             time: Some(3.0),
@@ -354,6 +354,7 @@ fn hub_question_capture_has_no_initial_focus_and_escape_selects_later() {
         },
         |ui| choice = render::release::hub_question(ui, &mut state),
     );
+    escape_output.textures_delta.clear();
     assert_eq!(choice, Some(HubChoice::Later));
     assert!(state.choose(choice.unwrap()));
     assert!(!state.visible);
