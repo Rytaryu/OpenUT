@@ -4,8 +4,7 @@ use crate::calib_flow::devices::{
     CalibrationDevice, CalibrationDeviceKind, CalibrationDeviceState,
 };
 use crate::calib_flow::{
-    CalibrationFailure, CalibrationHint, CalibrationPair, CalibrationStart, CalibrationStatus,
-    CalibrationView,
+    CalibrationFailure, CalibrationHint, CalibrationPair, CalibrationStatus, CalibrationView,
 };
 
 #[cfg(test)]
@@ -75,7 +74,7 @@ pub(super) fn screen(view: CalibrationView) -> Screen {
         center: Center::None,
         button: None,
         highlighted_step: None,
-        step_labels: step_labels(view.start),
+        step_labels: step_labels(),
     };
     match view.status {
         CalibrationStatus::Needed | CalibrationStatus::NeedsRecalibration => {
@@ -84,13 +83,9 @@ pub(super) fn screen(view: CalibrationView) -> Screen {
             } else {
                 "キャリブレーションのやり直しが必要です"
             };
-            screen.action = if view.start == Some(CalibrationStart::ByButton) {
-                "コントローラーに重ねて持ったトラッカーのボタンを押してください"
-            } else {
-                "トラッカー1台とコントローラーを、片手で重ねて持ってください"
-            };
+            screen.action = "トラッカー1台とコントローラーを、片手で重ねて持ってください";
             screen.center = Center::Steps;
-            screen.button = Some(start_button(view.start));
+            screen.button = Some(start_button());
         }
         CalibrationStatus::Collecting { hint, .. } => {
             screen.action = hint_line(hint_name(hint));
@@ -132,16 +127,16 @@ pub(super) fn screen(view: CalibrationView) -> Screen {
             screen.button = Some(restart_button());
         }
         CalibrationStatus::Failed(reason) => {
-            return failure(failure_name(reason), view.has_calibration, view.start);
+            return failure(failure_name(reason), view.has_calibration);
         }
     }
     screen
 }
 
-fn start_button(start: Option<CalibrationStart>) -> Button {
+fn start_button() -> Button {
     Button {
         label: START,
-        filled: start != Some(CalibrationStart::ByButton),
+        filled: true,
         action: ButtonAction::Start,
     }
 }
@@ -154,28 +149,20 @@ fn restart_button() -> Button {
     }
 }
 
-fn step_labels(start: Option<CalibrationStart>) -> &'static [&'static str] {
-    if start == Some(CalibrationStart::ByButton) {
-        &[HOLD_STEP, "トラッカーのボタンを押す", FIGURE_STEP]
-    } else {
-        &[HOLD_STEP, FIGURE_STEP]
-    }
+fn step_labels() -> &'static [&'static str] {
+    &[HOLD_STEP, FIGURE_STEP]
 }
 
 /// Unrecognised or absent names deliberately use the approved retry guidance.
-pub(super) fn failure(
-    reason: Option<&str>,
-    has_calibration: bool,
-    start: Option<CalibrationStart>,
-) -> Screen {
+pub(super) fn failure(reason: Option<&str>, has_calibration: bool) -> Screen {
     let mut screen = Screen {
         mark: Mark::Fault,
         headline: "キャリブレーションできませんでした",
         action: RETRY,
         center: Center::Steps,
-        button: Some(start_button(start)),
+        button: Some(start_button()),
         highlighted_step: None,
-        step_labels: step_labels(start),
+        step_labels: step_labels(),
     };
     match reason {
         Some("NoMotion") => {
