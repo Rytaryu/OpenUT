@@ -1,4 +1,4 @@
-//! Capture the real minimum-size row layout using Windows Japanese UI fonts.
+//! Capture actual minimum-size layouts using Windows Japanese UI fonts.
 
 use super::{fonts, frame, render};
 use crate::ui::view;
@@ -115,6 +115,249 @@ fn minimum_rows_capture_approved_copy_without_clipping() {
         &output,
         [1000, 600],
     );
+}
+
+fn capture_settings(
+    state: &mut view::settings::SettingsState,
+) -> (egui::Context, Capture, egui::FullOutput) {
+    let version = view::settings::version_text(openut::build_info::current());
+    assert_eq!(version, "0.1.0-beta.1");
+    let mut notify = openut::config::NotifyConfig::default();
+    let mut autostart = false;
+    capture_ui(|ui| {
+        render::settings(ui, state, &mut notify, &mut autostart, &version, &[], None);
+    })
+}
+
+fn capture_ui(mut draw: impl FnMut(&mut egui::Ui)) -> (egui::Context, Capture, egui::FullOutput) {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts::load().expect("capture requires actual Windows Japanese UI fonts"));
+    ctx.set_visuals(render::visuals());
+    let mut bar = frame::Frame::new(WindowFrame::Custom);
+    let mut capture = Capture::default();
+    let mut output = None;
+    for tick in 0..3 {
+        let mut current = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
+                time: Some(tick as f64),
+                ..Default::default()
+            },
+            |ui| {
+                bar.reserve(ui);
+                draw(ui);
+                bar.show(ui, Overall::Waiting);
+            },
+        );
+        capture.textures(&mut current.textures_delta);
+        output = Some(current);
+    }
+    (ctx, capture, output.expect("three complete egui frames"))
+}
+
+fn steamvr_buttons(output: &egui::FullOutput) -> Vec<Rect> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            Shape::Rect(shape) if shape.rect.size() == vec2(112.0, 34.0) => {
+                assert!(clipped.clip_rect.contains_rect(shape.rect));
+                Some(shape.rect)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_text_absent(output: &egui::FullOutput, unwanted: &str) {
+    assert!(!output.shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, Shape::Text(shape) if shape.galley.text().contains(unwanted))
+    }));
+}
+
+#[test]
+fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
+    use crate::ui::release::ReleaseState;
+    use openut::steamvr_settings::HubDriverState;
+    use view::settings::{SettingsPage, SettingsState};
+
+    let Some(directory) = std::env::var_os("OPENUT_UI_CAPTURE_DIR").filter(|path| !path.is_empty())
+    else {
+        return;
+    };
+    let directory = std::path::Path::new(&directory);
+    for registered in [true, false] {
+        for hub in [HubDriverState::Enabled, HubDriverState::Disabled] {
+            let mut state = SettingsState {
+                page: SettingsPage::SteamVr,
+                release: ReleaseState::new(true, false, Default::default()),
+                ..Default::default()
+            };
+            state.release.driver.steamvr_available = true;
+            state.release.driver.registered = registered;
+            state.release.driver.hub = hub;
+            let (ctx, capture, output) = capture_settings(&mut state);
+            let registration = assert_visible_text(
+                &output,
+                if registered {
+                    "登録済み"
+                } else {
+                    "未登録"
+                },
+            );
+            let hub_state = assert_visible_text(
+                &output,
+                if hub == HubDriverState::Enabled {
+                    "有効"
+                } else {
+                    "無効"
+                },
+            );
+            assert_eq!(registration.left(), hub_state.left());
+            let buttons = steamvr_buttons(&output);
+            assert_eq!(buttons.len(), 2, "one action per driver row");
+            assert_eq!(buttons[0].left(), buttons[1].left());
+            assert_eq!(buttons[0].left() - registration.left(), 176.0 + 16.0);
+            for (text, bounds) in [
+                (
+                    if registered {
+                        "登録を解除"
+                    } else {
+                        "登録"
+                    },
+                    buttons[0],
+                ),
+                (
+                    if hub == HubDriverState::Enabled {
+                        "無効にする"
+                    } else {
+                        "有効にする"
+                    },
+                    buttons[1],
+                ),
+            ] {
+                let text = assert_visible_text(&output, text);
+                assert!(bounds.contains_rect(text), "button text fits within 112×34");
+                assert!((bounds.center().x - text.center().x).abs() < 0.1);
+            }
+            assert_text_absent(&output, "登録し直す");
+            assert_text_absent(&output, "VIVE Hubに戻す");
+            capture.save(
+                directory,
+                &format!(
+                    "settings-702-{}-hub-{}-1000x600",
+                    if registered {
+                        "registered"
+                    } else {
+                        "unregistered"
+                    },
+                    if hub == HubDriverState::Enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                ),
+                &ctx,
+                &output,
+                [1000, 600],
+            );
+        }
+    }
+
+    let mut state = SettingsState {
+        page: SettingsPage::SteamVr,
+        release: ReleaseState::new(true, false, Default::default()),
+        ..Default::default()
+    };
+    let (ctx, capture, output) = capture_settings(&mut state);
+    let unavailable = assert_visible_text(&output, "SteamVRが見つかりません");
+    let absent = assert_visible_text(&output, "なし");
+    assert_eq!(unavailable.left(), absent.left());
+    assert!(steamvr_buttons(&output).is_empty());
+    capture.save(
+        directory,
+        "settings-702-steamvr-unavailable-1000x600",
+        &ctx,
+        &output,
+        [1000, 600],
+    );
+
+    state.change_page(SettingsPage::Version);
+    let (ctx, capture, output) = capture_settings(&mut state);
+    assert_visible_text(&output, "0.1.0-beta.1");
+    for unwanted in ["開発版", "リリース", "コミット"] {
+        assert_text_absent(&output, unwanted);
+    }
+    capture.save(
+        directory,
+        "settings-702-version-1000x600",
+        &ctx,
+        &output,
+        [1000, 600],
+    );
+
+    state.change_page(SettingsPage::Report);
+    state.release.report.finished(Ok((true, true, Vec::new())));
+    let (ctx, capture, output) = capture_settings(&mut state);
+    assert_visible_text(&output, "匿名化した報告用のファイルを作成しました");
+    for unwanted in ["まだどこにも", "中身を確かめて", "体の動き"] {
+        assert_text_absent(&output, unwanted);
+    }
+    capture.save(
+        directory,
+        "settings-702-report-created-1000x600",
+        &ctx,
+        &output,
+        [1000, 600],
+    );
+}
+
+#[test]
+fn hub_question_capture_has_no_initial_focus_and_escape_selects_later() {
+    use crate::ui::release::{HubChoice, HubQuestion};
+
+    let Some(directory) = std::env::var_os("OPENUT_UI_CAPTURE_DIR").filter(|path| !path.is_empty())
+    else {
+        return;
+    };
+    let mut state = HubQuestion::default();
+    state.queue(true);
+    assert!(state.show_when_available(true, false));
+    let (ctx, capture, output) = capture_ui(|ui| {
+        assert_eq!(render::release::hub_question(ui, &mut state), None);
+        assert_eq!(ui.memory(|memory| memory.focused()), None);
+    });
+    assert_eq!(ctx.memory(|memory| memory.focused()), None);
+    for text in ["無効にする", "今はしない", "今後は聞かない"] {
+        assert_visible_text(&output, text);
+    }
+    capture.save(
+        std::path::Path::new(&directory),
+        "settings-702-hub-question-1000x600",
+        &ctx,
+        &output,
+        [1000, 600],
+    );
+    let mut choice = None;
+    let mut escape_output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
+            time: Some(3.0),
+            events: vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+        |ui| choice = render::release::hub_question(ui, &mut state),
+    );
+    escape_output.textures_delta.clear();
+    assert_eq!(choice, Some(HubChoice::Later));
+    assert!(state.choose(choice.unwrap()));
+    assert!(!state.visible);
 }
 
 // Keep the actual egui font atlas and tessellated output; do not recreate text.

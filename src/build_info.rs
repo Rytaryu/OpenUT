@@ -83,14 +83,9 @@ impl BuildInfo<'_> {
         )
     }
 
-    /// Two spaces delimit fields; the renderer supplies the 16 px gaps.
+    /// Settings show the package version; diagnostic outputs retain build metadata.
     pub fn settings_text(self) -> String {
-        format!(
-            "{}  {}  コミット {}",
-            self.version,
-            self.kind.label(),
-            self.commit
-        )
+        self.version.to_owned()
     }
 
     pub fn guide_url(self) -> String {
@@ -229,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_metadata_is_kept_separate_in_every_representation() {
+    fn settings_hide_build_metadata_while_diagnostic_outputs_preserve_it() {
         let info =
             BuildInfo::from_environment("0.1.0-beta.1", Some(SHA), Some("v0.1.0-beta.1")).unwrap();
         assert_eq!(
@@ -240,10 +235,7 @@ mod tests {
             info.startup_line(),
             "OpenUT 0.1.0-beta.1　コミット 1234567　種類 リリース"
         );
-        assert_eq!(
-            info.settings_text(),
-            "0.1.0-beta.1  リリース  コミット 1234567"
-        );
+        assert_eq!(info.settings_text(), "0.1.0-beta.1");
         assert_eq!(
             info.guide_url(),
             "https://github.com/Rytaryu/OpenUT/tree/v0.1.0-beta.1/docs/guide"
@@ -257,6 +249,11 @@ mod tests {
             5
         );
         assert_eq!(development.environment_header().lines().count(), 4);
+        assert_eq!(development.settings_text(), "0.1.0-beta.1");
+        for metadata in [development.environment_header(), development.startup_line()] {
+            assert!(metadata.contains("コミット 1234567"));
+            assert!(metadata.contains("種類 開発版"));
+        }
         assert_eq!(
             development.guide_url(),
             "https://github.com/Rytaryu/OpenUT/tree/main/docs/guide"

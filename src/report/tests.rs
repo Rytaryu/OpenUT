@@ -37,6 +37,34 @@ fn readme_omission_lines_name_the_affected_export_files() {
     );
 }
 
+#[test]
+fn readme_keeps_timestamp_and_contents_without_removed_instructions() {
+    for recording in [false, true] {
+        let entries = if recording {
+            vec![Entry {
+                name: "dongle/record.jsonl".to_owned(),
+                bytes: Vec::new(),
+            }]
+        } else {
+            Vec::new()
+        };
+        let bundle = PreparedBundle {
+            entries,
+            omissions: Vec::new(),
+            omitted_record_lines: 0,
+            omitted_log_lines: 0,
+            includes_recording: recording,
+            created_ms: now(),
+        };
+        let expected = if recording {
+            "OpenUTの問題の報告\n作成日時（UTC）: 2026-12-06 00:00:00\n\n中身:\nREADME.txt\ndongle/record.jsonl\n"
+        } else {
+            "OpenUTの問題の報告\n作成日時（UTC）: 2026-12-06 00:00:00\n\n中身:\nREADME.txt\n"
+        };
+        assert_eq!(bundle.readme(), expected);
+    }
+}
+
 fn known_short_values() -> KnownValues {
     let mut known = KnownValues::default();
     for (kind, value) in [
@@ -431,7 +459,7 @@ fn short_wifi_fields_never_reappear_in_a_replayed_export_or_a_secret_log() {
     )
     .unwrap();
     assert!(bundle.includes_recording);
-    assert!(bundle.readme().contains("体の動き"));
+    assert!(!bundle.readme().contains("体の動き"));
     assert!(
         bundle
             .entries

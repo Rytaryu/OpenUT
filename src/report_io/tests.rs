@@ -203,10 +203,17 @@ fn only_the_newest_recording_ended_within_twenty_four_hours_is_included() -> io:
         .collect();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].0, "dongle/record.jsonl");
-    assert!(
-        entries.iter().any(|(name, bytes)| name == "README.txt"
-            && String::from_utf8_lossy(bytes).contains("体の動き"))
-    );
+    let (_, readme) = entries
+        .iter()
+        .find(|(name, _)| name == "README.txt")
+        .unwrap();
+    let readme = String::from_utf8_lossy(readme);
+    assert!(readme.contains("作成日時（UTC）: "));
+    assert!(readme.contains("dongle/record.jsonl\n"));
+    for removed in ["まだどこにも送っていません", "中身を確かめて", "体の動き"]
+    {
+        assert!(!readme.contains(removed));
+    }
     Ok(())
 }
 

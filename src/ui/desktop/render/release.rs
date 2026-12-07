@@ -78,7 +78,6 @@ pub(in crate::ui::desktop) fn hub_question(
                 .corner_radius(10)
                 .inner_margin(Margin::same(24)),
         );
-    let focus = std::mem::take(&mut state.focus_later);
     let result = super::super::frame::show_modal(ui, modal, |ui| {
         ui.set_width(432.0);
         ui.label(
@@ -111,9 +110,6 @@ pub(in crate::ui::desktop) fn hub_question(
             let bounds = Rect::from_min_size(pos2(right - width, row.top()), vec2(width, 34.0));
             if pill(ui, bounds, text, true, primary) {
                 action = Some(choice);
-            }
-            if focus && choice == HubChoice::Later {
-                ui.memory_mut(|memory| memory.request_focus(ui.scope_id().with(text)));
             }
             right -= width + 8.0;
         }
