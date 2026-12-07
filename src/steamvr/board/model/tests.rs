@@ -1,4 +1,5 @@
 use super::*;
+use crate::calib_flow::CalibrationStart;
 
 fn view(status: CalibrationStatus) -> CalibrationView {
     CalibrationView {
@@ -39,7 +40,7 @@ fn device(
 }
 
 #[test]
-fn needed_and_recalibration_use_the_available_start_method() {
+fn needed_and_recalibration_show_two_steps_and_a_filled_start_for_every_start_method() {
     for (status, headline) in [
         (CalibrationStatus::Needed, "キャリブレーションが必要です"),
         (
@@ -56,48 +57,30 @@ fn needed_and_recalibration_use_the_available_start_method() {
                 start,
                 ..view(status)
             });
-            let by_button = start == Some(CalibrationStart::ByButton);
             assert_eq!(shown.mark, Mark::Waiting);
             assert_eq!(shown.headline, headline);
             assert_eq!(shown.center, Center::Steps);
             assert_eq!(shown.highlighted_step, None);
             assert_eq!(
                 shown.action,
-                if by_button {
-                    "コントローラーに重ねて持ったトラッカーのボタンを押してください"
-                } else {
-                    "トラッカー1台とコントローラーを、片手で重ねて持ってください"
-                }
+                "トラッカー1台とコントローラーを、片手で重ねて持ってください"
             );
             assert_eq!(
                 shown.button,
                 Some(Button {
                     label: START,
-                    filled: !by_button,
+                    filled: true,
                     action: ButtonAction::Start
                 })
             );
-            assert_eq!(
-                shown.step_labels,
-                if by_button {
-                    &[
-                        "片手で重ねて持つ",
-                        "トラッカーのボタンを押す",
-                        "八の字を描く",
-                    ][..]
-                } else {
-                    &["片手で重ねて持つ", "八の字を描く"][..]
-                }
+            assert_eq!(shown.step_labels, ["片手で重ねて持つ", "八の字を描く"]);
+            assert!(!shown.action.contains("トラッカーのボタンを押"));
+            assert!(
+                shown
+                    .step_labels
+                    .iter()
+                    .all(|label| !label.contains("ボタン"))
             );
-            if !by_button {
-                assert!(!shown.action.contains("ボタン"));
-                assert!(
-                    shown
-                        .step_labels
-                        .iter()
-                        .all(|label| !label.contains("ボタン"))
-                );
-            }
         }
     }
 }
@@ -252,7 +235,22 @@ fn every_current_failure_uses_the_approved_action_and_step() {
                 "{reason:?} / {start:?}"
             );
             assert_eq!(shown.center, center, "{reason:?}");
-            assert_eq!(shown.button, Some(start_button(start)));
+            assert_eq!(
+                shown.button,
+                Some(Button {
+                    label: "キャリブレーションを始める",
+                    filled: true,
+                    action: ButtonAction::Start,
+                })
+            );
+            assert_eq!(shown.step_labels, ["片手で重ねて持つ", "八の字を描く"]);
+            assert!(!shown.action.contains("トラッカーのボタンを押"));
+            if matches!(
+                reason,
+                CalibrationFailure::Small | CalibrationFailure::NoMotion
+            ) {
+                assert_eq!(shown.highlighted_step, Some(1));
+            }
         }
     }
 }
@@ -298,7 +296,7 @@ fn unknown_failure_names_and_missing_reason_show_retry_steps_without_a_frame() {
         Some(""),
         Some("constructor"),
     ] {
-        let shown = failure(reason, true, Some(CalibrationStart::ByButton));
+        let shown = failure(reason, true);
         assert_eq!(shown.mark, Mark::Fault);
         assert_eq!(shown.headline, "キャリブレーションできませんでした");
         assert_eq!(shown.action, "もう一度、ゆっくり八の字を描いてください");
@@ -306,8 +304,13 @@ fn unknown_failure_names_and_missing_reason_show_retry_steps_without_a_frame() {
         assert_eq!(shown.highlighted_step, None);
         assert_eq!(
             shown.button,
-            Some(start_button(Some(CalibrationStart::ByButton)))
+            Some(Button {
+                label: "キャリブレーションを始める",
+                filled: true,
+                action: ButtonAction::Start,
+            })
         );
+        assert_eq!(shown.step_labels, ["片手で重ねて持つ", "八の字を描く"]);
     }
 }
 

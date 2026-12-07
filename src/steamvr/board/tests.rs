@@ -250,7 +250,7 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
 }
 
 #[test]
-fn gate_changes_replace_a_pending_button_start_hint_without_removing_the_laser_action() {
+fn start_method_changes_keep_the_pending_view_valid_and_the_laser_action_available() {
     use crate::calib_flow::CalibrationStart;
     let mut board = BoardOverlay::default();
     let mut vr = MockOverlay::default();
@@ -277,12 +277,46 @@ fn gate_changes_replace_a_pending_button_start_hint_without_removing_the_laser_a
             break;
         }
     }
-    assert_eq!(board.shown, Some(laser));
+    // The completed ByButton image is also the current LaserOnly image now.
+    // No replacement upload is needed merely because the shortcut became unavailable.
+    assert_eq!(board.shown, Some(pending));
+    assert!(pixels::same_content(pending, laser));
     assert!(board.uploads_settled(laser));
     assert_eq!(
         board.press(state, mouse(), Some(128.0)),
         Some(BoardAction::Start)
     );
+}
+
+#[test]
+fn every_start_method_keeps_the_visible_dashboard_start_action() {
+    use crate::calib_flow::CalibrationStart;
+    for status in [
+        CalibrationStatus::Needed,
+        CalibrationStatus::NeedsRecalibration,
+        CalibrationStatus::Failed(CalibrationFailure::Small),
+        CalibrationStatus::Failed(CalibrationFailure::NoMotion),
+    ] {
+        for start in [
+            None,
+            Some(CalibrationStart::LaserOnly),
+            Some(CalibrationStart::ByButton),
+        ] {
+            let mut board = BoardOverlay::default();
+            let mut vr = MockOverlay::default();
+            let state = connected(1);
+            let current = CalibrationView {
+                start,
+                ..view(status)
+            };
+            vr.show(&mut board, state, current);
+            assert_eq!(
+                board.press(state, mouse(), Some(128.0)),
+                Some(BoardAction::Start),
+                "{status:?} / {start:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -553,6 +587,27 @@ fn rasterizes_an_opaque_dashboard_when_a_local_japanese_font_is_available() {
             .all(|pixel| pixel[3] == 255)
     );
     assert_eq!(pixels::thumbnail().len(), 128 * 128 * 4);
+
+    use crate::calib_flow::CalibrationStart;
+    for status in [
+        CalibrationStatus::Needed,
+        CalibrationStatus::NeedsRecalibration,
+        CalibrationStatus::Failed(CalibrationFailure::Small),
+        CalibrationStatus::Failed(CalibrationFailure::NoMotion),
+    ] {
+        let mut current = view(status);
+        // Keep the roster equally available even while the start policy is unknown.
+        current.devices.controllers[0].id = Some(17);
+        let expected = pixels::board(&font, current, 0, 100, false);
+        for start in [None, Some(CalibrationStart::ByButton)] {
+            current.start = start;
+            assert_eq!(
+                pixels::board(&font, current, 0, 100, false),
+                expected,
+                "the rendered instructions and filled button must match: {status:?} / {start:?}"
+            );
+        }
+    }
 }
 
 fn ready_board() -> BoardOverlay {
