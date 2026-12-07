@@ -73,6 +73,15 @@ impl BuildInfo<'_> {
         };
         format!("https://github.com/Rytaryu/OpenUT/tree/{reference}/docs/guide")
     }
+
+    /// Driver recovery procedures follow the same reference as the running build.
+    pub fn driver_guide_url(self) -> String {
+        let reference = match self.kind {
+            BuildKind::Development => "main".to_owned(),
+            BuildKind::Release => format!("v{}", self.version),
+        };
+        format!("https://github.com/Rytaryu/OpenUT/blob/{reference}/docs/guide/steamvr-driver.md")
+    }
 }
 
 #[cfg(test)]
@@ -186,6 +195,26 @@ mod tests {
             development.environment_header(),
             development.version_output()
         );
+    }
+
+    #[test]
+    fn driver_help_opens_the_manual_for_the_running_build_reference() {
+        let release =
+            BuildInfo::from_environment("0.1.0-beta.1", Some(SHA), Some("v0.1.0-beta.1")).unwrap();
+        assert_eq!(
+            release.driver_guide_url(),
+            "https://github.com/Rytaryu/OpenUT/blob/v0.1.0-beta.1/docs/guide/steamvr-driver.md"
+        );
+        let development = BuildInfo {
+            kind: BuildKind::Development,
+            ..release
+        };
+        assert_eq!(
+            development.driver_guide_url(),
+            "https://github.com/Rytaryu/OpenUT/blob/main/docs/guide/steamvr-driver.md"
+        );
+        assert_ne!(release.driver_guide_url(), release.guide_url());
+        assert_ne!(development.driver_guide_url(), development.guide_url());
     }
 
     #[test]

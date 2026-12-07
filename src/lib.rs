@@ -26,6 +26,7 @@ pub mod report;
 pub mod report_io;
 pub mod restart;
 pub mod run;
+pub mod single_instance;
 pub mod source_fs;
 pub mod steamvr;
 pub mod steamvr_settings;

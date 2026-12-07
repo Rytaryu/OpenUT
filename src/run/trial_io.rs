@@ -56,7 +56,6 @@ pub struct TrialUiSession {
     exit: ExitUiControl,
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
-    firmware_notices: Arc<Mutex<Vec<crate::verified::FirmwareNotice>>>,
     known_values: Arc<Mutex<crate::report::KnownValues>>,
     steamvr: Arc<Mutex<SteamVrConnection>>,
     worker: JoinHandle<Result<(), String>>,
@@ -78,8 +77,6 @@ impl TrialUiSession {
         let (power, power_runtime) =
             power_io::channel(frequency.clone(), Arc::clone(&stop), Arc::clone(&quit));
         let (exit, exit_runtime) = exit_io::channel();
-        let firmware_notices = Arc::new(Mutex::new(Vec::new()));
-        let runtime_firmware = Arc::clone(&firmware_notices);
         let known_values = Arc::new(Mutex::new(crate::report::KnownValues::default()));
         let runtime_known = Arc::clone(&known_values);
         let steamvr = Arc::new(Mutex::new(SteamVrConnection::default()));
@@ -94,7 +91,6 @@ impl TrialUiSession {
                         setup: Some(setup_runtime),
                         power: Some(power_runtime),
                         exit: Some(exit_runtime),
-                        firmware: Some(runtime_firmware),
                         known_values: Some(runtime_known),
                         steamvr: Some(runtime_steamvr),
                     },
@@ -109,7 +105,6 @@ impl TrialUiSession {
             exit,
             stop,
             quit,
-            firmware_notices,
             known_values,
             steamvr,
             worker,
@@ -136,12 +131,6 @@ impl TrialUiSession {
             |_| crate::report::KnownValues::default(),
             |values| values.clone(),
         )
-    }
-
-    pub fn take_firmware_notices(&self) -> Vec<crate::verified::FirmwareNotice> {
-        self.firmware_notices
-            .lock()
-            .map_or_else(|_| Vec::new(), |mut notices| std::mem::take(&mut *notices))
     }
 
     pub fn take_pairing_open_reply(
@@ -278,7 +267,6 @@ mod tests {
                 exit,
                 stop,
                 quit,
-                firmware_notices: Default::default(),
                 known_values: Default::default(),
                 steamvr: Default::default(),
                 worker,
@@ -524,7 +512,6 @@ mod tests {
             exit,
             stop,
             quit,
-            firmware_notices: Default::default(),
             known_values: Default::default(),
             steamvr: Default::default(),
             worker,

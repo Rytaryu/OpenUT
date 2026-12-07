@@ -221,7 +221,6 @@ mod windows {
         pub(super) setup: Option<SetupUiRuntime>,
         pub(super) power: Option<PowerUiRuntime>,
         pub(super) exit: Option<ExitUiRuntime>,
-        pub(super) firmware: Option<Arc<std::sync::Mutex<Vec<crate::verified::FirmwareNotice>>>>,
         pub(super) known_values: Option<Arc<std::sync::Mutex<crate::report::KnownValues>>>,
         pub(super) steamvr: Option<Arc<std::sync::Mutex<super::trial_io::SteamVrConnection>>>,
     }
@@ -320,7 +319,6 @@ mod windows {
             setup: setup_ui,
             power: power_ui,
             exit: mut exit_ui,
-            firmware: firmware_ui,
             known_values: report_known_values,
             steamvr: steamvr_ui,
         } = ui;
@@ -549,7 +547,7 @@ mod windows {
             },
             |(mut pipeline, mut calibration, log, reading_started_ms), stream, dropped| {
                 let mut events = tracking.start(reading_started_ms);
-                publish_firmware_notices(&mut firmware_notices, &events, firmware_ui.as_ref(), log);
+                log_firmware_notices(&mut firmware_notices, &events, log);
 
                 if power.is_some() {
                     for notice in progress
@@ -644,7 +642,7 @@ mod windows {
                                 *values = private_report_values.clone();
                             }
                             if let Some(notice) = firmware_notices.observe_nav1_report(report) {
-                                publish_firmware_notice(notice, firmware_ui.as_ref(), log);
+                                log_firmware_notice(notice, log);
                             }
                             transport.observe_wake_capture(report.mono_us);
 
@@ -669,12 +667,7 @@ mod windows {
                         break Ok(());
                     }
 
-                    publish_firmware_notices(
-                        &mut firmware_notices,
-                        &events,
-                        firmware_ui.as_ref(),
-                        log,
-                    );
+                    log_firmware_notices(&mut firmware_notices, &events, log);
                     if let Some(power) = power.as_mut() {
                         let input_ms = match &pending_capture {
                             Some(CaptureItem::Report(report)) => report.mono_us / 1_000,
@@ -1199,7 +1192,24 @@ mod windows {
                     );
 
                     if let Some(pairing) = pairing.as_mut() {
-                        publish_display(pairing, progress.display.model(), tracking.pairing_view());
+                        let open_available = super::pairing_io::open_available(
+                            operation_state(&tracking, setup.as_ref(), power.as_ref()),
+                            operation_gate(
+                                operation_scope,
+                                safety.as_ref().and_then(|state| state.notice()),
+                                hub.running(),
+                                transport.active(),
+                                false,
+                                tracking.has_attached(),
+                            ),
+                            exit_selected_at.is_some(),
+                        );
+                        publish_display(
+                            pairing,
+                            progress.display.model(),
+                            tracking.pairing_view(),
+                            open_available,
+                        );
                     }
 
                     if let Some((ui, setup)) = setup_ui.as_ref().zip(setup.as_ref()) {
@@ -1483,7 +1493,7 @@ mod windows {
         if let Some(exit) = exit {
             exit.unavailable(display.model());
         }
-        publish_display(pairing, display.model(), tracking.pairing_view());
+        publish_display(pairing, display.model(), tracking.pairing_view(), false);
         Ok(true)
     }
 
@@ -1606,28 +1616,18 @@ mod windows {
         }
     }
 
-    fn publish_firmware_notices(
+    fn log_firmware_notices(
         notices: &mut crate::verified::FirmwareNotices,
         events: &[openut_runtime::Output],
-        output: Option<&Arc<std::sync::Mutex<Vec<crate::verified::FirmwareNotice>>>>,
         log: &mut AppLog,
     ) {
         for notice in notices.observe_events(events) {
-            publish_firmware_notice(notice, output, log);
+            log_firmware_notice(notice, log);
         }
     }
 
-    fn publish_firmware_notice(
-        notice: crate::verified::FirmwareNotice,
-        output: Option<&Arc<std::sync::Mutex<Vec<crate::verified::FirmwareNotice>>>>,
-        log: &mut AppLog,
-    ) {
+    fn log_firmware_notice(notice: crate::verified::FirmwareNotice, log: &mut AppLog) {
         log.write(format_args!("{}", notice.message()));
-        if let Some(output) = output
-            && let Ok(mut queue) = output.lock()
-        {
-            queue.push(notice);
-        }
     }
 
     fn make_tracker(config: K4Settings, physical: bool, features: FeatureSet) -> TrackerEvents {

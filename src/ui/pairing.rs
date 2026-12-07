@@ -4,6 +4,24 @@ use openut_core::tracker::Serial;
 use openut_runtime::ConnId;
 use openut_runtime::pairing::{PairingAction, PairingNotice, PairingState, PairingView};
 
+pub(super) fn notice_text(
+    notice: Option<PairingNotice>,
+    open_available: bool,
+) -> Option<&'static str> {
+    match notice {
+        Some(PairingNotice::CloseFailed) if open_available => Some(
+            "ペアリングを完了できませんでした。新規ペアリングを開いて、「これで完了です」を押してください",
+        ),
+        Some(PairingNotice::TrackerChanged) => {
+            Some("ペアリングを解除できませんでした。もう一度押してください")
+        }
+        Some(PairingNotice::UnpairFailed) => {
+            Some("ペアリングを解除できませんでした。もう一度押してください")
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn row_action(view: &PairingView, serial: Option<&Serial>) -> Option<PairingAction> {
     view.row_unpair_action(serial?)
 }
@@ -50,6 +68,28 @@ impl CardMotion {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn close_failure_recovery_is_shown_only_while_pairing_can_be_opened() {
+        let failed = Some(PairingNotice::CloseFailed);
+        assert_eq!(notice_text(failed, false), None);
+        assert_eq!(
+            notice_text(failed, true),
+            Some(
+                "ペアリングを完了できませんでした。新規ペアリングを開いて、「これで完了です」を押してください"
+            )
+        );
+        // A temporary block hides the instruction without consuming it.
+        assert_eq!(notice_text(failed, false), None);
+        assert!(notice_text(failed, true).is_some());
+        assert_eq!(notice_text(None, true), None);
+        for notice in [PairingNotice::TrackerChanged, PairingNotice::UnpairFailed] {
+            assert_eq!(
+                notice_text(Some(notice), false),
+                notice_text(Some(notice), true)
+            );
+        }
+    }
+
     use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput, UnpairEntry, UnpairKind};
     use openut_runtime::{ConnId, Slot};
 

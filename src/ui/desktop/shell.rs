@@ -1,14 +1,12 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Context, ViewportCommand, ViewportId};
 use eframe::{EframeWinitApplication, UserEvent};
 use openut_core::display::Overall;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use winit::application::ApplicationHandler;
 use winit::event::{StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
@@ -16,10 +14,9 @@ use winit::platform::pump_events::{EventLoopExtPumpEvents, PumpStatus};
 use winit::platform::run_on_demand::EventLoopExtRunOnDemand;
 use winit::window::WindowId;
 
-use crate::ui::probe_state::{OpenWindow, ProbeState};
+use crate::ui::probe_state::ProbeState;
 
 use super::{fonts, frame};
-use crate::ui::exit::QuitOrigin;
 pub(super) use crate::ui::exit::{End, Request, Response, TrialState, WindowVisibility};
 use crate::ui::window_frame::WindowFrame;
 
@@ -102,23 +99,11 @@ fn finish_native_desktop<T>(
 
 pub(in crate::ui) struct Refresh {
     pub(in crate::ui) overall: Overall,
-    pub(in crate::ui) tooltip: String,
-    pub(in crate::ui) open_window: bool,
-}
-
-#[derive(Clone, Copy)]
-enum TrayAction {
-    Open,
-    Quit(QuitOrigin),
 }
 
 pub(super) struct TrialHooks {
     pub(super) action: Box<dyn FnMut(Request, WindowVisibility) -> Response>,
     pub(super) state: Box<dyn FnMut() -> TrialState>,
-}
-
-struct TrayMenu {
-    quit: MenuItem,
 }
 
 #[derive(Default)]
@@ -130,13 +115,12 @@ struct Window {
 }
 
 impl Window {
-    fn visibility(&self, origin: QuitOrigin) -> WindowVisibility {
-        let native = self.native.get();
-        origin.visibility(
-            self.state.borrow().visible()
-                && native.and_then(|window| window.is_visible()) != Some(false),
-            native.and_then(|window| window.is_minimized()),
-        )
+    fn visibility(&self) -> WindowVisibility {
+        if self.native.get().and_then(|window| window.is_minimized()) == Some(true) {
+            WindowVisibility::Minimized
+        } else {
+            WindowVisibility::Visible
+        }
     }
 }
 
@@ -144,7 +128,7 @@ struct WindowApp<F> {
     window: Rc<Window>,
     draw: F,
     frame: frame::Frame,
-    send: Sender<TrayAction>,
+    send: Sender<Request>,
     proxy: EventLoopProxy<UserEvent>,
     activation: openut::restart::foreground::Activation,
 }
@@ -158,17 +142,17 @@ impl<F: FnMut(&mut egui::Ui, u32)> eframe::App for WindowApp<F> {
         if let Some(openings) = openings {
             if let Some(native) = frame.winit_window() {
                 self.window.native.get_or_init(|| Arc::clone(native));
-                self.activation.show(native);
+                let _ = self.activation.show(native);
             }
             self.frame.reserve(ui);
             (self.draw)(ui, openings);
             if self
                 .frame
                 .show(ui, self.window.overall.get().unwrap_or(Overall::Waiting))
-                && self.send.send(TrayAction::Quit(QuitOrigin::Window)).is_ok()
+                && self.send.send(Request::Quit).is_ok()
             {
                 let _ = self.proxy.send_event(UserEvent::RequestRepaint {
-                    viewport_id: tray_wake_id(),
+                    viewport_id: shell_wake_id(),
                     when: Instant::now(),
                     cumulative_pass_nr: 0,
                 });
@@ -177,114 +161,135 @@ impl<F: FnMut(&mut egui::Ui, u32)> eframe::App for WindowApp<F> {
     }
 }
 
-struct TrayWindow {
+struct DesktopWindow<'a> {
     app: EframeWinitApplication<'static>,
     window: Rc<Window>,
-    tray: Option<TrayIcon>,
-    menu: Option<TrayMenu>,
     trial: Option<TrialHooks>,
-    send: Sender<TrayAction>,
-    actions: Receiver<TrayAction>,
+    actions: Receiver<Request>,
     proxy: EventLoopProxy<UserEvent>,
+    instance: Option<&'a openut::single_instance::DesktopGuard>,
+    listener: Option<openut::single_instance::Listener>,
+    listener_started: bool,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
     refresh_at: Instant,
-    scale: Option<f64>,
-    overall: Overall,
-    tooltip: String,
     window_icon: Arc<egui::IconData>,
     end: Option<End>,
-    tray_error: Option<String>,
+    window_error: Option<String>,
 }
 
-impl TrayWindow {
-    fn hide(&mut self) {
-        self.window.state.borrow_mut().hide();
+impl DesktopWindow<'_> {
+    fn stop_listener(&mut self) {
+        if let Some(mut listener) = self.listener.take() {
+            listener.stop();
+        }
+    }
+
+    fn start_listener(&mut self) {
+        if self.listener_started || self.window.native.get().is_none() {
+            return;
+        }
+        self.listener_started = true;
+        if let Some(instance) = self.instance {
+            let proxy = self.proxy.clone();
+            self.listener = instance.listen(move || {
+                proxy
+                    .send_event(UserEvent::RequestRepaint {
+                        viewport_id: activation_wake_id(),
+                        when: Instant::now(),
+                        cumulative_pass_nr: 0,
+                    })
+                    .is_ok()
+            });
+        }
+    }
+
+    fn activate(&mut self) {
+        let Some(native) = self.window.native.get() else {
+            return;
+        };
+        if self.end.is_some()
+            || !self
+                .listener
+                .as_ref()
+                .is_some_and(|listener| listener.take_activation())
+        {
+            return;
+        }
+        let _ = openut::single_instance::reveal_with(
+            self.end.is_none(),
+            native.is_minimized() == Some(true),
+            || {
+                if let Some(ctx) = self.window.context.get() {
+                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                }
+                // Restore synchronously before the one foreground attempt. The
+                // viewport command keeps egui's managed state in agreement.
+                native.set_minimized(false);
+            },
+            || openut::restart::foreground::activate_window(native),
+        );
+    }
+
+    fn restore(&self) {
+        if let Some(ctx) = self.window.context.get() {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.request_repaint();
+        }
+    }
+
+    fn end(&mut self, event_loop: &ActiveEventLoop, end: End) {
+        self.stop_listener();
+        if end == End::Restart {
+            openut::restart::foreground::prepare_restart();
+        }
+        self.end = Some(end);
         if let Some(ctx) = self.window.context.get() {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
+        event_loop.exit();
+    }
+
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
+        self.stop_listener();
+        self.window_error = Some(error);
+        event_loop.exit();
     }
 
     fn respond(&mut self, event_loop: &ActiveEventLoop, response: Response) {
         match response {
             Response::None => {}
-            Response::Show => self.open(event_loop),
-            Response::Hide => self.hide(),
+            Response::Show => self.restore(),
             Response::Minimize => {
                 if let Some(ctx) = self.window.context.get() {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                 }
             }
-            Response::End(end) => {
-                if end == End::Restart {
-                    openut::restart::foreground::prepare_restart();
-                }
-                self.end = Some(end);
-                self.tray.take();
-                if let Some(ctx) = self.window.context.get() {
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-                }
-                event_loop.exit();
-            }
+            Response::End(end) => self.end(event_loop, end),
         }
     }
 
-    fn request(&mut self, event_loop: &ActiveEventLoop, request: Request, origin: QuitOrigin) {
-        // Read the OS before Show restores the window. Resize events also occur
-        // during minimization and cannot represent its current native state.
-        let visibility = self.window.visibility(origin);
+    fn request(&mut self, event_loop: &ActiveEventLoop, request: Request) {
+        // Sample native minimization before restoring an exit dialog.
+        let visibility = self.window.visibility();
         let response = self.trial.as_mut().map_or_else(
             || crate::ui::exit::watcher_request(request),
             |trial| (trial.action)(request, visibility),
         );
         self.respond(event_loop, response);
-    }
-
-    fn open(&mut self, event_loop: &ActiveEventLoop) {
-        let opening = self.window.state.borrow_mut().open();
-        match opening {
-            OpenWindow::Create => self.app.resumed(event_loop),
-            OpenWindow::Show => {
-                if let Some(ctx) = self.window.context.get() {
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(ViewportCommand::Focus);
-                }
-            }
-        }
         if let Some(ctx) = self.window.context.get() {
-            ctx.send_viewport_cmd(ViewportCommand::Icon(Some(self.window_icon.clone())));
             ctx.request_repaint();
         }
     }
 
-    fn refresh(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+    fn refresh(&mut self) {
         let Some(update) = self.refresh.as_mut().and_then(|refresh| refresh()) else {
-            return Ok(());
+            return;
         };
         self.window.overall.set(Some(update.overall));
-        let icon_changed = update.overall != self.overall;
-        if let Some(tray) = &self.tray {
-            if update.tooltip != self.tooltip {
-                tray.set_tooltip(Some(&update.tooltip))
-                    .map_err(|error| error.to_string())?;
-                self.tooltip = update.tooltip;
-            }
-            if icon_changed {
-                let icon = image(update.overall, self.scale)?;
-                tray.set_icon(Some(tray_icon(&icon)?))
-                    .map_err(|error| error.to_string())?;
-                self.overall = update.overall;
-            }
-        }
-        if update.open_window {
-            self.open(event_loop);
-        } else if self.window.state.borrow().visible()
-            && let Some(ctx) = self.window.context.get()
-        {
+        if let Some(ctx) = self.window.context.get() {
             ctx.request_repaint();
         }
-        Ok(())
     }
 
     fn update_window_icon(&mut self, scale: Option<f64>) -> Result<(), String> {
@@ -296,43 +301,38 @@ impl TrayWindow {
     }
 }
 
-impl ApplicationHandler<UserEvent> for TrayWindow {
+impl Drop for DesktopWindow<'_> {
+    fn drop(&mut self) {
+        // Also cover event-loop errors and unwinding before native window drop.
+        self.stop_listener();
+    }
+}
+
+impl ApplicationHandler<UserEvent> for DesktopWindow<'_> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.tray.is_none() {
-            self.scale = event_loop
-                .primary_monitor()
-                .map(|monitor| monitor.scale_factor());
-            let tray = self
-                .update_window_icon(self.scale)
-                .and_then(|()| image(Overall::Waiting, self.scale))
-                .and_then(|icon| {
-                    let (tray, menu) = create_tray(&icon, self.send.clone(), self.proxy.clone())?;
-                    self.menu = Some(menu);
-                    Ok(tray)
-                });
-            match tray {
-                Ok(tray) => self.tray = Some(tray),
-                Err(error) => {
-                    self.tray_error = Some(error);
-                    event_loop.exit();
-                }
-            }
-        } else if self.window.context.get().is_some() {
-            self.app.resumed(event_loop);
+        let scale = event_loop
+            .primary_monitor()
+            .map(|monitor| monitor.scale_factor());
+        if let Err(error) = self.update_window_icon(scale) {
+            self.fail(event_loop, error);
+            return;
         }
+        self.window.state.borrow_mut().open();
+        self.app.resumed(event_loop);
+        self.start_listener();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         if event_loop.exiting() {
             return;
         }
-        if matches!(event, UserEvent::RequestRepaint { viewport_id, .. } if viewport_id == tray_wake_id())
+        if matches!(event, UserEvent::RequestRepaint { viewport_id, .. } if viewport_id == activation_wake_id())
         {
-            while let Ok(action) = self.actions.try_recv() {
-                match action {
-                    TrayAction::Open => self.open(event_loop),
-                    TrayAction::Quit(origin) => self.request(event_loop, Request::Quit, origin),
-                }
+            self.activate();
+        } else if matches!(event, UserEvent::RequestRepaint { viewport_id, .. } if viewport_id == shell_wake_id())
+        {
+            while let Ok(request) = self.actions.try_recv() {
+                self.request(event_loop, request);
                 if event_loop.exiting() {
                     break;
                 }
@@ -347,12 +347,11 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
             if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = &event
                 && let Err(error) = self.update_window_icon(Some(*scale_factor))
             {
-                self.tray_error = Some(error);
-                event_loop.exit();
+                self.fail(event_loop, error);
                 return;
             }
             if matches!(event, WindowEvent::CloseRequested) {
-                self.request(event_loop, Request::Quit, QuitOrigin::Window);
+                self.request(event_loop, Request::Quit);
             } else {
                 self.app.window_event(event_loop, id, event);
             }
@@ -366,27 +365,21 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.start_listener();
         if let Some(trial) = &mut self.trial {
             let state = (trial.state)();
-            if let Some(menu) = &self.menu {
-                menu.quit.set_enabled(state.quit_enabled);
-            }
             self.respond(event_loop, state.response);
             if event_loop.exiting() {
                 return;
             }
         }
         if self.end.is_none() && self.finished.as_ref().is_some_and(|finished| finished()) {
-            self.end = Some(End::RuntimeFinished);
-            event_loop.exit();
+            self.end(event_loop, End::RuntimeFinished);
             return;
         }
         if self.refresh.is_some() && Instant::now() >= self.refresh_at {
             self.refresh_at = Instant::now() + REFRESH_INTERVAL;
-            if let Err(error) = self.refresh(event_loop) {
-                self.tray_error = Some(error);
-                event_loop.exit();
-            }
+            self.refresh();
         }
         if self.window.context.get().is_some() {
             self.app.about_to_wait(event_loop);
@@ -394,7 +387,7 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
         if self.refresh.is_some() {
             match event_loop.control_flow() {
                 ControlFlow::Wait => {
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(self.refresh_at));
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(self.refresh_at))
                 }
                 ControlFlow::WaitUntil(until) if until > self.refresh_at => {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(self.refresh_at));
@@ -411,10 +404,10 @@ impl ApplicationHandler<UserEvent> for TrayWindow {
     }
 
     fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.stop_listener();
         if self.window.context.get().is_some() {
             self.app.exiting(event_loop);
         }
-        self.tray.take();
     }
 }
 
@@ -436,7 +429,7 @@ pub(super) fn run_until(
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
 ) -> Result<End, String> {
-    run_inner(title, viewport, draw, refresh, finished, None).result
+    run_inner(title, viewport, draw, refresh, finished, None, None).result
 }
 
 pub(super) fn run_report(
@@ -444,8 +437,9 @@ pub(super) fn run_report(
     viewport: egui::ViewportBuilder,
     draw: impl FnMut(&mut egui::Ui, u32) + 'static,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
+    instance: Option<&openut::single_instance::DesktopGuard>,
 ) -> crate::ui::exit::ShellOutcome {
-    run_inner(title, viewport, draw, refresh, None, None)
+    run_inner(title, viewport, draw, refresh, None, None, instance)
 }
 
 pub(super) fn run_trial_until(
@@ -455,8 +449,17 @@ pub(super) fn run_trial_until(
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
     trial: TrialHooks,
+    instance: Option<&openut::single_instance::DesktopGuard>,
 ) -> crate::ui::exit::ShellOutcome {
-    run_inner(title, viewport, draw, refresh, finished, Some(trial))
+    run_inner(
+        title,
+        viewport,
+        draw,
+        refresh,
+        finished,
+        Some(trial),
+        instance,
+    )
 }
 
 fn run_inner(
@@ -466,9 +469,18 @@ fn run_inner(
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
     trial: Option<TrialHooks>,
+    instance: Option<&openut::single_instance::DesktopGuard>,
 ) -> crate::ui::exit::ShellOutcome {
     crate::ui::exit::capture_shell(|state| {
-        run_inner_result(title, viewport, draw, refresh, finished, trial, state)
+        run_inner_result(
+            title,
+            viewport,
+            draw,
+            refresh,
+            finished,
+            (trial, instance),
+            state,
+        )
     })
 }
 
@@ -478,9 +490,13 @@ fn run_inner_result(
     draw: impl FnMut(&mut egui::Ui, u32) + 'static,
     refresh: Option<Box<dyn FnMut() -> Option<Refresh>>>,
     finished: Option<Box<dyn Fn() -> bool>>,
-    trial: Option<TrialHooks>,
+    runtime: (
+        Option<TrialHooks>,
+        Option<&openut::single_instance::DesktopGuard>,
+    ),
     state: &mut openut::early_error::DesktopState,
 ) -> Result<End, String> {
+    let (trial, instance) = runtime;
     let activation = openut::restart::foreground::startup();
     let font_definitions = fonts::load()?;
     let mut event_loop = EventLoop::<UserEvent>::with_user_event()
@@ -526,27 +542,25 @@ fn run_inner_result(
         }),
         &event_loop,
     );
-    let mut desktop = TrayWindow {
+    let mut desktop = DesktopWindow {
         app,
         window,
-        tray: None,
-        menu: None,
         trial,
-        send,
         actions,
         proxy: event_loop.create_proxy(),
         refresh,
         finished,
         refresh_at: Instant::now(),
-        scale: None,
-        overall: Overall::Waiting,
-        tooltip: "待機中".to_owned(),
         window_icon: icon,
         end: None,
-        tray_error: None,
+        window_error: None,
+        instance,
+        listener: None,
+        listener_started: false,
     };
     let run_result = event_loop.run_app_on_demand(&mut desktop);
-    let tray_error = desktop.tray_error.take();
+    desktop.stop_listener();
+    let window_error = desktop.window_error.take();
     let end = desktop.end;
     let end_choice = desktop
         .trial
@@ -556,126 +570,21 @@ fn run_inner_result(
     state.end = end_choice.or(end).unwrap_or_default();
     finish_native_desktop(desktop, &mut event_loop, &mut DesktopCleanup::default())?;
     run_result.map_err(|error| format!("ウィンドウを表示できませんでした。{error}"))?;
-    if let Some(error) = tray_error {
-        return Err(format!("トレイを表示できませんでした。{error}"));
+    if let Some(error) = window_error {
+        return Err(format!("ウィンドウを表示できませんでした。{error}"));
     }
-    end.ok_or_else(|| "ウィンドウとトレイの処理が途中で終了しました。".to_owned())
+    end.ok_or_else(|| "ウィンドウの処理が途中で終了しました。".to_owned())
 }
 
-fn tray_wake_id() -> ViewportId {
-    // eframe fixes the event loop's event type. Reserve a non-root ID for tray wakeups.
-    ViewportId::from_hash_of("OpenUT tray")
+fn shell_wake_id() -> ViewportId {
+    ViewportId::from_hash_of("OpenUT window close")
 }
 
-fn icon_png(overall: Overall, scale: Option<f64>) -> &'static [u8] {
-    crate::ui::icons::select(overall, scale).tray.bytes
+fn activation_wake_id() -> ViewportId {
+    ViewportId::from_hash_of("OpenUT window activation")
 }
 
 fn window_image(scale: Option<f64>) -> Result<egui::IconData, String> {
     let png = crate::ui::icons::select(Overall::Ok, scale).window;
     eframe::icon_data::from_png_bytes(png.bytes).map_err(|error| error.to_string())
-}
-
-pub(super) fn image(overall: Overall, scale: Option<f64>) -> Result<egui::IconData, String> {
-    eframe::icon_data::from_png_bytes(icon_png(overall, scale)).map_err(|error| error.to_string())
-}
-
-fn tray_icon(icon: &egui::IconData) -> Result<Icon, String> {
-    Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height).map_err(|error| error.to_string())
-}
-
-fn create_tray(
-    icon: &egui::IconData,
-    send: Sender<TrayAction>,
-    proxy: EventLoopProxy<UserEvent>,
-) -> Result<(TrayIcon, TrayMenu), String> {
-    let open = MenuItem::new("OpenUTを開く", true, None);
-    let quit = MenuItem::new("終了", true, None);
-    let separator = PredefinedMenuItem::separator();
-    let menu = Menu::with_items(&[&open, &separator, &quit]).map_err(|error| error.to_string())?;
-    let tray = TrayIconBuilder::new()
-        .with_icon(tray_icon(icon)?)
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .with_tooltip("待機中")
-        .build()
-        .map_err(|error| error.to_string())?;
-
-    let proxy = Arc::new(Mutex::new(proxy));
-    let notify = move |action| {
-        if send.send(action).is_ok()
-            && let Ok(proxy) = proxy.lock()
-        {
-            let _ = proxy.send_event(UserEvent::RequestRepaint {
-                viewport_id: tray_wake_id(),
-                when: Instant::now(),
-                cumulative_pass_nr: 0,
-            });
-        }
-    };
-    let open_id = open.id().clone();
-    let quit_id = quit.id().clone();
-    let menu_notify = notify.clone();
-    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        if event.id == open_id {
-            menu_notify(TrayAction::Open);
-        } else if event.id == quit_id {
-            menu_notify(TrayAction::Quit(QuitOrigin::Tray));
-        }
-    })));
-
-    let tray_id = tray.id().clone();
-    TrayIconEvent::set_event_handler(Some(move |event| {
-        if matches!(
-            event,
-            TrayIconEvent::Click {
-                id,
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } if id == tray_id
-        ) {
-            notify(TrayAction::Open);
-        }
-    }));
-    Ok((tray, TrayMenu { quit }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Overall, image};
-
-    #[test]
-    fn notification_icons_use_three_design_assets_at_supported_scales() {
-        for (scale, size) in [
-            (Some(1.0), 16),
-            (Some(1.25), 20),
-            (Some(1.5), 24),
-            (Some(2.0), 32),
-            (None, 32),
-        ] {
-            let [ok, wait, fault] = [Overall::Ok, Overall::Waiting, Overall::Fault]
-                .map(|state| image(state, scale).unwrap());
-            for icon in [&ok, &wait, &fault] {
-                assert_eq!((icon.width, icon.height), (size, size));
-                assert!(
-                    icon.rgba
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .any(|pixel| pixel[3] == 0)
-                );
-                assert!(
-                    icon.rgba
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .any(|pixel| pixel[3] == 255)
-                );
-            }
-            assert_ne!(ok.rgba, wait.rgba);
-            assert_ne!(wait.rgba, fault.rgba);
-            assert_ne!(fault.rgba, ok.rgba);
-        }
-    }
 }

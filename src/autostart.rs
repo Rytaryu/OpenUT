@@ -16,11 +16,7 @@ impl DesktopLaunch {
     }
 
     pub fn opens_initial_window(self) -> bool {
-        self == Self::Manual
-    }
-
-    pub fn opens_on_status(self, missing_folder: bool, watcher_error: bool) -> bool {
-        self == Self::Manual && (missing_folder || watcher_error)
+        true
     }
 }
 
@@ -352,23 +348,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn integrated_start_opens_only_for_manual_launches() {
+    fn every_launch_starts_with_the_main_window() {
         for automatic in [false, true] {
             let launch = DesktopLaunch::from_autostart(automatic);
-            assert_eq!(launch.opens_initial_window(), !automatic);
-        }
-    }
-
-    #[test]
-    fn autostart_has_no_window_open_from_watcher_state() {
-        for missing in [false, true] {
-            for error in [false, true] {
-                assert!(!DesktopLaunch::Autostart.opens_on_status(missing, error));
-                assert_eq!(
-                    DesktopLaunch::Manual.opens_on_status(missing, error),
-                    missing || error
-                );
-            }
+            assert!(launch.opens_initial_window());
         }
     }
 }

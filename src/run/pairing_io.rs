@@ -51,6 +51,17 @@ impl Exit {
 }
 
 #[cfg(any(windows, test))]
+pub(in crate::run) fn open_available(
+    operations: openut_runtime::operations::Operations,
+    gate: openut_runtime::operations::Gate,
+    exiting: bool,
+) -> bool {
+    !exiting
+        && operations.decide(openut_runtime::operations::Operation::Pair, gate)
+            == openut_runtime::operations::Decision::Allow
+}
+
+#[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod windows {
     use std::collections::VecDeque;
@@ -72,6 +83,7 @@ mod windows {
     pub struct PairingSnapshot {
         pub display: DisplayModel,
         pub pairing: PairingView,
+        pub open_available: bool,
     }
 
     enum Request {
@@ -184,9 +196,18 @@ mod windows {
             tracking.pairing_action(at_ms, action, allowed)
         }
 
-        pub(in crate::run) fn publish(&self, display: DisplayModel, pairing: PairingView) {
+        pub(in crate::run) fn publish(
+            &self,
+            display: DisplayModel,
+            pairing: PairingView,
+            open_available: bool,
+        ) {
             if let Ok(mut latest) = self.latest.lock() {
-                latest.snapshot = Some(PairingSnapshot { display, pairing });
+                latest.snapshot = Some(PairingSnapshot {
+                    display,
+                    pairing,
+                    open_available,
+                });
             }
         }
 
@@ -249,6 +270,7 @@ mod windows {
         runtime: &PairingRuntime,
         mut display: DisplayModel,
         pairing: PairingView,
+        open_available: bool,
     ) {
         display.devices.retain(|row| {
             row.connection != Connection::Disconnected
@@ -258,7 +280,7 @@ mod windows {
                     .as_ref()
                     .is_some_and(|serial| pairing.row_unpair_action(serial).is_some())
         });
-        runtime.publish(display, pairing);
+        runtime.publish(display, pairing, open_available);
     }
 
     pub(in crate::run) struct PairingSource<S, F> {
@@ -494,4 +516,65 @@ fn open_replies_preserve_allow_ignore_and_typed_blocks_without_snapshot_races() 
         assert_eq!(control.take_open_reply(), Some(Err(reason)));
     }
     assert_eq!(control.take_open_reply(), None);
+}
+
+#[cfg(test)]
+mod availability_tests {
+    use super::open_available;
+    use openut_runtime::operations::{Gate, Operations, Scope, StopReason};
+
+    #[test]
+    fn recovery_admission_follows_live_hub_dongle_stop_and_operation_gates() {
+        let available = Gate {
+            scope: Scope {
+                pairing: true,
+                ..Default::default()
+            },
+            dongle_present: true,
+            ..Default::default()
+        };
+        assert!(open_available(Operations::default(), available, false));
+        for blocked in [
+            Gate {
+                hub_running: true,
+                ..available
+            },
+            Gate {
+                dongle_present: false,
+                ..available
+            },
+            Gate {
+                stopped: Some(StopReason::HubAppeared),
+                ..available
+            },
+            Gate {
+                stopped: Some(StopReason::CaptureOverflow),
+                ..available
+            },
+            Gate {
+                stopped: Some(StopReason::DongleRemoved),
+                ..available
+            },
+        ] {
+            assert!(!open_available(Operations::default(), blocked, false));
+            assert!(open_available(Operations::default(), available, false));
+        }
+        assert!(!open_available(
+            Operations {
+                setup: true,
+                ..Default::default()
+            },
+            available,
+            false
+        ));
+        assert!(!open_available(
+            Operations {
+                unpair: [true; openut_runtime::Slot::COUNT],
+                ..Default::default()
+            },
+            available,
+            false
+        ));
+        assert!(!open_available(Operations::default(), available, true));
+    }
 }

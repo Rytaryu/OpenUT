@@ -154,18 +154,7 @@ impl Dialogs {
     }
 }
 
-pub(super) fn notice_text(notice: Option<PairingNotice>) -> Option<&'static str> {
-    match notice {
-        Some(PairingNotice::CloseFailed) => Some("ペアリングの受付を終了できませんでした"),
-        Some(PairingNotice::TrackerChanged) => {
-            Some("ペアリングを解除できませんでした。もう一度押してください")
-        }
-        Some(PairingNotice::UnpairFailed) => {
-            Some("ペアリングを解除できませんでした。もう一度押してください")
-        }
-        _ => None,
-    }
-}
+pub(super) use crate::ui::pairing::notice_text;
 
 #[cfg(test)]
 mod tests {

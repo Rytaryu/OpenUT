@@ -59,7 +59,6 @@ openvr_sys = "=2.1.4"
 rfd = { version = "=0.18.0", default-features = false }
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
 tauri-winrt-notification = "=0.8.1"
-tray-icon = { version = "=0.27.0", default-features = false }
 ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"] }
 windows-registry = "=0.6.1"
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_UI_Shell"] }

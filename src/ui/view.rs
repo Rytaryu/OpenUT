@@ -15,11 +15,6 @@ mod tests;
 
 pub(super) mod settings;
 
-pub(super) struct TrayView {
-    pub(super) overall: Overall,
-    pub(super) tooltip: String,
-}
-
 pub(super) struct WindowView<'a> {
     pub(super) integrated: bool,
     pub(super) overall: Overall,
@@ -98,52 +93,12 @@ pub(super) fn waiting() -> DisplayModel {
     }
 }
 
+#[cfg(windows)]
 pub(super) fn overall_name(overall: Overall) -> &'static str {
     match overall {
         Overall::Ok => "正常",
         Overall::Waiting => "待機中",
         Overall::Fault => "異常",
-    }
-}
-
-pub(super) fn tray(display: &DisplayModel, tracking_wait_s: u64) -> TrayView {
-    let overall = visible_overall(display);
-    let name = overall_name(overall);
-    let description = match display.line.as_ref() {
-        Some(Line::Fault(row)) if overall == Overall::Fault && active_fault(row) => {
-            fault_text(row, tracking_wait_s).map(|text| text.headline)
-        }
-        _ => status_action(display.line.as_ref())
-            .map(str::to_owned)
-            .or_else(|| {
-                display
-                    .client_wifi_failures
-                    .first()
-                    .map(|target| client_wifi_text(target, display).headline.replace('|', ""))
-            }),
-    };
-    let tooltip = if let Some(description) = description {
-        format!("{name}：{description}")
-    } else if let Some(advice) = display
-        .connection_advice
-        .filter(|_| !panel_occupied(display))
-    {
-        format!("待機中：{}", advice.headline())
-    } else {
-        let connected = display
-            .devices
-            .iter()
-            .filter(|row| row.connection != Connection::Disconnected && !row.standby)
-            .count();
-        if counts_available(display) && connected != 0 && overall != Overall::Fault {
-            format!("{name} {}/{connected}", tracking_count(display))
-        } else {
-            name.to_owned()
-        }
-    };
-    TrayView {
-        overall,
-        tooltip: limit_tooltip(tooltip),
     }
 }
 
@@ -315,13 +270,6 @@ fn client_wifi_text(
         action: Some("電源を|入れ直してください".to_owned()),
         tone: Some(Overall::Fault),
     }
-}
-
-fn panel_occupied(display: &DisplayModel) -> bool {
-    display.line.as_ref().is_some_and(|line| match line {
-        Line::Fault(row) => active_fault(row),
-        _ => status_action(Some(line)).is_some(),
-    })
 }
 
 fn format_advice(advice: ConnectionAdvice) -> ActionText {
@@ -522,21 +470,4 @@ fn device_status(connection: Connection, state: Option<UserState>) -> (&'static 
         (Connection::Usb, Some(UserState::Ok)) => ("USB接続", DeviceTone::Ok),
         (_, _) => ("同期中", DeviceTone::Waiting),
     }
-}
-
-fn limit_tooltip(mut text: String) -> String {
-    text.retain(|character| !matches!(character, '|' | '\n' | '\r'));
-    // Windows stores the tooltip in 128 UTF-16 units including the terminator.
-    if text.encode_utf16().count() > 127 {
-        let mut length = 0;
-        for (index, character) in text.char_indices() {
-            length += character.len_utf16();
-            if length > 126 {
-                text.truncate(index);
-                text.push('…');
-                break;
-            }
-        }
-    }
-    text
 }

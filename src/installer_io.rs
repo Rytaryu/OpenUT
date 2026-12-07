@@ -10,6 +10,9 @@ use std::time::Duration;
 use crate::installer::{self, Cleanup, Process};
 use crate::installer::{CheckResult, Operation};
 
+#[cfg(windows)]
+pub(crate) use windows::process_snapshot;
+
 #[cfg(any(windows, test))]
 trait Host {
     fn processes(&mut self) -> io::Result<Vec<Process>>;
@@ -118,18 +121,23 @@ mod windows {
         started: Instant,
     }
 
+    pub(crate) fn process_snapshot() -> io::Result<System> {
+        // Never reuse cached process metadata after a PID is reused.
+        let mut system = System::new().map_err(|_| io::Error::other("process snapshot"))?;
+        if system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+        ) == 0
+        {
+            return Err(io::Error::other("process snapshot"));
+        }
+        Ok(system)
+    }
+
     impl Host for WindowsHost {
         fn processes(&mut self) -> io::Result<Vec<Process>> {
-            // Never reuse a cached process or its executable after a PID is reused.
-            let mut system = System::new().map_err(|_| io::Error::other("process snapshot"))?;
-            if system.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
-            ) == 0
-            {
-                return Err(io::Error::other("process snapshot"));
-            }
+            let system = process_snapshot()?;
             Ok(system
                 .processes()
                 .iter()

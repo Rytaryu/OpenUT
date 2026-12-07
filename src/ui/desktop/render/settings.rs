@@ -98,7 +98,6 @@ pub(in crate::ui::desktop) fn settings(
                                 rows,
                                 state.save_error,
                                 frequency,
-                                state.release.integrated,
                             );
                         }
                         SettingsPage::Version => {
@@ -152,10 +151,8 @@ fn general_settings(
     rows: &[SettingRow],
     save_error: Option<SettingRow>,
     frequency: Option<FrequencyView>,
-    integrated: bool,
 ) -> Option<u8> {
     if rows.contains(&SettingRow::Startup) {
-        let startup_notice = integrated && *autostart && save_error != Some(SettingRow::Startup);
         switches(
             ui,
             [(
@@ -164,7 +161,6 @@ fn general_settings(
                 autostart,
             )],
             save_error,
-            startup_notice,
         );
         ui.add_space(12.0);
     }
@@ -183,7 +179,7 @@ fn general_settings(
             &mut notify.desktop,
         ));
     }
-    switches(ui, notifications, save_error, false);
+    switches(ui, notifications, save_error);
     if rows.contains(&SettingRow::PowerFrequency) {
         ui.add_space(12.0);
         frequency_row(
@@ -323,7 +319,6 @@ fn switches<'a>(
     ui: &mut egui::Ui,
     rows: impl IntoIterator<Item = (SettingRow, &'static str, &'a mut bool)>,
     save_error: Option<SettingRow>,
-    startup_notice: bool,
 ) {
     let rows: Vec<_> = rows.into_iter().collect();
     if rows.is_empty() {
@@ -334,7 +329,6 @@ fn switches<'a>(
     } else {
         0.0
     };
-    let extra = extra + if startup_notice { 28.0 } else { 0.0 };
     let width = ui.available_width();
     let (panel, _) = ui.allocate_exact_size(
         vec2(width, rows.len() as f32 * 52.0 + extra),
@@ -392,18 +386,6 @@ fn switches<'a>(
         top += 52.0;
         if save_error == Some(kind) {
             inline_error(ui, row, SAVE_ERROR_TEXT);
-            top += 28.0;
-        }
-        if kind == SettingRow::Startup && startup_notice {
-            release::notice(
-                ui,
-                panel,
-                row.bottom() - 6.0,
-                &crate::ui::release::Inline::new(
-                    crate::ui::release::Tone::Info,
-                    crate::ui::release::AUTOSTART_NOTICE,
-                ),
-            );
             top += 28.0;
         }
     }

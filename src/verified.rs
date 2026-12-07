@@ -73,7 +73,7 @@ impl FirmwareNotice {
     }
 }
 
-/// An instance is owned by one application run, including a tray-only start.
+/// An instance is owned by one application run, including an automatic start.
 #[derive(Debug)]
 pub struct FirmwareNotices {
     verified: Verified,

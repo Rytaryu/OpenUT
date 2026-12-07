@@ -29,16 +29,12 @@ pub(super) fn cards(ui: &mut egui::Ui, cards: &[Card]) {
         let (bounds, _) = ui.allocate_exact_size(vec2(available, height), Sense::hover());
         ui.painter().rect_filled(bounds, 8, PANEL);
         let marker = bounds.min + vec2(20.0, 24.0);
-        if card.tone == Tone::Info {
-            super::settings::release::info(ui.painter(), marker, 16.0);
-        } else {
-            let tone = match card.tone {
-                Tone::Ok => crate::ui::view::DeviceTone::Ok,
-                Tone::Waiting => crate::ui::view::DeviceTone::Waiting,
-                _ => crate::ui::view::DeviceTone::Fault,
-            };
-            super::mark(ui.painter(), marker, 16.0, &tone, INK_2);
-        }
+        let tone = match card.tone {
+            Tone::Ok => crate::ui::view::DeviceTone::Ok,
+            Tone::Waiting => crate::ui::view::DeviceTone::Waiting,
+            _ => crate::ui::view::DeviceTone::Fault,
+        };
+        super::mark(ui.painter(), marker, 16.0, &tone, INK_2);
         let top = bounds.min + vec2(40.0, 16.0);
         let headline_height = headline.size().y;
         ui.painter().galley(top, headline, INK);
@@ -59,7 +55,7 @@ pub(super) fn cards(ui: &mut egui::Ui, cards: &[Card]) {
             )
         {
             ui.ctx().open_url(egui::OpenUrl::new_tab(
-                openut::build_info::current().guide_url(),
+                openut::build_info::current().driver_guide_url(),
             ));
         }
     }

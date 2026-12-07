@@ -27,10 +27,6 @@ impl ProbeState {
     pub(super) fn visible(&self) -> bool {
         self.visible
     }
-
-    pub(super) fn hide(&mut self) {
-        self.visible = false;
-    }
 }
 
 #[cfg(test)]
@@ -46,8 +42,8 @@ mod tests {
         assert_eq!(state.openings, 1);
         assert_eq!(state.open(), OpenWindow::Show);
         assert_eq!(state.openings, 1);
-        state.hide();
+        assert!(state.visible());
         assert_eq!(state.open(), OpenWindow::Show);
-        assert_eq!(state.openings, 2);
+        assert_eq!(state.openings, 1);
     }
 }

@@ -44,9 +44,6 @@ impl SettingsWindow {
             preferences,
         );
         release_state.installed = openut::installer_io::is_installed();
-        if !launch.opens_initial_window() {
-            release_state.hub_question.defer();
-        }
         if openut::restart::update::is_updated() {
             release_state.cards.updated_version = Some(openut::VERSION.to_owned());
         }
@@ -106,20 +103,6 @@ impl SettingsWindow {
         self.release.merge_known_values(values);
     }
 
-    pub(super) fn firmware_notices(
-        &mut self,
-        notices: Vec<openut::verified::FirmwareNotice>,
-    ) -> bool {
-        let mut changed = false;
-        for notice in notices {
-            if !self.state.release.cards.firmware.contains(&notice.version) {
-                self.state.release.cards.firmware.push(notice.version);
-                changed = true;
-            }
-        }
-        changed
-    }
-
     pub(super) fn set_busy(&mut self, busy: Busy) {
         self.release.set_busy(busy);
     }
@@ -146,17 +129,12 @@ impl SettingsWindow {
         self.state.release.cards.observe_connection(connected)
     }
 
-    pub(super) fn cards(&mut self, context: &egui::Context) -> Vec<crate::ui::release::Card> {
+    pub(super) fn cards(&mut self, _context: &egui::Context) -> Vec<crate::ui::release::Card> {
         let now = self.release.elapsed();
-        let cards = self
-            .state
+        self.state
             .release
             .cards
-            .visible(now, self.steamvr_connected);
-        if let Some(remaining) = self.state.release.cards.next_repaint_after(now) {
-            context.request_repaint_after(remaining);
-        }
-        cards
+            .visible(now, self.steamvr_connected)
     }
 
     pub(super) fn defer_hub(&mut self) {
