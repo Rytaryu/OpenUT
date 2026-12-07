@@ -169,8 +169,11 @@
     trayOpen: "OpenUTを開く",
     trayQuit: "終了",
     // The one line under the status panel when the pairing admission could not be closed (#732; copy.md 1;
-    // design k5-pairing.md 2.4). Shown only while 新規ペアリング can be pressed; it names that button.
-    pairCloseFailed: "ペアリングの受付を終了できませんでした。新規ペアリングを開いてから閉じてください",
+    // design k5-pairing.md 2.4). Shown only while 新規ペアリング can be pressed. It names the two buttons to press:
+    // 新規ペアリング in the operation row, then これで完了です in the pairing dialog (its default button), which closes
+    // the admission again. The owner rejected the first words (#754): the admission is an internal word, and
+    // "閉じてください" did not say what to close.
+    pairCloseFailed: "ペアリングを完了できませんでした。新規ペアリングを開いて、「これで完了です」を押してください",
 
     // Settings (screens.md, chapter 2).
     set: {
