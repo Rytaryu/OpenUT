@@ -54,12 +54,10 @@ add("機器の列: 灰色の絵の中の線と点 / 絵", "図形", t.panel, t.m
 // The steps before the start (calib.md 1.7).
 add("手順の文字 / 枠", "文字", t.ink, t.panel, 4.5);
 add("手順の絵 / 枠", "図形", t.ink, t.panel, 3);
-add("手順の絵の青（押す印）/ 枠", "図形", t.wait, t.panel, 3);
 add("手順のあいだの印 / 枠", "図形", t.idle, t.panel, 3);
 // The framed step on a failed page (calib.md 1.9): the frame of the devices row, on the middle panel.
 add("失敗の枠の段: 文字 / 枠の段", "文字", t.ink, t.panel2, 4.5);
 add("失敗の枠の段: 絵 / 枠の段", "図形", t.ink, t.panel2, 3);
-add("失敗の枠の段: 絵の青（押す印）/ 枠の段", "図形", t.wait, t.panel2, 3);
 add("失敗の枠の段: 八の字の線 / 枠の段", "図形", t.idle, t.panel2, 3);
 add("失敗の枠の段: 八の字の見本の点 / 枠の段", "図形", t.ink2, t.panel2, 3);
 add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
@@ -84,8 +82,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     const TW = 1280 - 64 - 64 - 44 - 20;
     const done = C.completed;
     const pages = [
-      ["Needed（トラッカーのボタンで始める）", C.needed, C.hold.press], ["Needed（ボタンを読めない）", C.needed, C.hold.laser],
-      ["NeedsRecalibration", C.recal, C.hold.press],
+      ["Needed", C.needed, C.hold], ["NeedsRecalibration", C.recal, C.hold],
       ["Calibrated", C.calibrated.headline, C.calibrated.action],
       ["Completed（準備ができた）", done.ready, done.readyAction],
       ["Completed（待機中のトラッカーがある）", done.headline, done.waitAction],
@@ -172,27 +169,32 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Completed: 機器の列がない", { status: "Completed" }, "h", flat(done.headline)],
       ["Completed: トラッカーが全部未接続", { status: "Completed", devices: dv("ok", "ok", "none", "none") }, "h", flat(done.headline)],
       ["Completed: 全部が正常（未接続 1 を除く）", { status: "Completed", devices: dv("ok", "none", "ok", "ok", "none") }, "h", flat(done.ready)],
-      ["Needed: start も devices もない", { status: "Needed" }, "a", flat(C.hold.laser)],
+      ["Needed: start も devices もない", { status: "Needed" }, "a", flat(C.hold)],
       ["Needed: start も devices もない", { status: "Needed" }, "btn", "fill"],
       ["Needed: start も devices もない", { status: "Needed" }, "chips", "0"],
-      ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.hold.press)],
-      // Only the page's button starts the run (LaserOnly, calib.md 1.1, 1.7, #321): two steps, hold and the eight, and
-      // neither the line nor a step asks for a press; the filled button is the one thing to press. The tracker's button
-      // start keeps its three steps and its line. A failure frames the step by its name, so the eight is the second
-      // step of the one start and the third of the other.
-      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "a", flat(C.hold.laser)],
-      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "texts", steps("hold", "eight")],
-      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "push", "なし"],
-      ["Needed: start が LaserOnly", { status: "Needed", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "btn", "fill"],
-      ["NeedsRecalibration: start が LaserOnly", { status: "NeedsRecalibration", start: "LaserOnly" }, "texts", steps("hold", "eight")],
-      ["NeedsRecalibration: start が LaserOnly", { status: "NeedsRecalibration", start: "LaserOnly" }, "push", "なし"],
+      // Every start shows the same page (calib.md 1.1, 1.7, #321, #746): two steps, hold and the eight; neither the line
+      // nor a step asks for a press; the filled start button is the one thing to press. With ByButton, a short press
+      // of the tracker's button also starts the run, but the page does not teach it. "same" draws the page with
+      // ByButton and with LaserOnly and compares the two.
+      ...["ByButton", "LaserOnly"].flatMap((st) => [
+        [`Needed: start が ${st}`, { status: "Needed", start: st, devices: dv("ok", "ok", "ok") }, "a", flat(C.hold)],
+        [`Needed: start が ${st}`, { status: "Needed", start: st, devices: dv("ok", "ok", "ok") }, "texts", steps("hold", "eight")],
+        [`Needed: start が ${st}`, { status: "Needed", start: st, devices: dv("ok", "ok", "ok") }, "push", "なし"],
+        [`Needed: start が ${st}`, { status: "Needed", start: st, devices: dv("ok", "ok", "ok") }, "btn", "fill"],
+        [`NeedsRecalibration: start が ${st}`, { status: "NeedsRecalibration", start: st }, "a", flat(C.hold)],
+        [`NeedsRecalibration: start が ${st}`, { status: "NeedsRecalibration", start: st }, "texts", steps("hold", "eight")],
+        [`NeedsRecalibration: start が ${st}`, { status: "NeedsRecalibration", start: st }, "push", "なし"],
+        [`NeedsRecalibration: start が ${st}`, { status: "NeedsRecalibration", start: st }, "btn", "fill"],
+        [`Failed(Uncorrelated): start が ${st}`, { status: "Failed", reason: "Uncorrelated", start: st, devices: dv("ok", "ok", "ok") }, "on", C.steps.hold],
+        [`Failed(Uncorrelated): start が ${st}`, { status: "Failed", reason: "Uncorrelated", start: st, devices: dv("ok", "ok", "ok") }, "texts", steps("hold", "eight")],
+        [`Failed(Uncorrelated): start が ${st}`, { status: "Failed", reason: "Uncorrelated", start: st, devices: dv("ok", "ok", "ok") }, "push", "なし"],
+        [`Failed(Uncorrelated): start が ${st}`, { status: "Failed", reason: "Uncorrelated", start: st, devices: dv("ok", "ok", "ok") }, "btn", "fill"],
+      ]),
+      ["Needed", { status: "Needed", devices: dv("ok", "ok", "ok") }, "same", "同じ"],
+      ["NeedsRecalibration", { status: "NeedsRecalibration", devices: dv("ok", "ok", "ok") }, "same", "同じ"],
+      ["Failed(Small)", { status: "Failed", reason: "Small", devices: dv("ok", "ok", "ok") }, "same", "同じ"],
+      ["Failed(SpaceUnavailable)", { status: "Failed", reason: "SpaceUnavailable", devices: dv("ok", "ok", "ok") }, "same", "同じ"],
       ["Needed: start も devices もない", { status: "Needed" }, "texts", steps("hold", "eight")],
-      ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "texts", steps("hold", "press", "eight")],
-      ["Needed: start が ByButton", { status: "Needed", start: "ByButton", devices: dv("ok", "ok", "ok") }, "push", "あり"],
-      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "on", C.steps.hold],
-      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "texts", steps("hold", "eight")],
-      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "push", "なし"],
-      ["Failed(Uncorrelated): start が LaserOnly", { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: dv("ok", "ok", "ok") }, "btn", "fill"],
       ["Failed(Small): start が LaserOnly", { status: "Failed", reason: "Small", start: "LaserOnly" }, "on", C.steps.eight],
       ["Failed(Small): start がない", { status: "Failed", reason: "Small" }, "on", C.steps.eight],
       ["Failed(Small): start がない", { status: "Failed", reason: "Small" }, "texts", steps("hold", "eight")],
@@ -202,19 +204,19 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Failed(ScaleOutOfRange)", { status: "Failed", reason: "ScaleOutOfRange", start: "ByButton" }, "on", C.steps.hold],
       ["Failed(GripSlipped)", { status: "Failed", reason: "GripSlipped", start: "LaserOnly" }, "on", C.steps.hold],
       ["Failed(AxisMismatch)", { status: "Failed", reason: "AxisMismatch", start: "ByButton" }, "on", "なし"],
-      // The fit disagreed with the known axis group (walkthrough.md 4.3.4): its own line, the three steps, no frame.
+      // The fit disagreed with the known axis group (walkthrough.md 4.3.4): its own line, the two steps, no frame.
       ["Failed(AxisConflict)", { status: "Failed", reason: "AxisConflict", start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.reason.AxisConflict)],
-      ["Failed(AxisConflict)", { status: "Failed", reason: "AxisConflict", start: "ByButton", devices: dv("ok", "ok", "ok") }, "steps", "3"],
+      ["Failed(AxisConflict)", { status: "Failed", reason: "AxisConflict", start: "ByButton", devices: dv("ok", "ok", "ok") }, "steps", "2"],
       ["Failed(AxisConflict)", { status: "Failed", reason: "AxisConflict", start: "ByButton", devices: dv("ok", "ok", "ok") }, "on", "なし"],
       ["Failed(SpaceChanged)", { status: "Failed", reason: "SpaceChanged", start: "ByButton" }, "on", "なし"],
       ["Failed(SpaceUnavailable)", { status: "Failed", reason: "SpaceUnavailable", start: "ByButton" }, "steps", "0"],
       // Reasons the table does not know (D-76): the TimedOut and MoreRotation of the flow as it is now, the fit's
       // Unsolved (the flow hands it over as AxisMismatch, walkthrough.md 4.3.5 7), a made-up value, a name the object
-      // itself has (constructor), and none. Each draws the line of a plain retry, the three steps and no frame.
+      // itself has (constructor), and none. Each draws the line of a plain retry, the two steps and no frame.
       ...[["TimedOut", "TimedOut"], ["MoreRotation", "MoreRotation"], ["Unsolved", "Unsolved"], ["でたらめな値", "Zq9_でたらめ"],
         ["constructor", "constructor"], ["理由がない", undefined]].flatMap(([k, r]) => [
         [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "a", flat(C.otherReason)],
-        [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "steps", "3"],
+        [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "steps", "2"],
         [`Failed(${k})`, { status: "Failed", reason: r, start: "ByButton", devices: dv("ok", "ok", "ok") }, "on", "なし"],
       ]),
       ["Collecting: progress も devices も pair もない", { status: "Collecting", left: 14 }, "chips", "0"],
@@ -296,30 +298,32 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
           : what === "texts" ? [...box.querySelectorAll(".step p")].map((p) => p.textContent).join(" › ")
           // Whether the line or a step asks for a press (押), of whatever button (calib.md 1.1, 1.7, #321).
           : what === "push" ? ([flat(c.a), ...[...box.querySelectorAll(".step p")].map((p) => p.textContent)].some((w) => w.includes("押")) ? "あり" : "なし")
+          // The page with ByButton and with LaserOnly, drawn the same (#746).
+          : what === "same" ? (dash({ ...v, start: "ByButton" }) === dash({ ...v, start: "LaserOnly" }) ? "同じ" : "違う")
           : "見るものが分からない";
       } catch (e) { got = "例外: " + e.message; }
       return [k, what, want, got];
     });
     // The scripted run of the GIF (calib.md 4.2) by the rules of walkthrough.md 4.3.5 and 4.3.8: the view at some
-    // times, against what the rules give. The run is started with tracker 2's button, so the pair holds tracker 2 from
-    // the press (4.3.8 3 4). Its controller (walkthrough.md 4.3.2) is not chosen at 4.75 s (the controller has moved
-    // for 0.75 s since the press) and is at 5.0 s (1 s of moving samples, and the run's correlation is 0.8 or more),
-    // from the lift, before the first counted sample; the dot stops at the last counted sample and is a ring 0.5 s
-    // later; the hint comes 1.5 s after it; the progress stops at 98 and the next view is Saving (the first fit holds).
-    // Then the same hands whose highest correlation is 0.79: 1 s of moving samples is there, but no controller is
-    // chosen, so nothing counts, the hint is Apart from 1.5 s after the press, and the deadline gives Uncorrelated. Over
-    // the whole run, at 10 frames a second: the most % a Collecting view shows, and whether countedMs ever goes down.
+    // times, against what the rules give. The run is started with the page's button (#746), so the flow chooses the
+    // whole pair (walkthrough.md 4.3.2): none at 4.75 s (the controller has moved for 0.75 s since the press), the right
+    // controller and tracker 2 at 5.0 s (1 s of moving samples, and the run's correlation is 0.8 or more), from the
+    // lift, before the first counted sample; the dot stops at the last counted sample and is a ring 0.5 s later; the
+    // hint comes 1.5 s after it; the progress stops at 98 and the next view is Saving (the first fit holds). Then the
+    // same hands whose highest correlation is 0.79: 1 s of moving samples is there, but no pair is chosen, so nothing
+    // counts, the hint is Apart from 1.5 s after the press, and the deadline gives Uncorrelated. Over the whole run, at
+    // 10 frames a second: the most % a Collecting view shows, and whether countedMs ever goes down.
     const yes = (b) => (b ? "はい" : "いいえ");
     const runRows = [
-      [null, 4.5, "Collecting", 0, false, 0, "", "2"], [null, 4.75, "Collecting", 0, false, 0, "", "2"],
+      [null, 4.5, "Collecting", 0, false, 0, "", ""], [null, 4.75, "Collecting", 0, false, 0, "", ""],
       [null, 5.0, "Collecting", 0, false, 0, "", "R・2"],
       [null, 5.4, "Collecting", 0, false, 0, "", "R・2"], [null, 5.6, "Collecting", 1, true, 100, "", "R・2"],
       [null, 9.0, "Collecting", 43, true, 3500, "", "R・2"], [null, 9.4, "Collecting", 43, true, 3500, "", "R・2"],
       [null, 9.5, "Collecting", 43, false, 3500, "", "R・2"], [null, 10.4, "Collecting", 43, false, 3500, "", "R・2"],
       [null, 10.5, "Collecting", 43, false, 3500, "Small", "R・2"], [null, 13.6, "Collecting", 45, true, 3600, "", "R・2"],
       [null, 17.9, "Collecting", 98, true, 7900, "", "R・2"], [null, 18.0, "Saving", null, null, null, "", "R・2"],
-      [0.79, 5.0, "Collecting", 0, false, 0, "", "2"], [0.79, 5.5, "Collecting", 0, false, 0, "Apart", "2"],
-      [0.79, 9.0, "Collecting", 0, false, 0, "Apart", "2"], [0.79, 24.0, "Failed(Uncorrelated)", null, null, null, "", ""],
+      [0.79, 5.0, "Collecting", 0, false, 0, "", ""], [0.79, 5.5, "Collecting", 0, false, 0, "Apart", ""],
+      [0.79, 9.0, "Collecting", 0, false, 0, "Apart", ""], [0.79, 24.0, "Failed(Uncorrelated)", null, null, null, "", ""],
     ].map(([r, t, ...want]) => {
       const v = r === null ? K.viewAt(t) : K.viewAt(t, { r });
       const st = v.status === "Failed" ? `Failed(${v.reason})` : v.status;
@@ -369,7 +373,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     console.log(`| ${ms} ms | ${from.toFixed(2)} 秒 | ${ticks.map((t) => t.toFixed(2)).join("、")} | ${at.map(deg).join("、")} | ` +
       `${half.map(deg).join("、")} | ${beatOK(row) ? "OK" : "NG"} |`);
   }
-  const what = { h: "見出し", a: "すること", btn: "ボタン", btnText: "ボタンの名前", chips: "機器の列のカードの数", texts: "手順の段", push: "することの 1 行と手順の、押す指示", framed: "枠のカード",
+  const what = { h: "見出し", a: "すること", btn: "ボタン", btnText: "ボタンの名前", chips: "機器の列のカードの数", texts: "手順の段", push: "することの 1 行と手順の、押す指示", same: "ByButton と LaserOnly の画面", framed: "枠のカード",
     dim: "灰色のカード", dot: "八の字の点", on: "枠の段", pct: "%", bar: "棒", steps: "手順の段の数" };
   console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
   console.log("|---|---|---|---|---|");
