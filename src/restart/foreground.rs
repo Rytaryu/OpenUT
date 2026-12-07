@@ -9,12 +9,17 @@ mod windows;
 #[cfg(windows)]
 pub(super) use windows::{Ready, configure_child, release_child};
 #[cfg(windows)]
-pub use windows::{prepare_restart, startup};
+pub use windows::{activate_window, prepare_restart, startup};
 
 #[cfg(windows)]
 const SUPERVISOR_ENV: &str = "OPENUT_RESTART_SUPERVISOR";
 #[cfg(windows)]
 const READY_ENV: &str = "OPENUT_RESTART_FOREGROUND_READY";
+
+#[cfg(windows)]
+pub fn has_supervisor() -> bool {
+    supervisor(std::env::var_os(SUPERVISOR_ENV).as_deref()).is_some()
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ActivationResult {

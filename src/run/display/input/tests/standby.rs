@@ -141,7 +141,7 @@ fn published(
         CameraRate::Hz60,
         Source::Default,
     ));
-    publish_display(&runtime, model, pairing);
+    publish_display(&runtime, model, pairing, true);
     ui.snapshot().unwrap().display
 }
 

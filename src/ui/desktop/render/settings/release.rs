@@ -25,7 +25,6 @@ fn panel(ui: &mut egui::Ui, rows: usize, notices: &[Inline]) -> Rect {
 pub(in crate::ui::desktop) fn notice(ui: &mut egui::Ui, panel: Rect, top: f32, value: &Inline) {
     let center = pos2(panel.left() + 28.0, top + 10.0);
     match value.tone {
-        Tone::Info => info(ui.painter(), center, 16.0),
         Tone::Working => {
             ui.put(
                 Rect::from_center_size(center, vec2(16.0, 16.0)),
@@ -66,7 +65,7 @@ pub(in crate::ui::desktop) fn notice(ui: &mut egui::Ui, panel: Rect, top: f32, v
             false,
         ) {
             ui.ctx().open_url(egui::OpenUrl::new_tab(
-                openut::build_info::current().guide_url(),
+                openut::build_info::current().driver_guide_url(),
             ));
         }
     }
@@ -78,19 +77,6 @@ fn notices(ui: &mut egui::Ui, panel: Rect, rows: usize, values: &[Inline]) {
         notice(ui, panel, y, value);
         y += value.text.lines().count() as f32 * 20.0 + 8.0;
     }
-}
-
-pub(in crate::ui::desktop) fn info(painter: &egui::Painter, center: egui::Pos2, size: f32) {
-    painter.circle_stroke(center, size * 0.42, Stroke::new(size * 0.12, INK_2));
-    painter.circle_filled(center + vec2(0.0, -size * 0.19), size * 0.07, INK_2);
-    painter.rect_filled(
-        Rect::from_min_size(
-            center + vec2(-size * 0.055, -size * 0.07),
-            vec2(size * 0.11, size * 0.29),
-        ),
-        size * 0.05,
-        INK_2,
-    );
 }
 
 fn button(

@@ -31,20 +31,17 @@ mod window_frame;
 #[cfg(windows)]
 pub(crate) fn run_desktop_report(
     launch: openut::autostart::DesktopLaunch,
+    instance: &openut::single_instance::DesktopGuard,
 ) -> openut::early_error::DesktopOutcome {
-    desktop::run(launch)
-}
-
-#[cfg(windows)]
-pub(crate) fn run_integrated(options: openut::run::RunOptions) -> Result<i32, String> {
-    run_integrated_report(options).result
+    desktop::run(launch, instance)
 }
 
 #[cfg(windows)]
 pub(crate) fn run_integrated_report(
     options: openut::run::RunOptions,
+    instance: &openut::single_instance::DesktopGuard,
 ) -> openut::early_error::DesktopOutcome {
-    desktop::run_integrated(options)
+    desktop::run_integrated(options, instance)
 }
 
 #[cfg(windows)]
@@ -60,6 +57,6 @@ pub(crate) fn run_probe() -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        Err("ウィンドウとトレイの試作は Windows で実行してください。".to_owned())
+        Err("ウィンドウの試作は Windows で実行してください。".to_owned())
     }
 }

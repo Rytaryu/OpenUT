@@ -12,6 +12,7 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
     let foreground = src.join("restart/foreground/windows.rs");
     let path_compare = src.join("windows_path/ordinal_windows.rs");
     let app_id = src.join("app_id_windows.rs");
+    let single_instance = src.join("single_instance/windows.rs");
     check_source(
         &src,
         &[
@@ -23,6 +24,7 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
             foreground,
             path_compare.clone(),
             app_id.clone(),
+            single_instance,
         ],
     );
 

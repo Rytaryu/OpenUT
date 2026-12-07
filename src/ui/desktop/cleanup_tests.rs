@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{DesktopCleanup, QuitOrigin, WindowVisibility, finish_native_desktop};
+use super::{DesktopCleanup, WindowVisibility, finish_native_desktop};
 use eframe::UserEvent;
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -31,35 +31,14 @@ impl ApplicationHandler<UserEvent> for HiddenDesktop {
         let observed = super::Window::default();
         assert!(observed.native.set(Arc::clone(native)).is_ok());
         observed.state.borrow_mut().open();
-        assert_eq!(
-            observed.visibility(QuitOrigin::Tray),
-            WindowVisibility::Hidden
-        );
+        assert_eq!(observed.visibility(), WindowVisibility::Visible);
         native.set_visible(true);
-        assert_eq!(
-            observed.visibility(QuitOrigin::Tray),
-            WindowVisibility::Visible
-        );
+        assert_eq!(observed.visibility(), WindowVisibility::Visible);
         // Change native state without forwarding a resize or egui command to the shell.
         native.set_minimized(true);
-        assert_eq!(
-            observed.visibility(QuitOrigin::Tray),
-            WindowVisibility::Minimized
-        );
-        assert_eq!(
-            observed.visibility(QuitOrigin::Window),
-            WindowVisibility::Visible
-        );
+        assert_eq!(observed.visibility(), WindowVisibility::Minimized);
         native.set_minimized(false);
-        assert_eq!(
-            observed.visibility(QuitOrigin::Tray),
-            WindowVisibility::Visible
-        );
-        observed.state.borrow_mut().hide();
-        assert_eq!(
-            observed.visibility(QuitOrigin::Tray),
-            WindowVisibility::Hidden
-        );
+        assert_eq!(observed.visibility(), WindowVisibility::Visible);
         native.set_visible(false);
         // Keep both Windows handles alive as the event loop returns, matching
         // the lifetime of eframe's windows at the restart boundary.

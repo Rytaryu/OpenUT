@@ -316,26 +316,9 @@ fn run_driver(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
 }
 
 fn dispatch_run(options: run::RunOptions) -> Result<i32, String> {
-    #[cfg(windows)]
-    let integrated_ui: Option<RunHandler> = Some(crate::ui::run_integrated);
-    #[cfg(not(windows))]
-    let integrated_ui = None;
-    dispatch_run_with(options, integrated_ui, run::run_with_options)
-}
-
-type RunHandler = fn(run::RunOptions) -> Result<i32, String>;
-
-fn dispatch_run_with(
-    options: run::RunOptions,
-    integrated_ui: Option<RunHandler>,
-    fallback: fn(run::RunOptions) -> Result<(), String>,
-) -> Result<i32, String> {
-    if options.integrated
-        && let Some(integrated_ui) = integrated_ui
-    {
-        return integrated_ui(options);
-    }
-    fallback(options).map(|()| 0)
+    // Desktop requests are handled by main's single-instance entry before CLI
+    // dispatch. The explicit `run` subcommand only parses read-only options.
+    run::run_with_options(options).map(|()| 0)
 }
 
 fn parse_run(args: impl Iterator<Item = OsString>) -> Result<Option<run::RunOptions>, String> {
@@ -1107,67 +1090,31 @@ mod command_tests {
     }
 
     #[test]
-    fn a_substituted_desktop_receives_integrated_autostart_and_preserves_all_run_options() {
-        fn desktop(options: run::RunOptions) -> Result<i32, String> {
-            assert!(options.integrated);
-            assert!(options.autostart);
-            assert!(options.record);
-            assert_eq!(
-                options.config_path,
-                Some(PathBuf::from("synthetic-run.toml"))
-            );
-            Ok(75)
-        }
-        fn fallback(options: run::RunOptions) -> Result<(), String> {
-            assert!(!options.integrated);
-            assert!(options.record);
-            Ok(())
-        }
-        let mut args = ["--autostart", "--record", "--config", "synthetic-run.toml"]
-            .map(OsString::from)
-            .into_iter()
-            .peekable();
-        let Some(DesktopRequest::Integrated(options)) = desktop_request(&mut args).unwrap() else {
-            panic!("expected integrated startup");
-        };
-        assert_eq!(dispatch_run_with(options, Some(desktop), fallback), Ok(75));
-        assert_eq!(
-            dispatch_run_with(
-                run::RunOptions {
-                    record: true,
-                    ..Default::default()
-                },
-                Some(desktop),
-                fallback
-            ),
-            Ok(0)
-        );
-    }
+    fn explicit_run_and_desktop_startup_use_separate_entry_points() {
+        for flags in [
+            vec![],
+            vec!["--record"],
+            vec!["--config", "synthetic-run.toml"],
+            vec!["--record", "--config", "synthetic-run.toml"],
+        ] {
+            let mut desktop = flags.iter().copied().map(OsString::from).peekable();
+            let Some(DesktopRequest::Integrated(gui)) = desktop_request(&mut desktop).unwrap()
+            else {
+                panic!("expected the guarded desktop entry");
+            };
+            assert!(gui.integrated);
 
-    #[test]
-    fn integrated_restart_exit_codes_are_preserved() {
-        fn restarted(_: run::RunOptions) -> Result<i32, String> {
-            Ok(openut_runtime::exit::RESTART_EXIT)
+            let mut console = std::iter::once("run")
+                .chain(flags.iter().copied())
+                .map(OsString::from)
+                .peekable();
+            assert!(matches!(desktop_request(&mut console), Ok(None)));
+            assert_eq!(console.next().as_deref(), Some(std::ffi::OsStr::new("run")));
+            let cli = parse_run(console).unwrap().unwrap();
+            assert!(!cli.integrated && !cli.autostart);
+            assert_eq!(cli.record, gui.record);
+            assert_eq!(cli.config_path, gui.config_path);
         }
-        fn child_failed(_: run::RunOptions) -> Result<i32, String> {
-            Ok(1234)
-        }
-        fn fallback(_: run::RunOptions) -> Result<(), String> {
-            Ok(())
-        }
-        let options = || run::RunOptions {
-            integrated: true,
-            ..Default::default()
-        };
-        assert_eq!(
-            dispatch_run_with(options(), Some(restarted), fallback),
-            Ok(75)
-        );
-        assert_eq!(
-            dispatch_run_with(options(), Some(child_failed), fallback),
-            Ok(1234)
-        );
-        assert_eq!(dispatch_run_with(options(), None, fallback), Ok(0));
     }
 
     #[test]

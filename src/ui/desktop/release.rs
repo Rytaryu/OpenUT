@@ -15,8 +15,8 @@ use openut::update::{CheckFailure, CheckSchedule, CheckTicket, ReleaseNotice};
 use openut_core::display::DisplayModel;
 
 use crate::ui::release::{
-    self as model, Action, AvailableRelease, Busy, InstallPhase, Omitted, RegistrationNotice,
-    ReleaseState, UpdateFailure,
+    self as model, Action, AvailableRelease, Busy, InstallPhase, RegistrationNotice, ReleaseState,
+    UpdateFailure,
 };
 use crate::ui::view::settings::{SettingRow, SettingsState};
 
@@ -194,34 +194,9 @@ impl ReleaseDesktop {
             })
         {
             self.report = None;
-            state.report.finished(
-                result
-                    .map(|result| {
-                        (
-                            result.includes_recording,
-                            result.explorer_opened,
-                            result
-                                .omissions
-                                .into_iter()
-                                .filter_map(|omission| match omission {
-                                    openut::report::Omission::EnvironmentPrivacy => {
-                                        Some(Omitted::Environment)
-                                    }
-                                    openut::report::Omission::LogsPrivacy => Some(Omitted::Logs),
-                                    openut::report::Omission::RecordingPrivacy => {
-                                        Some(Omitted::Recording)
-                                    }
-                                    openut::report::Omission::RecordingSize => {
-                                        Some(Omitted::RecordingTooLarge)
-                                    }
-                                    openut::report::Omission::LogsSize
-                                    | openut::report::Omission::UnreadableLog => None,
-                                })
-                                .collect(),
-                        )
-                    })
-                    .map_err(|_| ()),
-            );
+            state
+                .report
+                .finished(result.map(|result| result.explorer_opened).map_err(|_| ()));
             changed = true;
         }
         if let Some(download) = &self.download {

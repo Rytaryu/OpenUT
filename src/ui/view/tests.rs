@@ -107,7 +107,6 @@ fn standby_advice_has_priority_and_never_occupies_the_notice_panel() {
             Some("トラッカーの|電源ボタンを押して、|電源を入れてください")
         );
         assert_eq!(advice.tone, None);
-        assert_eq!(tray(&display, 60).tooltip, "正常 1/1");
     }
 }
 
@@ -306,10 +305,6 @@ fn typed_connection_advice_preserves_the_requested_action_without_device_details
             advice.message(),
             format!("{plain_headline}。{plain_action}")
         );
-        assert_eq!(
-            tray(&display, 60).tooltip,
-            format!("待機中：{plain_headline}")
-        );
         match advice {
             ConnectionAdvice::Reconnect => {
                 assert!(!plain_action.contains("ペアリング"));
@@ -336,7 +331,6 @@ fn typed_connection_advice_preserves_the_requested_action_without_device_details
     display.connection_advice = None;
     assert!(window(&display, 60).line.is_none());
     assert!(window(&display, 60).notices.is_empty());
-    assert_eq!(tray(&display, 60).tooltip, "待機中");
 }
 
 #[test]
@@ -357,10 +351,6 @@ fn client_failure_priority_is_between_existing_notices_and_connection_advice() {
         shown.notices[1].headline,
         ConnectionAdvice::UnknownHost.headline()
     );
-    assert_eq!(
-        tray(&display, 60).tooltip,
-        "異常：トラッカー（…A001）がほかのトラッカーとつながりません"
-    );
 
     let selected = fault(RuleId::R4, Step::Raised);
     let second = fault(RuleId::R5, Step::Raised);
@@ -375,7 +365,6 @@ fn client_failure_priority_is_between_existing_notices_and_connection_advice() {
         shown.notices[3].headline,
         ConnectionAdvice::UnknownHost.headline()
     );
-    assert!(!tray(&display, 60).tooltip.contains("ほかの"));
 }
 
 #[test]
@@ -391,7 +380,6 @@ fn connection_advice_follows_existing_faults_without_replacing_or_duplicating_th
     let before = window(&display, 60);
     let headline = before.line.unwrap().headline;
     assert!(before.notices.is_empty());
-    let tooltip = tray(&display, 60).tooltip;
 
     display.connection_advice = Some(ConnectionAdvice::UnknownHost);
     let view = window(&display, 60);
@@ -411,7 +399,6 @@ fn connection_advice_follows_existing_faults_without_replacing_or_duplicating_th
         crate::ui::style::notice(view.notices[0].tone, false).0,
         DeviceTone::Waiting
     );
-    assert_eq!(tray(&display, 60).tooltip, tooltip);
     assert_eq!(window(&display, 60).notices.len(), 1);
 
     display.connection_advice = None;
@@ -421,7 +408,7 @@ fn connection_advice_follows_existing_faults_without_replacing_or_duplicating_th
 }
 
 #[test]
-fn connection_advice_keeps_health_and_hub_guidance_in_the_panel_and_tray() {
+fn connection_advice_keeps_health_and_hub_guidance_in_the_panel() {
     for line in [
         Line::HubStopped,
         Line::Health(WatchHealth::NotFound),
@@ -432,7 +419,6 @@ fn connection_advice_keeps_health_and_hub_guidance_in_the_panel_and_tray() {
         let mut display = waiting();
         display.line = Some(line);
         let before = window(&display, 60).line.unwrap().headline;
-        let tooltip = tray(&display, 60).tooltip;
         display.connection_advice = Some(ConnectionAdvice::Pair);
         let view = window(&display, 60);
         assert_eq!(view.line.unwrap().headline, before);
@@ -443,7 +429,6 @@ fn connection_advice_keeps_health_and_hub_guidance_in_the_panel_and_tray() {
             Some(ConnectionAdvice::Pair.action())
         );
         assert_eq!(view.notices[0].tone, Some(Overall::Waiting));
-        assert_eq!(tray(&display, 60).tooltip, tooltip);
     }
 
     let mut display = waiting();
@@ -458,77 +443,46 @@ fn connection_advice_keeps_health_and_hub_guidance_in_the_panel_and_tray() {
 }
 
 #[test]
-fn tray_distinguishes_ok_waiting_fault_and_unavailable_data() {
+fn window_distinguishes_ok_waiting_fault_and_unavailable_data() {
     use Connection::{Disconnected, Dongle};
     use UserState::{Ok, Waiting};
 
     let mut display = waiting();
-    let startup = tray(&display, 60);
-    assert_eq!(startup.overall, Overall::Waiting);
-    assert_eq!(startup.tooltip, "待機中");
+    assert_eq!(window(&display, 60).overall, Overall::Waiting);
+    assert!(window(&display, 60).count.is_none());
 
     display.overall = Overall::Ok;
     display.devices = vec![row(Dongle, Some(Ok)); 3];
     display.devices.push(row(Disconnected, None));
-    let healthy = tray(&display, 60);
+    let healthy = window(&display, 60);
     assert_eq!(healthy.overall, Overall::Ok);
-    assert_eq!(healthy.tooltip, "正常 3/3");
+    assert_eq!(healthy.count.as_deref(), Some("現在トラッキング中：3 / 4"));
 
     display.overall = Overall::Waiting;
     display.devices[0].state = Some(Waiting);
-    assert_eq!(tray(&display, 60).tooltip, "待機中 2/3");
+    let waiting = window(&display, 60);
+    assert_eq!(waiting.overall, Overall::Waiting);
+    assert_eq!(waiting.count.as_deref(), Some("現在トラッキング中：2 / 4"));
 
     display.overall = Overall::Fault;
     display.line = Some(Line::Fault(fault(RuleId::R1, Step::Raised)));
-    let abnormal = tray(&display, 60);
+    let abnormal = window(&display, 60);
     assert_eq!(abnormal.overall, Overall::Fault);
-    assert_eq!(abnormal.tooltip, "異常：トラッキングが始まりません");
+    assert_eq!(
+        abnormal.line.unwrap().headline,
+        "トラッキングが始まりません"
+    );
 
     display.greyed = true;
     display.line = Some(Line::Health(WatchHealth::Stalled));
-    let stale = tray(&display, 60);
+    let stale = window(&display, 60);
     assert_eq!(stale.overall, Overall::Waiting);
-    assert_eq!(stale.tooltip, "待機中：VIVE Hubを再起動してください");
-    display.line = None;
-    assert_eq!(tray(&display, 60).tooltip, "待機中");
+    assert!(stale.count.is_none());
+    assert!(stale.line.is_some());
 
     display.greyed = false;
     display.line = Some(Line::HubStopped);
-    let stopped = tray(&display, 60);
-    assert_eq!(stopped.overall, Overall::Waiting);
-    assert_eq!(stopped.tooltip, "待機中：VIVE Hubを起動してください");
-}
-
-#[test]
-fn tooltip_flattens_copy_and_fits_the_windows_limit() {
-    assert_eq!(
-        limit_tooltip("待機中：最初|の\r\n案内".into()),
-        "待機中：最初の案内"
-    );
-    let text = "字".repeat(127);
-    assert_eq!(limit_tooltip(text.clone()), text);
-    assert_eq!(
-        limit_tooltip("字".repeat(128)),
-        format!("{}…", "字".repeat(126))
-    );
-
-    let supplementary = "🟦".repeat(64);
-    let limited = limit_tooltip(supplementary);
-    assert_eq!(limited.encode_utf16().count(), 127);
-    assert_eq!(limited, format!("{}…", "🟦".repeat(63)));
-
-    let mut notice = fault(RuleId::R3, Step::Raised);
-    notice.target.serial_tail = Some("A".repeat(125));
-    let view = tray(
-        &DisplayModel {
-            overall: Overall::Fault,
-            line: Some(Line::Fault(notice)),
-            ..waiting()
-        },
-        60,
-    );
-    assert_eq!(view.tooltip.chars().count(), 127);
-    assert!(view.tooltip.ends_with('…'));
+    assert_eq!(window(&display, 60).overall, Overall::Waiting);
 }
 
 #[test]
@@ -614,7 +568,6 @@ fn r4_recovery_is_only_in_the_notice_list_and_battery_notices_are_absent() {
     );
     assert_eq!(view.notices[0].tone, Some(Overall::Ok));
     assert!(view.notices[0].action.is_none());
-    assert_eq!(tray(&display, 60).tooltip, "待機中");
 }
 
 #[test]

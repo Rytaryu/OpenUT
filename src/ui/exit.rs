@@ -26,7 +26,6 @@ pub(super) enum Response {
     #[default]
     None,
     Show,
-    Hide,
     Minimize,
     End(End),
 }
@@ -35,28 +34,10 @@ pub(super) enum Response {
 pub(super) enum WindowVisibility {
     #[default]
     Visible,
-    Hidden,
     Minimized,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum QuitOrigin {
-    Window,
-    Tray,
-}
-
-impl QuitOrigin {
-    pub(super) fn visibility(self, visible: bool, minimized: Option<bool>) -> WindowVisibility {
-        match (self, visible, minimized) {
-            (Self::Tray, false, _) => WindowVisibility::Hidden,
-            (Self::Tray, true, Some(true)) => WindowVisibility::Minimized,
-            _ => WindowVisibility::Visible,
-        }
-    }
-}
-
 pub(super) struct TrialState {
-    pub(super) quit_enabled: bool,
     pub(super) response: Response,
     pub(super) end_choice: Option<End>,
 }
@@ -123,7 +104,10 @@ mod trial {
                         power_off: can_power_off,
                     };
                     self.restore_visibility = visibility;
-                    Response::Show
+                    match visibility {
+                        WindowVisibility::Visible => Response::None,
+                        WindowVisibility::Minimized => Response::Show,
+                    }
                 }
                 Phase::Failed => {
                     self.phase = Phase::Ending;
@@ -141,7 +125,6 @@ mod trial {
                     self.phase = Phase::Idle;
                     self.pending = match std::mem::take(&mut self.restore_visibility) {
                         WindowVisibility::Visible => Response::None,
-                        WindowVisibility::Hidden => Response::Hide,
                         WindowVisibility::Minimized => Response::Minimize,
                     };
                 }
@@ -195,7 +178,6 @@ mod trial {
 
         pub(in crate::ui) fn state(&mut self) -> TrialState {
             TrialState {
-                quit_enabled: !matches!(self.phase, Phase::Powering | Phase::Ending),
                 end_choice: match (self.phase, self.pending) {
                     (Phase::Powering | Phase::Failed, _) => Some(End::UserQuit),
                     (_, Response::End(end)) => Some(end),
@@ -227,8 +209,7 @@ mod tests {
                     let mut window = ProbeState::default();
                     if opened {
                         window.open();
-                        window.hide();
-                        assert!(!window.visible());
+                        assert!(window.visible());
                     }
                     state.window_opened = window.openings > 0;
                     state.end = end;
@@ -247,7 +228,7 @@ mod tests {
                 };
                 assert_eq!(
                     message(context, outcome.result.as_ref().unwrap_err()).is_some(),
-                    opened && end == End::RuntimeFinished
+                    end == End::RuntimeFinished
                 );
             }
         }
@@ -281,24 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn only_tray_quit_restores_hidden_or_current_native_minimization() {
-        for (visible, minimized, tray_cancel) in [
-            (false, None, WindowVisibility::Hidden),
-            (false, Some(false), WindowVisibility::Hidden),
-            (false, Some(true), WindowVisibility::Hidden),
-            (true, None, WindowVisibility::Visible),
-            (true, Some(false), WindowVisibility::Visible),
-            (true, Some(true), WindowVisibility::Minimized),
-        ] {
-            assert_eq!(QuitOrigin::Tray.visibility(visible, minimized), tray_cancel);
-            assert_eq!(
-                QuitOrigin::Window.visibility(visible, minimized),
-                WindowVisibility::Visible
-            );
-        }
-    }
-
-    #[test]
     fn watcher_close_uses_the_user_quit_cleanup_path() {
         assert_eq!(watcher_request(Request::Quit), Response::End(End::UserQuit));
     }
@@ -307,33 +270,32 @@ mod tests {
         use super::*;
 
         #[test]
-        fn replay_cancel_preserves_each_quit_origin_before_revealing_the_dialog() {
+        fn replay_window_close_restores_only_the_original_minimization() {
             for power_off in [false, true] {
-                let mut dialog = DialogState::default();
-                // The taskbar and Windows shortcuts can minimize without an app command.
-                for (origin, visible, native_minimized, expected) in [
-                    (QuitOrigin::Tray, true, Some(true), Response::Minimize),
-                    (QuitOrigin::Tray, true, Some(false), Response::None),
-                    (QuitOrigin::Tray, false, None, Response::Hide),
-                    (QuitOrigin::Window, true, Some(true), Response::None),
+                for (prior, show, cancel) in [
+                    (WindowVisibility::Visible, Response::None, Response::None),
+                    (
+                        WindowVisibility::Minimized,
+                        Response::Show,
+                        Response::Minimize,
+                    ),
                 ] {
-                    let prior = origin.visibility(visible, native_minimized);
+                    let mut dialog = DialogState::default();
+                    assert!(!dialog.visible());
+                    assert_eq!(dialog.request(Request::Quit, prior, power_off), show);
+                    // A visible window needs no Show command, but still opens
+                    // the dialog and must dismiss other reason dialogs.
+                    assert!(dialog.visible());
+                    // A repeated close after restoration preserves the original state.
                     assert_eq!(
-                        dialog.request(Request::Quit, prior, power_off),
-                        Response::Show
-                    );
-                    // Opening restores the native window; a later close must not replace prior.
-                    assert_eq!(
-                        dialog.request(
-                            Request::Quit,
-                            QuitOrigin::Window.visibility(true, Some(false)),
-                            !power_off,
-                        ),
+                        dialog.request(Request::Quit, WindowVisibility::Visible, !power_off),
                         Response::None
                     );
+                    assert_eq!(dialog.phase, Phase::Choosing { power_off });
                     dialog.action(Action::Cancel);
-                    assert_eq!(dialog.state().response, expected);
+                    assert_eq!(dialog.state().response, cancel);
                     assert_eq!(dialog.state().response, Response::None);
+                    assert!(!dialog.visible());
                 }
             }
         }
@@ -344,11 +306,11 @@ mod tests {
                 let mut dialog = DialogState::default();
                 assert_eq!(
                     dialog.request(Request::Quit, WindowVisibility::Visible, power_off),
-                    Response::Show
+                    Response::None
                 );
                 for eligibility in [true, false, true] {
                     assert_eq!(
-                        dialog.request(Request::Quit, WindowVisibility::Hidden, eligibility),
+                        dialog.request(Request::Quit, WindowVisibility::Minimized, eligibility),
                         Response::None
                     );
                     assert_eq!(dialog.phase, Phase::Choosing { power_off });
@@ -363,7 +325,6 @@ mod tests {
         fn only_cancel_restores_the_window_state_from_before_the_dialog() {
             for (visibility, response) in [
                 (WindowVisibility::Visible, Response::None),
-                (WindowVisibility::Hidden, Response::Hide),
                 (WindowVisibility::Minimized, Response::Minimize),
             ] {
                 for eligible in [true, false] {
@@ -379,13 +340,13 @@ mod tests {
 
         #[test]
         fn a_new_close_supersedes_pending_cancel_restoration() {
-            for visibility in [WindowVisibility::Hidden, WindowVisibility::Minimized] {
+            for visibility in [WindowVisibility::Visible, WindowVisibility::Minimized] {
                 let mut dialog = DialogState::default();
                 dialog.request(Request::Quit, visibility, false);
                 dialog.action(Action::Cancel);
                 assert_eq!(
                     dialog.request(Request::Quit, WindowVisibility::Visible, true),
-                    Response::Show
+                    Response::None
                 );
                 assert_eq!(dialog.state().response, Response::None);
                 assert_eq!(dialog.phase, Phase::Choosing { power_off: true });
@@ -419,7 +380,7 @@ mod tests {
                 dialog.request(Request::Quit, WindowVisibility::Visible, true),
                 Response::None
             );
-            assert!(!dialog.state().quit_enabled);
+            assert_eq!(dialog.phase, Phase::Powering);
         }
 
         #[test]
@@ -437,11 +398,11 @@ mod tests {
 
         #[test]
         fn ready_update_uses_its_own_end_and_blocks_later_quit_or_power_requests() {
-            for prior_visibility in [WindowVisibility::Visible, WindowVisibility::Hidden] {
+            for prior_visibility in [WindowVisibility::Visible, WindowVisibility::Minimized] {
                 let mut dialog = DialogState::default();
                 dialog.request(Request::Quit, prior_visibility, true);
                 dialog.action(Action::Cancel);
-                // An old cancellation must not hide the desktop instead of ending it.
+                // An old cancellation must not minimize instead of ending the desktop.
                 dialog.update_ready();
                 assert_eq!(dialog.phase, Phase::Ending);
                 assert_eq!(dialog.action(Action::PowerOff), ActionEffect::None);
@@ -451,10 +412,8 @@ mod tests {
                     Response::None
                 );
                 let state = dialog.state();
-                assert!(!state.quit_enabled);
                 assert_eq!(state.response, Response::End(End::Update));
                 let consumed = dialog.state();
-                assert!(!consumed.quit_enabled);
                 assert_eq!(consumed.response, Response::None);
             }
         }
@@ -463,7 +422,7 @@ mod tests {
         fn replay_power_completion_or_failure_produces_one_terminal_decision() {
             for failed in [false, true] {
                 let mut dialog = DialogState::default();
-                dialog.request(Request::Quit, WindowVisibility::Hidden, true);
+                dialog.request(Request::Quit, WindowVisibility::Minimized, true);
                 dialog.action(Action::PowerOff);
                 for tick in 0..4 {
                     let changed = if failed {
@@ -500,12 +459,12 @@ mod tests {
         #[test]
         fn rejected_power_request_keeps_the_original_power_choice() {
             let mut dialog = DialogState::default();
-            dialog.request(Request::Quit, WindowVisibility::Hidden, true);
+            dialog.request(Request::Quit, WindowVisibility::Minimized, true);
             dialog.action(Action::PowerOff);
             dialog.rejected();
             assert_eq!(dialog.phase, Phase::Choosing { power_off: true });
             dialog.action(Action::Cancel);
-            assert_eq!(dialog.state().response, Response::Hide);
+            assert_eq!(dialog.state().response, Response::Minimize);
         }
     }
 }

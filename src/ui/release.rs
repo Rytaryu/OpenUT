@@ -8,9 +8,6 @@ use openut::steamvr_settings::{HubDriverError, HubDriverState};
 #[cfg(windows)]
 pub(crate) const UPDATE_BANNER: &str = "新しいバージョンがあります";
 #[cfg(windows)]
-pub(crate) const AUTOSTART_NOTICE: &str =
-    "サインインすると、OpenUTがトレイで始まり、トラッカーを起こす命令も送ります";
-#[cfg(windows)]
 pub(crate) const NEXT_RECORD_NOTICE: &str = "次にOpenUTを起動したときに、記録を取ります";
 #[cfg(any(windows, test))]
 pub(crate) const ISSUE_URL: &str =
@@ -21,7 +18,6 @@ pub(crate) enum Tone {
     Ok,
     Waiting,
     Fault,
-    Info,
     Working,
 }
 
@@ -167,14 +163,6 @@ impl UpdateFailure {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Omitted {
-    Environment,
-    Logs,
-    Recording,
-    RecordingTooLarge,
-}
-
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ReportState {
     pub(crate) working: bool,
@@ -191,10 +179,11 @@ impl ReportState {
         true
     }
 
-    pub(crate) fn finished(&mut self, result: Result<(bool, bool, Vec<Omitted>), ()>) {
+    /// Export contents stay in the report README; only opening the folder needs an action.
+    pub(crate) fn finished(&mut self, result: Result<bool, ()>) {
         self.working = false;
         self.notices.clear();
-        let Ok((_recording, explorer_opened, omitted)) = result else {
+        let Ok(explorer_opened) = result else {
             self.notices
                 .push(Inline::new(Tone::Fault, "ファイルを作れませんでした"));
             return;
@@ -203,21 +192,6 @@ impl ReportState {
             Tone::Ok,
             "匿名化した報告用のファイルを作成しました",
         ));
-        for omission in omitted {
-            let text = match omission {
-                Omitted::Environment => {
-                    "環境の情報は、個人の情報を除けなかったため、入れていません"
-                }
-                Omitted::Logs => {
-                    "アプリのログの一部は、個人の情報を除けなかったため、入れていません"
-                }
-                Omitted::Recording => {
-                    "ドングルの記録は、個人の情報を除けなかったため、入れていません"
-                }
-                Omitted::RecordingTooLarge => "ドングルの記録は、大きすぎるため、入れていません",
-            };
-            self.notices.push(Inline::new(Tone::Info, text));
-        }
         if !explorer_opened {
             self.notices.push(Inline::new(Tone::Fault, "フォルダーを開けませんでした。\nファイルは%LOCALAPPDATA%\\OpenUT\\reportsにあります"));
         }
@@ -346,21 +320,12 @@ pub(crate) enum RegistrationNotice {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct Cards {
     pub(crate) registration: Option<RegistrationNotice>,
-    first_visible: Option<Duration>,
     registration_shown: bool,
     connected_since_shown: bool,
     pub(crate) updated_version: Option<String>,
-    pub(crate) firmware: Vec<String>,
 }
 
 impl Cards {
-    #[cfg(windows)]
-    pub(crate) fn next_repaint_after(&self, now: Duration) -> Option<Duration> {
-        (self.registration == Some(RegistrationNotice::Registered))
-            .then_some(self.first_visible?)
-            .map(|first| (first + Duration::from_secs(30)).saturating_sub(now))
-    }
-
     pub(crate) fn observe_connection(&mut self, connected: Option<bool>) -> bool {
         if self.registration != Some(RegistrationNotice::RegisteredWhileRunning) {
             return false;
@@ -379,40 +344,35 @@ impl Cards {
         false
     }
 
-    pub(crate) fn visible(&mut self, now: Duration, connected: Option<bool>) -> Vec<Card> {
+    pub(crate) fn visible(&mut self, _now: Duration, connected: Option<bool>) -> Vec<Card> {
         if self.registration == Some(RegistrationNotice::Registered) {
-            let first = *self.first_visible.get_or_insert(now);
-            if now.saturating_sub(first) >= Duration::from_secs(30) {
-                self.registration = None;
-            }
+            self.registration = None;
         }
         self.registration_shown |= self.registration.is_some();
         self.observe_connection(connected);
         let mut result = Vec::new();
-        if let Some(kind) = self.registration {
-            let (tone, headline, action, help) = match kind {
-                RegistrationNotice::Registered => {
-                    (Tone::Ok, "SteamVRにOpenUTを登録しました", None, false)
-                }
-                RegistrationNotice::RegisteredWhileRunning => (
-                    Tone::Waiting,
-                    "SteamVRを再起動すると、トラッカーが出ます",
-                    None,
-                    false,
-                ),
-                RegistrationNotice::Missing => (
-                    Tone::Waiting,
-                    "SteamVRが見つかりません",
-                    Some("SteamVRを入れてから、OpenUTを再起動してください"),
-                    false,
-                ),
-                RegistrationNotice::Failed => (
-                    Tone::Fault,
-                    "SteamVRにOpenUTを登録できませんでした",
-                    None,
-                    true,
-                ),
-            };
+        let registration = match self.registration {
+            Some(RegistrationNotice::Registered) | None => None,
+            Some(RegistrationNotice::RegisteredWhileRunning) => Some((
+                Tone::Waiting,
+                "SteamVRを再起動すると、トラッカーが出ます",
+                None,
+                false,
+            )),
+            Some(RegistrationNotice::Missing) => Some((
+                Tone::Waiting,
+                "SteamVRが見つかりません",
+                Some("SteamVRを入れてから、OpenUTを再起動してください"),
+                false,
+            )),
+            Some(RegistrationNotice::Failed) => Some((
+                Tone::Fault,
+                "SteamVRにOpenUTを登録できませんでした",
+                None,
+                true,
+            )),
+        };
+        if let Some((tone, headline, action, help)) = registration {
             result.push(Card {
                 tone,
                 headline: headline.to_owned(),
@@ -428,14 +388,6 @@ impl Cards {
                 help: false,
             });
         }
-        result.extend(self.firmware.iter().map(|version| Card {
-            tone: Tone::Info,
-            headline: format!(
-                "ファームウェア{version}は、このバージョンのOpenUTで確かめていません"
-            ),
-            action: None,
-            help: false,
-        }));
         result
     }
 }
@@ -780,33 +732,20 @@ mod tests {
     }
 
     #[test]
-    fn report_success_is_one_line_and_keeps_omissions_and_folder_errors() {
+    fn report_success_is_one_line_and_keeps_folder_opening_errors() {
         let mut state = ReportState::default();
         assert!(state.begin());
         assert!(!state.begin());
-        state.finished(Ok((
-            true,
-            false,
-            vec![
-                Omitted::Environment,
-                Omitted::Logs,
-                Omitted::Recording,
-                Omitted::RecordingTooLarge,
-            ],
-        )));
+        state.finished(Ok(false));
         assert!(!state.working);
-        assert_eq!(state.notices.len(), 6);
+        assert_eq!(state.notices.len(), 2);
         assert_eq!(
             state.notices[0],
             Inline::new(Tone::Ok, "匿名化した報告用のファイルを作成しました")
         );
-        assert_eq!(state.notices[1].tone, Tone::Info);
-        assert_eq!(state.notices.last().unwrap().tone, Tone::Fault);
+        assert_eq!(state.notices[1].tone, Tone::Fault);
         assert!(
-            state
-                .notices
-                .last()
-                .unwrap()
+            state.notices[1]
                 .text
                 .contains("%LOCALAPPDATA%\\OpenUT\\reports")
         );
@@ -819,19 +758,17 @@ mod tests {
     }
 
     #[test]
-    fn report_success_copy_does_not_depend_on_recording_contents() {
-        for recording in [false, true] {
-            let mut report = ReportState::default();
-            assert!(report.begin());
-            report.finished(Ok((recording, true, Vec::new())));
-            assert_eq!(
-                report.notices,
-                vec![Inline::new(
-                    Tone::Ok,
-                    "匿名化した報告用のファイルを作成しました"
-                )]
-            );
-        }
+    fn report_success_has_no_content_summary() {
+        let mut report = ReportState::default();
+        assert!(report.begin());
+        report.finished(Ok(true));
+        assert_eq!(
+            report.notices,
+            vec![Inline::new(
+                Tone::Ok,
+                "匿名化した報告用のファイルを作成しました"
+            )]
+        );
     }
 
     #[test]
@@ -869,14 +806,14 @@ mod tests {
     }
 
     #[test]
-    fn registered_card_lifetime_starts_when_first_shown_not_at_autostart() {
+    fn registration_while_steamvr_is_stopped_never_shows_a_card() {
         let mut cards = Cards {
             registration: Some(RegistrationNotice::Registered),
             ..Cards::default()
         };
-        assert_eq!(cards.visible(Duration::from_secs(900), None).len(), 1);
-        assert_eq!(cards.visible(Duration::from_secs(929), None).len(), 1);
-        assert!(cards.visible(Duration::from_secs(930), None).is_empty());
+        for at in [0, 30, 900] {
+            assert!(cards.visible(Duration::from_secs(at), None).is_empty());
+        }
     }
 
     #[test]
@@ -929,19 +866,17 @@ mod tests {
     }
 
     #[test]
-    fn update_and_changed_registration_cards_coexist_without_sharing_a_lifetime() {
+    fn a_suppressed_registration_does_not_hide_the_update_card() {
         let mut cards = Cards {
             registration: Some(RegistrationNotice::Registered),
             updated_version: Some("0.1.0-beta.2".to_owned()),
             ..Default::default()
         };
-        let shown = cards.visible(Duration::from_secs(900), None);
-        assert_eq!(shown.len(), 2);
-        assert!(shown[0].headline.contains("登録しました"));
-        assert!(shown[1].headline.contains("に更新しました"));
-        let shown = cards.visible(Duration::from_secs(930), None);
-        assert_eq!(shown.len(), 1);
-        assert!(shown[0].headline.contains("に更新しました"));
+        for at in [0, 30, 900] {
+            let shown = cards.visible(Duration::from_secs(at), None);
+            assert_eq!(shown.len(), 1);
+            assert_eq!(shown[0].headline, "OpenUT 0.1.0-beta.2に更新しました");
+        }
     }
 
     #[test]
@@ -967,19 +902,18 @@ mod tests {
     }
 
     #[test]
-    fn main_cards_keep_registration_update_then_firmware_order_without_paths() {
+    fn main_cards_keep_registration_then_update_order_without_paths() {
         let mut cards = Cards {
             registration: Some(RegistrationNotice::Failed),
             updated_version: Some("0.1.0-beta.2".to_owned()),
-            firmware: vec!["test-fw".to_owned()],
             ..Cards::default()
         };
         let output = cards.visible(Duration::ZERO, None);
-        assert_eq!(output.len(), 3);
+        assert_eq!(output.len(), 2);
+        assert_eq!(output[0].headline, "SteamVRにOpenUTを登録できませんでした");
         assert!(output[0].help);
         assert!(output[1].headline.contains("に更新しました"));
         assert_eq!(output[1].action, None);
-        assert_eq!(output[2].tone, Tone::Info);
     }
 }
 

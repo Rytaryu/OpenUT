@@ -54,7 +54,6 @@ pub fn message(context: Context, console_line: &str) -> Option<String> {
     match context.scene {
         Scene::RemovedTry => Some(console_line.to_owned()),
         Scene::Arguments => Some(format!("起動の引数が正しくありません\n{console_line}")),
-        Scene::Desktop if context.autostart && !context.desktop.window_opened => None,
         Scene::Desktop => {
             if console_line == crate::paths::TrackerNamesLoadNotice::Busy.message() {
                 Some(console_line.to_owned())
@@ -87,7 +86,7 @@ pub fn native_cleanup_with<E>(
     record: impl FnOnce(&str),
 ) -> Result<(), String> {
     result.map_err(|_| {
-        let line = "ウィンドウとトレイの処理が途中で終了しました。";
+        let line = "ウィンドウの処理が途中で終了しました。";
         record(line);
         line.to_owned()
     })

@@ -23,15 +23,19 @@ use crate::ui::{exit::ActionEffect, pairing::row_action, view};
 
 const TRACKING_WAIT_S: u64 = 60;
 
-pub(in crate::ui) fn run(options: RunOptions) -> openut::early_error::DesktopOutcome {
+pub(in crate::ui) fn run(
+    options: RunOptions,
+    instance: &openut::single_instance::DesktopGuard,
+) -> openut::early_error::DesktopOutcome {
     let mut state = openut::early_error::DesktopState::default();
-    let result = run_inner(options, &mut state);
+    let result = run_inner(options, &mut state, instance);
     openut::early_error::DesktopOutcome { result, state }
 }
 
 fn run_inner(
     options: RunOptions,
     state: &mut openut::early_error::DesktopState,
+    instance: &openut::single_instance::DesktopGuard,
 ) -> Result<i32, String> {
     let options = openut::run::prepare_options(options);
     let desktop_launch = openut::autostart::DesktopLaunch::from_autostart(options.autostart);
@@ -56,7 +60,6 @@ fn run_inner(
     let window = Rc::new(RefCell::new(Window {
         settings: Some(settings),
         features,
-        first_refresh: desktop_launch.opens_initial_window(),
         ..Window::default()
     }));
     let refresh_window = Rc::clone(&window);
@@ -93,6 +96,7 @@ fn run_inner(
             }),
             state: Box::new(move || state_window.borrow_mut().exit.state()),
         },
+        Some(instance),
     );
     *state = result.state;
     let result = result.result;
@@ -223,7 +227,6 @@ struct Window {
     setup: Option<SetupSnapshot>,
     power: Option<PowerSnapshot>,
     waiting: DisplayModel,
-    first_refresh: bool,
     dialog: Dialogs,
     host: Option<DeviceRow>,
     setup_open: bool,
@@ -247,7 +250,6 @@ impl Default for Window {
             setup: None,
             power: None,
             waiting: view::waiting(),
-            first_refresh: true,
             dialog: Dialogs::default(),
             host: None,
             setup_open: false,
@@ -272,7 +274,11 @@ impl Window {
     fn observe(&mut self, session: &TrialUiSession) -> bool {
         let pairing = session.pairing_snapshot();
         let mut changed = match (&self.pairing, &pairing) {
-            (Some(old), Some(next)) => old.display != next.display || old.pairing != next.pairing,
+            (Some(old), Some(next)) => {
+                old.display != next.display
+                    || old.pairing != next.pairing
+                    || old.open_available != next.open_available
+            }
             (None, None) => false,
             _ => true,
         };
@@ -324,7 +330,6 @@ impl Window {
             changed |= settings.observe_steamvr_connection(session.steamvr_connected());
             settings.observe_display(&display);
             settings.merge_known_values(&session.report_known_values());
-            changed |= settings.firmware_notices(session.take_firmware_notices());
         }
         changed
     }
@@ -349,8 +354,10 @@ impl Window {
         visibility: shell::WindowVisibility,
         can_power_off: bool,
     ) -> shell::Response {
+        let was_open = self.exit.visible();
         let response = self.exit.request(request, visibility, can_power_off);
-        if response == shell::Response::Show {
+        // A visible window opens the exit dialog without a restoration command.
+        if !was_open && self.exit.visible() {
             self.blocked = None;
             self.power_reason = None;
             self.dialog.dismiss_reason();
@@ -405,14 +412,8 @@ impl Window {
             .settings
             .as_mut()
             .is_some_and(SettingsWindow::poll_changed);
-        let open_window = std::mem::take(&mut self.first_refresh);
-        (open_window || changed || settings_changed).then(|| {
-            let tray = view::tray(self.display(), TRACKING_WAIT_S);
-            shell::Refresh {
-                overall: tray.overall,
-                tooltip: tray.tooltip,
-                open_window,
-            }
+        (changed || settings_changed).then(|| shell::Refresh {
+            overall: view::window(self.display(), TRACKING_WAIT_S).overall,
         })
     }
 
@@ -561,6 +562,10 @@ impl Window {
         }
         let display = self.display();
         let pairing = self.pairing.as_ref().map(|snapshot| &snapshot.pairing);
+        let open_available = self
+            .pairing
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.open_available);
         let mut window =
             view::trial_window_with_tail_length(display, TRACKING_WAIT_S, serial_tail_length);
         for device in &mut window.devices {
@@ -579,11 +584,11 @@ impl Window {
             ui,
             &window,
             self.error.as_deref(),
-            pairing.and_then(|shown| notice_text(shown.notice)),
+            pairing.and_then(|shown| notice_text(shown.notice, open_available)),
             self.features
                 .contains(openut_command::Operation::Pairing)
                 .then_some(render::PairingControls {
-                    open_available: true,
+                    open_available,
                     unpair_actions: &unpair_actions,
                 }),
             self.features.contains(openut_command::Operation::Setup),
@@ -721,33 +726,53 @@ mod tests {
     #[test]
     fn exit_cancel_keeps_pairing_and_setup_and_dismisses_only_reason_dialogs() {
         for can_power_off in [false, true] {
-            let mut window = Window {
-                setup: Some(snapshot(Stage::Identify)),
-                setup_open: true,
-                blocked: Some(model::restart_required(
-                    openut_runtime::setup::Failure::HubAppeared,
-                )),
-                power_reason: Some(PowerBlock::DongleStopped),
-                error: Some("設定を保存できませんでした".into()),
-                ..Window::default()
-            };
-            window.dialog.open_reply(Ok(true));
-            let setup = window.setup.clone();
-            assert_eq!(
-                window.exit_request(
-                    shell::Request::Quit,
+            for (visibility, show, cancel) in [
+                (
                     shell::WindowVisibility::Visible,
-                    can_power_off,
+                    shell::Response::None,
+                    shell::Response::None,
                 ),
-                shell::Response::Show
-            );
-            assert!(window.blocked.is_none() && window.power_reason.is_none());
-            window.exit.action(exit::Action::Cancel);
-            assert_eq!(window.exit.state().response, shell::Response::None);
-            assert!(!window.exit.visible());
-            assert!(window.dialog.visible() && window.setup_open);
-            assert_eq!(window.setup, setup);
-            assert_eq!(window.error.as_deref(), Some("設定を保存できませんでした"));
+                (
+                    shell::WindowVisibility::Minimized,
+                    shell::Response::Show,
+                    shell::Response::Minimize,
+                ),
+            ] {
+                let mut window = Window {
+                    setup: Some(snapshot(Stage::Identify)),
+                    setup_open: true,
+                    blocked: Some(model::restart_required(
+                        openut_runtime::setup::Failure::HubAppeared,
+                    )),
+                    power_reason: Some(PowerBlock::DongleStopped),
+                    error: Some("設定を保存できませんでした".into()),
+                    ..Window::default()
+                };
+                window.dialog.open_reply(Ok(true));
+                let setup = window.setup.clone();
+                assert_eq!(
+                    window.exit_request(shell::Request::Quit, visibility, can_power_off),
+                    show,
+                );
+                assert!(window.exit.visible());
+                assert!(window.blocked.is_none() && window.power_reason.is_none());
+                // Restoring the minimized window must not change cancellation.
+                assert_eq!(
+                    window.exit_request(
+                        shell::Request::Quit,
+                        shell::WindowVisibility::Visible,
+                        can_power_off,
+                    ),
+                    shell::Response::None
+                );
+                window.exit.action(exit::Action::Cancel);
+                assert_eq!(window.exit.state().response, cancel);
+                assert_eq!(window.exit.state().response, shell::Response::None);
+                assert!(!window.exit.visible());
+                assert!(window.dialog.visible() && window.setup_open);
+                assert_eq!(window.setup, setup);
+                assert_eq!(window.error.as_deref(), Some("設定を保存できませんでした"));
+            }
         }
     }
 

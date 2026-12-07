@@ -215,6 +215,12 @@ impl Activation {
     }
 }
 
+/// Reuse the restart boundary for a single activation requested by another
+/// desktop invocation. Restoration remains the caller's responsibility.
+pub fn activate_window(window: &winit::window::Window) -> Option<ActivationResult> {
+    Activation::new(true, true).show(window)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -35,19 +35,23 @@ pub(super) fn attach_parent_console() {
     console::attach_parent();
 }
 
-pub(super) fn run(launch: DesktopLaunch) -> openut::early_error::DesktopOutcome {
+pub(super) fn run(
+    launch: DesktopLaunch,
+    instance: &openut::single_instance::DesktopGuard,
+) -> openut::early_error::DesktopOutcome {
     let mut state = openut::early_error::DesktopState::default();
-    let result = run_inner(launch, &mut state);
+    let result = run_inner(launch, &mut state, instance);
     openut::early_error::DesktopOutcome { result, state }
 }
 
 fn run_inner(
     launch: DesktopLaunch,
     state: &mut openut::early_error::DesktopState,
+    instance: &openut::single_instance::DesktopGuard,
 ) -> Result<i32, String> {
     let session = Rc::new(WatchSession::spawn()?);
     let window_session = Rc::clone(&session);
-    let display = Rc::new(RefCell::new(Display::new(launch)));
+    let display = Rc::new(RefCell::new(Display::new()));
     let window_display = Rc::clone(&display);
     let mut autostart = AutostartSettings::start(launch);
     let mut settings_open = false;
@@ -96,7 +100,7 @@ fn run_inner(
                     Vec::<crate::ui::release::Card>::new(),
                 )
             });
-            // Hidden windows are not drawn. Clear before the first frame after reopening.
+            // Initialize preferences once; activating this window preserves its page.
             if previous_openings != openings {
                 settings.hidden();
                 previous_openings = openings;
@@ -204,35 +208,29 @@ fn run_inner(
             );
             if changed {
                 refreshed.or_else(|| {
-                    let tray = view::tray(&display.model, session.tracking_wait_s());
                     Some(shell::Refresh {
-                        overall: tray.overall,
-                        tooltip: tray.tooltip,
-                        open_window: false,
+                        overall: view::window(&display.model, session.tracking_wait_s()).overall,
                     })
                 })
             } else {
                 refreshed
             }
         })),
+        Some(instance),
     );
     *state = outcome.state;
     outcome.result.map(|_| 0)
 }
 
 struct Display {
-    launch: DesktopLaunch,
     model: DisplayModel,
-    first_display: bool,
     error: Option<String>,
 }
 
 impl Display {
-    fn new(launch: DesktopLaunch) -> Self {
+    fn new() -> Self {
         Self {
-            launch,
             model: view::waiting(),
-            first_display: true,
             error: None,
         }
     }
@@ -243,94 +241,38 @@ impl Display {
         error: Option<String>,
         tracking_wait_s: u64,
     ) -> Option<shell::Refresh> {
-        let mut first_missing_folder = false;
         let mut changed = false;
-        if let Some(model) = model {
-            if self.first_display {
-                self.first_display = false;
-                first_missing_folder = model.pick_folder;
-            }
-            if model != self.model {
-                self.model = model;
-                changed = true;
-            }
+        if let Some(model) = model
+            && model != self.model
+        {
+            self.model = model;
+            changed = true;
         }
-        let new_error = error.is_some() && error != self.error;
         if error != self.error {
             self.error = error;
             changed = true;
         }
-        let open_window = self.launch.opens_on_status(first_missing_folder, new_error);
-        if !(changed || open_window) {
-            return None;
-        }
-        let mut tray = view::tray(&self.model, tracking_wait_s);
-        if self.launch == DesktopLaunch::Autostart && self.model.pick_folder {
-            tray.tooltip = "待機中：VIVE Hubのログが見つかりません".to_owned();
-        }
-        Some(shell::Refresh {
-            overall: tray.overall,
-            tooltip: tray.tooltip,
-            open_window,
+        changed.then(|| shell::Refresh {
+            overall: view::window(&self.model, tracking_wait_s).overall,
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DesktopLaunch, Display, view};
+    use super::{Display, view};
 
     #[test]
-    fn first_missing_folder_opens_the_window_once_and_terminal_errors_open_it() {
-        let mut state = Display::new(DesktopLaunch::Manual);
-        let mut missing_folder = view::waiting();
-        missing_folder.pick_folder = true;
+    fn folder_and_watcher_updates_repaint_only_when_the_display_changes() {
+        let mut state = Display::new();
+        let mut missing = view::waiting();
+        missing.pick_folder = true;
         assert!(state.refresh(None, None, 60).is_none());
-        assert!(
-            state
-                .refresh(Some(missing_folder.clone()), None, 60)
-                .unwrap()
-                .open_window
-        );
-        assert!(
-            state
-                .refresh(Some(missing_folder.clone()), None, 60)
-                .is_none()
-        );
-        assert!(
-            !state
-                .refresh(Some(view::waiting()), None, 60)
-                .unwrap()
-                .open_window
-        );
-        assert!(
-            !state
-                .refresh(Some(missing_folder), None, 60)
-                .unwrap()
-                .open_window
-        );
-        assert!(
-            state
-                .refresh(None, Some("テストのエラー".to_owned()), 60)
-                .unwrap()
-                .open_window
-        );
-    }
-
-    #[test]
-    fn autostart_stays_in_the_tray_with_a_missing_folder_or_watcher_error() {
-        let mut state = Display::new(DesktopLaunch::Autostart);
-        let mut missing_folder = view::waiting();
-        missing_folder.pick_folder = true;
-        let refresh = state.refresh(Some(missing_folder), None, 60).unwrap();
-        assert!(!refresh.open_window);
-        assert!(refresh.tooltip.contains("ログが見つかりません"));
-        assert!(
-            !state
-                .refresh(None, Some("テストのエラー".to_owned()), 60)
-                .unwrap()
-                .open_window
-        );
+        assert!(state.refresh(Some(missing.clone()), None, 60).is_some());
+        assert!(state.refresh(Some(missing), None, 60).is_none());
+        let error = Some("テストのエラー".to_owned());
+        assert!(state.refresh(None, error.clone(), 60).is_some());
+        assert!(state.refresh(None, error, 60).is_none());
     }
 }
 

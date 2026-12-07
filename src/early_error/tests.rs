@@ -20,10 +20,7 @@ fn context() -> Context {
 #[test]
 fn desktop_errors_cover_both_sides_of_the_first_frame_and_keep_busy_text() {
     let busy = crate::paths::TrackerNamesLoadNotice::Busy.message();
-    assert_eq!(
-        busy,
-        "OpenUTはすでに起動しています\nトレイのOpenUTのアイコンから開いてください"
-    );
+    assert_eq!(busy, "OpenUTはすでに起動しています");
     for opened in [false, true] {
         let mut input = context();
         input.desktop.window_opened = opened;
@@ -36,10 +33,10 @@ fn desktop_errors_cover_both_sides_of_the_first_frame_and_keep_busy_text() {
 }
 
 #[test]
-fn background_suppression_ends_after_the_window_has_ever_opened() {
+fn autostart_failures_are_visible_before_and_after_the_first_window() {
     let mut input = context();
     input.autostart = true;
-    assert_eq!(message(input, FAILURE), None);
+    assert!(message(input, FAILURE).is_some());
     input.desktop.window_opened = true;
     assert!(message(input, FAILURE).is_some());
 }
@@ -148,10 +145,7 @@ fn user_quit_cleanup_error_is_logged_as_fixed_text_without_a_dialog() {
         logged.borrow_mut().push(line.to_owned())
     })
     .unwrap_err();
-    assert_eq!(
-        *logged.borrow(),
-        ["ウィンドウとトレイの処理が途中で終了しました。"]
-    );
+    assert_eq!(*logged.borrow(), ["ウィンドウの処理が途中で終了しました。"]);
     assert!(!error.contains("synthetic-private-native-detail"));
     let mut input = context();
     input.desktop = DesktopState {
@@ -213,8 +207,8 @@ fn saved_startup_and_window_events_replay_notification_decisions_in_order() {
                 }
             }
             "open" => input.desktop.window_opened = true,
-            // Hiding changes visibility, not whether the window has ever opened.
-            "hide" => assert!(input.desktop.window_opened),
+            // Minimizing does not change whether the window has ever opened.
+            "minimize" => assert!(input.desktop.window_opened),
             "quit" => input.desktop.end = DesktopEnd::UserQuit,
             "restart" => input.desktop.end = DesktopEnd::Restart,
             "error" => {

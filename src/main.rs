@@ -27,31 +27,11 @@ fn main() -> ExitCode {
     } else {
         args
     };
-    #[cfg(windows)]
-    if openut::restart::update::is_updated()
-        && let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty())
-    {
-        openut::update::install_io::cleanup_after_update(
-            &std::path::PathBuf::from(local)
-                .join("OpenUT")
-                .join("updates"),
-        );
-    }
     let args = args.into_iter();
     #[cfg(windows)]
     let args = {
         let mut args = args.peekable();
         let request = cli::desktop_request(&mut args);
-        if let Ok(request) = &request
-            && request.is_some()
-            && cli::use_process_app_id(request.as_ref(), openut::installer_io::is_installed())
-            && let Err(error) = app_id_windows::set_process_id()
-        {
-            eprintln!(
-                "OpenUT の通知とタスクバーの識別子を設定できませんでした（エラーコード 0x{:08X}）。",
-                error.code().0 as u32
-            );
-        }
         match request {
             Ok(Some(launch)) => return desktop(launch),
             Ok(None) => {}
@@ -87,10 +67,40 @@ fn main() -> ExitCode {
 fn desktop(request: cli::DesktopRequest) -> ExitCode {
     let background =
         matches!(&request, cli::DesktopRequest::Integrated(options) if options.autostart);
+    openut::single_instance::with_primary(
+        || openut::single_instance::enter(background),
+        |instance| desktop_primary(request, background, instance),
+    )
+    .unwrap_or(ExitCode::SUCCESS)
+}
+
+#[cfg(windows)]
+fn desktop_primary(
+    request: cli::DesktopRequest,
+    background: bool,
+    instance: &openut::single_instance::DesktopGuard,
+) -> ExitCode {
+    if openut::restart::update::is_updated()
+        && let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty())
+    {
+        openut::update::install_io::cleanup_after_update(
+            &std::path::PathBuf::from(local)
+                .join("OpenUT")
+                .join("updates"),
+        );
+    }
+    if cli::use_process_app_id(Some(&request), openut::installer_io::is_installed())
+        && let Err(error) = app_id_windows::set_process_id()
+    {
+        eprintln!(
+            "OpenUT の通知とタスクバーの識別子を設定できませんでした（エラーコード 0x{:08X}）。",
+            error.code().0 as u32
+        );
+    }
     let result = match request {
-        cli::DesktopRequest::Integrated(options) => ui::run_integrated_report(options),
+        cli::DesktopRequest::Integrated(options) => ui::run_integrated_report(options, instance),
         cli::DesktopRequest::LogWatch => {
-            ui::run_desktop_report(openut::autostart::DesktopLaunch::Manual)
+            ui::run_desktop_report(openut::autostart::DesktopLaunch::Manual, instance)
         }
     };
     match result.result {

@@ -297,7 +297,7 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
     );
 
     state.change_page(SettingsPage::Report);
-    state.release.report.finished(Ok((true, true, Vec::new())));
+    state.release.report.finished(Ok(true));
     let (ctx, capture, output) = capture_settings(&mut state);
     assert_visible_text(&output, "匿名化した報告用のファイルを作成しました");
     for unwanted in ["まだどこにも", "中身を確かめて", "体の動き"] {

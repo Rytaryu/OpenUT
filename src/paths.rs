@@ -64,9 +64,7 @@ pub enum TrackerNamesLoadNotice {
 impl TrackerNamesLoadNotice {
     pub fn message(self) -> &'static str {
         match self {
-            Self::Busy => {
-                "OpenUTはすでに起動しています\nトレイのOpenUTのアイコンから開いてください"
-            }
+            Self::Busy => "OpenUTはすでに起動しています",
             Self::Recreated => {
                 "トラッカーの名前の表が壊れているか、対応していない版です。元の表を退避し、新しい表を使います。"
             }

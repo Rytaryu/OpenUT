@@ -11,7 +11,6 @@ pub(super) struct Png {
 pub(super) struct Icons {
     pub(super) window: Png,
     pub(super) frame: Png,
-    pub(super) tray: Png,
 }
 
 macro_rules! png {
@@ -29,7 +28,7 @@ macro_rules! png {
     };
 }
 
-pub(super) fn select(overall: Overall, scale: Option<f64>) -> Icons {
+pub(super) fn select(_overall: Overall, scale: Option<f64>) -> Icons {
     // Choose the first sufficient source size rather than enlarging a smaller
     // icon. Invalid/missing native DPI uses the approved 200% fallback.
     let scale = scale
@@ -67,26 +66,7 @@ pub(super) fn select(overall: Overall, scale: Option<f64>) -> Icons {
         24 => png!("frame", 24),
         _ => png!("frame", 32),
     };
-    macro_rules! tray {
-        ($state:literal) => {
-            match size {
-                16 => png!(concat!("tray-", $state), 16),
-                20 => png!(concat!("tray-", $state), 20),
-                24 => png!(concat!("tray-", $state), 24),
-                _ => png!(concat!("tray-", $state), 32),
-            }
-        };
-    }
-    let tray = match overall {
-        Overall::Ok => tray!("ok"),
-        Overall::Waiting => tray!("wait"),
-        Overall::Fault => tray!("fault"),
-    };
-    Icons {
-        window,
-        frame,
-        tray,
-    }
+    Icons { window, frame }
 }
 
 #[cfg(test)]
@@ -110,11 +90,7 @@ mod tests {
             assert_eq!(wait.window, fault.window);
             assert_eq!(ok.frame, wait.frame);
             assert_eq!(wait.frame, fault.frame);
-            assert_ne!(ok.tray, wait.tray);
-            assert_ne!(wait.tray, fault.tray);
-            assert_ne!(ok.tray, fault.tray);
-            // Identity assets use the two approved green colours; frame and
-            // window must not accidentally share the tray's status asset.
+            // Window and frame use separate approved identity assets.
             assert_ne!(ok.window.bytes, ok.frame.bytes);
         }
     }
@@ -136,7 +112,6 @@ mod tests {
             let icons = select(Overall::Fault, scale);
             assert_eq!(png_size(icons.window), (window, window));
             assert_eq!(png_size(icons.frame), (frame, frame));
-            assert_eq!(png_size(icons.tray), (frame, frame));
         }
     }
 }
