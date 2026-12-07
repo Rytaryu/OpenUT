@@ -354,8 +354,10 @@ impl Window {
         visibility: shell::WindowVisibility,
         can_power_off: bool,
     ) -> shell::Response {
+        let was_open = self.exit.visible();
         let response = self.exit.request(request, visibility, can_power_off);
-        if response == shell::Response::Show {
+        // A visible window opens the exit dialog without a restoration command.
+        if !was_open && self.exit.visible() {
             self.blocked = None;
             self.power_reason = None;
             self.dialog.dismiss_reason();
@@ -724,33 +726,53 @@ mod tests {
     #[test]
     fn exit_cancel_keeps_pairing_and_setup_and_dismisses_only_reason_dialogs() {
         for can_power_off in [false, true] {
-            let mut window = Window {
-                setup: Some(snapshot(Stage::Identify)),
-                setup_open: true,
-                blocked: Some(model::restart_required(
-                    openut_runtime::setup::Failure::HubAppeared,
-                )),
-                power_reason: Some(PowerBlock::DongleStopped),
-                error: Some("設定を保存できませんでした".into()),
-                ..Window::default()
-            };
-            window.dialog.open_reply(Ok(true));
-            let setup = window.setup.clone();
-            assert_eq!(
-                window.exit_request(
-                    shell::Request::Quit,
+            for (visibility, show, cancel) in [
+                (
                     shell::WindowVisibility::Visible,
-                    can_power_off,
+                    shell::Response::None,
+                    shell::Response::None,
                 ),
-                shell::Response::Show
-            );
-            assert!(window.blocked.is_none() && window.power_reason.is_none());
-            window.exit.action(exit::Action::Cancel);
-            assert_eq!(window.exit.state().response, shell::Response::None);
-            assert!(!window.exit.visible());
-            assert!(window.dialog.visible() && window.setup_open);
-            assert_eq!(window.setup, setup);
-            assert_eq!(window.error.as_deref(), Some("設定を保存できませんでした"));
+                (
+                    shell::WindowVisibility::Minimized,
+                    shell::Response::Show,
+                    shell::Response::Minimize,
+                ),
+            ] {
+                let mut window = Window {
+                    setup: Some(snapshot(Stage::Identify)),
+                    setup_open: true,
+                    blocked: Some(model::restart_required(
+                        openut_runtime::setup::Failure::HubAppeared,
+                    )),
+                    power_reason: Some(PowerBlock::DongleStopped),
+                    error: Some("設定を保存できませんでした".into()),
+                    ..Window::default()
+                };
+                window.dialog.open_reply(Ok(true));
+                let setup = window.setup.clone();
+                assert_eq!(
+                    window.exit_request(shell::Request::Quit, visibility, can_power_off),
+                    show,
+                );
+                assert!(window.exit.visible());
+                assert!(window.blocked.is_none() && window.power_reason.is_none());
+                // Restoring the minimized window must not change cancellation.
+                assert_eq!(
+                    window.exit_request(
+                        shell::Request::Quit,
+                        shell::WindowVisibility::Visible,
+                        can_power_off,
+                    ),
+                    shell::Response::None
+                );
+                window.exit.action(exit::Action::Cancel);
+                assert_eq!(window.exit.state().response, cancel);
+                assert_eq!(window.exit.state().response, shell::Response::None);
+                assert!(!window.exit.visible());
+                assert!(window.dialog.visible() && window.setup_open);
+                assert_eq!(window.setup, setup);
+                assert_eq!(window.error.as_deref(), Some("設定を保存できませんでした"));
+            }
         }
     }
 

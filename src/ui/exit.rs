@@ -281,7 +281,11 @@ mod tests {
                     ),
                 ] {
                     let mut dialog = DialogState::default();
+                    assert!(!dialog.visible());
                     assert_eq!(dialog.request(Request::Quit, prior, power_off), show);
+                    // A visible window needs no Show command, but still opens
+                    // the dialog and must dismiss other reason dialogs.
+                    assert!(dialog.visible());
                     // A repeated close after restoration preserves the original state.
                     assert_eq!(
                         dialog.request(Request::Quit, WindowVisibility::Visible, !power_off),
