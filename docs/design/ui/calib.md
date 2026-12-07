@@ -990,6 +990,6 @@ UI の設計と実装の点検（#670）で、機器の列をメインウィン�
 
 - 残したもの: トラッカーのボタンを短く押して始める操作（`walkthrough.md` の 4.3.8 の 3）。押したトラッカーを組のトラッカーにし、押した時からそのカードを枠で囲む（1.6、`dash-u.png`）。画面では案内しない。
 - 撮り直した画像: `dash-a.png`、`dash-h.png`、`dash-r.png`、`dash-s.png`、`dash-v.png`、`dash-n.png`（3 つの段から 2 つの段へ。`dash-a.png` はボタンも塗りに）、`dash-g.png`、`dash-o.png`（`線で囲んだ`）、`dash-view.png`、`calib-flow.png`、`calib-run.gif`。`dash-size.png` は撮り直すと、画面の下の並びの OpenUT のタブが、いまのロゴのシンボル（#704）になった。`dash-m.png`、`dash-q.png`、`dash-w.png`（`LaserOnly` と値がない形）と、ほかの `dash-*.png` は、撮り直してもバイト単位で同じだった。
-- 実装: `src/steamvr/board/model.rs` の `step_labels`、`start_button`、`Needed`・`NeedsRecalibration` のすること（どれも `start` で分けない）。`src/steamvr/board/pixels.rs` の `start_picture`（3 つの段の 2 つめの絵）は使わなくなる。`layout.rs` は段の数から場所を出すので、直す所はない見込み。トラッカーのボタンで始める処理（`src/calib_flow.rs`、`src/run/calibration.rs`）は変えない。実装の Issue は #IMPL（着手の条件はこの版の PR のマージ）。
-- 使い方の文書（`docs/guide/daily-use.md` の 2 章）は、手順を 3 つと 2 つに分けて書いている。直す依頼はドキュメント担当の Issue（#DOCS）に書いた。
+- 実装: `src/steamvr/board/model.rs` の `step_labels`、`start_button`、`Needed`・`NeedsRecalibration` のすること（どれも `start` で分けない）。`src/steamvr/board/pixels.rs` の `start_picture`（3 つの段の 2 つめの絵）は使わなくなる。`layout.rs` は段の数から場所を出すので、直す所はない見込み。トラッカーのボタンで始める処理（`src/calib_flow.rs`、`src/run/calibration.rs`）は変えない。実装の Issue は #756（着手の条件はこの版の PR #755 のマージ）。
+- 使い方の文書（`docs/guide/daily-use.md` の 2 章）は、手順を 3 つと 2 つに分けて書いている。直す依頼はドキュメント担当の Issue（#757）に書いた。
 
