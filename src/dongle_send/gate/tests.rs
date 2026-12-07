@@ -231,7 +231,7 @@ fn default_gate_fails_closed_even_for_preassembled_valid_handoffs() {
 }
 
 #[test]
-fn release_policy_is_rechecked_at_the_sink_for_every_operation_without_a_queue() {
+fn missing_confirmation_never_blocks_a_valid_catalog_operation_at_the_sink() {
     use openut_command::{COMMANDS, CommandSpec};
 
     let catalog: Vec<_> = COMMANDS
@@ -245,8 +245,7 @@ fn release_policy_is_rechecked_at_the_sink_for_every_operation_without_a_queue()
     for opted_in in [false, true] {
         let features = FeatureSet::available(true, opted_in, &catalog);
         for handoff in forged_operation_handoffs() {
-            // Keep every unconfirmed operation denied as the real catalog gains proof.
-            assert!(!features.allows(handoff.send.id()));
+            assert!(features.allows(handoff.send.id()));
             let gate = SendGate::with_features(ORIGINAL, features);
             gate.set_setup_permit(Some(handoff.seq)).unwrap();
             assert_eq!(
@@ -254,22 +253,18 @@ fn release_policy_is_rechecked_at_the_sink_for_every_operation_without_a_queue()
                 Ok(())
             );
             let mut sink = CountingSink(0);
-            assert_eq!(
-                gate.send_checked(&mut sink, handoff),
-                SendOutcome::Dropped(DropReason::CommandNotAllowed)
-            );
-            assert_eq!(sink.0, 0);
+            assert_eq!(gate.send_checked(&mut sink, handoff), SendOutcome::Sent);
+            assert_eq!(sink.0, 1);
         }
     }
 }
 
 #[test]
-fn current_catalog_allows_only_tc41_at_the_sink_without_development_opt_in() {
-    for (release, opted_in) in [(true, false), (true, true), (false, false)] {
+fn both_build_kinds_allow_every_catalog_operation_without_development_opt_in() {
+    for (release, opted_in) in [(true, false), (true, true), (false, false), (false, true)] {
         let features = FeatureSet::available(release, opted_in, openut_command::COMMANDS);
         for handoff in forged_operation_handoffs() {
-            let is_power = handoff.send.id() == CommandId::Tc41;
-            assert_eq!(features.allows(handoff.send.id()), is_power);
+            assert!(features.allows(handoff.send.id()));
             assert_eq!(
                 handoff.send.valid.check(handoff.send.target, &ORIGINAL),
                 Ok(())
@@ -277,13 +272,8 @@ fn current_catalog_allows_only_tc41_at_the_sink_without_development_opt_in() {
             let gate = SendGate::with_features(ORIGINAL, features);
             gate.set_setup_permit(Some(handoff.seq)).unwrap();
             let mut sink = CountingSink(0);
-            let expected = if is_power {
-                SendOutcome::Sent
-            } else {
-                SendOutcome::Dropped(DropReason::CommandNotAllowed)
-            };
-            assert_eq!(gate.send_checked(&mut sink, handoff), expected);
-            assert_eq!(sink.0, usize::from(is_power));
+            assert_eq!(gate.send_checked(&mut sink, handoff), SendOutcome::Sent);
+            assert_eq!(sink.0, 1);
         }
     }
 }

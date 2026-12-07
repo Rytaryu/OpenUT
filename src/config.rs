@@ -1471,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn config_cannot_authorize_an_unconfirmed_host_query() {
+    fn configuration_cannot_override_runtime_host_query_availability() {
         let config =
             RunConfig::parse("[k4]\nhost_query = true\nhost_query_available = true\n").unwrap();
         assert!(config.k4.runtime.host_query);

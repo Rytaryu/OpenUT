@@ -135,8 +135,7 @@ fn run_inner(
                         SettingRow::Startup
                         | SettingRow::PowerFrequency
                         | SettingRow::UpdateCheck
-                        | SettingRow::RecordNextStart
-                        | SettingRow::UnconfirmedCommands => continue,
+                        | SettingRow::RecordNextStart => continue,
                     }
                     if requested != window_session.notify() {
                         settings.save_result(row, window_session.set_notify(requested));

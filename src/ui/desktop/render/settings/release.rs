@@ -498,27 +498,5 @@ pub(super) fn version(
         state.license_result(crate::ui::licenses::open());
     }
     notices(ui, links, 2, &license_errors);
-    if state.release.development {
-        ui.add_space(12.0);
-        let mut values = Vec::new();
-        if state.save_error == Some(SettingRow::UnconfirmedCommands) {
-            values.push(Inline::new(Tone::Fault, SAVE_ERROR_TEXT));
-        }
-        if state.release.developer_pending() {
-            values.push(Inline::new(Tone::Waiting, release::DEVELOPER_NOTICE));
-        }
-        let development = panel(ui, 1, &values);
-        if toggle(
-            ui,
-            row(development, 0),
-            "確かめる前の命令を使う",
-            &mut state.release.preferences.unconfirmed_commands,
-        ) {
-            action = Some(Action::Unconfirmed(
-                state.release.preferences.unconfirmed_commands,
-            ));
-        }
-        notices(ui, development, 1, &values);
-    }
     action
 }

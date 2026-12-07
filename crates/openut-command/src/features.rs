@@ -1,4 +1,4 @@
-//! The one command-to-feature table and the release permission decision (REL-8).
+//! The documented command-to-feature table and default availability (D-271).
 
 use crate::{CommandId, CommandSpec};
 
@@ -57,25 +57,11 @@ impl FeatureSet {
         Self(0b1_1111)
     }
 
-    /// Release builds ignore the development opt-in. Missing or duplicate catalog
-    /// entries, unknown risks, and prohibited risks cannot confirm a feature.
-    pub fn available(release: bool, unconfirmed: bool, catalog: &[CommandSpec]) -> Self {
-        if !release && unconfirmed {
-            return Self::all();
-        }
-        let mut result = Self::none();
-        for operation in Operation::ALL {
-            let confirmed = operation.commands().iter().all(|id| {
-                let mut matching = catalog.iter().filter(|spec| spec.id == *id);
-                matching.next().is_some_and(|spec| {
-                    spec.owner_confirmation.is_some() && spec.risk.can_be_confirmed()
-                }) && matching.next().is_none()
-            });
-            if confirmed {
-                result.0 |= 1 << operation as u8;
-            }
-        }
-        result
+    /// All documented operations are available in every build. Historical build,
+    /// opt-in and audit metadata inputs are retained for source compatibility.
+    /// Command admission still uses the fixed operation table in `allows`.
+    pub fn available(_release: bool, _unconfirmed: bool, _catalog: &[CommandSpec]) -> Self {
+        Self::all()
     }
 
     pub const fn contains(self, operation: Operation) -> bool {
@@ -129,38 +115,86 @@ mod tests {
     use super::*;
     use crate::{COMMANDS, OwnerConfirmation, Risk};
 
-    fn confirm(catalog: &mut [CommandSpec], operation: Operation) {
-        for spec in catalog {
-            if operation.commands().contains(&spec.id) {
+    #[test]
+    fn every_build_and_legacy_flag_enable_all_operations_without_confirmations() {
+        let mut unconfirmed = COMMANDS.to_vec();
+        for spec in &mut unconfirmed {
+            spec.owner_confirmation = None;
+        }
+        let mut confirmed = unconfirmed.clone();
+        for spec in &mut confirmed {
+            if spec.risk.can_be_confirmed() {
                 spec.owner_confirmation = Some(OwnerConfirmation {
                     date: "2026-01-01",
                     issue_or_pr: 1,
                 });
             }
         }
-    }
-
-    fn unconfirmed_catalog() -> Vec<CommandSpec> {
-        COMMANDS
-            .iter()
-            .map(|spec| CommandSpec {
-                owner_confirmation: None,
-                ..*spec
-            })
-            .collect()
+        for catalog in [COMMANDS, unconfirmed.as_slice(), confirmed.as_slice()] {
+            for release in [false, true] {
+                for legacy_opt_in in [false, true] {
+                    let available = FeatureSet::available(release, legacy_opt_in, catalog);
+                    assert_eq!(available.operations(), Operation::ALL);
+                    assert_eq!(available.commands(), FeatureSet::all().commands());
+                    for operation in Operation::ALL {
+                        for &id in operation.commands() {
+                            assert!(available.allows(id), "{id}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
-    fn unconfirmed_catalog_is_disabled_and_release_ignores_opt_in() {
-        let catalog = unconfirmed_catalog();
-        for (release, opt_in, expected) in [
-            (true, false, FeatureSet::none()),
-            (true, true, FeatureSet::none()),
-            (false, false, FeatureSet::none()),
-            (false, true, FeatureSet::all()),
-        ] {
-            assert_eq!(FeatureSet::available(release, opt_in, &catalog), expected);
+    fn historical_catalog_shape_does_not_disable_default_operations() {
+        let mut historical = COMMANDS.to_vec();
+        for spec in &mut historical {
+            spec.owner_confirmation = None;
         }
+        historical[0].risk = Risk::Unknown;
+        historical[1].risk = Risk::ProhibitedRestart;
+        historical.push(historical[0]);
+        historical.remove(2);
+        for catalog in [historical.as_slice(), &[]] {
+            for release in [false, true] {
+                for legacy_opt_in in [false, true] {
+                    assert_eq!(
+                        FeatureSet::available(release, legacy_opt_in, catalog),
+                        FeatureSet::all()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn default_availability_still_rejects_commands_outside_the_feature_table() {
+        let available = FeatureSet::available(true, false, COMMANDS);
+        for spec in COMMANDS {
+            let documented = Operation::ALL
+                .into_iter()
+                .any(|operation| operation.commands().contains(&spec.id));
+            assert_eq!(available.allows(spec.id), documented, "{}", spec.id);
+        }
+        assert!(!available.allows(CommandId::Dc01));
+        assert!(!available.allows(CommandId::Dc02));
+        assert!(!available.allows(CommandId::Tc02x));
+    }
+
+    #[test]
+    fn host_wifi_query_is_enabled_without_confirmation_and_remains_separate() {
+        assert_eq!(
+            Operation::HostWifiQuery.commands(),
+            &[CommandId::Tc09, CommandId::Tc22]
+        );
+        assert!(!Operation::Tracking.commands().contains(&CommandId::Tc22));
+        let available = FeatureSet::available(true, false, COMMANDS);
+        assert!(available.contains(Operation::Tracking));
+        assert!(available.contains(Operation::HostWifiQuery));
+        assert!(available.allows(CommandId::Tc22));
+        let tracking = available.restricted_to(&[Operation::Tracking]);
+        assert!(!tracking.allows(CommandId::Tc22));
     }
 
     #[test]
@@ -182,94 +216,6 @@ mod tests {
             CommandId::Tc41.spec().confidence,
             crate::Confidence::Analysis
         );
-    }
-
-    #[test]
-    fn current_catalog_enables_only_power_without_the_development_opt_in() {
-        for (release, opt_in) in [(true, false), (true, true), (false, false)] {
-            let available = FeatureSet::available(release, opt_in, COMMANDS);
-            assert_eq!(available.operations(), [Operation::Power]);
-            assert_eq!(available.commands(), [CommandId::Tc41]);
-            for spec in COMMANDS {
-                assert_eq!(
-                    available.allows(spec.id),
-                    spec.id == CommandId::Tc41,
-                    "{}",
-                    spec.id
-                );
-            }
-        }
-        assert_eq!(
-            FeatureSet::available(false, true, COMMANDS),
-            FeatureSet::all()
-        );
-    }
-
-    #[test]
-    fn an_injected_confirmation_enables_only_whole_features() {
-        let mut catalog = unconfirmed_catalog();
-        confirm(&mut catalog, Operation::Pairing);
-        confirm(&mut catalog, Operation::Power);
-        // One marked setup command cannot enable the other five commands.
-        catalog
-            .iter_mut()
-            .find(|spec| spec.id == CommandId::Tc50)
-            .unwrap()
-            .owner_confirmation = Some(OwnerConfirmation {
-            date: "2026-01-01",
-            issue_or_pr: 1,
-        });
-        for (release, opt_in) in [(true, false), (true, true), (false, false)] {
-            let available = FeatureSet::available(release, opt_in, &catalog);
-            assert_eq!(
-                available.operations(),
-                [Operation::Pairing, Operation::Power]
-            );
-            assert!(available.allows(CommandId::Dc04));
-            assert!(!available.allows(CommandId::Tc50));
-            assert!(!available.contains(Operation::Tracking));
-        }
-        assert_eq!(
-            FeatureSet::available(false, true, &catalog),
-            FeatureSet::all()
-        );
-    }
-
-    #[test]
-    fn unknown_prohibited_missing_and_duplicate_entries_do_not_confirm_features() {
-        let mut catalog = unconfirmed_catalog();
-        confirm(&mut catalog, Operation::Tracking);
-        // Inject risks as well as proof, independently of future catalog updates.
-        for spec in &mut catalog {
-            if Operation::Tracking.commands().contains(&spec.id) {
-                spec.risk = Risk::StateChanging;
-            }
-        }
-        let unknown = catalog
-            .iter_mut()
-            .find(|spec| spec.id == CommandId::Tc08)
-            .unwrap();
-        unknown.risk = Risk::Unknown;
-        assert!(!FeatureSet::available(true, true, &catalog).contains(Operation::Tracking));
-        catalog
-            .iter_mut()
-            .find(|spec| spec.id == CommandId::Tc08)
-            .unwrap()
-            .risk = Risk::StateChanging;
-        assert!(FeatureSet::available(true, false, &catalog).contains(Operation::Tracking));
-        let index = catalog
-            .iter()
-            .position(|spec| spec.id == CommandId::Tc05)
-            .unwrap();
-        catalog[index].risk = Risk::ProhibitedRestart;
-        assert!(!FeatureSet::available(true, false, &catalog).contains(Operation::Tracking));
-        catalog[index].risk = Risk::StateChanging;
-        let duplicate = catalog[index];
-        catalog.push(duplicate);
-        assert!(!FeatureSet::available(true, false, &catalog).contains(Operation::Tracking));
-        catalog.pop();
-        catalog.remove(index);
-        assert!(!FeatureSet::available(true, false, &catalog).contains(Operation::Tracking));
     }
 
     #[test]
@@ -314,32 +260,5 @@ mod tests {
         );
         assert_eq!(subset.restricted_to(&[]), FeatureSet::none());
         assert_eq!(subset.restricted_to(&Operation::ALL), subset);
-    }
-
-    #[test]
-    fn host_wifi_query_needs_both_confirmations_and_never_changes_tracking() {
-        assert_eq!(
-            Operation::HostWifiQuery.commands(),
-            &[CommandId::Tc09, CommandId::Tc22]
-        );
-        assert!(!Operation::Tracking.commands().contains(&CommandId::Tc22));
-        let mut catalog = unconfirmed_catalog();
-        confirm(&mut catalog, Operation::Tracking);
-        for (release, opt_in) in [(true, false), (true, true), (false, false)] {
-            let features = FeatureSet::available(release, opt_in, &catalog);
-            assert!(features.contains(Operation::Tracking));
-            assert!(!features.contains(Operation::HostWifiQuery));
-            assert!(!features.allows(CommandId::Tc22));
-        }
-        assert!(FeatureSet::available(false, true, &catalog).contains(Operation::HostWifiQuery));
-        confirm(&mut catalog, Operation::HostWifiQuery);
-        assert!(FeatureSet::available(true, false, &catalog).contains(Operation::HostWifiQuery));
-
-        catalog
-            .iter_mut()
-            .find(|spec| spec.id == CommandId::Tc09)
-            .unwrap()
-            .owner_confirmation = None;
-        assert!(!FeatureSet::available(true, true, &catalog).contains(Operation::HostWifiQuery));
     }
 }

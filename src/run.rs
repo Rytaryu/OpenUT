@@ -29,7 +29,6 @@ pub mod pipeline;
 pub mod trial_io;
 pub use feature_scope::{
     FeatureSet, SelectedFeatures, enabled_features, operation_scope, prepare_options,
-    starting_unconfirmed,
 };
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -107,48 +106,6 @@ fn effective_settings_line(
         bridge.identify_wait_ms,
         camera_rate.fps(),
     )
-}
-
-#[cfg(any(windows, test))]
-fn development_stamp(
-    kind: crate::build_info::BuildKind,
-    enabled: bool,
-    catalog: &[openut_command::CommandSpec],
-) -> Option<String> {
-    use openut_command::Operation;
-    if kind != crate::build_info::BuildKind::Development {
-        return None;
-    }
-    let confirmed = FeatureSet::available(true, false, catalog);
-    let operations: Vec<_> = Operation::ALL
-        .into_iter()
-        .filter(|operation| !confirmed.contains(*operation))
-        .collect();
-    if operations.is_empty() {
-        return None;
-    }
-    if !enabled {
-        return Some("確かめる前の命令　使わない（設定）".to_owned());
-    }
-    let labels = operations
-        .iter()
-        .map(|operation| operation.label())
-        .collect::<Vec<_>>()
-        .join("、");
-    let mut ids = Vec::new();
-    for operation in operations {
-        for id in operation.commands() {
-            if !ids.contains(id) {
-                ids.push(*id);
-            }
-        }
-    }
-    let ids = ids
-        .into_iter()
-        .map(|id| id.as_str())
-        .collect::<Vec<_>>()
-        .join("、");
-    Some(format!("確かめる前の命令を使う機能　{labels}（{ids}）"))
 }
 
 pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
@@ -288,7 +245,6 @@ mod windows {
     fn start_internal(options: super::RunOptions, ui: RuntimeUi) -> Result<(), String> {
         let options = super::prepare_options(options);
         let features = super::enabled_features(&options);
-        let unconfirmed = super::starting_unconfirmed(&options);
         let paths = AppPaths::resolve(options.config_path.as_deref(), None);
 
         let frequency = ui
@@ -305,13 +261,6 @@ mod windows {
             crate::build_info::current().startup_line()
         ));
 
-        if let Some(stamp) = super::development_stamp(
-            crate::build_info::current().kind,
-            unconfirmed,
-            openut_command::COMMANDS,
-        ) {
-            log.write(format_args!("{stamp}"));
-        }
         log.write(format_args!("OpenUT を起動します。"));
         let (config, warning) = RunConfig::read(paths.config.as_deref());
         if let Some(warning) = warning {
@@ -2149,50 +2098,6 @@ mod startup_tests {
                 false
             ),
             "起動時の設定　send_velocity=true angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
-        );
-    }
-
-    #[test]
-    fn development_log_stamp_follows_the_captured_opt_in_and_catalogue() {
-        use crate::build_info::BuildKind;
-        let catalog: Vec<_> = openut_command::COMMANDS
-            .iter()
-            .map(|spec| openut_command::CommandSpec {
-                owner_confirmation: None,
-                ..*spec
-            })
-            .collect();
-        assert_eq!(development_stamp(BuildKind::Release, true, &catalog), None);
-        assert_eq!(
-            development_stamp(BuildKind::Development, false, &catalog).as_deref(),
-            Some("確かめる前の命令　使わない（設定）")
-        );
-        let line = development_stamp(BuildKind::Development, true, &catalog).unwrap();
-        assert!(line.starts_with(
-            "確かめる前の命令を使う機能　トラッキング、ペアリング、セットアップ、電源の操作、ホストへの問い合わせ（"
-        ));
-        for command in FeatureSet::all().commands() {
-            assert!(line.contains(command.as_str()));
-        }
-        assert_eq!(
-            line.matches("TC-11").count(),
-            1,
-            "shared IDs are listed once"
-        );
-        assert_eq!(line.lines().count(), 1);
-        let mut confirmed_catalog = catalog;
-        for spec in &mut confirmed_catalog {
-            if FeatureSet::all().commands().contains(&spec.id) {
-                spec.owner_confirmation = Some(openut_command::OwnerConfirmation {
-                    date: "2026-01-01",
-                    issue_or_pr: 1,
-                });
-                spec.risk = openut_command::Risk::StateChanging;
-            }
-        }
-        assert_eq!(
-            development_stamp(BuildKind::Development, true, &confirmed_catalog),
-            None
         );
     }
 

@@ -10,10 +10,7 @@ fn version_lists_identity_and_catalogued_features_without_starting_the_runtime()
     assert!(output.stderr.is_empty());
     let text = String::from_utf8(output.stdout).unwrap();
     assert_eq!(text, openut::build_info::current().version_output());
-    let extra_line = openut::build_info::current().kind
-        == openut::build_info::BuildKind::Development
-        && !openut::build_info::unconfirmed_features().is_empty();
-    assert_eq!(text.lines().count(), 4 + usize::from(extra_line));
+    assert_eq!(text.lines().count(), 4);
     assert!(text.starts_with(&openut::build_info::current().environment_header()));
     assert_eq!(
         text.lines().next(),
@@ -22,7 +19,7 @@ fn version_lists_identity_and_catalogued_features_without_starting_the_runtime()
 }
 
 #[test]
-fn version_reports_only_power_as_confirmed_from_the_actual_catalog() {
+fn version_reports_all_five_features_from_the_actual_catalog() {
     use openut_command::Operation;
 
     let output = Command::new(env!("CARGO_BIN_EXE_openut"))
@@ -33,30 +30,16 @@ fn version_reports_only_power_as_confirmed_from_the_actual_catalog() {
     assert!(output.stderr.is_empty());
     let text = String::from_utf8(output.stdout).unwrap();
     let lines: Vec<_> = text.lines().collect();
-    assert_eq!(lines[3], "使える機能 電源の操作");
+    assert_eq!(lines.len(), 4);
+    assert_eq!(
+        lines[3],
+        "使える機能 トラッキング、ペアリング、セットアップ、電源の操作、ホストへの問い合わせ"
+    );
     assert_eq!(
         openut::build_info::confirmed_features().operations(),
-        [Operation::Power]
+        Operation::ALL
     );
-    assert_eq!(
-        openut::build_info::unconfirmed_features(),
-        [
-            Operation::Tracking,
-            Operation::Pairing,
-            Operation::Setup,
-            Operation::HostWifiQuery,
-        ]
-    );
-    match openut::build_info::current().kind {
-        openut::build_info::BuildKind::Release => assert_eq!(lines.len(), 4),
-        openut::build_info::BuildKind::Development => {
-            assert_eq!(lines.len(), 5);
-            assert_eq!(
-                lines[4],
-                "確かめる前 トラッキング、ペアリング、セットアップ、ホストへの問い合わせ（設定で入れたときだけ）"
-            );
-        }
-    }
+    assert!(!text.contains("確かめる前"));
 }
 
 // Windows launch errors open a synchronous native dialog. Keep the real-binary

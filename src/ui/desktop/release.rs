@@ -273,24 +273,21 @@ impl ReleaseDesktop {
     pub(super) fn action(&mut self, action: Action, state: &mut SettingsState) {
         let release = &mut state.release;
         match action {
-            Action::Check(value) | Action::Record(value) | Action::Unconfirmed(value) => {
-                let (row, previous, save): (SettingRow, bool, SaveFlag) = match action {
-                    Action::Check(_) => (
-                        SettingRow::UpdateCheck,
-                        self.checks.enabled(),
-                        ReleaseSettings::set_update_check,
-                    ),
-                    Action::Record(_) => (
-                        SettingRow::RecordNextStart,
-                        ReleaseSettings::read(self.config.as_deref()).record_next_start,
-                        ReleaseSettings::set_record_next_start,
-                    ),
-                    _ => (
-                        SettingRow::UnconfirmedCommands,
-                        ReleaseSettings::read(self.config.as_deref()).unconfirmed_commands,
-                        ReleaseSettings::set_unconfirmed_commands,
-                    ),
-                };
+            Action::Check(value) | Action::Record(value) => {
+                let (row, previous, save): (SettingRow, bool, SaveFlag) =
+                    if matches!(action, Action::Check(_)) {
+                        (
+                            SettingRow::UpdateCheck,
+                            self.checks.enabled(),
+                            ReleaseSettings::set_update_check,
+                        )
+                    } else {
+                        (
+                            SettingRow::RecordNextStart,
+                            ReleaseSettings::read(self.config.as_deref()).record_next_start,
+                            ReleaseSettings::set_record_next_start,
+                        )
+                    };
                 let result = self
                     .config
                     .as_deref()
@@ -304,12 +301,10 @@ impl ReleaseDesktop {
                         }
                     }
                     Err(error) => {
-                        match row {
-                            SettingRow::UpdateCheck => release.preferences.update_check = previous,
-                            SettingRow::RecordNextStart => {
-                                release.preferences.record_next_start = previous
-                            }
-                            _ => release.preferences.unconfirmed_commands = previous,
+                        if row == SettingRow::UpdateCheck {
+                            release.preferences.update_check = previous;
+                        } else {
+                            release.preferences.record_next_start = previous;
                         }
                         openut::watcher::log_ui_failure("設定の保存", error.kind());
                     }

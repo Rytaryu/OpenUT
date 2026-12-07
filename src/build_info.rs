@@ -5,18 +5,11 @@ mod input;
 
 pub use input::{BuildInfo, BuildKind, ReleaseTagMismatch};
 
-use openut_command::{COMMANDS, CommandSpec, FeatureSet, Operation};
+use openut_command::{COMMANDS, CommandSpec, FeatureSet};
 
+/// Default availability does not depend on historical owner confirmation records.
 pub fn confirmed_features() -> FeatureSet {
     FeatureSet::available(true, false, COMMANDS)
-}
-
-pub fn unconfirmed_features() -> Vec<Operation> {
-    let confirmed = confirmed_features();
-    Operation::ALL
-        .into_iter()
-        .filter(|operation| !confirmed.contains(*operation))
-        .collect()
 }
 
 pub fn current() -> BuildInfo<'static> {
@@ -35,13 +28,13 @@ impl BuildInfo<'_> {
         self.version_output_for_catalog(COMMANDS)
     }
 
-    /// Reports include only the four stable identity and confirmed-feature lines.
+    /// Reports include the four stable identity and available-feature lines.
     pub fn environment_header(self) -> String {
-        self.header_with_confirmed(confirmed_features())
+        self.header_with_features(confirmed_features())
     }
 
-    fn header_with_confirmed(self, confirmed: FeatureSet) -> String {
-        let labels = confirmed.labels();
+    fn header_with_features(self, available: FeatureSet) -> String {
+        let labels = available.labels();
         let features = if labels.is_empty() {
             "なし（読むだけ）".to_owned()
         } else {
@@ -56,22 +49,7 @@ impl BuildInfo<'_> {
     }
 
     fn version_output_for_catalog(self, catalog: &[CommandSpec]) -> String {
-        let confirmed = FeatureSet::available(true, false, catalog);
-        let mut output = self.header_with_confirmed(confirmed);
-        if self.kind == BuildKind::Development {
-            let unconfirmed: Vec<_> = Operation::ALL
-                .into_iter()
-                .filter(|operation| !confirmed.contains(*operation))
-                .map(Operation::label)
-                .collect();
-            if !unconfirmed.is_empty() {
-                output.push_str(&format!(
-                    "確かめる前 {}（設定で入れたときだけ）\n",
-                    unconfirmed.join("、")
-                ));
-            }
-        }
-        output
+        self.header_with_features(FeatureSet::available(true, false, catalog))
     }
 
     pub fn startup_line(self) -> String {
@@ -153,64 +131,48 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_and_development_only_features_come_from_the_same_catalogue() {
-        use openut_command::{OwnerConfirmation, Risk};
-        let mut catalog = COMMANDS.to_vec();
-        for spec in &mut catalog {
+    fn both_build_kinds_report_all_features_independently_of_confirmation_records() {
+        use openut_command::OwnerConfirmation;
+        let mut unconfirmed = COMMANDS.to_vec();
+        for spec in &mut unconfirmed {
             spec.owner_confirmation = None;
-            if Operation::Pairing.commands().contains(&spec.id) {
+        }
+        let mut confirmed = unconfirmed.clone();
+        for spec in &mut confirmed {
+            if spec.risk.can_be_confirmed() {
                 spec.owner_confirmation = Some(OwnerConfirmation {
                     date: "2026-01-01",
                     issue_or_pr: 1,
                 });
             }
         }
-        let release =
-            BuildInfo::from_environment("0.1.0-beta.1", Some(SHA), Some("v0.1.0-beta.1")).unwrap();
-        let development = BuildInfo {
-            kind: BuildKind::Development,
-            ..release
-        };
-        let released = release.version_output_for_catalog(&catalog);
-        assert_eq!(released.lines().count(), 4);
-        assert_eq!(released.lines().nth(3), Some("使える機能 ペアリング"));
-        let developing = development.version_output_for_catalog(&catalog);
-        assert_eq!(developing.lines().count(), 5);
-        assert_eq!(developing.lines().nth(3), Some("使える機能 ペアリング"));
-        assert_eq!(
-            developing.lines().nth(4),
-            Some(
-                "確かめる前 トラッキング、セットアップ、電源の操作、ホストへの問い合わせ（設定で入れたときだけ）"
-            )
-        );
-        for spec in &mut catalog {
-            if Operation::ALL
-                .into_iter()
-                .any(|operation| operation.commands().contains(&spec.id))
-            {
-                spec.risk = Risk::StateChanging;
-                spec.owner_confirmation = Some(OwnerConfirmation {
-                    date: "2026-01-01",
-                    issue_or_pr: 1,
-                });
+        for catalog in [COMMANDS, unconfirmed.as_slice(), confirmed.as_slice(), &[]] {
+            for kind in [BuildKind::Development, BuildKind::Release] {
+                let info = BuildInfo {
+                    version: "0.1.0-beta.1",
+                    commit: "1234567",
+                    kind,
+                };
+                let output = info.version_output_for_catalog(catalog);
+                assert_eq!(output.lines().count(), 4);
+                assert_eq!(
+                    output.lines().nth(3),
+                    Some(
+                        "使える機能 トラッキング、ペアリング、セットアップ、電源の操作、ホストへの問い合わせ"
+                    )
+                );
+                assert!(!output.contains("確かめる前"));
             }
         }
-        assert_eq!(
-            development
-                .version_output_for_catalog(&catalog)
-                .lines()
-                .count(),
-            4
-        );
     }
 
     #[test]
-    fn actual_catalog_reports_only_power_for_release_and_development() {
+    fn actual_catalog_reports_all_features_for_release_and_development() {
         let release =
             BuildInfo::from_environment("0.1.0-beta.1", Some(SHA), Some("v0.1.0-beta.1")).unwrap();
         assert_eq!(
             release.version_output(),
-            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 リリース\n使える機能 電源の操作\n"
+            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 リリース\n使える機能 トラッキング、ペアリング、セットアップ、電源の操作、ホストへの問い合わせ\n"
         );
         let development = BuildInfo {
             kind: BuildKind::Development,
@@ -218,9 +180,12 @@ mod tests {
         };
         assert_eq!(
             development.version_output(),
-            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 開発版\n使える機能 電源の操作\n確かめる前 トラッキング、ペアリング、セットアップ、ホストへの問い合わせ（設定で入れたときだけ）\n"
+            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 開発版\n使える機能 トラッキング、ペアリング、セットアップ、電源の操作、ホストへの問い合わせ\n"
         );
-        assert_eq!(development.environment_header().lines().count(), 4);
+        assert_eq!(
+            development.environment_header(),
+            development.version_output()
+        );
     }
 
     #[test]
@@ -229,7 +194,7 @@ mod tests {
             BuildInfo::from_environment("0.1.0-beta.1", Some(SHA), Some("v0.1.0-beta.1")).unwrap();
         assert_eq!(
             info.version_output_for_catalog(&[]),
-            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 リリース\n使える機能 なし（読むだけ）\n"
+            "OpenUT 0.1.0-beta.1\nコミット 1234567\n種類 リリース\n使える機能 トラッキング、ペアリング、セットアップ、電源の操作、ホストへの問い合わせ\n"
         );
         assert_eq!(
             info.startup_line(),
@@ -246,7 +211,7 @@ mod tests {
         };
         assert_eq!(
             development.version_output_for_catalog(&[]).lines().count(),
-            5
+            4
         );
         assert_eq!(development.environment_header().lines().count(), 4);
         assert_eq!(development.settings_text(), "0.1.0-beta.1");

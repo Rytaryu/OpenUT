@@ -38,7 +38,6 @@ fn run_inner(
     let launch = openut::restart::Launch::capture();
     let settings_path = options.config_path.clone();
     let features = openut::run::enabled_features(&options);
-    let starting_unconfirmed = openut::run::starting_unconfirmed(&options);
     let setup_enabled = features.contains(openut_command::Operation::Setup);
     let audio = setup_enabled.then(SetupAudio::new);
     let cues = audio
@@ -50,7 +49,6 @@ fn run_inner(
         session.frequency(),
         desktop_launch,
         features,
-        starting_unconfirmed,
     );
     let drawing = Rc::clone(&session);
     let refreshing = Rc::clone(&session);
