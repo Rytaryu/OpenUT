@@ -7,15 +7,14 @@ const zlib = require("zlib");
 const { render } = require("./glyph.js");
 
 // Colours (m1.md 7.1; brand.md 3.1). The symbol is icon_ok (= markOnLight) wherever the ground may be light or dark
-// (taskbar, tray, toast, Explorer, installer); markOnDark (= ok) where the ground is always the dark window or SteamVR.
+// (taskbar, toast, Explorer, installer); markOnDark (= ok) where the ground is always the dark window or SteamVR.
 const ON_ANY = "#2F9466";
 const ON_DARK = "#45C486";
 
 // [file, variant, size, colour]
 const jobs = [];
-// Tray (notify.md 5.1): one look per overall state, at the small icon sizes of 100 / 125 / 150 / 200 %.
-const TRAY = { ok: "logo", wait: "logo-wait", fault: "logo-fault" };
-for (const [state, variant] of Object.entries(TRAY)) for (const n of [16, 20, 24, 32]) jobs.push([`tray-${state}-${n}.png`, variant, n, ON_ANY]);
+// The tray was removed (#732; D-279; notify.md 5): its icons are no longer written. The app still embeds
+// icons/tray-*.png until the implementation of WIN-1 stops reading them and deletes the files.
 // Toast logos (notify.md 4.2).
 jobs.push(["toast-ok-96.png", "logo", 96, ON_ANY], ["toast-fault-96.png", "logo-fault", 96, ON_ANY],
   ["toast-battery-96.png", "logo-battery", 96, ON_ANY]);
