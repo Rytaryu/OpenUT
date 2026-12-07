@@ -64,6 +64,16 @@ pub(crate) enum DesktopRequest {
     LogWatch,
 }
 
+/// Portable builds and all console subcommands keep their existing identity.
+#[cfg(any(windows, test))]
+pub(crate) fn use_process_app_id(request: Option<&DesktopRequest>, installed: bool) -> bool {
+    installed
+        && matches!(
+            request,
+            Some(DesktopRequest::Integrated(_) | DesktopRequest::LogWatch)
+        )
+}
+
 #[cfg(any(windows, test))]
 pub(crate) fn is_desktop_arguments(first: Option<&std::ffi::OsStr>) -> bool {
     first.is_none_or(|flag| {
@@ -957,6 +967,27 @@ mod command_tests {
                 Some(PathBuf::from("synthetic-run.toml"))
             );
             assert!(args.peek().is_none());
+        }
+    }
+
+    #[test]
+    fn only_installed_integrated_and_log_watch_launches_set_the_process_id() {
+        for (input, desktop) in [
+            (vec![], true),
+            (vec!["--autostart"], true),
+            (vec!["--record", "--config", "synthetic-run.toml"], true),
+            (vec!["--log-watch"], true),
+            (vec!["run"], false),
+            (vec!["watch"], false),
+            (vec!["driver", "status"], false),
+            (vec!["installer", "prepare", "C:\\Synthetic\\OpenUT"], false),
+            (vec!["--version"], false),
+            (vec!["--help"], false),
+        ] {
+            let request =
+                desktop_request(&mut input.into_iter().map(OsString::from).peekable()).unwrap();
+            assert_eq!(use_process_app_id(request.as_ref(), true), desktop);
+            assert!(!use_process_app_id(request.as_ref(), false));
         }
     }
 
