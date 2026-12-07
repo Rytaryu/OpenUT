@@ -46,6 +46,8 @@
 
   /* Other live notices, only when there are any (2.3). */
   .notices { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+  /* The one line of an operation's error under the status panel (src/ui/desktop/render.rs: 8 below, 14 Regular, fault). */
+  .operr { margin-top: 8px; font-size: 14px; line-height: 20px; color: var(--fault); }
   .notice { background: var(--panel); border-radius: 8px; padding: 10px 16px; display: grid;
             grid-template-columns: 16px 1fr; column-gap: 12px; font-size: 14px; line-height: 20px; }
   .notice svg { margin-top: 2px; }
@@ -145,6 +147,9 @@
     return typeof C[name] === "function" ? C[name](arg) : C[name];
   });
   const ops = q.get("ops") || sc.ops || "";
+  // ?err=closefail: the one line when the pairing admission could not be closed (#732; copy.md 1; design k5-pairing.md
+  // 2.4). It is shown only while 新規ペアリング can be pressed, so the scene keeps the pairing entry.
+  const errLine = { closefail: W.pairCloseFailed }[q.get("err")] || "";
   const noPair = ops === "nopair" || ops === "track", noSetup = ops === "nosetup" || ops === "track", noPower = ops === "track";
   // ?map=unconfirmed: the tracker map while setup confirms the save (setup.md 7.2; design k6-setup.md 8, Unconfirmed).
   const mapQ = new URLSearchParams(location.search).get("map");
@@ -325,6 +330,7 @@
       `<div class="status"><div class="overall" style="color:${col[overall]}">${I.state(overall, 22, col[overall])}<span>${W.overall[overall]}</span></div>` +
         `<div class="line">${lineHtml()}</div>` +
         (sc.pickFolder ? `<span class="btn fill">${W.pickFolder}</span>` : "<span></span>") + dongleHtml + `</div>` +
+      (errLine ? `<div class="operr">${esc(errLine)}</div>` : "") +
       noticesHtml +
       `<div class="ops">` +
         ["pair", "setup"].filter((k) => !(k === "pair" ? noPair : noSetup))

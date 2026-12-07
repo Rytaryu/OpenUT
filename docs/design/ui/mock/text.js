@@ -159,15 +159,18 @@
     settings: "設定",
     pickFolder: "フォルダーを選ぶ",
     // The strip of the main window (m1.md 2.1.1; #521): the names of its three buttons, shown as tooltips and read by screen
-    // readers. The × ends OpenUT, so it is named with the tray's word for that (trayQuit), not Windows' "閉じる".
+    // readers. The × ends OpenUT, so it is named with the word of the exit dialog's button (and of the tray menu
+    // until #732), not Windows' "閉じる".
     frame: { minimize: "最小化", maximize: "最大化", restore: "元に戻す", close: "終了" },
     // The settings screen goes back to the main view with this button at the left of its title (screens.md 2.2; #521).
     back: "戻る",
+    // The tray menu was removed with the tray (#732; D-279; screens.md 3.6). These two words are kept only for
+    // exit-options.html, the comparison of #521 (exit-options.png), which drew the tray menu of that time.
     trayOpen: "OpenUTを開く",
     trayQuit: "終了",
-    // The tray menu no longer has "OpenUTを再起動" (#521): restarting has one way in, the button of the dialog that "終了"
-    // and the window's × open (words.exit.restart; screens.md 3.6). The tray menu is "OpenUTを開く", a separator, "終了"
-    // in every run.
+    // The one line under the status panel when the pairing admission could not be closed (#732; copy.md 1;
+    // design k5-pairing.md 2.4). Shown only while 新規ペアリング can be pressed; it names that button.
+    pairCloseFailed: "ペアリングの受付を終了できませんでした。新規ペアリングを開いてから閉じてください",
 
     // Settings (screens.md, chapter 2).
     set: {
@@ -486,9 +489,10 @@
       // #680 C1 (design release.md 1.9, rows 2 and 3). The first line says what happened; the console line follows as
       // it is. A wrong argument: the usage line of src/cli.rs follows.
       argsHead: "起動の引数が正しくありません",
-      // A second OpenUT (the tracker-name table is locked): these two lines replace the console line as well.
+      // The tracker-name table is locked by another OpenUT: this line replaces the console line as well. Since #732
+      // (design release.md 1.10.4) a usual second OpenUT shows nothing and brings the running window to the front; this
+      // line remains for when that check could not be made and for the console's run. The tray line was removed.
       runningHead: "OpenUTはすでに起動しています",
-      runningTray: "トレイのOpenUTのアイコンから開いてください",
       // Any other error of the integrated or log-watch form, before the main window or after it (the same line).
       endHead: "エラーのため、OpenUTを終了します",
     },
