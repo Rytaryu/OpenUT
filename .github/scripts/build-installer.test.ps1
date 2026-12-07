@@ -70,14 +70,32 @@ Assert-Throws { ConvertTo-WindowsArgument ("line" + [char]10 + 'break') } 'No co
 $lf = [string][char]10
 $crlf = [string][char]13 + [char]10
 $release = @('OpenUT 1.2.3', 'コミット 1234567', '種類 リリース', '使える機能 電源の操作') -join $lf
-$development = @('OpenUT 0.1.0-beta.1', 'コミット 1234567', '種類 開発版', '使える機能 電源の操作', '確かめる前 トラッキング') -join $lf
+$development = @('OpenUT 0.1.0-beta.1', 'コミット 1234567', '種類 開発版', '使える機能 電源の操作') -join $lf
 Assert-Succeeds { Assert-StagedVersion ($release + $lf) '1.2.3' } 'Four release lines'
-Assert-Succeeds { Assert-StagedVersion ($development + $lf) '0.1.0-beta.1' } 'Five development lines'
+Assert-Succeeds { Assert-StagedVersion ($development + $lf) '0.1.0-beta.1' } 'Four development lines'
+foreach ($case in @(
+    @{ Text = $release; Version = '1.2.3' },
+    @{ Text = $development; Version = '0.1.0-beta.1' }
+)) {
+    $text = $case.Text
+    $version = $case.Version
+    Assert-Succeeds { Assert-StagedVersion $text $version } 'Version without a final newline'
+    Assert-Succeeds { Assert-StagedVersion ($text.Replace($lf, $crlf) + $crlf) $version } 'Four CRLF version lines'
+    Assert-Throws { Assert-StagedVersion ($text + $lf + '確かめる前 トラッキング' + $lf) $version } 'No legacy fifth version line'
+    Assert-Throws { Assert-StagedVersion ($text + $lf + $lf) $version } 'No extra version lines'
+    Assert-Throws { Assert-StagedVersion $text '9.9.9' } 'Version identity must match'
+    Assert-Throws { Assert-StagedVersion (($text.Split([char]10)[0..2]) -join $lf) $version } 'No missing feature line'
+    Assert-Throws { Assert-StagedVersion $text.Replace('コミット 1234567', '') $version } 'No blank commit line'
+    Assert-Throws { Assert-StagedVersion $text.Replace('使える機能 電源の操作', '') $version } 'No blank feature line'
+    Assert-Throws { Assert-StagedVersion $text.Replace($lf, [string][char]13) $version } 'No lone carriage return'
+}
 Assert-Equal (Normalize-VersionText ($release.Replace($lf, $crlf) + $crlf)) $release 'CRLF/LF comparison'
-Assert-Throws { Assert-StagedVersion ($release + $lf + $lf) '1.2.3' } 'No extra version lines'
-Assert-Throws { Assert-StagedVersion $release '9.9.9' } 'Version identity must match'
-Assert-Throws { Assert-StagedVersion $release.Replace('種類 リリース', '種類 開発版') '1.2.3' } 'Development needs its fifth line'
+Assert-Throws { Assert-StagedVersion $release.Replace('種類 リリース', '種類 不明') '1.2.3' } 'No unknown build kind'
+Assert-Throws { Assert-StagedVersion $release.Replace('種類 リリース', '種類 release') '1.2.3' } 'No mistyped build kind'
+Assert-Throws { Assert-StagedVersion '' '1.2.3' } 'No empty version output'
 Assert-Equal ((Normalize-VersionText $release) -ceq (Normalize-VersionText $release.Replace('1234567', '7654321'))) $false 'Full output comparison preserves commit'
+Assert-Equal ((Normalize-VersionText $release) -ceq (Normalize-VersionText $release.Replace('電源の操作', 'トラッキング'))) $false 'Full output comparison preserves features'
+Assert-Equal ((Normalize-VersionText $release) -ceq (Normalize-VersionText $release.Replace('種類 リリース', '種類 開発版'))) $false 'Full output comparison preserves build kind'
 
 $valid = @{ Hash = $script:InnoSha256; Status = 'Valid'; Publisher = 'Pyrsys B.V.' }
 foreach ($change in @(

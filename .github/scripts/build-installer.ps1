@@ -50,7 +50,7 @@ function Assert-StagedVersion([string]$Text, [string]$Version) {
     if ($lines.Count -lt 4 -or $lines[0] -cne "OpenUT $Version") { throw 'Stage version identity differs.' }
     $count = switch -CaseSensitive ($lines[2]) {
         '種類 リリース' { 4 }
-        '種類 開発版' { 5 }
+        '種類 開発版' { 4 }
         default { throw 'Unknown stage build kind.' }
     }
     if ($lines.Count -ne $count -or @($lines | Where-Object { $_ -eq '' }).Count) {
