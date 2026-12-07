@@ -13,7 +13,7 @@
 5. **公開レポジトリの決まり**（`AGENTS.md`）は、どの PR でも見る。違反は [必須]。
    - 実物のシリアル番号、無線のアドレス、Wi-Fi の名前とパスワード、PC の名前、利用者のフォルダー名、秘密情報が、コード・テストのデータ・文書・PR の説明に残っていないか。
    - 他人のコードや HTC の配布物を写していないか（参考にした場所が書いてあるか）。
-   - 実機に命令を送るものが、既定で無効で、送る命令が列挙され、設計の一覧にあるものだけか（D-13）。
+   - 実機に命令を送るものは、送る命令が列挙され、設計の一覧（`docs/design/commands.md`）にあって禁止でないものだけか。一覧の区分と送ってよい時点を守っているか（利用者の操作のときだけ送る命令は、その操作のときだけ）。禁止の命令を組み立てる関数を作っていないか（D-13、D-45、D-77、D-85、D-271。既定で無効であることと、オーナーの確認記録は、条件にしない）。
 6. **Code Scanning と依存の変更**（D-160、D-178。`docs/design/security-alerts.md` の 3.1）:
    - PR の最新のコミットの、チェック `CodeQL` を読む（`gh api "repos/Rytaryu/OpenUT/commits/<SHA>/check-runs?check_name=CodeQL"`）。`success` なら、何もしない。`failure`（新しいアラート）なら、注記を読む（`gh api repos/Rytaryu/OpenUT/check-runs/<id>/annotations`）。本当の問題なら [必須] で直してもらう。誤検知なら、理由（届かない、値が外から来ない、など）をレビューに書き、それを理由に止めない。**悪用の手順は書かない**（ルールの ID、PR の中の場所、直す向きまで）。チェックがない、終わっていないときは、「CodeQL は未完了」と 1 行書き、それを理由に止めない（main の監視が拾う）。この PR と関わりのない、main に前からあるアラートでは、PR を止めない。チェックと注記が読めない環境では、PR のページの Checks の欄を見る。
    - PR が `Cargo.toml`、`Cargo.lock`、`package.json`、`package-lock.json`、`.github/workflows/`（アクションの版）を変えるときは、いまの決まり（ライセンスと保守の状況。`AGENTS.md`）に加えて、依存の比べ（`gh api "repos/Rytaryu/OpenUT/dependency-graph/compare/<base の SHA>...<head の SHA>"`）を読む。足した・上げた依存に `vulnerabilities` があれば、直った版に上げてもらう（直った版がなければ、使い方と届くかを PR に書いてもらい、判断を PM に回す）。Rust の依存がこの問い合わせに出ないときは、足したクレートと版を、RustSec（https://rustsec.org/ ）の公開の一覧で見る。
