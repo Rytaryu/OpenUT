@@ -502,7 +502,7 @@ mod recording_preference_tests {
             state.release.report.working = working;
             let mut shapes = Vec::new();
             for frame in 0..2 {
-                let output = context.run_ui(
+                let mut output = context.run_ui(
                     egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(
                             egui::Pos2::ZERO,
@@ -513,6 +513,8 @@ mod recording_preference_tests {
                     },
                     |ui| assert_eq!(report(ui, &mut state), None),
                 );
+                // This text-only check does not upload textures to a renderer.
+                output.textures_delta.clear();
                 shapes = output.shapes;
             }
             let mut text = String::new();
