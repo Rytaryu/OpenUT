@@ -7,18 +7,14 @@
   // Words (calib.md 1.1). Headline: the state. Line: what to do now. "|" marks where a line may break (m1.md 1.3).
   const words = {
     tab: "OpenUT",
-    // Before the start. press: the tracker's button starts the run (start ByButton, the first choice, calib.md 2.4);
-    // laser: only the button on the page does (LaserOnly: the tracker's button cannot be read, or start is not known
-    // yet, calib.md 3.2). The laser line asks for no press (calib.md 1.1, #321): the run starts only from the filled
-    // button, which is the one thing to press on the page, and a "press the button" read on this page was taken for
-    // the tracker's button, the way VIVE Hub starts its calibration (#316).
-    hold: {
-      press: "コントローラーに|重ねて|持った|トラッカーの|ボタンを|押してください",
-      laser: "トラッカー1台と|コントローラーを、|片手で|重ねて|持ってください",
-    },
-    // The steps under the line (calib.md 1.7), in the order the user does them. Which of them a start shows is
-    // stepKeys below.
-    steps: { hold: "片手で重ねて持つ", press: "トラッカーのボタンを押す", eight: "八の字を描く" },
+    // Before the start, whichever way the run can start (calib.md 1.1, 1.7, #746): hold one tracker and a controller
+    // in one hand. The line asks for no press: the filled button is the one thing to press on the page, and a "press
+    // the button" read on this page was taken for the tracker's button, the way VIVE Hub starts its calibration (#316,
+    // #321). When start is ByButton, a short press of the tracker's button also starts the run, as a shortcut the page
+    // does not teach (#746): the line and the steps are the same for ByButton and LaserOnly.
+    hold: "トラッカー1台と|コントローラーを、|片手で|重ねて|持ってください",
+    // The steps under the line (calib.md 1.7), in the order the user does them (stepKeys below).
+    steps: { hold: "片手で重ねて持つ", eight: "八の字を描く" },
     start: "キャリブレーションを始める",
     again: "やり直す",
     stop: "やめる",
@@ -48,8 +44,8 @@
       ready: "準備が|できました",
       readyAction: "ダッシュボードを|閉じて、|トラッカーの|位置を|確かめてください",
       headline: "キャリブレーションが|完了しました",
-      waitAction: "枠で|囲んだ|トラッカーを、|カメラを|外向きにして、|胸の前に|持ってください",
-      faultAction: "枠で|囲んだ|トラッカーの|案内を、|メインウィンドウで|確かめてください",
+      waitAction: "線で|囲んだ|トラッカーを、|カメラを|外向きにして、|胸の前に|持ってください",
+      faultAction: "線で|囲んだ|トラッカーの|案内を、|メインウィンドウで|確かめてください",
     },
     failed: "キャリブレーション|できませんでした",
     // Why the run failed, as what to do next (calib.md 1.1, D-71). The names are the seven the flow hands over
@@ -71,7 +67,7 @@
       // no step (calib.md 1.1).
       AxisConflict: "もう一度|やり直して、|また|失敗したら、|問題を|報告してください",
       SpaceChanged: "プレイエリアを|変えずに、|もう一度|やり直してください",
-      SpaceUnavailable: "SteamVRを|起動し直してください",
+      SpaceUnavailable: "SteamVRを|再起動してください",
     },
     // A reason not in the table above (calib.md 1.1, D-76): the TimedOut and MoreRotation the flow still hands over
     // until it follows walkthrough.md 4.3.5, the fit's Unsolved (the flow is to hand it over as AxisMismatch), any
@@ -87,11 +83,11 @@
     saveAgain: "もう一度保存する",
   };
 
-  // The steps a start shows (calib.md 1.7), by their keys in words.steps. press: hold, press the tracker's button,
-  // the eight. laser: hold, the eight; no step of pressing a button (#321).
-  const stepKeys = (start) => (start === "press" ? ["hold", "press", "eight"] : ["hold", "eight"]);
+  // The steps before the start and after a failure (calib.md 1.7), by their keys in words.steps: hold, the eight. The
+  // same two for every start (#746): no step of pressing a button, neither the tracker's (#746) nor the page's (#321).
+  const stepKeys = ["hold", "eight"];
   // The step a failure's line is about, by its key (calib.md 1.1, 1.7): its column gets the frame on the failed page
-  // (calib.md 1.9), whichever start drew the steps. Reasons not listed frame no step.
+  // (calib.md 1.9). Reasons not listed frame no step.
   const failStep = { NoMotion: "eight", Small: "eight", Uncorrelated: "hold", ScaleOutOfRange: "hold", GripSlipped: "hold" };
 
   // Lookups that never fail on a value the page does not know (calib.md 1.1, 3.1, D-76). Only the table's own keys
@@ -204,17 +200,6 @@
       `<g transform="translate(20 16)"><rect x="6" y="4" width="48" height="40" rx="15" fill="var(--ink)" stroke="var(--panel)" stroke-width="5"/></g>` +
       trackerShape("on", 20, 16) + `</svg>`;
   }
-  // Step 2, press the tracker's button: the tracker with two arcs at its top right, the sign of a press. Where the
-  // button sits on the tracker is not drawn (the step's words say which button). Grid 80 x 60.
-  function pressPict(k) {
-    const s = k || 1;
-    const arc = (r) => {
-      const a0 = (-100 * Math.PI) / 180, a1 = (-10 * Math.PI) / 180, cx = 60, cy = 14;
-      return `<path d="M${(cx + r * Math.cos(a0)).toFixed(1)} ${(cy + r * Math.sin(a0)).toFixed(1)} A${r} ${r} 0 0 1 ${(cx + r * Math.cos(a1)).toFixed(1)} ${(cy + r * Math.sin(a1)).toFixed(1)}" fill="none" stroke="var(--wait)" stroke-width="3" stroke-linecap="round"/>`;
-    };
-    return `<svg class="pict" width="${80 * s}" height="${60 * s}" viewBox="0 0 80 60" aria-hidden="true">` +
-      trackerShape("on", 4, 12) + `<circle cx="60" cy="14" r="4" fill="var(--wait)"/>` + arc(10) + arc(17) + `</svg>`;
-  }
   // Motion (calib.md 1.6, 2.3, D-69 3): a device that moves rocks its own pictogram, and nothing is drawn outside it.
   // The pose follows the dashboard's own beat, not the hand and not the time of a redraw. While some device moves, a
   // clock ticks every BEATS[0] ms (BEATS[1] if 10 redraws a second are too heavy, calib.md 7.3); each tick counts the
@@ -256,15 +241,17 @@
   // enters the fit stage and tries the fit in the same tick; here the first fit holds, so the next view is Saving and
   // 99% is never drawn (it shows only when the first fit does not hold; the "full" scene of dashboard.html).
   // Each phase: [until (s), what the hand does, kind, which devices move (L, R, or the tracker's id)].
-  // kind: idle (before the start), wave (only the right controller is waved), hold (holding both, before the press),
-  // lift (pressed, then the hands are raised: it moves both, but it is not the eight, so it does not count, D-71),
+  // kind: idle (before the start), wave (only the right controller is waved), hold (holding both in the right hand,
+  // before the press; for its last half second the left controller's laser is on the start button, the hover of
+  // dash-a), lift (the page's button pressed, then the hands are raised: it moves both, but it is not the eight, so it
+  // does not count, D-71),
   // begin (the first half second of the eight: not yet an eight sample, walkthrough.md 4.3.5 1), count, small (an
   // eight too small to count), save, done, raise (tracker 3 held up), all.
   const run = [
     [1.5, "開く", "idle", {}],
     [3.0, "右を振る", "wave", { R: 1 }],
     [4.0, "重ねて持つ", "hold", { R: 1, 2: 1 }],
-    [5.0, "押して持ち上げる", "lift", { R: 1, 2: 1 }],
+    [5.0, "始めて持ち上げる", "lift", { R: 1, 2: 1 }],
     [5.5, "描きはじめ", "begin", { R: 1, 2: 1 }],
     [9.0, "八の字を描く", "count", { R: 1, 2: 1 }],
     [13.5, "小さく描く", "small", { R: 1, 2: 1 }],
@@ -275,19 +262,20 @@
     [25.0, "準備完了", "all", {}],
   ];
   // ENOUGH: the time of the eight the fit needs (T of walkthrough.md 4.3.5 2). CAP: the most the progress shows
-  // before the fit stage. The run is started with tracker 2's button (ByButton), so the pressed tracker is the pair's
-  // tracker from the press on, and only the controller is chosen (walkthrough.md 4.3.8 3 4): until then the pair holds
-  // the tracker alone, and only its chip is framed. The controller (walkthrough.md 4.3.2): every PAIR_EVERY from the
-  // start, the flow looks at the samples of the last PAIR_WINDOW; once a controller has PAIR_MOVED of moving samples in
-  // them (30 samples at 30 a second, each 0.10 m/s or more: C2 of 4.3.5 1), it takes the controller whose correlation
-  // with the pressed tracker is the highest, if that is PAIR_MIN_R or more, and none if it is lower. RUN_R is that
-  // highest correlation in the scripted run (the right controller, held with tracker 2, from the lift on): made up,
-  // not measured. With it, the controller is chosen at 5.0 s, from the lift alone, before the dot moves.
-  // viewAt(t, { r }) plays the same hands with another correlation (calib-check.js gives 0.79: no controller is chosen,
-  // nothing counts, the hint is Apart and the deadline gives Uncorrelated).
+  // before the fit stage. The run is started with the page's button (the main way to start, #746; start is ByButton,
+  // and the page is the same as with LaserOnly), so the flow chooses the whole pair (walkthrough.md 4.3.2): every
+  // PAIR_EVERY from the start, it looks at the samples of the last PAIR_WINDOW; once a controller has PAIR_MOVED of
+  // moving samples in them (30 samples at 30 a second, each 0.10 m/s or more: C2 of 4.3.5 1), it takes the
+  // (tracker, controller) pair whose correlation is the highest, if that is PAIR_MIN_R or more, and none if it is
+  // lower. Until then there is no pair, and no chip is framed. RUN_R is that highest correlation in the scripted run
+  // (the right controller held with tracker 2, from the lift on): made up, not measured. With it, the pair is chosen
+  // at 5.0 s, from the lift alone, before the dot moves, and both chips are framed at once. viewAt(t, { r }) plays the
+  // same hands with another correlation (calib-check.js gives 0.79: no pair is chosen, nothing counts, the hint is
+  // Apart and the deadline gives Uncorrelated). A start with the tracker's button (dash-u) is drawn by the press scene
+  // of dashboard.html, not by this run.
   const START = 4.0, ENOUGH = 8, CAP = 98, HINT_AFTER = 1.5, COUNT_HOLD = 0.5, EPS = 1e-6;
   const DEADLINE = START + 20, PAIR_EVERY = 0.25, PAIR_WINDOW = 5, PAIR_MOVED = 1.0, PAIR_MIN_R = 0.8, RUN_R = 0.9;
-  const APART_MOVED = 0.5, SMALL_AFTER_PAIR = 2.0, PRESSED = 2;
+  const APART_MOVED = 0.5, SMALL_AFTER_PAIR = 2.0, PAIR_T = 2, AIM_FROM = 3.5;
   // The devices row at time t: the third tracker starts tracking at the end of "raise".
   function devicesAt(t, moving) {
     return DEVICES.map((dv) => {
@@ -307,26 +295,27 @@
     }
     return s;
   }
-  // When the flow chooses the pair's controller, for a run whose highest correlation is r: the first PAIR_EVERY step
-  // from the start at which the controller has PAIR_MOVED of moving samples in the last PAIR_WINDOW, if r is
-  // PAIR_MIN_R or more. Infinity when it never does (then the pair keeps the pressed tracker alone).
+  // When the flow chooses the pair, for a run whose highest correlation is r: the first PAIR_EVERY step from the start
+  // at which the controller has PAIR_MOVED of moving samples in the last PAIR_WINDOW, if r is PAIR_MIN_R or more.
+  // Infinity when it never does (then there is no pair).
   function pairFrom(r) {
     if (!(r >= PAIR_MIN_R)) return Infinity;
     for (let at = START; at <= DEADLINE + EPS; at += PAIR_EVERY) if (movedR(at - PAIR_WINDOW, at) >= PAIR_MOVED - EPS) return at;
     return Infinity;
   }
   // The view at time t (s): { status, progress, left, counting, countedMs, hint, pair, devices, start }, as the flow
-  // would hand it over (calib.md 3.1, walkthrough.md 4.3.5, 4.3.8). o.r: the highest correlation (RUN_R if not given).
-  // pair: { t: the pressed tracker's device number, c: the chosen controller's SteamVR device index, or null until one
-  // is chosen }. A sample counts only once the controller is chosen (C1). last is when the flow last counted a sample.
+  // would hand it over (calib.md 3.1, walkthrough.md 4.3.5, 4.3.8), and hover (the laser on the start button, which
+  // the flow does not hand over: the dashboard sees it). o.r: the highest correlation (RUN_R if not given).
+  // pair: { t: the tracker's device number, c: the controller's SteamVR device index }, or null until the pair is
+  // chosen. A sample counts only once the pair is chosen (C1). last is when the flow last counted a sample.
   // counting is true for less than 0.5 s after it (false from 0.5 s on, and false until a sample first counts); the
   // hint comes from 1.5 s after it (after the start until a sample first counts): Small when the pair moved but did not
-  // count (while nothing has counted yet, only from 2.0 s after the controller was chosen: walkthrough.md 4.3.8 7),
-  // Apart when the controller moved for 0.5 s of the last 1.5 s with no controller chosen. Neither is read from the
-  // progress. countedMs adds up the counted samples only (not the 0.5 s after the last one). The pair, once complete,
-  // is kept through the save. The scripted counts add up to ENOUGH exactly at the end of the last count, where the fit
-  // holds and the save begins. With no controller chosen, nothing counts: the run stays Collecting until the deadline,
-  // which gives Uncorrelated if the controller moved for 1 s in all (NoMotion if not; walkthrough.md 4.3.5 7 4).
+  // count (while nothing has counted yet, only from 2.0 s after the pair was chosen: walkthrough.md 4.3.8 7), Apart
+  // when the controller moved for 0.5 s of the last 1.5 s with no pair chosen. Neither is read from the progress.
+  // countedMs adds up the counted samples only (not the 0.5 s after the last one). The pair is kept through the save.
+  // The scripted counts add up to ENOUGH exactly at the end of the last count, where the fit holds and the save
+  // begins. With no pair chosen, nothing counts: the run stays Collecting until the deadline, which gives Uncorrelated
+  // if the controller moved for 1 s in all (NoMotion if not; walkthrough.md 4.3.5 7 4).
   function viewAt(t, o = {}) {
     const found = pairFrom(o.r ?? RUN_R);
     let from = 0, kind = null, moving = {}, last = null, counted = 0;
@@ -337,8 +326,8 @@
       from = until;
     }
     const devices = devicesAt(t, moving), start = "ByButton";
-    if (["idle", "wave", "hold"].includes(kind)) return { status: "Needed", devices, start };
-    const chosen = t >= found - EPS, pair = { t: PRESSED, c: chosen ? HAND_ID.R : null };
+    if (["idle", "wave", "hold"].includes(kind)) return { status: "Needed", devices, start, hover: t >= AIM_FROM - EPS };
+    const chosen = t >= found - EPS, pair = chosen ? { t: PAIR_T, c: HAND_ID.R } : null;
     if (found === Infinity && t >= DEADLINE - EPS) {
       return { status: "Failed", reason: movedR(START, DEADLINE) >= PAIR_MOVED - EPS ? "Uncorrelated" : "NoMotion", devices, start };
     }
@@ -371,6 +360,6 @@
 
   window.OpenUTCalib = {
     words, stepKeys, failStep, reasonLine, reasonStep, hintLine, afterSave, eight, curve, dotAt, LOOP_MS, run, viewAt, runBeat, START, DEVICES, HAND_ID,
-    controllerShape, trackerShape, holdPict, pressPict, rockAngle, beatAt, ROCK, BEATS,
+    controllerShape, trackerShape, holdPict, rockAngle, beatAt, ROCK, BEATS,
   };
 })();

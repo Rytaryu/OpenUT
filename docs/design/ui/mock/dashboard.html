@@ -51,9 +51,8 @@
   .bar i { display: block; height: 100%; border-radius: 8px; background: var(--wait); }
   /* No progress known yet (calib.md 3.2): only the seconds, at their place on the right. */
   .prog .row .left:only-child { margin-left: auto; }
-  /* The steps before the start (calib.md 1.7): a column of 384 for each step (three, or two when only the page's
-     button starts the run), centred in the middle panel; a pictogram in a 96 high box and its words under it; a
-     chevron on each column boundary. */
+  /* The steps before the start (calib.md 1.7): a column of 384 for each of the two steps, centred in the middle
+     panel; a pictogram in a 96 high box and its words under it; a chevron on the column boundary. */
   .steps { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(var(--n), 384px); justify-content: center; }
   .step { position: relative; display: grid; justify-items: center; align-content: start; padding-top: 26px; }
   .step > * { position: relative; }
@@ -158,19 +157,16 @@
     return svg.replace("<svg ", '<svg class="e8" ');
   }
 
-  // The steps before the start (calib.md 1.7). start: "press" (the tracker's button starts the run: hold, the
-  // tracker with the sign of a press, the eight) or "laser" (only the page's button does: hold, the eight; no step of
-  // pressing a button, #321). Each step is a column of 384, the columns centred in the 1152 of the middle panel
-  // (three: from 0; two: from 192), with a chevron on each boundary between them. The small eight: 220 x 92, line
-  // 4.5, the guide's dot. on: the key of the step a failure's line is about (calib.md 1.9), framed; none, or a key
-  // the start does not show, frames no step.
-  function steps(start, on) {
+  // The steps before the start (calib.md 1.7): hold, the eight, for every start (no step of pressing a button, #321,
+  // #746). Each step is a column of 384, the columns centred in the 1152 of the middle panel (from 192), with a
+  // chevron on the boundary between them. The small eight: 220 x 92, line 4.5, the guide's dot. on: the key of the
+  // step a failure's line is about (calib.md 1.9), framed; none, or a key that is not a step, frames no step.
+  function steps(on) {
     const pict = {
       hold: () => K.holdPict(1.6),
-      press: () => K.pressPict(1.6),
       eight: () => K.eight(220, 92, 4.5, { track: "var(--idle)", mark: "var(--ink-2)", f: GUIDE_AT, trail: TRAIL }),
     };
-    const keys = K.stepKeys(start), from = (1152 - 384 * keys.length) / 2;
+    const keys = K.stepKeys, from = (1152 - 384 * keys.length) / 2;
     const chev = (x) => `<svg class="chev" style="left:${x - 9}px" width="18" height="32" viewBox="0 0 18 32" aria-hidden="true">` +
       `<path d="M4 4L14 16L4 28" fill="none" stroke="var(--idle)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     return `<div class="steps" style="--n:${keys.length}">${keys.map((k) =>
@@ -215,7 +211,8 @@
   // test on a device, matched kind by kind to the chip with the same identifier (walkthrough.md 4.3.8 5; the two
   // numbers are counted apart, so a tracker's number is never compared with a controller's). When no controller chip
   // has the pair's index (a controller whose role SteamVR does not tell, the second controller of one role, or no
-  // controller chosen yet after a button start), only the tracker is framed and neither controller is dimmed, since
+  // controller chosen yet after a start with the tracker's button), only the tracker is framed and neither controller
+  // is dimmed, since
   // either may be the one in use. No tracker: no pair.
   const inPair = (pair, devices) => {
     if (!pair || pair.t == null) return null;
@@ -226,15 +223,17 @@
 
   // view: the shape of CalibrationView with the changes of calib.md 3.1. Collecting carries progress (0..99), left
   // (whole seconds), counting, countedMs, hint and pair; the save after the fit is its own status (Saving). Every
-  // status carries the devices row and, before the start, how the run starts (start: ByButton or LaserOnly).
+  // status carries the devices row and, before the start, how the run can start (start: ByButton or LaserOnly). The
+  // page draws both starts the same (#746): the line to hold both, the two steps and the filled start button, the
+  // main way to start. With ByButton, a short press of the tracker's button also starts the run (a shortcut the page
+  // does not teach), so start is not read here.
   // Values not known yet are drawn as calib.md 3.2 says: no progress draws the eight as the guide with no % and no bar
-  // (only the seconds), no start is LaserOnly (the tracker's button is offered only once it is known to be readable),
-  // no devices keeps the row's place empty, no pair draws no frame.
+  // (only the seconds), no devices keeps the row's place empty, no pair draws no frame.
   // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
   function content(v) {
-    const S = v.status, start = v.start === "ByButton" ? "press" : "laser", startBtn = [C.start, start === "laser"];
-    if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold[start], mid: "steps", start, btn: startBtn };
-    if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold[start], mid: "steps", start, btn: startBtn };
+    const S = v.status, startBtn = [C.start, true];
+    if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold, mid: "steps", btn: startBtn };
+    if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold, mid: "steps", btn: startBtn };
     if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
     if (S === "Completed") {
       // Ready only when every connected tracker is tracking (calib.md 1.8, K.afterSave). The line names no tracker:
@@ -260,8 +259,8 @@
     // table (TimedOut, MoreRotation, Unsolved, an unknown name, none) gets the line of a plain retry and frames no step
     // (D-76).
     const retry = v.reason !== "SpaceUnavailable";
-    return { mark: "fault", h: C.failed, a: K.reasonLine(v.reason), mid: retry ? "steps" : null, start, on: K.reasonStep(v.reason),
-      btn: [C.start, start === "laser"] };
+    return { mark: "fault", h: C.failed, a: K.reasonLine(v.reason), mid: retry ? "steps" : null, on: K.reasonStep(v.reason),
+      btn: startBtn };
   }
 
   // beat: the dashboard's beat { k, ms } at the redraw (it sets the pose of moving devices, calib.md 2.3); none for a
@@ -269,7 +268,7 @@
   function dash(v, beat) {
     const c = content(v);
     let mid = "";
-    if (c.mid === "steps") mid = `<div class="mid">${steps(c.start, c.on)}</div>`;
+    if (c.mid === "steps") mid = `<div class="mid">${steps(c.on)}</div>`;
     else if (c.mid || c.prog) {
       const e = c.mid ? eight(c.mid, c.prog && c.prog.countedMs) : "";
       const known = c.prog && c.prog.progress != null;
@@ -298,22 +297,24 @@
   // The pair: the right controller (its SteamVR device index) and the second tracker (its device number).
   const pair = { c: H.R, t: 2 };
   const scenes = {
+    // The laser on the filled start button (dash-a). The tracker's button can be read (ByButton), and the page is the
+    // same as when it cannot (#746).
     needed: { status: "Needed", start: "ByButton", hover: true, devices: base },
-    // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4), and the steps are
-    // two, with no step of pressing a button (#321). Left controller off. While VIVE Hub runs next to OpenUT (before
-    // K4) every start is this one (walkthrough.md 4.3.8 3).
+    // The tracker's button cannot be read: only the page's button starts the run (calib.md 2.4). The page is the same
+    // as with ByButton (#746). Left controller off. While VIVE Hub runs next to OpenUT (before K4) every start is this
+    // one (walkthrough.md 4.3.8 3).
     laser: { status: "Needed", start: "LaserOnly", devices: withDev({ L: { state: "none" } }) },
     // Five trackers: the third not tracking, the fifth not connected, the right controller and the fourth tracker moving.
     five: { status: "Needed", start: "ByButton", devices: five },
-    // Before start and devices are known (calib.md 3.2): LaserOnly, and the row's place left empty.
+    // Before start and devices are known (calib.md 3.2): the row's place left empty.
     bare: { status: "Needed" },
     // Just after the start with the page's button: the pair is raised (both pictograms rock), but that is not the
     // eight, so 0% (D-71). No pair yet: no frame.
     start: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null,
              devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
-    // Just after the start with the second tracker's button (ByButton, walkthrough.md 4.3.8 3 4): the pressed tracker
-    // is the pair's tracker from the press on, so its chip is framed at once; the controller is chosen later, and until
-    // then neither controller chip is framed or dimmed.
+    // Just after the start with a short press of the second tracker's button (ByButton, walkthrough.md 4.3.8 3 4; a
+    // shortcut the page does not teach, #746): the pressed tracker is the pair's tracker from the press on, so its chip
+    // is framed at once; the controller is chosen later, and until then neither controller chip is framed or dimmed.
     press: { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: { t: 2, c: null },
              devices: withDev({ R: { move: 1 }, 2: { move: 1 } }) },
     count: { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500, hint: null, pair,
@@ -355,7 +356,7 @@
     failother: { status: "Failed", reason: "TimedOut", start: "ByButton", devices: base },
     save: { status: "Failed", reason: "SaveFailed", has: true, devices: base },
     // The same failure as the owner's on 12/2 (#316), started with the page's button (LaserOnly): the tracker and the
-    // controller did not move together, so the step of holding both is framed. Two steps, as before the start.
+    // controller did not move together, so the step of holding both is framed. The same page with ByButton (#746).
     faillaser: { status: "Failed", reason: "Uncorrelated", start: "LaserOnly", devices: base },
   };
 
@@ -366,14 +367,14 @@
   const flow = [
     [at(0.5), "ダッシュボードでOpenUTを開く", "つながっているコントローラーとトラッカーが並ぶ。3つめのトラッカーは待機中"],
     [at(2.4), "右コントローラーを振る", "振った機器の絵が揺れる"],
-    [at(4.5), "重ねて持ち、2つめのトラッカーのボタンを押して持ち上げる", "0%、残り20秒。押したトラッカーが青い枠になる。持ち上げただけでは進まず、点は輪のまま"],
-    [at(7.0), "八の字を描く", "一緒に動くコントローラーも青い枠になる。少しすると点が進み、%と棒が増える"],
+    [at(4.5), "重ねて持ち、「キャリブレーションを始める」を押して持ち上げる", "0%、残り20秒。持ち上げただけでは進まず、点は輪のまま"],
+    [at(7.0), "八の字を描く", "一緒に動く組（右コントローラーと2つめのトラッカー）が青い枠になる。少しすると点が進み、%と棒が増える"],
     [at(10.8), "小さく描く（数に入らない）", "点が止まり、0.5秒で輪になる。1.5秒続くと、することの1行が替わる"],
     [at(17.7), "大きく描く", "点がまた進み、1行は元に戻る。%は98まで進み、足りたらすぐに計算する"],
     [at(18.4), "計算が成り立つ", "100%、保存中。八の字、残りの秒数、ボタンが消える"],
     [at(19.5), "保存が終わる", "トラッキングしていない3つめのトラッカーを枠で囲み、することの1行で示す"],
     [at(23.5), "3つめのトラッカーのトラッキングが始まる", "枠が消え、全部のトラッカーが緑になり、「準備ができました」に替わる"],
-    [scenes.failsmall, "失敗の例: 期限まで小さく描いていた", "足りなかったことを1行で出し、その段を枠で囲む。トラッカーのボタンで始め直せる"],
+    [scenes.failsmall, "失敗の例: 期限まで小さく描いていた", "足りなかったことを1行で出し、その段を枠で囲む。画面のボタンで始め直す"],
   ];
 
   // For calib-check.js: what a view puts on the page, and the page itself, for views made up by the check.
