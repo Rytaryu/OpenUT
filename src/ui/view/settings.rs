@@ -17,7 +17,6 @@ pub(crate) enum SettingRow {
     PowerFrequency,
     UpdateCheck,
     RecordNextStart,
-    UnconfirmedCommands,
 }
 
 pub(crate) const SAVE_ERROR_TEXT: &str = "設定を保存できませんでした";
@@ -165,11 +164,7 @@ mod tests {
 
     #[test]
     fn release_preference_save_failures_follow_the_same_rollback_feedback_contract() {
-        for row in [
-            SettingRow::UpdateCheck,
-            SettingRow::RecordNextStart,
-            SettingRow::UnconfirmedCommands,
-        ] {
+        for row in [SettingRow::UpdateCheck, SettingRow::RecordNextStart] {
             let mut state = SettingsState::default();
             state.save_result(row, Err("fake denied write".to_owned()));
             assert_eq!(state.save_error, Some(row));

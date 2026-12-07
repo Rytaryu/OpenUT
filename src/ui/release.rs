@@ -12,8 +12,6 @@ pub(crate) const AUTOSTART_NOTICE: &str =
     "サインインすると、OpenUTがトレイで始まり、トラッカーを起こす命令も送ります";
 #[cfg(windows)]
 pub(crate) const NEXT_RECORD_NOTICE: &str = "次にOpenUTを起動したときに、記録を取ります";
-#[cfg(windows)]
-pub(crate) const DEVELOPER_NOTICE: &str = "OpenUTを起動し直すと切り替わります";
 #[cfg(any(windows, test))]
 pub(crate) const ISSUE_URL: &str =
     "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report.yml";
@@ -454,10 +452,8 @@ fn registration_disconnected(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ReleaseState {
     pub(crate) integrated: bool,
-    pub(crate) development: bool,
     pub(crate) installed: bool,
     pub(crate) preferences: ReleaseSettings,
-    pub(crate) starting_unconfirmed: bool,
     pub(crate) available: Option<AvailableRelease>,
     pub(crate) install_target: Option<AvailableRelease>,
     pub(crate) install_phase: InstallPhase,
@@ -476,12 +472,10 @@ impl Default for ReleaseState {
 }
 
 impl ReleaseState {
-    pub(crate) fn new(integrated: bool, development: bool, preferences: ReleaseSettings) -> Self {
+    pub(crate) fn new(integrated: bool, _development: bool, preferences: ReleaseSettings) -> Self {
         Self {
             integrated,
-            development,
             installed: false,
-            starting_unconfirmed: preferences.unconfirmed_commands,
             preferences,
             available: None,
             install_target: None,
@@ -518,10 +512,6 @@ impl ReleaseState {
         if !enabled {
             self.available = None;
         }
-    }
-
-    pub(crate) fn developer_pending(&self) -> bool {
-        self.development && self.preferences.unconfirmed_commands != self.starting_unconfirmed
     }
 
     pub(crate) fn begin_install(&mut self, busy: Busy) -> bool {
@@ -624,7 +614,6 @@ pub(crate) enum Action {
     CancelUpdate,
     Check(bool),
     Record(bool),
-    Unconfirmed(bool),
 }
 
 #[cfg(test)]
@@ -667,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    fn only_installed_integrated_releases_offer_update_regardless_of_developer_switch() {
+    fn only_installed_integrated_releases_offer_update_regardless_of_build_kind() {
         for integrated in [false, true] {
             for development in [false, true] {
                 let mut state =
@@ -681,8 +670,6 @@ mod tests {
                 );
                 state.installed = true;
                 assert_eq!(state.can_offer_install(), integrated);
-                state.preferences.unconfirmed_commands = true;
-                assert_eq!(state.developer_pending(), development);
             }
         }
     }

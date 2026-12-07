@@ -542,6 +542,22 @@ fn every_tracking_feature_subset_wakes_once_at_startup_then_uses_the_existing_tr
 }
 
 #[test]
+fn default_desktop_start_exposes_pairing_and_setup_and_wakes_recorded_trackers() {
+    let options = crate::run::prepare_options(crate::run::RunOptions {
+        integrated: true,
+        ..Default::default()
+    });
+    let features = crate::run::enabled_features(&options);
+    let controls = crate::run::operation_scope(features);
+    assert!(controls.pairing && controls.setup && controls.power);
+    let mut replay = Replay::new(features, 0, 20_000, WakeConfig::default());
+    replay.feed(statuses(20_500, empty()));
+    replay.tick(23_000);
+    replay.feed(statuses(23_001, p0()));
+    assert_wake_result(&mut replay, true);
+}
+
+#[test]
 fn watching_live_pose_or_text_preserves_connections_and_only_wakes_missing_slots_privately() {
     for live in [vec![1, 3], vec![1, 2, 3]] {
         let mut replay = Replay::new(

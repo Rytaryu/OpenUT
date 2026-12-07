@@ -12,7 +12,6 @@ pub struct ReleaseSettings {
     pub ask_hub_off: bool,
     pub update_check: bool,
     pub record_next_start: bool,
-    pub unconfirmed_commands: bool,
 }
 
 impl Default for ReleaseSettings {
@@ -21,13 +20,12 @@ impl Default for ReleaseSettings {
             ask_hub_off: true,
             update_check: true,
             record_next_start: false,
-            unconfirmed_commands: false,
         }
     }
 }
 
 impl ReleaseSettings {
-    /// Missing and mistyped values fall back independently, without enabling recording or commands.
+    /// Missing and mistyped values fall back independently, without enabling recording.
     pub fn parse(text: &str) -> Self {
         let Ok(table) = toml::from_str::<Table>(text) else {
             return Self::default();
@@ -45,11 +43,6 @@ impl ReleaseSettings {
             ask_hub_off: flag("steamvr", "ask_hub_off", defaults.ask_hub_off),
             update_check: flag("update", "check", defaults.update_check),
             record_next_start: flag("record", "next_start", defaults.record_next_start),
-            unconfirmed_commands: flag(
-                "develop",
-                "unconfirmed_commands",
-                defaults.unconfirmed_commands,
-            ),
         }
     }
 
@@ -68,10 +61,6 @@ impl ReleaseSettings {
 
     pub fn set_record_next_start(path: &Path, value: bool) -> io::Result<()> {
         set_flag(path, "record", "next_start", value)
-    }
-
-    pub fn set_unconfirmed_commands(path: &Path, value: bool) -> io::Result<()> {
-        set_flag(path, "develop", "unconfirmed_commands", value)
     }
 
     /// Consume the one-shot request only after the false value was written successfully.
@@ -107,7 +96,7 @@ mod tests {
     use crate::paths::TestDirectory;
 
     #[test]
-    fn defaults_and_mistyped_preferences_do_not_enable_recording_or_commands() {
+    fn defaults_and_mistyped_preferences_do_not_enable_recording() {
         assert_eq!(ReleaseSettings::parse(""), ReleaseSettings::default());
         assert_eq!(ReleaseSettings::parse("["), ReleaseSettings::default());
         for mistyped in ["1", "'true'", "[]", "{}"] {
@@ -117,7 +106,6 @@ mod tests {
             assert!(settings.ask_hub_off);
             assert!(!settings.update_check);
             assert!(!settings.record_next_start);
-            assert!(!settings.unconfirmed_commands);
         }
     }
 
@@ -125,11 +113,10 @@ mod tests {
     fn every_preference_write_preserves_all_other_and_unknown_values() -> io::Result<()> {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
-        let original = "log_dir = 'fake logs'\n[steamvr]\nshow_s = 12\n[update]\nfuture = 'keep'\n[record]\nother = 3\n[develop]\nother = false\n[unknown]\nkeep = [1, 2]\n";
+        let original = "log_dir = 'fake logs'\n[steamvr]\nshow_s = 12\n[update]\nfuture = 'keep'\n[record]\nother = 3\n[develop]\nunconfirmed_commands = false\nother = false\n[unknown]\nkeep = [1, 2]\n";
         fs::write(&path, original)?;
         ReleaseSettings::set_update_check(&path, false)?;
         ReleaseSettings::set_record_next_start(&path, true)?;
-        ReleaseSettings::set_unconfirmed_commands(&path, true)?;
         ReleaseSettings::set_ask_hub_off(&path, false)?;
         let settings = ReleaseSettings::read(Some(&path));
         assert_eq!(
@@ -138,7 +125,6 @@ mod tests {
                 ask_hub_off: false,
                 update_check: false,
                 record_next_start: true,
-                unconfirmed_commands: true
             }
         );
         let table: Table = toml::from_str(&fs::read_to_string(&path)?).unwrap();
@@ -147,8 +133,22 @@ mod tests {
         assert_eq!(table["update"]["future"].as_str(), Some("keep"));
         assert_eq!(table["record"]["other"].as_integer(), Some(3));
         assert_eq!(table["develop"]["other"].as_bool(), Some(false));
+        assert_eq!(
+            table["develop"]["unconfirmed_commands"].as_bool(),
+            Some(false)
+        );
         assert_eq!(table["unknown"]["keep"].as_array().unwrap().len(), 2);
         Ok(())
+    }
+
+    #[test]
+    fn obsolete_command_switch_is_ignored_even_when_its_type_is_unexpected() {
+        for value in ["false", "true", "1", "'true'", "[]", "{}"] {
+            assert_eq!(
+                ReleaseSettings::parse(&format!("[develop]\nunconfirmed_commands = {value}\n")),
+                ReleaseSettings::default()
+            );
+        }
     }
 
     #[test]

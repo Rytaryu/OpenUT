@@ -965,6 +965,7 @@ mod tests {
                     for text in ["開発版", "リリース", "コミット 1234567"] {
                         assert_eq!(text_count(&shapes, text), 0);
                     }
+                    assert_eq!(text_count(&shapes, "確かめる前の命令を使う"), 0);
                     assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), 0);
                     if let Some(error) = error {
                         let rect = text_rect(&shapes, error);

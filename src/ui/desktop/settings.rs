@@ -33,7 +33,6 @@ impl SettingsWindow {
         frequency: FrequencySettings,
         launch: DesktopLaunch,
         features: openut_command::FeatureSet,
-        starting_unconfirmed: bool,
     ) -> Self {
         let config = AppPaths::resolve(config, None).config;
         let (watch, _) = WatchConfig::read(config.as_deref());
@@ -44,7 +43,6 @@ impl SettingsWindow {
             openut::build_info::current().kind == openut::build_info::BuildKind::Development,
             preferences,
         );
-        release_state.starting_unconfirmed = starting_unconfirmed;
         release_state.installed = openut::installer_io::is_installed();
         if !launch.opens_initial_window() {
             release_state.hub_question.defer();
@@ -292,8 +290,7 @@ fn persist_notify(
             SettingRow::Startup
             | SettingRow::PowerFrequency
             | SettingRow::UpdateCheck
-            | SettingRow::RecordNextStart
-            | SettingRow::UnconfirmedCommands => {
+            | SettingRow::RecordNextStart => {
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
         }

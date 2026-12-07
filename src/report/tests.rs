@@ -342,6 +342,16 @@ fn environment_copies_only_numeric_versions_and_typed_states() {
 }
 
 #[test]
+fn obsolete_command_preference_is_never_exported() {
+    for value in ["false", "true", "'obsolete'", "[]"] {
+        let text = config_summary(&format!("[develop]\nunconfirmed_commands = {value}\n"));
+        assert!(!text.contains("develop"));
+        assert!(!text.contains("unconfirmed_commands"));
+        assert!(!text.contains("obsolete"));
+    }
+}
+
+#[test]
 fn residual_alias_collision_omits_a_file_instead_of_asserting_privacy_success() {
     let mut known = KnownValues::default();
     // The prescribed alias contains this source value, so it cannot pass the independent check.
