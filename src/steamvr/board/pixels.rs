@@ -191,10 +191,8 @@ pub(super) fn board(
                 if let Some(rect) = layout::step_picture(index, count) {
                     if index == 0 {
                         canvas.hold_picture(rect);
-                    } else if index + 1 == count {
-                        canvas.eight(rect, 4.5, layout::GUIDE_PHASE, true, INK_2);
                     } else {
-                        canvas.start_picture(rect);
+                        canvas.eight(rect, 4.5, layout::GUIDE_PHASE, true, INK_2);
                     }
                 }
                 if let Some(rect) = layout::step_text(index, count) {
@@ -588,21 +586,6 @@ impl Canvas {
             box_distance(p, outer, 15.0) - 2.5
         });
         self.tracker(tr, INK, PANEL, true);
-    }
-    fn start_picture(&mut self, rect: Rect) {
-        let s = 1.6;
-        let point = |x: f32, y: f32| (rect.x + x * s, rect.y + y * s);
-        self.tracker(Transform::new(point(34.0, 36.0), s, 0.0), INK, PANEL, true);
-        self.circle(point(60.0, 14.0), 4.0 * s, WAIT);
-        for r in [10.0, 17.0] {
-            let points = (0..=20)
-                .map(|i| {
-                    let a = (-100.0 + i as f32 * 90.0 / 20.0).to_radians();
-                    point(60.0 + r * a.cos(), 14.0 + r * a.sin())
-                })
-                .collect::<Vec<_>>();
-            self.path(&points, 3.0 * s, WAIT);
-        }
     }
     fn eight(&mut self, rect: Rect, line: f32, phase: f32, counting: bool, mark: [u8; 3]) {
         let curve = FigureEight::new(rect.width, rect.height, line);
