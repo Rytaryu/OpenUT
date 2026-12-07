@@ -1061,7 +1061,7 @@ K6-13（静止させる段の進み具合）は外した（待ちの進み具合
 
 ## 36. 名乗り待ちを `NAZZ` だけで出る項目（#770）
 
-設計は `mvp-integrated.md` の 2.12.10（と、2.12.2 の 1・2・4）、`k4-tracking.md` の 2.2 の名乗り待ちの行と「接続の見張り」、8 章、`k5-pairing.md` の 2.3、`settings-power.md` の 4.9 の「名乗り前の判定」、`commands.md` の 8.6 の 4 の TC-08 の行。根拠は 12/7 の夜の記録（`docs/research/findings-2026-12-07-night.md` の 2 章。PR #769）。実装の Issue は NZ_ISSUE（`backlog`。この設計の PR が main に入ると、GitHub Actions が実装担当に渡す）。`0.1.0-beta.2` で出す（D-292）。
+設計は `mvp-integrated.md` の 2.12.10（と、2.12.2 の 1・2・4）、`k4-tracking.md` の 2.2 の名乗り待ちの行と「接続の見張り」、8 章、`k5-pairing.md` の 2.3、`settings-power.md` の 4.9 の「名乗り前の判定」、`commands.md` の 8.6 の 4 の TC-08 の行。根拠は 12/7 の夜の記録（`docs/research/findings-2026-12-07-night.md` の 2 章。PR #769）。実装の Issue は #776（`backlog`。この設計の PR が main に入ると、GitHub Actions が実装担当に渡す）。`0.1.0-beta.2` で出す（D-292）。
 
 **共通**: 命令、区分、K4 の並び（ID と順）は変えない。K4 の並びを送ってよい時点を狭めるだけ（`docs/project/roles/README.md` の「判断待ちで止まらない」の 4 には当たらない。この設計の PR で一覧を直した）。判定は入出力のない部品（調停役）にあり、Linux でテストする。テストの値は作ったもの（実物のシリアル番号、識別子を入れない）。
 
