@@ -2,6 +2,7 @@
 
 mod axis;
 pub mod calib;
+mod decel;
 mod eigen;
 pub mod fingerprint;
 mod hold;
@@ -10,6 +11,7 @@ mod math;
 mod transform;
 
 pub use axis::{AxisGroup, AxisMap, BodyRotation, Handedness, ParseAxisError, SignedAxis};
+pub use decel::{DecelHistory, compensate_velocity};
 pub use eigen::symmetric_eigen;
 pub use hold::{HeldPose, PoseHold};
 pub use math::{Mat3, Quat, Vec3};

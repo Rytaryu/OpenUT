@@ -101,9 +101,10 @@ fn effective_settings_line(
         crate::config::AngularVelocity::Body => "body",
     };
     format!(
-        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} identify_wait_ms={} features={features} camera_fps={} Hz wake={wake}",
+        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} stop_horizon_ms={} identify_wait_ms={} features={features} camera_fps={} Hz wake={wake}",
         bridge.send_velocity,
         bridge.extra_prediction_ms,
+        bridge.stop_horizon_ms,
         bridge.identify_wait_ms,
         camera_rate.fps(),
     )
@@ -531,6 +532,7 @@ mod windows {
                             config.bridge.extra_prediction_ms,
                         )
                         .with_angular_velocity(config.bridge.angular_velocity)
+                        .with_stop_horizon_ms(config.bridge.stop_horizon_ms)
                         .with_identify_wait_ms(config.bridge.identify_wait_ms)
                         .with_tracker_names(names, move |bytes| names_file.save(bytes));
                 let calibration =
@@ -1252,7 +1254,7 @@ mod windows {
                     progress
                         .update(
                             at,
-                            &pipeline,
+                            &mut pipeline,
                             &bridge,
                             dropped.load(Ordering::Relaxed),
                             &mut console,
@@ -1973,7 +1975,7 @@ mod windows {
         fn update(
             &mut self,
             at: u64,
-            pipeline: &Pipeline,
+            pipeline: &mut Pipeline,
             bridge: &BridgeOut,
             reader_dropped: u64,
             console: &mut impl Write,
@@ -2015,6 +2017,8 @@ mod windows {
             if at >= self.log_at {
                 self.log_at = at.saturating_add(LOG_INTERVAL_US);
                 let mut line = counts;
+                let reduced = pipeline.take_reduced_velocity_samples();
+                let _ = write!(line, " / 減速の補正で速度を弱めた姿勢 {reduced} 件");
                 let (name_rows, names_added) = pipeline.tracker_name_counts();
                 let _ = write!(
                     line,
@@ -2043,6 +2047,7 @@ mod startup_tests {
             send_velocity: true,
             angular_velocity: AngularVelocity::Body,
             extra_prediction_ms: 37,
+            stop_horizon_ms: 25,
             identify_wait_ms: 12_000,
         };
         for (features, name) in [
@@ -2058,7 +2063,7 @@ mod startup_tests {
                 assert_eq!(
                     line,
                     format!(
-                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 identify_wait_ms=12000 features={name} camera_fps={} Hz wake=true",
+                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 stop_horizon_ms=25 identify_wait_ms=12000 features={name} camera_fps={} Hz wake=true",
                         rate.fps()
                     )
                 );
@@ -2072,7 +2077,7 @@ mod startup_tests {
                 CameraRate::Hz60,
                 false
             ),
-            "起動時の設定　send_velocity=true angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
+            "起動時の設定　send_velocity=true angular_velocity=off extra_prediction_ms=0 stop_horizon_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
         );
     }
 
@@ -2090,7 +2095,7 @@ mod startup_tests {
             assert_eq!(
                 effective_settings_line(config.bridge, FeatureSet::none(), CameraRate::Hz60, false),
                 format!(
-                    "起動時の設定　send_velocity={enabled} angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
+                    "起動時の設定　send_velocity={enabled} angular_velocity=off extra_prediction_ms=0 stop_horizon_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
                 )
             );
         }

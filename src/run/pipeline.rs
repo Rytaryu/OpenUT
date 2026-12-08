@@ -14,7 +14,8 @@ use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_dongle::tracker::{Link, TrackerTable, Transition};
 use openut_space::calib::TimedSample;
 use openut_space::{
-    AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3, body_angular_velocity,
+    AxisMap, BodyRotation, Calibration, DecelHistory, HeldPose, Pose, PoseHold, Quat, Vec3,
+    body_angular_velocity,
 };
 
 use crate::calib_flow::devices::TrackerDevice;
@@ -42,6 +43,8 @@ pub struct PipelineStats {
     pub invalid_pose_samples: u64,
     /// Eligible velocity vectors replaced with zero by the finite/speed checks.
     pub zeroed_velocity_samples: u64,
+    /// Eligible velocity vectors reduced by the optional stopping compensation.
+    pub reduced_velocity_samples: u64,
     /// Eligible angular velocity vectors replaced with zero by the finite/speed checks.
     pub zeroed_angular_velocity_samples: u64,
 }
@@ -109,6 +112,7 @@ struct Device {
     last_pose_at: Duration,
     tracking_state: u8,
     last_bridge_state: TrackingState,
+    decel: DecelHistory,
 }
 
 enum DeviceReservation {
@@ -131,6 +135,7 @@ impl Device {
     fn reset_pose(&mut self) {
         self.hold = PoseHold::default();
         self.last_bridge_state = TrackingState::Invalid;
+        self.decel.clear();
     }
 }
 
@@ -238,6 +243,7 @@ pub struct Pipeline {
     send_velocity: bool,
     angular_velocity: AngularVelocity,
     extra_prediction_us: u64,
+    stop_horizon_ms: u8,
     identify_wait_us: u64,
     connections: BTreeMap<char, Connection>,
     devices: Vec<Device>,
@@ -269,6 +275,7 @@ impl Pipeline {
             send_velocity: false,
             angular_velocity: AngularVelocity::Off,
             extra_prediction_us: 0,
+            stop_horizon_ms: 0,
             identify_wait_us: DEFAULT_BRIDGE_IDENTIFY_WAIT_MS * 1_000,
             connections: BTreeMap::new(),
             devices: Vec::new(),
@@ -290,6 +297,9 @@ impl Pipeline {
         } else {
             0
         };
+        for device in &mut self.devices {
+            device.decel.clear();
+        }
         self
     }
 
@@ -297,6 +307,20 @@ impl Pipeline {
     pub fn with_angular_velocity(mut self, mode: AngularVelocity) -> Self {
         self.angular_velocity = mode;
         self
+    }
+
+    /// Enable stopping compensation only when explicitly configured.
+    pub fn with_stop_horizon_ms(mut self, horizon_ms: u8) -> Self {
+        self.stop_horizon_ms = if horizon_ms <= 60 { horizon_ms } else { 0 };
+        for device in &mut self.devices {
+            device.decel.clear();
+        }
+        self
+    }
+
+    /// Drain only the stopping-compensation count at each application log interval.
+    pub fn take_reduced_velocity_samples(&mut self) -> u64 {
+        std::mem::take(&mut self.stats.reduced_velocity_samples)
     }
 
     pub fn with_identify_wait_ms(mut self, wait_ms: u64) -> Self {
@@ -362,6 +386,11 @@ impl Pipeline {
 
     /// Replaces both parts of the transform before the next pose is sent.
     pub fn set_calibration(&mut self, axis_map: AxisMap, calibration: Calibration) {
+        if self.mapping != (axis_map, calibration) {
+            for device in &mut self.devices {
+                device.decel.clear();
+            }
+        }
         self.mapping = (axis_map, calibration);
     }
 
@@ -450,6 +479,7 @@ impl Pipeline {
                     .pose(
                         *tracker,
                         sample,
+                        received_us,
                         sending_us.saturating_sub(received_us),
                         date,
                     )
@@ -592,6 +622,7 @@ impl Pipeline {
                     {
                         self.devices[usize::from(device)].last_bridge_state =
                             TrackingState::Invalid;
+                        self.devices[usize::from(device)].decel.clear();
                     }
                 }
                 _ => {}
@@ -816,6 +847,7 @@ impl Pipeline {
         &mut self,
         tracker: TrackerLabel,
         sample: &PoseSample,
+        received_us: u64,
         age_us: u64,
         date: Option<LogDate>,
     ) -> Option<(BridgePose, Option<Pose>)> {
@@ -904,11 +936,28 @@ impl Pipeline {
                 .all(f64::is_finite)
                 && velocity.norm() <= MAX_VELOCITY_M_S
             {
-                pose.velocity = [velocity.x as f32, velocity.y as f32, velocity.z as f32];
+                let output = if self.stop_horizon_ms > 0 {
+                    let horizon_s = f64::from(self.stop_horizon_ms) / 1_000.0
+                        + self.extra_prediction_us as f64 / 1_000_000.0;
+                    self.devices[usize::from(device)]
+                        .decel
+                        .apply(received_us, velocity, horizon_s)
+                } else {
+                    self.devices[usize::from(device)].decel.clear();
+                    velocity
+                };
+                if output != velocity {
+                    self.stats.reduced_velocity_samples =
+                        self.stats.reduced_velocity_samples.saturating_add(1);
+                }
+                pose.velocity = [output.x as f32, output.y as f32, output.z as f32];
             } else {
+                self.devices[usize::from(device)].decel.clear();
                 self.stats.zeroed_velocity_samples =
                     self.stats.zeroed_velocity_samples.saturating_add(1);
             }
+        } else {
+            self.devices[usize::from(device)].decel.clear();
         }
         self.devices[usize::from(device)].last_bridge_state = pose.state;
         self.stats.poses = self.stats.poses.saturating_add(1);
@@ -1080,6 +1129,7 @@ impl Pipeline {
             last_pose_at: Duration::ZERO,
             tracking_state: 0,
             last_bridge_state: TrackingState::Invalid,
+            decel: DecelHistory::default(),
         });
         index
     }
