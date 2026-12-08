@@ -12,6 +12,13 @@ export function isReleaseVersion(version) {
     !/^[0-9]+$/.test(value) || value === '0' || !value.startsWith('0')));
 }
 
+// Every 0.x.y version is a beta and 1.0.0 is the first stable release (RELEASE.md, section 2).
+// GitHub marks betas and any suffixed version as a pre-release.
+export function isPrerelease(version) {
+  if (!isReleaseVersion(version)) throw new Error('the package version must be SemVer without build metadata');
+  return version.startsWith('0.') || version.includes('-');
+}
+
 // Shared by release candidates and untagged development installer smoke tests.
 // Release authorization remains in prepareRelease, not in this pure derivation.
 export function installerMetadata(version) {
@@ -23,7 +30,7 @@ export function installerMetadata(version) {
   const outputBaseName = `OpenUT-${version}-windows-x64-setup`;
   return {
     version,
-    prerelease: version.includes('-'),
+    prerelease: isPrerelease(version),
     folder: `OpenUT-${version}`,
     installer: `${outputBaseName}.exe`,
     output_base_name: outputBaseName,
@@ -117,7 +124,7 @@ export function draftArguments(plan, notes) {
     throw new Error('invalid release plan');
   }
   return ['release', 'create', plan.tag, '--draft', '--verify-tag', '--title', `OpenUT ${plan.version}`,
-    '--notes-file', notes, plan.installer, `${plan.installer}.sha256`, ...(plan.version.includes('-') ? ['--prerelease'] : [])];
+    '--notes-file', notes, plan.installer, `${plan.installer}.sha256`, ...(isPrerelease(plan.version) ? ['--prerelease'] : [])];
 }
 
 export function parseVerifiedFile(path) {

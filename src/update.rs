@@ -118,6 +118,7 @@ pub fn select_release(
         return Err(CheckFailure::Unreadable);
     }
     let current = Version::parse(current).map_err(|_| CheckFailure::Unreadable)?;
+    let follows_prereleases = follows_prereleases(&current);
     let response: Value = serde_json::from_slice(response).map_err(|_| CheckFailure::Unreadable)?;
     let entries = response.as_array().ok_or(CheckFailure::Unreadable)?;
     let selected = entries
@@ -129,7 +130,7 @@ pub fn select_release(
             let tag = entry.get("tag_name")?.as_str()?;
             let version = parse_tag(tag)?;
             let prerelease = entry.get("prerelease")?.as_bool()?;
-            if current.pre.is_empty() && (prerelease || !version.pre.is_empty()) {
+            if !follows_prereleases && (prerelease || !version.pre.is_empty()) {
                 return None;
             }
             Some((entry, version, tag))
@@ -158,6 +159,13 @@ pub fn select_release(
         notes,
         assets: install_assets(&version.to_string(), tag, entry.get("assets")),
     }))
+}
+
+/// Every 0.x.y version is a beta (RELEASE.md, section 2), so a 0.x build is offered GitHub
+/// pre-releases as well as stable releases. A stable 1.x or later build is offered stable
+/// releases only. A build that carries a pre-release suffix keeps following both.
+fn follows_prereleases(current: &Version) -> bool {
+    current.major == 0 || !current.pre.is_empty()
 }
 
 pub fn parse_tag(tag: &str) -> Option<Version> {

@@ -2,7 +2,7 @@
 
 OpenUT は、VIVE Hub の代わりに VIVE Ultimate Tracker を Windows の SteamVR で使うための非公式ソフトウェアです。HTC、VIVE、Valve とは関係がありません。
 
-このページでは、クローズドベータ（`0.1.0-beta.1`）を受け取った方向けに、OpenUT のインストールから初めての起動、VIVE Hub に戻す手順までを説明します。
+このページでは、クローズドベータ（`0.1.0`）を受け取った方向けに、OpenUT のインストールから初めての起動、VIVE Hub に戻す手順までを説明します。
 
 > **ご注意**
 > - 開発に使っていない **もう 1 台の PC での導入は、まだ確認中です**。
@@ -24,7 +24,7 @@ OpenUT が動作確認しているファームウェアや SteamVR などのバ�
 ## ダウンロード
 
 1. 案内された GitHub Releases のページを開きます。
-2. `OpenUT-<バージョン>-windows-x64-setup.exe`（例: `OpenUT-0.1.0-beta.1-windows-x64-setup.exe`）をクリックしてダウンロードします。
+2. `OpenUT-<バージョン>-windows-x64-setup.exe`（例: `OpenUT-0.1.0-windows-x64-setup.exe`）をクリックしてダウンロードします。
 
 > クローズドベータ版にはコード署名が付いていません。必要に応じて、同じリリースページにある `.sha256` ファイルを使ってダウンロードしたインストーラーを検証できます。
 

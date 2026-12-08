@@ -2104,7 +2104,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openut"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "eframe",
  "flate2",
@@ -2140,29 +2140,29 @@ dependencies = [
 
 [[package]]
 name = "openut-anonymize"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "openut-hublog",
 ]
 
 [[package]]
 name = "openut-bridge"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 
 [[package]]
 name = "openut-bundle"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 
 [[package]]
 name = "openut-command"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "openut-dongle",
 ]
 
 [[package]]
 name = "openut-core"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2170,7 +2170,7 @@ dependencies = [
 
 [[package]]
 name = "openut-dongle"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "hidapi",
  "openut-anonymize",
@@ -2182,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "openut-driver"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "openut-bridge",
  "serde_json",
@@ -2190,14 +2190,14 @@ dependencies = [
 
 [[package]]
 name = "openut-hublog"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "openut-core",
 ]
 
 [[package]]
 name = "openut-runtime"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 dependencies = [
  "openut-command",
  "openut-core",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "openut-space"
-version = "0.1.0-beta.1"
+version = "0.1.0"
 
 [[package]]
 name = "openvr_sys"
