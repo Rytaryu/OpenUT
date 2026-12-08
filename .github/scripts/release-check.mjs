@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -93,11 +94,22 @@ export function validateChecksum(source, filename) {
   if (!name || !isReleaseVersion(name[1]) || installerMetadata(name[1]).installer !== filename) {
     throw new Error('the checksum must name a release installer without a directory');
   }
-  const match = /^([0-9a-fA-F]{64}) {2}([^\r\n]+)\r?\n?$/.exec(source);
-  if (!match || match[2] !== filename) {
-    throw new Error('the checksum must contain 64 hexadecimal digits, two spaces and the installer basename');
+  // GNU checksums use a space followed by a text (space) or binary (*) marker.
+  const match = typeof source === 'string' && /^([0-9a-fA-F]{64}) ([ *])([^\r\n]+)(?:\r?\n)?$/.exec(source);
+  if (!match || match[0] !== source || match[3] !== filename) {
+    throw new Error('the checksum must contain 64 hexadecimal digits, a GNU mode marker and the installer basename');
   }
-  return `${match[1].toLowerCase()}  ${filename}\n`;
+  return `${match[1].toLowerCase()} ${match[2]}${filename}\n`;
+}
+
+export function verifyInstallerChecksum(path, filename) {
+  const normalized = validateChecksum(readFileSync(path, 'utf8'), filename);
+  // Buffer input hashes the binary bytes without platform text-mode conversion.
+  const actual = createHash('sha256').update(readFileSync(resolve(dirname(path), filename))).digest('hex');
+  if (normalized.slice(0, 64) !== actual) throw new Error('the checksum differs from the installer bytes');
+  // Keep binary markers so sha256sum --check does not select text mode on Windows.
+  // Failed verification leaves the original checksum available for diagnosis.
+  writeFileSync(path, normalized);
 }
 
 export function releaseNotes(plan, header, versionOutput, checksum) {
@@ -181,7 +193,7 @@ export function main(args) {
   if (command === 'version' && rest.length === 2) {
     validateVersionOutput(readFileSync(rest[1], 'utf8'), plan.version);
   } else if (command === 'checksum' && rest.length === 2) {
-    validateChecksum(readFileSync(rest[1], 'utf8'), plan.installer);
+    verifyInstallerChecksum(rest[1], plan.installer);
   } else if (command === 'notes' && rest.length === 5) {
     writeFileSync(rest[4], releaseNotes(plan, readFileSync(rest[3], 'utf8'),
       readFileSync(rest[1], 'utf8'), readFileSync(rest[2], 'utf8')));
