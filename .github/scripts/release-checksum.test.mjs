@@ -101,8 +101,8 @@ test('checksum CLI preserves both GNU mode markers and normalizes only hex case 
   for (const [input, expected] of [
     [checksum, checksum],
     [textChecksum, textChecksum],
-    [checksum.replace(digest, digest.toUpperCase()).replace('\n', '\r\n'), checksum],
-    [textChecksum.replace(digest, digest.toUpperCase()).replace('\n', '\r\n'), textChecksum],
+    [checksum.replace(digest, digest.toUpperCase()).replace(/\n/g, '\r\n'), checksum],
+    [textChecksum.replace(digest, digest.toUpperCase()).replace(/\n/g, '\r\n'), textChecksum],
     [checksum.trimEnd(), checksum],
   ]) {
     writeFileSync(sum, input);
