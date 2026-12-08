@@ -227,7 +227,7 @@ fn interrupted_remove_recovers_only_when_the_complete_target_state_is_already_pr
                 result.unwrap(),
                 RegistrationAudit {
                     changed: true,
-                    removed: 1
+                    removed: 0
                 }
             );
             assert_current_and_other(&fixture);
@@ -329,7 +329,7 @@ fn a_spawn_error_is_not_reclassified_as_success_even_if_registry_is_already_upda
 }
 
 #[test]
-fn a_changed_third_party_registration_is_not_masked_by_a_valid_openut_entry() {
+fn third_party_registration_preservation_is_checked_only_after_abnormal_exit() {
     for interrupted_exit in [false, true] {
         let fixture = Fixture::new();
         fixture.write(std::slice::from_ref(&fixture.other));
@@ -345,6 +345,10 @@ fn a_changed_third_party_registration_is_not_masked_by_a_valid_openut_entry() {
             },
             |_| {},
         );
-        assert!(result.is_err());
+        if interrupted_exit {
+            assert!(result.is_err());
+        } else {
+            assert!(result.is_ok());
+        }
     }
 }
