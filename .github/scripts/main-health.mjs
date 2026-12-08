@@ -12,8 +12,9 @@ const notification = (workflow, run) => `<!-- handoff:main-notified ${encodeURIC
 
 export function mainCheckState(runs, main) {
   const eligible = runs.filter((run) => run.head_branch === main && MAIN_EVENTS.has(run.event) && runId(run))
-    .sort((a, b) => time(b.run_started_at ?? b.created_at) - time(a.run_started_at ?? a.created_at)
-      || time(b.created_at) - time(a.created_at) || b.id - a.id);
+    // Main's later-created run can cover newer branch history. Retrying an
+    // older run still tests its original commit, even if it starts last.
+    .sort((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id || attempt(b) - attempt(a));
   const latest = eligible[0];
   if (latest?.status === 'completed' && latest.conclusion === 'success') return { state: 'success', run: latest };
   const lastCompleted = eligible.find((run) => run.status === 'completed'
@@ -158,5 +159,10 @@ export async function syncMainIncidents(gh, {
       log(`#${incident.number}: main checks recovered`);
     }
   }
-  return { openIncidents: openIncidents.filter((issue) => issue.state === 'open'), protectedIssueNumbers };
+  const remaining = openIncidents.filter((issue) => issue.state === 'open');
+  // A newer-started retry can succeed on an older ancestor without recovering
+  // the run recorded in an open incident. Its green result cannot unblock
+  // ordinary merges until every recorded failure has actually recovered.
+  return { openIncidents: remaining, protectedIssueNumbers,
+    mergeBlocked: health.state !== 'success' || remaining.length > 0 };
 }

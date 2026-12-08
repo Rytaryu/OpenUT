@@ -693,6 +693,66 @@ test('review transport failure is retried without repeatedly assigning its label
   assert.equal(p.events?.length ?? 0, 0);
 });
 
+for (const nextCi of ['failure', 'success']) {
+  test(`an interrupted author notification retries only that same SHA even if its checks become ${nextCi}`, async () => {
+    const p = pull(824, { ci: 'failure', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+    const world = fakeGitHub({ pulls: [p] });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(world), /502/);
+    assert.deepEqual(p.labels, ['role:impl']);
+    assert.ok(p.comments.some((c) => c.body.includes(`handoff:review-returning ${p.sha}`)));
+    p.ci = nextCi;
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(p.labels, ['role:impl']);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #824']);
+    assert.equal(p.comments.filter((c) => c.body.includes('handoff:review-failed')).length, 1);
+    assert.equal(p.comments.some((c) => c.body.includes('handoff:review-ready')), false);
+    assert.equal(p.events.filter((event) => event.label.name === 'role:impl').length, 1);
+  });
+}
+
+test('an interrupted notification cannot promote a new green implementation head or retake a different current role', async () => {
+  for (const change of ['new head', 'different current role']) {
+    const p = pull(825, { ci: 'failure', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+    const world = fakeGitHub({ pulls: [p] });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(world), /502/);
+    if (change === 'new head') p.sha = 'd'.repeat(40);
+    else p.labels = ['role:pm'];
+    p.ci = 'success';
+    const labels = [...p.labels];
+    const callStart = world.state.calls.length;
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(p.labels, labels, change);
+    assert.deepEqual(world.state.wakes, [], change);
+    assert.equal(p.comments.some((c) => c.body.includes('handoff:review-ready')), false);
+    assert.equal(world.state.calls.slice(callStart).some((call) => call.path.startsWith('/code-scanning/')), false);
+  }
+});
+
+test('a new head explicitly requested after an interrupted notification waits for checks then starts review once', async () => {
+  const p = pull(826, { ci: 'failure', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const world = fakeGitHub({ pulls: [p] });
+  world.state.failWakes = 1;
+  await assert.rejects(sweep(world), /502/);
+  const old = p.sha;
+  p.sha = 'e'.repeat(40);
+  p.ci = 'pending';
+  p.labels = ['role:review'];
+  await sweep(world);
+  assert.deepEqual(p.labels, []);
+  assert.equal(p.comments.some((c) => c.body.includes(`handoff:review-pending ${p.sha}`)), true);
+  p.ci = 'success';
+  await sweep(world);
+  await sweep(world);
+  assert.deepEqual(p.labels, ['role:review']);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #826']);
+  assert.equal(p.comments.some((c) => c.body.includes(`handoff:review-ready ${old}`)), false);
+  assert.equal(p.comments.filter((c) => c.body.includes(`handoff:review-ready ${p.sha}`)).length, 1);
+});
+
 test('a failed main package still routes PR check failures before review and admits only one verified repair', async () => {
   const normal = approved(810, { labels: [] });
   const bad = pull(811, { ci: 'failure', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
@@ -720,6 +780,36 @@ test('a failed main package still routes PR check failures before review and adm
   assert.equal(incident.state, 'closed');
   assert.equal(normal.merged, true);
 });
+
+for (const alreadyRecorded of [true, false]) {
+  test(`an older ancestor rerun cannot bypass a newer main failure, previously recorded=${alreadyRecorded}`, async () => {
+    const ordinary = approved(827, { labels: [] });
+    const world = fakeGitHub({ pulls: [ordinary] });
+    const mainRun = (id, conclusion, at, run_attempt = 1) => ({ id, head_branch: 'main', event: 'push',
+      head_sha: `${id}`.repeat(40).slice(0, 40), status: 'completed', conclusion, run_attempt,
+      created_at: `2026-12-08T${id === 10 ? '01' : id === 20 ? '02' : '04'}:00:00Z`, run_started_at: at });
+    const failure = mainRun(20, 'failure', '2026-12-08T02:00:00Z');
+    const ancestor = mainRun(10, 'success', '2026-12-08T03:00:00Z', 2);
+    let mainRuns = alreadyRecorded ? [failure] : [ancestor, failure];
+    const list = world.gh.list;
+    world.gh.list = (path) => path.startsWith('/actions/workflows/ci.yml/runs?branch=main') ? mainRuns : list(path);
+    await sweep(world);
+    const incident = world.state.issues.find((item) => item.body.includes('handoff:main-health'));
+    assert.ok(incident);
+    assert.match(incident.body, /handoff:main-failed ci.yml 20 1/);
+    assert.equal(ordinary.merged, false);
+    mainRuns = [ancestor, failure];
+    await sweep(world);
+    assert.equal(incident.state, 'open');
+    assert.equal(ordinary.merged, false);
+    assert.equal(world.state.calls.filter((call) => call.method === 'PUT' && call.path.endsWith('/merge')).length, 0);
+    mainRuns = [mainRun(21, 'success', '2026-12-08T04:00:00Z'), ...mainRuns];
+    await sweep(world);
+    assert.equal(incident.state, 'closed');
+    assert.equal(ordinary.merged, true);
+    assert.equal(world.state.calls.filter((call) => call.method === 'PUT' && call.path.endsWith('/merge')).length, 1);
+  });
+}
 
 test('repair declarations cannot bypass approval, latest PR checks, holds or incident provenance', async () => {
   const incident = issue(890, '<!-- handoff:main-health -->\n<!-- handoff:main-failed build.yml 500 1 -->', ['waiting'],

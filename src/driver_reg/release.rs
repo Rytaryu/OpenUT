@@ -201,14 +201,31 @@ impl DriverRegistration {
 
     fn register_with(
         &self,
-        mut execute: impl FnMut(&Path, DriverAction, &Path) -> Result<(), DriverError>,
-        mut compare: impl FnMut(&str, &str) -> Result<bool, CompareError>,
+        execute: impl FnMut(&Path, DriverAction, &Path) -> Result<(), DriverError>,
+        compare: impl FnMut(&str, &str) -> Result<bool, CompareError>,
         log: impl FnOnce(&str),
     ) -> Result<RegistrationAudit, DriverError> {
-        let mut removed = 0;
-        let mut changed = false;
+        self.register_with_snapshot(execute, compare, || self.snapshot(), log)
+    }
+
+    fn register_with_snapshot(
+        &self,
+        mut execute: impl FnMut(&Path, DriverAction, &Path) -> Result<(), DriverError>,
+        mut compare: impl FnMut(&str, &str) -> Result<bool, CompareError>,
+        mut snapshot: impl FnMut() -> Result<(PathBuf, Vec<ExternalDriver>), DriverError>,
+        log: impl FnOnce(&str),
+    ) -> Result<RegistrationAudit, DriverError> {
+        let mut observed = None;
+        let mut added = None;
+        let mut removed_successfully = 0;
+        let mut added_successfully = false;
+        let mut operation = "inspect";
+        let mut remove_exit = "未実行".to_owned();
+        let mut add_exit = "未実行".to_owned();
+        let mut recheck = "未実施".to_owned();
+        let mut recovered = false;
         let result = (|| {
-            let (utility, drivers) = self.snapshot()?;
+            let (utility, drivers) = snapshot()?;
             let own = self.own_driver.to_str().ok_or(Failure::Verify)?;
             let plan = startup_plan_with(
                 true,
@@ -219,27 +236,102 @@ impl DriverRegistration {
                 &mut compare,
             )
             .map_err(|_| Failure::Verify)?;
+            let mut command_error = None;
             for path in &plan.registration.remove {
-                execute(&utility, DriverAction::Unregister, Path::new(path))?;
-                removed += 1;
-                changed = true;
+                operation = "removedriver";
+                let outcome = execute(&utility, DriverAction::Unregister, Path::new(path));
+                remove_exit = utility_outcome(&outcome);
+                if let Err(error) = outcome {
+                    command_error = Some(error);
+                    break;
+                }
+                removed_successfully += 1;
             }
-            if plan.registration.add {
-                execute(&utility, DriverAction::Register, &self.own_driver)?;
-                changed = true;
+            // A failed removal must not be followed by another mutating command.
+            if command_error.is_none() && plan.registration.add {
+                operation = "adddriver";
+                let outcome = execute(&utility, DriverAction::Register, &self.own_driver);
+                add_exit = utility_outcome(&outcome);
+                if let Err(error) = outcome {
+                    command_error = Some(error);
+                } else {
+                    added_successfully = true;
+                }
             }
-            let (_, actual) = self.snapshot()?;
-            let registered: Vec<_> = actual.iter().filter(|driver| driver.is_openut()).collect();
-            if registered.len() != 1
-                || !compare(&registered[0].path, own).map_err(|_| Failure::Verify)?
-            {
-                return Err(Failure::Verify.into());
+            // A spawn error did not run the utility. Do not re-read or run any
+            // remaining operation to reinterpret that failure as success.
+            let command_error = match command_error {
+                Some(error) if !matches!(error.failure, Failure::UtilityExit(_)) => {
+                    return Err(error);
+                }
+                outcome => outcome,
+            };
+            if command_error.is_none() {
+                operation = "verify";
             }
-            Ok(RegistrationAudit { changed, removed })
+            // Utilities may update openvrpaths.vrpath before returning a nonzero status.
+            // Read fresh state even then; the exit code alone cannot prove either outcome.
+            let verification = (|| {
+                let (_, actual) = snapshot().map_err(|error| {
+                    recheck = format!("失敗（読取失敗：{error}）");
+                    error
+                })?;
+                let (audit, inserted) = registration_changes(
+                    &drivers,
+                    &actual,
+                    &plan.registration.remove,
+                    own,
+                    &mut compare,
+                )
+                .map_err(|_| {
+                    recheck = "失敗（パス比較失敗）".to_owned();
+                    Failure::Verify
+                })?;
+                observed = Some(audit);
+                added = Some(inserted);
+                verify_registration(
+                    &drivers,
+                    &actual,
+                    own,
+                    command_error.is_some(),
+                    &mut compare,
+                )
+                .map_err(|reason| {
+                    recheck = format!("失敗（{}）", reason.description());
+                    DriverError::from(Failure::Verify)
+                })?;
+                recheck = if command_error.is_some() {
+                    "成功（異常終了後の再確認）".to_owned()
+                } else {
+                    "成功".to_owned()
+                };
+                Ok(RegistrationAudit {
+                    changed: command_error.is_some()
+                        || removed_successfully != 0
+                        || added_successfully,
+                    removed: removed_successfully,
+                })
+            })();
+            if let Some(error) = command_error {
+                if verification.is_err() {
+                    return Err(error);
+                }
+                recovered = true;
+            }
+            verification
         })();
+        let yes_no = |value| if value { "あり" } else { "なし" };
         log(&format!(
-            "SteamVRドライバー登録　登録{}　外した数 {removed}　確認 {}",
-            if changed { "した" } else { "していない" },
+            "SteamVRドライバー登録　操作 {operation}　removedriver {remove_exit}　adddriver {add_exit}　外した数 {removed_successfully}　adddriver成功 {}　実状態の変更 {}　実状態の追加 {}　実状態の解除数 {}　再確認 {recheck}　復旧 {}　確認 {}",
+            if added_successfully {
+                "はい"
+            } else {
+                "いいえ"
+            },
+            observed.map_or("不明", |audit| yes_no(audit.changed)),
+            added.map_or("不明", yes_no),
+            observed.map_or_else(|| "不明".to_owned(), |audit| audit.removed.to_string()),
+            yes_no(recovered),
             result
                 .as_ref()
                 .map_or_else(|error| format!("失敗（{error}）"), |_| "成功".to_owned(),),
@@ -394,6 +486,126 @@ fn registered_here(
     Ok(found)
 }
 
+fn utility_outcome(result: &Result<(), DriverError>) -> String {
+    match result {
+        Ok(()) => "終了コード 0".to_owned(),
+        Err(DriverError {
+            failure: Failure::UtilityExit(Some(code)),
+            ..
+        }) => format!("終了コード {code} (0x{:08X})", *code as u32),
+        Err(DriverError {
+            failure: Failure::UtilityExit(None),
+            ..
+        }) => "終了コード なし".to_owned(),
+        Err(error) => format!("失敗（{error}）"),
+    }
+}
+
+fn registration_changes(
+    before: &[ExternalDriver],
+    after: &[ExternalDriver],
+    removals: &[String],
+    own: &str,
+    compare: &mut impl FnMut(&str, &str) -> Result<bool, CompareError>,
+) -> Result<(RegistrationAudit, bool), CompareError> {
+    let mut count = |drivers: &[ExternalDriver], path: &str| {
+        let mut total = 0;
+        for driver in drivers.iter().filter(|driver| driver.is_openut()) {
+            total += usize::from(compare(&driver.path, path)?);
+        }
+        Ok::<_, CompareError>(total)
+    };
+    let added = count(after, own)? > count(before, own)?;
+    let mut removed = 0;
+    for path in removals {
+        removed += usize::from(count(after, path)? < count(before, path)?);
+    }
+    Ok((
+        RegistrationAudit {
+            changed: added || removed != 0,
+            removed,
+        },
+        added,
+    ))
+}
+
+#[derive(Clone, Copy)]
+enum RegistrationCheckFailure {
+    Unregistered,
+    DuplicateCurrent,
+    StaleOpenUt,
+    MissingOther,
+    Compare,
+}
+
+impl RegistrationCheckFailure {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Unregistered => "未登録",
+            Self::DuplicateCurrent => "現在の登録が重複",
+            Self::StaleOpenUt => "旧OpenUT登録が残存",
+            Self::MissingOther => "他社登録が欠落",
+            Self::Compare => "パス比較失敗",
+        }
+    }
+}
+
+fn verify_registration(
+    before: &[ExternalDriver],
+    after: &[ExternalDriver],
+    own: &str,
+    preserve_others: bool,
+    compare: &mut impl FnMut(&str, &str) -> Result<bool, CompareError>,
+) -> Result<(), RegistrationCheckFailure> {
+    let mut current = 0;
+    let mut stale = false;
+    for driver in after.iter().filter(|driver| driver.is_openut()) {
+        if compare(&driver.path, own).map_err(|_| RegistrationCheckFailure::Compare)? {
+            current += 1;
+        } else {
+            stale = true;
+        }
+    }
+    if current > 1 {
+        return Err(RegistrationCheckFailure::DuplicateCurrent);
+    }
+    if stale {
+        return Err(RegistrationCheckFailure::StaleOpenUt);
+    }
+    if current == 0 {
+        return Err(RegistrationCheckFailure::Unregistered);
+    }
+    // Normal successful utilities retain the original OpenUT-only check.
+    if !preserve_others {
+        return Ok(());
+    }
+    // After abnormal exit, every prior unrelated registration must remain.
+    // New registrations may have been added concurrently and are ignored.
+    let before_other: Vec<_> = before.iter().filter(|driver| !driver.is_openut()).collect();
+    let mut available: Vec<_> = after.iter().collect();
+    for previous in before_other {
+        let mut found = None;
+        let mut comparison_failed = false;
+        for (index, actual) in available.iter().enumerate() {
+            match compare(&previous.path, &actual.path) {
+                Ok(true) => {
+                    found = Some(index);
+                    break;
+                }
+                Ok(false) => {}
+                Err(_) => comparison_failed = true,
+            }
+        }
+        let index = found.ok_or(if comparison_failed {
+            RegistrationCheckFailure::Compare
+        } else {
+            RegistrationCheckFailure::MissingOther
+        })?;
+        available.swap_remove(index);
+    }
+    Ok(())
+}
+
 fn driver_entries(registry: &serde_json::Value) -> Vec<ExternalDriver> {
     external_drivers(registry)
         .map(|path| {
@@ -418,12 +630,10 @@ fn driver_entries(registry: &serde_json::Value) -> Vec<ExternalDriver> {
 }
 
 fn run_utility(utility: &Path, action: DriverAction, directory: &Path) -> Result<(), DriverError> {
-    let status = Command::new(utility)
-        .arg(action.argument())
-        .arg(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    let mut command = Command::new(utility);
+    command.arg(action.argument()).arg(directory);
+    configure_utility_command(&mut command);
+    let status = command
         .status()
         .map_err(|error| Failure::StartUtility(error.kind()))?;
     if status.success() {
@@ -431,6 +641,21 @@ fn run_utility(utility: &Path, action: DriverAction, directory: &Path) -> Result
     } else {
         Err(Failure::UtilityExit(status.code()).into())
     }
+}
+
+fn configure_utility_command(command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+
+        // vrpathreg is a console utility. Stream redirection alone does not
+        // prevent it from creating or inheriting a console from the GUI launch.
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
 }
 
 /// Locate this Windows installation without exposing its paths to callers' logs.

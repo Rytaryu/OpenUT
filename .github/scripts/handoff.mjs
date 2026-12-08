@@ -569,11 +569,11 @@ export async function run({
     );
 
   const mainHealth = await readMainHealth(gh, { main, ciWorkflow, buildWorkflow });
-  const mainRed = mainHealth.state === 'failure';
-  const { openIncidents, protectedIssueNumbers } = await syncMainIncidents(gh, {
+  const { openIncidents, protectedIssueNumbers, mergeBlocked } = await syncMainIncidents(gh, {
     health: mainHealth, repo, main, sign: SIGN, ciWorkflow, log,
     setRole: (number, labels, role) => setRole(gh, number, labels, role), wake,
   });
+  const mainRed = mainHealth.state === 'failure' || openIncidents.length > 0;
   let repairMerged = false;
 
   const listOpenPulls = async () =>
@@ -652,10 +652,23 @@ export async function run({
       }
       // A reviewer request is explicit. Green WIP does not advance by itself,
       // and REQUEST_CHANGES cancels a request made before that review.
-      const waitingForChecks = progress?.kind === 'returning'
-        || (['pending', 'ready'].includes(progress?.kind)
-          && !labels.some((label) => label.startsWith('role:') && label !== 'role:review'));
+      const waitingForChecks = ['pending', 'ready'].includes(progress?.kind)
+        && !labels.some((label) => label.startsWith('role:') && label !== 'role:review');
       const requested = labels.includes('role:review') || waitingForChecks;
+      // A transport retry belongs to the failed head and its current author
+      // role. It is not permission to review a new commit or green WIP. Finish
+      // the interrupted author notice independently of any later CI result.
+      if (progress?.kind === 'returning' && progress.sha === sha
+          && labels.includes(role) && !labels.includes('role:review')) {
+        const fresh = await gh.must('GET', `/pulls/${n}`);
+        if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha
+            || fresh.head.repo?.full_name !== repo || fresh.user?.login !== owner
+            || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
+        await handBack(role,
+          `コミット \`${sha.slice(0, 7)}\` の必須検査が通っていませんでした。中断していた \`${role}\` の担当への通知を再試行しました。検査結果を確認し、レビューを依頼してください。\n\n${SIGN}\n${reviewMarker('review-failed')}`,
+          progress.at);
+        continue;
+      }
       // Conflicted heads may never produce a merge-ref CodeQL analysis. Return
       // the known conflict without waiting for evidence that cannot be made.
       if ((requested || approved) && pr.base.ref === main && pr.mergeable === false) {
@@ -685,8 +698,7 @@ export async function run({
           });
         }
         if (checks.state === 'pending') {
-          if (requested && progress?.kind !== 'returning'
-              && !(progress?.kind === 'pending' && progress.sha === sha)) await gh.must('POST', `/issues/${n}/comments`, {
+          if (requested && !(progress?.kind === 'pending' && progress.sha === sha)) await gh.must('POST', `/issues/${n}/comments`, {
             body: `最新のコミット \`${sha.slice(0, 7)}\` の必須検査を確認しています。CI・Windows build・CodeQLの解析と結果がそろうまで、レビューへの通知を保留します。\n\n${SIGN}\n${reviewMarker('review-pending')}`,
           });
           if (labels.includes('role:review')) await dropLabel(n, 'role:review');
@@ -752,7 +764,7 @@ export async function run({
       // gates; its subsequent main checks, not PR closure, close the incident.
       const repair = mainRed && !repairMerged && isMainRepair(pr, openIncidents,
         { main, repo, closingIssues, closingIssuesIncludingCode });
-      if (mainHealth.state !== 'success' && !repair) {
+      if (mergeBlocked && !repair) {
         log(`#${n}: main checks are not green: wait`); continue;
       }
       const method = mergeMethod(paths);

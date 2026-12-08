@@ -33,16 +33,16 @@ test('pending, cancellation and skips cannot turn an older failure green', () =>
   assert.equal(mainCheckState([run(1, 'failure'), run(2)], 'main').state, 'success');
 });
 
-test('a newly started retry of an older main run takes priority over a newer-created success', () => {
+test('an older main retry cannot override a newer-created branch run', () => {
   const rerun = run(10, null, { status: 'in_progress', run_attempt: 2,
     run_started_at: new Date(30_000).toISOString() });
   const newer = run(20, 'success', { run_started_at: new Date(20_000).toISOString() });
-  assert.equal(mainCheckState([rerun, newer], 'main').state, 'pending');
-  assert.equal(mainCheckState([newer, rerun], 'main').run.id, 10);
-  assert.equal(mainCheckState([{ ...rerun, status: 'completed', conclusion: 'failure' }, newer], 'main').state, 'failure');
-  const pending = health(check('ci.yml', 40), { workflow: 'build.yml', name: 'Windows build',
-    ...mainCheckState([rerun, newer], 'main') });
-  assert.equal(mainIncidentRecovered(incident(), [], pending), false);
+  assert.equal(mainCheckState([rerun, newer], 'main').state, 'success');
+  assert.equal(mainCheckState([newer, rerun], 'main').run.id, 20);
+  assert.equal(mainCheckState([{ ...rerun, status: 'completed', conclusion: 'failure' }, newer], 'main').state, 'success');
+  assert.equal(mainCheckState([{ ...rerun, status: 'completed', conclusion: 'success' },
+    { ...newer, conclusion: 'failure' }], 'main').state, 'failure');
+  assert.equal(mainCheckState([run(20, 'failure'), run(20, 'success', { run_attempt: 2 })], 'main').state, 'success');
 });
 
 test('CI and build are independent; an unreadable check cannot confirm recovery', async () => {
@@ -174,6 +174,48 @@ test('interrupted notification retries without another incident or a false done 
   assert.equal(w.issues.length, 1);
   assert.equal(w.wakes.length, 1);
   assert.equal(w.comments.get(w.issues[0].number).length, 1);
+});
+
+test('an ancestor retry success leaves the recorded failure blocking merges until a later recovery', async () => {
+  const w = world();
+  const failedRun = run(20, 'failure');
+  const build = check('build.yml', 30);
+  let result = await w.sweep(health({ workflow: 'ci.yml', name: 'CI',
+    ...mainCheckState([failedRun], 'main') }, build));
+  const issue = w.issues[0];
+  assert.equal(result.mergeBlocked, true);
+  const oldRetry = run(10, 'success', { head_sha: 'b'.repeat(40), run_attempt: 2,
+    run_started_at: new Date(40_000).toISOString() });
+  // Even if an API response temporarily omits the newer failed run, the
+  // persisted incident independently prevents an unrelated green clearing it.
+  const unrelatedGreen = { workflow: 'ci.yml', name: 'CI',
+    ...mainCheckState([oldRetry], 'main') };
+  assert.equal(unrelatedGreen.state, 'success');
+  result = await w.sweep(health(unrelatedGreen, build));
+  assert.equal(issue.state, 'open');
+  assert.equal(result.openIncidents.length, 1);
+  assert.equal(result.mergeBlocked, true);
+  const recovered = { workflow: 'ci.yml', name: 'CI',
+    ...mainCheckState([failedRun, oldRetry, run(21, 'success', {
+      run_started_at: new Date(50_000).toISOString() })], 'main') };
+  result = await w.sweep(health(recovered, build));
+  assert.equal(issue.state, 'closed');
+  assert.equal(result.openIncidents.length, 0);
+  assert.equal(result.mergeBlocked, false);
+});
+
+test('an old ancestor retry finishing before the first sweep cannot hide a newer main failure', async () => {
+  const w = world();
+  const oldRetry = run(10, 'success', { head_sha: 'b'.repeat(40), run_attempt: 2,
+    run_started_at: new Date(40_000).toISOString() });
+  const failedRun = run(20, 'failure');
+  const ci = { workflow: 'ci.yml', name: 'CI', ...mainCheckState([oldRetry, failedRun], 'main') };
+  assert.equal(ci.state, 'failure');
+  assert.equal(ci.run.id, 20);
+  const result = await w.sweep(health(ci, check('build.yml', 30)));
+  assert.equal(w.issues.length, 1);
+  assert.match(w.issues[0].body, /handoff:main-failed ci\.yml 20 1/);
+  assert.equal(result.mergeBlocked, true);
 });
 
 test('legacy incidents recover only after main and forged incidents remain unchanged', async () => {
