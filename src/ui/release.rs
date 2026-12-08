@@ -7,8 +7,6 @@ use openut::steamvr_settings::{HubDriverError, HubDriverState};
 
 #[cfg(windows)]
 pub(crate) const UPDATE_BANNER: &str = "新しいバージョンがあります";
-#[cfg(windows)]
-pub(crate) const NEXT_RECORD_NOTICE: &str = "次にOpenUTを起動したときに、記録を取ります";
 #[cfg(any(windows, test))]
 pub(crate) const ISSUE_URL: &str =
     "https://github.com/Rytaryu/OpenUT/issues/new?template=bug_report.yml";
@@ -565,7 +563,6 @@ pub(crate) enum Action {
     Update,
     CancelUpdate,
     Check(bool),
-    Record(bool),
 }
 
 #[cfg(test)]

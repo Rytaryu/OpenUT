@@ -24,16 +24,23 @@ fn readme_omission_lines_name_the_affected_export_files() {
         omitted_log_lines: 0,
         includes_recording: false,
         created_ms: now(),
+        recordings: vec![RecordingSummary {
+            name: "dongle/20261206-000000.jsonl".to_owned(),
+            first_wall_ms: Some(now() - 1000),
+            last_wall_ms: Some(now()),
+            omitted_lines: 12,
+            has_footer: false,
+        }],
     };
     let readme = bundle.readme();
     assert!(readme.contains("environment.txt は、個人の情報を除けなかったため、入れていません\n"));
-    assert!(
-        readme.contains("dongle/record.jsonl は、個人の情報を除けなかったため、入れていません\n")
-    );
-    assert!(readme.contains("dongle/record.jsonl の途中から12行を除きました。\n"));
+    assert!(readme.contains("個人の情報を除けなかったドングルの記録は入れていません\n"));
+    assert!(readme.contains("dongle/20261206-000000.jsonl の先頭から12行を除きました。\n"));
+    assert!(readme.contains("範囲（UTC）: 2026-12-05 23:59:59 ～ 2026-12-06 00:00:00"));
+    assert!(readme.contains("締めの行: なし"));
     assert_eq!(
         Omission::RecordingSize.message(),
-        "dongle/record.jsonl は、大きすぎるため、入れていません"
+        "大きさの上限を超えるドングルの記録は入れていません"
     );
 }
 
@@ -55,6 +62,7 @@ fn readme_keeps_timestamp_and_contents_without_removed_instructions() {
             omitted_log_lines: 0,
             includes_recording: recording,
             created_ms: now(),
+            recordings: Vec::new(),
         };
         let expected = if recording {
             "OpenUTの問題の報告\n作成日時（UTC）: 2026-12-06 00:00:00\n\n中身:\nREADME.txt\ndongle/record.jsonl\n"
@@ -276,8 +284,8 @@ private_key = "synthetic-password"
     assert!(output.contains("bridge.identify_wait_ms = （読めない値）"));
     assert!(output.contains("space.body_rotation = （読めない値）"));
     assert!(output.contains("k4.wifi_country = \"JP\""));
-    assert!(output.contains("record.next_start = true"));
-    assert!(output.contains("知らない設定の項目: 1"));
+    assert!(!output.contains("record.next_start"));
+    assert!(output.contains("知らない設定の項目: 2"));
     assert!(!output.contains("bridge.send_velocity"));
     for private in [
         "AB",
@@ -396,6 +404,104 @@ fn obsolete_command_preference_is_never_exported() {
 }
 
 #[test]
+fn obsolete_recording_preference_is_never_exported() {
+    for value in ["false", "true", "'obsolete'", "[]"] {
+        let text = config_summary(&format!("[record]\nnext_start = {value}\n"));
+        assert!(!text.contains("next_start"));
+        assert!(!text.contains("obsolete"));
+    }
+}
+
+#[test]
+fn generated_session_names_cannot_copy_private_or_path_like_names() {
+    for valid in [
+        "20261206-000000",
+        "20261206-235959-2",
+        "20261206-235959-1234",
+    ] {
+        assert!(valid_session_name(valid), "{valid}");
+    }
+    for invalid in [
+        "PRIVATE-PC",
+        "20261306-000000",
+        "20261206-246000",
+        "20261206-000000-1",
+        "20261206-000000-02",
+        "20261206-000000/../private",
+        "20261206-000000-18446744073709551616",
+        "20261206-00000あ",
+    ] {
+        assert!(!valid_session_name(invalid), "{invalid}");
+    }
+    let bundle = prepare(
+        &Environment::default(),
+        None,
+        Vec::new(),
+        [SessionRecording {
+            session: "PRIVATE-PC".to_owned(),
+            recording: anonymized_recording(Cursor::new(recording(&[], 2))).unwrap(),
+        }],
+        KnownValues::default(),
+        now(),
+    )
+    .unwrap();
+    assert!(!bundle.includes_recording);
+    assert!(bundle.omissions.contains(&Omission::RecordingPrivacy));
+    assert!(!bundle.readme().contains("PRIVATE-PC"));
+}
+
+fn two_session_bundle() -> PreparedBundle {
+    prepare(
+        &Environment::default(),
+        None,
+        Vec::new(),
+        ["20261206-120000", "20261206-110000"].map(|session| SessionRecording {
+            session: session.to_owned(),
+            recording: anonymized_recording(Cursor::new(recording(&[], 30))).unwrap(),
+        }),
+        KnownValues::default(),
+        now(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn new_session_uses_the_budget_first_and_previous_requires_one_mebibyte() {
+    let mut bundle = two_session_bundle();
+    let newest = bundle
+        .entries
+        .iter()
+        .find(|entry| entry.name.starts_with("dongle/"))
+        .unwrap()
+        .bytes
+        .len();
+    bundle.limit_recordings_with(newest + 700, 500);
+    assert_eq!(bundle.recordings.len(), 2);
+    let entries: Vec<_> = bundle
+        .entries
+        .iter()
+        .filter(|entry| entry.name.starts_with("dongle/"))
+        .collect();
+    assert_eq!(entries[0].bytes.len(), newest);
+    assert!(entries[1].bytes.len() <= 700);
+    assert!(bundle.recordings[1].omitted_lines > 0);
+    assert!(bundle.recordings[1].has_footer);
+    for entry in entries {
+        let mut reader = RecordReader::new(Cursor::new(&entry.bytes)).unwrap();
+        while reader.read_record().unwrap().is_some() {}
+        assert_eq!(reader.stats().malformed, 0);
+    }
+    let summary = &bundle.recordings[1];
+    assert!(summary.first_wall_ms.unwrap() > now() - 500);
+    assert_eq!(summary.last_wall_ms, Some(now()));
+
+    let mut bundle = two_session_bundle();
+    bundle.limit_recordings(newest + PREVIOUS_RECORD_MIN_BYTES - 1);
+    assert_eq!(bundle.recordings.len(), 1);
+    assert_eq!(bundle.recordings[0].name, "dongle/20261206-120000.jsonl");
+}
+
+#[test]
 fn residual_alias_collision_omits_a_file_instead_of_asserting_privacy_success() {
     let mut known = KnownValues::default();
     // The prescribed alias contains this source value, so it cannot pass the independent check.
@@ -507,7 +613,10 @@ fn short_wifi_fields_never_reappear_in_a_replayed_export_or_a_secret_log() {
             date: date(6),
             bytes: log.into_bytes(),
         }],
-        Some(checked),
+        Some(SessionRecording {
+            session: "20261206-000000".to_owned(),
+            recording: checked,
+        }),
         known_short_values(),
         now(),
     )

@@ -27,9 +27,8 @@ mod watcher;
 
 const MAP_NAME: &str = "openut-anonymize-map.tsv";
 const USAGE: &str = "openut anonymize --out-dir DIR --map-dir DIR [--pc-name NAME] LOG...";
-pub(crate) const DESKTOP_USAGE: &str =
-    "openut [--autostart] [--record] [--config FILE] | openut --log-watch";
-const RUN_USAGE: &str = "openut run [--config FILE] [--record]";
+pub(crate) const DESKTOP_USAGE: &str = "openut [--autostart] [--config FILE] | openut --log-watch";
+const RUN_USAGE: &str = "openut run [--config FILE]";
 const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けずに起動してください";
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]

@@ -5,13 +5,14 @@ use std::io::{BufRead, Cursor};
 use std::ops::Range;
 
 use openut_core::time::{LogDate, LogTime, UtcOffset};
-use openut_dongle::record::RecordReader;
+use openut_dongle::record::{Record, RecordReader};
 use toml::{Table, Value};
 
 use crate::config::{RunConfig, WatchConfig};
 
 pub const LOG_BYTES: usize = 10 * 1024 * 1024;
 pub const RECORD_BYTES: usize = 100 * 1024 * 1024;
+pub const PREVIOUS_RECORD_MIN_BYTES: usize = 1024 * 1024;
 pub const ZIP_BYTES: usize = 25 * 1024 * 1024;
 pub const KEEP_REPORTS: usize = 5;
 
@@ -276,7 +277,6 @@ fn setting_kind(key: &str) -> Option<SettingKind> {
     Some(match key {
         "log_dir" | "watch.hub_process_names" => SettingKind::Private,
         "update.check" | "steamvr.ask_hub_off" => SettingKind::Release(true),
-        "record.next_start" => SettingKind::Release(false),
         "bridge.port"
         | "bridge.send_velocity"
         | "bridge.angular_velocity"
@@ -686,10 +686,8 @@ impl Omission {
             Self::LogsPrivacy => {
                 "アプリのログの一部は、個人の情報を除けなかったため、入れていません"
             }
-            Self::RecordingPrivacy => {
-                "dongle/record.jsonl は、個人の情報を除けなかったため、入れていません"
-            }
-            Self::RecordingSize => "dongle/record.jsonl は、大きすぎるため、入れていません",
+            Self::RecordingPrivacy => "個人の情報を除けなかったドングルの記録は入れていません",
+            Self::RecordingSize => "大きさの上限を超えるドングルの記録は入れていません",
             Self::LogsSize => "大きさの上限を超えるアプリのログは、入れていません",
             Self::UnreadableLog => "読めないアプリのログは、入れていません",
         }
@@ -708,6 +706,16 @@ pub struct PreparedBundle {
     pub omitted_log_lines: usize,
     pub includes_recording: bool,
     pub created_ms: i64,
+    pub recordings: Vec<RecordingSummary>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordingSummary {
+    pub name: String,
+    pub first_wall_ms: Option<i64>,
+    pub last_wall_ms: Option<i64>,
+    pub omitted_lines: usize,
+    pub has_footer: bool,
 }
 
 impl PreparedBundle {
@@ -730,13 +738,75 @@ impl PreparedBundle {
                 self.omitted_log_lines
             ));
         }
-        if self.omitted_record_lines > 0 {
+        for recording in &self.recordings {
+            let stamp =
+                |at: Option<i64>| at.map_or_else(|| "不明".to_owned(), |at| utc_stamp(at, true));
             text.push_str(&format!(
-                "dongle/record.jsonl の途中から{}行を除きました。\n",
-                self.omitted_record_lines
+                "{} の範囲（UTC）: {} ～ {}\n{} の先頭から{}行を除きました。\n{} の締めの行: {}\n",
+                recording.name,
+                stamp(recording.first_wall_ms),
+                stamp(recording.last_wall_ms),
+                recording.name,
+                recording.omitted_lines,
+                recording.name,
+                if recording.has_footer {
+                    "あり"
+                } else {
+                    "なし"
+                },
             ));
         }
         text
+    }
+
+    /// Re-trim the same anonymized snapshot, newest session first.
+    pub fn limit_recordings(&mut self, limit: usize) {
+        self.limit_recordings_with(limit, PREVIOUS_RECORD_MIN_BYTES);
+    }
+
+    fn limit_recordings_with(&mut self, limit: usize, previous_min: usize) {
+        let mut remaining = limit;
+        let mut index = 0;
+        let mut summaries = Vec::new();
+        let mut omitted = false;
+        self.entries.retain_mut(|entry| {
+            if !entry.name.starts_with("dongle/") {
+                return true;
+            }
+            let previous = index > 0;
+            index += 1;
+            if previous && remaining < previous_min {
+                omitted = true;
+                return false;
+            }
+            let Some((bytes, removed)) = trim_recording(&entry.bytes, remaining) else {
+                omitted = true;
+                return false;
+            };
+            let before = self
+                .recordings
+                .iter()
+                .find(|summary| summary.name == entry.name)
+                .map_or(0, |summary| summary.omitted_lines);
+            let Some(summary) =
+                recording_summary(&entry.name, &bytes, before.saturating_add(removed))
+            else {
+                omitted = true;
+                return false;
+            };
+            remaining = remaining.saturating_sub(bytes.len());
+            entry.bytes = bytes;
+            summaries.push(summary);
+            true
+        });
+        self.omitted_record_lines = summaries.iter().map(|summary| summary.omitted_lines).sum();
+        self.includes_recording = !summaries.is_empty();
+        self.recordings = summaries;
+        if omitted || self.omitted_record_lines > 0 {
+            self.omissions.push(Omission::RecordingSize);
+        }
+        self.omissions.sort_by_key(|item| *item as u8);
+        self.omissions.dedup();
     }
 
     pub fn omit_recording_for_size(&mut self) {
@@ -744,8 +814,86 @@ impl PreparedBundle {
             .retain(|entry| !entry.name.starts_with("dongle/"));
         self.includes_recording = false;
         self.omitted_record_lines = 0;
-        self.omissions.push(Omission::RecordingSize);
+        self.recordings.clear();
+        if !self.omissions.contains(&Omission::RecordingSize) {
+            self.omissions.push(Omission::RecordingSize);
+        }
     }
+}
+
+pub struct SessionRecording {
+    pub session: String,
+    pub recording: CheckedRecording,
+}
+
+/// Archive names are generated timestamps, never a private directory name.
+pub(crate) fn valid_session_name(name: &str) -> bool {
+    if !name.is_ascii() || name.len() < 15 {
+        return false;
+    }
+    let (stamp, suffix) = name.split_at(15);
+    if stamp.as_bytes()[8] != b'-'
+        || !stamp
+            .bytes()
+            .enumerate()
+            .all(|(index, byte)| index == 8 || byte.is_ascii_digit())
+    {
+        return false;
+    }
+    let date = LogDate {
+        year: stamp[..4].parse().unwrap_or(0),
+        month: stamp[4..6].parse().unwrap_or(0),
+        day: stamp[6..8].parse().unwrap_or(0),
+    };
+    if LogTime::from_local(
+        date,
+        stamp[9..11].parse().unwrap_or(255),
+        stamp[11..13].parse().unwrap_or(255),
+        stamp[13..15].parse().unwrap_or(255),
+        0,
+        UtcOffset(0),
+    )
+    .is_none()
+    {
+        return false;
+    }
+    suffix.is_empty()
+        || suffix.strip_prefix('-').is_some_and(|number| {
+            !number.starts_with('0')
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && number.parse::<u64>().is_ok_and(|number| number >= 2)
+        })
+}
+
+pub(crate) fn record_wall_ms(record: &Record) -> Option<i64> {
+    match record {
+        Record::Input(report) => Some(report.wall_ms),
+        Record::Tick { wall_ms, .. }
+        | Record::Note { wall_ms, .. }
+        | Record::Omitted { wall_ms, .. } => Some(*wall_ms),
+        Record::Footer { wall_ms, .. } => *wall_ms,
+    }
+}
+
+fn recording_summary(name: &str, bytes: &[u8], omitted_lines: usize) -> Option<RecordingSummary> {
+    let mut reader = RecordReader::new(Cursor::new(bytes)).ok()?;
+    let mut first_wall_ms = None;
+    let mut last_wall_ms = None;
+    let mut has_footer = false;
+    while let Some(record) = reader.read_record().ok()? {
+        if let Some(at) = record_wall_ms(&record) {
+            first_wall_ms.get_or_insert(at);
+            last_wall_ms = Some(at);
+        }
+        has_footer = matches!(record, Record::Footer { .. });
+    }
+    Some(RecordingSummary {
+        name: name.to_owned(),
+        first_wall_ms,
+        last_wall_ms,
+        omitted_lines,
+        has_footer,
+    })
 }
 
 pub struct LogInput {
@@ -757,7 +905,7 @@ pub fn prepare(
     environment: &Environment,
     config: Option<&str>,
     logs: Vec<LogInput>,
-    recording: Option<CheckedRecording>,
+    recordings: impl IntoIterator<Item = SessionRecording>,
     known: KnownValues,
     now_ms: i64,
 ) -> Option<PreparedBundle> {
@@ -769,6 +917,7 @@ pub fn prepare(
         omitted_log_lines: 0,
         includes_recording: false,
         created_ms: now_ms,
+        recordings: Vec::new(),
     };
     if let Some(text) = redactor.redact(&environment.text(config)) {
         result.entries.push(Entry {
@@ -823,21 +972,19 @@ pub fn prepare(
             });
         }
     }
-    if let Some(recording) = recording {
-        match trim_recording(&recording.bytes, RECORD_BYTES) {
-            Some((bytes, removed))
-                if std::str::from_utf8(&bytes).is_ok_and(|text| redactor.check(text)) =>
-            {
-                result.entries.push(Entry {
-                    name: "dongle/record.jsonl".to_owned(),
-                    bytes,
-                });
-                result.omitted_record_lines = removed;
-                result.includes_recording = true;
-            }
-            _ => result.omissions.push(Omission::RecordingPrivacy),
+    for session in recordings.into_iter().take(2) {
+        if valid_session_name(&session.session)
+            && std::str::from_utf8(&session.recording.bytes).is_ok_and(|text| redactor.check(text))
+        {
+            result.entries.push(Entry {
+                name: format!("dongle/{}.jsonl", session.session),
+                bytes: session.recording.bytes,
+            });
+        } else {
+            result.omissions.push(Omission::RecordingPrivacy);
         }
     }
+    result.limit_recordings(RECORD_BYTES);
     (!result.entries.is_empty()).then_some(result)
 }
 

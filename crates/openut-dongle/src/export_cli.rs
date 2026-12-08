@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
-use std::io::{self, BufReader, Write};
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
 use openut_dongle::anonymize::{ExportError, anonymize_recording};
@@ -36,21 +37,20 @@ fn export(mut args: impl Iterator<Item = OsString>) -> Result<(), (u8, String)> 
         return Err(usage());
     }
 
-    let input = File::open(input)
+    let input = openut_dongle::record::session::open_recording(Path::new(&input))
         .map_err(|error| (1, format!("記録を開けません（{:?}）", error.kind())))?;
     let mapping = mapping_path
         .map(fs::read_to_string)
         .transpose()
         .map_err(|error| (1, format!("置き換えの表を読めません（{:?}）", error.kind())))?;
-    let exported =
-        anonymize_recording(BufReader::new(input), mapping.as_deref()).map_err(|error| {
-            let code = if matches!(error, ExportError::Residual) {
-                5
-            } else {
-                1
-            };
-            (code, error.to_string())
-        })?;
+    let exported = anonymize_recording(input, mapping.as_deref()).map_err(|error| {
+        let code = if matches!(error, ExportError::Residual) {
+            5
+        } else {
+            1
+        };
+        (code, error.to_string())
+    })?;
 
     // Verification finishes before the destination is opened, and existing files are retained.
     super::write_new_file(output, exported.as_bytes()).map_err(output_error)?;

@@ -177,23 +177,389 @@ fn completed_recording(at: i64) -> Vec<u8> {
     format!("{}\n{}\n", header, serde_json::to_string(&footer).unwrap()).into_bytes()
 }
 
+fn write_session(
+    directory: &Path,
+    session: &str,
+    number: u64,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    let directory = directory.join("sessions").join(session);
+    fs::create_dir_all(&directory)?;
+    let path = directory.join(format!("{session}-{number:03}.jsonl"));
+    fs::write(&path, bytes)?;
+    Ok(path)
+}
+
+fn segment_bytes(start: i64, at: i64, ticks: usize, footer: bool) -> Vec<u8> {
+    let complete = completed_recording(start + 1000);
+    let header_end = complete.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    let mut bytes = complete[..header_end].to_vec();
+    for index in 0..ticks {
+        let tick = Record::Tick {
+            mono_us: u64::try_from(at.saturating_sub(start)).unwrap_or(0) * 1000 + index as u64,
+            wall_ms: at + index as i64,
+        };
+        bytes.extend(serde_json::to_vec(&tick).unwrap());
+        bytes.push(b'\n');
+    }
+    if footer {
+        let mut end: serde_json::Value =
+            serde_json::from_slice(complete.split(|byte| *byte == b'\n').nth(1).unwrap()).unwrap();
+        end["mono_us"] = serde_json::json!(
+            u64::try_from(at.saturating_sub(start)).unwrap_or(0) * 1000 + ticks as u64
+        );
+        end["wall_ms"] = serde_json::json!(at + ticks as i64);
+        bytes.extend(serde_json::to_vec(&end).unwrap());
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+fn gzip_file(path: &Path, bytes: &[u8], modified_ms: i64) -> io::Result<PathBuf> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(bytes)?;
+    let mut compressed = path.as_os_str().to_owned();
+    compressed.push(".gz");
+    let compressed = PathBuf::from(compressed);
+    fs::write(&compressed, encoder.finish()?)?;
+    OpenOptions::new()
+        .write(true)
+        .open(&compressed)?
+        .set_times(fs::FileTimes::new().set_modified(
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(modified_ms as u64),
+        ))?;
+    Ok(compressed)
+}
+
+fn exported_ticks(bundle: &PreparedBundle) -> Vec<i64> {
+    let mut ticks = Vec::new();
+    for entry in &bundle.entries {
+        if !entry.name.starts_with("dongle/") {
+            continue;
+        }
+        let mut reader =
+            openut_dongle::record::RecordReader::new(Cursor::new(&entry.bytes)).unwrap();
+        while let Some(record) = reader.read_record().unwrap() {
+            if let Record::Tick { wall_ms, .. } = record {
+                ticks.push(wall_ms);
+            }
+        }
+        assert_eq!(reader.stats().malformed, 0);
+    }
+    ticks
+}
+
 #[test]
-fn only_the_newest_recording_ended_within_twenty_four_hours_is_included() -> io::Result<()> {
+fn active_snapshot_keeps_written_ticks_and_omits_the_incomplete_last_line() -> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let dongle = directory.0.join("dongle");
+    let mut bytes = segment_bytes(NOW - 1000, NOW - 200, 3, false);
+    // Even a syntactically complete JSON object is an unfinished row until its
+    // newline is written. The ordinary RecordReader would otherwise accept it.
+    bytes.extend(
+        serde_json::to_vec(&Record::Tick {
+            mono_us: 999_999_999,
+            wall_ms: NOW + 100,
+        })
+        .unwrap(),
+    );
+    write_session(&dongle, "20261206-120000", 1, &bytes)?;
+    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let entries = archive_entries(fs::read(result.path)?);
+    let entry = entries
+        .iter()
+        .find(|(name, _)| name.starts_with("dongle/"))
+        .unwrap();
+    let mut reader = openut_dongle::record::RecordReader::new(Cursor::new(&entry.1)).unwrap();
+    let mut ticks = 0;
+    while let Some(record) = reader.read_record()? {
+        assert!(matches!(record, Record::Tick { .. }));
+        ticks += 1;
+    }
+    assert_eq!(ticks, 3);
+    assert_eq!(reader.stats().malformed, 0);
+    let readme = &entries
+        .iter()
+        .find(|(name, _)| name == "README.txt")
+        .unwrap()
+        .1;
+    assert!(String::from_utf8_lossy(readme).contains("締めの行: なし"));
+    Ok(())
+}
+
+#[test]
+fn gzip_is_preferred_and_recency_uses_its_timestamp_not_the_raw_file() -> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let dongle = directory.0.join("dongle");
+    let path = write_session(
+        &dongle,
+        "20261206-120000",
+        1,
+        &segment_bytes(NOW - 1000, NOW - 900, 1, true),
+    )?;
+    gzip_file(&path, &segment_bytes(NOW - 1000, NOW - 100, 1, true), NOW)?;
+    let old = write_session(&dongle, "20261206-120000", 2, &completed_recording(NOW))?;
+    gzip_file(&old, &completed_recording(NOW), NOW - 86_400_001)?;
+    let (recordings, omissions) =
+        select_recordings(&dongle, NOW, report::RECORD_BYTES, |segment| {
+            session::open_snapshot(&segment.path)
+        });
+    assert!(omissions.is_empty());
+    let bundle = report::prepare(
+        &Environment::default(),
+        None,
+        Vec::new(),
+        recordings,
+        KnownValues::default(),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(exported_ticks(&bundle), vec![NOW - 100]);
+    Ok(())
+}
+
+#[test]
+fn a_raw_file_compressed_after_listing_is_read_from_its_gzip_replacement() -> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let dongle = directory.0.join("dongle");
+    let raw = segment_bytes(NOW - 1000, NOW - 100, 1, true);
+    let path = write_session(&dongle, "20261206-120000", 1, &raw)?;
+    let mut calls = 0;
+    let (recordings, omissions) =
+        select_recordings(&dongle, NOW, report::RECORD_BYTES, |segment| {
+            calls += 1;
+            if calls == 1 {
+                gzip_file(&path, &raw, NOW)?;
+                fs::remove_file(&path)?;
+            }
+            session::open_snapshot(&segment.path)
+        });
+    assert_eq!(calls, 2);
+    assert!(omissions.is_empty());
+    let bundle = report::prepare(
+        &Environment::default(),
+        None,
+        Vec::new(),
+        recordings,
+        KnownValues::default(),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(exported_ticks(&bundle), vec![NOW - 100]);
+    Ok(())
+}
+
+#[test]
+fn the_open_snapshot_remains_readable_after_another_handle_deletes_its_file() -> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let dongle = directory.0.join("dongle");
+    let path = write_session(
+        &dongle,
+        "20261206-120000",
+        1,
+        &segment_bytes(NOW - 1000, NOW - 100, 3, true),
+    )?;
+    let mut calls = 0;
+    let (recordings, omissions) =
+        select_recordings(&dongle, NOW, report::RECORD_BYTES, |segment| {
+            let input = session::open_snapshot(&segment.path)?;
+            calls += 1;
+            if calls == 2 {
+                fs::remove_file(&path)?;
+            }
+            Ok(input)
+        });
+    assert_eq!(calls, 2);
+    assert!(!path.exists());
+    assert!(omissions.is_empty());
+    let bundle = report::prepare(
+        &Environment::default(),
+        None,
+        Vec::new(),
+        recordings,
+        KnownValues::default(),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(exported_ticks(&bundle), vec![NOW - 100, NOW - 99, NOW - 98]);
+    Ok(())
+}
+
+#[test]
+fn raw_selection_budget_counts_expanded_bytes_and_stops_after_the_reaching_segment()
+-> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let dongle = directory.0.join("dongle");
+    let old = segment_bytes(NOW - 1000, NOW - 900, 100, true);
+    let newest = segment_bytes(NOW - 1000, NOW - 200, 100, true);
+    for (number, bytes) in [(1, &old), (2, &newest)] {
+        let path = write_session(&dongle, "20261206-120000", number, bytes)?;
+        let compressed = gzip_file(&path, bytes, NOW)?;
+        assert!(fs::metadata(compressed)?.len() < newest.len() as u64 / 2);
+        fs::remove_file(path)?;
+    }
+    let mut opened = Vec::new();
+    let (recordings, omissions) = select_recordings(&dongle, NOW, newest.len() / 2, |segment| {
+        opened.push(segment.number);
+        session::open_snapshot(&segment.path)
+    });
+    assert_eq!(opened, vec![2, 2]);
+    assert!(omissions.is_empty());
+    let bundle = report::prepare(
+        &Environment::default(),
+        None,
+        Vec::new(),
+        recordings,
+        KnownValues::default(),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(exported_ticks(&bundle).len(), 100);
+    Ok(())
+}
+
+#[test]
+fn zip_retries_smaller_budgets_on_the_same_checked_snapshot_before_omitting_it() {
+    let checked =
+        report::anonymized_recording(Cursor::new(segment_bytes(NOW - 1000, NOW - 500, 500, true)))
+            .unwrap();
+    let mut bundle = report::prepare(
+        &Environment::default(),
+        None,
+        Vec::new(),
+        [report::SessionRecording {
+            session: "20261206-120000".to_owned(),
+            recording: checked,
+        }],
+        KnownValues::default(),
+        NOW,
+    )
+    .unwrap();
+    bundle.limit_recordings(10_000);
+    let mut sizes = Vec::new();
+    let bytes = bundle_zip_with(&mut bundle, 1, 10_000, |bundle| {
+        sizes.push(
+            bundle
+                .entries
+                .iter()
+                .filter(|entry| entry.name.starts_with("dongle/"))
+                .map(|entry| entry.bytes.len())
+                .sum::<usize>(),
+        );
+        Ok(vec![0; if bundle.includes_recording { 2 } else { 1 }])
+    })
+    .unwrap();
+    assert_eq!(sizes.len(), 4);
+    for (size, budget) in sizes.into_iter().zip([10_000, 5_000, 2_500, 0]) {
+        assert!(size <= budget);
+        if budget != 0 {
+            assert!(size > 0);
+        }
+    }
+    assert_eq!(bytes, vec![0]);
+    assert!(!bundle.includes_recording);
+    assert!(bundle.recordings.is_empty());
+}
+
+#[test]
+fn a_failed_session_does_not_omit_another_checked_session() -> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let dongle = directory.0.join("dongle");
+    let mut broken = completed_recording(NOW);
+    let _ = broken.splice(
+        ..broken.iter().position(|byte| *byte == b'\n').unwrap(),
+        b"invalid header".iter().copied(),
+    );
+    write_session(&dongle, "20261206-120000", 1, &broken)?;
+    write_session(
+        &dongle,
+        "20261206-110000",
+        1,
+        &segment_bytes(NOW - 1000, NOW - 200, 1, true),
+    )?;
+    let (recordings, omissions) =
+        select_recordings(&dongle, NOW, report::RECORD_BYTES, |segment| {
+            session::open_snapshot(&segment.path)
+        });
+    assert!(omissions.contains(&Omission::RecordingPrivacy));
+    assert_eq!(recordings.len(), 1);
+    let bundle = report::prepare(
+        &Environment::default(),
+        None,
+        Vec::new(),
+        recordings,
+        KnownValues::default(),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(bundle.recordings[0].name, "dongle/20261206-110000.jsonl");
+    assert_eq!(exported_ticks(&bundle), vec![NOW - 200]);
+    Ok(())
+}
+
+#[test]
+fn a_raw_segment_at_the_day_boundary_is_included_without_a_footer() -> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let dongle = directory.0.join("dongle");
+    let at = NOW - 86_400_000;
+    write_session(
+        &dongle,
+        "20261205-120000",
+        1,
+        &segment_bytes(at - 1000, at, 1, false),
+    )?;
+    let (recordings, omissions) =
+        select_recordings(&dongle, NOW, report::RECORD_BYTES, |segment| {
+            session::open_snapshot(&segment.path)
+        });
+    assert!(omissions.is_empty());
+    let bundle = report::prepare(
+        &Environment::default(),
+        None,
+        Vec::new(),
+        recordings,
+        KnownValues::default(),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(exported_ticks(&bundle), vec![at]);
+    assert!(!bundle.recordings[0].has_footer);
+    Ok(())
+}
+
+#[test]
+fn newest_two_sessions_include_recent_records_and_ignore_manual_and_private_names() -> io::Result<()>
+{
     let directory = TestDirectory::new()?;
     let dongle = directory.0.join("dongle");
     fs::create_dir(&dongle)?;
-    fs::write(dongle.join("older.jsonl"), completed_recording(NOW - 1000))?;
-    fs::write(dongle.join("latest.jsonl"), completed_recording(NOW - 500))?;
-    fs::write(
-        dongle.join("outside-day.jsonl"),
-        completed_recording(NOW - 86_400_001),
+    fs::write(dongle.join("manual.jsonl"), completed_recording(NOW))?;
+    write_session(
+        &dongle,
+        "20261206-110000",
+        1,
+        &completed_recording(NOW - 1000),
     )?;
-    fs::write(dongle.join("future.jsonl"), completed_recording(NOW + 1))?;
-    fs::write(dongle.join("active.jsonl"), b"incomplete active record")?;
-    assert_eq!(
-        newest_recording(&dongle, NOW),
-        Some(dongle.join("latest.jsonl"))
-    );
+    write_session(
+        &dongle,
+        "20261206-120000",
+        1,
+        &completed_recording(NOW - 500),
+    )?;
+    write_session(
+        &dongle,
+        "20261206-100000",
+        1,
+        &completed_recording(NOW - 86_400_001),
+    )?;
+    write_session(
+        &dongle,
+        "20261206-090000",
+        1,
+        &completed_recording(NOW - 2000),
+    )?;
+    write_session(&dongle, "20261206-130000", 1, &completed_recording(NOW + 1))?;
+    write_session(&dongle, "PRIVATE-PC", 1, &completed_recording(NOW))?;
     let result = create_report_with(request(&directory.0), |_| false).unwrap();
     assert!(result.includes_recording);
     let entries = archive_entries(fs::read(result.path)?);
@@ -201,15 +567,18 @@ fn only_the_newest_recording_ended_within_twenty_four_hours_is_included() -> io:
         .iter()
         .filter(|(name, _)| name.starts_with("dongle/"))
         .collect();
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].0, "dongle/record.jsonl");
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].0, "dongle/20261206-120000.jsonl");
+    assert_eq!(records[1].0, "dongle/20261206-110000.jsonl");
     let (_, readme) = entries
         .iter()
         .find(|(name, _)| name == "README.txt")
         .unwrap();
     let readme = String::from_utf8_lossy(readme);
     assert!(readme.contains("作成日時（UTC）: "));
-    assert!(readme.contains("dongle/record.jsonl\n"));
+    assert!(readme.contains("dongle/20261206-120000.jsonl\n"));
+    assert!(readme.contains("締めの行: あり"));
+    assert!(!readme.contains("PRIVATE-PC"));
     for removed in ["まだどこにも送っていません", "中身を確かめて", "体の動き"]
     {
         assert!(!readme.contains(removed));
@@ -230,7 +599,7 @@ fn an_export_check_failure_omits_the_recording_and_keeps_other_information() -> 
             .unwrap(),
     );
     bytes.push(b'\n');
-    fs::write(dongle.join("broken.jsonl"), bytes)?;
+    write_session(&dongle, "20261206-120000", 1, &bytes)?;
     let result = create_report_with(request(&directory.0), |_| false).unwrap();
     assert!(!result.includes_recording);
     assert!(result.omissions.contains(&Omission::RecordingPrivacy));
@@ -269,6 +638,7 @@ fn oversized_zip_is_rebuilt_without_the_recording() {
             omitted_log_lines: 0,
             includes_recording: true,
             created_ms: NOW,
+            recordings: Vec::new(),
         }
     };
     let mut expected = make();
@@ -288,22 +658,6 @@ fn oversized_zip_is_rebuilt_without_the_recording() {
         bundle_zip(&mut bundle, 1).unwrap_err(),
         ReportError::TooLarge
     );
-}
-
-#[test]
-fn one_shot_recording_cannot_start_until_the_request_is_cleared() {
-    let cleared = AtomicBool::new(false);
-    assert!(consume_next_start(true, || {
-        cleared.store(true, Ordering::Relaxed);
-        Ok(())
-    }));
-    assert!(cleared.load(Ordering::Relaxed));
-    assert!(!consume_next_start(true, || Err(
-        io::ErrorKind::PermissionDenied.into()
-    )));
-    assert!(!consume_next_start(false, || panic!(
-        "no write without a pending request"
-    )));
 }
 
 #[test]

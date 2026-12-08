@@ -11,7 +11,6 @@ use toml::{Table, Value};
 pub struct ReleaseSettings {
     pub ask_hub_off: bool,
     pub update_check: bool,
-    pub record_next_start: bool,
 }
 
 impl Default for ReleaseSettings {
@@ -19,13 +18,12 @@ impl Default for ReleaseSettings {
         Self {
             ask_hub_off: true,
             update_check: true,
-            record_next_start: false,
         }
     }
 }
 
 impl ReleaseSettings {
-    /// Missing and mistyped values fall back independently, without enabling recording.
+    /// Missing and mistyped preferences fall back independently.
     pub fn parse(text: &str) -> Self {
         let Ok(table) = toml::from_str::<Table>(text) else {
             return Self::default();
@@ -42,7 +40,6 @@ impl ReleaseSettings {
         Self {
             ask_hub_off: flag("steamvr", "ask_hub_off", defaults.ask_hub_off),
             update_check: flag("update", "check", defaults.update_check),
-            record_next_start: flag("record", "next_start", defaults.record_next_start),
         }
     }
 
@@ -57,20 +54,6 @@ impl ReleaseSettings {
 
     pub fn set_update_check(path: &Path, value: bool) -> io::Result<()> {
         set_flag(path, "update", "check", value)
-    }
-
-    pub fn set_record_next_start(path: &Path, value: bool) -> io::Result<()> {
-        set_flag(path, "record", "next_start", value)
-    }
-
-    /// Consume the one-shot request only after the false value was written successfully.
-    pub fn take_record_next_start(path: Option<&Path>) -> io::Result<bool> {
-        if !Self::read(path).record_next_start {
-            return Ok(false);
-        }
-        let path = path.ok_or(io::ErrorKind::NotFound)?;
-        Self::set_record_next_start(path, false)?;
-        Ok(true)
     }
 }
 
@@ -96,7 +79,7 @@ mod tests {
     use crate::paths::TestDirectory;
 
     #[test]
-    fn defaults_and_mistyped_preferences_do_not_enable_recording() {
+    fn missing_and_mistyped_preferences_fall_back_independently() {
         assert_eq!(ReleaseSettings::parse(""), ReleaseSettings::default());
         assert_eq!(ReleaseSettings::parse("["), ReleaseSettings::default());
         for mistyped in ["1", "'true'", "[]", "{}"] {
@@ -105,7 +88,6 @@ mod tests {
             ));
             assert!(settings.ask_hub_off);
             assert!(!settings.update_check);
-            assert!(!settings.record_next_start);
         }
     }
 
@@ -113,10 +95,9 @@ mod tests {
     fn every_preference_write_preserves_all_other_and_unknown_values() -> io::Result<()> {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
-        let original = "log_dir = 'fake logs'\n[steamvr]\nshow_s = 12\n[update]\nfuture = 'keep'\n[record]\nother = 3\n[develop]\nunconfirmed_commands = false\nother = false\n[unknown]\nkeep = [1, 2]\n";
+        let original = "log_dir = 'fake logs'\n[steamvr]\nshow_s = 12\n[update]\nfuture = 'keep'\n[record]\nnext_start = true\nother = 3\n[develop]\nunconfirmed_commands = false\nother = false\n[unknown]\nkeep = [1, 2]\n";
         fs::write(&path, original)?;
         ReleaseSettings::set_update_check(&path, false)?;
-        ReleaseSettings::set_record_next_start(&path, true)?;
         ReleaseSettings::set_ask_hub_off(&path, false)?;
         let settings = ReleaseSettings::read(Some(&path));
         assert_eq!(
@@ -124,7 +105,6 @@ mod tests {
             ReleaseSettings {
                 ask_hub_off: false,
                 update_check: false,
-                record_next_start: true,
             }
         );
         let table: Table = toml::from_str(&fs::read_to_string(&path)?).unwrap();
@@ -132,6 +112,7 @@ mod tests {
         assert_eq!(table["steamvr"]["show_s"].as_integer(), Some(12));
         assert_eq!(table["update"]["future"].as_str(), Some("keep"));
         assert_eq!(table["record"]["other"].as_integer(), Some(3));
+        assert_eq!(table["record"]["next_start"].as_bool(), Some(true));
         assert_eq!(table["develop"]["other"].as_bool(), Some(false));
         assert_eq!(
             table["develop"]["unconfirmed_commands"].as_bool(),
@@ -152,19 +133,18 @@ mod tests {
     }
 
     #[test]
-    fn recording_request_is_consumed_before_use_and_failure_keeps_it_disabled() -> io::Result<()> {
+    fn obsolete_recording_preferences_are_ignored_without_rewriting_the_file() -> io::Result<()> {
         let directory = TestDirectory::new()?;
         let path = directory.0.join("config.toml");
-        ReleaseSettings::set_record_next_start(&path, true)?;
-        assert!(ReleaseSettings::take_record_next_start(Some(&path))?);
-        assert!(!ReleaseSettings::take_record_next_start(Some(&path))?);
-        assert!(!ReleaseSettings::read(Some(&path)).record_next_start);
-        fs::write(&path, "record = false\n")?;
-        let before = fs::read(&path)?;
-        assert!(ReleaseSettings::set_record_next_start(&path, true).is_err());
-        assert_eq!(fs::read(&path)?, before);
-        assert!(!ReleaseSettings::take_record_next_start(Some(&path))?);
-        assert!(!ReleaseSettings::take_record_next_start(None)?);
+        for value in ["false", "true", "1", "'true'", "[]", "{}"] {
+            let text = format!("# preserved\n[record]\nnext_start = {value}\n");
+            fs::write(&path, &text)?;
+            assert_eq!(
+                ReleaseSettings::read(Some(&path)),
+                ReleaseSettings::default()
+            );
+            assert_eq!(fs::read_to_string(&path)?, text);
+        }
         Ok(())
     }
 

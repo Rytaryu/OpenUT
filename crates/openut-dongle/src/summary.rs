@@ -383,6 +383,11 @@ impl Summary {
             stats.rows.unknown, stats.rows.malformed,
         )?;
         writeln!(out, "取りこぼし（推定）: {lost}")?;
+        writeln!(
+            out,
+            "記録に入らなかった項目〔書き込みの遅れ、保存先の上限〕: {} 件",
+            stats.record_gap_items,
+        )?;
         if let Some(dropped) = stats.dropped_reports {
             writeln!(out, "読み取りの破棄: {dropped} 件")?;
         }

@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Write};
+use std::fs::OpenOptions;
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -105,9 +105,8 @@ fn run() -> Result<u8, String> {
         _ => return Err(USAGE.into()),
     };
 
-    let file =
-        File::open(path).map_err(|error| format!("記録を開けません（{:?}）", error.kind()))?;
-    let input = BufReader::new(file);
+    let input = openut_dongle::record::session::open_recording(Path::new(&path))
+        .map_err(|error| format!("記録を開けません（{:?}）", error.kind()))?;
     if let Command::Summary {
         offset,
         out: Some(path),

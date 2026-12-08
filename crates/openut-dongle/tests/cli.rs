@@ -678,3 +678,89 @@ impl Drop for TempDir {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+#[test]
+fn offline_commands_accept_gzip_and_segmented_sessions_with_identical_results() {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+    let scratch = TempDir::new();
+    let source = fs::read_to_string(RECORD).unwrap();
+    let source: Vec<_> = source
+        .lines()
+        .map(|line| {
+            let mut value: Value = serde_json::from_str(line).unwrap();
+            if value["type"] == "footer" {
+                value["reason"] = Value::String("complete".into());
+            }
+            let mut bytes = serde_json::to_vec(&value).unwrap();
+            bytes.push(b'\n');
+            bytes
+        })
+        .collect();
+    let source = source.concat();
+    let plain = scratch.0.join("raw.jsonl");
+    fs::write(&plain, &source).unwrap();
+    let gzip = |bytes: &[u8]| {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    };
+    let compressed = scratch.0.join("record.jsonl.gz");
+    fs::write(&compressed, gzip(&source)).unwrap();
+    let session = scratch.0.join("20260101-000000");
+    fs::create_dir(&session).unwrap();
+    let lines: Vec<_> = source.split_inclusive(|byte| *byte == b'\n').collect();
+    let middle = lines.len() / 2;
+    let mut first = lines[..middle].concat();
+    let mut duration: Value = serde_json::from_slice(lines.last().unwrap()).unwrap();
+    duration["reason"] = Value::String("duration".into());
+    first.extend(serde_json::to_vec(&duration).unwrap());
+    first.push(b'\n');
+    let second = [lines[0], &lines[middle..].concat()].concat();
+    fs::write(session.join("20260101-000000-001.jsonl"), first).unwrap();
+    fs::write(session.join("20260101-000000-003.jsonl.gz"), gzip(&second)).unwrap();
+    fs::write(
+        session.join("20260101-000000-003.jsonl"),
+        b"ignored duplicate",
+    )
+    .unwrap();
+    fs::write(
+        session.join("another-session-004.jsonl"),
+        b"ignored unrelated file",
+    )
+    .unwrap();
+    let inputs = [plain.as_path(), compressed.as_path(), session.as_path()];
+    for command in ["decode", "summary"] {
+        let expected = run([OsStr::new(command), inputs[0].as_os_str()]);
+        assert!(expected.status.success());
+        for input in &inputs[1..] {
+            let actual = run([OsStr::new(command), input.as_os_str()]);
+            assert!(
+                actual.status.success(),
+                "{}",
+                String::from_utf8_lossy(&actual.stderr)
+            );
+            assert!(actual.stderr.is_empty());
+            assert_eq!(actual.stdout, expected.stdout);
+        }
+    }
+    let mut exported = Vec::new();
+    for (index, input) in inputs.into_iter().enumerate() {
+        let destination = scratch.0.join(format!("shared-{index}.jsonl"));
+        let result = run([
+            OsStr::new("export"),
+            OsStr::new("--anonymize"),
+            input.as_os_str(),
+            destination.as_os_str(),
+        ]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(result.stderr.is_empty());
+        exported.push(fs::read(destination).unwrap());
+    }
+    assert_eq!(exported[0], exported[1]);
+    assert_eq!(exported[0], exported[2]);
+}

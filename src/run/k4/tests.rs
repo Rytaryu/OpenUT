@@ -165,27 +165,38 @@ fn trial_recording_keeps_private_fields_out_of_console_logs_and_shared_output() 
     let mut display = TrackingDisplay::new();
     let mut console = Vec::new();
     let (_, logs) = replay_reports(&mut tracker, &mut transport, reports, |at, raw, batch| {
-        recording.report(raw).unwrap();
+        recording.capture(&crate::run::capture::CaptureItem::Report(raw.clone()), 0);
         console.extend(display.apply(at, batch.iter().cloned()));
         console.extend(display.lines());
     });
     assert_eq!(commands(&logs, Mode::Device), expected_commands());
     assert!(console.iter().any(|line| line.contains("…1001")));
     transport.stop(1601, &mut tracker);
-    let destination = recording
-        .finish(
-            Stamp {
-                mono_us: 1_601_000,
-                wall_ms: 1601,
-            },
-            EndReason::Complete,
-        )
-        .unwrap();
+    let recording_notices = recording.finish(
+        Stamp {
+            mono_us: 1_601_000,
+            wall_ms: 1601,
+        },
+        EndReason::Complete,
+    );
+    assert!(
+        recording_notices
+            .iter()
+            .any(|line| line.contains("記録を閉じました"))
+    );
     console.push(PRIVATE_RECORDING_NOTICE.to_owned());
     assert!(console.last().unwrap().contains("export --anonymize"));
 
-    let filename = destination.rsplit('\\').next().unwrap();
-    let raw = fs::read(directory.0.join("OpenUT").join("dongle").join(filename)).unwrap();
+    let sessions = directory.0.join("OpenUT").join("dongle").join("sessions");
+    let session = fs::read_dir(&sessions)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.file_type().unwrap().is_dir())
+        .unwrap()
+        .path();
+    let mut input = openut_dongle::record::session::open_recording(&session).unwrap();
+    let mut raw = Vec::new();
+    std::io::Read::read_to_end(&mut input, &mut raw).unwrap();
     let mut summary = Vec::new();
     write_summary(Cursor::new(&raw), &mut summary, None).unwrap();
     let shared = anonymize_recording(Cursor::new(&raw), None).unwrap();

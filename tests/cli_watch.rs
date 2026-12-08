@@ -11,7 +11,7 @@ const R1_LOG: &str = "ViveTrackerServer_20261128.txt";
 const MIDNIGHT_CASE: &str = "synthetic-midnight";
 const PREVIOUS_LOG: &str = "ViveTrackerServer_20261127.txt";
 const NEXT_LOG: &str = "ViveTrackerServer_20261128.txt";
-const RUN_USAGE: &str = "openut run [--config FILE] [--record]";
+const RUN_USAGE: &str = "openut run [--config FILE]";
 #[cfg(not(windows))]
 const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けずに起動してください";
 
@@ -34,6 +34,7 @@ fn help_lists_watcher_commands_and_version_is_available() {
 fn help_preserves_main_commands_with_the_optional_ui_probe() {
     let help = run(command().arg("--help"));
     assert!(help.contains(RUN_USAGE));
+    assert!(!help.contains("[--record]"));
     assert!(help.contains("openut calib-replay FILE"));
     assert_eq!(
         help.lines().any(|line| line == "openut ui-probe"),

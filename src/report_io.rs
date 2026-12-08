@@ -2,10 +2,11 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use openut_dongle::record::Record;
+use openut_dongle::record::session::{self, Segment};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
@@ -51,7 +52,7 @@ pub fn create_report(request: ReportRequest) -> Result<ReportResult, ReportError
     create_report_with(request, open_explorer)
 }
 
-fn create_report_with(
+pub(crate) fn create_report_with(
     request: ReportRequest,
     open: impl FnOnce(&Path) -> bool,
 ) -> Result<ReportResult, ReportError> {
@@ -96,24 +97,22 @@ fn create_report_with(
             }
         }
     }
-    let recording = request
+    let recordings = request
         .recording_dir
         .as_deref()
-        .and_then(|directory| newest_recording(directory, request.now_ms));
-    let recording = recording.and_then(|path| {
-        let value = File::open(path)
-            .ok()
-            .and_then(|file| report::anonymized_recording(BufReader::new(file)));
-        if value.is_none() {
-            initial_omissions.push(Omission::RecordingPrivacy);
-        }
-        value
-    });
+        .map_or_else(Vec::new, |directory| {
+            let (recordings, omissions) =
+                select_recordings(directory, request.now_ms, report::RECORD_BYTES, |segment| {
+                    session::open_snapshot(&segment.path)
+                });
+            initial_omissions.extend(omissions);
+            recordings
+        });
     let mut bundle = report::prepare(
         &request.environment,
         config.as_deref(),
         logs,
-        recording,
+        recordings,
         known,
         request.now_ms,
     )
@@ -178,16 +177,27 @@ fn collect_tracker_names(path: Option<&Path>, known: &mut KnownValues) -> bool {
         && known.add_tracker_names(&bytes).is_ok()
 }
 
-/// A request is consumed on disk before any recording is opened.
-pub fn consume_next_start(requested: bool, clear: impl FnOnce() -> io::Result<()>) -> bool {
-    requested && clear().is_ok()
+fn bundle_zip(bundle: &mut PreparedBundle, limit: usize) -> Result<Vec<u8>, ReportError> {
+    bundle_zip_with(bundle, limit, report::RECORD_BYTES, zip_bytes)
 }
 
-fn bundle_zip(bundle: &mut PreparedBundle, limit: usize) -> Result<Vec<u8>, ReportError> {
-    let mut bytes = zip_bytes(bundle)?;
+fn bundle_zip_with(
+    bundle: &mut PreparedBundle,
+    limit: usize,
+    recording_limit: usize,
+    mut encode: impl FnMut(&PreparedBundle) -> Result<Vec<u8>, ReportError>,
+) -> Result<Vec<u8>, ReportError> {
+    let mut bytes = encode(bundle)?;
+    for reduced in [recording_limit / 2, recording_limit / 4] {
+        if bytes.len() <= limit || !bundle.includes_recording {
+            break;
+        }
+        bundle.limit_recordings(reduced);
+        bytes = encode(bundle)?;
+    }
     if bytes.len() > limit && bundle.includes_recording {
         bundle.omit_recording_for_size();
-        bytes = zip_bytes(bundle)?;
+        bytes = encode(bundle)?;
     }
     if bytes.len() > limit {
         return Err(ReportError::TooLarge);
@@ -220,47 +230,132 @@ fn zip_bytes(bundle: &PreparedBundle) -> Result<Vec<u8>, ReportError> {
         .map_err(|_| ReportError::Io)
 }
 
-/// Select by the completed recording's footer, not by a caller-controlled name.
-fn newest_recording(directory: &Path, now_ms: i64) -> Option<PathBuf> {
-    fs::read_dir(directory)
-        .ok()?
+/// Scan only generated session directories, newest first, before joining them.
+fn select_recordings(
+    directory: &Path,
+    now_ms: i64,
+    raw_limit: usize,
+    mut open: impl FnMut(&Segment) -> io::Result<session::Input>,
+) -> (Vec<report::SessionRecording>, Vec<Omission>) {
+    let mut directories: Vec<_> = fs::read_dir(directory.join("sessions"))
+        .into_iter()
         .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .filter(|entry| {
             entry
-                .path()
-                .extension()
-                .is_some_and(|extension| extension == "jsonl")
+                .file_name()
+                .to_str()
+                .is_some_and(report::valid_session_name)
         })
-        .filter_map(|entry| {
-            let at = recording_end(&entry.path())?;
-            (0..=86_400_000)
-                .contains(&now_ms.saturating_sub(at))
-                .then_some((at, entry.path()))
-        })
-        .max_by_key(|(at, _)| *at)
-        .map(|(_, path)| path)
+        .map(|entry| entry.path())
+        .collect();
+    directories.sort_unstable();
+    directories.reverse();
+    let mut recordings = Vec::new();
+    let mut omissions = Vec::new();
+    let mut scanned = 0_usize;
+    let mut considered = 0;
+    for directory in directories {
+        if considered == 2 || scanned >= raw_limit {
+            break;
+        }
+        let Ok(segments) = session::list_segments(&directory) else {
+            continue;
+        };
+        let mut selected = Vec::new();
+        for segment in segments.into_iter().rev() {
+            let Some(at) = segment_end(&segment) else {
+                continue;
+            };
+            if !(0..=86_400_000).contains(&now_ms.saturating_sub(at)) {
+                continue;
+            }
+            let size = open(&segment).and_then(|mut input| {
+                let mut bytes = [0_u8; 16 * 1024];
+                let mut size = 0_usize;
+                loop {
+                    match input.read(&mut bytes) {
+                        Ok(0) => return Ok(size),
+                        Ok(count) => {
+                            size = size.saturating_add(count);
+                            if size >= raw_limit.saturating_sub(scanned) {
+                                return Ok(size);
+                            }
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+            });
+            match size {
+                Ok(size) => {
+                    scanned = scanned.saturating_add(size);
+                    selected.push(segment);
+                }
+                Err(_) => omissions.push(Omission::RecordingPrivacy),
+            }
+            if scanned >= raw_limit {
+                break;
+            }
+        }
+        if selected.is_empty() {
+            continue;
+        }
+        considered += 1;
+        let joined = session::join_segments(selected, |segment: &Segment| open(segment));
+        if let Some(recording) = report::anonymized_recording(joined) {
+            // The generated name was validated before the directory was opened.
+            let name = directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            recordings.push(report::SessionRecording {
+                session: name.to_owned(),
+                recording,
+            });
+        } else {
+            omissions.push(Omission::RecordingPrivacy);
+        }
+    }
+    (recordings, omissions)
 }
 
-fn recording_end(path: &Path) -> Option<i64> {
-    let mut file = File::open(path).ok()?;
+fn segment_end(segment: &Segment) -> Option<i64> {
+    let modified = |path: &Path| -> Option<i64> {
+        let at = fs::metadata(path)
+            .ok()?
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        i64::try_from(at).ok()
+    };
+    if segment.compressed {
+        return modified(&segment.path);
+    }
+    let mut file = match File::open(&segment.path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let mut compressed = segment.path.as_os_str().to_owned();
+            compressed.push(".gz");
+            return modified(Path::new(&compressed));
+        }
+        Err(_) => return None,
+    };
     let length = file.metadata().ok()?.len();
     let tail_length = length.min(16_384);
-    file.seek(SeekFrom::End(-i64::try_from(tail_length).ok()?))
+    file.seek(SeekFrom::Start(length.saturating_sub(tail_length)))
         .ok()?;
     let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
-    if !tail.ends_with(b"\n") {
-        return None;
-    }
-    let line = tail
+    file.take(tail_length).read_to_end(&mut tail).ok()?;
+    let end = tail.iter().rposition(|byte| *byte == b'\n')?;
+    let line = tail[..end]
         .split(|byte| *byte == b'\n')
         .rev()
         .find(|line| !line.is_empty())?;
-    match serde_json::from_slice::<Record>(line).ok()? {
-        Record::Footer { wall_ms, .. } => wall_ms,
-        _ => None,
-    }
+    report::record_wall_ms(&serde_json::from_slice::<Record>(line).ok()?)
 }
 
 fn is_report_name(name: &str) -> bool {

@@ -265,10 +265,7 @@ fn persist_notify(
         match row {
             SettingRow::SteamVrNotification => notify.steamvr = enabled,
             SettingRow::DesktopNotification => notify.desktop = enabled,
-            SettingRow::Startup
-            | SettingRow::PowerFrequency
-            | SettingRow::UpdateCheck
-            | SettingRow::RecordNextStart => {
+            SettingRow::Startup | SettingRow::PowerFrequency | SettingRow::UpdateCheck => {
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
         }

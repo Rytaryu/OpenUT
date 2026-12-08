@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Cursor;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use flate2::{Compression, write::GzEncoder};
 use openut_core::time::{LogDate, LogTime, UtcOffset};
 use openut_dongle::anonymize::anonymize_recording;
 use openut_dongle::record::{Device, EndReason, Header, Mode, RawReport, Record, RecordWriter};
@@ -409,6 +411,28 @@ fn exported_recording_aligns_a_real_one_point_seven_second_shift_and_exposes_onl
         default, explicit,
         "the default format must be the readable table"
     );
+}
+
+#[test]
+fn alignment_accepts_gzip_and_session_folders_using_the_shared_recording_reader() {
+    let scratch = Scratch::new();
+    let input = fixture(&scratch, 35, false, false);
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+    gzip.write_all(&input.shared_bytes).unwrap();
+    let compressed = scratch.write("shared.jsonl.gz", gzip.finish().unwrap());
+    let session = scratch.0.join("20260101-000000");
+    fs::create_dir(&session).unwrap();
+    scratch.write(
+        "20260101-000000/20260101-000000-002.jsonl",
+        &input.shared_bytes,
+    );
+    let expected = json_output(&scratch, None, &input.shared, &input.bundle);
+    for recording in [&compressed, &session] {
+        assert_eq!(
+            json_output(&scratch, None, recording, &input.bundle),
+            expected
+        );
+    }
 }
 
 #[test]
