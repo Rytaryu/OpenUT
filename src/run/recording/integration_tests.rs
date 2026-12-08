@@ -12,6 +12,43 @@ use crate::report::{Environment, KnownValues};
 use crate::report_io::{ReportRequest, create_report_with};
 use crate::run::capture::CaptureItem;
 
+fn has_flushed_tick(recording: &str, expected_wall_ms: i64) -> bool {
+    recording
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
+        .any(|line| {
+            matches!(
+                serde_json::from_str::<Record>(line),
+                Ok(Record::Tick { wall_ms, .. }) if wall_ms == expected_wall_ms
+            )
+        })
+}
+
+#[test]
+fn the_flush_wait_requires_the_tick_after_segment_rotation() {
+    let wall_ms = 1_801_000;
+    let footer = serde_json::to_string(&Record::Footer {
+        mono_us: 1_801_000_000,
+        wall_ms: Some(wall_ms),
+        reports: 0,
+        malformed: 0,
+        estimated_lost: None,
+        dropped_reports: Some(0),
+        reason: EndReason::Duration,
+        time_reversed: 0,
+    })
+    .unwrap();
+    let tick = serde_json::to_string(&Record::Tick {
+        mono_us: 1_801_000_000,
+        wall_ms,
+    })
+    .unwrap();
+    assert!(!has_flushed_tick(&format!("{footer}\n"), wall_ms));
+    assert!(!has_flushed_tick(&format!("{footer}\n{tick}"), wall_ms));
+    assert!(!has_flushed_tick(&format!("{tick}\n"), wall_ms + 1));
+    assert!(has_flushed_tick(&format!("{footer}\n{tick}\n"), wall_ms));
+}
+
 #[test]
 fn a_default_live_runtime_reports_the_current_session_without_stopping_or_configuring_it() {
     let directory = TestDirectory::new().unwrap();
@@ -42,7 +79,6 @@ fn a_default_live_runtime_reports_the_current_session_without_stopping_or_config
     };
     recording.capture(&CaptureItem::Idle(live), 0);
     let sessions = directory.0.join("OpenUT/dongle/sessions");
-    let needle = format!("\"wall_ms\":{}", live.wall_ms);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let ready = fs::read_dir(&sessions)
@@ -59,7 +95,11 @@ fn a_default_live_runtime_reports_the_current_session_without_stopping_or_config
                     .filter_map(Result::ok)
                     .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
                     .any(|entry| {
-                        fs::read_to_string(entry.path()).is_ok_and(|text| text.contains(&needle))
+                        // Rotation first flushes a footer with this same wall
+                        // time. Only the complete Tick in the new segment
+                        // means the report can include the current point.
+                        fs::read_to_string(entry.path())
+                            .is_ok_and(|text| has_flushed_tick(&text, live.wall_ms))
                     })
             });
         if ready {

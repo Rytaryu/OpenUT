@@ -48,9 +48,9 @@ jobs:
         shell: pwsh
         run: |
           $test = 'restart::update::tests::installer_arguments_round_trip_through_inno'
-          $tests = @(cargo test --locked --lib -- --list)
+          $tests = @(cargo test --locked --all-features --lib -- --list)
           if ($LASTEXITCODE -ne 0 -or "$test`: test" -cnotin $tests) { throw 'Native Inno test is missing.' }
-          cargo test --locked --lib $test -- --ignored --exact
+          cargo test --locked --all-features --lib $test -- --ignored --exact
           if ($LASTEXITCODE -ne 0) { throw 'Native Inno argument test failed.' }
       - name: Rasterize the actual egui Windows captures
         if: always() && runner.os == 'Windows'
