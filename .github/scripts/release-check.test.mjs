@@ -7,16 +7,16 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-  changelogSection, draftArguments, installerMetadata, isReleaseVersion, main, parseVerifiedFile,
+  changelogSection, draftArguments, installerMetadata, isPrerelease, isReleaseVersion, main, parseVerifiedFile,
   prepareRelease, releaseNotes, validateChecksum, validateVersionOutput,
 } from './release-check.mjs';
 
-const version = '0.1.0-beta.1';
+const version = '0.1.0';
 const checked = {
   firmware: ['synthetic-firmware'],
   tested: { vive_hub: 'synthetic-runtime', steamvr: 'synthetic-steamvr', headset: 'example headset' },
 };
-const changelog = '# Changelog\n\n## 0.1.0-beta.2\nNext.\n\n## 0.1.0-beta.1\nCurrent.\n\n## 0.0.0\nOld.\n';
+const changelog = '# Changelog\n\n## 0.1.1\nNext.\n\n## 0.1.0\nCurrent.\n\n## 0.0.0\nOld.\n';
 const inputs = () => ({ tag: `v${version}`, version, mainAncestor: true, changelog, verified: checked });
 const plan = () => prepareRelease(inputs());
 const output = `OpenUT ${version}\nコミット abc1234\n種類 リリース\n使える機能 なし（読むだけ）\n`;
@@ -24,7 +24,7 @@ const digest = 'a'.repeat(64);
 const checksum = `${digest}  OpenUT-${version}-windows-x64-setup.exe\n`;
 
 test('release version syntax accepts SemVer prereleases without build metadata', () => {
-  for (const good of ['0.0.0', version, '1.2.3-beta.10', '2.0.0-rc.0', '1.0.0-a-1']) {
+  for (const good of ['0.0.0', version, '0.1.0-beta.1', '1.2.3-beta.10', '2.0.0-rc.0', '1.0.0-a-1']) {
     assert.equal(isReleaseVersion(good), true, good);
   }
   for (const bad of ['v0.1.0', '1.2', '01.2.3', '1.02.3', '1.2.03', '1.2.3-01',
@@ -34,10 +34,13 @@ test('release version syntax accepts SemVer prereleases without build metadata',
 });
 
 test('installer metadata derives one basename and four numeric version components for release and development', () => {
-  for (const [value, numeric] of [[version, '0.1.0.0'], ['1.2.3', '1.2.3.0'],
-    ['0.0.0', '0.0.0.0'], ['65535.65535.65535-rc.1', '65535.65535.65535.0']]) {
+  for (const [value, numeric, prerelease] of [[version, '0.1.0.0', true], ['0.1.1', '0.1.1.0', true],
+    ['0.2.0', '0.2.0.0', true], ['0.1.0-beta.1', '0.1.0.0', true], ['0.0.0', '0.0.0.0', true],
+    ['1.0.0', '1.0.0.0', false], ['1.2.3', '1.2.3.0', false], ['10.0.0', '10.0.0.0', false],
+    ['65535.65535.65535-rc.1', '65535.65535.65535.0', true]]) {
+    assert.equal(isPrerelease(value), prerelease, value);
     assert.deepEqual(installerMetadata(value), {
-      version: value, prerelease: value.includes('-'), folder: `OpenUT-${value}`,
+      version: value, prerelease, folder: `OpenUT-${value}`,
       installer: `OpenUT-${value}-windows-x64-setup.exe`,
       output_base_name: `OpenUT-${value}-windows-x64-setup`, version_info_version: numeric,
     });
@@ -77,7 +80,8 @@ test('untagged metadata CLI does not invoke release preflight or external tools 
 
 test('all five pre-build requirements independently stop a candidate', () => {
   const invalid = [
-    { tag: 'v0.1.0-beta.2' },
+    { tag: 'v0.1.1' },
+    { tag: 'v0.1.0-beta.1' },
     { version: '0.1.0+build', tag: 'v0.1.0+build' },
     { version: '65536.0.0', tag: 'v65536.0.0' },
     { mainAncestor: false },
@@ -180,7 +184,14 @@ test('draft creation never creates a tag or publishes and prerelease follows the
   assert.deepEqual(beta.slice(beta.indexOf('--notes-file') + 2).filter(value => value !== '--prerelease'),
     [plan().installer, `${plan().installer}.sha256`]);
   const stable = prepareRelease({ ...inputs(), tag: 'v1.0.0', version: '1.0.0', changelog: '## 1.0.0\nStable.' });
+  assert.equal(stable.prerelease, false);
   assert.ok(!draftArguments(stable, 'notes.md').includes('--prerelease'));
+  for (const next of ['0.1.1', '0.2.0', '1.1.0-rc.1']) {
+    const candidate = prepareRelease({ ...inputs(), tag: `v${next}`, version: next, changelog: `## ${next}\nNext.` });
+    assert.equal(candidate.prerelease, true, next);
+    assert.ok(draftArguments(candidate, 'notes.md').includes('--prerelease'), next);
+  }
+  assert.throws(() => isPrerelease('0.1.0+build'));
   for (const installer of ['../unexpected.exe', `OpenUT-${version}-windows-x64.zip`, 'OpenUT-1.2.3-windows-x64-setup.exe']) {
     assert.throws(() => draftArguments({ ...plan(), installer }, 'notes.md'));
   }

@@ -4,7 +4,8 @@ use serde_json::json;
 pub(super) fn release(version: &str) -> Value {
     json!({
         "tag_name": format!("v{version}"), "draft": false,
-        "prerelease": version.contains('-'),
+        // release.yml marks every 0.x.y release and every suffixed version as a pre-release.
+        "prerelease": version.starts_with("0.") || version.contains('-'),
         "html_url": format!("{RELEASES_PAGE}/tag/v{version}"),
         "body": "## Changes\nFixed a problem", "assets": []
     })
@@ -30,18 +31,48 @@ fn design_semver_examples_use_precedence_and_current_release_channel() {
         ("0.1.0-beta.1", "0.1.0-beta.2", true),
         ("0.1.0-beta.1", "0.1.0-beta.1", false),
         ("0.1.0-beta.2", "0.1.0-beta.10", true),
-        ("0.1.0", "0.2.0-beta.1", false),
         ("0.1.0-beta.3", "0.1.0", true),
         ("0.1.0+local", "0.1.0", false),
+        // 0.x.y is the beta period: patch and minor releases, and the first stable release.
+        ("0.1.0", "0.1.1", true),
+        ("0.1.1", "0.2.0", true),
+        ("0.1.0", "0.2.0-beta.1", true),
+        ("0.9.3", "1.0.0", true),
+        ("0.1.0-beta.1", "1.0.0", true),
+        // No downgrade and no notice for the same number.
+        ("0.1.1", "0.1.0", false),
+        ("0.2.0", "0.1.9", false),
+        ("0.1.0", "0.1.0", false),
+        ("1.0.0", "0.9.9", false),
+        // A stable 1.x or later build is offered stable releases only.
+        ("1.0.0", "1.0.1", true),
+        ("1.0.1", "1.1.0", true),
+        ("1.2.3", "2.0.0", true),
+        ("1.0.0", "1.1.0-beta.1", false),
+        ("1.0.0", "2.0.0-rc.1", false),
+        // A suffixed build keeps following pre-releases after 1.0.0.
+        ("2.0.0-rc.1", "2.0.0-rc.2", true),
+        ("2.0.0-rc.1", "2.0.0", true),
     ] {
         assert_eq!(
             select(current, vec![release(candidate)]).is_some(),
-            expected
+            expected,
+            "{current} -> {candidate}"
         );
     }
-    let mut flagged = release("0.2.0");
+    let mut flagged = release("1.1.0");
     flagged["prerelease"] = json!(true);
-    assert!(select("0.1.0", vec![flagged]).is_none());
+    assert!(select("1.0.0", vec![flagged.clone()]).is_none());
+    assert_eq!(
+        select("1.0.0", vec![flagged.clone(), release("1.0.1")])
+            .unwrap()
+            .version,
+        "1.0.1"
+    );
+    assert_eq!(select("0.9.0", vec![flagged]).unwrap().version, "1.1.0");
+    let mut unflagged = release("0.1.1");
+    unflagged["prerelease"] = json!(false);
+    assert_eq!(select("0.1.0", vec![unflagged]).unwrap().version, "0.1.1");
     assert_eq!(
         select(
             "0.1.0-beta.1",
@@ -71,7 +102,7 @@ fn malformed_entries_are_ignored_without_losing_valid_releases() {
         "0.2.0"
     );
     assert!(select("0.1.0", vec![]).is_none());
-    assert!(select("0.1.0", vec![release("0.2.0-beta.1")]).is_none());
+    assert!(select("1.0.0", vec![release("1.1.0-beta.1")]).is_none());
     assert!(select_release("0.1.0", b"not JSON").is_err());
     assert!(select_release("0.1.0", b"{}").is_err());
     assert!(select_release("0.1.0", &vec![b' '; RESPONSE_LIMIT + 1]).is_err());

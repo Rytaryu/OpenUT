@@ -1,5 +1,5 @@
 # PMが、オーナーの実機で確かめた版をリリース用のPRで記入します。
-# 0.1.0-beta.1: 2026-12-07 の夜の利用の記録から読んだ（docs/research/findings-2026-12-07-night.md）。
+# 0.1.0: 2026-12-07 の夜の利用の記録から読んだ（docs/research/findings-2026-12-07-night.md）。
 firmware = ["1.0.999.178"]
 
 [tested]
