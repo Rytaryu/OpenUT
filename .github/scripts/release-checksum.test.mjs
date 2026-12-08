@@ -116,7 +116,7 @@ test('checksum CLI rejects a different digest or changed binary before rewriting
   plan, sum, file, cli,
 }) => {
   const wrongDigest = `${digest[0] === '0' ? '1' : '0'}${digest.slice(1)}`;
-  const wrong = checksum.replace(digest, wrongDigest).replace('\n', '\r\n');
+  const wrong = checksum.replace(digest, wrongDigest).replace(/\n/g, '\r\n');
   writeFileSync(sum, wrong);
   const result = cli('checksum', plan, sum);
   assert.notEqual(result.status, 0);
