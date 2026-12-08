@@ -51,7 +51,7 @@ export function codeqlCheckState(checks, sha) {
 }
 
 /** Returns only fixed reason codes and trusted Actions URLs, never alert data. */
-export async function readPrChecks(gh, pr, { ciWorkflow = 'ci.yml', buildWorkflow = 'build.yml' } = {}) {
+export async function readPrChecks(gh, pr, { ciWorkflow = 'ci.yml', buildWorkflow = 'build.yml', main = 'main' } = {}) {
   const sha = pr.head.sha;
   const ref = `refs/pull/${pr.number}/merge`;
   const evidence = [];
@@ -89,6 +89,13 @@ export async function readPrChecks(gh, pr, { ciWorkflow = 'ci.yml', buildWorkflo
     const alerts = await gh.list(`/code-scanning/alerts?state=open&ref=${encodeURIComponent(ref)}&tool_name=CodeQL`);
     if (!Array.isArray(alerts)) throw new Error('Invalid CodeQL alert response');
     evidence.push({ name: 'CodeQL alerts', state: alerts.length ? 'failure' : 'success' });
+    // Retargeting a stacked PR with GITHUB_TOKEN does not necessarily start
+    // default-setup CodeQL. Once both ordinary workflows have succeeded, an
+    // absent run needs an author action, not indefinite silent polling. Do this
+    // only after every API read succeeded; unreadable evidence remains pending.
+    if (!run && pr.base.ref === main && evidence.slice(0, 2).every((item) => item.state === 'success')) {
+      Object.assign(evidence[2], { name: 'CodeQL 未実行', state: 'failure', reason: 'codeql-not-started' });
+    }
   } catch {
     evidence.push({ name: 'GitHub API', state: 'pending' });
   }

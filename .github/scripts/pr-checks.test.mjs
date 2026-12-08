@@ -20,7 +20,7 @@ const OLD = 'd'.repeat(40);
 const REF = 'refs/pull/782/merge';
 const START = '2026-12-08T04:00:00Z';
 const AFTER = '2026-12-08T04:02:00Z';
-const PR = { number: 782, head: { sha: SHA }, base: { sha: BASE }, merge_commit_sha: MERGE };
+const PR = { number: 782, head: { sha: SHA }, base: { ref: 'main', sha: BASE }, merge_commit_sha: MERGE };
 const successJobs = (names) => names.map((name) => ({ name, status: 'completed', conclusion: 'success', head_sha: SHA }));
 const successfulRun = (id, extra = {}) => ({ id, head_sha: SHA, event: 'pull_request',
   status: 'completed', conclusion: 'success', created_at: START, run_started_at: START, run_attempt: 1, ...extra });
@@ -204,7 +204,47 @@ test('old SHA, schedule, and unrelated workflow runs cannot satisfy the required
   const world = fixture();
   world.lists.set(`/actions/runs?head_sha=${SHA}`, [successfulRun(3,
     { path: '.github/workflows/spoof-codeql.yml', event: 'dynamic', name: 'CodeQL' })]);
-  assert.equal((await world.check()).state, 'pending');
+  assert.equal((await world.check()).state, 'failure');
+});
+
+test('a retargeted stack with successful CI and package checks returns the missing CodeQL action once evidence is readable', async () => {
+  const world = fixture();
+  const runPath = `/actions/runs?head_sha=${SHA}`;
+  const originalRun = world.lists.get(runPath);
+  const analysisPath = `/code-scanning/analyses?ref=${encodeURIComponent(REF)}&tool_name=CodeQL`;
+  const originalAnalyses = world.lists.get(analysisPath);
+  world.lists.set(runPath, []);
+  world.lists.set(analysisPath, []);
+  const stacked = { ...structuredClone(PR), base: { ...PR.base, ref: 'feat/lower-pr' } };
+  assert.equal((await readPrChecks(world.gh, stacked)).state, 'pending');
+  stacked.base.ref = 'main';
+  let result = await readPrChecks(world.gh, stacked);
+  assert.equal(result.state, 'failure');
+  assert.equal(result.evidence.find((item) => item.reason === 'codeql-not-started').name, 'CodeQL 未実行');
+  // Reopening or pushing starts the default-setup run; a running run is still
+  // pending, never a second missing-run failure or a successful review gate.
+  world.lists.set(runPath, [{ ...originalRun[0], status: 'in_progress', conclusion: null }]);
+  assert.equal((await readPrChecks(world.gh, stacked)).state, 'pending');
+  world.lists.set(runPath, originalRun);
+  world.lists.set(analysisPath, originalAnalyses);
+  assert.equal((await readPrChecks(world.gh, stacked)).state, 'success');
+});
+
+test('missing CodeQL does not report an author action while ordinary checks or API evidence are incomplete', async () => {
+  for (const pending of ['CI', 'Windows build', 'API']) {
+    const world = fixture();
+    world.lists.set(`/actions/runs?head_sha=${SHA}`, []);
+    if (pending === 'API') {
+      world.lists.set(`/code-scanning/analyses?ref=${encodeURIComponent(REF)}&tool_name=CodeQL`, new Error('403 Private details'));
+    } else {
+      const path = `/actions/workflows/${pending === 'CI' ? 'ci.yml' : 'build.yml'}/runs?head_sha=${SHA}`;
+      world.lists.get(path)[0].status = 'in_progress';
+      world.lists.get(path)[0].conclusion = null;
+    }
+    const result = await world.check();
+    assert.equal(result.state, 'pending');
+    assert.equal(result.evidence.some((item) => item.reason === 'codeql-not-started'), false);
+  }
 });
 
 test('default setup is identified by its path rather than its PR-specific name', async () => {

@@ -668,7 +668,7 @@ export async function run({
       }
       let checks;
       if (requested || approved) {
-        checks = await readPrChecks(gh, pr, { ciWorkflow, buildWorkflow });
+        checks = await readPrChecks(gh, pr, { ciWorkflow, buildWorkflow, main });
         // Reread immediately before changing labels or reporting an event. The
         // final merge is independently guarded by its expected head SHA below.
         const fresh = await gh.must('GET', `/pulls/${n}`);
@@ -707,6 +707,9 @@ export async function run({
             log(`#${n}: required check failure already reported`); continue;
           }
           const reasons = checks.evidence.filter((item) => item.state === 'failure').map((item) => item.name).join(', ');
+          const action = checks.evidence.some((item) => item.reason === 'codeql-not-started')
+            ? `CodeQLが実行されていません。\`${role}\` の担当はPRのbaseが\`${main}\`であることを確認し、\`${main}\`を取り込んでプッシュするか、PRを開き直してください。CodeQLの完了後にレビューを依頼してください。`
+            : `\`${role}\` の担当は結果を確認して修正し、レビューを依頼してください。`;
           if (!(progress?.kind === 'returning' && progress.sha === sha)) await gh.must('POST', `/issues/${n}/comments`, {
             body: `必須検査の失敗を作業担当へ通知します。\n\n${SIGN}\n${reviewMarker('review-returning')}`,
           });
@@ -715,7 +718,7 @@ export async function run({
           const returning = (await gh.list(`/issues/${n}/comments`)).findLast((c) => c.user?.login === BOT
             && (c.body ?? '').includes(reviewMarker('review-returning')));
           await handBack(role,
-            `最新のコミット \`${sha.slice(0, 7)}\` の必須検査が通っていません: ${reasons}。\`${role}\` の担当は結果を確認して修正し、レビューを依頼してください。\n\n${SIGN}\n${reviewMarker('review-failed')}`,
+            `最新のコミット \`${sha.slice(0, 7)}\` の必須検査が通っていません: ${reasons}。${action}\n\n${SIGN}\n${reviewMarker('review-failed')}`,
             returning?.created_at);
           log(`#${n}: required check failure -> ${role}`); continue;
         }
