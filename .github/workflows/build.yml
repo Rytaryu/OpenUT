@@ -1,11 +1,10 @@
 name: Windows build
-# Builds the Windows executables of main so that the owner can download them
-# for checks on real hardware (PRD chapter 4; D-41). Nothing is released or
-# published: the files are kept as workflow artifacts for 30 days.
-#
-# One development package (D-227). Capabilities are selected at startup from
-# owner-confirmed commands and the development-only opt-in setting.
+# Builds and smoke-tests the actual Windows package on every PR, then uses
+# the same steps on main for the downloadable development package (D-41).
+# PR and manual branch runs never publish their package.
 on:
+  pull_request:
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
     paths:
@@ -33,17 +32,17 @@ concurrency:
 jobs:
   windows:
     name: build (windows-latest)
-    # main is built on every push. A manual run on another branch builds and
-    # lists the package (to check a change before it is merged) but uploads
-    # nothing: the artifact name is the same for every run, so only main may
-    # produce one.
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    # Every PR uses exactly main's package and installer smoke steps. Only
+    # a main run may upload the development artifact used for hardware checks.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
       WINDOWS_TARGET: x86_64-pc-windows-msvc
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
