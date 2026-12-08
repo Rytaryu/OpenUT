@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { closingIssues, closingIssuesIncludingCode } from './handoff.mjs';
+import { isMainIncident, isMainRepair, mainCheckState, mainIncidentRecovered, readMainHealth, syncMainIncidents } from './main-health.mjs';
+
+const repo = 'owner/example';
+const bot = { login: 'github-actions[bot]' };
+const run = (id, conclusion = 'success', extra = {}) => ({ id, run_attempt: 1,
+  head_branch: 'main', head_sha: 'a'.repeat(40), event: 'push', status: 'completed', conclusion,
+  created_at: new Date(id * 1000).toISOString(), ...extra });
+const check = (workflow, id, conclusion = 'success', extra = {}) => ({ workflow,
+  name: workflow === 'ci.yml' ? 'CI' : 'Windows build', ...mainCheckState([run(id, conclusion, extra)], 'main') });
+const health = (...checks) => ({ checks, failures: checks.filter((item) => item.state === 'failure'),
+  state: checks.some((item) => item.state === 'failure') ? 'failure' : checks.every((item) => item.state === 'success') ? 'success' : 'pending' });
+const incident = (extra = {}) => ({ number: 5, body: '<!-- handoff:red-main 10 -->', state: 'open',
+  user: bot, labels: [{ name: 'role:impl' }], ...extra });
+
+test('main checks use branch and trigger identity, with ancestor success allowed', () => {
+  assert.equal(mainCheckState([run(1), run(2, 'failure', { event: 'pull_request' }),
+    run(3, 'failure', { head_branch: 'feature' })], 'main').state, 'success');
+  assert.equal(mainCheckState([run(1, 'success', { head_sha: 'b'.repeat(40) })], 'main').state, 'success');
+  assert.equal(mainCheckState([run(2, 'success', { head_branch: 'feature' })], 'main').state, 'pending');
+  assert.equal(mainCheckState([], 'main').state, 'pending');
+});
+
+test('pending, cancellation and skips cannot turn an older failure green', () => {
+  for (const extra of [{ status: 'in_progress', conclusion: null }, { conclusion: 'cancelled' }, { conclusion: 'skipped' }]) {
+    const state = mainCheckState([run(1, 'failure'), run(2, 'success', extra)], 'main');
+    assert.equal(state.state, 'failure');
+    assert.equal(state.run.id, 1);
+    assert.equal(mainCheckState([run(1), run(2, 'success', extra)], 'main').state, 'pending');
+  }
+  assert.equal(mainCheckState([run(1, 'failure'), run(2)], 'main').state, 'success');
+});
+
+test('a newly started retry of an older main run takes priority over a newer-created success', () => {
+  const rerun = run(10, null, { status: 'in_progress', run_attempt: 2,
+    run_started_at: new Date(30_000).toISOString() });
+  const newer = run(20, 'success', { run_started_at: new Date(20_000).toISOString() });
+  assert.equal(mainCheckState([rerun, newer], 'main').state, 'pending');
+  assert.equal(mainCheckState([newer, rerun], 'main').run.id, 10);
+  assert.equal(mainCheckState([{ ...rerun, status: 'completed', conclusion: 'failure' }, newer], 'main').state, 'failure');
+  const pending = health(check('ci.yml', 40), { workflow: 'build.yml', name: 'Windows build',
+    ...mainCheckState([rerun, newer], 'main') });
+  assert.equal(mainIncidentRecovered(incident(), [], pending), false);
+});
+
+test('CI and build are independent; an unreadable check cannot confirm recovery', async () => {
+  const gh = { list: async (path) => path.includes('ci.yml') ? [run(20)] : [run(19, 'failure')] };
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'failure');
+  gh.list = async (path) => { if (path.includes('build.yml')) throw new Error('unavailable'); return [run(20)]; };
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'pending');
+  assert.equal((await readMainHealth(gh, { main: 'main', buildWorkflow: '' })).state, 'success');
+  gh.list = async () => ({ workflow_runs: [] });
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'pending');
+});
+
+test('only bot-created main incidents are trusted, including legacy markers', () => {
+  assert.equal(isMainIncident(incident()), true);
+  assert.equal(isMainIncident(incident({ body: '<!-- handoff:main-health -->' })), true);
+  assert.equal(isMainIncident(incident({ user: { login: 'stranger' } })), false);
+  assert.equal(isMainIncident(incident({ user: { login: 'owner' } })), false);
+  assert.equal(isMainIncident(incident({ pull_request: {} })), false);
+  assert.equal(isMainIncident(incident({ body: 'main CI failed' })), false);
+});
+
+test('recovery needs later success of every failed workflow, including rerun attempts', () => {
+  const issue = incident({ body: '<!-- handoff:main-health -->\n<!-- handoff:main-failed build.yml 12 1 -->' });
+  assert.equal(mainIncidentRecovered(issue, [], health(check('ci.yml', 20), check('build.yml', 11))), false);
+  assert.equal(mainIncidentRecovered(issue, [], health(check('ci.yml', 20), check('build.yml', 12))), false);
+  assert.equal(mainIncidentRecovered(issue, [], health(check('ci.yml', 20), check('build.yml', 12, 'success', { run_attempt: 2 }))), true);
+  assert.equal(mainIncidentRecovered(issue, [], health(check('ci.yml', 20), check('build.yml', 13))), true);
+  assert.equal(mainIncidentRecovered(issue, [], health(check('ci.yml', 20), check('build.yml', 13, 'cancelled'))), false);
+  assert.equal(mainIncidentRecovered(incident(), [], health(check('ci.yml', 11), check('build.yml', 9))), true);
+  const laterBuild = { user: bot, body: '<!-- handoff:main-failed build.yml 30 1 -->' };
+  assert.equal(mainIncidentRecovered(incident(), [laterBuild], health(check('ci.yml', 40), check('build.yml', 20))), false);
+  assert.equal(mainIncidentRecovered(incident(), [{ ...laterBuild, user: { login: 'stranger' } }],
+    health(check('ci.yml', 40), check('build.yml', 20))), true);
+});
+
+test('repair admission needs a target directive and reference, never native incident closure', () => {
+  const pr = { body: '修復対象: #5\nRefs #5', user: { login: 'owner' }, base: { ref: 'main' },
+    head: { repo: { full_name: repo } } };
+  const admit = (candidate, issues = [incident()]) => isMainRepair(candidate, issues,
+    { main: 'main', repo, closingIssues, closingIssuesIncludingCode });
+  assert.equal(admit(pr), true);
+  for (const body of ['Refs #5', '修復対象: #5', '修復対象: #5\nRefs #6',
+    '`修復対象: #5`\nRefs #5', '```\n修復対象: #5\n```\nRefs #5',
+    '修復対象: #5\n```\nRefs #5\n```', '    修復対象: #5\nRefs #5',
+    '修復対象: #5\nRefs #5\nCloses #5', '修復対象: #5\nRefs #5\nFixes #5',
+    '修復対象: #5\nRefs #5\n```\nCloses #5\n```', '修復対象: #5\nRefs #5\n`Closes #5`']) {
+    assert.equal(admit({ ...pr, body }), false, body);
+  }
+  assert.equal(admit({ ...pr, user: { login: 'stranger' } }), false);
+  assert.equal(admit({ ...pr, draft: true }), false);
+  assert.equal(admit({ ...pr, base: { ref: 'other' } }), false);
+  assert.equal(admit({ ...pr, head: { repo: { full_name: 'stranger/fork' } } }), false);
+  assert.equal(admit(pr, [incident({ state: 'closed' })]), false);
+  assert.equal(admit(pr, [incident({ user: { login: 'owner' } })]), false);
+  assert.equal(isMainRepair(pr, [incident()], { main: 'main', repo, closingIssues }), false);
+});
+
+function world(initial = []) {
+  const issues = structuredClone(initial);
+  const comments = new Map(issues.map((issue) => [issue.number, []]));
+  const wakes = [];
+  const calls = [];
+  let failWake = false;
+  const gh = {
+    async list(path) {
+      if (path.startsWith('/issues?')) return issues;
+      const match = path.match(/^\/issues\/(\d+)\/comments$/);
+      assert.ok(match, path);
+      return comments.get(Number(match[1]));
+    },
+    async must(method, path, data) {
+      calls.push({ method, path, data });
+      if (method === 'POST' && path === '/issues') {
+        const issue = incident({ number: 100 + issues.length, ...data });
+        issues.push(issue); comments.set(issue.number, []); return issue;
+      }
+      const match = path.match(/^\/issues\/(\d+)(\/comments)?$/);
+      assert.ok(match, path);
+      const number = Number(match[1]);
+      if (method === 'POST') { comments.get(number).push({ user: bot, body: data.body }); return; }
+      assert.equal(method, 'PATCH');
+      Object.assign(issues.find((issue) => issue.number === number), data);
+    },
+  };
+  const options = { repo, main: 'main', sign: 'test automation',
+    async setRole(number, labels, role) {
+      issues.find((issue) => issue.number === number).labels = [...labels.filter((label) => !label.startsWith('role:')
+        && !['waiting', 'backlog'].includes(label)), ...(role ? [role] : [])];
+    },
+    async wake(role, number) { if (failWake) { failWake = false; return false; } wakes.push({ role, number }); return true; } };
+  return { issues, comments, wakes, calls, set failWake(value) { failWake = value; },
+    sweep: (state) => syncMainIncidents(gh, { ...options, health: state }) };
+}
+
+test('failure and recovery replay keeps one incident and reports a new failing run once', async () => {
+  const w = world();
+  let result = await w.sweep(health(check('ci.yml', 10), check('build.yml', 20, 'failure')));
+  const issue = w.issues[0];
+  assert.equal(w.issues.length, 1);
+  assert.equal(w.wakes.length, 1);
+  assert.equal(result.protectedIssueNumbers.has(issue.number), true);
+  await w.sweep(health(check('ci.yml', 10), check('build.yml', 20, 'failure')));
+  assert.equal(w.wakes.length, 1);
+  issue.labels = ['bug', 'ci', 'waiting'];
+  await w.sweep(health(check('ci.yml', 30, 'failure'), check('build.yml', 20, 'failure')));
+  assert.equal(w.issues.length, 1);
+  assert.equal(w.wakes.length, 2);
+  assert.ok(issue.labels.includes('role:impl'));
+  await w.sweep(health(check('ci.yml', 40), check('build.yml', 20, 'failure')));
+  assert.equal(issue.state, 'open');
+  await w.sweep(health(check('ci.yml', 40), check('build.yml', 41, 'cancelled')));
+  assert.equal(issue.state, 'open');
+  result = await w.sweep(health(check('ci.yml', 40), check('build.yml', 42)));
+  assert.equal(issue.state, 'closed');
+  assert.equal(result.openIncidents.length, 0);
+  assert.equal(result.protectedIssueNumbers.has(issue.number), true);
+  await w.sweep(health(check('ci.yml', 50, 'failure'), check('build.yml', 42)));
+  assert.equal(w.issues.length, 2);
+});
+
+test('interrupted notification retries without another incident or a false done marker', async () => {
+  const w = world();
+  w.failWake = true;
+  const state = health(check('ci.yml', 10, 'failure'), check('build.yml', 11));
+  await w.sweep(state);
+  assert.equal(w.comments.get(w.issues[0].number).length, 0);
+  await w.sweep(state);
+  await w.sweep(state);
+  assert.equal(w.issues.length, 1);
+  assert.equal(w.wakes.length, 1);
+  assert.equal(w.comments.get(w.issues[0].number).length, 1);
+});
+
+test('legacy incidents recover only after main and forged incidents remain unchanged', async () => {
+  const w = world([incident(), incident({ number: 6, user: { login: 'stranger' } })]);
+  await w.sweep(health(check('ci.yml', 11), check('build.yml', 7)));
+  assert.equal(w.issues[0].state, 'closed');
+  assert.equal(w.issues[1].state, 'open');
+  const closed = world([incident({ state: 'closed' })]);
+  await closed.sweep(health(check('ci.yml', 10, 'failure'), check('build.yml', 9)));
+  assert.equal(closed.issues.length, 1);
+  assert.equal(closed.wakes.length, 0);
+});

@@ -29,6 +29,8 @@
 
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { readPrChecks } from './pr-checks.mjs';
+import { readMainHealth, syncMainIncidents, isMainRepair } from './main-health.mjs';
 
 export const SIGN = '— 受け渡しの仕組み（GitHub Actions。README の 6・7 章）';
 export const RELEASE_ROLES = ['role:impl', 'role:design', 'role:ux', 'role:docs'];
@@ -64,6 +66,21 @@ export function authorRole(files) {
   if (files.length > 0 && files.every((f) => DOCS_OWNED.test(f))) return 'role:docs';
   if (files.length > 0 && files.every((f) => PM_OWNED.test(f))) return 'role:pm';
   return 'role:impl';
+}
+
+// Record who actually did the work. Infrastructure PRs can be written by the
+// implementer even though their changed paths historically implied the PM.
+export function originalRole(pr, comments, paths, owner) {
+  if (pr.user?.login !== owner) return null;
+  for (const comment of comments) {
+    if (comment.user?.login !== BOT) continue;
+    const role = (comment.body ?? '').match(/<!-- handoff:author-role (role:(?:impl|design|ux|docs|pm)) -->/)?.[1];
+    if (role) return role;
+  }
+  const names = { 実装担当: 'role:impl', 設計担当: 'role:design', 'UI/UX デザイン担当': 'role:ux',
+    ドキュメント担当: 'role:docs', PM: 'role:pm', 'PM・PdM': 'role:pm' };
+  const declared = (pr.body ?? '').replace(/\r/g, '').match(/^担当[:：]\s*([^\n(（]+)(?:\s*[（(][^\n]*[）)])?\s*$/m)?.[1]?.trim();
+  return names[declared] ?? authorRole(paths);
 }
 
 /**
@@ -378,7 +395,8 @@ export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch
     const out = [];
     for (let page = 1; ; page++) {
       const data = await must('GET', `${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
-      const items = Array.isArray(data) ? data : (data.check_runs ?? data.workflow_runs ?? []);
+      const items = Array.isArray(data) ? data : (data.check_runs ?? data.workflow_runs ?? data.jobs);
+      if (!Array.isArray(items)) throw new Error('GitHub list response is not an array');
       out.push(...items);
       if (items.length < 100) return out;
     }
@@ -425,7 +443,6 @@ async function setRole(gh, number, labels, role) {
   if (role && !labels.includes(role)) await gh.must('POST', `/issues/${number}/labels`, { labels: [role] });
 }
 
-const RED_MAIN_TITLE = 'main の CI が失敗している';
 const fullSha = (sha) => typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha);
 const exec = promisify(execFile);
 
@@ -551,54 +568,13 @@ export async function run({
         e.event === 'labeled' && e.label?.name === role && e.actor?.login === BOT && !(Date.parse(e.created_at) < Date.parse(since)),
     );
 
-  // Do not pile merges on a red main. One Issue per failed run, whatever happens
-  // to its labels; it is closed here once CI on main passes again.
-  const lastMainRun = (
-    await gh.must('GET', `/actions/workflows/${ciWorkflow}/runs?branch=${main}&status=completed&per_page=20`)
-  ).workflow_runs.find((r) => r.event !== 'pull_request' && r.conclusion !== 'cancelled' && r.conclusion !== 'skipped');
-  const mainRed = ['failure', 'timed_out', 'startup_failure'].includes(lastMainRun?.conclusion);
-  const redMainIssues = (await gh.must('GET', '/issues?state=all&sort=created&direction=desc&per_page=100')).filter(
-    (i) => !i.pull_request && trusted(i.user) && (i.body ?? '').includes('<!-- handoff:red-main '),
-  );
-  const openRedMain = redMainIssues.filter((i) => i.state === 'open');
-  if (mainRed) {
-    log(`main CI is failing (${lastMainRun.html_url}): no merges in this run`);
-    // An open Issue covers every failed run until main is green again. An Issue
-    // for this very run that someone closed is not raised a second time.
-    let raised = openRedMain[0] ?? null;
-    let fresh = false;
-    if (!raised && !redMainIssues.some((i) => i.body.includes(marker('red-main', lastMainRun.id)))) {
-      raised = await gh.must('POST', '/issues', {
-        title: `${RED_MAIN_TITLE}（マージを止めています）`,
-        labels: ['bug', 'ci', 'role:impl'],
-        body: `${main} の CI が失敗しています: ${lastMainRun.html_url}\n\n直るまで、仕組みは PR をマージしません。実装担当は、原因を調べて直す PR を出してください（その PR は、レビューの承認のあと、PM が手でマージします）。${main} の CI が通ったら、仕組みがこの Issue を閉じます。\n\n${SIGN}\n${marker('red-main', lastMainRun.id)}`,
-      });
-      fresh = true;
-    }
-    // The wake is sent until the comment that records it exists, so a post
-    // that failed is made good by the next sweep.
-    if (raised) {
-      const woken =
-        !fresh &&
-        (await gh.list(`/issues/${raised.number}/comments`)).some(
-          (c) => trusted(c.user) && (c.body ?? '').includes(marker('woke', raised.number)),
-        );
-      if (!woken && (await wake('role:impl', raised.number))) {
-        await gh.must('POST', `/issues/${raised.number}/comments`, {
-          body: `実装担当に、起動の合図を送りました。\n\n${SIGN}\n${marker('woke', raised.number)}`,
-        });
-      }
-    }
-  } else if (lastMainRun?.conclusion === 'success') {
-    for (const i of openRedMain) {
-      await gh.must('POST', `/issues/${i.number}/comments`, {
-        body: `${main} の CI が通ったので、閉じました: ${lastMainRun.html_url}\n\n仕組みは、PR のマージを再開します。\n\n${SIGN}`,
-      });
-      await setRole(gh, i.number, i.labels.map((l) => l.name), null);
-      await gh.must('PATCH', `/issues/${i.number}`, { state: 'closed', state_reason: 'completed' });
-      log(`#${i.number}: closed (CI on ${main} passes again)`);
-    }
-  }
+  const mainHealth = await readMainHealth(gh, { main, ciWorkflow, buildWorkflow });
+  const mainRed = mainHealth.state === 'failure';
+  const { openIncidents, protectedIssueNumbers } = await syncMainIncidents(gh, {
+    health: mainHealth, repo, main, sign: SIGN, ciWorkflow, log,
+    setRole: (number, labels, role) => setRole(gh, number, labels, role), wake,
+  });
+  let repairMerged = false;
 
   const listOpenPulls = async () =>
     (await gh.list('/pulls?state=open'))
@@ -611,7 +587,7 @@ export async function run({
   const cleanupCandidates = [];
 
   // A merge can unblock the PR stacked on it, so sweep again after one (at most 3 passes).
-  for (let pass = 0, again = !mainRed; again && pass < 3; pass++) {
+  for (let pass = 0, again = true; again && pass < 3; pass++) {
     again = false;
     const openPulls = (await listOpenPulls()).filter((p) => !done.has(p.number));
 
@@ -652,23 +628,114 @@ export async function run({
       // Sends an approved PR back: the label, the wake, then the comment with
       // the marker. A sweep cut short before the marker is written does it
       // again, but gives the label only once (the role may have moved it on).
-      const handBack = async (role, body) => {
-        const since = latestReview(comments, owner)?.created_at;
+      const handBack = async (role, body, since = latestReview(comments, owner)?.created_at) => {
         const given = givenByHandoff(await gh.list(`/issues/${n}/events`), role, since);
         if (!given) await setRole(gh, n, labels, role);
         if ((!given || labels.includes(role)) && !(await wake(role, n))) return;
         await gh.must('POST', `/issues/${n}/comments`, { body });
       };
 
-      // This repository is public. A PR from another repository is never merged here.
-      if (pr.head.repo?.full_name !== repo) { log(`#${n}: from another repository: left for the owner`); continue; }
-      if (!isApprovalOf(latestReview(comments, owner), sha)) { log(`#${n}: no approval of ${sha.slice(0, 7)}`); continue; }
+      // Public input never starts an autonomous review or a merge. Reading the
+      // default branch's code does not make a same-repository stranger trusted.
+      if (pr.head.repo?.full_name !== repo || pr.user?.login !== owner) { log(`#${n}: untrusted PR: left for the owner`); continue; }
+      const role = originalRole(pr, comments, paths, owner);
+      const review = latestReview(comments, owner);
+      const approved = isApprovalOf(review, sha);
+      const epoch = String(review?.id ?? review?.created_at ?? 'initial').replace(/[^a-zA-Z0-9:.-]/g, '_');
+      const reviewMarker = (kind) => `<!-- handoff:${kind} ${sha} ${epoch} -->`;
+      const botNoted = (kind) => comments.some((c) => c.user?.login === BOT
+        && (c.body ?? '').includes(reviewMarker(kind)));
+      let progress = null;
+      for (const c of comments.filter((item) => item.user?.login === BOT)) {
+        const m = (c.body ?? '').match(/<!-- handoff:review-(pending|ready|failed|returning) (\S+) (\S+) -->/);
+        if (m?.[3] === epoch) progress = { kind: m[1], sha: m[2], at: c.created_at };
+      }
+      // A reviewer request is explicit. Green WIP does not advance by itself,
+      // and REQUEST_CHANGES cancels a request made before that review.
+      const waitingForChecks = progress?.kind === 'returning'
+        || (['pending', 'ready'].includes(progress?.kind)
+          && !labels.some((label) => label.startsWith('role:') && label !== 'role:review'));
+      const requested = labels.includes('role:review') || waitingForChecks;
+      // Conflicted heads may never produce a merge-ref CodeQL analysis. Return
+      // the known conflict without waiting for evidence that cannot be made.
+      if ((requested || approved) && pr.base.ref === main && pr.mergeable === false) {
+        const fresh = await gh.must('GET', `/pulls/${n}`);
+        if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha || fresh.mergeable !== false
+            || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
+        if (!noted('conflict')) await handBack(role,
+          `${main} と競合していてマージできません。\`${role}\` の担当は、${main} を取り込んでからレビューを依頼してください。\n\n${SIGN}\n${marker('conflict', sha)}`);
+        continue;
+      }
+      let checks;
+      if (requested || approved) {
+        checks = await readPrChecks(gh, pr, { ciWorkflow, buildWorkflow });
+        // Reread immediately before changing labels or reporting an event. The
+        // final merge is independently guarded by its expected head SHA below.
+        const fresh = await gh.must('GET', `/pulls/${n}`);
+        if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha
+            || fresh.base.sha !== pr.base.sha || fresh.merge_commit_sha !== pr.merge_commit_sha
+            || fresh.mergeable !== pr.mergeable
+            || fresh.head.repo?.full_name !== repo || fresh.user?.login !== owner
+            || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) {
+          log(`#${n}: PR changed while checking: next run`); continue;
+        }
+        if (!comments.some((c) => c.user?.login === BOT && /<!-- handoff:author-role /.test(c.body ?? ''))) {
+          await gh.must('POST', `/issues/${n}/comments`, {
+            body: `作業担当を記録しました: \`${role}\`。\n\n${SIGN}\n<!-- handoff:author-role ${role} -->`,
+          });
+        }
+        if (checks.state === 'pending') {
+          if (requested && progress?.kind !== 'returning'
+              && !(progress?.kind === 'pending' && progress.sha === sha)) await gh.must('POST', `/issues/${n}/comments`, {
+            body: `最新のコミット \`${sha.slice(0, 7)}\` の必須検査を確認しています。CI・Windows build・CodeQLの解析と結果がそろうまで、レビューへの通知を保留します。\n\n${SIGN}\n${reviewMarker('review-pending')}`,
+          });
+          if (labels.includes('role:review')) await dropLabel(n, 'role:review');
+          // PRs already open when this workflow was introduced have no build
+          // run. A manual, non-publishing build on their same-repo branch fills
+          // that gap. A marker and the fresh run listing prevent repeat starts.
+          if (checks.evidence.some((item) => item.name === 'Windows build' && item.run === undefined)
+              && !botNoted('review-build-started')) {
+            await gh.must('POST', `/actions/workflows/${buildWorkflow}/dispatches`, { ref: pr.head.ref });
+            await gh.must('POST', `/issues/${n}/comments`, {
+              body: `既存PRの最新コミットに対するWindows buildを開始しました。\n\n${SIGN}\n${reviewMarker('review-build-started')}`,
+            });
+          }
+          log(`#${n}: required checks pending: next run`); continue;
+        }
+        if (checks.state === 'failure') {
+          if (progress?.kind === 'failed' && progress.sha === sha && !labels.includes('role:review')) {
+            log(`#${n}: required check failure already reported`); continue;
+          }
+          const reasons = checks.evidence.filter((item) => item.state === 'failure').map((item) => item.name).join(', ');
+          if (!(progress?.kind === 'returning' && progress.sha === sha)) await gh.must('POST', `/issues/${n}/comments`, {
+            body: `必須検査の失敗を作業担当へ通知します。\n\n${SIGN}\n${reviewMarker('review-returning')}`,
+          });
+          // The durable failure marker is written only after notification, so a
+          // failed transport is retried. The label itself remains idempotent.
+          const returning = (await gh.list(`/issues/${n}/comments`)).findLast((c) => c.user?.login === BOT
+            && (c.body ?? '').includes(reviewMarker('review-returning')));
+          await handBack(role,
+            `最新のコミット \`${sha.slice(0, 7)}\` の必須検査が通っていません: ${reasons}。\`${role}\` の担当は結果を確認して修正し、レビューを依頼してください。\n\n${SIGN}\n${reviewMarker('review-failed')}`,
+            returning?.created_at);
+          log(`#${n}: required check failure -> ${role}`); continue;
+        }
+        if (!approved && requested) {
+          if (!(progress?.kind === 'ready' && progress.sha === sha)) {
+            await setRole(gh, n, labels, 'role:review');
+            if (!(await wake('role:review', n))) continue;
+            await gh.must('POST', `/issues/${n}/comments`, {
+              body: `最新のコミット \`${sha.slice(0, 7)}\` のCI・Windows build・CodeQLが成功し、未解決のCodeQLアラートがないことを確認しました。レビュー担当へ渡しました。\n\n${SIGN}\n${reviewMarker('review-ready')}`,
+            });
+          }
+          continue;
+        }
+      }
+      if (!approved) { log(`#${n}: no approval of ${sha.slice(0, 7)}`); continue; }
       if (isHeld(pr, comments, { owner })) { log(`#${n}: held by マージの条件`); continue; }
       if (pr.base.ref !== main) { log(`#${n}: base is ${pr.base.ref} (stacked): wait`); continue; }
       if (pr.mergeable === null) { log(`#${n}: mergeability unknown: next run`); continue; }
       if (pr.mergeable === false) {
         if (noted('conflict')) continue;
-        const role = authorRole(paths);
         await handBack(
           role,
           `承認済みですが、${main} と競合していてマージできません。\`${role}\` の担当は、${main} を取り込んでください（そのあと、もう一度レビューが要ります）。\n\n${SIGN}\n${marker('conflict', sha)}`,
@@ -677,24 +744,14 @@ export async function run({
         continue;
       }
 
-      // CI must have passed on the approved commit. It is looked at on every
-      // sweep: a run that failed and passed when it was run again lets the
-      // merge go on. The marker only keeps the notice from being repeated.
-      const ci = ciState(
-        (await gh.list(`/actions/workflows/${ciWorkflow}/runs?head_sha=${sha}`)).filter((r) => r.event !== 'schedule'),
-      );
-      if (ci.state === 'pending') { log(`#${n}: approved; CI has not finished on ${sha.slice(0, 7)}: next run`); continue; }
-      if (ci.state === 'failure') {
-        if (noted('ci-failed')) { log(`#${n}: CI failed on ${sha.slice(0, 7)} (already reported)`); continue; }
-        const role = authorRole(paths);
-        await handBack(
-          role,
-          `承認済みですが、最新のコミット \`${sha.slice(0, 7)}\` の CI が通っていません: ${ci.run.html_url}\n\n\`${role}\` の担当は、直してください（直したあと、もう一度レビューが要ります。同じコミットで CI をやり直して通った場合は、そのままマージされます）。手元では \`bash .github/scripts/verify.sh\` で同じ検査ができます。\n\n${SIGN}\n${marker('ci-failed', sha)}`,
-        );
-        log(`#${n}: CI failed -> ${role}`);
-        continue;
+      // Keep ordinary merges stopped while main is red or its status is
+      // unknown. One explicitly identified repair can pass all the same PR
+      // gates; its subsequent main checks, not PR closure, close the incident.
+      const repair = mainRed && !repairMerged && isMainRepair(pr, openIncidents,
+        { main, repo, closingIssues, closingIssuesIncludingCode });
+      if (mainHealth.state !== 'success' && !repair) {
+        log(`#${n}: main checks are not green: wait`); continue;
       }
-
       const method = mergeMethod(paths);
       // The sha guard makes the merge fail if the head moved after the checks above.
       const tryMerge = () => gh.must('PUT', `/pulls/${n}/merge`, { merge_method: method, sha }).catch((e) => e);
@@ -724,7 +781,8 @@ export async function run({
       }
       done.add(n);
       doneHeads.set(pr.head.ref, sha);
-      again = true;
+      again = !mainRed;
+      if (repair) repairMerged = true;
       await setRole(gh, n, labels, null);
       await gh.must('POST', `/issues/${n}/comments`, {
         body: `マージしました（${method}。最新のコミット \`${sha.slice(0, 7)}\` へのレビューの APPROVE と、CI の成功を確かめました）。\n\n${SIGN}`,
@@ -773,6 +831,7 @@ export async function run({
   for (const p of recentlyMerged) if (!completed.has(p.number)) completed.set(p.number, p);
   for (const p of [...completed.values()].sort((a, b) => a.number - b.number)) {
     for (const n of closingIssues(p.body)) {
+      if (protectedIssueNumbers.has(n)) continue;
       const r = await gh.get(`/issues/${n}`);
       if (!r.ok || r.data.pull_request || r.data.state !== 'open') continue;
       const reopened = (await gh.list(`/issues/${n}/events`)).some(
@@ -792,7 +851,12 @@ export async function run({
   let openImplPrs = 0;
   for (const p of (await listOpenPulls()).filter((x) => !done.has(x.number))) {
     if (!pathsOf.has(p.number)) pathsOf.set(p.number, touchedPaths(await gh.list(`/pulls/${p.number}/files`)));
-    if (isImplementationPr(pathsOf.get(p.number))) openImplPrs++;
+    const paths = pathsOf.get(p.number);
+    // The backlog cap counts the actual author role too: infrastructure work
+    // written by the implementer must not disappear into the PM path fallback.
+    const role = p.user?.login === owner
+      ? originalRole(p, await gh.list(`/issues/${p.number}/comments`), paths, owner) : authorRole(paths);
+    if (role === 'role:impl') openImplPrs++;
   }
   const backlog = (await gh.list('/issues?state=open&labels=backlog')).filter((i) => !i.pull_request);
   const released = {};

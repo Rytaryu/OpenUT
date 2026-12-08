@@ -23,7 +23,7 @@
 3. Rust で実装し（D-17）、テストを書く。**テスターは置いていないので、テストは実装担当の仕事**（D-18）: 単体テストに加えて、受け入れ条件を確かめるテストと、保存したログを時刻順に流す再生テストを、同じ PR に入れる。実機は使えないので、入力は、匿名化したログと、合成したログの行にする。PR を出す前に、`bash .github/scripts/verify.sh`（`cargo fmt --check`、`cargo clippy`、`cargo test`）を通す。同じ検査が、PR ごとに CI で動く（Linux と Windows）。Rust の版は `rust-toolchain.toml` で固定してある。CI が落ちた PR は、承認のあとでも仕組みがマージせずに戻すので、PR を出したあと、CI の結果を確かめる（`gh api "repos/Rytaryu/OpenUT/actions/runs?head_sha=<SHA>"`）。
 4. PR を作る（説明は OPERATING.md 4 章の書式。**その PR で Issue の受け入れ条件がすべて満たされるなら `Closes #<Issue>`、一部だけなら `Refs #<Issue>`** を入れる。`Closes` の Issue は、マージで自動で閉じ、次の仕事の着手の条件になる。積み重ねる場合は base を前の PR のブランチにする）。
 5. Issue に、PR の番号と、満たせなかった受け入れ条件をコメントする。
-6. 受け渡し: PR に `role:review`。
+6. 受け渡し: PR 本文の末尾に `担当: 実装担当 (GPT-6.2 Sol Ultra)` を書き、PR に `role:review` を付ける。GitHub Actions が、最新コミットの通常 CI、Windows build、CodeQL の解析・検出結果を確認してからレビューへ通知する。実装担当も結果を確認し、失敗なら修正する。実行中はほかの仕事を進め、CI の完了だけを待たない（README の 6 章）。
 
 ## オーナーの返事が届いたとき（README の 8 章）
 
@@ -35,7 +35,7 @@
 2. [必須] をすべて直す。[推奨] は対応するか、見送る理由を書く。指摘が誤りだと考える場合は根拠を書く。設計が原因なら、`role:design` の Issue で設計担当に聞き、仮の決めで進める（README の「判断待ちで止まらない」の 2・3）。
 3. base のブランチや main が進んでいれば取り込む（強制プッシュはしない）。この PR の上に積んだ PR があれば、同じ修正を取り込む。
 4. 指摘ごとの対応をコメントする。
-5. 受け渡し: PR に `role:review`。
+5. 受け渡し: PR に `role:review`。新しいコミットの必須検査が通るまでは、レビュー通知が保留される。元の担当は GitHub Actions のコメントに記録されるので、CI 関連ファイルだけを直した場合も実装担当へ戻る。
 
 ## 実機に関わる変更
 
