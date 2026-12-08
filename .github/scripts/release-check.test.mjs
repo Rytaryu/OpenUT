@@ -143,15 +143,20 @@ test('only matching four-line release version output becomes VERSION.txt', () =>
   }
 });
 
-test('checksums contain only the installer basename and exactly two spaces', () => {
+test('checksums contain only the installer basename and a standard GNU mode marker', () => {
   assert.equal(validateChecksum(checksum, plan().installer), checksum);
   assert.equal(validateChecksum(checksum.toUpperCase().replace(plan().installer.toUpperCase(), plan().installer), plan().installer), checksum);
   assert.equal(validateChecksum(checksum.replace('\n', '\r\n'), plan().installer), checksum);
+  const binary = checksum.replace('  ', ' *');
+  assert.equal(validateChecksum(binary, plan().installer), binary);
+  assert.equal(validateChecksum(binary.replace('\n', '\r\n'), plan().installer), binary);
   for (const invalid of [checksum.replace(digest, 'b'.repeat(63)), checksum.replace('  ', ' '),
     checksum.replace('  ', '   '), checksum.replace('OpenUT-', 'dist/OpenUT-'),
     checksum.replace('OpenUT-', 'C:\\OpenUT-'), checksum + 'extra\n',
     checksum.replace('-setup.exe', '.zip'), checksum.replace('-setup.exe', '.exe'),
-    checksum.replace(version, '1.2.3')]) {
+    checksum.replace(version, '1.2.3'), checksum + '\n', binary + '\n',
+    checksum.replace('  ', ' x'), checksum.replace('  ', '\t '),
+    checksum.replace(digest, 'g'.repeat(64))]) {
     assert.throws(() => validateChecksum(invalid, plan().installer));
   }
   for (const filename of [`dist/${plan().installer}`, `C:\\${plan().installer}`,
@@ -205,7 +210,7 @@ test('the obsolete readme CLI is rejected before reading a plan or writing a fil
 test('the workflow checks before building and verifies the attestation before creating a draft', () => {
   const workflow = readFileSync(new URL('../workflows/release.yml', import.meta.url), 'utf8');
   const ordered = ['release-check.mjs preflight', 'cargo build --release', 'release-check.mjs version',
-    'Build and smoke-test the installer', 'Calculate the installer checksum', 'sha256sum',
+    'Build and smoke-test the installer', 'Calculate the installer checksum', 'release-checksum.sh',
     'Attest the installer build provenance', 'actions/attest@v4',
     'Verify provenance before creating a draft', 'gh attestation verify', 'release-check.mjs draft'];
   let position = -1;
@@ -224,6 +229,7 @@ test('the workflow checks before building and verifies the attestation before cr
   assert.doesNotMatch(workflow, /release-check\.mjs readme|Compress-Archive|RELEASE_ZIP|plan\.outputs\.zip/);
   assert.match(workflow, /--signer-workflow Rytaryu\/OpenUT\/\.github\/workflows\/release\.yml/);
   assert.match(workflow, /cancel-in-progress: false/);
+  assert.match(workflow, /bash \.\.\/\.github\/scripts\/release-checksum\.sh \.\.\/target\/release-plan\.json "\$RELEASE_INSTALLER"/);
   assert.match(workflow, /-p openut --bin openut/);
   assert.doesNotMatch(workflow, /--workspace --bins/);
 });

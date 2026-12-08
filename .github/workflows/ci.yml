@@ -75,6 +75,23 @@ jobs:
           node-version: '22'
       - run: node --test .github/scripts/*.test.mjs tools/handoff-events/*.test.mjs
 
+  release-checksum:
+    name: release checksum (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Generate and verify the checksum from a binary file
+        shell: bash
+        run: node --test .github/scripts/release-checksum.test.mjs
+
   ui-probe:
     name: Windows UI probe artifact
     if: >-

@@ -84,8 +84,7 @@ jobs:
         env:
           RELEASE_INSTALLER: ${{ steps.plan.outputs.installer }}
         run: |
-          sha256sum "$RELEASE_INSTALLER" > "$RELEASE_INSTALLER.sha256"
-          node ../.github/scripts/release-check.mjs checksum ../target/release-plan.json "$RELEASE_INSTALLER.sha256"
+          bash ../.github/scripts/release-checksum.sh ../target/release-plan.json "$RELEASE_INSTALLER"
       - name: Attest the installer build provenance
         uses: actions/attest@v4
         with:
