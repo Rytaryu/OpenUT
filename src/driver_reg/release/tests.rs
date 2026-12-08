@@ -1,5 +1,10 @@
 use super::*;
 
+#[cfg(windows)]
+mod native;
+mod recovery;
+mod requirements;
+
 fn entry(path: &str, exists: bool, name: Option<&str>) -> ExternalDriver {
     ExternalDriver {
         path: path.to_owned(),
