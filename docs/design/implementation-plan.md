@@ -1091,7 +1091,7 @@ K6-13（静止させる段の進み具合）は外した（待ちの進み具合
 
 ## 39. 長い喪失からの復帰の項目（#771）
 
-設計は `long-loss-recovery.md`（2・3・5 章）と、`commands.md` の 8.8（案）。根拠は `docs/research/findings-2026-12-07-night.md` の 3・4 章、`findings-2026-12-06-night.md` の 1 章、6 日分の VIVE Hub のログ（`long-loss-recovery.md` の 1.2）。
+設計は `long-loss-recovery.md`（2・3・5 章）と、`commands.md` の 8.8（案）。根拠は `docs/research/findings-2026-12-07-night.md` の 3・4 章、`findings-2026-12-06-night.md` の 1 章、6 日分の VIVE Hub のログ（`long-loss-recovery.md` の 1.2）。受け先の実装の Issue は、LL-1 が #797（`backlog`。この設計の PR #796 が main に入ると渡る）。LL-2 は、PM の判断（#798）のあとに PM が Issue にする。
 
 **共通**: 判定（長い喪失の始まりと終わり、静止しているか、操作できるか）は入出力のない部品にし、作った姿勢の列でテストする。シリアル番号、識別子、PC の名前、位置の座標を、ログに出さない（距離と角度と時間だけ）。使用中の喪失を通知しない（D-62、D-284）。いまの行の案内（`ui/m1.md` の「位置を見失ったまま」）の出す時点・消す時点は変えない。
 
