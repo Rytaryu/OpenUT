@@ -301,6 +301,50 @@ private_key = "synthetic-password"
 }
 
 #[test]
+fn obsolete_k4_identify_wait_values_are_excluded_from_prepared_report_files() {
+    for (value, private) in [
+        ("2400", "= 2400"),
+        ("'synthetic-private-value'", "synthetic-private-value"),
+    ] {
+        let config = format!(
+            "[bridge]\nidentify_wait_ms = 1200\n[k4]\nhost_pick_ms = 1300\nidentify_wait_ms = {value}\n"
+        );
+        let summary = config_summary(&config);
+        assert!(summary.contains("bridge.identify_wait_ms = 1200"));
+        assert!(summary.contains("k4.host_pick_ms = 1300"));
+        assert!(summary.contains("知らない設定の項目: 1"));
+        assert!(!summary.contains("k4.identify_wait_ms"));
+        assert!(!summary.contains(private));
+
+        // No known private values are registered: the closed allowlist alone
+        // must keep the obsolete input out of the exported environment file.
+        let bundle = prepare(
+            &Environment::default(),
+            Some(&config),
+            Vec::new(),
+            None,
+            KnownValues::default(),
+            now(),
+        )
+        .unwrap();
+        let environment = bundle
+            .entries
+            .iter()
+            .find(|entry| entry.name == "environment.txt")
+            .unwrap();
+        let text = std::str::from_utf8(&environment.bytes).unwrap();
+        assert!(text.contains("bridge.identify_wait_ms = 1200"));
+        assert!(text.contains("k4.host_pick_ms = 1300"));
+        assert!(text.contains("知らない設定の項目: 1"));
+        for entry in &bundle.entries {
+            let text = String::from_utf8_lossy(&entry.bytes);
+            assert!(!text.contains("k4.identify_wait_ms"));
+            assert!(!text.contains(private));
+        }
+    }
+}
+
+#[test]
 fn environment_copies_only_numeric_versions_and_typed_states() {
     let env = Environment {
         windows_version: Some("10 (26100)".to_owned()),

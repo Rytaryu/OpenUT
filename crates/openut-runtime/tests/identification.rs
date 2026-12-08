@@ -46,7 +46,7 @@ fn power_readiness_belongs_to_the_connection_and_survives_only_completed_identit
 }
 
 #[test]
-fn power_readiness_accepts_a_quiet_identity_field_and_unnamed_attached_trackers() {
+fn power_readiness_requires_the_end_marker_but_preserves_unnamed_attached_trackers() {
     let mut runtime: Runtime = Runtime::new(Default::default());
     runtime.start(0);
     let slot = target(2).slot;
@@ -57,9 +57,11 @@ fn power_readiness_accepts_a_quiet_identity_field_and_unnamed_attached_trackers(
     runtime.advance_to(32_001);
     assert!(!runtime.is_identified(slot));
     runtime.advance_to(32_002);
+    assert!(!runtime.is_identified(slot));
+    runtime.apply(32_003, Input::IdentityComplete(slot));
     assert!(runtime.is_identified(slot));
     let inherited = target(0).slot;
-    runtime.apply(32_003, Input::Attached(target(0)));
+    runtime.apply(32_004, Input::Attached(target(0)));
     assert!(runtime.is_identified(inherited));
 }
 
@@ -136,7 +138,17 @@ fn no_identity_never_starts_and_reports_the_stall_once_at_twenty_seconds() {
     assert_eq!(runtime.next_deadline_ms(), None);
     assert_eq!(logs(&trace).len(), 1);
     assert_eq!(logs(&trace)[0].at_ms, 20_000);
-    assert_eq!(logs(&trace)[0].kind, LogKind::IdentifyStalled);
+    assert_eq!(
+        logs(&trace)[0].kind,
+        LogKind::IdentifyStalled {
+            field_count: 0,
+            since_last_field_ms: None,
+        }
+    );
+    let message = logs(&trace)[0].to_string();
+    assert!(message.contains("名乗りの項目: 0 件、最後の項目なし"));
+    assert!(!message.contains("（A）"));
+    assert!(!message.contains("NAZZ なしの待機期限"));
     assert_eq!(
         trace
             .iter()
@@ -181,25 +193,31 @@ fn normal_end_marker_keeps_the_existing_timing_and_logs_only_public_facts() {
 }
 
 #[test]
-fn missing_end_marker_waits_two_seconds_after_the_last_device_information() {
-    let (_, trace) = replay("quiet", false);
-    assert_eq!(sends(&trace), START.map(|kind| (3_500, 0, kind)));
-    let completion = logs(&trace);
-    assert_eq!(completion.len(), 1);
-    assert_eq!(completion[0].at_ms, 2_500);
+fn missing_end_marker_keeps_waiting_after_device_information_and_logs_only_counts() {
+    let (mut runtime, mut trace) = replay("quiet", false);
+    assert!(sends(&trace).is_empty());
+    assert_eq!(runtime.snapshot().slots[0], SlotPhase::Identifying);
+    assert_eq!(runtime.snapshot().host, None);
+    assert!(logs(&trace).is_empty());
+    assert_eq!(runtime.next_deadline_ms(), Some(20_000));
+    trace.extend(runtime.advance_to(20_001));
+    let stalled = logs(&trace);
+    assert_eq!(stalled.len(), 1);
+    assert_eq!(stalled[0].at_ms, 20_000);
     assert_eq!(
-        completion[0].kind,
-        LogKind::IdentifyCompleted {
-            reason: IdentifyCompletion::QuietPeriod,
-            elapsed_ms: 2_500,
+        stalled[0].kind,
+        LogKind::IdentifyStalled {
+            field_count: 2,
+            since_last_field_ms: Some(19_500),
         }
     );
-    assert!(!format!("{trace:?}").contains("synthetic-private-serial"));
-    assert!(
-        !completion[0]
-            .to_string()
-            .contains("synthetic-private-serial")
-    );
+    assert!(sends(&trace).is_empty());
+    let message = stalled[0].to_string();
+    assert!(message.contains("名乗りの項目: 2 件、最後の項目から 19500 ms"));
+    assert!(!message.contains("（A）"));
+    assert!(!message.contains("synthetic-private-serial"));
+    assert!(!message.contains("1.2.3"));
+    assert!(!message.contains("NAZZ なしの待機期限"));
 }
 
 #[test]
@@ -257,6 +275,13 @@ fn reconnect_and_stop_discard_the_previous_identity_and_hint_deadlines() {
     assert_eq!(runtime.snapshot().slots[0], SlotPhase::Identifying);
     let hint = runtime.advance_to(20_301);
     assert_eq!(logs(&hint)[0].at_ms, 20_300);
+    assert_eq!(
+        logs(&hint)[0].kind,
+        LogKind::IdentifyStalled {
+            field_count: 0,
+            since_last_field_ms: None,
+        }
+    );
     runtime.apply(20_302, Input::Stopped);
     assert!(runtime.advance_to(100_000).is_empty());
     assert_eq!(runtime.snapshot().slots, [SlotPhase::Empty; 5]);
@@ -264,16 +289,18 @@ fn reconnect_and_stop_discard_the_previous_identity_and_hint_deadlines() {
 }
 
 #[test]
-fn an_identity_field_on_the_quiet_deadline_extends_the_wait_before_timers_run() {
+fn identity_fields_do_not_create_a_completion_deadline() {
     let mut runtime = Runtime::<()>::new(Default::default());
     runtime.start(0);
     runtime.apply(0, Input::Connected(target(0)));
     runtime.apply(300, Input::IdentityField(target(0).slot));
+    assert_eq!(runtime.next_deadline_ms(), Some(20_000));
     assert!(
         runtime
             .apply(2_300, Input::IdentityField(target(0).slot))
             .is_empty()
     );
+    assert_eq!(runtime.next_deadline_ms(), Some(20_000));
     assert!(runtime.advance_to(4_300).is_empty());
     let end = runtime.apply(4_300, Input::IdentityComplete(target(0).slot));
     assert_eq!(logs(&end).len(), 1);

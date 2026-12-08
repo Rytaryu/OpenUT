@@ -190,7 +190,10 @@ pub enum LogKind {
         reason: IdentifyCompletion,
         elapsed_ms: u64,
     },
-    IdentifyStalled,
+    IdentifyStalled {
+        field_count: u64,
+        since_last_field_ms: Option<u64>,
+    },
     HostWifiUnavailable,
     HostRestarted,
     HostQueryStarted,
@@ -226,7 +229,6 @@ pub enum LogKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IdentifyCompletion {
     EndMarker,
-    QuietPeriod,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -282,7 +284,7 @@ impl fmt::Display for RuntimeLog {
                 "引き継いだトラッカーの要求で、Wi-Fi 情報を待つ状態に移りました"
             }
             LogKind::IdentifyCompleted { .. } => "トラッカーの名乗りを確認しました",
-            LogKind::IdentifyStalled => {
+            LogKind::IdentifyStalled { .. } => {
                 "トラッカーの名乗りが届きません。準備が終わるのを待っています"
             }
             LogKind::HostWifiUnavailable => "ホストの Wi-Fi 情報が届きませんでした",
@@ -309,7 +311,10 @@ impl fmt::Display for RuntimeLog {
         };
         write!(f, "{} ms", self.at_ms)?;
         if let Some(target) = self.target {
-            if self.kind == LogKind::AttachedWifiRequested {
+            if matches!(
+                self.kind,
+                LogKind::AttachedWifiRequested | LogKind::IdentifyStalled { .. }
+            ) {
                 write!(f, " 枠 {}", target.slot.number())?;
             } else {
                 write!(f, " 枠 {}（{}）", target.slot.number(), target.label.0)?;
@@ -331,9 +336,20 @@ impl fmt::Display for RuntimeLog {
         if let LogKind::IdentifyCompleted { reason, elapsed_ms } = self.kind {
             let reason = match reason {
                 IdentifyCompletion::EndMarker => "NAZZ",
-                IdentifyCompletion::QuietPeriod => "NAZZ なしの待機期限",
             };
             write!(f, "（理由: {reason}、接続から {elapsed_ms} ms）")?;
+        }
+        if let LogKind::IdentifyStalled {
+            field_count,
+            since_last_field_ms,
+        } = self.kind
+        {
+            write!(f, "（名乗りの項目: {field_count} 件、")?;
+            if let Some(elapsed_ms) = since_last_field_ms {
+                write!(f, "最後の項目から {elapsed_ms} ms）")?;
+            } else {
+                write!(f, "最後の項目なし）")?;
+            }
         }
         if let LogKind::HostQueryAnswered { elapsed_ms } = self.kind {
             write!(f, "（問い合わせから {elapsed_ms} ms）")?;

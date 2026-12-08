@@ -244,7 +244,6 @@ struct CalibrationSettings {
 
 #[derive(Default, Deserialize)]
 struct K4File {
-    identify_wait_ms: Option<u64>,
     host_pick_ms: Option<u64>,
     host_wifi_wait_ms: Option<u64>,
     restart_wait_ms: Option<u64>,
@@ -318,9 +317,6 @@ impl K4Settings {
     fn from_file(k4: K4File, tracker: TrackerFile) -> Result<Self, ConfigWarning> {
         let defaults = Self::default();
         let runtime = RuntimeConfig {
-            identify_wait_ms: k4
-                .identify_wait_ms
-                .unwrap_or(defaults.runtime.identify_wait_ms),
             host_pick_ms: k4.host_pick_ms.unwrap_or(defaults.runtime.host_pick_ms),
             host_wifi_wait_ms: k4
                 .host_wifi_wait_ms
@@ -387,7 +383,6 @@ impl K4Settings {
             None => defaults.wifi_country,
         };
         if [
-            runtime.identify_wait_ms,
             runtime.host_pick_ms,
             runtime.host_wifi_wait_ms,
             runtime.restart_wait_ms,
@@ -1137,13 +1132,13 @@ mod tests {
     fn bridge_identify_wait_rejects_invalid_values_without_changing_other_settings() {
         let settings = |identify_wait| {
             format!(
-                "[bridge]\nport = 32167\nsend_velocity = true\nidentify_wait_ms = {identify_wait}\n[k4]\nidentify_wait_ms = 2400\n"
+                "[bridge]\nport = 32167\nsend_velocity = true\nidentify_wait_ms = {identify_wait}\n[k4]\nhost_pick_ms = 1300\n"
             )
         };
         let (baseline, warning) = RunConfig::parse_with_warning(&settings("1000")).unwrap();
         assert_eq!(warning, None);
         assert_eq!(baseline.bridge.identify_wait_ms, 1_000);
-        assert_eq!(baseline.k4.runtime.identify_wait_ms, 2_400);
+        assert_eq!(baseline.k4.runtime.host_pick_ms, 1_300);
 
         let (config, warning) = RunConfig::parse_with_warning(&settings("30000")).unwrap();
         assert_eq!(warning, None);
@@ -1158,6 +1153,33 @@ mod tests {
                 "bridge.identify_wait_ms = {value}"
             );
         }
+    }
+
+    #[test]
+    fn obsolete_k4_identify_wait_is_ignored_without_resetting_other_settings() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        let settings = concat!(
+            "[bridge]\nport = 32167\nidentify_wait_ms = 1200\n",
+            "[tracker]\ncamera_fps = 60\n",
+            "[k4]\nhost_pick_ms = 1300\nhost_wifi_wait_ms = 3800\n",
+            "handover = false\nwake = false\nrewake = false\n",
+        );
+        let expected = RunConfig::parse(settings).unwrap();
+        assert_eq!(expected.bridge.identify_wait_ms, 1_200);
+        assert_eq!(expected.k4.runtime.host_pick_ms, 1_300);
+        assert_eq!(expected.k4.runtime.host_wifi_wait_ms, 3_800);
+        assert_eq!(expected.k4.camera_fps, Some(60));
+        assert!(!expected.k4.runtime.handover);
+        assert!(!expected.k4.wake);
+        assert!(!expected.k4.rewake);
+        for value in ["2400", "'synthetic-private-value'"] {
+            let text = format!("{settings}identify_wait_ms = {value}\n");
+            assert_eq!(RunConfig::parse_with_warning(&text), Ok((expected, None)));
+            fs::write(&path, text)?;
+            assert_eq!(RunConfig::read(Some(&path)), (expected, None));
+        }
+        Ok(())
     }
 
     #[test]
@@ -1262,7 +1284,6 @@ mod tests {
             RunConfig::default().k4,
             K4Settings {
                 runtime: RuntimeConfig {
-                    identify_wait_ms: 2_000,
                     host_pick_ms: 1_000,
                     host_wifi_wait_ms: 3_000,
                     restart_wait_ms: 3_000,
@@ -1284,7 +1305,7 @@ mod tests {
             }
         );
         let config = RunConfig::parse(concat!(
-            "[k4]\nidentify_wait_ms = 2400\nhost_pick_ms = 1300\n",
+            "[k4]\nhost_pick_ms = 1300\n",
             "host_wifi_wait_ms = 3800\nrestart_wait_ms = 3900\nsend_gap_ms = 16\n",
             "hub_check_ms = 160\nwifi_country = 'JP'\n[tracker]\ncamera_fps = 60\n",
         ))
@@ -1293,7 +1314,6 @@ mod tests {
             config.k4,
             K4Settings {
                 runtime: RuntimeConfig {
-                    identify_wait_ms: 2_400,
                     host_pick_ms: 1_300,
                     host_wifi_wait_ms: 3_800,
                     restart_wait_ms: 3_900,
@@ -1434,7 +1454,7 @@ mod tests {
                 ("[bridge]\nport = 0\n", "", ConfigWarning::Port),
                 (
                     "",
-                    "identify_wait_ms = 'synthetic-private-value'\n",
+                    "host_pick_ms = 'synthetic-private-value'\n",
                     ConfigWarning::Syntax,
                 ),
             ] {
@@ -1492,7 +1512,7 @@ mod tests {
                 ConfigWarning::Port,
             ),
             (
-                "[k4]\nhandover = false\nidentify_wait_ms = 'synthetic-private-value'\n",
+                "[k4]\nhandover = false\nhost_pick_ms = 'synthetic-private-value'\n",
                 ConfigWarning::Syntax,
             ),
         ] {
@@ -1538,7 +1558,7 @@ mod tests {
                 ConfigWarning::Port,
             ),
             (
-                "[k4]\nwake = false\nrewake = false\nhandover = false\nidentify_wait_ms = 'synthetic-private-value'\n",
+                "[k4]\nwake = false\nrewake = false\nhandover = false\nhost_pick_ms = 'synthetic-private-value'\n",
                 ConfigWarning::Syntax,
             ),
         ] {
@@ -1575,7 +1595,7 @@ mod tests {
                 ConfigWarning::Port,
             ),
             (
-                "[k4]\nwake = false\nidentify_wait_ms = 'synthetic-private-value'\n",
+                "[k4]\nwake = false\nhost_pick_ms = 'synthetic-private-value'\n",
                 ConfigWarning::Syntax,
             ),
         ] {
@@ -1906,7 +1926,6 @@ mod tests {
     #[test]
     fn invalid_k4_settings_use_a_fixed_warning_and_defaults() -> io::Result<()> {
         for setting in [
-            "identify_wait_ms",
             "host_pick_ms",
             "host_wifi_wait_ms",
             "restart_wait_ms",

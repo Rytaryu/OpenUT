@@ -480,10 +480,57 @@ fn input_status_does_not_supply_an_unidentified_feature_query_reply() {
 }
 
 #[test]
-fn pairing_stays_pending_until_the_current_identity_sequence_finishes() {
-    for marker_at in [Some(620), None] {
+fn an_open_pairing_flow_stays_pending_until_nazz_even_after_the_old_timeout() {
+    fn command(output: Vec<Output>, id: CommandId) -> PairingSend {
+        let send = pairing_send(output, id);
+        let SendKind::Pairing(send) = send.kind else {
+            panic!("expected a synthetic pairing command");
+        };
+        send
+    }
+
+    for marker_at in [620, 5_000, 30_000] {
         let mut tracker = tracker();
+        let request = command(
+            tracker.pairing_input(0, PairingInput::Action(PairingAction::Open)),
+            CommandId::Dc04,
+        );
+        tracker.pairing_input(
+            0,
+            PairingInput::SendOutcome {
+                send: request,
+                outcome: SendOutcome::Sent,
+            },
+        );
+        let open = command(
+            tracker.pairing_input(
+                0,
+                PairingInput::QueryReply {
+                    seq: request.seq,
+                    slots: empty_slots(),
+                },
+            ),
+            CommandId::Dc03a,
+        );
+        tracker.pairing_input(
+            0,
+            PairingInput::SendOutcome {
+                send: open,
+                outcome: SendOutcome::Sent,
+            },
+        );
+        assert_eq!(tracker.pairing_view().state, PairingState::Open);
         tracker.report(&pair(0, 2, 1, false));
+        for payload in [
+            b"NANA".as_slice(),
+            b"NASS",
+            b"NASI",
+            b"NAPI",
+            b"NARI",
+            b"NAGN",
+        ] {
+            tracker.report(&text(100, 2, 1, payload));
+        }
         tracker.report(&text(300, 2, 1, KNOWN_IDENTITY));
         tracker.report(&text(500, 2, 1, b"NAV11.2.3"));
         let pending = tracker_row(&tracker, TRACKER_SLOT);
@@ -491,13 +538,18 @@ fn pairing_stays_pending_until_the_current_identity_sequence_finishes() {
         assert!(pending.serial.is_none());
         assert!(pending.unpair_action().is_none());
 
-        if let Some(at_ms) = marker_at {
-            tracker.report(&text(at_ms, 2, 1, b"NAZZ"));
-        } else {
-            tracker.advance_to(2_500);
-            assert!(tracker_row(&tracker, TRACKER_SLOT).pending);
-            tracker.advance_to(2_501);
+        for at_ms in [2_500, 2_501, 5_000, 20_001, 29_999] {
+            if at_ms >= marker_at {
+                break;
+            }
+            let output = tracker.advance_to(at_ms);
+            assert!(output.iter().all(|item| !matches!(item, Output::Send(_))));
+            let waiting = tracker_row(&tracker, TRACKER_SLOT);
+            assert!(waiting.pending);
+            assert!(waiting.serial.is_none());
+            assert!(waiting.unpair_action().is_none());
         }
+        tracker.report(&text(marker_at, 2, 1, b"NAZZ"));
         let identified = tracker_row(&tracker, TRACKER_SLOT);
         assert!(!identified.pending);
         assert_eq!(identified.unpair, UnpairEntry::Named);

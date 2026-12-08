@@ -448,12 +448,14 @@ fn discovery_keeps_the_original_pick_deadline_and_chooses_only_the_smallest_host
 }
 
 #[test]
-fn identity_information_without_an_end_marker_starts_a_client_while_host_is_unknown() {
+fn identity_information_requires_an_end_marker_even_while_an_attached_host_is_unknown() {
     let mut runtime = attached();
     runtime.apply(10, Input::Connected(target(3)));
     runtime.apply(10, Input::IdentityField(target(3).slot));
     assert!(commands(&runtime.advance_to(2_010)).is_empty());
-    let completed = runtime.advance_to(2_011);
+    assert!(commands(&runtime.advance_to(30_010)).is_empty());
+    assert_eq!(runtime.snapshot().slots[3], SlotPhase::Identifying);
+    let completed = runtime.apply(30_011, Input::IdentityComplete(target(3).slot));
     assert_eq!(commands(&completed).len(), 8);
     assert!(commands(&completed).contains(&(3, SendKind::StartClient)));
     assert!(
@@ -462,7 +464,7 @@ fn identity_information_without_an_end_marker_starts_a_client_while_host_is_unkn
             .any(|(_, kind)| *kind == SendKind::StartHost)
     );
     assert_eq!(runtime.next_deadline_ms(), None);
-    let requested = runtime.apply(2_012, Input::WifiRequest(target(3).slot));
+    let requested = runtime.apply(30_012, Input::WifiRequest(target(3).slot));
     assert!(commands(&requested).is_empty());
     assert!(
         !requested
