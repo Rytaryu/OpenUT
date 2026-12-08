@@ -17,6 +17,7 @@ import {
   isImplementationPr,
   latestReview,
   mergeMethod,
+  originalRole,
   parseBacklog,
   run,
   touchedPaths,
@@ -339,7 +340,7 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
     const p = state.pulls.find((x) => x.sha === sha);
     const kind = p?.ci ?? 'success';
     if (kind === 'none') return [];
-    const base = { created_at: '2026-11-28T01:00:00Z', event: 'pull_request', html_url: `https://ci/run/${sha}` };
+    const base = { id: 100, head_sha: sha, created_at: '2026-11-28T01:00:00Z', event: 'pull_request', html_url: `https://ci/run/${sha}` };
     if (kind === 'pending') return [{ ...base, status: 'in_progress', conclusion: null }];
     return [{ ...base, status: 'completed', conclusion: kind }];
   };
@@ -352,8 +353,39 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
       return { workflow_runs: state.ciTips.has(m[1]) ? [{}] : [] };
     }
     if ((m = path.match(/^\/actions\/workflows\/ci\.yml\/runs\?head_sha=(\S+)$/))) return { workflow_runs: ciRuns(m[1]) };
+    if ((m = path.match(/^\/actions\/workflows\/build\.yml\/runs\?head_sha=(\S+)$/))) {
+      return { workflow_runs: ciRuns(m[1]).map((run) => ({ ...run, id: 200, status: 'completed', conclusion: 'success' })) };
+    }
+    if ((m = path.match(/^\/actions\/runs\?head_sha=(\S+)$/))) {
+      return { workflow_runs: ciRuns(m[1]).map((run) => ({ ...run, id: 300, event: 'dynamic',
+        path: 'dynamic/github-code-scanning/codeql', status: 'completed', conclusion: 'success' })) };
+    }
+    if ((m = path.match(/^\/actions\/runs\/(100|200|300)\/jobs\?filter=all$/))) {
+      const names = m[1] === '100' ? ['verify (ubuntu-latest)', 'verify (windows-latest)', 'hand-off scripts',
+        'release checksum (ubuntu-latest)', 'release checksum (windows-latest)'] : m[1] === '200'
+        ? ['build (windows-latest)'] : ['Analyze (actions)', 'Analyze (javascript-typescript)', 'Analyze (rust)'];
+      return { jobs: names.map((name) => ({ name, status: 'completed', conclusion: 'success' })) };
+    }
+    if ((m = path.match(/^\/commits\/([^/]+)\/check-runs\?filter=latest$/))) {
+      return { check_runs: [{ id: 1000, name: 'CodeQL', head_sha: m[1], app: { slug: 'github-advanced-security' },
+        status: 'completed', conclusion: 'success' }] };
+    }
+    if (path.startsWith('/code-scanning/analyses?')) {
+      const ref = new URL(path, 'https://example.invalid').searchParams.get('ref');
+      const n = Number(ref.match(/refs\/pull\/(\d+)\/merge/)[1]);
+      return ['actions', 'javascript-typescript', 'rust'].map((language, index) => ({
+        id: index + 1, ref, commit_sha: find(n).sha, created_at: '2026-11-28T01:01:00Z',
+        tool: { name: 'CodeQL' }, error: '', category: `/language:${language}`,
+      }));
+    }
+    if (path.startsWith('/code-scanning/alerts?')) return [];
     if (path.startsWith('/actions/workflows/ci.yml/runs?branch=main')) {
-      return { workflow_runs: [{ id: state.mainRunId, event: 'push', conclusion: state.mainConclusion, html_url: 'https://ci/run' }] };
+      return { workflow_runs: [{ id: state.mainRunId, head_branch: 'main', event: 'push', status: 'completed',
+        conclusion: state.mainConclusion, created_at: '2026-11-28T01:00:00Z', html_url: 'https://ci/run' }] };
+    }
+    if (path.startsWith('/actions/workflows/build.yml/runs?branch=main')) {
+      return { workflow_runs: [{ id: state.mainBuildRunId ?? 500, head_branch: 'main', event: 'push', status: 'completed',
+        conclusion: state.mainBuildConclusion ?? 'success', created_at: '2026-11-28T01:00:00Z' }] };
     }
     if (path === '/actions/workflows/ci.yml/dispatches') return void (state.dispatched++, state.ciTips.add(state.mainTip)) ?? {};
     if (path === '/actions/workflows/build.yml/dispatches') {
@@ -398,7 +430,7 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
       return state.issues.filter((i) => i.state === 'open' && i.labels.includes(label)).map(asIssue);
     }
     if (method === 'POST' && path === '/issues') {
-      const issue = { number: 900 + state.issues.length, state: 'open', title: body.title, body: body.body, labels: body.labels, comments: [] };
+      const issue = { number: 900 + state.issues.length, author: 'github-actions[bot]', state: 'open', title: body.title, body: body.body, labels: body.labels, comments: [] };
       state.issues.push(issue);
       return asIssue(issue);
     }
@@ -423,6 +455,10 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
     if ((m = path.match(/^\/issues\/(\d+)\/comments/))) {
       const x = find(m[1]);
       if (method === 'POST') {
+        if (state.failNoticeComments > 0 && body.body.includes('handoff:review-failed')) {
+          state.failNoticeComments--;
+          throw new Error(`POST /issues/${m[1]}/comments -> 502`);
+        }
         if (state.failComments > 0) {
           state.failComments--;
           throw new Error(`POST /issues/${m[1]}/comments -> 502`);
@@ -471,7 +507,7 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
     },
     list: async (path) => {
       const data = handle('GET', path);
-      return Array.isArray(data) ? data : (data.check_runs ?? data.workflow_runs);
+      return Array.isArray(data) ? data : (data.check_runs ?? data.workflow_runs ?? data.jobs);
     },
     wake: async (wakePr, line) => {
       if (state.failWakes > 0) {
@@ -496,6 +532,305 @@ const approved = (number, extra = {}) => {
 };
 const issue = (number, body, labels = ['backlog'], state = 'open', extra = {}) => ({ number, state, title: `Issue ${number}`, body, labels, comments: [], ...extra });
 const sweep = (world, extra = {}) => run({ gh: world.gh, repo: REPO, wakePr: WAKE_PR, log: () => {}, sleep: async () => {}, ...extra });
+
+test('the original role follows a trusted explicit declaration and survives later edits', () => {
+  const pr = { user: { login: OWNER }, body: '## 次の担当へ\n担当: 実装担当 (GPT-6.2 Sol Ultra)' };
+  const infrastructure = ['.github/scripts/ci.mjs'];
+  assert.equal(originalRole(pr, [], infrastructure, OWNER), 'role:impl');
+  const forged = comment('<!-- handoff:author-role role:pm -->', null, 'stranger');
+  assert.equal(originalRole(pr, [forged], infrastructure, OWNER), 'role:impl');
+  const bot = comment('<!-- handoff:author-role role:impl -->', { slug: 'github-actions' }, 'github-actions[bot]');
+  assert.equal(originalRole({ ...pr, body: '担当: PM' }, [forged, bot], infrastructure, OWNER), 'role:impl');
+  assert.equal(originalRole({ ...pr, user: { login: 'stranger' } }, [bot], infrastructure, OWNER), null);
+  assert.equal(originalRole({ ...pr, body: '担当: role:impl\n担当: 未知の担当' }, [], infrastructure, OWNER), 'role:pm');
+});
+
+test('three infrastructure PRs by the implementer stop backlog release, including a persisted author role', async () => {
+  const explicit = (number) => pull(number, { files: ['.github/scripts/ci.mjs'], labels: [],
+    body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const first = explicit(820);
+  const second = explicit(821);
+  const persisted = pull(822, { files: ['.github/workflows/ci.yml'], labels: [], body: '担当: PM' });
+  persisted.comments.push(comment('<!-- handoff:author-role role:impl -->', { slug: 'github-actions' }, 'github-actions[bot]'));
+  const queued = issue(823, '担当: role:impl\n着手の条件: なし');
+  const world = fakeGitHub({ pulls: [first, second, persisted], issues: [queued] });
+  await sweep(world);
+  assert.deepEqual(queued.labels, ['backlog']);
+  assert.deepEqual(world.state.wakes, []);
+  first.state = 'closed';
+  await sweep(world);
+  assert.deepEqual(queued.labels, ['role:impl']);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #823']);
+});
+
+test('a requested review waits without a role, then advances exactly once on the same SHA', async () => {
+  const p = pull(800, { ci: 'pending', labels: ['role:review', 'maintenance'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const world = fakeGitHub({ pulls: [p] });
+  await sweep(world);
+  await sweep(world);
+  assert.deepEqual(p.labels, ['maintenance']);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(p.comments.filter((c) => c.body.includes('handoff:review-pending')).length, 1);
+  p.ci = 'success';
+  await sweep(world);
+  await sweep(world);
+  assert.deepEqual(p.labels, ['maintenance', 'role:review']);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #800']);
+  assert.equal(p.comments.filter((c) => c.body.includes('handoff:review-ready')).length, 1);
+  assert.equal(p.merged, false);
+});
+
+test('a new commit while checks are pending keeps the review request and only advances the new SHA', async () => {
+  const p = pull(801, { ci: 'pending', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const world = fakeGitHub({ pulls: [p] });
+  await sweep(world);
+  const old = p.sha;
+  p.sha = 'd'.repeat(40);
+  await sweep(world);
+  assert.deepEqual(p.labels, []);
+  p.ci = 'success';
+  await sweep(world);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #801']);
+  assert.equal(p.comments.some((c) => c.body.includes(`handoff:review-ready ${old}`)), false);
+  assert.equal(p.comments.some((c) => c.body.includes(`handoff:review-ready ${p.sha}`)), true);
+});
+
+test('successful WIP never starts review, and REQUEST_CHANGES cancels a pending request', async () => {
+  const wip = pull(802, { labels: ['role:impl'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const pending = pull(803, { ci: 'pending', labels: ['role:review'] });
+  const world = fakeGitHub({ pulls: [wip, pending] });
+  await sweep(world);
+  pending.comments.push(comment('REVIEW: REQUEST_CHANGES\n対象: ' + pending.sha, viaChatgpt));
+  pending.labels = ['role:impl'];
+  pending.ci = 'success';
+  await sweep(world);
+  assert.deepEqual(world.state.wakes, []);
+  assert.deepEqual(wip.labels, ['role:impl']);
+  assert.deepEqual(pending.labels, ['role:impl']);
+});
+
+test('a .github-only PR with failing checks returns to its actual implementation author before review', async () => {
+  const p = pull(804, { ci: 'failure', files: ['.github/scripts/release-checksum.mjs'], labels: ['role:review', 'ci'],
+    body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const world = fakeGitHub({ pulls: [p] });
+  await sweep(world);
+  await sweep(world);
+  assert.deepEqual(p.labels, ['ci', 'role:impl']);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #804']);
+  p.ci = 'success';
+  await sweep(world);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #804']);
+  p.labels = ['ci', 'role:review'];
+  await sweep(world);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #804', '1: WAKE role:review #804']);
+});
+
+test('a known conflict returns before waiting for a merge-ref CodeQL scan that cannot run', async () => {
+  const p = pull(816, { mergeable: false, ci: 'pending', files: ['.github/scripts/ci.mjs'], labels: ['role:review'],
+    body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const world = fakeGitHub({ pulls: [p] });
+  const list = world.gh.list;
+  world.gh.list = (path) => { assert.ok(!path.startsWith('/code-scanning/')); return list(path); };
+  await sweep(world);
+  assert.deepEqual(p.labels, ['role:impl']);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #816']);
+});
+
+test('#782 regression returns four CodeQL alerts to the original implementer despite successful CI', async () => {
+  const p = pull(805, { files: ['.github/scripts/release-checksum.test.mjs'], labels: ['role:review'],
+    body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const world = fakeGitHub({ pulls: [p] });
+  const list = world.gh.list;
+  world.gh.list = (path) => path.startsWith('/code-scanning/alerts?') ? [{}, {}, {}, {}] : list(path);
+  await sweep(world);
+  assert.deepEqual(p.labels, ['role:impl']);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #805']);
+  assert.match(p.comments.at(-1).body, /CodeQL alerts/);
+  assert.equal(p.merged, false);
+});
+
+test('unreadable CodeQL evidence leaves review queued and does not leak API details', async () => {
+  const p = pull(806, { labels: ['role:review'] });
+  const world = fakeGitHub({ pulls: [p] });
+  const list = world.gh.list;
+  world.gh.list = (path) => { if (path.startsWith('/code-scanning/')) throw new Error('private path or token'); return list(path); };
+  await sweep(world);
+  assert.deepEqual(p.labels, []);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(p.comments.some((c) => /private path|token/.test(c.body)), false);
+});
+
+test('a moved head or changed labels during check reads cannot publish a stale hand-off', async () => {
+  for (const mutation of [(p) => { p.sha = 'e'.repeat(40); }, (p) => { p.labels = ['role:impl']; }, (p) => { p.draft = true; }]) {
+    const p = pull(807, { labels: ['role:review'] });
+    const world = fakeGitHub({ pulls: [p] });
+    const list = world.gh.list;
+    world.gh.list = async (path) => { const value = await list(path); if (path.startsWith('/code-scanning/alerts?')) mutation(p); return value; };
+    await sweep(world);
+    assert.deepEqual(world.state.wakes, []);
+    assert.equal(p.comments.length, 0);
+  }
+});
+
+test('a same-repository outsider PR cannot request a role or be merged', async () => {
+  const p = approved(808, { author: 'stranger', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const world = fakeGitHub({ pulls: [p] });
+  await sweep(world);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(p.comments.length, 1);
+  assert.equal(p.merged, false);
+});
+
+test('review transport failure is retried without repeatedly assigning its label', async () => {
+  const p = pull(809, { labels: ['role:review'] });
+  const world = fakeGitHub({ pulls: [p] });
+  world.state.failWakes = 1;
+  await assert.rejects(sweep(world), /502/);
+  await sweep(world);
+  await sweep(world);
+  assert.deepEqual(p.labels, ['role:review']);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #809']);
+  assert.equal(p.events?.length ?? 0, 0);
+});
+
+for (const nextCi of ['failure', 'success']) {
+  test(`an interrupted author notification retries only that same SHA even if its checks become ${nextCi}`, async () => {
+    const p = pull(824, { ci: 'failure', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+    const world = fakeGitHub({ pulls: [p] });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(world), /502/);
+    assert.deepEqual(p.labels, ['role:impl']);
+    assert.ok(p.comments.some((c) => c.body.includes(`handoff:review-returning ${p.sha}`)));
+    p.ci = nextCi;
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(p.labels, ['role:impl']);
+    assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #824']);
+    assert.equal(p.comments.filter((c) => c.body.includes('handoff:review-failed')).length, 1);
+    assert.equal(p.comments.some((c) => c.body.includes('handoff:review-ready')), false);
+    assert.equal(p.events.filter((event) => event.label.name === 'role:impl').length, 1);
+  });
+}
+
+test('an interrupted notification cannot promote a new green implementation head or retake a different current role', async () => {
+  for (const change of ['new head', 'different current role']) {
+    const p = pull(825, { ci: 'failure', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+    const world = fakeGitHub({ pulls: [p] });
+    world.state.failWakes = 1;
+    await assert.rejects(sweep(world), /502/);
+    if (change === 'new head') p.sha = 'd'.repeat(40);
+    else p.labels = ['role:pm'];
+    p.ci = 'success';
+    const labels = [...p.labels];
+    const callStart = world.state.calls.length;
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(p.labels, labels, change);
+    assert.deepEqual(world.state.wakes, [], change);
+    assert.equal(p.comments.some((c) => c.body.includes('handoff:review-ready')), false);
+    assert.equal(world.state.calls.slice(callStart).some((call) => call.path.startsWith('/code-scanning/')), false);
+  }
+});
+
+test('a new head explicitly requested after an interrupted notification waits for checks then starts review once', async () => {
+  const p = pull(826, { ci: 'failure', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const world = fakeGitHub({ pulls: [p] });
+  world.state.failWakes = 1;
+  await assert.rejects(sweep(world), /502/);
+  const old = p.sha;
+  p.sha = 'e'.repeat(40);
+  p.ci = 'pending';
+  p.labels = ['role:review'];
+  await sweep(world);
+  assert.deepEqual(p.labels, []);
+  assert.equal(p.comments.some((c) => c.body.includes(`handoff:review-pending ${p.sha}`)), true);
+  p.ci = 'success';
+  await sweep(world);
+  await sweep(world);
+  assert.deepEqual(p.labels, ['role:review']);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #826']);
+  assert.equal(p.comments.some((c) => c.body.includes(`handoff:review-ready ${old}`)), false);
+  assert.equal(p.comments.filter((c) => c.body.includes(`handoff:review-ready ${p.sha}`)).length, 1);
+});
+
+test('a failed main package still routes PR check failures before review and admits only one verified repair', async () => {
+  const normal = approved(810, { labels: [] });
+  const bad = pull(811, { ci: 'failure', labels: ['role:review'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+  const world = fakeGitHub({ pulls: [normal, bad] });
+  world.state.mainBuildConclusion = 'failure';
+  await sweep(world);
+  const incident = world.state.issues.find((i) => i.body.includes('handoff:main-health'));
+  assert.ok(incident);
+  assert.equal(normal.merged, false);
+  assert.deepEqual(bad.labels, ['role:impl']);
+  const makeRepair = (n) => approved(n, { labels: [],
+    body: `Refs #${incident.number}\n修復対象: #${incident.number}\n担当: 実装担当 (GPT-6.2 Sol Ultra)` });
+  const first = makeRepair(812);
+  const second = makeRepair(813);
+  world.state.pulls.push(first, second);
+  await sweep(world);
+  assert.equal(first.merged, true);
+  assert.equal(second.merged, false);
+  assert.equal(normal.merged, false);
+  assert.equal(incident.state, 'open');
+  assert.equal(world.state.built, 1);
+  world.state.mainBuildConclusion = 'success';
+  world.state.mainBuildRunId = 501;
+  await sweep(world);
+  assert.equal(incident.state, 'closed');
+  assert.equal(normal.merged, true);
+});
+
+for (const alreadyRecorded of [true, false]) {
+  test(`an older ancestor rerun cannot bypass a newer main failure, previously recorded=${alreadyRecorded}`, async () => {
+    const ordinary = approved(827, { labels: [] });
+    const world = fakeGitHub({ pulls: [ordinary] });
+    const mainRun = (id, conclusion, at, run_attempt = 1) => ({ id, head_branch: 'main', event: 'push',
+      head_sha: `${id}`.repeat(40).slice(0, 40), status: 'completed', conclusion, run_attempt,
+      created_at: `2026-12-08T${id === 10 ? '01' : id === 20 ? '02' : '04'}:00:00Z`, run_started_at: at });
+    const failure = mainRun(20, 'failure', '2026-12-08T02:00:00Z');
+    const ancestor = mainRun(10, 'success', '2026-12-08T03:00:00Z', 2);
+    let mainRuns = alreadyRecorded ? [failure] : [ancestor, failure];
+    const list = world.gh.list;
+    world.gh.list = (path) => path.startsWith('/actions/workflows/ci.yml/runs?branch=main') ? mainRuns : list(path);
+    await sweep(world);
+    const incident = world.state.issues.find((item) => item.body.includes('handoff:main-health'));
+    assert.ok(incident);
+    assert.match(incident.body, /handoff:main-failed ci.yml 20 1/);
+    assert.equal(ordinary.merged, false);
+    mainRuns = [ancestor, failure];
+    await sweep(world);
+    assert.equal(incident.state, 'open');
+    assert.equal(ordinary.merged, false);
+    assert.equal(world.state.calls.filter((call) => call.method === 'PUT' && call.path.endsWith('/merge')).length, 0);
+    mainRuns = [mainRun(21, 'success', '2026-12-08T04:00:00Z'), ...mainRuns];
+    await sweep(world);
+    assert.equal(incident.state, 'closed');
+    assert.equal(ordinary.merged, true);
+    assert.equal(world.state.calls.filter((call) => call.method === 'PUT' && call.path.endsWith('/merge')).length, 1);
+  });
+}
+
+test('repair declarations cannot bypass approval, latest PR checks, holds or incident provenance', async () => {
+  const incident = issue(890, '<!-- handoff:main-health -->\n<!-- handoff:main-failed build.yml 500 1 -->', ['waiting'],
+    'open', { author: 'github-actions[bot]' });
+  for (const extra of [{ skipApproval: true }, { ci: 'pending' }, { ci: 'failure' }, { body: 'マージの条件: オーナーの了承' },
+    { body: 'Closes #890\n修復対象: #890' }]) {
+    const p = approved(814, { labels: [], body: 'Refs #890\n修復対象: #890', ...extra });
+    if (extra.skipApproval) p.comments = [];
+    const world = fakeGitHub({ pulls: [p], issues: [structuredClone(incident)] });
+    world.state.mainBuildConclusion = 'failure';
+    await sweep(world);
+    assert.equal(p.merged, false);
+    assert.equal(world.find(890).state, 'open');
+  }
+  const forged = { ...incident, author: 'stranger' };
+  const p = approved(815, { labels: [], body: 'Refs #890\n修復対象: #890' });
+  const world = fakeGitHub({ pulls: [p], issues: [forged] });
+  world.state.mainBuildConclusion = 'failure';
+  await sweep(world);
+  assert.equal(p.merged, false);
+});
 
 function assertClassificationUnchanged(world) {
   const removed = world.state.calls.filter(({ method }) => method === 'DELETE')
@@ -604,7 +939,7 @@ for (const origin of ['backlog', 'failed CI']) {
     assert.deepEqual(calls, [{ body: { ref: 'main', inputs: { number: '12' } }, failed: false }]);
     assert.deepEqual(target.labels, ['role:docs']);
     assert.deepEqual(world.state.wakes, []);
-    const notices = target.comments.filter((entry) => /担当に渡しました|CI が通っていません/.test(entry.body));
+    const notices = target.comments.filter((entry) => /担当に渡しました|必須検査が通っていません/.test(entry.body));
     assert.equal(notices.length, 1);
     assert.equal(target.events.filter((entry) => entry.label.name === 'role:docs').length, 1);
   });
@@ -617,7 +952,7 @@ for (const origin of ['backlog', 'failed CI']) {
     const calls = docsTransport(world, 1);
     await assert.rejects(sweep(world), /500/);
     assert.deepEqual(target.labels, origin === 'backlog' ? ['backlog', 'role:docs'] : ['role:docs']);
-    assert.equal(target.comments.filter((entry) => /担当に渡しました|CI が通っていません/.test(entry.body)).length, 0);
+    assert.equal(target.comments.filter((entry) => /担当に渡しました|必須検査が通っていません/.test(entry.body)).length, 0);
     await sweep(world);
     await sweep(world);
     assert.deepEqual(calls, [
@@ -625,7 +960,7 @@ for (const origin of ['backlog', 'failed CI']) {
       { body: { ref: 'main', inputs: { number: '12' } }, failed: false },
     ]);
     assert.deepEqual(target.labels, ['role:docs']);
-    assert.equal(target.comments.filter((entry) => /担当に渡しました|CI が通っていません/.test(entry.body)).length, 1);
+    assert.equal(target.comments.filter((entry) => /担当に渡しました|必須検査が通っていません/.test(entry.body)).length, 1);
     assert.equal(target.events.filter((entry) => entry.label.name === 'role:docs').length, 1);
     assert.deepEqual(world.state.wakes, []);
   });
@@ -721,8 +1056,8 @@ test('does not merge without approval of the head, before CI finishes, while hel
   const world = fakeGitHub({ pulls: all });
   await sweep(world);
   assert.deepEqual(all.map((p) => p.merged), all.map(() => false));
-  // Waiting is silent: nobody is blamed and nothing is commented.
-  assert.deepEqual(all.map((p) => p.comments.filter((c) => c.user.login === 'github-actions[bot]').length), all.map(() => 0));
+  // Waiting records provenance, but never reports a failed check or wakes a role.
+  assert.deepEqual(all.map((p) => p.comments.filter((c) => /必須検査が通っていません/.test(c.body)).length), all.map(() => 0));
   assert.deepEqual(world.state.wakes, []);
   assert.equal(world.state.dispatched, 0);
 
@@ -741,7 +1076,7 @@ test('a failed CI sends the PR back to its author once', async () => {
   await sweep(world);
   assert.deepEqual([red.merged, red.labels], [false, ['role:impl']]);
   assert.deepEqual([design.merged, design.labels], [false, ['role:design']]);
-  assert.equal(red.comments.filter((c) => /CI が通っていません/.test(c.body)).length, 1);
+  assert.equal(red.comments.filter((c) => /必須検査が通っていません/.test(c.body)).length, 1);
   assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #3', '1: WAKE role:design #4']);
 });
 
@@ -773,7 +1108,7 @@ test('a red main stops merges and asks the implementer once', async () => {
   await sweep(world);
   await sweep(world);
   assert.equal(p.merged, false);
-  const raised = world.state.issues.filter((i) => i.title.startsWith('main の CI が失敗している'));
+  const raised = world.state.issues.filter((i) => i.title.startsWith('main の CI または Windows build が失敗している'));
   assert.equal(raised.length, 1);
   assert.deepEqual(raised[0].labels, ['bug', 'ci', 'role:impl']);
   assert.deepEqual(world.state.calls.find(({ method, path }) => method === 'POST' && path === '/issues').body.labels,
@@ -1037,7 +1372,7 @@ test('CI that passes when it is run again on the same commit lets the merge go o
   await sweep(world);
   await sweep(world);
   assert.equal(p.merged, false);
-  assert.equal(p.comments.filter((c) => /CI が通っていません/.test(c.body)).length, 1);
+  assert.equal(p.comments.filter((c) => /必須検査が通っていません/.test(c.body)).length, 1);
   p.ci = 'success'; // the same SHA, run again
   p.comments.push(approveBy(viaChatgpt, p.sha));
   await sweep(world);
@@ -1049,7 +1384,7 @@ test('a marker written by someone else does not silence a notice', async () => {
   p.comments.push(comment(`<!-- handoff:ci-failed ${p.sha} -->`, null, 'stranger'));
   const world = fakeGitHub({ pulls: [p] });
   await sweep(world);
-  assert.equal(p.comments.filter((c) => /CI が通っていません/.test(c.body)).length, 1);
+  assert.equal(p.comments.filter((c) => /必須検査が通っていません/.test(c.body)).length, 1);
   assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #215']);
 });
 
@@ -1063,7 +1398,7 @@ test('a wake that could not be posted is sent by the next sweep: failed CI, conf
   await sweep(world);
   assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #220']);
   assert.deepEqual(red.labels, ['role:impl']);
-  assert.equal(red.comments.filter((c) => /CI が通っていません/.test(c.body)).length, 1);
+  assert.equal(red.comments.filter((c) => /必須検査が通っていません/.test(c.body)).length, 1);
 
   const conflict = approved(221, { mergeable: false, labels: [] });
   world = fakeGitHub({ pulls: [conflict] });
@@ -1095,7 +1430,7 @@ test('a wake that could not be posted is sent by the next sweep: failed CI, conf
   await assert.rejects(sweep(world), /502/);
   await sweep(world);
   await sweep(world);
-  const raised = world.state.issues.filter((i) => i.title.startsWith('main の CI が失敗している'));
+  const raised = world.state.issues.filter((i) => i.title.startsWith('main の CI または Windows build が失敗している'));
   assert.equal(raised.length, 1);
   assert.deepEqual(world.state.wakes, [`1: WAKE role:impl #${raised[0].number}`]);
 });
@@ -1115,7 +1450,7 @@ test('the red-main Issue is closed when CI on main passes again, and the next fa
   await sweep(world);
   assert.deepEqual([raised()[0].state, raised()[0].labels], ['closed', ['bug', 'ci']]);
   assertClassificationUnchanged(world);
-  assert.match(raised()[0].comments.at(-1).body, /CI が通ったので、閉じました/);
+  assert.match(raised()[0].comments.at(-1).body, /CI と Windows build が成功し、回復を確認/);
   assert.equal(lookalike.state, 'open');
   assert.equal(p.merged, true);
 
@@ -1195,18 +1530,18 @@ test('taking a cut-short notice up again does not move a label the role has move
   await sweep(world);
   assert.deepEqual(p.labels, ['role:pm']);
   assert.deepEqual(world.state.wakes, []);
-  assert.equal(p.comments.filter((c) => /CI が通っていません/.test(c.body)).length, 1);
+  assert.equal(p.comments.filter((c) => /必須検査が通っていません/.test(c.body)).length, 1);
 
   // The notice itself could not be posted: it is posted by the next sweep, and the role is not woken twice for nothing.
   const q = approved(311, { ci: 'failure', labels: [] });
   world = fakeGitHub({ pulls: [q] });
-  world.state.failComments = 1;
+  world.state.failNoticeComments = 1;
   await assert.rejects(sweep(world), /502/);
   assert.deepEqual([q.labels, world.state.wakes], [['role:impl'], ['1: WAKE role:impl #311']]);
   q.labels = ['role:review']; // fixed nothing yet, but moved on
   await sweep(world);
   assert.deepEqual([q.labels, world.state.wakes.length], [['role:review'], 1]);
-  assert.equal(q.comments.filter((c) => /CI が通っていません/.test(c.body)).length, 1);
+  assert.equal(q.comments.filter((c) => /必須検査が通っていません/.test(c.body)).length, 1);
 
   // A label given before this approval (an earlier round) does not count as given now.
   const r = pull(312, { ci: 'failure', labels: [] });
@@ -1304,7 +1639,7 @@ function workflowJob(workflow, name) {
   return job.trimEnd();
 }
 
-test('the docs relay has only actions write permission and leaves existing handoff events and notify unchanged', () => {
+test('the docs relay preserves permissions while PR reviewer notifications wait for the check gate', () => {
   const workflow = readFileSync(new URL('../workflows/handoff-events.yml', import.meta.url), 'utf8');
   const originalEvents = [
     'on:',
@@ -1319,7 +1654,8 @@ test('the docs relay has only actions write permission and leaves existing hando
     '  notify:',
     '    if: >-',
     "      github.repository == 'Rytaryu/OpenUT' &&",
-    "      (github.event.label.name == 'role:impl' || github.event.label.name == 'role:review')",
+    "      (github.event.label.name == 'role:impl' ||",
+    "       (github.event.label.name == 'role:review' && !github.event.pull_request))",
     '    runs-on: ubuntu-latest',
     '    timeout-minutes: 3',
     '    steps:',
@@ -1393,7 +1729,7 @@ test('wakes that cannot be posted do not stop the sweep; the owner and the PM ar
   await sweep(world);
   assert.deepEqual(world.state.wakes.sort(), ['1: WAKE role:design #403', '1: WAKE role:impl #400', '1: WAKE role:impl #402', '1: WAKE role:ux #404']);
   assert.deepEqual([world.find(402).labels, world.find(403).labels, world.find(404).labels], [['role:impl'], ['role:design'], ['role:ux']]);
-  assert.equal(red.comments.filter((c) => /CI が通っていません/.test(c.body)).length, 1);
+  assert.equal(red.comments.filter((c) => /必須検査が通っていません/.test(c.body)).length, 1);
 });
 
 test('a wake refused by the lock asks for WAKE_TOKEN', async () => {
