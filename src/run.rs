@@ -21,6 +21,7 @@ mod hub_status;
 mod k4;
 #[cfg(any(windows, test))]
 mod latency;
+pub mod long_loss;
 #[cfg(any(test, windows))]
 pub mod pairing_io;
 pub mod pipeline;
@@ -1089,6 +1090,13 @@ mod windows {
                             log,
                         )?;
                     }
+                    let role_view = tracking.connection_runtime_view();
+                    pipeline.set_long_loss_host_slot(
+                        role_view
+                            .host
+                            .or(role_view.inherited_host)
+                            .map(openut_runtime::Slot::number),
+                    );
                     let (at, packets) = match item {
                         Some(CaptureItem::Report(report)) => {
                             let (packets, sample) =
@@ -1114,6 +1122,9 @@ mod windows {
                         }
                         None => (runtime_clock.mono_us(), Vec::new()),
                     };
+                    for line in pipeline.take_long_loss_logs() {
+                        log.write(format_args!("{line}"));
+                    }
                     if pipeline.take_tracker_name_save_notice() {
                         report_notice(TRACKER_NAMES_SAVE_NOTICE, &mut console, log)?;
                     }
@@ -1261,6 +1272,19 @@ mod windows {
                         .map_err(console_error)?;
                 })();
                 let stopped_at = runtime_clock.mono_us() / 1_000;
+                let loss_end = if safety
+                    .as_ref()
+                    .and_then(|state| state.notice())
+                    .is_some_and(|notice| notice.reason == SafetyReason::DongleRemoved)
+                {
+                    super::long_loss::EndReason::Disconnected
+                } else {
+                    super::long_loss::EndReason::Shutdown
+                };
+                pipeline.finish_long_losses(stopped_at, loss_end);
+                for line in pipeline.take_long_loss_logs() {
+                    log.write(format_args!("{line}"));
+                }
 
                 if let Some(exit) = &exit_ui {
                     let prepared = pipeline
