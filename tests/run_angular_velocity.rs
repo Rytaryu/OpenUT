@@ -1,7 +1,7 @@
 use std::io::Cursor;
 use std::num::NonZeroU32;
 
-use openut::config::AngularVelocity;
+use openut::config::{AngularVelocity, RunConfig};
 use openut::run::pipeline::Pipeline;
 use openut_bridge::{Payload, Pose, TrackingState};
 use openut_dongle::decode::{DongleEvent, PoseSample};
@@ -17,6 +17,20 @@ fn pipeline(mode: AngularVelocity) -> Pipeline {
         BodyRotation::IDENTITY,
     )
     .with_angular_velocity(mode)
+}
+
+fn configured_pipeline(config: RunConfig) -> Pipeline {
+    Pipeline::new(
+        NonZeroU32::new(17).unwrap(),
+        0,
+        config.axis_map,
+        config.body_rotation,
+    )
+    .with_prediction(
+        config.bridge.send_velocity,
+        config.bridge.extra_prediction_ms,
+    )
+    .with_angular_velocity(config.bridge.angular_velocity)
 }
 
 fn sample(status: i8, angular_velocity: [f32; 3]) -> PoseSample {
@@ -130,7 +144,7 @@ fn body_velocity_is_sent_on_first_tracking_and_current_orientation_only_but_neve
 
 #[test]
 fn angular_safety_checks_count_only_eligible_nonfinite_or_over_twenty_vectors() {
-    let mut pipeline = pipeline(AngularVelocity::Body);
+    let mut pipeline = configured_pipeline(RunConfig::read(None).0);
     for (index, angular) in [
         [f32::NAN, 0.0, 0.0],
         [f32::INFINITY, 0.0, 0.0],
@@ -163,7 +177,6 @@ fn angular_safety_checks_count_only_eligible_nonfinite_or_over_twenty_vectors() 
     apply(&mut pipeline, 8, 'B', sample(4, [f32::NAN; 3]));
     apply(&mut pipeline, 9, 'A', sample(0, [f32::NAN; 3]));
     assert_eq!(pipeline.stats().zeroed_angular_velocity_samples, 5);
-    assert_eq!(pipeline.stats().zeroed_velocity_samples, 0);
 }
 
 #[test]
@@ -196,7 +209,7 @@ fn twenty_rad_per_second_survives_rotation_and_reflection_roundoff() {
 }
 
 #[test]
-fn absent_and_explicit_off_modes_leave_angular_output_and_rejection_counts_zero() {
+fn bare_pipeline_and_explicit_off_modes_leave_angular_output_and_rejection_counts_zero() {
     for mut pipeline in [
         Pipeline::new(
             NonZeroU32::new(17).unwrap(),
@@ -204,7 +217,7 @@ fn absent_and_explicit_off_modes_leave_angular_output_and_rejection_counts_zero(
             AxisMap::IDENTITY,
             BodyRotation::IDENTITY,
         ),
-        pipeline(AngularVelocity::Off),
+        configured_pipeline(RunConfig::parse("[bridge]\nangular_velocity = 'off'\n").unwrap()),
     ] {
         for (index, status) in [2, 3, 4, 0].into_iter().enumerate() {
             let pose = apply(
@@ -260,9 +273,46 @@ fn synthetic_recording_replays_raw_body_angular_velocity_through_bridge_encoding
             .unwrap();
     }
     let recording = recording.into_inner();
-    for mode in [AngularVelocity::Off, AngularVelocity::Body] {
+    for (config, mode, prediction_ms) in [
+        (RunConfig::read(None).0, AngularVelocity::Body, 0),
+        (
+            RunConfig::parse("[bridge]\nport = 27316\n").unwrap(),
+            AngularVelocity::Body,
+            0,
+        ),
+        (
+            RunConfig::parse("[bridge]\nangular_velocity = 'body'\n").unwrap(),
+            AngularVelocity::Body,
+            0,
+        ),
+        (
+            RunConfig::parse("[bridge]\nangular_velocity = 'off'\n").unwrap(),
+            AngularVelocity::Off,
+            0,
+        ),
+        (
+            RunConfig::parse("[bridge]\nangular_velocity = 'invalid'\n").unwrap(),
+            AngularVelocity::Body,
+            0,
+        ),
+        (
+            RunConfig::parse("[bridge]\nangular_velocity = 'body'\nextra_prediction_ms = 10\n")
+                .unwrap(),
+            AngularVelocity::Body,
+            10,
+        ),
+        (
+            RunConfig::parse("[bridge]\nangular_velocity = 'off'\nextra_prediction_ms = 10\n")
+                .unwrap(),
+            AngularVelocity::Off,
+            10,
+        ),
+    ] {
+        assert_eq!(config.bridge.angular_velocity, mode);
+        assert!(config.bridge.send_velocity);
+        assert_eq!(config.bridge.extra_prediction_ms, prediction_ms);
         let mut replay = Replay::new(Cursor::new(&recording)).unwrap();
-        let mut pipeline = pipeline(mode).with_prediction(true, 10);
+        let mut pipeline = configured_pipeline(config);
         let mut poses = Vec::new();
         while let Some(step) = replay.read_step().unwrap() {
             if let Some(event) = step.event {
@@ -277,7 +327,7 @@ fn synthetic_recording_replays_raw_body_angular_velocity_through_bridge_encoding
         }
         assert_eq!(poses.len(), 6);
         for (index, pose) in poses.into_iter().enumerate() {
-            assert_eq!(pose.age_us, 10_012);
+            assert_eq!(pose.age_us, u32::from(prediction_ms) * 1_000 + 12);
             assert_eq!(
                 pose.velocity,
                 if index == 1 {

@@ -69,8 +69,8 @@ impl Default for BridgeSettings {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AngularVelocity {
-    #[default]
     Off,
+    #[default]
     Body,
 }
 
@@ -133,7 +133,7 @@ impl ConfigWarning {
             Self::Syntax => "設定の形式が違うため、既定値を使います。",
             Self::Port => "bridge.port は 1〜65535 にしてください。既定値を使います。",
             Self::BridgeMotion => {
-                "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'off'、0 を使います。"
+                "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
             }
             Self::BridgeIdentifyWait => {
                 "bridge.identify_wait_ms は 1,000〜30,000 の整数にしてください。既定値の 10,000 ms を使います。"
@@ -570,13 +570,18 @@ impl RunConfig {
         let mut handover_disabled = false;
         let mut handoff_roles_disabled = false;
         let mut host_query_disabled = false;
+        let mut angular_velocity_disabled = false;
         let result = match std::fs::read_to_string(path) {
             Ok(text) => {
                 // An explicit off switch survives unrelated validation failures.
-                if let Some(k4) = toml::from_str::<Value>(&text)
-                    .ok()
-                    .and_then(|value| value.get("k4").cloned())
-                {
+                let parsed = toml::from_str::<Value>(&text).ok();
+                angular_velocity_disabled = parsed
+                    .as_ref()
+                    .and_then(|value| value.get("bridge"))
+                    .and_then(|bridge| bridge.get("angular_velocity"))
+                    .and_then(Value::as_str)
+                    == Some("off");
+                if let Some(k4) = parsed.and_then(|value| value.get("k4").cloned()) {
                     wake_disabled = k4.get("wake").and_then(Value::as_bool) == Some(false);
                     rewake_disabled = k4.get("rewake").and_then(Value::as_bool) == Some(false);
                     handover_disabled = k4.get("handover").and_then(Value::as_bool) == Some(false);
@@ -596,6 +601,9 @@ impl RunConfig {
             Ok(config) => config,
             Err(warning) => {
                 let mut fallback = Self::default();
+                if angular_velocity_disabled {
+                    fallback.bridge.angular_velocity = AngularVelocity::Off;
+                }
                 if wake_disabled {
                     fallback.k4.wake = false;
                 }
@@ -1086,7 +1094,7 @@ mod tests {
             RunConfig::default().bridge,
             BridgeSettings {
                 send_velocity: true,
-                angular_velocity: AngularVelocity::Off,
+                angular_velocity: AngularVelocity::Body,
                 extra_prediction_ms: 0,
                 identify_wait_ms: 10_000,
             }
@@ -1120,9 +1128,43 @@ mod tests {
                         ..RunConfig::default()
                     };
                     assert_eq!(RunConfig::parse_with_warning(&text), Ok((expected, None)));
-                    fs::write(&path, text)?;
+                    fs::write(&path, &text)?;
                     assert_eq!(RunConfig::read(Some(&path)), (expected, None));
+                    assert_eq!(fs::read_to_string(&path)?, text);
                 }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_angular_off_survives_validation_fallback_without_rewriting_config() -> io::Result<()>
+    {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        assert_eq!(RunConfig::read(Some(&path)), (RunConfig::default(), None));
+        assert!(!path.exists());
+        for angular in ["'off'", "'body'", "'OFF'", "true", "0", "['off']", "{}"] {
+            for (invalid, warning) in [
+                ("port = 0\n", ConfigWarning::Port),
+                ("port = 'synthetic-private-port'\n", ConfigWarning::Syntax),
+                ("[space]\naxis_map = 'invalid'\n", ConfigWarning::AxisMap),
+            ] {
+                let text = format!(
+                    "[bridge]\nangular_velocity = {angular}\n{invalid}[k4]\nwake = false\n"
+                );
+                fs::write(&path, &text)?;
+                let mut expected = RunConfig::default();
+                expected.k4.wake = false;
+                if angular == "'off'" {
+                    expected.bridge.angular_velocity = AngularVelocity::Off;
+                }
+                assert_eq!(
+                    RunConfig::read(Some(&path)),
+                    (expected, Some(warning)),
+                    "{text}"
+                );
+                assert_eq!(fs::read_to_string(&path)?, text);
             }
         }
         Ok(())
@@ -1234,7 +1276,7 @@ mod tests {
                 match field {
                     "send_velocity" => expected.bridge.send_velocity = true,
                     "extra_prediction_ms" => expected.bridge.extra_prediction_ms = 0,
-                    "angular_velocity" => expected.bridge.angular_velocity = AngularVelocity::Off,
+                    "angular_velocity" => expected.bridge.angular_velocity = AngularVelocity::Body,
                     _ => unreachable!("only the three bridge motion fields are in this matrix"),
                 }
                 assert_eq!(
@@ -1271,7 +1313,7 @@ mod tests {
         assert_eq!(message, ConfigWarning::BridgeMotion.message());
         assert_eq!(
             message,
-            "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'off'、0 を使います。"
+            "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
         );
         assert!(!message.contains("synthetic-private"));
         assert!(!message.contains(path.to_string_lossy().as_ref()));

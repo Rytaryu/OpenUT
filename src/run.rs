@@ -2096,7 +2096,7 @@ mod startup_tests {
                 CameraRate::Hz60,
                 false
             ),
-            "起動時の設定　send_velocity=true angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
+            "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
         );
     }
 
@@ -2114,7 +2114,7 @@ mod startup_tests {
             assert_eq!(
                 effective_settings_line(config.bridge, FeatureSet::none(), CameraRate::Hz60, false),
                 format!(
-                    "起動時の設定　send_velocity={enabled} angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
+                    "起動時の設定　send_velocity={enabled} angular_velocity=body extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
                 )
             );
         }
@@ -2123,6 +2123,18 @@ mod startup_tests {
         assert_eq!(
             effective_settings_line(invalid.bridge, FeatureSet::none(), CameraRate::Hz60, false),
             effective_settings_line(defaults.bridge, FeatureSet::none(), CameraRate::Hz60, false)
+        );
+        let (invalid, warning) =
+            RunConfig::parse_with_warning("[bridge]\nangular_velocity = 'invalid'\n").unwrap();
+        assert_eq!(warning, Some(crate::config::ConfigWarning::BridgeMotion));
+        assert_eq!(
+            effective_settings_line(invalid.bridge, FeatureSet::none(), CameraRate::Hz60, false),
+            effective_settings_line(defaults.bridge, FeatureSet::none(), CameraRate::Hz60, false)
+        );
+        let off = RunConfig::parse("[bridge]\nangular_velocity = 'off'\n").unwrap();
+        assert_eq!(
+            effective_settings_line(off.bridge, FeatureSet::none(), CameraRate::Hz60, false),
+            "起動時の設定　send_velocity=true angular_velocity=off extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
         );
     }
 }
