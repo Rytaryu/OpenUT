@@ -364,3 +364,125 @@ fn role_changes_before_a_non_pose_end_are_recorded_without_changing_the_loss() {
         );
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+enum BoundaryEnd {
+    Recovery,
+    NonTracking,
+    Standby,
+    Unpair,
+    Disconnect,
+    Shutdown,
+}
+
+impl BoundaryEnd {
+    fn reason(self) -> EndReason {
+        match self {
+            Self::Recovery => EndReason::Recovered,
+            Self::NonTracking => EndReason::NonTracking(1),
+            Self::Standby => EndReason::Standby,
+            Self::Unpair | Self::Disconnect => EndReason::Disconnected,
+            Self::Shutdown => EndReason::Shutdown,
+        }
+    }
+
+    fn apply(self, pipeline: &mut Pipeline, at_ms: u64) {
+        match self {
+            Self::Recovery => at(pipeline, at_ms, &event(2)),
+            Self::NonTracking => at(pipeline, at_ms, &event(1)),
+            Self::Standby => at(
+                pipeline,
+                at_ms,
+                &status(11, TrackerStatusSubject::ThisTracker),
+            ),
+            Self::Unpair => at(
+                pipeline,
+                at_ms,
+                &DongleEvent::Pair {
+                    tracker: TrackerLabel('A'),
+                    unpaired: true,
+                },
+            ),
+            Self::Disconnect | Self::Shutdown => {
+                pipeline.finish_long_losses(at_ms, self.reason());
+            }
+        }
+    }
+}
+
+const BOUNDARY_ENDINGS: [BoundaryEnd; 6] = [
+    BoundaryEnd::Recovery,
+    BoundaryEnd::NonTracking,
+    BoundaryEnd::Standby,
+    BoundaryEnd::Unpair,
+    BoundaryEnd::Disconnect,
+    BoundaryEnd::Shutdown,
+];
+
+fn pending_loss_before_boundary() -> Pipeline {
+    let mut pipeline = pipeline();
+    at(&mut pipeline, 0, &event(2));
+    at(&mut pipeline, 1_000, &event(3));
+    at(&mut pipeline, 60_999, &event(4));
+    assert!(pipeline.take_long_loss_logs().is_empty());
+    pipeline
+}
+
+#[test]
+fn ending_events_at_the_threshold_or_later_match_timer_first_and_emit_each_record_once() {
+    for end_ms in [61_000, 61_001, 62_000] {
+        for ending in BOUNDARY_ENDINGS {
+            let mut records_by_order = Vec::new();
+            for timer_first in [false, true] {
+                let mut pipeline = pending_loss_before_boundary();
+                let mut records = Vec::new();
+                if timer_first {
+                    pipeline.advance_to(end_ms * 1_000);
+                    records.extend(pipeline.take_long_loss_logs());
+                }
+                ending.apply(&mut pipeline, end_ms);
+                records.extend(pipeline.take_long_loss_logs());
+                assert_eq!(
+                    records.len(),
+                    2,
+                    "ending {ending:?} at {end_ms}, timer first {timer_first}"
+                );
+                assert_eq!(records[0].kind, RecordKind::Started);
+                assert_eq!(records[1].kind, RecordKind::Ended(ending.reason()));
+                assert_eq!(records[0].at_ms, end_ms);
+                assert_eq!(records[1].at_ms, end_ms);
+                assert_eq!(records[0].elapsed_ms, end_ms - 1_000);
+                assert_eq!(records[1].elapsed_ms, end_ms - 1_000);
+                assert_eq!(
+                    records[1].distance_m,
+                    matches!(ending, BoundaryEnd::Recovery).then_some(0.0)
+                );
+                // The same terminal condition and a subsequent timer cannot
+                // emit another start or end for the completed episode.
+                ending.apply(&mut pipeline, end_ms + 1);
+                pipeline.advance_to((end_ms + 2) * 1_000);
+                assert!(pipeline.take_long_loss_logs().is_empty());
+                records_by_order.push(records);
+            }
+            assert_eq!(records_by_order[0], records_by_order[1]);
+        }
+    }
+}
+
+#[test]
+fn endings_one_millisecond_below_the_threshold_stay_unlogged_in_either_order() {
+    for ending in BOUNDARY_ENDINGS {
+        for timer_first in [false, true] {
+            let mut pipeline = pending_loss_before_boundary();
+            if timer_first {
+                pipeline.advance_to(60_999_000);
+            }
+            ending.apply(&mut pipeline, 60_999);
+            pipeline.advance_to(61_000_000);
+            assert!(
+                pipeline.take_long_loss_logs().is_empty(),
+                "subthreshold ending {ending:?}, timer first {timer_first}"
+            );
+        }
+    }
+}

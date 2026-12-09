@@ -32,6 +32,110 @@ fn close(actual: Option<f64>, expected: f64) {
     assert!((actual.expect("measured value") - expected).abs() < 1e-7);
 }
 
+fn loss_just_before_the_deadline() -> Detector {
+    let mut detector = connected_tracker();
+    assert!(pose(&mut detector, 1_000, 3, 0.0).is_empty());
+    assert!(detector.observe_status(2_000, true, 0).is_empty());
+    assert!(pose(&mut detector, 60_999, 4, 0.0).is_empty());
+    detector
+}
+
+fn end_loss(detector: &mut Detector, at_ms: u64, reason: EndReason) -> Vec<Record> {
+    match reason {
+        EndReason::Recovered => detector.observe_pose(
+            at_ms,
+            2,
+            Quat::IDENTITY,
+            Vec3::new(0.03, 0.04, 0.0),
+            Role::Client,
+        ),
+        EndReason::NonTracking(status) => pose(detector, at_ms, status, 0.0),
+        EndReason::Standby => detector.observe_status(at_ms, true, 11),
+        EndReason::Disconnected | EndReason::Shutdown => detector.finish(at_ms, reason),
+    }
+}
+
+#[test]
+fn recovery_at_or_after_the_deadline_is_independent_of_timer_order() {
+    for ended_at in [61_000, 61_001, 62_000] {
+        let mut ending_first = loss_just_before_the_deadline();
+        let records = end_loss(&mut ending_first, ended_at, EndReason::Recovered);
+        assert_eq!(records.len(), 2, "recovery at {ended_at}");
+        assert_eq!(records[0].kind, RecordKind::Started);
+        assert_eq!(records[1].kind, RecordKind::Ended(EndReason::Recovered));
+        assert_eq!(records[0].at_ms, ended_at);
+        assert_eq!(records[0].elapsed_ms, ended_at - 1_000);
+        assert_eq!(records[1].elapsed_ms, ended_at - 1_000);
+        assert!(records[0].own_loss_reported);
+        assert!(records[1].own_loss_reported);
+        close(records[1].distance_m, 0.05);
+        let mut timer_first = loss_just_before_the_deadline();
+        let mut expected = timer_first.advance_to(ended_at);
+        expected.extend(end_loss(&mut timer_first, ended_at, EndReason::Recovered));
+        assert_eq!(records, expected, "the event and timer order at {ended_at}");
+        for detector in [&mut ending_first, &mut timer_first] {
+            assert!(detector.advance_to(ended_at).is_empty());
+            assert!(end_loss(detector, ended_at + 1, EndReason::Recovered).is_empty());
+            assert!(
+                detector
+                    .finish(ended_at + 2, EndReason::Shutdown)
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
+fn other_endings_at_the_deadline_cannot_discard_a_qualified_loss() {
+    for reason in [
+        EndReason::Standby,
+        EndReason::Disconnected,
+        EndReason::Shutdown,
+        EndReason::NonTracking(1),
+        EndReason::NonTracking(0),
+        EndReason::NonTracking(-1),
+        EndReason::NonTracking(99),
+    ] {
+        for ended_at in [61_000, 61_001, 62_000] {
+            let mut ending_first = loss_just_before_the_deadline();
+            let records = end_loss(&mut ending_first, ended_at, reason);
+            assert_eq!(records.len(), 2, "{reason:?} at {ended_at}");
+            assert_eq!(records[0].kind, RecordKind::Started);
+            assert_eq!(records[1].kind, RecordKind::Ended(reason));
+            assert_eq!(records[1].distance_m, None);
+            let mut timer_first = loss_just_before_the_deadline();
+            let mut expected = timer_first.advance_to(ended_at);
+            expected.extend(end_loss(&mut timer_first, ended_at, reason));
+            assert_eq!(records, expected);
+            for detector in [&mut ending_first, &mut timer_first] {
+                assert!(detector.advance_to(ended_at + 1).is_empty());
+                assert!(end_loss(detector, ended_at + 2, reason).is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn ending_just_before_sixty_seconds_never_creates_a_start_or_an_end() {
+    for reason in [
+        EndReason::Recovered,
+        EndReason::Standby,
+        EndReason::Disconnected,
+        EndReason::Shutdown,
+        EndReason::NonTracking(1),
+    ] {
+        for timer_first in [false, true] {
+            let mut detector = loss_just_before_the_deadline();
+            if timer_first {
+                assert!(detector.advance_to(60_999).is_empty());
+            }
+            assert!(end_loss(&mut detector, 60_999, reason).is_empty());
+            assert!(detector.advance_to(62_000).is_empty());
+            assert!(detector.finish(63_000, EndReason::Shutdown).is_empty());
+        }
+    }
+}
+
 #[test]
 fn a_ninety_second_loss_has_one_start_and_one_recovery_with_the_raw_distance() {
     let mut detector = Detector::new(TrackerLabel('A'));

@@ -22,7 +22,8 @@ jobs:
   notify:
     if: >-
       github.repository == 'Rytaryu/OpenUT' &&
-      (github.event.label.name == 'role:impl' || github.event.label.name == 'role:review')
+      (github.event.label.name == 'role:impl' ||
+       (github.event.label.name == 'role:review' && !github.event.pull_request))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

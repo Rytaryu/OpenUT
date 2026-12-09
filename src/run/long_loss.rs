@@ -320,14 +320,18 @@ impl Detector {
     }
 
     fn end_episode(&mut self, reason: EndReason, position: Option<Vec3>) -> Vec<Record> {
+        // A terminal event can arrive before this timestamp's timer callback.
+        // Qualify the elapsed loss before taking it, preserving start/end order
+        // without requiring the caller to have advanced the timer first.
+        let mut records = self.advance_to(self.now_ms);
         let Some(episode) = self.episode.take().filter(|episode| episode.started) else {
-            return Vec::new();
+            return records;
         };
         let distance_m = position
             .zip(episode.previous_position)
             .map(|(current, previous)| (current - previous).norm())
             .filter(|distance| distance.is_finite());
-        vec![Record {
+        records.push(Record {
             at_ms: self.now_ms,
             tracker: self.tracker,
             role: episode.role,
@@ -340,7 +344,8 @@ impl Detector {
             stationary: episode.stationary,
             own_loss_reported: episode.own_loss_reported,
             distance_m,
-        }]
+        });
+        records
     }
 }
 
