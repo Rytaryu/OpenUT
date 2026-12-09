@@ -121,7 +121,7 @@ fn capture_settings(
     state: &mut view::settings::SettingsState,
 ) -> (egui::Context, Capture, egui::FullOutput) {
     let version = view::settings::version_text(openut::build_info::current());
-    assert_eq!(version, "0.1.0");
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
     let mut notify = openut::config::NotifyConfig::default();
     let mut autostart = false;
     capture_ui(|ui| {
@@ -284,7 +284,7 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
 
     state.change_page(SettingsPage::Version);
     let (ctx, capture, output) = capture_settings(&mut state);
-    assert_visible_text(&output, "0.1.0");
+    assert_visible_text(&output, env!("CARGO_PKG_VERSION"));
     for unwanted in ["開発版", "リリース", "コミット"] {
         assert_text_absent(&output, unwanted);
     }
