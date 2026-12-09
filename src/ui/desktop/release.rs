@@ -487,3 +487,77 @@ fn fail_install(state: &mut ReleaseState, failure: InstallFailure) {
     };
     state.install_failed(failure);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{fonts, frame};
+    use super::*;
+    use crate::ui::window_frame::WindowFrame;
+    use eframe::egui::{self, Pos2, Rect, Shape, vec2};
+    use openut::update::{ReleaseTransport, RequestSpec, Response, check_with};
+    use openut_core::display::Overall;
+
+    #[test]
+    fn first_check_result_repaints_the_banner_without_opening_settings_or_connecting_trackers() {
+        struct FakeTransport {
+            calls: usize,
+        }
+        impl ReleaseTransport for FakeTransport {
+            fn get(&mut self, request: RequestSpec) -> Result<Response, CheckFailure> {
+                self.calls += 1;
+                assert_eq!(request, openut::update::check_request());
+                Ok(Response {
+                    status: 200,
+                    bytes: br#"[{"draft":false,"tag_name":"v0.2.0","prerelease":true}]"#.to_vec(),
+                })
+            }
+        }
+
+        let mut state = ReleaseState::new(true, false, ReleaseSettings::default());
+        // Do not start the driver worker or real HTTP: only the existing result
+        // channel is replaced, while the production poll and UI paths run.
+        let mut desktop = ReleaseDesktop::new(None, false, &state);
+        let ticket = desktop.checks.tick(Duration::ZERO).unwrap();
+        let (send, receive) = mpsc::channel();
+        desktop.check = Some((ticket, receive));
+        assert!(!desktop.poll(&mut state));
+        assert!(!state.banner());
+        assert!(state.available.is_none());
+
+        let mut transport = FakeTransport { calls: 0 };
+        send.send(check_with(true, "0.1.0", &mut transport))
+            .unwrap();
+        assert_eq!(transport.calls, 1);
+        assert!(desktop.poll(&mut state));
+        assert!(state.banner());
+        assert_eq!(state.available.as_ref().unwrap().version, "0.2.0");
+        assert!(!desktop.poll(&mut state));
+
+        let context = egui::Context::default();
+        context.set_fonts(fonts::load().expect("Windows Japanese UI fonts"));
+        let mut bar = frame::Frame::new(WindowFrame::Custom);
+        let mut output = None;
+        for tick in 0..3 {
+            let mut current = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
+                    time: Some(tick as f64 / 1000.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    bar.reserve(ui);
+                    frame::release_banner(ui.ctx(), state.banner(), false);
+                    bar.show(ui, Overall::Waiting);
+                },
+            );
+            // This text-shape test has no GPU renderer to apply texture updates.
+            current.textures_delta.clear();
+            output = Some(current);
+        }
+        let output = output.unwrap();
+        assert!(output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, Shape::Text(shape)
+                if shape.galley.text() == model::UPDATE_BANNER)
+        }));
+    }
+}
