@@ -388,7 +388,7 @@ export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch
   };
   const must = async (method, path, body, useToken) => {
     const r = await call(method, path, body, useToken);
-    if (!r.ok) throw new Error(`${method} ${path} -> ${r.status} ${JSON.stringify(r.data)?.slice(0, 200)}`);
+    if (!r.ok) throw Object.assign(new Error(`${method} ${path} -> ${r.status} ${JSON.stringify(r.data)?.slice(0, 200)}`), { status: r.status });
     return r.data;
   };
   const list = async (path) => {
@@ -632,7 +632,17 @@ export async function run({
         const given = givenByHandoff(await gh.list(`/issues/${n}/events`), role, since);
         if (!given) await setRole(gh, n, labels, role);
         if ((!given || labels.includes(role)) && !(await wake(role, n))) return;
-        await gh.must('POST', `/issues/${n}/comments`, { body });
+        // A successful wake must not be repeated merely because its completion
+        // comment has a transient error. Retry that write, not the notification.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await gh.must('POST', `/issues/${n}/comments`, { body });
+            break;
+          } catch (error) {
+            if (attempt >= 2) throw error;
+            await sleep(1000);
+          }
+        }
       };
 
       // Public input never starts an autonomous review or a merge. Reading the
@@ -647,14 +657,37 @@ export async function run({
         && (c.body ?? '').includes(reviewMarker(kind)));
       let progress = null;
       for (const c of comments.filter((item) => item.user?.login === BOT)) {
-        const m = (c.body ?? '').match(/<!-- handoff:review-(pending|ready|failed|returning) (\S+) (\S+) -->/);
+        const m = (c.body ?? '').match(/<!-- handoff:review-(pending|verified|ready|failed|returning|blocked) (\S+) (\S+) -->/);
         if (m?.[3] === epoch) progress = { kind: m[1], sha: m[2], at: c.created_at };
       }
       // A reviewer request is explicit. Green WIP does not advance by itself,
       // and REQUEST_CHANGES cancels a request made before that review.
-      const waitingForChecks = ['pending', 'ready'].includes(progress?.kind)
+      const waitingForChecks = ['pending', 'verified', 'ready'].includes(progress?.kind)
         && !labels.some((label) => label.startsWith('role:') && label !== 'role:review');
       const requested = labels.includes('role:review') || waitingForChecks;
+      const reviewWasReady = botNoted('review-ready') || botNoted('review-verified');
+      // Only an explicit interruption can wake the original author before a
+      // successful review hand-off. A normal failed check stays with the run
+      // that created or updated the PR, without a new label or event.
+      const resume = comments.findLast((c) => c.user?.login === owner
+        && (c.body ?? '').split(/\r?\n/).some((line) => line === `再開依頼: ${role} ${sha}`)
+        && fullSha(sha));
+      const resumeMarker = resume && `<!-- handoff:author-resume ${sha} ${resume.id ?? resume.created_at} -->`;
+      if (resume && !comments.some((c) => c.user?.login === BOT && (c.body ?? '').includes(resumeMarker))) {
+        const fresh = await gh.must('GET', `/pulls/${n}`);
+        if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha
+            || fresh.head.repo?.full_name !== repo || fresh.user?.login !== owner
+            || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
+        await handBack(role, `作業回を中断した担当からの明示的な再開依頼を受け付けました。最新コミット \`${sha.slice(0, 7)}\` の残作業を確認してください。\n\n${SIGN}\n${resumeMarker}`, resume.created_at);
+        continue;
+      }
+      const authorKeepsChecks = async (reasons) => {
+        if (labels.includes('role:review')) await dropLabel(n, 'role:review');
+        if (!botNoted('review-blocked')) await gh.must('POST', `/issues/${n}/comments`, {
+          body: `最新のコミット \`${sha.slice(0, 7)}\` の必須検査が通っていません: ${reasons}。作成・修正した担当は同じ作業回で修正と再検査を行い、すべての検査が成功してからレビューを依頼してください。通常の検査失敗による担当ラベル・再開通知は発行しません。\n\n${SIGN}\n${reviewMarker('review-blocked')}`,
+        });
+        log(`#${n}: required check failure: active author keeps responsibility`);
+      };
       // A transport retry belongs to the failed head and its current author
       // role. It is not permission to review a new commit or green WIP. Finish
       // the interrupted author notice independently of any later CI result.
@@ -664,6 +697,10 @@ export async function run({
         if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha
             || fresh.head.repo?.full_name !== repo || fresh.user?.login !== owner
             || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
+        if (!approved && !reviewWasReady) {
+          await authorKeepsChecks('previous check failure');
+          continue;
+        }
         await handBack(role,
           `コミット \`${sha.slice(0, 7)}\` の必須検査が通っていませんでした。中断していた \`${role}\` の担当への通知を再試行しました。検査結果を確認し、レビューを依頼してください。\n\n${SIGN}\n${reviewMarker('review-failed')}`,
           progress.at);
@@ -712,9 +749,13 @@ export async function run({
               body: `既存PRの最新コミットに対するWindows buildを開始しました。\n\n${SIGN}\n${reviewMarker('review-build-started')}`,
             });
           }
-          log(`#${n}: required checks pending: next run`); continue;
+          log(`#${n}: ${sha}: required checks pending: ${JSON.stringify(checks.evidence)}`); continue;
         }
         if (checks.state === 'failure') {
+          if (!approved && !reviewWasReady) {
+            await authorKeepsChecks(checks.evidence.filter((item) => item.state === 'failure').map((item) => item.name).join(', '));
+            continue;
+          }
           if (progress?.kind === 'failed' && progress.sha === sha && !labels.includes('role:review')) {
             log(`#${n}: required check failure already reported`); continue;
           }
@@ -736,6 +777,9 @@ export async function run({
         }
         if (!approved && requested) {
           if (!(progress?.kind === 'ready' && progress.sha === sha)) {
+            if (!botNoted('review-verified')) await gh.must('POST', `/issues/${n}/comments`, {
+              body: `最新のコミット \`${sha.slice(0, 7)}\` の必須検査がすべて成功したことを確認しました。レビュー通知を進めます。\n\n${SIGN}\n${reviewMarker('review-verified')}`,
+            });
             await setRole(gh, n, labels, 'role:review');
             if (!(await wake('role:review', n))) continue;
             await gh.must('POST', `/issues/${n}/comments`, {

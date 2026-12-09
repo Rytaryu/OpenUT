@@ -17,7 +17,8 @@ const SHA = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
 const MERGE = 'c'.repeat(40);
 const OLD = 'd'.repeat(40);
-const REF = 'refs/pull/782/merge';
+const REF = 'refs/pull/782/head';
+const MERGE_REF = 'refs/pull/782/merge';
 const START = '2026-12-08T04:00:00Z';
 const AFTER = '2026-12-08T04:02:00Z';
 const PR = { number: 782, head: { sha: SHA }, base: { ref: 'main', sha: BASE }, merge_commit_sha: MERGE };
@@ -41,6 +42,8 @@ function fixture() {
     [`/commits/${SHA}/check-runs?filter=latest`, [successfulCheck()]],
     [`/code-scanning/analyses?ref=${encodeURIComponent(REF)}&tool_name=CodeQL`, successfulAnalyses()],
     [`/code-scanning/alerts?state=open&ref=${encodeURIComponent(REF)}&tool_name=CodeQL`, []],
+    [`/code-scanning/analyses?ref=${encodeURIComponent(MERGE_REF)}&tool_name=CodeQL`, []],
+    [`/code-scanning/alerts?state=open&ref=${encodeURIComponent(MERGE_REF)}&tool_name=CodeQL`, []],
   ]);
   const gets = new Map([[`/commits/${MERGE}`, { ok: true,
     data: { parents: [{ sha: BASE }, { sha: SHA }] } }]]);
@@ -77,8 +80,9 @@ test('a successful latest head has six independently verified evidence groups', 
   assert.equal(result.state, 'success');
   assert.equal(result.evidence.length, 6);
   assert.ok(result.evidence.every((item) => item.state === 'success'));
-  assert.ok(world.calls.includes(`/commits/${MERGE}`));
-  assert.ok(world.calls.some((path) => path.includes('refs%2Fpull%2F782%2Fmerge')));
+  assert.ok(!world.calls.includes(`/commits/${MERGE}`));
+  assert.ok(world.calls.some((path) => path.includes('refs%2Fpull%2F782%2Fhead')));
+  assert.ok(!world.calls.some((path) => path.includes('refs%2Fpull%2F782%2Fmerge')));
 });
 
 test('rerunning an older run cannot reuse the success of a newer-created run', () => {
@@ -276,9 +280,10 @@ test('a forged CodeQL check from another app or SHA does not pass', () => {
 });
 
 test('analyses require every configured language, the exact PR ref and a current commit', () => {
-  const options = { sha: SHA, mergeSha: MERGE, ref: REF, startedAt: START };
+  const options = { sha: SHA, ref: REF, startedAt: START };
   assert.equal(analysisState(successfulAnalyses(), options), 'success');
-  assert.equal(analysisState(successfulAnalyses(MERGE), options), 'success');
+  assert.equal(analysisState(successfulAnalyses(MERGE), options), 'pending');
+  assert.equal(analysisState(successfulAnalyses(MERGE), { ...options, sha: MERGE }), 'success');
   assert.equal(analysisState(successfulAnalyses(OLD), options), 'pending');
   assert.equal(analysisState(successfulAnalyses().slice(0, -1), options), 'pending');
   assert.equal(analysisState(successfulAnalyses().map((item) => ({ ...item, ref: 'refs/heads/main' })), options), 'pending');
@@ -297,17 +302,83 @@ test('the newest analysis in each language decides, including upload errors', ()
 });
 
 test('synthetic merge SARIF requires the current base and head as exactly two ordered parents', async () => {
-  const key = `/code-scanning/analyses?ref=${encodeURIComponent(REF)}&tool_name=CodeQL`;
+  const headKey = `/code-scanning/analyses?ref=${encodeURIComponent(REF)}&tool_name=CodeQL`;
+  const key = `/code-scanning/analyses?ref=${encodeURIComponent(MERGE_REF)}&tool_name=CodeQL`;
+  const mergeAnalyses = successfulAnalyses(MERGE).map((item) => ({ ...item, ref: MERGE_REF }));
   const valid = fixture();
-  valid.lists.set(key, successfulAnalyses(MERGE));
+  valid.lists.set(headKey, []);
+  valid.lists.set(key, mergeAnalyses);
   assert.equal((await valid.check()).state, 'success');
   for (const parents of [[{ sha: OLD }, { sha: SHA }], [{ sha: BASE }, { sha: OLD }],
     [{ sha: SHA }, { sha: BASE }], [{ sha: BASE }], [{ sha: BASE }, { sha: SHA }, { sha: OLD }]]) {
     const world = fixture();
-    world.lists.set(key, successfulAnalyses(MERGE));
+    world.lists.set(headKey, []);
+    world.lists.set(key, mergeAnalyses);
     world.gets.set(`/commits/${MERGE}`, { ok: true, data: { parents } });
     assert.equal((await world.check()).state, 'pending');
   }
+});
+
+test('default-setup head uploads pass even when the unused merge ref does not exist', async () => {
+  const world = fixture();
+  for (const key of [...world.lists.keys()].filter((path) => path.includes(encodeURIComponent(MERGE_REF)))) {
+    world.lists.set(key, Object.assign(new Error('Synthetic missing ref'), { status: 404 }));
+  }
+  world.gets.set(`/commits/${MERGE}`, { ok: false, status: 404 });
+  const result = await world.check();
+  assert.equal(result.state, 'success');
+  assert.equal(result.evidence.find((item) => item.name === 'CodeQL upload').refMode, 'head');
+  assert.ok(world.calls.every((path) => !path.includes(encodeURIComponent(MERGE_REF)) && !path.includes(MERGE)));
+});
+
+test('an absent head ref falls back to one complete parent-verified merge snapshot', async () => {
+  const world = fixture();
+  world.lists.set(`/code-scanning/analyses?ref=${encodeURIComponent(REF)}&tool_name=CodeQL`,
+    Object.assign(new Error('Synthetic missing ref'), { status: 404 }));
+  world.lists.set(`/code-scanning/analyses?ref=${encodeURIComponent(MERGE_REF)}&tool_name=CodeQL`,
+    successfulAnalyses(MERGE).map((item) => ({ ...item, ref: MERGE_REF })));
+  const result = await world.check();
+  assert.equal(result.state, 'success');
+  assert.equal(result.evidence.find((item) => item.name === 'CodeQL upload').refMode, 'merge');
+  assert.ok(world.calls.includes(`/commits/${MERGE}`));
+});
+
+test('partial or failed current head analyses cannot be filled with languages from another ref', async () => {
+  for (const error of [null, 'Synthetic analysis error']) {
+    const world = fixture();
+    const head = successfulAnalyses().slice(0, 1);
+    if (error) head[0].error = error;
+    world.lists.set(`/code-scanning/analyses?ref=${encodeURIComponent(REF)}&tool_name=CodeQL`, head);
+    world.lists.set(`/code-scanning/analyses?ref=${encodeURIComponent(MERGE_REF)}&tool_name=CodeQL`,
+      successfulAnalyses(MERGE).slice(1).map((item) => ({ ...item, ref: MERGE_REF })));
+    const result = await world.check();
+    assert.equal(result.state, error ? 'failure' : 'pending');
+    assert.ok(!world.calls.some((path) => path.includes(encodeURIComponent(MERGE_REF))));
+  }
+});
+
+test('an old head or cross-paired head/merge ref and SHA never satisfies the upload group', async () => {
+  const headKey = `/code-scanning/analyses?ref=${encodeURIComponent(REF)}&tool_name=CodeQL`;
+  const mergeKey = `/code-scanning/analyses?ref=${encodeURIComponent(MERGE_REF)}&tool_name=CodeQL`;
+  for (const analyses of [successfulAnalyses(OLD), successfulAnalyses(MERGE),
+    successfulAnalyses().map((item) => ({ ...item, ref: MERGE_REF }))]) {
+    const world = fixture();
+    world.lists.set(headKey, analyses);
+    world.lists.set(mergeKey, successfulAnalyses().map((item) => ({ ...item, ref: MERGE_REF })));
+    assert.equal((await world.check()).state, 'pending');
+  }
+});
+
+test('diagnostics identify the failed API group and status without copying its response', async () => {
+  const world = fixture();
+  world.lists.set(`/code-scanning/alerts?state=open&ref=${encodeURIComponent(REF)}&tool_name=CodeQL`,
+    Object.assign(new Error('private token or raw alert body'), { status: 403 }));
+  const result = await world.check();
+  assert.equal(result.state, 'pending');
+  assert.deepEqual(result.evidence.at(-1), { name: 'CodeQL alerts', state: 'pending', reason: 'api-unreadable', httpStatus: 403 });
+  assert.ok(!JSON.stringify(result).includes('private'));
+  assert.ok(!JSON.stringify(result).includes('token'));
+  assert.ok(result.evidence.every((item) => /^[a-z][a-z-]+$/.test(item.reason)));
 });
 
 test('unreadable, missing or malformed CodeQL evidence fails closed without exposing response details', async () => {
