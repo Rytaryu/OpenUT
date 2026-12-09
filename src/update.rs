@@ -12,7 +12,6 @@ pub mod install_io;
 pub const RELEASES_URL: &str = "https://api.github.com/repos/Rytaryu/OpenUT/releases?per_page=20";
 pub const RELEASES_PAGE: &str = "https://github.com/Rytaryu/OpenUT/releases";
 pub const RESPONSE_LIMIT: usize = 1_048_576;
-pub const INITIAL_DELAY: Duration = Duration::from_secs(10);
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 pub const INSTALLER_LIMIT: u64 = 256 * 1024 * 1024;
 pub const CHECKSUM_LIMIT: u64 = 1024;
@@ -254,7 +253,7 @@ impl CheckSchedule {
     pub fn new(enabled: bool, now: Duration) -> Self {
         Self {
             enabled,
-            due: now.saturating_add(INITIAL_DELAY),
+            due: now,
             generation: 0,
             in_flight: None,
             notice: None,

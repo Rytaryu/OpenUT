@@ -225,19 +225,40 @@ fn disabled_check_has_no_transport_call_and_request_contains_only_public_constan
 }
 
 #[test]
+fn first_check_is_due_at_startup_including_a_nonzero_clock_origin() {
+    for now in [Duration::ZERO, Duration::from_secs(7_000)] {
+        let mut schedule = CheckSchedule::new(true, now);
+        if let Some(before) = now.checked_sub(Duration::from_nanos(1)) {
+            assert!(schedule.tick(before).is_none());
+        }
+        assert!(schedule.tick(now).is_some());
+        assert!(schedule.tick(now).is_none());
+    }
+}
+
+#[test]
+fn disabled_startup_does_not_schedule_a_check_until_enabled() {
+    let mut schedule = CheckSchedule::new(false, Duration::ZERO);
+    assert!(schedule.tick(Duration::ZERO).is_none());
+    let later = CHECK_INTERVAL * 2;
+    assert!(schedule.tick(later).is_none());
+    schedule.set_enabled(true, later);
+    assert!(schedule.tick(later).is_some());
+}
+
+#[test]
 fn chronological_polling_replay_drops_disabled_results_and_retains_announced_version_on_failure() {
     let mut schedule = CheckSchedule::new(true, Duration::ZERO);
-    assert!(schedule.tick(Duration::from_secs(9)).is_none());
-    let first = schedule.tick(Duration::from_secs(10)).unwrap();
+    let first = schedule.tick(Duration::ZERO).unwrap();
     assert!(schedule.tick(Duration::from_secs(20)).is_none());
     let notice = select("0.1.0", vec![release("0.2.0")]).unwrap();
     assert!(schedule.complete(first, Ok(Some(notice.clone()))));
-    assert!(schedule.tick(Duration::from_secs(86_409)).is_none());
-    let second = schedule.tick(Duration::from_secs(86_410)).unwrap();
+    assert!(schedule.tick(Duration::from_secs(86_399)).is_none());
+    let second = schedule.tick(Duration::from_secs(86_400)).unwrap();
     assert!(schedule.complete(second, Err(CheckFailure::Timeout)));
     assert_eq!(schedule.notice(), Some(&notice));
-    let third = schedule.tick(Duration::from_secs(172_810)).unwrap();
-    schedule.set_enabled(false, Duration::from_secs(172_811));
+    let third = schedule.tick(Duration::from_secs(172_800)).unwrap();
+    schedule.set_enabled(false, Duration::from_secs(172_801));
     assert!(schedule.notice().is_none());
     assert!(!schedule.complete(third, Ok(Some(notice.clone()))));
     assert!(schedule.tick(Duration::from_secs(300_000)).is_none());
