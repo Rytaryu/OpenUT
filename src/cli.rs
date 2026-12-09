@@ -11,8 +11,10 @@ use std::time::Duration;
 
 use openut::{
     calib_attempt,
-    calib_attempt_report::{write_motion_report, write_report},
-    calib_flow::{CalibrationFlowConfig, replay_attempt_with_motion},
+    calib_attempt_report::{
+        write_comparison_report, write_motion_report, write_overlap_report, write_report,
+    },
+    calib_flow::{CalibrationAttempt, CalibrationFlowConfig, replay_attempt_with_motion},
     driver_reg::{self, DriverAction},
     run,
     steamvr_settings::HubToggle,
@@ -55,7 +57,10 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --max-position-rms-m --max-orientation-spread-deg --lever-regularization
   --scale-observability-min-m --min-scale --max-scale --fix-scale (true または false)
   --scale-se-max --scale-jackknife-blocks
-  --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag";
+  --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag
+評価
+  --transform-from FILE（FILEの変換で入力の記録を評価）
+  --compare-with FILE（FILEの変換と比較）";
 
 #[cfg(any(windows, test))]
 pub(crate) enum DesktopRequest {
@@ -359,11 +364,13 @@ fn run_value(value: Option<OsString>) -> Result<OsString, String> {
         .ok_or_else(|| RUN_USAGE.to_owned())
 }
 
-type ReplayOverride = Box<dyn FnOnce(&mut CalibrationFlowConfig)>;
+type ReplayOverride = Box<dyn Fn(&mut CalibrationFlowConfig)>;
 
 struct CalibReplayOptions {
     path: PathBuf,
     overrides: Vec<ReplayOverride>,
+    transform_from: Option<PathBuf>,
+    compare_with: Option<PathBuf>,
 }
 
 fn parse_calib_replay(
@@ -391,18 +398,31 @@ fn parse_calib_replay(
     let mut options = CalibReplayOptions {
         path: path.into(),
         overrides: Vec::new(),
+        transform_from: None,
+        compare_with: None,
     };
     let mut seen = BTreeSet::new();
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(usage)?;
+        if !seen.insert(flag.clone()) {
+            return Err(usage());
+        }
+        if flag == "--transform-from" || flag == "--compare-with" {
+            if value.is_empty() || value.to_string_lossy().starts_with("--") {
+                return Err(usage());
+            }
+            if flag == "--transform-from" {
+                options.transform_from = Some(value.into());
+            } else {
+                options.compare_with = Some(value.into());
+            }
+            continue;
+        }
         let change = replay_override(
             flag.to_str().ok_or_else(usage)?,
             value.to_str().ok_or_else(usage)?,
         )
         .ok_or_else(usage)?;
-        if !seen.insert(flag) {
-            return Err(usage());
-        }
         options.overrides.push(change);
     }
     Ok(Some(options))
@@ -501,8 +521,38 @@ fn run_calib_replay(
         return writeln!(out, "{CALIB_REPLAY_USAGE}\n{CALIB_REPLAY_OPTIONS}")
             .map_err(calib_output_error);
     };
-    let (trace, used_defaults) = calib_attempt::read_with_refinement_defaults(&options.path)
-        .map_err(|error| {
+    let (trace, attempt, motion) = replay_file(&options.path, &options.overrides, out)?;
+    write_report(out, &attempt).map_err(calib_output_error)?;
+    if let Some(path) = &options.transform_from {
+        let (reference, reference_replay, _) = replay_file(path, &options.overrides, out)?;
+        write_overlap_report(out, &trace, &attempt, &reference, &reference_replay)
+            .map_err(calib_output_error)?;
+    } else if trace.after.is_some() {
+        write_overlap_report(out, &trace, &attempt, &trace, &attempt)
+            .map_err(calib_output_error)?;
+    }
+    if let Some(path) = &options.compare_with {
+        let (other, other_replay, _) = replay_file(path, &options.overrides, out)?;
+        write_comparison_report(out, &attempt, &other, &other_replay)
+            .map_err(calib_output_error)?;
+    }
+    write_motion_report(out, motion.as_ref()).map_err(calib_output_error)
+}
+
+fn replay_file(
+    path: &Path,
+    overrides: &[ReplayOverride],
+    out: &mut impl Write,
+) -> Result<
+    (
+        calib_attempt::AttemptTrace,
+        CalibrationAttempt,
+        Option<openut_space::calib::MotionDiagnostics>,
+    ),
+    String,
+> {
+    let (trace, used_defaults) =
+        calib_attempt::read_with_refinement_defaults(path).map_err(|error| {
             format!(
                 "キャリブレーションの試行を読み込めませんでした（{}）。",
                 error.kind()
@@ -516,7 +566,7 @@ fn run_calib_replay(
         .map_err(calib_output_error)?;
     }
     let mut config = trace.config.clone();
-    for change in options.overrides {
+    for change in overrides {
         change(&mut config);
     }
     if config.fit.scale_jackknife_blocks < 2 {
@@ -532,8 +582,7 @@ fn run_calib_replay(
     }
     let (attempt, motion) = replay_attempt_with_motion(&trace, config)
         .ok_or_else(|| "記録されたキャリブレーションの試行を再生できませんでした。".to_owned())?;
-    write_report(out, &attempt).map_err(calib_output_error)?;
-    write_motion_report(out, motion.as_ref()).map_err(calib_output_error)
+    Ok((trace, attempt, motion))
 }
 
 fn calib_output_error(error: io::Error) -> String {
@@ -1148,6 +1197,15 @@ mod command_tests {
             vec!["synthetic.json", "--scale-se-floor", "-0.01"],
             vec!["synthetic.json", "--scale-se-floor", "NaN"],
             vec!["synthetic.json", "--scale-se-floor", "inf"],
+            vec!["synthetic.json", "--transform-from", ""],
+            vec!["synthetic.json", "--transform-from", "--compare-with"],
+            vec![
+                "synthetic.json",
+                "--compare-with",
+                "other.json",
+                "--compare-with",
+                "duplicate.json",
+            ],
             vec!["synthetic.json", "--scale-hac-lag", "-1"],
             vec!["synthetic.json", "--scale-hac-lag", "0.5"],
             vec!["synthetic.json", "--scale-hac-lag", "18446744073709551616"],
