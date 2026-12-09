@@ -149,6 +149,16 @@ fn cp932_registration_restart_hub_and_uninstall_replay() {
 
 #[test]
 fn undecodable_registry_stops_commands_without_modifying_it_or_logging_paths() {
+    // A lone CP932 lead byte is valid in some SBCS code pages (for example,
+    // 0x83 is U+0192 in Windows-1252). Pin this malformed-CP932 fixture only on
+    // the test thread instead of depending on the Windows runner's ACP.
+    #[cfg(windows)]
+    crate::vrpaths::with_code_page(932, undecodable_registry_replay);
+    #[cfg(not(windows))]
+    undecodable_registry_replay();
+}
+
+fn undecodable_registry_replay() {
     let fixture = fixture();
     let bytes = [
         br#"{"runtime":[""#.as_slice(),
