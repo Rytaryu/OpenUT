@@ -1,5 +1,6 @@
 use super::*;
 
+mod encoding;
 #[cfg(windows)]
 mod native;
 mod recovery;

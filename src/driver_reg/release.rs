@@ -430,13 +430,11 @@ impl DriverRegistration {
     }
 
     fn uninstall_snapshot(&self) -> Result<Option<(PathBuf, Vec<ExternalDriver>)>, DriverError> {
-        let bytes = match fs::read(&self.registry) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(Failure::ReadRegistry(error.kind()).into()),
+        let registry = match crate::vrpaths::read(&self.registry) {
+            Ok(registry) => registry,
+            Err(crate::vrpaths::ReadError::Io(io::ErrorKind::NotFound)) => return Ok(None),
+            Err(error) => return Err(error.into()),
         };
-        let registry: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRegistry)?;
         let object = registry.as_object().ok_or(Failure::InvalidRegistry)?;
         let runtime = match object.get("runtime") {
             None => return Ok(None),
@@ -461,14 +459,11 @@ impl DriverRegistration {
     }
 
     fn snapshot(&self) -> Result<(PathBuf, Vec<ExternalDriver>), DriverError> {
-        let utility = find_vrpathreg(&self.registry)?;
+        let registry = crate::vrpaths::read(&self.registry)?;
+        let utility = runtime_utility(&registry)?;
         if !utility.is_file() {
             return Err(Failure::MissingUtility.into());
         }
-        let bytes =
-            fs::read(&self.registry).map_err(|error| Failure::ReadRegistry(error.kind()))?;
-        let registry: serde_json::Value =
-            serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRegistry)?;
         Ok((utility, driver_entries(&registry)))
     }
 }
