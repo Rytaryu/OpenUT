@@ -112,6 +112,7 @@ fn a_default_live_runtime_reports_the_current_session_without_stopping_or_config
         reports_dir: directory.0.join("reports"),
         app_log_dir: None,
         recording_dir: Some(directory.0.join("OpenUT/dongle")),
+        calibration_attempts_dir: None,
         config_path: None,
         tracker_names_path: None,
         environment: Environment::default(),
