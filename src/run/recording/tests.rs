@@ -617,7 +617,14 @@ fn repeated_delete_failure_with_unknown_free_space_pauses_at_the_limit_and_resum
         notices.extend(recording.notices());
         notices.iter().any(|line| line.contains("一時止めました"))
     });
-    assert!(super::cleanup::scan_usage(&root).unwrap() <= 16_384);
+    wait(|| match super::cleanup::scan_usage(&root) {
+        Ok(bytes) => {
+            assert!(bytes <= 16_384, "stored bytes exceeded the hard limit");
+            true
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => panic!("size observer failed: {:?}", error.kind()),
+    });
     assert!(files.observations.load(Ordering::Relaxed) > 0);
     assert_eq!(pipeline_trace(Some(&mut recording)), expected);
     let current = root.join("20260101-000000");
