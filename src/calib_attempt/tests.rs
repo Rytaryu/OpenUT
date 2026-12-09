@@ -27,6 +27,7 @@ fn trace(start_ms: u64, elapsed: Duration) -> AttemptTrace {
         diagnostics: None,
         steamvr: None,
         dashboard: None,
+        after: None,
     }
 }
 

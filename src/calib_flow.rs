@@ -11,7 +11,9 @@ use openut_space::calib::{
 use openut_space::fingerprint::{SpaceChange, SpaceFingerprint};
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
 
-use crate::calib_attempt::{AttemptEnd, AttemptEvent, AttemptTrace, ButtonStart};
+use crate::calib_attempt::{
+    AfterEnd, AfterTrace, AttemptEnd, AttemptEvent, AttemptTrace, ButtonStart,
+};
 use crate::steamvr::client::PoseDiagnostics;
 
 mod button;
@@ -23,6 +25,7 @@ const SAVE_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const SAVE_RETRY_DEADLINE: Duration = Duration::from_secs(2);
 const SAVING_MIN_VISIBLE: Duration = Duration::from_millis(500);
 const SAVING_ACK_TIMEOUT: Duration = Duration::from_secs(1);
+const AFTER_DURATION: Duration = Duration::from_secs(60);
 
 /// The fit settings and presentation timing recorded with an attempt.
 #[derive(Clone, Debug, PartialEq)]
@@ -301,6 +304,7 @@ impl Attempt {
                 end,
                 steamvr: None,
                 dashboard: None,
+                after: None,
                 diagnostics: Some(AttemptDiagnostics {
                     progress: CountProgress {
                         last_counted: self.progress.last_counted.map(relative),
@@ -388,6 +392,15 @@ struct SaveSession {
     previous_writes: u32,
 }
 
+struct AfterCollection {
+    attempt: CalibrationAttempt,
+    pair: CalibrationPair,
+    fingerprint: SpaceFingerprint,
+    origin: Duration,
+    completed_at: Duration,
+    deadline: Duration,
+}
+
 impl SaveSession {
     fn new(record: CalibrationRecord, pair: Option<CalibrationPair>, now: Duration) -> Self {
         Self {
@@ -418,6 +431,9 @@ pub struct CalibrationFlow {
     overlay_visible: bool,
     buttons: button::ButtonStarts,
     completed_seen: bool,
+    attempt_started_at: Option<Duration>,
+    after: Option<AfterCollection>,
+    last_observed_at: Duration,
 }
 
 impl CalibrationFlow {
@@ -441,6 +457,9 @@ impl CalibrationFlow {
             overlay_visible: false,
             buttons: button::ButtonStarts::default(),
             completed_seen: false,
+            attempt_started_at: None,
+            after: None,
+            last_observed_at: Duration::ZERO,
         }
     }
 
@@ -459,6 +478,43 @@ impl CalibrationFlow {
 
     pub fn is_collecting(&self) -> bool {
         matches!(self.state, State::Collecting(_))
+    }
+
+    /// The post-calibration recording interval, on the shared monotonic clock.
+    pub fn after_window(&self) -> Option<RangeInclusive<Duration>> {
+        self.after
+            .as_ref()
+            .map(|after| after.completed_at..=after.deadline)
+    }
+
+    /// Stops post-calibration recording without changing the presentation state.
+    pub fn finish_after_at(&mut self, now: Duration, reason: AfterEnd) {
+        self.observe_clock(now);
+        self.advance_after(now);
+        self.finish_after(reason);
+    }
+
+    fn advance_after(&mut self, now: Duration) {
+        if self
+            .after
+            .as_ref()
+            .is_some_and(|after| now >= after.deadline)
+        {
+            self.finish_after(AfterEnd::Elapsed);
+        }
+    }
+
+    fn finish_after(&mut self, reason: AfterEnd) {
+        if let Some(mut after) = self.after.take() {
+            if let Some(trace) = &mut after.attempt.trace.after {
+                trace.end = reason;
+            }
+            self.finished_attempts.push(after.attempt);
+        }
+    }
+
+    fn observe_clock(&mut self, at: Duration) {
+        self.last_observed_at = self.last_observed_at.max(at);
     }
 
     /// Inclusive bounds for samples in the active trial, on the shared clock.
@@ -485,11 +541,13 @@ impl CalibrationFlow {
         started_at_unix_ms: u64,
         button_start: Option<ButtonStart>,
     ) -> bool {
+        self.observe_clock(now);
         if matches!(self.state, State::Collecting(_) | State::Saving(_))
             || self.retained_save.is_some()
         {
             return false;
         }
+        self.finish_after_at(now, AfterEnd::NewAttempt);
         let Some(fingerprint) = self.fingerprint else {
             let failure = CalibrationFailure::SpaceUnavailable;
             self.state = State::Failed(failure);
@@ -503,6 +561,7 @@ impl CalibrationFlow {
                     end: AttemptEnd::Failed(failure),
                     steamvr: None,
                     dashboard: None,
+                    after: None,
                     diagnostics: Some(AttemptDiagnostics::default()),
                 },
             });
@@ -527,6 +586,7 @@ impl CalibrationFlow {
             last_fit_error: None,
         }));
         self.completed_seen = false;
+        self.attempt_started_at = Some(now);
         self.refresh_button_context(now);
         true
     }
@@ -623,6 +683,7 @@ impl CalibrationFlow {
     }
 
     pub fn cancel_at(&mut self, now: Duration) {
+        self.observe_clock(now);
         if self.is_collecting() {
             self.complete_attempt(now, AttemptEnd::Cancelled, State::Idle);
         }
@@ -631,6 +692,7 @@ impl CalibrationFlow {
     /// Finishes diagnostic records on application shutdown without starting I/O.
     /// Unlike the UI cancel action, shutdown also abandons an unwritten save.
     pub fn shutdown_at(&mut self, now: Duration) {
+        self.finish_after_at(now, AfterEnd::Shutdown);
         match &self.state {
             State::Collecting(_) => self.cancel_at(now),
             State::Saving(save) => {
@@ -661,6 +723,17 @@ impl CalibrationFlow {
     }
 
     pub fn set_fingerprint_at(&mut self, fingerprint: Option<SpaceFingerprint>, now: Duration) {
+        self.observe_clock(now);
+        self.advance_after(now);
+        if let Some(after) = &self.after {
+            match fingerprint {
+                None => self.finish_after(AfterEnd::SteamvrQuit),
+                Some(current) if after.fingerprint.compare(&current) == SpaceChange::Changed => {
+                    self.finish_after(AfterEnd::SpaceChanged);
+                }
+                Some(_) => {}
+            }
+        }
         if self
             .fingerprint
             .zip(fingerprint)
@@ -704,6 +777,18 @@ impl CalibrationFlow {
     }
 
     pub fn add_tracker(&mut self, device: u32, sample: TimedSample) {
+        if let Some(after) = &mut self.after
+            && after.pair.tracker == device
+            && sample.at >= after.completed_at
+            && sample.at < after.deadline
+            && valid_after_pose(sample.pose)
+            && let Some(trace) = &mut after.attempt.trace.after
+        {
+            trace.events.push(AttemptEvent::Tracker {
+                device: trace.tracker,
+                sample: relative_sample(sample, after.origin),
+            });
+        }
         if let State::Collecting(attempt) = &mut self.state
             && attempt
                 .button_start
@@ -728,6 +813,19 @@ impl CalibrationFlow {
         sample: TimedSample,
         _hand: Option<ControllerHand>,
     ) -> bool {
+        if let Some(after) = &mut self.after
+            && after.pair.controller == Some(device)
+            && sample.at >= after.completed_at
+            && sample.at < after.deadline
+            && valid_after_pose(sample.pose)
+            && let Some(trace) = &mut after.attempt.trace.after
+        {
+            trace.events.push(AttemptEvent::Controller {
+                device: trace.controller,
+                sample: relative_sample(sample, after.origin),
+            });
+            return true;
+        }
         if let State::Collecting(attempt) = &mut self.state
             && sample.at <= attempt.deadline
             && attempt.collector.add_controller(device, sample)
@@ -982,6 +1080,8 @@ impl CalibrationFlow {
     }
 
     fn advance_saved(&mut self, now: Duration) {
+        self.observe_clock(now);
+        self.advance_after(now);
         let State::Saving(save) = &self.state else {
             return;
         };
@@ -999,7 +1099,7 @@ impl CalibrationFlow {
             self.completed_seen = self.overlay_visible;
             self.retained_save = None;
             self.retained_attempt = None;
-            self.finish_pending_attempt(AttemptEnd::Completed);
+            self.begin_after(save, now.max(written));
         }
     }
 
@@ -1052,7 +1152,7 @@ impl CalibrationFlow {
             }
         } else if !visible {
             // A successful write need not wait for an image nobody can see.
-            self.advance_saved(Duration::ZERO);
+            self.advance_saved(at);
         }
         self.refresh_button_context(at);
     }
@@ -1061,6 +1161,39 @@ impl CalibrationFlow {
         if let Some(mut attempt) = self.pending_attempt.take() {
             attempt.trace.end = end;
             self.finished_attempts.push(attempt);
+        }
+    }
+
+    fn begin_after(&mut self, save: SaveSession, now: Duration) {
+        let now = now.max(self.last_observed_at);
+        let pair = save.pair.filter(|pair| pair.controller.is_some());
+        let anonymous = self
+            .pending_attempt
+            .as_ref()
+            .and_then(|attempt| attempt.trace.diagnostics.as_ref())
+            .and_then(|diagnostics| diagnostics.pair);
+        let (Some(pair), Some(anonymous), Some(origin)) =
+            (pair, anonymous, self.attempt_started_at)
+        else {
+            self.finish_pending_attempt(AttemptEnd::Completed);
+            return;
+        };
+        if let Some(mut attempt) = self.pending_attempt.take() {
+            attempt.trace.end = AttemptEnd::Completed;
+            attempt.trace.after = Some(AfterTrace {
+                tracker: anonymous.tracker,
+                controller: anonymous.controller,
+                end: AfterEnd::Elapsed,
+                events: Vec::new(),
+            });
+            self.after = Some(AfterCollection {
+                attempt,
+                pair,
+                fingerprint: save.record.fingerprint,
+                origin,
+                completed_at: now,
+                deadline: now.saturating_add(AFTER_DURATION),
+            });
         }
     }
 
@@ -1074,6 +1207,7 @@ impl CalibrationFlow {
         let attempt = self
             .pending_attempt
             .as_mut()
+            .or_else(|| self.after.as_mut().map(|after| &mut after.attempt))
             .or_else(|| self.finished_attempts.last_mut());
         if let Some(attempt) = attempt {
             attempt.trace.steamvr = Some(diagnostics);
@@ -1259,11 +1393,19 @@ fn replay_attempt_observed(
     let mut attempt = flow.take_attempts().pop()?;
     attempt.trace.steamvr.clone_from(&trace.steamvr);
     attempt.trace.dashboard.clone_from(&trace.dashboard);
+    attempt.trace.after.clone_from(&trace.after);
     if let (Some(recorded), Some(replayed)) = (&trace.diagnostics, &mut attempt.trace.diagnostics) {
         // Disk writes are external events; pose replay cannot reproduce their count.
         replayed.save_retries = recorded.save_retries;
     }
     Some(attempt)
+}
+
+fn valid_after_pose(pose: Pose) -> bool {
+    [pose.position.x, pose.position.y, pose.position.z]
+        .into_iter()
+        .all(f64::is_finite)
+        && pose.rotation.normalized().is_some()
 }
 
 #[cfg(test)]
@@ -1875,6 +2017,7 @@ mod tests {
                 diagnostics: Some(AttemptDiagnostics::default()),
                 steamvr: None,
                 dashboard: None,
+                after: None,
             },
         });
         (flow, candidate)

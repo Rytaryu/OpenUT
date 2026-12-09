@@ -120,6 +120,7 @@ fn write_original(directory: &Path, trace: &AttemptTrace) -> Result<(), WriteFai
         ));
     }
     let saved = SavedTrace {
+        after: None,
         version: VERSION,
         started_at_unix_ms: trace.started_at_unix_ms,
         button_start: trace.button_start,
