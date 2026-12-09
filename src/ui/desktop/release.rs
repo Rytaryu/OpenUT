@@ -538,7 +538,7 @@ mod tests {
         let mut bar = frame::Frame::new(WindowFrame::Custom);
         let mut output = None;
         for tick in 0..3 {
-            output = Some(context.run_ui(
+            let mut current = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
                     time: Some(tick as f64 / 1000.0),
@@ -549,7 +549,10 @@ mod tests {
                     frame::release_banner(ui.ctx(), state.banner(), false);
                     bar.show(ui, Overall::Waiting);
                 },
-            ));
+            );
+            // This text-shape test has no GPU renderer to apply texture updates.
+            current.textures_delta.clear();
+            output = Some(current);
         }
         let output = output.unwrap();
         assert!(output.shapes.iter().any(|clipped| {
