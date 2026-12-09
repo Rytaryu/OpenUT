@@ -86,8 +86,19 @@ pub(super) fn chevron(index: usize, count: usize) -> Option<Rect> {
         .map(|column| Rect::new(column.x + 375.0, 374.0, 18.0, 32.0))
 }
 
+#[cfg(test)]
 pub(super) fn button_rect(measured_label_width: f32) -> Rect {
-    Rect::new(64.0, 584.0, measured_label_width.max(0.0) + 80.0, 80.0)
+    control_rect(measured_label_width, false, false)
+}
+
+pub(super) fn control_rect(measured_label_width: f32, filled: bool, right: bool) -> Rect {
+    let width = (measured_label_width.max(0.0) + 80.0).max(if filled { 240.0 } else { 0.0 });
+    Rect::new(
+        if right { 1216.0 - width } else { 64.0 },
+        584.0,
+        width,
+        80.0,
+    )
 }
 
 /// A frame number comes from the dashboard timer, never from the drawing time.
@@ -314,6 +325,21 @@ mod tests {
         }
         assert!(!button.contains(f32::NAN, 624.0));
         assert_eq!(button_rect(257.0).width, 337.0);
+    }
+
+    #[test]
+    fn finish_retry_and_start_rectangles_cannot_overlap() {
+        let finish = control_rect(64.0, true, false);
+        assert_eq!(finish, Rect::new(64.0, 584.0, 240.0, 80.0));
+        let retry = control_rect(128.0, false, true);
+        assert_eq!(retry, Rect::new(1008.0, 584.0, 208.0, 80.0));
+        let back = control_rect(64.0, false, true);
+        assert_eq!(back, Rect::new(1072.0, 584.0, 144.0, 80.0));
+        let start = control_rect(417.0, true, false);
+        assert!(finish.x + finish.width < retry.x);
+        assert!(start.x + start.width < retry.x);
+        assert!(start.x + start.width < back.x);
+        assert_eq!(start, button_rect(417.0));
     }
 
     #[test]

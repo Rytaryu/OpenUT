@@ -97,15 +97,52 @@ pub(super) fn load_font(bytes: &[u8], family: &str) -> Option<DashboardFont> {
     })
 }
 
+pub(super) fn button_text_widths(
+    font: &DashboardFont,
+    view: CalibrationView,
+    pre_retry: bool,
+) -> [Option<f32>; 2] {
+    let screen = model::screen_for(view, pre_retry);
+    [screen.button, screen.side]
+        .map(|button| button.map(|button| text_width(font, button.label, 32.0, true)))
+}
+
+pub(super) fn hovered_buttons(
+    font: &DashboardFont,
+    view: CalibrationView,
+    pre_retry: bool,
+    pointer: Option<(f32, f32)>,
+) -> [bool; 2] {
+    let screen = model::screen_for(view, pre_retry);
+    let widths = button_text_widths(font, view, pre_retry);
+    std::array::from_fn(|index| {
+        [screen.button, screen.side][index]
+            .zip(widths[index])
+            .is_some_and(|(button, width)| {
+                pointer.is_some_and(|(x, y)| {
+                    layout::control_rect(width, button.filled, index == 1).contains(x, y)
+                })
+            })
+    })
+}
+
+#[cfg(test)]
 pub(super) fn button_text_width(font: &DashboardFont, view: CalibrationView) -> Option<f32> {
-    model::screen(view)
-        .button
-        .map(|button| text_width(font, button.label, 32.0, true))
+    button_text_widths(font, view, false)[0]
 }
 
 pub(super) fn same_content(left: CalibrationView, right: CalibrationView) -> bool {
-    model::screen(left) == model::screen(right)
-        && model::cards(left) == model::cards(right)
+    same_screen(left, false, right, false)
+}
+
+pub(super) fn same_screen(
+    left: CalibrationView,
+    left_retry: bool,
+    right: CalibrationView,
+    right_retry: bool,
+) -> bool {
+    model::screen_for(left, left_retry) == model::screen_for(right, right_retry)
+        && model::cards_for(left, left_retry) == model::cards_for(right, right_retry)
         && progress_values(left) == progress_values(right)
 }
 
@@ -122,6 +159,7 @@ fn progress_values(view: CalibrationView) -> Option<(u8, bool, u64, u64)> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn board(
     font: &DashboardFont,
     view: CalibrationView,
@@ -129,13 +167,24 @@ pub(super) fn board(
     interval_ms: u64,
     hovered: bool,
 ) -> Vec<u8> {
+    board_with_controls(font, view, false, frame, interval_ms, [hovered, false])
+}
+
+pub(super) fn board_with_controls(
+    font: &DashboardFont,
+    view: CalibrationView,
+    pre_retry: bool,
+    frame: u64,
+    interval_ms: u64,
+    hovered: [bool; 2],
+) -> Vec<u8> {
     let mut canvas = Canvas::new(WIDTH, HEIGHT, Some(BG));
-    let screen = model::screen(view);
+    let screen = model::screen_for(view, pre_retry);
     canvas.state_mark(layout::STATUS_MARK, screen.mark, mark_color(screen.mark));
     canvas.text(font, screen.headline, layout::HEADLINE, 44.0, true, INK);
     canvas.text(font, screen.action, layout::ACTION, 30.0, false, INK_2);
 
-    for (index, card) in model::cards(view).into_iter().enumerate() {
+    for (index, card) in model::cards_for(view, pre_retry).into_iter().enumerate() {
         let Some(rect) = layout::card_rect(index) else {
             break;
         };
@@ -235,8 +284,14 @@ pub(super) fn board(
         Center::Progress => canvas.progress(font, 100, None),
         Center::None => {}
     }
-    if let Some(button) = screen.button {
-        let rect = layout::button_rect(text_width(font, button.label, 32.0, true));
+    for (index, button) in [screen.button, screen.side].into_iter().enumerate() {
+        let Some(button) = button else { continue };
+        let hovered = hovered[index];
+        let rect = layout::control_rect(
+            text_width(font, button.label, 32.0, true),
+            button.filled,
+            index == 1,
+        );
         if button.filled {
             if hovered {
                 canvas.rounded_alpha(

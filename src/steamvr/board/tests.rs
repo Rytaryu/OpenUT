@@ -111,9 +111,9 @@ impl MockOverlay {
                 self.reply = Some(send);
                 Ok(receive)
             },
-            |view, frame, interval, hovered| {
+            |view, _pre_retry, frame, interval, hovered| {
                 if let Some(view) = view {
-                    self.frames.push((now, view, frame, interval, hovered));
+                    self.frames.push((now, view, frame, interval, hovered[0]));
                     vec![2]
                 } else {
                     vec![1]
@@ -1021,7 +1021,7 @@ fn hover_and_button_actions_use_the_actual_label_width_and_only_primary_down_act
         ),
         None
     );
-    assert!(board.hovered);
+    assert!(board.hovered[0]);
     assert_eq!(
         board.press(
             connected(1),
@@ -1044,7 +1044,7 @@ fn hover_and_button_actions_use_the_actual_label_width_and_only_primary_down_act
         ),
         None
     );
-    assert!(!board.hovered);
+    assert!(!board.hovered[0]);
 }
 
 #[test]
@@ -1251,4 +1251,304 @@ fn a_failed_image_reply_does_not_count_as_either_successful_path() {
     assert_eq!(board.log_window.uploads.count, 0);
     assert_eq!(board.log_window.texture_uploads, 0);
     assert_eq!(board.log_window.raw_uploads, 0);
+}
+
+fn press_at_ms(board: &mut BoardOverlay, ms: u64, x: f32) -> Option<BoardAction> {
+    board.press_at(
+        Duration::from_millis(ms),
+        connected(1),
+        MouseEvent { x, ..mouse() },
+        [Some(417.0), Some(128.0)],
+    )
+}
+
+fn show_at_ms(vr: &mut MockOverlay, board: &mut BoardOverlay, current: CalibrationView, ms: u64) {
+    vr.tick_at(
+        board,
+        Duration::from_millis(ms),
+        true,
+        connected(1),
+        current,
+    )
+    .unwrap();
+    vr.respond(Ok(None));
+    vr.tick_at(
+        board,
+        Duration::from_millis(ms + 5),
+        true,
+        connected(1),
+        current,
+    )
+    .unwrap();
+}
+
+#[test]
+fn finish_then_retry_requires_distinct_buttons_and_an_acknowledged_retry_screen() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let completed = view(CalibrationStatus::Completed {
+        position_rms_m: 0.01,
+        sample_count: 100,
+    });
+    show_at_ms(&mut vr, &mut board, completed, 0);
+    assert_eq!(press_at_ms(&mut board, 504, 90.0), None);
+    assert_eq!(
+        press_at_ms(&mut board, 505, 90.0),
+        Some(BoardAction::Finish)
+    );
+    let calibrated = view(CalibrationStatus::Calibrated);
+    show_at_ms(&mut vr, &mut board, calibrated, 600);
+    assert_eq!(
+        press_at_ms(&mut board, 1105, 90.0),
+        None,
+        "second finish hits no button"
+    );
+    assert_eq!(press_at_ms(&mut board, 1105, 1150.0), None);
+    assert!(board.pre_retry);
+    assert!(
+        !board.shown_pre_retry,
+        "local selection waits for its image ACK"
+    );
+    show_at_ms(&mut vr, &mut board, calibrated, 1200);
+    assert!(board.shown_pre_retry);
+    assert_eq!(press_at_ms(&mut board, 1704, 1150.0), None);
+    assert!(board.pre_retry, "499 ms cannot activate Back");
+    assert_eq!(press_at_ms(&mut board, 1705, 1150.0), None);
+    assert!(!board.pre_retry, "a second retry press only returns");
+    assert_eq!(
+        press_at_ms(&mut board, 1705, 90.0),
+        None,
+        "old Start is inert after Back before ACK"
+    );
+    show_at_ms(&mut vr, &mut board, calibrated, 1800);
+    assert_eq!(press_at_ms(&mut board, 2305, 1150.0), None);
+    show_at_ms(&mut vr, &mut board, calibrated, 2400);
+    assert_eq!(press_at_ms(&mut board, 2904, 90.0), None);
+    assert_eq!(
+        press_at_ms(&mut board, 2905, 90.0),
+        Some(BoardAction::Start)
+    );
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(3000),
+        true,
+        connected(1),
+        collecting_view(0, 20, None),
+    )
+    .unwrap();
+    assert!(!board.pre_retry);
+}
+
+#[test]
+fn suppression_starts_on_the_successful_image_ack_not_the_observed_flow_change() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let needed = view(CalibrationStatus::Needed);
+    show_at_ms(&mut vr, &mut board, needed, 0);
+    let collecting = collecting_view(0, 20, None);
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(100),
+        true,
+        connected(1),
+        collecting,
+    )
+    .unwrap();
+    assert_eq!(
+        press_at_ms(&mut board, 800, 90.0),
+        Some(BoardAction::Start),
+        "old image still defines the action"
+    );
+    vr.respond(Ok(None));
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(900),
+        true,
+        connected(1),
+        collecting,
+    )
+    .unwrap();
+    assert_eq!(press_at_ms(&mut board, 1399, 90.0), None);
+    assert_eq!(
+        press_at_ms(&mut board, 1400, 90.0),
+        Some(BoardAction::Cancel)
+    );
+}
+
+#[test]
+fn roster_hover_and_failure_guidance_keep_the_guard_but_reopening_restarts_it() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    let needed = view(CalibrationStatus::Needed);
+    show_at_ms(&mut vr, &mut board, needed, 0);
+    let mut failed = view(CalibrationStatus::Failed(CalibrationFailure::Small));
+    show_at_ms(&mut vr, &mut board, failed, 600);
+    assert_eq!(board.blocked_until, Duration::from_millis(505));
+    failed.devices.controllers[0].moving = true;
+    show_at_ms(&mut vr, &mut board, failed, 700);
+    assert_eq!(board.blocked_until, Duration::from_millis(505));
+    let recal = view(CalibrationStatus::NeedsRecalibration);
+    show_at_ms(&mut vr, &mut board, recal, 800);
+    assert_eq!(press_at_ms(&mut board, 805, 90.0), Some(BoardAction::Start));
+    assert_eq!(board.blocked_until, Duration::from_millis(505));
+    // Hover triggers an upload with the same buttons and must not restart the guard.
+    show_at_ms(&mut vr, &mut board, recal, 900);
+    assert_eq!(board.blocked_until, Duration::from_millis(505));
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(1000),
+        false,
+        connected(1),
+        recal,
+    )
+    .unwrap();
+    show_at_ms(&mut vr, &mut board, recal, 1100);
+    assert_eq!(press_at_ms(&mut board, 1599, 90.0), None);
+    assert_eq!(
+        press_at_ms(&mut board, 1600, 90.0),
+        Some(BoardAction::Start)
+    );
+}
+
+#[test]
+fn retry_selection_is_cleared_by_hiding_flow_change_connection_generation_and_recreation() {
+    for reset in 0..4 {
+        let mut board = ready_board();
+        let mut vr = MockOverlay::default();
+        let calibrated = view(CalibrationStatus::Calibrated);
+        show_at_ms(&mut vr, &mut board, calibrated, 0);
+        press_at_ms(&mut board, 505, 1150.0);
+        assert!(board.pre_retry);
+        show_at_ms(&mut vr, &mut board, calibrated, 600);
+        match reset {
+            0 => vr
+                .tick_at(
+                    &mut board,
+                    Duration::from_millis(700),
+                    false,
+                    connected(1),
+                    calibrated,
+                )
+                .unwrap(),
+            1 => vr
+                .tick_at(
+                    &mut board,
+                    Duration::from_millis(700),
+                    true,
+                    connected(1),
+                    view(CalibrationStatus::NeedsRecalibration),
+                )
+                .unwrap(),
+            2 => vr
+                .tick_at(
+                    &mut board,
+                    Duration::from_millis(700),
+                    true,
+                    connected(2),
+                    calibrated,
+                )
+                .unwrap(),
+            3 => {
+                board.stage = Stage::Create;
+                vr.tick_at(
+                    &mut board,
+                    Duration::from_millis(700),
+                    true,
+                    connected(1),
+                    calibrated,
+                )
+                .unwrap();
+                vr.respond(Ok(Some(CreatedOverlay::Dashboard(HANDLES))));
+                vr.tick_at(
+                    &mut board,
+                    Duration::from_millis(705),
+                    true,
+                    connected(1),
+                    calibrated,
+                )
+                .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        assert!(!board.pre_retry, "reset {reset}");
+    }
+}
+
+#[test]
+fn late_retry_image_ack_cannot_restore_a_cancelled_retry_selection() {
+    for hidden in [false, true] {
+        let mut board = ready_board();
+        let mut vr = MockOverlay::default();
+        let calibrated = view(CalibrationStatus::Calibrated);
+        show_at_ms(&mut vr, &mut board, calibrated, 0);
+        press_at_ms(&mut board, 505, 1150.0);
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(600),
+            true,
+            connected(1),
+            calibrated,
+        )
+        .unwrap();
+        let current = if hidden {
+            calibrated
+        } else {
+            view(CalibrationStatus::NeedsRecalibration)
+        };
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(700),
+            !hidden,
+            connected(1),
+            current,
+        )
+        .unwrap();
+        assert!(!board.pre_retry);
+        vr.respond(Ok(None));
+        vr.tick_at(
+            &mut board,
+            Duration::from_millis(800),
+            !hidden,
+            connected(1),
+            current,
+        )
+        .unwrap();
+        assert!(!board.pre_retry);
+        assert!(
+            board.shown_pre_retry,
+            "the late ACK identifies the old image, not a new selection"
+        );
+        if hidden {
+            vr.tick_at(
+                &mut board,
+                Duration::from_millis(900),
+                true,
+                connected(1),
+                current,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            press_at_ms(&mut board, 2000, 90.0),
+            None,
+            "no stale Start after reset, even beyond the guard"
+        );
+    }
+}
+
+#[test]
+fn save_retry_also_observes_the_exact_image_ack_boundary() {
+    let mut board = ready_board();
+    let mut vr = MockOverlay::default();
+    show_at_ms(
+        &mut vr,
+        &mut board,
+        view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed)),
+        0,
+    );
+    assert_eq!(press_at_ms(&mut board, 504, 90.0), None);
+    assert_eq!(
+        press_at_ms(&mut board, 505, 90.0),
+        Some(BoardAction::RetrySave)
+    );
 }
