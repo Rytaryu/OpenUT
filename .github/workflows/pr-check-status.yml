@@ -5,8 +5,8 @@ on:
   workflow_dispatch:
     inputs:
       numbers:
-        description: PR numbers to inspect, separated by spaces
-        default: '809 811 812 814'
+        description: PR numbers separated by spaces, or all-open for eligible owner PRs
+        default: 'all-open'
         type: string
 
 # This diagnostic may run the owner PR's candidate reader, but cannot write,
@@ -42,14 +42,7 @@ jobs:
       - name: Report required-check states (read-only)
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          TARGET_PRS: ${{ inputs.numbers || '809 811 812 814' }}
+          TARGET_PRS: ${{ inputs.numbers || 'all-open' }}
           CURRENT_PR: ${{ github.event.pull_request.number }}
           PROBE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: node .github/scripts/pr-check-status.mjs
-      - name: Re-evaluate handoffs without writes or events
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          WAKE_PR: '1'
-          DRY_RUN: 'true'
-        run: node .github/scripts/handoff.mjs

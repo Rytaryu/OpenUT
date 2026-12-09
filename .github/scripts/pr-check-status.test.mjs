@@ -197,6 +197,12 @@ test('HTTP and malformed list errors never include response payloads', async () 
 
 test('the diagnostic workflow has only read permissions and only checks trusted PRs', () => {
   const workflow = readFileSync(new URL('../workflows/pr-check-status.yml', import.meta.url), 'utf8');
+  // Product PRs need a rerunnable diagnostic even if the connector cannot
+  // read Code Scanning or dispatch workflows directly.
+  const trigger = workflow.split('  pull_request:')[1].split('  workflow_dispatch:')[0];
+  assert.match(trigger, /types: \[opened, synchronize, reopened, ready_for_review\]/);
+  assert.doesNotMatch(trigger, /paths(?:-ignore)?:/);
+  assert.doesNotMatch(workflow, /run: node \.github\/scripts\/handoff\.mjs|DRY_RUN|EVENTS_URL/);
   const permissions = workflow.match(/^permissions:\n((?:[ \t]+[^\n]+\n)+)/m)?.[1];
   assert.ok(permissions);
   assert.deepEqual(permissions.trim().split('\n').map((line) => line.trim()).sort(), [
@@ -236,15 +242,19 @@ function runCli(extraEnv = {}) {
       event: 'pull_request', run_attempt: 1, ...extra });
     const jobs = (names) => names.map((name) => ({ name, head_sha: sha,
       status: 'completed', conclusion: 'success' }));
+    const pr = (number, extra = {}) => ({ number, state: 'open', draft: false,
+      user: { login: 'owner' }, head: { sha, repo: { full_name: repo } },
+      base: { ref: 'main', sha: base, repo: { full_name: repo } }, ...extra });
     globalThis.fetch = async (url, init) => {
       if (init.method !== 'GET') throw new Error('Unexpected synthetic mutation');
       const target = new URL(url);
       const path = target.pathname.replace('/repos/' + repo, '');
       let data;
       const number = /^\\/pulls\\/(\\d+)$/.exec(path)?.[1];
-      if (number) data = { number: Number(number), state: 'open', draft: false,
-        user: { login: 'owner' }, head: { sha, repo: { full_name: repo } },
-        base: { ref: 'main', sha: base, repo: { full_name: repo } } };
+      if (number) data = pr(Number(number));
+      else if (path === '/pulls') data = [pr(809), pr(1), pr(810, { draft: true }),
+        pr(812, { user: { login: 'outside' } }),
+        pr(813, { head: { sha, repo: { full_name: 'outside/fork' } } })];
       else if (path === '/actions/workflows/ci.yml/runs') data = { workflow_runs: [run(1)] };
       else if (path === '/actions/workflows/build.yml/runs') data = { workflow_runs: [run(2)] };
       else if (path === '/actions/runs') data = { workflow_runs: [run(3, { event: 'dynamic', path: codeqlPath })] };
@@ -296,17 +306,9 @@ test('the CLI rejects malformed, unsafe and former wake PR targets before API re
   }
 });
 
-test('the candidate handoff re-evaluation is read-only and cannot emit a role event', () => {
-  const workflow = readFileSync(new URL('../workflows/pr-check-status.yml', import.meta.url), 'utf8');
-  // Ordinary product PR authors must have a job they can rerun after CI ends,
-  // even when their connector cannot read Code Scanning or dispatch workflows.
-  const trigger = workflow.split('  pull_request:')[1].split('  workflow_dispatch:')[0];
-  assert.match(trigger, /types: \[opened, synchronize, reopened, ready_for_review\]/);
-  assert.doesNotMatch(trigger, /paths(?:-ignore)?:/);
-  const step = workflow.split('- name: Re-evaluate handoffs without writes or events')[1];
-  assert.ok(step);
-  assert.match(step, /DRY_RUN: 'true'/);
-  assert.match(step, /run: node \.github\/scripts\/handoff\.mjs/);
-  assert.doesNotMatch(workflow, /(?:contents|actions|checks|pull-requests|security-events|id-token): write/);
-  assert.doesNotMatch(step, /EVENTS_URL|ACTIONS_ID_TOKEN_REQUEST/);
+test('all-open diagnostics discover eligible owner PRs and preserve the current PR target', () => {
+  const lines = runCli({ TARGET_PRS: 'all-open', CURRENT_PR: '811' }).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(lines.map((item) => item.number), [809, 811]);
+  assert.ok(lines.every((item) => item.state === 'success' && item.source === SHA));
 });
+

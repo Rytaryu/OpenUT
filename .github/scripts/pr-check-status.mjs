@@ -112,10 +112,15 @@ export async function probe({ gh, repo, numbers, log = console.log, sourceSha })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const raw = process.env.TARGET_PRS ?? '809 811 812 814';
-  const targets = raw.trim().split(/[\s,]+/).filter(Boolean);
-  if (process.env.CURRENT_PR) targets.push(process.env.CURRENT_PR);
-  if (!targets.length || targets.some((value) => !/^\d+$/.test(value))) throw new Error('Invalid probe targets');
-  await probe({ gh: safeGitHubClient({ repo: process.env.GITHUB_REPOSITORY, token: process.env.GITHUB_TOKEN }),
-    repo: process.env.GITHUB_REPOSITORY, numbers: targets.map(Number), sourceSha: process.env.PROBE_COMMIT });
+  const raw = (process.env.TARGET_PRS ?? 'all-open').trim();
+  const current = process.env.CURRENT_PR;
+  const explicit = raw === 'all-open' ? null : raw.split(/[\s,]+/).filter(Boolean);
+  if ((current && !/^\d+$/.test(current)) || (explicit && (!explicit.length
+      || explicit.some((value) => !/^\d+$/.test(value))))) throw new Error('Invalid probe targets');
+  const repo = process.env.GITHUB_REPOSITORY;
+  const gh = safeGitHubClient({ repo, token: process.env.GITHUB_TOKEN });
+  const targets = explicit?.map(Number) ?? (await gh.list('/pulls?state=open'))
+    .filter((pr) => pr.number > 1 && eligible(pr, repo)).map((pr) => pr.number);
+  if (current) targets.push(Number(current));
+  await probe({ gh, repo, numbers: targets, sourceSha: process.env.PROBE_COMMIT });
 }
