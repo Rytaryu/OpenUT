@@ -141,6 +141,13 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         Some("watch") => watcher::watch(args),
         Some("replay") => watcher::replay(args),
         Some("calib-replay") => run_calib_replay(args, &mut io::stdout().lock()),
+        Some("stop-replay") => match openut::stop_replay::parse_args(args)? {
+            Some(options) => openut::stop_replay::run(options),
+            None => {
+                println!("{}", openut::stop_replay::USAGE);
+                Ok(())
+            }
+        },
         Some("bundle") => bundle_cli::run(args, &mut io::stdout().lock()),
         Some("pose-compare") => match openut::pose_compare::parse_args(args)? {
             Some(options) => openut::pose_compare::run(options),
@@ -186,6 +193,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             println!("{UI_PROBE_USAGE}");
             println!("{}", bundle_cli::USAGE);
             println!("{}", openut::pose_compare::USAGE);
+            println!("{}", openut::stop_replay::USAGE);
             println!("openut --version");
             Ok(())
         }
@@ -234,6 +242,7 @@ pub(crate) fn dispatch_checked(args: impl Iterator<Item = OsString>) -> Result<i
                     | "calib-replay"
                     | "bundle"
                     | "pose-compare"
+                    | "stop-replay"
                     | "summarize"
                     | "run"
                     | "driver"
@@ -885,6 +894,11 @@ mod command_tests {
             (vec!["installer", "prepare"], Scene::Subcommand),
             (vec!["installer", "uninstall", "extra"], Scene::Subcommand),
             (vec!["replay"], Scene::Subcommand),
+            (vec!["stop-replay"], Scene::Subcommand),
+            (
+                vec!["stop-replay", "synthetic-private-missing-record"],
+                Scene::Subcommand,
+            ),
             (
                 vec!["replay", "synthetic-private-missing-record"],
                 Scene::Subcommand,

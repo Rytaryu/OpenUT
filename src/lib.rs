@@ -30,6 +30,7 @@ pub mod single_instance;
 pub mod source_fs;
 pub mod steamvr;
 pub mod steamvr_settings;
+pub mod stop_replay;
 pub mod summary_io;
 pub mod tracker_names;
 pub mod update;

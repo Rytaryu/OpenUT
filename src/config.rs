@@ -53,6 +53,7 @@ pub struct BridgeSettings {
     pub send_velocity: bool,
     pub angular_velocity: AngularVelocity,
     pub extra_prediction_ms: u8,
+    pub stop_horizon_ms: u8,
     pub identify_wait_ms: u64,
 }
 
@@ -62,6 +63,7 @@ impl Default for BridgeSettings {
             send_velocity: true,
             angular_velocity: AngularVelocity::default(),
             extra_prediction_ms: 0,
+            stop_horizon_ms: 0,
             identify_wait_ms: DEFAULT_BRIDGE_IDENTIFY_WAIT_MS,
         }
     }
@@ -133,7 +135,7 @@ impl ConfigWarning {
             Self::Syntax => "設定の形式が違うため、既定値を使います。",
             Self::Port => "bridge.port は 1〜65535 にしてください。既定値を使います。",
             Self::BridgeMotion => {
-                "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'off'、0 を使います。"
+                "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数、stop_horizon_ms は 0〜60 の整数にしてください。不正な項目だけ、それぞれ true、'off'、0、0 を使います。"
             }
             Self::BridgeIdentifyWait => {
                 "bridge.identify_wait_ms は 1,000〜30,000 の整数にしてください。既定値の 10,000 ms を使います。"
@@ -184,6 +186,7 @@ struct BridgeConfig {
     send_velocity: Option<Value>,
     angular_velocity: Option<Value>,
     extra_prediction_ms: Option<Value>,
+    stop_horizon_ms: Option<Value>,
     identify_wait_ms: Option<Value>,
 }
 
@@ -212,15 +215,23 @@ impl BridgeConfig {
             .and_then(Value::as_integer)
             .and_then(|value| u64::try_from(value).ok())
             .filter(|value| (1_000..=30_000).contains(value));
+        let stop_horizon_ms = self
+            .stop_horizon_ms
+            .as_ref()
+            .and_then(Value::as_integer)
+            .and_then(|value| u8::try_from(value).ok())
+            .filter(|value| *value <= 60);
         let invalid_motion = (self.send_velocity.is_some() && send_velocity.is_none())
             || (self.angular_velocity.is_some() && angular_velocity.is_none())
-            || (self.extra_prediction_ms.is_some() && extra_prediction_ms.is_none());
+            || (self.extra_prediction_ms.is_some() && extra_prediction_ms.is_none())
+            || (self.stop_horizon_ms.is_some() && stop_horizon_ms.is_none());
         let invalid_identify_wait = self.identify_wait_ms.is_some() && identify_wait_ms.is_none();
         (
             BridgeSettings {
                 send_velocity: send_velocity.unwrap_or(BridgeSettings::default().send_velocity),
                 angular_velocity: angular_velocity.unwrap_or_default(),
                 extra_prediction_ms: extra_prediction_ms.unwrap_or_default(),
+                stop_horizon_ms: stop_horizon_ms.unwrap_or_default(),
                 identify_wait_ms: identify_wait_ms.unwrap_or(DEFAULT_BRIDGE_IDENTIFY_WAIT_MS),
             },
             invalid_motion
@@ -1088,6 +1099,7 @@ mod tests {
                 send_velocity: true,
                 angular_velocity: AngularVelocity::Off,
                 extra_prediction_ms: 0,
+                stop_horizon_ms: 0,
                 identify_wait_ms: 10_000,
             }
         );
@@ -1255,6 +1267,7 @@ mod tests {
             concat!(
                 "[bridge]\nport = 32167\nsend_velocity = 'synthetic-private-flag'\n",
                 "angular_velocity = 'synthetic-private-frame'\nextra_prediction_ms = 'synthetic-private-time'\n",
+                "stop_horizon_ms = 'synthetic-private-horizon'\n",
                 "[space]\naxis_map = '+z+y-x'\nbody_rotation = '-x-y+z'\n",
                 "[calibration]\nfix_scale = true\n[k4]\nhost_pick_ms = 1300\n[setup]\nintro_s = 5\n",
             ),
@@ -1271,11 +1284,37 @@ mod tests {
         assert_eq!(message, ConfigWarning::BridgeMotion.message());
         assert_eq!(
             message,
-            "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'off'、0 を使います。"
+            "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数、stop_horizon_ms は 0〜60 の整数にしてください。不正な項目だけ、それぞれ true、'off'、0、0 を使います。"
         );
         assert!(!message.contains("synthetic-private"));
         assert!(!message.contains(path.to_string_lossy().as_ref()));
         Ok(())
+    }
+
+    #[test]
+    fn stop_horizon_is_explicit_bounded_and_keeps_other_bridge_settings() {
+        for value in [0, 1, 25, 60] {
+            let text = format!(
+                "[bridge]\nsend_velocity = false\nangular_velocity = 'body'\nextra_prediction_ms = 10\nstop_horizon_ms = {value}\n"
+            );
+            let (config, warning) = RunConfig::parse_with_warning(&text).unwrap();
+            assert_eq!(warning, None);
+            assert_eq!(config.bridge.stop_horizon_ms, value);
+            assert!(!config.bridge.send_velocity);
+            assert_eq!(config.bridge.angular_velocity, AngularVelocity::Body);
+            assert_eq!(config.bridge.extra_prediction_ms, 10);
+        }
+        for value in ["61", "-1", "2.5", "'25'", "true", "[]", "{}"] {
+            let text = format!(
+                "[bridge]\nsend_velocity = false\nangular_velocity = 'body'\nextra_prediction_ms = 10\nstop_horizon_ms = {value}\n"
+            );
+            let (config, warning) = RunConfig::parse_with_warning(&text).unwrap();
+            assert_eq!(config.bridge.stop_horizon_ms, 0, "{value}");
+            assert_eq!(warning, Some(ConfigWarning::BridgeMotion), "{value}");
+            assert!(!config.bridge.send_velocity);
+            assert_eq!(config.bridge.angular_velocity, AngularVelocity::Body);
+            assert_eq!(config.bridge.extra_prediction_ms, 10);
+        }
     }
 
     #[test]
