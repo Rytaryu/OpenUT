@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 pub use crate::calib_attempt::DashboardDiagnostics;
 use pixels::DashboardFont as Font;
 
-use crate::calib_flow::{CalibrationFailure, CalibrationStatus, CalibrationView};
+use crate::calib_flow::{CalibrationStatus, CalibrationView};
 
 use super::client::{
     Client, ClientState, CreatedOverlay, ImagePath, MouseEvent, MouseEventKind, OverlayCommand,
@@ -31,17 +31,7 @@ pub enum BoardAction {
     Start,
     Cancel,
     RetrySave,
-}
-
-impl BoardAction {
-    fn for_view(view: CalibrationView) -> Option<Self> {
-        match view.status {
-            CalibrationStatus::Collecting { .. } => Some(Self::Cancel),
-            CalibrationStatus::Saving => None,
-            CalibrationStatus::Failed(CalibrationFailure::SaveFailed) => Some(Self::RetrySave),
-            _ => Some(Self::Start),
-        }
-    }
+    Finish,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,16 +78,30 @@ impl Dashboard {
         state: ClientState,
         view: &CalibrationView,
     ) -> Result<(), BoardError> {
-        self.overlay
-            .refresh_hover(pixels::button_text_width(&self.font, *view));
+        let widths = self
+            .overlay
+            .shown
+            .map(|shown| {
+                pixels::button_text_widths(&self.font, shown, self.overlay.shown_pre_retry)
+            })
+            .unwrap_or([None; 2]);
+        self.overlay.refresh_hover(widths);
+        let pointer = self.overlay.pointer;
         self.overlay.update_at(
             self.origin.elapsed(),
             client.calibration_visible(),
             state,
             *view,
             |epoch, command| client.overlay_for_epoch(epoch, command),
-            |view, frame, interval_ms, hovered| match view {
-                Some(view) => pixels::board(&self.font, view, frame, interval_ms, hovered),
+            |view, pre_retry, frame, interval_ms, _hovered| match view {
+                Some(view) => pixels::board_with_controls(
+                    &self.font,
+                    view,
+                    pre_retry,
+                    frame,
+                    interval_ms,
+                    pixels::hovered_buttons(&self.font, view, pre_retry, pointer),
+                ),
                 None => pixels::thumbnail(),
             },
         )
@@ -105,11 +109,13 @@ impl Dashboard {
 
     /// Only the primary press on the app's current dashboard can act.
     pub fn press(&mut self, state: ClientState, event: MouseEvent) -> Option<BoardAction> {
-        let width = self
+        let widths = self
             .overlay
             .shown
-            .and_then(|view| pixels::button_text_width(&self.font, view));
-        self.overlay.press(state, event, width)
+            .map(|view| pixels::button_text_widths(&self.font, view, self.overlay.shown_pre_retry))
+            .unwrap_or([None; 2]);
+        self.overlay
+            .press_at(self.origin.elapsed(), state, event, widths)
     }
 
     /// Drains this run's dashboard measurements after its final image has settled.
@@ -162,7 +168,11 @@ struct BoardOverlay {
     logged_at: Option<Duration>,
     saving_generation: u64,
     pending_saving_generation: Option<u64>,
-    hovered: bool,
+    hovered: [bool; 2],
+    pre_retry: bool,
+    shown_pre_retry: bool,
+    pending_pre_retry: bool,
+    blocked_until: Duration,
     pointer: Option<(f32, f32)>,
 }
 
@@ -447,9 +457,9 @@ impl BoardOverlay {
             && (self.epoch.is_none()
                 || !self.pacing.visible
                 || matches!(self.stage, Stage::Unavailable)
-                || self
-                    .shown
-                    .is_some_and(|shown| pixels::same_content(shown, view)))
+                || self.shown.is_some_and(|shown| {
+                    pixels::same_screen(shown, self.shown_pre_retry, view, self.pre_retry)
+                }))
     }
 
     fn update_at(
@@ -459,7 +469,7 @@ impl BoardOverlay {
         state: ClientState,
         view: CalibrationView,
         mut submit: impl FnMut(u64, OverlayCommand) -> Result<Receiver<OverlayResult>, OverlayCommand>,
-        draw: impl FnOnce(Option<CalibrationView>, u64, u64, bool) -> Vec<u8>,
+        draw: impl FnOnce(Option<CalibrationView>, bool, u64, u64, [bool; 2]) -> Vec<u8>,
     ) -> Result<(), BoardError> {
         let epoch = state.connected.then_some(state.connection_epoch);
         if self.epoch != epoch {
@@ -477,6 +487,12 @@ impl BoardOverlay {
             return Ok(());
         };
         let was_visible = self.pacing.visible;
+        if visible && !was_visible {
+            self.blocked_until = now.saturating_add(Duration::from_millis(500));
+        }
+        if !visible || !matches!(view.status, CalibrationStatus::Calibrated) {
+            self.pre_retry = false;
+        }
         let moving = view
             .devices
             .controllers
@@ -485,7 +501,7 @@ impl BoardOverlay {
             .any(|device| device.moving);
         self.pacing.observe(visible, moving);
         if !visible {
-            self.hovered = false;
+            self.hovered = [false; 2];
             self.pointer = None;
         }
         let saving = matches!(view.status, CalibrationStatus::Saving);
@@ -511,7 +527,7 @@ impl BoardOverlay {
                 }
             };
             self.pending = None;
-            if let Err(error) = self.acknowledge(result) {
+            if let Err(error) = self.acknowledge(now, result) {
                 self.stage = Stage::Unavailable;
                 self.remove_overlay(epoch, &mut submit);
                 return Err(error);
@@ -534,9 +550,9 @@ impl BoardOverlay {
                 return Ok(());
             }
             let view = self.required.front().copied().unwrap_or(view);
-            let changed = self
-                .shown
-                .is_none_or(|shown| !pixels::same_content(shown, view));
+            let changed = self.shown.is_none_or(|shown| {
+                !pixels::same_screen(shown, self.shown_pre_retry, view, self.pre_retry)
+            });
             self.stage = if self.pacing.due(now, changed) {
                 Stage::Paint(view)
             } else {
@@ -563,11 +579,19 @@ impl BoardOverlay {
                 handle: handles.thumbnail,
                 width: pixels::THUMBNAIL,
                 height: pixels::THUMBNAIL,
-                rgba: draw(None, 0, 0, false),
+                rgba: draw(None, false, 0, 0, [false; 2]),
             },
             (Stage::Paint(rendered), Some(handles)) => {
                 let started = Instant::now();
-                let rgba = draw(Some(rendered), frame, interval_ms, self.hovered);
+                self.pending_pre_retry =
+                    self.pre_retry && matches!(rendered.status, CalibrationStatus::Calibrated);
+                let rgba = draw(
+                    Some(rendered),
+                    self.pending_pre_retry,
+                    frame,
+                    interval_ms,
+                    self.hovered,
+                );
                 let elapsed = started.elapsed();
                 self.diagnostics.draws.record(elapsed);
                 self.log_window.draws.record(elapsed);
@@ -597,7 +621,7 @@ impl BoardOverlay {
         Ok(())
     }
 
-    fn acknowledge(&mut self, result: OverlayResult) -> Result<(), BoardError> {
+    fn acknowledge(&mut self, now: Duration, result: OverlayResult) -> Result<(), BoardError> {
         let response = result.map_err(BoardError::Overlay)?;
         self.stage = match self.stage {
             Stage::Create => {
@@ -607,13 +631,25 @@ impl BoardOverlay {
                     ));
                 };
                 self.handles = Some(handles);
+                self.pre_retry = false;
+                self.shown_pre_retry = false;
                 Stage::Width
             }
             Stage::Width => Stage::Mouse,
             Stage::Mouse => Stage::Thumbnail,
             Stage::Thumbnail => Stage::Ready,
             Stage::Paint(view) => {
+                let buttons = |view, pre_retry| {
+                    let screen = model::screen_for(view, pre_retry);
+                    (screen.button, screen.side)
+                };
+                if self.shown.map(|shown| buttons(shown, self.shown_pre_retry))
+                    != Some(buttons(view, self.pending_pre_retry))
+                {
+                    self.blocked_until = now.saturating_add(Duration::from_millis(500));
+                }
                 self.shown = Some(view);
+                self.shown_pre_retry = self.pending_pre_retry;
                 if let Some(CreatedOverlay::ImageUploaded { elapsed, path }) = response {
                     if self.pending_diagnostics_generation == Some(self.diagnostics_generation) {
                         self.diagnostics.uploaded(elapsed, path);
@@ -652,6 +688,8 @@ impl BoardOverlay {
         submit: &mut impl FnMut(u64, OverlayCommand) -> Result<Receiver<OverlayResult>, OverlayCommand>,
     ) {
         self.shown = None;
+        self.pre_retry = false;
+        self.shown_pre_retry = false;
         if let Some(handles) = self.handles
             && submit(
                 epoch,
@@ -676,44 +714,91 @@ impl BoardOverlay {
         let _ = text;
     }
 
-    fn refresh_hover(&mut self, label_width: Option<f32>) {
-        let hovered = self.pacing.visible
-            && self.pointer.is_some_and(|(x, y)| {
-                label_width.is_some_and(|width| layout::button_rect(width).contains(x, y))
-            });
+    fn button_rects(&self, widths: [Option<f32>; 2]) -> [Option<layout::Rect>; 2] {
+        let Some(view) = self.shown else {
+            return [None; 2];
+        };
+        let screen = model::screen_for(view, self.shown_pre_retry);
+        std::array::from_fn(|index| {
+            [screen.button, screen.side][index]
+                .zip(widths[index])
+                .map(|(button, width)| layout::control_rect(width, button.filled, index == 1))
+        })
+    }
+
+    fn refresh_hover(&mut self, widths: [Option<f32>; 2]) {
+        let hovered = self.button_rects(widths).map(|rect| {
+            self.pacing.visible
+                && self
+                    .pointer
+                    .is_some_and(|(x, y)| rect.is_some_and(|rect| rect.contains(x, y)))
+        });
         if self.hovered != hovered {
             self.hovered = hovered;
             self.pacing.force = true;
         }
     }
 
+    #[cfg(test)]
     fn press(
         &mut self,
         state: ClientState,
         event: MouseEvent,
         label_width: Option<f32>,
     ) -> Option<BoardAction> {
+        // Existing event ownership checks run after the image's settling interval.
+        self.press_at(self.blocked_until, state, event, [label_width; 2])
+    }
+
+    fn press_at(
+        &mut self,
+        now: Duration,
+        state: ClientState,
+        event: MouseEvent,
+        widths: [Option<f32>; 2],
+    ) -> Option<BoardAction> {
         let owns_handle = self
             .handles
             .is_some_and(|handles| handles.dashboard == event.handle);
         let owns_event =
             state.connected && self.epoch == Some(state.connection_epoch) && owns_handle;
+        let point = (event.x, pixels::HEIGHT as f32 - event.y);
         if owns_event {
-            self.pointer = (event.kind != MouseEventKind::Leave)
-                .then_some((event.x, pixels::HEIGHT as f32 - event.y));
-            self.refresh_hover(label_width);
+            self.pointer = (event.kind != MouseEventKind::Leave).then_some(point);
+            self.refresh_hover(widths);
         }
-        if owns_event
-            && event.kind == MouseEventKind::ButtonDown
-            && event.button == LEFT_BUTTON
-            && self.pacing.visible
-            && label_width.is_some_and(|width| {
-                layout::button_rect(width).contains(event.x, pixels::HEIGHT as f32 - event.y)
-            })
+        if !owns_event
+            || event.kind != MouseEventKind::ButtonDown
+            || event.button != LEFT_BUTTON
+            || !self.pacing.visible
+            || now < self.blocked_until
         {
-            self.shown.and_then(BoardAction::for_view)
-        } else {
-            None
+            return None;
+        }
+        if self.pre_retry != self.shown_pre_retry {
+            // A local Back/reset must not leave the old Start usable while its replacement uploads.
+            return None;
+        }
+        let index = self
+            .button_rects(widths)
+            .iter()
+            .position(|rect| rect.is_some_and(|rect| rect.contains(point.0, point.1)))?;
+        let view = self.shown?;
+        let screen = model::screen_for(view, self.shown_pre_retry);
+        let button = [screen.button, screen.side][index]?;
+        match button.action {
+            model::ButtonAction::Start => Some(BoardAction::Start),
+            model::ButtonAction::Cancel => Some(BoardAction::Cancel),
+            model::ButtonAction::RetrySave => Some(BoardAction::RetrySave),
+            model::ButtonAction::Finish => Some(BoardAction::Finish),
+            model::ButtonAction::Retry | model::ButtonAction::Back => {
+                self.pre_retry = button.action == model::ButtonAction::Retry
+                    && self
+                        .observed
+                        .is_some_and(|view| matches!(view.status, CalibrationStatus::Calibrated));
+                self.pacing.force = true;
+                None
+            }
         }
     }
 }

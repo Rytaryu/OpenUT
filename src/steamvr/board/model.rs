@@ -30,6 +30,9 @@ pub(super) enum ButtonAction {
     Start,
     Cancel,
     RetrySave,
+    Finish,
+    Retry,
+    Back,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,6 +49,7 @@ pub(super) struct Screen {
     pub(super) action: &'static str,
     pub(super) center: Center,
     pub(super) button: Option<Button>,
+    pub(super) side: Option<Button>,
     pub(super) highlighted_step: Option<usize>,
     pub(super) step_labels: &'static [&'static str],
 }
@@ -66,13 +70,19 @@ const CHECK_POSITION: &str = "ダッシュボードを閉じて、トラッカ�
 const HOLD_STEP: &str = "片手で重ねて持つ";
 const FIGURE_STEP: &str = "八の字を描く";
 
+#[cfg(test)]
 pub(super) fn screen(view: CalibrationView) -> Screen {
+    screen_for(view, false)
+}
+
+pub(super) fn screen_for(view: CalibrationView, pre_retry: bool) -> Screen {
     let mut screen = Screen {
         mark: Mark::Waiting,
         headline: "キャリブレーション中です",
         action: MOVE,
         center: Center::None,
         button: None,
+        side: None,
         highlighted_step: None,
         step_labels: step_labels(),
     };
@@ -118,13 +128,40 @@ pub(super) fn screen(view: CalibrationView) -> Screen {
                 }
                 Completion::Unknown => {}
             }
-            screen.button = Some(restart_button());
+            screen.button = Some(Button {
+                label: "完了",
+                filled: true,
+                action: ButtonAction::Finish,
+            });
         }
         CalibrationStatus::Calibrated => {
-            screen.mark = Mark::Ok;
             screen.headline = "キャリブレーション済みです";
             screen.action = "位置がずれたら、やり直してください";
-            screen.button = Some(restart_button());
+            match completion(view) {
+                Completion::Ready => screen.mark = Mark::Ok,
+                Completion::Waiting => {
+                    screen.action =
+                        "線で囲んだトラッカーを、カメラを外向きにして、胸の前に持ってください"
+                }
+                Completion::Fault => {
+                    screen.action =
+                        "線で囲んだトラッカーの案内を、メインウィンドウで確かめてください"
+                }
+                Completion::Unknown => {}
+            }
+            screen.side = Some(restart_button());
+            if pre_retry {
+                screen.mark = Mark::Waiting;
+                screen.headline = "キャリブレーションをやり直します";
+                screen.action = "トラッカー1台とコントローラーを、片手で重ねて持ってください";
+                screen.center = Center::Steps;
+                screen.button = Some(start_button());
+                screen.side = Some(Button {
+                    label: "戻る",
+                    filled: false,
+                    action: ButtonAction::Back,
+                });
+            }
         }
         CalibrationStatus::Failed(reason) => {
             return failure(failure_name(reason), view.has_calibration);
@@ -145,7 +182,7 @@ fn restart_button() -> Button {
     Button {
         label: "やり直す",
         filled: false,
-        action: ButtonAction::Start,
+        action: ButtonAction::Retry,
     }
 }
 
@@ -161,6 +198,7 @@ pub(super) fn failure(reason: Option<&str>, has_calibration: bool) -> Screen {
         action: RETRY,
         center: Center::Steps,
         button: Some(start_button()),
+        side: None,
         highlighted_step: None,
         step_labels: step_labels(),
     };
@@ -288,7 +326,13 @@ fn completion(view: CalibrationView) -> Completion {
     }
 }
 
+#[cfg(test)]
 pub(super) fn cards(view: CalibrationView) -> Vec<Card> {
+    cards_for(view, false)
+}
+
+pub(super) fn cards_for(view: CalibrationView, pre_retry: bool) -> Vec<Card> {
+    let pre_retry = pre_retry && matches!(view.status, CalibrationStatus::Calibrated);
     if view.start.is_none() && view.devices == Default::default() {
         return Vec::new();
     }
@@ -308,7 +352,7 @@ pub(super) fn cards(view: CalibrationView) -> Vec<Card> {
             outline_pair(&mut cards, view.pair.or(pair));
         }
         CalibrationStatus::Saving => outline_pair(&mut cards, view.pair),
-        CalibrationStatus::Completed { .. } => {
+        CalibrationStatus::Completed { .. } | CalibrationStatus::Calibrated if !pre_retry => {
             let target = match completion(view) {
                 Completion::Waiting => Some(CalibrationDeviceState::Waiting),
                 Completion::Fault => Some(CalibrationDeviceState::Fault),

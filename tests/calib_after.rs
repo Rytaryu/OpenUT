@@ -158,6 +158,86 @@ fn write_trace(directory: &Path, trace: &AttemptTrace) -> PathBuf {
 }
 
 #[test]
+fn finish_keeps_the_after_window_and_transform_without_another_write_trial_or_replay_change() {
+    let (mut flow, fitted_at) = fitted_flow();
+    let completed_at = fitted_at + Duration::from_millis(17);
+    let mut writes = 0;
+    flow.poll_save(completed_at, true, |_| {
+        writes += 1;
+        SaveWriteResult {
+            finished_at: completed_at,
+            result: Ok(()),
+        }
+    })
+    .unwrap();
+    assert!(matches!(
+        flow.view().status,
+        CalibrationStatus::Completed { .. }
+    ));
+    flow.set_button_start_allowed(true, completed_at);
+    flow.set_overlay_visible_at(true, completed_at, 1);
+    let active = flow.active();
+    let window = flow.after_window();
+    let before = completed_at + Duration::from_millis(250);
+    flow.add_tracker(TRACKER, sample(before, 0.125));
+    flow.add_controller(CONTROLLER, sample(before, 0.25));
+
+    for (pressed, released) in [(300, 400), (1300, 1400)] {
+        if pressed == 1300 {
+            assert!(flow.acknowledge_completed(completed_at + Duration::from_secs(1)));
+            assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+            assert!(!flow.acknowledge_completed(completed_at + Duration::from_millis(1001)));
+        }
+        flow.observe_button(
+            TRACKER,
+            completed_at + Duration::from_millis(pressed - 1),
+            false,
+        );
+        flow.observe_button(TRACKER, completed_at + Duration::from_millis(pressed), true);
+        flow.observe_button(
+            TRACKER,
+            completed_at + Duration::from_millis(released),
+            false,
+        );
+        assert!(!flow.start_button_at(completed_at + Duration::from_millis(released), 0));
+    }
+    flow.set_overlay_visible_at(false, completed_at + Duration::from_millis(1500), 2);
+    assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+    assert_eq!(flow.active(), active);
+    assert_eq!(flow.after_window(), window);
+    assert!(flow.collection_window().is_none());
+    assert!(flow.take_attempts().is_empty());
+    assert!(!flow.retry_save(completed_at + Duration::from_secs(2)));
+    assert!(
+        flow.poll_save(completed_at + Duration::from_secs(2), true, |_| {
+            writes += 1;
+            unreachable!("finishing must not write the result again")
+        })
+        .is_none()
+    );
+    assert_eq!(writes, 1);
+
+    let after = completed_at + Duration::from_secs(3);
+    flow.add_tracker(TRACKER, sample(after, 0.375));
+    flow.add_controller(CONTROLLER, sample(after, 0.5));
+    flow.tick(completed_at + AFTER_DURATION, 0);
+    assert!(flow.after_window().is_none());
+    let trace = take_trace(&mut flow);
+    assert_eq!(trace.end, AttemptEnd::Completed);
+    assert_eq!(trace.diagnostics.as_ref().unwrap().save_retries, 0);
+    let after = trace.after.as_ref().unwrap();
+    assert_eq!(after.end, AfterEnd::Elapsed);
+    assert_eq!(after.events.len(), 4);
+    let replayed = replay_attempt(&trace, trace.config.clone()).unwrap();
+    assert_eq!(replayed.trace.end, trace.end);
+    assert_eq!(replayed.trace.events, trace.events);
+    assert_eq!(replayed.trace.diagnostics, trace.diagnostics);
+    assert_eq!(replayed.trace.after, trace.after);
+    assert_eq!(flow.active(), active);
+    assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+}
+
+#[test]
 fn after_uses_the_completed_clock_and_only_the_selected_pair_without_changing_the_ui() {
     let (mut flow, completed_at) = completed_flow();
     let completed_view = flow.view();

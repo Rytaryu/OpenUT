@@ -145,16 +145,16 @@ fn saving_and_calibrated_have_no_steps_or_failure_emphasis() {
     assert_eq!(saving.highlighted_step, None);
 
     let calibrated = screen(view(CalibrationStatus::Calibrated));
-    assert_eq!(calibrated.mark, Mark::Ok);
+    assert_eq!(calibrated.mark, Mark::Waiting);
     assert_eq!(calibrated.headline, "キャリブレーション済みです");
     assert_eq!(calibrated.action, "位置がずれたら、やり直してください");
     assert_eq!(calibrated.center, Center::None);
     assert_eq!(
-        calibrated.button,
+        calibrated.side,
         Some(Button {
             label: "やり直す",
             filled: false,
-            action: ButtonAction::Start
+            action: ButtonAction::Retry
         })
     );
 }
@@ -378,7 +378,54 @@ fn completion_uses_waiting_then_fault_then_ready_and_ignores_disconnected_tracke
             (mark, headline, action)
         );
         assert_eq!(shown.center, Center::None);
-        assert_eq!(shown.button, Some(restart_button()));
+        assert_eq!(
+            shown.button,
+            Some(Button {
+                label: "完了",
+                filled: true,
+                action: ButtonAction::Finish
+            })
+        );
+        assert_eq!(shown.side, None);
+        let completed_cards = cards(input);
+        input.status = CalibrationStatus::Calibrated;
+        let calibrated = screen(input);
+        assert_eq!(calibrated.mark, mark);
+        assert_eq!(calibrated.headline, "キャリブレーション済みです");
+        assert_eq!(
+            calibrated.action,
+            if framed.is_empty() {
+                "位置がずれたら、やり直してください"
+            } else {
+                action
+            }
+        );
+        assert_eq!(calibrated.button, None);
+        assert_eq!(calibrated.side, Some(restart_button()));
+        assert_eq!(cards(input), completed_cards);
+        let retry = screen_for(input, true);
+        assert_eq!(retry.headline, "キャリブレーションをやり直します");
+        assert_eq!(retry.mark, Mark::Waiting);
+        assert_eq!(retry.action, screen(view(CalibrationStatus::Needed)).action);
+        assert_eq!(
+            retry.step_labels,
+            screen(view(CalibrationStatus::Needed)).step_labels
+        );
+        assert_eq!(retry.center, Center::Steps);
+        assert_eq!(retry.button, Some(start_button()));
+        assert_eq!(
+            retry.side,
+            Some(Button {
+                label: "戻る",
+                filled: false,
+                action: ButtonAction::Back
+            })
+        );
+        assert!(
+            cards_for(input, true)
+                .iter()
+                .all(|card| !card.outlined && !card.dimmed)
+        );
         for (index, card) in cards(input).into_iter().enumerate() {
             let outlined = index >= 2 && framed.contains(&(index - 2));
             assert_eq!(card.outlined, outlined);
@@ -538,4 +585,22 @@ fn absent_tracker_or_pair_never_frames_or_dims_any_card() {
             .iter()
             .all(|card| !card.outlined && !card.dimmed)
     );
+}
+
+#[test]
+fn retry_presentation_is_only_available_while_calibrated() {
+    for status in [
+        CalibrationStatus::Needed,
+        CalibrationStatus::NeedsRecalibration,
+        CalibrationStatus::Saving,
+        CalibrationStatus::Failed(CalibrationFailure::Small),
+        CalibrationStatus::Completed {
+            position_rms_m: 0.01,
+            sample_count: 100,
+        },
+    ] {
+        let input = view(status);
+        assert_eq!(screen_for(input, true), screen(input));
+        assert_eq!(cards_for(input, true), cards(input));
+    }
 }
