@@ -6,11 +6,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const NOW: i64 = 1_796_515_200_000;
 
+mod attempts;
+
 fn request(directory: &Path) -> ReportRequest {
     ReportRequest {
         reports_dir: directory.join("reports"),
         app_log_dir: Some(directory.join("logs")),
         recording_dir: Some(directory.join("dongle")),
+        calibration_attempts_dir: Some(directory.join("calibration-attempts")),
         config_path: Some(directory.join("config.toml")),
         tracker_names_path: Some(directory.join("tracker-names.json")),
         environment: Environment::default(),
@@ -639,6 +642,8 @@ fn oversized_zip_is_rebuilt_without_the_recording() {
             includes_recording: true,
             created_ms: NOW,
             recordings: Vec::new(),
+            attempts: Vec::new(),
+            attempt_omissions: Default::default(),
         }
     };
     let mut expected = make();

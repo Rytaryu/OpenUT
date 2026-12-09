@@ -322,6 +322,9 @@ impl ReleaseDesktop {
                     reports_dir: local.join("OpenUT").join("reports"),
                     app_log_dir: paths.app_log_dir,
                     recording_dir: Some(local.join("OpenUT").join("dongle")),
+                    calibration_attempts_dir: Some(
+                        local.join("OpenUT").join("calibration-attempts"),
+                    ),
                     config_path: self.config.clone(),
                     tracker_names_path: paths.tracker_names,
                     environment: self.environment.clone(),

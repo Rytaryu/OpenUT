@@ -5,6 +5,69 @@ use super::*;
 
 mod original_io;
 
+#[test]
+fn report_read_rebuilds_only_current_typed_fields_and_preserves_after_values() {
+    let directory = TestDirectory::new().unwrap();
+    let mut input = trace(100, Duration::from_secs(4));
+    input.end = AttemptEnd::Completed;
+    input.after = Some(AfterTrace {
+        tracker: 1,
+        controller: 2,
+        end: AfterEnd::Shutdown,
+        events: vec![AttemptEvent::Tracker {
+            device: 1,
+            sample: TimedSample {
+                at: Duration::from_millis(4_030),
+                pose: Pose {
+                    position: Vec3::new(-0.0, 0.100_000_000_000_000_02, 0.3),
+                    rotation: Quat::new(0.9, 0.1, 0.2, 0.3),
+                },
+            },
+        }],
+    });
+    write(&directory.0, &input).unwrap();
+    let path = attempt_files(&directory.0).unwrap().remove(0).1;
+    let canonical = to_bytes(&input).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), canonical);
+    let mut edited: serde_json::Value = serde_json::from_slice(&canonical).unwrap();
+    edited["private_unknown_field"] = serde_json::json!("SYNTHETIC-PRIVATE-804");
+    fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let read = read_current(&path).unwrap();
+    assert_eq!(read, input);
+    assert_eq!(to_bytes(&read).unwrap(), canonical);
+    assert!(
+        !String::from_utf8(to_bytes(&read).unwrap())
+            .unwrap()
+            .contains("SYNTHETIC-PRIVATE-804")
+    );
+    for version in [1, 2, 4] {
+        edited["version"] = serde_json::json!(version);
+        fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+        assert_eq!(
+            read_current(&path).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+    }
+}
+
+#[test]
+fn report_read_is_bounded_and_rebuilding_rejects_nonfinite_values() {
+    let directory = TestDirectory::new().unwrap();
+    let path = directory.0.join("oversized.json");
+    let file = File::create(&path).unwrap();
+    file.set_len(MAX_FILE_BYTES as u64 + 1).unwrap();
+    assert_eq!(
+        read_current(&path).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    let mut input = trace(100, Duration::ZERO);
+    input.config.fit.max_position_rms_m = f64::INFINITY;
+    assert_eq!(
+        to_bytes(&input).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}
+
 thread_local! {
     static BEFORE_RETENTION_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
