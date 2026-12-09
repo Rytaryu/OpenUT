@@ -205,6 +205,7 @@ OpenUT の画面、通知、ダイアログ、メッセージボックス、報�
 | `ウィンドウとトレイの処理が途中で終了しました。` | `src/early_error.rs` の `native_cleanup_with`（前は `src/ui/desktop/shell.rs`） | PR #710 では文は変わらず、アプリのログにも書くようになった。#732 で、1 章の「2 行目の、トレイのある文」のとおり直す |
 | `Windowsの自動起動の登録先を比較できませんでした。` | `src/autostart.rs` の `remove_owned_with` | アンインストールの準備（`openut installer uninstall`）で、Windows の起動時の起動の登録を消すときだけ使う。文は使われず、アプリのログの `アンインストールの準備` の行で `その他の失敗 true` になる。設定の全般の行の下には出ない（行の下に出るのは、1 章の `READ_FAILED` と `WRITE_FAILED` の 2 つ） |
 | `SteamVR の vrpathreg.exe を確認できませんでした（{kind}）。` | `src/driver_reg.rs` | アンインストールの準備で、OpenUT のドライバーの登録を外すときだけ。下の `SteamVRドライバー解除` の行に入るが、その行はどこにも書かない。アプリのログには、`アンインストールの準備` の行の `結果` の番号だけが残る |
+| `SteamVR の openvrpaths.vrpath の文字コードを判別できませんでした。` | `src/driver_reg.rs` | `openut driver register`・`unregister` のコンソールと、登録処理のアプリのログ。個人のパスは含めない。設定画面には既存の `登録できませんでした`・`登録を解除できませんでした` を表示する |
 | `SteamVRドライバー解除　外した数 {N}　確認 {…}` | `src/driver_reg/release.rs` の `uninstall_with` | 呼ぶのはアンインストールの準備だけで、そこでは行を捨てている（`src/installer_io.rs` の `uninstall(\|_\| {})`） |
 | `VIVE Hubドライバー復元　復元 {…}　結果 {…}` | `src/steamvr_settings/storage.rs` の `restore_recorded` | 同上（`restore_recorded(…, \|_\| {})`） |
 | `設定を戻すための記録を処理できませんでした（{kind}）。`（前は `保存できませんでした`） | `src/steamvr_settings/storage.rs` | アプリのログと、`openut driver hub-off`・`hub-on` のコンソールだけ。設定の SteamVR の行の下には、固定の文 `SteamVRの設定を書き換えられませんでした` が出る（`src/ui/release.rs` の `hub_error`。1 章） |

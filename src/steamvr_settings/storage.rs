@@ -398,8 +398,10 @@ impl HubDriver {
     }
 
     fn registry(&self) -> Result<Value, HubDriverError> {
-        let bytes = fs::read(&self.registry).map_err(read_error)?;
-        serde_json::from_slice(strip_bom(&bytes)).map_err(|_| HubDriverError::InvalidSettings)
+        crate::vrpaths::read(&self.registry).map_err(|error| match error {
+            crate::vrpaths::ReadError::Io(kind) => read_error(io::Error::from(kind)),
+            _ => HubDriverError::InvalidSettings,
+        })
     }
 
     fn record(&self) -> Record {

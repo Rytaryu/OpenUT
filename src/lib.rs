@@ -35,6 +35,7 @@ pub mod tracker_names;
 pub mod update;
 pub mod update_io;
 pub mod verified;
+mod vrpaths;
 pub mod watcher;
 mod windows_path;
 
