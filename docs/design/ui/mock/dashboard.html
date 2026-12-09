@@ -14,6 +14,8 @@
      (1280 x 720). zoom 0.5 = one texture pixel per device pixel in a deviceScaleFactor 2 screenshot.
      ?s=<scene> one state (the keys of `scenes` below); no ?s shows them all.
      ?s=flow     the storyboard (calib.md 4.1): ten frames of a run, each with what set it off.
+     ?s=finish   the storyboard of the end of a run and an intended retry (calib.md 4.3): 完了, the calibrated page,
+                 やり直す, and 戻る or the start.
      ?s=play&t=  the frame of the scripted run at t seconds, with the hand's timeline under it (calib.md 4.2; the GIF).
                  &beat=200 rocks on the beat of 200 ms (calib.md 2.3) instead of 100 ms.
      ?s=view     the page as seen inside the headset (calib.md 1.5), framed like vr.html's vr-view.
@@ -68,6 +70,13 @@
   .btn { position: absolute; left: 64px; bottom: 56px; height: 80px; padding: 0 40px; border-radius: 12px; display: flex;
          align-items: center; font-size: 32px; font-weight: 700; color: var(--ink); box-shadow: inset 0 0 0 2px var(--idle); white-space: nowrap; }
   .btn.fill { background: var(--ink); color: var(--on-ink); box-shadow: none; }
+  /* A filled button is at least 240 wide, its words centred (calib.md 1.2, 1.10): the main action reads as the main
+     one even with a word as short as 完了 (144 at its words' width). The other filled buttons are wider already. */
+  .btn.fill { min-width: 240px; justify-content: center; }
+  /* The right end of the button line (calib.md 1.10): the buttons that leave a finished state (やり直す on the
+     calibrated page, 戻る on the page before a retry). The left end keeps the main action of each page, so the place
+     the user has just pressed never holds the button that starts a run. */
+  .btn.side { left: auto; right: 64px; }
   /* Laser on a button: the outlined button gets panel_2 and an ink outline; the filled one keeps its ink fill and
      gets a 4 px ring outside. (:not(.fill) keeps the outlined rule off the filled button.) */
   .btn.hover:not(.fill) { box-shadow: inset 0 0 0 2px var(--ink); background: var(--panel-2); }
@@ -95,7 +104,8 @@
   .lane .lbl.r2 { top: 32px; }
   .lane .lbl.on { color: #1B2230; font-weight: 700; }
   .lane .seg { position: absolute; top: 54px; height: 14px; }
-  .lane .seg.idle, .lane .seg.done, .lane .seg.all { background: #C9CFD8; }
+  .lane .seg.idle, .lane .seg.done, .lane .seg.all, .lane .seg.calibrated { background: #C9CFD8; }
+  .lane .seg.finish { background: #A7B0BE; }
   .lane .seg.wave, .lane .seg.hold, .lane .seg.raise { background: #A7B0BE; }
   .lane .seg.count { background: #2F7FD8; }
   .lane .seg.lift, .lane .seg.begin, .lane .seg.small { background: repeating-linear-gradient(135deg, #A7B0BE 0 4px, #DCE1E8 4px 8px); }
@@ -230,19 +240,28 @@
   // Values not known yet are drawn as calib.md 3.2 says: no progress draws the eight as the guide with no % and no bar
   // (only the seconds), no devices keeps the row's place empty, no pair draws no frame.
   // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
+  // retry: the page before a retry (calib.md 1.10). The dashboard keeps it itself, over a Calibrated view: the flow
+  // stays Calibrated, so the calibration in use does not change until the run starts.
+  // btn: the button at the left end, side: the one at the right end ([words, filled] or none).
   function content(v) {
     const S = v.status, startBtn = [C.start, true];
     if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold, mid: "steps", btn: startBtn };
     if (S === "NeedsRecalibration") return { mark: "wait", h: C.recal, a: C.hold, mid: "steps", btn: startBtn };
-    if (S === "Calibrated") return { mark: "ok", h: C.calibrated.headline, a: C.calibrated.action, btn: [C.again, false] };
-    if (S === "Completed") {
-      // Ready only when every connected tracker is tracking (calib.md 1.8, K.afterSave). The line names no tracker:
-      // it points at the framed chips (the waiting trackers, or else the faulty ones).
-      const D = C.completed, r = K.afterSave(v.devices), again = [C.again, false];
-      if (r.kind === "ready") return { mark: "ok", h: D.ready, a: D.readyAction, btn: again };
-      if (r.kind === "unknown") return { mark: "wait", h: D.headline, a: D.readyAction, btn: again };
-      return { mark: "wait", h: D.headline, a: r.kind === "wait" ? D.waitAction : D.faultAction,
-        framed: (d) => r.framed.includes(d), btn: again };
+    if (S === "Calibrated" && v.retry) {
+      // The same line and steps as before the first start, and no frame; 戻る at the right end, where やり直す was.
+      return { mark: "wait", h: C.retry, a: C.hold, mid: "steps", btn: startBtn, side: [C.back, false] };
+    }
+    // Completed and Calibrated read the devices row the same way (calib.md 1.8, 1.10, K.afterSave): ready only when
+    // every connected tracker is tracking. The line names no tracker: it points at the framed chips (the waiting
+    // trackers, or else the faulty ones). Only the headline, the line of ready and the button differ, so 完了 keeps
+    // the mark, the frame and the line of a tracker that is not ready.
+    if (S === "Completed" || S === "Calibrated") {
+      const D = C.completed, r = K.afterSave(v.devices), done = S === "Completed";
+      const h = done ? D.headline : C.calibrated.headline, fine = done ? D.readyAction : C.calibrated.action;
+      const btns = done ? { btn: [C.finish, true] } : { side: [C.again, false] };
+      if (r.kind === "ready") return { mark: "ok", h: done ? D.ready : h, a: fine, ...btns };
+      if (r.kind === "unknown") return { mark: "wait", h, a: fine, ...btns };
+      return { mark: "wait", h, a: r.kind === "wait" ? D.waitAction : D.faultAction, framed: (d) => r.framed.includes(d), ...btns };
     }
     if (S === "Collecting") {
       const known = Number.isFinite(v.progress);
@@ -280,7 +299,8 @@
     return `<div class="dash"><div class="top"><span class="mk">${I.state(c.mark, 44, `var(--${c.mark})`)}</span><div>` +
       `<p class="h">${wrapH(c.h, `700 44px ${fam}`, TW)}</p><p class="a">${wrapH(c.a, `400 30px ${fam}`, TW)}</p></div></div>` +
       strip(v.devices, c.framed, beat) + mid +
-      (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") + `</div>`;
+      (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") +
+      (c.side ? `<span class="btn side${c.side[1] ? " fill" : ""}${v.hoverSide ? " hover" : ""}">${c.side[0]}</span>` : "") + `</div>`;
   }
 
   // Devices for the still scenes: both controllers and three trackers, all tracking, none moving; withDev() changes
@@ -343,7 +363,14 @@
     donefault: { status: "Completed", devices: withDev({ 3: { state: "fault" } }) },
     // The devices are not known: only that the calibration is done (calib.md 1.8, 3.2).
     donebare: { status: "Completed" },
+    // The calibrated page (calib.md 1.10): after 完了, after the dashboard was closed, or opened later. やり直す at
+    // the right end; nothing at the left end, where 完了 was.
     calibrated: { status: "Calibrated", devices: base },
+    // 完了 pressed while the third tracker still waits: the mark, the frame and the line of the completed page stay.
+    calwait: { status: "Calibrated", devices: withDev({ 3: { state: "wait" } }) },
+    // やり直す pressed (calib.md 1.10): the page before a retry. The flow is still Calibrated. The laser on the filled
+    // start button: the user's next press, at the left end.
+    retry: { status: "Calibrated", retry: true, hover: true, devices: base },
     recal: { status: "NeedsRecalibration", start: "ByButton", devices: base },
     // The deadline came while the eight stayed too small: the line says so, and the step of the eight is framed.
     failsmall: { status: "Failed", reason: "Small", start: "ByButton", devices: base },
@@ -377,6 +404,19 @@
     [scenes.failsmall, "失敗の例: 期限まで小さく描いていた", "足りなかったことを1行で出し、その段を枠で囲む。画面のボタンで始め直す"],
   ];
 
+  // The end of a run and an intended retry (calib.md 1.10, 4.3, #834): [view, what set it off, what changed, the
+  // frame it follows from (none: the one before)]. Frames 5 and 6 both follow frame 4.
+  const waiting = withDev({ 3: { state: "wait" } });
+  const finish = [
+    [{ status: "Completed", devices: waiting }, "保存が終わる", "完了のボタンが出る。トラッキングしていない3つめのトラッカーを枠で囲む"],
+    [{ status: "Completed", devices: base, hover: true }, "3つめのトラッカーのトラッキングが始まる", "枠が消え、「準備ができました」に替わる。完了のボタンは同じ場所のまま"],
+    [scenes.calibrated, "「完了」を押す", "キャリブレーション済みの画面。左下にはボタンがないので、続けて押しても何も起きない"],
+    [{ status: "Calibrated", retry: true, devices: base }, "右下の「やり直す」を押す", "始める前と同じ手順が出る。まだ始まらず、いまのキャリブレーションはそのまま"],
+    [scenes.calibrated, "「戻る」を押す", "何も変えずに、キャリブレーション済みの画面に戻る", 4],
+    [{ status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null, devices: base },
+      "「キャリブレーションを始める」を押す", "0%、残り20秒。ここから八の字を描く", 4],
+  ];
+
   // For calib-check.js: what a view puts on the page, and the page itself, for views made up by the check.
   window.OpenUTDash = { content, dash };
 
@@ -404,8 +444,10 @@
     let from = 0, html = "";
     K.run.forEach(([until, label, kind], i) => {
       const on = t >= from && t < until;
+      // The last label ends at the end of the lane, so it does not run off the frame.
+      const last = i === K.run.length - 1, lx = last ? x(until) : (x(from) + x(until)) / 2;
       html += `<span class="seg ${kind}" style="left:${x(from)}px;width:${x(until) - x(from)}px"></span>` +
-        `<span class="lbl r${i % 3}${on ? " on" : ""}" style="left:${(x(from) + x(until)) / 2}px">${label}</span>`;
+        `<span class="lbl r${i % 3}${on ? " on" : ""}" style="left:${lx}px${last ? ";transform:translateX(-100%)" : ""}">${label}</span>`;
       from = until;
     });
     return `<div class="lane">${html}<span class="head" style="left:${x(Math.min(t, end))}px"></span>` +
@@ -444,6 +486,12 @@
     shot.innerHTML = flow.map(([v, why, then], i) =>
       `<div class="cell"><div class="note"><span class="no${i === flow.length - 1 ? " fail" : ""}">${i + 1}</span>` +
       `<div><p class="why">${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v)}</div>`).join("");
+  } else if (key === "finish") {
+    // A frame that does not follow the one before says which one it follows (frames 5 and 6 both follow 4).
+    shot.className = "sheet";
+    shot.innerHTML = finish.map(([v, why, then, after], i) =>
+      `<div class="cell"><div class="note"><span class="no">${i + 1}</span>` +
+      `<div><p class="why">${after ? `${after}から: ` : ""}${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v)}</div>`).join("");
   } else if (key === "play") {
     const q = new URLSearchParams(location.search), t = Number(q.get("t") || 0);
     const ms = Number(q.get("beat")) === 200 ? 200 : 100, k = K.runBeat(t, ms);

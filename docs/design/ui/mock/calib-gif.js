@@ -13,7 +13,7 @@ const path = require("path");
   const browser = await chromium.launch();
   const page = await browser.newPage({ deviceScaleFactor: 1, viewport: { width: 900, height: 700 } });
   const html = "file://" + path.resolve(__dirname, "dashboard.html");
-  const FPS = 10, END = 25.0;
+  const FPS = 10, END = 27.5;
   // Hold the last frame a little longer before the loop starts again.
   const times = [];
   for (let i = 0; i < END * FPS; i++) times.push(i / FPS);

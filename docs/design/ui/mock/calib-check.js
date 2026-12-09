@@ -7,7 +7,9 @@
 // whether a moving device rocks on the beat of 100 ms and of 200 ms whenever the clock starts (calib.md 1.6, 2.3),
 // which chips a pair frames and dims, matched kind by kind by the chips' identifiers, also when the pair's controller
 // has no chip or is not chosen yet (calib.md 1.6, walkthrough.md 4.3.8 5), what the page of a failed save offers
-// (calib.md 1.1, walkthrough.md 4.3.8 2), and whether the scripted run
+// (calib.md 1.1, walkthrough.md 4.3.8 2), what the completed page, the calibrated page and the page before a retry
+// offer and where (calib.md 1.10), whether the place just pressed holds a button of the next page (calib.md 1.10),
+// and whether the scripted run
 // of the GIF follows walkthrough.md 4.3.2 and 4.3.5, also with a pair whose correlation is 0.79 (calib.md 4.2). Ends with "all OK", "all fit" and "all pass".
 const { chromium } = require("playwright");
 const path = require("path");
@@ -84,6 +86,9 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     const pages = [
       ["Needed", C.needed, C.hold], ["NeedsRecalibration", C.recal, C.hold],
       ["Calibrated", C.calibrated.headline, C.calibrated.action],
+      ["Calibrated（待機中のトラッカーがある）", C.calibrated.headline, C.completed.waitAction],
+      ["Calibrated（異常のトラッカーがある）", C.calibrated.headline, C.completed.faultAction],
+      ["やり直す前", C.retry, C.hold],
       ["Completed（準備ができた）", done.ready, done.readyAction],
       ["Completed（待機中のトラッカーがある）", done.headline, done.waitAction],
       ["Completed（異常のトラッカーがある）", done.headline, done.faultAction],
@@ -102,7 +107,10 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     }
     // The row over the bar (1.2): the widest % and the widest seconds, with at least 24 between them, in 440.
     fit.push(["% と残りの秒数の行（100% ＋ 24 ＋ 残り20秒）", m(700, 56, C.pct(100)) + 24 + m(400, 30, C.left(20)), 440]);
-    for (const b of [C.start, C.again, C.stop, C.saveAgain]) fit.push([`ボタン「${b}」（40 ＋ 32 Bold ＋ 40）`, 40 + m(700, 32, b) + 40, 1280 - 128]);
+    for (const b of [C.start, C.finish, C.again, C.back, C.stop, C.saveAgain]) fit.push([`ボタン「${b}」（40 ＋ 32 Bold ＋ 40）`, 40 + m(700, 32, b) + 40, 1280 - 128]);
+    // The page before a retry (1.10): the filled start button at the left end and 戻る at the right end, at least 24
+    // apart, in 1152.
+    fit.push([`ボタンの行。左の「${C.start}」 ＋ 24 ＋ 右の「${C.back}」`, 40 + m(700, 32, C.start) + 40 + 24 + 40 + m(700, 32, C.back) + 40, 1152]);
     // The devices row (1.6): two controller chips and n tracker chips of 96, 12 between, 36 between the groups, in
     // 1152: five trackers (a dongle's most), and eight (the most that fit).
     for (const n of [5, 8]) fit.push([`機器の列。トラッカー ${n} 台（96 × ${n + 2} ＋ 12 × ${n} ＋ 36）`, 96 * (n + 2) + 12 * n + 36, 1152]);
@@ -266,6 +274,40 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Collecting: 数に入っている", { status: "Collecting", progress: 35, left: 15, counting: true, countedMs: 3500 }, "dot", "塗り"],
       ["Collecting: progress がない", { status: "Collecting", left: 14 }, "dot", "見本"],
       ["Completed: 全部が正常", { status: "Completed", devices: dv("ok", "ok", "ok", "ok") }, "framed", "なし"],
+      // The completed page (calib.md 1.8, 1.10, #834): the one button is the filled 完了 at the left end, whatever the
+      // devices; no button starts a run, nothing at the right end.
+      ...[["全部が正常", dv("ok", "ok", "ok", "ok")], ["待機中 1", dv("ok", "ok", "ok", "wait")], ["異常 1", dv("ok", "ok", "ok", "fault")],
+        ["機器の列がない", undefined]].flatMap(([k, d]) => [
+        [`Completed: ${k}`, { status: "Completed", devices: d }, "btnText", C.finish],
+        [`Completed: ${k}`, { status: "Completed", devices: d }, "btn", "fill"],
+        [`Completed: ${k}`, { status: "Completed", devices: d }, "side", "なし"],
+      ]),
+      // The calibrated page (1.10): read from the devices row like the completed page, so 完了 keeps the mark, the
+      // frame and the line of a tracker that is not ready. やり直す (outlined) at the right end, nothing at the left.
+      ["Calibrated: 全部が正常", { status: "Calibrated", devices: dv("ok", "ok", "ok", "ok") }, "mark", "正常"],
+      ["Calibrated: 全部が正常", { status: "Calibrated", devices: dv("ok", "ok", "ok", "ok") }, "a", flat(C.calibrated.action)],
+      ["Calibrated: 全部が正常", { status: "Calibrated", devices: dv("ok", "ok", "ok", "ok") }, "btnText", "なし"],
+      ["Calibrated: 全部が正常", { status: "Calibrated", devices: dv("ok", "ok", "ok", "ok") }, "side", `${C.again}（枠線）`],
+      ["Calibrated: 待機中 1", { status: "Calibrated", devices: dv("ok", "ok", "ok", "wait") }, "mark", "待機中"],
+      ["Calibrated: 待機中 1", { status: "Calibrated", devices: dv("ok", "ok", "ok", "wait") }, "a", flat(C.completed.waitAction)],
+      ["Calibrated: 待機中 1", { status: "Calibrated", devices: dv("ok", "ok", "ok", "wait") }, "framed", "2つめのトラッカー"],
+      ["Calibrated: 正常 1・異常 1", { status: "Calibrated", devices: dv("ok", "ok", "ok", "fault") }, "a", flat(C.completed.faultAction)],
+      ["Calibrated: 正常 1・異常 1", { status: "Calibrated", devices: dv("ok", "ok", "ok", "fault") }, "framed", "2つめのトラッカー"],
+      ["Calibrated: トラッカーが全部未接続", { status: "Calibrated", devices: dv("ok", "ok", "none", "none") }, "mark", "待機中"],
+      ["Calibrated: トラッカーが全部未接続", { status: "Calibrated", devices: dv("ok", "ok", "none", "none") }, "a", flat(C.calibrated.action)],
+      ["Calibrated: 機器の列がない", { status: "Calibrated" }, "mark", "待機中"],
+      ["Calibrated: 機器の列がない", { status: "Calibrated" }, "h", flat(C.calibrated.headline)],
+      // The page before a retry (1.10): the line and the two steps of the first start, no frame, the filled start
+      // button at the left end and 戻る at the right end. The flow is still Calibrated.
+      ["Calibrated。やり直す前", { status: "Calibrated", retry: true, devices: dv("ok", "ok", "ok", "wait") }, "h", flat(C.retry)],
+      ["Calibrated。やり直す前", { status: "Calibrated", retry: true, devices: dv("ok", "ok", "ok", "wait") }, "a", flat(C.hold)],
+      ["Calibrated。やり直す前", { status: "Calibrated", retry: true, devices: dv("ok", "ok", "ok", "wait") }, "texts", steps("hold", "eight")],
+      ["Calibrated。やり直す前", { status: "Calibrated", retry: true, devices: dv("ok", "ok", "ok", "wait") }, "on", "なし"],
+      ["Calibrated。やり直す前", { status: "Calibrated", retry: true, devices: dv("ok", "ok", "ok", "wait") }, "framed", "なし"],
+      ["Calibrated。やり直す前", { status: "Calibrated", retry: true, devices: dv("ok", "ok", "ok", "wait") }, "btnText", C.start],
+      ["Calibrated。やり直す前", { status: "Calibrated", retry: true, devices: dv("ok", "ok", "ok", "wait") }, "btn", "fill"],
+      ["Calibrated。やり直す前", { status: "Calibrated", retry: true, devices: dv("ok", "ok", "ok", "wait") }, "side", `${C.back}（枠線）`],
+      ["Calibrated。やり直す前", { status: "Calibrated", retry: true, devices: dv("ok", "ok", "ok", "wait") }, "push", "なし"],
     ];
     const chipName = (el, i, all) => {
       if (el.classList.contains("c")) return i === 0 ? "左コントローラー" : "右コントローラー";
@@ -278,6 +320,8 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
         box.innerHTML = dash(v);
         got = what === "h" ? flat(c.h) : what === "a" ? flat(c.a) : what === "btn" ? (c.btn && c.btn[1] ? "fill" : "outline")
           : what === "btnText" ? (c.btn ? c.btn[0] : "なし")
+          : what === "side" ? (c.side ? `${c.side[0]}（${c.side[1] ? "塗り" : "枠線"}）` : "なし")
+          : what === "mark" ? ({ ok: "正常", wait: "待機中", fault: "異常" }[c.mark] || c.mark)
           : what === "chips" ? String(box.querySelectorAll(".chip").length)
           : what === "framed" || what === "dim" ? (() => {
             const all = [...box.querySelectorAll(".chip")], cls = what === "framed" ? "pair" : "dim";
@@ -304,6 +348,47 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       } catch (e) { got = "例外: " + e.message; }
       return [k, what, want, got];
     });
+    // The place just pressed (calib.md 1.10): a press that ends one page lands, if it is repeated, on the next page.
+    // [the press, the page before, which button (btn: the left end, side: the right end), the page after, the button
+    // of the page after under that place, expected]. The pages are drawn with dash() at zoom 1, the buttons' boxes
+    // compared. Only the page before a retry holds the start button, and it is never under the place of the press
+    // that opens it.
+    const placeHost = document.createElement("div");
+    placeHost.style.cssText = "position:absolute;left:0;top:0";
+    document.body.appendChild(placeHost);
+    const boxes = (v) => {
+      placeHost.innerHTML = dash(v);
+      const d = placeHost.querySelector(".dash");
+      d.style.zoom = "1";
+      const o = d.getBoundingClientRect();
+      return [...d.querySelectorAll(".btn")].map((b) => {
+        const r = b.getBoundingClientRect();
+        return { side: b.classList.contains("side"), text: b.textContent, l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top };
+      });
+    };
+    const ready = dv("ok", "ok", "ok", "ok"), waits = dv("ok", "ok", "ok", "wait");
+    const presses = [
+      ["完了（準備ができた）", { status: "Completed", devices: ready }, "btn", { status: "Calibrated", devices: ready }, "なし"],
+      ["完了（待機中のトラッカーがある）", { status: "Completed", devices: waits }, "btn", { status: "Calibrated", devices: waits }, "なし"],
+      ["完了（機器の列がない）", { status: "Completed" }, "btn", { status: "Calibrated" }, "なし"],
+      ["やり直す", { status: "Calibrated", devices: ready }, "side", { status: "Calibrated", retry: true, devices: ready }, C.back],
+      ["戻る", { status: "Calibrated", retry: true, devices: ready }, "side", { status: "Calibrated", devices: ready }, C.again],
+      ["やめる（前のキャリブレーションがある）", col(null, ready), "btn", { status: "Calibrated", devices: ready }, "なし"],
+    ];
+    const places = presses.map(([k, from, which, to, want]) => {
+      const b = boxes(from).find((x) => x.side === (which === "side"));
+      if (!b) return [k, "押すボタンがない", want];
+      const hit = boxes(to).filter((x) => x.l < b.r && b.l < x.r && x.t < b.b && b.t < x.b).map((x) => x.text);
+      return [k, hit.length ? hit.join("、") : "なし", want];
+    });
+    // Whether the start button sits on the left end of every page that has it, where the first start has it.
+    const startAt = boxes({ status: "Needed", devices: ready }).find((x) => x.text === C.start);
+    const retryStart = boxes({ status: "Calibrated", retry: true, devices: ready }).find((x) => x.text === C.start);
+    places.push(["やり直す前の「キャリブレーションを始める」の場所", retryStart && startAt && retryStart.l === startAt.l && retryStart.t === startAt.t ? "始める前と同じ" : "違う", "始める前と同じ"]);
+    // The filled 完了 is at least 240 wide (1.2).
+    const finishW = Math.round(boxes({ status: "Completed", devices: ready })[0].r - boxes({ status: "Completed", devices: ready })[0].l);
+    places.push(["「完了」の幅", finishW >= 240 ? "240 以上" : String(finishW), "240 以上"]);
+    placeHost.remove();
     // The scripted run of the GIF (calib.md 4.2) by the rules of walkthrough.md 4.3.5 and 4.3.8: the view at some
     // times, against what the rules give. The run is started with the page's button (#746), so the flow chooses the
     // whole pair (walkthrough.md 4.3.2): none at 4.75 s (the controller has moved for 0.75 s since the press), the right
@@ -350,7 +435,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     walk(C);
     // "外向きにして" (how to hold a waiting tracker after the save, m1.md R3) is a way to hold it, not a turn.
     const turn = all.filter((w) => /手首|回して|回す|別の向き|いろいろな向き|向きを変え/.test(w));
-    return { words, fit, rock, judged, beats, turn, runRows, runSweep };
+    return { words, fit, rock, judged, beats, turn, runRows, runSweep, places };
   });
   await browser.close();
   console.log("\n| 確かめたこと | 要る幅 | ある幅 | 結果 |");
@@ -373,7 +458,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     console.log(`| ${ms} ms | ${from.toFixed(2)} 秒 | ${ticks.map((t) => t.toFixed(2)).join("、")} | ${at.map(deg).join("、")} | ` +
       `${half.map(deg).join("、")} | ${beatOK(row) ? "OK" : "NG"} |`);
   }
-  const what = { h: "見出し", a: "すること", btn: "ボタン", btnText: "ボタンの名前", chips: "機器の列のカードの数", texts: "手順の段", push: "することの 1 行と手順の、押す指示", same: "ByButton と LaserOnly の画面", framed: "枠のカード",
+  const what = { h: "見出し", a: "すること", btn: "ボタン", btnText: "左の端のボタンの名前", side: "右の端のボタン", mark: "画面の印", chips: "機器の列のカードの数", texts: "手順の段", push: "することの 1 行と手順の、押す指示", same: "ByButton と LaserOnly の画面", framed: "枠のカード",
     dim: "灰色のカード", dot: "八の字の点", on: "枠の段", pct: "%", bar: "棒", steps: "手順の段の数" };
   console.log("\n| 渡した値 | 見るもの | 期待 | 結果 | 判定 |");
   console.log("|---|---|---|---|---|");
@@ -382,6 +467,9 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     .concat(out.rock.filter((row) => !rockOK(row)).map(([k, s, a]) => `揺れる絵 ${k} ${s} ${a}`))
     .concat(out.words.filter((d) => d.bottom > 190 - 24).map((d) => d.k));
   console.error(bad.length ? "NG: " + bad.join(", ") : "all fit");
+  console.log("\n| 押したボタン | その場所にある、次の画面のボタン | 期待 | 判定 |");
+  console.log("|---|---|---|---|");
+  for (const [k, got, want] of out.places) console.log(`| ${k} | ${got} | ${want} | ${got === want ? "OK" : "NG"} |`);
   console.log("\n| 動画の時刻（秒） | 期待（状態、%、数に入っている、counted_ms、知らせ、組） | 結果 | 判定 |");
   console.log("|---|---|---|---|");
   for (const [t, want, got] of out.runRows) console.log(`| ${t} | ${want} | ${got} | ${want === got ? "OK" : "NG"} |`);
@@ -390,6 +478,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     `counted_ms が減ったコマ ${out.runSweep.drops ? "あり" : "なし"}。${sweepOK ? "OK" : "NG"}`);
   console.log(`\n回すことを求める文言: ${out.turn.length ? out.turn.join("、") : "なし"}`);
   const failed = out.judged.filter(([, , want, got]) => want !== got).map(([k, w]) => `${k}（${what[w]}）`)
+    .concat(out.places.filter(([, got, want]) => got !== want).map(([k]) => `押した場所 ${k}`))
     .concat(out.runRows.filter(([, want, got]) => want !== got).map(([t]) => `動画の ${t} 秒`))
     .concat(sweepOK ? [] : ["動画の全コマ"])
     .concat(out.turn.map((w) => `回すことを求める文言「${w}」`))
