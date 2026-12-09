@@ -1155,5 +1155,5 @@ UI の設計と実装の点検（#670）で、機器の列をメインウィン�
 
 - 撮り直した画像: `dash-g.png`、`dash-l.png`、`dash-o.png`、`dash-p.png`（ボタンが `完了`）、`calib-flow.png`（8 と 9 のコマ）、`calib-run.gif`。足した画像: `dash-x.png`、`dash-y.png`、`dash-z.png`、`calib-finish.png`。ほかの `dash-*.png` は撮り直してもバイト単位で同じだった（塗りのボタンの幅 240 以上は、`完了` のほかのボタンを変えない）。
 - 設計への問い: `walkthrough.md` の 4.3.8 の 4（`Completed` から `Calibrated` へ）と 6（`やり直す` を押したあと）が、この版と食い違う。#836 で設計担当に聞いた（7 章の 15）。
-- 実装: `src/steamvr/board/`（`model.rs` の画面ごとのボタンと `Calibrated` の印・1 行・枠、`layout.rs` の右の端のボタンと塗りのボタンの幅、`board.rs` のやり直す前の画面と押しても何もしない時間）と、`src/calib_flow.rs`（`完了` で `Calibrated` にする入力）。実装の Issue は #IMPL（着手の条件は、この版の PR #PR のマージと #836）。
-- 使い方の文書（`docs/guide/daily-use.md` の 2 章）は、`準備ができました` のあとにダッシュボードを閉じる手順と、`やり直す` ですぐ始める手順を書いている。直す依頼はドキュメント担当の Issue（#DOCS）に書いた。
+- 実装: `src/steamvr/board/`（`model.rs` の画面ごとのボタンと `Calibrated` の印・1 行・枠、`layout.rs` の右の端のボタンと塗りのボタンの幅、`board.rs` のやり直す前の画面と押しても何もしない時間）と、`src/calib_flow.rs`（`完了` で `Calibrated` にする入力）。実装の Issue は #838（着手の条件は、この版の PR #837 のマージと #836）。
+- 使い方の文書（`docs/guide/daily-use.md` の 2 章）は、`準備ができました` のあとにダッシュボードを閉じる手順と、`やり直す` ですぐ始める手順を書いている。直す依頼はドキュメント担当の Issue（#839）に書いた。
