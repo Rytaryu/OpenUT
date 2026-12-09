@@ -2,10 +2,6 @@ name: PR check status
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - '.github/scripts/pr-checks.mjs'
-      - '.github/scripts/pr-check-status.mjs'
-      - '.github/workflows/pr-check-status.yml'
   workflow_dispatch:
     inputs:
       numbers:

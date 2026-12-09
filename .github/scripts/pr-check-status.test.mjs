@@ -298,6 +298,11 @@ test('the CLI rejects malformed, unsafe and former wake PR targets before API re
 
 test('the candidate handoff re-evaluation is read-only and cannot emit a role event', () => {
   const workflow = readFileSync(new URL('../workflows/pr-check-status.yml', import.meta.url), 'utf8');
+  // Ordinary product PR authors must have a job they can rerun after CI ends,
+  // even when their connector cannot read Code Scanning or dispatch workflows.
+  const trigger = workflow.split('  pull_request:')[1].split('  workflow_dispatch:')[0];
+  assert.match(trigger, /types: \[opened, synchronize, reopened, ready_for_review\]/);
+  assert.doesNotMatch(trigger, /paths(?:-ignore)?:/);
   const step = workflow.split('- name: Re-evaluate handoffs without writes or events')[1];
   assert.ok(step);
   assert.match(step, /DRY_RUN: 'true'/);
