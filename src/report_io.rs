@@ -10,12 +10,16 @@ use openut_dongle::record::session::{self, Segment};
 use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
 
-use crate::report::{self, Environment, KnownValues, LogInput, Omission, PreparedBundle};
+use crate::report::{
+    self, AttemptOmission, AttemptSelection, Environment, KnownValues, LogInput, Omission,
+    PreparedBundle,
+};
 
 pub struct ReportRequest {
     pub reports_dir: PathBuf,
     pub app_log_dir: Option<PathBuf>,
     pub recording_dir: Option<PathBuf>,
+    pub calibration_attempts_dir: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
     pub tracker_names_path: Option<PathBuf>,
     pub environment: Environment,
@@ -108,13 +112,20 @@ pub(crate) fn create_report_with(
             initial_omissions.extend(omissions);
             recordings
         });
-    let mut bundle = report::prepare(
+    let attempts = collect_attempts(
+        request.calibration_attempts_dir.as_deref(),
+        &known,
+        request.now_ms,
+        names_available,
+    );
+    let mut bundle = report::prepare_with_attempts(
         &request.environment,
         config.as_deref(),
         logs,
         recordings,
         known,
         request.now_ms,
+        attempts,
     )
     .ok_or(ReportError::NoFiles)?;
     bundle.omissions.extend(initial_omissions);
@@ -177,6 +188,64 @@ fn collect_tracker_names(path: Option<&Path>, known: &mut KnownValues) -> bool {
         && known.add_tracker_names(&bytes).is_ok()
 }
 
+fn collect_attempts(
+    directory: Option<&Path>,
+    known: &KnownValues,
+    now_ms: i64,
+    names_available: bool,
+) -> AttemptSelection {
+    let mut selection = AttemptSelection::new(known.clone(), now_ms);
+    let Some(directory) = directory else {
+        return selection;
+    };
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return selection,
+        Err(_) => {
+            selection.omit(AttemptOmission::Unreadable);
+            return selection;
+        }
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            selection.omit(AttemptOmission::Unreadable);
+            continue;
+        };
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => {}
+            Ok(_) => continue,
+            Err(_) => {
+                selection.omit(AttemptOmission::Unreadable);
+                continue;
+            }
+        }
+        if let Some(name) = entry.file_name().to_str() {
+            names.push(name.to_owned());
+        } else {
+            selection.omit(AttemptOmission::Name);
+        }
+    }
+    for name in selection.candidates(names) {
+        if !selection.needs_read() {
+            continue;
+        }
+        if !names_available {
+            selection.omit(AttemptOmission::Privacy);
+            continue;
+        }
+        match crate::calib_attempt::read_current(&directory.join(&name)) {
+            Ok(trace) => selection.include(&name, &trace),
+            Err(error) => selection.omit(if error.kind() == io::ErrorKind::Unsupported {
+                AttemptOmission::Version
+            } else {
+                AttemptOmission::Unreadable
+            }),
+        }
+    }
+    selection
+}
+
 fn bundle_zip(bundle: &mut PreparedBundle, limit: usize) -> Result<Vec<u8>, ReportError> {
     bundle_zip_with(bundle, limit, report::RECORD_BYTES, zip_bytes)
 }
@@ -197,6 +266,9 @@ fn bundle_zip_with(
     }
     if bytes.len() > limit && bundle.includes_recording {
         bundle.omit_recording_for_size();
+        bytes = encode(bundle)?;
+    }
+    while bytes.len() > limit && bundle.omit_oldest_attempt_for_size() {
         bytes = encode(bundle)?;
     }
     if bytes.len() > limit {

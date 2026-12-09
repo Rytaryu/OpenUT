@@ -847,6 +847,24 @@ pub fn read(path: &Path) -> io::Result<AttemptTrace> {
 
 /// Also identifies older traces that need current defaults for refinement settings.
 pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, bool)> {
+    decode_with_refinement_defaults(&read_bytes(path)?)
+}
+
+/// Diagnostic bundles accept the current format without migrating older traces.
+pub(crate) fn read_current(path: &Path) -> io::Result<AttemptTrace> {
+    let bytes = read_bytes(path)?;
+    #[derive(Deserialize)]
+    struct Header {
+        version: u32,
+    }
+    let header: Header = serde_json::from_slice(&bytes).map_err(invalid_read)?;
+    if header.version != VERSION {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    decode_with_refinement_defaults(&bytes).map(|(trace, _)| trace)
+}
+
+fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_FILE_BYTES as u64 + 1)
@@ -854,6 +872,10 @@ pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, b
     if bytes.len() > MAX_FILE_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(bytes)
+}
+
+fn decode_with_refinement_defaults(bytes: &[u8]) -> io::Result<(AttemptTrace, bool)> {
     #[derive(Deserialize)]
     struct Header {
         version: u32,
@@ -877,7 +899,7 @@ pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, b
         scale_se_floor: Option<f64>,
         scale_hac_lag: Option<usize>,
     }
-    let Header { version, config } = serde_json::from_slice(&bytes).map_err(invalid_read)?;
+    let Header { version, config } = serde_json::from_slice(bytes).map_err(invalid_read)?;
     let used_defaults = config.fit.is_none_or(|fit| {
         fit.theta_orientation_weight.is_none()
             || fit.fine_offset_ms.is_none()
@@ -890,13 +912,13 @@ pub fn read_with_refinement_defaults(path: &Path) -> io::Result<(AttemptTrace, b
             || fit.scale_hac_lag.is_none()
     });
     let trace = match version {
-        VERSION => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(&bytes)
+        VERSION => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(bytes)
             .map(|trace| trace.into_trace(false))
             .map_err(invalid_read),
-        2 => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(&bytes)
+        2 => serde_json::from_slice::<SavedTrace<TraceConfig, AttemptEnd>>(bytes)
             .map(|trace| trace.into_trace(true))
             .map_err(invalid_read),
-        1 => serde_json::from_slice::<SavedTrace<LegacyConfig, LegacyEnd>>(&bytes)
+        1 => serde_json::from_slice::<SavedTrace<LegacyConfig, LegacyEnd>>(bytes)
             .map(|trace| trace.into_trace(true))
             .map_err(invalid_read),
         _ => Err(io::ErrorKind::InvalidData.into()),
@@ -966,40 +988,7 @@ impl fmt::Debug for WriteFailure {
 pub(crate) fn write_detailed(directory: &Path, trace: &AttemptTrace) -> Result<(), WriteFailure> {
     // Reservation and retention must observe one complete in-process save at a time.
     let _guard = lock_write(&WRITE_LOCK)?;
-    if !trace_values_are_finite(trace) {
-        return Err(WriteFailure::new(
-            "validate_trace",
-            io::ErrorKind::InvalidInput.into(),
-        ));
-    }
-    let saved = SavedTrace {
-        version: VERSION,
-        started_at_unix_ms: trace.started_at_unix_ms,
-        button_start: trace.button_start,
-        config: TraceConfig(trace.config.clone()),
-        elapsed: trace.elapsed,
-        events: trace.events.iter().copied().map(SavedEvent::from).collect(),
-        end: trace.end,
-        diagnostics: trace.diagnostics.clone().map(TraceDiagnostics),
-        steamvr: trace.steamvr.clone(),
-        dashboard: trace.dashboard.clone(),
-        after: trace.after.as_ref().map(|after| SavedAfter {
-            tracker: after.tracker,
-            controller: after.controller,
-            end: after.end,
-            events: after.events.iter().copied().map(SavedEvent::from).collect(),
-        }),
-    };
-    let mut bytes = serde_json::to_vec(&saved)
-        .map_err(invalid_write)
-        .map_err(|error| WriteFailure::new("serialize_trace", error))?;
-    bytes.push(b'\n');
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(WriteFailure::new(
-            "validate_size",
-            io::ErrorKind::InvalidInput.into(),
-        ));
-    }
+    let bytes = trace_bytes(trace)?;
     fs::create_dir_all(directory).map_err(|error| WriteFailure::new("create_directory", error))?;
     let (destination, temporary, mut file) = reserve_file(directory, trace.started_at_unix_ms)?;
     let written = file
@@ -1034,6 +1023,49 @@ pub(crate) fn write_detailed(directory: &Path, trace: &AttemptTrace) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Rebuilds only the typed fields, without saving a file or running retention.
+pub fn to_bytes(trace: &AttemptTrace) -> io::Result<Vec<u8>> {
+    trace_bytes(trace).map_err(WriteFailure::into_io_error)
+}
+
+fn trace_bytes(trace: &AttemptTrace) -> Result<Vec<u8>, WriteFailure> {
+    if !trace_values_are_finite(trace) {
+        return Err(WriteFailure::new(
+            "validate_trace",
+            io::ErrorKind::InvalidInput.into(),
+        ));
+    }
+    let saved = SavedTrace {
+        version: VERSION,
+        started_at_unix_ms: trace.started_at_unix_ms,
+        button_start: trace.button_start,
+        config: TraceConfig(trace.config.clone()),
+        elapsed: trace.elapsed,
+        events: trace.events.iter().copied().map(SavedEvent::from).collect(),
+        end: trace.end,
+        diagnostics: trace.diagnostics.clone().map(TraceDiagnostics),
+        steamvr: trace.steamvr.clone(),
+        dashboard: trace.dashboard.clone(),
+        after: trace.after.as_ref().map(|after| SavedAfter {
+            tracker: after.tracker,
+            controller: after.controller,
+            end: after.end,
+            events: after.events.iter().copied().map(SavedEvent::from).collect(),
+        }),
+    };
+    let mut bytes = serde_json::to_vec(&saved)
+        .map_err(invalid_write)
+        .map_err(|error| WriteFailure::new("serialize_trace", error))?;
+    bytes.push(b'\n');
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err(WriteFailure::new(
+            "validate_size",
+            io::ErrorKind::InvalidInput.into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn lock_write(lock: &Mutex<()>) -> Result<MutexGuard<'_, ()>, WriteFailure> {
@@ -1294,7 +1326,7 @@ fn attempt_files_detailed(
     Ok(files)
 }
 
-fn attempt_order(name: &str) -> Option<(u64, u64)> {
+pub(crate) fn attempt_order(name: &str) -> Option<(u64, u64)> {
     let (time, sequence) = name
         .strip_prefix("attempt-")?
         .strip_suffix(".json")?

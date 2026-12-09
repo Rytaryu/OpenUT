@@ -1,6 +1,8 @@
 use super::*;
 use openut_dongle::record::{Device, EndReason, Header, Mode, RawReport, Record, RecordWriter};
 
+mod attempts;
+
 fn date(day: u8) -> LogDate {
     LogDate {
         year: 2026,
@@ -31,6 +33,8 @@ fn readme_omission_lines_name_the_affected_export_files() {
             omitted_lines: 12,
             has_footer: false,
         }],
+        attempts: Vec::new(),
+        attempt_omissions: Default::default(),
     };
     let readme = bundle.readme();
     assert!(readme.contains("environment.txt は、個人の情報を除けなかったため、入れていません\n"));
@@ -63,6 +67,8 @@ fn readme_keeps_timestamp_and_contents_without_removed_instructions() {
             includes_recording: recording,
             created_ms: now(),
             recordings: Vec::new(),
+            attempts: Vec::new(),
+            attempt_omissions: Default::default(),
         };
         let expected = if recording {
             "OpenUTの問題の報告\n作成日時（UTC）: 2026-12-06 00:00:00\n\n中身:\nREADME.txt\ndongle/record.jsonl\n"

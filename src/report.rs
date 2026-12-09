@@ -15,6 +15,9 @@ pub const RECORD_BYTES: usize = 100 * 1024 * 1024;
 pub const PREVIOUS_RECORD_MIN_BYTES: usize = 1024 * 1024;
 pub const ZIP_BYTES: usize = 25 * 1024 * 1024;
 pub const KEEP_REPORTS: usize = 5;
+pub const ATTEMPT_FILES: usize = 10;
+pub const ATTEMPT_BYTES: usize = 10 * 1024 * 1024;
+const ATTEMPT_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SecretKind {
@@ -707,6 +710,147 @@ pub struct PreparedBundle {
     pub includes_recording: bool,
     pub created_ms: i64,
     pub recordings: Vec<RecordingSummary>,
+    pub attempts: Vec<AttemptSummary>,
+    pub attempt_omissions: BTreeMap<AttemptOmission, usize>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum AttemptOmission {
+    Name,
+    Age,
+    Unreadable,
+    Version,
+    Privacy,
+    Count,
+    Size,
+}
+
+impl AttemptOmission {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "名前が既定の形式でない",
+            Self::Age => "開始時刻が過去24時間の範囲外",
+            Self::Unreadable => "読めない",
+            Self::Version => "記録のバージョンが3でない",
+            Self::Privacy => "個人情報の検査に失敗",
+            Self::Count => "件数の上限",
+            Self::Size => "大きさの上限",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AttemptSummary {
+    pub name: String,
+    pub started_ms: i64,
+    pub end: crate::calib_attempt::AttemptEnd,
+    pub has_after: bool,
+}
+
+/// Pure selection state. A caller reads one candidate at a time, so rejected
+/// traces never accumulate alongside the at-most-10-MiB export.
+pub(crate) struct AttemptSelection {
+    entries: Vec<Entry>,
+    summaries: Vec<AttemptSummary>,
+    omissions: BTreeMap<AttemptOmission, usize>,
+    checker: Redactor,
+    now_ms: i64,
+    count_limit: usize,
+    remaining_bytes: usize,
+}
+
+impl AttemptSelection {
+    pub(crate) fn new(known: KnownValues, now_ms: i64) -> Self {
+        Self::with_limits(known, now_ms, ATTEMPT_FILES, ATTEMPT_BYTES)
+    }
+
+    fn with_limits(known: KnownValues, now_ms: i64, count_limit: usize, byte_limit: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            summaries: Vec::new(),
+            omissions: BTreeMap::new(),
+            checker: Redactor::new(known),
+            now_ms,
+            count_limit,
+            remaining_bytes: byte_limit,
+        }
+    }
+
+    pub(crate) fn omit(&mut self, reason: AttemptOmission) {
+        *self.omissions.entry(reason).or_default() += 1;
+    }
+
+    /// Only canonical writer-generated names can become ZIP entry names.
+    pub(crate) fn candidates(&mut self, names: impl IntoIterator<Item = String>) -> Vec<String> {
+        let mut selected = Vec::new();
+        for name in names {
+            let Some(order) = crate::calib_attempt::attempt_order(&name) else {
+                self.omit(AttemptOmission::Name);
+                continue;
+            };
+            if !i64::try_from(order.0).ok().is_some_and(|started| {
+                (0..=ATTEMPT_AGE_MS).contains(&self.now_ms.saturating_sub(started))
+            }) {
+                self.omit(AttemptOmission::Age);
+                continue;
+            }
+            selected.push((order, name));
+        }
+        selected.sort_unstable_by_key(|(order, _)| std::cmp::Reverse(*order));
+        selected.into_iter().map(|(_, name)| name).collect()
+    }
+
+    pub(crate) fn needs_read(&mut self) -> bool {
+        if self.entries.len() >= self.count_limit {
+            self.omit(AttemptOmission::Count);
+            false
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn include(&mut self, name: &str, trace: &crate::calib_attempt::AttemptTrace) {
+        if !self.needs_read() {
+            return;
+        }
+        let Some((started, _)) = crate::calib_attempt::attempt_order(name) else {
+            self.omit(AttemptOmission::Name);
+            return;
+        };
+        if started != trace.started_at_unix_ms {
+            self.omit(AttemptOmission::Unreadable);
+            return;
+        }
+        let Ok(started_ms) = i64::try_from(started) else {
+            self.omit(AttemptOmission::Age);
+            return;
+        };
+        if !(0..=ATTEMPT_AGE_MS).contains(&self.now_ms.saturating_sub(started_ms)) {
+            self.omit(AttemptOmission::Age);
+            return;
+        }
+        let Ok(bytes) = crate::calib_attempt::to_bytes(trace) else {
+            self.omit(AttemptOmission::Unreadable);
+            return;
+        };
+        if !std::str::from_utf8(&bytes).is_ok_and(|text| self.checker.check(text)) {
+            self.omit(AttemptOmission::Privacy);
+            return;
+        }
+        if bytes.len() > self.remaining_bytes {
+            self.omit(AttemptOmission::Size);
+            return;
+        }
+        self.remaining_bytes -= bytes.len();
+        let name = format!("calibration-attempts/{name}");
+        self.summaries.push(AttemptSummary {
+            name: name.clone(),
+            started_ms,
+            end: trace.end,
+            has_after: trace.after.is_some(),
+        });
+        self.entries.push(Entry { name, bytes });
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -754,6 +898,27 @@ impl PreparedBundle {
                 } else {
                     "なし"
                 },
+            ));
+        }
+        for attempt in &self.attempts {
+            text.push_str(&format!(
+                "{} の開始日時（UTC）: {}\n{} の終了状態: {}\n{} の完了後の記録: {}\n",
+                attempt.name,
+                utc_stamp(attempt.started_ms, true),
+                attempt.name,
+                attempt_end_label(attempt.end),
+                attempt.name,
+                if attempt.has_after {
+                    "あり"
+                } else {
+                    "なし"
+                },
+            ));
+        }
+        for (reason, count) in &self.attempt_omissions {
+            text.push_str(&format!(
+                "キャリブレーションの試行の記録: {count}件を除外（{}）\n",
+                reason.label(),
             ));
         }
         text
@@ -818,6 +983,41 @@ impl PreparedBundle {
         if !self.omissions.contains(&Omission::RecordingSize) {
             self.omissions.push(Omission::RecordingSize);
         }
+    }
+
+    /// Attempts are inserted newest first; remove a complete oldest trace.
+    pub(crate) fn omit_oldest_attempt_for_size(&mut self) -> bool {
+        let Some(oldest) = self.attempts.pop() else {
+            return false;
+        };
+        self.entries.retain(|entry| entry.name != oldest.name);
+        *self
+            .attempt_omissions
+            .entry(AttemptOmission::Size)
+            .or_default() += 1;
+        true
+    }
+}
+
+fn attempt_end_label(end: crate::calib_attempt::AttemptEnd) -> &'static str {
+    use crate::calib_attempt::AttemptEnd;
+    use crate::calib_flow::CalibrationFailure;
+    match end {
+        AttemptEnd::Completed => "完了",
+        AttemptEnd::Cancelled => "取り消し",
+        AttemptEnd::Incomplete => "記録の範囲では判定未完了",
+        AttemptEnd::Failed(reason) => match reason {
+            CalibrationFailure::NoMotion => "失敗: 八の字の見本が不足",
+            CalibrationFailure::Small => "失敗: 八の字の広がりが不足",
+            CalibrationFailure::Uncorrelated => "失敗: トラッカーとコントローラーの動きが合わない",
+            CalibrationFailure::GripSlipped => "失敗: 残差または向きのばらつきが上限を超過",
+            CalibrationFailure::AxisMismatch => "失敗: 軸の判定に失敗",
+            CalibrationFailure::AxisConflict => "失敗: 既知の組との不整合",
+            CalibrationFailure::ScaleOutOfRange => "失敗: 倍率が範囲外",
+            CalibrationFailure::SpaceUnavailable => "失敗: SteamVRの空間を取得できない",
+            CalibrationFailure::SpaceChanged => "失敗: SteamVRの空間が変化",
+            CalibrationFailure::SaveFailed => "失敗: キャリブレーション結果の保存に失敗",
+        },
     }
 }
 
@@ -909,6 +1109,26 @@ pub fn prepare(
     known: KnownValues,
     now_ms: i64,
 ) -> Option<PreparedBundle> {
+    prepare_with_attempts(
+        environment,
+        config,
+        logs,
+        recordings,
+        known,
+        now_ms,
+        AttemptSelection::new(KnownValues::default(), now_ms),
+    )
+}
+
+pub(crate) fn prepare_with_attempts(
+    environment: &Environment,
+    config: Option<&str>,
+    logs: Vec<LogInput>,
+    recordings: impl IntoIterator<Item = SessionRecording>,
+    known: KnownValues,
+    now_ms: i64,
+    attempts: AttemptSelection,
+) -> Option<PreparedBundle> {
     let mut redactor = Redactor::new(known);
     let mut result = PreparedBundle {
         entries: Vec::new(),
@@ -918,6 +1138,8 @@ pub fn prepare(
         includes_recording: false,
         created_ms: now_ms,
         recordings: Vec::new(),
+        attempts: attempts.summaries,
+        attempt_omissions: attempts.omissions,
     };
     if let Some(text) = redactor.redact(&environment.text(config)) {
         result.entries.push(Entry {
@@ -985,6 +1207,7 @@ pub fn prepare(
         }
     }
     result.limit_recordings(RECORD_BYTES);
+    result.entries.extend(attempts.entries);
     (!result.entries.is_empty()).then_some(result)
 }
 
