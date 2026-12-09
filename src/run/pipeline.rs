@@ -17,6 +17,11 @@ use openut_space::{
     AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3, body_angular_velocity,
 };
 
+use super::long_loss::{
+    Detector as LongLossDetector, EndReason as LongLossEnd, Record as LongLossRecord,
+    Role as LongLossRole,
+};
+
 use crate::calib_flow::devices::TrackerDevice;
 use crate::config::{AngularVelocity, DEFAULT_BRIDGE_IDENTIFY_WAIT_MS};
 use crate::tracker_names::{TrackerNames, TrackerSerial};
@@ -248,6 +253,10 @@ pub struct Pipeline {
     tracker_button: Option<TrackerButton>,
     identity_notice: Option<IdentityNotice>,
     departure_notices: VecDeque<IdentityNotice>,
+    long_losses: BTreeMap<char, LongLossDetector>,
+    long_loss_slots: BTreeMap<u8, char>,
+    long_loss_host_slot: Option<u8>,
+    long_loss_logs: Vec<LongLossRecord>,
 }
 
 impl Pipeline {
@@ -279,6 +288,10 @@ impl Pipeline {
             tracker_button: None,
             identity_notice: None,
             departure_notices: VecDeque::new(),
+            long_losses: BTreeMap::new(),
+            long_loss_slots: BTreeMap::new(),
+            long_loss_host_slot: None,
+            long_loss_logs: Vec::new(),
         }
     }
 
@@ -436,6 +449,7 @@ impl Pipeline {
         };
         self.expire_departures(false);
         self.observe_connection_event(event, date);
+        self.observe_long_loss_event(event);
         let departing_pose = matches!(event, DongleEvent::Pose { tracker, .. }
             if self.connections.get(&tracker.0).is_some_and(|c| c.departing.is_some()));
         self.expire_departures(true);
@@ -520,6 +534,10 @@ impl Pipeline {
         let changes = self.table.advance(now_us);
         self.observe_link_changes(&changes);
         self.expire_departures(true);
+        for detector in self.long_losses.values_mut() {
+            self.long_loss_logs
+                .extend(detector.advance_to(self.table.now_us() / 1_000));
+        }
         self.device_list(false).into_iter().collect()
     }
 
@@ -600,8 +618,155 @@ impl Pipeline {
     }
 
     fn end_connection(&mut self, tracker: TrackerLabel) {
+        self.end_long_loss(tracker, LongLossEnd::Disconnected);
         if let Some(device) = self.connections.remove(&tracker.0).and_then(|c| c.device) {
             self.devices[usize::from(device)].reset_pose();
+        }
+    }
+
+    /// Runtime role evidence is used only in passive diagnostic records.
+    pub fn set_long_loss_host_slot(&mut self, host: Option<u8>) {
+        self.long_loss_host_slot = host.filter(|slot| *slot < DONGLE_SLOT_COUNT);
+        if let Some(host) = self.long_loss_host_slot {
+            for (label, detector) in &mut self.long_losses {
+                if let Some(slot) = self
+                    .decoder
+                    .slot_hint(TrackerLabel(*label))
+                    .filter(|slot| *slot < DONGLE_SLOT_COUNT)
+                {
+                    detector.set_role(if slot == host {
+                        LongLossRole::Host
+                    } else {
+                        LongLossRole::Client
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn take_long_loss_logs(&mut self) -> Vec<LongLossRecord> {
+        std::mem::take(&mut self.long_loss_logs)
+    }
+
+    /// Close active records before the runtime loses its connection context.
+    pub fn finish_long_losses(&mut self, at_ms: u64, reason: LongLossEnd) {
+        for detector in self.long_losses.values_mut() {
+            self.long_loss_logs.extend(detector.finish(at_ms, reason));
+        }
+        self.long_losses.clear();
+        self.long_loss_slots.clear();
+    }
+
+    fn end_long_loss(&mut self, tracker: TrackerLabel, reason: LongLossEnd) {
+        if let Some(mut detector) = self.long_losses.remove(&tracker.0) {
+            self.long_loss_logs
+                .extend(detector.finish(self.table.now_us() / 1_000, reason));
+        }
+        self.long_loss_slots.retain(|_, label| *label != tracker.0);
+    }
+
+    fn observe_long_loss_event(&mut self, event: &DongleEvent) {
+        let tracker = match event {
+            DongleEvent::Pair { tracker, .. }
+            | DongleEvent::Pose { tracker, .. }
+            | DongleEvent::Text { tracker, .. } => *tracker,
+            _ => return,
+        };
+        let slot = self.tracker_slot_hint(tracker);
+        if let DongleEvent::Pair { unpaired, .. } = event {
+            if !unpaired {
+                if let Some(previous) = slot
+                    .and_then(|slot| self.long_loss_slots.get(&slot))
+                    .copied()
+                    && previous != tracker.0
+                {
+                    self.end_long_loss(TrackerLabel(previous), LongLossEnd::Disconnected);
+                }
+                self.end_long_loss(tracker, LongLossEnd::Disconnected);
+                if let Some(slot) = slot {
+                    self.long_loss_slots.insert(slot, tracker.0);
+                }
+            } else {
+                // A delayed unpair belongs only to its own endpoint, not a new occupant.
+                self.end_long_loss(tracker, LongLossEnd::Disconnected);
+            }
+            return;
+        }
+        if matches!(
+            event,
+            DongleEvent::Text {
+                message: TrackerMessage::PowerOff | TrackerMessage::Reset,
+                ..
+            }
+        ) {
+            return;
+        }
+        if let Some(slot) = slot {
+            // Match TrackerEvents: data may attach an empty slot, but only an
+            // explicit pairing notice can replace an existing endpoint.
+            if self
+                .long_loss_slots
+                .get(&slot)
+                .is_some_and(|label| *label != tracker.0)
+            {
+                return;
+            }
+            self.long_loss_slots.insert(slot, tracker.0);
+        }
+        let at_ms = self.table.now_us() / 1_000;
+        match event {
+            DongleEvent::Pose { sample, .. } => {
+                let role = self
+                    .tracker_slot_hint(tracker)
+                    .zip(self.long_loss_host_slot)
+                    .map(|(slot, host)| {
+                        if slot == host {
+                            LongLossRole::Host
+                        } else {
+                            LongLossRole::Client
+                        }
+                    })
+                    .or_else(|| {
+                        self.table
+                            .views()
+                            .find(|view| view.label == tracker)
+                            .and_then(|view| view.is_host)
+                            .map(|host| {
+                                if host {
+                                    LongLossRole::Host
+                                } else {
+                                    LongLossRole::Client
+                                }
+                            })
+                    })
+                    .unwrap_or(LongLossRole::Unknown);
+                let [w, x, y, z] = sample.rotation_wxyz.map(f64::from);
+                let [px, py, pz] = sample.position_m.map(f64::from);
+                let detector = self
+                    .long_losses
+                    .entry(tracker.0)
+                    .or_insert_with(|| LongLossDetector::new(tracker));
+                self.long_loss_logs.extend(detector.observe_pose(
+                    at_ms,
+                    sample.tracking_status,
+                    Quat::new(w, x, y, z),
+                    Vec3::new(px, py, pz),
+                    role,
+                ));
+            }
+            DongleEvent::Text {
+                message: TrackerMessage::TrackerStatus { subject, code },
+                ..
+            } => {
+                if let Some(detector) = self.long_losses.get_mut(&tracker.0) {
+                    self.long_loss_logs.extend(detector.observe_status(
+                        at_ms,
+                        *subject == openut_dongle::decode::TrackerStatusSubject::ThisTracker,
+                        *code,
+                    ));
+                }
+            }
+            _ => {}
         }
     }
 
