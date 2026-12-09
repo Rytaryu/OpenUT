@@ -16,12 +16,25 @@
     // The steps under the line (calib.md 1.7), in the order the user does them (stepKeys below).
     steps: { hold: "片手で重ねて持つ", eight: "八の字を描く" },
     start: "キャリブレーションを始める",
+    // The completed page's one button (calib.md 1.8, 1.10, #834): it ends the calibration and opens the calibrated
+    // page. It saves nothing again and starts nothing. Filled: pressing it is the next thing to do.
+    finish: "完了",
+    // The calibrated page's one button, at the right end (calib.md 1.10): it opens the page before a retry, which
+    // starts nothing yet.
     again: "やり直す",
+    // The page before a retry (calib.md 1.10): back to the calibrated page, nothing changed. At the right end too.
+    back: "戻る",
     stop: "やめる",
     left: (s) => `残り${s}秒`,
     pct: (p) => `${p}%`,
     needed: "キャリブレーションが|必要です",
     recal: "キャリブレーションの|やり直しが|必要です",
+    // The page before a retry (calib.md 1.10): the user chose to redo a calibration that works. The line and the
+    // steps are those of the page before the first start (the retry is done the same way).
+    retry: "キャリブレーションを|やり直します",
+    // The calibrated page (calib.md 1.10). Every connected tracker tracking, or the trackers not known: this line.
+    // Waiting or faulty trackers: the lines of the completed page (completed.waitAction, faultAction), so pressing
+    // 完了 keeps the guidance and the frame.
     calibrated: { headline: "キャリブレーション済みです", action: "位置が|ずれたら、|やり直してください" },
     collecting: {
       headline: "キャリブレーション中です",
@@ -246,7 +259,8 @@
   // dash-a), lift (the page's button pressed, then the hands are raised: it moves both, but it is not the eight, so it
   // does not count, D-71),
   // begin (the first half second of the eight: not yet an eight sample, walkthrough.md 4.3.5 1), count, small (an
-  // eight too small to count), save, done, raise (tracker 3 held up), all.
+  // eight too small to count), save, done, raise (tracker 3 held up), all, finish (the left controller's laser on
+  // 完了 for its last half second, then 完了 pressed, calib.md 1.10), calibrated (the calibrated page).
   const run = [
     [1.5, "開く", "idle", {}],
     [3.0, "右を振る", "wave", { R: 1 }],
@@ -257,9 +271,11 @@
     [13.5, "小さく描く", "small", { R: 1, 2: 1 }],
     [18.0, "大きく描く", "count", { R: 1, 2: 1 }],
     [18.8, "保存", "save", {}],
-    [21.0, "完了", "done", {}],
+    [21.0, "保存が終わる", "done", {}],
     [22.5, "3つめを胸の前に", "raise", { 3: 1 }],
     [25.0, "準備完了", "all", {}],
+    [26.0, "完了を押す", "finish", {}],
+    [27.5, "完了のあと", "calibrated", {}],
   ];
   // ENOUGH: the time of the eight the fit needs (T of walkthrough.md 4.3.5 2). CAP: the most the progress shows
   // before the fit stage. The run is started with the page's button (the main way to start, #746; start is ByButton,
@@ -275,7 +291,7 @@
   // of dashboard.html, not by this run.
   const START = 4.0, ENOUGH = 8, CAP = 98, HINT_AFTER = 1.5, COUNT_HOLD = 0.5, EPS = 1e-6;
   const DEADLINE = START + 20, PAIR_EVERY = 0.25, PAIR_WINDOW = 5, PAIR_MOVED = 1.0, PAIR_MIN_R = 0.8, RUN_R = 0.9;
-  const APART_MOVED = 0.5, SMALL_AFTER_PAIR = 2.0, PAIR_T = 2, AIM_FROM = 3.5;
+  const APART_MOVED = 0.5, SMALL_AFTER_PAIR = 2.0, PAIR_T = 2, AIM_FROM = 3.5, FINISH_AIM = 25.5;
   // The devices row at time t: the third tracker starts tracking at the end of "raise".
   function devicesAt(t, moving) {
     return DEVICES.map((dv) => {
@@ -332,7 +348,10 @@
       return { status: "Failed", reason: movedR(START, DEADLINE) >= PAIR_MOVED - EPS ? "Uncorrelated" : "NoMotion", devices, start };
     }
     if (found !== Infinity && kind === "save") return { status: "Saving", devices, pair };
-    if (found !== Infinity && (kind === "done" || kind === "raise" || kind === "all" || kind === null)) return { status: "Completed", devices };
+    if (found !== Infinity && (kind === "done" || kind === "raise" || kind === "all")) return { status: "Completed", devices };
+    // 完了 (calib.md 1.10): the laser on it for the last half second, then the calibrated page.
+    if (found !== Infinity && kind === "finish") return { status: "Completed", devices, hover: t >= FINISH_AIM - EPS };
+    if (found !== Infinity && (kind === "calibrated" || kind === null)) return { status: "Calibrated", devices };
     const since = t - (last ?? START);
     const counting = last !== null && since < COUNT_HOLD - EPS;
     const late = !counting && since >= HINT_AFTER - EPS;
