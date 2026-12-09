@@ -670,7 +670,7 @@ export async function run({
       // successful review hand-off. A normal failed check stays with the run
       // that created or updated the PR, without a new label or event.
       const resume = comments.findLast((c) => c.user?.login === owner
-        && (c.body ?? '').split(/\r?\n/).some((line) => line === `再開依頼: ${role} ${sha}`)
+        && (c.body ?? '').split(/\r?\n/, 1)[0] === `再開依頼: ${role} ${sha}`
         && fullSha(sha));
       const resumeMarker = resume && `<!-- handoff:author-resume ${sha} ${resume.id ?? resume.created_at} -->`;
       if (resume && !comments.some((c) => c.user?.login === BOT && (c.body ?? '').includes(resumeMarker))) {

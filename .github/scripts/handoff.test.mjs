@@ -740,6 +740,27 @@ test('foreign, stale, wrong-role and abbreviated interruption requests cannot st
   }
 });
 
+test('a resume command below the first comment line never starts another run', async () => {
+  const sha = 'f'.repeat(40);
+  const command = `再開依頼: role:impl ${sha}`;
+  const examples = [
+    ['explanation', `以下は書式の例です。\n${command}`],
+    ['blank line', `\n${command}`],
+    ['fenced example', `\`\`\`text\n${command}\n\`\`\``],
+  ];
+  for (const [example, body] of examples) {
+    const p = pull(836, { sha, ci: 'failure', labels: ['ci'],
+      body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
+    p.comments.push(comment(body, viaChatgpt));
+    const world = fakeGitHub({ pulls: [p] });
+    await sweep(world);
+    await sweep(world);
+    assert.deepEqual(p.labels, ['ci'], example);
+    assert.deepEqual(world.state.wakes, [], example);
+    assert.equal(p.events?.length ?? 0, 0, example);
+  }
+});
+
 test('a head moving during an explicit resume lease leaves the old request unnotified', async () => {
   const p = pull(837, { sha: 'a'.repeat(40), labels: ['ci'], body: '担当: 実装担当 (GPT-6.2 Sol Ultra)' });
   p.comments.push(comment(`再開依頼: role:impl ${p.sha}`, viaChatgpt));
