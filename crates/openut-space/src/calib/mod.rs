@@ -9,6 +9,7 @@ mod legacy_axis_search;
 #[path = "legacy/solve.rs"]
 mod legacy_solve;
 mod motion;
+mod overlap;
 mod pair;
 mod solve;
 mod tilt;
@@ -28,6 +29,11 @@ pub use diagnostics::{
     PairDiagnostic, RefinementDiagnostics, ScaleMode, TrackerDiagnostic,
 };
 pub use motion::{MotionComparison, MotionDiagnostics, MotionFit};
+pub use overlap::{
+    OverlapError, OverlapEvaluation, OverlapMotion, OverlapMotionSummary, OverlapScale,
+    OverlapStopSummary, OverlapTransform, OverlapTranslation, TransformDifference,
+    compare_transforms, evaluate_overlap, evaluate_overlap_with_grip, mean_tracker_position,
+};
 pub use pair::{MatchedPair, PairConfig};
 pub use solve::off_pivot_rms_m;
 

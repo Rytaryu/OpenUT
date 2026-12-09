@@ -9,9 +9,15 @@ use crate::calib_attempt::AttemptEnd;
 use crate::calib_flow::{CalibrationAttempt, CalibrationFailure};
 use crate::steamvr::client::{PoseDiagnostics, TrackedDeviceClass};
 
+mod overlap;
+pub use overlap::{write_comparison_report, write_overlap_report};
+
 /// Writes only the attempt outcome, device indices, and numeric diagnostics.
 pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::Result<()> {
-    write_summary(out, attempt)?;
+    write_summary_inner(out, attempt, true)?;
+    if attempt.trace.after.is_none() {
+        writeln!(out, "完了後の記録がありません。")?;
+    }
     let Some(diagnostics) = &attempt.trace.diagnostics else {
         return Ok(());
     };
@@ -194,6 +200,14 @@ fn write_motion_comparison(
 
 /// Writes the live summary without repeating every sample in the application log.
 pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::Result<()> {
+    write_summary_inner(out, attempt, false)
+}
+
+fn write_summary_inner(
+    out: &mut impl Write,
+    attempt: &CalibrationAttempt,
+    include_translation: bool,
+) -> io::Result<()> {
     let outcome = match attempt.trace.end {
         AttemptEnd::Completed => "完了",
         AttemptEnd::Cancelled => "中止",
@@ -313,7 +327,7 @@ pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::
             }
         }
         if let Some(fit) = diagnostics.fit {
-            writeln!(
+            write!(
                 out,
                 "当てはめ　軸 {}　時刻差 {} ms　位置の残差 {:.6} m　向きのばらつき {:.6} 度　倍率 {:.6}　lever_m {:.6} m　lever_se_m {:.6} m",
                 fit.axis_map,
@@ -324,6 +338,11 @@ pub fn write_summary(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::
                 fit.lever_m,
                 fit.lever_se_m,
             )?;
+            if include_translation {
+                let t = fit.calibration.translation;
+                write!(out, "　t_m x {:.6} y {:.6} z {:.6}", t.x, t.y, t.z)?;
+            }
+            writeln!(out)?;
         }
         for score in &diagnostics.axis_scores {
             writeln!(
