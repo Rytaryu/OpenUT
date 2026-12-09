@@ -57,6 +57,26 @@ pub struct AttemptTrace {
     pub diagnostics: Option<AttemptDiagnostics>,
     pub steamvr: Option<PoseDiagnostics>,
     pub dashboard: Option<DashboardDiagnostics>,
+    /// Raw poses from the selected pair after a successful calibration.
+    pub after: Option<AfterTrace>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AfterTrace {
+    pub tracker: u32,
+    pub controller: u32,
+    pub end: AfterEnd,
+    pub events: Vec<AttemptEvent>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterEnd {
+    Elapsed,
+    NewAttempt,
+    SpaceChanged,
+    SteamvrQuit,
+    Shutdown,
 }
 
 /// The anonymous tracker number and the original shared monotonic button timestamps.
@@ -671,6 +691,16 @@ struct SavedTrace<C, E> {
     steamvr: Option<PoseDiagnostics>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     dashboard: Option<DashboardDiagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<SavedAfter>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedAfter {
+    tracker: u32,
+    controller: u32,
+    end: AfterEnd,
+    events: Vec<SavedEvent>,
 }
 
 impl<C, E> SavedTrace<C, E>
@@ -693,6 +723,16 @@ where
             diagnostics: self.diagnostics.map(|value| value.0),
             steamvr: self.steamvr,
             dashboard: self.dashboard,
+            after: self.after.map(|after| AfterTrace {
+                tracker: after.tracker,
+                controller: after.controller,
+                end: after.end,
+                events: after
+                    .events
+                    .into_iter()
+                    .filter_map(|event| event.into_event(migrate_legacy_tracker_rotation))
+                    .collect(),
+            }),
         }
     }
 }
@@ -943,6 +983,12 @@ pub(crate) fn write_detailed(directory: &Path, trace: &AttemptTrace) -> Result<(
         diagnostics: trace.diagnostics.clone().map(TraceDiagnostics),
         steamvr: trace.steamvr.clone(),
         dashboard: trace.dashboard.clone(),
+        after: trace.after.as_ref().map(|after| SavedAfter {
+            tracker: after.tracker,
+            controller: after.controller,
+            end: after.end,
+            events: after.events.iter().copied().map(SavedEvent::from).collect(),
+        }),
     };
     let mut bytes = serde_json::to_vec(&saved)
         .map_err(invalid_write)
@@ -1030,22 +1076,25 @@ fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
     ]
     .into_iter()
     .all(f64::is_finite)
-        && trace.events.iter().all(|event| {
-            let sample = match event {
-                AttemptEvent::Tracker { sample, .. } | AttemptEvent::Controller { sample, .. } => {
-                    sample
-                }
-                AttemptEvent::Tick { .. } => return true,
-            };
-            let Vec3 { x, y, z } = sample.pose.position;
-            let Quat {
-                w,
-                x: qx,
-                y: qy,
-                z: qz,
-            } = sample.pose.rotation;
-            [x, y, z, w, qx, qy, qz].into_iter().all(f64::is_finite)
-        })
+        && trace
+            .events
+            .iter()
+            .chain(trace.after.iter().flat_map(|after| &after.events))
+            .all(|event| {
+                let sample = match event {
+                    AttemptEvent::Tracker { sample, .. }
+                    | AttemptEvent::Controller { sample, .. } => sample,
+                    AttemptEvent::Tick { .. } => return true,
+                };
+                let Vec3 { x, y, z } = sample.pose.position;
+                let Quat {
+                    w,
+                    x: qx,
+                    y: qy,
+                    z: qz,
+                } = sample.pose.rotation;
+                [x, y, z, w, qx, qy, qz].into_iter().all(f64::is_finite)
+            })
         && trace
             .dashboard
             .as_ref()

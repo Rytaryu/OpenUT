@@ -572,6 +572,7 @@ struct Control {
     hmd_distance_enabled: AtomicBool,
     hmd_distances: Mutex<Option<HmdDistanceBatch>>,
     calibration: Mutex<Calibration>,
+    after_deadline: Mutex<Option<Duration>>,
     motion: Mutex<CalibrationMotion>,
     state: Mutex<ClientState>,
     controller_devices: Mutex<Vec<ControllerDevice>>,
@@ -600,6 +601,24 @@ impl Control {
     fn calibration_trial(&self) -> Option<u64> {
         let calibration = self.calibration.lock().expect("SteamVR calibration lock");
         calibration.enabled.then_some(calibration.trial)
+    }
+
+    fn after_active(&self, at: Duration) -> bool {
+        self.after_deadline
+            .lock()
+            .expect("SteamVR post-calibration sampling lock")
+            .is_some_and(|deadline| at < deadline)
+    }
+
+    fn sampling_trial(&self, at: Duration) -> Option<u64> {
+        self.calibration_trial().or_else(|| {
+            self.after_active(at).then(|| {
+                self.calibration
+                    .lock()
+                    .expect("SteamVR calibration lock")
+                    .trial
+            })
+        })
     }
 
     fn calibration_visible(&self) -> bool {
@@ -700,8 +719,10 @@ impl Client {
                     if worker_control.stopping.load(Ordering::Acquire) {
                         break;
                     }
-                    let trial = worker_control.calibration_trial();
-                    thread::park_timeout(worker.wait(Instant::now(), trial));
+                    let now = Instant::now();
+                    let trial =
+                        worker_control.sampling_trial(now.saturating_duration_since(origin));
+                    thread::park_timeout(worker.wait(now, trial));
                 }
                 worker.disconnect(Instant::now(), &worker_control);
             })?;
@@ -721,6 +742,22 @@ impl Client {
             self.wake();
         } else {
             self.end_calibration();
+        }
+    }
+
+    /// Keeps valid controller samples flowing for the completed attempt only.
+    /// This does not start a new calibration trial or reset its diagnostics.
+    pub fn set_after_deadline(&self, deadline: Option<Duration>) {
+        let mut current = self
+            .control
+            .after_deadline
+            .lock()
+            .expect("SteamVR post-calibration sampling lock");
+        let changed = *current != deadline;
+        *current = deadline;
+        drop(current);
+        if changed {
+            self.wake();
         }
     }
 
@@ -934,6 +971,38 @@ impl Client {
         })
     }
 
+    /// Delivers captured post-calibration batches even if the consumer polls
+    /// after the deadline or disconnect. The flow validates each sample time.
+    pub fn after_samples(&self, connection_epoch: u64) -> impl Iterator<Item = SampleBatch> + '_ {
+        let trial = self
+            .control
+            .calibration
+            .lock()
+            .expect("SteamVR calibration lock")
+            .trial;
+        std::iter::from_fn(move || {
+            let calibration = self
+                .control
+                .calibration
+                .lock()
+                .expect("SteamVR calibration lock");
+            if calibration.trial != trial
+                || self
+                    .control
+                    .after_deadline
+                    .lock()
+                    .expect("SteamVR post-calibration sampling lock")
+                    .is_none()
+            {
+                return None;
+            }
+            self.samples.try_iter().find_map(|sample| {
+                (sample.trial == trial && sample.batch.connection_epoch == connection_epoch)
+                    .then_some(sample.batch)
+            })
+        })
+    }
+
     pub fn shutdown(&mut self) {
         self.control.stopping.store(true, Ordering::Release);
         self.wake();
@@ -1075,7 +1144,8 @@ impl<B: Backend> Worker<B> {
         }
         let now = clock();
         self.sample_hmd_distances(now, &clock, control);
-        let trial = control.calibration_trial();
+        let sample_at = now.saturating_duration_since(self.origin);
+        let trial = control.sampling_trial(sample_at);
         if trial.is_none() && !visible.unwrap_or_else(|| control.calibration_visible()) {
             self.next_sample = None;
             return;
@@ -1127,14 +1197,19 @@ impl<B: Backend> Worker<B> {
                 .calibration
                 .lock()
                 .expect("SteamVR calibration lock");
-            if !calibration.enabled
+            if (!calibration.enabled && !control.after_active(at))
                 || calibration.trial != trial
                 || control.stopping.load(Ordering::Acquire)
             {
                 return;
             }
             for input in poses {
-                let Some(pose) = calibration.accepted_pose(input, at) else {
+                let pose = if calibration.enabled {
+                    calibration.accepted_pose(input, at)
+                } else {
+                    input.controller_pose()
+                };
+                let Some(pose) = pose else {
                     continue;
                 };
                 let sample = TimedSample { at, pose };

@@ -136,6 +136,183 @@ fn detached_client_with_capacity(capacity: usize) -> (Client, Outbox, Receiver<O
     (client, outbox, requests)
 }
 
+#[test]
+fn post_calibration_reads_hidden_controllers_until_the_deadline_without_hmd_or_new_diagnostics() {
+    let origin = Instant::now();
+    let control = Control::default();
+    *control.after_deadline.lock().unwrap() = Some(Duration::from_secs(60));
+    let (outbox, _events, samples) = outbox(EVENT_CAPACITY);
+    let controller = controller_at_x(0.25);
+    let backend = MockBackend {
+        dashboard_hidden: true,
+        poses: vec![
+            controller,
+            TrackedPose {
+                device: 0,
+                class: Some(TrackedDeviceClass::Hmd),
+                ..controller
+            },
+            TrackedPose {
+                device: 4,
+                valid: false,
+                ..controller
+            },
+            TrackedPose {
+                device: 5,
+                connected: false,
+                ..controller
+            },
+            TrackedPose {
+                device: 6,
+                tracking_result: 201,
+                ..controller
+            },
+            TrackedPose {
+                device: 7,
+                pose: None,
+                ..controller
+            },
+        ],
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, origin, origin);
+    poll(&mut worker, origin, &control, &outbox);
+    let first = samples.try_recv().unwrap();
+    assert_eq!(first.batch.controllers.len(), 1);
+    assert_eq!(first.batch.controllers[0].device, controller.device);
+    assert_eq!(first.batch.hmd, None);
+    assert_eq!(worker.backend.pose_reads, 1);
+    assert_eq!(
+        control.calibration.lock().unwrap().diagnostics,
+        PoseDiagnostics::default()
+    );
+    poll(
+        &mut worker,
+        origin + SAMPLE_INTERVAL - Duration::from_nanos(1),
+        &control,
+        &outbox,
+    );
+    assert_eq!(worker.backend.pose_reads, 1);
+    poll(&mut worker, origin + SAMPLE_INTERVAL, &control, &outbox);
+    assert_eq!(worker.backend.pose_reads, 2);
+    assert!(samples.try_recv().is_ok());
+    assert_eq!(control.sampling_trial(Duration::from_secs(60)), None);
+    poll(
+        &mut worker,
+        origin + Duration::from_secs(60),
+        &control,
+        &outbox,
+    );
+    assert_eq!(worker.backend.pose_reads, 2);
+    assert!(samples.try_recv().is_err());
+    // Once recording expires, ordinary dashboard visibility controls reads again.
+    worker.backend.dashboard_hidden = false;
+    poll(
+        &mut worker,
+        origin + Duration::from_secs(61),
+        &control,
+        &outbox,
+    );
+    assert_eq!(worker.backend.pose_reads, 3);
+    assert!(samples.try_recv().is_err());
+}
+
+#[test]
+fn post_calibration_delivery_keeps_the_previous_trial_and_ignores_its_old_queue_after_a_new_start()
+{
+    let (client, outbox, _requests) = detached_client();
+    client.set_calibration(true);
+    let trial = client.control.calibration_trial().unwrap();
+    client.end_calibration();
+    client.set_after_deadline(Some(Duration::from_secs(60)));
+    client.control.state.lock().unwrap().connected = true;
+    let state = client.state();
+    outbox
+        .samples
+        .send(CalibrationBatch {
+            trial,
+            batch: SampleBatch {
+                connection_epoch: state.connection_epoch,
+                controllers: vec![ControllerSample {
+                    device: 8,
+                    sample: TimedSample {
+                        at: Duration::from_secs(1),
+                        pose: POSE,
+                    },
+                    hand: None,
+                    moving: false,
+                }],
+                ..SampleBatch::default()
+            },
+        })
+        .unwrap();
+    assert_eq!(
+        client
+            .after_samples(state.connection_epoch)
+            .next()
+            .unwrap()
+            .controllers
+            .len(),
+        1
+    );
+    assert_eq!(client.control.calibration.lock().unwrap().trial, trial);
+    outbox
+        .samples
+        .send(CalibrationBatch {
+            trial,
+            batch: SampleBatch::default(),
+        })
+        .unwrap();
+    client.set_after_deadline(None);
+    client.set_calibration(true);
+    assert!(client.samples().next().is_none());
+}
+
+#[test]
+fn a_late_consumer_can_drain_predeadline_samples_from_the_recorded_connection() {
+    let (client, outbox, _requests) = detached_client();
+    client.set_after_deadline(Some(Duration::from_secs(60)));
+    let trial = client.control.calibration.lock().unwrap().trial;
+    *client.control.state.lock().unwrap() = ClientState {
+        connected: false,
+        connection_epoch: 10,
+        ..ClientState::default()
+    };
+    for connection_epoch in [8, 9] {
+        outbox
+            .samples
+            .send(CalibrationBatch {
+                trial,
+                batch: SampleBatch {
+                    connection_epoch,
+                    controllers: vec![ControllerSample {
+                        device: 5,
+                        sample: TimedSample {
+                            at: Duration::from_millis(59_990),
+                            pose: POSE,
+                        },
+                        hand: None,
+                        moving: false,
+                    }],
+                    ..SampleBatch::default()
+                },
+            })
+            .unwrap();
+    }
+    assert!(!client.control.after_active(Duration::from_millis(60_010)));
+    let batch = client.after_samples(9).next().unwrap();
+    assert_eq!(batch.connection_epoch, 9);
+    assert_eq!(
+        batch.controllers[0].sample.at,
+        Duration::from_millis(59_990)
+    );
+    assert!(client.after_samples(9).next().is_none());
+    assert_eq!(
+        client.control.calibration.lock().unwrap().diagnostics,
+        PoseDiagnostics::default()
+    );
+}
+
 fn poll(worker: &mut Worker<MockBackend>, now: Instant, control: &Control, outbox: &Outbox) {
     worker.poll(now, || now, control, outbox);
 }

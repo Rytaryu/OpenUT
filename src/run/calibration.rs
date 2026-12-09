@@ -146,6 +146,11 @@ impl CalibrationRuntime {
         let now = self.origin.elapsed();
         self.flow.cancel_at(now);
         if let Some(client) = &self.client {
+            receive_after_samples(&mut self.flow, client, self.connection_epoch);
+        }
+        self.flow
+            .finish_after_at(now, calib_attempt::AfterEnd::SpaceChanged);
+        if let Some(client) = &self.client {
             sync_sampling(client, &mut self.sampling, &mut self.flow, now);
         }
         self.record_attempts(log, true);
@@ -169,7 +174,9 @@ impl CalibrationRuntime {
 
     pub(super) fn add_tracker(&mut self, tracker: u32, sample: TimedSample) {
         if let Some(client) = &self.client
-            && (client.observe_tracker_motion(tracker, sample) || self.flow.is_collecting())
+            && (client.observe_tracker_motion(tracker, sample)
+                || self.flow.is_collecting()
+                || self.flow.after_window().is_some())
         {
             self.flow.add_tracker(tracker, sample);
         }
@@ -223,6 +230,9 @@ impl CalibrationRuntime {
         }
         self.next_poll = now.saturating_add(POLL_INTERVAL);
         if let Some(client) = &self.client {
+            // Drain samples captured before the boundary before the current
+            // clock, space evidence, or a new attempt closes the recording.
+            receive_after_samples(&mut self.flow, client, self.connection_epoch);
             let state = client.state();
             let epoch = state.connected.then_some(state.connection_epoch);
             if epoch != self.connection_epoch {
@@ -269,6 +279,15 @@ impl CalibrationRuntime {
                             write_upload_report(Some(client), log);
                         }
                         self.flow.start_at(now, unix_now_ms());
+                        record_attempts(
+                            &mut self.flow,
+                            &mut self.pending_attempt,
+                            self.board.as_mut(),
+                            self.attempts_path.as_deref(),
+                            Some(client),
+                            log,
+                            true,
+                        );
                     }
                     Some(BoardAction::Cancel) => self.flow.cancel_at(now),
                     Some(BoardAction::RetrySave) => {
@@ -306,12 +325,23 @@ impl CalibrationRuntime {
                 ) {
                     write_upload_report(Some(client), log);
                 }
+                record_attempts(
+                    &mut self.flow,
+                    &mut self.pending_attempt,
+                    self.board.as_mut(),
+                    self.attempts_path.as_deref(),
+                    Some(client),
+                    log,
+                    true,
+                );
                 sync_sampling(client, &mut self.sampling, &mut self.flow, now);
             }
-            if let Some(sampling) = &mut self.sampling {
+            if self.sampling.is_some() {
                 for batch in client.samples() {
                     if Some(batch.connection_epoch) != epoch {
-                        sampling.epoch_dropped += batch.pose_count();
+                        if let Some(sampling) = &mut self.sampling {
+                            sampling.epoch_dropped += batch.pose_count();
+                        }
                         continue;
                     }
                     for controller in batch.controllers {
@@ -319,7 +349,8 @@ impl CalibrationRuntime {
                             controller.device,
                             controller.sample,
                             controller.hand,
-                        ) {
+                        ) && let Some(sampling) = &mut self.sampling
+                        {
                             sampling.time_dropped += 1;
                         }
                     }
@@ -388,6 +419,9 @@ impl CalibrationRuntime {
 
     pub(super) fn finish(&mut self, log: &mut AppLog) {
         let now = self.origin.elapsed();
+        if let Some(client) = &self.client {
+            receive_after_samples(&mut self.flow, client, self.connection_epoch);
+        }
         self.flow.cancel_at(now);
         if let Some(client) = &self.client {
             let state = client.state();
@@ -413,33 +447,57 @@ impl CalibrationRuntime {
     }
 
     fn record_attempts(&mut self, log: &mut AppLog, force: bool) {
-        for attempt in self.flow.take_attempts() {
-            if self.pending_attempt.is_some() {
-                write_pending_attempt(
-                    self.pending_attempt.take(),
-                    self.board.as_mut(),
-                    self.attempts_path.as_deref(),
-                    log,
-                );
-                write_upload_report(self.client.as_ref(), log);
+        record_attempts(
+            &mut self.flow,
+            &mut self.pending_attempt,
+            self.board.as_mut(),
+            self.attempts_path.as_deref(),
+            self.client.as_ref(),
+            log,
+            force,
+        );
+    }
+}
+
+fn receive_after_samples(flow: &mut CalibrationFlow, client: &Client, epoch: Option<u64>) {
+    if flow.after_window().is_some()
+        && let Some(epoch) = epoch
+    {
+        for batch in client.after_samples(epoch) {
+            for controller in batch.controllers {
+                flow.add_controller(controller.device, controller.sample);
             }
-            self.pending_attempt = Some(attempt);
         }
-        if self.pending_attempt.is_some()
-            && (force
-                || self
-                    .board
-                    .as_ref()
-                    .is_none_or(|board| board.uploads_settled(self.flow.view())))
-        {
-            write_pending_attempt(
-                self.pending_attempt.take(),
-                self.board.as_mut(),
-                self.attempts_path.as_deref(),
-                log,
-            );
-            write_upload_report(self.client.as_ref(), log);
+    }
+}
+
+fn record_attempts(
+    flow: &mut CalibrationFlow,
+    pending: &mut Option<crate::calib_flow::CalibrationAttempt>,
+    mut board: Option<&mut Dashboard>,
+    path: Option<&Path>,
+    client: Option<&Client>,
+    log: &mut AppLog,
+    force: bool,
+) {
+    for attempt in flow.take_attempts() {
+        if pending.is_some() {
+            write_pending_attempt(pending.take(), board.as_deref_mut(), path, log);
+            write_upload_report(client, log);
         }
+        *pending = Some(attempt);
+    }
+    if pending.is_some()
+        && (force
+            || pending
+                .as_ref()
+                .is_some_and(|attempt| attempt.trace.after.is_some())
+            || board
+                .as_ref()
+                .is_none_or(|board| board.uploads_settled(flow.view())))
+    {
+        write_pending_attempt(pending.take(), board, path, log);
+        write_upload_report(client, log);
     }
 }
 
@@ -577,6 +635,7 @@ fn sync_sampling(
         }
         flow.attach_steamvr_diagnostics(diagnostics);
     }
+    client.set_after_deadline(flow.after_window().map(|window| *window.end()));
 }
 
 fn unix_now_ms() -> u64 {
