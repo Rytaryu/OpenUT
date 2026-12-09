@@ -259,7 +259,7 @@ fn config_summary_has_a_closed_allowlist_and_reuses_the_configuration_parser() {
 hub_process_names = ["ab.exe"]
 [bridge]
 send_velocity = true
-angular_velocity = "body"
+angular_velocity = "off"
 extra_prediction_ms = 17
 identify_wait_ms = 999
 [space]
@@ -279,7 +279,7 @@ private_key = "synthetic-password"
     let output = config_summary(source);
     assert!(output.contains("log_dir = （既定と違う。値は入れない）"));
     assert!(output.contains("watch.hub_process_names = （既定と違う。値は入れない）"));
-    assert!(output.contains("bridge.angular_velocity = \"body\""));
+    assert!(output.contains("bridge.angular_velocity = \"off\""));
     assert!(output.contains("bridge.extra_prediction_ms = 17"));
     assert!(output.contains("bridge.identify_wait_ms = （読めない値）"));
     assert!(output.contains("space.body_rotation = （読めない値）"));
@@ -306,6 +306,10 @@ private_key = "synthetic-password"
         "bridge.angular_velocity = （読めない値）\n"
     );
     assert_eq!(config_summary("not valid toml"), "設定: （読めない値）\n");
+    assert!(
+        !config_summary("[bridge]\nangular_velocity = 'body'\n")
+            .contains("bridge.angular_velocity")
+    );
 }
 
 #[test]
