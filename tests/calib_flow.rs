@@ -899,44 +899,59 @@ fn immediately_rejects_a_slipping_grip_or_an_out_of_range_scale() {
     let normal = Rig::new(AxisMap::IDENTITY);
     let mut scaled = normal;
     scaled.transform.scale = 1.2;
-    for (rig, motion, expected) in [
-        (
-            normal,
-            FigureEight::default(),
-            CalibrationFailure::GripSlipped,
-        ),
-        (
-            scaled,
-            FigureEight {
-                follow: 0.0,
-                ..FigureEight::default()
-            },
-            CalibrationFailure::ScaleOutOfRange,
-        ),
+    for method in [
+        openut_space::calib::ScaleMethod::Staged,
+        openut_space::calib::ScaleMethod::Joint,
     ] {
-        let mut flow = start_trial(FigureEightConfig::default());
-        let mut saw_failure = false;
-        for frame in 0..480 {
-            let elapsed = frame_time(frame);
-            let time = elapsed.as_secs_f64();
-            let tracker = motion.raw_pose(rig, time);
-            let slip = if expected == CalibrationFailure::GripSlipped && time >= 6.0 {
-                Vec3::new(0.05, 0.0, 0.0)
+        for (rig, motion, expected) in [
+            (
+                normal,
+                FigureEight::default(),
+                CalibrationFailure::GripSlipped,
+            ),
+            (
+                scaled,
+                FigureEight {
+                    follow: 0.0,
+                    ..FigureEight::default()
+                },
+                CalibrationFailure::ScaleOutOfRange,
+            ),
+        ] {
+            let inject_slip = expected == CalibrationFailure::GripSlipped;
+            let expected = if method == openut_space::calib::ScaleMethod::Staged {
+                // The staged scale-one fit rejects both inputs before stage two.
+                CalibrationFailure::GripSlipped
             } else {
-                Vec3::ZERO
+                expected
             };
-            let controller = rig.controller_pose(tracker, slip);
-            assert!(flow_frame(&mut flow, elapsed, controller, tracker).is_none());
-            if let CalibrationStatus::Failed(failure) = flow.view().status {
-                assert_eq!(failure, expected);
-                saw_failure = true;
-                break;
+            let mut flow = start_trial(FigureEightConfig {
+                scale_method: method,
+                ..FigureEightConfig::default()
+            });
+            let mut saw_failure = false;
+            for frame in 0..480 {
+                let elapsed = frame_time(frame);
+                let time = elapsed.as_secs_f64();
+                let tracker = motion.raw_pose(rig, time);
+                let slip = if inject_slip && time >= 6.0 {
+                    Vec3::new(0.05, 0.0, 0.0)
+                } else {
+                    Vec3::ZERO
+                };
+                let controller = rig.controller_pose(tracker, slip);
+                assert!(flow_frame(&mut flow, elapsed, controller, tracker).is_none());
+                if let CalibrationStatus::Failed(failure) = flow.view().status {
+                    assert_eq!(failure, expected);
+                    saw_failure = true;
+                    break;
+                }
             }
+            assert!(saw_failure, "{expected:?}: {:?}", flow.view().status);
+            let [attempt]: [_; 1] = flow.take_attempts().try_into().ok().unwrap();
+            let diagnostics = attempt.trace.diagnostics.unwrap();
+            assert_eq!(diagnostics.fit_started_at, Some(attempt.trace.elapsed));
         }
-        assert!(saw_failure, "{expected:?}: {:?}", flow.view().status);
-        let [attempt]: [_; 1] = flow.take_attempts().try_into().ok().unwrap();
-        let diagnostics = attempt.trace.diagnostics.unwrap();
-        assert_eq!(diagnostics.fit_started_at, Some(attempt.trace.elapsed));
     }
 }
 

@@ -1108,7 +1108,12 @@ mod figure_eight {
 
     #[test]
     fn rejects_a_slipping_grip_and_scale_outside_the_range() {
-        let config = FigureEightConfig::default();
+        // Preserve the joint-fit quality checks; staged fitting rejects a bad
+        // scale-one first stage before inspecting the second-stage scale.
+        let config = FigureEightConfig {
+            scale_method: openut_space::calib::ScaleMethod::Joint,
+            ..FigureEightConfig::default()
+        };
         let rig = rig(AxisMap::IDENTITY);
         let slip = Motion {
             slip: true,

@@ -26,7 +26,7 @@ pub use count::{CountConfig, CountProgress, SampleConditions};
 pub use diagnostics::{
     AxisChoice, AxisScore, CalibrationStage, CollectionDiagnostics, ControllerDiagnostic,
     FigureEightDiagnostics, FigureEightFit, FitDiagnostic, FitDiagnostics, FitError,
-    PairDiagnostic, RefinementDiagnostics, ScaleMode, TrackerDiagnostic,
+    PairDiagnostic, RefinementDiagnostics, ScaleMode, StageOneDiagnostics, TrackerDiagnostic,
 };
 pub use motion::{MotionComparison, MotionDiagnostics, MotionFit};
 pub use overlap::{
@@ -43,9 +43,27 @@ pub const KNOWN_AXIS_GROUP: Option<AxisGroup> = Some(AxisGroup {
     handedness: Handedness::Preserving,
 });
 
+/// The final fit used by a new attempt, or explicitly selected during replay.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ScaleMethod {
+    #[default]
+    Staged,
+    Joint,
+}
+
+/// The map point held in place when the second stage changes the scale.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Stage2Reference {
+    #[default]
+    Pivot,
+    Grip,
+}
+
 /// Collection and fit settings for the trajectory-based calibration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FigureEightConfig {
+    pub scale_method: ScaleMethod,
+    pub stage2_reference: Stage2Reference,
     pub sample_hz: u32,
     pub timeout: Duration,
     pub max_offset_ms: i32,
@@ -91,6 +109,8 @@ pub struct FigureEightConfig {
 impl Default for FigureEightConfig {
     fn default() -> Self {
         Self {
+            scale_method: ScaleMethod::Staged,
+            stage2_reference: Stage2Reference::Pivot,
             sample_hz: 30,
             timeout: Duration::from_secs(20),
             max_offset_ms: 150,

@@ -21,7 +21,10 @@ use openut::{
 };
 use openut_anonymize::{Batch, anonymize};
 use openut_hublog::decode::decode_utf16le_text;
-use openut_space::{AxisMap, calib::FigureEightConfig};
+use openut_space::{
+    AxisMap,
+    calib::{FigureEightConfig, ScaleMethod, Stage2Reference},
+};
 
 #[path = "bundle_cli.rs"]
 mod bundle_cli;
@@ -58,6 +61,8 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --scale-observability-min-m --min-scale --max-scale --fix-scale (true または false)
   --scale-se-max --scale-jackknife-blocks
   --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag
+  --scale-method (staged または joint)
+  --stage2-reference (pivot または grip)
 評価
   --transform-from FILE（FILEの変換で入力の記録を評価）
   --compare-with FILE（FILEの変換と比較）";
@@ -448,6 +453,22 @@ fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
         }};
     }
     Some(match flag {
+        "--scale-method" => set!(
+            match value {
+                "staged" => ScaleMethod::Staged,
+                "joint" => ScaleMethod::Joint,
+                _ => return None,
+            },
+            fit.scale_method
+        ),
+        "--stage2-reference" => set!(
+            match value {
+                "pivot" => Stage2Reference::Pivot,
+                "grip" => Stage2Reference::Grip,
+                _ => return None,
+            },
+            fit.stage2_reference
+        ),
         "--min-correlation" => set!(number(-1.0..=1.0)?, fit.min_correlation),
         "--max-offset-ms" => set!(offset()?, fit.max_offset_ms),
         "--offset-step-ms" => set!(offset().filter(|value| *value > 0)?, fit.offset_step_ms),

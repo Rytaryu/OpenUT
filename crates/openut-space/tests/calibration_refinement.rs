@@ -111,6 +111,7 @@ fn fit(
 
 fn config() -> FigureEightConfig {
     FigureEightConfig {
+        scale_method: openut_space::calib::ScaleMethod::Joint,
         max_offset_ms: 50,
         ..FigureEightConfig::default()
     }
