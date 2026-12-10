@@ -1,7 +1,19 @@
-## インストール・更新
+## 更新方法
 
-1. Assets の `OpenUT-{version}-windows-x64-setup.exe` をダウンロードします。
-2. OpenUT と SteamVR を終了し、インストーラーを開きます。すでに OpenUT を使っている場合は上書きで更新できます。
-3. OpenUT を起動し、トラッカーの電源を入れて使います。OpenUT を使うあいだは VIVE Hub を終了してください。
+すでに OpenUT をお使いの場合は、アプリ内から更新できます（実機での動作確認は継続中です）。
 
-初めて導入する場合や Windows の警告が出た場合は [はじめに](https://github.com/Rytaryu/OpenUT/blob/v{version}/docs/guide/getting-started.md) をご覧ください。不具合は設定の［問題の報告］から報告用のファイルを作ってお知らせください。
+1. SteamVR を終了してください。
+2. OpenUT の設定から「バージョン情報」を開いてください。
+3. 「更新して再起動」を押してください。
+
+正常に更新できない場合は、以下の方法で上書きインストールしてください。
+
+## インストール方法
+
+1. Assets から `OpenUT-{version}-windows-x64-setup.exe` をダウンロードしてください。
+2. OpenUT、VIVE Hub、SteamVR を終了してください。
+3. インストーラーを実行してください。
+
+OpenUT を使うあいだは VIVE Hub を終了してください。詳しくは [ユーザーガイド](https://github.com/Rytaryu/OpenUT/blob/v{version}/docs/guide/getting-started.md) をご覧ください。
+
+不具合が発生した場合は、設定の「問題の報告」から報告ファイルを作成し、[Issues](https://github.com/Rytaryu/OpenUT/issues) でご報告ください。報告ファイルは自動送信されません。位置などの記録を含むため、公開 Issue にそのまま添付しないでください。
