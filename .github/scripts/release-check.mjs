@@ -114,20 +114,27 @@ export function verifyInstallerChecksum(path, filename) {
 
 export function releaseNotes(plan, header, versionOutput, checksum) {
   if (plan.installer !== installerMetadata(plan.version).installer) throw new Error('invalid release plan');
-  const output = validateVersionOutput(versionOutput, plan.version);
-  const sum = validateChecksum(checksum, plan.installer);
-  if (!header.trim()) throw new Error('the closed-beta notice is missing');
-  const value = name => plan.tested[name] || '記載なし';
-  return `${header.replaceAll('{version}', plan.version).trimEnd()}\n\n${plan.changelog.trimEnd()}\n\n`
-    + `## 確かめた組み合わせ\n\n`
-    + `- トラッカーのファームウェア: ${plan.firmware.join('、')}\n`
-    + `- VIVE Hubのランタイム: ${value('vive_hub')}\n`
-    + `- SteamVR: ${value('steamvr')}\n`
-    + `- ヘッドセット: ${value('headset')}\n\n`
-    + `## ビルド\n\n\`\`\`text\n${output}\`\`\`\n\n`
-    + `## SHA-256\n\n\`\`\`text\n${sum}\`\`\`\n\n`
-    + `来歴の証明は、インストーラーを開く前に次のコマンドで確認できます。\n\n`
-    + `\`\`\`sh\ngh attestation verify ${plan.installer} --repo Rytaryu/OpenUT --signer-workflow Rytaryu/OpenUT/.github/workflows/release.yml\n\`\`\`\n`;
+  // These inputs still gate publication even though they are not printed in the notes.
+  validateVersionOutput(versionOutput, plan.version);
+  validateChecksum(checksum, plan.installer);
+  if (!header.trim() || !header.includes('{changelog}')) throw new Error('the release notes template is missing');
+  // CHANGELOG groups releases at H2; release notes omit that heading and promote
+  // its subsections so changes and known issues match the published release layout.
+  const changes = changelogSection(plan.changelog, plan.version).split('\n').slice(1).join('\n')
+    .trim().replace(/^(#{3,6}) /gm, (_, hashes) => `${hashes.slice(1)} `);
+  const cell = value => value.replaceAll('|', '&#124;').replace(/\r\n|[\r\n]/g, ' ');
+  const values = {
+    version: plan.version,
+    changelog: changes,
+    firmware: cell(plan.firmware.join('、')),
+    ...Object.fromEntries(['vive_hub', 'steamvr', 'headset']
+      .map(name => [name, cell(plan.tested[name] || '記載なし')])),
+  };
+  let template = header.replaceAll('\r\n', '\n');
+  // The first release has no installed version to update.
+  if (plan.version === '0.1.0') template = template.replace(/^## 更新方法\n[\s\S]*?(?=^## )/m, '');
+  return template.replace(/\{(version|changelog|firmware|vive_hub|steamvr|headset)\}/g,
+    (_, name) => values[name]).trimEnd() + '\n';
 }
 
 export function draftArguments(plan, notes) {

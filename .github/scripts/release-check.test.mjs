@@ -22,6 +22,7 @@ const plan = () => prepareRelease(inputs());
 const output = `OpenUT ${version}\nコミット abc1234\n種類 リリース\n使える機能 なし（読むだけ）\n`;
 const digest = 'a'.repeat(64);
 const checksum = `${digest}  OpenUT-${version}-windows-x64-setup.exe\n`;
+const notesTemplate = readFileSync(new URL('../release-package/notes-header.md', import.meta.url), 'utf8');
 
 test('release version syntax accepts SemVer prereleases without build metadata', () => {
   for (const good of ['0.0.0', version, '0.1.0-beta.1', '1.2.3-beta.10', '2.0.0-rc.0', '1.0.0-a-1']) {
@@ -166,20 +167,68 @@ test('checksums contain only the installer basename and a standard GNU mode mark
   }
 });
 
-test('notes preserve the beta notice, this release, checked combinations and verification command', () => {
-  const notes = releaseNotes(plan(), 'Invited testers only. OpenUT {version}.\n', output, checksum);
-  assert.ok(notes.startsWith(`Invited testers only. OpenUT ${version}.\n`));
-  assert.ok(notes.includes(`## ${version}\nCurrent.`));
-  assert.ok(!notes.includes('Next.'));
-  assert.ok(!notes.includes('Old.'));
-  for (const value of [...checked.firmware, ...Object.values(checked.tested), output, checksum,
-    `gh attestation verify ${plan().installer} --repo Rytaryu/OpenUT --signer-workflow Rytaryu/OpenUT/.github/workflows/release.yml`]) {
-    assert.ok(notes.includes(value), value);
+test('update notes follow the published v0.1.1 headings, report placement and environment table', () => {
+  const next = '0.1.3';
+  const candidate = prepareRelease({ ...inputs(), tag: `v${next}`, version: next,
+    changelog: `## 0.1.4\nFuture.\n\n## ${next}\n\n### 変更点\n\n- Changed.\n\n### 既知の問題\n\n- Still under investigation.\n\n## 0.1.2\nOld.\n` });
+  const notes = releaseNotes(candidate, notesTemplate, output.replace(version, next), checksum.replace(version, next));
+  assert.deepEqual(notes.match(/^#+ .+$/gm), [
+    '## 更新方法', '## インストール方法', '## 変更点', '## 既知の問題', '## 動作確認環境',
+  ]);
+  assert.match(notes, /\| 項目 \| バージョン・機種 \|\n\|---\|---\|\n/);
+  for (const [label, value] of [['Tracker Firmware', checked.firmware[0]],
+    ['VIVE Hub Runtime', checked.tested.vive_hub], ['SteamVR', checked.tested.steamvr], ['HMD', checked.tested.headset]]) {
+    assert.ok(notes.includes(`| ${label} | ${value} |`), label);
   }
-  assert.ok(notes.includes('インストーラーを開く前に'));
-  assert.ok(!notes.includes('.zip'));
-  assert.throws(() => releaseNotes(plan(), ' ', output, checksum));
-  assert.throws(() => releaseNotes({ ...plan(), installer: 'OpenUT-1.2.3-windows-x64-setup.exe' }, 'Notice', output, checksum));
+  assert.ok(notes.indexOf('Still under investigation.') < notes.indexOf('不具合が発生した場合'));
+  assert.ok(notes.indexOf('不具合が発生した場合') < notes.indexOf('## 動作確認環境'));
+  assert.ok(notes.includes('報告ファイルは自動送信されません。'));
+  assert.ok(notes.includes('位置などの記録を含むため、公開 Issue にそのまま添付しないでください。'));
+  assert.ok(notes.includes(`OpenUT-${next}-windows-x64-setup.exe`));
+  assert.ok(notes.includes(`/blob/v${next}/docs/guide/getting-started.md`));
+  for (const unwanted of ['Future.', 'Old.', '{version}', '{changelog}', '{headset}',
+    '## 0.1.3', '### 変更点', '確かめた組み合わせ', '## ビルド', '## SHA-256',
+    'コミット abc1234', digest, 'gh attestation verify', '来歴の証明']) {
+    assert.ok(!notes.includes(unwanted), unwanted);
+  }
+});
+
+test('the initial release omits update instructions but stable releases still include them', () => {
+  const first = releaseNotes(plan(), notesTemplate, output, checksum);
+  assert.ok(first.startsWith('## インストール方法\n'));
+  assert.ok(!first.includes('## 更新方法'));
+  assert.ok(!first.includes('更新して再起動'));
+  const stable = prepareRelease({ ...inputs(), version: '1.0.0', tag: 'v1.0.0', changelog: '## 1.0.0\nStable.' });
+  assert.ok(releaseNotes(stable, notesTemplate, output.replace(version, '1.0.0'), checksum.replace(version, '1.0.0'))
+    .startsWith('## 更新方法\n'));
+});
+
+test('notes keep environment values readable and validate unprinted version and checksum inputs', () => {
+  const candidate = { ...plan(), firmware: ['firmware-one', 'firmware-two'],
+    tested: { vive_hub: '', steamvr: '', headset: 'Example | Headset\r\n(VR)' } };
+  const notes = releaseNotes(candidate, notesTemplate, output, checksum);
+  assert.ok(notes.includes('| Tracker Firmware | firmware-one、firmware-two |'));
+  assert.ok(notes.includes('| VIVE Hub Runtime | 記載なし |'));
+  assert.ok(notes.includes('| SteamVR | 記載なし |'));
+  assert.ok(notes.includes('| HMD | Example &#124; Headset (VR) |'));
+  assert.throws(() => releaseNotes(plan(), ' ', output, checksum), /template is missing/);
+  assert.throws(() => releaseNotes(plan(), 'No changelog placeholder.', output, checksum), /template is missing/);
+  assert.throws(() => releaseNotes({ ...plan(), installer: 'OpenUT-1.2.3-windows-x64-setup.exe' }, notesTemplate, output, checksum));
+  assert.throws(() => releaseNotes(plan(), notesTemplate, output.replace(version, '0.0.0'), checksum));
+  assert.throws(() => releaseNotes(plan(), notesTemplate, output, checksum.replace(digest, 'bad')));
+});
+
+test('the current changelog produces release-level headings without claiming new hardware verification', () => {
+  const current = '0.1.2';
+  const candidate = prepareRelease({ ...inputs(), tag: `v${current}`, version: current,
+    changelog: readFileSync(new URL('../../CHANGELOG.md', import.meta.url), 'utf8') });
+  const notes = releaseNotes(candidate, notesTemplate, output.replace(version, current), checksum.replace(version, current));
+  assert.deepEqual(notes.match(/^#+ .+$/gm), [
+    '## 更新方法', '## インストール方法', '## 変更点', '## 既知の問題', '## 動作確認環境',
+  ]);
+  assert.ok(notes.includes('0.1.2 固有の実機検証は'));
+  assert.ok(notes.includes('角速度を有効にした場合の実機での改善効果も確認中です。'));
+  assert.ok(!notes.includes('確かめた組み合わせ'));
 });
 
 test('draft creation never creates a tag or publishes and prerelease follows the version', () => {
