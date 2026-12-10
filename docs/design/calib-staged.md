@@ -375,6 +375,7 @@
 
 - `scale_estimator` は `scale_method = staged` のときだけ効く。`joint` は、いまの 4a のまま。
 - `scale_method` のない記録は `joint` として読むので、`tests/fixtures/calib-attempts/` の 2 件の、引数なしの再生の結果は変わらない。
+- **CA-13 で既定を切り替えたあとも、記録は記録の設定で再生する**。記録にある欄はその値で、ない欄は上の表の「記録にないとき」の値で読む。新しい既定が効くのは、切り替えのあとに始めた試行（記録に `staged`、`accel`、τ 0.05、0.85〜1.15 が入る）だけ。切り替えの前の記録（いまの記録と、`synth.py` の合成の記録。どちらも `scale_method` と `scale_estimator` がなく、τ 0.03、0.9〜1.1）を新しい既定の計算で再生するときは、10.8 の 1 の `accel-5` の再生の引数を明示する（10.10 の R4 も同じ）。
 
 **試行記録の診断**（`diagnostics.fit` に足す任意の欄。版は 3 のまま。`staged` のときだけ書く。6 章の欄に足す）:
 
@@ -391,9 +392,17 @@
 
 1. **`openut calib-compare <フォルダー> [再生の引数...]`**（新しいサブコマンド。CA-12）:
    - フォルダーの `*.json` をファイル名の順に読む。再生できない記録、完了しなかった記録は、ファイル名と理由を一覧に出して、評価から除く。
-   - **方式**（表の行）: `saved`（記録に保存された変換。ない記録は空欄）、`scale1`（段階的の T1）、`joint-3`（同時推定、τ = 3%。いまの既定）、`static-3`、`static-5`、`static-10`、`static-none`、`accel-3`、`accel-5`、`accel-10`、`accel-none`（段階的。項なし・項あり。数は τ〔%〕、`none` は寄せない〔w = 1〕）。`--methods a,b,...` で行を選べる。続けて書いた再生の引数（加速度の幅、倍率の範囲、`--stage2-reference` など）は、すべての方式に同じものを当てる。方式を決める引数（`--scale-method`、`--scale-estimator`、`--scale-prior-sd`）は断る。
+   - **方式**（表の行）と、方式ごとの再生の引数（`calib-replay` の引数と同じ意味。記録の設定より優先する）:
+     - `saved`: 記録に保存された変換（再生しない）。ない記録は空欄。
+     - `joint-3`: 同時推定、τ = 3%、倍率の範囲 0.9〜1.1（いまの既定）。`--scale-method joint --scale-prior-sd 0.03 --min-scale 0.9 --max-scale 1.1`。
+     - `static-3`、`static-5`、`static-10`、`static-none`: 段階的、項なし。`--scale-method staged --scale-estimator static --scale-prior-sd <τ> --min-scale 0.85 --max-scale 1.15`。τ は 0.03、0.05、0.10、1000（`none` は寄せない。w はほぼ 1）。
+     - `accel-3`、`accel-5`、`accel-10`、`accel-none`: 段階的、項あり。`static-*` の `--scale-estimator` を `accel` にしたもの。**`accel-5` は CA-13 の既定と同じ設定**（`--scale-method staged --scale-estimator accel --scale-prior-sd 0.05 --min-scale 0.85 --max-scale 1.15`）。
+     - `scale1`: 段階的の T1（第 1 段の変換。推定と τ によらない）。`--scale-method staged --min-scale 0.85 --max-scale 1.15` で再生した T1。
+     - 段階的の方式の倍率の範囲は、CA-13 で既定にする 0.85〜1.15（10.5）にそろえる。`joint-3` だけ、いまの既定の 0.9〜1.1。
+     - `--methods a,b,...` で行を選べる。続けて書いた再生の引数（加速度の幅、`--stage2-reference` など）は、すべての方式に同じものを当てる。方式を決める引数（`--scale-method`、`--scale-estimator`、`--scale-prior-sd`、`--min-scale`、`--max-scale`）は断る。
    - **区間**: `after` のある記録ごとに、`walkthrough.md` の 4.3.9 の評価の 2 の決まり（最初の 3 秒の握り、60 mm を 0.5 秒）で、**保存された変換**を使って 1 回だけ決め、すべての方式で同じ区間を使う。保存された変換のない記録（合成）は、`synthetic_truth` の変換で決める。どちらもない記録は、評価の対象にしない。
    - **評価**: 方式 m の、記録 i の変換を、記録 j の区間で、4.3.9 の評価の 1・3・4 で評価する（握りのずれは、変換と区間ごとに求め直す）。d の二乗平均の平方根（RMS）と中央値（mm）。i = j を「同じ試行」、i ≠ j を「別の試行」とする。`synthetic_truth` のある記録どうしは、別の試行の評価をしない（真の変換が違うため）。
+   - **方式が失敗した記録**: ある方式の再生が失敗した記録（`ScaleOutOfRange`、`GripSlipped` など。方式によって倍率の範囲が違うので、方式ごとに起きうる）は、その方式の欄に失敗の理由を出し、その方式のその記録の変換は評価しない。方式ごとの平均（同じ試行、別の試行）は、選んだ方式（`saved` を除く）がすべて完了した記録だけで出し、数えた記録の数を添える（方式によって数える記録が変わらないように）。方式ごとの失敗の件数も出す。
    - **出力**（Markdown の表。同じ入力と引数から、同じバイト列。数は小数 1〜4 桁に丸める。時刻とパスは出さず、ファイル名だけ）:
      1. 記録の一覧: 番号、ファイル名、`off_pivot_rms_m`、区間の長さ、ŝ_s、ŝ_a、β̂、項ありの `scale_se_used`、戻した理由。
      2. 方式ごと: 記録ごとの倍率、同じ試行の RMS（記録ごと）、同じ試行の RMS の平均、中央値の平均、別の試行の RMS の平均・中央値・最大。
@@ -471,9 +480,10 @@ CA-11 と CA-12 が main に入ったあと、PM が次を確かめ、結果を 
 
 **3. 評価に使う記録での完了後の位置誤差**（`calib-compare`。オーナーの PC。日ごとのフォルダーで）:
 
+- R2・R3 は、`calib-compare <フォルダー> --methods accel-5,joint-3` の表で見る（平均は、2 つの方式がどちらも完了した記録で出る。10.8 の 1）。失敗の件数は R4 で見る。
 - R2（改善）: `accel-5` の同じ試行の RMS の平均が、`joint-3` の 0.9 倍以下。別の試行の RMS の平均も、`joint-3` の 0.9 倍以下（日ごとに出して、評価の記録の数で重みを付けて平均する）。
 - R3（悪くなる記録）: どの記録でも、`accel-5` の同じ試行の RMS が、`joint-3` より 5 mm 以上大きくならない。
-- R4（失敗が増えない）: 評価の記録と選定の 19 件を、CA-13 の既定（`--scale-method staged --scale-estimator accel --scale-prior-sd 0.05 --min-scale 0.85 --max-scale 1.15`）と、いまの既定で再生し、失敗（`GripSlipped`、`ScaleOutOfRange` ほか）の件数が増えない。
+- R4（失敗が増えない）: 評価の記録と選定の 19 件を、CA-13 の既定（`--scale-method staged --scale-estimator accel --scale-prior-sd 0.05 --min-scale 0.85 --max-scale 1.15`。10.8 の 1 の `accel-5`）と、いまの既定（`joint-3` の引数）で再生し、失敗（`GripSlipped`、`ScaleOutOfRange` ほか）の件数が増えない。
 
 **4. 合成**（`synth.py` で、条件ごとに種 1〜40 の 40 件。`calib-compare` の真の値との差の表で）:
 

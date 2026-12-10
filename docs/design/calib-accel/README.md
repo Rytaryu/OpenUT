@@ -25,3 +25,4 @@ openut calib-replay <フォルダー>/attempt-synthetic-20261210-00.json
 
 - `compare_synth.py` の既定（12 条件 × 100 回）は、4 コアで 4 分ほど。
 - 試行の種は（条件の番号、回の番号）で決まるので、`--workers` を変えても表は変わらない。
+- 条件（`--motions`、`--scales`、`--coefs`）は、ジョブごとに子のプロセスに渡す。子のプロセスの起動の方式（Windows の既定の `spawn`、Linux の既定の `fork`）によらず、同じ表が出る。`--start-method spawn` で、Linux でも `spawn` を試せる（#865 のレビューで直した）。
