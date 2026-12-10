@@ -2,7 +2,7 @@
 // deliberately never imports the privileged handoff runner.
 import { pathToFileURL } from 'node:url';
 import { readPrChecks } from './pr-checks.mjs';
-import { isDocsAppPr, isTrustedPr, touchedPaths } from './pr-trust.mjs';
+import { completeFiles, isDocsAppPr, isTrustedPr, touchedPaths } from './pr-trust.mjs';
 
 const fullSha = (value) => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const validRepo = (value) => typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value)
@@ -69,12 +69,7 @@ function eligible(pr, repo) {
 async function docsPaths(gh, pr, repo) {
   if (!isDocsAppPr(pr, repo)) return [];
   const files = await gh.list(`/pulls/${pr.number}/files`);
-  if (!Array.isArray(files) || !Number.isSafeInteger(pr.changed_files) || pr.changed_files < 1
-      || files.length !== pr.changed_files || files.some((file) => !file
-        || typeof file.filename !== 'string' || file.filename === ''
-        || (file.previous_filename !== undefined && typeof file.previous_filename !== 'string'))) {
-    throw fixedError();
-  }
+  if (!completeFiles(files, pr)) throw fixedError();
   return touchedPaths(files).sort();
 }
 

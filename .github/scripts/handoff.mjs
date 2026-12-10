@@ -31,7 +31,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readPrChecks } from './pr-checks.mjs';
 import { readMainHealth, syncMainIncidents, isMainRepair } from './main-health.mjs';
-import { DOCS_OWNED, isDocsAppPr, isDocsAppUser, isTrustedPr, touchedPaths } from './pr-trust.mjs';
+import { completeFiles, DOCS_OWNED, isDocsAppPr, isDocsAppUser, isTrustedPr, touchedPaths } from './pr-trust.mjs';
 
 export { touchedPaths } from './pr-trust.mjs';
 
@@ -446,15 +446,6 @@ async function setRole(gh, number, labels, role) {
 }
 
 const fullSha = (sha) => typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha);
-// GitHub's changed_files count detects a truncated /files listing. Renames
-// must include their previous path, which belongs to the same trust boundary.
-const completeFiles = (files, pr) => Array.isArray(files)
-  && Number.isSafeInteger(pr.changed_files) && pr.changed_files > 0
-  && files.length === pr.changed_files
-  && new Set(files.map((file) => file.filename)).size === files.length
-  && files.every((file) => typeof file.filename === 'string' && file.filename.length > 0
-    && (file.previous_filename === undefined || typeof file.previous_filename === 'string')
-    && (file.status !== 'renamed' || Boolean(file.previous_filename)));
 const sameRevision = (a, b) => a.head?.sha === b.head?.sha && a.base?.sha === b.base?.sha
   && a.head?.ref === b.head?.ref && a.base?.ref === b.base?.ref;
 const exec = promisify(execFile);

@@ -100,6 +100,7 @@ function docsFixture() {
 
 test('the formal documentation App receives the same six read-only check groups after full scope checks', async () => {
   const world = docsFixture();
+  world.files = [{ filename: 'docs/guide/new.md', status: 'renamed', previous_filename: 'docs/guide/old.md' }];
   await world.check();
   const result = world.results().find((item) => item.number === 844);
   assert.equal(result.state, 'success');
@@ -127,12 +128,19 @@ test('a matching Bot login, outside paths and forks never read security evidence
   }
 });
 
-test('missing, truncated or unreadable documentation file lists never publish success', async () => {
+test('incomplete or unreadable documentation file lists never publish success', async () => {
   for (const change of [
     (world) => { world.pr.changed_files = 2; },
     (world) => { delete world.pr.changed_files; },
     (world) => { world.files = []; },
     (world) => { world.files = [{ previous_filename: 'README.md' }]; },
+    (world) => {
+      world.pr.changed_files = 2;
+      world.files = [{ filename: 'README.md' }, { filename: 'README.md' }];
+    },
+    (world) => { world.files = [{ filename: 'docs/guide/new.md', status: 'renamed' }]; },
+    (world) => { world.files = [{ filename: 'docs/guide/new.md', status: 'renamed', previous_filename: '' }]; },
+    (world) => { world.files = [null]; },
     (world) => { world.fileApiError = Object.assign(new Error('synthetic-private-response'), { status: 403 }); },
   ]) {
     const world = docsFixture(); change(world);
