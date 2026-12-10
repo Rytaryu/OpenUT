@@ -326,14 +326,16 @@ test('nested fences close or end on dedent without hiding following prose', () =
 });
 
 // An in-memory GitHub with just what the sweep touches.
-function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 'success', failMerge = [] } = {}) {
+function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 'success', failMerge = [], repo = REPO } = {}) {
+  const owner = repo.split('/')[0];
   const state = { pulls, issues, calls: [], wakes: [], dispatched: 0, built: 0, failBuild: false, throwBuild: false, mainTip: 'tip0', ciTips: new Set(['tip0']), mainRunId: 1, mainConclusion, failWakes: 0, failLabels: 0, failComments: 0 };
   const find = (n) => [...state.pulls, ...state.issues].find((x) => x.number === Number(n));
-  const asIssue = (x) => ({ ...x, user: { login: x.author ?? OWNER }, labels: x.labels.map((name) => ({ name })) });
+  const asIssue = (x) => ({ ...x, user: structuredClone(x.user ?? { login: x.author ?? owner }), labels: x.labels.map((name) => ({ name })) });
   const asPull = (p) => ({
     ...asIssue(p),
-    head: { sha: p.sha, ref: p.head, repo: { full_name: p.fork ? 'stranger/openut' : REPO } },
-    base: { ref: p.base, repo: { full_name: REPO } },
+    head: { sha: p.sha, ref: p.head, repo: { full_name: p.headRepo ?? (p.fork ? 'stranger/openut' : repo) } },
+    base: { ref: p.base, sha: p.baseSha, repo: { full_name: p.baseRepo ?? repo } },
+    changed_files: p.changedFiles ?? p.files.length,
     merge_commit_sha: p.mergeSha,
   });
   const ciRuns = (sha) => {
@@ -410,13 +412,13 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
       const head = parameters.get('head');
       const base = parameters.get('base');
       return state.pulls
-        .filter((p) => p.state === 'open' && (!head || head === `${OWNER}:${p.head}`)
+        .filter((p) => p.state === 'open' && (!head || head === `${owner}:${p.head}`)
           && (!base || base === p.base))
         .map(asPull);
     }
-    if ((m = path.match(/^\/pulls\?state=closed&head=owner:([^&]+)/))) {
+    if ((m = path.match(/^\/pulls\?state=closed&head=([^:]+):([^&]+)/))) {
       return state.pulls
-        .filter((p) => p.state === 'closed' && p.head === decodeURIComponent(m[1]))
+        .filter((p) => m[1] === owner && p.state === 'closed' && p.head === decodeURIComponent(m[2]))
         .map((p) => ({ ...asPull(p), merged_at: p.merged ? 'now' : null }));
     }
     if (path.startsWith('/pulls?state=closed&base=main')) {
@@ -434,7 +436,8 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
       state.issues.push(issue);
       return asIssue(issue);
     }
-    if ((m = path.match(/^\/pulls\/(\d+)\/files/))) return find(m[1]).files.map((filename) => ({ filename }));
+    if ((m = path.match(/^\/pulls\/(\d+)\/files/))) return find(m[1]).files.map((file) =>
+      typeof file === 'string' ? { filename: file } : { ...file });
     if ((m = path.match(/^\/pulls\/(\d+)\/merge$/))) {
       const p = find(m[1]);
       if (state.modifiedOnce?.includes(p.number)) {
@@ -536,6 +539,325 @@ const previouslyReady = (p) => {
   p.comments.push(comment(`<!-- handoff:review-ready ${p.sha} initial -->`, { slug: 'github-actions' }, 'github-actions[bot]'));
   return p;
 };
+
+const DOCS_REPO = 'Rytaryu/OpenUT';
+const DOCS_USER = { login: 'openut-docs[bot]', type: 'Bot', id: 363834118 };
+const docsApproval = (sha, app = viaChatgpt, login = 'Rytaryu') =>
+  comment(`REVIEW: APPROVE\n\n対象: \`${sha}\``, app, login);
+function republishDocs(pr) {
+  pr.labels = [...pr.labels.filter((label) => !label.startsWith('role:') && label !== 'waiting'), 'waiting'];
+  const at = tick();
+  pr.events = [...(pr.events ?? []), { id: Date.parse(at), event: 'labeled', label: { name: 'waiting' },
+    actor: { ...DOCS_USER }, created_at: at }];
+  return pr;
+}
+function docsPull(number, extra = {}) {
+  const pr = pull(number, { user: { ...DOCS_USER }, sha: 'a'.repeat(40), baseSha: 'b'.repeat(40),
+    files: ['README.md', 'docs/guide/use.md'], labels: ['documentation', 'calibration'],
+    body: '担当: ドキュメント担当 (Gemini 4 Hydrogen)', ...extra });
+  if (!Object.hasOwn(extra, 'events')) republishDocs(pr);
+  return pr;
+}
+const docsWorld = (options) => fakeGitHub({ repo: DOCS_REPO, ...options });
+const docsSweep = (world, extra = {}) => sweep(world, { repo: DOCS_REPO, ...extra });
+
+test('a genuine docs publication waits for all checks and notifies review once without a publisher review label', async () => {
+  const pr = docsPull(900, { ci: 'pending', files: [
+    { filename: 'docs/guide/new.md', previous_filename: 'docs/guide/old.md', status: 'renamed' }, 'README.md',
+  ] });
+  const world = docsWorld({ pulls: [pr] });
+  await docsSweep(world);
+  await docsSweep(world);
+  assert.deepEqual(pr.labels, ['documentation', 'calibration', 'waiting']);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(pr.merged, false);
+  assert.equal(pr.comments.some((c) => c.body.includes('handoff:review-ready')), false);
+  pr.ci = 'success';
+  await docsSweep(world);
+  await docsSweep(world);
+  assert.deepEqual(pr.labels, ['documentation', 'calibration', 'role:review']);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #900']);
+  assert.equal(pr.comments.filter((c) => c.body.includes(`handoff:review-ready ${pr.sha}`)).length, 1);
+  assert.equal(pr.comments.some((c) => c.body.includes('handoff:author-role role:docs')), true);
+  assert.equal(pr.merged, false);
+});
+
+test('docs trust rejects impersonation, forks and every out-of-scope changed or previous path before mutation', async () => {
+  for (const change of [
+    (p) => { p.user = { login: DOCS_USER.login }; },
+    (p) => { p.user.id++; },
+    (p) => { p.user.id = String(DOCS_USER.id); },
+    (p) => { p.user.type = 'User'; },
+    (p) => { p.user.login = 'other-docs[bot]'; },
+    (p) => { p.headRepo = 'stranger/OpenUT'; },
+    (p) => { p.baseRepo = 'Rytaryu/another-repo'; },
+    (p) => { p.files.push('.github/workflows/handoff.yml'); },
+    (p) => { p.files = [{ filename: 'docs/guide/moved.md', previous_filename: 'src/lib.rs', status: 'renamed' }]; },
+    (p) => { p.files = [{ filename: 'src/lib.rs', previous_filename: 'docs/guide/moved.md', status: 'renamed' }]; },
+  ]) {
+    const pr = docsPull(901);
+    change(pr);
+    pr.comments.push(docsApproval(pr.sha));
+    const world = docsWorld({ pulls: [pr] });
+    await docsSweep(world);
+    assert.deepEqual(world.state.wakes, []);
+    assert.equal(pr.comments.length, 1);
+    assert.equal(pr.merged, false);
+    assert.equal(world.state.calls.some((c) => c.method !== 'GET'
+      && (c.path.startsWith('/issues/901/') || c.path === '/pulls/901/merge')), false);
+  }
+});
+
+test('green docs WIP needs a waiting event from the exact docs bot and cannot retake another role', async () => {
+  for (const change of [
+    (p) => { p.events = []; },
+    (p) => { p.events[0].actor = { login: DOCS_USER.login }; },
+    (p) => { p.events[0].actor.id++; },
+    (p) => { p.events[0].actor.type = 'User'; },
+    (p) => { p.labels.push('role:docs'); },
+    (p) => { p.labels.push('role:pm'); },
+  ]) {
+    const pr = docsPull(902);
+    change(pr);
+    const labels = [...pr.labels];
+    const world = docsWorld({ pulls: [pr] });
+    await docsSweep(world);
+    await docsSweep(world);
+    assert.deepEqual(world.state.wakes, []);
+    assert.deepEqual(pr.labels, labels);
+    assert.equal(pr.comments.some((c) => c.body.includes('handoff:review-ready')), false);
+  }
+});
+
+test('unavailable docs check evidence never becomes a success or a review notification', async () => {
+  for (const mode of ['cancelled', 'none', 'unreadable']) {
+    const pr = docsPull(903, { ci: mode === 'unreadable' ? 'success' : mode });
+    const world = docsWorld({ pulls: [pr] });
+    if (mode === 'unreadable') {
+      const list = world.gh.list;
+      world.gh.list = (path) => {
+        if (path.startsWith('/code-scanning/')) throw new Error('synthetic-private-api-detail');
+        return list(path);
+      };
+    }
+    const logs = [];
+    await docsSweep(world, { log: (line) => logs.push(line) });
+    assert.deepEqual(world.state.wakes, [], mode);
+    assert.equal(pr.labels.includes('role:review'), false, mode);
+    assert.equal(pr.comments.some((c) => c.body.includes('handoff:review-ready')), false, mode);
+    assert.doesNotMatch(JSON.stringify(pr.comments) + logs.join('\n'), /synthetic-private-api-detail/);
+  }
+});
+
+test('a docs check failure routes implementation work to the PM and does not automatically review later green WIP', async () => {
+  const pr = docsPull(904, { ci: 'failure' });
+  const world = docsWorld({ pulls: [pr] });
+  await docsSweep(world);
+  await docsSweep(world);
+  assert.deepEqual(pr.labels, ['documentation', 'calibration', 'role:pm']);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(pr.comments.some((c) => c.body.includes('handoff:review-blocked')), false);
+  assert.equal(pr.comments.filter((c) => c.body.includes('handoff:review-failed')).length, 1);
+  const notices = pr.comments.length;
+  pr.ci = 'success';
+  pr.sha = 'd'.repeat(40);
+  await docsSweep(world);
+  assert.deepEqual(pr.labels, ['documentation', 'calibration', 'role:pm']);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(pr.comments.length, notices);
+  republishDocs(pr);
+  await docsSweep(world);
+  await docsSweep(world);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #904']);
+  assert.deepEqual(pr.labels, ['documentation', 'calibration', 'role:review']);
+});
+
+for (const priorReview of [false, true]) {
+  test(`a same-head conflicted docs republication returns to the PM once per publication (${priorReview ? 'after review' : 'without review'})`, async () => {
+    const comments = priorReview
+      ? [comment('REVIEW: REQUEST_CHANGES\n対象: ' + 'a'.repeat(40), viaChatgpt, 'Rytaryu')]
+      : [];
+    const pr = docsPull(priorReview ? 913 : 912, { mergeable: false, comments });
+    const world = docsWorld({ pulls: [pr] });
+    const pmAssignments = () => (pr.events ?? []).filter((event) => event.event === 'labeled'
+      && event.label.name === 'role:pm' && event.actor.login === 'github-actions[bot]');
+    const conflictNotices = () => pr.comments.filter((entry) => /handoff:(?:review-)?conflict /.test(entry.body));
+    await docsSweep(world);
+    await docsSweep(world);
+    assert.deepEqual(pr.labels, ['documentation', 'calibration', 'role:pm']);
+    assert.equal(pmAssignments().length, 1);
+    assert.equal(conflictNotices().length, 1);
+    const firstReturn = pmAssignments()[0].created_at;
+
+    // A fresh publish does not change this still-conflicted head. Its old PM
+    // event and old conflict marker cannot discharge the new hand-off.
+    republishDocs(pr);
+    const publishedAt = pr.events.at(-1).created_at;
+    assert.ok(Date.parse(publishedAt) > Date.parse(firstReturn));
+    await docsSweep(world);
+    await docsSweep(world);
+    assert.deepEqual(pr.labels, ['documentation', 'calibration', 'role:pm']);
+    assert.equal(pmAssignments().length, 2);
+    assert.ok(Date.parse(pmAssignments().at(-1).created_at) > Date.parse(publishedAt));
+    assert.equal(conflictNotices().length, 2);
+    assert.deepEqual(world.state.wakes, []);
+    assert.equal(pr.merged, false);
+  });
+}
+
+test('a same-head docs answer after REQUEST_CHANGES starts one new review only after republishing', async () => {
+  const pr = docsPull(905);
+  const world = docsWorld({ pulls: [pr] });
+  await docsSweep(world);
+  pr.comments.push(comment(`REVIEW: REQUEST_CHANGES\n対象: ${pr.sha}`, viaChatgpt, 'Rytaryu'));
+  // A stale waiting label/event from before this review is not a new answer.
+  pr.labels = ['documentation', 'calibration', 'waiting'];
+  await docsSweep(world);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #905']);
+  pr.labels = ['documentation', 'calibration', 'role:docs'];
+  await docsSweep(world);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #905']);
+  republishDocs(pr);
+  await docsSweep(world);
+  await docsSweep(world);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:review #905', '1: WAKE role:review #905']);
+  assert.equal(pr.comments.filter((c) => c.body.includes(`handoff:review-ready ${pr.sha}`)).length, 2);
+  assert.equal(pr.merged, false);
+});
+
+test('docs PRs still require independent approval of the latest SHA and every ordinary merge gate', async () => {
+  const pr = docsPull(906);
+  const world = docsWorld({ pulls: [pr] });
+  await docsSweep(world);
+  pr.comments.push(docsApproval(pr.sha, viaChatgpt, DOCS_USER.login));
+  await docsSweep(world);
+  assert.equal(pr.merged, false);
+  pr.comments.push(docsApproval(pr.sha, viaClaude));
+  await docsSweep(world);
+  assert.equal(pr.merged, false);
+  pr.comments.push(docsApproval('e'.repeat(40)));
+  await docsSweep(world);
+  assert.equal(pr.merged, false);
+  pr.comments.push(docsApproval(pr.sha));
+  pr.body += '\nマージの条件: 準備の完了';
+  await docsSweep(world);
+  assert.equal(pr.merged, false);
+  pr.body = '担当: ドキュメント担当 (Gemini 4 Hydrogen)';
+  await docsSweep(world);
+  assert.equal(pr.merged, true);
+  assert.equal(pr.method, 'merge');
+  const merges = world.state.calls.filter((c) => c.method === 'PUT' && c.path === '/pulls/906/merge');
+  assert.equal(merges.length, 1);
+  assert.equal(merges[0].body.sha, pr.sha);
+
+  for (const options of [{ paused: true }, { mainConclusion: 'failure' }]) {
+    const blocked = docsPull(907);
+    blocked.comments.push(docsApproval(blocked.sha));
+    const blockedWorld = docsWorld({ pulls: [blocked], ...options });
+    await docsSweep(blockedWorld);
+    assert.equal(blocked.merged, false);
+    assert.equal(blockedWorld.state.calls.some((c) => c.method === 'PUT' && c.path === '/pulls/907/merge'), false);
+  }
+});
+
+test('a docs head, identity or scope snapshot changing during reads cannot produce stale writes', async () => {
+  for (const stage of ['files', 'checks']) {
+    for (const change of [
+      (p) => { p.sha = 'd'.repeat(40); p.files.push('src/lib.rs'); },
+      (p) => { p.baseSha = 'e'.repeat(40); },
+      (p) => { p.user.id++; },
+      (p) => { p.headRepo = 'outside/fork'; },
+    ]) {
+      const pr = docsPull(908);
+      const world = docsWorld({ pulls: [pr] });
+      const list = world.gh.list;
+      const must = world.gh.must;
+      let changed = false;
+      let snapshotted = false;
+      world.gh.must = async (method, path, body) => {
+        const value = await must(method, path, body);
+        if (method === 'GET' && path === '/pulls/908') snapshotted = true;
+        return value;
+      };
+      world.gh.list = async (path) => {
+        const value = await list(path);
+        if (!changed && (stage === 'files' ? snapshotted && path === '/pulls/908/files'
+          : path.startsWith('/code-scanning/alerts?'))) {
+          changed = true;
+          change(pr);
+        }
+        return value;
+      };
+      await docsSweep(world);
+      assert.deepEqual(world.state.wakes, [], stage);
+      assert.equal(pr.comments.length, 0, stage);
+      assert.equal(pr.labels.includes('role:review'), false, stage);
+    }
+  }
+});
+
+test('a docs changed-file count mismatch stays untrusted even when every returned path is in scope', async () => {
+  const pr = docsPull(909, { changedFiles: 3 });
+  const world = docsWorld({ pulls: [pr] });
+  await docsSweep(world);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(pr.comments.length, 0);
+  assert.equal(pr.labels.includes('role:review'), false);
+});
+
+test('a docs scope cached before another merge is not reused for a different head in the next pass', async () => {
+  const pr = docsPull(910, { ci: 'pending' });
+  const other = pull(911, { user: { login: 'Rytaryu' }, body: '', labels: [], comments: [] });
+  other.comments.push(docsApproval(other.sha));
+  const world = docsWorld({ pulls: [pr, other] });
+  const must = world.gh.must;
+  world.gh.must = async (method, path, body) => {
+    const value = await must(method, path, body);
+    if (method === 'PUT' && path === '/pulls/911/merge') {
+      pr.sha = 'd'.repeat(40);
+      pr.files.push('.github/workflows/handoff.yml');
+      pr.ci = 'success';
+    }
+    return value;
+  };
+  await docsSweep(world);
+  assert.equal(other.merged, true);
+  assert.deepEqual(world.state.wakes, []);
+  assert.equal(pr.comments.some((c) => c.body.includes('handoff:review-ready')), false);
+  assert.equal(pr.labels.includes('role:review'), false);
+  assert.equal(pr.merged, false);
+});
+
+test('retargeting a merged base never advances outsiders, forks or out-of-scope docs app PRs', async () => {
+  for (const change of [
+    (p) => { p.user = { login: 'outside', type: 'User', id: 42 }; },
+    (p) => { p.headRepo = 'outside/fork'; },
+    (p) => { p.files.push('.github/scripts/handoff.mjs'); },
+  ]) {
+    const lower = docsPull(920, { state: 'closed', merged: true, head: 'docs/base', sha: 'c'.repeat(40) });
+    const upper = docsPull(921, { base: 'docs/base', baseSha: lower.sha });
+    change(upper);
+    const world = docsWorld({ pulls: [lower, upper] });
+    await docsSweep(world);
+    assert.equal(upper.base, 'docs/base');
+    assert.equal(world.state.calls.some((c) => c.method === 'PATCH' && c.path === '/pulls/921'), false);
+    assert.deepEqual(world.state.wakes, []);
+    assert.equal(upper.merged, false);
+  }
+});
+
+test('a genuine in-scope docs app PR retargets its merged base with stable identity and scope', async () => {
+  const lower = docsPull(922, { state: 'closed', merged: true, head: 'docs/base', sha: 'c'.repeat(40) });
+  const upper = docsPull(923, { base: 'docs/base', baseSha: lower.sha });
+  const world = docsWorld({ pulls: [lower, upper] });
+  await docsSweep(world);
+  await docsSweep(world);
+  assert.equal(upper.base, 'main');
+  const retargets = world.state.calls.filter((c) => c.method === 'PATCH' && c.path === '/pulls/923');
+  assert.equal(retargets.length, 1);
+  assert.deepEqual(retargets[0].body, { base: 'main' });
+  assert.equal(upper.merged, false);
+});
 
 test('the original role follows a trusted explicit declaration and survives later edits', () => {
   const pr = { user: { login: OWNER }, body: '## 次の担当へ\n担当: 実装担当 (GPT-6.2 Sol Ultra)' };

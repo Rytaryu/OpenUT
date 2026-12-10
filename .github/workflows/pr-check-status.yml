@@ -5,12 +5,13 @@ on:
   workflow_dispatch:
     inputs:
       numbers:
-        description: PR numbers separated by spaces, or all-open for eligible owner PRs
+        description: PR numbers separated by spaces, or all-open for eligible trusted PRs
         default: 'all-open'
         type: string
 
-# This diagnostic may run the owner PR's candidate reader, but cannot write,
-# mint an OIDC identity, change labels, request review, or merge anything.
+# Only the owner may supply candidate reader code. The documentation App's
+# file scope is checked by the default branch's reader, never by App PR code.
+# The diagnostic cannot write, mint OIDC, change labels, request review or merge.
 permissions:
   contents: read
   actions: read
@@ -26,23 +27,31 @@ jobs:
   inspect:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.user.login == github.repository_owner &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.base.repo.full_name == github.repository &&
+       (github.event.pull_request.user.login == github.repository_owner ||
+        (github.repository == 'Rytaryu/OpenUT' &&
+         github.event.pull_request.user.login == 'openut-docs[bot]' &&
+         github.event.pull_request.user.type == 'Bot' &&
+         github.event.pull_request.user.id == 363834118)))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.user.login == github.repository_owner && github.event.pull_request.head.sha || github.event.repository.default_branch }}
           sparse-checkout: .github/scripts
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      - name: Record the checked-out reader commit
+        id: reader
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Report required-check states (read-only)
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TARGET_PRS: ${{ inputs.numbers || 'all-open' }}
           CURRENT_PR: ${{ github.event.pull_request.number }}
-          PROBE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          PROBE_COMMIT: ${{ steps.reader.outputs.sha }}
         run: node .github/scripts/pr-check-status.mjs
