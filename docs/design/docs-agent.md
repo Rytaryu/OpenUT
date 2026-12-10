@@ -17,6 +17,7 @@
 - 無料枠で送った内容は、Google の製品の改善に使われる。オーナーは了承している（D-116、#279）。送るのは、公開レポジトリの中身と、Issue・PR の文だけ。
 - PAUSED、二重の起動の防止、回数の上限、レビューへの受け渡しは、ほかの担当と同じ決まりを保つ（#224 のオーナーの依頼）。
 - 必須検査・レビュー通知・自動マージの対象にする文書用 App の PR は、作成者の `user.login` が `openut-docs[bot]`、`user.type` が `Bot`、`user.id` が `363834118` で、head と base がともに `Rytaryu/OpenUT` のものだけ。変更ファイルは改名前のパスも含めてすべて `README.md` または `docs/guide/` の範囲（`DOCS_OWNED`）にあることを要求する（#845 の PM 判断）。
+- 文書用 App の PR の `PR check status` は main の読み取り専用コードで範囲と必須検査を確認する。JSON の `head` は対象 PR の最新 SHA、`source` は実際にチェックアウトした読み取り専用コードの SHA を示す。
 
 ## 1. 全体の流れ
 

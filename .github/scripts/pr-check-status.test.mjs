@@ -325,10 +325,25 @@ test('the diagnostic workflow has only read permissions and only checks trusted 
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /sparse-checkout: \.github\/scripts/);
   assert.match(workflow, /CURRENT_PR: \$\{\{ github\.event\.pull_request\.number \}\}/);
-  assert.match(workflow, /PROBE_COMMIT: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
+  assert.match(workflow, /PROBE_COMMIT: \$\{\{ steps\.reader\.outputs\.sha \}\}/);
+  assert.match(workflow, /id: reader\n\s*run: echo "sha=\$\(git rev-parse HEAD\)" >> "\$GITHUB_OUTPUT"/);
   assert.match(workflow, /run: node \.github\/scripts\/pr-check-status\.mjs/);
   const source = readFileSync(new URL('./pr-check-status.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /import[^\n]+['"][^'"]*handoff\.mjs['"]/);
+});
+
+test('App candidate code cannot choose the reader that verifies its own file scope', () => {
+  const workflow = readFileSync(new URL('../workflows/pr-check-status.yml', import.meta.url), 'utf8');
+  const expression = workflow.match(/^\s*ref: \$\{\{ (.+) \}\}$/m)?.[1];
+  assert.ok(expression);
+  // This checkout expression uses only property access, equality and boolean
+  // operators, which have the same result for these fixed GitHub contexts.
+  const readerRef = new Function('github', `return (${expression});`);
+  for (const [login, expected] of [['Rytaryu', SHA], ['openut-docs[bot]', 'main'], ['outside', 'main'], [undefined, 'main']]) {
+    const context = { repository_owner: 'Rytaryu', event: { repository: { default_branch: 'main' },
+      pull_request: { user: { login }, head: { sha: SHA } } } };
+    assert.equal(readerRef(context), expected, String(login));
+  }
 });
 
 function runCli(extraEnv = {}, docs = false) {
