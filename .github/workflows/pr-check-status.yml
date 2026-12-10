@@ -5,11 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       numbers:
-        description: PR numbers separated by spaces, or all-open for eligible owner PRs
+        description: PR numbers separated by spaces, or all-open for eligible trusted PRs
         default: 'all-open'
         type: string
 
-# This diagnostic may run the owner PR's candidate reader, but cannot write,
+# This diagnostic may run a trusted PR's candidate reader, but cannot write,
 # mint an OIDC identity, change labels, request review, or merge anything.
 permissions:
   contents: read
@@ -26,8 +26,13 @@ jobs:
   inspect:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event.pull_request.user.login == github.repository_owner &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.base.repo.full_name == github.repository &&
+       (github.event.pull_request.user.login == github.repository_owner ||
+        (github.repository == 'Rytaryu/OpenUT' &&
+         github.event.pull_request.user.login == 'openut-docs[bot]' &&
+         github.event.pull_request.user.type == 'Bot' &&
+         github.event.pull_request.user.id == 363834118)))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

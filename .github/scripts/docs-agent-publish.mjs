@@ -124,7 +124,8 @@ async function clearManagement(gh, number, keep) {
 
 async function handoff(gh, number, role, classification = []) {
   // Role additions wake agents, so every stale management label must be gone first.
-  await clearManagement(gh, number, role);
+  // Refresh waiting so the sweep can identify a new request even at the same SHA.
+  await clearManagement(gh, number, role === 'waiting' ? null : role);
   if (classification.length) {
     await write(gh, 'POST', `/issues/${number}/labels`, { labels: classification }, 'ラベルを付ける');
   }
@@ -411,8 +412,9 @@ export async function runPublish({ gate, resultDir, gh, dispatchGh = gh, appSlug
           onProgress(state);
         }
       }
+      // Only the handoff sweep can verify all six checks and request review.
       if (selected.kind === 'issue') {
-        await handoff(gh, state.prNumber, 'role:review', prClassification);
+        await handoff(gh, state.prNumber, 'waiting', prClassification);
         await removeLabel(gh, selected.number, 'role:docs');
         await comment(gh, selected.number, resultComment(sanitizeText(out.get('report.md') ?? MISSING), result,
           `\n\nPR: #${state.prNumber}\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome: 'pr' })}\n\n${AGENT_SIGN}`, sanitizeText));
@@ -421,7 +423,7 @@ export async function runPublish({ gate, resultDir, gh, dispatchGh = gh, appSlug
           `\n\n${metrics(result, url)}\n${marker('result', { run: String(runId), outcome })}\n\n${AGENT_SIGN}`, sanitizeText));
         state.visible = true;
         onProgress(state);
-        await handoff(gh, selected.number, 'role:review');
+        await handoff(gh, selected.number, 'waiting');
       }
     } else {
       state.report = out?.get('report.md');

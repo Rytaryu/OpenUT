@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { probe, safeGitHubClient } from './pr-check-status.mjs';
+import { DOCS_BOT_ID } from './pr-trust.mjs';
 import { BUILD_JOBS, CI_JOBS, CODEQL_JOBS, CODEQL_LANGUAGES, CODEQL_PATH } from './pr-checks.mjs';
 
 const REPO = 'owner/openut';
@@ -34,7 +35,9 @@ function fixture(number = 809) {
   const calls = [];
   const lines = [];
   let pullReads = 0;
-  const world = { pr, calls, lines, changeAfterRead: null, beforeRead: null, alerts: [], apiError: null };
+  const world = { pr, calls, lines, repo: REPO, changeAfterRead: null, beforeRead: null,
+    files: [{ filename: 'README.md' }], fileReads: 0, afterFileRead: null, fileApiError: null,
+    alerts: [], apiError: null };
   const gh = {
     get: async (path) => {
       calls.push(['GET', path]);
@@ -51,6 +54,13 @@ function fixture(number = 809) {
     },
     list: async (path) => {
       calls.push(['GET', path]);
+      if (path === `/pulls/${number}/files`) {
+        if (world.fileApiError) throw world.fileApiError;
+        const files = structuredClone(world.files);
+        world.fileReads++;
+        world.afterFileRead?.(world.fileReads, pr);
+        return files;
+      }
       if (world.apiError && path.startsWith('/code-scanning/')) throw world.apiError;
       if (path.startsWith('/actions/workflows/ci.yml/runs?')) return [run(1)];
       if (path.startsWith('/actions/workflows/build.yml/runs?')) return [run(2)];
@@ -74,10 +84,105 @@ function fixture(number = 809) {
     },
   };
   world.gh = gh;
-  world.check = () => probe({ gh, repo: REPO, numbers: [number], log: (line) => lines.push(line) });
+  world.check = () => probe({ gh, repo: world.repo, numbers: [number], log: (line) => lines.push(line) });
   world.results = () => lines.map((line) => JSON.parse(line));
   return world;
 }
+
+function docsFixture() {
+  const world = fixture(844);
+  world.repo = 'Rytaryu/OpenUT';
+  world.pr.user = { login: 'openut-docs[bot]', type: 'Bot', id: DOCS_BOT_ID };
+  world.pr.head.repo.full_name = world.pr.base.repo.full_name = world.repo;
+  world.pr.changed_files = 1;
+  return world;
+}
+
+test('the formal documentation App receives the same six read-only check groups after full scope checks', async () => {
+  const world = docsFixture();
+  await world.check();
+  const result = world.results().find((item) => item.number === 844);
+  assert.equal(result.state, 'success');
+  assert.equal(result.head, SHA);
+  assert.equal(result.evidence.length, 6);
+  assert.ok(result.evidence.every((item) => item.state === 'success'));
+  assert.equal(world.fileReads, 2);
+  assert.ok(world.calls.every(([method]) => method === 'GET'));
+});
+
+test('a matching Bot login, outside paths and forks never read security evidence', async () => {
+  for (const change of [
+    (world) => { world.pr.user.id++; },
+    (world) => { world.pr.user.id = String(DOCS_BOT_ID); },
+    (world) => { world.pr.user.type = 'User'; },
+    (world) => { world.pr.head.repo.full_name = 'outside/fork'; },
+    (world) => { world.pr.base.repo.full_name = 'Rytaryu/Other'; },
+    (world) => { world.files = [{ filename: 'src/main.rs' }]; },
+    (world) => { world.files = [{ filename: 'docs/guide/moved.md', previous_filename: 'src/main.rs' }]; },
+  ]) {
+    const world = docsFixture(); change(world);
+    await world.check();
+    assert.ok(world.results().every((item) => item.state !== 'success'));
+    assert.equal(world.calls.some(([, path]) => path.startsWith('/code-scanning/')), false);
+  }
+});
+
+test('missing, truncated or unreadable documentation file lists never publish success', async () => {
+  for (const change of [
+    (world) => { world.pr.changed_files = 2; },
+    (world) => { delete world.pr.changed_files; },
+    (world) => { world.files = []; },
+    (world) => { world.files = [{ previous_filename: 'README.md' }]; },
+    (world) => { world.fileApiError = Object.assign(new Error('synthetic-private-response'), { status: 403 }); },
+  ]) {
+    const world = docsFixture(); change(world);
+    await world.check();
+    assert.ok(world.results().every((item) => item.state !== 'success'));
+    assert.equal(world.calls.some(([, path]) => path.startsWith('/code-scanning/')), false);
+    assert.doesNotMatch(world.lines.join('\n'), /synthetic-private-response/);
+  }
+});
+
+test('documentation path and identity checks are repeated across the check snapshot', async () => {
+  for (const change of [
+    (world) => { world.changeAfterRead = (pr) => { pr.user.id++; }; },
+    (world) => { world.changeAfterRead = (pr) => { pr.head.sha = CHANGED; }; },
+    (world) => { world.afterFileRead = (reads) => { if (reads === 1) world.files = [{ filename: 'src/main.rs' }]; }; },
+    (world) => { world.afterFileRead = (reads, pr) => { if (reads === 2) pr.base.sha = CHANGED; }; },
+  ]) {
+    const world = docsFixture(); change(world);
+    await world.check();
+    const result = world.results().find((item) => item.number === 844);
+    assert.equal(result.state, 'pending');
+    assert.equal(result.reason, 'snapshot-changed');
+  }
+});
+
+test('an out-of-scope file on a later API page excludes the documentation PR', async () => {
+  const repo = 'Rytaryu/OpenUT';
+  const world = docsFixture();
+  world.pr.changed_files = 101;
+  const pages = [];
+  const lines = [];
+  let securityReads = 0;
+  const gh = safeGitHubClient({ repo, token: 'synthetic-token', fetchImpl: async (url, init) => {
+    assert.equal(init.method, 'GET');
+    const target = new URL(url);
+    let data;
+    if (target.pathname.endsWith('/pulls/844')) data = world.pr;
+    else if (target.pathname.endsWith('/pulls/844/files')) {
+      const page = Number(target.searchParams.get('page'));
+      pages.push(page);
+      data = page === 1 ? Array.from({ length: 100 }, (_, index) => ({ filename: `docs/guide/${index}.md` }))
+        : [{ filename: 'src/main.rs' }];
+    } else { securityReads++; throw new Error('Unexpected security read'); }
+    return new Response(JSON.stringify(data), { status: 200 });
+  } });
+  await probe({ gh, repo, numbers: [844], log: (line) => lines.push(JSON.parse(line)) });
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(securityReads, 0);
+  assert.ok(lines.every((result) => result.state !== 'success'));
+});
 
 test('the read-only probe verifies a stable current head without changing labels or merging', async () => {
   const world = fixture();
@@ -212,6 +317,11 @@ test('the diagnostic workflow has only read permissions and only checks trusted 
   assert.doesNotMatch(workflow, /pull_request_target|\$\{\{\s*secrets\./);
   assert.match(workflow, /github\.event\.pull_request\.user\.login == github\.repository_owner/);
   assert.match(workflow, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
+  assert.match(workflow, /github\.event\.pull_request\.base\.repo\.full_name == github\.repository/);
+  assert.match(workflow, /github\.repository == 'Rytaryu\/OpenUT'/);
+  assert.match(workflow, /github\.event\.pull_request\.user\.login == 'openut-docs\[bot\]'/);
+  assert.match(workflow, /github\.event\.pull_request\.user\.type == 'Bot'/);
+  assert.match(workflow, new RegExp(`github\\.event\\.pull_request\\.user\\.id == ${DOCS_BOT_ID}\\b`));
   assert.match(workflow, /persist-credentials: false/);
   assert.match(workflow, /sparse-checkout: \.github\/scripts/);
   assert.match(workflow, /CURRENT_PR: \$\{\{ github\.event\.pull_request\.number \}\}/);
@@ -221,8 +331,9 @@ test('the diagnostic workflow has only read permissions and only checks trusted 
   assert.doesNotMatch(source, /import[^\n]+['"][^'"]*handoff\.mjs['"]/);
 });
 
-function runCli(extraEnv = {}) {
+function runCli(extraEnv = {}, docs = false) {
   const script = fileURLToPath(new URL('./pr-check-status.mjs', import.meta.url));
+  const repo = docs ? 'Rytaryu/OpenUT' : REPO;
   // Supply a complete read-only API in the child process. Invalid CLI input
   // must fail before any read; valid input cannot reach the network either.
   const harness = `
@@ -231,7 +342,8 @@ function runCli(extraEnv = {}) {
     const base = ${JSON.stringify(BASE)};
     const start = ${JSON.stringify(START)};
     const after = ${JSON.stringify(AFTER)};
-    const repo = ${JSON.stringify(REPO)};
+    const repo = ${JSON.stringify(repo)};
+    const docs = ${JSON.stringify(docs)};
     const ciJobs = ${JSON.stringify(CI_JOBS)};
     const buildJobs = ${JSON.stringify(BUILD_JOBS)};
     const codeqlJobs = ${JSON.stringify(CODEQL_JOBS)};
@@ -243,18 +355,24 @@ function runCli(extraEnv = {}) {
     const jobs = (names) => names.map((name) => ({ name, head_sha: sha,
       status: 'completed', conclusion: 'success' }));
     const pr = (number, extra = {}) => ({ number, state: 'open', draft: false,
-      user: { login: 'owner' }, head: { sha, repo: { full_name: repo } },
+      user: { login: repo.split('/')[0] }, head: { sha, repo: { full_name: repo } },
       base: { ref: 'main', sha: base, repo: { full_name: repo } }, ...extra });
+    const documentationPr = (number) => pr(number, { changed_files: 1,
+      user: { login: 'openut-docs[bot]', id: ${DOCS_BOT_ID}, type: 'Bot' } });
     globalThis.fetch = async (url, init) => {
       if (init.method !== 'GET') throw new Error('Unexpected synthetic mutation');
       const target = new URL(url);
       const path = target.pathname.replace('/repos/' + repo, '');
       let data;
       const number = /^\\/pulls\\/(\\d+)$/.exec(path)?.[1];
-      if (number) data = pr(Number(number));
+      if (number) data = docs && [844, 845].includes(Number(number)) ? documentationPr(Number(number)) : pr(Number(number));
       else if (path === '/pulls') data = [pr(809), pr(1), pr(810, { draft: true }),
         pr(812, { user: { login: 'outside' } }),
-        pr(813, { head: { sha, repo: { full_name: 'outside/fork' } } })];
+        pr(813, { head: { sha, repo: { full_name: 'outside/fork' } } }),
+        ...(docs ? [documentationPr(844), documentationPr(845),
+          pr(846, { user: { login: 'openut-docs[bot]', id: ${DOCS_BOT_ID} + 1, type: 'Bot' } })] : [])];
+      else if (path === '/pulls/844/files') data = [{ filename: 'README.md' }];
+      else if (path === '/pulls/845/files') data = [{ filename: 'src/main.rs' }];
       else if (path === '/actions/workflows/ci.yml/runs') data = { workflow_runs: [run(1)] };
       else if (path === '/actions/workflows/build.yml/runs') data = { workflow_runs: [run(2)] };
       else if (path === '/actions/runs') data = { workflow_runs: [run(3, { event: 'dynamic', path: codeqlPath })] };
@@ -278,7 +396,7 @@ function runCli(extraEnv = {}) {
   `;
   return execFileSync(process.execPath, ['--input-type=module', '-e', harness], {
     encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, GITHUB_REPOSITORY: REPO, GITHUB_TOKEN: 'synthetic-token',
+    env: { ...process.env, GITHUB_REPOSITORY: repo, GITHUB_TOKEN: 'synthetic-token',
       TARGET_PRS: '809', CURRENT_PR: '', PROBE_COMMIT: SHA, ...extraEnv },
   });
 }
@@ -310,5 +428,14 @@ test('all-open diagnostics discover eligible owner PRs and preserve the current 
   const lines = runCli({ TARGET_PRS: 'all-open', CURRENT_PR: '811' }).trim().split('\n').map(JSON.parse);
   assert.deepEqual(lines.map((item) => item.number), [809, 811]);
   assert.ok(lines.every((item) => item.state === 'success' && item.source === SHA));
+});
+
+test('all-open diagnostics include the formal docs App while rejecting its out-of-scope PR and an impostor', () => {
+  const lines = runCli({ TARGET_PRS: 'all-open' }, true).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(lines.map((item) => item.number), [809, 844, 845]);
+  assert.ok(lines.filter((item) => [809, 844].includes(item.number))
+    .every((item) => item.state === 'success' && item.evidence.length === 6 && item.source === SHA));
+  assert.equal(lines.find((item) => item.number === 845).state, 'pending');
+  assert.doesNotMatch(JSON.stringify(lines), /synthetic-token|authorization/);
 });
 

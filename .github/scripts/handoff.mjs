@@ -31,6 +31,9 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readPrChecks } from './pr-checks.mjs';
 import { readMainHealth, syncMainIncidents, isMainRepair } from './main-health.mjs';
+import { DOCS_OWNED, isDocsAppPr, isDocsAppUser, isTrustedPr, touchedPaths } from './pr-trust.mjs';
+
+export { touchedPaths } from './pr-trust.mjs';
 
 export const SIGN = '— 受け渡しの仕組み（GitHub Actions。README の 6・7 章）';
 export const RELEASE_ROLES = ['role:impl', 'role:design', 'role:ux', 'role:docs'];
@@ -57,7 +60,6 @@ const PM_OWNED = /^(docs\/|\.github\/|[^/]+\.md$|LICENSE$)/;
 // What the documentation role writes (D-84, D-100): the README at the top of
 // the repository and the user guide. A PR that also touches anything else is
 // not a documentation PR.
-const DOCS_OWNED = /^(README\.md$|docs\/guide\/)/;
 
 /** The role that fixes this PR when it cannot be merged. */
 export function authorRole(files) {
@@ -71,7 +73,10 @@ export function authorRole(files) {
 // Record who actually did the work. Infrastructure PRs can be written by the
 // implementer even though their changed paths historically implied the PM.
 export function originalRole(pr, comments, paths, owner) {
-  if (pr.user?.login !== owner) return null;
+  if (pr.user?.login !== owner) {
+    const repo = pr.base?.repo?.full_name;
+    return isDocsAppPr(pr, repo) && isTrustedPr(pr, repo, paths) ? 'role:docs' : null;
+  }
   for (const comment of comments) {
     if (comment.user?.login !== BOT) continue;
     const role = (comment.body ?? '').match(/<!-- handoff:author-role (role:(?:impl|design|ux|docs|pm)) -->/)?.[1];
@@ -111,9 +116,6 @@ export function isApprovalOf(review, headSha) {
   const sha = target.match(/\b[0-9a-f]{7,40}\b/)?.[0];
   return Boolean(sha) && headSha.startsWith(sha);
 }
-
-/** Paths a PR touches, including the old path of a renamed file. */
-export const touchedPaths = (files) => files.flatMap((f) => [f.filename, f.previous_filename].filter(Boolean));
 
 /** PRs that count toward the cap on open implementation PRs. */
 export const isImplementationPr = (paths) => authorRole(paths) === 'role:impl';
@@ -444,6 +446,17 @@ async function setRole(gh, number, labels, role) {
 }
 
 const fullSha = (sha) => typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha);
+// GitHub's changed_files count detects a truncated /files listing. Renames
+// must include their previous path, which belongs to the same trust boundary.
+const completeFiles = (files, pr) => Array.isArray(files)
+  && Number.isSafeInteger(pr.changed_files) && pr.changed_files > 0
+  && files.length === pr.changed_files
+  && new Set(files.map((file) => file.filename)).size === files.length
+  && files.every((file) => typeof file.filename === 'string' && file.filename.length > 0
+    && (file.previous_filename === undefined || typeof file.previous_filename === 'string')
+    && (file.status !== 'renamed' || Boolean(file.previous_filename)));
+const sameRevision = (a, b) => a.head?.sha === b.head?.sha && a.base?.sha === b.base?.sha
+  && a.head?.ref === b.head?.ref && a.base?.ref === b.base?.ref;
 const exec = promisify(execFile);
 
 export async function deleteHeadWithLease(remote, branch, sha, cwd) {
@@ -596,7 +609,20 @@ export async function run({
     // cut short. The base branch must still be exactly what was merged into
     // main; otherwise retargeting would carry unreviewed commits (a lower PR
     // merged elsewhere, or a branch name used again).
-    for (const p of openPulls.filter((x) => x.base.ref !== main)) {
+    for (const summary of openPulls.filter((x) => x.base.ref !== main)) {
+      let p = await gh.must('GET', `/pulls/${summary.number}`);
+      if (p.state !== 'open' || p.draft || p.base.ref === main) continue;
+      const docsPr = isDocsAppPr(p, repo);
+      let paths = [];
+      if (docsPr) {
+        const files = await gh.list(`/pulls/${p.number}/files`);
+        const afterFiles = await gh.must('GET', `/pulls/${p.number}`);
+        if (!completeFiles(files, p) || !sameRevision(p, afterFiles)
+            || afterFiles.changed_files !== p.changed_files || !isDocsAppPr(afterFiles, repo)) continue;
+        paths = touchedPaths(files);
+        p = afterFiles;
+      }
+      if (!isTrustedPr(p, repo, paths)) continue;
       const mergedShas = new Set(
         (await gh.list(`/pulls?state=closed&head=${owner}:${encodeURIComponent(p.base.ref)}`))
           .filter((x) => x.merged_at && x.base.ref === main)
@@ -606,6 +632,10 @@ export async function run({
       if (mergedShas.size === 0) continue;
       const tip = await gh.get(`/commits/${encodeURIComponent(p.base.ref)}`);
       if (!tip.ok || !mergedShas.has(tip.data.sha)) { log(`#${p.number}: base ${p.base.ref} is not what was merged: left as is`); continue; }
+      const fresh = await gh.must('GET', `/pulls/${p.number}`);
+      if (fresh.state !== 'open' || fresh.draft || !sameRevision(p, fresh)
+          || !isTrustedPr(fresh, repo, paths) || isDocsAppPr(fresh, repo) !== docsPr
+          || (docsPr && fresh.changed_files !== p.changed_files)) continue;
       await gh.must('PATCH', `/pulls/${p.number}`, { base: main });
       log(`#${p.number}: base ${p.base.ref} -> ${main}`);
     }
@@ -613,11 +643,24 @@ export async function run({
     for (const summary of openPulls) {
       const n = summary.number;
       if (!pathsOf.has(n)) pathsOf.set(n, touchedPaths(await gh.list(`/pulls/${n}/files`)));
-      const paths = pathsOf.get(n);
+      let paths = pathsOf.get(n);
       let pr = await gh.must('GET', `/pulls/${n}`);
       for (let i = 0; pr.mergeable === null && i < 3; i++) {
         await sleep(4000);
         pr = await gh.must('GET', `/pulls/${n}`);
+      }
+      const docsPr = isDocsAppPr(pr, repo);
+      if (docsPr) {
+        // Never reuse another head/base's path cache to authorize the App.
+        // Bind every complete listing to the same immutable PR revision.
+        const files = await gh.list(`/pulls/${n}/files`);
+        const afterFiles = await gh.must('GET', `/pulls/${n}`);
+        if (!completeFiles(files, pr) || !sameRevision(pr, afterFiles)
+            || afterFiles.changed_files !== pr.changed_files || !isDocsAppPr(afterFiles, repo)) {
+          log(`#${n}: documentation scope snapshot changed or incomplete: next run`); continue;
+        }
+        paths = touchedPaths(files);
+        pr = afterFiles;
       }
       const sha = pr.head.sha;
       const labels = pr.labels.map((l) => l.name);
@@ -647,11 +690,21 @@ export async function run({
 
       // Public input never starts an autonomous review or a merge. Reading the
       // default branch's code does not make a same-repository stranger trusted.
-      if (pr.head.repo?.full_name !== repo || pr.user?.login !== owner) { log(`#${n}: untrusted PR: left for the owner`); continue; }
+      if (!isTrustedPr(pr, repo, paths)) { log(`#${n}: untrusted PR: left for the owner`); continue; }
+      const trustedRevision = (fresh) => isTrustedPr(fresh, repo, paths)
+        && isDocsAppPr(fresh, repo) === docsPr
+        && (!docsPr || (sameRevision(pr, fresh) && fresh.changed_files === pr.changed_files));
       const role = originalRole(pr, comments, paths, owner);
+      const repairRole = docsPr ? 'role:pm' : role;
       const review = latestReview(comments, owner);
       const approved = isApprovalOf(review, sha);
-      const epoch = String(review?.id ?? review?.created_at ?? 'initial').replace(/[^a-zA-Z0-9:.-]/g, '_');
+      const publication = docsPr && (await gh.list(`/issues/${n}/events`)).findLast((event) =>
+        event.event === 'labeled' && event.label?.name === 'waiting' && isDocsAppUser(event.actor)
+        && Number.isFinite(Date.parse(event.created_at))
+        && (!review || Date.parse(event.created_at) > Date.parse(review.created_at)));
+      const requestId = publication ? `${review?.id ?? review?.created_at ?? 'initial'}-docs-${publication.id ?? publication.created_at}`
+        : review?.id ?? review?.created_at ?? 'initial';
+      const epoch = String(requestId).replace(/[^a-zA-Z0-9:.-]/g, '_');
       const reviewMarker = (kind) => `<!-- handoff:${kind} ${sha} ${epoch} -->`;
       const botNoted = (kind) => comments.some((c) => c.user?.login === BOT
         && (c.body ?? '').includes(reviewMarker(kind)));
@@ -664,7 +717,9 @@ export async function run({
       // and REQUEST_CHANGES cancels a request made before that review.
       const waitingForChecks = ['pending', 'verified', 'ready'].includes(progress?.kind)
         && !labels.some((label) => label.startsWith('role:') && label !== 'role:review');
-      const requested = labels.includes('role:review') || waitingForChecks;
+      const publishedDocs = publication && labels.includes('waiting')
+        && !labels.some((label) => label.startsWith('role:'));
+      const requested = labels.includes('role:review') || waitingForChecks || publishedDocs;
       const reviewWasReady = botNoted('review-ready') || botNoted('review-verified');
       // Only an explicit interruption can wake the original author before a
       // successful review hand-off. A normal failed check stays with the run
@@ -676,7 +731,7 @@ export async function run({
       if (resume && !comments.some((c) => c.user?.login === BOT && (c.body ?? '').includes(resumeMarker))) {
         const fresh = await gh.must('GET', `/pulls/${n}`);
         if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha
-            || fresh.head.repo?.full_name !== repo || fresh.user?.login !== owner
+            || !trustedRevision(fresh)
             || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
         await handBack(role, `作業回を中断した担当からの明示的な再開依頼を受け付けました。最新コミット \`${sha.slice(0, 7)}\` の残作業を確認してください。\n\n${SIGN}\n${resumeMarker}`, resume.created_at);
         continue;
@@ -692,17 +747,17 @@ export async function run({
       // role. It is not permission to review a new commit or green WIP. Finish
       // the interrupted author notice independently of any later CI result.
       if (progress?.kind === 'returning' && progress.sha === sha
-          && labels.includes(role) && !labels.includes('role:review')) {
+          && labels.includes(repairRole) && !labels.includes('role:review')) {
         const fresh = await gh.must('GET', `/pulls/${n}`);
         if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha
-            || fresh.head.repo?.full_name !== repo || fresh.user?.login !== owner
+            || !trustedRevision(fresh)
             || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
-        if (!approved && !reviewWasReady) {
+        if (!docsPr && !approved && !reviewWasReady) {
           await authorKeepsChecks('previous check failure');
           continue;
         }
-        await handBack(role,
-          `コミット \`${sha.slice(0, 7)}\` の必須検査が通っていませんでした。中断していた \`${role}\` の担当への通知を再試行しました。検査結果を確認し、レビューを依頼してください。\n\n${SIGN}\n${reviewMarker('review-failed')}`,
+        await handBack(repairRole,
+          `コミット \`${sha.slice(0, 7)}\` の必須検査が通っていませんでした。中断していた \`${repairRole}\` の担当への通知を再試行しました。検査結果を確認し、レビューを依頼してください。\n\n${SIGN}\n${reviewMarker('review-failed')}`,
           progress.at);
         continue;
       }
@@ -711,9 +766,13 @@ export async function run({
       if ((requested || approved) && pr.base.ref === main && pr.mergeable === false) {
         const fresh = await gh.must('GET', `/pulls/${n}`);
         if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha || fresh.mergeable !== false
+            || !trustedRevision(fresh)
             || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) continue;
-        if (!noted('conflict')) await handBack(role,
-          `${main} と競合していてマージできません。\`${role}\` の担当は、${main} を取り込んでからレビューを依頼してください。\n\n${SIGN}\n${marker('conflict', sha)}`);
+        const conflictMarker = docsPr ? reviewMarker('review-conflict') : marker('conflict', sha);
+        const conflictNoted = docsPr ? botNoted('review-conflict') : noted('conflict');
+        if (!conflictNoted) await handBack(repairRole,
+          `${main} と競合していてマージできません。\`${repairRole}\` の担当は、${main} を取り込んでからレビューを依頼してください。\n\n${SIGN}\n${conflictMarker}`,
+          docsPr ? publication?.created_at ?? review?.created_at : review?.created_at);
         continue;
       }
       let checks;
@@ -725,7 +784,7 @@ export async function run({
         if (fresh.state !== 'open' || fresh.draft || fresh.head.sha !== sha
             || fresh.base.sha !== pr.base.sha || fresh.merge_commit_sha !== pr.merge_commit_sha
             || fresh.mergeable !== pr.mergeable
-            || fresh.head.repo?.full_name !== repo || fresh.user?.login !== owner
+            || !trustedRevision(fresh)
             || fresh.labels.map((label) => label.name).join('\n') !== labels.join('\n')) {
           log(`#${n}: PR changed while checking: next run`); continue;
         }
@@ -752,7 +811,7 @@ export async function run({
           log(`#${n}: ${sha}: required checks pending: ${JSON.stringify(checks.evidence)}`); continue;
         }
         if (checks.state === 'failure') {
-          if (!approved && !reviewWasReady) {
+          if (!docsPr && !approved && !reviewWasReady) {
             await authorKeepsChecks(checks.evidence.filter((item) => item.state === 'failure').map((item) => item.name).join(', '));
             continue;
           }
@@ -760,9 +819,11 @@ export async function run({
             log(`#${n}: required check failure already reported`); continue;
           }
           const reasons = checks.evidence.filter((item) => item.state === 'failure').map((item) => item.name).join(', ');
-          const action = checks.evidence.some((item) => item.reason === 'codeql-not-started')
-            ? `CodeQLが実行されていません。\`${role}\` の担当はPRのbaseが\`${main}\`であることを確認し、\`${main}\`を取り込んでプッシュするか、PRを開き直してください。CodeQLの完了後にレビューを依頼してください。`
-            : `\`${role}\` の担当は結果を確認して修正し、レビューを依頼してください。`;
+          const action = docsPr
+            ? 'ドキュメント担当は検査を待てないため、PMは残作業を確認して実装担当へ移管してください。'
+            : checks.evidence.some((item) => item.reason === 'codeql-not-started')
+              ? `CodeQLが実行されていません。\`${role}\` の担当はPRのbaseが\`${main}\`であることを確認し、\`${main}\`を取り込んでプッシュするか、PRを開き直してください。CodeQLの完了後にレビューを依頼してください。`
+              : `\`${role}\` の担当は結果を確認して修正し、レビューを依頼してください。`;
           if (!(progress?.kind === 'returning' && progress.sha === sha)) await gh.must('POST', `/issues/${n}/comments`, {
             body: `必須検査の失敗を作業担当へ通知します。\n\n${SIGN}\n${reviewMarker('review-returning')}`,
           });
@@ -770,10 +831,10 @@ export async function run({
           // failed transport is retried. The label itself remains idempotent.
           const returning = (await gh.list(`/issues/${n}/comments`)).findLast((c) => c.user?.login === BOT
             && (c.body ?? '').includes(reviewMarker('review-returning')));
-          await handBack(role,
+          await handBack(repairRole,
             `最新のコミット \`${sha.slice(0, 7)}\` の必須検査が通っていません: ${reasons}。${action}\n\n${SIGN}\n${reviewMarker('review-failed')}`,
             returning?.created_at);
-          log(`#${n}: required check failure -> ${role}`); continue;
+          log(`#${n}: required check failure -> ${repairRole}`); continue;
         }
         if (!approved && requested) {
           if (!(progress?.kind === 'ready' && progress.sha === sha)) {

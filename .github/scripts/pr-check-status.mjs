@@ -1,7 +1,8 @@
-// Read-only, owner-PR diagnostics. This job has no write/OIDC permissions and
+// Read-only, trusted-PR diagnostics. This job has no write/OIDC permissions and
 // deliberately never imports the privileged handoff runner.
 import { pathToFileURL } from 'node:url';
 import { readPrChecks } from './pr-checks.mjs';
+import { isDocsAppPr, isTrustedPr, touchedPaths } from './pr-trust.mjs';
 
 const fullSha = (value) => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 const validRepo = (value) => typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value)
@@ -59,9 +60,22 @@ export function safeGitHubClient({ repo, token, fetchImpl = fetch }) {
 }
 
 function eligible(pr, repo) {
-  return pr?.state === 'open' && pr.draft === false && pr.user?.login === repo.split('/')[0]
+  return pr?.state === 'open' && pr.draft === false
+    && (pr.user?.login === repo.split('/')[0] || isDocsAppPr(pr, repo))
     && pr.head?.repo?.full_name === repo && pr.base?.repo?.full_name === repo
     && fullSha(pr.head.sha) && fullSha(pr.base.sha);
+}
+
+async function docsPaths(gh, pr, repo) {
+  if (!isDocsAppPr(pr, repo)) return [];
+  const files = await gh.list(`/pulls/${pr.number}/files`);
+  if (!Array.isArray(files) || !Number.isSafeInteger(pr.changed_files) || pr.changed_files < 1
+      || files.length !== pr.changed_files || files.some((file) => !file
+        || typeof file.filename !== 'string' || file.filename === ''
+        || (file.previous_filename !== undefined && typeof file.previous_filename !== 'string'))) {
+    throw fixedError();
+  }
+  return touchedPaths(files).sort();
 }
 
 const names = new Set(['CI', 'Windows build', 'CodeQL analysis', 'CodeQL result',
@@ -89,15 +103,21 @@ export async function probe({ gh, repo, numbers, log = console.log, sourceSha })
       if (!before.ok) throw fixedError(before.status);
       const pr = before.data;
       if (eligible(pr, repo)) {
-        const checks = await readPrChecks(gh, pr);
-        const after = await gh.get(`/pulls/${number}`);
-        if (!after.ok) throw fixedError(after.status);
-        result = { number, head: pr.head.sha, base: pr.base.sha,
-          state: checks.state, evidence: safeEvidence(checks.evidence) };
-        if (!eligible(after.data, repo) || after.data.head.sha !== pr.head.sha
-            || after.data.base.sha !== pr.base.sha || after.data.base.ref !== pr.base.ref) {
-          result.state = 'pending';
-          result.reason = 'snapshot-changed';
+        const paths = await docsPaths(gh, pr, repo);
+        if (isTrustedPr(pr, repo, paths)) {
+          const checks = await readPrChecks(gh, pr);
+          const finalPaths = await docsPaths(gh, pr, repo);
+          const after = await gh.get(`/pulls/${number}`);
+          if (!after.ok) throw fixedError(after.status);
+          result = { number, head: pr.head.sha, base: pr.base.sha,
+            state: checks.state, evidence: safeEvidence(checks.evidence) };
+          if (!eligible(after.data, repo) || !isTrustedPr(after.data, repo, finalPaths)
+              || after.data.head.sha !== pr.head.sha || after.data.base.sha !== pr.base.sha
+              || after.data.base.ref !== pr.base.ref || after.data.changed_files !== pr.changed_files
+              || JSON.stringify(paths) !== JSON.stringify(finalPaths)) {
+            result.state = 'pending';
+            result.reason = 'snapshot-changed';
+          }
         }
       }
     } catch (error) {
