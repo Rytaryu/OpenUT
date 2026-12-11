@@ -238,14 +238,26 @@ fn time_rotation_preserves_one_header_clock_and_cumulative_footer_counts() {
 #[test]
 fn byte_rotation_accounts_for_automatic_ticks_and_never_grows_a_segment_past_its_limit() {
     let directory = Directory::new();
+    let (files, entered) = GateFiles::new();
+    let release = ReleaseGate(files.clone());
     let mut cfg = config();
     cfg.limits.segment_bytes = 1024;
     cfg.limits.segment_us = u64::MAX;
+    cfg.files = files;
+    cfg.finish_wait = Duration::ZERO;
     let mut recording = Recording::open_with(&directory.0, at(0), device(), false, cfg).unwrap();
+    entered.recv_timeout(Duration::from_secs(2)).unwrap();
     for n in 0..20 {
         recording.capture(&CaptureItem::Report(report(n * 1_000_000)), 0);
     }
-    recording.finish(at(20_000_000), EndReason::Complete);
+    // Force the bounded shutdown to return while the writer still has queued input.
+    let worker = recording.worker.take().unwrap();
+    let notices = recording.finish(at(20_000_000), EndReason::Complete);
+    assert!(notices.iter().any(|line| line.contains("待ち時間を過ぎた")));
+    assert!(!worker.is_finished());
+    drop(release);
+    // File assertions require completed IO even when the shutdown deadline expires.
+    worker.join().unwrap();
     let folder = &directory.sessions()[0];
     let parts = list_segments(folder).unwrap();
     assert!(parts.len() > 1);
@@ -264,6 +276,20 @@ fn byte_rotation_accounts_for_automatic_ticks_and_never_grows_a_segment_past_its
             .count(),
         20
     );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| matches!(row, Record::Tick { .. }))
+            .count(),
+        19
+    );
+    assert!(matches!(
+        rows.last(),
+        Some(Record::Footer {
+            reports: 20,
+            reason: EndReason::Complete,
+            ..
+        })
+    ));
 }
 
 struct GateFiles {
