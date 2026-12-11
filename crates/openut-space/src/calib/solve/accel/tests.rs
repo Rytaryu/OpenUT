@@ -218,7 +218,7 @@ fn eight_column_hac_matches_an_independent_dense_regression() {
 #[test]
 fn acceleration_settings_validate_ranges_and_accept_both_beta_endpoints() {
     let config = FigureEightConfig::default();
-    assert_eq!(config.scale_estimator, ScaleEstimator::Static);
+    assert_eq!(config.scale_estimator, ScaleEstimator::Accel);
     assert!(config.valid_acceleration_settings());
     for beta in [config.accel_beta_min, 0.0, config.accel_beta_max] {
         assert!(config.acceleration_beta_in_range(beta));

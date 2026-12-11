@@ -635,7 +635,7 @@ fn replay_file(
     if used_defaults {
         writeln!(
             out,
-            "仕上げの設定が未記録のため、その項目には現在の既定値を使います（コマンドの指定があれば優先）。"
+            "仕上げの設定が未記録の項目には、記録形式に応じた既定値を使います（コマンドの指定があれば優先）。"
         )
         .map_err(calib_output_error)?;
     }

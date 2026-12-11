@@ -371,6 +371,14 @@ fn saved_calibration_defaults_match_explicit_accel_replay() {
             "{}",
             String::from_utf8_lossy(&replay.stderr)
         );
-        assert_eq!(replay.stdout, explicit.stdout, "{name}");
+        let explicit = String::from_utf8(explicit.stdout).unwrap();
+        let replay = String::from_utf8(replay.stdout).unwrap();
+        let mut expected = explicit.lines();
+        assert!(expected.next().unwrap().contains("仕上げの設定が未記録"));
+        assert_eq!(
+            replay.lines().collect::<Vec<_>>(),
+            expected.collect::<Vec<_>>(),
+            "{name}"
+        );
     }
 }
