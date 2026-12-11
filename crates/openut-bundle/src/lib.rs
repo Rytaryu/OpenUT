@@ -4,6 +4,7 @@ pub mod align;
 mod chain;
 mod columns;
 mod csv;
+pub mod facing;
 pub mod join;
 mod kinds;
 pub mod loss;

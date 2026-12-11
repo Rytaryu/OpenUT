@@ -1,5 +1,8 @@
 //! Read-only adapters for tracker bundle analysis.
 
+#[path = "bundle_cli/facing.rs"]
+mod facing;
+
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -51,7 +54,8 @@ pub(super) const USAGE: &str = concat!(
     "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]\n",
     "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--tombstones FOLDER|none]\n",
     "openut bundle align [--raw-correlate|--raw-range] --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]\n",
-    "openut bundle orient --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--utc-offset +HH:MM] [--format json|text]"
+    "openut bundle orient --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--utc-offset +HH:MM] [--format json|text]\n",
+    "openut bundle facing --tracker NAME INPUT[,from=TIME][,to=TIME][,date=YYYY-MM-DD][,steamvr=YAW:Y:SCALE]... [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]"
 );
 const MAX_SETTINGS_BYTES: usize = 128 * 1024;
 const CHUNK_BYTES: usize = 8192;
@@ -279,6 +283,7 @@ struct Source {
     time: TimeConfig,
     join: JoinConfig,
     tombstones: Tombstones,
+    require_rotation: bool,
 }
 
 fn source(
@@ -326,6 +331,7 @@ fn source(
         time,
         join,
         tombstones: Tombstones::missing(),
+        require_rotation: false,
     })
 }
 
@@ -457,11 +463,16 @@ impl Source {
             &self.files,
             self.join,
             |file| {
-                CsvReader::new(
+                let reader = CsvReader::new(
                     FileChunks::new(&self.paths[file], failed.clone()),
                     self.columns.clone(),
                     self.time,
-                )
+                );
+                if self.require_rotation {
+                    reader.require_rotation()
+                } else {
+                    reader
+                }
             },
             &mut emit,
         );
@@ -1197,6 +1208,10 @@ pub(super) fn run(
         Some("orient") => {
             args.next();
             run_orient(args, out)
+        }
+        Some("facing") => {
+            args.next();
+            facing::run(args, out)
         }
         Some("--help" | "-h") => {
             args.next();
@@ -2237,57 +2252,56 @@ fn orient_config_error() -> String {
     "向きの設定に不明な項目か不正な値があります。".to_owned()
 }
 
-fn orient_config(path: Option<&Path>) -> Result<(OrientConfig, CameraAxis, JoinConfig), String> {
+fn parse_orient_table(table: &toml::Table) -> Result<OrientConfig, String> {
     let mut config = OrientConfig::default();
-    let mut camera_axis = CameraAxis::NegY;
-    let Some(path) = path else {
-        return Ok((config, camera_axis, JoinConfig::default()));
-    };
-    let mut table = read_settings(path)?;
-    if let Some(value) = table.remove("orient") {
-        let orient = value.as_table().ok_or_else(orient_config_error)?;
-        for (name, value) in orient {
-            let number = || {
-                value
-                    .as_float()
-                    .or_else(|| value.as_integer().map(|value| value as f64))
-                    .ok_or_else(orient_config_error)
-            };
-            match name.as_str() {
-                "max_dt_s" => config.max_dt_s = number()?,
-                "step_s" => config.step_s = number()?,
-                "max_rate_dps" => config.max_rate_dps = number()?,
-                "min_pairs" => {
-                    config.min_pairs = value
-                        .as_integer()
-                        .and_then(|value| usize::try_from(value).ok())
-                        .ok_or_else(orient_config_error)?;
-                }
-                "max_deg" => config.max_deg = number()?,
-                "margin_deg" => config.margin_deg = number()?,
-                _ => return Err(orient_config_error()),
+    for (name, value) in table {
+        let number = || {
+            value
+                .as_float()
+                .or_else(|| value.as_integer().map(|value| value as f64))
+                .ok_or_else(orient_config_error)
+        };
+        match name.as_str() {
+            "max_dt_s" => config.max_dt_s = number()?,
+            "step_s" => config.step_s = number()?,
+            "max_rate_dps" => config.max_rate_dps = number()?,
+            "min_pairs" => {
+                config.min_pairs = value
+                    .as_integer()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or_else(orient_config_error)?;
             }
-        }
-    }
-    if let Some(value) = table.remove("facing") {
-        let facing = value.as_table().ok_or_else(orient_config_error)?;
-        for (name, value) in facing {
-            if name != "camera_axis" {
-                return Err(orient_config_error());
-            }
-            camera_axis = value
-                .as_str()
-                .and_then(|value| value.parse().ok())
-                .ok_or_else(orient_config_error)?;
+            "max_deg" => config.max_deg = number()?,
+            "margin_deg" => config.margin_deg = number()?,
+            _ => return Err(orient_config_error()),
         }
     }
     config.validate().map_err(|_| orient_config_error())?;
+    Ok(config)
+}
+
+fn orient_config(path: Option<&Path>) -> Result<(OrientConfig, CameraAxis, JoinConfig), String> {
+    let mut table = match path {
+        Some(path) => read_settings(path)?,
+        None => toml::Table::new(),
+    };
+    let orient = match table.remove("orient") {
+        Some(value) => parse_orient_table(value.as_table().ok_or_else(orient_config_error)?)?,
+        None => OrientConfig::default(),
+    };
+    let camera_axis = match table.remove("facing") {
+        Some(value) => {
+            facing::parse_config_table(value.as_table().ok_or_else(orient_config_error)?)?
+                .camera_axis
+        }
+        None => CameraAxis::NegY,
+    };
     let join = if table.is_empty() {
         JoinConfig::default()
     } else {
         bundle_config_table(table)?.1
     };
-    Ok((config, camera_axis, join))
+    Ok((orient, camera_axis, join))
 }
 
 fn orient_config_json(config: &OrientConfig, camera_axis: CameraAxis) -> Value {

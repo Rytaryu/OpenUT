@@ -286,7 +286,7 @@ fn multiply(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     ]
 }
 
-fn vector_angle_deg(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn vector_angle_deg(a: [f64; 3], b: [f64; 3]) -> f64 {
     let cross = [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
