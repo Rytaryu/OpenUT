@@ -215,6 +215,7 @@ fn disabled_unobservable_and_unestimable_second_stages_keep_the_first_fit() {
     );
     let config = FigureEightConfig {
         scale_prior_sd: 1_000.0,
+        min_scale: 0.9,
         scale_se_floor: 0.0,
         scale_se_inflation: 1.0,
         ..staged_config()
