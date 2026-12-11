@@ -75,6 +75,9 @@ const path = require("path");
     // The cards (4.2, #521): at most five at a time (four trackers and the waiting card, or five trackers).
     add("ペアリングのカード 5 つ（120 × 5 ＋ 12 × 4）", 120 * 5 + 12 * 4, PIN);
     add(`ペアリングの完了のボタン（14 Bold）`, btn(W.pair.done), PIN);
+    // The line at the foot when an unpair pressed in the dialog did not go through (4.2; #683 C8): mark 16 + 8 + 14,
+    // at least 16 before the button, on the row of the button.
+    add(`ペアリングの解除できなかった 1 行（印 16 ＋ 8 ＋ 14 ＋ 16 ＋ 完了のボタン）`, 16 + 8 + m(400, 14, W.pair.unpairFailed) + 16 + btn(W.pair.done), PIN);
     // The row's actions (3.2, #500): power 32, 12, unpair 32 in the column of 96; later, with the menu, 12 and 32 more in 120.
     add("行の操作（電源 32 ＋ 12 ＋ 解除 32。列 96）", 32 + 12 + 32, 96);
     add("行の操作、3 つ目を足したとき（電源 32 ＋ 12 ＋ 解除 32 ＋ 12 ＋ メニュー 32。列 120）", 32 + 12 + 32 + 12 + 32, 120);

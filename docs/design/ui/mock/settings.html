@@ -134,6 +134,8 @@
     // VIVE Hub's driver is off; 「VIVE Hubに戻す」 was pressed while SteamVR runs (design 2.6, 2.3).
     vb: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "off" }, notes: { hub: ["wait", R.vr.quitVr] } },
     vc: { page: "steamvr", size: [1120, 640], vr: { openut: "novr", hub: "none" } },
+    // #683 C13: just after OpenUT started, before the check of the registration has come back: 確認中, no button.
+    vh: { page: "steamvr", size: [1120, 640], vr: { openut: "checking", hub: "checking" } },
     // #703: registered, VIVE Hub's driver off (有効にする), nothing pressed yet.
     vf: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "off" } },
     // #703: the switch of VIVE Hub's driver could not be done by OpenUT (was the record that does not match).
@@ -196,8 +198,8 @@
     steamvr: () => {
       const v = sc.vr, X = R.vr;
       const cells = (state, button) => `<span class="vrc"><span class="val">${state}</span>${button ? btn(button) : "<span></span>"}</span>`;
-      const o = v.openut === "novr" ? cells(X.noVr) : v.openut === "on" ? cells(X.registered, X.unregister) : cells(X.unregistered, X.register);
-      const h = v.hub === "none" ? cells(X.none) : v.hub === "on" ? cells(X.enabled, X.disable) : cells(X.disabled, X.restore);
+      const o = v.openut === "checking" ? cells(X.checking) : v.openut === "novr" ? cells(X.noVr) : v.openut === "on" ? cells(X.registered, X.unregister) : cells(X.unregistered, X.register);
+      const h = v.hub === "checking" ? cells(X.checking) : v.hub === "none" ? cells(X.none) : v.hub === "on" ? cells(X.enabled, X.disable) : cells(X.disabled, X.restore);
       return group(row(X.openut, o, "openut"), row(X.hub, h, "hub"));
     },
     // 問題の報告 (release.md 3.4; design 5): make the file, then report on GitHub; the record of the next start.
