@@ -6,13 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
-  verify:
+  verify-893:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: a896dd0aebcf60954b31cff86a1de58c2882f1d4
+          ref: 8d728e2d1c7115425d241a60ec10fe9e49cfd766
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -20,6 +20,23 @@ jobs:
       - name: Verify the exact implementation commit
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 'a896dd0aebcf60954b31cff86a1de58c2882f1d4'
+          test "$(git rev-parse HEAD)" = '8d728e2d1c7115425d241a60ec10fe9e49cfd766'
+          rustup show active-toolchain || rustup toolchain install
+          bash .github/scripts/verify.sh
+  verify-899:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 0c8c8630bd6c559b7cbff8c2ba11da2024367138
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Verify the exact implementation commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = '0c8c8630bd6c559b7cbff8c2ba11da2024367138'
           rustup show active-toolchain || rustup toolchain install
           bash .github/scripts/verify.sh
