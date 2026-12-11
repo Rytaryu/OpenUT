@@ -40,6 +40,87 @@ fn device(
 }
 
 #[test]
+fn main_roster_cards_drive_completion_and_keep_a_disconnected_saving_pair() {
+    use crate::calib_flow::devices::{CalibrationDevices, TrackerDevice, TrackerRow};
+    use openut_core::{display::UserState, state::Connection, tracker::Serial};
+    use std::time::Duration;
+
+    let now = Duration::from_secs(10);
+    let mut rows: Vec<_> = ["SYNTHETIC_A", "SYNTHETIC_B"]
+        .into_iter()
+        .enumerate()
+        .map(|(slot, serial)| TrackerRow {
+            serial: Some(Serial(serial.to_owned())),
+            slot: Some(slot as u8),
+            connection: Connection::Dongle,
+            standby: false,
+            state: Some(UserState::Ok),
+        })
+        .collect();
+    let mut trackers: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| TrackerDevice {
+            device: (1 - index) as u32,
+            serial: row.serial.clone(),
+            slot: row.slot,
+            name_number: (2 - index) as u64,
+            connected: true,
+            last_pose_at: now,
+            tracking_state: 2,
+            moving: false,
+        })
+        .collect();
+    let mut input = pair_view();
+    input.status = CalibrationStatus::Completed {
+        position_rms_m: 0.01,
+        sample_count: 100,
+    };
+    input.devices = CalibrationDevices::build(&[], &rows, &trackers, now);
+    assert_eq!(screen(input).headline, "準備ができました");
+    rows[1].connection = Connection::Disconnected;
+    rows[1].state = Some(UserState::Fault);
+    trackers[1].connected = false;
+    trackers[1].slot = None;
+    input.devices = CalibrationDevices::build(&[], &rows, &trackers, now);
+    assert_eq!(
+        screen(input).action,
+        "線で囲んだトラッカーの案内を、メインウィンドウで確かめてください"
+    );
+    assert!(cards(input)[3].outlined);
+    rows[0].state = Some(UserState::Waiting);
+    input.devices = CalibrationDevices::build(&[], &rows, &trackers, now);
+    assert_eq!(
+        screen(input).action,
+        "線で囲んだトラッカーを、カメラを外向きにして、胸の前に持ってください"
+    );
+    assert!(cards(input)[2].outlined);
+    assert!(!cards(input)[3].outlined);
+
+    let mut input = pair_view();
+    input.status = CalibrationStatus::Saving;
+    rows[0].connection = Connection::Disconnected;
+    rows[0].state = None;
+    trackers[0].connected = false;
+    trackers[0].slot = None;
+    let controllers = input.devices.controllers;
+    input.devices = CalibrationDevices::build(&[], &rows, &trackers, now);
+    input.devices.controllers = controllers;
+    assert_eq!(input.devices.trackers[0].unwrap().id, Some(1));
+    assert_eq!(
+        input.devices.trackers[0].unwrap().state,
+        CalibrationDeviceState::Disconnected
+    );
+    assert_eq!(
+        cards(input)
+            .iter()
+            .map(|card| card.outlined)
+            .collect::<Vec<_>>(),
+        [false, true, true, false]
+    );
+}
+
+#[test]
 fn needed_and_recalibration_show_two_steps_and_a_filled_start_for_every_start_method() {
     for (status, headline) in [
         (CalibrationStatus::Needed, "キャリブレーションが必要です"),

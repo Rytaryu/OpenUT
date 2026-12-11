@@ -13,6 +13,7 @@ use openut_core::tracker::{Serial, TrackerKey, TrackerLabel, serial_tail_length_
 use openut_runtime::setup::Setup;
 use openut_runtime::{Output, Slot};
 
+use crate::calib_flow::devices::TrackerRow;
 use crate::notify::notice_line;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -301,8 +302,7 @@ impl TrackingDisplay {
         model.connection_advice = connection_advice;
         // Match the watcher's row ordering by identity, including unnamed devices.
         // Runtime guidance must not change the notice engine's rules or episodes.
-        let mut sources: Vec<_> = snapshot.devices.iter().collect();
-        sources.sort_by_key(|device| (device.serial.is_none(), device.serial.as_ref(), device.key));
+        let sources = ordered_devices(snapshot);
         for (source, row) in sources.iter().zip(&mut model.devices) {
             row.tracking_loss_ms = source.key.and_then(|key| {
                 let loss = self.tracking_losses.get(&key)?;
@@ -341,6 +341,22 @@ impl TrackingDisplay {
             model.overall = display::Overall::Waiting;
         }
         model
+    }
+
+    pub(super) fn calibration_rows(&self) -> Vec<TrackerRow> {
+        let snapshot = self.snapshot();
+        let model = self.display_model(&snapshot);
+        ordered_devices(&snapshot)
+            .into_iter()
+            .zip(model.devices)
+            .map(|(source, row)| TrackerRow {
+                serial: row.serial,
+                slot: source.key.and_then(|key| u8::try_from(key.0).ok()),
+                connection: row.connection,
+                standby: row.standby,
+                state: row.state,
+            })
+            .collect()
     }
 
     fn connection_advice(&self, snapshot: &Snapshot) -> Option<display::ConnectionAdvice> {
@@ -437,6 +453,12 @@ impl TrackingDisplay {
         let at = LogTime(i64::try_from(at_ms).unwrap_or(i64::MAX));
         self.engine.set_sync_suppressed(at, on);
     }
+}
+
+fn ordered_devices(snapshot: &Snapshot) -> Vec<&openut_core::state::DeviceView> {
+    let mut devices: Vec<_> = snapshot.devices.iter().collect();
+    devices.sort_by_key(|device| (device.serial.is_none(), device.serial.as_ref(), device.key));
+    devices
 }
 
 fn client_wifi_label(snapshot: &Snapshot, tracker: TrackerKey) -> TrackerLabel {

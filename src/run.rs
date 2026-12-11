@@ -610,7 +610,12 @@ mod windows {
                     calibration.set_button_start_allowed(button_start_allowed, log);
                     if calibration_allowed {
                         calibration
-                            .poll(&mut pipeline, &mut console, log)
+                            .poll(
+                                &mut pipeline,
+                                &progress.display.calibration_rows(),
+                                &mut console,
+                                log,
+                            )
                             .map_err(console_error)?;
                     }
                     let timeout =

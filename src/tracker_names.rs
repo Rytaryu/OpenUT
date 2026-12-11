@@ -33,6 +33,10 @@ impl TrackerSerial {
         (!value.trim().is_empty() && value.bytes().all(|byte| (b' '..=b'~').contains(&byte)))
             .then(|| Self(value.to_owned()))
     }
+
+    pub(crate) fn to_serial(&self) -> openut_core::tracker::Serial {
+        openut_core::tracker::Serial(self.0.clone())
+    }
 }
 
 impl fmt::Debug for TrackerSerial {

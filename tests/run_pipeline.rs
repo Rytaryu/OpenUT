@@ -870,7 +870,73 @@ fn persisted_names_survive_restarting_with_a_different_arrival_order() {
 }
 
 #[test]
-fn dashboard_roster_uses_saved_name_order_and_times_every_pose_status() {
+fn dashboard_join_facts_keep_serial_identity_and_only_the_current_bound_slot() {
+    use openut::calib_flow::devices::{CalibrationDeviceState, CalibrationDevices, TrackerRow};
+    use openut_core::{display::UserState, state::Connection, tracker::Serial};
+
+    let serial = "SYNTHETIC_DASHBOARD_REBOUND";
+    let in_slot = |mut raw: RawReport, slot: u8| {
+        let index = if raw.bytes[0] == 0x18 { 7 } else { 4 };
+        raw.bytes[index] = 0xa0 | slot;
+        raw
+    };
+    let mut pipeline = pipeline();
+    feed(&mut pipeline, in_slot(pair_report(10, 1, false), 1));
+    feed(&mut pipeline, in_slot(serial_report(11, 1, serial), 1));
+    feed(
+        &mut pipeline,
+        in_slot(tracker_report(20, 1, 0, [0.0; 3]), 1),
+    );
+    let facts = pipeline.calibration_devices();
+    assert_eq!(facts[0].serial, Some(Serial(serial.to_owned())));
+    assert_eq!(facts[0].slot, Some(1));
+    feed(&mut pipeline, in_slot(pair_report(30, 1, true), 1));
+    let facts = pipeline.calibration_devices();
+    assert!(!facts[0].connected);
+    assert_eq!(
+        facts[0].slot, None,
+        "decoder's old slot is not a live binding"
+    );
+    let unknown = TrackerRow {
+        serial: None,
+        slot: Some(1),
+        connection: Connection::Dongle,
+        standby: false,
+        state: Some(UserState::Ok),
+    };
+    let cards = CalibrationDevices::build(&[], &[unknown], &facts, Duration::from_micros(30));
+    assert_eq!(cards.trackers[0].unwrap().id, None);
+    assert!(cards.trackers[1].is_none());
+
+    feed(&mut pipeline, in_slot(pair_report(40, 2, false), 4));
+    feed(&mut pipeline, in_slot(serial_report(41, 2, serial), 4));
+    feed(
+        &mut pipeline,
+        in_slot(tracker_report(50, 2, 0, [0.0; 3]), 4),
+    );
+    let facts = pipeline.calibration_devices();
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].slot, Some(4));
+    let registered = TrackerRow {
+        serial: Some(Serial(serial.to_owned())),
+        slot: Some(1),
+        connection: Connection::Dongle,
+        standby: false,
+        state: Some(UserState::Ok),
+    };
+    let cards = CalibrationDevices::build(&[], &[registered], &facts, Duration::from_micros(50));
+    assert_eq!(
+        (
+            cards.trackers[0].unwrap().id,
+            cards.trackers[0].unwrap().state
+        ),
+        (Some(0), CalibrationDeviceState::Tracking)
+    );
+    assert!(!format!("{facts:?} {cards:?}").contains(serial));
+}
+
+#[test]
+fn dashboard_extra_devices_use_saved_name_order_and_only_recent_poses() {
     use openut::calib_flow::devices::{CalibrationDeviceState, CalibrationDevices};
 
     let directory = NamingDirectory::new();
@@ -892,7 +958,7 @@ fn dashboard_roster_uses_saved_name_order_and_times_every_pose_status() {
             .collect::<Vec<_>>(),
         [(0, 2), (1, 1)]
     );
-    let cards = CalibrationDevices::build(&[], &trackers, Duration::from_secs(4));
+    let cards = CalibrationDevices::build(&[], &[], &trackers, Duration::from_secs(4));
     let cards: Vec<_> = cards.trackers.into_iter().flatten().collect();
     assert_eq!(
         cards.iter().map(|card| card.id).collect::<Vec<_>>(),
@@ -904,28 +970,22 @@ fn dashboard_roster_uses_saved_name_order_and_times_every_pose_status() {
         CalibrationDeviceState::Tracking,
         "three seconds exactly remains connected"
     );
-    let cards = CalibrationDevices::build(&[], &trackers, Duration::from_micros(4_000_001));
-    assert_eq!(
-        cards.trackers[1].unwrap().state,
-        CalibrationDeviceState::Disconnected
-    );
+    let cards = CalibrationDevices::build(&[], &[], &trackers, Duration::from_micros(4_000_001));
+    assert!(cards.trackers[1].is_none());
 
     // A non-tracking pose is still received data. Text alone must not make an
-    // old pose look recent, and a disconnected tracker keeps its card.
+    // old pose look recent; an unmatched stale device leaves the extra cards.
     let invalid = tracker_report_with_status(6_000_000, 2, 2, [0.0; 3], 0);
     pipeline.report(&invalid, invalid.mono_us);
     let trackers = pipeline.calibration_devices();
     assert_eq!(trackers[0].last_pose_at, Duration::from_secs(6));
     assert_eq!(trackers[0].tracking_state, 0);
-    let cards = CalibrationDevices::build(&[], &trackers, Duration::from_secs(6));
-    assert_eq!(
-        cards.trackers[1].unwrap().state,
-        CalibrationDeviceState::Waiting
-    );
+    let cards = CalibrationDevices::build(&[], &[], &trackers, Duration::from_secs(6));
     assert_eq!(
         cards.trackers[0].unwrap().state,
-        CalibrationDeviceState::Disconnected
+        CalibrationDeviceState::Waiting
     );
+    assert!(cards.trackers[1].is_none());
 }
 
 #[test]

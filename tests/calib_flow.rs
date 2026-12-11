@@ -1095,8 +1095,11 @@ fn chosen_controller_uses_steamvr_slot_even_for_duplicate_or_unknown_roles() {
                     tracking_result: 200,
                     moving: device == winning,
                 }),
+                &[],
                 &[TrackerDevice {
                     device: 1,
+                    serial: None,
+                    slot: None,
                     name_number: 1,
                     connected: true,
                     last_pose_at: at,

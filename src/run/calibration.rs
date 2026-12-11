@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use openut_space::calib::{FigureEightConfig, TimedSample};
 
-use crate::calib_flow::devices::CalibrationDevices;
+use crate::calib_flow::devices::{CalibrationDevices, TrackerRow};
 use crate::calib_flow::{
     CalibrationFlow, CalibrationFlowConfig, CalibrationRecord, CalibrationStatus, SaveWriteResult,
 };
@@ -221,6 +221,7 @@ impl CalibrationRuntime {
     pub(super) fn poll(
         &mut self,
         pipeline: &mut Pipeline,
+        rows: &[TrackerRow],
         out: &mut impl Write,
         log: &mut AppLog,
     ) -> io::Result<()> {
@@ -246,6 +247,7 @@ impl CalibrationRuntime {
             }
             self.flow.set_devices(CalibrationDevices::build(
                 &client.controller_devices(now),
+                rows,
                 &trackers,
                 now,
             ));
