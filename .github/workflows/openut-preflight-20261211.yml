@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: e7cf75dbe1fd9e54352962945538f641ac4b7367
+          ref: 6531063184c83b35cfef380d72d203a6f542cf68
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -20,6 +20,6 @@ jobs:
       - name: Verify the exact implementation commit
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 'e7cf75dbe1fd9e54352962945538f641ac4b7367'
+          test "$(git rev-parse HEAD)" = '6531063184c83b35cfef380d72d203a6f542cf68'
           rustup show active-toolchain || rustup toolchain install
           bash .github/scripts/verify.sh
