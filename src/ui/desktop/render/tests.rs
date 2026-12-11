@@ -1136,16 +1136,18 @@ fn native_japanese_fonts_wrap_serials_from_the_tail_and_firmware_at_periods() {
         let (mut view, _) = fixture();
         view.devices[0].serial = Some(("WWWWWWWWWWWWWWWWWWWWWWWWWWWW", "0001"));
         view.devices[0].firmware = Some("1234567.1234567.1234567.12345678");
+        let mut row = Rect::NOTHING;
         let mut output = context.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 600.0))),
                 ..Default::default()
             },
             |ui| {
-                tracker_row(ui, &view.devices[0], false, row_width, serial_width + 59.0);
+                row = tracker_row(ui, &view.devices[0], false, row_width, serial_width + 59.0);
             },
         );
         output.textures_delta.clear();
+        assert_eq!(row.width(), row_width);
         let serial = output
             .shapes
             .iter()
@@ -1170,7 +1172,11 @@ fn native_japanese_fonts_wrap_serials_from_the_tail_and_firmware_at_periods() {
         );
         let last = serial.galley.job.sections.last().unwrap();
         assert_eq!(last.format.font_id, font(13.0, true));
-        assert!(serial.galley.job.text[last.byte_range.clone()].ends_with("0001"));
+        assert!(
+            last.byte_range
+                .slice(&serial.galley.job.text)
+                .ends_with("0001")
+        );
         let firmware = output
             .shapes
             .iter()

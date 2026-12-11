@@ -1,3 +1,4 @@
+use eframe::egui::epaint::text::ByteRangeExt;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, Align2, Color32, FontId, Margin, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke,
@@ -569,9 +570,9 @@ fn tracker_row(
     };
     let (prefix, suffix) = entry.serial.unwrap_or(("—", ""));
     let serial_text = format!("{prefix}{suffix}");
-    let width = (name_width - 59.0).max(1.0);
+    let serial_width = (name_width - 59.0).max(1.0);
     let p = ui.painter();
-    let ranges = crate::ui::text::tail_ranges(&serial_text, width, |range| {
+    let ranges = crate::ui::text::tail_ranges(&serial_text, serial_width, |range| {
         p.layout_job(serial_range_job(
             &serial_text,
             prefix.len(),
@@ -596,7 +597,7 @@ fn tracker_row(
         }
         let part = serial_range_job(&serial_text, prefix.len(), range, name_ink);
         for section in part.sections {
-            serial.append(&part.text[section.byte_range], 0.0, section.format);
+            serial.append(section.byte_range.slice(&part.text), 0.0, section.format);
         }
     }
     let serial = p.layout_job(serial);
