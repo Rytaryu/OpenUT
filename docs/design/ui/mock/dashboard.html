@@ -16,6 +16,9 @@
      ?s=flow     the storyboard (calib.md 4.1): ten frames of a run, each with what set it off.
      ?s=finish   the storyboard of the end of a run and an intended retry (calib.md 4.3): 完了, the calibrated page,
                  やり直す, and 戻る or the start.
+     ?s=places   the storyboard of the place just pressed (calib.md 1.10, 4.4): the page after a press, with a dashed
+                 outline where that press was, so a press repeated at once is seen to land on no button or on one that
+                 neither starts nor stops a run.
      ?s=play&t=  the frame of the scripted run at t seconds, with the hand's timeline under it (calib.md 4.2; the GIF).
                  &beat=200 rocks on the beat of 200 ms (calib.md 2.3) instead of 100 ms.
      ?s=view     the page as seen inside the headset (calib.md 1.5), framed like vr.html's vr-view.
@@ -73,14 +76,21 @@
   /* A filled button is at least 240 wide, its words centred (calib.md 1.2, 1.10): the main action reads as the main
      one even with a word as short as 完了 (144 at its words' width). The other filled buttons are wider already. */
   .btn.fill { min-width: 240px; justify-content: center; }
-  /* The right end of the button line (calib.md 1.10): the buttons that leave a finished state (やり直す on the
-     calibrated page, 戻る on the page before a retry). The left end keeps the main action of each page, so the place
-     the user has just pressed never holds the button that starts a run. */
+  /* The two ends of the button line (calib.md 1.10, 12th version): every filled button (the page's next step:
+     キャリブレーションを始める, もう一度保存する, 完了) at the left end, every outlined one (a step out of what is going
+     on: やめる, やり直す, 戻る) at the right end. Each press goes from one end to a page whose same end holds no button,
+     or one that neither starts nor stops a run, so a press repeated at once does nothing harmful without a time in
+     which presses are ignored. */
   .btn.side { left: auto; right: 64px; }
   /* Laser on a button: the outlined button gets panel_2 and an ink outline; the filled one keeps its ink fill and
      gets a 4 px ring outside. (:not(.fill) keeps the outlined rule off the filled button.) */
   .btn.hover:not(.fill) { box-shadow: inset 0 0 0 2px var(--ink); background: var(--panel-2); }
   .btn.fill.hover { box-shadow: 0 0 0 4px rgba(236, 239, 244, 0.35); }
+  /* Only in the storyboard of the place just pressed (?s=places): the box of the button pressed on the page before,
+     drawn over this page as a dashed amber outline (a colour the page never uses, so it reads as a note). The page
+     itself has no such mark. */
+  .btn.was, .btn.fill.was { background: none; color: transparent; box-shadow: none; outline: 4px dashed #F2B84B;
+                            outline-offset: 6px; }
   .cap { font-size: 12px; color: #E6E9EE; margin: 0 0 6px 2px; }
   .thumb { width: 64px; height: 64px; border-radius: 8px; background: #2A2F38; display: grid; place-items: center; }
 
@@ -92,6 +102,8 @@
   .cell .no { width: 30px; height: 30px; border-radius: 15px; background: #1B2230; color: #F4F6F9; font: 700 15px/30px var(--font);
               text-align: center; }
   .cell .no.fail { background: #B23A2E; }
+  /* The one case the places storyboard leaves (calib.md 1.10): a ring, not the red of a failure. */
+  .cell .no.rest { background: none; color: #1B2230; box-shadow: inset 0 0 0 2px #1B2230; }
   .cell .why { margin: 0; font: 700 15px/22px var(--font); }
   .cell .then { margin: 2px 0 0; font: 400 14px/21px var(--font); color: #444E5E; }
   .cell .dash { box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08); }
@@ -242,7 +254,8 @@
   // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
   // retry: the page before a retry (calib.md 1.10). The dashboard keeps it itself, over a Calibrated view: the flow
   // stays Calibrated, so the calibration in use does not change until the run starts.
-  // btn: the button at the left end, side: the one at the right end ([words, filled] or none).
+  // btn: the button at the left end, side: the one at the right end ([words, filled] or none). Filled buttons go to
+  // the left end and outlined ones to the right end, on every page (calib.md 1.10).
   function content(v) {
     const S = v.status, startBtn = [C.start, true];
     if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold, mid: "steps", btn: startBtn };
@@ -267,7 +280,7 @@
       const known = Number.isFinite(v.progress);
       return { mark: "wait", h: C.collecting.headline, a: K.hintLine(v.hint),
         mid: !known ? "guide" : v.counting ? "counting" : "paused", prog: { ...v, progress: known ? v.progress : null },
-        framed: inPair(v.pair, v.devices), btn: [C.stop, false] };
+        framed: inPair(v.pair, v.devices), side: [C.stop, false] };
     }
     // Saving: 100%, no eight, no seconds and no button (the save cannot be stopped).
     if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null },
@@ -283,8 +296,9 @@
   }
 
   // beat: the dashboard's beat { k, ms } at the redraw (it sets the pose of moving devices, calib.md 2.3); none for a
-  // still picture.
-  function dash(v, beat) {
+  // still picture. was: the button pressed on the page before, [words, filled, at the right end], drawn as a dashed
+  // outline (only in the places storyboard).
+  function dash(v, beat, was) {
     const c = content(v);
     let mid = "";
     if (c.mid === "steps") mid = `<div class="mid">${steps(c.on)}</div>`;
@@ -300,7 +314,8 @@
       `<p class="h">${wrapH(c.h, `700 44px ${fam}`, TW)}</p><p class="a">${wrapH(c.a, `400 30px ${fam}`, TW)}</p></div></div>` +
       strip(v.devices, c.framed, beat) + mid +
       (c.btn ? `<span class="btn${c.btn[1] ? " fill" : ""}${v.hover ? " hover" : ""}">${c.btn[0]}</span>` : "") +
-      (c.side ? `<span class="btn side${c.side[1] ? " fill" : ""}${v.hoverSide ? " hover" : ""}">${c.side[0]}</span>` : "") + `</div>`;
+      (c.side ? `<span class="btn side${c.side[1] ? " fill" : ""}${v.hoverSide ? " hover" : ""}">${c.side[0]}</span>` : "") +
+      (was ? `<span class="btn${was[2] ? " side" : ""}${was[1] ? " fill" : ""} was">${was[0]}</span>` : "") + `</div>`;
   }
 
   // Devices for the still scenes: both controllers and three trackers, all tracking, none moving; withDev() changes
@@ -414,7 +429,31 @@
     [{ status: "Calibrated", retry: true, devices: base }, "右下の「やり直す」を押す", "始める前と同じ手順が出る。まだ始まらず、いまのキャリブレーションはそのまま"],
     [scenes.calibrated, "「戻る」を押す", "何も変えずに、キャリブレーション済みの画面に戻る", 4],
     [{ status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null, devices: base },
-      "「キャリブレーションを始める」を押す", "0%、残り20秒。ここから八の字を描く", 4],
+      "「キャリブレーションを始める」を押す", "0%、残り20秒。左下にはボタンがないので、続けて押しても止まらない", 4],
+  ];
+
+  // The place just pressed (calib.md 1.10, 4.4): [the page after the press, the button pressed on the page before
+  // ([words, filled, at the right end]), what was pressed, what lies under that place now, the badge]. Frames 1 to 6
+  // are presses; 7 and 8 are pages that changed by themselves just as a press came. Frame 8 is the one case left
+  // (badge "rest"): a trial can start there, and calib.md 1.10 says why that is kept.
+  const run0 = { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null, devices: base };
+  const startWas = [C.start, true, false], stopWas = [C.stop, false, true];
+  const places = [
+    [run0, startWas, "「キャリブレーションを始める」を押す",
+      "破線は、いま押した場所。左下にはボタンがないので、続けて押しても試行は止まらない。「やめる」は右下"],
+    [{ status: "Needed", devices: base }, stopWas, "右下の「やめる」を押す（前のキャリブレーションがない）",
+      "始める前の画面。右下にはボタンがないので、続けて押しても試行は始まらない"],
+    [scenes.calibrated, stopWas, "右下の「やめる」を押す（前のキャリブレーションがある）",
+      "続けて押すと「やり直す」に当たる。やり直す前の画面になるだけで、試行は始まらない"],
+    [scenes.calibrated, [C.finish, true, false], "「完了」を押す", "左下にはボタンがないので、続けて押しても何も起きない"],
+    [{ status: "Calibrated", retry: true, devices: base }, [C.again, false, true], "右下の「やり直す」を押す",
+      "続けて押すと「戻る」に当たり、キャリブレーション済みの画面に戻るだけ"],
+    [{ status: "Saving", pair, devices: base }, [C.saveAgain, true, false], "「もう一度保存する」を押す",
+      "保存中はボタンがない。保存が終わって同じ場所に「完了」か「もう一度保存する」が出ても、どちらも試行を始めない"],
+    [scenes.failsmall, stopWas, "「やめる」を押す直前に、期限で失敗になる",
+      "失敗の画面。右下にはボタンがないので、押しても何も起きない"],
+    [{ status: "NeedsRecalibration", devices: base }, [C.finish, true, false], "「完了」を押す直前に、プレイエリアが変わる",
+      "左下は「キャリブレーションを始める」。押すと試行が始まる。プレイエリアが変わったので、どのみちやり直しが要る", "rest"],
   ];
 
   // For calib-check.js: what a view puts on the page, and the page itself, for views made up by the check.
@@ -492,6 +531,11 @@
     shot.innerHTML = finish.map(([v, why, then, after], i) =>
       `<div class="cell"><div class="note"><span class="no">${i + 1}</span>` +
       `<div><p class="why">${after ? `${after}から: ` : ""}${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v)}</div>`).join("");
+  } else if (key === "places") {
+    shot.className = "sheet";
+    shot.innerHTML = places.map(([v, was, why, then, badge], i) =>
+      `<div class="cell"><div class="note"><span class="no${badge ? " " + badge : ""}">${i + 1}</span>` +
+      `<div><p class="why">${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v, null, was)}</div>`).join("");
   } else if (key === "play") {
     const q = new URLSearchParams(location.search), t = Number(q.get("t") || 0);
     const ms = Number(q.get("beat")) === 200 ? 200 : 100, k = K.runBeat(t, ms);
