@@ -725,10 +725,13 @@ mod tests {
 
     fn render_dialog(context: &egui::Context, view: &PairingView) -> egui::FullOutput {
         let mut output = egui::FullOutput::default();
-        for _ in 0..3 {
+        let start = context.input(|input| input.time);
+        for tick in 1..=3 {
             output = context.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
+                    // Settle the area's sizing pass and fade before comparing exact paint colors.
+                    time: Some(start + f64::from(tick)),
                     ..Default::default()
                 },
                 |ui| {
