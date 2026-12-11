@@ -362,7 +362,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     // after, its name, the button of the page after under that place, expected].
     // press: the page after is the one the press opens. No press there may land on the start button or on やめる.
     // auto: the page changed by itself just as the press came (a deadline, the end of the save, a tracker's button,
-    // a changed play area). Only a changed play area on the completed page leaves the start button under 完了
+    // a changed SteamVR space). Only a changed space on the completed page leaves the start button under 完了
     // (calib.md 1.10 says why that is kept).
     const placeHost = document.createElement("div");
     placeHost.style.cssText = "position:absolute;left:0;top:0";
@@ -401,11 +401,11 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["auto", "やめる（計算が成り立った）", col(null, ready), "side", saving, "保存中", "なし"],
       ["auto", "キャリブレーションを始める（トラッカーのボタンで始まった）", needed, "btn", run0, "集めている", "なし"],
       ["auto", "キャリブレーションを始める（失敗のあと、トラッカーのボタンで始まった）", failed, "btn", run0, "集めている", "なし"],
-      ["auto", "キャリブレーションを始める（始める前、プレイエリアが変わった）", needed, "btn", recal, "やり直しが必要", C.start],
-      ["auto", "キャリブレーションを始める（やり直す前、プレイエリアが変わった）", before, "btn", recal, "やり直しが必要", C.start],
-      ["auto", "戻る（やり直す前、プレイエリアが変わった）", before, "side", recal, "やり直しが必要", "なし"],
-      ["auto", "やり直す（プレイエリアが変わった）", calibrated, "side", recal, "やり直しが必要", "なし"],
-      ["auto", "完了（プレイエリアが変わった）", { status: "Completed", devices: ready }, "btn", recal, "やり直しが必要", C.start],
+      ["auto", "キャリブレーションを始める（始める前、空間が変わった）", needed, "btn", recal, "やり直しが必要", C.start],
+      ["auto", "キャリブレーションを始める（やり直す前、空間が変わった）", before, "btn", recal, "やり直しが必要", C.start],
+      ["auto", "戻る（やり直す前、空間が変わった）", before, "side", recal, "やり直しが必要", "なし"],
+      ["auto", "やり直す（空間が変わった）", calibrated, "side", recal, "やり直しが必要", "なし"],
+      ["auto", "完了（空間が変わった）", { status: "Completed", devices: ready }, "btn", recal, "やり直しが必要", C.start],
     ];
     const places = presses.map(([how, k, from, which, to, toName, want]) => {
       const b = boxes(from).find((x) => x.side === (which === "side"));

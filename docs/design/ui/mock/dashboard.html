@@ -440,7 +440,7 @@
   const startWas = [C.start, true, false], stopWas = [C.stop, false, true];
   const places = [
     [run0, startWas, "「キャリブレーションを始める」を押す",
-      "破線は、いま押した場所。左下にはボタンがないので、続けて押しても試行は止まらない。「やめる」は右下"],
+      "破線はいま押した場所。左下にはボタンがないので、続けて押しても試行は止まらない。「やめる」は右下"],
     [{ status: "Needed", devices: base }, stopWas, "右下の「やめる」を押す（前のキャリブレーションがない）",
       "始める前の画面。右下にはボタンがないので、続けて押しても試行は始まらない"],
     [scenes.calibrated, stopWas, "右下の「やめる」を押す（前のキャリブレーションがある）",
@@ -452,8 +452,8 @@
       "保存中はボタンがない。保存が終わって同じ場所に「完了」か「もう一度保存する」が出ても、どちらも試行を始めない"],
     [scenes.failsmall, stopWas, "「やめる」を押す直前に、期限で失敗になる",
       "失敗の画面。右下にはボタンがないので、押しても何も起きない"],
-    [{ status: "NeedsRecalibration", devices: base }, [C.finish, true, false], "「完了」を押す直前に、プレイエリアが変わる",
-      "左下は「キャリブレーションを始める」。押すと試行が始まる。プレイエリアが変わったので、どのみちやり直しが要る", "rest"],
+    [{ status: "NeedsRecalibration", devices: base }, [C.finish, true, false], "「完了」を押す直前に、SteamVRの空間が変わる",
+      "左下は「キャリブレーションを始める」。押すと試行が始まる。空間が変わったので、どのみちやり直しが要る", "rest"],
   ];
 
   // For calib-check.js: what a view puts on the page, and the page itself, for views made up by the check.
