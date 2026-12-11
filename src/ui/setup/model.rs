@@ -2,13 +2,19 @@
 
 use std::borrow::Cow;
 
-use openut_runtime::setup::scan::AreaQuality;
+use openut_runtime::setup::scan::{Aim, AreaQuality};
 use openut_runtime::setup::{Failure, Saving, SetupHint, SetupView, Stage, StartSent};
+use openut_space::Quat;
 
 #[cfg(test)]
 mod replay_tests;
 #[cfg(test)]
 mod tests;
+
+/// The runtime has already expressed this rotation in the current area's axes.
+pub(super) fn scan_model_orientation(aim: Option<Aim>, orientation: Option<Quat>) -> Quat {
+    aim.and(orientation).unwrap_or(Quat::IDENTITY)
+}
 
 pub(in crate::ui) const TITLE: &str = "トラッカーのセットアップ";
 pub(in crate::ui) const STEPS: [&str; 6] = [

@@ -5,7 +5,7 @@ use std::fmt;
 use std::time::Duration;
 
 use openut_core::event::PoseStatus;
-use openut_space::{Handedness, Quat, SignedAxis, Vec3};
+use openut_space::{Handedness, Mat3, Quat, SignedAxis, Vec3};
 
 use super::AreaOutcome;
 
@@ -181,6 +181,17 @@ impl ScanConfig {
         }
     }
 
+    fn area_basis(self, forward: Vec3) -> Mat3 {
+        let right = self.left(forward) * -1.0;
+        let up = self.up();
+        let back = forward * -1.0;
+        Mat3::new([
+            [right.x, up.x, back.x],
+            [right.y, up.y, back.y],
+            [right.z, up.z, back.z],
+        ])
+    }
+
     fn level_forward(self, facing: Vec3) -> Option<Vec3> {
         let up = self.up();
         let elevation = facing.dot(up);
@@ -301,6 +312,7 @@ pub struct ScanView {
     pub marks: [u8; 4],
     pub armed: bool,
     pub aim: Option<Aim>,
+    /// Unit rotation in the current area's model axes, including camera roll.
     pub orientation: Option<Quat>,
     pub hint: Option<ScanHint>,
     pub area_done: bool,
@@ -386,12 +398,13 @@ pub struct ScanMetrics {
 struct Center {
     orientation: Quat,
     forward: Vec3,
+    model_to_body: Mat3,
 }
 
 #[derive(Clone, Copy)]
 struct Observation {
     facing: Vec3,
-    relative_orientation: Quat,
+    orientation: Quat,
     fast: bool,
 }
 
@@ -513,9 +526,22 @@ impl Scanner {
             let forward = config
                 .level_forward(config.facing(orientation))
                 .ok_or(CenterError::NotLevel)?;
+            let facing = config.facing(orientation);
+            // The level check excludes opposite vectors, so this is the
+            // shortest rotation that makes the centered camera horizontal.
+            let axis = Vec3::new(
+                facing.y * forward.z - facing.z * forward.y,
+                facing.z * forward.x - facing.x * forward.z,
+                facing.x * forward.y - facing.y * forward.x,
+            );
+            let level = Quat::new(1.0 + facing.dot(forward), axis.x, axis.y, axis.z)
+                .normalized()
+                .ok_or(CenterError::NotLevel)?;
+            let straight = (level * orientation).to_matrix();
             Some(Center {
                 orientation,
                 forward,
+                model_to_body: straight.transpose() * config.area_basis(forward),
             })
         } else {
             None
@@ -563,7 +589,7 @@ impl Scanner {
         {
             self.last_pose = Some(Observation {
                 facing: self.config.facing(center.orientation),
-                relative_orientation: Quat::IDENTITY,
+                orientation: center.orientation,
                 fast: false,
             });
         }
@@ -633,7 +659,15 @@ impl Scanner {
             aim: pose
                 .zip(area.forward)
                 .and_then(|(pose, forward)| self.config.aim(pose.facing, forward)),
-            orientation: pose.map(|pose| pose.relative_orientation),
+            orientation: pose.zip(self.center).zip(area.forward).and_then(
+                |((pose, center), forward)| {
+                    Quat::from_matrix(
+                        self.config.area_basis(forward).transpose()
+                            * pose.orientation.to_matrix()
+                            * center.model_to_body,
+                    )
+                },
+            ),
             hint,
             area_done: area.finished.is_some(),
             quality: self.completed[usize::from(area.index)].map(|completed| completed.quality),
@@ -845,7 +879,7 @@ impl Scanner {
         }
         self.last_pose = Some(Observation {
             facing: self.config.facing(unit),
-            relative_orientation,
+            orientation: unit,
             fast,
         });
     }

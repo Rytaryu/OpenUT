@@ -138,7 +138,7 @@ impl Motion {
             canvas.path(&[(178.0, 132.0), (246.0, 200.0), (178.0, 268.0)], 20.0, INK);
             self.pose = None;
         } else {
-            let target = target_pose(view.aim);
+            let target = target_pose(view.aim, view.orientation);
             let dt = self
                 .last_redraw_at
                 .map_or(0.0, |last| (now - last).max(0.0));
@@ -200,33 +200,32 @@ fn quaternion_alignment(a: Quat, b: Quat) -> f64 {
     (a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z).abs()
 }
 
-fn target_pose(aim: Option<Aim>) -> Pose {
+fn target_pose(aim: Option<Aim>, orientation: Option<Quat>) -> Pose {
     let straight = Pose {
         offset: Vec2::ZERO,
         orientation: Quat::IDENTITY,
     };
-    let Some(aim) = aim else {
+    let model_orientation = super::super::model::scan_model_orientation(aim, orientation);
+    let Some((aim, _)) = aim.zip(orientation) else {
         return straight;
     };
     let length = aim.x.hypot(aim.y);
-    if !length.is_finite() || length <= f64::EPSILON {
+    if !length.is_finite() {
         return straight;
+    }
+    if length <= f64::EPSILON {
+        return Pose {
+            orientation: model_orientation,
+            ..straight
+        };
     }
 
     let alpha = length.min(180.0);
     let (x, y) = (aim.x / length, aim.y / length);
     let shift = (92.0 * alpha.min(180.0 - alpha) / 90.0) as f32;
-    let orientation = if alpha >= 1.0 {
-        // The aim-only rotation in setup.md §4.7. The runtime quaternion is
-        // expressed relative to the center, not the current area's axes.
-        let (sin, cos) = (alpha.to_radians() * 0.5).sin_cos();
-        Quat::new(cos, y * sin, x * sin, 0.0)
-    } else {
-        Quat::IDENTITY
-    };
     Pose {
         offset: vec2(-x as f32, -y as f32) * shift,
-        orientation,
+        orientation: model_orientation,
     }
 }
 
@@ -275,12 +274,112 @@ mod tests {
 
     #[test]
     fn aim_rotates_towards_the_swing_and_returns_the_model_past_ninety_degrees() {
-        let left = target_pose(Some(Aim { x: 90.0, y: 0.0 }));
+        let left = target_pose(
+            Some(Aim { x: 90.0, y: 0.0 }),
+            Some(Quat::yaw(std::f64::consts::FRAC_PI_2)),
+        );
         assert_eq!(left.offset, vec2(-92.0, 0.0));
         assert!((left.orientation.rotate(Vec3::new(0.0, 0.0, -1.0)).x + 1.0).abs() < 1e-9);
-        assert_eq!(target_pose(Some(Aim { x: 135.0, y: 0.0 })).offset.x, -46.0);
-        assert_eq!(target_pose(Some(Aim { x: 0.0, y: 90.0 })).offset.y, -92.0);
-        assert_eq!(target_pose(None).orientation, Quat::IDENTITY);
+        assert_eq!(
+            target_pose(Some(Aim { x: 135.0, y: 0.0 }), Some(Quat::IDENTITY))
+                .offset
+                .x,
+            -46.0
+        );
+        assert_eq!(
+            target_pose(Some(Aim { x: 0.0, y: 90.0 }), Some(Quat::IDENTITY))
+                .offset
+                .y,
+            -92.0
+        );
+        assert_eq!(
+            target_pose(None, Some(Quat::IDENTITY)).orientation,
+            Quat::IDENTITY
+        );
+    }
+
+    fn same_rotation(actual: Quat, expected: Quat) {
+        for axis in [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        ] {
+            assert!((actual.rotate(axis) - expected.rotate(axis)).norm() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn model_target_preserves_wrist_roll_and_subdegree_rotation_with_zero_aim() {
+        let (sin, cos) = (30.0_f64.to_radians() * 0.5).sin_cos();
+        let rolled = Quat::new(cos, 0.0, 0.0, -sin);
+        let zero = Some(Aim { x: 0.0, y: 0.0 });
+        let target = target_pose(zero, Some(rolled));
+        same_rotation(target.orientation, rolled);
+        assert_eq!(target.offset, Vec2::ZERO);
+        let (sin, cos) = (0.5_f64.to_radians() * 0.5).sin_cos();
+        let tilted = Quat::new(cos, sin, 0.0, 0.0);
+        same_rotation(target_pose(zero, Some(tilted)).orientation, tilted);
+        same_rotation(target_pose(None, Some(rolled)).orientation, Quat::IDENTITY);
+        same_rotation(target_pose(zero, None).orientation, Quat::IDENTITY);
+        assert_eq!(target_pose(None, Some(rolled)).offset, Vec2::ZERO);
+        assert_eq!(target_pose(zero, None).offset, Vec2::ZERO);
+    }
+
+    fn paint_motion(motion: &mut Motion, view: &SetupView, time: f64) {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                let canvas = Canvas::square(ui.painter(), rect);
+                motion.paint(
+                    &canvas,
+                    view,
+                    ScanCue::Swing,
+                    openut_runtime::setup::scan::ScanConfig::default().reach_angles(),
+                    time,
+                    true,
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn every_area_uses_the_supplied_rotation_and_entry_snaps_before_smoothing() {
+        use openut_runtime::setup::scan::ScanHeight;
+        use openut_runtime::setup::{Setup, SetupArea, SetupConfig};
+        let mut motion = Motion::default();
+        let mut view = Setup::new(SetupConfig::default()).view();
+        let up = Quat::new(
+            std::f64::consts::FRAC_1_SQRT_2,
+            std::f64::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+        );
+        for area in 0..8 {
+            view.area = Some(SetupArea {
+                index: area,
+                height: if area < 4 {
+                    ScanHeight::Low
+                } else {
+                    ScanHeight::High
+                },
+                wall: area % 4,
+            });
+            view.aim = Some(Aim { x: 0.0, y: 90.0 });
+            view.orientation = Some(up);
+            view.next_area_started = true;
+            paint_motion(&mut motion, &view, 1.0 + f64::from(area) * 0.1);
+            same_rotation(motion.pose.unwrap().orientation, up);
+            // Leave a different interpolated pose behind before the next entry.
+            view.orientation = Some(Quat::IDENTITY);
+            paint_motion(&mut motion, &view, 1.05 + f64::from(area) * 0.1);
+            assert!(quaternion_alignment(motion.pose.unwrap().orientation, up) < 1.0 - 1e-5);
+        }
     }
 
     #[test]

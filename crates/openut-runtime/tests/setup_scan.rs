@@ -5,7 +5,7 @@ use openut_runtime::setup::scan::{
     Aim, AreaQuality, ProgressMode, ScanConfig, ScanConfigError, ScanHeight, ScanHint,
     ScanSettings, ScanUpdate, ScanView, Scanner, TurnDirection, reached_direction,
 };
-use openut_space::{Handedness, Quat, SignedAxis};
+use openut_space::{Handedness, Mat3, Quat, SignedAxis, Vec3};
 
 const FRONT: Quat = Quat::IDENTITY;
 const UP: usize = 0;
@@ -15,6 +15,23 @@ const RIGHT: usize = 3;
 
 fn ms(value: u64) -> Duration {
     Duration::from_millis(value)
+}
+
+fn assert_vector(actual: Vec3, expected: Vec3) {
+    assert!(
+        (actual - expected).norm() < 1e-9,
+        "{actual:?} != {expected:?}"
+    );
+}
+
+fn assert_rotation(actual: Quat, expected: Quat) {
+    for axis in [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ] {
+        assert_vector(actual.rotate(axis), expected.rotate(axis));
+    }
 }
 
 // Keep the geometry fixtures explicit about their synthetic camera axis.
@@ -1104,7 +1121,11 @@ fn loss_keeps_only_usable_orientations_visible_without_progress_or_arming() {
         trace.at += ms(100);
         let update = trace.scan.observe(trace.at, Some(orientation), status);
         let view = trace.view();
-        assert_eq!(view.orientation, orientation.normalized());
+        let basis = Quat::yaw(std::f64::consts::PI);
+        assert_rotation(
+            view.orientation.unwrap(),
+            basis.conjugate() * orientation * basis,
+        );
         assert!(view.aim.is_some());
         assert_eq!(view.hint, Some(ScanHint::TrackingLost));
         assert_eq!(update.marks_added, 0);
@@ -1396,4 +1417,179 @@ fn timer_does_not_add_due_marks_on_a_nontracking_report() {
     );
     assert_eq!(trace.view().marks, [1, 0, 0, 0]);
     assert_eq!(trace.scan.metrics().unwrap().elapsed_ms, 4_000);
+}
+
+#[test]
+fn model_orientation_is_straight_on_each_area_entry_in_both_turn_directions() {
+    for turn in [-90.0, 90.0] {
+        let mut trace = Trace::low();
+        trace.face(FRONT);
+        for area in 0..8 {
+            let heading = f64::from(area % 4) * turn;
+            assert_eq!(trace.view().area, area);
+            assert_rotation(trace.view().orientation.unwrap(), Quat::IDENTITY);
+            trace.fill_area(heading, RIGHT);
+            if area == 7 {
+                break;
+            }
+            let update = if area == 3 {
+                assert!(
+                    trace
+                        .scan
+                        .start_height_after(ScanHeight::High, trace.at, ms(4_900))
+                );
+                assert!(!trace.observe(3_400, FRONT).next_area_started);
+                trace.observe(1_500, FRONT)
+            } else {
+                trace.turn(heading + turn)
+            };
+            assert!(update.next_area_started);
+            // The transition pulse already uses the new area's basis.
+            assert_rotation(trace.view().orientation.unwrap(), Quat::IDENTITY);
+        }
+    }
+}
+
+#[test]
+fn model_orientation_keeps_small_tilts_levels_the_center_and_preserves_wrist_roll() {
+    let front = Vec3::new(0.0, 0.0, -1.0);
+    let up = Vec3::new(0.0, 1.0, 0.0);
+    let mut trace = Trace::low();
+    trace.face(FRONT);
+    trace.face(looking(0.0, 0.5));
+    assert_eq!(trace.view().aim, Some(Aim { x: 0.0, y: 0.0 }));
+    assert_vector(
+        trace.view().orientation.unwrap().rotate(front),
+        Vec3::new(0.0, 0.5_f64.to_radians().sin(), -0.5_f64.to_radians().cos()),
+    );
+    trace.face(looking(0.0, 90.0));
+    assert_vector(trace.view().orientation.unwrap().rotate(front), up);
+    trace.face(looking(90.0, 0.0));
+    assert_vector(
+        trace.view().orientation.unwrap().rotate(front),
+        Vec3::new(-1.0, 0.0, 0.0),
+    );
+
+    let centered = looking(0.0, 10.0);
+    let mut tilted = Trace::start(positive_z_config(), Some(centered));
+    tilted.face(centered);
+    assert_vector(
+        tilted.view().orientation.unwrap().rotate(front),
+        Vec3::new(
+            0.0,
+            10.0_f64.to_radians().sin(),
+            -10.0_f64.to_radians().cos(),
+        ),
+    );
+    tilted.face(FRONT);
+    assert_rotation(tilted.view().orientation.unwrap(), Quat::IDENTITY);
+
+    let (sin, cos) = (30.0_f64.to_radians() * 0.5).sin_cos();
+    trace.face(Quat::new(cos, 0.0, 0.0, sin));
+    let model = trace.view().orientation.unwrap();
+    assert_vector(model.rotate(front), front);
+    assert_vector(
+        model.rotate(up),
+        Vec3::new(0.5, 30.0_f64.to_radians().cos(), 0.0),
+    );
+}
+
+#[test]
+fn randomized_model_orientations_are_unit_and_point_along_the_same_aim() {
+    let mut trace = Trace::low();
+    trace.face(FRONT);
+    let mut seed = 0x682_f15_u64;
+    for area in 0..4 {
+        let heading = -90.0 * f64::from(area);
+        for _ in 0..1_000 {
+            let values: [f64; 4] = std::array::from_fn(|_| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (seed >> 11) as f64 / (1_u64 << 53) as f64 * 2.0 - 1.0
+            });
+            let [w, x, y, z] = values;
+            let q = Quat::new(w, x, y, z).normalized().unwrap();
+            trace.observe(1, q);
+            let view = trace.view();
+            assert_eq!(view.area, area);
+            let model = view.orientation.unwrap();
+            assert!((model.w.hypot(model.x).hypot(model.y).hypot(model.z) - 1.0).abs() < 1e-9);
+            if let Some(aim) = view.aim {
+                let alpha = aim.x.hypot(aim.y);
+                if alpha >= 1.0 {
+                    let (sin, cos) = alpha.to_radians().sin_cos();
+                    assert_vector(
+                        model.rotate(Vec3::new(0.0, 0.0, -1.0)),
+                        Vec3::new(-sin * aim.x / alpha, sin * aim.y / alpha, -cos),
+                    );
+                }
+            }
+            trace.observe(0, Quat::new(-q.w, -q.x, -q.y, -q.z));
+            assert_rotation(trace.view().orientation.unwrap(), model);
+        }
+        if area < 3 {
+            trace.fill_area(heading, RIGHT);
+            assert!(trace.turn(heading - 90.0).next_area_started);
+        }
+    }
+}
+
+#[test]
+fn model_orientation_respects_handedness_and_changed_world_and_camera_axes() {
+    let world = looking(0.0, -90.0);
+    let body = looking(-90.0, 0.0);
+    let in_other_axes = |q| world * q * body;
+    let rotated_config = ScanConfig::try_from(ScanSettings {
+        up_axis: SignedAxis::PosZ,
+        camera_axis: SignedAxis::PosX,
+        ..ScanSettings::default()
+    })
+    .unwrap();
+    let mirrored_config = ScanConfig::try_from(ScanSettings {
+        camera_axis: SignedAxis::PosZ,
+        handedness: Handedness::Reversing,
+        ..ScanSettings::default()
+    })
+    .unwrap();
+    let center = looking(23.0, 10.0);
+    let mut original = Trace::start(positive_z_config(), Some(center));
+    let mut rotated = Trace::start(rotated_config, Some(in_other_axes(center)));
+    let mut mirrored = Trace::start(mirrored_config, Some(center));
+    let reflection = Mat3::new([[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+    for q in [
+        center,
+        looking(-50.0, 45.0),
+        looking(90.0, -30.0),
+        Quat::new(0.4, 0.2, 0.6, -0.3).normalized().unwrap(),
+    ] {
+        original.face(q);
+        rotated.face(in_other_axes(q));
+        mirrored.face(q);
+        let model = original.view().orientation.unwrap();
+        assert_rotation(rotated.view().orientation.unwrap(), model);
+        assert_rotation(
+            mirrored.view().orientation.unwrap(),
+            Quat::from_matrix(reflection * model.to_matrix() * reflection).unwrap(),
+        );
+    }
+}
+
+#[test]
+fn model_orientation_exists_behind_the_user_but_not_before_an_area_or_in_fallback_modes() {
+    let mut scan = Scanner::new(positive_z_config(), Some(FRONT)).unwrap();
+    scan.observe(ms(1), Some(FRONT), PoseStatus::Ok);
+    assert_eq!(scan.view(), None);
+    assert!(scan.start_height(ScanHeight::Low, ms(2)));
+    scan.observe(ms(3), Some(looking(180.0, 0.0)), PoseStatus::Ok);
+    assert_eq!(scan.view().unwrap().aim, None);
+    assert!(scan.view().unwrap().orientation.is_some());
+    for progress in [ProgressMode::Timer, ProgressMode::Button] {
+        let config = ScanConfig::try_from(ScanSettings {
+            progress,
+            ..ScanSettings::default()
+        })
+        .unwrap();
+        let mut trace = Trace::start(config, None);
+        trace.face(FRONT);
+        assert_eq!(trace.view().orientation, None);
+    }
 }
