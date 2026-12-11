@@ -1337,7 +1337,7 @@ impl Setup {
             }
             SaveDecision::Dropped(reason) => {
                 self.log_save(self.attempt.save_interruption.unwrap_or(
-                    if matches!(reason, DropReason::Disconnected | DropReason::HostChanged) {
+                    if is_host_disconnect(reason) {
                         SaveReason::HostChanged
                     } else {
                         SaveReason::AccessLost
@@ -1410,9 +1410,10 @@ impl Setup {
     }
 
     fn drop_failure(&self, reason: DropReason) -> Failure {
-        self.gate.failure().unwrap_or(match reason {
-            DropReason::Disconnected | DropReason::HostChanged => Failure::HostDisconnected,
-            _ => Failure::SendingDisabled,
+        self.gate.failure().unwrap_or(if is_host_disconnect(reason) {
+            Failure::HostDisconnected
+        } else {
+            Failure::SendingDisabled
         })
     }
 
@@ -1452,6 +1453,13 @@ impl Setup {
             self.sync_release_ms = Some(self.now_ms.saturating_add(self.config.sync_grace_ms));
         }
     }
+}
+
+fn is_host_disconnect(reason: DropReason) -> bool {
+    matches!(
+        reason,
+        DropReason::Disconnected | DropReason::Departing | DropReason::HostChanged
+    )
 }
 
 fn pose_code(status: PoseStatus) -> i64 {
