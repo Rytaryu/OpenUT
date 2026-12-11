@@ -60,7 +60,7 @@ fn staged_trace() -> AttemptTrace {
 fn new_staged_configuration_and_evidence_round_trip_without_a_format_version_change() {
     assert_eq!(
         FigureEightConfig::default().scale_method,
-        ScaleMethod::Joint
+        ScaleMethod::Staged
     );
     assert_eq!(
         FigureEightConfig::default().stage2_reference,
