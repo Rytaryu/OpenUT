@@ -46,6 +46,8 @@ pub struct PoseProjection {
     pub tracker: Option<TrackerLabel>,
     pub payload_len: usize,
     pub position_m: Option<[f64; 3]>,
+    pub rotation_wxyz: Option<[f64; 4]>,
+    pub angular_velocity_rad_s: Option<[f64; 3]>,
     pub tracking_status: Option<i8>,
     pub tracking_flags: u8,
     pub failures: PoseFailures,
@@ -124,10 +126,25 @@ impl RecordingDecoder {
             .filter(|_| matches!(payload_len, 37 | 39 | 50))
             .filter(|sample| sample.position_m.iter().all(|value| value.is_finite()))
             .map(|sample| sample.position_m.map(f64::from));
+        let rotation_wxyz = sample
+            .filter(|_| matches!(payload_len, 37 | 39 | 50))
+            .filter(|sample| sample.rotation_wxyz.iter().all(|value| value.is_finite()))
+            .map(|sample| sample.rotation_wxyz.map(f64::from));
+        let angular_velocity_rad_s = sample
+            .filter(|_| matches!(payload_len, 37 | 39 | 50))
+            .filter(|sample| {
+                sample
+                    .angular_velocity_rad_s
+                    .iter()
+                    .all(|value| value.is_finite())
+            })
+            .map(|sample| sample.angular_velocity_rad_s.map(f64::from));
         ReportProjection::Pose(PoseProjection {
             tracker,
             payload_len,
             position_m,
+            rotation_wxyz,
+            angular_velocity_rad_s,
             tracking_status: sample.map(|sample| sample.tracking_status),
             tracking_flags: sample.map_or(0, |sample| sample.tracking_flags),
             failures: pose_failures(payload_len, sample),

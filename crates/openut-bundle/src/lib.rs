@@ -8,6 +8,7 @@ pub mod join;
 mod kinds;
 pub mod loss;
 pub mod night;
+pub mod orient;
 mod report;
 pub mod slamlog;
 mod time;
