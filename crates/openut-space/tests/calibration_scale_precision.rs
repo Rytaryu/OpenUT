@@ -138,7 +138,9 @@ fn config() -> FigureEightConfig {
     FigureEightConfig {
         scale_method: openut_space::calib::ScaleMethod::Joint,
         max_offset_ms: 50,
-        // These tests retain CA-2's discrete precision fallback as a regression.
+        // Retain CA-2's bounds and discrete precision fallback as a regression.
+        min_scale: 0.9,
+        max_scale: 1.1,
         scale_prior_sd: 0.0,
         ..FigureEightConfig::default()
     }

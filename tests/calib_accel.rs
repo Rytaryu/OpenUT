@@ -75,12 +75,12 @@ fn assert_selected_uncertainty(
 }
 
 #[test]
-fn legacy_attempts_keep_joint_goldens_and_static_defaults() {
+fn staged_defaults_preserve_legacy_joint_goldens() {
     let defaults = CalibrationFlowConfig::default().fit;
-    assert_eq!(defaults.scale_method, ScaleMethod::Joint);
-    assert_eq!(defaults.scale_estimator, ScaleEstimator::Static);
-    assert_eq!(defaults.scale_prior_sd, 0.03);
-    assert_eq!((defaults.min_scale, defaults.max_scale), (0.9, 1.1));
+    assert_eq!(defaults.scale_method, ScaleMethod::Staged);
+    assert_eq!(defaults.scale_estimator, ScaleEstimator::Accel);
+    assert_eq!(defaults.scale_prior_sd, 0.05);
+    assert_eq!((defaults.min_scale, defaults.max_scale), (0.85, 1.15));
     for (path, expected_scale, expected_yaw, _) in fixtures() {
         let trace = calib_attempt::read(&path).unwrap();
         assert_eq!(trace.config.fit.scale_method, ScaleMethod::Joint);

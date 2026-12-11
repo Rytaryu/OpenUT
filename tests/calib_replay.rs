@@ -6,7 +6,7 @@ use openut::calib_attempt::{self, AttemptEnd};
 use openut::calib_attempt_report;
 use openut::calib_flow::replay_attempt;
 use openut_space::Vec3;
-use openut_space::calib::ScaleMode;
+use openut_space::calib::{FigureEightConfig, ScaleEstimator, ScaleMethod, ScaleMode};
 
 const CASES: [(&str, f64, f64, f64, f64, f64); 2] = [
     (
@@ -63,6 +63,10 @@ fn frozen_real_attempts_shrink_once_and_tau_zero_preserves_the_previous_solution
         let (trace, used_defaults) = calib_attempt::read_with_refinement_defaults(&path).unwrap();
         assert!(used_defaults);
         let config = trace.config.clone();
+        assert_eq!(config.fit.scale_method, ScaleMethod::Joint);
+        assert_eq!(config.fit.scale_estimator, ScaleEstimator::Static);
+        assert_eq!(config.fit.min_scale, 0.9);
+        assert_eq!(config.fit.max_scale, 1.1);
         assert_eq!(config.fit.scale_prior_sd, 0.03);
         assert_eq!(config.fit.scale_se_inflation, 1.25);
         assert_eq!(config.fit.scale_se_floor, 0.01);
@@ -305,5 +309,76 @@ fn replay_cli_exposes_posterior_evidence_and_rejects_invalid_settings() {
                 "missing error for {flag} {value}"
             );
         }
+    }
+}
+
+#[test]
+fn saved_calibration_defaults_match_explicit_accel_replay() {
+    let defaults = FigureEightConfig::default();
+    assert_eq!(defaults.scale_method, ScaleMethod::Staged);
+    assert_eq!(defaults.scale_estimator, ScaleEstimator::Accel);
+    assert_eq!(defaults.scale_prior_sd, 0.05);
+    assert_eq!(defaults.min_scale, 0.85);
+    assert_eq!(defaults.max_scale, 1.15);
+
+    for (name, ..) in CASES {
+        let path = fixture(name);
+        let explicit = Command::new(env!("CARGO_BIN_EXE_openut"))
+            .arg("calib-replay")
+            .arg(&path)
+            .args([
+                "--scale-method",
+                "staged",
+                "--scale-estimator",
+                "accel",
+                "--scale-prior-sd",
+                "0.05",
+                "--min-scale",
+                "0.85",
+                "--max-scale",
+                "1.15",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            explicit.status.success(),
+            "{}",
+            String::from_utf8_lossy(&explicit.stderr)
+        );
+
+        let (mut trace, _) = calib_attempt::read_with_refinement_defaults(&path).unwrap();
+        let fit = &mut trace.config.fit;
+        fit.scale_method = defaults.scale_method;
+        fit.scale_estimator = defaults.scale_estimator;
+        fit.scale_prior_sd = defaults.scale_prior_sd;
+        fit.min_scale = defaults.min_scale;
+        fit.max_scale = defaults.max_scale;
+        let scratch = Scratch::new();
+        calib_attempt::write(&scratch.0, &trace).unwrap();
+        let saved = std::fs::read_dir(&scratch.0)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let replay = Command::new(env!("CARGO_BIN_EXE_openut"))
+            .arg("calib-replay")
+            .arg(saved)
+            .output()
+            .unwrap();
+        assert!(
+            replay.status.success(),
+            "{}",
+            String::from_utf8_lossy(&replay.stderr)
+        );
+        let explicit = String::from_utf8(explicit.stdout).unwrap();
+        let replay = String::from_utf8(replay.stdout).unwrap();
+        let mut expected = explicit.lines();
+        assert!(expected.next().unwrap().contains("仕上げの設定が未記録"));
+        assert_eq!(
+            replay.lines().collect::<Vec<_>>(),
+            expected.collect::<Vec<_>>(),
+            "{name}"
+        );
     }
 }

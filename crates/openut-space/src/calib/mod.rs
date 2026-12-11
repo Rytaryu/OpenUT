@@ -136,9 +136,9 @@ pub struct FigureEightConfig {
 impl Default for FigureEightConfig {
     fn default() -> Self {
         Self {
-            scale_method: ScaleMethod::Joint,
+            scale_method: ScaleMethod::Staged,
             stage2_reference: Stage2Reference::Pivot,
-            scale_estimator: ScaleEstimator::Static,
+            scale_estimator: ScaleEstimator::Accel,
             accel_half_window_ms: 150,
             accel_poly_order: 3,
             accel_min_fraction: 0.8,
@@ -161,7 +161,7 @@ impl Default for FigureEightConfig {
             scale_observability_min_m: 0.01,
             scale_se_max: 0.015,
             scale_jackknife_blocks: 6,
-            scale_prior_sd: 0.03,
+            scale_prior_sd: 0.05,
             scale_se_inflation: 1.25,
             scale_se_floor: 0.01,
             scale_hac_lag: 10,
@@ -173,8 +173,8 @@ impl Default for FigureEightConfig {
             max_position_rms_m: 0.02,
             max_orientation_spread_rad: 3.0_f64.to_radians(),
             min_axis_residual_ratio: 1.5,
-            min_scale: 0.9,
-            max_scale: 1.1,
+            min_scale: 0.85,
+            max_scale: 1.15,
             fix_scale: false,
         }
     }

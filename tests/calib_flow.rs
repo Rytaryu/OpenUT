@@ -363,6 +363,8 @@ fn save_calibration(flow: &mut CalibrationFlow, path: &Path, record: &Calibratio
 
 fn unknown_axes_config() -> CalibrationFlowConfig {
     let mut config = CalibrationFlowConfig::default();
+    // These tests expect the Joint fit to keep the previous transform until save.
+    config.fit.scale_method = openut_space::calib::ScaleMethod::Joint;
     // These synthetic coordinate systems intentionally differ from the known map group.
     config.fit.known_axis_group = None;
     config
@@ -730,7 +732,10 @@ fn a_better_pair_waits_before_switching_and_must_rebuild_its_coverage() {
     let rig = Rig::new(AxisMap::IDENTITY);
     let motion = FigureEight::default();
     let measure_switch = |switch_after| {
-        let mut config = FigureEightConfig::default();
+        let mut config = FigureEightConfig {
+            scale_method: openut_space::calib::ScaleMethod::Joint,
+            ..FigureEightConfig::default()
+        };
         config.pair.switch_after = switch_after;
         let mut flow = start_trial(config);
         let mut previous = (0, 0);
@@ -999,6 +1004,7 @@ fn a_known_axis_group_resolves_flat_motion_and_a_pivot_fixes_the_scale() {
         ),
     ] {
         let mut flow = start_trial(FigureEightConfig {
+            scale_method: openut_space::calib::ScaleMethod::Joint,
             known_axis_group: known,
             ..FigureEightConfig::default()
         });
@@ -1130,7 +1136,9 @@ fn chosen_controller_uses_steamvr_slot_even_for_duplicate_or_unknown_roles() {
 #[test]
 fn replay_preserves_shutdown_during_an_unwritten_save_and_external_retry_count() {
     use openut::calib_attempt::AttemptEnd;
-    let mut flow = CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+    let mut config = CalibrationFlowConfig::default();
+    config.fit.scale_method = openut_space::calib::ScaleMethod::Joint;
+    let mut flow = CalibrationFlow::new(config, AxisMap::IDENTITY, None);
     let mut runtime_pipeline = pipeline(AxisMap::IDENTITY);
     solve(
         &mut flow,
