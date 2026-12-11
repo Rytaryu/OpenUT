@@ -4,6 +4,16 @@ use openut_core::tracker::Serial;
 use openut_runtime::ConnId;
 use openut_runtime::pairing::{PairingAction, PairingNotice, PairingState, PairingView};
 
+/// The dialog repeats only unpair failures; main-window recovery copy stays separate.
+pub(super) fn dialog_notice_text(notice: Option<PairingNotice>) -> Option<&'static str> {
+    match notice {
+        Some(PairingNotice::TrackerChanged | PairingNotice::UnpairFailed) => {
+            notice_text(notice, false)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn notice_text(
     notice: Option<PairingNotice>,
     open_available: bool,
@@ -68,6 +78,29 @@ impl CardMotion {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dialog_repeats_only_unpair_failures_with_the_approved_copy() {
+        for notice in [PairingNotice::TrackerChanged, PairingNotice::UnpairFailed] {
+            assert_eq!(
+                dialog_notice_text(Some(notice)),
+                Some("ペアリングを解除できませんでした。もう一度押してください")
+            );
+            assert_eq!(
+                dialog_notice_text(Some(notice)),
+                notice_text(Some(notice), true)
+            );
+        }
+        for notice in [
+            None,
+            Some(PairingNotice::OpenFailed),
+            Some(PairingNotice::OpenExpired),
+            Some(PairingNotice::CloseFailed),
+            Some(PairingNotice::Unpaired),
+        ] {
+            assert_eq!(dialog_notice_text(notice), None);
+        }
+    }
+
     #[test]
     fn close_failure_recovery_is_shown_only_while_pairing_can_be_opened() {
         let failed = Some(PairingNotice::CloseFailed);

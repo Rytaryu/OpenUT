@@ -1,5 +1,8 @@
 //! Convert every state-machine update into setup success and tracking cues.
 
+#[cfg(test)]
+mod replay_tests;
+
 #[cfg(any(windows, test))]
 use openut_runtime::setup::{AreaOutcome, SetupView, Stage};
 
@@ -41,7 +44,9 @@ impl SetupCues {
         {
             let change = match (before.lost.is_some(), after.lost.is_some()) {
                 (false, true) => Some((SetupCue::TrackingLost, &mut self.lost_at_ms)),
-                (true, false) => Some((SetupCue::TrackingRestored, &mut self.restored_at_ms)),
+                (true, false) if !after.next_area_started => {
+                    Some((SetupCue::TrackingRestored, &mut self.restored_at_ms))
+                }
                 _ => None,
             };
             if let Some((cue, last)) = change
@@ -104,6 +109,69 @@ mod tests {
             remaining_s: 20,
         });
         view
+    }
+
+    #[test]
+    fn simultaneous_recovery_and_area_start_play_only_the_area_sound() {
+        let mut cues = SetupCues::default();
+        let ready = tracking_view();
+        let missing = lost(ready, true);
+        let started = SetupView {
+            next_area_started: true,
+            ..ready
+        };
+        let mut played = Vec::new();
+        cues.emit(1_000, missing, started, |cue| played.push(cue));
+        assert_eq!(played, [SetupCue::AreaStarted]);
+        assert_eq!(cues.restored_at_ms, None);
+    }
+
+    #[test]
+    fn recovery_before_a_separate_area_start_keeps_both_sounds() {
+        let mut cues = SetupCues::default();
+        let ready = tracking_view();
+        let missing = lost(ready, true);
+        let started = SetupView {
+            next_area_started: true,
+            ..ready
+        };
+        let mut played = Vec::new();
+        cues.emit(1_000, missing, ready, |cue| played.push(cue));
+        cues.emit(1_001, ready, started, |cue| played.push(cue));
+        assert_eq!(played, [SetupCue::TrackingRestored, SetupCue::AreaStarted]);
+    }
+
+    #[test]
+    fn recovery_omitted_for_an_area_start_preserves_the_last_audible_recovery_time() {
+        let mut cues = SetupCues::default();
+        let ready = tracking_view();
+        let missing = lost(ready, true);
+        let started = SetupView {
+            next_area_started: true,
+            ..ready
+        };
+        let mut played = Vec::new();
+        for (at, before, after) in [
+            (1_000, ready, missing),
+            (1_100, missing, ready),
+            (2_000, ready, missing),
+            // Recovery would pass its rate limit, but the area cue replaces it.
+            (4_100, missing, started),
+            (4_101, started, missing),
+            (4_102, missing, ready),
+        ] {
+            cues.emit(at, before, after, |cue| played.push((at, cue)));
+        }
+        assert_eq!(
+            played,
+            [
+                (1_000, SetupCue::TrackingLost),
+                (1_100, SetupCue::TrackingRestored),
+                (4_100, SetupCue::AreaStarted),
+                (4_101, SetupCue::TrackingLost),
+                (4_102, SetupCue::TrackingRestored),
+            ]
+        );
     }
 
     #[test]
