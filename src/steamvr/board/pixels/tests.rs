@@ -336,7 +336,7 @@ fn rocking_and_hover_change_pixels_and_no_button_is_drawn_while_saving() {
     );
     assert_ne!(
         board(font, view, 0, 100, false),
-        board(font, view, 0, 100, true)
+        board_with_controls(font, view, false, 0, 100, [false, true])
     );
     let saving = self::view(CalibrationStatus::Saving);
     let image = board(font, saving, 0, 100, true);
@@ -419,8 +419,12 @@ fn finish_calibrated_and_retry_render_the_approved_buttons_marks_and_guidance() 
         );
         assert_eq!(
             pixel(1215, 620),
-            if screen.side.is_some() { &IDLE } else { &BG },
-            "{name}: right outline"
+            match screen.side {
+                Some(button) if button.filled => &INK,
+                Some(_) => &IDLE,
+                None => &BG,
+            },
+            "{name}: right button"
         );
         for (index, button) in [screen.button, screen.side].into_iter().enumerate() {
             if let Some(button) = button {

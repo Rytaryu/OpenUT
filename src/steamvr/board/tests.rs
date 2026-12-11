@@ -236,7 +236,14 @@ fn configures_one_overlay_and_only_accepts_primary_presses_on_its_visible_button
     vr.respond(Ok(None));
     vr.tick(&mut board, state, collecting).unwrap();
     assert_eq!(
-        board.press(state, mouse(), Some(128.0)),
+        board.press(
+            state,
+            MouseEvent {
+                x: 1150.0,
+                ..mouse()
+            },
+            Some(128.0)
+        ),
         Some(BoardAction::Cancel)
     );
     assert_eq!(vr.attempts.len(), 6, "unchanged view does not upload again");
@@ -367,7 +374,14 @@ fn saving_visibility_uses_only_its_first_successful_image_reply() {
     vr.respond(Ok(None));
     vr.tick(&mut board, state, failed).unwrap();
     assert_eq!(
-        board.press(state, mouse(), Some(128.0)),
+        board.press(
+            state,
+            MouseEvent {
+                x: 1150.0,
+                ..mouse()
+            },
+            Some(128.0)
+        ),
         Some(BoardAction::RetrySave)
     );
     vr.tick(&mut board, state, saving).unwrap();
@@ -1142,6 +1156,14 @@ fn resetting_diagnostics_rejects_an_old_hover_upload_for_start_and_save_retry() 
             connected(1),
             MouseEvent {
                 kind: MouseEventKind::Move,
+                x: if matches!(
+                    previous.status,
+                    CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+                ) {
+                    1150.0
+                } else {
+                    90.0
+                },
                 ..mouse()
             },
             Some(200.0),
@@ -1291,46 +1313,40 @@ fn finish_then_retry_requires_distinct_buttons_and_an_acknowledged_retry_screen(
         sample_count: 100,
     });
     show_at_ms(&mut vr, &mut board, completed, 0);
-    assert_eq!(press_at_ms(&mut board, 504, 90.0), None);
+    assert_eq!(press_at_ms(&mut board, 5, 90.0), None);
     assert_eq!(
-        press_at_ms(&mut board, 505, 90.0),
+        press_at_ms(&mut board, 5, 1150.0),
         Some(BoardAction::Finish)
     );
     let calibrated = view(CalibrationStatus::Calibrated);
-    show_at_ms(&mut vr, &mut board, calibrated, 600);
-    assert_eq!(
-        press_at_ms(&mut board, 1105, 90.0),
-        None,
-        "second finish hits no button"
-    );
-    assert_eq!(press_at_ms(&mut board, 1105, 1150.0), None);
+    show_at_ms(&mut vr, &mut board, calibrated, 100);
+    assert_eq!(press_at_ms(&mut board, 105, 1150.0), None);
     assert!(board.pre_retry);
     assert!(
         !board.shown_pre_retry,
         "local selection waits for its image ACK"
     );
-    show_at_ms(&mut vr, &mut board, calibrated, 1200);
-    assert!(board.shown_pre_retry);
-    assert_eq!(press_at_ms(&mut board, 1704, 1150.0), None);
-    assert!(board.pre_retry, "499 ms cannot activate Back");
-    assert_eq!(press_at_ms(&mut board, 1705, 1150.0), None);
-    assert!(!board.pre_retry, "a second retry press only returns");
     assert_eq!(
-        press_at_ms(&mut board, 1705, 90.0),
+        press_at_ms(&mut board, 105, 90.0),
         None,
-        "old Start is inert after Back before ACK"
+        "no Start before ACK"
     );
-    show_at_ms(&mut vr, &mut board, calibrated, 1800);
-    assert_eq!(press_at_ms(&mut board, 2305, 1150.0), None);
-    show_at_ms(&mut vr, &mut board, calibrated, 2400);
-    assert_eq!(press_at_ms(&mut board, 2904, 90.0), None);
+    show_at_ms(&mut vr, &mut board, calibrated, 200);
+    assert!(board.shown_pre_retry);
+    assert_eq!(press_at_ms(&mut board, 205, 1150.0), None);
+    assert!(!board.pre_retry, "Back acts immediately after ACK");
     assert_eq!(
-        press_at_ms(&mut board, 2905, 90.0),
-        Some(BoardAction::Start)
+        press_at_ms(&mut board, 205, 90.0),
+        None,
+        "old Start stays inert after Back"
     );
+    show_at_ms(&mut vr, &mut board, calibrated, 300);
+    assert_eq!(press_at_ms(&mut board, 305, 1150.0), None);
+    show_at_ms(&mut vr, &mut board, calibrated, 400);
+    assert_eq!(press_at_ms(&mut board, 405, 90.0), Some(BoardAction::Start));
     vr.tick_at(
         &mut board,
-        Duration::from_millis(3000),
+        Duration::from_millis(500),
         true,
         connected(1),
         collecting_view(0, 20, None),
@@ -1340,11 +1356,12 @@ fn finish_then_retry_requires_distinct_buttons_and_an_acknowledged_retry_screen(
 }
 
 #[test]
-fn suppression_starts_on_the_successful_image_ack_not_the_observed_flow_change() {
+fn only_the_acknowledged_image_defines_buttons_and_new_buttons_act_immediately() {
     let mut board = ready_board();
     let mut vr = MockOverlay::default();
     let needed = view(CalibrationStatus::Needed);
     show_at_ms(&mut vr, &mut board, needed, 0);
+    assert_eq!(press_at_ms(&mut board, 5, 90.0), Some(BoardAction::Start));
     let collecting = collecting_view(0, 20, None);
     vr.tick_at(
         &mut board,
@@ -1355,59 +1372,67 @@ fn suppression_starts_on_the_successful_image_ack_not_the_observed_flow_change()
     )
     .unwrap();
     assert_eq!(
-        press_at_ms(&mut board, 800, 90.0),
+        press_at_ms(&mut board, 100, 90.0),
         Some(BoardAction::Start),
         "old image still defines the action"
     );
+    assert_eq!(press_at_ms(&mut board, 100, 1150.0), None);
     vr.respond(Ok(None));
     vr.tick_at(
         &mut board,
-        Duration::from_millis(900),
+        Duration::from_millis(105),
         true,
         connected(1),
         collecting,
     )
     .unwrap();
-    assert_eq!(press_at_ms(&mut board, 1399, 90.0), None);
+    assert_eq!(press_at_ms(&mut board, 105, 90.0), None);
     assert_eq!(
-        press_at_ms(&mut board, 1400, 90.0),
+        press_at_ms(&mut board, 105, 1150.0),
         Some(BoardAction::Cancel)
     );
 }
 
 #[test]
-fn roster_hover_and_failure_guidance_keep_the_guard_but_reopening_restarts_it() {
+fn roster_hover_guidance_and_reopening_allow_immediate_buttons_without_a_time_guard() {
     let mut board = ready_board();
     let mut vr = MockOverlay::default();
-    let needed = view(CalibrationStatus::Needed);
-    show_at_ms(&mut vr, &mut board, needed, 0);
-    let mut failed = view(CalibrationStatus::Failed(CalibrationFailure::Small));
-    show_at_ms(&mut vr, &mut board, failed, 600);
-    assert_eq!(board.blocked_until, Duration::from_millis(505));
-    failed.devices.controllers[0].moving = true;
-    show_at_ms(&mut vr, &mut board, failed, 700);
-    assert_eq!(board.blocked_until, Duration::from_millis(505));
-    let recal = view(CalibrationStatus::NeedsRecalibration);
-    show_at_ms(&mut vr, &mut board, recal, 800);
-    assert_eq!(press_at_ms(&mut board, 805, 90.0), Some(BoardAction::Start));
-    assert_eq!(board.blocked_until, Duration::from_millis(505));
-    // Hover triggers an upload with the same buttons and must not restart the guard.
-    show_at_ms(&mut vr, &mut board, recal, 900);
-    assert_eq!(board.blocked_until, Duration::from_millis(505));
+    for (ms, current) in [
+        (0, view(CalibrationStatus::Needed)),
+        (
+            100,
+            view(CalibrationStatus::Failed(CalibrationFailure::Small)),
+        ),
+        (200, view(CalibrationStatus::NeedsRecalibration)),
+    ] {
+        show_at_ms(&mut vr, &mut board, current, ms);
+        assert_eq!(
+            press_at_ms(&mut board, ms + 5, 90.0),
+            Some(BoardAction::Start)
+        );
+    }
+    let mut recal = view(CalibrationStatus::NeedsRecalibration);
+    recal.devices.controllers[0].moving = true;
+    show_at_ms(&mut vr, &mut board, recal, 300);
+    assert_eq!(press_at_ms(&mut board, 305, 90.0), Some(BoardAction::Start));
     vr.tick_at(
         &mut board,
-        Duration::from_millis(1000),
+        Duration::from_millis(400),
         false,
         connected(1),
         recal,
     )
     .unwrap();
-    show_at_ms(&mut vr, &mut board, recal, 1100);
-    assert_eq!(press_at_ms(&mut board, 1599, 90.0), None);
-    assert_eq!(
-        press_at_ms(&mut board, 1600, 90.0),
-        Some(BoardAction::Start)
-    );
+    assert_eq!(press_at_ms(&mut board, 400, 90.0), None);
+    vr.tick_at(
+        &mut board,
+        Duration::from_millis(401),
+        true,
+        connected(1),
+        recal,
+    )
+    .unwrap();
+    assert_eq!(press_at_ms(&mut board, 401, 90.0), Some(BoardAction::Start));
 }
 
 #[test]
@@ -1531,24 +1556,339 @@ fn late_retry_image_ack_cannot_restore_a_cancelled_retry_selection() {
         assert_eq!(
             press_at_ms(&mut board, 2000, 90.0),
             None,
-            "no stale Start after reset, even beyond the guard"
+            "no stale Start after reset, regardless of elapsed time"
         );
     }
 }
 
 #[test]
-fn save_retry_also_observes_the_exact_image_ack_boundary() {
+fn save_retry_acts_at_the_image_ack_boundary_and_only_on_the_right() {
     let mut board = ready_board();
     let mut vr = MockOverlay::default();
-    show_at_ms(
-        &mut vr,
-        &mut board,
-        view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed)),
-        0,
-    );
-    assert_eq!(press_at_ms(&mut board, 504, 90.0), None);
+    let failed = view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed));
+    show_at_ms(&mut vr, &mut board, failed, 0);
+    assert_eq!(press_at_ms(&mut board, 5, 90.0), None);
     assert_eq!(
-        press_at_ms(&mut board, 505, 90.0),
+        press_at_ms(&mut board, 5, 1150.0),
         Some(BoardAction::RetrySave)
     );
+}
+
+#[test]
+fn left_controls_only_start_and_all_other_controls_keep_the_approved_right_geometry() {
+    // Representative 32 px label widths keep geometry coverage independent of installed fonts.
+    let label_width = |button: model::Button| match button.action {
+        model::ButtonAction::Start => 417.0,
+        model::ButtonAction::Cancel => 96.0,
+        model::ButtonAction::Finish | model::ButtonAction::Back => 64.0,
+        model::ButtonAction::Retry => 128.0,
+        model::ButtonAction::RetrySave => 257.0,
+    };
+    let needed = view(CalibrationStatus::Needed);
+    let start = layout::control_rect(417.0, true, false);
+    for (current, retry) in [
+        (needed, false),
+        (view(CalibrationStatus::NeedsRecalibration), false),
+        (
+            view(CalibrationStatus::Failed(CalibrationFailure::Small)),
+            false,
+        ),
+        (collecting_view(35, 15, None), false),
+        (view(CalibrationStatus::Saving), false),
+        (
+            view(CalibrationStatus::Completed {
+                position_rms_m: 0.01,
+                sample_count: 100,
+            }),
+            false,
+        ),
+        (
+            view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed)),
+            false,
+        ),
+        (view(CalibrationStatus::Calibrated), false),
+        (view(CalibrationStatus::Calibrated), true),
+    ] {
+        let screen = model::screen_for(current, retry);
+        if let Some(button) = screen.button {
+            assert_eq!(button.action, model::ButtonAction::Start);
+            assert_eq!(
+                layout::control_rect(label_width(button), button.filled, false),
+                start
+            );
+        }
+        if let Some(button) = screen.side {
+            assert_ne!(button.action, model::ButtonAction::Start);
+            let rect = layout::control_rect(label_width(button), button.filled, true);
+            assert_eq!(rect.x + rect.width, 1216.0);
+            assert_eq!(rect.y + rect.height, 664.0);
+            assert_eq!(rect.height, 80.0);
+            assert!(
+                rect.x > start.x + start.width,
+                "right control overlaps Start: {button:?}"
+            );
+            if button.filled {
+                assert!(rect.width >= 240.0);
+            }
+        }
+        if matches!(
+            current.status,
+            CalibrationStatus::Collecting { .. }
+                | CalibrationStatus::Completed { .. }
+                | CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+        ) {
+            assert!(screen.button.is_none());
+            assert!(screen.side.is_some());
+        }
+    }
+}
+
+#[test]
+fn repeated_presses_at_the_same_position_follow_the_designs_post_click_transition_table() {
+    let calibrated = view(CalibrationStatus::Calibrated);
+    let completed = view(CalibrationStatus::Completed {
+        position_rms_m: 0.01,
+        sample_count: 100,
+    });
+    // The final bool distinguishes safe Retry/Back navigation from an inert position.
+    for (name, before, retry, x, first, after, second, final_retry) in [
+        (
+            "start-needed",
+            view(CalibrationStatus::Needed),
+            false,
+            90.0,
+            Some(BoardAction::Start),
+            collecting_view(0, 20, None),
+            None,
+            false,
+        ),
+        (
+            "start-recalibration",
+            view(CalibrationStatus::NeedsRecalibration),
+            false,
+            90.0,
+            Some(BoardAction::Start),
+            collecting_view(0, 20, None),
+            None,
+            false,
+        ),
+        (
+            "start-failed",
+            view(CalibrationStatus::Failed(CalibrationFailure::Small)),
+            false,
+            90.0,
+            Some(BoardAction::Start),
+            collecting_view(0, 20, None),
+            None,
+            false,
+        ),
+        (
+            "start-retry",
+            calibrated,
+            true,
+            90.0,
+            Some(BoardAction::Start),
+            collecting_view(0, 20, None),
+            None,
+            false,
+        ),
+        (
+            "cancel-without-previous",
+            collecting_view(0, 20, None),
+            false,
+            1150.0,
+            Some(BoardAction::Cancel),
+            view(CalibrationStatus::Needed),
+            None,
+            false,
+        ),
+        (
+            "cancel-with-previous",
+            collecting_view(0, 20, None),
+            false,
+            1150.0,
+            Some(BoardAction::Cancel),
+            calibrated,
+            None,
+            true,
+        ),
+        (
+            "finish",
+            completed,
+            false,
+            1150.0,
+            Some(BoardAction::Finish),
+            calibrated,
+            None,
+            true,
+        ),
+        (
+            "retry", calibrated, false, 1150.0, None, calibrated, None, false,
+        ),
+        (
+            "back", calibrated, true, 1150.0, None, calibrated, None, true,
+        ),
+        (
+            "save-retry",
+            view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed)),
+            false,
+            1150.0,
+            Some(BoardAction::RetrySave),
+            view(CalibrationStatus::Saving),
+            None,
+            false,
+        ),
+    ] {
+        let mut board = ready_board();
+        let mut vr = MockOverlay::default();
+        board.pre_retry = retry;
+        show_at_ms(&mut vr, &mut board, before, 0);
+        assert_eq!(press_at_ms(&mut board, 5, x), first, "first: {name}");
+        show_at_ms(&mut vr, &mut board, after, 100);
+        assert_eq!(press_at_ms(&mut board, 105, x), second, "second: {name}");
+        assert_eq!(board.pre_retry, final_retry, "navigation: {name}");
+    }
+    for after in [
+        completed,
+        view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed)),
+    ] {
+        let mut board = ready_board();
+        let mut vr = MockOverlay::default();
+        show_at_ms(&mut vr, &mut board, after, 0);
+        assert_ne!(press_at_ms(&mut board, 5, 1150.0), Some(BoardAction::Start));
+    }
+}
+
+#[test]
+fn changes_just_before_a_press_follow_the_designs_external_transition_table() {
+    let recal = view(CalibrationStatus::NeedsRecalibration);
+    let calibrated = view(CalibrationStatus::Calibrated);
+    let completed = view(CalibrationStatus::Completed {
+        position_rms_m: 0.01,
+        sample_count: 100,
+    });
+    let save_failed = view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed));
+    for (name, before, retry, x, after, expected) in [
+        (
+            "cancel-before-timeout",
+            collecting_view(0, 20, None),
+            false,
+            1150.0,
+            view(CalibrationStatus::Failed(CalibrationFailure::Small)),
+            None,
+        ),
+        (
+            "cancel-before-fit",
+            collecting_view(99, 0, None),
+            false,
+            1150.0,
+            view(CalibrationStatus::Saving),
+            None,
+        ),
+        (
+            "start-before-tracker-button",
+            view(CalibrationStatus::Needed),
+            false,
+            90.0,
+            collecting_view(0, 20, None),
+            None,
+        ),
+        (
+            "start-before-space-change",
+            view(CalibrationStatus::Needed),
+            false,
+            90.0,
+            recal,
+            Some(BoardAction::Start),
+        ),
+        (
+            "finish-before-space-change",
+            completed,
+            false,
+            1150.0,
+            recal,
+            None,
+        ),
+        (
+            "retry-before-space-change",
+            calibrated,
+            false,
+            1150.0,
+            recal,
+            None,
+        ),
+        (
+            "back-before-space-change",
+            calibrated,
+            true,
+            1150.0,
+            recal,
+            None,
+        ),
+        (
+            "save-retry-before-space-change-no-previous",
+            save_failed,
+            false,
+            1150.0,
+            view(CalibrationStatus::Needed),
+            None,
+        ),
+        (
+            "save-retry-before-space-change-with-previous",
+            save_failed,
+            false,
+            1150.0,
+            recal,
+            None,
+        ),
+    ] {
+        let mut board = ready_board();
+        let mut vr = MockOverlay::default();
+        board.pre_retry = retry;
+        show_at_ms(&mut vr, &mut board, before, 0);
+        show_at_ms(&mut vr, &mut board, after, 100);
+        assert_eq!(press_at_ms(&mut board, 105, x), expected, "{name}");
+    }
+}
+
+#[test]
+fn moved_buttons_still_act_only_on_primary_button_down() {
+    for (current, expected) in [
+        (collecting_view(0, 20, None), BoardAction::Cancel),
+        (
+            view(CalibrationStatus::Completed {
+                position_rms_m: 0.01,
+                sample_count: 100,
+            }),
+            BoardAction::Finish,
+        ),
+        (
+            view(CalibrationStatus::Failed(CalibrationFailure::SaveFailed)),
+            BoardAction::RetrySave,
+        ),
+    ] {
+        let mut board = ready_board();
+        let mut vr = MockOverlay::default();
+        show_at_ms(&mut vr, &mut board, current, 0);
+        for kind in [
+            MouseEventKind::Move,
+            MouseEventKind::ButtonUp,
+            MouseEventKind::Leave,
+        ] {
+            assert_eq!(
+                board.press_at(
+                    Duration::from_millis(5),
+                    connected(1),
+                    MouseEvent {
+                        x: 1150.0,
+                        kind,
+                        ..mouse()
+                    },
+                    [Some(417.0), Some(128.0)]
+                ),
+                None
+            );
+        }
+        assert_eq!(press_at_ms(&mut board, 5, 1150.0), Some(expected));
+    }
 }
