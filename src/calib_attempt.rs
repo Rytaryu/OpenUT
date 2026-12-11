@@ -523,6 +523,10 @@ struct SavedFitDiagnostics {
         deserialize_with = "deserialize_stage1"
     )]
     stage1: Option<StageOneDiagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage1_position_rms_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage1_free_position_rms_m: Option<f64>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -1260,7 +1264,9 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
             .pair
             .is_none_or(|pair| pair.correlation.is_finite())
         && diagnostics.fit.as_ref().is_none_or(|fit| {
-            fit.stage2_grip_shift_mm.is_none_or(f64::is_finite)
+            fit.stage1_position_rms_m.is_none_or(f64::is_finite)
+                && fit.stage1_free_position_rms_m.is_none_or(f64::is_finite)
+                && fit.stage2_grip_shift_mm.is_none_or(f64::is_finite)
                 && fit
                     .stationary_point_m
                     .is_none_or(|p| [p.x, p.y, p.z].into_iter().all(f64::is_finite))

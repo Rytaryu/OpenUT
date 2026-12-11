@@ -16,6 +16,8 @@
 - 書き込みは GitHub App（`openut-docs`）で行い、オーナー本人の書き込みと見分けられるようにする（D-84）。エージェントには GitHub の認証情報を渡さず、書き込みは Actions のコードが行う（D-113）。
 - 無料枠で送った内容は、Google の製品の改善に使われる。オーナーは了承している（D-116、#279）。送るのは、公開レポジトリの中身と、Issue・PR の文だけ。
 - PAUSED、二重の起動の防止、回数の上限、レビューへの受け渡しは、ほかの担当と同じ決まりを保つ（#224 のオーナーの依頼）。
+- 必須検査・レビュー通知・自動マージの対象にする文書用 App の PR は、作成者の `user.login` が `openut-docs[bot]`、`user.type` が `Bot`、`user.id` が `363834118` で、head と base がともに `Rytaryu/OpenUT` のものだけ。変更ファイルは改名前のパスも含めてすべて `README.md` または `docs/guide/` の範囲（`DOCS_OWNED`）にあることを要求する（#845 の PM 判断）。
+- 文書用 App の PR の `PR check status` は main の読み取り専用コードで範囲と必須検査を確認する。JSON の `head` は対象 PR の最新 SHA、`source` は実際にチェックアウトした読み取り専用コードの SHA を示す。
 
 ## 1. 全体の流れ
 
@@ -206,7 +208,7 @@ agent のジョブが持つ秘密は `GEMINI_API_KEY` だけ（`GITHUB_TOKEN` �
   - アプリの権限は、Contents・Issues・Pull requests の読み書きだけ（#224 の 1 回目の設定）。Actions と Workflows の権限はない（ワークフローのファイルを変えるプッシュは、GitHub が断る）。
 - 書き込みは `openut-docs[bot]` の名前になる。オーナー本人の書き込み（アプリを通さない）とも、ほかの担当の書き込み（オーナーのアカウントで、アプリを通す）とも見分けられる（D-84 の決まりを保つ）。仕組み（`handoff.mjs`）が承認として数えるのは、これまでどおり、レビュー担当のアプリの `REVIEW:` だけ。
 - publish が自分を起こす（2.2）のは、`GITHUB_TOKEN`（`actions: write`）で行う。アプリには Actions の権限を足さない。
-- **アプリのトークンで付けたラベルは、ワークフローを起動する**（`GITHUB_TOKEN` ではないため）。PR に `role:review` を付ければ、`handoff-events.yml` がレビュー担当に知らせる。PR をアプリのトークンで作れば、CI（`ci.yml` の `pull_request`）も承認待ちにならずに動く（`GITHUB_TOKEN` で作った PR の CI は承認待ちになる。2.1 の文書）。
+- **アプリのトークンで付けたラベルは、ワークフローを起動する**（`GITHUB_TOKEN` ではないため）。publish は PR に分類のラベルと `waiting` を付ける。`handoff` が最新 SHA の必須検査 6 群の成功を確認してから `role:review` を付け、レビュー担当へ通知する（6.4）。PR をアプリのトークンで作れば、CI（`ci.yml` の `pull_request`）も承認待ちにならずに動く（`GITHUB_TOKEN` で作った PR の CI は承認待ちになる。2.1 の文書）。
 
 ### 6.2 コミットとブランチ
 
@@ -259,10 +261,12 @@ Closes #<Issue>
 
 | 場面（印 `outcome=`） | 1 | 2 | 3 | 4 |
 |---|---|---|---|---|
-| Issue から PR を出した（`pr`） | ref と PR を作る | PR に `role:review` | Issue の `role:docs` を外す | Issue に結果のコメント（`report.md` と PR の番号） |
-| PR を直した（`revised`） | ref を進める | PR に結果のコメント（`reply.md`） | PR の `role:docs` を外す | PR に `role:review` |
-| PR を直さずに答えた（`answered`） | — | PR に結果のコメント（`reply.md`） | PR の `role:docs` を外す | PR に `role:review` |
+| Issue から PR を出した（`pr`） | ref と PR を作る | PR に分類のラベルと `waiting` | Issue の `role:docs` を外す | Issue に結果のコメント（`report.md` と PR の番号） |
+| PR を直した（`revised`） | ref を進める | PR に結果のコメント（`reply.md`） | PR の古い担当ラベルを外す | PR に `waiting` |
+| PR を直さずに答えた（`answered`） | — | PR に結果のコメント（`reply.md`） | PR の古い担当ラベルを外す | PR に `waiting` |
 | 失敗（7 章） | — | 対象に結果のコメント | 渡す先が `role:pm` なら付け替える。試し直すなら、ラベルはそのまま | — |
+
+上の 3 つの成功時も、publish は `role:review` を付けず、古い担当ラベルを外して `waiting` を付け直す。0 章の条件に合い、ほかの担当への依頼がなく、正式な App が最新のレビューより後に `waiting` を付けたイベントのある PR を、`handoff` が検査する。同じ SHA のまま回答した場合も、このイベントごとに再レビューを依頼でき、同じイベントでは通知を重複させない。最新 SHA の通常 CI、Windows build、CodeQL の解析・検出結果・解析データ・未解決アラートがすべて成功してから、`waiting` を外して `role:review` を付け、レビュー担当へ通知する。未完了や読み取りに失敗した検査は保留し、成功にしない。ドキュメント担当は検査の完了を待てないため、作成者による成功確認に代えて、この `handoff` の確認を条件にする。検査失敗や競合は残作業を記録して `role:pm` に渡し、実装の移管を依頼する。独立レビュー、保留、main の検査の条件はほかの担当と同じにする（`roles/README.md` 6 章）。
 
 着手のコメント（start）:
 
@@ -426,7 +430,7 @@ DA-3 と DA-4 が main に入ってから入れる。
 本番の最初の回（#225）で確かめる（PM。実装計画の 11 章の「確かめたあと」）。
 
 1. アプリの slug が `openut-docs`（書き込みの名前が `openut-docs[bot]`）であること。違えば、start が何も書かずに失敗するので、定数を直す。アプリの権限が、作成時の手順（[削除前の記録](https://github.com/Rytaryu/OpenUT/blob/1cf71ffe421c74b8cddc124a2ec027505f17a2f1/tools/docs-runner/README.md)の 1 章）どおり Contents・Issues・Pull requests の読み書きだけで、Actions と Workflows がないこと（オーナーの画面でしか見られない。DA-3 の前に、PM がオーナーに 1 行で確かめてもらう）。
-2. アプリのトークンで作った PR で、CI が承認待ちにならずに動くこと。アプリのトークンで付けた `role:review` で、`handoff-events.yml` が動き、レビュー担当に届くこと。
+2. アプリのトークンで作った PR で、CI が承認待ちにならずに動くこと。公開時は `waiting` となり、最新 SHA の必須検査 6 群が成功する前にはレビュー担当へ通知されず、成功後に `handoff` が `role:review` を付けて通知すること。
 3. Hydrogen が、`/workspace/openut` ではなく `/workspace/work` を書き直すこと（検証では、複製の中の `README.md` を書き直させた）。複製の側を書き直したときは `no_change` で `role:pm` に戻るので、そうなったら、設計を直す（指示文を強めるか、複製の側を取り出す形に戻す）。
 4. 2 回目の `cancelled` の原因（分からないまま）。3 回のうち 1 回の割合で起きるなら、1 件に 3 回の試行で、ほぼ通る見込み（1/27 で `role:pm` に戻る）。
 5. 無料枠の回数の上限（429 が出るまで分からない）。

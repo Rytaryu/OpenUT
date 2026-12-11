@@ -1,6 +1,6 @@
 # OpenUT CI/CD の監査と変更前後の計測
 
-調査日: 2026-12-09 JST。対象: #767、#808。変更前の基準: main `962e4e5b6b660a60792ef80b7d3e11b52965e657`。変更後の実装・手順の基準: main `6ab88b867b367cd8e28d105dc56d931b1801184c`（#805〜#807をマージ済み）。時刻の明記がない表は所要時間を示す。
+調査日: 2026-12-09 JST。追記: 2026-12-10 JST。対象: #767、#808。変更前の基準: main `962e4e5b6b660a60792ef80b7d3e11b52965e657`。変更後の実装・手順の基準: main `6ab88b867b367cd8e28d105dc56d931b1801184c`（#805〜#807をマージ済み）。追記の基準: main `bbc36187ca7cc04c8b78c029ca630ac5c2b53b43`（#840までマージ済み）。時刻の明記がない表は所要時間を示す。
 
 ## 変更前の構成
 
@@ -142,7 +142,7 @@ Innoの2回のCargo起動で`Finished`までに要した時間は、順に0.51/0
 
 実装担当の[再レビュー依頼](https://github.com/Rytaryu/OpenUT/pull/810#issuecomment-7535667296)後、[検査待機コメント](https://github.com/Rytaryu/OpenUT/pull/810#issuecomment-7535685446)が09:18:50 JSTに記録された。通常CIがsuccessになった後の[handoff 48195037628](https://github.com/Rytaryu/OpenUT/actions/runs/48195037628)も09:21:04 JSTに、後続の[48195232778](https://github.com/Rytaryu/OpenUT/actions/runs/48195232778)も09:22:13 JSTに`required checks pending: next run`を記録している。後続runはmain `6ab88b8`と`SecurityEvents: read`で実行された。成功・待機の項目別状態はログにないため、どの条件が不足しているかはこの記録だけでは特定できない。09:22 JSTまでのコメントに`review-ready`はない。
 
-失敗コメントは失敗した項目名だけを表示するため、返却成功からCodeQLの解析・アラートAPIの読取成功は推定できない。Actionsログに読み取り権限があること、CodeQLの解析ジョブが成功したこと、APIで現在の解析データと未解決アラートを確認できたことは、それぞれ別の証拠である。現時点では新しいhandoffによる全検査後のレビュー通知と、CodeQL APIの全成功は運用記録で未確認として残す。
+失敗コメントは失敗した項目名だけを表示するため、返却成功からCodeQLの解析・アラートAPIの読取成功は推定できない。Actionsログに読み取り権限があること、CodeQLの解析ジョブが成功したこと、APIで現在の解析データと未解決アラートを確認できたことは、それぞれ別の証拠である。09:22 JST時点では新しいhandoffによる全検査後のレビュー通知と、CodeQL APIの全成功は未確認だった。その後の復旧は次の追記に記録する。
 
 ### 合成データによる障害と回復の確認
 
@@ -150,12 +150,74 @@ main `6ab88b8`で既存の`pr-checks.test.mjs`、`main-health.test.mjs`、`hando
 
 確認した条件は必須ジョブ欠落・未完了・取消・旧SHA・読取失敗を成功にしないこと、#782の未解決CodeQLアラート4件、失敗ジョブだけの再実行、同じSHAへの通知再試行と新SHAでの明示的なレビュー再依頼である。mainではCIとWindows buildの独立した失敗、障害Issueの重複防止、通常マージの停止、承認・最新SHAの検査・保留・競合を守った修復PR1件だけの例外、mainで両検査が回復した後のIssue完了を確認する。古いrunの再試行成功で新しい障害を解除しない条件も含む。実運用の障害・修復・回復を観測したという意味ではない。
 
+## 12月10日の運用確認
+
+[#815の完了報告](https://github.com/Rytaryu/OpenUT/issues/815#issuecomment-7556866459)と実際のActions・コメントを照合した。既存の成功した検査や復旧操作は繰り返していない。
+
+| 対象 | 運用で確認した結果 | 限界 |
+|---|---|---|
+| #809・#811・#812の受け渡し | [読み取り専用の検査ログ](https://github.com/Rytaryu/OpenUT/actions/runs/48287889199/job/148247322133)で、各headの必須6群がsuccess。CodeQL uploadは`analysis-verified`、alertsは`alerts-clear`、両方の`refMode`は`head` | 解析データとアラートAPIの正常読取を確認した当時のheadに対する証拠で、以後のSHAへ流用しない |
+| レビュー通知とマージ | [#809](https://github.com/Rytaryu/OpenUT/pull/809#issuecomment-7548973111)・[#811](https://github.com/Rytaryu/OpenUT/pull/811#issuecomment-7548976299)・[#812](https://github.com/Rytaryu/OpenUT/pull/812#issuecomment-7548979456)の最新headへの`review-ready`は各1件。その後に独立レビューとマージを確認 | Draftの#810は引き続き未マージで、`review-ready`なし |
+| 作成した回でのCI修正 | #826の[追加Windowsテストの失敗を修正](https://github.com/Rytaryu/OpenUT/pull/826#issuecomment-7550350866)し、[新SHAの必須6群成功](https://github.com/Rytaryu/OpenUT/pull/826#issuecomment-7550837150)後に[レビュー通知](https://github.com/Rytaryu/OpenUT/pull/826#issuecomment-7550871768)、独立レビュー、マージ | 通常の失敗を次の作業回へ戻す旧手順は#815で変更済み。現行は作成者が同じ作業回で修正し、例外的な中断だけ明示的に再開依頼する |
+| 現在のmain | `bbc36187`の[CI 48372588199](https://github.com/Rytaryu/OpenUT/actions/runs/48372588199)と[Windows build 48372593691](https://github.com/Rytaryu/OpenUT/actions/runs/48372593691)がattempt 1でsuccess | 現在の成功と、障害からの回復経路の検証は区別する |
+
+### mainの障害と回復
+
+#821はmain `6ab88b8`の[定期CI 48223613308](https://github.com/Rytaryu/OpenUT/actions/runs/48223613308)の失敗で、Windows build自体の障害ではない。[通常マージ停止の記録](https://github.com/Rytaryu/OpenUT/issues/821#issuecomment-7540376351)を維持し、修復PR #822のhead `2c883d8`は必須6群成功後に[独立レビューで承認](https://github.com/Rytaryu/OpenUT/pull/822#issuecomment-7540598429)された。受け渡し自体にも障害があったため、[#823の例外手順](https://github.com/Rytaryu/OpenUT/issues/823)で2026-12-09 15:17:55 JSTに手動で通常マージされた。
+
+マージSHA `f737e23d009f2c80136a4c74ce59480ae91c3cb5`の[CI 48242636422](https://github.com/Rytaryu/OpenUT/actions/runs/48242636422)と[Windows build 48242636414](https://github.com/Rytaryu/OpenUT/actions/runs/48242636414)はsuccessになり、[botが回復を記録](https://github.com/Rytaryu/OpenUT/issues/821#issuecomment-7542572469)して15:30:55 JSTに#821を閉じた。これは実際のCI障害、独立承認した修復、mainの両検査による回復の記録である。Windows buildの障害や、自動処理による限定修復PRのマージが成功した実例には数えない。
+
+追記時にmainのfailure run一覧を`branch=main&status=failure&per_page=100`で取得し、全24件を確認した。`timed_out`・`action_required`・`startup_failure`も個別に取得し、各0件だった。#807反映後のfailureは上のCI 1件で、Windows buildの最後のfailureは変更前の[47857484025](https://github.com/Rytaryu/OpenUT/actions/runs/47857484025)だった。新しい監視がWindows build自体の自然な障害を検出し、通常マージ停止、限定修復、回復解除まで進む運用例は未観測である。合成テストで確認した条件と、この未観測の運用条件を混同しない。
+
+### 保護設定の再確認
+
+| 読み取った範囲 | 結果 | 判断できないこと |
+|---|---|---|
+| 公開ruleset一覧と[Protect main](https://github.com/Rytaryu/OpenUT/rules/28450614)の詳細 | 有効な1件。default branchを対象に削除禁止とnon-fast-forward禁止。必須チェック・コードスキャン規則はこのrulesetにない。bypass actorは空で、接続のbypassは`never` | 従来のbranch protectionを含め、ほかの保護がないとは断定しない |
+| `branches/main`の概要 | `protected: true`。簡略`protection`は`enabled: false`、必須チェックは`off`で一覧は空 | この概要だけでは保護設定全体を確定できない |
+| `branches/main/protection` | 403 `Resource not accessible by integration` | 必須チェック、承認、管理者への適用などの従来設定は未確認 |
+| `rules/branches/main` | 接続が対応するAPIの範囲外で400 | ブランチに実際に適用される全規則を、この接続では照合できない |
+| handoffの必須検査 | 実装はCI、Windows build、CodeQL analysis/result/upload/alertsの6群を照合。#815で解析・アラートAPIの正常読取を確認 | botの検査条件はGitHubのサーバー側保護設定の証拠にはしない。コードスキャン保護の設定・迂回可否は未確認 |
+
+GitHubの設定を変更せず、保護条件が未確認の部分を根拠に検査を削らない。
+
+## ローカルでのキャッシュ比較
+
+2026-12-10 JSTに、Rustソースと検査スクリプトをmain `bbc36187`に固定し、同じ`bash .github/scripts/verify.sh`を冷間と復元後に1回ずつ実行した。冷間は専用の空の`target`から開始した。成功後に`target`を非圧縮tarへ保存し、元の`target`を削除して同じ絶対パスへ復元してから、温間の検査を実行した。2回ともfmt・全機能clippy・全機能test・Nodeの検査を省略していない。
+
+| 固定した条件 | 値 |
+|---|---|
+| OS・アーキテクチャ | Linux 6.18.64、x86_64、Rust host `x86_64-unknown-linux-gnu` |
+| Rust・Cargo・Node | rustc 1.100.0 (`0ef1bc386`)、cargo 1.100.0、Node v24.22.3 |
+| lockfile | Cargo.lock SHA-256 `5f60923c95394979d6f73d693a4ee7da3737c3af940e06da9c8d6048c6488c49` |
+| 機能・プロファイル | `--all-features --locked`、dev/test、debug情報0、incremental 0、`CARGO_BUILD_JOBS=1` |
+| 依存取得 | 両方とも取得済みの同じCargo registryを使用。依存ダウンロードがない状態でコンパイルキャッシュの有無を比較 |
+| 保存・復元 | ファイル2,839件、論理サイズ731,708,138バイト、tar 711,434,240バイト。保存2.322秒、復元0.932秒 |
+
+時刻はJST、所要時間は秒で、小数第1位に丸めた。段階の境界は`##verify-step`とCargoの`Finished`を受信した時刻で測った。
+
+| 段階 | 冷間・04:49:35開始 | 復元後・04:55:55開始 |
+|---|---:|---:|
+| fmt | 2.8 | 2.1 |
+| clippy | 61.6 | 0.3 |
+| test用コンパイル | 125.1 | 0.2 |
+| test実行とdoctest | 134.9 | 134.9 |
+| Nodeスクリプト検査 | 26.9 | 32.1 |
+| 検査の総時間 | 351.3 | 169.6 |
+| 復元時間を含む総時間 | 復元なし | 170.5 |
+
+2回ともRust 2,583件・Node 436件が成功し、失敗・無視・取消は0件だった。冷間は`Compiling`が70行、`Checking`が40行あり、復元後は両方0行だった。全体検査に含まれる`main-health.test.mjs`と`handoff.test.mjs`で、Windows buildだけが失敗した場合の停止、修復PRを1件に限定する条件、旧runの再試行で未回復の障害を解除しないことを確認した。これらは偽APIを使った自動テストで、実際のmainの障害を起こしていない。LinuxではWindows専用のInno検査やrelease既定exe checkは実行しないため、その所要時間は上のActionsの計測を参照する。
+
+冷間ログのSHA-256は`1594e18ad900bff1d5d84e651386b6c85b1be42940778bf77f93d8c46aba99bf`、復元後ログは`6e18a893c1a62f5e0b5b86a5f3654589066f95d41236baaffd9f9be5a94934fe`である。
+
+同じホストでは別の作業ツリーのコンパイルも並行したため、CPU負荷は統制していない。冷間・温間の各1件で、GitHubのWindows runnerとはOS、並列数、debug設定も異なる。ローカル復元は1件成功したが、Actionsのキャッシュ要求は0件で、実際のヒット率、転送時間、圧縮後サイズ、総ジョブ時間は未計測である。復元したローカルファイルを正式リリースやmainの配布物へ渡していない。
+
 ## キャッシュと検査範囲の判断
 
 | 対象 | 今回の判断 | 実測と残る条件 |
 |---|---|---|
 | Innoの再コンパイル | #806の機能集合の統一を維持する | 6件で再コンパイルなし、stepは2〜3秒。対象の存在確認と1テスト実行を保ったまま効果を確認できた |
-| Rust依存・コンパイルキャッシュ | 今回は追加しない | clippy・testコンパイルは引き続き時間を要するが、復元時間・容量・ヒット率・冷間/温間の比較は未計測で、導入効果は未確定。すべての品質条件を読む実運用確認を先に終える。PR由来のキャッシュ・成果物を特権リリースへ持ち込まない |
+| Rust依存・コンパイルキャッシュ | 今回は追加しない | ローカルの同じheadでは再コンパイルを避けられたが、約711MBの非圧縮tarを保存した1組の結果である。Actionsの転送・圧縮・復元、Windows、ソース更新時の無効化と実際のヒット率は未計測で、CIの短縮率は出さない。効果を確定できない段階でキャッシュの権限・キー・保存容量の管理を追加しない。PR由来のキャッシュ・成果物を特権リリースへ持ち込まない |
 | 文書だけのPR | 全検査を維持する | #799/#801でもWindows CIは9分43秒/12分08秒、buildは6分11秒/7分43秒かかる。一方、文書PRで#806のPR配布物検査も成功した。必要な検査を省く分類条件と、読めていないbranch protectionを確定せずに省略しない |
 | PRとmainの実行 | 両方を維持する | PRはマージ前のhead、mainはマージ後の履歴と開発配布物を確認する。PRから配布物を公開せず、mainでアップロード成功を確認した。最新SHAの必須検査とmainの回復判定も参照するため、同じ目的の重複とみなさない |
 | 毎日03:23 JSTのCI | 維持する | 対象の成功6件に日次実行は含まれず、削減効果の比較がない。pushがない日のmain検査という既存の目的を残す |
@@ -166,11 +228,11 @@ main `6ab88b8`で既存の`pr-checks.test.mjs`、`main-health.test.mjs`、`hando
 
 ## 未確認の条件と次の作業
 
-#808と#767は未確認の条件を残して継続する。変更後の複数回の計測、Innoの再コンパイル解消、PR配布物検査、検査中の保留と失敗返却、合成データによる障害・限定修復・回復は確認できた。次の運用確認を残す。
+#808と#767はWindows build自体の障害・限定修復・回復の運用例と、読み取れない保護設定を未確認として継続する。#815で確認済みの6群の成功、CodeQL APIの正常読取、レビュー通知、同じ作業回でのCI修正は残件から外した。
 
-1. 既存のPRの最新SHAがすべて成功した後、`review-ready`の記録とレビュー通知を確認する。`readPrChecks`が6群すべてをsuccessにしたことを根拠に、CodeQLの解析データ・アラートAPIの正常読取を確定する。読取失敗や不足があれば、その固定理由だけを記録して修正する。アラートの内容やパスは公開しない。
-2. mainのWindows build失敗・修復・回復の実運用例は未観測である。既存の失敗結果と合成テストの確認を維持し、次の自然な障害があれば障害Issue1件、通常マージ停止、修復PRの条件、main両検査の回復記録を照合する。観測を作るためにmainを故意に失敗させない。
-3. キャッシュを試す場合は、同じ検査内容と固定した条件で冷間・温間、復元時間、容量、ヒット率、総ジョブ時間を計測する。検査だけに限定し、OS・固定toolchain・lockfile・feature/profileを区別する。今回の差だけを採用理由にしない。branch protectionとコードスキャン保護の未確認部分も、参照できる範囲を明示したまま扱う。
+1. 次に自然にmainのWindows buildが失敗したとき、障害Issueが1件に保たれること、通常マージが停止すること、最新SHAの必須検査と独立承認を満たした修復PRだけが進むこと、main両検査の回復後に停止が解除されることを照合する。観測のためにmainを故意に失敗させない。新たな障害がなければ未観測のままとする。
+2. branch protectionとコードスキャン保護は、管理権限で読み取った設定の記録が得られた場合に照合する。現行の接続で403・対象外となるAPIを繰り返し呼び出しても確認済みにはしない。確認するまではGitHubの保護を回避せず、現在の必須検査を維持する。
+3. Actionsのキャッシュを後に試す場合は、書き込み権限を付けない検査専用の別PRで行う。Windowsを含む同じSHA・toolchain・lockfile・feature/profileで冷間と復元後を比較し、続いて代表的なRustソースの変更で必要な再コンパイルが起こることを確認する。総ジョブ時間、転送・復元・保存時間、容量、実際の`cache-hit`を分けて測る。ローカルの復元成功をActionsのヒット率や短縮率にしない。正式リリースはタグから新しくビルドする現在の経路を保つ。
 
 参考にした公式資料（2026-12-09に確認）
 

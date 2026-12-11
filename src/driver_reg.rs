@@ -39,6 +39,7 @@ enum Failure {
     MissingLocalAppData,
     ReadRegistry(io::ErrorKind),
     InvalidRegistry,
+    RegistryEncoding,
     MissingRuntime,
     MissingUtility,
     ReadUtility(io::ErrorKind),
@@ -63,6 +64,17 @@ impl From<Failure> for DriverError {
     }
 }
 
+impl From<crate::vrpaths::ReadError> for DriverError {
+    fn from(error: crate::vrpaths::ReadError) -> Self {
+        match error {
+            crate::vrpaths::ReadError::Io(kind) => Failure::ReadRegistry(kind),
+            crate::vrpaths::ReadError::Encoding => Failure::RegistryEncoding,
+            crate::vrpaths::ReadError::Json => Failure::InvalidRegistry,
+        }
+        .into()
+    }
+}
+
 impl DriverError {
     fn with_manual(mut self, action: DriverAction) -> Self {
         self.manual = Some(action);
@@ -84,6 +96,10 @@ impl fmt::Display for DriverError {
             Failure::InvalidRegistry => write!(
                 f,
                 "SteamVR の openvrpaths.vrpath を JSON として読めませんでした。"
+            ),
+            Failure::RegistryEncoding => write!(
+                f,
+                "SteamVR の openvrpaths.vrpath の文字コードを判別できませんでした。"
             ),
             Failure::MissingRuntime => write!(
                 f,
@@ -142,9 +158,11 @@ pub(crate) fn external_drivers(registry: &serde_json::Value) -> impl Iterator<It
 
 /// Resolves the utility path using only the first runtime entry in the registry.
 pub fn find_vrpathreg(registry: &Path) -> Result<PathBuf, DriverError> {
-    let bytes = fs::read(registry).map_err(|error| Failure::ReadRegistry(error.kind()))?;
-    let registry: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| Failure::InvalidRegistry)?;
+    let registry = crate::vrpaths::read(registry)?;
+    runtime_utility(&registry)
+}
+
+fn runtime_utility(registry: &serde_json::Value) -> Result<PathBuf, DriverError> {
     let runtime = registry
         .get("runtime")
         .and_then(serde_json::Value::as_array)

@@ -233,12 +233,27 @@ function assertCleanHandoff(f, number, role) {
   const roleAdd = calls.findIndex((call) => call.method === 'POST' && call.body.labels.includes(role));
   assert.ok(roleAdd >= 0);
   for (const label of management) {
+    if (label === role) continue;
     const removal = calls.findIndex((call) => call.method === 'DELETE'
       && call.path === `/issues/${number}/labels/${encodeURIComponent(label)}`);
     assert.ok(removal >= 0 && removal < roleAdd, `${label} is removed before ${role}`);
   }
   assert.ok(calls.every((call) => call.method !== 'DELETE'
     || !classification.includes(decodeURIComponent(call.path.split('/').at(-1)))));
+}
+
+function assertWaitsForChecks(f, number) {
+  assertCleanHandoff(f, number, 'waiting');
+  const calls = labelWrites(f).filter((call) => call.path.startsWith(`/issues/${number}/labels`));
+  const oldWaiting = calls.findIndex((call) => call.method === 'DELETE'
+    && call.path === `/issues/${number}/labels/waiting`);
+  const newWaiting = calls.findIndex((call) => call.method === 'POST' && call.body.labels.includes('waiting'));
+  assert.ok(oldWaiting >= 0 && oldWaiting < newWaiting);
+  assert.ok(labelWrites(f).every((call) => call.method !== 'POST'
+    || !call.body.labels.includes('role:review')));
+  assert.ok(!f.state.writes.some((call) => /\/events|\/wake/.test(call.path)));
+  const published = f.state.writes.filter((call) => call.path === '/pulls' || call.path.endsWith('/comments'));
+  assert.doesNotMatch(JSON.stringify(published), /必須検査がすべて成功|レビュー担当へ渡しました/);
 }
 
 test('gate handback cleans live management labels before waking PM and retains classification', async (t) => {
@@ -274,34 +289,43 @@ test('gate artifacts cannot broaden the fixed management action or remove classi
   }
 });
 
-test('new docs PRs inherit only domains and remove only role:docs from the source', async (t) => {
-  const f = fixture(t, { labels: [...management, ...classification], createdPrLabels: management });
+test('new docs PRs wait for checks, inherit only domains and remove only role:docs from the source', async (t) => {
+  const f = fixture(t, { labels: [...management, ...classification], createdPrLabels: [...management, 'role:review'] });
   assert.equal((await f.publish()).outcome, 'pr');
-  assertCleanHandoff(f, 88, 'role:review');
+  assertWaitsForChecks(f, 88);
   const assignments = labelWrites(f).filter((call) => call.method === 'POST' && call.path === '/issues/88/labels');
-  assert.deepEqual(assignments.map((call) => call.body.labels), [['documentation', ...domains], ['role:review']]);
+  assert.deepEqual(assignments.map((call) => call.body.labels), [['documentation', ...domains], ['waiting']]);
   const prLabels = labelWrites(f).filter((call) => call.path.startsWith('/issues/88/labels'));
   assert.ok(prLabels.slice(0, -2).every((call) => call.method === 'DELETE'));
   assert.equal(prLabels.at(-2), assignments[0]);
   assert.equal(prLabels.at(-1), assignments[1]);
-  assert.deepEqual([...f.state.labels.get(88)], ['documentation', ...domains, 'role:review']);
+  assert.deepEqual([...f.state.labels.get(88)], ['documentation', ...domains, 'waiting']);
+  assert.ok(prLabels.some((call) => call.method === 'DELETE'
+    && call.path === '/issues/88/labels/role%3Areview'));
   assert.deepEqual([...f.state.labels.get(55)], [...management.filter((label) => label !== 'role:docs'), ...classification]);
   assert.deepEqual(labelWrites(f).filter((call) => call.path.startsWith('/issues/55/labels/'))
     .map((call) => [call.method, call.path]), [['DELETE', '/issues/55/labels/role%3Adocs']]);
 });
 
-test('revision, answer, PM failure and exhausted retries retain classification through handoff', async (t) => {
+test('revision and answer wait for checks while PM failures retain their handoff and classification', async (t) => {
   for (const options of [
     { kind: 'pr', outcome: 'revised' },
     { kind: 'pr', outcome: 'answered', changes: [] },
     { outcome: 'no_change', changes: [] },
     { outcome: 'timeout', changes: [], attempt: 3 },
   ]) {
-    const f = fixture(t, { ...options, labels: [...management, ...classification] });
+    const f = fixture(t, { ...options, labels: [...management, 'role:review', ...classification] });
     assert.equal((await f.publish()).outcome, options.outcome);
-    const role = options.kind === 'pr' ? 'role:review' : 'role:pm';
-    assertCleanHandoff(f, f.target.number, role);
-    assert.deepEqual([...f.state.labels.get(f.target.number)], [...classification, role]);
+    const role = options.kind === 'pr' ? 'waiting' : 'role:pm';
+    if (options.kind === 'pr') assertWaitsForChecks(f, f.target.number);
+    else assertCleanHandoff(f, f.target.number, role);
+    assert.deepEqual([...f.state.labels.get(f.target.number)].sort(), [...classification, role].sort());
+    const labels = labelWrites(f);
+    const removedReview = labels.findIndex((call) => call.method === 'DELETE'
+      && call.path.endsWith('/labels/role%3Areview'));
+    const assignedDestination = labels.findIndex((call) => call.method === 'POST'
+      && call.body.labels.includes(role));
+    assert.ok(removedReview >= 0 && removedReview < assignedDestination);
   }
 });
 
@@ -483,16 +507,16 @@ test('a label failure after creating a PR is partial and handed to PM', async (t
   assert.ok(labelWrites(f).some((call) => call.method === 'POST' && call.path === '/issues/55/labels' && call.body.labels.includes('role:pm')));
 });
 
-test('a role assignment failure retains the new PR classification and hands the source to PM', async (t) => {
+test('a waiting-label failure retains the new PR classification and hands the source to PM', async (t) => {
   const f = fixture(t, { labels: ['role:docs', 'bug', 'cli'], writeResult({ method, path, body }) {
-    return method === 'POST' && path === '/issues/88/labels' && body.labels.includes('role:review')
+    return method === 'POST' && path === '/issues/88/labels' && body.labels.includes('waiting')
       ? response(500) : null;
   } });
   assert.equal((await f.publish()).outcome, 'partial');
   assert.deepEqual([...f.state.labels.get(88)], ['documentation', 'cli']);
   assert.deepEqual([...f.state.labels.get(55)], ['bug', 'cli', 'role:pm']);
   assert.deepEqual(labelWrites(f).filter((call) => call.method === 'POST' && call.path === '/issues/88/labels')
-    .map((call) => call.body.labels), [['documentation', 'cli'], ['role:review']]);
+    .map((call) => call.body.labels), [['documentation', 'cli'], ['waiting']]);
 });
 
 test('a label failure after a visible failure comment is partial and restores the PM handoff', async (t) => {
@@ -762,6 +786,7 @@ globalThis.fetch = async (input, init = {}) => {
 test('actual publish and recover CLIs preserve completed results when only the next dispatch returns 503', async (t) => {
   for (const options of [
     { outcome: 'pr', kind: 'issue' },
+    { outcome: 'revised', kind: 'pr' },
     { outcome: 'answered', kind: 'pr', changes: [] },
     { outcome: 'timeout', kind: 'issue', changes: [] },
   ]) {
@@ -782,16 +807,18 @@ test('actual publish and recover CLIs preserve completed results when only the n
       const byNumber = f.labels();
       if (options.outcome === 'pr') {
         assert.deepEqual([...byNumber.get(55)], []);
-        assert.deepEqual([...byNumber.get(88)], ['documentation', 'role:review']);
+        assert.deepEqual([...byNumber.get(88)], ['documentation', 'waiting']);
         const labels = f.calls().filter((call) => call.method === 'POST' && call.path === '/issues/88/labels');
-        assert.deepEqual(labels.map((call) => call.body.labels), [['documentation'], ['role:review']]);
-      } else if (options.outcome === 'answered') {
-        assert.deepEqual([...byNumber.get(56)], ['role:review']);
+        assert.deepEqual(labels.map((call) => call.body.labels), [['documentation'], ['waiting']]);
+      } else if (['revised', 'answered'].includes(options.outcome)) {
+        assert.deepEqual([...byNumber.get(56)], ['waiting']);
       } else {
         assert.deepEqual([...byNumber.get(55)], ['role:docs']);
         assert.match(f.posted()[0].body.body, /1\/3 回目/);
       }
       assert.ok([...byNumber.values()].every((set) => !set.has('role:pm')));
+      assert.ok(!f.calls().some((call) => call.method === 'POST' && call.path.endsWith('/labels')
+        && call.body.labels.includes('role:review')));
       assert.ok(existsSync(f.statePath));
       const beforeRecover = f.calls();
       // The workflow no longer needs recovery after dispatch-only failure. A

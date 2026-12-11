@@ -919,12 +919,6 @@ fn immediately_rejects_a_slipping_grip_or_an_out_of_range_scale() {
             ),
         ] {
             let inject_slip = expected == CalibrationFailure::GripSlipped;
-            let expected = if method == openut_space::calib::ScaleMethod::Staged {
-                // The staged scale-one fit rejects both inputs before stage two.
-                CalibrationFailure::GripSlipped
-            } else {
-                expected
-            };
             let mut flow = start_trial(FigureEightConfig {
                 scale_method: method,
                 ..FigureEightConfig::default()

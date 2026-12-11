@@ -24,7 +24,7 @@ OpenUT が動作確認しているファームウェアや SteamVR などのバ�
 ## ダウンロード
 
 1. 案内された GitHub Releases のページを開きます。
-2. `OpenUT-<バージョン>-windows-x64-setup.exe`（例: `OpenUT-0.1.1-windows-x64-setup.exe`）をクリックしてダウンロードします。
+2. `OpenUT-<バージョン>-windows-x64-setup.exe`（例: `OpenUT-0.1.2-windows-x64-setup.exe`）をクリックしてダウンロードします。
 
 > クローズドベータ版にはコード署名が付いていません。必要に応じて、同じリリースページにある `.sha256` ファイルを使ってダウンロードしたインストーラーを検証できます。
 

@@ -305,6 +305,17 @@ fn write_summary_inner(
                     e.x, e.y, e.z
                 )?;
             }
+            for (name, value) in [
+                ("stage1_position_rms_m", diagnostics.stage1_position_rms_m),
+                (
+                    "stage1_free_position_rms_m",
+                    diagnostics.stage1_free_position_rms_m,
+                ),
+            ] {
+                if let Some(value) = value {
+                    writeln!(out, "{name} {value:.6}")?;
+                }
+            }
             if let Some(point) = diagnostics.stationary_point_m {
                 writeln!(
                     out,

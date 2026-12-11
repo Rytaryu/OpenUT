@@ -46,8 +46,8 @@ pub const KNOWN_AXIS_GROUP: Option<AxisGroup> = Some(AxisGroup {
 /// The final fit used by a new attempt, or explicitly selected during replay.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ScaleMethod {
-    #[default]
     Staged,
+    #[default]
     Joint,
 }
 
@@ -109,7 +109,7 @@ pub struct FigureEightConfig {
 impl Default for FigureEightConfig {
     fn default() -> Self {
         Self {
-            scale_method: ScaleMethod::Staged,
+            scale_method: ScaleMethod::Joint,
             stage2_reference: Stage2Reference::Pivot,
             sample_hz: 30,
             timeout: Duration::from_secs(20),

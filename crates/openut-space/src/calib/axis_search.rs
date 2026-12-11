@@ -285,7 +285,7 @@ fn finish_refined(
         diagnostics.scale_tilt_removed = tilt.scale_tilt_removed;
     }
     let outcome = if config.scale_method == super::ScaleMethod::Staged {
-        // Staged grip quality was decided from T1, before the scale change.
+        // Staged grip quality was decided at stage one, before the scale change.
         check_scale(refined.fit, config)
     } else {
         check_quality(refined.fit, config)

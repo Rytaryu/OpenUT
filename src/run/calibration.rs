@@ -290,6 +290,9 @@ impl CalibrationRuntime {
                         );
                     }
                     Some(BoardAction::Cancel) => self.flow.cancel_at(now),
+                    Some(BoardAction::Finish) => {
+                        self.flow.acknowledge_completed(now);
+                    }
                     Some(BoardAction::RetrySave) => {
                         if self.flow.retry_save(now) {
                             if write_pending_attempt(

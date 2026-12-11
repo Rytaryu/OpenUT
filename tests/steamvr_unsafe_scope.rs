@@ -11,6 +11,7 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
     let audio = src.join("ui/setup/audio/wave_out.rs");
     let foreground = src.join("restart/foreground/windows.rs");
     let path_compare = src.join("windows_path/ordinal_windows.rs");
+    let registry_encoding = src.join("vrpaths/native_windows.rs");
     let app_id = src.join("app_id_windows.rs");
     let single_instance = src.join("single_instance/windows.rs");
     check_source(
@@ -23,12 +24,20 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
             audio,
             foreground,
             path_compare.clone(),
+            registry_encoding.clone(),
             app_id.clone(),
             single_instance,
         ],
     );
 
-    for path in [console, desktop, motion, path_compare, app_id] {
+    for (path, expected_blocks) in [
+        (console, 1),
+        (desktop, 1),
+        (motion, 1),
+        (path_compare, 1),
+        (app_id, 1),
+        (registry_encoding, 5),
+    ] {
         let source = fs::read_to_string(&path).expect("read platform boundary source");
         let unsafe_blocks = source
             .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
@@ -36,8 +45,8 @@ fn application_unsafe_code_is_confined_to_platform_ffi_modules() {
             .count();
         assert_eq!(
             unsafe_blocks,
-            1,
-            "{} must use one FFI block",
+            expected_blocks,
+            "{} must use only its audited FFI blocks",
             path.display()
         );
     }

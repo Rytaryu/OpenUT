@@ -81,6 +81,8 @@ fn frozen_legacy_attempts_keep_joint_results_and_replay_staged_with_a_fixed_pivo
             "scale_method staged",
             "stage2_reference pivot",
             "stage1 theta_deg",
+            "stage1_position_rms_m",
+            "stage1_free_position_rms_m",
             "position_offset_ms",
             "orientation_offset_ms",
             "stationary_point_m",
@@ -109,6 +111,15 @@ fn frozen_legacy_attempts_keep_joint_results_and_replay_staged_with_a_fixed_pivo
 #[test]
 fn replay_cli_selects_both_methods_and_references_and_rejects_unknown_values() {
     let path = fixtures()[0].clone();
+    let default_replay = Command::new(env!("CARGO_BIN_EXE_openut"))
+        .arg("calib-replay")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(default_replay.status.success());
+    let default_text = String::from_utf8(default_replay.stdout).unwrap();
+    assert!(default_text.contains("scale_method joint"));
+    assert!(!default_text.contains("stage1 theta_deg"));
     for (method, reference) in [("staged", "pivot"), ("staged", "grip"), ("joint", "pivot")] {
         let output = Command::new(env!("CARGO_BIN_EXE_openut"))
             .arg("calib-replay")
@@ -126,6 +137,8 @@ fn replay_cli_selects_both_methods_and_references_and_rejects_unknown_values() {
         assert!(text.contains(&format!("stage2_reference {reference}")));
         if method == "staged" {
             assert!(text.contains("stage1 theta_deg"));
+            assert!(text.contains("stage1_position_rms_m"));
+            assert!(text.contains("stage1_free_position_rms_m"));
         }
     }
     for (flag, value) in [
@@ -169,6 +182,7 @@ fn grip_quality_is_decided_at_stage_one_even_when_stage_two_residual_increases()
         .as_ref()
         .unwrap();
     assert!(evidence.stage1.unwrap().fit.position_rms_m < config.fit.max_position_rms_m);
+    assert!(evidence.stage1_free_position_rms_m.unwrap() < config.fit.max_position_rms_m);
     assert!(evidence.fit.unwrap().position_rms_m > config.fit.max_position_rms_m);
     assert_eq!(attempt.trace.end, AttemptEnd::Completed, "{evidence:?}");
 }

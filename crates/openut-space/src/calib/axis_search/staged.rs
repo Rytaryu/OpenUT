@@ -19,30 +19,41 @@ pub(super) fn refine(
         fit: first.fit,
         refinement: first.evidence,
     });
+    diagnostics.stage1_position_rms_m = Some(first.fit.position_rms_m);
     diagnostics.fit = Some(first.fit);
     diagnostics.refinement = Some(first.evidence);
     diagnostics.scale_mode = Some(first.fit.scale_mode);
     diagnostics.stage2_grip_shift_mm = Some(0.0);
-    // A free scale must not rescue a bad scale-one first stage.
-    check_quality(first.fit, config)?;
-    if coarse.scale_mode != ScaleMode::Estimated {
-        return Ok(first);
+
+    let free = if coarse.scale_mode == ScaleMode::Estimated {
+        solve::fixed_yaw(
+            &first.positions,
+            &first.orientations,
+            first.fit.axis_map,
+            first.fit.calibration.yaw_rad,
+            ScaleMode::Estimated,
+            1.0,
+            config,
+        )
+        .ok()
+        .filter(|fit| fit.calibration.scale > 0.0)
+    } else {
+        None
+    };
+    diagnostics.stage1_free_position_rms_m = free.map(|fit| fit.position_rms_m);
+    // A scale mismatch alone is not grip slip. Keep the scale-one T1 unchanged,
+    // and use its residual when a free fit is unavailable or scale is fixed.
+    let mut quality = first.fit;
+    if let Some(free) = free {
+        quality.position_rms_m = free.position_rms_m;
     }
+    check_quality(quality, config)?;
+    let Some(free) = free else {
+        return Ok(first);
+    };
 
     let axis = first.fit.axis_map;
     let theta = first.fit.calibration.yaw_rad;
-    let free = match solve::fixed_yaw(
-        &first.positions,
-        &first.orientations,
-        axis,
-        theta,
-        ScaleMode::Estimated,
-        1.0,
-        config,
-    ) {
-        Ok(fit) => fit,
-        Err(_) => return Ok(first),
-    };
     diagnostics.estimated_scale = Some(free.calibration.scale);
     let error = jackknife(&first, aligned, config);
     diagnostics.scale_se = error;

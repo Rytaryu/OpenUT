@@ -142,6 +142,10 @@ pub struct FigureEightDiagnostics {
     pub scale_method: Option<ScaleMethod>,
     pub stage2_reference: Option<Stage2Reference>,
     pub stage1: Option<StageOneDiagnostics>,
+    /// Position residual of the scale-one first-stage fit.
+    pub stage1_position_rms_m: Option<f64>,
+    /// Position residual of the positive free-scale fit at the first-stage yaw and offset.
+    pub stage1_free_position_rms_m: Option<f64>,
     /// The selected stationary point in mapped tracker-map coordinates.
     pub stationary_point_m: Option<Vec3>,
     /// Movement of the mapped tracker mean between the two stages.

@@ -1132,7 +1132,19 @@ impl CalibrationFlow {
         self.devices = devices;
     }
 
-    /// A Completed result remains until it has been visible and then hidden.
+    /// Dismisses the successful result without starting a trial or ending its recording.
+    pub fn acknowledge_completed(&mut self, now: Duration) -> bool {
+        if !matches!(self.view().status, CalibrationStatus::Completed { .. }) {
+            return false;
+        }
+        self.observe_clock(now);
+        self.state = State::Idle;
+        self.completed_seen = false;
+        self.refresh_button_context(now);
+        true
+    }
+
+    /// A Completed result remains until acknowledged, or visible and then hidden.
     pub fn set_overlay_visible(&mut self, visible: bool) {
         let at = self.buttons.now();
         let generation = self
@@ -2032,6 +2044,61 @@ mod tests {
                 Err(std::io::ErrorKind::PermissionDenied)
             },
         }
+    }
+
+    #[test]
+    fn acknowledging_completion_does_not_affect_other_screens_or_repeat_the_save() {
+        let (mut flow, candidate) = saving_fixture();
+        let saving = flow.view();
+        let previous = flow.active();
+        assert!(!flow.acknowledge_completed(Duration::from_millis(1)));
+        assert_eq!(flow.view(), saving);
+        assert_eq!(flow.active(), previous);
+
+        flow.finish_save(false);
+        let failed = flow.view();
+        assert!(!flow.acknowledge_completed(Duration::from_millis(2)));
+        assert_eq!(flow.view(), failed);
+        assert_eq!(flow.active(), previous);
+        assert!(flow.retry_save(Duration::from_millis(3)));
+        flow.finish_save(true);
+        assert_eq!(flow.active(), (candidate.axis_map, candidate.calibration));
+        let attempts = flow.take_attempts();
+        assert_eq!(attempts.len(), 2);
+
+        flow.set_fingerprint_at(Some(fingerprint(2)), Duration::from_millis(4));
+        assert!(!flow.acknowledge_completed(Duration::from_millis(4)));
+        assert_eq!(flow.view().status, CalibrationStatus::NeedsRecalibration);
+        flow.set_fingerprint_at(Some(fingerprint(1)), Duration::from_millis(4));
+        assert!(flow.acknowledge_completed(Duration::from_millis(4)));
+        assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+        assert!(!flow.acknowledge_completed(Duration::from_millis(5)));
+        assert!(!flow.retry_save(Duration::from_millis(6)));
+        assert_eq!(flow.active(), (candidate.axis_map, candidate.calibration));
+        assert!(flow.take_attempts().is_empty());
+
+        assert!(flow.start(Duration::from_millis(7)));
+        let collecting = flow.view();
+        assert!(!flow.acknowledge_completed(Duration::from_millis(8)));
+        assert_eq!(flow.view(), collecting);
+        flow.cancel_at(Duration::from_millis(9));
+        assert_eq!(flow.view().status, CalibrationStatus::Calibrated);
+        flow.take_attempts();
+        flow.set_fingerprint_at(Some(fingerprint(2)), Duration::from_millis(10));
+        assert!(!flow.acknowledge_completed(Duration::from_millis(11)));
+        assert_eq!(flow.view().status, CalibrationStatus::NeedsRecalibration);
+        assert_eq!(flow.active(), (candidate.axis_map, candidate.calibration));
+        assert!(flow.take_attempts().is_empty());
+
+        let mut needed =
+            CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+        assert!(!needed.acknowledge_completed(Duration::ZERO));
+        assert_eq!(needed.view().status, CalibrationStatus::Needed);
+        needed.state = State::Failed(CalibrationFailure::NoMotion);
+        let failed = needed.view();
+        assert!(!needed.acknowledge_completed(Duration::from_millis(1)));
+        assert_eq!(needed.view(), failed);
+        assert!(needed.take_attempts().is_empty());
     }
 
     #[test]

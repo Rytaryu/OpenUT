@@ -6,6 +6,13 @@ use crate::{Calibration, Pose};
 const SHOULDER: Vec3 = Vec3::new(0.35, 1.2, -0.4);
 const LEVER: Vec3 = Vec3::new(0.12, -0.03, 0.04);
 
+fn staged_config() -> FigureEightConfig {
+    FigureEightConfig {
+        scale_method: crate::calib::ScaleMethod::Staged,
+        ..FigureEightConfig::default()
+    }
+}
+
 fn pitch(angle: f64) -> Quat {
     Quat::new((angle * 0.5).cos(), (angle * 0.5).sin(), 0.0, 0.0)
 }
@@ -90,7 +97,7 @@ fn noise_free_asynchronous_staged_fit_recovers_scale_and_hand_position() {
         scale_prior_sd: 1_000.0,
         scale_se_floor: 0.0,
         scale_se_inflation: 1.0,
-        ..FigureEightConfig::default()
+        ..staged_config()
     };
     for (scale, tolerance) in [(0.97, 0.01), (1.0, 0.003)] {
         let (outcome, diagnostics) = run(scale, 0.5, &config);
@@ -118,7 +125,7 @@ fn noise_free_asynchronous_staged_fit_recovers_scale_and_hand_position() {
 
 #[test]
 fn posterior_holds_the_first_yaw_offsets_and_the_pivot_exactly() {
-    let (outcome, diagnostics) = run(0.97, 0.5, &FigureEightConfig::default());
+    let (outcome, diagnostics) = run(0.97, 0.5, &staged_config());
     let fit = outcome.unwrap();
     let first = diagnostics.stage1.unwrap();
     assert_eq!(fit.calibration.yaw_rad, first.fit.calibration.yaw_rad);
@@ -133,7 +140,7 @@ fn posterior_holds_the_first_yaw_offsets_and_the_pivot_exactly() {
         1.0,
         &FigureEightConfig {
             scale_observability_min_m: 0.0,
-            ..FigureEightConfig::default()
+            ..staged_config()
         },
     );
     let pivot = diagnostics.stationary_point_m.unwrap();
@@ -144,7 +151,7 @@ fn posterior_holds_the_first_yaw_offsets_and_the_pivot_exactly() {
 fn grip_reference_holds_the_hand_and_scaled_lever() {
     let config = FigureEightConfig {
         stage2_reference: Stage2Reference::Grip,
-        ..FigureEightConfig::default()
+        ..staged_config()
     };
     let (outcome, diagnostics) = run(0.97, 0.5, &config);
     let fit = outcome.unwrap();
@@ -162,21 +169,21 @@ fn disabled_unobservable_and_unestimable_second_stages_keep_the_first_fit() {
         (
             FigureEightConfig {
                 fix_scale: true,
-                ..FigureEightConfig::default()
+                ..staged_config()
             },
             ScaleMode::FixedByConfig,
         ),
         (
             FigureEightConfig {
                 scale_observability_min_m: 10.0,
-                ..FigureEightConfig::default()
+                ..staged_config()
             },
             ScaleMode::FixedUnobservable,
         ),
         (
             FigureEightConfig {
                 scale_jackknife_blocks: 1_000,
-                ..FigureEightConfig::default()
+                ..staged_config()
             },
             ScaleMode::FixedImprecise,
         ),
@@ -184,7 +191,7 @@ fn disabled_unobservable_and_unestimable_second_stages_keep_the_first_fit() {
             FigureEightConfig {
                 scale_prior_sd: 0.0,
                 scale_se_max: 0.0,
-                ..FigureEightConfig::default()
+                ..staged_config()
             },
             ScaleMode::FixedImprecise,
         ),
@@ -198,7 +205,7 @@ fn disabled_unobservable_and_unestimable_second_stages_keep_the_first_fit() {
     let config = FigureEightConfig {
         scale_prior_sd: 0.0,
         scale_se_max: 1.0,
-        ..FigureEightConfig::default()
+        ..staged_config()
     };
     let (outcome, diagnostics) = run(0.97, 0.5, &config);
     assert_eq!(
@@ -210,7 +217,7 @@ fn disabled_unobservable_and_unestimable_second_stages_keep_the_first_fit() {
         scale_prior_sd: 1_000.0,
         scale_se_floor: 0.0,
         scale_se_inflation: 1.0,
-        ..FigureEightConfig::default()
+        ..staged_config()
     };
     let (outcome, diagnostics) = run(0.85, 0.5, &config);
     assert_eq!(outcome, Err(FitError::ScaleOutOfRange), "{diagnostics:?}");
@@ -218,7 +225,7 @@ fn disabled_unobservable_and_unestimable_second_stages_keep_the_first_fit() {
 
 #[test]
 fn first_stage_rejects_grip_slip_before_estimating_scale() {
-    let config = FigureEightConfig::default();
+    let config = staged_config();
     let (tracker, mut controller) = samples(0.97, 0.5);
     for sample in &mut controller {
         let t = sample.at.as_secs_f64();
@@ -245,13 +252,14 @@ fn first_stage_rejects_grip_slip_before_estimating_scale() {
     let (outcome, diagnostics) =
         figure_eight_refined(&center, [(0, center.clone())], aligned, &config);
     assert_eq!(outcome, Err(FitError::GripSlipped));
-    assert!(diagnostics.stage1.unwrap().fit.position_rms_m > 0.02);
+    assert!(diagnostics.stage1_position_rms_m.unwrap() > 0.02);
+    assert!(diagnostics.stage1_free_position_rms_m.unwrap() > 0.02);
     assert!(diagnostics.estimated_scale.is_none());
 }
 
 #[test]
 fn nonpositive_fixed_yaw_scale_falls_back_and_a_singular_jackknife_block_is_unestimable() {
-    let mut coarse = run(1.0, 0.5, &FigureEightConfig::default()).0.unwrap();
+    let mut coarse = run(1.0, 0.5, &staged_config()).0.unwrap();
     coarse.scale_mode = ScaleMode::Estimated;
     let (tracker, controller) = samples(1.0, 0.5);
     let yaw = Quat::yaw(40.0_f64.to_radians());
@@ -274,13 +282,26 @@ fn nonpositive_fixed_yaw_scale_falls_back_and_a_singular_jackknife_block_is_unes
         max_position_rms_m: 10.0,
         fine_offset_ms: 0,
         orientation_offset_ms: 0,
-        ..FigureEightConfig::default()
+        ..staged_config()
     };
     let mut diagnostics = FigureEightDiagnostics::default();
     let first = refine(coarse, &|_| positions.clone(), &config, &mut diagnostics).unwrap();
     assert_eq!(first.fit, diagnostics.stage1.unwrap().fit);
     assert_eq!(first.fit.scale_mode, ScaleMode::FixedImprecise);
     assert!(diagnostics.estimated_scale.is_none());
+
+    assert!(diagnostics.stage1_free_position_rms_m.is_none());
+    let mut rejected = FigureEightDiagnostics::default();
+    let strict = FigureEightConfig {
+        max_position_rms_m: 0.02,
+        ..config.clone()
+    };
+    assert_eq!(
+        refine(coarse, &|_| positions.clone(), &strict, &mut rejected).map(|fit| fit.fit),
+        Err(FitError::GripSlipped)
+    );
+    assert!(rejected.stage1_position_rms_m.unwrap() > strict.max_position_rms_m);
+    assert!(rejected.stage1_free_position_rms_m.is_none());
 
     let mut short = first;
     short.positions.truncate(3);
@@ -291,4 +312,130 @@ fn nonpositive_fixed_yaw_scale_falls_back_and_a_singular_jackknife_block_is_unes
         ..config
     };
     assert!(jackknife(&short, &|_| retained.clone(), &config).is_none());
+}
+
+fn wide_fixed_orientation_samples(scale: f64) -> Vec<SamplePair> {
+    let calibration = Calibration::new(40.0_f64.to_radians(), Vec3::new(-0.2, 0.15, 0.4), scale);
+    (0..360)
+        .map(|step| {
+            let phase = std::f64::consts::TAU * step as f64 / 60.0;
+            let tracker = Pose {
+                position: SHOULDER + Vec3::new(0.6 * phase.sin(), 0.3 * (2.0 * phase).sin(), 0.0),
+                rotation: Quat::IDENTITY,
+            };
+            let mapped = calibration.apply(tracker);
+            SamplePair {
+                controller_at: std::time::Duration::from_millis(step * 40),
+                tracker,
+                controller: Pose {
+                    position: mapped.position + mapped.rotation.rotate(LEVER * scale),
+                    rotation: mapped.rotation * Quat::yaw(0.2),
+                },
+            }
+        })
+        .collect()
+}
+
+fn wide_config() -> FigureEightConfig {
+    FigureEightConfig {
+        known_axis_group: Some(crate::AxisMap::IDENTITY.group()),
+        fine_offset_ms: 0,
+        orientation_offset_ms: 0,
+        ..staged_config()
+    }
+}
+
+fn wide_run(
+    config: &FigureEightConfig,
+) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
+    let pairs = wide_fixed_orientation_samples(1.07);
+    figure_eight_refined(&pairs, [(0, pairs.clone())], |_| pairs.clone(), config)
+}
+
+#[test]
+fn a_large_scale_mismatch_is_not_grip_slip_when_the_free_residual_is_small() {
+    let config = wide_config();
+    let (outcome, diagnostics) = wide_run(&config);
+    let fit = outcome.unwrap_or_else(|error| panic!("{error:?} {diagnostics:?}"));
+    let first = diagnostics.stage1.unwrap();
+    // Fixed orientations and six full cycles give a scale-one RMS of about 33.2 mm.
+    assert!(
+        diagnostics.stage1_position_rms_m.unwrap() > config.max_position_rms_m,
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics.stage1_free_position_rms_m.unwrap() < 1e-6,
+        "{diagnostics:?}"
+    );
+    assert_eq!(
+        diagnostics.stage1_position_rms_m,
+        Some(first.fit.position_rms_m)
+    );
+    assert_eq!(first.fit.calibration.scale, 1.0);
+    assert_eq!(fit.scale_mode, ScaleMode::Shrunk);
+    assert!(
+        fit.calibration.scale > 1.06 && fit.calibration.scale < 1.07,
+        "{diagnostics:?}"
+    );
+    assert_eq!(fit.calibration.yaw_rad, first.fit.calibration.yaw_rad);
+    assert_eq!(fit.offset_ms, first.fit.offset_ms);
+    assert_eq!(diagnostics.refinement, Some(first.refinement));
+    let pivot = diagnostics.stationary_point_m.unwrap();
+    assert!((map(fit, pivot) - map(first.fit, pivot)).norm() < 1e-9);
+}
+
+#[test]
+fn fixed_and_unobservable_scale_still_use_the_scale_one_grip_residual() {
+    for (config, mode) in [
+        (
+            FigureEightConfig {
+                fix_scale: true,
+                ..wide_config()
+            },
+            ScaleMode::FixedByConfig,
+        ),
+        (
+            FigureEightConfig {
+                scale_observability_min_m: 1.0,
+                ..wide_config()
+            },
+            ScaleMode::FixedUnobservable,
+        ),
+    ] {
+        let (outcome, diagnostics) = wide_run(&config);
+        assert_eq!(outcome, Err(FitError::GripSlipped), "{diagnostics:?}");
+        assert_eq!(diagnostics.scale_mode, Some(mode));
+        assert!(diagnostics.stage1_position_rms_m.unwrap() > config.max_position_rms_m);
+        assert!(diagnostics.stage1_free_position_rms_m.is_none());
+    }
+}
+
+#[test]
+fn a_singular_free_fit_keeps_the_fixed_residual_quality_check() {
+    let mut coarse = run(1.0, 0.5, &staged_config()).0.unwrap();
+    coarse.scale_mode = ScaleMode::Estimated;
+    let mut pairs = wide_fixed_orientation_samples(1.0);
+    for pair in &mut pairs {
+        pair.tracker.position = Vec3::ZERO;
+    }
+    for (limit, fails) in [(10.0, false), (0.02, true)] {
+        let config = FigureEightConfig {
+            max_position_rms_m: limit,
+            ..wide_config()
+        };
+        let mut diagnostics = FigureEightDiagnostics::default();
+        let outcome = refine(coarse, &|_| pairs.clone(), &config, &mut diagnostics);
+        assert!(diagnostics.stage1_free_position_rms_m.is_none());
+        assert!(diagnostics.stage1_position_rms_m.unwrap() > 0.02);
+        if fails {
+            assert_eq!(
+                outcome.map(|fit| fit.fit),
+                Err(FitError::GripSlipped),
+                "{diagnostics:?}"
+            );
+        } else {
+            assert_eq!(outcome.unwrap().fit, diagnostics.stage1.unwrap().fit);
+            assert!(diagnostics.estimated_scale.is_none());
+        }
+    }
 }

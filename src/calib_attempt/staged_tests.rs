@@ -20,6 +20,7 @@ fn stage_fit() -> FigureEightFit {
 
 fn staged_trace() -> AttemptTrace {
     let mut config = CalibrationFlowConfig::default();
+    config.fit.scale_method = ScaleMethod::Staged;
     config.fit.stage2_reference = Stage2Reference::Grip;
     AttemptTrace {
         started_at_unix_ms: 400,
@@ -41,6 +42,8 @@ fn staged_trace() -> AttemptTrace {
                         position_only_yaw_rad: 0.399,
                     },
                 }),
+                stage1_position_rms_m: Some(0.005),
+                stage1_free_position_rms_m: Some(0.004),
                 stationary_point_m: Some(Vec3::new(0.4, 0.7, -0.2)),
                 stage2_grip_shift_mm: Some(0.125),
                 ..Default::default()
@@ -57,7 +60,7 @@ fn staged_trace() -> AttemptTrace {
 fn new_staged_configuration_and_evidence_round_trip_without_a_format_version_change() {
     assert_eq!(
         FigureEightConfig::default().scale_method,
-        ScaleMethod::Staged
+        ScaleMethod::Joint
     );
     assert_eq!(
         FigureEightConfig::default().stage2_reference,
@@ -76,6 +79,8 @@ fn new_staged_configuration_and_evidence_round_trip_without_a_format_version_cha
     assert_eq!(fit["stage1"]["fit"]["calibration"]["yaw_rad"], 0.4);
     assert_eq!(fit["stage1"]["refinement"]["position_offset_ms"], 3);
     assert_eq!(fit["stage1"]["refinement"]["orientation_offset_ms"], -4);
+    assert_eq!(fit["stage1_position_rms_m"], 0.005);
+    assert_eq!(fit["stage1_free_position_rms_m"], 0.004);
     assert_eq!(fit["stage2_grip_shift_mm"], 0.125);
     write(&directory.0, &input).unwrap();
     let path = attempt_files(&directory.0).unwrap().pop().unwrap().1;
@@ -84,6 +89,41 @@ fn new_staged_configuration_and_evidence_round_trip_without_a_format_version_cha
     assert_eq!(decoded, input);
     assert_eq!(read_current(&path).unwrap(), input);
     assert_eq!(to_bytes(&decoded).unwrap(), bytes);
+}
+
+#[test]
+fn absent_stage_one_residual_fields_preserve_older_staged_recordings() {
+    let directory = TestDirectory::new().unwrap();
+    let path = directory.0.join("legacy-stage-residuals.json");
+    let input = staged_trace();
+    let saved: serde_json::Value = serde_json::from_slice(&to_bytes(&input).unwrap()).unwrap();
+    for missing in 1..4 {
+        let mut old = saved.clone();
+        let mut expected = input.clone();
+        let expected_fit = expected.diagnostics.as_mut().unwrap().fit.as_mut().unwrap();
+        let old_fit = old["diagnostics"]["fit"].as_object_mut().unwrap();
+        if missing & 1 != 0 {
+            old_fit.remove("stage1_position_rms_m");
+            expected_fit.stage1_position_rms_m = None;
+        }
+        if missing & 2 != 0 {
+            old_fit.remove("stage1_free_position_rms_m");
+            expected_fit.stage1_free_position_rms_m = None;
+        }
+        fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let decoded = read_current(&path).unwrap();
+        assert_eq!(decoded, expected);
+        let round_trip: serde_json::Value =
+            serde_json::from_slice(&to_bytes(&decoded).unwrap()).unwrap();
+        let fit = &round_trip["diagnostics"]["fit"];
+        if missing & 1 != 0 {
+            assert!(fit.get("stage1_position_rms_m").is_none());
+        }
+        if missing & 2 != 0 {
+            assert!(fit.get("stage1_free_position_rms_m").is_none());
+        }
+        assert_eq!(fit["stage1"], saved["diagnostics"]["fit"]["stage1"]);
+    }
 }
 
 #[test]
@@ -144,6 +184,8 @@ fn traces_without_method_fields_keep_joint_and_pivot_for_versions_one_through_th
         assert_eq!(decoded.config.fit.stage2_reference, Stage2Reference::Pivot);
         if let Some(fit) = decoded.diagnostics.and_then(|diagnostics| diagnostics.fit) {
             assert!(fit.stage1.is_none());
+            assert!(fit.stage1_position_rms_m.is_none());
+            assert!(fit.stage1_free_position_rms_m.is_none());
             assert!(fit.stationary_point_m.is_none());
             assert!(fit.stage2_grip_shift_mm.is_none());
         }
@@ -172,12 +214,14 @@ fn unknown_methods_and_references_are_rejected_in_settings_and_optional_evidence
 #[test]
 fn new_optional_staged_evidence_cannot_write_nonfinite_values() {
     let directory = TestDirectory::new().unwrap();
-    let changes: [fn(&mut FigureEightDiagnostics); 9] = [
+    let changes: [fn(&mut FigureEightDiagnostics); 11] = [
         |fit| fit.stage1.as_mut().unwrap().fit.calibration.translation.z = f64::NAN,
         |fit| fit.stage1.as_mut().unwrap().fit.calibration.yaw_rad = f64::INFINITY,
         |fit| fit.stage1.as_mut().unwrap().fit.lever_arm_m.y = f64::NAN,
         |fit| fit.stage1.as_mut().unwrap().fit.position_rms_m = f64::INFINITY,
         |fit| fit.stage1.as_mut().unwrap().fit.axis_residual_ratio = Some(f64::NAN),
+        |fit| fit.stage1_position_rms_m = Some(f64::INFINITY),
+        |fit| fit.stage1_free_position_rms_m = Some(f64::NAN),
         |fit| {
             fit.stage1
                 .as_mut()

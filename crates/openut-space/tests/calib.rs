@@ -1108,8 +1108,7 @@ mod figure_eight {
 
     #[test]
     fn rejects_a_slipping_grip_and_scale_outside_the_range() {
-        // Preserve the joint-fit quality checks; staged fitting rejects a bad
-        // scale-one first stage before inspecting the second-stage scale.
+        // Keep the Joint final-fit quality and scale-range checks explicit.
         let config = FigureEightConfig {
             scale_method: openut_space::calib::ScaleMethod::Joint,
             ..FigureEightConfig::default()

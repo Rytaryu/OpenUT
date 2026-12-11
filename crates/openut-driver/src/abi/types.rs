@@ -211,6 +211,49 @@ pub(super) struct DriverLogVTable {
 mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
+    use std::time::Duration;
+
+    use openut_bridge::{Packet, Payload, Pose as BridgePose, TrackingState};
+
+    #[test]
+    fn decoded_world_angular_velocity_reaches_the_steamvr_pose_without_rescaling() {
+        for (state, angular_velocity, result, valid) in [
+            (TrackingState::Tracked, [3.0, 1.0, 2.0], 200, true),
+            (TrackingState::RotationOnly, [3.0, 1.0, 2.0], 300, true),
+            (TrackingState::Invalid, [0.0; 3], 1, false),
+            (TrackingState::Tracked, [0.0; 3], 200, true),
+        ] {
+            let packet = Packet {
+                session: 17,
+                seq: 1,
+                payload: Payload::Pose(BridgePose {
+                    device: 0,
+                    state,
+                    age_us: 12,
+                    position: [1.0, 2.0, 3.0],
+                    rotation: [0.5; 4],
+                    velocity: [1.0, 2.0, 3.0],
+                    angular_velocity,
+                }),
+            };
+            let encoded = openut_bridge::encode(&packet).unwrap();
+            let decoded = openut_bridge::decode(&encoded).unwrap();
+            let Payload::Pose(decoded) = decoded.payload else {
+                panic!("a pose packet must decode to the pose payload");
+            };
+            let pose = Pose::from_packet(decoded, Duration::from_millis(5));
+            let driver_pose = DriverPose::from(&pose);
+            assert_eq!(
+                driver_pose.angular_velocity,
+                angular_velocity.map(f64::from)
+            );
+            assert_eq!(driver_pose.angular_acceleration, [0.0; 3]);
+            assert_eq!(driver_pose.velocity, [1.0, 2.0, 3.0]);
+            assert_eq!(driver_pose.result, result);
+            assert_eq!(driver_pose.pose_is_valid, valid);
+            assert!((driver_pose.pose_time_offset + 0.005_012).abs() < f64::EPSILON);
+        }
+    }
 
     #[test]
     fn openvr_2_15_6_record_layouts() {

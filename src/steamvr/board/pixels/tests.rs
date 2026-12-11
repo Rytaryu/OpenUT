@@ -375,3 +375,94 @@ fn eight_tracker_cards_fit_and_use_no_device_identifiers_as_text() {
     }
     assert_eq!(image, board(font, other_ids, 0, 100, false));
 }
+
+#[test]
+fn finish_calibrated_and_retry_render_the_approved_buttons_marks_and_guidance() {
+    let Some(font) = local_font() else {
+        eprintln!("skipped raster test: no local Japanese font");
+        return;
+    };
+    let completed = view(CalibrationStatus::Completed {
+        position_rms_m: 0.001,
+        sample_count: 300,
+    });
+    let mut ready = completed;
+    ready.devices.trackers[2].as_mut().unwrap().state = CalibrationDeviceState::Tracking;
+    let mut calibrated = ready;
+    calibrated.status = CalibrationStatus::Calibrated;
+    let mut waiting = completed;
+    waiting.status = CalibrationStatus::Calibrated;
+    let mut fault = waiting;
+    fault.devices.trackers[2].as_mut().unwrap().state = CalibrationDeviceState::Fault;
+    let unknown = CalibrationView {
+        devices: Default::default(),
+        ..calibrated
+    };
+    for (name, current, retry) in [
+        ("completed-waiting", completed, false),
+        ("completed-ready", ready, false),
+        ("calibrated-ready", calibrated, false),
+        ("calibrated-waiting", waiting, false),
+        ("calibrated-fault", fault, false),
+        ("calibrated-unknown", unknown, false),
+        ("retry", calibrated, true),
+    ] {
+        let screen = model::screen_for(current, retry);
+        assert!(text_width(font, screen.headline, 44.0, true) <= layout::HEADLINE.width);
+        assert!(text_width(font, screen.action, 30.0, false) <= layout::ACTION.width);
+        let image = board_with_controls(font, current, retry, 0, 100, [false; 2]);
+        let pixel = |x: usize, y: usize| &image[(y * WIDTH as usize + x) * 4..][..3];
+        assert_eq!(
+            pixel(80, 620),
+            if screen.button.is_some() { &INK } else { &BG },
+            "{name}: left button"
+        );
+        assert_eq!(
+            pixel(1215, 620),
+            if screen.side.is_some() { &IDLE } else { &BG },
+            "{name}: right outline"
+        );
+        for (index, button) in [screen.button, screen.side].into_iter().enumerate() {
+            if let Some(button) = button {
+                let rect = layout::control_rect(
+                    text_width(font, button.label, 32.0, true),
+                    button.filled,
+                    index == 1,
+                );
+                assert!(rect.x >= 64.0 && rect.x + rect.width <= 1216.0);
+                let mut hovered = [false; 2];
+                hovered[index] = true;
+                assert_ne!(
+                    image,
+                    board_with_controls(font, current, retry, 0, 100, hovered),
+                    "{name}: hover {index}"
+                );
+            }
+        }
+        if let Some(directory) = std::env::var_os("OPENUT_CALIB_PREVIEW_DIR") {
+            let directory = std::path::PathBuf::from(directory);
+            fs::create_dir_all(&directory).unwrap();
+            fs::write(directory.join(format!("{name}.rgba")), image).unwrap();
+        }
+    }
+}
+
+#[test]
+fn hover_uses_the_drawn_buttons_including_the_narrower_back_button() {
+    let Some(font) = local_font() else { return };
+    let current = view(CalibrationStatus::Calibrated);
+    let width = button_text_widths(font, current, false)[1].unwrap();
+    let retry = layout::control_rect(width, false, true);
+    let point = Some((retry.x + 1.0, 624.0));
+    assert_eq!(hovered_buttons(font, current, false, point), [false, true]);
+    assert_eq!(hovered_buttons(font, current, true, point), [false, false]);
+    assert_eq!(
+        hovered_buttons(font, current, true, Some((1150.0, 624.0))),
+        [false, true]
+    );
+    assert_eq!(
+        hovered_buttons(font, current, true, Some((100.0, 624.0))),
+        [true, false]
+    );
+    assert_eq!(hovered_buttons(font, current, true, None), [false; 2]);
+}

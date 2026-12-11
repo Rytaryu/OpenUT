@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -22,6 +22,10 @@ const binary = Buffer.concat([
 const digest = createHash('sha256').update(binary).digest('hex');
 const checksum = `${digest} *${installer}\n`;
 const textChecksum = `${digest}  ${installer}\n`;
+const versionOutput = `OpenUT ${version}\nコミット abc1234\n種類 リリース\n使える機能 なし（読むだけ）\n`;
+const notesTemplate = 'OpenUT {version}\n\n{changelog}\n\n'
+  + '| Tracker Firmware | {firmware} |\n| VIVE Hub Runtime | {vive_hub} |\n'
+  + '| SteamVR | {steamvr} |\n| HMD | {headset} |\n';
 
 function fixture(run) {
   const directory = mkdtempSync(join(tmpdir(), 'openut checksum '));
@@ -85,14 +89,45 @@ test('the release helper hashes a real binary, verifies it and feeds the notes C
   const output = join(directory, 'VERSION.txt');
   const header = join(directory, 'notes-header.md');
   const notes = join(directory, 'notes.md');
-  writeFileSync(output, `OpenUT ${version}\nコミット abc1234\n種類 リリース\n使える機能 なし（読むだけ）\n`);
-  writeFileSync(header, 'Invited testers only. OpenUT {version}.\n');
+  writeFileSync(output, versionOutput);
+  writeFileSync(header, notesTemplate);
   success(cli('notes', plan, output, sum, header, notes));
   const body = readFileSync(notes, 'utf8');
-  assert.ok(body.includes(`\n\`\`\`text\n${checksum}\`\`\`\n`));
+  assert.ok(body.startsWith(`OpenUT ${version}\n`));
   assert.ok(body.includes('Synthetic checksum regression.'));
-  assert.ok(body.includes(`gh attestation verify ${installer}`));
+  assert.ok(body.includes('| Tracker Firmware | synthetic-firmware |'));
+  assert.doesNotMatch(body, /\{(?:version|changelog|firmware|vive_hub|steamvr|headset)\}/);
+  assert.ok(!body.includes(versionOutput));
+  assert.ok(!body.includes(checksum));
+  assert.doesNotMatch(body, /## (?:ビルド|SHA-256)|gh attestation verify/);
   assert.deepEqual(readFileSync(sum), Buffer.from(checksum));
+}));
+
+test('notes CLI still rejects invalid version and checksum inputs before creating its output', () => fixture(({
+  directory, plan, sum, cli,
+}) => {
+  const output = join(directory, 'VERSION.txt');
+  const header = join(directory, 'notes-header.md');
+  const notes = join(directory, 'notes.md');
+  writeFileSync(header, notesTemplate);
+  const invalid = [
+    [versionOutput.replace(version, '9.9.9'), checksum, /matching version/],
+    [versionOutput.replace('種類 リリース', '種類 開発版'), checksum, /release lines/],
+    [versionOutput, checksum.replace(installer, 'different.exe'), /checksum must contain/],
+    [versionOutput, checksum.replace(digest, digest.slice(1)), /checksum must contain/],
+    [versionOutput, checksum + checksum, /checksum must contain/],
+  ];
+  for (const [versionText, checksumText, error] of invalid) {
+    writeFileSync(output, versionText);
+    writeFileSync(sum, checksumText);
+    const result = cli('notes', plan, output, sum, header, notes);
+    assert.ifError(result.error);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, error);
+    assert.equal(existsSync(notes), false);
+    assert.equal(readFileSync(output, 'utf8'), versionText);
+    assert.equal(readFileSync(sum, 'utf8'), checksumText);
+  }
 }));
 
 test('checksum CLI preserves both GNU mode markers and normalizes only hex case and line endings', () => fixture(({
