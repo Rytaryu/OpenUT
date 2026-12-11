@@ -744,16 +744,53 @@ mod tests {
     }
 
     fn dialog_bounds(output: &egui::FullOutput) -> Rect {
-        output
-            .shapes
-            .iter()
-            .find_map(|clipped| match &clipped.shape {
+        fn frame_rect(shape: &Shape) -> Option<Rect> {
+            match shape {
                 Shape::Rect(shape) if shape.fill == PANEL && shape.rect.width() >= 720.0 => {
                     Some(shape.rect)
                 }
+                // egui groups a frame's shadow and rectangle into one shape.
+                Shape::Vec(shapes) => shapes.iter().find_map(frame_rect),
                 _ => None,
-            })
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| frame_rect(&clipped.shape))
             .expect("pairing dialog frame")
+    }
+
+    #[test]
+    fn dialog_bounds_finds_the_actual_shadowed_frame_inside_nested_shapes() {
+        let frame = modal(
+            Id::unique("pairing-frame-bounds"),
+            Margin::symmetric(36, 24),
+        )
+        .frame
+        .expect("pairing modal supplies its frame");
+        let content = Rect::from_min_size(pos2(100.0, 100.0), vec2(648.0, 112.0));
+        let painted = frame.paint(content);
+        assert!(
+            matches!(&painted, Shape::Vec(_)),
+            "the shadowed frame is a group"
+        );
+        let mut output = egui::FullOutput::default();
+        output.shapes.push(egui::epaint::ClippedShape::new(
+            Rect::EVERYTHING,
+            Shape::Vec(vec![
+                Shape::rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 300.0)), 0, BG),
+                Shape::Vec(vec![
+                    Shape::rect_filled(
+                        Rect::from_min_size(Pos2::ZERO, vec2(120.0, 112.0)),
+                        8,
+                        PANEL,
+                    ),
+                    painted,
+                ]),
+            ]),
+        ));
+        assert_eq!(dialog_bounds(&output), frame.widget_rect(content));
     }
 
     #[test]
