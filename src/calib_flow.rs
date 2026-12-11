@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use openut_space::calib::{
     CountProgress, FigureEightCollector, FigureEightConfig, FigureEightDiagnostics, FigureEightFit,
-    FitError, MatchedPair, MotionDiagnostics, SampleConditions, TimedSample,
+    FigureEightFitStep, FitError, MatchedPair, MotionDiagnostics, PendingFigureEightFit,
+    SampleConditions, TimedSample,
 };
 use openut_space::fingerprint::{SpaceChange, SpaceFingerprint};
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
@@ -157,6 +158,10 @@ struct Attempt {
     events: Vec<AttemptEvent>,
     last_fit: Option<FigureEightDiagnostics>,
     last_fit_error: Option<FitError>,
+    pending_fit: Option<Box<PendingFigureEightFit>>,
+    stage1_applied_at: Option<Duration>,
+    stage2_applied_at: Option<Duration>,
+    steamvr: Option<PoseDiagnostics>,
 }
 
 /// An attempt's private-data-free input trace and the diagnostics produced by its fit.
@@ -178,6 +183,8 @@ pub struct AttemptDiagnostics {
     pub fit: Option<FigureEightDiagnostics>,
     pub fit_error: Option<FitError>,
     pub fit_started_at: Option<Duration>,
+    pub stage1_applied_at: Option<Duration>,
+    pub stage2_applied_at: Option<Duration>,
     pub pair: Option<MatchedPair>,
     pub samples: Vec<CalibrationSampleDiagnostic>,
     pub first_figure_eight_at: Option<Duration>,
@@ -302,7 +309,7 @@ impl Attempt {
                 elapsed: relative(now),
                 events: self.events,
                 end,
-                steamvr: None,
+                steamvr: self.steamvr,
                 dashboard: None,
                 after: None,
                 diagnostics: Some(AttemptDiagnostics {
@@ -313,6 +320,8 @@ impl Attempt {
                     fit: self.last_fit,
                     fit_error: self.last_fit_error,
                     fit_started_at: self.fit_started_at.map(relative),
+                    stage1_applied_at: self.stage1_applied_at.map(relative),
+                    stage2_applied_at: self.stage2_applied_at.map(relative),
                     pair,
                     samples,
                     first_figure_eight_at,
@@ -420,6 +429,7 @@ pub struct CalibrationFlow {
     config: CalibrationFlowConfig,
     configured_axis: AxisMap,
     record: Option<CalibrationRecord>,
+    provisional: Option<(AxisMap, Calibration)>,
     fingerprint: Option<SpaceFingerprint>,
     needs_recalibration: bool,
     state: State,
@@ -446,6 +456,7 @@ impl CalibrationFlow {
             config,
             configured_axis,
             record: saved,
+            provisional: None,
             fingerprint: None,
             needs_recalibration: false,
             state: State::Idle,
@@ -465,6 +476,9 @@ impl CalibrationFlow {
 
     /// Returns the entire transform currently applied to raw dongle poses.
     pub fn active(&self) -> (AxisMap, Calibration) {
+        if let Some(provisional) = self.provisional {
+            return provisional;
+        }
         self.record
             .map_or((self.configured_axis, Calibration::IDENTITY), |record| {
                 (record.axis_map, record.calibration)
@@ -522,6 +536,9 @@ impl CalibrationFlow {
         let State::Collecting(attempt) = &self.state else {
             return None;
         };
+        if attempt.pending_fit.is_some() {
+            return None;
+        }
         Some(attempt.started_at..=attempt.deadline)
     }
 
@@ -584,6 +601,10 @@ impl CalibrationFlow {
             events: Vec::new(),
             last_fit: None,
             last_fit_error: None,
+            pending_fit: None,
+            stage1_applied_at: None,
+            stage2_applied_at: None,
+            steamvr: None,
         }));
         self.completed_seen = false;
         self.attempt_started_at = Some(now);
@@ -677,15 +698,23 @@ impl CalibrationFlow {
     }
 
     pub fn cancel(&mut self) {
-        if let State::Collecting(attempt) = &self.state {
-            self.cancel_at(attempt.last_tick);
-        }
+        let now = match &self.state {
+            State::Collecting(attempt) => attempt.last_tick,
+            State::Saving(save) if self.provisional.is_some() => save.started_at,
+            _ => return,
+        };
+        self.cancel_at(now);
     }
 
     pub fn cancel_at(&mut self, now: Duration) {
         self.observe_clock(now);
         if self.is_collecting() {
             self.complete_attempt(now, AttemptEnd::Cancelled, State::Idle);
+        } else if self.provisional.is_some() && matches!(self.state, State::Saving(_)) {
+            self.provisional = None;
+            self.finish_pending_attempt(AttemptEnd::Cancelled);
+            self.state = State::Idle;
+            self.refresh_button_context(now);
         }
     }
 
@@ -706,6 +735,7 @@ impl CalibrationFlow {
             _ => {}
         }
         self.state = State::Idle;
+        self.provisional = None;
         self.retained_save = None;
         self.retained_attempt = None;
         self.completed_seen = false;
@@ -790,6 +820,7 @@ impl CalibrationFlow {
             });
         }
         if let State::Collecting(attempt) = &mut self.state
+            && attempt.pending_fit.is_none()
             && attempt
                 .button_start
                 .is_none_or(|start| start.tracker == device)
@@ -827,6 +858,7 @@ impl CalibrationFlow {
             return true;
         }
         if let State::Collecting(attempt) = &mut self.state
+            && attempt.pending_fit.is_none()
             && sample.at <= attempt.deadline
             && attempt.collector.add_controller(device, sample)
         {
@@ -839,7 +871,8 @@ impl CalibrationFlow {
         false
     }
 
-    /// Returns a fitted record once for the caller to save before applying it.
+    /// Returns a fitted record once it is ready for persistence. Staged fits
+    /// expose their provisional transforms through active() before this returns.
     pub fn tick(&mut self, now: Duration, unix_s: u64) -> Option<CalibrationRecord> {
         self.tick_observed(now, unix_s, |_, _, _| {})
     }
@@ -851,15 +884,17 @@ impl CalibrationFlow {
         observe: impl FnOnce(&FigureEightCollector, &FigureEightConfig, &FigureEightDiagnostics),
     ) -> Option<CalibrationRecord> {
         self.advance_saved(now);
-        let record = self.tick_with_fitter(now, unix_s, |collector, config| {
-            let outcome = collector.fit(config);
-            observe(collector, config, &outcome.1);
-            outcome
-        });
+        let record = self.tick_with_steps(
+            now,
+            unix_s,
+            |collector, config| collector.fit_stage_one(config),
+            observe,
+        );
         self.refresh_button_context(now);
         record
     }
 
+    #[cfg(test)]
     fn tick_with_fitter(
         &mut self,
         now: Duration,
@@ -869,6 +904,27 @@ impl CalibrationFlow {
             &FigureEightConfig,
         ) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics),
     ) -> Option<CalibrationRecord> {
+        self.tick_with_steps(
+            now,
+            unix_s,
+            |collector, config| {
+                let (outcome, diagnostics) = fit(collector, config);
+                (outcome.map(FigureEightFitStep::Complete), diagnostics)
+            },
+            |_, _, _| {},
+        )
+    }
+
+    fn tick_with_steps(
+        &mut self,
+        now: Duration,
+        unix_s: u64,
+        fit: impl FnOnce(
+            &FigureEightCollector,
+            &FigureEightConfig,
+        ) -> (Result<FigureEightFitStep, FitError>, FigureEightDiagnostics),
+        observe: impl FnOnce(&FigureEightCollector, &FigureEightConfig, &FigureEightDiagnostics),
+    ) -> Option<CalibrationRecord> {
         let State::Collecting(attempt) = &mut self.state else {
             return None;
         };
@@ -876,6 +932,22 @@ impl CalibrationFlow {
         attempt.events.push(AttemptEvent::Tick {
             at: now.saturating_sub(attempt.started_at),
         });
+        if let Some(pending) = attempt.pending_fit.take() {
+            // No collection, retry throttle, or deadline check may alter the
+            // frozen stage-one input at this boundary.
+            let (outcome, diagnostics) = pending.finish();
+            observe(&attempt.collector, &self.config.fit, &diagnostics);
+            attempt.last_fit = Some(diagnostics);
+            attempt.last_fit_error = outcome.as_ref().err().copied();
+            attempt.last_fit_at = Some(now);
+            return match outcome {
+                Ok(fit) => self.begin_save(now, unix_s, fit, true),
+                Err(error) => {
+                    self.fail_attempt(now, fit_failure(error));
+                    None
+                }
+            };
+        }
         let expired = now >= attempt.deadline;
         let previous_pair = attempt.collector.pair();
         attempt.progress = attempt.collector.update(now, &self.config.fit);
@@ -915,22 +987,37 @@ impl CalibrationFlow {
         }
         attempt.last_fit_at = Some(now);
         let (result, diagnostics) = fit(&attempt.collector, &self.config.fit);
+        observe(&attempt.collector, &self.config.fit, &diagnostics);
         attempt.last_fit = Some(diagnostics);
         attempt.last_fit_error = result.as_ref().err().copied();
         let fit = match result {
-            Ok(fit) => fit,
+            Ok(FigureEightFitStep::Complete(fit)) => fit,
+            Ok(FigureEightFitStep::Pending(pending)) => {
+                let first = pending.first_fit();
+                self.provisional = Some((first.axis_map, first.calibration));
+                attempt.stage1_applied_at = Some(now);
+                attempt.progress.progress = 99;
+                attempt.progress.counting = false;
+                attempt.hint = None;
+                attempt.pending_fit = Some(pending);
+                return None;
+            }
             Err(FitError::AxisMismatch | FitError::Unsolved) if !final_fit => return None,
             Err(error) => {
-                let failure = match error {
-                    FitError::GripSlipped => CalibrationFailure::GripSlipped,
-                    FitError::ScaleOutOfRange => CalibrationFailure::ScaleOutOfRange,
-                    FitError::AxisMismatch | FitError::Unsolved => CalibrationFailure::AxisMismatch,
-                    FitError::AxisConflict => CalibrationFailure::AxisConflict,
-                };
-                self.fail_attempt(now, failure);
+                self.fail_attempt(now, fit_failure(error));
                 return None;
             }
         };
+        self.begin_save(now, unix_s, fit, false)
+    }
+
+    fn begin_save(
+        &mut self,
+        now: Duration,
+        unix_s: u64,
+        fit: FigureEightFit,
+        provisional: bool,
+    ) -> Option<CalibrationRecord> {
         let Some(fingerprint) = self.fingerprint else {
             self.fail_attempt(now, CalibrationFailure::SpaceUnavailable);
             return None;
@@ -944,6 +1031,13 @@ impl CalibrationFlow {
             created_at_unix_s: unix_s,
             fingerprint,
         };
+        let State::Collecting(attempt) = &mut self.state else {
+            return None;
+        };
+        if provisional {
+            self.provisional = Some((fit.axis_map, fit.calibration));
+            attempt.stage2_applied_at = Some(now);
+        }
         let pair = attempt.collector.pair().map(|pair| CalibrationPair {
             tracker: pair.tracker,
             controller: Some(pair.controller),
@@ -964,6 +1058,7 @@ impl CalibrationFlow {
             return;
         };
         let mut save = **save;
+        self.provisional = None;
         save.writes = save.writes.saturating_add(1);
         self.update_save_retries(save);
         if succeeded {
@@ -1039,6 +1134,7 @@ impl CalibrationFlow {
             Ok(()) => {
                 save.written_at = Some(result.finished_at);
                 self.record = Some(save.record);
+                self.provisional = None;
                 self.needs_recalibration = self.fingerprint.is_some_and(|current| {
                     save.record.fingerprint.compare(&current) == SpaceChange::Changed
                 });
@@ -1072,6 +1168,7 @@ impl CalibrationFlow {
     }
 
     fn save_failed(&mut self, save: SaveSession) {
+        self.provisional = None;
         self.update_save_retries(save);
         self.retained_save = Some(save);
         self.retained_attempt = self.pending_attempt.clone();
@@ -1216,6 +1313,10 @@ impl CalibrationFlow {
 
     /// Attaches the worker snapshot after collection ends, before saving or reporting.
     pub fn attach_steamvr_diagnostics(&mut self, diagnostics: PoseDiagnostics) {
+        if let State::Collecting(attempt) = &mut self.state {
+            attempt.steamvr = Some(diagnostics);
+            return;
+        }
         let attempt = self
             .pending_attempt
             .as_mut()
@@ -1227,6 +1328,7 @@ impl CalibrationFlow {
     }
 
     fn fail_attempt(&mut self, now: Duration, failure: CalibrationFailure) {
+        self.provisional = None;
         let end = AttemptEnd::Failed(failure);
         let failed = State::Failed(failure);
         if matches!(self.state, State::Saving(_)) {
@@ -1238,6 +1340,7 @@ impl CalibrationFlow {
     }
 
     fn complete_attempt(&mut self, now: Duration, end: AttemptEnd, state: State) {
+        self.provisional = None;
         if let State::Collecting(attempt) = std::mem::replace(&mut self.state, state) {
             self.finished_attempts
                 .push(attempt.finish(now, &self.config, end));
@@ -1306,6 +1409,15 @@ impl CalibrationFlow {
     }
 }
 
+fn fit_failure(error: FitError) -> CalibrationFailure {
+    match error {
+        FitError::GripSlipped => CalibrationFailure::GripSlipped,
+        FitError::ScaleOutOfRange => CalibrationFailure::ScaleOutOfRange,
+        FitError::AxisMismatch | FitError::Unsolved => CalibrationFailure::AxisMismatch,
+        FitError::AxisConflict => CalibrationFailure::AxisConflict,
+    }
+}
+
 fn relative_sample(sample: TimedSample, origin: Duration) -> TimedSample {
     TimedSample {
         at: sample.at.saturating_sub(origin),
@@ -1365,26 +1477,41 @@ fn replay_attempt_observed(
                     .tick_observed(at, trace.started_at_unix_ms / 1_000, &mut observe)
                     .is_some()
                 {
-                    match trace.end {
-                        AttemptEnd::Cancelled => flow.shutdown_at(trace.elapsed),
-                        AttemptEnd::Failed(CalibrationFailure::SpaceUnavailable) => {
-                            flow.set_fingerprint_at(None, trace.elapsed);
-                        }
-                        AttemptEnd::Failed(CalibrationFailure::SpaceChanged) => {
-                            flow.set_fingerprint_at(
-                                SpaceFingerprint::new(2, REPLAY_ORIGIN, None),
-                                trace.elapsed,
-                            );
-                        }
-                        _ => flow.finish_save(
-                            trace.end != AttemptEnd::Failed(CalibrationFailure::SaveFailed),
-                        ),
-                    }
+                    finish_replay_save(&mut flow, trace);
                 }
             }
         }
         if !flow.is_collecting() {
             break;
+        }
+    }
+    // A legacy single-call trace can be compared with Staged even though its
+    // recording ends at the original fitting tick. Only this hypothetical
+    // comparison supplies the missing next poll; native two-stage traces keep
+    // their recorded tick times and cancellation boundaries exactly.
+    let legacy_pending = matches!(&flow.state, State::Collecting(attempt)
+        if attempt.pending_fit.is_some())
+        && trace
+            .diagnostics
+            .as_ref()
+            .is_none_or(|d| d.stage1_applied_at.is_none())
+        && !matches!(
+            trace.end,
+            AttemptEnd::Cancelled
+                | AttemptEnd::Failed(
+                    CalibrationFailure::SpaceUnavailable | CalibrationFailure::SpaceChanged
+                )
+        );
+    if legacy_pending {
+        let next = flow
+            .last_observed_at
+            .max(trace.elapsed)
+            .saturating_add(Duration::from_millis(35));
+        if flow
+            .tick_observed(next, trace.started_at_unix_ms / 1_000, &mut observe)
+            .is_some()
+        {
+            finish_replay_save(&mut flow, trace);
         }
     }
     if flow.is_collecting() {
@@ -1411,6 +1538,29 @@ fn replay_attempt_observed(
         replayed.save_retries = recorded.save_retries;
     }
     Some(attempt)
+}
+
+fn finish_replay_save(flow: &mut CalibrationFlow, trace: &AttemptTrace) {
+    match trace.end {
+        AttemptEnd::Cancelled => flow.shutdown_at(trace.elapsed),
+        AttemptEnd::Failed(CalibrationFailure::SpaceUnavailable) => {
+            flow.set_fingerprint_at(None, trace.elapsed);
+        }
+        AttemptEnd::Failed(CalibrationFailure::SpaceChanged) => {
+            flow.set_fingerprint_at(
+                SpaceFingerprint::new(
+                    2,
+                    Pose {
+                        position: Vec3::ZERO,
+                        rotation: Quat::IDENTITY,
+                    },
+                    None,
+                ),
+                trace.elapsed,
+            );
+        }
+        _ => flow.finish_save(trace.end != AttemptEnd::Failed(CalibrationFailure::SaveFailed)),
+    }
 }
 
 fn valid_after_pose(pose: Pose) -> bool {

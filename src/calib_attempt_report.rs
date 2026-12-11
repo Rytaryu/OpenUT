@@ -281,6 +281,16 @@ fn write_summary_inner(
         "計算の開始 {}　計算の結果 {fit_result}",
         time(diagnostics.fit_started_at),
     )?;
+    if include_translation {
+        for (name, at) in [
+            ("stage1_applied_at_seconds", diagnostics.stage1_applied_at),
+            ("stage2_applied_at_seconds", diagnostics.stage2_applied_at),
+        ] {
+            if let Some(at) = at {
+                writeln!(out, "{name} {:.6}", at.as_secs_f64())?;
+            }
+        }
+    }
     if let Some(diagnostics) = &diagnostics.fit {
         if include_translation {
             if let Some(stage) = diagnostics.stage1 {

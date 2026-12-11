@@ -371,6 +371,8 @@ impl CalibrationRuntime {
             if self.flow.tick(now, unix_now_ms() / 1_000).is_some() {
                 self.flow.fitted_at(self.origin.elapsed());
             }
+            // Publish provisional T1/T2 before attempting persistence.
+            self.apply_to(pipeline);
             let save_was_pending = matches!(self.flow.view().status, CalibrationStatus::Saving);
             let result =
                 self.flow
@@ -399,6 +401,9 @@ impl CalibrationRuntime {
                 }
             }
         }
+        // active() includes staged T1/T2 and restores the complete previous
+        // transform after cancellation, failed persistence, or space changes.
+        self.apply_to(pipeline);
         self.record_attempts(log, false);
         let view = self.flow.view();
         let notice = if view.needs_recalibration {
