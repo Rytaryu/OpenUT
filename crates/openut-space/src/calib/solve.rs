@@ -140,8 +140,46 @@ fn fit_with_orientations<const N: usize>(
     }
     .ok_or(CandidateError::NonPositiveScale)?;
     let solved = positions.solution(angle);
+    candidate_from_solution(
+        samples,
+        orientations,
+        angle,
+        fixed_scale,
+        PositionFrame {
+            tracker_mean,
+            controller_mean,
+            count: n,
+        },
+        solved,
+        positions.lever_variance,
+    )
+}
+
+struct PositionFrame {
+    tracker_mean: Vec3,
+    controller_mean: Vec3,
+    count: f64,
+}
+
+fn candidate_from_solution<const N: usize>(
+    samples: &[SamplePair],
+    orientations: &[SamplePair],
+    angle: f64,
+    fixed_scale: f64,
+    frame: PositionFrame,
+    solved: [f64; N],
+    lever_variance: f64,
+) -> Result<Candidate, CandidateError> {
+    let PositionFrame {
+        tracker_mean,
+        controller_mean,
+        count: n,
+    } = frame;
     let yaw = Quat::yaw(angle);
     let scale = solved.get(SCALE).copied().unwrap_or(fixed_scale);
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err(CandidateError::NonPositiveScale);
+    }
     let translation = vector(&solved[TRANSLATION]);
     let lever = vector(&solved[LEVER]);
     let position_rms_m = (samples
@@ -160,7 +198,7 @@ fn fit_with_orientations<const N: usize>(
         orientation_spread(orientations, yaw).ok_or(CandidateError::Unsolved)?;
     let world_translation = controller_mean + yaw.rotate(translation - tracker_mean * scale);
     let lever_arm_m = lever * scale.recip();
-    let lever_se_m = positions.lever_variance.sqrt() * position_rms_m / scale;
+    let lever_se_m = lever_variance.sqrt() * position_rms_m / scale;
     if ![
         position_rms_m,
         orientation_spread_rad,
@@ -182,6 +220,127 @@ fn fit_with_orientations<const N: usize>(
         lever_arm_m,
         lever_se_m,
     })
+}
+
+/// Solves translation, lever, and optionally scale while preserving the selected yaw.
+pub(super) fn fixed_yaw(
+    positions: &[SamplePair],
+    orientations: &[SamplePair],
+    axis: AxisMap,
+    theta: f64,
+    mode: ScaleMode,
+    fixed_scale: f64,
+    config: &FigureEightConfig,
+) -> Result<Candidate, CandidateError> {
+    let positions = map_samples(positions, axis).ok_or(CandidateError::Unsolved)?;
+    let orientations = map_samples(orientations, axis).ok_or(CandidateError::Unsolved)?;
+    match mode {
+        ScaleMode::Estimated => {
+            fixed_yaw_mapped::<7>(&positions, &orientations, theta, 1.0, config)
+        }
+        ScaleMode::FixedUnobservable
+        | ScaleMode::FixedByConfig
+        | ScaleMode::FixedImprecise
+        | ScaleMode::Shrunk => {
+            fixed_yaw_mapped::<6>(&positions, &orientations, theta, fixed_scale, config)
+        }
+    }
+}
+
+fn fixed_yaw_mapped<const N: usize>(
+    samples: &[SamplePair],
+    orientations: &[SamplePair],
+    theta: f64,
+    fixed_scale: f64,
+    config: &FigureEightConfig,
+) -> Result<Candidate, CandidateError> {
+    if samples.len() < 3
+        || orientations.len() < 3
+        || !theta.is_finite()
+        || !(fixed_scale.is_finite() && fixed_scale > 0.0)
+    {
+        return Err(CandidateError::Unsolved);
+    }
+    let n = samples.len() as f64;
+    let mean = |position: fn(&SamplePair) -> Vec3| {
+        samples.iter().map(position).fold(Vec3::ZERO, |a, b| a + b) * n.recip()
+    };
+    let tracker_mean = mean(|sample| sample.tracker.position);
+    let controller_mean = mean(|sample| sample.controller.position);
+    let positions =
+        PositionFit::<N>::prepare(samples, tracker_mean, controller_mean, fixed_scale, config)
+            .ok_or(CandidateError::Unsolved)?;
+    candidate_from_solution(
+        samples,
+        orientations,
+        theta,
+        fixed_scale,
+        PositionFrame {
+            tracker_mean,
+            controller_mean,
+            count: n,
+        },
+        positions.solution(theta),
+        positions.lever_variance,
+    )
+}
+
+/// Keeps e = scale * lever_arm fixed and solves only the world translation.
+pub(super) fn fixed_yaw_grip(
+    positions: &[SamplePair],
+    orientations: &[SamplePair],
+    axis: AxisMap,
+    theta: f64,
+    scale: f64,
+    grip_e: Vec3,
+    _config: &FigureEightConfig,
+) -> Result<Candidate, CandidateError> {
+    let positions = map_samples(positions, axis).ok_or(CandidateError::Unsolved)?;
+    let orientations = map_samples(orientations, axis).ok_or(CandidateError::Unsolved)?;
+    if positions.len() < 3
+        || orientations.len() < 3
+        || !theta.is_finite()
+        || !(scale.is_finite() && scale > 0.0)
+        || ![grip_e.x, grip_e.y, grip_e.z]
+            .into_iter()
+            .all(f64::is_finite)
+    {
+        return Err(CandidateError::Unsolved);
+    }
+    let n = positions.len() as f64;
+    let mean = |position: fn(&SamplePair) -> Vec3| {
+        positions
+            .iter()
+            .map(position)
+            .fold(Vec3::ZERO, |a, b| a + b)
+            * n.recip()
+    };
+    let translation = positions
+        .iter()
+        .map(|sample| sample.tracker.rotation.rotate(grip_e))
+        .fold(Vec3::ZERO, |a, b| a - b)
+        * n.recip();
+    // The lever is specified, so it has no conditional estimation variance.
+    candidate_from_solution(
+        &positions,
+        &orientations,
+        theta,
+        scale,
+        PositionFrame {
+            tracker_mean: mean(|sample| sample.tracker.position),
+            controller_mean: mean(|sample| sample.controller.position),
+            count: n,
+        },
+        [
+            translation.x,
+            translation.y,
+            translation.z,
+            grip_e.x,
+            grip_e.y,
+            grip_e.z,
+        ],
+        0.0,
+    )
 }
 
 /// Scale influence at the completed free fit, with the same centered equations
@@ -817,3 +976,7 @@ mod tests {
 #[cfg(test)]
 #[path = "solve/orientation_tests.rs"]
 mod orientation_tests;
+
+#[cfg(test)]
+#[path = "solve/staged_tests.rs"]
+mod staged_tests;

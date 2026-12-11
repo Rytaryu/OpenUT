@@ -11,7 +11,7 @@ use std::time::Duration;
 use openut_space::calib::{
     AxisScore, CountConfig, CountProgress, FigureEightConfig, FigureEightDiagnostics,
     FigureEightFit, FitError, MatchedPair, PairConfig, RefinementDiagnostics, SampleConditions,
-    ScaleMode, TimedSample,
+    ScaleMethod, ScaleMode, Stage2Reference, StageOneDiagnostics, TimedSample,
 };
 use openut_space::{AxisGroup, AxisMap, Calibration, Pose, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -246,9 +246,19 @@ fn default_scale_hac_lag() -> usize {
     FigureEightConfig::default().scale_hac_lag
 }
 
+// Missing fields describe a historical recording, not a new attempt.
+fn legacy_scale_method() -> ScaleMethod {
+    ScaleMethod::Joint
+}
+
+fn default_stage2_reference() -> Stage2Reference {
+    Stage2Reference::Pivot
+}
+
 impl From<LegacyConfig> for CalibrationFlowConfig {
     fn from(config: LegacyConfig) -> Self {
         let fit = FigureEightConfig {
+            scale_method: ScaleMethod::Joint,
             sample_hz: config.sample_hz,
             timeout: config.timeout,
             max_offset_ms: config.max_offset_ms,
@@ -290,6 +300,10 @@ struct SavedFlowConfig {
 #[derive(Deserialize, Serialize)]
 #[serde(remote = "FigureEightConfig", deny_unknown_fields)]
 struct SavedFitConfig {
+    #[serde(default = "legacy_scale_method", with = "SavedScaleMethod")]
+    scale_method: ScaleMethod,
+    #[serde(default = "default_stage2_reference", with = "SavedStage2Reference")]
+    stage2_reference: Stage2Reference,
     sample_hz: u32,
     timeout: Duration,
     max_offset_ms: i32,
@@ -463,8 +477,65 @@ enum SavedScaleMode {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(remote = "ScaleMethod", rename_all = "snake_case")]
+enum SavedScaleMethod {
+    Staged,
+    Joint,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "Stage2Reference", rename_all = "snake_case")]
+enum SavedStage2Reference {
+    Pivot,
+    Grip,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "StageOneDiagnostics")]
+struct SavedStageOne {
+    #[serde(with = "SavedFit")]
+    fit: FigureEightFit,
+    #[serde(with = "SavedRefinement")]
+    refinement: RefinementDiagnostics,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(remote = "FigureEightDiagnostics")]
 struct SavedFitDiagnostics {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_scale_method",
+        deserialize_with = "deserialize_scale_method"
+    )]
+    scale_method: Option<ScaleMethod>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_stage2_reference",
+        deserialize_with = "deserialize_stage2_reference"
+    )]
+    stage2_reference: Option<Stage2Reference>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_stage1",
+        deserialize_with = "deserialize_stage1"
+    )]
+    stage1: Option<StageOneDiagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage1_position_rms_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage1_free_position_rms_m: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_stationary_point",
+        deserialize_with = "deserialize_stationary_point"
+    )]
+    stationary_point_m: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage2_grip_shift_mm: Option<f64>,
     #[serde(serialize_with = "serialize_fit", deserialize_with = "deserialize_fit")]
     fit: Option<FigureEightFit>,
     #[serde(
@@ -661,6 +732,30 @@ saved_option!(
     deserialize_scale_mode,
     ScaleMode,
     "SavedScaleMode"
+);
+saved_option!(
+    serialize_scale_method,
+    deserialize_scale_method,
+    ScaleMethod,
+    "SavedScaleMethod"
+);
+saved_option!(
+    serialize_stage2_reference,
+    deserialize_stage2_reference,
+    Stage2Reference,
+    "SavedStage2Reference"
+);
+saved_option!(
+    serialize_stage1,
+    deserialize_stage1,
+    StageOneDiagnostics,
+    "SavedStageOne"
+);
+saved_option!(
+    serialize_stationary_point,
+    deserialize_stationary_point,
+    Vec3,
+    "SavedVec3"
 );
 saved_vec!(
     serialize_samples,
@@ -1169,7 +1264,18 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
             .pair
             .is_none_or(|pair| pair.correlation.is_finite())
         && diagnostics.fit.as_ref().is_none_or(|fit| {
-            fit.residual_ratio.is_none_or(f64::is_finite)
+            fit.stage1_position_rms_m.is_none_or(f64::is_finite)
+                && fit.stage1_free_position_rms_m.is_none_or(f64::is_finite)
+                && fit.stage2_grip_shift_mm.is_none_or(f64::is_finite)
+                && fit
+                    .stationary_point_m
+                    .is_none_or(|p| [p.x, p.y, p.z].into_iter().all(f64::is_finite))
+                && fit.stage1.is_none_or(|stage| {
+                    stage.refinement.theta_orientation_weight.is_finite()
+                        && stage.refinement.position_only_yaw_rad.is_finite()
+                        && stage_fit_finite(stage.fit)
+                })
+                && fit.residual_ratio.is_none_or(f64::is_finite)
                 && fit.off_pivot_rms_m.is_none_or(f64::is_finite)
                 && fit.scale_se.is_none_or(f64::is_finite)
                 && fit.estimated_scale.is_none_or(f64::is_finite)
@@ -1217,6 +1323,29 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
                         && fit.axis_residual_ratio.is_none_or(f64::is_finite)
                 })
         })
+}
+
+fn stage_fit_finite(fit: FigureEightFit) -> bool {
+    let t = fit.calibration.translation;
+    let e = fit.lever_arm_m;
+    [
+        t.x,
+        t.y,
+        t.z,
+        e.x,
+        e.y,
+        e.z,
+        fit.calibration.yaw_rad,
+        fit.calibration.scale,
+        fit.position_rms_m,
+        fit.orientation_spread_rad,
+        fit.lever_m,
+        fit.lever_se_m,
+        fit.off_pivot_rms_m,
+    ]
+    .into_iter()
+    .all(f64::is_finite)
+        && fit.axis_residual_ratio.is_none_or(f64::is_finite)
 }
 
 fn invalid_read(_: serde_json::Error) -> io::Error {
@@ -1343,5 +1472,7 @@ pub(crate) fn attempt_order(name: &str) -> Option<(u64, u64)> {
     Some((time.parse().ok()?, sequence.parse().ok()?))
 }
 
+#[cfg(test)]
+mod staged_tests;
 #[cfg(test)]
 mod tests;

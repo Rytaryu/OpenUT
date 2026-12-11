@@ -3,7 +3,10 @@
 use std::io::{self, Write};
 use std::time::Duration;
 
-use openut_space::calib::{FitError, MotionComparison, MotionDiagnostics, MotionFit, ScaleMode};
+use openut_space::calib::{
+    FitError, MotionComparison, MotionDiagnostics, MotionFit, ScaleMethod, ScaleMode,
+    Stage2Reference,
+};
 
 use crate::calib_attempt::AttemptEnd;
 use crate::calib_flow::{CalibrationAttempt, CalibrationFailure};
@@ -221,6 +224,18 @@ fn write_summary_inner(
         attempt.trace.elapsed.as_secs_f64(),
     )?;
     let config = &attempt.trace.config.fit;
+    // These new replay diagnostics must not change the application log format.
+    if include_translation {
+        let method = match config.scale_method {
+            ScaleMethod::Staged => "staged",
+            ScaleMethod::Joint => "joint",
+        };
+        let reference = match config.stage2_reference {
+            Stage2Reference::Pivot => "pivot",
+            Stage2Reference::Grip => "grip",
+        };
+        writeln!(out, "scale_method {method}　stage2_reference {reference}")?;
+    }
     writeln!(
         out,
         "scale_prior_sd {:.6}　scale_se_inflation {:.6}　scale_se_floor {:.6}　scale_hac_lag {}",
@@ -267,6 +282,51 @@ fn write_summary_inner(
         time(diagnostics.fit_started_at),
     )?;
     if let Some(diagnostics) = &diagnostics.fit {
+        if include_translation {
+            if let Some(stage) = diagnostics.stage1 {
+                let fit = stage.fit;
+                let t = fit.calibration.translation;
+                writeln!(
+                    out,
+                    "stage1 theta_deg {:.6} t_m x {:.6} y {:.6} z {:.6} position_offset_ms {} orientation_offset_ms {} position_rms_m {:.6} orientation_spread_deg {:.6}",
+                    fit.calibration.yaw_rad.to_degrees(),
+                    t.x,
+                    t.y,
+                    t.z,
+                    stage.refinement.position_offset_ms,
+                    stage.refinement.orientation_offset_ms,
+                    fit.position_rms_m,
+                    fit.orientation_spread_rad.to_degrees()
+                )?;
+                let e = fit.lever_arm_m;
+                writeln!(
+                    out,
+                    "stage1 grip_e_m x {:.6} y {:.6} z {:.6}",
+                    e.x, e.y, e.z
+                )?;
+            }
+            for (name, value) in [
+                ("stage1_position_rms_m", diagnostics.stage1_position_rms_m),
+                (
+                    "stage1_free_position_rms_m",
+                    diagnostics.stage1_free_position_rms_m,
+                ),
+            ] {
+                if let Some(value) = value {
+                    writeln!(out, "{name} {value:.6}")?;
+                }
+            }
+            if let Some(point) = diagnostics.stationary_point_m {
+                writeln!(
+                    out,
+                    "stage2 stationary_point_m x {:.6} y {:.6} z {:.6}",
+                    point.x, point.y, point.z
+                )?;
+            }
+            if let Some(shift) = diagnostics.stage2_grip_shift_mm {
+                writeln!(out, "stage2 grip_shift_mm {shift:.6}")?;
+            }
+        }
         let scale_threshold = attempt.trace.config.fit.scale_observability_min_m;
         writeln!(out, "scale_observability_min_m {scale_threshold:.6} m")?;
         writeln!(

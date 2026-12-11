@@ -139,6 +139,8 @@ fn actual_cli_reports_both_transforms_and_preserves_live_summary_and_legacy_fixt
             .lines()
             .map(|line| line.split("　t_m x ").next().unwrap())
             .filter(|line| *line != "完了後の記録がありません。")
+            // CA-9 adds the replay-only method line; the live log stays unchanged.
+            .filter(|line| !line.starts_with("scale_method "))
             .map(|line| format!("{line}\n"))
             .collect();
         assert!(restored.contains(&live));

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use super::{ScaleMethod, Stage2Reference};
 use crate::{AxisMap, Calibration, Vec3};
 
 /// The stage that determined the most recent calibration outcome.
@@ -129,8 +130,26 @@ pub struct RefinementDiagnostics {
     pub position_only_yaw_rad: f64,
 }
 
+/// The scale-one fit retained unchanged while the second stage is solved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageOneDiagnostics {
+    pub fit: FigureEightFit,
+    pub refinement: RefinementDiagnostics,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FigureEightDiagnostics {
+    pub scale_method: Option<ScaleMethod>,
+    pub stage2_reference: Option<Stage2Reference>,
+    pub stage1: Option<StageOneDiagnostics>,
+    /// Position residual of the scale-one first-stage fit.
+    pub stage1_position_rms_m: Option<f64>,
+    /// Position residual of the positive free-scale fit at the first-stage yaw and offset.
+    pub stage1_free_position_rms_m: Option<f64>,
+    /// The selected stationary point in mapped tracker-map coordinates.
+    pub stationary_point_m: Option<Vec3>,
+    /// Movement of the mapped tracker mean between the two stages.
+    pub stage2_grip_shift_mm: Option<f64>,
     /// The preferred candidate, including one rejected by fit quality or axis ambiguity.
     pub fit: Option<FigureEightFit>,
     /// Positive-scale candidates at the selected offset, in axis-group order.

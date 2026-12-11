@@ -8,6 +8,8 @@ use super::{
     RefinementDiagnostics, SamplePair, ScaleMode,
 };
 
+mod staged;
+
 /// Selects an axis group from normalized, unclipped residuals and fitted scales.
 pub fn choose_axis(scores: &[AxisScore], config: &FigureEightConfig) -> AxisChoice {
     let floor = config.axis_residual_floor;
@@ -177,6 +179,8 @@ pub(super) fn figure_eight_refined(
     config: &FigureEightConfig,
 ) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
     let (outcome, mut diagnostics) = figure_eight(center_samples, offsets, config);
+    diagnostics.scale_method = Some(config.scale_method);
+    diagnostics.stage2_reference = Some(config.stage2_reference);
     if matches!(
         outcome,
         Err(FitError::AxisConflict | FitError::AxisMismatch | FitError::Unsolved)
@@ -205,6 +209,13 @@ pub(super) fn figure_eight_refined(
         && config.scale_se_floor >= 0.0)
     {
         return (Err(FitError::Unsolved), diagnostics);
+    }
+    if config.scale_method == super::ScaleMethod::Staged {
+        let refined = match staged::refine(coarse, &aligned, config, &mut diagnostics) {
+            Ok(refined) => refined,
+            Err(error) => return (Err(error), diagnostics),
+        };
+        return finish_refined(refined, config, diagnostics);
     }
     let Some(mut refined) = refine_selected(coarse, &aligned, config) else {
         return (Err(FitError::Unsolved), diagnostics);
@@ -249,6 +260,14 @@ pub(super) fn figure_eight_refined(
             refined = fixed;
         }
     }
+    finish_refined(refined, config, diagnostics)
+}
+
+fn finish_refined(
+    refined: RefinedFit,
+    config: &FigureEightConfig,
+    mut diagnostics: FigureEightDiagnostics,
+) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
     diagnostics.fit = Some(refined.fit);
     diagnostics.scale_mode = Some(refined.fit.scale_mode);
     diagnostics.refinement = Some(refined.evidence);
@@ -265,7 +284,13 @@ pub(super) fn figure_eight_refined(
         diagnostics.tilt_orientation_spread_rad = Some(tilt.tilt_orientation_spread_rad);
         diagnostics.scale_tilt_removed = tilt.scale_tilt_removed;
     }
-    (check_quality(refined.fit, config), diagnostics)
+    let outcome = if config.scale_method == super::ScaleMethod::Staged {
+        // Staged grip quality was decided at stage one, before the scale change.
+        check_scale(refined.fit, config)
+    } else {
+        check_quality(refined.fit, config)
+    };
+    (outcome, diagnostics)
 }
 
 struct RefinedFit {
@@ -585,6 +610,13 @@ fn check_quality(
     {
         return Err(FitError::GripSlipped);
     }
+    check_scale(fit, config)
+}
+
+fn check_scale(
+    fit: FigureEightFit,
+    config: &FigureEightConfig,
+) -> Result<FigureEightFit, FitError> {
     if matches!(fit.scale_mode, ScaleMode::Estimated | ScaleMode::Shrunk)
         && !(config.min_scale..=config.max_scale).contains(&fit.calibration.scale)
     {

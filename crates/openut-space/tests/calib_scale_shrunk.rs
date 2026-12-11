@@ -139,6 +139,8 @@ fn replay(motion: Motion, config: &FigureEightConfig) -> FigureEightCollector {
 
 fn config() -> FigureEightConfig {
     FigureEightConfig {
+        // These fixtures freeze the retained joint posterior procedure.
+        scale_method: openut_space::calib::ScaleMethod::Joint,
         max_offset_ms: 50,
         ..FigureEightConfig::default()
     }

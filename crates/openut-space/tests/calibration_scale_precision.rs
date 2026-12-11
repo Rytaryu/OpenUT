@@ -136,6 +136,7 @@ fn replay(motion: Motion, config: &FigureEightConfig) -> FigureEightCollector {
 
 fn config() -> FigureEightConfig {
     FigureEightConfig {
+        scale_method: openut_space::calib::ScaleMethod::Joint,
         max_offset_ms: 50,
         // These tests retain CA-2's discrete precision fallback as a regression.
         scale_prior_sd: 0.0,
