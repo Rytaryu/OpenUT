@@ -30,7 +30,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readPrChecks } from './pr-checks.mjs';
-import { readMainHealth, syncMainIncidents, isMainRepair } from './main-health.mjs';
+import { mainCheckState, readMainHealth, syncMainIncidents, isMainRepair } from './main-health.mjs';
 import { completeFiles, DOCS_OWNED, isDocsAppPr, isDocsAppUser, isTrustedPr, touchedPaths } from './pr-trust.mjs';
 
 export { touchedPaths } from './pr-trust.mjs';
@@ -924,16 +924,19 @@ export async function run({
     }
   }
 
-  // For the same reason the Windows build (build.yml: the executables the owner
-  // downloads for checks on real hardware) does not start after these merges,
-  // so start it, once per batch. It builds main only. A failure to start it
-  // is logged and does not stop the hand-off: the build is not a check.
-  if (mergedNow.length > 0 && buildWorkflow) {
+  // Dispatch the development package after a bot merge. If another sweep
+  // sees missing build evidence, recheck for the tip's run before dispatching.
+  if (buildWorkflow && (mergedNow.length > 0 || mainHealth.needsBuildRun)) {
     try {
-      const r = await gh.call('POST', `/actions/workflows/${buildWorkflow}/dispatches`, { ref: main });
-      log(r.ok ? `build started on ${main}` : `build not started on ${main} (${r.status})`);
+      const path = `/actions/workflows/${encodeURIComponent(buildWorkflow)}`;
+      const existing = mergedNow.length > 0 ? [] : await gh.list(
+        `${path}/runs?branch=${encodeURIComponent(main)}&head_sha=${mainHealth.sha}`);
+      if (!mainCheckState(existing, main, mainHealth.sha).run) {
+        const r = await gh.call('POST', `${path}/dispatches`, { ref: main });
+        log(r.ok ? `build started on ${main}` : `build not started on ${main} (${r.status})`);
+      }
     } catch (error) {
-      // A network failure or a reply that is not JSON: the rest of the sweep still runs.
+      // Missing build evidence blocks merges, but other handoffs can continue.
       log(`build not started on ${main} (${error?.message ?? error})`);
     }
   }

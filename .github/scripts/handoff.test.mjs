@@ -330,7 +330,7 @@ const mainSha = (number) => number.toString(16).padStart(40, '0');
 // An in-memory GitHub with just what the sweep touches.
 function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 'success', failMerge = [], repo = REPO } = {}) {
   const owner = repo.split('/')[0];
-  const state = { pulls, issues, calls: [], wakes: [], dispatched: 0, built: 0, failBuild: false, throwBuild: false, mainTip: mainSha(0), ciTips: new Set([mainSha(0)]), mainRunId: 1, mainConclusion, failWakes: 0, failLabels: 0, failComments: 0 };
+  const state = { pulls, issues, calls: [], wakes: [], dispatched: 0, built: 0, failBuild: false, throwBuild: false, mainTip: mainSha(0), ciTips: new Set([mainSha(0)]), buildTips: new Set([mainSha(0)]), mainRunId: 1, mainConclusion, failWakes: 0, failLabels: 0, failComments: 0 };
   const find = (n) => [...state.pulls, ...state.issues].find((x) => x.number === Number(n));
   const asIssue = (x) => ({ ...x, user: structuredClone(x.user ?? { login: x.author ?? owner }), labels: x.labels.map((name) => ({ name })) });
   const asPull = (p) => ({
@@ -390,13 +390,20 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
         created_at: '2026-11-28T01:00:00Z', html_url: 'https://ci/run' }] : [] };
     }
     if (path.startsWith('/actions/workflows/build.yml/runs?branch=main')) {
-      return { workflow_runs: [{ id: state.mainBuildRunId ?? 500, head_branch: 'main', event: 'push', status: 'completed',
-        conclusion: state.mainBuildConclusion ?? 'success', created_at: '2026-11-28T01:00:00Z' }] };
+      const sha = state.mainBuildSha ?? state.mainTip;
+      const filter = path.split('&head_sha=')[1];
+      const exists = state.buildTips.has(sha) && (!filter || filter === sha);
+      return { workflow_runs: exists ? [{ id: state.mainBuildRunId ?? 500, head_branch: 'main', head_sha: sha,
+        event: 'push', status: 'completed', conclusion: state.mainBuildConclusion ?? 'success',
+        created_at: '2026-11-28T01:00:00Z' }] : [] };
+    }
+    if (path.startsWith('/compare/')) {
+      return { status: 'ahead', merge_base_commit: { sha: state.mainBuildSha }, files: state.comparedBuildFiles };
     }
     if (path === '/actions/workflows/ci.yml/dispatches') return void (state.dispatched++, state.ciTips.add(state.mainTip)) ?? {};
     if (path === '/actions/workflows/build.yml/dispatches') {
       if (state.throwBuild) throw new Error('fetch failed');
-      return state.failBuild ? null : void state.built++ ?? {};
+      return state.failBuild ? null : void (state.built++, state.buildTips.add(state.mainTip)) ?? {};
     }
     if (path === '/commits/main') return { sha: state.mainTip };
     if ((m = path.match(/^\/commits\/([^/]+)$/))) {
@@ -1332,6 +1339,7 @@ for (const alreadyRecorded of [true, false]) {
     let mainRuns = alreadyRecorded ? [failure] : [ancestor, failure];
     world.state.mainTip = failure.head_sha;
     world.state.ciTips.add(failure.head_sha);
+    world.state.buildTips.add(failure.head_sha);
     const list = world.gh.list;
     world.gh.list = (path) => path.startsWith('/actions/workflows/ci.yml/runs?branch=main') ? mainRuns : list(path);
     await sweep(world);
@@ -1347,6 +1355,7 @@ for (const alreadyRecorded of [true, false]) {
     mainRuns = [mainRun(21, 'success', '2026-12-08T04:00:00Z'), ...mainRuns];
     world.state.mainTip = mainRuns[0].head_sha;
     world.state.ciTips.add(world.state.mainTip);
+    world.state.buildTips.add(world.state.mainTip);
     await sweep(world);
     assert.equal(incident.state, 'closed');
     assert.equal(ordinary.merged, true);
@@ -1561,6 +1570,22 @@ test('the Windows build is started after a merge only, and a failure to start it
   assert.equal(world.state.built, 0);
   assert.equal(world.state.dispatched, 1);
   assert.equal(world.find(8).state, 'closed');
+});
+
+test('Windows build waits for the current product revision and dispatches when evidence is missing', async () => {
+  const pr = approved(8);
+  const world = fakeGitHub({ pulls: [pr] });
+  world.state.mainTip = mainSha(2000);
+  world.state.ciTips.add(world.state.mainTip);
+  world.state.mainBuildSha = mainSha(0);
+  world.state.comparedBuildFiles = [{ filename: 'src/main.rs', status: 'modified' }];
+  await sweep(world);
+  assert.equal(pr.merged, false);
+  assert.equal(world.state.built, 1);
+  world.state.mainBuildSha = world.state.mainTip;
+  await sweep(world);
+  assert.equal(pr.merged, true);
+  assert.equal(world.state.built, 2);
 });
 
 test('an exception while starting the Windows build does not stop the hand-off', async () => {

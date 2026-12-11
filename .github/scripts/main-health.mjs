@@ -1,5 +1,5 @@
-// Main CI must cover the current tip. Windows build has path filters, so
-// its independent result can come from before a documentation-only commit.
+// Main checks must cover the current tip. Windows build may reuse a proven
+// ancestor's package after documentation-only changes because of its path filters.
 const BOT = 'github-actions[bot]';
 const MAIN_EVENTS = new Set(['push', 'schedule', 'workflow_dispatch']);
 const failed = (conclusion) => ['failure', 'timed_out', 'startup_failure', 'action_required'].includes(conclusion);
@@ -32,6 +32,27 @@ export function mainCheckState(runs, main, mainSha = null) {
   return { state: 'pending', run: latest ?? null };
 }
 
+function documentationPath(path) {
+  return typeof path === 'string' && (/^docs\/.+/.test(path) || /^[^/]+\.md$/i.test(path));
+}
+
+async function canReuseWindowsBuild(gh, previousSha, sha) {
+  if (!/^[\da-f]{40}$/i.test(previousSha)) return false;
+  try {
+    const comparison = await gh.must('GET', `/compare/${previousSha}...${sha}`);
+    const files = comparison?.files;
+    // GitHub exposes at most 300 changed files on the first compare page.
+    // A capped or absent list cannot prove that all paths are documentation.
+    return comparison?.status === 'ahead' && comparison.merge_base_commit?.sha === previousSha
+      && Array.isArray(files) && files.length < 300 && files.every((file) =>
+        documentationPath(file?.filename)
+        && (file?.status !== 'renamed' && file?.previous_filename === undefined
+          || documentationPath(file?.previous_filename)));
+  } catch {
+    return false;
+  }
+}
+
 export async function readMainHealth(gh, { main, ciWorkflow = 'ci.yml', buildWorkflow = 'build.yml' }) {
   const workflows = [{ name: 'CI', workflow: ciWorkflow, currentTip: true },
     ...(buildWorkflow ? [{ name: 'Windows build', workflow: buildWorkflow, currentTip: false }] : [])];
@@ -43,6 +64,7 @@ export async function readMainHealth(gh, { main, ciWorkflow = 'ci.yml', buildWor
     // Unreadable tip means neither merge nor recovery can be verified.
   }
   let needsCiRun = false;
+  let needsBuildRun = false;
   const checks = [];
   for (const { currentTip, ...item } of workflows) {
     try {
@@ -50,8 +72,17 @@ export async function readMainHealth(gh, { main, ciWorkflow = 'ci.yml', buildWor
       const filter = currentTip ? `&head_sha=${sha}` : '';
       const runs = await gh.list(`/actions/workflows/${encodeURIComponent(item.workflow)}/runs?branch=${encodeURIComponent(main)}${filter}`);
       if (!Array.isArray(runs)) throw new Error('Invalid workflow response');
-      const check = mainCheckState(runs, main, currentTip ? sha : null);
-      needsCiRun ||= currentTip && runs.length === 0;
+      let check = mainCheckState(runs, main, sha);
+      if (currentTip) {
+        needsCiRun = runs.length === 0;
+      } else if (!check.run) {
+        const previous = mainCheckState(runs, main);
+        if (previous.state === 'success' && await canReuseWindowsBuild(gh, previous.run.head_sha, sha)) {
+          check = previous;
+        } else {
+          needsBuildRun = true;
+        }
+      }
       checks.push({ ...item, ...check });
     } catch {
       checks.push({ ...item, state: 'pending', run: null });
@@ -59,7 +90,7 @@ export async function readMainHealth(gh, { main, ciWorkflow = 'ci.yml', buildWor
   }
   const failures = checks.filter((check) => check.state === 'failure');
   return { state: failures.length ? 'failure' : checks.every((check) => check.state === 'success') ? 'success' : 'pending',
-    sha, needsCiRun, checks, failures };
+    sha, needsCiRun, needsBuildRun, checks, failures };
 }
 
 export function isMainIncident(issue) {
@@ -133,7 +164,7 @@ export async function syncMainIncidents(gh, {
   const protectedIssueNumbers = new Set(openIncidents.map((issue) => issue.number));
   if (health.state === 'failure') {
     const retry = health.failures.length === 1 ? health.failures[0] : null;
-    if (retry?.priorSuccess && openIncidents.length === 0
+    if (retry?.workflow === ciWorkflow && retry.priorSuccess && openIncidents.length === 0
         && !issues.some((issue) => failureRecords(issue, [], ciWorkflow).some((old) =>
           old.workflow === retry.workflow && old.id === retry.run.id))) {
       const { id, head_sha: sha, run_attempt: runAttempt, conclusion } = retry.run;

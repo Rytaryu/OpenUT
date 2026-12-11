@@ -57,11 +57,14 @@ test('CI and build are independent; an unreadable check cannot confirm recovery'
   assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'pending');
 });
 
-test('main requires exact tip CI while an ancestor Windows package can remain valid', async () => {
+test('main requires exact tip CI while an ancestor Windows package can remain valid after docs changes', async () => {
   const old = run(22, 'success', { head_sha: 'b'.repeat(40), run_attempt: 2 });
   let ci = [old];
   const gh = {
-    must: async () => ({ sha: TIP }),
+    must: async (_method, path) => path === '/commits/main' ? { sha: TIP } : {
+      status: 'ahead', merge_base_commit: { sha: old.head_sha },
+      files: [{ filename: 'docs/guide/install.md', status: 'modified' }],
+    },
     list: async (path) => {
       if (path.includes('ci.yml')) {
         assert.ok(path.includes(`head_sha=${TIP}`));
@@ -79,6 +82,49 @@ test('main requires exact tip CI while an ancestor Windows package can remain va
   assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'success');
   gh.must = async () => { throw new Error('unavailable'); };
   assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'pending');
+});
+
+test('main Windows build reuse requires a complete docs-only ancestry comparison', async () => {
+  const old = run(22, 'success', { head_sha: 'b'.repeat(40) });
+  const valid = { status: 'ahead', merge_base_commit: { sha: old.head_sha }, files: [
+    { filename: 'README.md', status: 'modified' },
+    { filename: 'docs/guide/install.md', status: 'renamed', previous_filename: 'docs/guide/setup.md' },
+  ] };
+  let comparison = valid;
+  let windows = [old];
+  const gh = {
+    must: async (_method, path) => {
+      if (path === '/commits/main') return { sha: TIP };
+      assert.equal(path, `/compare/${old.head_sha}...${TIP}`);
+      if (!comparison) throw new Error('unavailable');
+      return comparison;
+    },
+    list: async (path) => path.includes('build.yml') ? windows : [run(23)],
+  };
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'success');
+  for (comparison of [
+    { ...valid, status: 'diverged' },
+    { ...valid, merge_base_commit: { sha: 'c'.repeat(40) } },
+    { ...valid, files: undefined },
+    { ...valid, files: Array.from({ length: 300 }, (_, i) => ({ filename: `docs/${i}.md` })) },
+    { ...valid, files: [{ filename: 'src/main.rs' }] },
+    { ...valid, files: [{ filename: 'docs/renamed.md', status: 'renamed', previous_filename: 'src/obsolete.rs' }] },
+    { ...valid, files: [{ filename: 'docs/renamed.md', status: 'renamed' }] },
+    null,
+  ]) {
+    const result = await readMainHealth(gh, { main: 'main' });
+    assert.equal(result.state, 'pending');
+    assert.equal(result.needsBuildRun, true);
+  }
+  comparison = valid;
+  windows = [old, run(24, 'failure')];
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'failure');
+  windows = [old, run(24, null, { status: 'in_progress' })];
+  const pending = await readMainHealth(gh, { main: 'main' });
+  assert.equal(pending.state, 'pending');
+  assert.equal(pending.needsBuildRun, false);
+  windows = [old, run(25)];
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'success');
 });
 
 test('a failed optional UI preview does not create a main incident', async () => {
