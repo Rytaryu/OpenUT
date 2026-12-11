@@ -236,10 +236,11 @@ Yu Gothic UI だけ（`m1.md` の 1.1）。大きさを 2 つ足した。
 
 **保存の命令を送れなかった、そのほかの理由**（#683 の C11）
 
-- 段 10 で `ALE` が `Dropped` と返り、理由が接続（`Disconnected`、`HostChanged`）でも送信の止める印でもないとき、写しの `failure` は `SendingDisabled` になる（`crates/openut-runtime/src/setup/mod.rs` の `drop_failure`。`Departing`、`WifiChanged`、`WifiNotSent`、`CommandNotAllowed`、`GateBroken` など）。段 2 で開始の命令が同じように捨てられたときも同じ。
+- 段 10 で `ALE` が `Dropped` と返り、理由が接続（`Disconnected`、`Departing`、`HostChanged`）でも送信の止める印でもないとき、写しの `failure` は `SendingDisabled` になる（`CommandNotAllowed`、`GateBroken` など）。分け方は設計の `k6-setup.md` の 6.2 の「捨てた理由と画面の理由」（#886、#894）。段 2 で開始の命令が同じように捨てられたときも同じ。
 - 画面は 1 つ目の表の最後の行（`セットアップを完了できませんでした`、`もう一度セットアップしてください`、`閉じる` と `やり直す`）。いまの実装のまま。理由ごとに文を分けない。どの理由でも、利用者がすることはやり直すことで、理由を読んでもすることが変わらないため（`docs/project/roles/README.md` の 9 章の決まりの 1）。
 - 見出しは設計の 6.2 の `ALE` が `Dropped` の行の文（`セットアップを完了できませんでした`）。
-- どの理由を接続の行（`{T}の接続が切れました`）に入れるかは、設計が決める。`Departing` と `WifiChanged` を入れるかを聞いた（#886）。入れると決まっても、画面はいまある接続の行を出すだけで、この節の見え方は変わらない。
+- `Departing` は、作るトラッカーが電源を切る・リセットすると通知してから、接続が切れるまで（4 秒ほど）。このときも接続の行（`{T}の接続が切れました`）を出し、同じ電源の操作で、命令を出した時刻によって画面が変わらないようにする（設計の同じ節）。いまの実装は `SendingDisabled` にしているので、実装を直す（#893）。画面の行は増えない。
+- `WifiChanged` は、セットアップの命令では起きない（設計の同じ節）。いまのまま `SendingDisabled` にする。
 
 ### 2.3 始められないとき
 
@@ -1179,7 +1180,7 @@ UI の設計と実装の点検（#670）と、設計からの依頼（`k6-setup.
 |---|---|---|
 | S1 トラッカーマップの品質で止まった（`MapQualityLow`、`MapQualityMissing`） | 見出しと次にすることを足した。ボタンと右の四角の印は、ほかの止まった画面と同じ。結果と部屋の箱は出さない。送信の止める印があとから立ったら、2 つ目の表の形に替える。実装を変える（いまは「保存できなかった」の文） | 2.2、4.6、6 章、8 章（`setup-fq.png`、`setup-fqm.png`、`setup-fqm-min.png`） |
 | S2 位置が戻ると同時に次のエリアが始まった | 音は `setup-area-start.wav` だけにし、`connect.wav` は鳴らさない（実装を変える）。見え方は変えない（部屋の箱で次の壁が分かる） | 2.5、5.2（`setup-lost-next.png`、`setup-lost-next-b.png`） |
-| C11 `ALE` を送れなかった、そのほかの理由（`SendingDisabled`） | 1 つ目の表に行を足した。いまの実装のまま。理由の分け方は設計に聞いた（#886） | 2.2 |
+| C11 `ALE` を送れなかった、そのほかの理由（`SendingDisabled`） | 1 つ目の表に行を足した。文と `やり直す` はいまの実装のまま。理由の分け方は設計が決めた（#886、#894）。`Departing` は接続の行にする（実装を変える。#893） | 2.2 |
 | C12 保存できなかった画面で、送信の止める印があとから立った | 段 11・12 と同じく替えない。いまの実装のまま | 2.2 |
 
 - モックアップに場面 `s6q`、`s6qm`、`s6qmm`、`s4Ln`、`s4Lnb` を、`mock/text.js` に `words.setup.fail.quality`、`qualityMissing` と `failNext` の同じ名前を足した。`mock/setup-fit.js` で、その文を測るようにした。
