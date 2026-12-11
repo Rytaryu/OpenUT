@@ -6,13 +6,13 @@ on:
 permissions:
   contents: read
 jobs:
-  verify-899:
+  verify-868:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 19aafb7031ee2c32391e7b4566b3f62e0a39cb88
+          ref: 18caad65f330b1a2687d8d5864738e62f9e19b29
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -20,6 +20,15 @@ jobs:
       - name: Verify the exact implementation commit
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = '19aafb7031ee2c32391e7b4566b3f62e0a39cb88'
+          test "$(git rev-parse HEAD)" = '18caad65f330b1a2687d8d5864738e62f9e19b29'
           rustup show active-toolchain || rustup toolchain install
           bash .github/scripts/verify.sh
+      - name: Check the v0.1.3 changelog text
+        shell: bash
+        run: |
+          yomi_dir=$(mktemp -d "$PWD/yomiyasu-868.XXXXXX")
+          awk '/^## 0[.]1[.]3([^0-9.]|$)/ { section=1; print; next } section && /^## / { exit } section { print }' CHANGELOG.md > "$yomi_dir/changelog-0.1.3.md"
+          test -s "$yomi_dir/changelog-0.1.3.md"
+          printf '%s\n' 'キャリブレーションは加速度を使った段階的な倍率推定を既定にする。明示的な設定と旧記録の値を維持する。' > "$yomi_dir/changelog-source.md"
+          python3 .claude/skills/yomiyasu/scripts/yomiyasu_check.py run --material "$yomi_dir/changelog-source.md" --final "$yomi_dir/changelog-0.1.3.md" --stance 説明 --doc-type manual --reader informed --fact-gaps
+          python3 .claude/skills/yomiyasu/scripts/yomiyasu_check.py verify --final "$yomi_dir/changelog-0.1.3.md"
