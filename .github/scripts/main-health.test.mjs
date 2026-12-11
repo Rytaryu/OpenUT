@@ -4,9 +4,10 @@ import { closingIssues, closingIssuesIncludingCode } from './handoff.mjs';
 import { isMainIncident, isMainRepair, mainCheckState, mainIncidentRecovered, readMainHealth, syncMainIncidents } from './main-health.mjs';
 
 const repo = 'owner/example';
+const TIP = 'a'.repeat(40);
 const bot = { login: 'github-actions[bot]' };
 const run = (id, conclusion = 'success', extra = {}) => ({ id, run_attempt: 1,
-  head_branch: 'main', head_sha: 'a'.repeat(40), event: 'push', status: 'completed', conclusion,
+  head_branch: 'main', head_sha: TIP, event: 'push', status: 'completed', conclusion,
   created_at: new Date(id * 1000).toISOString(), ...extra });
 const check = (workflow, id, conclusion = 'success', extra = {}) => ({ workflow,
   name: workflow === 'ci.yml' ? 'CI' : 'Windows build', ...mainCheckState([run(id, conclusion, extra)], 'main') });
@@ -46,7 +47,8 @@ test('an older main retry cannot override a newer-created branch run', () => {
 });
 
 test('CI and build are independent; an unreadable check cannot confirm recovery', async () => {
-  const gh = { list: async (path) => path.includes('ci.yml') ? [run(20)] : [run(19, 'failure')] };
+  const gh = { must: async () => ({ sha: TIP }),
+    list: async (path) => path.includes('ci.yml') ? [run(20)] : [run(19, 'failure')] };
   assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'failure');
   gh.list = async (path) => { if (path.includes('build.yml')) throw new Error('unavailable'); return [run(20)]; };
   assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'pending');
@@ -55,14 +57,42 @@ test('CI and build are independent; an unreadable check cannot confirm recovery'
   assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'pending');
 });
 
+test('main requires exact tip CI while an ancestor Windows package can remain valid', async () => {
+  const old = run(22, 'success', { head_sha: 'b'.repeat(40), run_attempt: 2 });
+  let ci = [old];
+  const gh = {
+    must: async () => ({ sha: TIP }),
+    list: async (path) => {
+      if (path.includes('ci.yml')) {
+        assert.ok(path.includes(`head_sha=${TIP}`));
+        return ci;
+      }
+      return [old];
+    },
+  };
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'pending');
+  ci = [];
+  assert.equal((await readMainHealth(gh, { main: 'main' })).needsCiRun, true);
+  ci = [old, run(23, 'failure')];
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'failure');
+  ci = [old, run(24)];
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'success');
+  gh.must = async () => { throw new Error('unavailable'); };
+  assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'pending');
+});
+
 test('a failed optional UI preview does not create a main incident', async () => {
   const checks = new Map([
-    ['/actions/workflows/ci.yml/runs?branch=main', [run(20)]],
+    [`/actions/workflows/ci.yml/runs?branch=main&head_sha=${TIP}`, [run(20)]],
     ['/actions/workflows/build.yml/runs?branch=main', [run(21)]],
     ['/actions/workflows/ui-previews.yml/runs?branch=main', [run(22, 'failure', { event: 'workflow_dispatch' })]],
   ]);
   const gh = { list: async (path) => path.startsWith('/issues?') ? [] : checks.get(path),
-    must: async (method, path) => assert.fail(`Unexpected write: ${method} ${path}`) };
+    must: async (method, path) => {
+      assert.equal(method, 'GET');
+      assert.equal(path, '/commits/main');
+      return { sha: TIP };
+    } };
   const result = await readMainHealth(gh, { main: 'main' });
   const incidents = await syncMainIncidents(gh, { health: result, repo, main: 'main' });
   assert.equal(incidents.mergeBlocked, false);
@@ -120,6 +150,7 @@ function world(initial = []) {
   const wakes = [];
   const calls = [];
   let failWake = false;
+  let failRetry = false;
   const gh = {
     async list(path) {
       if (path.startsWith('/issues?')) return issues;
@@ -129,6 +160,10 @@ function world(initial = []) {
     },
     async must(method, path, data) {
       calls.push({ method, path, data });
+      if (method === 'POST' && path.endsWith('/rerun-failed-jobs')) {
+        if (failRetry) throw Object.assign(new Error('unavailable'), { status: 503 });
+        return;
+      }
       if (method === 'POST' && path === '/issues') {
         const issue = incident({ number: 100 + issues.length, ...data });
         issues.push(issue); comments.set(issue.number, []); return issue;
@@ -148,8 +183,64 @@ function world(initial = []) {
     },
     async wake(role, number) { if (failWake) { failWake = false; return false; } wakes.push({ role, number }); return true; } };
   return { issues, comments, wakes, calls, set failWake(value) { failWake = value; },
+    set failRetry(value) { failRetry = value; },
     sweep: (state) => syncMainIncidents(gh, { ...options, health: state }) };
 }
+
+const periodicFailure = (extra = {}) => run(20, 'startup_failure', { event: 'schedule', ...extra });
+const periodicHealth = (...runs) => health({
+  workflow: 'ci.yml', name: 'CI', ...mainCheckState(runs, 'main', TIP),
+}, check('build.yml', 19));
+const retryCalls = (w) => w.calls.filter(({ path }) => path.endsWith('/rerun-failed-jobs'));
+
+test('same-SHA periodic startup failure retries failed jobs once and waits for proof', async () => {
+  const w = world();
+  const earlier = run(17);
+  let result = await w.sweep(periodicHealth(earlier, periodicFailure()));
+  assert.equal(result.mergeBlocked, true);
+  assert.equal(w.issues.length, 0);
+  assert.equal(retryCalls(w).length, 1);
+  assert.equal(retryCalls(w)[0].path, '/actions/runs/20/rerun-failed-jobs');
+  for (const run of [
+    periodicFailure({ status: 'in_progress', conclusion: null, run_attempt: 2 }),
+    periodicFailure({ conclusion: 'cancelled', run_attempt: 2 }),
+  ]) {
+    result = await w.sweep(periodicHealth(earlier, run));
+    assert.equal(result.mergeBlocked, true);
+    assert.equal(retryCalls(w).length, 1);
+    assert.equal(w.issues.length, 0);
+  }
+  await w.sweep(periodicHealth(earlier, periodicFailure({ run_attempt: 2 })));
+  assert.equal(retryCalls(w).length, 1);
+  assert.equal(w.issues.length, 1);
+  assert.equal(w.issues[0].state, 'open');
+  assert.match(w.issues[0].body, /handoff:main-failed ci.yml 20 2/);
+  result = await w.sweep(periodicHealth(earlier, periodicFailure({ conclusion: 'success', run_attempt: 3 })));
+  assert.equal(result.mergeBlocked, false);
+  assert.equal(w.issues[0].state, 'closed');
+});
+
+test('regular failure, different-SHA success or rejected retry preserves the incident', async () => {
+  for (const runs of [
+    [run(17), periodicFailure({ conclusion: 'failure' })],
+    [run(17), periodicFailure({ conclusion: 'timed_out' })],
+    [run(17), periodicFailure({ event: 'push' })],
+    [run(17, 'success', { head_sha: 'b'.repeat(40) }), periodicFailure()],
+  ]) {
+    const w = world();
+    const result = await w.sweep(periodicHealth(...runs));
+    assert.equal(result.mergeBlocked, true);
+    assert.equal(retryCalls(w).length, 0);
+    assert.equal(w.issues.length, 1);
+  }
+  const w = world();
+  w.failRetry = true;
+  const status = periodicHealth(run(17), periodicFailure());
+  await w.sweep(status);
+  await w.sweep(status);
+  assert.equal(retryCalls(w).length, 1);
+  assert.equal(w.issues.length, 1);
+});
 
 test('failure and recovery replay keeps one incident and reports a new failing run once', async () => {
   const w = world();

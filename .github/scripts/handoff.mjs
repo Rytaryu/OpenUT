@@ -590,7 +590,8 @@ export async function run({
   const mergedNow = []; // { number, body, merged_at } of the PRs merged in this run
   const cleanupCandidates = [];
 
-  // A merge can unblock the PR stacked on it, so sweep again after one (at most 3 passes).
+  // A merge can unblock the PR stacked on it. Reevaluate that PR for
+  // retargeting, but wait for checks on the new main SHA before another merge.
   for (let pass = 0, again = true; again && pass < 3; pass++) {
     again = false;
     const openPulls = (await listOpenPulls()).filter((p) => !done.has(p.number));
@@ -860,8 +861,15 @@ export async function run({
       // gates; its subsequent main checks, not PR closure, close the incident.
       const repair = mainRed && !repairMerged && isMainRepair(pr, openIncidents,
         { main, repo, closingIssues, closingIssuesIncludingCode });
-      if (mergeBlocked && !repair) {
-        log(`#${n}: main checks are not green: wait`); continue;
+      if ((mergeBlocked && !repair) || mergedNow.length > 0) {
+        log(`#${n}: main checks are not green on the current tip: wait`); continue;
+      }
+      const matchesCheckedTip = async () => {
+        const tip = await gh.get(`/commits/${encodeURIComponent(main)}`).catch(() => null);
+        return Boolean(mainHealth.sha && tip?.ok && tip.data?.sha === mainHealth.sha);
+      };
+      if (!await matchesCheckedTip()) {
+        log(`#${n}: main changed or could not be confirmed: next run`); continue;
       }
       const method = mergeMethod(paths);
       // The sha guard makes the merge fail if the head moved after the checks above.
@@ -873,6 +881,9 @@ export async function run({
       const transient = (r) => r instanceof Error && /was modified/i.test(r.message);
       if (transient(result)) {
         await sleep(5000);
+        if (!await matchesCheckedTip()) {
+          log(`#${n}: main changed or could not be confirmed: next run`); continue;
+        }
         result = await tryMerge();
       }
       if (transient(result)) { log(`#${n}: ${result.message.slice(0, 120)}: next run`); continue; }
@@ -902,11 +913,9 @@ export async function run({
     }
   }
 
-  // A merge made with this job's token does not start CI on main by itself, so
-  // start it: main is checked after every batch of merges. While main is red,
-  // CI is started once main has moved past the failed run (the fix was merged
-  // by the PM), and its success lets merges go on.
-  if (mergedNow.length > 0 || mainRed) {
+  // A merge made with this job's token does not start CI on main by itself.
+  // Also recover a current tip that has no CI run, including a repaired main.
+  if (mergedNow.length > 0 || mainRed || mainHealth.needsCiRun) {
     const tip = (await gh.must('GET', `/commits/${main}`)).sha;
     const tipRuns = await gh.must('GET', `/actions/workflows/${ciWorkflow}/runs?head_sha=${tip}&branch=${main}&per_page=1`);
     if (tipRuns.workflow_runs.length === 0) {

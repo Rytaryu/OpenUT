@@ -325,10 +325,12 @@ test('nested fences close or end on dedent without hiding following prose', () =
   ]) assert.deepEqual(closingIssues(body), expected, body);
 });
 
+const mainSha = (number) => number.toString(16).padStart(40, '0');
+
 // An in-memory GitHub with just what the sweep touches.
 function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 'success', failMerge = [], repo = REPO } = {}) {
   const owner = repo.split('/')[0];
-  const state = { pulls, issues, calls: [], wakes: [], dispatched: 0, built: 0, failBuild: false, throwBuild: false, mainTip: 'tip0', ciTips: new Set(['tip0']), mainRunId: 1, mainConclusion, failWakes: 0, failLabels: 0, failComments: 0 };
+  const state = { pulls, issues, calls: [], wakes: [], dispatched: 0, built: 0, failBuild: false, throwBuild: false, mainTip: mainSha(0), ciTips: new Set([mainSha(0)]), mainRunId: 1, mainConclusion, failWakes: 0, failLabels: 0, failComments: 0 };
   const find = (n) => [...state.pulls, ...state.issues].find((x) => x.number === Number(n));
   const asIssue = (x) => ({ ...x, user: structuredClone(x.user ?? { login: x.author ?? owner }), labels: x.labels.map((name) => ({ name })) });
   const asPull = (p) => ({
@@ -382,8 +384,10 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
     }
     if (path.startsWith('/code-scanning/alerts?')) return [];
     if (path.startsWith('/actions/workflows/ci.yml/runs?branch=main')) {
-      return { workflow_runs: [{ id: state.mainRunId, head_branch: 'main', event: 'push', status: 'completed',
-        conclusion: state.mainConclusion, created_at: '2026-11-28T01:00:00Z', html_url: 'https://ci/run' }] };
+      const sha = state.mainCiSha ?? state.mainTip;
+      return { workflow_runs: state.ciTips.has(sha) ? [{ id: state.mainRunId, head_branch: 'main', head_sha: sha,
+        event: 'push', status: 'completed', conclusion: state.mainConclusion,
+        created_at: '2026-11-28T01:00:00Z', html_url: 'https://ci/run' }] : [] };
     }
     if (path.startsWith('/actions/workflows/build.yml/runs?branch=main')) {
       return { workflow_runs: [{ id: state.mainBuildRunId ?? 500, head_branch: 'main', event: 'push', status: 'completed',
@@ -446,7 +450,7 @@ function fakeGitHub({ pulls = [], issues = [], paused = false, mainConclusion = 
       }
       if (failMerge.includes(p.number) || body.sha !== p.sha) throw new Error('405 not allowed');
       Object.assign(p, { state: 'closed', merged: true, method: body.merge_method, mergeSha: 'f'.repeat(40) });
-      state.mainTip = `tip-after-${p.number}`;
+      state.mainTip = mainSha(p.number);
       return { merged: true, sha: p.mergeSha };
     }
     if ((m = path.match(/^\/pulls\/(\d+)$/))) {
@@ -1326,6 +1330,8 @@ for (const alreadyRecorded of [true, false]) {
     const failure = mainRun(20, 'failure', '2026-12-08T02:00:00Z');
     const ancestor = mainRun(10, 'success', '2026-12-08T03:00:00Z', 2);
     let mainRuns = alreadyRecorded ? [failure] : [ancestor, failure];
+    world.state.mainTip = failure.head_sha;
+    world.state.ciTips.add(failure.head_sha);
     const list = world.gh.list;
     world.gh.list = (path) => path.startsWith('/actions/workflows/ci.yml/runs?branch=main') ? mainRuns : list(path);
     await sweep(world);
@@ -1339,6 +1345,8 @@ for (const alreadyRecorded of [true, false]) {
     assert.equal(ordinary.merged, false);
     assert.equal(world.state.calls.filter((call) => call.method === 'PUT' && call.path.endsWith('/merge')).length, 0);
     mainRuns = [mainRun(21, 'success', '2026-12-08T04:00:00Z'), ...mainRuns];
+    world.state.mainTip = mainRuns[0].head_sha;
+    world.state.ciTips.add(world.state.mainTip);
     await sweep(world);
     assert.equal(incident.state, 'closed');
     assert.equal(ordinary.merged, true);
@@ -1517,16 +1525,25 @@ test('merges an approved PR whose CI passed, then the PR stacked on it, and rele
     ],
   });
   await sweep(world);
-  assert.deepEqual([lower.merged, lower.method, upper.merged, upper.base], [true, 'merge', true, 'main']);
+  assert.deepEqual([lower.merged, lower.method, upper.merged, upper.base], [true, 'merge', false, 'main']);
   assert.deepEqual(lower.labels, []);
   assert.match(lower.comments.at(-1).body, /マージしました/);
+  assert.deepEqual(world.find(52).labels, ['backlog']);
+  assert.equal(world.state.dispatched, 1);
+  assert.equal(world.state.built, 1);
+
+  world.state.mainCiSha = mainSha(0); // Only the previous tip's successful run is visible.
+  await sweep(world);
+  assert.equal(upper.merged, false);
+  assert.equal(world.state.dispatched, 1);
+  world.state.mainCiSha = world.state.mainTip;
+  await sweep(world);
+  assert.equal(upper.merged, true);
   assert.deepEqual(world.find(52).labels, ['role:impl']);
   assert.deepEqual(world.find(54).labels, ['backlog']);
   assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #52']);
-  // A merge made by the job does not start CI on main by itself: the sweep starts it, once.
-  assert.equal(world.state.dispatched, 1);
-  // The same holds for the Windows build: it is started once for the batch of merges.
-  assert.equal(world.state.built, 1);
+  assert.equal(world.state.dispatched, 2);
+  assert.equal(world.state.built, 2);
 });
 
 test('the Windows build is started after a merge only, and a failure to start it does not stop the hand-off', async () => {
@@ -1652,7 +1669,7 @@ test('a red main stops merges and asks the implementer once', async () => {
   // Main has not moved past the failed run, so CI is not started again.
   assert.equal(world.state.dispatched, 0);
   // Once the fix is on main (merged by the PM), CI is started there.
-  world.state.mainTip = 'tip-fixed';
+  world.state.mainTip = mainSha(4000);
   await sweep(world);
   assert.equal(world.state.dispatched, 1);
 });
