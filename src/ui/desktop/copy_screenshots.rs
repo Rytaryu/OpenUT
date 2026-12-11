@@ -85,7 +85,11 @@ fn minimum_rows_capture_approved_copy_without_clipping() {
                     None,
                     Some(render::PairingControls {
                         open_available: true,
-                        unpair_actions: &[None, None, None],
+                        unpair_controls: &[
+                            crate::ui::pairing::RowControl::Hidden,
+                            crate::ui::pairing::RowControl::Hidden,
+                            crate::ui::pairing::RowControl::Hidden,
+                        ],
                     }),
                     false,
                     None,

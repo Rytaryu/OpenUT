@@ -19,7 +19,11 @@ use super::pairing::{Dialogs, notice_text};
 use super::settings::SettingsWindow;
 use super::{exit, frame, render, setup::blocked_dialog, shell, windows_motion};
 use crate::ui::setup::{self, HostHeader, SetupUi, audio::SetupAudio, model};
-use crate::ui::{exit::ActionEffect, pairing::row_action, view};
+use crate::ui::{
+    exit::ActionEffect,
+    pairing::{RowControl, row_control},
+    view,
+};
 
 const TRACKING_WAIT_S: u64 = 60;
 
@@ -571,10 +575,14 @@ impl Window {
         for device in &mut window.devices {
             device.notice_tail = view::trial_notice_tail(device.notice_tail, display, pairing);
         }
-        let unpair_actions = display
+        let unpair_controls = display
             .devices
             .iter()
-            .map(|row| pairing.and_then(|shown| row_action(shown, row.serial.as_ref())))
+            .map(|row| {
+                pairing.map_or(RowControl::Hidden, |shown| {
+                    row_control(shown, row.serial.as_ref())
+                })
+            })
             .collect::<Vec<_>>();
         let power_actions = self
             .power
@@ -589,7 +597,7 @@ impl Window {
                 .contains(openut_command::Operation::Pairing)
                 .then_some(render::PairingControls {
                     open_available,
-                    unpair_actions: &unpair_actions,
+                    unpair_controls: &unpair_controls,
                 }),
             self.features.contains(openut_command::Operation::Setup),
             self.power

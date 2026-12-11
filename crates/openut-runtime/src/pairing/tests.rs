@@ -11,6 +11,8 @@ use openut_core::tracker::Serial;
 use openut_dongle::decode::SlotStatus;
 use openut_dongle::record::TrackerLabel;
 
+mod busy;
+
 const EMPTY: SlotStatus = slot_status(3, 0);
 const PAIRED: SlotStatus = slot_status(5, 2);
 const CONNECTING: SlotStatus = slot_status(6, 6);
