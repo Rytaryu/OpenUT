@@ -29,6 +29,12 @@
 5. レビュー担当が最新コミットを承認し、必須検査が通っていれば GitHub Actions がマージする。main の CI・Windows build が失敗している間は修復 PR だけを認め、回復を確認してから通常のマージを再開する（条件は `docs/project/roles/README.md` の 6 章）。
 6. PM が起動した回に `docs/project/STATUS.md` を更新する。
 
+### 必須検査と UI プレビュー
+
+- 通常 CI は Linux・Windows の Rust 検査、受け渡しスクリプトのテスト、チェックサム検査を実行する。Windows の Rust 検査には、日本語フォントで表示する UI のレイアウトとインストーラーの引数を確認するテストも含む。
+- Windows build は、実際の配布物とインストーラーを生成し、動作を確認する。CodeQL は解析・検出結果・解析データ・PR の未解決アラートを確認する。
+- 画面を目視するための PNG は、対象ブランチを指定して GitHub Actions の「Windows UI previews」を手動実行すると生成できる。このワークフローの結果は、レビュー依頼・マージ・main の障害判定の条件に含めない。
+
 ## 3. ブランチ
 
 | 種類 | 名前 |

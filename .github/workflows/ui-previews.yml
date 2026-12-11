@@ -1,0 +1,36 @@
+name: Windows UI previews
+# Optional PNGs for inspecting actual egui layouts. CI runs the layout assertions.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  previews:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Render egui test fixtures
+        env:
+          OPENUT_UI_CAPTURE_DIR: ${{ runner.temp }}/openut-ui-captures
+        shell: bash
+        run: cargo test --locked --all-features --package openut ui::desktop::copy_screenshots::
+      - name: Rasterize egui captures
+        shell: bash
+        run: node .github/scripts/capture-egui.mjs "${{ runner.temp }}/openut-ui-captures"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openut-ui-previews
+          path: ${{ runner.temp }}/openut-ui-captures/*.png
+          if-no-files-found: error
+          retention-days: 30

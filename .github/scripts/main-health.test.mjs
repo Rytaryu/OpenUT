@@ -55,6 +55,20 @@ test('CI and build are independent; an unreadable check cannot confirm recovery'
   assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'pending');
 });
 
+test('a failed optional UI preview does not create a main incident', async () => {
+  const checks = new Map([
+    ['/actions/workflows/ci.yml/runs?branch=main', [run(20)]],
+    ['/actions/workflows/build.yml/runs?branch=main', [run(21)]],
+    ['/actions/workflows/ui-previews.yml/runs?branch=main', [run(22, 'failure', { event: 'workflow_dispatch' })]],
+  ]);
+  const gh = { list: async (path) => path.startsWith('/issues?') ? [] : checks.get(path),
+    must: async (method, path) => assert.fail(`Unexpected write: ${method} ${path}`) };
+  const result = await readMainHealth(gh, { main: 'main' });
+  const incidents = await syncMainIncidents(gh, { health: result, repo, main: 'main' });
+  assert.equal(incidents.mergeBlocked, false);
+  assert.deepEqual(incidents.openIncidents, []);
+});
+
 test('only bot-created main incidents are trusted, including legacy markers', () => {
   assert.equal(isMainIncident(incident()), true);
   assert.equal(isMainIncident(incident({ body: '<!-- handoff:main-health -->' })), true);
