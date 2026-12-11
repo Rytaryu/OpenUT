@@ -7,8 +7,8 @@ use openut_runtime::setup::scan::{
     AreaQuality, ProgressMode, ScanConfig, ScanHeight, ScanSettings,
 };
 use openut_runtime::setup::{
-    AreaOutcome, Failure, MapReport, Saving, Setup, SetupConfig, SetupConnection, SetupGate,
-    SetupInput, SetupOutput, SetupSend, SetupSendKind, Stage, StartSent,
+    AreaOutcome, Failure, MapReport, SaveReason, Saving, Setup, SetupConfig, SetupConnection,
+    SetupGate, SetupInput, SetupLogKind, SetupOutput, SetupSend, SetupSendKind, Stage, StartSent,
 };
 use openut_runtime::{ConnId, DropReason, SendOutcome, Slot, Target};
 use openut_space::Quat;
@@ -632,6 +632,38 @@ fn gate_host_and_deadline_interruptions_stop_before_save() {
 }
 
 #[test]
+fn dropped_map_start_classifies_the_failure_and_preserves_start_sent() {
+    let (host, _) = demo_connections();
+    for (reason, expected) in [
+        (DropReason::Departing, Failure::HostDisconnected),
+        (DropReason::Disconnected, Failure::HostDisconnected),
+        (DropReason::HostChanged, Failure::HostDisconnected),
+        (DropReason::Stopped, Failure::SendingDisabled),
+        (DropReason::CommandNotAllowed, Failure::SendingDisabled),
+        (DropReason::GateBroken, Failure::SendingDisabled),
+        (DropReason::WifiChanged, Failure::SendingDisabled),
+    ] {
+        let dropped = SendOutcome::Dropped(reason);
+        for (early_outcome, start_sent, clears) in [
+            (dropped, StartSent::No, 0),
+            (SendOutcome::Sent, StartSent::Maybe, 1),
+        ] {
+            let mut run = Harness::new(SetupConfig::default());
+            let [fw, wifi, start] = run.begin(host, PoseStatus::Ok);
+            run.ack(1, fw, early_outcome);
+            run.ack(1, wifi, early_outcome);
+            run.ack(1, start, dropped);
+
+            let view = run.setup.view();
+            assert_eq!(view.stage, Stage::Starting);
+            assert_eq!(view.failure, Some(expected), "{reason:?}");
+            assert_eq!(view.start_sent, start_sent);
+            assert_eq!(count_clears(&run.trace), clears);
+        }
+    }
+}
+
+#[test]
 fn dropping_the_map_start_does_not_use_old_tracking_as_confirmation() {
     let (host, _) = demo_connections();
     let mut run = Harness::new(SetupConfig::default());
@@ -793,6 +825,63 @@ fn save_without_an_outcome_does_not_use_even_a_late_map_report() {
         (MapView::Unconfirmed, CalibrationView::Needed)
     );
     run.assert_one_save();
+}
+
+#[test]
+fn dropping_save_while_the_host_departs_reports_disconnection_and_does_not_retry() {
+    let mut run = replay_trace_through(25_501);
+    assert_eq!(run.setup.view().stage, Stage::Saving);
+    let save = run.last_send(Send::SaveMap);
+    let outputs = run.ack(1, save, SendOutcome::Dropped(DropReason::Departing));
+    assert!(outputs.iter().any(|output| matches!(
+        output,
+        Output::Log(row) if matches!(
+            row.kind,
+            SetupLogKind::SaveResult {
+                reason: SaveReason::HostChanged,
+                ..
+            }
+        )
+    )));
+    assert_eq!(run.setup.view().failure, Some(Failure::HostDisconnected));
+    assert_eq!(run.display(), (MapView::Needed, CalibrationView::NeedsMap));
+    run.tick(30_000);
+    run.assert_one_save();
+}
+
+#[test]
+fn gate_failure_takes_precedence_over_dropping_save_while_the_host_departs() {
+    for (gate, expected) in [
+        (
+            SetupGate {
+                hub_running: true,
+                ..TRIAL
+            },
+            Failure::HubRunning,
+        ),
+        (
+            SetupGate {
+                dongle_present: false,
+                ..TRIAL
+            },
+            Failure::DongleRemoved,
+        ),
+        (
+            SetupGate {
+                feature_enabled: false,
+                ..TRIAL
+            },
+            Failure::SendingDisabled,
+        ),
+    ] {
+        let mut run = replay_trace_through(25_501);
+        let save = run.last_send(Send::SaveMap);
+        run.after(1, Input::Gate(gate));
+        run.ack(1, save, SendOutcome::Dropped(DropReason::Departing));
+
+        assert_eq!(run.setup.view().failure, Some(expected));
+        run.assert_one_save();
+    }
 }
 
 #[test]
