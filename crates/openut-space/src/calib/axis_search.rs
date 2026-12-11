@@ -1,6 +1,8 @@
 //! Select a representative from each axis group and check its fit.
 
-use crate::{AxisGroup, AxisMap};
+use std::time::Duration;
+
+use crate::{AxisGroup, AxisMap, Vec3};
 
 use super::solve::{self, Candidate, CandidateError};
 use super::{
@@ -206,13 +208,25 @@ pub(super) fn figure_eight(
 
 /// Refines only after the original coarse search has selected an axis group.
 /// Its candidate scores, residual ratio, and axis rejection remain unchanged.
+#[cfg(test)]
 pub(super) fn figure_eight_refined(
     center_samples: &[SamplePair],
     offsets: impl IntoIterator<Item = (i32, Vec<SamplePair>)>,
     aligned: impl Fn(i32) -> Vec<SamplePair>,
     config: &FigureEightConfig,
 ) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
-    let (step, diagnostics) = figure_eight_stage_one(center_samples, offsets, aligned, config);
+    figure_eight_refined_with_accel(center_samples, offsets, aligned, |_, _| None, config)
+}
+
+pub(super) fn figure_eight_refined_with_accel(
+    center_samples: &[SamplePair],
+    offsets: impl IntoIterator<Item = (i32, Vec<SamplePair>)>,
+    aligned: impl Fn(i32) -> Vec<SamplePair>,
+    acceleration: impl Fn(Duration, AxisMap) -> Option<Vec3>,
+    config: &FigureEightConfig,
+) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
+    let (step, diagnostics) =
+        figure_eight_stage_one_with_accel(center_samples, offsets, aligned, acceleration, config);
     match step {
         Ok(FigureEightFitStep::Complete(fit)) => (Ok(fit), diagnostics),
         Ok(FigureEightFitStep::Pending(pending)) => pending.finish(),
@@ -220,10 +234,21 @@ pub(super) fn figure_eight_refined(
     }
 }
 
+#[cfg(test)]
 pub(super) fn figure_eight_stage_one(
     center_samples: &[SamplePair],
     offsets: impl IntoIterator<Item = (i32, Vec<SamplePair>)>,
     aligned: impl Fn(i32) -> Vec<SamplePair>,
+    config: &FigureEightConfig,
+) -> (Result<FigureEightFitStep, FitError>, FigureEightDiagnostics) {
+    figure_eight_stage_one_with_accel(center_samples, offsets, aligned, |_, _| None, config)
+}
+
+pub(super) fn figure_eight_stage_one_with_accel(
+    center_samples: &[SamplePair],
+    offsets: impl IntoIterator<Item = (i32, Vec<SamplePair>)>,
+    aligned: impl Fn(i32) -> Vec<SamplePair>,
+    acceleration: impl Fn(Duration, AxisMap) -> Option<Vec3>,
     config: &FigureEightConfig,
 ) -> (Result<FigureEightFitStep, FitError>, FigureEightDiagnostics) {
     let (outcome, mut diagnostics) = figure_eight(center_samples, offsets, config);
@@ -259,7 +284,10 @@ pub(super) fn figure_eight_stage_one(
         return (Err(FitError::Unsolved), diagnostics);
     }
     if config.scale_method == super::ScaleMethod::Staged {
-        let first = match staged::begin(coarse, &aligned, config, &mut diagnostics) {
+        if !config.valid_acceleration_settings() {
+            return (Err(FitError::Unsolved), diagnostics);
+        }
+        let first = match staged::begin(coarse, &aligned, &acceleration, config, &mut diagnostics) {
             Ok(first) => first,
             Err(error) => return (Err(error), diagnostics),
         };

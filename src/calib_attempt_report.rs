@@ -4,8 +4,8 @@ use std::io::{self, Write};
 use std::time::Duration;
 
 use openut_space::calib::{
-    FitError, MotionComparison, MotionDiagnostics, MotionFit, ScaleMethod, ScaleMode,
-    Stage2Reference,
+    AccelFallback, FitError, MotionComparison, MotionDiagnostics, MotionFit, ScaleEstimator,
+    ScaleMethod, ScaleMode, Stage2Reference,
 };
 
 use crate::calib_attempt::AttemptEnd;
@@ -293,6 +293,38 @@ fn write_summary_inner(
     }
     if let Some(diagnostics) = &diagnostics.fit {
         if include_translation {
+            if let Some(requested) = diagnostics.scale_estimator {
+                writeln!(
+                    out,
+                    "scale_estimator requested {} used {} accel_fallback {}",
+                    estimator_name(requested),
+                    diagnostics.scale_estimator_used.map_or("-", estimator_name),
+                    diagnostics.accel_fallback.map_or("-", accel_fallback_name),
+                )?;
+                writeln!(
+                    out,
+                    "scale_static scale {} scale_se {} scale_se_hac {} sample_count {}",
+                    optional_metric(diagnostics.static_scale),
+                    optional_metric(diagnostics.static_scale_se),
+                    optional_metric(diagnostics.static_scale_se_hac),
+                    diagnostics
+                        .static_sample_count
+                        .map_or_else(|| "-".to_owned(), |n| n.to_string()),
+                )?;
+                writeln!(
+                    out,
+                    "scale_accel scale {} beta_s2 {} scale_se {} scale_se_hac {} sample_count {} accel_rms_m_s2 {} position_rms_m {}",
+                    optional_metric(diagnostics.accel_scale),
+                    optional_metric(diagnostics.accel_beta_s2),
+                    optional_metric(diagnostics.accel_scale_se),
+                    optional_metric(diagnostics.accel_scale_se_hac),
+                    diagnostics
+                        .accel_sample_count
+                        .map_or_else(|| "-".to_owned(), |n| n.to_string()),
+                    optional_metric(diagnostics.accel_rms_m_s2),
+                    optional_metric(diagnostics.accel_position_rms_m),
+                )?;
+            }
             if let Some(stage) = diagnostics.stage1 {
                 let fit = stage.fit;
                 let t = fit.calibration.translation;
@@ -550,4 +582,24 @@ fn failure_name(failure: CalibrationFailure) -> &'static str {
         CalibrationFailure::SpaceChanged => "SteamVR の空間が変化",
         CalibrationFailure::SaveFailed => "キャリブレーション結果の保存に失敗",
     }
+}
+
+fn estimator_name(estimator: ScaleEstimator) -> &'static str {
+    match estimator {
+        ScaleEstimator::Static => "static",
+        ScaleEstimator::Accel => "accel",
+    }
+}
+
+fn accel_fallback_name(reason: AccelFallback) -> &'static str {
+    match reason {
+        AccelFallback::TooFewSamples => "too_few_samples",
+        AccelFallback::Unsolved => "unsolved",
+        AccelFallback::BetaOutOfRange => "beta_out_of_range",
+        AccelFallback::JackknifeFailed => "jackknife_failed",
+    }
+}
+
+fn optional_metric(value: Option<f64>) -> String {
+    value.map_or_else(|| "-".to_owned(), |value| format!("{value:.6}"))
 }

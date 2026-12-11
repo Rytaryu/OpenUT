@@ -9,9 +9,10 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use openut_space::calib::{
-    AxisScore, CountConfig, CountProgress, FigureEightConfig, FigureEightDiagnostics,
-    FigureEightFit, FitError, MatchedPair, PairConfig, RefinementDiagnostics, SampleConditions,
-    ScaleMethod, ScaleMode, Stage2Reference, StageOneDiagnostics, TimedSample,
+    AccelFallback, AxisScore, CountConfig, CountProgress, FigureEightConfig,
+    FigureEightDiagnostics, FigureEightFit, FitError, MatchedPair, PairConfig,
+    RefinementDiagnostics, SampleConditions, ScaleEstimator, ScaleMethod, ScaleMode,
+    Stage2Reference, StageOneDiagnostics, TimedSample,
 };
 use openut_space::{AxisGroup, AxisMap, Calibration, Pose, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -255,10 +256,40 @@ fn default_stage2_reference() -> Stage2Reference {
     Stage2Reference::Pivot
 }
 
+fn legacy_scale_estimator() -> ScaleEstimator {
+    ScaleEstimator::Static
+}
+fn legacy_accel_half_window_ms() -> u32 {
+    150
+}
+fn legacy_accel_poly_order() -> usize {
+    3
+}
+fn legacy_accel_min_fraction() -> f64 {
+    0.8
+}
+fn legacy_accel_min_samples() -> usize {
+    60
+}
+fn legacy_accel_beta_min() -> f64 {
+    -0.004
+}
+fn legacy_accel_beta_max() -> f64 {
+    0.008
+}
+
 impl From<LegacyConfig> for CalibrationFlowConfig {
     fn from(config: LegacyConfig) -> Self {
         let fit = FigureEightConfig {
             scale_method: ScaleMethod::Joint,
+            stage2_reference: Stage2Reference::Pivot,
+            scale_estimator: legacy_scale_estimator(),
+            accel_half_window_ms: legacy_accel_half_window_ms(),
+            accel_poly_order: legacy_accel_poly_order(),
+            accel_min_fraction: legacy_accel_min_fraction(),
+            accel_min_samples: legacy_accel_min_samples(),
+            accel_beta_min: legacy_accel_beta_min(),
+            accel_beta_max: legacy_accel_beta_max(),
             sample_hz: config.sample_hz,
             timeout: config.timeout,
             max_offset_ms: config.max_offset_ms,
@@ -304,6 +335,20 @@ struct SavedFitConfig {
     scale_method: ScaleMethod,
     #[serde(default = "default_stage2_reference", with = "SavedStage2Reference")]
     stage2_reference: Stage2Reference,
+    #[serde(default = "legacy_scale_estimator", with = "SavedScaleEstimator")]
+    scale_estimator: ScaleEstimator,
+    #[serde(default = "legacy_accel_half_window_ms")]
+    accel_half_window_ms: u32,
+    #[serde(default = "legacy_accel_poly_order")]
+    accel_poly_order: usize,
+    #[serde(default = "legacy_accel_min_fraction")]
+    accel_min_fraction: f64,
+    #[serde(default = "legacy_accel_min_samples")]
+    accel_min_samples: usize,
+    #[serde(default = "legacy_accel_beta_min")]
+    accel_beta_min: f64,
+    #[serde(default = "legacy_accel_beta_max")]
+    accel_beta_max: f64,
     sample_hz: u32,
     timeout: Duration,
     max_offset_ms: i32,
@@ -495,6 +540,22 @@ enum SavedStage2Reference {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(remote = "ScaleEstimator", rename_all = "snake_case")]
+enum SavedScaleEstimator {
+    Static,
+    Accel,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "AccelFallback", rename_all = "snake_case")]
+enum SavedAccelFallback {
+    TooFewSamples,
+    Unsolved,
+    BetaOutOfRange,
+    JackknifeFailed,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(remote = "StageOneDiagnostics")]
 struct SavedStageOne {
     #[serde(with = "SavedFit")]
@@ -506,6 +567,49 @@ struct SavedStageOne {
 #[derive(Deserialize, Serialize)]
 #[serde(remote = "FigureEightDiagnostics")]
 struct SavedFitDiagnostics {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_scale_estimator",
+        deserialize_with = "deserialize_scale_estimator"
+    )]
+    scale_estimator: Option<ScaleEstimator>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_scale_estimator",
+        deserialize_with = "deserialize_scale_estimator"
+    )]
+    scale_estimator_used: Option<ScaleEstimator>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_accel_fallback",
+        deserialize_with = "deserialize_accel_fallback"
+    )]
+    accel_fallback: Option<AccelFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    static_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    static_scale_se: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    static_scale_se_hac: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accel_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accel_beta_s2: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accel_scale_se: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accel_scale_se_hac: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accel_rms_m_s2: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accel_position_rms_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    static_sample_count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accel_sample_count: Option<usize>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -748,6 +852,18 @@ saved_option!(
     deserialize_stage2_reference,
     Stage2Reference,
     "SavedStage2Reference"
+);
+saved_option!(
+    serialize_scale_estimator,
+    deserialize_scale_estimator,
+    ScaleEstimator,
+    "SavedScaleEstimator"
+);
+saved_option!(
+    serialize_accel_fallback,
+    deserialize_accel_fallback,
+    AccelFallback,
+    "SavedAccelFallback"
 );
 saved_option!(
     serialize_stage1,
@@ -1179,6 +1295,9 @@ fn lock_write(lock: &Mutex<()>) -> Result<MutexGuard<'_, ()>, WriteFailure> {
 fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
     let config = &trace.config.fit;
     [
+        config.accel_min_fraction,
+        config.accel_beta_min,
+        config.accel_beta_max,
         config.min_correlation,
         config.theta_orientation_weight,
         config.scale_se_max,
@@ -1268,7 +1387,16 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
             .pair
             .is_none_or(|pair| pair.correlation.is_finite())
         && diagnostics.fit.as_ref().is_none_or(|fit| {
-            fit.stage1_position_rms_m.is_none_or(f64::is_finite)
+            fit.static_scale.is_none_or(f64::is_finite)
+                && fit.static_scale_se.is_none_or(f64::is_finite)
+                && fit.static_scale_se_hac.is_none_or(f64::is_finite)
+                && fit.accel_scale.is_none_or(f64::is_finite)
+                && fit.accel_beta_s2.is_none_or(f64::is_finite)
+                && fit.accel_scale_se.is_none_or(f64::is_finite)
+                && fit.accel_scale_se_hac.is_none_or(f64::is_finite)
+                && fit.accel_rms_m_s2.is_none_or(f64::is_finite)
+                && fit.accel_position_rms_m.is_none_or(f64::is_finite)
+                && fit.stage1_position_rms_m.is_none_or(f64::is_finite)
                 && fit.stage1_free_position_rms_m.is_none_or(f64::is_finite)
                 && fit.stage2_grip_shift_mm.is_none_or(f64::is_finite)
                 && fit
@@ -1476,6 +1604,8 @@ pub(crate) fn attempt_order(name: &str) -> Option<(u64, u64)> {
     Some((time.parse().ok()?, sequence.parse().ok()?))
 }
 
+#[cfg(test)]
+mod accel_tests;
 #[cfg(test)]
 mod staged_apply_tests;
 #[cfg(test)]

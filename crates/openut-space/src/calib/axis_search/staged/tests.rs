@@ -311,7 +311,11 @@ fn nonpositive_fixed_yaw_scale_falls_back_and_a_singular_jackknife_block_is_unes
         scale_jackknife_blocks: 2,
         ..config
     };
-    assert!(jackknife(&short, &|_| retained.clone(), &config).is_none());
+    assert!(
+        jackknife(&short, &|_| retained.clone(), &|_, _| None, &config)
+            .static_se
+            .is_none()
+    );
 }
 
 fn wide_fixed_orientation_samples(scale: f64) -> Vec<SamplePair> {

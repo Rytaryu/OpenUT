@@ -9,6 +9,9 @@ use super::count::symmetric_eigen;
 use super::legacy_solve::{map_samples, orientation_spread};
 use super::{FigureEightConfig, SamplePair, ScaleMode};
 
+mod accel;
+pub(super) use accel::{AccelEstimate, fixed_yaw_accel};
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum CandidateError {
     Unsolved,
