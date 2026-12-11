@@ -1,0 +1,25 @@
+name: OpenUT pre-PR verification
+on:
+  push:
+    branches: ['test/openut-preflight-20261211']
+    paths: ['.github/workflows/openut-preflight-20261211.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: a896dd0aebcf60954b31cff86a1de58c2882f1d4
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Verify the exact implementation commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 'a896dd0aebcf60954b31cff86a1de58c2882f1d4'
+          rustup show active-toolchain || rustup toolchain install
+          bash .github/scripts/verify.sh
