@@ -1,5 +1,6 @@
 //! Calibration of raw dongle poses against SteamVR controller poses.
 
+mod accel;
 mod axis_search;
 mod collect;
 mod count;
@@ -59,11 +60,37 @@ pub enum Stage2Reference {
     Grip,
 }
 
+/// Position model used only to estimate the second-stage scale.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ScaleEstimator {
+    #[default]
+    Static,
+    Accel,
+}
+
+/// Why an acceleration estimate was replaced by the static position model.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AccelFallback {
+    TooFewSamples,
+    Unsolved,
+    BetaOutOfRange,
+    JackknifeFailed,
+}
+
 /// Collection and fit settings for the trajectory-based calibration.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FigureEightConfig {
     pub scale_method: ScaleMethod,
     pub stage2_reference: Stage2Reference,
+    pub scale_estimator: ScaleEstimator,
+    /// Half-width of the local polynomial window, in milliseconds.
+    pub accel_half_window_ms: u32,
+    pub accel_poly_order: usize,
+    pub accel_min_fraction: f64,
+    pub accel_min_samples: usize,
+    /// Inclusive acceleration-coefficient limits, in seconds squared.
+    pub accel_beta_min: f64,
+    pub accel_beta_max: f64,
     pub sample_hz: u32,
     pub timeout: Duration,
     pub max_offset_ms: i32,
@@ -111,6 +138,13 @@ impl Default for FigureEightConfig {
         Self {
             scale_method: ScaleMethod::Joint,
             stage2_reference: Stage2Reference::Pivot,
+            scale_estimator: ScaleEstimator::Static,
+            accel_half_window_ms: 150,
+            accel_poly_order: 3,
+            accel_min_fraction: 0.8,
+            accel_min_samples: 60,
+            accel_beta_min: -0.004,
+            accel_beta_max: 0.008,
             sample_hz: 30,
             timeout: Duration::from_secs(20),
             max_offset_ms: 150,
@@ -143,6 +177,30 @@ impl Default for FigureEightConfig {
             max_scale: 1.1,
             fix_scale: false,
         }
+    }
+}
+
+impl FigureEightConfig {
+    /// Validates the optional acceleration settings without changing historical defaults.
+    pub fn valid_acceleration_settings(&self) -> bool {
+        (50..=500).contains(&self.accel_half_window_ms)
+            && matches!(self.accel_poly_order, 2 | 3)
+            && self.accel_min_fraction.is_finite()
+            && self.accel_min_fraction > 0.0
+            && self.accel_min_fraction <= 1.0
+            && self.accel_min_samples > 0
+            && self.accel_beta_min.is_finite()
+            && self.accel_beta_max.is_finite()
+            && self.accel_beta_min < self.accel_beta_max
+    }
+
+    /// Both endpoints are accepted; the coefficient has no sign constraint.
+    pub fn acceleration_beta_in_range(&self, beta: f64) -> bool {
+        beta.is_finite()
+            && self.accel_beta_min.is_finite()
+            && self.accel_beta_max.is_finite()
+            && self.accel_beta_min < self.accel_beta_max
+            && (self.accel_beta_min..=self.accel_beta_max).contains(&beta)
     }
 }
 

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::{ScaleMethod, Stage2Reference};
+use super::{AccelFallback, ScaleEstimator, ScaleMethod, Stage2Reference};
 use crate::{AxisMap, Calibration, Vec3};
 
 /// The stage that determined the most recent calibration outcome.
@@ -141,6 +141,20 @@ pub struct StageOneDiagnostics {
 pub struct FigureEightDiagnostics {
     pub scale_method: Option<ScaleMethod>,
     pub stage2_reference: Option<Stage2Reference>,
+    pub scale_estimator: Option<ScaleEstimator>,
+    pub scale_estimator_used: Option<ScaleEstimator>,
+    pub accel_fallback: Option<AccelFallback>,
+    pub static_scale: Option<f64>,
+    pub static_scale_se: Option<f64>,
+    pub static_scale_se_hac: Option<f64>,
+    pub static_sample_count: Option<usize>,
+    pub accel_scale: Option<f64>,
+    pub accel_beta_s2: Option<f64>,
+    pub accel_scale_se: Option<f64>,
+    pub accel_scale_se_hac: Option<f64>,
+    pub accel_sample_count: Option<usize>,
+    pub accel_rms_m_s2: Option<f64>,
+    pub accel_position_rms_m: Option<f64>,
     pub stage1: Option<StageOneDiagnostics>,
     /// Position residual of the scale-one first-stage fit.
     pub stage1_position_rms_m: Option<f64>,

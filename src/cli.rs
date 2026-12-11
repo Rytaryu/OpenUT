@@ -23,7 +23,7 @@ use openut_anonymize::{Batch, anonymize};
 use openut_hublog::decode::decode_utf16le_text;
 use openut_space::{
     AxisMap,
-    calib::{FigureEightConfig, ScaleMethod, Stage2Reference},
+    calib::{FigureEightConfig, ScaleEstimator, ScaleMethod, Stage2Reference},
 };
 
 #[path = "bundle_cli.rs"]
@@ -63,6 +63,10 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag
   --scale-method (staged または joint)
   --stage2-reference (pivot または grip)
+  --scale-estimator (static または accel)
+  --accel-half-window-ms (50〜500) --accel-poly-order (2 または 3)
+  --accel-min-fraction --accel-min-samples
+  --accel-beta-min --accel-beta-max
 評価
   --transform-from FILE（FILEの変換で入力の記録を評価）
   --compare-with FILE（FILEの変換と比較）";
@@ -430,6 +434,17 @@ fn parse_calib_replay(
         .ok_or_else(usage)?;
         options.overrides.push(change);
     }
+    if seen.contains(&OsString::from("--accel-beta-min"))
+        && seen.contains(&OsString::from("--accel-beta-max"))
+    {
+        let mut config = CalibrationFlowConfig::default();
+        for change in &options.overrides {
+            change(&mut config);
+        }
+        if config.fit.accel_beta_min >= config.fit.accel_beta_max {
+            return Err(usage());
+        }
+    }
     Ok(Some(options))
 }
 
@@ -468,6 +483,44 @@ fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
                 _ => return None,
             },
             fit.stage2_reference
+        ),
+        "--scale-estimator" => set!(
+            match value {
+                "static" => ScaleEstimator::Static,
+                "accel" => ScaleEstimator::Accel,
+                _ => return None,
+            },
+            fit.scale_estimator
+        ),
+        "--accel-half-window-ms" => set!(
+            value
+                .parse::<u32>()
+                .ok()
+                .filter(|v| (50..=500).contains(v))?,
+            fit.accel_half_window_ms
+        ),
+        "--accel-poly-order" => set!(
+            value.parse::<usize>().ok().filter(|v| matches!(v, 2 | 3))?,
+            fit.accel_poly_order
+        ),
+        "--accel-min-fraction" => set!(
+            value
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)?,
+            fit.accel_min_fraction
+        ),
+        "--accel-min-samples" => set!(
+            value.parse::<usize>().ok().filter(|v| *v > 0)?,
+            fit.accel_min_samples
+        ),
+        "--accel-beta-min" => set!(
+            value.parse::<f64>().ok().filter(|v| v.is_finite())?,
+            fit.accel_beta_min
+        ),
+        "--accel-beta-max" => set!(
+            value.parse::<f64>().ok().filter(|v| v.is_finite())?,
+            fit.accel_beta_max
         ),
         "--min-correlation" => set!(number(-1.0..=1.0)?, fit.min_correlation),
         "--max-offset-ms" => set!(offset()?, fit.max_offset_ms),
@@ -589,6 +642,9 @@ fn replay_file(
     let mut config = trace.config.clone();
     for change in overrides {
         change(&mut config);
+    }
+    if !config.fit.valid_acceleration_settings() {
+        return Err(CALIB_REPLAY_USAGE.to_owned());
     }
     if config.fit.scale_jackknife_blocks < 2 {
         config.fit.scale_jackknife_blocks = FigureEightConfig::default().scale_jackknife_blocks;
@@ -1414,6 +1470,138 @@ mod command_tests {
         ] {
             let args = std::iter::once(OsString::from("run")).chain(tail);
             assert_eq!(dispatch(args), Err(RUN_USAGE.to_owned()));
+        }
+    }
+
+    #[test]
+    fn acceleration_replay_rejects_invalid_values_before_opening_the_recording() {
+        for (flag, value) in [
+            ("--scale-estimator", "future"),
+            ("--scale-estimator", "Accel"),
+            ("--accel-half-window-ms", "0"),
+            ("--accel-half-window-ms", "49"),
+            ("--accel-half-window-ms", "501"),
+            ("--accel-half-window-ms", "150.0"),
+            ("--accel-poly-order", "1"),
+            ("--accel-poly-order", "4"),
+            ("--accel-min-fraction", "0"),
+            ("--accel-min-fraction", "-0.1"),
+            ("--accel-min-fraction", "1.0001"),
+            ("--accel-min-fraction", "NaN"),
+            ("--accel-min-fraction", "inf"),
+            ("--accel-min-samples", "0"),
+            ("--accel-min-samples", "-1"),
+            ("--accel-min-samples", "60.5"),
+            ("--accel-beta-min", "NaN"),
+            ("--accel-beta-max", "inf"),
+            ("--accel-beta-min", "-inf"),
+            ("--accel-beta-max", "unknown"),
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                run_calib_replay(
+                    ["not-opened.json", flag, value]
+                        .map(OsString::from)
+                        .into_iter(),
+                    &mut out
+                ),
+                Err(CALIB_REPLAY_USAGE.to_owned()),
+                "{flag} {value}"
+            );
+            assert!(out.is_empty());
+        }
+        for (minimum, maximum) in [("0.008", "0.008"), ("0.009", "0.008")] {
+            let mut out = Vec::new();
+            assert_eq!(
+                run_calib_replay(
+                    [
+                        "not-opened.json",
+                        "--accel-beta-min",
+                        minimum,
+                        "--accel-beta-max",
+                        maximum
+                    ]
+                    .map(OsString::from)
+                    .into_iter(),
+                    &mut out
+                ),
+                Err(CALIB_REPLAY_USAGE.to_owned())
+            );
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn acceleration_replay_flags_map_to_the_recording_configuration_and_accept_boundaries() {
+        let options = parse_calib_replay(
+            [
+                "not-opened.json",
+                "--scale-estimator",
+                "accel",
+                "--accel-half-window-ms",
+                "200",
+                "--accel-poly-order",
+                "2",
+                "--accel-min-fraction",
+                "0.9",
+                "--accel-min-samples",
+                "80",
+                "--accel-beta-min",
+                "-0.003",
+                "--accel-beta-max",
+                "0.009",
+            ]
+            .map(OsString::from)
+            .into_iter(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut config = CalibrationFlowConfig::default();
+        for change in options.overrides {
+            change(&mut config);
+        }
+        assert_eq!(config.fit.scale_estimator, ScaleEstimator::Accel);
+        assert_eq!(config.fit.accel_half_window_ms, 200);
+        assert_eq!(config.fit.accel_poly_order, 2);
+        assert_eq!(config.fit.accel_min_fraction, 0.9);
+        assert_eq!(config.fit.accel_min_samples, 80);
+        assert_eq!(config.fit.accel_beta_min, -0.003);
+        assert_eq!(config.fit.accel_beta_max, 0.009);
+        assert!(config.fit.valid_acceleration_settings());
+        for (flag, value) in [
+            ("--scale-estimator", "static"),
+            ("--accel-half-window-ms", "50"),
+            ("--accel-half-window-ms", "500"),
+            ("--accel-poly-order", "3"),
+            ("--accel-min-fraction", "1"),
+            ("--accel-min-fraction", "1e-320"),
+            ("--accel-min-samples", "1"),
+        ] {
+            assert!(replay_override(flag, value).is_some(), "{flag} {value}");
+        }
+    }
+
+    #[test]
+    fn acceleration_replay_validates_beta_bounds_after_applying_a_single_override() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-attempts/2026-12-01-scale-out-of-range.json");
+        for (flag, value) in [
+            ("--accel-beta-min", "0.008"),
+            ("--accel-beta-max", "-0.004"),
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                run_calib_replay(
+                    [
+                        path.clone().into_os_string(),
+                        OsString::from(flag),
+                        OsString::from(value)
+                    ]
+                    .into_iter(),
+                    &mut out
+                ),
+                Err(CALIB_REPLAY_USAGE.to_owned())
+            );
         }
     }
 }

@@ -150,7 +150,15 @@ impl FigureEightCollector {
         let center = aligned(input.offset_ms);
         let offsets =
             refined_offsets(input.offset_ms, config).map(|offset| (offset, aligned(offset)));
-        axis_search::figure_eight_refined(&center, offsets, aligned, config)
+        let acceleration =
+            |at, axis| super::super::accel::at(input.tracker, self.sample_limit, axis, at, config);
+        axis_search::figure_eight_refined_with_accel(
+            &center,
+            offsets,
+            aligned,
+            acceleration,
+            config,
+        )
     }
 
     /// Fits T1 and freezes a possible second stage without applying or saving it.
@@ -168,7 +176,15 @@ impl FigureEightCollector {
         let center = aligned(input.offset_ms);
         let offsets =
             refined_offsets(input.offset_ms, config).map(|offset| (offset, aligned(offset)));
-        axis_search::figure_eight_stage_one(&center, offsets, aligned, config)
+        let acceleration =
+            |at, axis| super::super::accel::at(input.tracker, self.sample_limit, axis, at, config);
+        axis_search::figure_eight_stage_one_with_accel(
+            &center,
+            offsets,
+            aligned,
+            acceleration,
+            config,
+        )
     }
 
     fn fit_input(&self) -> Option<FigureEightFitInput<'_>> {
