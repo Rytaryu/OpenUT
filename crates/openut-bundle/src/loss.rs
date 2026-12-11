@@ -410,6 +410,12 @@ impl<'a> LossAnalyzer<'a> {
         Ok(())
     }
 
+    /// The active loss ID and whether the current row began that loss.
+    pub(crate) fn open_loss(&self) -> Option<(u64, bool)> {
+        let open = self.current.as_ref()?.open.as_ref()?;
+        Some((open.loss.id, open.loss.frames == 1))
+    }
+
     fn end_session(&mut self) {
         let Some(mut session) = self.current.take() else {
             return;
