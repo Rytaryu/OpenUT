@@ -238,9 +238,13 @@
     // Unpair (screens.md 3.2, #500): one press, no confirmation. Only on a row whose slot has a confirmed serial in this
     // run (k5-pairing.md 2.2, Named): a row with no serial (a tracker kept from before OpenUT started) has none, and the
     // place stays empty. Not connected rows keep it: a tracker that is off can be unpaired.
+    // While the result of an unpair is not known (row_unpair_busy, k5-pairing.md 4.3, #886): the busy mark in its place,
+    // not pressable, the same as the power button while the tracker goes off. A not connected row stays in the table.
     const hover = sc.unpairHover === i;
-    const unpairBtn = noMenu || noPair ? "" : d.serial
-      ? `<span class="ib${hover ? " hover" : ""}" title="${W.unpair}">${I.unpair()}</span>` : `<span class="gap"></span>`;
+    const unpairBusy = (sc.unpairPending || []).includes(i);
+    const unpairBtn = noMenu || noPair ? "" : !d.serial ? `<span class="gap"></span>`
+      : unpairBusy ? `<span class="ib dis" title="${W.unpair}">${I.busy("var(--ink-2)")}</span>`
+      : `<span class="ib${hover ? " hover" : ""}" title="${W.unpair}">${I.unpair()}</span>`;
     const actCell = `<div class="act">${powerBtn}${unpairBtn}` +
       (actMenu ? `<span class="ib${open ? " open" : ""}" title="${W.menuLabel}">${I.more()}</span>` : "") + `</div>`;
     const tip = hover ? `<div class="tip" style="right:${ACT - 44 - 32 + 6}px;top:52px">${W.unpair}</div>` : "";

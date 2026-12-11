@@ -174,6 +174,15 @@
     pending: [2],
   };
 
+  // Unpair (screens.md 3.2, #683 C9, #886): the unpair of the row that is not connected was pressed and its result is
+  // not known yet. The row stays in the table with the busy mark in place of its unpair button (row_unpair_busy).
+  scenes.ub = {
+    title: "つながっていないトラッカーの解除の結果を待っているところ",
+    overall: "ok", line: null, faults: [], dongle: "on",
+    devices: scenes.l.devices,
+    unpairPending: [3],
+  };
+
   // No tracker map yet (m1.md 2.3, provisional): the trackers are connected but none tracks, and the calibration has to
   // be done after the setup. What the whole state is then is for the design to decide (m1.md 10.4); here it is "wait".
   scenes.m = {
