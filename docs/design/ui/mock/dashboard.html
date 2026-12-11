@@ -76,11 +76,12 @@
   /* A filled button is at least 240 wide, its words centred (calib.md 1.2, 1.10): the main action reads as the main
      one even with a word as short as 完了 (144 at its words' width). The other filled buttons are wider already. */
   .btn.fill { min-width: 240px; justify-content: center; }
-  /* The two ends of the button line (calib.md 1.10, 12th version): every filled button (the page's next step:
-     キャリブレーションを始める, もう一度保存する, 完了) at the left end, every outlined one (a step out of what is going
-     on: やめる, やり直す, 戻る) at the right end. Each press goes from one end to a page whose same end holds no button,
-     or one that neither starts nor stops a run, so a press repeated at once does nothing harmful without a time in
-     which presses are ignored. */
+  /* The two ends of the button line (calib.md 1.10, 12th version): the left end holds only キャリブレーションを始める,
+     the one button that starts a run; every other button (やめる, 完了, やり直す, 戻る, もう一度保存する) is at the right
+     end, filled or outlined. A press at the left end opens a page with nothing at the left end, and the right end
+     never holds the start button, so a press repeated at once, or one that comes just as the page changes by itself
+     (a changed SteamVR space on the completed page, too), neither starts nor stops a run, without a time in which
+     presses are ignored. The only button that stops a run (やめる) shows only after the start at the left end. */
   .btn.side { left: auto; right: 64px; }
   /* Laser on a button: the outlined button gets panel_2 and an ink outline; the filled one keeps its ink fill and
      gets a 4 px ring outside. (:not(.fill) keeps the outlined rule off the filled button.) */
@@ -102,8 +103,6 @@
   .cell .no { width: 30px; height: 30px; border-radius: 15px; background: #1B2230; color: #F4F6F9; font: 700 15px/30px var(--font);
               text-align: center; }
   .cell .no.fail { background: #B23A2E; }
-  /* The one case the places storyboard leaves (calib.md 1.10): a ring, not the red of a failure. */
-  .cell .no.rest { background: none; color: #1B2230; box-shadow: inset 0 0 0 2px #1B2230; }
   .cell .why { margin: 0; font: 700 15px/22px var(--font); }
   .cell .then { margin: 2px 0 0; font: 400 14px/21px var(--font); color: #444E5E; }
   .cell .dash { box-shadow: 0 1px 0 rgba(0, 0, 0, 0.08); }
@@ -254,8 +253,8 @@
   // status: Needed, Calibrated, Collecting, Saving, Completed, Failed, NeedsRecalibration.
   // retry: the page before a retry (calib.md 1.10). The dashboard keeps it itself, over a Calibrated view: the flow
   // stays Calibrated, so the calibration in use does not change until the run starts.
-  // btn: the button at the left end, side: the one at the right end ([words, filled] or none). Filled buttons go to
-  // the left end and outlined ones to the right end, on every page (calib.md 1.10).
+  // btn: the button at the left end, side: the one at the right end ([words, filled] or none). Only the start button
+  // goes to the left end; every other button, filled or outlined, to the right end (calib.md 1.10).
   function content(v) {
     const S = v.status, startBtn = [C.start, true];
     if (S === "Needed") return { mark: "wait", h: C.needed, a: C.hold, mid: "steps", btn: startBtn };
@@ -271,7 +270,9 @@
     if (S === "Completed" || S === "Calibrated") {
       const D = C.completed, r = K.afterSave(v.devices), done = S === "Completed";
       const h = done ? D.headline : C.calibrated.headline, fine = done ? D.readyAction : C.calibrated.action;
-      const btns = done ? { btn: [C.finish, true] } : { side: [C.again, false] };
+      // 完了 (filled) and やり直す (outlined) are both at the right end: if the SteamVR space changes just before 完了
+      // is pressed, the press lands where the page that needs a new calibration has no button (calib.md 1.10).
+      const btns = done ? { side: [C.finish, true] } : { side: [C.again, false] };
       if (r.kind === "ready") return { mark: "ok", h: done ? D.ready : h, a: fine, ...btns };
       if (r.kind === "unknown") return { mark: "wait", h, a: fine, ...btns };
       return { mark: "wait", h, a: r.kind === "wait" ? D.waitAction : D.faultAction, framed: (d) => r.framed.includes(d), ...btns };
@@ -286,7 +287,8 @@
     if (S === "Saving") return { mark: "wait", h: C.collecting.headline, a: C.saving, prog: { progress: 100, left: null },
       framed: inPair(v.pair, v.devices), btn: null };
     // The save did not succeed: the flow keeps the result, and the filled button saves it again (walkthrough.md 4.3.8 2).
-    if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), btn: [C.saveAgain, true] };
+    // It starts no run, so it is at the right end like every button but the start (calib.md 1.10).
+    if (v.reason === "SaveFailed") return { mark: "fault", h: C.saveFailed, a: C.saveAction(v.has), side: [C.saveAgain, true] };
     // A failure says what to do next (calib.md 1.1) and frames the step that line is about (1.9). A reason not in the
     // table (TimedOut, MoreRotation, Unsolved, an unknown name, none) gets the line of a plain retry and frames no step
     // (D-76).
@@ -379,7 +381,7 @@
     // The devices are not known: only that the calibration is done (calib.md 1.8, 3.2).
     donebare: { status: "Completed" },
     // The calibrated page (calib.md 1.10): after 完了, after the dashboard was closed, or opened later. やり直す at
-    // the right end; nothing at the left end, where 完了 was.
+    // the right end, where 完了 was: 完了 pressed twice opens the page before a retry, which starts nothing.
     calibrated: { status: "Calibrated", devices: base },
     // 完了 pressed while the third tracker still waits: the mark, the frame and the line of the completed page stay.
     calwait: { status: "Calibrated", devices: withDev({ 3: { state: "wait" } }) },
@@ -423,9 +425,9 @@
   // frame it follows from (none: the one before)]. Frames 5 and 6 both follow frame 4.
   const waiting = withDev({ 3: { state: "wait" } });
   const finish = [
-    [{ status: "Completed", devices: waiting }, "保存が終わる", "完了のボタンが出る。トラッキングしていない3つめのトラッカーを枠で囲む"],
-    [{ status: "Completed", devices: base, hover: true }, "3つめのトラッカーのトラッキングが始まる", "枠が消え、「準備ができました」に替わる。完了のボタンは同じ場所のまま"],
-    [scenes.calibrated, "「完了」を押す", "キャリブレーション済みの画面。左下にはボタンがないので、続けて押しても何も起きない"],
+    [{ status: "Completed", devices: waiting }, "保存が終わる", "右下に完了のボタンが出る。トラッキングしていない3つめのトラッカーを枠で囲む"],
+    [{ status: "Completed", devices: base, hoverSide: true }, "3つめのトラッカーのトラッキングが始まる", "枠が消え、「準備ができました」に替わる。完了のボタンは同じ場所のまま"],
+    [scenes.calibrated, "右下の「完了」を押す", "キャリブレーション済みの画面。続けて押すと「やり直す」に当たるが、やり直す前の画面になるだけで、試行は始まらない"],
     [{ status: "Calibrated", retry: true, devices: base }, "右下の「やり直す」を押す", "始める前と同じ手順が出る。まだ始まらず、いまのキャリブレーションはそのまま"],
     [scenes.calibrated, "「戻る」を押す", "何も変えずに、キャリブレーション済みの画面に戻る", 4],
     [{ status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null, devices: base },
@@ -433,9 +435,9 @@
   ];
 
   // The place just pressed (calib.md 1.10, 4.4): [the page after the press, the button pressed on the page before
-  // ([words, filled, at the right end]), what was pressed, what lies under that place now, the badge]. Frames 1 to 6
-  // are presses; 7 and 8 are pages that changed by themselves just as a press came. Frame 8 is the one case left
-  // (badge "rest"): a trial can start there, and calib.md 1.10 says why that is kept.
+  // ([words, filled, at the right end]), what was pressed, what lies under that place now]. Frames 1 to 6 are
+  // presses; 7 and 8 are pages that changed by themselves just as a press came. In none of them does the place hold
+  // the start button or やめる.
   const run0 = { status: "Collecting", progress: 0, left: 20, counting: false, countedMs: 0, hint: null, pair: null, devices: base };
   const startWas = [C.start, true, false], stopWas = [C.stop, false, true];
   const places = [
@@ -445,15 +447,16 @@
       "始める前の画面。右下にはボタンがないので、続けて押しても試行は始まらない"],
     [scenes.calibrated, stopWas, "右下の「やめる」を押す（前のキャリブレーションがある）",
       "続けて押すと「やり直す」に当たる。やり直す前の画面になるだけで、試行は始まらない"],
-    [scenes.calibrated, [C.finish, true, false], "「完了」を押す", "左下にはボタンがないので、続けて押しても何も起きない"],
+    [scenes.calibrated, [C.finish, true, true], "右下の「完了」を押す",
+      "続けて押すと「やり直す」に当たる。やり直す前の画面になるだけで、試行は始まらない"],
     [{ status: "Calibrated", retry: true, devices: base }, [C.again, false, true], "右下の「やり直す」を押す",
       "続けて押すと「戻る」に当たり、キャリブレーション済みの画面に戻るだけ"],
-    [{ status: "Saving", pair, devices: base }, [C.saveAgain, true, false], "「もう一度保存する」を押す",
+    [{ status: "Saving", pair, devices: base }, [C.saveAgain, true, true], "右下の「もう一度保存する」を押す",
       "保存中はボタンがない。保存が終わって同じ場所に「完了」か「もう一度保存する」が出ても、どちらも試行を始めない"],
     [scenes.failsmall, stopWas, "「やめる」を押す直前に、期限で失敗になる",
       "失敗の画面。右下にはボタンがないので、押しても何も起きない"],
-    [{ status: "NeedsRecalibration", devices: base }, [C.finish, true, false], "「完了」を押す直前に、SteamVRの空間が変わる",
-      "左下は「キャリブレーションを始める」。押すと試行が始まる。空間が変わったので、どのみちやり直しが要る", "rest"],
+    [{ status: "NeedsRecalibration", devices: base }, [C.finish, true, true], "「完了」を押す直前に、SteamVRの空間が変わる",
+      "やり直しが必要な画面。右下にはボタンがないので、押しても試行は始まらない"],
   ];
 
   // For calib-check.js: what a view puts on the page, and the page itself, for views made up by the check.
@@ -533,8 +536,8 @@
       `<div><p class="why">${after ? `${after}から: ` : ""}${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v)}</div>`).join("");
   } else if (key === "places") {
     shot.className = "sheet";
-    shot.innerHTML = places.map(([v, was, why, then, badge], i) =>
-      `<div class="cell"><div class="note"><span class="no${badge ? " " + badge : ""}">${i + 1}</span>` +
+    shot.innerHTML = places.map(([v, was, why, then], i) =>
+      `<div class="cell"><div class="note"><span class="no">${i + 1}</span>` +
       `<div><p class="why">${esc(why)}</p><p class="then">${esc(then)}</p></div></div>${dash(v, null, was)}</div>`).join("");
   } else if (key === "play") {
     const q = new URLSearchParams(location.search), t = Number(q.get("t") || 0);

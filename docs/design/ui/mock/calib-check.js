@@ -8,9 +8,10 @@
 // which chips a pair frames and dims, matched kind by kind by the chips' identifiers, also when the pair's controller
 // has no chip or is not chosen yet (calib.md 1.6, walkthrough.md 4.3.8 5), what the page of a failed save offers
 // (calib.md 1.1, walkthrough.md 4.3.8 2), what the completed page, the calibrated page and the page before a retry
-// offer and where (calib.md 1.10), that every filled button is at the left end and every outlined one at the right
-// end (calib.md 1.10), what lies under the place of a press on the page that follows, by a press or by itself, and that
-// no press repeated at once starts or stops a run there (calib.md 1.10), and whether the scripted run
+// offer and where (calib.md 1.10), that the left end holds only the start button and that no button at the right end
+// covers the place of the start button (calib.md 1.10), what lies under the place of a press on the page that follows,
+// by a press or by itself, and that no press there starts or stops a run it was not meant to (calib.md 1.10), and
+// whether the scripted run
 // of the GIF follows walkthrough.md 4.3.2 and 4.3.5, also with a pair whose correlation is 0.79 (calib.md 4.2). Ends with "all OK", "all fit" and "all pass".
 const { chromium } = require("playwright");
 const path = require("path");
@@ -261,8 +262,9 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       // A failed save (walkthrough.md 4.3.8 2): the filled button saves the same result again; no steps.
       ["Failed(SaveFailed)。前の結果あり", { status: "Failed", reason: "SaveFailed", has: true, devices: dv("ok", "ok", "ok") }, "a", flat(C.saveAction(true))],
       ["Failed(SaveFailed)。前の結果なし", { status: "Failed", reason: "SaveFailed", has: false, devices: dv("ok", "ok", "ok") }, "a", flat(C.saveAction(false))],
-      ["Failed(SaveFailed)", { status: "Failed", reason: "SaveFailed", has: true, devices: dv("ok", "ok", "ok") }, "btnText", C.saveAgain],
-      ["Failed(SaveFailed)", { status: "Failed", reason: "SaveFailed", has: true, devices: dv("ok", "ok", "ok") }, "btn", "fill"],
+      // It starts no run, so it is at the right end, filled (calib.md 1.10, 12th version).
+      ["Failed(SaveFailed)", { status: "Failed", reason: "SaveFailed", has: true, devices: dv("ok", "ok", "ok") }, "btnText", "なし"],
+      ["Failed(SaveFailed)", { status: "Failed", reason: "SaveFailed", has: true, devices: dv("ok", "ok", "ok") }, "side", `${C.saveAgain}（塗り）`],
       ["Failed(SaveFailed)", { status: "Failed", reason: "SaveFailed", has: true, devices: dv("ok", "ok", "ok") }, "steps", "0"],
       // 99% is the fit stage (walkthrough.md 4.3.5 2, 7). When the first fit does not hold, nothing counts: the dot is
       // a ring, and 1.5 s on the hint is Small.
@@ -282,13 +284,12 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["Saving", { status: "Saving", devices: dv("ok", "ok", "ok", "ok") }, "side", "なし"],
       ["Collecting: progress がない", { status: "Collecting", left: 14 }, "dot", "見本"],
       ["Completed: 全部が正常", { status: "Completed", devices: dv("ok", "ok", "ok", "ok") }, "framed", "なし"],
-      // The completed page (calib.md 1.8, 1.10, #834): the one button is the filled 完了 at the left end, whatever the
-      // devices; no button starts a run, nothing at the right end.
+      // The completed page (calib.md 1.8, 1.10, #834): the one button is the filled 完了 at the right end, whatever
+      // the devices (12th version: where the start button never is); no button starts a run, nothing at the left end.
       ...[["全部が正常", dv("ok", "ok", "ok", "ok")], ["待機中 1", dv("ok", "ok", "ok", "wait")], ["異常 1", dv("ok", "ok", "ok", "fault")],
         ["機器の列がない", undefined]].flatMap(([k, d]) => [
-        [`Completed: ${k}`, { status: "Completed", devices: d }, "btnText", C.finish],
-        [`Completed: ${k}`, { status: "Completed", devices: d }, "btn", "fill"],
-        [`Completed: ${k}`, { status: "Completed", devices: d }, "side", "なし"],
+        [`Completed: ${k}`, { status: "Completed", devices: d }, "btnText", "なし"],
+        [`Completed: ${k}`, { status: "Completed", devices: d }, "side", `${C.finish}（塗り）`],
       ]),
       // The calibrated page (1.10): read from the devices row like the completed page, so 完了 keeps the mark, the
       // frame and the line of a tracker that is not ready. やり直す (outlined) at the right end, nothing at the left.
@@ -362,8 +363,8 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     // after, its name, the button of the page after under that place, expected].
     // press: the page after is the one the press opens. No press there may land on the start button or on やめる.
     // auto: the page changed by itself just as the press came (a deadline, the end of the save, a tracker's button,
-    // a changed SteamVR space). Only a changed space on the completed page leaves the start button under 完了
-    // (calib.md 1.10 says why that is kept).
+    // a changed SteamVR space, also on the page of a failed save). The press may land on the start button or on やめる
+    // only if it was that same button.
     const placeHost = document.createElement("div");
     placeHost.style.cssText = "position:absolute;left:0;top:0";
     document.body.appendChild(placeHost);
@@ -391,12 +392,12 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["press", "キャリブレーションを始める（やり直す前）", before, "btn", run0, "集めている", "なし"],
       ["press", "やめる（前のキャリブレーションがない）", col(null, ready), "side", needed, "始める前", "なし"],
       ["press", "やめる（前のキャリブレーションがある）", col(null, ready), "side", calibrated, "キャリブレーション済み", C.again],
-      ["press", "完了（準備ができた）", { status: "Completed", devices: ready }, "btn", calibrated, "キャリブレーション済み", "なし"],
-      ["press", "完了（待機中のトラッカーがある）", { status: "Completed", devices: waits }, "btn", { status: "Calibrated", devices: waits }, "キャリブレーション済み", "なし"],
-      ["press", "完了（機器の列がない）", { status: "Completed" }, "btn", { status: "Calibrated" }, "キャリブレーション済み", "なし"],
+      ["press", "完了（準備ができた）", { status: "Completed", devices: ready }, "side", calibrated, "キャリブレーション済み", C.again],
+      ["press", "完了（待機中のトラッカーがある）", { status: "Completed", devices: waits }, "side", { status: "Calibrated", devices: waits }, "キャリブレーション済み", C.again],
+      ["press", "完了（機器の列がない）", { status: "Completed" }, "side", { status: "Calibrated" }, "キャリブレーション済み", C.again],
       ["press", "やり直す", calibrated, "side", before, "やり直す前", C.back],
       ["press", "戻る", before, "side", calibrated, "キャリブレーション済み", C.again],
-      ["press", "もう一度保存する", { status: "Failed", reason: "SaveFailed", has: true, devices: ready }, "btn", saving, "保存中", "なし"],
+      ["press", "もう一度保存する", { status: "Failed", reason: "SaveFailed", has: true, devices: ready }, "side", saving, "保存中", "なし"],
       ["auto", "やめる（期限で失敗になった）", col(null, ready), "side", failed, "失敗", "なし"],
       ["auto", "やめる（計算が成り立った）", col(null, ready), "side", saving, "保存中", "なし"],
       ["auto", "キャリブレーションを始める（トラッカーのボタンで始まった）", needed, "btn", run0, "集めている", "なし"],
@@ -405,18 +406,26 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["auto", "キャリブレーションを始める（やり直す前、空間が変わった）", before, "btn", recal, "やり直しが必要", C.start],
       ["auto", "戻る（やり直す前、空間が変わった）", before, "side", recal, "やり直しが必要", "なし"],
       ["auto", "やり直す（空間が変わった）", calibrated, "side", recal, "やり直しが必要", "なし"],
-      ["auto", "完了（空間が変わった）", { status: "Completed", devices: ready }, "btn", recal, "やり直しが必要", C.start],
+      ["auto", "完了（準備ができた画面で、空間が変わった）", { status: "Completed", devices: ready }, "side", recal, "やり直しが必要", "なし"],
+      ["auto", "完了（待機中のトラッカーがある画面で、空間が変わった）", { status: "Completed", devices: waits }, "side", { status: "NeedsRecalibration", devices: waits }, "やり直しが必要", "なし"],
+      // A failed save whose space changes drops the result kept for it: the flow goes back to the page before a start
+      // (src/calib_flow.rs, retained_save).
+      ["auto", "もう一度保存する（前のキャリブレーションがある。空間が変わった）", { status: "Failed", reason: "SaveFailed", has: true, devices: ready }, "side", recal, "やり直しが必要", "なし"],
+      ["auto", "もう一度保存する（前のキャリブレーションがない。空間が変わった）", { status: "Failed", reason: "SaveFailed", has: false, devices: ready }, "side", needed, "始める前", "なし"],
     ];
     const places = presses.map(([how, k, from, which, to, toName, want]) => {
       const b = boxes(from).find((x) => x.side === (which === "side"));
       if (!b) return [how, k, toName, "押すボタンがない", want];
       const hit = boxes(to).filter((x) => x.l < b.r && b.l < x.r && x.t < b.b && b.t < x.b).map((x) => x.text);
       const got = hit.length ? hit.join("、") : "なし";
-      // A press of the user may never land on a button that starts or stops a run.
-      const bad = how === "press" && (hit.includes(C.start) || hit.includes(C.stop));
+      // No press may land on a button that starts or stops a run, unless the page changed by itself and the button is
+      // the one the user meant to press (キャリブレーションを始める on a page that changed to another start).
+      const bad = hit.some((x) => (x === C.start || x === C.stop) && (how === "press" || x !== b.text));
       return [how, k, toName, bad ? `${got}（試行が${hit.includes(C.stop) ? "止まる" : "始まる"}）` : got, want];
     });
-    // Filled at the left end, outlined at the right end, on every page (calib.md 1.10, 12th version).
+    // The left end holds only the start button, and no button at the right end covers the start button's place, on
+    // every page (calib.md 1.10, 12th version). Filled or outlined does not decide the end.
+    const startAt = boxes({ status: "Needed", devices: ready }).find((x) => x.text === C.start);
     const sides = [["始める前", needed], ["やり直しが必要", recal], ["集めている", run0], ["保存中", saving],
       ["完了", { status: "Completed", devices: ready }], ["キャリブレーション済み", calibrated], ["やり直す前", before],
       ["失敗", failed], ["失敗（SpaceUnavailable）", { status: "Failed", reason: "SpaceUnavailable", devices: ready }],
@@ -424,11 +433,11 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
       ["保存できなかった", { status: "Failed", reason: "SaveFailed", has: true, devices: ready }]].map(([k, v]) => {
       const bs = boxes(v);
       const where = bs.map((x) => `${x.text}（${x.side ? "右" : "左"}・${x.fill ? "塗り" : "枠線"}）`).join("、") || "なし";
-      const ok = bs.every((x) => x.fill !== x.side);
+      const clear = (x) => !(x.l < startAt.r && startAt.l < x.r && x.t < startAt.b && startAt.t < x.b);
+      const ok = bs.every((x) => (x.text === C.start) === !x.side) && bs.filter((x) => x.side).every(clear);
       return [k, where, ok ? "OK" : "NG"];
     });
     // Whether the start button sits on the left end of every page that has it, where the first start has it.
-    const startAt = boxes({ status: "Needed", devices: ready }).find((x) => x.text === C.start);
     const retryStart = boxes({ status: "Calibrated", retry: true, devices: ready }).find((x) => x.text === C.start);
     places.push(["press", "やり直す前の「キャリブレーションを始める」の場所", "—", retryStart && startAt && retryStart.l === startAt.l && retryStart.t === startAt.t ? "始める前と同じ" : "違う", "始める前と同じ"]);
     // The filled 完了 is at least 240 wide (1.2).
@@ -513,7 +522,7 @@ add("失敗の枠の段: 青い枠 / 枠", "図形", t.wait, t.panel, 3);
     .concat(out.rock.filter((row) => !rockOK(row)).map(([k, s, a]) => `揺れる絵 ${k} ${s} ${a}`))
     .concat(out.words.filter((d) => d.bottom > 190 - 24).map((d) => d.k));
   console.error(bad.length ? "NG: " + bad.join(", ") : "all fit");
-  console.log("\n| 画面 | ボタン（場所・塗り方） | 塗りは左、枠線は右 |");
+  console.log("\n| 画面 | ボタン（場所・塗り方） | 左の端は「キャリブレーションを始める」だけ |");
   console.log("|---|---|---|");
   for (const [k, where, ok] of out.sides) console.log(`| ${k} | ${where} | ${ok} |`);
   for (const [how, title] of [["press", "押して替わる画面"], ["auto", "押さずに替わる画面"]]) {

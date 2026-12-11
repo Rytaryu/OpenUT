@@ -17,7 +17,8 @@
     steps: { hold: "片手で重ねて持つ", eight: "八の字を描く" },
     start: "キャリブレーションを始める",
     // The completed page's one button (calib.md 1.8, 1.10, #834): it ends the calibration and opens the calibrated
-    // page. It saves nothing again and starts nothing. Filled: pressing it is the next thing to do.
+    // page. It saves nothing again and starts nothing. Filled: pressing it is the next thing to do. At the right end,
+    // where no page holds the start button (12th version).
     finish: "完了",
     // The calibrated page's one button, at the right end (calib.md 1.10): it opens the page before a retry, which
     // starts nothing yet.
@@ -260,7 +261,7 @@
   // does not count, D-71),
   // begin (the first half second of the eight: not yet an eight sample, walkthrough.md 4.3.5 1), count, small (an
   // eight too small to count), save, done, raise (tracker 3 held up), all, finish (the left controller's laser on
-  // 完了 for its last half second, then 完了 pressed, calib.md 1.10), calibrated (the calibrated page).
+  // 完了 at the right end for its last half second, then 完了 pressed, calib.md 1.10), calibrated (the calibrated page).
   const run = [
     [1.5, "開く", "idle", {}],
     [3.0, "右を振る", "wave", { R: 1 }],
@@ -349,8 +350,8 @@
     }
     if (found !== Infinity && kind === "save") return { status: "Saving", devices, pair };
     if (found !== Infinity && (kind === "done" || kind === "raise" || kind === "all")) return { status: "Completed", devices };
-    // 完了 (calib.md 1.10): the laser on it for the last half second, then the calibrated page.
-    if (found !== Infinity && kind === "finish") return { status: "Completed", devices, hover: t >= FINISH_AIM - EPS };
+    // 完了 at the right end (calib.md 1.10): the laser on it for the last half second, then the calibrated page.
+    if (found !== Infinity && kind === "finish") return { status: "Completed", devices, hoverSide: t >= FINISH_AIM - EPS };
     if (found !== Infinity && (kind === "calibrated" || kind === null)) return { status: "Calibrated", devices };
     const since = t - (last ?? START);
     const counting = last !== null && since < COUNT_HOLD - EPS;
