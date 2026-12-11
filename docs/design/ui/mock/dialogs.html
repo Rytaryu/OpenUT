@@ -84,6 +84,18 @@
   .off .ub { height: 28px; padding: 0 12px; border-radius: 6px; display: inline-flex; align-items: center;
              box-shadow: inset 0 0 0 1px var(--idle); font-size: 13px; font-weight: 700; color: var(--ink); white-space: nowrap; }
   .off .ub.hover { background: var(--line); }
+  /* While the result of an unpair is not known yet (#683 C9): the busy mark in place of the button, not pressable.
+     The card's button keeps its 24 box; the record's button keeps its frame (line) with the mark in the middle. */
+  .card .rm.busy svg { width: 16px; height: 16px; }
+  .off .ub.busy { box-shadow: inset 0 0 0 1px var(--line); width: 142px; justify-content: center; padding: 0; }
+  .off .ub.busy svg { width: 16px; height: 16px; color: var(--ink-2); }
+  /* An unpair pressed in this dialog did not go through (#683 C8): one line at the foot, left of これで完了です, so the
+     height of the dialog does not change. The fault mark and the words of the line in the main window. */
+  .pair .foot { justify-content: space-between; align-items: center; }
+  .pair .foot .ln { display: flex; gap: 8px; align-items: center; font-size: 14px; line-height: 20px; color: var(--ink-2); white-space: nowrap; }
+  .pair .foot .ln svg { flex: none; }
+  /* Opening (the dongle has not answered yet; #683 C10): the row of cards keeps its height, with nothing in it. */
+  .cards .hold { height: 112px; }
 </style>
 </head>
 <body>
@@ -159,9 +171,11 @@
   // o.dim: the light of the waiting card at the darkest point of its blink (4.4). o.noRemove: no remove button (3.5).
   // o.fade: the opacity of the last tracker card, to show it while it fades in (4.4).
   const DIM = 0.65;
+  // c.busy: its unpair was pressed and the result is not known yet (#683 C9): the busy mark, not pressable.
   function cardHtml(c, o, last) {
     const d = c.d;
     const rm = o.noRemove || c.confirming ? ""
+      : c.busy ? `<span class="rm busy">${I.busy()}</span>`
       : `<span class="rm${c.hover ? " hover" : ""}" title="${W.pair.remove}">${I.unpair(null, 16)}</span>`;
     const tip = c.hover ? `<span class="tip" style="right:4px;top:32px">${W.pair.remove}</span>` : "";
     const op = last && o.fade != null ? ` style="opacity:${o.fade}"` : "";
@@ -172,7 +186,9 @@
     `<rect x="1" y="1" width="118" height="110" rx="7" fill="none" stroke="var(--wait)" stroke-width="2" stroke-dasharray="6 4"/></svg>` +
     `<span style="display:grid;opacity:${o.dim ? DIM : 1}">${I.led("blink", 24, "var(--wait)")}</span></div>`;
   // full: no free slot. o.offline: the records of trackers that are not connected (only when full; design 2.11.6 4),
-  // each { d, hover }. o.ended: the dongle stopped taking new trackers (600 s): no waiting card, the two lines say so.
+  // each { d, hover, busy }. o.ended: the dongle stopped taking new trackers (600 s): no waiting card, the two lines say so.
+  // o.opening: the dongle has not answered the opening yet: no waiting card, the row keeps its height (#683 C10).
+  // o.failed: an unpair pressed in the dialog did not go through: the line at the foot (#683 C8).
   function pairDlg(cards, full, o = {}) {
     const P = W.pair, off = o.offline || [];
     const F = o.noRemove ? P.fullNoRemove : off.length ? P.full : P.fullFive;
@@ -182,11 +198,14 @@
     const list = full && off.length && !o.noRemove
       ? `<div class="off">${off.map((c) => `<div class="r">${I.tracker("off", 0.5)}` +
           (c.d.serial ? `<span class="ser">${serialHtml(c.d.serial, c.d.tail, 400)}</span>` : `<span class="ser unk" style="color:var(--ink-2)">${W.unknown}</span>`) +
-          `<span class="ub${c.hover ? " hover" : ""}">${W.pair.remove}</span></div>`).join("")}</div>` : "";
+          (c.busy ? `<span class="ub busy">${I.busy()}</span>` : `<span class="ub${c.hover ? " hover" : ""}">${W.pair.remove}</span>`) + `</div>`).join("")}</div>` : "";
+    const waiting = !(full || o.ended || o.opening);
+    const hold = o.opening && !cards.length ? `<div class="hold"></div>` : "";
+    const failed = o.failed ? `<span class="ln">${I.state("fault", 16, "var(--fault)")}<span>${P.unpairFailed}</span></span>` : "<span></span>";
     return `<div class="dlg pair"><h2>${P.title}</h2><span class="ib x" title="${W.set.close}">${I.close()}</span>` +
-      `<div class="steps">${steps}</div>${list}<div class="cards">${cards.map((c, i) => cardHtml(c, o, i === cards.length - 1)).join("")}` +
-      `${full || o.ended ? "" : waitCard(o)}</div>` +
-      `<div class="foot" style="margin-top:28px"><span class="btn fill">${P.done}</span></div></div>`;
+      `<div class="steps">${steps}</div>${list}` +
+      (cards.length || waiting || hold ? `<div class="cards">${cards.map((c, i) => cardHtml(c, o, i === cards.length - 1)).join("")}${waiting ? waitCard(o) : ""}${hold}</div>` : "") +
+      `<div class="foot" style="margin-top:28px">${failed}<span class="btn fill">${P.done}</span></div></div>`;
   }
   // The trackers of a scene that the dialog shows: connected through the dongle (a tracker on USB only is not paired
   // through the dongle at this moment; 4.3).
@@ -257,6 +276,14 @@
     // pk: opened with 0001, 0003 and 0004 connected (in the order of the table), then 0002 connected: its card is added
     // at the right end, not between 0001 and 0003 where its row is behind (4.3; design 2.11.6 2, #537).
     pk: { bg: "p2r", html: pairDlg([0, 2, 3, 1].map((i) => shown("p2r")[i])) },
+    // #683. pl: the unpair of the second card did not go through (C8): the card stays, the line at the foot.
+    pl: { bg: "x", html: pairDlg(shown("x"), false, { failed: true }) },
+    // pm: opened with no tracker connected; the dongle has not answered yet (C10): the row keeps the height of a card.
+    pm: { bg: "q", html: pairDlg([], false, { opening: true }) },
+    // pn: the unpair of the third card was pressed; its result is not known yet (C9): the busy mark in its place.
+    pn: { bg: "x", html: pairDlg(shown("x").map((c, i) => Object.assign(c, { busy: i === 2 })), false) },
+    // po: the same in the list of records (no free slot): the first record is being unpaired (C9).
+    po: { bg: "p3o", html: pairDlg(shown("p3o"), true, { offline: [{ d: S.p3o.devices[3], busy: true }, { d: {} }] }) },
     // Quitting from the tray (3.6). xa: the choice. xb: switching the trackers off; their rows spin behind. xc: two did
     // not go off (the host and the third), listed in the dialog.
     xa: { bg: "x", top: true, html: exitDlg("choose") },
