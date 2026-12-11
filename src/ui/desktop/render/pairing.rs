@@ -6,7 +6,9 @@ use std::time::Duration;
 use super::super::windows_motion::animations_enabled;
 use super::*;
 use eframe::egui::{self, Id, Key, Modifiers};
-use openut_runtime::pairing::{PairingAction, PairingBlock, PairingTrackerView, PairingView};
+use openut_runtime::pairing::{
+    PairingAction, PairingBlock, PairingState, PairingTrackerView, PairingView,
+};
 
 const TITLE: &str = "トラッカーのペアリング";
 const DONE: &str = "これで完了です";
@@ -61,15 +63,23 @@ pub(in crate::ui::desktop) fn admission(
             ui.add_space(20.0);
             steps(ui, view);
             let offline_remove = offline(ui, view, serial_tail_length);
-            let card_remove = if !view.trackers.is_empty() || view.waiting {
-                ui.add_space(24.0);
-                cards(ui, view, serial_tail_length, motion, now, enabled)
-            } else {
-                None
-            };
+            let card_remove =
+                if !view.trackers.is_empty() || view.waiting || view.state == PairingState::Opening
+                {
+                    ui.add_space(24.0);
+                    cards(ui, view, serial_tail_length, motion, now, enabled)
+                } else {
+                    None
+                };
             let remove = card_remove.or(offline_remove);
             ui.add_space(28.0);
-            let done_clicked = primary(ui, DONE, 148.0, focus && !reason_visible);
+            let done_clicked = primary(
+                ui,
+                DONE,
+                148.0,
+                focus && !reason_visible,
+                crate::ui::pairing::dialog_notice_text(view.notice),
+            );
             if close_clicked || done_clicked {
                 Some(PairingAction::Close)
             } else {
@@ -97,7 +107,7 @@ pub(in crate::ui::desktop) fn reason(ui: &mut egui::Ui, problem: Problem, focus:
             ui.add_space(6.0);
             ui.label(RichText::new(body).font(font(14.0, false)).color(INK_2));
             ui.add_space(24.0);
-            primary(ui, CLOSE, 88.0, focus)
+            primary(ui, CLOSE, 88.0, focus, None)
         },
     );
     response.inner || wants_escape(ui, response.is_top_modal, response.any_popup_open)
@@ -159,8 +169,25 @@ fn modal(id: Id, margin: Margin) -> egui::Modal {
         )
 }
 
-fn primary(ui: &mut egui::Ui, text: &str, width: f32, focus: bool) -> bool {
+fn primary(ui: &mut egui::Ui, text: &str, width: f32, focus: bool, notice: Option<&str>) -> bool {
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    if let Some(notice) = notice {
+        mark(
+            ui.painter(),
+            row.left_center() + vec2(8.0, 0.0),
+            16.0,
+            &DeviceTone::Fault,
+            FAULT,
+        );
+        label(
+            ui.painter(),
+            row.left_center() + vec2(24.0, 0.0),
+            notice,
+            14.0,
+            false,
+            INK_2,
+        );
+    }
     let bounds = Rect::from_min_size(row.right_top() - vec2(width, 0.0), vec2(width, 34.0));
     let clicked = pill(ui, bounds, text, true, true);
     if focus {
@@ -672,6 +699,213 @@ mod tests {
             output.textures_delta.clear();
         }
         output
+    }
+
+    fn render_dialog(context: &egui::Context, view: &PairingView) -> egui::FullOutput {
+        let mut output = egui::FullOutput::default();
+        let start = context.input(|input| input.time);
+        for tick in 1..=3 {
+            output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
+                    // Settle the area's sizing pass and fade before comparing exact paint colors.
+                    time: Some(start + f64::from(tick)),
+                    ..Default::default()
+                },
+                |ui| {
+                    admission(ui, view, 4, &mut Default::default(), false, false);
+                },
+            );
+            output.textures_delta.clear();
+        }
+        output
+    }
+
+    fn dialog_bounds(output: &egui::FullOutput) -> Rect {
+        fn frame_rect(shape: &Shape) -> Option<Rect> {
+            match shape {
+                Shape::Rect(shape) if shape.fill == PANEL && shape.rect.width() >= 720.0 => {
+                    Some(shape.rect)
+                }
+                // egui groups a frame's shadow and rectangle into one shape.
+                Shape::Vec(shapes) => shapes.iter().find_map(frame_rect),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| frame_rect(&clipped.shape))
+            .expect("pairing dialog frame")
+    }
+
+    #[test]
+    fn dialog_bounds_finds_the_actual_shadowed_frame_inside_nested_shapes() {
+        let frame = modal(
+            Id::unique("pairing-frame-bounds"),
+            Margin::symmetric(36, 24),
+        )
+        .frame
+        .expect("pairing modal supplies its frame");
+        let content = Rect::from_min_size(pos2(100.0, 100.0), vec2(648.0, 112.0));
+        let painted = frame.paint(content);
+        assert!(
+            matches!(&painted, Shape::Vec(_)),
+            "the shadowed frame is a group"
+        );
+        let mut output = egui::FullOutput::default();
+        output.shapes.push(egui::epaint::ClippedShape::new(
+            Rect::EVERYTHING,
+            Shape::Vec(vec![
+                Shape::rect_filled(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 300.0)), 0, BG),
+                Shape::Vec(vec![
+                    Shape::rect_filled(
+                        Rect::from_min_size(Pos2::ZERO, vec2(120.0, 112.0)),
+                        8,
+                        PANEL,
+                    ),
+                    painted,
+                ]),
+            ]),
+        ));
+        assert_eq!(dialog_bounds(&output), frame.widget_rect(content));
+    }
+
+    #[test]
+    fn unpair_failure_shares_the_done_row_without_resizing_the_dialog() {
+        let context = egui::Context::default();
+        context.set_fonts(super::super::fonts::load().expect("Windows Japanese UI fonts"));
+        let mut view = synthetic_view(3, true, false);
+        let initial = render_dialog(&context, &view);
+        let initial_bounds = dialog_bounds(&initial);
+        for notice in [PairingNotice::TrackerChanged, PairingNotice::UnpairFailed] {
+            view.notice = Some(notice);
+            let output = render_dialog(&context, &view);
+            assert_eq!(dialog_bounds(&output), initial_bounds);
+            let message = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(shape)
+                        if shape.galley.text()
+                            == "ペアリングを解除できませんでした。もう一度押してください" =>
+                    {
+                        Some(shape)
+                    }
+                    _ => None,
+                })
+                .expect("approved unpair failure copy inside the dialog");
+            assert_eq!(message.galley.rows.len(), 1);
+            assert!(message.galley.job.sections.iter().all(|section| {
+                section.format.font_id == font(14.0, false) && section.format.color == INK_2
+            }));
+            let content_left = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Text(shape) if shape.galley.text() == TITLE => Some(shape.pos.x),
+                    _ => None,
+                })
+                .expect("dialog title");
+            let done = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Rect(shape)
+                        if shape.fill == INK && shape.rect.size() == vec2(148.0, 34.0) =>
+                    {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .expect("done button");
+            let text_bounds = Rect::from_min_size(message.pos, message.galley.size());
+            assert_eq!(text_bounds.center().y, done.center().y);
+            assert_eq!(text_bounds.left(), content_left + 24.0);
+            assert!(text_bounds.right() <= done.left() - 16.0);
+            assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+                Shape::Path(shape) if shape.fill == FAULT && shape.points.len() == 3
+                    && shape.points[0] == pos2(content_left + 8.0, done.center().y - 16.0 * 0.42)
+            )));
+        }
+        view.notice = None;
+        let cleared = render_dialog(&context, &view);
+        assert_eq!(dialog_bounds(&cleared), initial_bounds);
+        assert!(
+            !cleared.shapes.iter().any(|clipped| matches!(&clipped.shape,
+                Shape::Text(shape) if shape.galley.text().contains("解除できませんでした")
+            ))
+        );
+    }
+
+    #[test]
+    fn empty_opening_reserves_the_card_row_until_admission_starts() {
+        use openut_dongle::decode::SlotStatus;
+        use openut_runtime::SendOutcome;
+        use openut_runtime::pairing::{Pairing, PairingConfig, PairingInput, PairingOutput};
+
+        let context = egui::Context::default();
+        context.set_fonts(super::super::fonts::load().expect("Windows Japanese UI fonts"));
+        let mut flow = Pairing::new(PairingConfig::default());
+        let sends = flow.apply(0, PairingInput::Action(PairingAction::Open), Ok(()));
+        let [PairingOutput::Send(query)] = sends.as_slice() else {
+            panic!("initial slot query")
+        };
+        let query = *query;
+        let opening = flow.view();
+        assert_eq!(opening.state, PairingState::Opening);
+        assert!(!opening.waiting && opening.trackers.is_empty());
+        let before = render_dialog(&context, &opening);
+        assert!(!before.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Rect(shape) if shape.fill == BG && shape.rect.width() == SLOT_WIDTH
+        )));
+        flow.apply(
+            1,
+            PairingInput::SendOutcome {
+                send: query,
+                outcome: SendOutcome::Sent,
+            },
+            Ok(()),
+        );
+        let opening_sends = flow.apply(
+            2,
+            PairingInput::QueryReply {
+                seq: query.seq,
+                slots: [SlotStatus {
+                    status: 3,
+                    timeout_ms: 0,
+                    flags: 0,
+                }; 5],
+            },
+            Ok(()),
+        );
+        for output in opening_sends {
+            let PairingOutput::Send(send) = output else {
+                panic!("admission command")
+            };
+            flow.apply(
+                3,
+                PairingInput::SendOutcome {
+                    send,
+                    outcome: SendOutcome::Sent,
+                },
+                Ok(()),
+            );
+        }
+        let waiting = flow.view();
+        assert!(waiting.waiting && waiting.trackers.is_empty());
+        let after = render_dialog(&context, &waiting);
+        assert_eq!(dialog_bounds(&before), dialog_bounds(&after));
+        assert!(after.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Rect(shape) if shape.fill == BG && shape.rect.size() == vec2(SLOT_WIDTH, SLOT_HEIGHT)
+        )));
+        let mut without_row = waiting.clone();
+        without_row.waiting = false;
+        let no_cards = render_dialog(&context, &without_row);
+        assert!(
+            dialog_bounds(&after).height() - dialog_bounds(&no_cards).height()
+                >= 24.0 + SLOT_HEIGHT
+        );
     }
 
     #[test]

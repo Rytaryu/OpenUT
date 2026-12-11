@@ -198,6 +198,7 @@ impl ReportState {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct DriverState {
+    pub(crate) startup_pending: bool,
     pub(crate) steamvr_available: bool,
     pub(crate) registered: bool,
     pub(crate) hub: HubDriverState,
@@ -208,6 +209,7 @@ pub(crate) struct DriverState {
 impl Default for DriverState {
     fn default() -> Self {
         Self {
+            startup_pending: true,
             steamvr_available: false,
             registered: false,
             hub: HubDriverState::Absent,
@@ -433,10 +435,29 @@ impl ReleaseState {
             install_worker_active: false,
             update_notice: None,
             report: ReportState::default(),
-            driver: DriverState::default(),
+            driver: DriverState {
+                startup_pending: integrated,
+                ..DriverState::default()
+            },
             hub_question: HubQuestion::default(),
             cards: Cards::default(),
         }
+    }
+
+    pub(crate) fn startup_finished(
+        &mut self,
+        available: bool,
+        registered: bool,
+        hub: HubDriverState,
+        ask: bool,
+        card: Option<RegistrationNotice>,
+    ) {
+        self.driver.startup_pending = false;
+        self.driver.steamvr_available = available;
+        self.driver.registered = registered;
+        self.driver.hub = hub;
+        self.hub_question.queue(ask);
+        self.cards.registration = card;
     }
 
     pub(crate) fn banner(&self) -> bool {
@@ -568,6 +589,42 @@ pub(crate) enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_driver_values_are_unknown_until_a_complete_result_arrives() {
+        let mut state = ReleaseState::new(true, false, ReleaseSettings::default());
+        assert!(state.driver.startup_pending);
+        assert!(state.cards.registration.is_none());
+        for (available, registered, hub, card) in [
+            (true, true, HubDriverState::Enabled, None),
+            (
+                true,
+                false,
+                HubDriverState::Disabled,
+                Some(RegistrationNotice::Failed),
+            ),
+            (
+                false,
+                false,
+                HubDriverState::Absent,
+                Some(RegistrationNotice::Missing),
+            ),
+        ] {
+            state.driver.startup_pending = true;
+            state.startup_finished(available, registered, hub, false, card);
+            assert!(!state.driver.startup_pending);
+            assert_eq!(state.driver.steamvr_available, available);
+            assert_eq!(state.driver.registered, registered);
+            assert_eq!(state.driver.hub, hub);
+            assert_eq!(state.cards.registration, card);
+            state.registration_finished(false, false, None);
+            assert!(
+                !state.driver.startup_pending,
+                "later actions keep the inspected values"
+            );
+        }
+        assert!(!ReleaseState::default().driver.startup_pending);
+    }
 
     #[test]
     fn report_url_opens_the_bug_report_template() {
