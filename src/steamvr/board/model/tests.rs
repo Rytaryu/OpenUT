@@ -113,8 +113,9 @@ fn collecting_only_changes_the_hint_line_and_offers_cancel() {
         assert_eq!(shown.action, action);
         assert_eq!(shown.center, Center::Figure);
         assert_eq!(shown.highlighted_step, None);
+        assert_eq!(shown.button, None);
         assert_eq!(
-            shown.button,
+            shown.side,
             Some(Button {
                 label: "やめる",
                 filled: false,
@@ -274,8 +275,9 @@ fn save_failure_preserves_previous_result_copy_and_retries_the_save_only() {
         );
         assert_eq!(shown.center, Center::None);
         assert_eq!(shown.highlighted_step, None);
+        assert_eq!(shown.button, None);
         assert_eq!(
-            shown.button,
+            shown.side,
             Some(Button {
                 label: "もう一度保存する",
                 filled: true,
@@ -378,15 +380,15 @@ fn completion_uses_waiting_then_fault_then_ready_and_ignores_disconnected_tracke
             (mark, headline, action)
         );
         assert_eq!(shown.center, Center::None);
+        assert_eq!(shown.button, None);
         assert_eq!(
-            shown.button,
+            shown.side,
             Some(Button {
                 label: "完了",
                 filled: true,
                 action: ButtonAction::Finish
             })
         );
-        assert_eq!(shown.side, None);
         let completed_cards = cards(input);
         input.status = CalibrationStatus::Calibrated;
         let calibrated = screen(input);

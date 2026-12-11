@@ -172,7 +172,6 @@ struct BoardOverlay {
     pre_retry: bool,
     shown_pre_retry: bool,
     pending_pre_retry: bool,
-    blocked_until: Duration,
     pointer: Option<(f32, f32)>,
 }
 
@@ -487,9 +486,6 @@ impl BoardOverlay {
             return Ok(());
         };
         let was_visible = self.pacing.visible;
-        if visible && !was_visible {
-            self.blocked_until = now.saturating_add(Duration::from_millis(500));
-        }
         if !visible || !matches!(view.status, CalibrationStatus::Calibrated) {
             self.pre_retry = false;
         }
@@ -621,7 +617,7 @@ impl BoardOverlay {
         Ok(())
     }
 
-    fn acknowledge(&mut self, now: Duration, result: OverlayResult) -> Result<(), BoardError> {
+    fn acknowledge(&mut self, _now: Duration, result: OverlayResult) -> Result<(), BoardError> {
         let response = result.map_err(BoardError::Overlay)?;
         self.stage = match self.stage {
             Stage::Create => {
@@ -639,15 +635,6 @@ impl BoardOverlay {
             Stage::Mouse => Stage::Thumbnail,
             Stage::Thumbnail => Stage::Ready,
             Stage::Paint(view) => {
-                let buttons = |view, pre_retry| {
-                    let screen = model::screen_for(view, pre_retry);
-                    (screen.button, screen.side)
-                };
-                if self.shown.map(|shown| buttons(shown, self.shown_pre_retry))
-                    != Some(buttons(view, self.pending_pre_retry))
-                {
-                    self.blocked_until = now.saturating_add(Duration::from_millis(500));
-                }
                 self.shown = Some(view);
                 self.shown_pre_retry = self.pending_pre_retry;
                 if let Some(CreatedOverlay::ImageUploaded { elapsed, path }) = response {
@@ -746,13 +733,12 @@ impl BoardOverlay {
         event: MouseEvent,
         label_width: Option<f32>,
     ) -> Option<BoardAction> {
-        // Existing event ownership checks run after the image's settling interval.
-        self.press_at(self.blocked_until, state, event, [label_width; 2])
+        self.press_at(Duration::ZERO, state, event, [label_width; 2])
     }
 
     fn press_at(
         &mut self,
-        now: Duration,
+        _now: Duration,
         state: ClientState,
         event: MouseEvent,
         widths: [Option<f32>; 2],
@@ -771,7 +757,6 @@ impl BoardOverlay {
             || event.kind != MouseEventKind::ButtonDown
             || event.button != LEFT_BUTTON
             || !self.pacing.visible
-            || now < self.blocked_until
         {
             return None;
         }

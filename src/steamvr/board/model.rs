@@ -100,7 +100,7 @@ pub(super) fn screen_for(view: CalibrationView, pre_retry: bool) -> Screen {
         CalibrationStatus::Collecting { hint, .. } => {
             screen.action = hint_line(hint_name(hint));
             screen.center = Center::Figure;
-            screen.button = Some(Button {
+            screen.side = Some(Button {
                 label: "やめる",
                 filled: false,
                 action: ButtonAction::Cancel,
@@ -128,7 +128,7 @@ pub(super) fn screen_for(view: CalibrationView, pre_retry: bool) -> Screen {
                 }
                 Completion::Unknown => {}
             }
-            screen.button = Some(Button {
+            screen.side = Some(Button {
                 label: "完了",
                 filled: true,
                 action: ButtonAction::Finish,
@@ -234,7 +234,8 @@ pub(super) fn failure(reason: Option<&str>, has_calibration: bool) -> Screen {
                 "空き容量を確かめて、もう一度保存してください"
             };
             screen.center = Center::None;
-            screen.button = Some(Button {
+            screen.button = None;
+            screen.side = Some(Button {
                 label: "もう一度保存する",
                 filled: true,
                 action: ButtonAction::RetrySave,
