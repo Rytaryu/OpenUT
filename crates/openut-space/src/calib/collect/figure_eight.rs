@@ -6,8 +6,8 @@ use crate::calib::axis_search;
 use crate::calib::count::{CountSample, CountState, MotionWindow};
 use crate::calib::pair::{PairFinder, refined_offsets, velocity_at};
 use crate::calib::{
-    CountProgress, FigureEightConfig, FigureEightDiagnostics, FigureEightFit, FitError,
-    MatchedPair, SampleConditions,
+    CountProgress, FigureEightConfig, FigureEightDiagnostics, FigureEightFit, FigureEightFitStep,
+    FitError, MatchedPair, SampleConditions,
 };
 
 #[derive(Default)]
@@ -143,33 +143,42 @@ impl FigureEightCollector {
         &self,
         config: &FigureEightConfig,
     ) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
-        let tracked_pair = self.pair().filter(|_| self.locked).and_then(|pair| {
-            self.samples
-                .trackers
-                .get(&pair.tracker)
-                .map(|poses| (pair, poses))
-        });
-        let Some((pair, poses)) = tracked_pair else {
+        let Some(input) = self.fit_input() else {
             return axis_search::figure_eight(&[], std::iter::empty(), config);
         };
-        let tracker_poses = through(poses, self.sample_limit);
-        let aligned = |offset_ms| {
-            self.fit_samples
-                .iter()
-                .filter_map(|sample| {
-                    let at = tracker_time(sample.at, offset_ms)?;
-                    Some(SamplePair {
-                        controller_at: sample.at,
-                        tracker: pose_at(tracker_poses, at, config.max_sample_gap)?,
-                        controller: sample.pose,
-                    })
-                })
-                .collect::<Vec<_>>()
-        };
-        let center = aligned(pair.offset_ms);
+        let aligned = |offset| input.aligned(offset, config);
+        let center = aligned(input.offset_ms);
         let offsets =
-            refined_offsets(pair.offset_ms, config).map(|offset| (offset, aligned(offset)));
+            refined_offsets(input.offset_ms, config).map(|offset| (offset, aligned(offset)));
         axis_search::figure_eight_refined(&center, offsets, aligned, config)
+    }
+
+    /// Fits T1 and freezes a possible second stage without applying or saving it.
+    /// A pending solve owns its selected samples and a copy of these settings;
+    /// later observations, collector updates, and settings cannot alter T2.
+    pub fn fit_stage_one(
+        &self,
+        config: &FigureEightConfig,
+    ) -> (Result<FigureEightFitStep, FitError>, FigureEightDiagnostics) {
+        let Some(input) = self.fit_input() else {
+            let (outcome, diagnostics) = axis_search::figure_eight(&[], std::iter::empty(), config);
+            return (outcome.map(FigureEightFitStep::Complete), diagnostics);
+        };
+        let aligned = |offset| input.aligned(offset, config);
+        let center = aligned(input.offset_ms);
+        let offsets =
+            refined_offsets(input.offset_ms, config).map(|offset| (offset, aligned(offset)));
+        axis_search::figure_eight_stage_one(&center, offsets, aligned, config)
+    }
+
+    fn fit_input(&self) -> Option<FigureEightFitInput<'_>> {
+        let pair = self.pair().filter(|_| self.locked)?;
+        let tracker = self.samples.trackers.get(&pair.tracker)?;
+        Some(FigureEightFitInput {
+            offset_ms: pair.offset_ms,
+            tracker: through(tracker, self.sample_limit),
+            controller: &self.fit_samples,
+        })
     }
 
     /// Optional replay analysis of the final selected pair and position offset.
@@ -339,6 +348,29 @@ impl FigureEightCollector {
     }
 }
 
+/// Both fit entry points use the same raw prefix and accepted controller samples.
+struct FigureEightFitInput<'a> {
+    offset_ms: i32,
+    tracker: &'a [TimedSample],
+    controller: &'a [TimedSample],
+}
+
+impl FigureEightFitInput<'_> {
+    fn aligned(&self, offset_ms: i32, config: &FigureEightConfig) -> Vec<SamplePair> {
+        self.controller
+            .iter()
+            .filter_map(|sample| {
+                let at = tracker_time(sample.at, offset_ms)?;
+                Some(SamplePair {
+                    controller_at: sample.at,
+                    tracker: pose_at(self.tracker, at, config.max_sample_gap)?,
+                    controller: sample.pose,
+                })
+            })
+            .collect()
+    }
+}
+
 fn final_maturity(
     controllers: &[TimedSample],
     pairing: Option<(MatchedPair, &[TimedSample])>,
@@ -470,5 +502,38 @@ mod tests {
                 "offset {offset_ms} ms, controller {controller_last}, tracker {tracker_last}"
             );
         }
+    }
+
+    #[test]
+    fn pending_second_stage_owns_the_first_stage_samples_and_settings() {
+        let mut config = FigureEightConfig {
+            scale_method: crate::calib::ScaleMethod::Staged,
+            ..FigureEightConfig::default()
+        };
+        let mut collector = collecting_at_deadline(&config, 0, DEADLINE_FRAME, DEADLINE_FRAME);
+        collector.update(frame_at(DEADLINE_FRAME), &config);
+        let expected = collector.fit(&config);
+        let (step, diagnostics) = collector.fit_stage_one(&config);
+        let FigureEightFitStep::Pending(pending) = step.unwrap() else {
+            panic!("the regular staged fit must yield T1 first");
+        };
+        assert_eq!(pending.first_fit(), diagnostics.stage1.unwrap().fit);
+
+        // Both stream data and settings change after T1. The pending solve must
+        // neither borrow these values nor admit observations from this later tick.
+        config.timeout = Duration::from_secs(21);
+        config.stage2_reference = crate::calib::Stage2Reference::Grip;
+        config.min_scale = 2.0;
+        config.max_scale = 3.0;
+        for frame in DEADLINE_FRAME + 1..DEADLINE_FRAME + 30 {
+            let at = frame_at(frame);
+            let mut pose = figure_eight_pose((at - START).as_secs_f64());
+            pose.position = pose.position + Vec3::new(1.0, -2.0, 3.0);
+            collector.add_tracker(1, TimedSample { at, pose });
+            collector.add_controller(2, TimedSample { at, pose });
+        }
+        collector.update(frame_at(DEADLINE_FRAME + 29), &config);
+        drop(collector);
+        assert_eq!(pending.finish(), expected);
     }
 }

@@ -20,7 +20,7 @@ use crate::{AxisGroup, AxisMap, Calibration, Handedness, SignedAxis};
 
 use collect::SamplePair;
 
-pub use axis_search::choose_axis;
+pub use axis_search::{FigureEightFitStep, PendingFigureEightFit, choose_axis};
 pub use collect::{Collector, ControllerObservation, FigureEightCollector, TimedSample};
 pub use count::{CountConfig, CountProgress, SampleConditions};
 pub use diagnostics::{

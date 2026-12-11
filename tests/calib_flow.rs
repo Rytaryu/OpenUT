@@ -895,7 +895,7 @@ fn fitting_keeps_the_selected_pair_when_a_better_pair_emerges() {
 }
 
 #[test]
-fn immediately_rejects_a_slipping_grip_or_an_out_of_range_scale() {
+fn rejects_grip_slip_before_t1_and_an_out_of_range_staged_scale_on_the_next_tick() {
     let normal = Rig::new(AxisMap::IDENTITY);
     let mut scaled = normal;
     scaled.transform.scale = 1.2;
@@ -934,7 +934,18 @@ fn immediately_rejects_a_slipping_grip_or_an_out_of_range_scale() {
                     Vec3::ZERO
                 };
                 let controller = rig.controller_pose(tracker, slip);
-                assert!(flow_frame(&mut flow, elapsed, controller, tracker).is_none());
+                let result = if flow.collection_window().is_none() {
+                    assert_eq!(method, openut_space::calib::ScaleMethod::Staged);
+                    assert_eq!(expected, CalibrationFailure::ScaleOutOfRange);
+                    assert!(matches!(
+                        flow.view().status,
+                        CalibrationStatus::Collecting { progress: 99, .. }
+                    ));
+                    flow.tick(START + elapsed, TIMESTAMP)
+                } else {
+                    flow_frame(&mut flow, elapsed, controller, tracker)
+                };
+                assert!(result.is_none());
                 if let CalibrationStatus::Failed(failure) = flow.view().status {
                     assert_eq!(failure, expected);
                     saw_failure = true;
@@ -944,7 +955,18 @@ fn immediately_rejects_a_slipping_grip_or_an_out_of_range_scale() {
             assert!(saw_failure, "{expected:?}: {:?}", flow.view().status);
             let [attempt]: [_; 1] = flow.take_attempts().try_into().ok().unwrap();
             let diagnostics = attempt.trace.diagnostics.unwrap();
-            assert_eq!(diagnostics.fit_started_at, Some(attempt.trace.elapsed));
+            if method == openut_space::calib::ScaleMethod::Staged
+                && expected == CalibrationFailure::ScaleOutOfRange
+            {
+                assert_eq!(diagnostics.fit_started_at, diagnostics.stage1_applied_at);
+                let first_at = diagnostics.stage1_applied_at.unwrap();
+                assert!(attempt.trace.elapsed > first_at);
+                assert!(attempt.trace.elapsed - first_at <= Duration::from_millis(34));
+                assert_eq!(diagnostics.stage2_applied_at, None);
+            } else {
+                assert_eq!(diagnostics.fit_started_at, Some(attempt.trace.elapsed));
+                assert_eq!(diagnostics.stage1_applied_at, None);
+            }
         }
     }
 }

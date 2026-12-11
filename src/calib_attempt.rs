@@ -399,6 +399,10 @@ struct SavedDiagnostics {
     )]
     fit_error: Option<FitError>,
     fit_started_at: Option<Duration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage1_applied_at: Option<Duration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage2_applied_at: Option<Duration>,
     #[serde(
         serialize_with = "serialize_pair",
         deserialize_with = "deserialize_pair"
@@ -1472,6 +1476,8 @@ pub(crate) fn attempt_order(name: &str) -> Option<(u64, u64)> {
     Some((time.parse().ok()?, sequence.parse().ok()?))
 }
 
+#[cfg(test)]
+mod staged_apply_tests;
 #[cfg(test)]
 mod staged_tests;
 #[cfg(test)]

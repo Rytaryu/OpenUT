@@ -4,17 +4,37 @@ use super::super::{Stage2Reference, StageOneDiagnostics};
 use super::*;
 use crate::{Quat, Vec3};
 
-pub(super) fn refine(
+pub(super) enum StageOneFit {
+    Complete(RefinedFit),
+    Pending(StageTwoFit),
+}
+
+/// Frozen first-stage samples and the eligibility evidence for the second stage.
+/// The final translation and lever are deliberately not solved until `finish`.
+#[derive(Debug)]
+pub(super) struct StageTwoFit {
+    first: RefinedFit,
+    mode: ScaleMode,
+    scale: f64,
+}
+
+impl StageTwoFit {
+    pub(super) fn first_fit(&self) -> FigureEightFit {
+        self.first.fit
+    }
+}
+
+pub(super) fn begin(
     coarse: FigureEightFit,
     aligned: &impl Fn(i32) -> Vec<SamplePair>,
     config: &FigureEightConfig,
     diagnostics: &mut FigureEightDiagnostics,
-) -> Result<RefinedFit, FitError> {
+) -> Result<StageOneFit, FitError> {
     let mut fixed = coarse;
     if fixed.scale_mode == ScaleMode::Estimated {
         fixed.scale_mode = ScaleMode::FixedImprecise;
     }
-    let mut first = refine_selected(fixed, aligned, config).ok_or(FitError::Unsolved)?;
+    let first = refine_selected(fixed, aligned, config).ok_or(FitError::Unsolved)?;
     diagnostics.stage1 = Some(StageOneDiagnostics {
         fit: first.fit,
         refinement: first.evidence,
@@ -49,35 +69,55 @@ pub(super) fn refine(
     }
     check_quality(quality, config)?;
     let Some(free) = free else {
-        return Ok(first);
+        return Ok(StageOneFit::Complete(first));
     };
 
-    let axis = first.fit.axis_map;
-    let theta = first.fit.calibration.yaw_rad;
     diagnostics.estimated_scale = Some(free.calibration.scale);
     let error = jackknife(&first, aligned, config);
     diagnostics.scale_se = error;
     let Some(error) = error else {
-        return Ok(first);
+        return Ok(StageOneFit::Complete(first));
     };
     let (mode, scale) = if config.scale_prior_sd == 0.0 {
         if imprecise_scale(Some(error), config.scale_se_max) {
-            return Ok(first);
+            return Ok(StageOneFit::Complete(first));
         }
         (ScaleMode::Estimated, free.calibration.scale)
     } else {
-        let hac = solve::scale_se_hac(&first.positions, axis, theta, config);
+        let hac = solve::scale_se_hac(
+            &first.positions,
+            first.fit.axis_map,
+            first.fit.calibration.yaw_rad,
+            config,
+        );
         diagnostics.scale_se_hac = hac;
         let Some(posterior) =
             hac.and_then(|hac| shrink_scale(free.calibration.scale, error, hac, config))
         else {
-            return Ok(first);
+            return Ok(StageOneFit::Complete(first));
         };
         diagnostics.scale_se_used = Some(posterior.error);
         diagnostics.scale_weight = Some(posterior.weight);
         diagnostics.scale_post_sd = Some(posterior.sd);
         (ScaleMode::Shrunk, posterior.scale)
     };
+    // Eligibility must be known before exposing T1: an unavailable or imprecise
+    // scale retains the original one-tick path. Only T2's geometry is deferred.
+    Ok(StageOneFit::Pending(StageTwoFit { first, mode, scale }))
+}
+
+pub(super) fn finish(
+    pending: StageTwoFit,
+    config: &FigureEightConfig,
+    diagnostics: &mut FigureEightDiagnostics,
+) -> Result<RefinedFit, FitError> {
+    let StageTwoFit {
+        mut first,
+        mode,
+        scale,
+    } = pending;
+    let axis = first.fit.axis_map;
+    let theta = first.fit.calibration.yaw_rad;
     let tracker_mean = first.positions.iter().fold(Vec3::ZERO, |sum, sample| {
         sum + axis.apply_position(sample.tracker.position)
     }) * (first.positions.len() as f64).recip();
@@ -142,6 +182,19 @@ pub(super) fn refine(
     diagnostics.stationary_point_m = Some(stationary_point);
     diagnostics.stage2_grip_shift_mm = Some((mapped(&first.fit) - first_hand).norm() * 1000.0);
     Ok(first)
+}
+
+#[cfg(test)]
+fn refine(
+    coarse: FigureEightFit,
+    aligned: &impl Fn(i32) -> Vec<SamplePair>,
+    config: &FigureEightConfig,
+    diagnostics: &mut FigureEightDiagnostics,
+) -> Result<RefinedFit, FitError> {
+    match begin(coarse, aligned, config, diagnostics)? {
+        StageOneFit::Complete(first) => Ok(first),
+        StageOneFit::Pending(pending) => finish(pending, config, diagnostics),
+    }
 }
 
 fn jackknife(

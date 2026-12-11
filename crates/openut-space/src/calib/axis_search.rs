@@ -10,6 +10,40 @@ use super::{
 
 mod staged;
 
+/// A fit that is complete now, or a scale-one fit awaiting its second tick.
+#[derive(Debug)]
+pub enum FigureEightFitStep {
+    Complete(FigureEightFit),
+    Pending(Box<PendingFigureEightFit>),
+}
+
+/// A second-stage solve with frozen samples and settings from the first stage.
+#[derive(Debug)]
+pub struct PendingFigureEightFit {
+    pending: staged::StageTwoFit,
+    config: FigureEightConfig,
+    diagnostics: FigureEightDiagnostics,
+}
+
+impl PendingFigureEightFit {
+    pub fn first_fit(&self) -> FigureEightFit {
+        self.pending.first_fit()
+    }
+
+    /// Computes T2 from exactly the samples and settings that produced T1.
+    pub fn finish(self) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
+        let Self {
+            pending,
+            config,
+            mut diagnostics,
+        } = self;
+        match staged::finish(pending, &config, &mut diagnostics) {
+            Ok(refined) => finish_refined(refined, &config, diagnostics),
+            Err(error) => (Err(error), diagnostics),
+        }
+    }
+}
+
 /// Selects an axis group from normalized, unclipped residuals and fitted scales.
 pub fn choose_axis(scores: &[AxisScore], config: &FigureEightConfig) -> AxisChoice {
     let floor = config.axis_residual_floor;
@@ -178,6 +212,20 @@ pub(super) fn figure_eight_refined(
     aligned: impl Fn(i32) -> Vec<SamplePair>,
     config: &FigureEightConfig,
 ) -> (Result<FigureEightFit, FitError>, FigureEightDiagnostics) {
+    let (step, diagnostics) = figure_eight_stage_one(center_samples, offsets, aligned, config);
+    match step {
+        Ok(FigureEightFitStep::Complete(fit)) => (Ok(fit), diagnostics),
+        Ok(FigureEightFitStep::Pending(pending)) => pending.finish(),
+        Err(error) => (Err(error), diagnostics),
+    }
+}
+
+pub(super) fn figure_eight_stage_one(
+    center_samples: &[SamplePair],
+    offsets: impl IntoIterator<Item = (i32, Vec<SamplePair>)>,
+    aligned: impl Fn(i32) -> Vec<SamplePair>,
+    config: &FigureEightConfig,
+) -> (Result<FigureEightFitStep, FitError>, FigureEightDiagnostics) {
     let (outcome, mut diagnostics) = figure_eight(center_samples, offsets, config);
     diagnostics.scale_method = Some(config.scale_method);
     diagnostics.stage2_reference = Some(config.stage2_reference);
@@ -185,10 +233,10 @@ pub(super) fn figure_eight_refined(
         outcome,
         Err(FitError::AxisConflict | FitError::AxisMismatch | FitError::Unsolved)
     ) {
-        return (outcome, diagnostics);
+        return (outcome.map(FigureEightFitStep::Complete), diagnostics);
     }
     let Some(coarse) = diagnostics.fit else {
-        return (outcome, diagnostics);
+        return (outcome.map(FigureEightFitStep::Complete), diagnostics);
     };
     if !(config.theta_orientation_weight.is_finite()
         && config.theta_orientation_weight >= 0.0
@@ -211,11 +259,26 @@ pub(super) fn figure_eight_refined(
         return (Err(FitError::Unsolved), diagnostics);
     }
     if config.scale_method == super::ScaleMethod::Staged {
-        let refined = match staged::refine(coarse, &aligned, config, &mut diagnostics) {
-            Ok(refined) => refined,
+        let first = match staged::begin(coarse, &aligned, config, &mut diagnostics) {
+            Ok(first) => first,
             Err(error) => return (Err(error), diagnostics),
         };
-        return finish_refined(refined, config, diagnostics);
+        return match first {
+            staged::StageOneFit::Complete(refined) => {
+                let (outcome, diagnostics) = finish_refined(refined, config, diagnostics);
+                (outcome.map(FigureEightFitStep::Complete), diagnostics)
+            }
+            staged::StageOneFit::Pending(pending) => (
+                Ok(FigureEightFitStep::Pending(Box::new(
+                    PendingFigureEightFit {
+                        pending,
+                        config: config.clone(),
+                        diagnostics: diagnostics.clone(),
+                    },
+                ))),
+                diagnostics,
+            ),
+        };
     }
     let Some(mut refined) = refine_selected(coarse, &aligned, config) else {
         return (Err(FitError::Unsolved), diagnostics);
@@ -260,7 +323,8 @@ pub(super) fn figure_eight_refined(
             refined = fixed;
         }
     }
-    finish_refined(refined, config, diagnostics)
+    let (outcome, diagnostics) = finish_refined(refined, config, diagnostics);
+    (outcome.map(FigureEightFitStep::Complete), diagnostics)
 }
 
 fn finish_refined(
@@ -293,6 +357,7 @@ fn finish_refined(
     (outcome, diagnostics)
 }
 
+#[derive(Debug)]
 struct RefinedFit {
     fit: FigureEightFit,
     evidence: RefinementDiagnostics,

@@ -353,6 +353,82 @@ fn wide_run(
 }
 
 #[test]
+fn pending_stage_exposes_only_t1_and_defers_t2_geometry_and_range_failure() {
+    let config = FigureEightConfig {
+        max_scale: 1.01,
+        ..wide_config()
+    };
+    let pairs = wide_fixed_orientation_samples(1.07);
+    let (step, first_diagnostics) =
+        figure_eight_stage_one(&pairs, [(0, pairs.clone())], |_| pairs.clone(), &config);
+    let FigureEightFitStep::Pending(pending) = step.unwrap() else {
+        panic!("an eligible scale estimate must have a second stage");
+    };
+    assert_eq!(pending.first_fit(), first_diagnostics.stage1.unwrap().fit);
+    assert_eq!(pending.first_fit().calibration.scale, 1.0);
+    assert_eq!(first_diagnostics.fit, Some(pending.first_fit()));
+    assert!(first_diagnostics.stationary_point_m.is_none());
+    assert_eq!(first_diagnostics.stage2_grip_shift_mm, Some(0.0));
+    let (result, final_diagnostics) = pending.finish();
+    assert_eq!(result, Err(FitError::ScaleOutOfRange));
+    assert!(final_diagnostics.fit.unwrap().calibration.scale > config.max_scale);
+    assert!(final_diagnostics.stationary_point_m.is_some());
+}
+
+#[test]
+fn complete_fallbacks_do_not_expose_a_provisional_transform() {
+    for config in [
+        FigureEightConfig {
+            scale_method: crate::calib::ScaleMethod::Joint,
+            ..staged_config()
+        },
+        FigureEightConfig {
+            fix_scale: true,
+            ..staged_config()
+        },
+        FigureEightConfig {
+            scale_observability_min_m: 1.0,
+            ..staged_config()
+        },
+        FigureEightConfig {
+            scale_jackknife_blocks: 1_000,
+            ..staged_config()
+        },
+        FigureEightConfig {
+            scale_prior_sd: 0.0,
+            scale_se_max: 0.0,
+            ..staged_config()
+        },
+    ] {
+        let (tracker, controller) = samples(0.97, 0.5);
+        let aligned = |offset| {
+            controller
+                .iter()
+                .filter_map(|sample| {
+                    Some(SamplePair {
+                        controller_at: sample.at,
+                        tracker: pose_at(
+                            &tracker,
+                            tracker_time(sample.at, offset)?,
+                            config.max_sample_gap,
+                        )?,
+                        controller: sample.pose,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let center = aligned(0);
+        let (step, diagnostics) =
+            figure_eight_stage_one(&center, [(0, center.clone())], aligned, &config);
+        let FigureEightFitStep::Complete(fit) = step.unwrap() else {
+            panic!("a fallback must stay in the synchronous path: {config:?}");
+        };
+        assert_eq!(Some(fit), diagnostics.fit);
+        assert_eq!((Ok(fit), diagnostics), run(0.97, 0.5, &config));
+    }
+}
+
+#[test]
 fn a_large_scale_mismatch_is_not_grip_slip_when_the_free_residual_is_small() {
     let config = wide_config();
     let (outcome, diagnostics) = wide_run(&config);
