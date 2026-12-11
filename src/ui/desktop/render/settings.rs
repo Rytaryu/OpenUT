@@ -641,8 +641,15 @@ mod tests {
                             let notice = text_rect(&shapes, FREQUENCY_PENDING_TEXT);
                             assert!(panel.contains_rect(notice));
                             assert_eq!(notice.left(), panel.left() + 44.0);
+                            let wait = Color32::from_rgb(0x4b, 0xa3, 0xff);
+                            let center = pos2(panel.left() + 28.0, notice.top() + 10.0);
                             assert!(shapes.iter().any(|clipped| matches!(&clipped.shape,
-                                Shape::Path(shape) if shape.fill == INK_2 && shape.points.len() == 13)));
+                                Shape::Path(shape) if shape.fill == wait && shape.points.len() == 13
+                                    && shape.points.iter().all(|point| (point.distance(center) - 16.0 * 0.42).abs() < 0.001))));
+                            assert!(shapes.iter().any(|clipped| matches!(&clipped.shape,
+                                Shape::Circle(shape) if shape.center == center
+                                    && (shape.radius - (16.0 * 0.42 - 0.75)).abs() < 0.001
+                                    && shape.stroke == Stroke::new(1.5, wait))));
                         }
                         if error_row == Some(SettingRow::PowerFrequency) {
                             let error = text_rect(&shapes, SAVE_ERROR_TEXT);
