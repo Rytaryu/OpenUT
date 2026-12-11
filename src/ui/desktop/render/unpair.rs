@@ -13,18 +13,14 @@ pub(super) fn row_bounds(row: Rect) -> Rect {
 
 pub(super) fn row(ui: &mut egui::Ui, row: Rect, identity: (usize, usize, u64)) -> bool {
     let bounds = row_bounds(row);
-    let response = ui
-        .interact(
+    let response = hover_text(
+        ui.interact(
             bounds,
             ui.scope_id().with(("unpair", identity)),
             Sense::click(),
-        )
-        .on_hover_text(
-            RichText::new(LABEL)
-                .font(font(13.0, false))
-                .line_height(Some(18.0))
-                .color(INK),
-        );
+        ),
+        LABEL,
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, LABEL));
     let highlighted = response.hovered() || response.has_focus();
     if highlighted {

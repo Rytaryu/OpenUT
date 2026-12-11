@@ -45,10 +45,11 @@ pub(in crate::ui::desktop) fn settings(
             true,
             INK,
         );
-        let button = ui
-            .interact(back_rect, ui.scope_id().with("back"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("戻る");
+        let button = super::hover_text(
+            ui.interact(back_rect, ui.scope_id().with("back"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand),
+            "戻る",
+        );
         button
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "戻る"));
         if button.hovered() {
@@ -402,7 +403,7 @@ fn inline_notice(ui: &egui::Ui, row: Rect, text: &str, tone: crate::ui::view::De
         pos2(row.left() + 28.0, top + 10.0),
         16.0,
         &tone,
-        INK_2,
+        super::tone_color(&tone),
     );
     ui.painter().text(
         pos2(row.left() + 44.0, top),
@@ -900,9 +901,57 @@ mod tests {
                         assert!(error.bottom() < text_rect(&shapes, names[2]).top());
                     }
                     assert!(shapes.iter().any(|clipped| matches!(&clipped.shape,
-                        Shape::Path(shape) if shape.fill == INK_2 && shape.points.len() == 3)));
+                        Shape::Path(shape) if shape.fill == super::super::FAULT && shape.points.len() == 3)));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn autostart_on_has_no_explanatory_line_in_either_launch_mode() {
+        for integrated in [false, true] {
+            let mut state = SettingsState::default();
+            state.release.integrated = integrated;
+            let shapes = paint(1_000.0, state, integrated);
+            let panels = cards(&shapes);
+            assert_eq!(panels[0].height(), 52.0);
+            assert!(
+                panels[0].contains_rect(text_rect(&shapes, "Windowsの起動時にOpenUTを起動する"))
+            );
+            assert!(!shapes.iter().any(|clipped| matches!(&clipped.shape,
+                Shape::Text(shape) if shape.galley.text().contains("サインインすると")
+                    || shape.galley.text().contains("トレイで始まり")
+            )));
+        }
+    }
+
+    #[test]
+    fn inline_marks_use_state_colors_while_the_copy_stays_secondary_ink() {
+        let context = egui::Context::default();
+        for (tone, ink) in [
+            (
+                crate::ui::view::DeviceTone::Waiting,
+                super::super::tone_color(&crate::ui::view::DeviceTone::Waiting),
+            ),
+            (crate::ui::view::DeviceTone::Fault, super::super::FAULT),
+        ] {
+            let mut output = context.run_ui(Default::default(), |ui| {
+                inline_notice(
+                    ui,
+                    Rect::from_min_size(Pos2::ZERO, vec2(740.0, 52.0)),
+                    SAVE_ERROR_TEXT,
+                    tone,
+                );
+            });
+            output.textures_delta.clear();
+            assert!(output.shapes.iter().any(|clipped| match &clipped.shape {
+                Shape::Path(shape) => shape.fill == ink,
+                Shape::Circle(shape) => shape.stroke.color == ink || shape.fill == ink,
+                _ => false,
+            }));
+            assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+                Shape::Text(shape) if shape.galley.job.sections.iter().all(|section| section.format.color == INK_2)
+            )));
         }
     }
 

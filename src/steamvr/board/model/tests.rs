@@ -86,18 +86,143 @@ fn needed_and_recalibration_show_two_steps_and_a_filled_start_for_every_start_me
 }
 
 #[test]
-fn unknown_start_and_roster_leave_the_device_area_empty_and_show_two_steps() {
-    let unknown = CalibrationView {
-        start: None,
-        ..view(CalibrationStatus::Needed)
+fn empty_rosters_keep_both_controller_cards_at_the_same_place_in_every_screen() {
+    use super::super::layout::{Rect, card_rect};
+    let expected = [
+        (
+            device(
+                CalibrationDeviceKind::LeftController,
+                None,
+                CalibrationDeviceState::Disconnected,
+            ),
+            false,
+            false,
+            Some(Rect::new(64.0, 190.0, 96.0, 100.0)),
+        ),
+        (
+            device(
+                CalibrationDeviceKind::RightController,
+                None,
+                CalibrationDeviceState::Disconnected,
+            ),
+            false,
+            false,
+            Some(Rect::new(172.0, 190.0, 96.0, 100.0)),
+        ),
+    ];
+    for status in [
+        CalibrationStatus::Needed,
+        CalibrationStatus::NeedsRecalibration,
+        collecting(None, None).status,
+        CalibrationStatus::Saving,
+        CalibrationStatus::Completed {
+            position_rms_m: 0.01,
+            sample_count: 100,
+        },
+        CalibrationStatus::Calibrated,
+        CalibrationStatus::Failed(CalibrationFailure::Small),
+        CalibrationStatus::Failed(CalibrationFailure::SpaceUnavailable),
+        CalibrationStatus::Failed(CalibrationFailure::SaveFailed),
+    ] {
+        for start in [
+            None,
+            Some(CalibrationStart::LaserOnly),
+            Some(CalibrationStart::ByButton),
+        ] {
+            for pre_retry in [false, true] {
+                let input = CalibrationView {
+                    start,
+                    ..view(status)
+                };
+                let actual: Vec<_> = cards_for(input, pre_retry)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, card)| {
+                        (card.device, card.outlined, card.dimmed, card_rect(index))
+                    })
+                    .collect();
+                assert_eq!(actual, expected, "{status:?} / {start:?} / {pre_retry}");
+            }
+        }
+    }
+}
+
+#[test]
+fn replaying_controller_arrivals_and_departures_keeps_the_two_slots_visible() {
+    use std::time::Duration;
+
+    use crate::calib_flow::ControllerHand;
+    use crate::calib_flow::devices::{CalibrationDevices, ControllerDevice};
+    use CalibrationDeviceState::{Disconnected, Tracking, Waiting};
+
+    let left = ControllerDevice {
+        device: 3,
+        hand: Some(ControllerHand::Left),
+        connected: true,
+        valid: true,
+        tracking_result: 200,
+        moving: false,
     };
-    assert!(cards(unknown).is_empty());
-    assert_eq!(
-        screen(unknown).step_labels,
-        ["片手で重ねて持つ", "八の字を描く"]
-    );
-    // Once SteamVR supplied the roster, disconnected controller slots remain visible.
-    assert_eq!(cards(view(CalibrationStatus::Needed)).len(), 2);
+    let right_waiting = ControllerDevice {
+        device: 5,
+        hand: Some(ControllerHand::Right),
+        valid: false,
+        ..left
+    };
+    let completed = CalibrationStatus::Completed {
+        position_rms_m: 0.01,
+        sample_count: 100,
+    };
+    let events = [
+        (
+            CalibrationStatus::Needed,
+            vec![],
+            [Disconnected, Disconnected],
+        ),
+        (
+            collecting(None, None).status,
+            vec![left],
+            [Tracking, Disconnected],
+        ),
+        (
+            CalibrationStatus::Saving,
+            vec![left, right_waiting],
+            [Tracking, Waiting],
+        ),
+        (completed, vec![], [Disconnected, Disconnected]),
+        (
+            CalibrationStatus::Calibrated,
+            vec![],
+            [Disconnected, Disconnected],
+        ),
+    ];
+    for (second, (status, controllers, expected)) in events.into_iter().enumerate() {
+        let input = CalibrationView {
+            start: None,
+            devices: CalibrationDevices::build(
+                &controllers,
+                &[],
+                Duration::from_secs(second as u64),
+            ),
+            ..view(status)
+        };
+        let actual = cards(input);
+        assert_eq!(actual.len(), 2, "event {second}");
+        assert_eq!(actual[0].device.kind, CalibrationDeviceKind::LeftController);
+        assert_eq!(
+            actual[1].device.kind,
+            CalibrationDeviceKind::RightController
+        );
+        assert_eq!(actual[0].device.state, expected[0], "event {second}");
+        assert_eq!(actual[1].device.state, expected[1], "event {second}");
+        assert!(actual.iter().all(|card| !card.outlined && !card.dimmed));
+        if matches!(
+            status,
+            CalibrationStatus::Completed { .. } | CalibrationStatus::Calibrated
+        ) {
+            assert_eq!(screen(input).mark, Mark::Waiting);
+        }
+    }
 }
 
 #[test]

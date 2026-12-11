@@ -24,6 +24,8 @@ mod setup;
 #[cfg(any(windows, test))]
 mod style;
 #[cfg(any(windows, test))]
+mod text;
+#[cfg(any(windows, test))]
 mod view;
 #[cfg(any(windows, test))]
 mod window_frame;

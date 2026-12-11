@@ -379,9 +379,10 @@ fn operations(
         });
     }
     let settings = Rect::from_min_size(row.right_top() - vec2(52.0, 0.0), vec2(52.0, 52.0));
-    let response = ui
-        .interact(settings, ui.scope_id().with("settings"), Sense::click())
-        .on_hover_text("設定");
+    let response = hover_text(
+        ui.interact(settings, ui.scope_id().with("settings"), Sense::click()),
+        "設定",
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "設定"));
     let color = if response.hovered() { INK } else { INK_2 };
     ui.painter().rect_filled(
@@ -566,31 +567,57 @@ fn tracker_row(
     } else {
         INK
     };
-    let mut serial = LayoutJob::default();
-    serial.wrap.max_width = (name_width - 59.0).max(1.0);
     let (prefix, suffix) = entry.serial.unwrap_or(("—", ""));
-    let suffix_ink = name_ink;
-    for (value, bold, color) in [(prefix, false, INK_2), (suffix, true, suffix_ink)] {
-        serial.append(
-            value,
-            0.0,
-            egui::TextFormat {
-                font_id: font(13.0, bold),
-                color,
-                ..Default::default()
-            },
-        );
-    }
+    let serial_text = format!("{prefix}{suffix}");
+    let width = (name_width - 59.0).max(1.0);
     let p = ui.painter();
+    let ranges = crate::ui::text::tail_ranges(&serial_text, width, |range| {
+        p.layout_job(serial_range_job(
+            &serial_text,
+            prefix.len(),
+            range,
+            name_ink,
+        ))
+        .size()
+        .x
+    });
+    let mut serial = LayoutJob::default();
+    for (index, range) in ranges.into_iter().enumerate() {
+        if index > 0 {
+            serial.append(
+                "\n",
+                0.0,
+                egui::TextFormat {
+                    font_id: font(13.0, false),
+                    line_height: Some(18.0),
+                    ..Default::default()
+                },
+            );
+        }
+        let part = serial_range_job(&serial_text, prefix.len(), range, name_ink);
+        for section in part.sections {
+            serial.append(&part.text[section.byte_range], 0.0, section.format);
+        }
+    }
     let serial = p.layout_job(serial);
-    let firmware = wrap(
-        p,
-        entry.firmware.unwrap_or("—"),
-        152.0,
-        14.0,
-        false,
-        name_ink,
+    let firmware =
+        crate::ui::text::firmware_lines(entry.firmware.unwrap_or("—"), 152.0, |candidate| {
+            p.layout_no_wrap(candidate.to_owned(), font(14.0, false), name_ink)
+                .size()
+                .x
+        });
+    let mut firmware_job = LayoutJob::default();
+    firmware_job.append(
+        &firmware,
+        0.0,
+        egui::TextFormat {
+            font_id: font(14.0, false),
+            color: name_ink,
+            line_height: Some(20.0),
+            ..Default::default()
+        },
     );
+    let firmware = p.layout_job(firmware_job);
     let content_height = (22.0 + serial.size().y).max(firmware.size().y).max(32.0);
     let height = 60.0_f32.max(20.0 + content_height);
     let advice_ink = if greyed { MUTED } else { INK };
@@ -757,6 +784,64 @@ fn label(p: &Painter, at: Pos2, text: &str, size: f32, bold: bool, color: Color3
     p.text(at, Align2::LEFT_CENTER, text, font(size, bold), color);
 }
 
+fn serial_range_job(
+    text: &str,
+    suffix_start: usize,
+    range: std::ops::Range<usize>,
+    suffix_ink: Color32,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    for (part, bold, ink) in [
+        (
+            range.start..range.end.min(suffix_start).max(range.start),
+            false,
+            INK_2,
+        ),
+        (
+            range.start.max(suffix_start).min(range.end)..range.end,
+            true,
+            suffix_ink,
+        ),
+    ] {
+        if !part.is_empty() {
+            job.append(
+                &text[part],
+                0.0,
+                egui::TextFormat {
+                    font_id: font(13.0, bold),
+                    color: ink,
+                    line_height: Some(18.0),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    job
+}
+
+fn tooltip_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(PANEL_2)
+        .stroke(Stroke::new(1.0, LINE))
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(8, 5))
+}
+
+pub(in crate::ui::desktop) fn hover_text(response: egui::Response, text: &str) -> egui::Response {
+    let mut tooltip = egui::Tooltip::for_enabled(&response);
+    tooltip.popup = tooltip.popup.frame(tooltip_frame());
+    tooltip.show(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.label(
+            RichText::new(text)
+                .font(font(13.0, false))
+                .line_height(Some(18.0))
+                .color(INK),
+        );
+    });
+    response
+}
+
 fn wrap(
     p: &Painter,
     text: &str,
@@ -765,24 +850,13 @@ fn wrap(
     bold: bool,
     color: Color32,
 ) -> std::sync::Arc<egui::Galley> {
-    if text.contains('|') {
-        let font = font(size, bold);
-        let mut lines = Vec::new();
-        let mut line = String::new();
-        for segment in text.split('|') {
-            let candidate = format!("{line}{segment}");
-            let measured = p.layout_no_wrap(candidate.clone(), font.clone(), color);
-            if !line.is_empty() && measured.size().x > width {
-                lines.push(line);
-                line = segment.to_owned();
-            } else {
-                line = candidate;
-            }
-        }
-        lines.push(line);
-        return p.layout_no_wrap(lines.join("\n"), font, color);
-    }
-    p.layout(text.to_owned(), font(size, bold), color, width)
+    let font = font(size, bold);
+    let wrapped = crate::ui::text::wrap_phrases(text, width, |candidate| {
+        p.layout_no_wrap(candidate.to_owned(), font.clone(), color)
+            .size()
+            .x
+    });
+    p.layout_no_wrap(wrapped, font, color)
 }
 
 fn tone_color(tone: &DeviceTone) -> Color32 {
@@ -888,7 +962,31 @@ fn draw_dongle(p: &Painter, origin: Pos2, fill: Color32) {
     } else {
         fill
     };
-    p.rect(body, 6, fill, Stroke::new(1.125, edge), StrokeKind::Inside);
+    if fill == Color32::TRANSPARENT {
+        let radius = 6.0;
+        let mut outline = Vec::new();
+        for (center, start) in [
+            (body.right_top() + vec2(-radius, radius), -90.0_f32),
+            (body.right_bottom() - vec2(radius, radius), 0.0),
+            (body.left_bottom() + vec2(radius, -radius), 90.0),
+            (body.left_top() + vec2(radius, radius), 180.0),
+        ] {
+            for step in 0..=6 {
+                outline.push(
+                    center + Vec2::angled((start + step as f32 * 15.0).to_radians()) * radius,
+                );
+            }
+        }
+        outline.push(outline[0]);
+        p.extend(Shape::dashed_line(
+            &outline,
+            Stroke::new(1.125, IDLE),
+            4.0,
+            3.0,
+        ));
+    } else {
+        p.rect(body, 6, fill, Stroke::new(1.125, edge), StrokeKind::Inside);
+    }
     p.rect_stroke(
         Rect::from_min_size(origin + vec2(31.5, 12.75), vec2(10.5, 10.5)),
         2,

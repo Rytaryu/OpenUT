@@ -485,13 +485,14 @@ fn slot_serial_job(serial: &openut_core::tracker::Serial, tail_length: usize) ->
 }
 
 fn unpair_button(ui: &mut egui::Ui, bounds: Rect, revision: u64) -> bool {
-    let response = ui
-        .interact(
+    let response = hover_text(
+        ui.interact(
             bounds,
             ui.scope_id().with(("unpair", revision)),
             Sense::click(),
-        )
-        .on_hover_text(REMOVE);
+        ),
+        REMOVE,
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, REMOVE));
     if response.hovered() {
         ui.painter().rect_filled(bounds, 4, LINE);
@@ -514,9 +515,10 @@ fn cross_button(
     size: f32,
     hover: Color32,
 ) -> bool {
-    let response = ui
-        .interact(bounds, ui.scope_id().with(id), Sense::click())
-        .on_hover_text(title);
+    let response = hover_text(
+        ui.interact(bounds, ui.scope_id().with(id), Sense::click()),
+        title,
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     let painter = ui.painter();
     if response.hovered() {

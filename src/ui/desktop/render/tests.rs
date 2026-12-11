@@ -1084,3 +1084,108 @@ fn busy_unpair_row_keeps_its_position_and_does_not_dispatch_pointer_actions() {
         _ => panic!("another slot keeps its action while this row is busy"),
     }
 }
+
+#[test]
+fn unknown_dongle_uses_unfilled_dashes_and_known_states_keep_their_solid_body() {
+    for fill in [Color32::TRANSPARENT, INK, DARK_BODY] {
+        let context = egui::Context::default();
+        let mut output = context.run_ui(Default::default(), |ui| {
+            draw_dongle(ui.painter(), pos2(20.0, 20.0), fill)
+        });
+        output.textures_delta.clear();
+        let solid = output.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape,
+                Shape::Rect(shape) if shape.rect.size() == vec2(28.5, 18.0)
+            )
+        });
+        let dashes: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::LineSegment { points, stroke } if *stroke == Stroke::new(1.125, IDLE) => {
+                    Some(points[0].distance(points[1]))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(solid, fill != Color32::TRANSPARENT);
+        if fill == Color32::TRANSPARENT {
+            assert!(dashes.len() > 4);
+            assert!(dashes.iter().all(|length| *length <= 4.001));
+            assert!(dashes.iter().any(|length| (*length - 4.0).abs() < 0.001));
+        } else {
+            assert!(dashes.is_empty());
+        }
+    }
+}
+
+#[test]
+fn tooltip_frame_uses_the_approved_padding_border_and_secondary_panel() {
+    let frame = tooltip_frame();
+    assert_eq!(frame.inner_margin, Margin::symmetric(8, 5));
+    assert_eq!(frame.fill, PANEL_2);
+    assert_eq!(frame.stroke, Stroke::new(1.0, LINE));
+    assert_eq!(frame.corner_radius, egui::CornerRadius::same(6));
+}
+
+#[test]
+fn native_japanese_fonts_wrap_serials_from_the_tail_and_firmware_at_periods() {
+    for (serial_width, row_width) in [(357.0, 928.0), (477.0, 1048.0)] {
+        let context = egui::Context::default();
+        context.set_fonts(super::fonts::load().expect("Windows Japanese UI fonts"));
+        let (mut view, _) = fixture();
+        view.devices[0].serial = Some(("WWWWWWWWWWWWWWWWWWWWWWWWWWWW", "0001"));
+        view.devices[0].firmware = Some("1234567.1234567.1234567.12345678");
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                tracker_row(ui, &view.devices[0], false, row_width, serial_width + 59.0);
+            },
+        );
+        output.textures_delta.clear();
+        let serial = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) if shape.galley.text().starts_with('W') => Some(shape),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            serial.galley.text().replace('\n', ""),
+            "WWWWWWWWWWWWWWWWWWWWWWWWWWWW0001"
+        );
+        assert!(serial.galley.size().x <= serial_width);
+        assert!(
+            serial
+                .galley
+                .text()
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with("0001")
+        );
+        let last = serial.galley.job.sections.last().unwrap();
+        assert_eq!(last.format.font_id, font(13.0, true));
+        assert!(serial.galley.job.text[last.byte_range.clone()].ends_with("0001"));
+        let firmware = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) if shape.galley.text().starts_with("1234567.") => Some(shape),
+                _ => None,
+            })
+            .unwrap();
+        assert!(firmware.galley.size().x <= 152.0);
+        let lines: Vec<_> = firmware.galley.text().lines().collect();
+        assert!(lines.len() > 1);
+        assert!(
+            lines[..lines.len() - 1]
+                .iter()
+                .all(|line| line.ends_with('.'))
+        );
+    }
+}
