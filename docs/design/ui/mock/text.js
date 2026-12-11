@@ -387,8 +387,9 @@
         lost: "もう一度|セットアップしてください",
         // where or why the scan fell short is not known (design 7.4 1; U-70), so nothing more than to start again
         quality: "もう一度|セットアップしてください",
-        // the tracker's value may never come with OpenUT; VIVE Hub is the way out (design 7.4 2)
-        qualityMissing: "もう一度|セットアップしてください。\n同じ|画面が|また|出たら、|VIVE Hubで|セットアップしてください",
+        // One action, like the other stopped screens (README chapter 9, rule 5). The way out when the screen comes back
+        // again (VIVE Hub; design 7.4 2 (3)) is not shown here; where to show it is up to the PM (#898; setup.md 2.2).
+        qualityMissing: "もう一度|セットアップしてください",
       },
       cancel: "取り消す",
       close: "閉じる",
