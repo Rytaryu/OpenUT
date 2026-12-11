@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: a5c1b5a09e2c2c115c316ec77bf93d9220cf0029
+          ref: 91bde070e08a6f734619c809b22c763fbe357d45
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -20,9 +20,13 @@ jobs:
       - name: Verify the exact implementation commit
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 'a5c1b5a09e2c2c115c316ec77bf93d9220cf0029'
+          test "$(git rev-parse HEAD)" = '91bde070e08a6f734619c809b22c763fbe357d45'
           rustup show active-toolchain || rustup toolchain install
           bash .github/scripts/verify.sh
+      - name: Collect remaining calibration regression failures
+        if: failure()
+        shell: bash
+        run: cargo test --workspace --all-features --locked --no-fail-fast
       - name: Check the v0.1.3 changelog text
         shell: bash
         run: |
