@@ -1410,11 +1410,13 @@ impl Setup {
     }
 
     fn drop_failure(&self, reason: DropReason) -> Failure {
-        self.gate.failure().unwrap_or(if is_host_disconnect(reason) {
-            Failure::HostDisconnected
-        } else {
-            Failure::SendingDisabled
-        })
+        self.gate
+            .failure()
+            .unwrap_or(if is_host_disconnect(reason) {
+                Failure::HostDisconnected
+            } else {
+                Failure::SendingDisabled
+            })
     }
 
     fn log_missing_start(&mut self) {
