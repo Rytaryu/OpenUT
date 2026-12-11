@@ -10,6 +10,7 @@ use openut_core::rules::{R5Config, RuleId, Step};
 use openut_core::state::{Connection, Snapshot};
 use openut_core::time::{LogTime, UtcOffset};
 use openut_core::tracker::{Serial, TrackerKey, TrackerLabel, serial_tail_length_for_serials};
+use openut_runtime::pairing::PairingView;
 use openut_runtime::setup::Setup;
 use openut_runtime::{Output, Slot};
 
@@ -343,12 +344,13 @@ impl TrackingDisplay {
         model
     }
 
-    pub(super) fn calibration_rows(&self) -> Vec<TrackerRow> {
+    pub(super) fn calibration_rows(&self, pairing: &PairingView) -> Vec<TrackerRow> {
         let snapshot = self.snapshot();
         let model = self.display_model(&snapshot);
         ordered_devices(&snapshot)
             .into_iter()
             .zip(model.devices)
+            .filter(|(_, row)| pairing_row_visible(row, pairing))
             .map(|(source, row)| TrackerRow {
                 serial: row.serial,
                 slot: source.key.and_then(|key| u8::try_from(key.0).ok()),
@@ -459,6 +461,14 @@ fn ordered_devices(snapshot: &Snapshot) -> Vec<&openut_core::state::DeviceView> 
     let mut devices: Vec<_> = snapshot.devices.iter().collect();
     devices.sort_by_key(|device| (device.serial.is_none(), device.serial.as_ref(), device.key));
     devices
+}
+
+pub(in crate::run) fn pairing_row_visible(row: &DeviceRow, pairing: &PairingView) -> bool {
+    row.connection != Connection::Disconnected
+        || row.standby
+        || row.serial.as_ref().is_some_and(|serial| {
+            pairing.row_unpair_action(serial).is_some() || pairing.row_unpair_busy(serial)
+        })
 }
 
 fn client_wifi_label(snapshot: &Snapshot, tracker: TrackerKey) -> TrackerLabel {

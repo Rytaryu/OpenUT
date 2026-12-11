@@ -145,6 +145,22 @@ fn published(
     ui.snapshot().unwrap().display
 }
 
+fn matching_published(
+    display: &TrackingDisplay,
+    pairing: openut_runtime::pairing::PairingView,
+) -> openut_core::display::DisplayModel {
+    let rows = display.calibration_rows(&pairing);
+    let model = published(display.model(), pairing);
+    assert_eq!(rows.len(), model.devices.len());
+    for (row, device) in rows.iter().zip(&model.devices) {
+        assert_eq!(row.serial, device.serial);
+        assert_eq!(row.connection, device.connection);
+        assert_eq!(row.standby, device.standby);
+        assert_eq!(row.state, device.state);
+    }
+    model
+}
+
 #[test]
 fn published_disconnected_standby_rows_do_not_need_an_identity_or_an_unpair_action() {
     for identified in [false, true] {
@@ -191,7 +207,7 @@ fn published_disconnected_standby_rows_do_not_need_an_identity_or_an_unpair_acti
                     ))
                     .is_none()
             );
-            let model = published(display.model(), pairing);
+            let model = matching_published(&display, pairing);
             assert_eq!(model.devices.len(), usize::from(standby));
             if standby {
                 assert!(model.devices[0].standby);
@@ -234,7 +250,7 @@ fn observed_replay(step_ms: Option<u64>, pairing: bool) -> (Vec<Output>, Vec<Str
         }
         advanced = at_ms;
         if [1_059_444, 1_059_476, 1_059_484, 1_060_000, 1_119_603].contains(&at_ms) {
-            let model = published(replay.display.model(), replay.adapter.pairing_view());
+            let model = matching_published(&replay.display, replay.adapter.pairing_view());
             if at_ms < 1_119_603 {
                 let row = model
                     .devices
@@ -358,11 +374,25 @@ fn a_standby_status_does_not_change_apf_or_disconnect_command_outputs() {
     }
     assert_eq!(standby.adapter.current(), ordinary.adapter.current());
     assert_eq!(standby.adapter.runtime.snapshot().host, Slot::new(0));
-    let model = published(standby.display.model(), standby.adapter.pairing_view());
+    let model = matching_published(&standby.display, standby.adapter.pairing_view());
     assert_eq!(model.devices.len(), 3);
     assert_eq!(model.devices.iter().filter(|row| row.standby).count(), 1);
-    let model = published(ordinary.display.model(), ordinary.adapter.pairing_view());
+    assert_eq!(
+        ordinary.display.model().devices.len(),
+        3,
+        "raw history keeps the departed identity"
+    );
+    let model = matching_published(&ordinary.display, ordinary.adapter.pairing_view());
     assert_eq!(model.devices.len(), 2);
+    assert_eq!(
+        ordinary
+            .display
+            .calibration_rows(&ordinary.adapter.pairing_view())
+            .iter()
+            .map(|row| row.slot)
+            .collect::<Vec<_>>(),
+        [Some(0), Some(2)]
+    );
     assert!(
         model
             .devices
@@ -447,7 +477,7 @@ fn the_same_serial_on_another_connection_clears_the_old_standby_row() {
     replay.report(pair(2_300, 3, 4, false));
     replay.report(text(2_320, 3, 4, serial(1).as_bytes()));
     assert!(!replay.display.model().devices.iter().any(|row| row.standby));
-    let model = published(replay.display.model(), replay.adapter.pairing_view());
+    let model = matching_published(&replay.display, replay.adapter.pairing_view());
     assert!(model.devices.iter().all(|row| !row.standby));
     assert_eq!(
         model

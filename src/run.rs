@@ -612,7 +612,7 @@ mod windows {
                         calibration
                             .poll(
                                 &mut pipeline,
-                                &progress.display.calibration_rows(),
+                                &progress.display.calibration_rows(&tracking.pairing_view()),
                                 &mut console,
                                 log,
                             )

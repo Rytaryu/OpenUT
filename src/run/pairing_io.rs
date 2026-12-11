@@ -70,13 +70,13 @@ mod windows {
     use std::time::Duration;
 
     use openut_core::display::DisplayModel;
-    use openut_core::state::Connection;
     use openut_dongle::run::{ReadOutcome, ReportSource};
     use openut_runtime::pairing::{PairingNotice, PairingView};
 
     use crate::run::send_safety::{SafetyReason, SendSafety};
 
     use super::{Exit, ExitStep, PairingAction, PairingState};
+    use crate::run::display::pairing_row_visible;
     use crate::run::frequency::FrequencySettings;
 
     #[derive(Clone)]
@@ -272,14 +272,9 @@ mod windows {
         pairing: PairingView,
         open_available: bool,
     ) {
-        display.devices.retain(|row| {
-            row.connection != Connection::Disconnected
-                || row.standby
-                || row
-                    .serial
-                    .as_ref()
-                    .is_some_and(|serial| pairing.row_unpair_action(serial).is_some())
-        });
+        display
+            .devices
+            .retain(|row| pairing_row_visible(row, &pairing));
         runtime.publish(display, pairing, open_available);
     }
 
@@ -366,6 +361,125 @@ mod tests {
             },
             Ok(()),
         )
+    }
+
+    #[test]
+    fn disconnected_rows_survive_accepted_unpair_until_success_and_remain_after_failure() {
+        use openut_core::event::Event;
+        use openut_core::tracker::{Serial, TrackerKey};
+        use openut_runtime::Output;
+
+        let frequency = crate::run::frequency::FrequencySettings::new(
+            None,
+            crate::hub_camera_rate::CameraRate::Hz60,
+            crate::hub_camera_rate::Source::Default,
+        );
+        let (control, runtime) = channel(frequency);
+        let serial = Serial("synthetic-disconnected-unpair-0001".to_owned());
+        let mut tracking = crate::run::display::TrackingDisplay::new();
+        tracking.apply(0, [Output::Event(Event::ServerStarted)]);
+        tracking.apply(
+            1,
+            [
+                Event::TrackerAdded {
+                    tracker: TrackerKey(2),
+                    usb: false,
+                },
+                Event::SerialKnown {
+                    tracker: TrackerKey(2),
+                    serial: serial.clone(),
+                    hub_number: None,
+                    firmware: None,
+                },
+            ]
+            .into_iter()
+            .map(Output::Event),
+        );
+        tracking.apply(
+            31_001,
+            [Output::Event(Event::TrackerRemoved {
+                tracker: TrackerKey(2),
+                usb: false,
+            })],
+        );
+        tracking.apply(36_002, []);
+        let display = tracking.model();
+        assert_eq!(
+            display.devices[0].state,
+            Some(openut_core::display::UserState::Fault)
+        );
+        let assert_projection = |view: openut_runtime::pairing::PairingView, expected| {
+            let rows = tracking.calibration_rows(&view);
+            if expected > 0 {
+                assert_eq!(rows[0].state, Some(openut_core::display::UserState::Fault));
+            }
+            publish_display(&runtime, display.clone(), view, true);
+            let published = control.snapshot().unwrap().display;
+            assert_eq!(published.devices.len(), expected);
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.serial.clone())
+                    .collect::<Vec<_>>(),
+                published
+                    .devices
+                    .iter()
+                    .map(|row| row.serial.clone())
+                    .collect::<Vec<_>>()
+            );
+        };
+        for success in [false, true] {
+            let mut pairing = Pairing::new(PairingConfig::default());
+            let slot = Slot::new(2).unwrap();
+            let conn = ConnId(1);
+            for (at, input) in [
+                (0, PairingInput::Connected { slot, conn }),
+                (
+                    1,
+                    PairingInput::Serial {
+                        slot,
+                        conn,
+                        serial: serial.clone(),
+                    },
+                ),
+                (2, PairingInput::Disconnected { slot, conn }),
+            ] {
+                assert!(pairing.apply(at, input, Ok(())).is_empty());
+            }
+            assert_projection(pairing.view(), 1);
+            let action = pairing.view().row_unpair_action(&serial).unwrap();
+            let unpair = send(
+                pairing.apply(3, PairingInput::Action(action), Ok(())),
+                CommandId::Dc03e,
+            );
+            let busy = pairing.view();
+            assert_eq!(busy.row_unpair_action(&serial), None);
+            assert!(busy.row_unpair_busy(&serial));
+            assert!(
+                busy.offline.is_empty(),
+                "row retention also works while free space hides offline records"
+            );
+            assert_projection(busy, 1);
+            pairing.apply(
+                4,
+                PairingInput::SendOutcome {
+                    send: unpair,
+                    outcome: if success {
+                        SendOutcome::Sent
+                    } else {
+                        SendOutcome::Failed
+                    },
+                },
+                Ok(()),
+            );
+            if success {
+                assert_projection(pairing.view(), 1);
+                pairing.apply(5, PairingInput::Unpaired(slot), Ok(()));
+            }
+            let finished = pairing.view();
+            assert!(!finished.row_unpair_busy(&serial));
+            assert_eq!(finished.row_unpair_action(&serial).is_some(), !success);
+            assert_projection(finished, usize::from(!success));
+        }
     }
 
     #[test]

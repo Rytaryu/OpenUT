@@ -130,57 +130,61 @@ impl ReleaseDesktop {
             }));
             changed = true;
         }
-        if let Some(reply) = self
+        let driver_result = self
             .driver
             .as_ref()
-            .and_then(|receiver| receiver.try_recv().ok())
-        {
+            .and_then(|receiver| match receiver.try_recv() {
+                Ok(reply) => Some(Ok(reply)),
+                Err(TryRecvError::Disconnected) => Some(Err(())),
+                Err(TryRecvError::Empty) => None,
+            });
+        if let Some(result) = driver_result {
             self.driver = None;
-            match reply {
-                DriverReply::Startup {
-                    available,
-                    registered,
-                    hub,
-                    ask,
-                    card,
-                } => {
-                    state.driver.steamvr_available = available;
-                    state.driver.registered = registered;
-                    state.driver.hub = hub;
-                    state.hub_question.queue(ask);
-                    state.cards.registration = card;
-                }
-                DriverReply::Registered {
-                    unregister,
-                    success,
-                    running,
-                } => {
-                    state.registration_finished(unregister, success, running);
-                }
-                DriverReply::Hub(result) => {
-                    match &result {
-                        Ok(hub) => {
-                            state.driver.hub = *hub;
-                            state.driver.hub_notice = None;
+            // A stopped worker has not confirmed either driver's state. Keep the
+            // startup guard rather than presenting the initial values as results.
+            if let Ok(reply) = result {
+                match reply {
+                    DriverReply::Startup {
+                        available,
+                        registered,
+                        hub,
+                        ask,
+                        card,
+                    } => {
+                        state.startup_finished(available, registered, hub, ask, card);
+                    }
+                    DriverReply::Registered {
+                        unregister,
+                        success,
+                        running,
+                    } => {
+                        state.registration_finished(unregister, success, running);
+                    }
+                    DriverReply::Hub(result) => {
+                        match &result {
+                            Ok(hub) => {
+                                state.driver.hub = *hub;
+                                state.driver.hub_notice = None;
+                            }
+                            Err(error) => state.driver.hub_notice = Some(model::hub_error(error)),
                         }
-                        Err(error) => state.driver.hub_notice = Some(model::hub_error(error)),
-                    }
-                    if state.hub_question.visible {
-                        state.hub_question.disabled(result.as_ref().map(|_| ()));
+                        if state.hub_question.visible {
+                            state.hub_question.disabled(result.as_ref().map(|_| ()));
+                        }
                     }
                 }
+                self.environment.steamvr_found = state.driver.steamvr_available;
+                self.environment.openut_driver = if state.driver.registered {
+                    openut::report::DriverState::Registered
+                } else {
+                    openut::report::DriverState::Missing
+                };
+                self.environment.hub_driver = match state.driver.hub {
+                    HubDriverState::Absent => openut::report::DriverState::Missing,
+                    HubDriverState::Enabled => openut::report::DriverState::Registered,
+                    HubDriverState::Disabled => openut::report::DriverState::Disabled,
+                };
             }
-            self.environment.steamvr_found = state.driver.steamvr_available;
-            self.environment.openut_driver = if state.driver.registered {
-                openut::report::DriverState::Registered
-            } else {
-                openut::report::DriverState::Missing
-            };
-            self.environment.hub_driver = match state.driver.hub {
-                HubDriverState::Absent => openut::report::DriverState::Missing,
-                HubDriverState::Enabled => openut::report::DriverState::Registered,
-                HubDriverState::Disabled => openut::report::DriverState::Disabled,
-            };
             changed = true;
         }
         if let Some(result) = self
@@ -499,6 +503,49 @@ mod tests {
     use eframe::egui::{self, Pos2, Rect, Shape, vec2};
     use openut::update::{ReleaseTransport, RequestSpec, Response, check_with};
     use openut_core::display::Overall;
+
+    #[test]
+    fn startup_channel_keeps_unknown_values_until_a_reply_and_drops_a_stopped_worker() {
+        let preferences = ReleaseSettings {
+            update_check: false,
+            ..Default::default()
+        };
+        let mut state = ReleaseState::new(true, false, preferences);
+        let mut desktop = ReleaseDesktop::new(None, false, &state);
+        let (send, receive) = mpsc::channel();
+        desktop.driver = Some(receive);
+        assert!(!desktop.poll(&mut state));
+        assert!(state.driver.startup_pending);
+        assert!(state.cards.registration.is_none());
+        send.send(DriverReply::Startup {
+            available: true,
+            registered: true,
+            hub: HubDriverState::Enabled,
+            ask: false,
+            card: None,
+        })
+        .unwrap();
+        assert!(desktop.poll(&mut state));
+        assert!(!state.driver.startup_pending);
+        assert!(state.driver.steamvr_available && state.driver.registered);
+        assert_eq!(state.driver.hub, HubDriverState::Enabled);
+        assert!(desktop.driver.is_none());
+
+        state.driver.startup_pending = true;
+        let (send, receive) = mpsc::channel();
+        desktop.driver = Some(receive);
+        drop(send);
+        assert!(desktop.poll(&mut state));
+        assert!(desktop.driver.is_none());
+        assert!(
+            state.driver.startup_pending,
+            "a failed worker has not confirmed absence"
+        );
+        assert!(state.driver.steamvr_available && state.driver.registered);
+        assert_eq!(state.driver.hub, HubDriverState::Enabled);
+        assert!(state.cards.registration.is_none());
+        assert!(!desktop.poll(&mut state));
+    }
 
     #[test]
     fn first_check_result_repaints_the_banner_without_opening_settings_or_connecting_trackers() {

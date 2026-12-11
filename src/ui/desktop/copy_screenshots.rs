@@ -85,7 +85,11 @@ fn minimum_rows_capture_approved_copy_without_clipping() {
                     None,
                     Some(render::PairingControls {
                         open_available: true,
-                        unpair_actions: &[None, None, None],
+                        unpair_controls: &[
+                            crate::ui::pairing::RowControl::Hidden,
+                            crate::ui::pairing::RowControl::Hidden,
+                            crate::ui::pairing::RowControl::Hidden,
+                        ],
                     }),
                     false,
                     None,
@@ -193,6 +197,7 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
                 release: ReleaseState::new(true, false, Default::default()),
                 ..Default::default()
             };
+            state.release.driver.startup_pending = false;
             state.release.driver.steamvr_available = true;
             state.release.driver.registered = registered;
             state.release.driver.hub = hub;
@@ -269,6 +274,7 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
         release: ReleaseState::new(true, false, Default::default()),
         ..Default::default()
     };
+    state.release.driver.startup_pending = false;
     let (ctx, capture, output) = capture_settings(&mut state);
     let unavailable = assert_visible_text(&output, "SteamVRが見つかりません");
     let absent = assert_visible_text(&output, "なし");

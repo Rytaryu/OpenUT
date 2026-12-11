@@ -12,21 +12,39 @@ fn snapshot(stage: Stage, step: u8) -> SetupView {
 }
 
 #[test]
-fn low_or_missing_map_quality_uses_existing_save_failure_copy_with_a_fault_picture() {
-    for reason in [Failure::MapQualityLow, Failure::MapQualityMissing] {
+fn low_or_missing_map_quality_uses_approved_copy_with_a_fault_picture() {
+    for (reason, key, heading) in [
+        (
+            Failure::MapQualityLow,
+            "quality",
+            "スキャンが|足りないので、|トラッカーマップを|保存しませんでした",
+        ),
+        (
+            Failure::MapQualityMissing,
+            "qualityMissing",
+            "トラッカーマップの|品質を|確認できなかったので、|保存しませんでした",
+        ),
+    ] {
         let mut view = snapshot(Stage::Result, 6);
         view.failure = Some(reason);
         let shown = screen(&view);
-        assert_eq!(shown.heading, "トラッカーマップを|保存できませんでした");
+        assert_eq!(shown.heading, heading);
+        assert_eq!(shown.heading, mock_word("fail: {", key));
         assert_eq!(shown.detail, Some("もう一度|セットアップしてください"));
+        assert_eq!(shown.detail, Some(mock_word("failNext: {", key)));
+        assert_eq!(shown.mark, Mark::Fault);
         assert_eq!(shown.picture, Picture::Fault);
+        assert_eq!(shown.room, None);
+        assert_eq!(shown.steps[5], StepState::Stopped);
         assert_eq!(shown.buttons, RESTART);
+        assert_eq!(shown.focus, Some(Action::Retry));
+        let stopped = present_with_restart(&view, None, Some(Failure::DongleStopped)).unwrap();
         assert_eq!(
-            present_with_restart(&view, None, Some(Failure::DongleStopped))
-                .unwrap()
-                .picture,
-            Picture::Fault
+            stopped.heading,
+            failed(Failure::DongleStopped, None).heading
         );
+        assert_eq!(stopped.picture, Picture::Fault);
+        assert_eq!(stopped.buttons, CLOSE);
     }
 }
 

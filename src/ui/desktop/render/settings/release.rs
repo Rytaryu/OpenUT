@@ -188,7 +188,9 @@ pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Actio
     let first_row = row(first, 0);
     name(ui, first_row, "OpenUTのドライバー");
     let right = first.right() - 16.0;
-    if !state.steamvr_available {
+    if state.startup_pending {
+        driver_status(ui, first_row, "確認中");
+    } else if !state.steamvr_available {
         driver_status(ui, first_row, "SteamVRが見つかりません");
     } else if state.registered {
         driver_status(ui, first_row, "登録済み");
@@ -209,18 +211,22 @@ pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Actio
     name(ui, second_row, "VIVE Hubのドライバー");
     use openut::steamvr_settings::HubDriverState as H;
     let right = second.right() - 16.0;
-    match state.hub {
-        H::Absent => driver_status(ui, second_row, "なし"),
-        H::Enabled => {
-            driver_status(ui, second_row, "有効");
-            if button(ui, second_row, right, 112.0, "無効にする", true, false) {
-                result = Some(Action::DisableHub);
+    if state.startup_pending {
+        driver_status(ui, second_row, "確認中");
+    } else {
+        match state.hub {
+            H::Absent => driver_status(ui, second_row, "なし"),
+            H::Enabled => {
+                driver_status(ui, second_row, "有効");
+                if button(ui, second_row, right, 112.0, "無効にする", true, false) {
+                    result = Some(Action::DisableHub);
+                }
             }
-        }
-        H::Disabled => {
-            driver_status(ui, second_row, "無効");
-            if button(ui, second_row, right, 112.0, "有効にする", true, false) {
-                result = Some(Action::RestoreHub);
+            H::Disabled => {
+                driver_status(ui, second_row, "無効");
+                if button(ui, second_row, right, 112.0, "有効にする", true, false) {
+                    result = Some(Action::RestoreHub);
+                }
             }
         }
     }
@@ -526,6 +532,106 @@ mod recording_preference_tests {
             assert!(text.contains("GitHubで開く"));
             assert!(!text.contains("次の起動"));
             assert!(!text.contains("記録を取ります"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod steamvr_startup_tests {
+    use super::*;
+    use egui::epaint::Shape;
+    use openut::steamvr_settings::HubDriverState;
+
+    fn render(state: &ReleaseState) -> egui::FullOutput {
+        let context = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts
+            .families
+            .insert(crate::ui::desktop::fonts::bold_family(), regular);
+        context.set_fonts(fonts);
+        let mut output = egui::FullOutput::default();
+        for _ in 0..2 {
+            output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(740.0, 300.0))),
+                    ..Default::default()
+                },
+                |ui| assert_eq!(steamvr(ui, state), None),
+            );
+            output.textures_delta.clear();
+        }
+        output
+    }
+
+    #[test]
+    fn startup_values_stay_in_the_status_column_without_buttons_or_premature_absence() {
+        let mut release = ReleaseState::new(true, false, Default::default());
+        // Even retained values must not be presented as the pending check's result.
+        release.driver.steamvr_available = true;
+        release.driver.registered = true;
+        release.driver.hub = HubDriverState::Enabled;
+        let pending = render(&release);
+        let values: Vec<_> = pending
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) if shape.galley.text() == "確認中" => Some(shape.pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(values.len(), 2);
+        assert_eq!(values[0].x, values[1].x);
+        assert!(!pending.shapes.iter().any(|clipped| {
+            match &clipped.shape {
+                Shape::Text(shape) => [
+                    "SteamVRが見つかりません",
+                    "なし",
+                    "登録済み",
+                    "有効",
+                    "登録",
+                    "登録を解除",
+                    "無効にする",
+                ]
+                .contains(&shape.galley.text()),
+                Shape::Rect(shape) => shape.rect.size() == vec2(112.0, 34.0),
+                _ => false,
+            }
+        }));
+        release.startup_finished(true, true, HubDriverState::Enabled, false, None);
+        let ready = render(&release);
+        let statuses: Vec<_> = ready
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Text(shape) if ["登録済み", "有効"].contains(&shape.galley.text()) => {
+                    Some(shape.pos)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            statuses, values,
+            "pending and confirmed values share the same column"
+        );
+        let buttons: Vec<_> = ready
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Rect(shape) if shape.rect.size() == vec2(112.0, 34.0) => Some(shape.rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(buttons.len(), 2);
+        assert_eq!(buttons[0].left() - values[0].x, 176.0 + 16.0);
+        assert_eq!(buttons[0].left(), buttons[1].left());
+
+        release.startup_finished(false, false, HubDriverState::Absent, false, None);
+        let absent = render(&release);
+        for text in ["SteamVRが見つかりません", "なし"] {
+            assert!(absent.shapes.iter().any(|clipped| matches!(&clipped.shape,
+                Shape::Text(shape) if shape.galley.text() == text
+            )));
         }
     }
 }

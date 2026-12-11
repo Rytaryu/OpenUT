@@ -58,8 +58,10 @@ impl Replay {
             input: TrackerEvents::new(),
             display: TrackingDisplay::new(),
         };
+        replay.input.enable_pairing();
         let outputs = replay.input.start(0);
         replay.apply(0, outputs);
+        replay.input.set_pairing_allowed(0, Ok(()));
         replay
     }
 
@@ -106,7 +108,7 @@ impl Replay {
     fn cards(&self, at_ms: u64) -> CalibrationDevices {
         CalibrationDevices::build(
             &[],
-            &self.display.calibration_rows(),
+            &self.display.calibration_rows(&self.input.pairing_view()),
             &self.pipeline.calibration_devices(),
             Duration::from_millis(at_ms),
         )
@@ -219,7 +221,9 @@ fn dashboard_rows_replay_the_main_roster_order_states_and_private_identity() {
     host_pose.mono_us = 1_700_000;
     host_pose.wall_ms = 1_700;
     replay.report(&host_pose);
-    let rows = replay.display.calibration_rows();
+    let rows = replay
+        .display
+        .calibration_rows(&replay.input.pairing_view());
     let model = replay.display.model();
     assert_eq!(rows.len(), model.devices.len());
     assert_eq!(
@@ -262,7 +266,10 @@ fn dashboard_rows_replay_the_main_roster_order_states_and_private_identity() {
         })],
     );
     assert_eq!(
-        replay.display.calibration_rows()[0].state,
+        replay
+            .display
+            .calibration_rows(&replay.input.pairing_view())[0]
+            .state,
         Some(UserState::Fault)
     );
     assert_eq!(
@@ -273,7 +280,10 @@ fn dashboard_rows_replay_the_main_roster_order_states_and_private_identity() {
     runtime.identify_stalled[2] = true;
     replay.display.update_connection_runtime(runtime);
     assert_eq!(
-        replay.display.calibration_rows()[1].state,
+        replay
+            .display
+            .calibration_rows(&replay.input.pairing_view())[1]
+            .state,
         Some(UserState::Waiting)
     );
     assert_eq!(
@@ -296,13 +306,36 @@ fn dashboard_rows_replay_the_main_roster_order_states_and_private_identity() {
         })],
     );
     replay.advance_to(38_001);
-    let row = &replay.display.calibration_rows()[0];
-    assert_eq!(row.connection, Connection::Disconnected);
-    assert_eq!(row.state, Some(UserState::Fault));
-    let card = replay.cards(38_001).trackers[0].unwrap();
+    let raw = replay.display.model();
+    let removed = raw
+        .devices
+        .iter()
+        .find(|row| {
+            row.serial
+                .as_ref()
+                .is_some_and(|serial| serial.0 == CLIENT_SERIAL)
+        })
+        .unwrap();
+    assert_eq!(removed.connection, Connection::Disconnected);
+    assert_eq!(removed.state, Some(UserState::Fault));
+    let rows = replay
+        .display
+        .calibration_rows(&replay.input.pairing_view());
     assert_eq!(
-        (card.id, card.state),
-        (Some(1), CalibrationDeviceState::Fault)
+        rows.len(),
+        1,
+        "unregistered removed history is hidden by the actual main projection"
+    );
+    assert_eq!(rows[0].serial.as_ref().unwrap().0, HOST_SERIAL);
+    assert_eq!(
+        replay
+            .cards(38_001)
+            .trackers
+            .iter()
+            .flatten()
+            .map(|card| card.id)
+            .collect::<Vec<_>>(),
+        [Some(0)]
     );
     let debug = format!("{:?}", replay.cards(38_001));
     for private_value in [
