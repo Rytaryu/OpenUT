@@ -118,12 +118,7 @@ fn minimum_rows_capture_approved_copy_without_clipping() {
     let status = assert_visible_text(&output, "電源オフ");
     assert!(loss.bottom() < status.top());
     assert!(status.bottom() < standby.top());
-    capture.save(
-        "copy-rows-1000x600",
-        &ctx,
-        &output,
-        [1000, 600],
-    );
+    capture.save("copy-rows-1000x600", &ctx, &output, [1000, 600]);
 }
 
 fn capture_settings(
@@ -293,12 +288,7 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
     for unwanted in ["開発版", "リリース", "コミット"] {
         assert_text_absent(&output, unwanted);
     }
-    capture.save(
-        "settings-702-version-1000x600",
-        &ctx,
-        &output,
-        [1000, 600],
-    );
+    capture.save("settings-702-version-1000x600", &ctx, &output, [1000, 600]);
 
     state.change_page(SettingsPage::Report);
     state.release.report.finished(Ok(true));
