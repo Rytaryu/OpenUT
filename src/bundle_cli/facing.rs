@@ -248,7 +248,10 @@ fn config(path: Option<&Path>) -> Result<(FacingConfig, LossConfig, JoinConfig),
     Ok((facing, loss, join))
 }
 
-pub(super) fn run(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Result<(), String> {
+pub(super) fn run(
+    args: impl Iterator<Item = OsString>,
+    out: &mut impl Write,
+) -> Result<(), String> {
     let Some(options) = parse_facing(args)? else {
         return writeln!(out, "{USAGE}").map_err(read_error);
     };
@@ -483,7 +486,11 @@ fn text(
             let describe = |direction: Option<DirectionBin>| {
                 direction.map_or_else(|| "—".to_owned(), |bin| direction_text(bin, config))
             };
-            let result = if loss.counted { "集計対象" } else { "集計対象外" };
+            let result = if loss.counted {
+                "集計対象"
+            } else {
+                "集計対象外"
+            };
             writeln!(
                 out,
                 "  喪失 {} {:.1} 秒 {} {result} 直前 {} / 喪失中 {}",

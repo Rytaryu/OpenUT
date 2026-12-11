@@ -96,14 +96,8 @@ fn error(inputs: &[(&Path, &str)]) -> String {
 #[test]
 fn steamvr_rotates_through_zero_and_transforms_height() {
     let scratch = Scratch::new();
-    let map_csv = csv(&[
-        ("20:00:00.000", 200, -5.0),
-        ("20:00:00.200", 200, -5.0),
-    ]);
-    let other_csv = csv(&[
-        ("21:00:00.000", 200, -5.0),
-        ("21:00:00.200", 200, -5.0),
-    ]);
+    let map_csv = csv(&[("20:00:00.000", 200, -5.0), ("20:00:00.200", 200, -5.0)]);
+    let other_csv = csv(&[("21:00:00.000", 200, -5.0), ("21:00:00.200", 200, -5.0)]);
     let map = scratch.bundle("facing-private-map", &map_csv);
     let other = scratch.bundle("facing-private-other", &other_csv);
     let map_report = report(&[(&map, "")]);

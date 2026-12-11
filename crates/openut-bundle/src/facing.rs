@@ -99,7 +99,10 @@ pub struct SteamVr {
 
 impl SteamVr {
     fn valid(self) -> bool {
-        self.yaw_deg.is_finite() && self.y_m.is_finite() && self.scale.is_finite() && self.scale > 0.0
+        self.yaw_deg.is_finite()
+            && self.y_m.is_finite()
+            && self.scale.is_finite()
+            && self.scale > 0.0
     }
 }
 
@@ -389,7 +392,11 @@ impl FacingAnalyzer {
         if steamvr.is_some_and(|transform| !transform.valid()) {
             return Err(FacingError::InvalidConfig);
         }
-        if range.from.zip(range.to).is_some_and(|(from, to)| from >= to) {
+        if range
+            .from
+            .zip(range.to)
+            .is_some_and(|(from, to)| from >= to)
+        {
             return Err(FacingError::InvalidRange);
         }
         Ok(Self {
@@ -424,11 +431,13 @@ impl FacingAnalyzer {
             .and_then(|angles| self.config.euler.rotation(angles))
             .map(|rotation| rotation.camera_direction(self.config.camera_axis));
         let height = row.vector(Column::ImuPos).map(|position| position[1]);
-        let inlier = row.number(Column::Inlier).filter(|value| {
-            (0.0..=MAX_INLIER as f64).contains(value) && value.fract() == 0.0
-        });
+        let inlier = row
+            .number(Column::Inlier)
+            .filter(|value| (0.0..=MAX_INLIER as f64).contains(value) && value.fract() == 0.0);
         let session = input.session;
-        self.analyzer.push(input).map_err(|_| FacingError::OutOfOrder)?;
+        self.analyzer
+            .push(input)
+            .map_err(|_| FacingError::OutOfOrder)?;
 
         if self.session == Some(session) {
             if let Some(previous) = self.previous.take() {
@@ -458,7 +467,8 @@ impl FacingAnalyzer {
 
         if tracked {
             if let Some(vector) = vector {
-                self.recent.push_back(DirectionSample { at, vector, height });
+                self.recent
+                    .push_back(DirectionSample { at, vector, height });
             }
             let bin = vector.zip(height).and_then(|(vector, height)| {
                 let direction = self.bin_direction(vector);
@@ -495,8 +505,8 @@ impl FacingAnalyzer {
     }
 
     fn night_at(&self, at: i64) -> Result<i64, FacingError> {
-        let local_since_noon = (at.rem_euclid(DAY_US) + self.utc_offset_us - NOON_US)
-            .rem_euclid(DAY_US);
+        let local_since_noon =
+            (at.rem_euclid(DAY_US) + self.utc_offset_us - NOON_US).rem_euclid(DAY_US);
         at.checked_sub(local_since_noon)
             .ok_or(FacingError::InvalidTime)
     }
@@ -548,7 +558,10 @@ impl FacingAnalyzer {
         }
         if let Some((id, true)) = active.filter(|_| in_range) {
             let pre = stable_direction(
-                self.recent.iter().filter(|row| row.at < at).map(|row| row.vector),
+                self.recent
+                    .iter()
+                    .filter(|row| row.at < at)
+                    .map(|row| row.vector),
                 self.config,
             );
             let mut height_count = 0;
@@ -589,7 +602,10 @@ impl FacingAnalyzer {
                 pre: open.pre.map(|pre| self.bin_direction(pre)),
                 held: held.map(|held| self.bin_direction(held)),
                 height: open.height.and_then(|height| self.bin_height(height)),
-                turn_deg: open.pre.zip(held).map(|(pre, held)| vector_angle_deg(pre, held)),
+                turn_deg: open
+                    .pre
+                    .zip(held)
+                    .map(|(pre, held)| vector_angle_deg(pre, held)),
             };
             self.loss_directions.insert(open.id, directions);
         }
@@ -682,7 +698,10 @@ mod tests {
 
     fn row(at: i64, session: u64, status: u32, yaw: f64, inlier: Option<f64>) -> JoinedRow {
         let mut values = BTreeMap::from([
-            (Column::ImuRot, vec![yaw.to_radians(), 137.0_f64.to_radians(), 0.0]),
+            (
+                Column::ImuRot,
+                vec![yaw.to_radians(), 137.0_f64.to_radians(), 0.0],
+            ),
             (Column::ImuPos, vec![0.0, 0.6, 0.0]),
         ]);
         if let Some(inlier) = inlier {
@@ -706,9 +725,15 @@ mod tests {
     }
 
     fn analyze(config: FacingConfig, rows: Vec<JoinedRow>) -> (FacingInput, Vec<FacingNight>) {
-        let mut analyzer =
-            FacingAnalyzer::new(config, LossConfig::default(), InputRange::default(), 0, 0, None)
-                .unwrap();
+        let mut analyzer = FacingAnalyzer::new(
+            config,
+            LossConfig::default(),
+            InputRange::default(),
+            0,
+            0,
+            None,
+        )
+        .unwrap();
         for row in rows {
             analyzer.push(row).unwrap();
         }
@@ -733,12 +758,24 @@ mod tests {
         let (h, e) = direction_angles(rotation.camera_direction(config.camera_axis));
         assert_eq!((h * 10.0).round(), 1560.0);
         assert_eq!((e * 10.0).round(), 470.0);
-        assert_eq!(config.direction_bin(h, e), DirectionBin { heading: 150.0, elev: 45.0 });
+        assert_eq!(
+            config.direction_bin(h, e),
+            DirectionBin {
+                heading: 150.0,
+                elev: 45.0
+            }
+        );
 
         let (h, e) = direction_angles(rotation.camera_direction(CameraAxis::PosZ));
         assert_eq!((h * 10.0).round(), 1560.0);
         assert_eq!((e * 10.0).round(), -430.0);
-        assert_eq!(config.direction_bin(h, e), DirectionBin { heading: 150.0, elev: -45.0 });
+        assert_eq!(
+            config.direction_bin(h, e),
+            DirectionBin {
+                heading: 150.0,
+                elev: -45.0
+            }
+        );
     }
 
     #[test]
@@ -756,7 +793,10 @@ mod tests {
             assert_eq!(bin.elev.to_bits(), f64::to_bits(elev));
         }
         for (height, expected) in [(-0.01, -0.5), (0.49, 0.0), (0.51, 0.5)] {
-            assert_eq!(config.height_bin(height).map(f64::to_bits), Some(f64::to_bits(expected)));
+            assert_eq!(
+                config.height_bin(height).map(f64::to_bits),
+                Some(f64::to_bits(expected))
+            );
         }
     }
 
@@ -780,7 +820,10 @@ mod tests {
 
     #[test]
     fn caps_row_time_excludes_invalid_bins_and_ends_each_session_on_its_last_row() {
-        let config = FacingConfig { min_bin_s: 0.3, ..FacingConfig::default() };
+        let config = FacingConfig {
+            min_bin_s: 0.3,
+            ..FacingConfig::default()
+        };
         let mut bad_rotation = row(2_000_000, 1, 200, -156.0, Some(55.0));
         bad_rotation.row.values.remove(&Column::ImuRot);
         let (input, nights) = analyze(
@@ -817,10 +860,15 @@ mod tests {
             row(start + i * 100_000, session, 200, yaw, Some(32.0))
         });
         let loss_start = start + 800_000 + preceding_gap;
-        let lost = (0..held_samples).map(|i| {
-            row(loss_start + i * 100_000, session, 301, -156.0, None)
-        });
-        let recovery = row(loss_start + held_samples * 100_000, session, 200, -156.0, Some(32.0));
+        let lost =
+            (0..held_samples).map(|i| row(loss_start + i * 100_000, session, 301, -156.0, None));
+        let recovery = row(
+            loss_start + held_samples * 100_000,
+            session,
+            200,
+            -156.0,
+            Some(32.0),
+        );
         tracked.chain(lost).chain([recovery]).collect()
     }
 
@@ -828,13 +876,22 @@ mod tests {
     fn stationary_losses_use_pre_and_moving_losses_fall_back_to_held() {
         let mut rows = Vec::new();
         for trial in 0..3 {
-            rows.extend(loss_rows(trial * 10 * SECOND_US, trial as u64 + 1, 100_000, 30, false));
+            rows.extend(loss_rows(
+                trial * 10 * SECOND_US,
+                trial as u64 + 1,
+                100_000,
+                30,
+                false,
+            ));
         }
         rows.extend(loss_rows(30 * SECOND_US, 4, 100_000, 30, true));
         let (_, nights) = analyze(FacingConfig::default(), rows);
         let losses = &nights[0].losses;
         assert_eq!(losses.len(), 4);
-        let expected = Some(DirectionBin { heading: 150.0, elev: 45.0 });
+        let expected = Some(DirectionBin {
+            heading: 150.0,
+            elev: 45.0,
+        });
         for loss in &losses[..3] {
             assert!(loss.counted);
             assert_eq!(loss.dir_from, Some("pre"));
