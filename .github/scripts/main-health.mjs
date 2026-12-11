@@ -1,6 +1,5 @@
-// Main's CI and development package are independent checks. A successful run
-// on an ancestor is valid after a documentation-only commit: build.yml has
-// path filters. Only runs on the default branch participate in recovery.
+// Main checks must cover the current tip. Windows build may reuse a proven
+// ancestor's package after documentation-only changes because of its path filters.
 const BOT = 'github-actions[bot]';
 const MAIN_EVENTS = new Set(['push', 'schedule', 'workflow_dispatch']);
 const failed = (conclusion) => ['failure', 'timed_out', 'startup_failure', 'action_required'].includes(conclusion);
@@ -10,8 +9,9 @@ const runId = (run) => Number.isSafeInteger(run?.id) && run.id > 0;
 const record = (workflow, run) => `<!-- handoff:main-failed ${encodeURIComponent(workflow)} ${run.id} ${attempt(run)} -->`;
 const notification = (workflow, run) => `<!-- handoff:main-notified ${encodeURIComponent(workflow)} ${run.id} ${attempt(run)} -->`;
 
-export function mainCheckState(runs, main) {
-  const eligible = runs.filter((run) => run.head_branch === main && MAIN_EVENTS.has(run.event) && runId(run))
+export function mainCheckState(runs, main, mainSha = null) {
+  const eligible = runs.filter((run) => run.head_branch === main && MAIN_EVENTS.has(run.event) && runId(run)
+      && (!mainSha || run.head_sha === mainSha))
     // Main's later-created run can cover newer branch history. Retrying an
     // older run still tests its original commit, even if it starts last.
     .sort((a, b) => time(b.created_at) - time(a.created_at) || b.id - a.id || attempt(b) - attempt(a));
@@ -20,26 +20,79 @@ export function mainCheckState(runs, main) {
   const lastCompleted = eligible.find((run) => run.status === 'completed'
     && (run.conclusion === 'success' || failed(run.conclusion)));
   // A queued rerun, cancellation or skip cannot clear a known failure.
-  if (lastCompleted && failed(lastCompleted.conclusion)) return { state: 'failure', run: lastCompleted };
+  if (lastCompleted && failed(lastCompleted.conclusion)) {
+    // A typed startup failure on a periodic check of a known SHA is eligible
+    // for one failed-job retry. Ordinary failures and timeouts need investigation.
+    const priorSuccess = mainSha && lastCompleted === latest && latest.event === 'schedule'
+      && latest.run_attempt === 1 && latest.conclusion === 'startup_failure'
+      ? eligible.slice(1).find((run) => run.id < latest.id && run.status === 'completed' && run.conclusion === 'success')
+      : undefined;
+    return { state: 'failure', run: lastCompleted, ...(priorSuccess && { priorSuccess }) };
+  }
   return { state: 'pending', run: latest ?? null };
 }
 
+function documentationPath(path) {
+  // UI icons and sounds are embedded in the executable, despite their docs path.
+  return typeof path === 'string' && !/^docs\/design\/ui\/(?:icons|sound)\//.test(path)
+    && (/^docs\/.+/.test(path) || /^[^/]+\.md$/i.test(path));
+}
+
+async function canReuseWindowsBuild(gh, previousSha, sha) {
+  if (!/^[\da-f]{40}$/i.test(previousSha)) return false;
+  try {
+    const comparison = await gh.must('GET', `/compare/${previousSha}...${sha}`);
+    const files = comparison?.files;
+    // GitHub exposes at most 300 changed files on the first compare page.
+    // A capped or absent list cannot prove that all paths are documentation.
+    return comparison?.status === 'ahead' && comparison.merge_base_commit?.sha === previousSha
+      && Array.isArray(files) && files.length < 300 && files.every((file) =>
+        documentationPath(file?.filename)
+        && (file?.status !== 'renamed' && file?.previous_filename === undefined
+          || documentationPath(file?.previous_filename)));
+  } catch {
+    return false;
+  }
+}
+
 export async function readMainHealth(gh, { main, ciWorkflow = 'ci.yml', buildWorkflow = 'build.yml' }) {
-  const workflows = [{ name: 'CI', workflow: ciWorkflow },
-    ...(buildWorkflow ? [{ name: 'Windows build', workflow: buildWorkflow }] : [])];
+  const workflows = [{ name: 'CI', workflow: ciWorkflow, currentTip: true },
+    ...(buildWorkflow ? [{ name: 'Windows build', workflow: buildWorkflow, currentTip: false }] : [])];
+  let sha = null;
+  try {
+    const tip = await gh.must('GET', `/commits/${encodeURIComponent(main)}`);
+    if (/^[\da-f]{40}$/i.test(tip?.sha)) sha = tip.sha;
+  } catch {
+    // Unreadable tip means neither merge nor recovery can be verified.
+  }
+  let needsCiRun = false;
+  let needsBuildRun = false;
   const checks = [];
-  for (const item of workflows) {
+  for (const { currentTip, ...item } of workflows) {
     try {
-      const runs = await gh.list(`/actions/workflows/${encodeURIComponent(item.workflow)}/runs?branch=${encodeURIComponent(main)}`);
+      if (!sha) throw new Error('Main SHA unavailable');
+      const filter = currentTip ? `&head_sha=${sha}` : '';
+      const runs = await gh.list(`/actions/workflows/${encodeURIComponent(item.workflow)}/runs?branch=${encodeURIComponent(main)}${filter}`);
       if (!Array.isArray(runs)) throw new Error('Invalid workflow response');
-      checks.push({ ...item, ...mainCheckState(runs, main) });
+      let check = mainCheckState(runs, main, sha);
+      if (currentTip) {
+        needsCiRun = runs.length === 0;
+      } else if (!check.run) {
+        const previous = mainCheckState(runs, main);
+        if (previous.state === 'success' && await canReuseWindowsBuild(gh, previous.run.head_sha, sha)) {
+          check = previous;
+        } else {
+          needsBuildRun = true;
+        }
+      }
+      checks.push({ ...item, ...check });
     } catch {
       checks.push({ ...item, state: 'pending', run: null });
     }
   }
   const failures = checks.filter((check) => check.state === 'failure');
   return { state: failures.length ? 'failure' : checks.every((check) => check.state === 'success') ? 'success' : 'pending',
-    checks, failures };
+    sha, needsCiRun, needsBuildRun, checks, failures };
 }
 
 export function isMainIncident(issue) {
@@ -112,6 +165,20 @@ export async function syncMainIncidents(gh, {
   const openIncidents = issues.filter((issue) => issue.state === 'open');
   const protectedIssueNumbers = new Set(openIncidents.map((issue) => issue.number));
   if (health.state === 'failure') {
+    const retry = health.failures.length === 1 ? health.failures[0] : null;
+    if (retry?.workflow === ciWorkflow && retry.priorSuccess && openIncidents.length === 0
+        && !issues.some((issue) => failureRecords(issue, [], ciWorkflow).some((old) =>
+          old.workflow === retry.workflow && old.id === retry.run.id))) {
+      const { id, head_sha: sha, run_attempt: runAttempt, conclusion } = retry.run;
+      const evidence = `${retry.workflow} run ${id} attempt ${runAttempt} ${sha} (${conclusion}, same-SHA success ${retry.priorSuccess.id})`;
+      try {
+        await gh.must('POST', `/actions/runs/${id}/rerun-failed-jobs`);
+        log(`Main CI failed jobs retry requested: ${evidence}`);
+        return { openIncidents, protectedIssueNumbers, mergeBlocked: true };
+      } catch (error) {
+        log(`Main CI failed jobs retry request failed: ${evidence} (HTTP ${error.status ?? 'unknown'})`);
+      }
+    }
     let incident = [...openIncidents].sort((a, b) => a.number - b.number)[0];
     // A failure deliberately closed by a human is not recreated for that run.
     const unreported = health.failures.filter((failure) => !issues.some((issue) => issue.state === 'closed'

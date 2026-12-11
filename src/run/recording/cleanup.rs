@@ -16,6 +16,9 @@ const COPY_BYTES: usize = 1024 * 1024;
 
 pub(super) trait FileOps: Send + Sync {
     fn remove_file(&self, path: &Path) -> io::Result<()>;
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir(path)
+    }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn before_write(&self, _path: &Path) -> io::Result<()> {
         Ok(())
@@ -447,7 +450,7 @@ pub(super) fn run_once(
             }
             if folder.file_type().is_ok_and(|kind| kind.is_dir())
                 && fs::read_dir(folder.path()).is_ok_and(|mut entries| entries.next().is_none())
-                && let Err(error) = fs::remove_dir(folder.path())
+                && let Err(error) = ops.remove_dir(&folder.path())
             {
                 stats.failures.push(error.kind());
             }

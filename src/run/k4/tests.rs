@@ -172,7 +172,7 @@ fn trial_recording_keeps_private_fields_out_of_console_logs_and_shared_output() 
     assert_eq!(commands(&logs, Mode::Device), expected_commands());
     assert!(console.iter().any(|line| line.contains("…1001")));
     transport.stop(1601, &mut tracker);
-    let recording_notices = recording.finish(
+    let recording_notices = recording.finish_and_join(
         Stamp {
             mono_us: 1_601_000,
             wall_ms: 1601,

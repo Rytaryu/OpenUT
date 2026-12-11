@@ -8,6 +8,17 @@ use openut_core::display::{DeviceRow, Overall, UserState};
 use openut_core::state::Connection;
 use openut_core::tracker::{HubNumber, Serial, TrackerLabel};
 
+fn preview_directory() -> Option<std::path::PathBuf> {
+    std::env::var_os("OPENUT_UI_CAPTURE_DIR")
+        .filter(|path| !path.is_empty())
+        .map(std::path::PathBuf::from)
+}
+
+fn layout_checks_enabled() -> bool {
+    matches!(std::env::var("OPENUT_VERIFY_UI_LAYOUT").as_deref(), Ok("1"))
+        || preview_directory().is_some()
+}
+
 fn assert_visible_text(output: &egui::FullOutput, expected: &str) -> Rect {
     let matches = output
         .shapes
@@ -31,10 +42,9 @@ fn assert_visible_text(output: &egui::FullOutput, expected: &str) -> Rect {
 
 #[test]
 fn minimum_rows_capture_approved_copy_without_clipping() {
-    let Some(directory) = std::env::var_os("OPENUT_UI_CAPTURE_DIR").filter(|path| !path.is_empty())
-    else {
+    if !layout_checks_enabled() {
         return;
-    };
+    }
     let mut display = view::waiting();
     display.overall = Overall::Waiting;
     display.devices = (0..3)
@@ -108,13 +118,7 @@ fn minimum_rows_capture_approved_copy_without_clipping() {
     let status = assert_visible_text(&output, "電源オフ");
     assert!(loss.bottom() < status.top());
     assert!(status.bottom() < standby.top());
-    capture.save(
-        std::path::Path::new(&directory),
-        "copy-rows-1000x600",
-        &ctx,
-        &output,
-        [1000, 600],
-    );
+    capture.save("copy-rows-1000x600", &ctx, &output, [1000, 600]);
 }
 
 fn capture_settings(
@@ -181,11 +185,9 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
     use openut::steamvr_settings::HubDriverState;
     use view::settings::{SettingsPage, SettingsState};
 
-    let Some(directory) = std::env::var_os("OPENUT_UI_CAPTURE_DIR").filter(|path| !path.is_empty())
-    else {
+    if !layout_checks_enabled() {
         return;
-    };
-    let directory = std::path::Path::new(&directory);
+    }
     for registered in [true, false] {
         for hub in [HubDriverState::Enabled, HubDriverState::Disabled] {
             let mut state = SettingsState {
@@ -243,7 +245,6 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
             assert_text_absent(&output, "登録し直す");
             assert_text_absent(&output, "VIVE Hubに戻す");
             capture.save(
-                directory,
                 &format!(
                     "settings-702-{}-hub-{}-1000x600",
                     if registered {
@@ -275,7 +276,6 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
     assert_eq!(unavailable.left(), absent.left());
     assert!(steamvr_buttons(&output).is_empty());
     capture.save(
-        directory,
         "settings-702-steamvr-unavailable-1000x600",
         &ctx,
         &output,
@@ -288,13 +288,7 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
     for unwanted in ["開発版", "リリース", "コミット"] {
         assert_text_absent(&output, unwanted);
     }
-    capture.save(
-        directory,
-        "settings-702-version-1000x600",
-        &ctx,
-        &output,
-        [1000, 600],
-    );
+    capture.save("settings-702-version-1000x600", &ctx, &output, [1000, 600]);
 
     state.change_page(SettingsPage::Report);
     state.release.report.finished(Ok(true));
@@ -304,7 +298,6 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
         assert_text_absent(&output, unwanted);
     }
     capture.save(
-        directory,
         "settings-702-report-created-1000x600",
         &ctx,
         &output,
@@ -316,10 +309,9 @@ fn settings_capture_driver_states_with_aligned_columns_and_version_number() {
 fn hub_question_capture_has_no_initial_focus_and_escape_selects_later() {
     use crate::ui::release::{HubChoice, HubQuestion};
 
-    let Some(directory) = std::env::var_os("OPENUT_UI_CAPTURE_DIR").filter(|path| !path.is_empty())
-    else {
+    if !layout_checks_enabled() {
         return;
-    };
+    }
     let mut state = HubQuestion::default();
     state.queue(true);
     assert!(state.show_when_available(true, false));
@@ -332,7 +324,6 @@ fn hub_question_capture_has_no_initial_focus_and_escape_selects_later() {
         assert_visible_text(&output, text);
     }
     capture.save(
-        std::path::Path::new(&directory),
         "settings-702-hub-question-1000x600",
         &ctx,
         &output,
@@ -393,13 +384,16 @@ impl Capture {
 
     fn save(
         &self,
-        directory: &std::path::Path,
         name: &str,
         ctx: &eframe::egui::Context,
         output: &eframe::egui::FullOutput,
         size: [usize; 2],
     ) {
         use eframe::egui::epaint::Primitive;
+
+        let Some(directory) = preview_directory() else {
+            return;
+        };
         let meshes: Vec<_> = ctx.tessellate(output.shapes.clone(), output.pixels_per_point)
             .into_iter().map(|clipped| {
                 let Primitive::Mesh(mesh) = clipped.primitive else { panic!("unexpected GPU callback in UI capture") };
@@ -426,7 +420,7 @@ impl Capture {
                 )
             })
             .collect();
-        std::fs::create_dir_all(directory).expect("create UI capture directory");
+        std::fs::create_dir_all(&directory).expect("create UI capture directory");
         std::fs::write(
             directory.join(format!("{name}.json")),
             serde_json::to_vec(&serde_json::json!({
