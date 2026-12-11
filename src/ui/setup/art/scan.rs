@@ -328,7 +328,7 @@ mod tests {
     fn paint_motion(motion: &mut Motion, view: &SetupView, time: f64) {
         let ctx = egui::Context::default();
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0));
-        let _ = ctx.run_ui(
+        let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(rect),
                 time: Some(time),
@@ -346,6 +346,7 @@ mod tests {
                 );
             },
         );
+        output.textures_delta.clear();
     }
 
     #[test]
