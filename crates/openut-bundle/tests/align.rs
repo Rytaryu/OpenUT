@@ -27,6 +27,8 @@ fn pose(at: i64, position: [f64; 3], state: i8) -> PoseSample {
     PoseSample {
         at,
         position: Some(position),
+        rotation_wxyz: None,
+        angular_velocity_rad_s: None,
         state: Some(state),
         high_flags: 0,
         rotation_invalid: false,
@@ -349,6 +351,8 @@ fn raw_range_counts_one_pose_in_every_failed_check_and_unreadable_pose_only_as_o
     let unreadable = PoseSample {
         at: 2_500_000,
         position: None,
+        rotation_wxyz: None,
+        angular_velocity_rad_s: None,
         state: None,
         high_flags: 0,
         rotation_invalid: false,

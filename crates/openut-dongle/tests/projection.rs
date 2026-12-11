@@ -119,6 +119,39 @@ fn raw_and_exported_aliases_match_even_when_the_first_tracker_only_has_a_malform
     // A has no retained report, so a default raw decoder would relabel this pose A.
     assert_eq!(shared_pose.tracker, raw_pose.tracker);
     assert_eq!(shared_pose.position_m, raw_pose.position_m);
+    assert_eq!(shared_pose.rotation_wxyz, raw_pose.rotation_wxyz);
+    assert_eq!(
+        shared_pose.angular_velocity_rad_s,
+        raw_pose.angular_velocity_rad_s
+    );
+}
+
+#[test]
+fn supported_finite_rotation_and_rate_are_retained_without_debug_disclosure() {
+    for length in [37, 39, 50] {
+        let mut body = payload(length);
+        // Half precision xyzw and radians/second; all values are synthetic.
+        for (index, half) in [0x3400_u16, 0x3800, 0xb400, 0x3b00].into_iter().enumerate() {
+            body[14 + index * 2..16 + index * 2].copy_from_slice(&half.to_le_bytes());
+        }
+        for (index, half) in [0x3c80_u16, 0xc080, 0x4200].into_iter().enumerate() {
+            body[28 + index * 2..30 + index * 2].copy_from_slice(&half.to_le_bytes());
+        }
+        let pose = projected(&body);
+        assert_eq!(pose.rotation_wxyz, Some([0.875, 0.25, 0.5, -0.25]));
+        assert_eq!(pose.angular_velocity_rad_s, Some([1.125, -2.25, 3.0]));
+        for private in ["0.875", "0.25", "1.125", "-2.25"] {
+            assert!(!format!("{pose:?}").contains(private));
+        }
+    }
+    let mut body = payload(37);
+    body[14..16].copy_from_slice(&0x7c00_u16.to_le_bytes());
+    assert_eq!(projected(&body).rotation_wxyz, None);
+    assert_eq!(projected(&body).angular_velocity_rad_s, Some([0.0; 3]));
+    body[14..16].fill(0);
+    body[28..30].copy_from_slice(&0x7c00_u16.to_le_bytes());
+    assert_eq!(projected(&body).angular_velocity_rad_s, None);
+    assert_eq!(projected(&body).rotation_wxyz, Some([1.0, 0.0, 0.0, 0.0]));
 }
 
 #[test]
@@ -280,6 +313,8 @@ fn unsupported_lengths_count_only_other_and_never_supply_a_position() {
             }
         );
         assert_eq!(pose.position_m, None);
+        assert_eq!(pose.rotation_wxyz, None);
+        assert_eq!(pose.angular_velocity_rad_s, None);
         // Correlation may still inspect the raw tail without interpreting a position.
         assert_eq!(pose.tail(), &body[37..]);
     }

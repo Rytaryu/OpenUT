@@ -22,6 +22,9 @@ use openut_bundle::night::{
     DaySummary, DayTracker, HubMapInterval, MapState, NightConfig, NightDevice, NightRow,
     TimeInterval, day_rows, night_rows,
 };
+use openut_bundle::orient::{
+    BundleOrientation, CameraAxis, OrientConfig, OrientReport, PoseOrientation, compare,
+};
 use openut_bundle::tombstone::{FileList, Tombstones, is_record_name};
 use openut_bundle::{
     Column, Columns, CsvReader, Date, MapAliases, MapRole, MapSession, SlamParser, TimeBase,
@@ -37,11 +40,18 @@ const MAPS_USAGE: &str =
     "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]";
 const NIGHT_USAGE: &str = "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--tombstones FOLDER|none]";
 const ALIGN_USAGE: &str = "openut bundle align [--raw-correlate|--raw-range] --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
+const ORIENT_USAGE: &str = "openut bundle orient --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--utc-offset +HH:MM] [--format json|text]";
+const ORIENT_HELP: &str = concat!(
+    "束の向きの読み方を、同じ夜のドングルの記録と照合します。\n",
+    "--tracker は記録の中の A〜Z の名前です。元の記録、共有用の書き出し、セッションのフォルダーを指定できます。\n",
+    "--config の [orient] で照合の設定、[facing] の camera_axis でカメラの軸を指定します（既定 -Y）。"
+);
 pub(super) const USAGE: &str = concat!(
     "openut bundle losses INPUT [--one-boot] [--with INPUT[,offset=SECONDS]]... [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--tombstones FOLDER|none] [--format json|text]\n",
     "openut bundle maps INPUT [--device-index N] [--date YYYY-MM-DD] [--format json|text]\n",
     "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--tombstones FOLDER|none]\n",
-    "openut bundle align [--raw-correlate|--raw-range] --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]"
+    "openut bundle align [--raw-correlate|--raw-range] --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]\n",
+    "openut bundle orient --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--utc-offset +HH:MM] [--format json|text]"
 );
 const MAX_SETTINGS_BYTES: usize = 128 * 1024;
 const CHUNK_BYTES: usize = 8192;
@@ -561,13 +571,16 @@ fn loss_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig), String> 
 }
 
 fn bundle_config(path: Option<&Path>) -> Result<(LossConfig, JoinConfig, f64), String> {
+    let Some(path) = path else {
+        return Ok((LossConfig::default(), JoinConfig::default(), 900.0));
+    };
+    bundle_config_table(read_settings(path)?)
+}
+
+fn bundle_config_table(mut table: toml::Table) -> Result<(LossConfig, JoinConfig, f64), String> {
     let mut loss = LossConfig::default();
     let mut join = JoinConfig::default();
     let mut map_match_s = 900.0;
-    let Some(path) = path else {
-        return Ok((loss, join, map_match_s));
-    };
-    let mut table = read_settings(path)?;
     let loss_table = table
         .remove("loss")
         .and_then(|value| value.as_table().cloned())
@@ -1180,6 +1193,10 @@ pub(super) fn run(
         Some("align") => {
             args.next();
             run_align(args, out)
+        }
+        Some("orient") => {
+            args.next();
+            run_orient(args, out)
         }
         Some("--help" | "-h") => {
             args.next();
@@ -1995,7 +2012,21 @@ fn align_usage() -> String {
     ALIGN_USAGE.to_owned()
 }
 
-fn parse_align(mut args: impl Iterator<Item = OsString>) -> Result<Option<AlignOptions>, String> {
+fn parse_align(args: impl Iterator<Item = OsString>) -> Result<Option<AlignOptions>, String> {
+    parse_pair(args, false)
+}
+
+fn parse_pair(
+    mut args: impl Iterator<Item = OsString>,
+    orient: bool,
+) -> Result<Option<AlignOptions>, String> {
+    let usage = || {
+        if orient {
+            ORIENT_USAGE.to_owned()
+        } else {
+            align_usage()
+        }
+    };
     let mut paths = Vec::new();
     let mut tracker = None;
     let mut mode = None;
@@ -2008,35 +2039,35 @@ fn parse_align(mut args: impl Iterator<Item = OsString>) -> Result<Option<AlignO
                 return if args.next().is_none() {
                     Ok(None)
                 } else {
-                    Err(align_usage())
+                    Err(usage())
                 };
             }
             Some("--") => {
                 paths.extend(args);
                 break;
             }
-            Some(flag @ ("--raw-correlate" | "--raw-range")) => {
+            Some(flag @ ("--raw-correlate" | "--raw-range")) if !orient => {
                 let value = if flag == "--raw-correlate" {
                     AlignMode::Correlate
                 } else {
                     AlignMode::Range
                 };
                 if mode.replace(value).is_some() {
-                    return Err(align_usage());
+                    return Err(usage());
                 }
             }
             Some("--tracker") => {
-                let value = args.next().ok_or_else(align_usage)?;
+                let value = args.next().ok_or_else(usage)?;
                 let bytes = value
                     .to_str()
                     .map(str::as_bytes)
                     .filter(|bytes| bytes.len() == 1 && bytes[0].is_ascii_uppercase())
-                    .ok_or_else(align_usage)?;
+                    .ok_or_else(usage)?;
                 if tracker
                     .replace(TrackerLabel(char::from(bytes[0])))
                     .is_some()
                 {
-                    return Err(align_usage());
+                    return Err(usage());
                 }
             }
             Some("--one-boot") => common.push(arg),
@@ -2044,31 +2075,34 @@ fn parse_align(mut args: impl Iterator<Item = OsString>) -> Result<Option<AlignO
                 "--columns" | "--config" | "--date" | "--clock-offset-s" | "--utc-offset"
                 | "--format",
             ) => {
+                if orient && arg == OsStr::new("--clock-offset-s") {
+                    return Err(usage());
+                }
                 common.push(arg);
-                common.push(args.next().ok_or_else(align_usage)?);
+                common.push(args.next().ok_or_else(usage)?);
             }
-            Some(value) if value.starts_with('-') => return Err(align_usage()),
+            Some(value) if value.starts_with('-') => return Err(usage()),
             _ => paths.push(arg),
         }
     }
     if paths.len() != 2 {
-        return Err(align_usage());
+        return Err(usage());
     }
-    let tracker = tracker.ok_or_else(align_usage)?;
+    let tracker = tracker.ok_or_else(usage)?;
     let mut paths = paths.into_iter();
-    let recording = PathBuf::from(paths.next().ok_or_else(align_usage)?);
+    let recording = PathBuf::from(paths.next().ok_or_else(usage)?);
     if recording.as_os_str().is_empty() {
-        return Err(align_usage());
+        return Err(usage());
     }
     // Common bundle flags have exactly the same validation and defaults as
     // losses. The explicit delimiter also accepts a path beginning with '-'.
     let common = parse(
         std::iter::once(OsString::from("losses"))
             .chain(common)
-            .chain([OsString::from("--"), paths.next().ok_or_else(align_usage)?]),
+            .chain([OsString::from("--"), paths.next().ok_or_else(usage)?]),
     )
-    .map_err(|_| align_usage())?
-    .ok_or_else(align_usage)?;
+    .map_err(|_| usage())?
+    .ok_or_else(usage)?;
     Ok(Some(AlignOptions {
         recording,
         tracker,
@@ -2124,6 +2158,8 @@ fn align_recording(
                         output.poses.push(PoseSample {
                             at,
                             position: pose.position_m,
+                            rotation_wxyz: pose.rotation_wxyz,
+                            angular_velocity_rad_s: pose.angular_velocity_rad_s,
                             state: pose.tracking_status,
                             high_flags: pose.tracking_flags,
                             rotation_invalid: pose.failures.rotation,
@@ -2161,10 +2197,25 @@ fn align_recording(
 }
 
 fn align_bundle(source: &Source) -> Result<Vec<BundleSample>, String> {
+    alignment_bundle(source, |_| {})
+}
+
+fn alignment_bundle(
+    source: &Source,
+    mut orientation: impl FnMut(BundleOrientation),
+) -> Result<Vec<BundleSample>, String> {
     let mut samples = Vec::new();
     let mut failed = false;
     source.read(|input| {
         if input.row.time.base == TimeBase::Absolute {
+            if input.row.status() == 200
+                && let Some(angles_rad) = input.row.vector(Column::ImuRot)
+            {
+                orientation(BundleOrientation {
+                    at: input.row.time.micros,
+                    angles_rad,
+                });
+            }
             samples.push(BundleSample {
                 at: input.row.time,
                 session: input.session,
@@ -2180,6 +2231,208 @@ fn align_bundle(source: &Source) -> Result<Vec<BundleSample>, String> {
         return Err(align_time_error());
     }
     Ok(samples)
+}
+
+fn orient_config_error() -> String {
+    "向きの設定に不明な項目か不正な値があります。".to_owned()
+}
+
+fn orient_config(path: Option<&Path>) -> Result<(OrientConfig, CameraAxis, JoinConfig), String> {
+    let mut config = OrientConfig::default();
+    let mut camera_axis = CameraAxis::NegY;
+    let Some(path) = path else {
+        return Ok((config, camera_axis, JoinConfig::default()));
+    };
+    let mut table = read_settings(path)?;
+    if let Some(value) = table.remove("orient") {
+        let orient = value.as_table().ok_or_else(orient_config_error)?;
+        for (name, value) in orient {
+            let number = || {
+                value
+                    .as_float()
+                    .or_else(|| value.as_integer().map(|value| value as f64))
+                    .ok_or_else(orient_config_error)
+            };
+            match name.as_str() {
+                "max_dt_s" => config.max_dt_s = number()?,
+                "step_s" => config.step_s = number()?,
+                "max_rate_dps" => config.max_rate_dps = number()?,
+                "min_pairs" => {
+                    config.min_pairs = value
+                        .as_integer()
+                        .and_then(|value| usize::try_from(value).ok())
+                        .ok_or_else(orient_config_error)?;
+                }
+                "max_deg" => config.max_deg = number()?,
+                "margin_deg" => config.margin_deg = number()?,
+                _ => return Err(orient_config_error()),
+            }
+        }
+    }
+    if let Some(value) = table.remove("facing") {
+        let facing = value.as_table().ok_or_else(orient_config_error)?;
+        for (name, value) in facing {
+            if name != "camera_axis" {
+                return Err(orient_config_error());
+            }
+            camera_axis = value
+                .as_str()
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(orient_config_error)?;
+        }
+    }
+    config.validate().map_err(|_| orient_config_error())?;
+    let join = if table.is_empty() {
+        JoinConfig::default()
+    } else {
+        bundle_config_table(table)?.1
+    };
+    Ok((config, camera_axis, join))
+}
+
+fn orient_config_json(config: &OrientConfig, camera_axis: CameraAxis) -> Value {
+    json!({
+        "max_dt_s": config.max_dt_s,
+        "step_s": config.step_s,
+        "max_rate_dps": config.max_rate_dps,
+        "min_pairs": config.min_pairs,
+        "max_deg": config.max_deg,
+        "margin_deg": config.margin_deg,
+        "camera_axis": camera_axis.to_string(),
+    })
+}
+
+fn orient_json(
+    report: &OrientReport,
+    tracker: TrackerLabel,
+    offset_s: f64,
+    config: &OrientConfig,
+    camera_axis: CameraAxis,
+) -> Value {
+    json!({
+        "schema": 1,
+        "tool": "openut bundle orient",
+        "tracker": tracker.0.to_string(),
+        "offset_s": offset_s,
+        "pairs": report.pairs,
+        "skipped": { "fast": report.skipped.fast, "no_pose": report.skipped.no_pose },
+        "determined": report.determined,
+        "failed": report.failed.iter().map(|failure| failure.as_str()).collect::<Vec<_>>(),
+        "candidates": report.candidates.iter().map(|candidate| json!({
+            "euler": candidate.euler.to_string(),
+            "median_deg": candidate.median_deg,
+            "p95_deg": candidate.p95_deg,
+            "camera_median_deg": candidate.camera_median_deg,
+        })).collect::<Vec<_>>(),
+        "config": orient_config_json(config, camera_axis),
+    })
+}
+
+fn orient_text(out: &mut impl Write, report: &OrientReport, offset_s: f64) -> io::Result<()> {
+    writeln!(
+        out,
+        "offset_s={offset_s:.6}\tpairs={}\tskipped.fast={}\tskipped.no_pose={}",
+        report.pairs, report.skipped.fast, report.skipped.no_pose
+    )?;
+    if report.determined {
+        writeln!(out, "読み方を決定できました。")?;
+    } else {
+        let failed = report
+            .failed
+            .iter()
+            .map(|failure| failure.as_str())
+            .collect::<Vec<_>>();
+        writeln!(
+            out,
+            "読み方を決定できませんでした（{}）。",
+            failed.join(", ")
+        )?;
+    }
+    for candidate in &report.candidates {
+        writeln!(
+            out,
+            "{}\tmedian_deg={:.6}\tp95_deg={:.6}\tcamera_median_deg={:.6}",
+            candidate.euler, candidate.median_deg, candidate.p95_deg, candidate.camera_median_deg
+        )?;
+    }
+    Ok(())
+}
+
+fn run_orient(args: impl Iterator<Item = OsString>, out: &mut impl Write) -> Result<(), String> {
+    let Some(options) = parse_pair(args, true)? else {
+        return writeln!(out, "{ORIENT_USAGE}\n\n{ORIENT_HELP}").map_err(read_error);
+    };
+    let common = &options.common;
+    let (config, camera_axis, mut join) = orient_config(common.config.as_deref())?;
+    join.one_boot = common.one_boot;
+    let time = TimeConfig {
+        date: match common.date {
+            Some(date) => date,
+            None => today()?,
+        },
+        utc_offset_minutes: common.utc_minutes,
+    };
+    let source = source(
+        &common.input,
+        columns(common.columns.as_deref())?,
+        time,
+        join,
+    )?;
+    let mut orientations = Vec::new();
+    let bundle = alignment_bundle(&source, |orientation| orientations.push(orientation))?;
+    // Raw recordings, exports and compressed session folders share this reader
+    // and the export checks in RecordingDecoder. No device is opened.
+    let reader = RecordReader::new(
+        openut_dongle::record::session::open_recording(&options.recording)
+            .map_err(|_| recording_error())?,
+    )
+    .map_err(|_| recording_error())?;
+    let recording = align_recording(reader, options.tracker, AlignMode::Public)?;
+    let alignment = estimate_offset(&bundle, &recording.poses, AlignConfig::default())
+        .map_err(|_| "記録と束の時計の差を決められませんでした。".to_owned())?;
+    let poses = recording
+        .poses
+        .iter()
+        .map(|pose| PoseOrientation {
+            at: pose.at,
+            rotation_wxyz: pose.rotation_wxyz,
+            angular_velocity_rad_s: pose.angular_velocity_rad_s,
+            state: pose.state,
+            valid: !pose.rotation_invalid
+                && !pose.other_invalid
+                && pose.position.is_some_and(|p| {
+                    p.into_iter().all(f64::is_finite)
+                        && p.into_iter().map(|value| value.powi(2)).sum::<f64>()
+                            <= 100.0_f64.powi(2)
+                }),
+        })
+        .collect::<Vec<_>>();
+    let report = compare(
+        &orientations,
+        &poses,
+        alignment.offset_s,
+        &config,
+        camera_axis,
+    )
+    .map_err(|_| "向きの照合に使う時刻か設定に不正な値があります。".to_owned())?;
+    match common.format {
+        Format::Json => {
+            serde_json::to_writer_pretty(
+                &mut *out,
+                &orient_json(
+                    &report,
+                    options.tracker,
+                    alignment.offset_s,
+                    &config,
+                    camera_axis,
+                ),
+            )
+            .map_err(|_| "集計を出力できませんでした。".to_owned())?;
+            writeln!(out).map_err(|_| "集計を出力できませんでした。".to_owned())
+        }
+        Format::Text => orient_text(out, &report, alignment.offset_s)
+            .map_err(|_| "集計を出力できませんでした。".to_owned()),
+    }
 }
 
 fn align_second_json(row: &AlignSecond, clock: Clock) -> Value {

@@ -21,6 +21,8 @@ pub struct BundleSample {
 pub struct PoseSample {
     pub at: i64,
     pub position: Option<[f64; 3]>,
+    pub rotation_wxyz: Option<[f64; 4]>,
+    pub angular_velocity_rad_s: Option<[f64; 3]>,
     pub state: Option<i8>,
     pub high_flags: u8,
     /// Classified at the recording/export boundary using the export's checks.
