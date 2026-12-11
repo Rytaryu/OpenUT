@@ -231,8 +231,8 @@ fn default_scale_jackknife_blocks() -> usize {
     FigureEightConfig::default().scale_jackknife_blocks
 }
 
-fn default_scale_prior_sd() -> f64 {
-    FigureEightConfig::default().scale_prior_sd
+fn legacy_scale_prior_sd() -> f64 {
+    0.03
 }
 
 fn default_scale_se_inflation() -> f64 {
@@ -284,6 +284,7 @@ impl From<LegacyConfig> for CalibrationFlowConfig {
             scale_method: ScaleMethod::Joint,
             stage2_reference: Stage2Reference::Pivot,
             scale_estimator: legacy_scale_estimator(),
+            scale_prior_sd: legacy_scale_prior_sd(),
             accel_half_window_ms: legacy_accel_half_window_ms(),
             accel_poly_order: legacy_accel_poly_order(),
             accel_min_fraction: legacy_accel_min_fraction(),
@@ -363,7 +364,7 @@ struct SavedFitConfig {
     scale_se_max: f64,
     #[serde(default = "default_scale_jackknife_blocks")]
     scale_jackknife_blocks: usize,
-    #[serde(default = "default_scale_prior_sd")]
+    #[serde(default = "legacy_scale_prior_sd")]
     scale_prior_sd: f64,
     #[serde(default = "default_scale_se_inflation")]
     scale_se_inflation: f64,

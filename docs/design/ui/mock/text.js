@@ -244,14 +244,18 @@
       steps: ["電源ボタンを押して、電源を入れてください", "電源ボタンを2秒長押ししてください"],
       // No free slot (#521; design mvp-integrated.md 2.11.6 4). full: some slot holds the record of a tracker that is not
       // connected; the list under these lines unpairs them one by one. fullFive: five trackers are connected.
-      full: ["空きがありません", "使わないトラッカーのペアリングを解除してください"],
-      fullFive: ["空きがありません", "ペアリングできるのは5台までです"],
+      // copy.md (#703): both say the number the user can see, and what to do (the cards and the list unpair them).
+      full: ["ペアリングできるのは5台までです", "使わないトラッカーのペアリングを解除してください"],
+      fullFive: ["ペアリングできるのは5台までです", "使わないトラッカーのペアリングを解除してください"],
       // The dongle stopped taking new trackers after pair.open_max_s (k5-pairing.md 2.1; design 2.11.6 3).
-      ended: ["受け付けを終えました", "もう一度ペアリングするには、閉じてから開き直してください"],
+      ended: ["ペアリングの受付が終わりました", "もう一度ペアリングするには、閉じてから開き直してください"],
       // While unpairing is not in the default build (3.5, provisional): the slots have no remove button.
       fullNoRemove: ["空きがありません", "VIVE Hubで、使わないトラッカーのペアリングを解除してください"],
       remove: "ペアリングを解除",
       done: "これで完了です",
+      // An unpair pressed in this dialog did not go through (TrackerChanged, UnpairFailed; k5-pairing.md 4.1; #683 C8):
+      // the line of the main window, shown at the foot of the dialog while it is open (screens.md 4.2).
+      unpairFailed: "ペアリングを解除できませんでした。もう一度押してください",
     },
 
     // Quitting from the tray while trackers are connected (screens.md 3.6; mvp-integrated.md 2.9.4.4; #466).
@@ -367,6 +371,10 @@
         timeout: "セットアップが|時間内に|終わりませんでした",
         // the tracker stayed lost for setup.lost_max_s (design 4.9 3, 6.2; #560): the pair of lost above
         lost: "トラッカーが|位置を|取り戻せませんでした",
+        // Stage 9, the map was not saved (ALE not sent; design 3.6, 6.2, 7.4; #683 S1). quality: MapQualityLow.
+        // qualityMissing: MapQualityMissing (the tracker's value did not come).
+        quality: "スキャンが|足りないので、|トラッカーマップを|保存しませんでした",
+        qualityMissing: "トラッカーマップの|品質を|確認できなかったので、|保存しませんでした",
       },
       failNext: {
         host: "もう一度|セットアップしてください",
@@ -377,6 +385,11 @@
         timeout: "もう一度|セットアップしてください",
         // the cause is not known (design U-72), so nothing more than to start again (design 4.9 3)
         lost: "もう一度|セットアップしてください",
+        // where or why the scan fell short is not known (design 7.4 1; U-70), so nothing more than to start again
+        quality: "もう一度|セットアップしてください",
+        // One action, like the other stopped screens (README chapter 9, rule 5). The way out when the screen comes back
+        // again (VIVE Hub; design 7.4 2 (3)) is not shown here; where to show it is up to the PM (#898; setup.md 2.2).
+        qualityMissing: "もう一度|セットアップしてください",
       },
       cancel: "取り消す",
       close: "閉じる",
@@ -428,6 +441,8 @@
     // The SteamVR page (release.md 3.3; design 2.6).
     vr: {
       openut: "OpenUTのドライバー", registered: "登録済み", unregistered: "未登録", noVr: "SteamVRが見つかりません",
+      // Until the check at start has come back (release.md 3.3; #683 C13): both rows, no button.
+      checking: "確認中",
       register: "登録", reregister: "登録し直す", unregister: "登録を解除",
       hub: "VIVE Hubのドライバー", enabled: "有効", disabled: "無効", none: "なし",
       disable: "無効にする", restore: "有効にする",

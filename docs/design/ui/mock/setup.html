@@ -546,6 +546,11 @@
     s6u: { title: "手順 6 保存を確かめている（段 12）", step: 6, host: HOST, mark: "wait", now: U.unconfirmed, next: U.unconfirmedNext, pic: "result", result: allGood, overall: "good", buttons: [{ t: U.close }] },
     s6x: { title: "手順 6 保存を確かめられなかった", step: 6, stopped: true, host: HOST, mark: "fault", now: U.unknown, next: U.unknownNext, pic: "result", result: allGood, overall: "good", buttons: [B.closeO, B.retry] },
     s6f: { title: "手順 6 保存できなかった", step: 6, stopped: true, host: HOST, mark: "fault", now: U.saveFailed, next: U.again, pic: "result", result: allGood, overall: "good", buttons: [B.closeO, B.retry] },
+    // #683 S1 (design 3.6, 6.2, 7.4): stopped at stage 9, the map not saved (ALE not sent). The fault mark on the right,
+    // as the other stops: no room box, so no face looks good when the map is not (design 7.4 3).
+    s6q: { title: "止まった（スキャンが足りない。MapQualityLow）", step: 6, stopped: true, host: HOST, mark: "fault", now: U.fail.quality, next: U.failNext.quality, pic: "fault", buttons: [B.closeO, B.retry] },
+    s6qm: { title: "止まった（品質を確認できない。MapQualityMissing）", step: 6, stopped: true, host: HOST, mark: "fault", now: U.fail.qualityMissing, next: U.failNext.qualityMissing, pic: "fault", buttons: [B.closeO, B.retry] },
+    s6qmm: { title: "止まった（品質を確認できない）。最小の大きさ", size: [1000, 600], step: 6, stopped: true, host: LONG, mark: "fault", now: U.fail.qualityMissing, next: U.failNext.qualityMissing, pic: "fault", buttons: [B.closeO, B.retry] },
     // Cancelled (setup.md 2.2), by start_sent: Maybe, Pending, No.
     sc: { title: "取り消した（開始の命令を送ったかもしれない。start_sent = Maybe）", step: 4, stopped: true, host: HOST, mark: "fault", now: U.cancelled, next: U.again, pic: "fault", buttons: [B.closeO, B.retry] },
     scp: { title: "取り消した（開始の命令の結果がまだ。Pending）", step: 2, stopped: true, host: HOST, mark: "wait", now: U.cancelledPending, next: U.unconfirmedNext, pic: "wait",
@@ -584,6 +589,14 @@
     // armed rises with it (design 4.9 2). The blue arc can show at the next swing.
     s4Lbf: { title: "手順 4 位置が戻った直後（エリア 1 つ目。正面で戻ったので、すぐに数える）", step: 4, phase: "scan", area: 0, areas: ends(0), host: HOST, now: U.scan, pic: "aim",
              marks: { up: 1, right: 2, down: 1 }, armed: true, aim: { x: 3, y: -4 }, roll: 2, buttons: [B.cancel] },
+    // #683 S2 (design 7.5 2; 4.3 3, 4.9 5 and 6): lost while waiting for the turn, the user held the tracker towards the
+    // computer; back, and the next area starts with the same report (the turn was remembered). The scan of the new
+    // area: no marks yet, armed false (the tracker still faces the computer), the new face is いま in the room box.
+    // s4Ln: the second area (the computer on the left). s4Lnb: the third area (the computer behind; aim near 180 deg).
+    s4Ln: { title: "手順 4 位置が戻ると同時に、エリア 2 つ目が始まった（コンピューターは左）", step: 4, phase: "scan", area: 1, areas: ends(1), host: HOST, now: U.scan, pic: "aim",
+            marks: {}, armed: false, aim: { x: 84, y: -4 }, roll: -4, buttons: [B.cancel] },
+    s4Lnb: { title: "手順 4 位置が戻ると同時に、エリア 3 つ目が始まった（コンピューターは後ろ）", step: 4, phase: "scan", area: 2, areas: ends(2), host: HOST, now: U.scan, pic: "aim",
+             marks: {}, armed: false, aim: { x: 166, y: -6 }, roll: 4, buttons: [B.cancel] },
     // Not back within setup.lost_max_s (design 4.9 3, 6.2): stopped, nothing sent.
     s4Lx: { title: "止まった（位置を取り戻せなかった）", step: 4, stopped: true, host: HOST, mark: "fault", now: U.fail.lost, next: U.failNext.lost, pic: "fault", buttons: [B.closeO, B.retry] },
     // High row, third area: the computer is behind, so the camera towards it is almost straight behind (no aim): the

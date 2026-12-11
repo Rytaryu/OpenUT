@@ -127,6 +127,38 @@ test('main Windows build reuse requires a complete docs-only ancestry comparison
   assert.equal((await readMainHealth(gh, { main: 'main' })).state, 'success');
 });
 
+test('an older Windows package cannot cover embedded UI asset changes or renames', async () => {
+  const old = run(22, 'success', { head_sha: 'b'.repeat(40) });
+  let files = [];
+  const gh = {
+    must: async (_method, path) => path === '/commits/main' ? { sha: TIP } : {
+      status: 'ahead', merge_base_commit: { sha: old.head_sha }, files,
+    },
+    list: async (path) => path.includes('build.yml') ? [old] : [run(23)],
+  };
+  for (const filename of [
+    'docs/design/ui/sound/setup-mark-1.wav',
+    'docs/design/ui/icons/openut.ico',
+    'docs/design/ui/icons/app-48.png',
+  ]) {
+    const documentation = filename.replace('docs/design/ui/', 'docs/guide/');
+    for (const file of [
+      { filename, status: 'modified' },
+      { filename: documentation, status: 'renamed', previous_filename: filename },
+      { filename, status: 'renamed', previous_filename: documentation },
+    ]) {
+      files = [file];
+      const result = await readMainHealth(gh, { main: 'main' });
+      assert.equal(result.state, 'pending', JSON.stringify(file));
+      assert.equal(result.needsBuildRun, true, JSON.stringify(file));
+    }
+  }
+  files = [{ filename: 'docs/guide/install.md', status: 'modified' }];
+  const docsOnly = await readMainHealth(gh, { main: 'main' });
+  assert.equal(docsOnly.state, 'success');
+  assert.equal(docsOnly.needsBuildRun, false);
+});
+
 test('a failed optional UI preview does not create a main incident', async () => {
   const checks = new Map([
     [`/actions/workflows/ci.yml/runs?branch=main&head_sha=${TIP}`, [run(20)]],

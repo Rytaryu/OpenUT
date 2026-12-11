@@ -33,7 +33,9 @@ export function mainCheckState(runs, main, mainSha = null) {
 }
 
 function documentationPath(path) {
-  return typeof path === 'string' && (/^docs\/.+/.test(path) || /^[^/]+\.md$/i.test(path));
+  // UI icons and sounds are embedded in the executable, despite their docs path.
+  return typeof path === 'string' && !/^docs\/design\/ui\/(?:icons|sound)\//.test(path)
+    && (/^docs\/.+/.test(path) || /^[^/]+\.md$/i.test(path));
 }
 
 async function canReuseWindowsBuild(gh, previousSha, sha) {

@@ -28,6 +28,7 @@ where
     discarding: bool,
     line: u64,
     columns: Columns,
+    require_rotation: bool,
     header: Option<Header>,
     report: Option<ColumnsReport>,
     time: TimeParser,
@@ -49,6 +50,7 @@ where
             discarding: false,
             line: 0,
             columns,
+            require_rotation: false,
             header: None,
             report: None,
             time: TimeParser::new(time_config),
@@ -56,6 +58,12 @@ where
             stats: ReadStats::default(),
             finished: false,
         }
+    }
+
+    /// Require all IMU rotation columns without discarding rows with unreadable angles.
+    pub fn require_rotation(mut self) -> Self {
+        self.require_rotation = true;
+        self
     }
 
     pub fn stats(&self) -> ReadStats {
@@ -121,7 +129,7 @@ where
                 report.found.push(column);
             } else {
                 report.missing.push(column);
-                if column.required() {
+                if column.required() || (self.require_rotation && column == Column::ImuRot) {
                     missing.push(MissingColumn {
                         column,
                         names: searched.to_vec(),

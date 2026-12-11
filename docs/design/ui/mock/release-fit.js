@@ -40,6 +40,8 @@ const path = require("path");
     add(`「${vr.openut}」（${vr.registered}、${vr.reregister}、${vr.unregister}）`,
       20 + m(400, 14, vr.openut) + 24 + m(400, 14, vr.registered) + 16 + btn(vr.reregister) + 8 + btn(vr.unregister) + 16, PAGE);
     add(`「${vr.openut}」（${vr.noVr}）`, 20 + m(400, 14, vr.openut) + 24 + m(400, 14, vr.noVr) + 16, PAGE);
+    // Until the check at start has come back (3.3; #683 C13): the value only, in the column of the state (176; copy.md 5).
+    add(`「${vr.checking}」（状態の列 176）`, m(400, 14, vr.checking), 176);
     add(`「${vr.hub}」（${vr.disabled}、${vr.restore}）`, 20 + m(400, 14, vr.hub) + 24 + m(400, 14, vr.disabled) + 16 + btn(vr.restore) + 16, PAGE);
     // 問題の報告 (release.md 3.4)
     add(`「${R.report.file}」と ${R.report.make}`, 20 + m(400, 14, R.report.file) + 24 + btn(R.report.make) + 16, PAGE);

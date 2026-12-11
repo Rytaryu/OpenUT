@@ -1140,7 +1140,10 @@ mod figure_eight {
 
     #[test]
     fn fixes_scale_for_a_motion_around_one_pivot_and_keeps_configured_scale_reproducible() {
+        // Exercise the historical Joint limit independently of the live defaults.
         let config = FigureEightConfig {
+            scale_method: openut_space::calib::ScaleMethod::Joint,
+            max_scale: 1.1,
             scale_prior_sd: 0.0,
             known_axis_group: None,
             ..FigureEightConfig::default()

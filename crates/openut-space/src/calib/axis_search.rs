@@ -909,11 +909,12 @@ mod tests {
         let config = FigureEightConfig::default();
         let posterior = shrink_scale(0.939735, 0.045509, 0.03071, &config).unwrap();
         let error = (1.25_f64 * 0.045509).hypot(0.01);
-        let weight = 0.03_f64.powi(2) / (0.03_f64.powi(2) + error.powi(2));
+        let prior = config.scale_prior_sd;
+        let weight = prior.powi(2) / (prior.powi(2) + error.powi(2));
         assert!((posterior.error - error).abs() < 1e-15);
         assert!((posterior.weight - weight).abs() < 1e-15);
         assert_eq!(posterior.scale, 1.0 + posterior.weight * (0.939735 - 1.0));
-        assert!((posterior.sd - 0.03 * error / 0.03_f64.hypot(error)).abs() < 1e-15);
+        assert!((posterior.sd - prior * error / prior.hypot(error)).abs() < 1e-15);
         let swapped = shrink_scale(0.939735, 0.03071, 0.045509, &config).unwrap();
         assert_eq!(posterior.scale, swapped.scale);
         let above = shrink_scale(1.060265, 0.045509, 0.03071, &config).unwrap();
