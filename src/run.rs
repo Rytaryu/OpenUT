@@ -1106,6 +1106,9 @@ mod windows {
                         Some(CaptureItem::Report(report)) => {
                             let (packets, sample) =
                                 pipeline.report_with_sample(&report, runtime_clock.mono_us());
+                            if let Some(motion) = pipeline.take_tracker_motion() {
+                                calibration.observe_tracker_motion(motion);
+                            }
                             if let Some(button) = pipeline.take_tracker_button() {
                                 let reserved =
                                     setup.as_ref().is_some_and(SetupRuntime::reserves_buttons);
@@ -1202,6 +1205,7 @@ mod windows {
                     progress.display.update_map_and_calibration(
                         tracking.host_map(),
                         calibration.usable_for_current_space(),
+                        calibration.is_calibrating(),
                         setup_flow,
                     );
 
@@ -1374,6 +1378,7 @@ mod windows {
                         progress.display.update_map_and_calibration(
                             tracking.host_map(),
                             calibration.usable_for_current_space(),
+                            calibration.is_calibrating(),
                             Some(setup.flow()),
                         );
                         publish_setup(

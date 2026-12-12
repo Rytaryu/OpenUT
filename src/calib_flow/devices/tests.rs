@@ -201,11 +201,66 @@ fn row_states_use_fault_first_then_connection_then_fresh_tracking() {
             "connection={connection:?} standby={standby} state={state:?}"
         );
         assert_eq!(card.id, Some(0));
-        assert_eq!(card.moving, expected == Tracking);
+        assert_eq!(
+            card.moving,
+            expected != Disconnected && age_extra == 0 && matches!(tracking, 2..=4)
+        );
     }
     let cards = CalibrationDevices::build(&[], &[row(Some("SYNTHETIC_UNSEEN"), Some(1))], &[], now);
     assert_eq!(cards.trackers[0].unwrap().state, Waiting);
     assert_eq!(cards.trackers[0].unwrap().id, None);
+}
+
+#[test]
+fn waiting_and_fault_cards_move_but_disconnected_or_invalid_poses_do_not() {
+    let now = Duration::from_secs(10);
+    for tracking_state in [2, 3, 4, 0, 1, u8::MAX] {
+        for (state, connection, expected_card) in [
+            (
+                Some(UserState::Waiting),
+                Connection::Dongle,
+                CalibrationDeviceState::Waiting,
+            ),
+            (
+                Some(UserState::Fault),
+                Connection::Dongle,
+                CalibrationDeviceState::Fault,
+            ),
+            (
+                Some(UserState::Ok),
+                Connection::Disconnected,
+                CalibrationDeviceState::Disconnected,
+            ),
+        ] {
+            let input = TrackerRow {
+                state,
+                connection,
+                ..row(Some("SYNTHETIC_A"), Some(0))
+            };
+            let device = TrackerDevice {
+                tracking_state,
+                ..tracker(0, Some("SYNTHETIC_A"), Some(0))
+            };
+            let cards = CalibrationDevices::build(&[], &[input], &[device], now);
+            let card = cards.trackers[0].unwrap();
+            assert_eq!(card.state, expected_card);
+            assert_eq!(
+                card.moving,
+                expected_card != CalibrationDeviceState::Disconnected
+                    && matches!(tracking_state, 2..=4)
+            );
+        }
+    }
+    let device = TrackerDevice {
+        tracking_state: 4,
+        ..tracker(0, None, Some(0))
+    };
+    let extras = CalibrationDevices::build(&[], &[], &[device], now);
+    assert_eq!(
+        extras.trackers[0].unwrap().state,
+        CalibrationDeviceState::Waiting
+    );
+    assert!(extras.trackers[0].unwrap().moving);
 }
 
 #[test]

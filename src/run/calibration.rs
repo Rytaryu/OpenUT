@@ -19,7 +19,7 @@ use crate::steamvr::{
 };
 use crate::{calib_attempt, calib_attempt_report, calib_file};
 
-use super::pipeline::Pipeline;
+use super::pipeline::{Pipeline, TrackerMotion};
 use super::windows::AppLog;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(33);
@@ -123,6 +123,10 @@ impl CalibrationRuntime {
         self.flow.usable_in_current_space()
     }
 
+    pub(super) fn is_calibrating(&self) -> bool {
+        self.flow.is_calibrating()
+    }
+
     /// Persists the marker before a map-start command is handed to the worker.
     pub(super) fn prepare_setup_invalidation(&mut self) -> io::Result<()> {
         let path = self.path.as_deref().ok_or(io::ErrorKind::NotFound)?;
@@ -179,6 +183,19 @@ impl CalibrationRuntime {
                 || self.flow.after_window().is_some())
         {
             self.flow.add_tracker(tracker, sample);
+        }
+    }
+
+    pub(super) fn observe_tracker_motion(&self, motion: TrackerMotion) {
+        if let Some(client) = &self.client {
+            match motion.sample {
+                Some(sample) if motion.rotation_only => {
+                    client.observe_tracker_rotation(motion.tracker, sample);
+                }
+                None => client.clear_tracker_motion(motion.tracker),
+                // Valid tracked samples use add_tracker's existing observer.
+                Some(_) => {}
+            }
         }
     }
 

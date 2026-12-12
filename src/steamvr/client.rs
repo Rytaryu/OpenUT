@@ -383,10 +383,19 @@ struct MotionDetector {
     samples: VecDeque<TimedSample>,
     moving: bool,
     quiet_since: Option<Duration>,
+    rotation_only: bool,
 }
 
 impl MotionDetector {
-    fn observe(&mut self, mut sample: TimedSample) -> bool {
+    fn observe(&mut self, sample: TimedSample) -> bool {
+        self.observe_mode(sample, false)
+    }
+
+    fn observe_rotation(&mut self, sample: TimedSample) -> bool {
+        self.observe_mode(sample, true)
+    }
+
+    fn observe_mode(&mut self, mut sample: TimedSample, rotation_only: bool) -> bool {
         let previous = self.samples.back().copied();
         if previous.is_some_and(|previous| sample.at <= previous.at) {
             return self.moving;
@@ -395,9 +404,17 @@ impl MotionDetector {
             *self = Self::default();
             return false;
         };
-        if !sample.pose.position.norm().is_finite() {
+        if !rotation_only && !sample.pose.position.norm().is_finite() {
             *self = Self::default();
             return false;
+        }
+        if self.rotation_only != rotation_only {
+            // A held position and a recovered position cannot form a velocity.
+            self.samples.clear();
+            self.quiet_since = None;
+        }
+        if rotation_only {
+            sample.pose.position = Vec3::ZERO;
         }
         sample.pose.rotation = rotation;
         let mut angular_speed = None;
@@ -411,21 +428,29 @@ impl MotionDetector {
                 angular_speed = Some(2.0 * sine.atan2(turn.w.abs()) / interval.as_secs_f64());
             }
         }
+        self.rotation_only = rotation_only;
         self.samples.push_back(sample);
         // The latest complete 100 ms window is centered 50 ms behind this pose.
-        let speed = sample
-            .at
-            .checked_sub(MOTION_SPEED_WINDOW)
-            .and_then(|start| self.position_at(start))
-            .map(|position| {
-                (sample.pose.position - position).norm() / MOTION_SPEED_WINDOW.as_secs_f64()
-            });
+        let speed = if rotation_only {
+            while self.samples.len() > 2 {
+                self.samples.pop_front();
+            }
+            None
+        } else {
+            sample
+                .at
+                .checked_sub(MOTION_SPEED_WINDOW)
+                .and_then(|start| self.position_at(start))
+                .map(|position| {
+                    (sample.pose.position - position).norm() / MOTION_SPEED_WINDOW.as_secs_f64()
+                })
+        };
         if speed.is_some_and(|speed| speed >= MOTION_MIN_SPEED_M_S)
             || angular_speed.is_some_and(|speed| speed >= MOTION_MIN_ANGULAR_SPEED_RAD_S)
         {
             self.moving = true;
             self.quiet_since = None;
-        } else if self.moving && speed.is_some() && angular_speed.is_some() {
+        } else if self.moving && (rotation_only || speed.is_some()) && angular_speed.is_some() {
             let quiet_since = *self.quiet_since.get_or_insert(sample.at);
             if sample.at.saturating_sub(quiet_since) >= MOTION_STOP_DELAY {
                 self.moving = false;
@@ -937,6 +962,31 @@ impl Client {
             tracker.observe(sample);
         }
         motion.visible
+    }
+
+    /// Rotation-only reports affect card motion, never calibration collection.
+    pub fn observe_tracker_rotation(&self, device: u32, sample: TimedSample) {
+        let mut motion = self
+            .control
+            .motion
+            .lock()
+            .expect("SteamVR calibration motion lock");
+        if motion.visible
+            && let Some(tracker) = motion.trackers.get_mut(device as usize)
+        {
+            tracker.observe_rotation(sample);
+        }
+    }
+
+    pub fn clear_tracker_motion(&self, device: u32) {
+        let mut motion = self
+            .control
+            .motion
+            .lock()
+            .expect("SteamVR calibration motion lock");
+        if let Some(tracker) = motion.trackers.get_mut(device as usize) {
+            *tracker = MotionDetector::default();
+        }
     }
 
     /// Whether a routed tracker has recent motion, in its original space.

@@ -958,6 +958,71 @@ fn angular_motion_uses_the_shorter_quaternion_arc_and_expires_without_poses() {
 }
 
 #[test]
+fn rotation_only_motion_observes_the_rate_and_exact_quiet_boundary() {
+    for (rate, expected) in [(40.0, true), (25.0, false)] {
+        let mut detector = MotionDetector::default();
+        for ms in (0..=200).step_by(10) {
+            let moving = detector.observe_rotation(moving_sample(ms, 0.0, rate));
+            if ms > 0 {
+                assert_eq!(moving, expected, "rate={rate} ms={ms}");
+            }
+        }
+        if expected {
+            let stopped = moving_sample(200, 0.0, rate).pose;
+            for ms in (210..=500).step_by(10) {
+                assert!(detector.observe_rotation(TimedSample {
+                    at: Duration::from_millis(ms),
+                    pose: stopped,
+                }));
+            }
+            assert!(!detector.observe_rotation(TimedSample {
+                at: Duration::from_millis(510),
+                pose: stopped,
+            }));
+        }
+    }
+}
+
+#[test]
+fn rotation_only_ignores_positions_and_mode_changes_discard_position_jumps() {
+    let mut detector = MotionDetector::default();
+    for ms in (0..=200).step_by(10) {
+        assert!(!detector.observe_rotation(moving_sample(ms, ms as f64, 0.0)));
+    }
+    assert!(!detector.observe_rotation(moving_sample(210, f64::NAN, 0.0)));
+
+    let mut detector = MotionDetector::default();
+    for ms in (0..=100).step_by(10) {
+        assert!(!detector.observe(moving_sample(ms, 10.0, 0.0)));
+    }
+    for ms in (110..=200).step_by(10) {
+        assert!(!detector.observe_rotation(moving_sample(ms, 0.0, 0.0)));
+    }
+    for ms in (210..=420).step_by(10) {
+        assert!(!detector.observe(moving_sample(ms, 10.5, 0.0)));
+    }
+}
+
+#[test]
+fn rotation_only_motion_is_visible_only_and_invalid_input_clears_immediately() {
+    let origin = Instant::now();
+    let (client, outbox, _requests) = detached_client();
+    client.observe_tracker_rotation(0, moving_sample(0, 0.0, 40.0));
+    client.observe_tracker_rotation(0, moving_sample(10, 0.0, 40.0));
+    assert!(!client.tracker_moving(0, Duration::from_millis(10)));
+
+    let mut worker = Worker::new(MockBackend::default(), origin, origin);
+    poll(&mut worker, origin, &client.control, &outbox);
+    client.observe_tracker_rotation(0, moving_sample(20, 0.0, 40.0));
+    client.observe_tracker_rotation(0, moving_sample(30, 0.0, 40.0));
+    assert!(client.tracker_moving(0, Duration::from_millis(30)));
+    assert!(!client.tracker_moving(1, Duration::from_millis(30)));
+    client.clear_tracker_motion(0);
+    assert!(!client.tracker_moving(0, Duration::from_millis(30)));
+    client.clear_tracker_motion(u32::MAX);
+}
+
+#[test]
 fn tracker_motion_is_per_device_and_cleared_after_hide_or_disconnect() {
     let origin = Instant::now();
     let (client, outbox, _requests) = detached_client();

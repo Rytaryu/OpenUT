@@ -59,6 +59,14 @@ pub struct TrackerButton {
     pub pressed: bool,
 }
 
+/// Visual motion input, kept separate from valid calibration samples.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackerMotion {
+    pub tracker: u32,
+    pub sample: Option<TimedSample>,
+    pub rotation_only: bool,
+}
+
 /// Only the non-identifying fields required by the console monitor.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrackerStatus {
@@ -251,6 +259,7 @@ pub struct Pipeline {
     stats: PipelineStats,
     routing_capacity_notice_taken: bool,
     tracker_button: Option<TrackerButton>,
+    tracker_motion: Option<TrackerMotion>,
     identity_notice: Option<IdentityNotice>,
     departure_notices: VecDeque<IdentityNotice>,
     long_losses: BTreeMap<char, LongLossDetector>,
@@ -286,6 +295,7 @@ impl Pipeline {
             stats: PipelineStats::default(),
             routing_capacity_notice_taken: false,
             tracker_button: None,
+            tracker_motion: None,
             identity_notice: None,
             departure_notices: VecDeque::new(),
             long_losses: BTreeMap::new(),
@@ -421,6 +431,7 @@ impl Pipeline {
         date: Option<LogDate>,
     ) -> (Vec<Packet>, Option<(u32, TimedSample)>) {
         self.tracker_button = None;
+        self.tracker_motion = None;
         let changes = self.table.apply(received_us, event);
         // The monitor treats these notices as unpaired; bridge identity waits for
         // the dongle's actual unpair notice so tail reports keep this connection.
@@ -479,7 +490,7 @@ impl Pipeline {
                             pressed,
                         });
                 }
-                let sample = pose.as_ref().zip(raw.flatten()).map(|(bridge_pose, pose)| {
+                let raw_sample = pose.as_ref().zip(raw.flatten()).map(|(bridge_pose, pose)| {
                     (
                         u32::from(bridge_pose.device),
                         TimedSample {
@@ -488,6 +499,12 @@ impl Pipeline {
                         },
                     )
                 });
+                self.tracker_motion = pose.as_ref().map(|pose| TrackerMotion {
+                    tracker: u32::from(pose.device),
+                    sample: raw_sample.map(|(_, sample)| sample),
+                    rotation_only: matches!(sample.tracking_status, 3 | 4),
+                });
+                let sample = raw_sample.filter(|_| sample.tracking_status == 2);
                 (pose, sample)
             }
             DongleEvent::Malformed { .. } => {
@@ -519,6 +536,7 @@ impl Pipeline {
     /// A redacted record can still identify an incoming tracker report.
     pub fn receive_omitted(&mut self, at_us: u64, label: TrackerLabel) -> Vec<Packet> {
         self.tracker_button = None;
+        self.tracker_motion = None;
         let changes = self.table.receive_omitted(at_us, label);
         self.observe_link_changes(&changes);
         self.expire_departures(false);
@@ -531,6 +549,7 @@ impl Pipeline {
 
     pub fn advance_to(&mut self, now_us: u64) -> Vec<Packet> {
         self.tracker_button = None;
+        self.tracker_motion = None;
         let changes = self.table.advance(now_us);
         self.observe_link_changes(&changes);
         self.expire_departures(true);
@@ -548,6 +567,10 @@ impl Pipeline {
     /// Consumes at most one value per report. Battery-bearing poses do not imply a release.
     pub fn take_tracker_button(&mut self) -> Option<TrackerButton> {
         self.tracker_button.take()
+    }
+
+    pub fn take_tracker_motion(&mut self) -> Option<TrackerMotion> {
+        self.tracker_motion.take()
     }
 
     /// Returns true once per run, after the first pose rejected due to device capacity.
@@ -998,12 +1021,10 @@ impl Pipeline {
             velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
         };
-        let mut calibration_sample = None;
+        let mut raw_sample = None;
         if matches!(sample.tracking_status, 2..=4) {
             if let Some(raw) = raw_pose(sample) {
-                if sample.tracking_status == 2 {
-                    calibration_sample = Some(raw);
-                }
+                raw_sample = Some(raw);
                 // Held positions stay in dongle coordinates so a changed
                 // calibration also applies to the next rotation-only pose.
                 let held = self.devices[usize::from(device)]
@@ -1081,7 +1102,7 @@ impl Pipeline {
         }
         self.devices[usize::from(device)].last_bridge_state = pose.state;
         self.stats.poses = self.stats.poses.saturating_add(1);
-        Some((pose, calibration_sample))
+        Some((pose, raw_sample))
     }
 
     fn device(&mut self, tracker: TrackerLabel, date: Option<LogDate>) -> Option<u8> {
