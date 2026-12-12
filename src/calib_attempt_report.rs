@@ -12,7 +12,7 @@ use crate::calib_attempt::AttemptEnd;
 use crate::calib_flow::{CalibrationAttempt, CalibrationFailure};
 use crate::steamvr::client::{PoseDiagnostics, TrackedDeviceClass};
 
-mod overlap;
+pub(crate) mod overlap;
 pub use overlap::{write_comparison_report, write_overlap_report};
 
 /// Writes only the attempt outcome, device indices, and numeric diagnostics.

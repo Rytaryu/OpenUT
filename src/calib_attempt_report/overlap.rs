@@ -162,7 +162,7 @@ pub fn write_comparison_report(
     )
 }
 
-fn successful_fit(trace: &AttemptTrace) -> Option<FigureEightFit> {
+pub(crate) fn successful_fit(trace: &AttemptTrace) -> Option<FigureEightFit> {
     if trace.end != AttemptEnd::Completed {
         return None;
     }
@@ -180,7 +180,7 @@ fn millimetres(value: Option<f64>) -> String {
     )
 }
 
-fn transform(fit: FigureEightFit) -> OverlapTransform {
+pub(crate) fn transform(fit: FigureEightFit) -> OverlapTransform {
     OverlapTransform {
         axis_map: fit.axis_map,
         calibration: fit.calibration,
@@ -199,7 +199,7 @@ fn source_streams(
     Some(streams(&source.events, pair.tracker, pair.controller))
 }
 
-fn streams(
+pub(crate) fn streams(
     events: &[AttemptEvent],
     tracker: u32,
     controller: u32,
