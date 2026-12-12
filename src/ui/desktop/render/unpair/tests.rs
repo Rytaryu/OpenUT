@@ -368,3 +368,39 @@ fn shared_icon_preserves_the_card_glyph_and_scales_to_20_pixels_for_rows() {
         }
     }
 }
+
+#[test]
+fn busy_entrances_keep_a_centered_spinner_and_cannot_take_pointer_or_keyboard_focus() {
+    for size in [16.0, 20.0] {
+        let context = egui::Context::default();
+        let bounds = row_bounds(row_rect());
+        let paint = |ui: &mut egui::Ui| {
+            busy(ui, bounds, size, IDENTITY);
+            false
+        };
+        frame(&context, 0.0, vec![], paint);
+        let (_, output) = frame(&context, 0.1, vec![], paint);
+        let spinner_bounds = Rect::from_center_size(bounds.center(), vec2(size, size));
+        assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::Path(path) if path.stroke.color == ColorMode::Solid(INK_2)
+                && path.points.iter().all(|point| spinner_bounds.contains(*point))
+        )));
+        assert!(!output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+            Shape::LineSegment { stroke, .. } if (stroke.width - 1.7).abs() < 0.001
+        )));
+        for (time, events) in [
+            (0.2, pointer(bounds.center(), PointerButton::Primary, true)),
+            (0.3, pointer(bounds.center(), PointerButton::Primary, false)),
+            (0.4, key(Key::Tab, true)),
+            (0.5, key(Key::Tab, false)),
+            (0.6, key(Key::Enter, true)),
+        ] {
+            let (clicked, output) = frame(&context, time, events, paint);
+            assert!(!clicked);
+            assert!(!output.platform_output.events.iter().any(|event| matches!(
+                event,
+                egui::output::OutputEvent::Clicked(_) | egui::output::OutputEvent::FocusGained(_)
+            )));
+        }
+    }
+}

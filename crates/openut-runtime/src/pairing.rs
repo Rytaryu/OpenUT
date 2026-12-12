@@ -99,6 +99,7 @@ pub enum UnpairEntry {
     None,
     Named,
     Unnamed,
+    Busy,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -275,8 +276,15 @@ pub struct PairingView {
     pub offline: Vec<PairingOfflineView>,
     pub blocked: Option<PairingBlock>,
     pub notice: Option<PairingNotice>,
-    row_actions: Vec<PairingAction>,
+    row_entries: Vec<RowUnpairEntry>,
     unpair_available: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct RowUnpairEntry {
+    serial: Serial,
+    action: Option<PairingAction>,
+    busy: bool,
 }
 
 impl PairingView {
@@ -286,11 +294,21 @@ impl PairingView {
 
     /// Main-window rows retain their guarded action even when free space hides offline records.
     pub fn row_unpair_action(&self, serial: &Serial) -> Option<PairingAction> {
-        let mut matching = self.row_actions.iter().filter(|action| {
-            matches!(action, PairingAction::Unpair { kind: UnpairKind::Named(named), .. } if named == serial)
-        });
-        let action = matching.next()?;
-        matching.next().is_none().then(|| action.clone())
+        self.row_entry(serial)?.action.clone()
+    }
+
+    /// All visible entrances share the runtime's accepted, in-flight unpair attempt.
+    pub fn row_unpair_busy(&self, serial: &Serial) -> bool {
+        self.row_entry(serial).is_some_and(|entry| entry.busy)
+    }
+
+    fn row_entry(&self, serial: &Serial) -> Option<&RowUnpairEntry> {
+        let mut matching = self
+            .row_entries
+            .iter()
+            .filter(|entry| &entry.serial == serial);
+        let entry = matching.next()?;
+        matching.next().is_none().then_some(entry)
     }
 }
 
@@ -629,6 +647,7 @@ impl Pairing {
     }
 
     pub fn view(&self) -> PairingView {
+        let busy = self.unpairing_slots();
         let free = self.slots.iter().filter(|slot| !slot.recorded).count();
         let waiting = self.state == PairingState::Open
             && self
@@ -651,7 +670,11 @@ impl Pairing {
                     conn,
                     serial: data.known_serial().cloned(),
                     pending: matches!(data.identity, SlotIdentity::Pending { .. }),
-                    unpair: unpair_entry(&action),
+                    unpair: if busy[slot.index()] && data.unpair_kind().is_some() {
+                        UnpairEntry::Busy
+                    } else {
+                        unpair_entry(&action)
+                    },
                     action,
                 })
             })
@@ -670,7 +693,11 @@ impl Pairing {
                         slot,
                         rev: data.rev,
                         serial: data.known_serial().cloned(),
-                        unpair: unpair_entry(&action),
+                        unpair: if busy[index] && data.unpair_kind().is_some() {
+                            UnpairEntry::Busy
+                        } else {
+                            unpair_entry(&action)
+                        },
                         action,
                     })
                 })
@@ -678,17 +705,16 @@ impl Pairing {
         } else {
             Vec::new()
         };
-        let row_actions = (0..Slot::COUNT)
-            .filter_map(|index| {
-                let action = self.unpair_action(Slot::new(index as u8)?)?;
-                matches!(
-                    action,
-                    PairingAction::Unpair {
-                        kind: UnpairKind::Named(_),
-                        ..
-                    }
-                )
-                .then_some(action)
+        let row_entries = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, data)| {
+                Some(RowUnpairEntry {
+                    serial: data.known_serial()?.clone(),
+                    action: self.unpair_action(Slot::new(index as u8)?),
+                    busy: busy[index],
+                })
             })
             .collect();
         PairingView {
@@ -699,7 +725,7 @@ impl Pairing {
             offline,
             blocked: self.blocked,
             notice: self.notice,
-            row_actions,
+            row_entries,
             unpair_available: self.unpair_enabled,
         }
     }

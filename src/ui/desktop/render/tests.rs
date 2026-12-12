@@ -248,7 +248,7 @@ fn tracker_shapes(
                     None,
                     with_actions.then_some(PairingControls {
                         open_available: true,
-                        unpair_actions: actions,
+                        unpair_controls: &unpair_controls(actions),
                     }),
                     false,
                     None,
@@ -534,7 +534,7 @@ fn three_tracker_rows_keep_text_and_dividers_apart_with_pairing_actions() {
                         None,
                         Some(PairingControls {
                             open_available: true,
-                            unpair_actions: &actions,
+                            unpair_controls: &unpair_controls(&actions),
                         }),
                         false,
                         None,
@@ -718,7 +718,7 @@ fn integrated_controls_follow_permissions_and_dispatch_only_visible_entries() {
                             None,
                             pairing_visible.then_some(PairingControls {
                                 open_available: true,
-                                unpair_actions: &unpair,
+                                unpair_controls: &unpair_controls(&unpair),
                             }),
                             setup_visible,
                             power_visible.then_some(PowerControls {
@@ -917,7 +917,7 @@ fn row_unpair_dispatches_the_matching_identity_and_preserves_empty_cells_and_pow
                             None,
                             Some(PairingControls {
                                 open_available: true,
-                                unpair_actions,
+                                unpair_controls: &unpair_controls(unpair_actions),
                             }),
                             false,
                             power_visible.then_some(PowerControls {
@@ -1008,5 +1008,79 @@ fn row_unpair_dispatches_the_matching_identity_and_preserves_empty_cells_and_pow
                 }
             }
         }
+    }
+}
+
+fn unpair_controls(actions: &[Option<PairingAction>]) -> Vec<UnpairControl> {
+    actions.iter().cloned().map(UnpairControl::from).collect()
+}
+
+#[test]
+fn busy_unpair_row_keeps_its_position_and_does_not_dispatch_pointer_actions() {
+    let context = egui::Context::default();
+    let mut fonts = egui::FontDefinitions::default();
+    let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+    fonts.families.insert(super::fonts::bold_family(), regular);
+    context.set_fonts(fonts);
+    let (window, actions) = fixture();
+    let ready = unpair_controls(&actions);
+    let mut busy = ready.clone();
+    busy[0] = UnpairControl::Busy;
+    let frame = |controls: &[UnpairControl], events| {
+        let mut action = None;
+        let mut output = context.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))),
+                time: Some(0.25),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                action = draw(
+                    ui,
+                    &window,
+                    None,
+                    None,
+                    Some(PairingControls {
+                        open_available: true,
+                        unpair_controls: controls,
+                    }),
+                    false,
+                    None,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        (action, output)
+    };
+    frame(&ready, vec![]);
+    let (_, output) = frame(&ready, vec![]);
+    let centers = unpair_icon_centers(&output.shapes);
+    assert_eq!(centers.len(), 3);
+    let (_, pending) = frame(&busy, vec![]);
+    assert_eq!(unpair_icon_centers(&pending.shapes), centers[1..]);
+    let spinner = Rect::from_center_size(centers[0], vec2(20.0, 20.0));
+    assert!(pending.shapes.iter().any(|clipped| matches!(&clipped.shape,
+        Shape::Path(path) if path.points.len() >= 2
+            && path.points.iter().all(|point| spinner.contains(*point))
+    )));
+    let pointer = |at, pressed| {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    for pressed in [true, false] {
+        assert!(frame(&busy, pointer(centers[0], pressed)).0.is_none());
+    }
+    assert!(frame(&busy, pointer(centers[1], true)).0.is_none());
+    match frame(&busy, pointer(centers[1], false)).0 {
+        Some(Action::Pairing(action)) => assert_eq!(action, *actions[1].as_ref().unwrap()),
+        _ => panic!("another slot keeps its action while this row is busy"),
     }
 }

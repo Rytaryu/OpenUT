@@ -286,7 +286,24 @@ fn offline(ui: &mut egui::Ui, view: &PairingView, tail_length: usize) -> Option<
         )
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, serial.text()));
         ui.painter().galley(position, serial, INK);
-        if let Some(remove) = entry.unpair_action() {
+        let control = crate::ui::pairing::offline_control(entry);
+        if control == UnpairControl::Busy {
+            let bounds =
+                Rect::from_min_size(row.right_center() - vec2(154.0, 14.0), vec2(142.0, 28.0));
+            ui.painter().rect(
+                bounds,
+                6,
+                Color32::TRANSPARENT,
+                Stroke::new(1.0, LINE),
+                StrokeKind::Inside,
+            );
+            super::unpair::busy(
+                ui,
+                bounds,
+                16.0,
+                ("offline", entry.slot.index(), entry.rev.0),
+            );
+        } else if let UnpairControl::Ready(remove) = control {
             let bounds =
                 Rect::from_min_size(row.right_center() - vec2(154.0, 14.0), vec2(142.0, 28.0));
             let response = ui.interact(
@@ -364,14 +381,17 @@ fn cards(
         );
         card_ui.multiply_opacity(motion.opacity(tracker.conn, now));
         draw_tracker_card(&card_ui, bounds, tracker, &serials[index]);
-        if !tracker.pending
-            && let Some(remove) = tracker.unpair_action()
-        {
-            let button =
-                Rect::from_min_size(bounds.right_top() + vec2(-28.0, 4.0), vec2(24.0, 24.0));
-            if unpair_button(&mut card_ui, button, tracker.rev.0) {
-                action = Some(remove);
+        let button = Rect::from_min_size(bounds.right_top() + vec2(-28.0, 4.0), vec2(24.0, 24.0));
+        match crate::ui::pairing::tracker_control(tracker) {
+            UnpairControl::Busy => {
+                super::unpair::busy(&mut card_ui, button, 16.0, ("card", tracker.rev.0));
             }
+            UnpairControl::Ready(remove) => {
+                if unpair_button(&mut card_ui, button, tracker.rev.0) {
+                    action = Some(remove);
+                }
+            }
+            UnpairControl::Hidden => {}
         }
     }
     if view.waiting {
@@ -945,6 +965,101 @@ mod tests {
                     |clipped| matches!(&clipped.shape, Shape::Circle(shape) if shape.fill == OK)
                 )
             );
+        }
+    }
+
+    #[test]
+    fn busy_card_and_offline_entrances_show_a_spinner_without_dispatching_another_action() {
+        use openut_runtime::pairing::UnpairEntry;
+        for offline_list in [false, true] {
+            let mut view = synthetic_view(3, false, offline_list);
+            if offline_list {
+                view.offline[0].unpair = UnpairEntry::Busy;
+            } else {
+                view.trackers[0].unpair = UnpairEntry::Busy;
+            }
+            let context = egui::Context::default();
+            let mut fonts = egui::FontDefinitions::default();
+            let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+            fonts
+                .families
+                .insert(super::super::fonts::bold_family(), regular);
+            context.set_fonts(fonts);
+            let frame = |events| {
+                let mut action = None;
+                let mut output = context.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))),
+                        time: Some(0.25),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        action = if offline_list {
+                            offline(ui, &view, 4)
+                        } else {
+                            cards(ui, &view, 4, &Default::default(), 0.0, false)
+                        };
+                    },
+                );
+                output.textures_delta.clear();
+                (action, output)
+            };
+            frame(vec![]);
+            let (_, output) = frame(vec![]);
+            let button = if offline_list {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        Shape::Rect(shape)
+                            if shape.rect.size() == vec2(142.0, 28.0)
+                                && shape.stroke == Stroke::new(1.0, LINE) =>
+                        {
+                            Some(shape.rect)
+                        }
+                        _ => None,
+                    })
+                    .expect("busy offline button keeps its outlined frame")
+            } else {
+                let card = output
+                    .shapes
+                    .iter()
+                    .find_map(|clipped| match &clipped.shape {
+                        Shape::Rect(shape)
+                            if shape.rect.width() == SLOT_WIDTH && shape.fill == PANEL_2 =>
+                        {
+                            Some(shape.rect)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                Rect::from_min_size(card.right_top() + vec2(-28.0, 4.0), vec2(24.0, 24.0))
+            };
+            let spinner = Rect::from_center_size(button.center(), vec2(16.0, 16.0));
+            assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+                Shape::Path(path) if path.points.len() >= 2
+                    && path.points.iter().all(|point| spinner.contains(*point))
+            )));
+            for pressed in [true, false] {
+                let (action, _) = frame(vec![
+                    egui::Event::PointerMoved(button.center()),
+                    egui::Event::PointerButton {
+                        pos: button.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+                assert_eq!(action, None);
+            }
+            // The other entrance retains its ordinary action and has no pending UI state.
+            let other = if offline_list {
+                view.offline[1].unpair_action()
+            } else {
+                view.trackers[1].unpair_action()
+            };
+            assert!(other.is_some());
         }
     }
 

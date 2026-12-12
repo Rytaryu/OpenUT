@@ -2,7 +2,10 @@
 
 use openut_core::tracker::Serial;
 use openut_runtime::ConnId;
-use openut_runtime::pairing::{PairingAction, PairingNotice, PairingState, PairingView};
+use openut_runtime::pairing::{
+    PairingAction, PairingNotice, PairingOfflineView, PairingState, PairingTrackerView,
+    PairingView, UnpairEntry,
+};
 
 /// The dialog repeats only unpair failures; main-window recovery copy stays separate.
 pub(super) fn dialog_notice_text(notice: Option<PairingNotice>) -> Option<&'static str> {
@@ -29,6 +32,46 @@ pub(super) fn notice_text(
             Some("ペアリングを解除できませんでした。もう一度押してください")
         }
         _ => None,
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) enum RowControl {
+    #[default]
+    Hidden,
+    Ready(PairingAction),
+    Busy,
+}
+
+impl From<Option<PairingAction>> for RowControl {
+    fn from(action: Option<PairingAction>) -> Self {
+        action.map_or(Self::Hidden, Self::Ready)
+    }
+}
+
+pub(super) fn tracker_control(tracker: &PairingTrackerView) -> RowControl {
+    if tracker.pending {
+        RowControl::Hidden
+    } else if tracker.unpair == UnpairEntry::Busy {
+        RowControl::Busy
+    } else {
+        tracker.unpair_action().into()
+    }
+}
+
+pub(super) fn offline_control(entry: &PairingOfflineView) -> RowControl {
+    if entry.unpair == UnpairEntry::Busy {
+        RowControl::Busy
+    } else {
+        entry.unpair_action().into()
+    }
+}
+
+pub(super) fn row_control(view: &PairingView, serial: Option<&Serial>) -> RowControl {
+    if serial.is_some_and(|serial| view.row_unpair_busy(serial)) {
+        RowControl::Busy
+    } else {
+        row_action(view, serial).into()
     }
 }
 
@@ -295,6 +338,104 @@ mod tests {
         );
         assert_eq!(row_action(&pairing.view(), Some(&serial)), None);
         assert_eq!(row_action(&rendered, Some(&serial)), Some(expected));
+    }
+
+    #[test]
+    fn row_control_follows_the_snapshot_through_busy_and_failed_unpairing() {
+        use openut_runtime::SendOutcome;
+        use openut_runtime::pairing::PairingOutput;
+
+        let mut pairing = Pairing::new(PairingConfig::default());
+        let slot = Slot::new(1).unwrap();
+        let conn = ConnId(9);
+        let serial = Serial("SYNTHAAAA0001".into());
+        pairing.apply(0, PairingInput::Connected { slot, conn }, Ok(()));
+        assert_eq!(
+            row_control(&pairing.view(), Some(&serial)),
+            RowControl::Hidden
+        );
+        pairing.apply(
+            1,
+            PairingInput::Serial {
+                slot,
+                conn,
+                serial: serial.clone(),
+            },
+            Ok(()),
+        );
+        let ready = pairing.view();
+        let action = row_action(&ready, Some(&serial)).unwrap();
+        assert_eq!(
+            row_control(&ready, Some(&serial)),
+            RowControl::Ready(action.clone())
+        );
+        let output = pairing.apply(2, PairingInput::Action(action), Ok(()));
+        let [PairingOutput::Send(send)] = output.as_slice() else {
+            panic!("one unpair intent")
+        };
+        let busy = pairing.view();
+        assert_eq!(row_control(&busy, Some(&serial)), RowControl::Busy);
+        assert_eq!(tracker_control(&busy.trackers[0]), RowControl::Busy);
+        let mut identifying = busy.trackers[0].clone();
+        identifying.pending = true;
+        assert_eq!(tracker_control(&identifying), RowControl::Hidden);
+        assert_eq!(row_action(&busy, Some(&serial)), None);
+        assert_eq!(row_control(&busy, None), RowControl::Hidden);
+        assert_eq!(
+            row_control(&busy, Some(&Serial("SYNTHBBBB0002".into()))),
+            RowControl::Hidden
+        );
+        pairing.apply(
+            3,
+            PairingInput::SendOutcome {
+                send: *send,
+                outcome: SendOutcome::Failed,
+            },
+            Ok(()),
+        );
+        assert!(matches!(
+            row_control(&pairing.view(), Some(&serial)),
+            RowControl::Ready(_)
+        ));
+        // Reopening uses the same immutable snapshot; no UI-local pending flag exists.
+        assert_eq!(row_control(&busy, Some(&serial)), RowControl::Busy);
+    }
+
+    #[test]
+    fn offline_entry_control_keeps_busy_without_an_action_until_the_snapshot_changes() {
+        use openut_runtime::SendOutcome;
+        use openut_runtime::pairing::PairingOutput;
+
+        let mut pairing = opened_pairing([registration(2); 5]);
+        let view = pairing.view();
+        assert_eq!(view.offline.len(), 5);
+        let ready = &view.offline[0];
+        let action = ready.unpair_action().unwrap();
+        assert_eq!(offline_control(ready), RowControl::Ready(action.clone()));
+        let output = pairing.apply(4, PairingInput::Action(action), Ok(()));
+        let [PairingOutput::Send(send)] = output.as_slice() else {
+            panic!("one unpair intent")
+        };
+        let busy = pairing.view();
+        assert_eq!(offline_control(&busy.offline[0]), RowControl::Busy);
+        assert_eq!(busy.offline[0].unpair_action(), None);
+        assert!(matches!(
+            offline_control(&busy.offline[1]),
+            RowControl::Ready(_)
+        ));
+        pairing.apply(
+            5,
+            PairingInput::SendOutcome {
+                send: *send,
+                outcome: SendOutcome::Failed,
+            },
+            Ok(()),
+        );
+        assert!(matches!(
+            offline_control(&pairing.view().offline[0]),
+            RowControl::Ready(_)
+        ));
+        assert_eq!(offline_control(&busy.offline[0]), RowControl::Busy);
     }
 
     #[test]

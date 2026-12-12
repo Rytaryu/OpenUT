@@ -275,10 +275,9 @@ mod windows {
         display.devices.retain(|row| {
             row.connection != Connection::Disconnected
                 || row.standby
-                || row
-                    .serial
-                    .as_ref()
-                    .is_some_and(|serial| pairing.row_unpair_action(serial).is_some())
+                || row.serial.as_ref().is_some_and(|serial| {
+                    pairing.row_unpair_action(serial).is_some() || pairing.row_unpair_busy(serial)
+                })
         });
         runtime.publish(display, pairing, open_available);
     }
@@ -366,6 +365,94 @@ mod tests {
             },
             Ok(()),
         )
+    }
+
+    #[test]
+    fn disconnected_rows_survive_accepted_unpair_until_success_and_remain_after_failure() {
+        use openut_core::display::DeviceRow;
+        use openut_core::state::Connection;
+        use openut_core::tracker::{Serial, TrackerLabel};
+
+        let frequency = crate::run::frequency::FrequencySettings::new(
+            None,
+            crate::hub_camera_rate::CameraRate::Hz60,
+            crate::hub_camera_rate::Source::Default,
+        );
+        let (control, runtime) = channel(frequency);
+        let serial = Serial("synthetic-disconnected-unpair-0001".to_owned());
+        let mut display = crate::run::display::TrackingDisplay::new().model();
+        display.devices.push(DeviceRow {
+            identify_stalled: false,
+            standby: false,
+            tracking_loss_ms: None,
+            label: TrackerLabel::default(),
+            serial: Some(serial.clone()),
+            connection: Connection::Disconnected,
+            battery: None,
+            state: None,
+            firmware: None,
+            host: false,
+        });
+        for success in [false, true] {
+            let mut pairing = Pairing::new(PairingConfig::default());
+            let slot = Slot::new(2).unwrap();
+            let conn = ConnId(1);
+            for (at, input) in [
+                (0, PairingInput::Connected { slot, conn }),
+                (
+                    1,
+                    PairingInput::Serial {
+                        slot,
+                        conn,
+                        serial: serial.clone(),
+                    },
+                ),
+                (2, PairingInput::Disconnected { slot, conn }),
+            ] {
+                assert!(pairing.apply(at, input, Ok(())).is_empty());
+            }
+            publish_display(&runtime, display.clone(), pairing.view(), true);
+            assert_eq!(control.snapshot().unwrap().display.devices.len(), 1);
+            let action = pairing.view().row_unpair_action(&serial).unwrap();
+            let unpair = send(
+                pairing.apply(3, PairingInput::Action(action), Ok(())),
+                CommandId::Dc03e,
+            );
+            let busy = pairing.view();
+            assert_eq!(busy.row_unpair_action(&serial), None);
+            assert!(busy.row_unpair_busy(&serial));
+            assert!(
+                busy.offline.is_empty(),
+                "row retention also works while free space hides offline records"
+            );
+            publish_display(&runtime, display.clone(), busy, true);
+            assert_eq!(control.snapshot().unwrap().display.devices.len(), 1);
+            pairing.apply(
+                4,
+                PairingInput::SendOutcome {
+                    send: unpair,
+                    outcome: if success {
+                        SendOutcome::Sent
+                    } else {
+                        SendOutcome::Failed
+                    },
+                },
+                Ok(()),
+            );
+            if success {
+                publish_display(&runtime, display.clone(), pairing.view(), true);
+                assert_eq!(control.snapshot().unwrap().display.devices.len(), 1);
+                pairing.apply(5, PairingInput::Unpaired(slot), Ok(()));
+            }
+            let finished = pairing.view();
+            assert!(!finished.row_unpair_busy(&serial));
+            assert_eq!(finished.row_unpair_action(&serial).is_some(), !success);
+            publish_display(&runtime, display.clone(), finished, true);
+            assert_eq!(
+                control.snapshot().unwrap().display.devices.len(),
+                usize::from(!success)
+            );
+        }
     }
 
     #[test]

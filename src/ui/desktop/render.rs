@@ -9,6 +9,7 @@ use openut_runtime::pairing::PairingAction;
 
 use openut_runtime::power::{PowerAction, PowerView};
 
+use crate::ui::pairing::RowControl as UnpairControl;
 use crate::ui::style;
 use crate::ui::view::{ActionText, DeviceTone, DeviceView, WindowView, overall_name};
 
@@ -50,7 +51,7 @@ pub(super) enum Action {
 
 pub(super) struct PairingControls<'a> {
     pub(super) open_available: bool,
-    pub(super) unpair_actions: &'a [Option<PairingAction>],
+    pub(super) unpair_controls: &'a [UnpairControl],
 }
 
 pub(super) struct PowerControls<'a> {
@@ -168,7 +169,7 @@ pub(super) fn draw(
             if let Some(clicked) = table(
                 ui,
                 view,
-                pairing.as_ref().map(|controls| controls.unpair_actions),
+                pairing.as_ref().map(|controls| controls.unpair_controls),
                 power.as_ref(),
             ) {
                 action = Some(clicked);
@@ -460,7 +461,7 @@ pub(in crate::ui) fn pill(
 fn table(
     ui: &mut egui::Ui,
     view: &WindowView<'_>,
-    pairing_actions: Option<&[Option<PairingAction>]>,
+    pairing_controls: Option<&[UnpairControl]>,
     power: Option<&PowerControls<'_>>,
 ) -> Option<Action> {
     let has_actions = view.integrated;
@@ -532,12 +533,18 @@ fn table(
                     }
                 }
 
-                if let Some(unpair @ PairingAction::Unpair { slot, rev, .. }) = pairing_actions
-                    .and_then(|actions| actions.get(row_index))
-                    .and_then(Option::as_ref)
-                    && unpair::row(ui, row, (row_index, slot.index(), rev.0))
-                {
-                    action = Some(Action::Pairing(unpair.clone()));
+                match pairing_controls.and_then(|controls| controls.get(row_index)) {
+                    Some(UnpairControl::Ready(
+                        unpair @ PairingAction::Unpair { slot, rev, .. },
+                    )) => {
+                        if unpair::row(ui, row, (row_index, slot.index(), rev.0)) {
+                            action = Some(Action::Pairing(unpair.clone()));
+                        }
+                    }
+                    Some(UnpairControl::Busy) => {
+                        unpair::busy(ui, unpair::row_bounds(row), 20.0, ("row", row_index))
+                    }
+                    _ => {}
                 }
             }
 

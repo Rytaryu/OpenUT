@@ -7,7 +7,7 @@ mod tests;
 
 pub(super) const LABEL: &str = "ペアリングを解除";
 
-fn row_bounds(row: Rect) -> Rect {
+pub(super) fn row_bounds(row: Rect) -> Rect {
     Rect::from_min_size(row.right_center() - vec2(52.0, 16.0), vec2(32.0, 32.0))
 }
 
@@ -38,6 +38,18 @@ pub(super) fn row(ui: &mut egui::Ui, row: Rect, identity: (usize, usize, u64)) -
     );
     focus_ring(ui.painter(), bounds, response.has_focus());
     response.clicked()
+}
+
+pub(super) fn busy(ui: &mut egui::Ui, bounds: Rect, size: f32, id: impl egui::AsIdSalt) {
+    let id = ui.scope_id().with("unpair-busy").with(id);
+    ui.interact(bounds, id, Sense::hover())
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, LABEL));
+    let mut spinner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(Rect::from_center_size(bounds.center(), vec2(size, size)))
+            .id_salt(id.with("spinner")),
+    );
+    spinner.add(egui::Spinner::new().size(size).color(INK_2));
 }
 
 pub(super) fn icon(painter: &Painter, center: Pos2, size: f32, ink: Color32) {
