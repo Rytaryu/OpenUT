@@ -12,6 +12,56 @@ fn snapshot(stage: Stage, step: u8) -> SetupView {
 }
 
 #[test]
+fn scan_model_uses_wrist_roll_and_area_rotation_verbatim_or_stands_straight() {
+    use openut_space::{Quat, Vec3};
+    let (sin, cos) = (30.0_f64.to_radians() * 0.5).sin_cos();
+    let roll = Quat::new(cos, 0.0, 0.0, -sin);
+    let up = Quat::new(
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+        0.0,
+        0.0,
+    );
+    for index in 0..8 {
+        let mut view = snapshot(
+            if index < 4 {
+                Stage::LowScan
+            } else {
+                Stage::HighScan
+            },
+            if index < 4 { 4 } else { 5 },
+        );
+        view.area = Some(area(index));
+        for (aim, orientation) in [
+            (Aim { x: 0.0, y: 0.0 }, roll),
+            (Aim { x: 0.0, y: 90.0 }, up),
+        ] {
+            view.aim = Some(aim);
+            view.orientation = Some(orientation);
+            let target = scan_model_orientation(view.aim, view.orientation);
+            for axis in [
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, -1.0),
+            ] {
+                assert!((target.rotate(axis) - orientation.rotate(axis)).norm() < 1e-9);
+            }
+        }
+        view.aim = None;
+        assert_eq!(
+            scan_model_orientation(view.aim, view.orientation),
+            Quat::IDENTITY
+        );
+        view.aim = Some(Aim { x: 0.0, y: 0.0 });
+        view.orientation = None;
+        assert_eq!(
+            scan_model_orientation(view.aim, view.orientation),
+            Quat::IDENTITY
+        );
+    }
+}
+
+#[test]
 fn low_or_missing_map_quality_uses_approved_copy_with_a_fault_picture() {
     for (reason, key, heading) in [
         (
