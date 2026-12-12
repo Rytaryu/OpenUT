@@ -222,22 +222,52 @@ test('repair admission needs a target directive and reference, never native inci
   assert.equal(isMainRepair(pr, [incident()], { main: 'main', repo, closingIssues }), false);
 });
 
-function world(initial = []) {
+function world(initial = [], { claimRefs = new Map(), staleIssues = false } = {}) {
   const issues = structuredClone(initial);
   const comments = new Map(issues.map((issue) => [issue.number, []]));
   const wakes = [];
   const calls = [];
+  const logs = [];
   let failWake = false;
   let failRetry = false;
+  let failClaim = false;
+  let uncertainClaim = false;
+  let failClaimRead = false;
+  let claimResponse = null;
+  let claimStatus = 201;
   const gh = {
+    async call(method, path, data) {
+      assert.equal(method, 'POST');
+      assert.equal(path, '/git/refs');
+      try { return { ok: true, status: claimStatus, data: await this.must(method, path, data) }; }
+      catch (error) {
+        if (error.status) return { ok: false, status: error.status, data: null };
+        throw error;
+      }
+    },
     async list(path) {
-      if (path.startsWith('/issues?')) return issues;
+      if (path.startsWith('/issues?')) return staleIssues ? [] : issues;
       const match = path.match(/^\/issues\/(\d+)\/comments$/);
       assert.ok(match, path);
       return comments.get(Number(match[1]));
     },
     async must(method, path, data) {
       calls.push({ method, path, data });
+      if (method === 'POST' && path === '/git/refs') {
+        if (failClaim) throw Object.assign(new Error('unavailable'), { status: 403 });
+        if (claimRefs.has(data.ref)) throw Object.assign(new Error('exists'), { status: 422 });
+        const claim = { ref: data.ref, object: { type: 'commit', sha: data.sha } };
+        claimRefs.set(data.ref, claim);
+        if (uncertainClaim) throw Object.assign(new Error('private response detail'),
+          uncertainClaim === 'timeout' ? { name: 'AbortError' } : { status: 503 });
+        return claimResponse ?? claim;
+      }
+      if (method === 'GET' && path.startsWith('/git/ref/')) {
+        if (failClaimRead) throw Object.assign(new Error('private response detail'), { status: 403 });
+        const claim = claimRefs.get(`refs/${path.slice('/git/ref/'.length)}`);
+        if (!claim) throw Object.assign(new Error('not found'), { status: 404 });
+        return claim;
+      }
       if (method === 'POST' && path.endsWith('/rerun-failed-jobs')) {
         if (failRetry) throw Object.assign(new Error('unavailable'), { status: 503 });
         return;
@@ -260,16 +290,22 @@ function world(initial = []) {
         && !['waiting', 'backlog'].includes(label)), ...(role ? [role] : [])];
     },
     async wake(role, number) { if (failWake) { failWake = false; return false; } wakes.push({ role, number }); return true; } };
-  return { issues, comments, wakes, calls, set failWake(value) { failWake = value; },
+  return { issues, comments, wakes, calls, logs, claimRefs, set failWake(value) { failWake = value; },
     set failRetry(value) { failRetry = value; },
-    sweep: (state) => syncMainIncidents(gh, { ...options, health: state }) };
+    set failClaim(value) { failClaim = value; },
+    set uncertainClaim(value) { uncertainClaim = value; },
+    set failClaimRead(value) { failClaimRead = value; },
+    set claimResponse(value) { claimResponse = value; },
+    set claimStatus(value) { claimStatus = value; },
+    sweep: (state) => syncMainIncidents(gh, { ...options, health: state, log: (line) => logs.push(line) }) };
 }
 
 const periodicFailure = (extra = {}) => run(20, 'startup_failure', { event: 'schedule', ...extra });
-const periodicHealth = (...runs) => health({
+const periodicHealth = (...runs) => ({ ...health({
   workflow: 'ci.yml', name: 'CI', ...mainCheckState(runs, 'main', TIP),
-}, check('build.yml', 19));
+}, check('build.yml', 19)), sha: TIP });
 const retryCalls = (w) => w.calls.filter(({ path }) => path.endsWith('/rerun-failed-jobs'));
+const retryRef = 'refs/heads/automation/main-retry/Y2kueW1s/20-attempt-1';
 
 test('same-SHA periodic startup failure retries failed jobs once and waits for proof', async () => {
   const w = world();
@@ -296,6 +332,107 @@ test('same-SHA periodic startup failure retries failed jobs once and waits for p
   result = await w.sweep(periodicHealth(earlier, periodicFailure({ conclusion: 'success', run_attempt: 3 })));
   assert.equal(result.mergeBlocked, false);
   assert.equal(w.issues[0].state, 'closed');
+});
+
+test('repeated attempt-one snapshots use one atomic claim even with a stale Issue listing', async () => {
+  const w = world([], { staleIssues: true });
+  const snapshot = periodicHealth(run(17), periodicFailure());
+  await w.sweep(snapshot);
+  await w.sweep(snapshot);
+  await w.sweep(snapshot);
+  assert.equal(retryCalls(w).length, 1);
+  assert.deepEqual(w.claimRefs.get(retryRef), { ref: retryRef, object: { type: 'commit', sha: TIP } });
+  const claim = w.calls.find((call) => call.method === 'POST' && call.path === '/git/refs');
+  assert.deepEqual(claim.data, { ref: retryRef, sha: TIP });
+  assert.ok(w.calls.indexOf(claim) < w.calls.indexOf(retryCalls(w)[0]));
+  assert.equal(w.calls.some((call) => call.method === 'DELETE'), false, 'claims cannot be erased by a later sweep');
+});
+
+test('concurrent sweeps sharing the claim dispatch failed jobs only once', async () => {
+  const claimRefs = new Map();
+  const first = world([], { claimRefs });
+  const second = world([], { claimRefs });
+  const snapshot = periodicHealth(run(17), periodicFailure());
+  const results = await Promise.all([first.sweep(snapshot), second.sweep(snapshot)]);
+  assert.equal(retryCalls(first).length + retryCalls(second).length, 1);
+  assert.equal(results.every((result) => result.mergeBlocked), true);
+  assert.equal(first.issues.length + second.issues.length, 1, 'the sweep without ownership escalates uncertainty');
+});
+
+test('failed, uncertain or mismatched claim creation never dispatches the workflow', async () => {
+  const snapshot = periodicHealth(run(17), periodicFailure());
+  for (const mode of ['denied', 'lost-response', 'timeout', 'not-created', 'wrong-response-sha', 'wrong-response-ref', 'wrong-object-type']) {
+    const w = world();
+    if (mode === 'denied') w.failClaim = true;
+    if (mode === 'lost-response') w.uncertainClaim = true;
+    if (mode === 'timeout') w.uncertainClaim = 'timeout';
+    if (mode === 'not-created') w.claimStatus = 200;
+    if (mode === 'wrong-response-sha') w.claimResponse = { ref: retryRef, object: { type: 'commit', sha: 'b'.repeat(40) } };
+    if (mode === 'wrong-response-ref') w.claimResponse = { ref: 'refs/heads/main', object: { type: 'commit', sha: TIP } };
+    if (mode === 'wrong-object-type') w.claimResponse = { ref: retryRef, object: { type: 'tag', sha: TIP } };
+    assert.equal((await w.sweep(snapshot)).mergeBlocked, true, mode);
+    assert.equal(retryCalls(w).length, 0, mode);
+    assert.equal(w.issues.length, 1, mode);
+    assert.equal(w.wakes.length, 1, mode);
+    assert.doesNotMatch(w.logs.join('\n'), /private response detail/, mode);
+    await w.sweep(snapshot);
+    assert.equal(retryCalls(w).length, 0, mode);
+    assert.equal(w.wakes.length, 1, mode);
+  }
+});
+
+test('an unreadable existing claim escalates once without dispatching or exposing response text', async () => {
+  const w = world([], { claimRefs: new Map([[retryRef, { ref: retryRef, object: { type: 'commit', sha: TIP } }]]) });
+  w.failClaimRead = true;
+  const snapshot = periodicHealth(run(17), periodicFailure());
+  assert.equal((await w.sweep(snapshot)).mergeBlocked, true);
+  assert.equal((await w.sweep(snapshot)).mergeBlocked, true);
+  assert.equal(retryCalls(w).length, 0);
+  assert.equal(w.issues.length, 1);
+  assert.equal(w.wakes.length, 1);
+  assert.match(w.logs.join('\n'), /claim read failed \(HTTP 403\)/);
+  assert.doesNotMatch(w.logs.join('\n'), /private response detail/);
+});
+
+test('an existing claim from a crashed dispatcher is not permission to dispatch again', async () => {
+  const snapshot = periodicHealth(run(17), periodicFailure());
+  for (const claim of [
+    { ref: retryRef, object: { type: 'commit', sha: TIP } },
+    { ref: retryRef, object: { type: 'commit', sha: 'b'.repeat(40) } },
+    { ref: 'refs/heads/main', object: { type: 'commit', sha: TIP } },
+  ]) {
+    const w = world([], { claimRefs: new Map([[retryRef, claim]]) });
+    assert.equal((await w.sweep(snapshot)).mergeBlocked, true);
+    assert.equal(retryCalls(w).length, 0);
+    assert.equal(w.issues.length, 1);
+    assert.ok(w.calls.some((call) => call.method === 'GET'
+      && call.path === '/git/ref/heads/automation/main-retry/Y2kueW1s/20-attempt-1'));
+  }
+});
+
+test('a rejected dispatch retains its claim across stale Issue reads and later sweeps', async () => {
+  const w = world([], { staleIssues: true });
+  w.failRetry = true;
+  const snapshot = periodicHealth(run(17), periodicFailure());
+  await w.sweep(snapshot);
+  w.failRetry = false;
+  await w.sweep(snapshot);
+  assert.equal(retryCalls(w).length, 1);
+  assert.equal(w.claimRefs.has(retryRef), true);
+});
+
+test('a claim cannot substitute for a current main SHA or prior same-SHA success', async () => {
+  const good = periodicHealth(run(17), periodicFailure());
+  for (const snapshot of [
+    { ...good, sha: 'b'.repeat(40) },
+    { ...good, sha: null },
+    { ...good, failures: [{ ...good.failures[0], priorSuccess: run(17, 'success', { head_sha: 'b'.repeat(40) }) }] },
+  ]) {
+    const w = world();
+    assert.equal((await w.sweep(snapshot)).mergeBlocked, true);
+    assert.equal(retryCalls(w).length, 0);
+    assert.equal(w.claimRefs.size, 0);
+  }
 });
 
 test('regular failure, different-SHA success or rejected retry preserves the incident', async () => {
