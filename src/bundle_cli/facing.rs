@@ -6,23 +6,26 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use openut_bundle::facing::{
-    DirectionBin, FacingAnalyzer, FacingBin, FacingConfig, FacingError, FacingLoss, FacingLossBin,
-    FacingMap, FacingMapEvent, FacingNight, FacingRepeat, FacingSummary, FacingTopBin, InputRange,
-    SteamVr, summarize,
+    DirectionBin, DongleFacingAnalyzer, DonglePose, FacingAnalyzer, FacingBin, FacingConfig,
+    FacingError, FacingLoss, FacingLossBin, FacingMap, FacingMapEvent, FacingNight, FacingRepeat,
+    FacingSummary, FacingTopBin, InputRange, SteamVr, summarize,
 };
 use openut_bundle::join::JoinConfig;
 use openut_bundle::loss::LossConfig;
 use openut_bundle::{Date, MapAliases, MapSession, TimeBase, TimeConfig, TimeParser, Timestamp};
 use openut_core::time::{LogTime, UtcOffset};
+use openut_dongle::projection::{RecordingDecoder, ReportProjection};
+use openut_dongle::record::{OmittedReason, Record, RecordReader, TrackerLabel};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
     Clock, Format, Options, bundle_config_table, columns, night_maps, orient_config_error, parse,
-    parse_date, parse_orient_table, read_error, read_settings, source, today,
+    parse_date, parse_orient_table, read_error, read_settings, recording_error, source, today,
+    wall_micros,
 };
 
-const USAGE: &str = "openut bundle facing --tracker NAME INPUT[,from=TIME][,to=TIME][,date=YYYY-MM-DD][,steamvr=YAW:Y:SCALE]... [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
+const USAGE: &str = "openut bundle facing --tracker NAME [--dongle] INPUT[,from=TIME][,to=TIME][,date=YYYY-MM-DD][,steamvr=YAW:Y:SCALE]... [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
 
 struct Input {
     path: PathBuf,
@@ -33,6 +36,7 @@ struct Input {
 
 struct FacingOptions {
     tracker: String,
+    dongle: bool,
     inputs: Vec<Input>,
     common: Options,
 }
@@ -72,10 +76,11 @@ fn parse_facing(mut args: impl Iterator<Item = OsString>) -> Result<Option<Facin
     let mut raw_inputs = Vec::new();
     let mut common = Vec::new();
     let mut tracker = None;
+    let mut dongle = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h")
-                if raw_inputs.is_empty() && common.is_empty() && tracker.is_none() =>
+                if raw_inputs.is_empty() && common.is_empty() && tracker.is_none() && !dongle =>
             {
                 return if args.next().is_none() {
                     Ok(None)
@@ -100,6 +105,7 @@ fn parse_facing(mut args: impl Iterator<Item = OsString>) -> Result<Option<Facin
                         .ok_or_else(usage)?,
                 );
             }
+            Some("--dongle") if !dongle => dongle = true,
             Some("--one-boot") => common.push(arg),
             Some(
                 "--columns" | "--config" | "--date" | "--clock-offset-s" | "--utc-offset"
@@ -113,6 +119,9 @@ fn parse_facing(mut args: impl Iterator<Item = OsString>) -> Result<Option<Facin
     }
 
     let tracker = tracker.ok_or_else(usage)?;
+    if dongle && !(tracker.len() == 1 && tracker.as_bytes()[0].is_ascii_uppercase()) {
+        return Err(usage());
+    }
     let first = raw_inputs.first().ok_or_else(usage)?;
     let common = parse(
         std::iter::once(OsString::from("losses"))
@@ -132,6 +141,7 @@ fn parse_facing(mut args: impl Iterator<Item = OsString>) -> Result<Option<Facin
     }
     Ok(Some(FacingOptions {
         tracker,
+        dongle,
         inputs,
         common,
     }))
@@ -259,6 +269,7 @@ pub(super) fn parse_config_table(table: &toml::Table) -> Result<FacingConfig, St
                     .and_then(|n| usize::try_from(n).ok())
                     .ok_or_else(orient_config_error)?;
             }
+            "dongle_gap_s" => config.dongle_gap_s = number()?,
             _ => return Err(orient_config_error()),
         }
     }
@@ -292,17 +303,23 @@ pub(super) fn run(
     let Some(options) = parse_facing(args)? else {
         return writeln!(out, "{USAGE}").map_err(read_error);
     };
-    let common = options.common;
+    let common = &options.common;
     let (config, loss, mut join) = config(common.config.as_deref())?;
+    if options.dongle {
+        return dongle(out, &options, config);
+    }
     join.one_boot = common.one_boot;
     let columns = columns(common.columns.as_deref())?;
-    let frame = if options.inputs.iter().any(|input| input.steamvr.is_some()) {
-        "steamvr"
-    } else {
-        "map"
-    };
     let mut analyzed = Vec::new();
-    for input in options.inputs {
+    for input in &options.inputs {
+        // A recording can otherwise look like an empty, unparsed CSV. Check
+        // the existing recording header so mixed sources cannot pass silently.
+        if openut_dongle::record::session::open_recording(&input.path)
+            .ok()
+            .is_some_and(|reader| RecordReader::new(reader).is_ok())
+        {
+            return Err(usage());
+        }
         let date = match input.date.or(common.date) {
             Some(date) => date,
             None => today()?,
@@ -371,13 +388,122 @@ pub(super) fn run(
         inputs.push(metadata);
     }
     let summary = summarize(config, reports).map_err(facing_error)?;
+    output(out, &options, config, &summary, inputs)
+}
+
+fn dongle(
+    out: &mut impl Write,
+    options: &FacingOptions,
+    config: FacingConfig,
+) -> Result<(), String> {
+    let common = &options.common;
+    // The parser permits a single A-Z label in recording mode.
+    let label = TrackerLabel(char::from(options.tracker.as_bytes()[0]));
+    let mut analyzed = Vec::new();
+    for input in &options.inputs {
+        // Raw recordings, exports, gzip and session folders use the same
+        // streaming reader and public projections as bundle align.
+        let mut reader = RecordReader::new(
+            openut_dongle::record::session::open_recording(&input.path)
+                .map_err(|_| recording_error())?,
+        )
+        .map_err(|_| recording_error())?;
+        let mut decoder = RecordingDecoder::new(reader.header().anonymized);
+        let mut analyzer =
+            DongleFacingAnalyzer::new(config, input.range, common.utc_minutes, input.steamvr)
+                .map_err(facing_error)?;
+        let mut rows = 0_u64;
+        while let Some(record) = reader.read_record().map_err(|_| recording_error())? {
+            let pose = match record {
+                Record::Input(report) => {
+                    // Alias assignment includes every input, even malformed
+                    // headers and text, before selecting the requested tracker.
+                    match decoder.decode(&report.bytes) {
+                        ReportProjection::Pose(pose) if pose.tracker == Some(label) => {
+                            Some(DonglePose {
+                                at: wall_micros(report.wall_ms)?,
+                                position: pose.position_m,
+                                // The typed projection already converts wire
+                                // x,y,z,w components to w,x,y,z.
+                                rotation_wxyz: pose
+                                    .rotation_wxyz
+                                    .filter(|_| !pose.failures.rotation),
+                                state: pose.tracking_status,
+                            })
+                        }
+                        _ => None,
+                    }
+                }
+                Record::Omitted {
+                    wall_ms,
+                    report_type: 0x28,
+                    tracker: Some(tracker),
+                    reason: OmittedReason::CheckFailed,
+                    ..
+                } if tracker == label => Some(DonglePose {
+                    at: wall_micros(wall_ms)?,
+                    position: None,
+                    rotation_wxyz: None,
+                    state: None,
+                }),
+                _ => None,
+            };
+            if let Some(pose) = pose {
+                rows = rows.saturating_add(1);
+                analyzer.push(pose).map_err(facing_error)?;
+            }
+        }
+        let report = analyzer.finish();
+        let clock = |at| timestamp(at, common.utc_minutes);
+        let metadata = json!({
+            "rows": rows,
+            "unparsed": reader.stats().malformed,
+            "no_rotation": report.no_rotation,
+            "inlier_unusable": report.inlier_unusable,
+            "sessions": 1,
+            "first": report.first.map(clock),
+            "last": report.last.map(clock),
+            "steamvr": input.steamvr.map(|frame| json!({
+                "yaw_deg": frame.yaw_deg,
+                "y_m": frame.y_m,
+                "scale": frame.scale,
+            })),
+        });
+        analyzed.push((report, metadata, &input.path));
+    }
+    analyzed.sort_by(|a, b| {
+        (a.0.first, a.0.last)
+            .cmp(&(b.0.first, b.0.last))
+            .then_with(|| a.2.cmp(b.2))
+    });
+    let (reports, inputs) = analyzed
+        .into_iter()
+        .map(|(report, metadata, _)| (report, metadata))
+        .unzip();
+    let summary = summarize(config, reports).map_err(facing_error)?;
+    output(out, options, config, &summary, inputs)
+}
+
+fn output(
+    out: &mut impl Write,
+    options: &FacingOptions,
+    config: FacingConfig,
+    summary: &FacingSummary,
+    inputs: Vec<Value>,
+) -> Result<(), String> {
+    let common = &options.common;
+    let frame = if options.inputs.iter().any(|input| input.steamvr.is_some()) {
+        "steamvr"
+    } else {
+        "map"
+    };
     match common.format {
         Format::Json => {
-            let fields = json!({
+            let mut fields = json!({
                 "schema": 1,
                 "tool": concat!("openut ", env!("CARGO_PKG_VERSION")),
                 "tracker": options.tracker,
-                "source": "bundle",
+                "source": if options.dongle { "dongle" } else { "bundle" },
                 "reference": {
                     "frame": frame,
                     "euler": config.euler.to_string(),
@@ -404,6 +530,9 @@ pub(super) fn run(
                 "repeats": summary.repeats.iter().map(|repeat| repeat_json(repeat, common.utc_minutes)).collect::<Vec<_>>(),
                 "top_bins": summary.top_bins.iter().map(|bin| top_bin_json(bin, common.utc_minutes)).collect::<Vec<_>>(),
             });
+            if options.dongle {
+                fields["config"]["facing.dongle_gap_s"] = json!(config.dongle_gap_s);
+            }
             let report = FacingJson {
                 fields,
                 nights: summary
@@ -421,7 +550,7 @@ pub(super) fn run(
             &options.tracker,
             frame,
             config,
-            &summary,
+            summary,
             common.utc_minutes,
         )
         .map_err(read_error),
@@ -508,12 +637,12 @@ fn bin_json(bin: &FacingBin) -> Value {
 }
 
 fn loss_json(loss: &FacingLoss, utc_minutes: i16) -> Value {
-    json!({
+    let mut value = json!({
         "id": loss.id,
         "start": timestamp(loss.start, utc_minutes),
         "duration_s": one_decimal(loss.duration_s),
         "unfinished": loss.unfinished,
-        "kind": loss.kind.as_str(),
+        "kind": loss.kind.map(|kind| kind.as_str()),
         "counted": loss.counted,
         "pre": loss.pre.map(direction_json),
         "held": loss.held.map(direction_json),
@@ -522,7 +651,11 @@ fn loss_json(loss: &FacingLoss, utc_minutes: i16) -> Value {
         "turn_deg": loss.turn_deg.map(one_decimal),
         "group": loss.group,
         "reloc": null,
-    })
+    });
+    if let Some(ended) = loss.ended {
+        value["ended"] = json!(ended.as_str());
+    }
+    value
 }
 
 fn night_json(night: &FacingNight, utc_minutes: i16) -> NightJson<'_> {

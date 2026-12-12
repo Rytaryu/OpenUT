@@ -1,8 +1,8 @@
-//! Streaming camera-facing statistics for tracker bundle CSV records.
+//! Streaming camera-facing statistics for tracker bundle and dongle records.
 
 use crate::join::JoinedRow;
 use crate::loss::{Kind, LossAnalyzer, LossConfig};
-use crate::orient::{CameraAxis, EulerSpec, vector_angle_deg};
+use crate::orient::{CameraAxis, EulerSpec, Rotation, vector_angle_deg};
 use crate::{Column, TimeBase};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -29,6 +29,7 @@ pub struct FacingConfig {
     pub long_loss_s: f64,
     pub near_deg: f64,
     pub top_bins: usize,
+    pub dongle_gap_s: f64,
 }
 
 impl Default for FacingConfig {
@@ -49,6 +50,7 @@ impl Default for FacingConfig {
             long_loss_s: 60.0,
             near_deg: 15.0,
             top_bins: 10,
+            dongle_gap_s: 5.0,
         }
     }
 }
@@ -62,6 +64,7 @@ impl FacingConfig {
             self.held_s,
             self.min_loss_s,
             self.long_loss_s,
+            self.dongle_gap_s,
         ];
         if !(0.000_001..=360.0).contains(&self.heading_deg)
             || !(0.000_001..=180.0).contains(&self.elev_deg)
@@ -75,6 +78,7 @@ impl FacingConfig {
                 .into_iter()
                 .all(|s| (0.0..i64::MAX as f64 / SECOND_US as f64).contains(&s))
             || micros(self.max_dt_s) == 0
+            || micros(self.dongle_gap_s) == 0
         {
             return Err(FacingError::InvalidConfig);
         }
@@ -172,7 +176,8 @@ pub struct FacingLoss {
     pub start: i64,
     pub duration_s: f64,
     pub unfinished: bool,
-    pub kind: Kind,
+    pub kind: Option<Kind>,
+    pub ended: Option<DongleLossEnd>,
     pub counted: bool,
     pub pre: Option<DirectionBin>,
     pub held: Option<DirectionBin>,
@@ -192,6 +197,7 @@ impl fmt::Debug for FacingLoss {
             .field("duration_s", &self.duration_s)
             .field("unfinished", &self.unfinished)
             .field("kind", &self.kind)
+            .field("ended", &self.ended)
             .field("counted", &self.counted)
             .field("pre", &self.pre)
             .field("held", &self.held)
@@ -200,6 +206,25 @@ impl fmt::Debug for FacingLoss {
             .field("turn_deg", &self.turn_deg)
             .field("group", &self.group)
             .finish()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DongleLossEnd {
+    Tracking,
+    OtherState,
+    Gap,
+    RecordEnd,
+}
+
+impl DongleLossEnd {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tracking => "tracking",
+            Self::OtherState => "other_state",
+            Self::Gap => "gap",
+            Self::RecordEnd => "record_end",
+        }
     }
 }
 
@@ -385,11 +410,12 @@ impl Histogram {
 
     fn finish(self, key: BinKey, min_us: i64) -> FacingBin {
         let (mut median, mut p10) = (None, None);
-        if self.time_us >= i128::from(min_us) && self.rows > 0 {
-            let low = self.value_at((self.rows - 1) / 2);
-            let high = self.value_at(self.rows / 2);
+        let inliers: u64 = self.counts.iter().sum();
+        if self.time_us >= i128::from(min_us) && inliers > 0 {
+            let low = self.value_at((inliers - 1) / 2);
+            let high = self.value_at(inliers / 2);
             median = low.zip(high).map(|(lo, hi)| f64::from(lo + hi) / 2.0);
-            p10 = self.value_at((self.rows - 1) / 10);
+            p10 = self.value_at((inliers - 1) / 10);
         }
         FacingBin {
             direction: DirectionBin {
@@ -758,7 +784,7 @@ struct TrackingRow {
 #[derive(Clone, Copy)]
 struct DirectionSample {
     at: i64,
-    vector: [f64; 3],
+    vector: Option<[f64; 3]>,
     height: Option<f64>,
 }
 
@@ -885,8 +911,11 @@ impl FacingAnalyzer {
 
         if tracked {
             if let Some(vector) = vector {
-                self.recent
-                    .push_back(DirectionSample { at, vector, height });
+                self.recent.push_back(DirectionSample {
+                    at,
+                    vector: Some(vector),
+                    height,
+                });
             }
             let bin = vector.zip(height).and_then(|(vector, height)| {
                 let direction = self.bin_direction(vector);
@@ -927,49 +956,22 @@ impl FacingAnalyzer {
     }
 
     fn track_interval(&mut self, row: TrackingRow, next: i64) {
-        let mut at = self.range.from.map_or(row.at, |from| from.max(row.at));
-        let cap = row.at.saturating_add(micros(self.config.max_dt_s));
-        let end = next.min(cap).min(self.range.to.unwrap_or(i64::MAX));
-        while at < end {
-            // at is no earlier than row.at, whose local day was already validated.
-            let Ok(night) = self.night_at(at) else {
-                return;
-            };
-            let stop = end.min(night.saturating_add(DAY_US));
-            let duration = i128::from(stop) - i128::from(at);
-            let totals = self.report.nights.entry(night).or_default();
-            totals.tracking_us += duration;
-            if let Some(key) = row.bin {
-                totals.binned_us += duration;
-                totals.bins.entry(key).or_default().time_us += duration;
-            }
-            at = stop;
-        }
+        track_interval(
+            &mut self.report,
+            self.config,
+            self.range,
+            self.utc_offset_us,
+            row,
+            next,
+        );
     }
 
     fn bin_direction(&self, vector: [f64; 3]) -> DirectionBin {
-        let (heading, elev) = direction_angles(vector);
-        let heading = self
-            .steamvr
-            .map_or(heading, |transform| heading - transform.yaw_deg);
-        self.config.direction_bin(heading, elev)
-    }
-
-    fn reference_direction(&self, [x, y, z]: [f64; 3]) -> [f64; 3] {
-        match self.steamvr {
-            None => [x, y, z],
-            Some(transform) => {
-                let (sine, cosine) = transform.yaw_deg.to_radians().sin_cos();
-                [cosine * x + sine * z, y, cosine * z - sine * x]
-            }
-        }
+        bin_direction(self.config, self.steamvr, vector)
     }
 
     fn bin_height(&self, height: f64) -> Option<f64> {
-        self.config.height_bin(
-            self.steamvr
-                .map_or(height, |transform| height * transform.scale + transform.y_m),
-        )
+        bin_height(self.config, self.steamvr, height)
     }
 
     fn observe_loss(&mut self, at: i64, night: i64, in_range: bool, vector: Option<[f64; 3]>) {
@@ -982,33 +984,7 @@ impl FacingAnalyzer {
             self.close_direction();
         }
         if let Some((id, true)) = active.filter(|_| in_range) {
-            let pre = stable_direction(
-                self.recent
-                    .iter()
-                    .filter(|row| row.at < at)
-                    .map(|row| row.vector),
-                self.config,
-            );
-            let mut height_count = 0;
-            let mut height = 0.0;
-            for value in self
-                .recent
-                .iter()
-                .filter(|row| row.at < at)
-                .filter_map(|row| row.height)
-            {
-                height_count += 1;
-                height += value;
-            }
-            self.open = Some(OpenDirection {
-                id,
-                at,
-                night,
-                pre,
-                height: (height_count >= self.config.min_samples)
-                    .then(|| height / height_count as f64),
-                held: Vec::new(),
-            });
+            self.open = Some(start_direction(id, at, night, &self.recent, self.config));
         }
         if let Some(open) = &mut self.open
             && let Some(vector) = vector
@@ -1020,23 +996,9 @@ impl FacingAnalyzer {
 
     fn close_direction(&mut self) {
         if let Some(open) = self.open.take() {
-            let held = stable_direction(open.held.iter().copied(), self.config);
-            let directions = LossDirections {
-                at: open.at,
-                night: open.night,
-                pre: open.pre.map(|pre| self.bin_direction(pre)),
-                held: held.map(|held| self.bin_direction(held)),
-                height: open.height.and_then(|height| self.bin_height(height)),
-                turn_deg: open
-                    .pre
-                    .zip(held)
-                    .map(|(pre, held)| vector_angle_deg(pre, held)),
-                direction: open
-                    .pre
-                    .or(held)
-                    .map(|vector| self.reference_direction(vector)),
-            };
-            self.loss_directions.insert(open.id, directions);
+            let id = open.id;
+            let directions = finish_direction(open, self.config, self.steamvr);
+            self.loss_directions.insert(id, directions);
         }
     }
 
@@ -1058,7 +1020,8 @@ impl FacingAnalyzer {
                         start: direction.at,
                         duration_s: loss.duration_s,
                         unfinished: loss.unfinished,
-                        kind: loss.kind,
+                        kind: Some(loss.kind),
+                        ended: None,
                         counted: dir_from.is_some()
                             && loss.duration_s >= self.config.min_loss_s
                             && loss.kind != Kind::FrameGap,
@@ -1073,6 +1036,319 @@ impl FacingAnalyzer {
             }
         }
         self.report
+    }
+}
+
+/// A selected tracker's pose. Invalid numeric components remain absent without
+/// removing the state or timestamp that ends the preceding pose's interval.
+#[derive(Clone, Copy)]
+pub struct DonglePose {
+    pub at: i64,
+    pub position: Option<[f64; 3]>,
+    pub rotation_wxyz: Option<[f64; 4]>,
+    pub state: Option<i8>,
+}
+
+impl fmt::Debug for DonglePose {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DonglePose")
+            .field("at", &self.at)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reduces one recording session without retaining its poses. Unlike bundle
+/// loss classification, dongle losses are consecutive states 3/4 after state 2.
+pub struct DongleFacingAnalyzer {
+    config: FacingConfig,
+    range: InputRange,
+    utc_offset_us: i64,
+    steamvr: Option<SteamVr>,
+    report: FacingInput,
+    previous: Option<TrackingRow>,
+    recent: VecDeque<DirectionSample>,
+    open: Option<OpenDirection>,
+    last_at: Option<i64>,
+    tracked_once: bool,
+}
+
+impl DongleFacingAnalyzer {
+    pub fn new(
+        config: FacingConfig,
+        range: InputRange,
+        utc_minutes: i16,
+        steamvr: Option<SteamVr>,
+    ) -> Result<Self, FacingError> {
+        config.validate()?;
+        if steamvr.is_some_and(|transform| !transform.valid()) {
+            return Err(FacingError::InvalidConfig);
+        }
+        if range
+            .from
+            .zip(range.to)
+            .is_some_and(|(from, to)| from >= to)
+        {
+            return Err(FacingError::InvalidRange);
+        }
+        Ok(Self {
+            config,
+            range,
+            utc_offset_us: i64::from(utc_minutes) * 60 * SECOND_US,
+            steamvr,
+            report: FacingInput::default(),
+            previous: None,
+            recent: VecDeque::new(),
+            open: None,
+            last_at: None,
+            tracked_once: false,
+        })
+    }
+
+    pub fn push(&mut self, pose: DonglePose) -> Result<(), FacingError> {
+        let at = pose.at;
+        let night = night_at(at, self.utc_offset_us)?;
+        if self.last_at.is_some_and(|last| at < last) {
+            return Err(FacingError::OutOfOrder);
+        }
+        if let Some(previous) = self.previous.take() {
+            track_interval(
+                &mut self.report,
+                self.config,
+                self.range,
+                self.utc_offset_us,
+                previous,
+                at,
+            );
+        }
+        if let Some(last) = self.last_at
+            && i128::from(at) - i128::from(last) > i128::from(micros(self.config.dongle_gap_s))
+        {
+            self.close_loss(last, DongleLossEnd::Gap);
+            self.recent.clear();
+        }
+        self.last_at = Some(at);
+
+        let in_range = self.range.contains(at);
+        if in_range {
+            self.report.first.get_or_insert(at);
+            self.report.last = Some(at);
+            self.report.nights.entry(night).or_default();
+        }
+        let vector = pose
+            .rotation_wxyz
+            .and_then(Rotation::from_quaternion)
+            .map(|rotation| rotation.camera_direction(self.config.camera_axis));
+        let height = pose
+            .position
+            .filter(|position| position.iter().all(|value| value.is_finite()))
+            .map(|position| position[1]);
+        while self
+            .recent
+            .front()
+            .is_some_and(|row| row.at < at.saturating_sub(micros(self.config.pre_s)))
+        {
+            self.recent.pop_front();
+        }
+
+        let lost = matches!(pose.state, Some(3 | 4));
+        if !lost {
+            self.close_loss(
+                at,
+                if pose.state == Some(2) {
+                    DongleLossEnd::Tracking
+                } else {
+                    DongleLossEnd::OtherState
+                },
+            );
+        } else if self.tracked_once && self.open.is_none() {
+            self.open = Some(start_direction(0, at, night, &self.recent, self.config));
+        }
+        if pose.state == Some(3)
+            && let Some(open) = &mut self.open
+            && let Some(vector) = vector
+            && i128::from(at) - i128::from(open.at) <= i128::from(micros(self.config.held_s))
+        {
+            open.held.push(vector);
+        }
+
+        if pose.state == Some(2) {
+            self.tracked_once = true;
+            self.recent
+                .push_back(DirectionSample { at, vector, height });
+            let bin = vector.zip(height).and_then(|(vector, height)| {
+                let direction = bin_direction(self.config, self.steamvr, vector);
+                bin_height(self.config, self.steamvr, height)
+                    .map(|height| BinKey::new(direction, height))
+            });
+            if in_range {
+                if let Some(key) = bin {
+                    self.report
+                        .nights
+                        .entry(night)
+                        .or_default()
+                        .bins
+                        .entry(key)
+                        .or_default()
+                        .rows += 1;
+                } else {
+                    self.report.no_rotation += 1;
+                }
+            }
+            self.previous = Some(TrackingRow { at, bin });
+        }
+        Ok(())
+    }
+
+    fn close_loss(&mut self, at: i64, ended: DongleLossEnd) {
+        let Some(open) = self.open.take() else {
+            return;
+        };
+        if !self.range.contains(open.at) {
+            return;
+        }
+        let duration_s = seconds(i128::from(at) - i128::from(open.at));
+        let direction = finish_direction(open, self.config, self.steamvr);
+        let dir_from = direction
+            .pre
+            .map(|_| "pre")
+            .or_else(|| direction.held.map(|_| "held"));
+        self.report
+            .nights
+            .entry(direction.night)
+            .or_default()
+            .losses
+            .push(FacingLoss {
+                id: 0, // Assigned by night when inputs are combined.
+                start: direction.at,
+                duration_s,
+                unfinished: ended == DongleLossEnd::RecordEnd,
+                kind: None,
+                ended: Some(ended),
+                counted: dir_from.is_some() && duration_s >= self.config.min_loss_s,
+                pre: direction.pre,
+                held: direction.held,
+                dir_from,
+                height_m: direction.height,
+                turn_deg: direction.turn_deg,
+                group: None,
+                direction: direction.direction,
+            });
+    }
+
+    pub fn finish(mut self) -> FacingInput {
+        // The last selected pose is the measured end. Do not extrapolate from
+        // another tracker, a footer, or the absence of a recording footer.
+        if let Some(last) = self.last_at {
+            self.close_loss(last, DongleLossEnd::RecordEnd);
+        }
+        self.report
+    }
+}
+
+fn start_direction(
+    id: u64,
+    at: i64,
+    night: i64,
+    recent: &VecDeque<DirectionSample>,
+    config: FacingConfig,
+) -> OpenDirection {
+    let pre = stable_direction(
+        recent
+            .iter()
+            .filter(|row| row.at < at)
+            .filter_map(|row| row.vector),
+        config,
+    );
+    let mut height_count = 0;
+    let mut height = 0.0;
+    for value in recent
+        .iter()
+        .filter(|row| row.at < at)
+        .filter_map(|row| row.height)
+    {
+        height_count += 1;
+        height += value;
+    }
+    OpenDirection {
+        id,
+        at,
+        night,
+        pre,
+        height: (height_count >= config.min_samples).then(|| height / height_count as f64),
+        held: Vec::new(),
+    }
+}
+
+fn finish_direction(
+    open: OpenDirection,
+    config: FacingConfig,
+    steamvr: Option<SteamVr>,
+) -> LossDirections {
+    let held = stable_direction(open.held.iter().copied(), config);
+    LossDirections {
+        at: open.at,
+        night: open.night,
+        pre: open.pre.map(|pre| bin_direction(config, steamvr, pre)),
+        held: held.map(|held| bin_direction(config, steamvr, held)),
+        height: open
+            .height
+            .and_then(|height| bin_height(config, steamvr, height)),
+        turn_deg: open
+            .pre
+            .zip(held)
+            .map(|(pre, held)| vector_angle_deg(pre, held)),
+        direction: open
+            .pre
+            .or(held)
+            .map(|vector| reference_direction(steamvr, vector)),
+    }
+}
+
+fn bin_direction(config: FacingConfig, steamvr: Option<SteamVr>, vector: [f64; 3]) -> DirectionBin {
+    let (heading, elev) = direction_angles(vector);
+    let heading = steamvr.map_or(heading, |transform| heading - transform.yaw_deg);
+    config.direction_bin(heading, elev)
+}
+
+fn reference_direction(steamvr: Option<SteamVr>, [x, y, z]: [f64; 3]) -> [f64; 3] {
+    match steamvr {
+        None => [x, y, z],
+        Some(transform) => {
+            let (sine, cosine) = transform.yaw_deg.to_radians().sin_cos();
+            [cosine * x + sine * z, y, cosine * z - sine * x]
+        }
+    }
+}
+
+fn bin_height(config: FacingConfig, steamvr: Option<SteamVr>, height: f64) -> Option<f64> {
+    config.height_bin(steamvr.map_or(height, |transform| height * transform.scale + transform.y_m))
+}
+
+fn track_interval(
+    report: &mut FacingInput,
+    config: FacingConfig,
+    range: InputRange,
+    utc_offset_us: i64,
+    row: TrackingRow,
+    next: i64,
+) {
+    let mut at = range.from.map_or(row.at, |from| from.max(row.at));
+    let cap = row.at.saturating_add(micros(config.max_dt_s));
+    let end = next.min(cap).min(range.to.unwrap_or(i64::MAX));
+    while at < end {
+        let Ok(night) = night_at(at, utc_offset_us) else {
+            return;
+        };
+        let stop = end.min(night.saturating_add(DAY_US));
+        let duration = i128::from(stop) - i128::from(at);
+        let totals = report.nights.entry(night).or_default();
+        totals.tracking_us += duration;
+        if let Some(key) = row.bin {
+            totals.binned_us += duration;
+            totals.bins.entry(key).or_default().time_us += duration;
+        }
+        at = stop;
     }
 }
 
@@ -1359,7 +1635,7 @@ mod tests {
         assert_eq!(losses[0].duration_s, 1.5);
         assert!(losses[0].dir_from.is_some());
         assert!(!losses[0].counted);
-        assert_eq!(losses[1].kind, Kind::FrameGap);
+        assert_eq!(losses[1].kind, Some(Kind::FrameGap));
         assert_eq!(losses[1].duration_s, 3.0);
         assert!(losses[1].dir_from.is_some());
         assert!(!losses[1].counted);
@@ -1383,7 +1659,8 @@ mod tests {
                     start: at + index as i64 * 100 * SECOND_US,
                     duration_s,
                     unfinished: false,
-                    kind: Kind::VisualFeatures,
+                    kind: Some(Kind::VisualFeatures),
+                    ended: None,
                     counted,
                     pre: Some(config.direction_bin(heading, elev)),
                     held: None,
@@ -1697,5 +1974,328 @@ mod tests {
         for coordinate in exact.into_iter().filter(|value| value.abs() > 0.01) {
             assert!(!debug.contains(&coordinate.to_string()));
         }
+    }
+
+    fn dongle_pose(ms: i64, state: Option<i8>, heading: f64) -> DonglePose {
+        DonglePose {
+            at: AT + ms * 1000,
+            position: Some([0.0, 0.6, 0.0]),
+            rotation_wxyz: FacingConfig::default()
+                .euler
+                .rotation([-heading.to_radians(), 137.0_f64.to_radians(), 0.0])
+                .map(Rotation::quaternion),
+            state,
+        }
+    }
+
+    fn dongle_input(
+        config: FacingConfig,
+        range: InputRange,
+        steamvr: Option<SteamVr>,
+        poses: impl IntoIterator<Item = DonglePose>,
+    ) -> FacingInput {
+        let mut analyzer = DongleFacingAnalyzer::new(config, range, 0, steamvr).unwrap();
+        for pose in poses {
+            analyzer.push(pose).unwrap();
+        }
+        analyzer.finish()
+    }
+
+    fn dongle_summary(poses: impl IntoIterator<Item = DonglePose>) -> FacingSummary {
+        let config = FacingConfig::default();
+        summarize(
+            config,
+            vec![dongle_input(config, InputRange::default(), None, poses)],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn dongle_replay_requires_tracking_and_keeps_state_three_four_as_one_loss() {
+        let mut poses = vec![
+            dongle_pose(0, Some(3), 156.0),
+            dongle_pose(100, Some(4), 156.0),
+            dongle_pose(200, Some(2), 156.0),
+        ];
+        poses.extend((0..30).map(|second| {
+            dongle_pose(
+                300 + second * 1000,
+                Some(if second % 2 == 0 { 3 } else { 4 }),
+                156.0,
+            )
+        }));
+        poses.push(dongle_pose(30_300, Some(2), 156.0));
+        let report = dongle_summary(poses);
+        let losses = &report.nights[0].losses;
+        assert_eq!(losses.len(), 1);
+        assert_eq!(losses[0].start, AT + 300_000);
+        assert_eq!(losses[0].duration_s, 30.0);
+        assert_eq!(losses[0].ended, Some(DongleLossEnd::Tracking));
+        assert_eq!(losses[0].kind, None);
+        assert!(!losses[0].unfinished);
+
+        for state in [None, Some(-1), Some(0), Some(1), Some(9)] {
+            let report = dongle_summary([
+                dongle_pose(0, Some(2), 156.0),
+                dongle_pose(100, Some(3), 156.0),
+                dongle_pose(2100, state, 156.0),
+                dongle_pose(2200, Some(4), 156.0),
+                dongle_pose(4200, Some(2), 156.0),
+            ]);
+            let losses = &report.nights[0].losses;
+            assert_eq!(losses.len(), 2, "state {state:?}");
+            assert_eq!(losses[0].duration_s, 2.0);
+            assert_eq!(losses[0].ended, Some(DongleLossEnd::OtherState));
+            assert_eq!(losses[1].duration_s, 2.0);
+            assert_eq!(losses[1].ended, Some(DongleLossEnd::Tracking));
+        }
+        assert!(
+            dongle_summary([
+                dongle_pose(0, Some(3), 156.0),
+                dongle_pose(2000, Some(4), 156.0),
+            ])
+            .nights[0]
+                .losses
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn dongle_gap_is_strict_and_record_end_uses_the_last_selected_pose() {
+        let report = dongle_summary([
+            dongle_pose(0, Some(2), 156.0),
+            dongle_pose(100, Some(3), 156.0),
+            dongle_pose(5100, Some(4), 156.0), // Exactly five seconds is continuous.
+            dongle_pose(5101, Some(3), 156.0),
+            dongle_pose(11_101, Some(3), 156.0),
+            dongle_pose(12_101, Some(3), 156.0),
+        ]);
+        let losses = &report.nights[0].losses;
+        assert_eq!(losses.len(), 2);
+        assert_eq!(losses[0].duration_s, 5.001);
+        assert_eq!(losses[0].ended, Some(DongleLossEnd::Gap));
+        assert!(!losses[0].unfinished);
+        assert_eq!(losses[1].start, AT + 11_101_000);
+        assert_eq!(losses[1].duration_s, 1.0);
+        assert_eq!(losses[1].ended, Some(DongleLossEnd::RecordEnd));
+        assert!(losses[1].unfinished);
+        assert_eq!(losses[1].pre, None);
+
+        let config = FacingConfig {
+            dongle_gap_s: 1.0,
+            ..FacingConfig::default()
+        };
+        let input = dongle_input(
+            config,
+            InputRange::default(),
+            None,
+            [
+                dongle_pose(0, Some(2), 156.0),
+                dongle_pose(100, Some(3), 156.0),
+                dongle_pose(1200, Some(4), 156.0),
+            ],
+        );
+        let report = summarize(config, vec![input]).unwrap();
+        assert_eq!(report.nights[0].losses.len(), 2);
+        assert_eq!(report.nights[0].losses[0].duration_s, 0.0);
+        assert_eq!(report.nights[0].losses[0].ended, Some(DongleLossEnd::Gap));
+    }
+
+    #[test]
+    fn dongle_held_uses_only_state_three_and_short_losses_are_not_counted() {
+        let mut poses: Vec<_> = (0..5)
+            .map(|index| {
+                dongle_pose(
+                    index * 100,
+                    Some(2),
+                    if index % 2 == 0 { 66.0 } else { 156.0 },
+                )
+            })
+            .collect();
+        poses.extend((5..10).map(|index| dongle_pose(index * 100, Some(4), 66.0)));
+        poses.extend((10..15).map(|index| dongle_pose(index * 100, Some(3), 156.0)));
+        poses.push(dongle_pose(1500, Some(4), 66.0));
+        poses.push(dongle_pose(3000, Some(2), 156.0));
+        let report = dongle_summary(poses);
+        let loss = &report.nights[0].losses[0];
+        assert_eq!(loss.pre, None);
+        assert_eq!(loss.dir_from, Some("held"));
+        assert_eq!(
+            loss.held,
+            Some(DirectionBin {
+                heading: 150.0,
+                elev: 45.0,
+            })
+        );
+        assert_eq!(loss.height_m, Some(0.5));
+        assert_eq!(loss.turn_deg, None);
+        assert!(loss.counted);
+
+        let mut poses: Vec<_> = (0..5)
+            .map(|index| dongle_pose(index * 100, Some(2), 156.0))
+            .collect();
+        poses.extend((5..10).map(|index| dongle_pose(index * 100, Some(4), 66.0)));
+        poses.push(dongle_pose(1050, Some(2), 156.0));
+        let report = dongle_summary(poses);
+        let loss = &report.nights[0].losses[0];
+        assert!(loss.pre.is_some());
+        assert_eq!(loss.held, None);
+        assert_eq!(loss.duration_s, 0.55);
+        assert!(!loss.counted);
+
+        let mut poses = vec![dongle_pose(0, Some(2), 156.0)];
+        poses.extend((0..12).map(|second| dongle_pose(100 + second * 1000, Some(4), 66.0)));
+        poses.extend((0..5).map(|index| dongle_pose(11_200 + index * 100, Some(3), 156.0)));
+        let report = dongle_summary(poses);
+        assert_eq!(report.nights[0].losses[0].held, None); // After the held window.
+    }
+
+    #[test]
+    fn dongle_tracking_ends_at_every_pose_and_never_fabricates_inliers() {
+        let config = FacingConfig {
+            min_bin_s: 0.0,
+            ..FacingConfig::default()
+        };
+        let mut invalid_loss_pose = dongle_pose(40, Some(3), 156.0);
+        invalid_loss_pose.rotation_wxyz = None;
+        let input = dongle_input(
+            config,
+            InputRange::default(),
+            None,
+            [
+                dongle_pose(0, Some(2), 156.0),
+                invalid_loss_pose,
+                dongle_pose(3040, Some(2), 156.0),
+                dongle_pose(3080, Some(4), 156.0),
+                dongle_pose(6080, Some(2), 156.0),
+                dongle_pose(6120, None, 156.0),
+                dongle_pose(9120, Some(2), 156.0),
+                dongle_pose(11_120, Some(2), 156.0),
+            ],
+        );
+        assert_eq!(input.inlier_unusable, 0);
+        let report = summarize(config, vec![input]).unwrap();
+        let night = &report.nights[0];
+        assert_eq!(night.tracking_s, 0.42);
+        assert_eq!(night.binned_s, 0.42);
+        assert_eq!(night.bins[0].rows, 5);
+        assert_eq!(night.bins[0].inlier_median, None);
+        assert_eq!(night.bins[0].inlier_p10, None);
+        assert_eq!(report.top_bins[0].by_night[0].inlier_median, None);
+        assert!(night.maps.is_empty());
+    }
+
+    #[test]
+    fn dongle_reuses_reference_noon_splitting_and_range_clipping() {
+        let config = FacingConfig::default();
+        let noon = night_at(AT, 0).unwrap() + DAY_US;
+        let poses = [-100_000, 100_000, 300_000].map(|offset| DonglePose {
+            at: noon + offset,
+            ..dongle_pose(0, Some(2), 5.0)
+        });
+        let input = dongle_input(
+            config,
+            InputRange {
+                from: Some(noon - 50_000),
+                to: Some(noon + 200_000),
+            },
+            Some(SteamVr {
+                yaw_deg: 8.0,
+                y_m: 0.1,
+                scale: 0.98,
+            }),
+            poses,
+        );
+        let report = summarize(config, vec![input]).unwrap();
+        assert_eq!(report.nights.len(), 2);
+        for (night, seconds, rows) in [(&report.nights[0], 0.05, 0), (&report.nights[1], 0.2, 1)] {
+            assert_eq!(night.tracking_s, seconds);
+            assert_eq!(night.binned_s, seconds);
+            assert_eq!(night.bins[0].rows, rows);
+            assert_eq!(night.bins[0].direction.heading, 330.0);
+            assert_eq!(night.bins[0].direction.elev, 45.0);
+            assert_eq!(night.bins[0].height_m, 0.5);
+        }
+    }
+
+    #[test]
+    fn dongle_range_excludes_a_loss_started_before_it_without_restarting_it() {
+        let config = FacingConfig::default();
+        let input = dongle_input(
+            config,
+            InputRange {
+                from: Some(AT + SECOND_US),
+                to: Some(AT + 4_500_000),
+            },
+            None,
+            [
+                dongle_pose(0, Some(2), 156.0),
+                dongle_pose(500, Some(3), 156.0),
+                dongle_pose(1500, Some(3), 156.0),
+                dongle_pose(2500, Some(4), 156.0),
+                dongle_pose(3000, Some(2), 156.0),
+                dongle_pose(3500, Some(2), 156.0),
+                dongle_pose(4000, Some(3), 156.0),
+                dongle_pose(5000, Some(3), 156.0),
+                dongle_pose(6000, Some(4), 156.0),
+                dongle_pose(6500, Some(2), 156.0),
+            ],
+        );
+        let report = summarize(config, vec![input]).unwrap();
+        let losses = &report.nights[0].losses;
+        assert_eq!(losses.len(), 1);
+        assert_eq!(losses[0].start, AT + 4 * SECOND_US);
+        assert_eq!(losses[0].duration_s, 2.5);
+        assert_eq!(losses[0].ended, Some(DongleLossEnd::Tracking));
+    }
+
+    #[test]
+    fn dongle_invalid_rotation_keeps_height_samples_and_unknown_state_ends_loss() {
+        let config = FacingConfig::default();
+        let mut poses: Vec<_> = (0..5)
+            .map(|index| DonglePose {
+                rotation_wxyz: None,
+                ..dongle_pose(index * 100, Some(2), 156.0)
+            })
+            .collect();
+        poses.extend((5..10).map(|index| dongle_pose(index * 100, Some(3), 156.0)));
+        poses.push(DonglePose {
+            position: None,
+            rotation_wxyz: None,
+            ..dongle_pose(2500, None, 156.0)
+        });
+        let input = dongle_input(config, InputRange::default(), None, poses);
+        assert_eq!(input.no_rotation, 5);
+        let report = summarize(config, vec![input]).unwrap();
+        let loss = &report.nights[0].losses[0];
+        assert_eq!(loss.pre, None);
+        assert_eq!(loss.dir_from, Some("held"));
+        assert_eq!(loss.height_m, Some(0.5));
+        assert_eq!(loss.ended, Some(DongleLossEnd::OtherState));
+        assert!(loss.counted);
+        assert_eq!(report.nights[0].binned_s, 0.0);
+        assert_eq!(report.nights[0].tracking_s, 0.5);
+    }
+
+    #[test]
+    fn dongle_bad_configuration_and_reversed_timestamps_are_errors() {
+        for dongle_gap_s in [0.0, -1.0, f64::INFINITY, f64::NAN] {
+            let config = FacingConfig {
+                dongle_gap_s,
+                ..FacingConfig::default()
+            };
+            assert!(matches!(config.validate(), Err(FacingError::InvalidConfig)));
+        }
+        let mut analyzer =
+            DongleFacingAnalyzer::new(FacingConfig::default(), InputRange::default(), 0, None)
+                .unwrap();
+        analyzer.push(dongle_pose(1000, Some(2), 156.0)).unwrap();
+        assert_eq!(
+            analyzer.push(dongle_pose(0, Some(3), 156.0)),
+            Err(FacingError::OutOfOrder)
+        );
+        analyzer.push(dongle_pose(1040, Some(2), 156.0)).unwrap();
+        let report = summarize(FacingConfig::default(), vec![analyzer.finish()]).unwrap();
+        assert_eq!(report.nights[0].tracking_s, 0.04);
     }
 }
