@@ -9,6 +9,52 @@ const runId = (run) => Number.isSafeInteger(run?.id) && run.id > 0;
 const record = (workflow, run) => `<!-- handoff:main-failed ${encodeURIComponent(workflow)} ${run.id} ${attempt(run)} -->`;
 const notification = (workflow, run) => `<!-- handoff:main-notified ${encodeURIComponent(workflow)} ${run.id} ${attempt(run)} -->`;
 
+function retryClaimRef(failure, sha, main) {
+  const run = failure.run;
+  const prior = failure.priorSuccess;
+  if (typeof failure.workflow !== 'string' || !failure.workflow || Buffer.byteLength(failure.workflow) > 255
+      || !/^[\da-f]{40}$/.test(sha ?? '') || !runId(run) || !runId(prior)
+      || run.head_sha !== sha || prior.head_sha !== sha || prior.id >= run.id
+      || run.head_branch !== main || prior.head_branch !== main
+      || run.event !== 'schedule' || run.status !== 'completed' || run.run_attempt !== 1
+      || run.conclusion !== 'startup_failure' || prior.status !== 'completed' || prior.conclusion !== 'success') return null;
+  const workflow = Buffer.from(failure.workflow).toString('base64url');
+  return `refs/heads/automation/main-retry/${workflow}/${run.id}-attempt-1`;
+}
+
+const matchesClaim = (claim, ref, sha) => claim?.ref === ref
+  && claim.object?.type === 'commit' && claim.object.sha === sha;
+const errorStatus = (error) => Number.isInteger(error?.status) && error.status >= 100 && error.status <= 599
+  ? error.status : 'unknown';
+
+async function claimMainRetry(gh, failure, sha, main, log) {
+  const ref = retryClaimRef(failure, sha, main);
+  if (!ref) { log('Main CI retry claim rejected: invalid snapshot'); return false; }
+  try {
+    // Creating a ref is atomic, unlike listing Issues or observing a run's
+    // eventually updated attempt. Only the successful creator owns this retry.
+    const created = await gh.call('POST', '/git/refs', { ref, sha });
+    if (!created.ok) throw Object.assign(new Error('Retry claim was not created'), { status: created.status });
+    if (created.status === 201 && matchesClaim(created.data, ref, sha)) return true;
+    log('Main CI retry claim rejected: creation response did not verify the exact ref and SHA');
+  } catch (error) {
+    if (errorStatus(error) === 422) {
+      try {
+        const existing = await gh.must('GET', `/git/ref/${ref.slice('refs/'.length)}`);
+        log(`Main CI retry claim ${matchesClaim(existing, ref, sha) ? 'already exists' : 'has an unexpected ref or SHA'}`);
+      } catch (readError) {
+        log(`Main CI retry claim read failed (HTTP ${errorStatus(readError)})`);
+      }
+    } else {
+      // A lost response may have created the ref. Never infer ownership or
+      // retry this write; the normal incident path records the uncertainty.
+      log(`Main CI retry claim creation failed (HTTP ${errorStatus(error)})`);
+    }
+  }
+  // Claims intentionally remain: deleting one would permit stale-event replay.
+  return false;
+}
+
 export function mainCheckState(runs, main, mainSha = null) {
   const eligible = runs.filter((run) => run.head_branch === main && MAIN_EVENTS.has(run.event) && runId(run)
       && (!mainSha || run.head_sha === mainSha))
@@ -171,12 +217,14 @@ export async function syncMainIncidents(gh, {
           old.workflow === retry.workflow && old.id === retry.run.id))) {
       const { id, head_sha: sha, run_attempt: runAttempt, conclusion } = retry.run;
       const evidence = `${retry.workflow} run ${id} attempt ${runAttempt} ${sha} (${conclusion}, same-SHA success ${retry.priorSuccess.id})`;
-      try {
-        await gh.must('POST', `/actions/runs/${id}/rerun-failed-jobs`);
-        log(`Main CI failed jobs retry requested: ${evidence}`);
-        return { openIncidents, protectedIssueNumbers, mergeBlocked: true };
-      } catch (error) {
-        log(`Main CI failed jobs retry request failed: ${evidence} (HTTP ${error.status ?? 'unknown'})`);
+      if (await claimMainRetry(gh, retry, health.sha, main, log)) {
+        try {
+          await gh.must('POST', `/actions/runs/${id}/rerun-failed-jobs`);
+          log(`Main CI failed jobs retry requested: ${evidence}`);
+          return { openIncidents, protectedIssueNumbers, mergeBlocked: true };
+        } catch (error) {
+          log(`Main CI failed jobs retry request failed: ${evidence} (HTTP ${errorStatus(error)})`);
+        }
       }
     }
     let incident = [...openIncidents].sort((a, b) => a.number - b.number)[0];

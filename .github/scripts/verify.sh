@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The checks every PR must pass (docs/project/roles/README.md, section 6).
-# CI runs exactly this script; run it before opening a PR:
+# CI runs this script and the required script tests in separate jobs; run it
+# before opening a PR:
 #
 #   bash .github/scripts/verify.sh
 #
@@ -29,8 +30,8 @@ fi
 if [[ "${OPENUT_SKIP_SCRIPT_TESTS:-}" == "1" ]]; then
   echo "skipped the tests of .github/scripts (OPENUT_SKIP_SCRIPT_TESTS=1; CI runs them in their own job)"
 elif command -v node >/dev/null 2>&1; then
-  step "node --test (.github/scripts, tools/handoff-events)"
-  node --test .github/scripts/*.test.mjs tools/handoff-events/*.test.mjs
+  step "node required script tests (.github/scripts, tools/handoff-events)"
+  node .github/scripts/check-script-tests.mjs
 else
   echo "node is not installed: skipped the tests of .github/scripts"
 fi
