@@ -37,7 +37,7 @@
 | ラベル | 次に動く担当 | 手順書 |
 |---|---|---|
 | `role:impl` | 実装担当（GPT-6.2 Sol／ウルトラ）。テストも書く | `roles/impl.md` |
-| `role:review` | レビュー担当（GPT-6.2 Astra／マックス）。実装・設計・デザイン・PM の PR を、すべてレビューする | `roles/review.md` |
+| `role:review` | レビュー担当（GPT-6.3 Astra／高）。実装・設計・デザイン・PM の PR を、すべてレビューする | `roles/review.md` |
 | `role:design` | 設計担当（Claude Opus 5.5 xhigh） | `roles/design.md` |
 | `role:ux` | UI/UX デザイン担当（Claude Opus 5.5 xhigh。frontend-design スキルを使う） | `roles/ux.md` |
 | `role:docs` | ドキュメント担当（Gemini 4 Hydrogen。Gemini API の Antigravity agent。GitHub Actions が動かす）。`README.md` と `docs/guide/`（D-84、D-140） | `roles/docs.md` |
