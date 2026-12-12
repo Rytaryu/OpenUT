@@ -65,7 +65,7 @@ pub(super) fn wrap_phrases(text: &str, width: f32, measure: impl Fn(&str) -> f32
 }
 
 fn line_carry(row: &str, next: &str, width: f32, measure: &impl Fn(&str) -> f32) -> usize {
-    const NO_START: &str = "、。，．）」』ー…ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ";
+    const NO_START: &str = ".、。，．）」』ー…ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ";
     let serial_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
     let run_start = row.trim_end_matches(serial_char).len();
     let run_end = next.len() - next.trim_start_matches(serial_char).len();
@@ -136,6 +136,37 @@ mod tests {
             firmware_lines("12345678.90", 5.0, measure),
             "12345\n678.\n90"
         );
+    }
+
+    #[test]
+    fn firmware_keeps_periods_with_preceding_digits_at_width_boundaries() {
+        let measure = |text: &str| text.chars().count() as f32;
+        assert_eq!(firmware_lines("1.2.3000.4", 4.0, measure), "1.2.\n300\n0.4");
+        for text in ["1.2.3000.4", "1234.5", "12.345678.90", "1.2345."] {
+            for width in 2..=10 {
+                let wrapped = firmware_lines(text, width as f32, measure);
+                assert_eq!(wrapped.replace('\n', ""), text);
+                for line in wrapped.lines() {
+                    assert!(measure(line) <= width as f32, "{text}: {wrapped:?}");
+                    assert!(!line.starts_with('.'), "{text}: {wrapped:?}");
+                }
+            }
+        }
+
+        let weighted = |text: &str| {
+            text.chars()
+                .map(|character| if character == '.' { 0.5 } else { 2.0 })
+                .sum::<f32>()
+        };
+        for width in [3.0, 4.5, 8.0] {
+            let text = "1.2.3000.4";
+            let wrapped = firmware_lines(text, width, weighted);
+            assert_eq!(wrapped.replace('\n', ""), text);
+            for line in wrapped.lines() {
+                assert!(weighted(line) <= width, "{width}: {wrapped:?}");
+                assert!(!line.starts_with('.'), "{width}: {wrapped:?}");
+            }
+        }
     }
 
     #[test]

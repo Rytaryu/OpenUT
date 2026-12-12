@@ -85,6 +85,16 @@ test('a successful latest head has six independently verified evidence groups', 
   assert.ok(!world.calls.some((path) => path.includes('refs%2Fpull%2F782%2Fmerge')));
 });
 
+test('a failed optional UI preview does not block a verified PR', async () => {
+  const world = fixture();
+  const path = `/actions/runs?head_sha=${SHA}`;
+  world.lists.set(path, [...world.lists.get(path), successfulRun(4, {
+    path: '.github/workflows/ui-previews.yml', event: 'workflow_dispatch', conclusion: 'failure',
+  })]);
+  assert.equal((await world.check()).state, 'success');
+  assert.ok(!world.calls.some((item) => item.includes('/runs/4/')));
+});
+
 test('rerunning an older run cannot reuse the success of a newer-created run', () => {
   const olderRerun = successfulRun(1, { run_started_at: AFTER, status: 'in_progress', conclusion: null, run_attempt: 2 });
   const newer = successfulRun(2, { created_at: '2026-12-08T04:01:00Z', run_started_at: '2026-12-08T04:01:00Z' });

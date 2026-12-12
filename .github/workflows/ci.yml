@@ -41,7 +41,7 @@ jobs:
         shell: bash
         env:
           OPENUT_SKIP_SCRIPT_TESTS: '1'
-          OPENUT_UI_CAPTURE_DIR: ${{ runner.os == 'Windows' && format('{0}/openut-ui-captures', runner.temp) || '' }}
+          OPENUT_VERIFY_UI_LAYOUT: ${{ runner.os == 'Windows' && '1' || '' }}
         run: bash .github/scripts/verify.sh
       - name: Check Rust arguments in the actual Inno parser
         if: runner.os == 'Windows'
@@ -52,17 +52,6 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or "$test`: test" -cnotin $tests) { throw 'Native Inno test is missing.' }
           cargo test --locked --all-features --lib $test -- --ignored --exact
           if ($LASTEXITCODE -ne 0) { throw 'Native Inno argument test failed.' }
-      - name: Rasterize the actual egui Windows captures
-        if: always() && runner.os == 'Windows'
-        shell: bash
-        run: node .github/scripts/capture-egui.mjs "${{ runner.temp }}/openut-ui-captures"
-      - uses: actions/upload-artifact@v7
-        if: always() && runner.os == 'Windows'
-        with:
-          name: openut-copy-714
-          path: ${{ runner.temp }}/openut-ui-captures/*.png
-          if-no-files-found: error
-          retention-days: 30
 
   scripts:
     name: hand-off scripts
@@ -91,50 +80,3 @@ jobs:
       - name: Generate and verify the checksum from a binary file
         shell: bash
         run: node --test .github/scripts/release-checksum.test.mjs
-
-  ui-probe:
-    name: Windows UI probe artifact
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.head.ref == 'spike/windows-tray-probe'
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
-        shell: bash
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Build and check the UI probe
-        shell: bash
-        run: |
-          mkdir -p target
-          cargo build --release --locked --target x86_64-pc-windows-msvc \
-            --features ui-probe --bin openut --message-format=json-render-diagnostics > target/ui-probe.jsonl
-          help="$(./target/x86_64-pc-windows-msvc/release/openut.exe ui-probe --help)"
-          test "${help%$'\r'}" = 'openut ui-probe'
-      - name: Collect the executable and licenses
-        shell: bash
-        run: |
-          mkdir -p dist/licenses
-          cp target/x86_64-pc-windows-msvc/release/openut.exe LICENSE dist/
-          cp licenses/OpenVR-SDK.txt licenses/openvr_sys.txt dist/licenses/
-          sysroot="$(rustc --print sysroot)"
-          rust_docs="$(cygpath -u "${sysroot%$'\r'}")/share/doc/rust"
-          mkdir -p dist/licenses/rust
-          cp "$rust_docs/COPYRIGHT-library.html" "$rust_docs/licenses/Apache-2.0.txt" \
-            "$rust_docs/licenses/MIT.txt" dist/licenses/rust/
-          node .github/scripts/package-ui-probe-licenses.mjs target/ui-probe.jsonl \
-            target/x86_64-pc-windows-msvc/release dist/licenses/third-party
-          git rev-parse HEAD > dist/COMMIT.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: openut-windows-x64-ui-probe
-          path: dist/
-          if-no-files-found: error
-          retention-days: 30

@@ -114,7 +114,7 @@ impl Recording {
         self.notices.try_iter().map(Notice::line)
     }
 
-    pub(super) fn finish(mut self, at: Stamp, reason: EndReason) -> Vec<String> {
+    fn request_finish(&mut self, at: Stamp, reason: EndReason) {
         self.cleanup_stop.store(true, Ordering::Relaxed);
         *self
             .ending
@@ -125,6 +125,19 @@ impl Recording {
             gap: self.pending_gap,
         };
         self.sender.take();
+    }
+
+    // Tests that read finalized files need the IO worker and its cleaner to
+    // finish even if the runtime's bounded shutdown would detach them.
+    #[cfg(test)]
+    pub(super) fn finish_and_join(mut self, at: Stamp, reason: EndReason) -> Vec<String> {
+        self.request_finish(at, reason);
+        self.worker.take().unwrap().join().unwrap();
+        self.notices().collect()
+    }
+
+    pub(super) fn finish(mut self, at: Stamp, reason: EndReason) -> Vec<String> {
+        self.request_finish(at, reason);
         let completed = self.completed.recv_timeout(self.wait).is_ok();
         let mut lines: Vec<_> = self.notices().collect();
         if completed {

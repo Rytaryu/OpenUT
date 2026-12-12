@@ -147,7 +147,7 @@ fn a_default_live_runtime_reports_the_current_session_without_stopping_or_config
         wall_ms: now + 3_661_000,
     };
     recording.capture(&CaptureItem::Idle(after), 0);
-    let notices = recording.finish(after, EndReason::Complete);
+    let notices = recording.finish_and_join(after, EndReason::Complete);
     assert!(notices.iter().any(|line| line.contains("記録を閉じました")));
     let session = fs::read_dir(&sessions)
         .unwrap()

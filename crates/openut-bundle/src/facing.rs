@@ -4,7 +4,7 @@ use crate::join::JoinedRow;
 use crate::loss::{Kind, LossAnalyzer, LossConfig};
 use crate::orient::{CameraAxis, EulerSpec, vector_angle_deg};
 use crate::{Column, TimeBase};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 const SECOND_US: i64 = 1_000_000;
@@ -26,6 +26,9 @@ pub struct FacingConfig {
     pub stable_deg: f64,
     pub min_samples: usize,
     pub min_loss_s: f64,
+    pub long_loss_s: f64,
+    pub near_deg: f64,
+    pub top_bins: usize,
 }
 
 impl Default for FacingConfig {
@@ -43,6 +46,9 @@ impl Default for FacingConfig {
             stable_deg: 20.0,
             min_samples: 5,
             min_loss_s: 2.0,
+            long_loss_s: 60.0,
+            near_deg: 15.0,
+            top_bins: 10,
         }
     }
 }
@@ -55,13 +61,16 @@ impl FacingConfig {
             self.pre_s,
             self.held_s,
             self.min_loss_s,
+            self.long_loss_s,
         ];
         if !(0.000_001..=360.0).contains(&self.heading_deg)
             || !(0.000_001..=180.0).contains(&self.elev_deg)
             || !self.height_m.is_finite()
             || self.height_m < 0.000_001
             || !(0.0..=180.0).contains(&self.stable_deg)
+            || !(0.0..=180.0).contains(&self.near_deg)
             || self.min_samples == 0
+            || self.top_bins == 0
             || !durations
                 .into_iter()
                 .all(|s| (0.0..i64::MAX as f64 / SECOND_US as f64).contains(&s))
@@ -155,9 +164,9 @@ pub struct FacingBin {
     pub rows: u64,
     pub inlier_median: Option<f64>,
     pub inlier_p10: Option<u16>,
+    tracking_us: i128,
 }
 
-#[derive(Debug)]
 pub struct FacingLoss {
     pub id: u64,
     pub start: i64,
@@ -170,6 +179,28 @@ pub struct FacingLoss {
     pub dir_from: Option<&'static str>,
     pub height_m: Option<f64>,
     pub turn_deg: Option<f64>,
+    pub group: Option<u64>,
+    // Exact means are needed across bin boundaries, but are never report data.
+    direction: Option<[f64; 3]>,
+}
+
+impl fmt::Debug for FacingLoss {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FacingLoss")
+            .field("id", &self.id)
+            .field("start", &self.start)
+            .field("duration_s", &self.duration_s)
+            .field("unfinished", &self.unfinished)
+            .field("kind", &self.kind)
+            .field("counted", &self.counted)
+            .field("pre", &self.pre)
+            .field("held", &self.held)
+            .field("dir_from", &self.dir_from)
+            .field("height_m", &self.height_m)
+            .field("turn_deg", &self.turn_deg)
+            .field("group", &self.group)
+            .finish()
+    }
 }
 
 #[derive(Debug)]
@@ -179,6 +210,87 @@ pub struct FacingNight {
     pub binned_s: f64,
     pub bins: Vec<FacingBin>,
     pub losses: Vec<FacingLoss>,
+    pub maps: Vec<FacingMap>,
+}
+
+/// Parsed map numbers and an anonymized alias, supplied by the I/O adapter.
+#[derive(Debug)]
+pub struct FacingMapEvent {
+    pub loaded_at: Option<i64>,
+    pub map: Option<String>,
+    pub map_created: Option<String>,
+    pub kf_loaded: Option<u64>,
+    pub kf_saved: Option<u64>,
+    pub mp_loaded: Option<u64>,
+    pub mp_saved: Option<u64>,
+}
+
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct FacingMap {
+    pub map: Option<String>,
+    pub map_created: Option<String>,
+    pub kf_loaded: Option<u64>,
+    pub kf_saved: Option<u64>,
+    pub kf_change: Option<i128>,
+    pub mp_loaded: Option<u64>,
+    pub mp_saved: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct FacingSummary {
+    pub nights: Vec<FacingNight>,
+    pub loss_bins: Vec<FacingLossBin>,
+    pub repeats: Vec<FacingRepeat>,
+    pub top_bins: Vec<FacingTopBin>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FacingLossBinKey {
+    pub direction: DirectionBin,
+    pub height_m: Option<f64>,
+}
+
+#[derive(Debug)]
+pub struct FacingLossBin {
+    pub direction: DirectionBin,
+    pub height_m: Option<f64>,
+    pub losses: u64,
+    pub lost_s: f64,
+    pub longest_s: f64,
+    pub long_losses: u64,
+    pub nights: usize,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct FacingLossRef {
+    pub night: i64,
+    pub id: u64,
+}
+
+#[derive(Debug)]
+pub struct FacingRepeat {
+    pub id: u64,
+    pub count: u64,
+    pub lost_s: f64,
+    pub longest_s: f64,
+    pub spread_deg: f64,
+    pub bins: Vec<FacingLossBinKey>,
+    pub losses: Vec<FacingLossRef>,
+}
+
+#[derive(Debug)]
+pub struct FacingTopBin {
+    pub direction: DirectionBin,
+    pub height_m: f64,
+    pub tracking_s: f64,
+    pub by_night: Vec<FacingTopNight>,
+}
+
+#[derive(Debug)]
+pub struct FacingTopNight {
+    pub night: i64,
+    pub tracking_s: f64,
+    pub inlier_median: Option<f64>,
 }
 
 #[derive(Default)]
@@ -188,6 +300,43 @@ pub struct FacingInput {
     pub no_rotation: u64,
     pub inlier_unusable: u64,
     nights: BTreeMap<i64, Night>,
+}
+
+impl FacingInput {
+    /// Times are already clock-corrected; aliases must be shared by the caller.
+    pub fn add_maps(
+        &mut self,
+        events: impl IntoIterator<Item = FacingMapEvent>,
+        range: InputRange,
+        utc_minutes: i16,
+    ) -> Result<(), FacingError> {
+        let utc_offset_us = i64::from(utc_minutes) * 60 * SECOND_US;
+        for event in events {
+            let at = match event.loaded_at {
+                Some(at) if range.contains(at) => at,
+                Some(_) => continue,
+                None => match self.last {
+                    Some(last) => last,
+                    None => continue,
+                },
+            };
+            let night = night_at(at, utc_offset_us)?;
+            let map = FacingMap {
+                map: event.map,
+                map_created: event.map_created,
+                kf_loaded: event.kf_loaded,
+                kf_saved: event.kf_saved,
+                kf_change: event
+                    .kf_loaded
+                    .zip(event.kf_saved)
+                    .map(|(loaded, saved)| i128::from(saved) - i128::from(loaded)),
+                mp_loaded: event.mp_loaded,
+                mp_saved: event.mp_saved,
+            };
+            self.nights.entry(night).or_default().maps.push((at, map));
+        }
+        Ok(())
+    }
 }
 
 // Internal keys use exact bits from the normalized lower bin edges, so histogram
@@ -252,6 +401,7 @@ impl Histogram {
             rows: self.rows,
             inlier_median: median,
             inlier_p10: p10,
+            tracking_us: self.time_us,
         }
     }
 }
@@ -262,6 +412,7 @@ struct Night {
     binned_us: i128,
     bins: BTreeMap<BinKey, Histogram>,
     losses: Vec<FacingLoss>,
+    maps: Vec<(i64, FacingMap)>,
 }
 
 impl Night {
@@ -269,6 +420,7 @@ impl Night {
         self.tracking_us += other.tracking_us;
         self.binned_us += other.binned_us;
         self.losses.extend(other.losses);
+        self.maps.extend(other.maps);
         for (key, extra) in other.bins {
             let bin = self.bins.entry(key).or_default();
             bin.time_us += extra.time_us;
@@ -296,12 +448,14 @@ impl Night {
         for (index, loss) in self.losses.iter_mut().enumerate() {
             loss.id = index as u64 + 1;
         }
+        self.maps.sort_unstable();
         FacingNight {
             start,
             tracking_s: seconds(self.tracking_us),
             binned_s: seconds(self.binned_us),
             bins: bins.into_iter().map(|(_, bin)| bin).collect(),
             losses: self.losses,
+            maps: self.maps.into_iter().map(|(_, map)| map).collect(),
         }
     }
 }
@@ -330,6 +484,269 @@ pub fn merge_inputs(
         .into_iter()
         .map(|(start, night)| night.finish(start, micros(config.min_bin_s)))
         .collect())
+}
+
+/// Combines all input nights and derives summaries without retaining input rows.
+pub fn summarize(
+    config: FacingConfig,
+    inputs: Vec<FacingInput>,
+) -> Result<FacingSummary, FacingError> {
+    let mut nights = merge_inputs(config, inputs)?;
+    let loss_bins = loss_bins(&nights, config.long_loss_s);
+    let repeats = repeat_groups(&mut nights, config.near_deg);
+    let top_bins = top_bins(&nights, config.top_bins);
+    Ok(FacingSummary {
+        nights,
+        loss_bins,
+        repeats,
+        top_bins,
+    })
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+struct LossBinKey {
+    heading: u64,
+    elev: u64,
+    height: Option<u64>,
+}
+
+impl LossBinKey {
+    fn from_loss(loss: &FacingLoss) -> Option<Self> {
+        let direction = match loss.dir_from {
+            Some("pre") => loss.pre,
+            Some("held") => loss.held,
+            _ => None,
+        }?;
+        Some(Self {
+            heading: direction.heading.to_bits(),
+            elev: direction.elev.to_bits(),
+            height: loss.height_m.map(f64::to_bits),
+        })
+    }
+
+    fn finish(self) -> FacingLossBinKey {
+        FacingLossBinKey {
+            direction: DirectionBin {
+                heading: f64::from_bits(self.heading),
+                elev: f64::from_bits(self.elev),
+            },
+            height_m: self.height.map(f64::from_bits),
+        }
+    }
+}
+
+fn compare_loss_bins(a: FacingLossBinKey, b: FacingLossBinKey) -> std::cmp::Ordering {
+    a.direction
+        .heading
+        .total_cmp(&b.direction.heading)
+        .then_with(|| a.direction.elev.total_cmp(&b.direction.elev))
+        .then_with(|| match (a.height_m, b.height_m) {
+            (Some(a), Some(b)) => a.total_cmp(&b),
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        })
+}
+
+fn loss_bins(nights: &[FacingNight], long_loss_s: f64) -> Vec<FacingLossBin> {
+    let mut bins = BTreeMap::<LossBinKey, (FacingLossBin, BTreeSet<i64>)>::new();
+    for night in nights {
+        for loss in night.losses.iter().filter(|loss| loss.counted) {
+            let Some(key) = LossBinKey::from_loss(loss) else {
+                continue;
+            };
+            let location = key.finish();
+            let (bin, seen) = bins.entry(key).or_insert_with(|| {
+                (
+                    FacingLossBin {
+                        direction: location.direction,
+                        height_m: location.height_m,
+                        losses: 0,
+                        lost_s: 0.0,
+                        longest_s: 0.0,
+                        long_losses: 0,
+                        nights: 0,
+                    },
+                    BTreeSet::new(),
+                )
+            });
+            bin.losses += 1;
+            bin.lost_s += loss.duration_s;
+            bin.longest_s = bin.longest_s.max(loss.duration_s);
+            bin.long_losses += u64::from(loss.duration_s >= long_loss_s);
+            seen.insert(night.start);
+        }
+    }
+    let mut bins: Vec<_> = bins
+        .into_values()
+        .map(|(mut bin, seen)| {
+            bin.nights = seen.len();
+            bin
+        })
+        .collect();
+    bins.sort_by(|a, b| {
+        compare_loss_bins(
+            FacingLossBinKey {
+                direction: a.direction,
+                height_m: a.height_m,
+            },
+            FacingLossBinKey {
+                direction: b.direction,
+                height_m: b.height_m,
+            },
+        )
+    });
+    bins
+}
+
+fn repeat_groups(nights: &mut [FacingNight], near_deg: f64) -> Vec<FacingRepeat> {
+    let mut losses: Vec<_> = nights
+        .iter()
+        .enumerate()
+        .flat_map(|(night, report)| {
+            report
+                .losses
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, loss)| {
+                    loss.direction
+                        .filter(|_| loss.counted)
+                        .map(|direction| (night, index, direction))
+                })
+        })
+        .collect();
+    losses.sort_by_key(|&(night, loss, _)| {
+        let loss = &nights[night].losses[loss];
+        (loss.start, nights[night].start, loss.id)
+    });
+    let direction = |index: usize| losses[index].2;
+    let mut parents: Vec<_> = (0..losses.len()).collect();
+    for right in 0..losses.len() {
+        for left in 0..right {
+            let angle = vector_angle_deg(direction(left), direction(right));
+            // Include the mathematical boundary despite trig roundoff.
+            if angle <= near_deg + 64.0 * f64::EPSILON * 180.0 {
+                let a = component_root(&parents, left);
+                let b = component_root(&parents, right);
+                parents[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut components = BTreeMap::<usize, Vec<usize>>::new();
+    for index in 0..losses.len() {
+        components
+            .entry(component_root(&parents, index))
+            .or_default()
+            .push(index);
+    }
+    let mut repeats = Vec::new();
+    for members in components.into_values().filter(|group| group.len() > 1) {
+        let id = repeats.len() as u64 + 1;
+        let mut group = FacingRepeat {
+            id,
+            count: members.len() as u64,
+            lost_s: 0.0,
+            longest_s: 0.0,
+            spread_deg: 0.0,
+            bins: Vec::new(),
+            losses: Vec::new(),
+        };
+        let mut bins = BTreeSet::new();
+        for (position, &index) in members.iter().enumerate() {
+            let (night, loss_index, _) = losses[index];
+            let loss = &nights[night].losses[loss_index];
+            group.lost_s += loss.duration_s;
+            group.longest_s = group.longest_s.max(loss.duration_s);
+            group.losses.push(FacingLossRef {
+                night: nights[night].start,
+                id: loss.id,
+            });
+            if let Some(bin) = LossBinKey::from_loss(loss) {
+                bins.insert(bin);
+            }
+            for &other in &members[..position] {
+                group.spread_deg = group
+                    .spread_deg
+                    .max(vector_angle_deg(direction(index), direction(other)));
+            }
+        }
+        group.bins = bins.into_iter().map(LossBinKey::finish).collect();
+        group.bins.sort_by(|a, b| compare_loss_bins(*a, *b));
+        repeats.push(group);
+    }
+    for group in &repeats {
+        for reference in &group.losses {
+            if let Some(night) = nights
+                .iter_mut()
+                .find(|night| night.start == reference.night)
+                && let Some(loss) = night.losses.iter_mut().find(|loss| loss.id == reference.id)
+            {
+                loss.group = Some(group.id);
+            }
+        }
+    }
+    repeats
+}
+
+fn component_root(parents: &[usize], mut index: usize) -> usize {
+    while parents[index] != index {
+        index = parents[index];
+    }
+    index
+}
+
+fn top_bins(nights: &[FacingNight], limit: usize) -> Vec<FacingTopBin> {
+    let mut totals = BTreeMap::<BinKey, i128>::new();
+    for night in nights {
+        for bin in &night.bins {
+            *totals
+                .entry(BinKey::new(bin.direction, bin.height_m))
+                .or_default() += bin.tracking_us;
+        }
+    }
+    let mut totals: Vec<_> = totals.into_iter().collect();
+    let location = |key: BinKey| FacingLossBinKey {
+        direction: DirectionBin {
+            heading: f64::from_bits(key.heading),
+            elev: f64::from_bits(key.elev),
+        },
+        height_m: Some(f64::from_bits(key.height)),
+    };
+    totals.sort_by(|(a, a_us), (b, b_us)| {
+        b_us.cmp(a_us)
+            .then_with(|| compare_loss_bins(location(*a), location(*b)))
+    });
+    totals
+        .into_iter()
+        .take(limit)
+        .map(|(key, tracking_us)| {
+            let direction = DirectionBin {
+                heading: f64::from_bits(key.heading),
+                elev: f64::from_bits(key.elev),
+            };
+            let height_m = f64::from_bits(key.height);
+            let by_night = nights
+                .iter()
+                .map(|night| {
+                    let bin = night
+                        .bins
+                        .iter()
+                        .find(|bin| BinKey::new(bin.direction, bin.height_m) == key);
+                    FacingTopNight {
+                        night: night.start,
+                        tracking_s: bin.map_or(0.0, |bin| bin.tracking_s),
+                        inlier_median: bin.and_then(|bin| bin.inlier_median),
+                    }
+                })
+                .collect();
+            FacingTopBin {
+                direction,
+                height_m,
+                tracking_s: seconds(tracking_us),
+                by_night,
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -361,6 +778,7 @@ struct LossDirections {
     held: Option<DirectionBin>,
     height: Option<f64>,
     turn_deg: Option<f64>,
+    direction: Option<[f64; 3]>,
 }
 
 /// Consumes joined rows in order, applying the same loss analysis as bundle losses.
@@ -505,10 +923,7 @@ impl FacingAnalyzer {
     }
 
     fn night_at(&self, at: i64) -> Result<i64, FacingError> {
-        let local_since_noon =
-            (at.rem_euclid(DAY_US) + self.utc_offset_us - NOON_US).rem_euclid(DAY_US);
-        at.checked_sub(local_since_noon)
-            .ok_or(FacingError::InvalidTime)
+        night_at(at, self.utc_offset_us)
     }
 
     fn track_interval(&mut self, row: TrackingRow, next: i64) {
@@ -538,6 +953,16 @@ impl FacingAnalyzer {
             .steamvr
             .map_or(heading, |transform| heading - transform.yaw_deg);
         self.config.direction_bin(heading, elev)
+    }
+
+    fn reference_direction(&self, [x, y, z]: [f64; 3]) -> [f64; 3] {
+        match self.steamvr {
+            None => [x, y, z],
+            Some(transform) => {
+                let (sine, cosine) = transform.yaw_deg.to_radians().sin_cos();
+                [cosine * x + sine * z, y, cosine * z - sine * x]
+            }
+        }
     }
 
     fn bin_height(&self, height: f64) -> Option<f64> {
@@ -606,6 +1031,10 @@ impl FacingAnalyzer {
                     .pre
                     .zip(held)
                     .map(|(pre, held)| vector_angle_deg(pre, held)),
+                direction: open
+                    .pre
+                    .or(held)
+                    .map(|vector| self.reference_direction(vector)),
             };
             self.loss_directions.insert(open.id, directions);
         }
@@ -638,11 +1067,19 @@ impl FacingAnalyzer {
                         dir_from,
                         height_m: direction.height,
                         turn_deg: direction.turn_deg,
+                        group: None,
+                        direction: direction.direction,
                     });
             }
         }
         self.report
     }
+}
+
+fn night_at(at: i64, utc_offset_us: i64) -> Result<i64, FacingError> {
+    let local_since_noon = (at.rem_euclid(DAY_US) + utc_offset_us - NOON_US).rem_euclid(DAY_US);
+    at.checked_sub(local_since_noon)
+        .ok_or(FacingError::InvalidTime)
 }
 
 fn direction_angles([x, y, z]: [f64; 3]) -> (f64, f64) {
@@ -926,5 +1363,339 @@ mod tests {
         assert_eq!(losses[1].duration_s, 3.0);
         assert!(losses[1].dir_from.is_some());
         assert!(!losses[1].counted);
+    }
+
+    fn vector(heading: f64, elev: f64) -> [f64; 3] {
+        let (h_sin, h_cos) = heading.to_radians().sin_cos();
+        let (e_sin, e_cos) = elev.to_radians().sin_cos();
+        [h_sin * e_cos, e_sin, -h_cos * e_cos]
+    }
+
+    fn input_with_losses(at: i64, specs: &[(f64, f64, Option<f64>, f64, bool)]) -> FacingInput {
+        let config = FacingConfig::default();
+        let night = night_at(at, 0).unwrap();
+        let losses = specs
+            .iter()
+            .enumerate()
+            .map(
+                |(index, &(heading, elev, height_m, duration_s, counted))| FacingLoss {
+                    id: index as u64 + 1,
+                    start: at + index as i64 * 100 * SECOND_US,
+                    duration_s,
+                    unfinished: false,
+                    kind: Kind::VisualFeatures,
+                    counted,
+                    pre: Some(config.direction_bin(heading, elev)),
+                    held: None,
+                    dir_from: Some("pre"),
+                    height_m,
+                    turn_deg: None,
+                    group: None,
+                    direction: Some(vector(heading, elev)),
+                },
+            )
+            .collect();
+        FacingInput {
+            first: Some(at),
+            last: Some(at + specs.len() as i64 * 100 * SECOND_US),
+            nights: BTreeMap::from([(
+                night,
+                Night {
+                    losses,
+                    ..Night::default()
+                },
+            )]),
+            ..FacingInput::default()
+        }
+    }
+
+    #[test]
+    fn loss_bins_combine_nights_keep_unknown_height_and_exclude_uncounted() {
+        let first = input_with_losses(
+            AT,
+            &[
+                (156.0, 47.0, Some(0.5), 60.0, true),
+                (157.0, 48.0, None, 80.0, true),
+                (156.0, 47.0, Some(0.5), 1.0, false),
+            ],
+        );
+        let second = input_with_losses(AT + DAY_US, &[(158.0, 49.0, Some(0.5), 12.0, true)]);
+        let report = summarize(FacingConfig::default(), vec![second, first]).unwrap();
+        assert_eq!(report.loss_bins.len(), 2);
+        let unknown = &report.loss_bins[0];
+        assert_eq!(unknown.height_m, None);
+        assert_eq!(
+            (unknown.losses, unknown.lost_s, unknown.nights),
+            (1, 80.0, 1)
+        );
+        let bin = &report.loss_bins[1];
+        assert_eq!(bin.height_m, Some(0.5));
+        assert_eq!((bin.losses, bin.lost_s, bin.longest_s), (2, 72.0, 60.0));
+        assert_eq!((bin.long_losses, bin.nights), (1, 2));
+        assert_eq!(report.repeats[0].count, 3);
+        assert_eq!(report.nights[0].losses[2].group, None);
+    }
+
+    #[test]
+    fn repeats_are_transitive_use_exact_angles_and_have_chronological_ids() {
+        let inputs = || {
+            vec![
+                input_with_losses(
+                    AT,
+                    &[
+                        (0.0, 0.0, Some(0.5), 3.0, true),
+                        (12.0, 0.0, Some(0.5), 4.0, true),
+                        (150.0, 14.9, None, 5.0, true),
+                        (250.0, 0.0, Some(0.5), 6.0, true),
+                    ],
+                ),
+                input_with_losses(
+                    AT + DAY_US,
+                    &[
+                        (24.0, 0.0, Some(0.5), 7.0, true),
+                        (150.0, 15.1, None, 8.0, true),
+                        (270.0, 0.0, Some(0.5), 9.0, true),
+                    ],
+                ),
+            ]
+        };
+        let report = summarize(FacingConfig::default(), inputs()).unwrap();
+        assert_eq!(report.repeats.len(), 2);
+        let chain = &report.repeats[0];
+        assert_eq!(
+            (chain.id, chain.count, chain.lost_s, chain.longest_s),
+            (1, 3, 14.0, 7.0)
+        );
+        assert!((chain.spread_deg - 24.0).abs() < 1e-10);
+        assert_eq!(chain.bins.len(), 1);
+        assert_eq!(chain.losses[0].id, 1);
+        assert_eq!(chain.losses[1].id, 2);
+        assert_eq!(chain.losses[2].night, report.nights[1].start);
+        assert_eq!(report.repeats[1].bins.len(), 2);
+        assert_eq!(report.repeats[1].id, 2);
+        assert!((report.repeats[1].spread_deg - 0.2).abs() < 1e-10);
+        assert_eq!(report.nights[0].losses[3].group, None);
+        assert_eq!(report.nights[1].losses[2].group, None);
+        let mut reversed = inputs();
+        reversed.reverse();
+        let reversed = summarize(FacingConfig::default(), reversed).unwrap();
+        assert_eq!(format!("{report:?}"), format!("{reversed:?}"));
+    }
+
+    #[test]
+    fn repeat_threshold_includes_fifteen_degrees_and_excludes_twenty() {
+        for (difference, count) in [(10.0, 1), (15.0, 1), (15.000_001, 0), (20.0, 0)] {
+            let input = input_with_losses(
+                AT,
+                &[
+                    (0.0, 0.0, None, 3.0, true),
+                    (difference, 0.0, None, 4.0, true),
+                ],
+            );
+            let report = summarize(FacingConfig::default(), vec![input]).unwrap();
+            assert_eq!(report.repeats.len(), count, "angle {difference}");
+        }
+    }
+
+    #[test]
+    fn replay_preserves_precise_directions_across_elevation_bin_boundaries() {
+        let mut inputs = Vec::new();
+        for (day, elev) in [(0, 14.9), (1, 15.1)] {
+            let mut analyzer = FacingAnalyzer::new(
+                FacingConfig::default(),
+                LossConfig::default(),
+                InputRange::default(),
+                0,
+                0,
+                None,
+            )
+            .unwrap();
+            for mut row in loss_rows(day * DAY_US, 1, 100_000, 30, false) {
+                row.row.values.insert(
+                    Column::ImuRot,
+                    vec![-127.0_f64.to_radians(), (90.0_f64 + elev).to_radians(), 0.0],
+                );
+                analyzer.push(row).unwrap();
+            }
+            inputs.push(analyzer.finish());
+        }
+        let report = summarize(FacingConfig::default(), inputs).unwrap();
+        assert_eq!(report.loss_bins.len(), 2);
+        assert_eq!(report.repeats.len(), 1);
+        assert_eq!(report.repeats[0].bins.len(), 2);
+        assert!((report.repeats[0].spread_deg - 0.2).abs() < 1e-10);
+        assert_eq!(report.nights[0].losses[0].group, Some(1));
+        assert_eq!(report.nights[1].losses[0].group, Some(1));
+    }
+
+    #[test]
+    fn top_bins_select_ten_by_combined_time_with_missing_nights() {
+        let mut first = input_with_losses(AT, &[]);
+        let mut second = input_with_losses(AT + DAY_US, &[]);
+        for index in 0..11 {
+            let direction = DirectionBin {
+                heading: index as f64 * 30.0,
+                elev: -15.0,
+            };
+            let key = BinKey::new(direction, -0.5);
+            let mut histogram = Histogram {
+                time_us: i128::from((11 - index) * SECOND_US),
+                rows: 1,
+                ..Histogram::default()
+            };
+            histogram.counts[30] = 1;
+            first
+                .nights
+                .values_mut()
+                .next()
+                .unwrap()
+                .bins
+                .insert(key, histogram);
+            if index == 10 {
+                let mut histogram = Histogram {
+                    time_us: 20 * i128::from(SECOND_US),
+                    rows: 1,
+                    ..Histogram::default()
+                };
+                histogram.counts[90] = 1;
+                second
+                    .nights
+                    .values_mut()
+                    .next()
+                    .unwrap()
+                    .bins
+                    .insert(key, histogram);
+            }
+        }
+        let config = FacingConfig {
+            min_bin_s: 1.0,
+            ..FacingConfig::default()
+        };
+        let report = summarize(config, vec![second, first]).unwrap();
+        assert_eq!(report.top_bins.len(), 10);
+        assert_eq!(report.top_bins[0].direction.heading, 300.0);
+        assert_eq!(report.top_bins[0].tracking_s, 21.0);
+        assert_eq!(report.top_bins[0].by_night[0].inlier_median, Some(30.0));
+        assert_eq!(report.top_bins[0].by_night[1].inlier_median, Some(90.0));
+        assert!(
+            !report
+                .top_bins
+                .iter()
+                .any(|bin| bin.direction.heading == 270.0)
+        );
+        assert_eq!(report.top_bins[1].by_night[1].tracking_s, 0.0);
+        assert_eq!(report.top_bins[1].by_night[1].inlier_median, None);
+        assert_eq!(report.top_bins[1].height_m, -0.5);
+    }
+
+    #[test]
+    fn top_bin_time_ties_use_exact_microseconds_then_numeric_bin_edges() {
+        let mut first = input_with_losses(AT, &[]);
+        let mut second = input_with_losses(AT + DAY_US, &[]);
+        for (input, elev, time_us) in [(&mut first, -15.0, 300_000), (&mut second, 0.0, 200_000)] {
+            input.nights.values_mut().next().unwrap().bins.insert(
+                BinKey::new(DirectionBin { heading: 0.0, elev }, -0.5),
+                Histogram {
+                    time_us,
+                    ..Histogram::default()
+                },
+            );
+        }
+        first.nights.values_mut().next().unwrap().bins.insert(
+            BinKey::new(
+                DirectionBin {
+                    heading: 0.0,
+                    elev: 0.0,
+                },
+                -0.5,
+            ),
+            Histogram {
+                time_us: 100_000,
+                ..Histogram::default()
+            },
+        );
+        let report = summarize(FacingConfig::default(), vec![first, second]).unwrap();
+        assert_eq!(report.top_bins[0].tracking_s, 0.3);
+        assert_eq!(report.top_bins[1].tracking_s, 0.3);
+        assert_eq!(report.top_bins[0].direction.elev, -15.0);
+    }
+
+    #[test]
+    fn repeats_compare_directions_in_each_inputs_reference_frame() {
+        let mut inputs = Vec::new();
+        for (day, heading, yaw_deg) in [(0, 127.0_f64, 8.0), (1, 167.0, 48.0)] {
+            let mut analyzer = FacingAnalyzer::new(
+                FacingConfig::default(),
+                LossConfig::default(),
+                InputRange::default(),
+                0,
+                0,
+                Some(SteamVr {
+                    yaw_deg,
+                    y_m: 0.0,
+                    scale: 1.0,
+                }),
+            )
+            .unwrap();
+            for mut row in loss_rows(day * DAY_US, 1, 100_000, 30, false) {
+                row.row.values.get_mut(&Column::ImuRot).unwrap()[0] = -heading.to_radians();
+                analyzer.push(row).unwrap();
+            }
+            inputs.push(analyzer.finish());
+        }
+        let report = summarize(FacingConfig::default(), inputs).unwrap();
+        assert_eq!(report.repeats.len(), 1);
+        assert_eq!(report.repeats[0].spread_deg, 0.0);
+        assert_eq!(report.repeats[0].bins.len(), 1);
+    }
+
+    #[test]
+    fn map_events_use_loaded_time_or_last_input_night_and_only_same_record_delta() {
+        let mut input = input_with_losses(AT, &[]);
+        input.last = Some(AT + DAY_US);
+        let event = |loaded_at, kf_loaded, kf_saved| FacingMapEvent {
+            loaded_at,
+            map: Some("MAP-A".to_owned()),
+            map_created: Some("2026-12-07 21:55:05".to_owned()),
+            kf_loaded,
+            kf_saved,
+            mp_loaded: Some(900),
+            mp_saved: Some(912),
+        };
+        input
+            .add_maps(
+                [
+                    event(Some(AT), Some(120), Some(123)),
+                    event(None, None, Some(150)),
+                    event(Some(AT - SECOND_US), Some(1), Some(1000)),
+                ],
+                InputRange {
+                    from: Some(AT),
+                    to: Some(AT + 2 * DAY_US),
+                },
+                0,
+            )
+            .unwrap();
+        let report = summarize(FacingConfig::default(), vec![input]).unwrap();
+        assert_eq!(report.nights.len(), 2);
+        assert_eq!(report.nights[0].maps.len(), 1);
+        assert_eq!(report.nights[0].maps[0].kf_change, Some(3));
+        assert_eq!(report.nights[1].maps.len(), 1);
+        assert_eq!(report.nights[1].maps[0].kf_change, None);
+        assert_eq!(report.nights[1].maps[0].kf_saved, Some(150));
+    }
+
+    #[test]
+    fn loss_debug_hides_precise_directions() {
+        let input = input_with_losses(AT, &[(77.777, 0.0, Some(0.5), 3.0, true)]);
+        let exact = input.nights.values().next().unwrap().losses[0]
+            .direction
+            .unwrap();
+        let report = summarize(FacingConfig::default(), vec![input]).unwrap();
+        let debug = format!("{report:?}");
+        assert!(!debug.contains("77.777"));
+        for coordinate in exact.into_iter().filter(|value| value.abs() > 0.01) {
+            assert!(!debug.contains(&coordinate.to_string()));
+        }
     }
 }

@@ -6,18 +6,20 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use openut_bundle::facing::{
-    DirectionBin, FacingAnalyzer, FacingBin, FacingConfig, FacingError, FacingLoss, FacingNight,
-    InputRange, SteamVr, merge_inputs,
+    DirectionBin, FacingAnalyzer, FacingBin, FacingConfig, FacingError, FacingLoss, FacingLossBin,
+    FacingMap, FacingMapEvent, FacingNight, FacingRepeat, FacingSummary, FacingTopBin, InputRange,
+    SteamVr, summarize,
 };
 use openut_bundle::join::JoinConfig;
 use openut_bundle::loss::LossConfig;
-use openut_bundle::{Date, TimeBase, TimeConfig, TimeParser, Timestamp};
+use openut_bundle::{Date, MapAliases, MapSession, TimeBase, TimeConfig, TimeParser, Timestamp};
 use openut_core::time::{LogTime, UtcOffset};
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    Clock, Format, Options, bundle_config_table, columns, orient_config_error, parse, parse_date,
-    parse_orient_table, read_error, read_settings, source, today,
+    Clock, Format, Options, bundle_config_table, columns, night_maps, orient_config_error, parse,
+    parse_date, parse_orient_table, read_error, read_settings, source, today,
 };
 
 const USAGE: &str = "openut bundle facing --tracker NAME INPUT[,from=TIME][,to=TIME][,date=YYYY-MM-DD][,steamvr=YAW:Y:SCALE]... [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
@@ -33,6 +35,33 @@ struct FacingOptions {
     tracker: String,
     inputs: Vec<Input>,
     common: Options,
+}
+
+#[derive(Serialize)]
+struct FacingJson<'a> {
+    #[serde(flatten)]
+    fields: Value,
+    nights: Vec<NightJson<'a>>,
+}
+
+#[derive(Serialize)]
+struct NightJson<'a> {
+    #[serde(flatten)]
+    fields: Value,
+    maps: Vec<MapJson<'a>>,
+}
+
+// Serialize i128 counts directly: routing through Value limits negative integers
+// to i64, while the writer preserves the full signed difference of two u64 values.
+#[derive(Serialize)]
+struct MapJson<'a> {
+    map: Option<&'a str>,
+    map_created: Option<&'a str>,
+    kf_loaded: Option<u64>,
+    kf_saved: Option<u64>,
+    kf_change: Option<i128>,
+    mp_loaded: Option<u64>,
+    mp_saved: Option<u64>,
 }
 
 fn usage() -> String {
@@ -222,6 +251,14 @@ pub(super) fn parse_config_table(table: &toml::Table) -> Result<FacingConfig, St
                     .ok_or_else(orient_config_error)?;
             }
             "min_loss_s" => config.min_loss_s = number()?,
+            "long_loss_s" => config.long_loss_s = number()?,
+            "near_deg" => config.near_deg = number()?,
+            "top_bins" => {
+                config.top_bins = value
+                    .as_integer()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(orient_config_error)?;
+            }
             _ => return Err(orient_config_error()),
         }
     }
@@ -264,8 +301,7 @@ pub(super) fn run(
     } else {
         "map"
     };
-    let mut reports = Vec::new();
-    let mut inputs = Vec::new();
+    let mut analyzed = Vec::new();
     for input in options.inputs {
         let date = match input.date.or(common.date) {
             Some(date) => date,
@@ -297,7 +333,7 @@ pub(super) fn run(
         }
         let report = analyzer.finish();
         let clock = |at| timestamp(at, common.utc_minutes);
-        inputs.push(json!({
+        let metadata = json!({
             "rows": joined.input.rows,
             "unparsed": joined.input.unparsed,
             "no_rotation": report.no_rotation,
@@ -310,13 +346,34 @@ pub(super) fn run(
                 "y_m": frame.y_m,
                 "scale": frame.scale,
             })),
-        }));
-        reports.push(report);
+        });
+        analyzed.push((report, source, input.range, metadata));
     }
-    let nights = merge_inputs(config, reports).map_err(facing_error)?;
+    // Read maps in chronological input order so aliases and the whole report
+    // remain stable when the same inputs are passed in a different order.
+    analyzed.sort_by(|a, b| {
+        (a.0.first, a.0.last)
+            .cmp(&(b.0.first, b.0.last))
+            .then_with(|| a.1.paths.cmp(&b.1.paths))
+    });
+    let mut aliases = MapAliases::new();
+    let mut reports = Vec::new();
+    let mut inputs = Vec::new();
+    for (mut report, source, range, metadata) in analyzed {
+        let events = night_maps(&source, 0, &mut aliases)?
+            .into_iter()
+            .map(|record| map_event(record, source.time, common.offset_us))
+            .collect::<Result<Vec<_>, _>>()?;
+        report
+            .add_maps(events, range, common.utc_minutes)
+            .map_err(facing_error)?;
+        reports.push(report);
+        inputs.push(metadata);
+    }
+    let summary = summarize(config, reports).map_err(facing_error)?;
     match common.format {
         Format::Json => {
-            let report = json!({
+            let fields = json!({
                 "schema": 1,
                 "tool": concat!("openut ", env!("CARGO_PKG_VERSION")),
                 "tracker": options.tracker,
@@ -338,10 +395,23 @@ pub(super) fn run(
                     "facing.stable_deg": config.stable_deg,
                     "facing.min_samples": config.min_samples,
                     "facing.min_loss_s": config.min_loss_s,
+                    "facing.long_loss_s": config.long_loss_s,
+                    "facing.near_deg": config.near_deg,
+                    "facing.top_bins": config.top_bins,
                 },
                 "inputs": inputs,
-                "nights": nights.iter().map(|night| night_json(night, common.utc_minutes)).collect::<Vec<_>>(),
+                "loss_bins": summary.loss_bins.iter().map(loss_bin_json).collect::<Vec<_>>(),
+                "repeats": summary.repeats.iter().map(|repeat| repeat_json(repeat, common.utc_minutes)).collect::<Vec<_>>(),
+                "top_bins": summary.top_bins.iter().map(|bin| top_bin_json(bin, common.utc_minutes)).collect::<Vec<_>>(),
             });
+            let report = FacingJson {
+                fields,
+                nights: summary
+                    .nights
+                    .iter()
+                    .map(|night| night_json(night, common.utc_minutes))
+                    .collect(),
+            };
             serde_json::to_writer_pretty(&mut *out, &report)
                 .map_err(|_| "向きの集計を出力できませんでした。".to_owned())?;
             writeln!(out).map_err(read_error)
@@ -351,7 +421,7 @@ pub(super) fn run(
             &options.tracker,
             frame,
             config,
-            &nights,
+            &summary,
             common.utc_minutes,
         )
         .map_err(read_error),
@@ -367,6 +437,35 @@ fn facing_error(error: FacingError) -> String {
         FacingError::OverlappingInputs => "入力の集計範囲が重複しています。",
     }
     .to_owned()
+}
+
+fn map_event(
+    record: MapSession,
+    time: TimeConfig,
+    offset_us: i64,
+) -> Result<FacingMapEvent, String> {
+    let loaded_at = record
+        .loaded
+        .as_ref()
+        .and_then(|loaded| loaded.at.as_deref())
+        .map(|text| {
+            TimeParser::new(time)
+                .parse(text)
+                .ok()
+                .filter(|at| at.base == TimeBase::Absolute)
+                .and_then(|at| at.micros.checked_add(offset_us))
+                .ok_or_else(|| facing_error(FacingError::InvalidTime))
+        })
+        .transpose()?;
+    Ok(FacingMapEvent {
+        loaded_at,
+        map: record.map,
+        map_created: record.map_created,
+        kf_loaded: record.loaded.as_ref().map(|map| map.kf),
+        kf_saved: record.saved.as_ref().map(|map| map.kf),
+        mp_loaded: record.loaded.as_ref().map(|map| map.mp),
+        mp_saved: record.saved.as_ref().map(|map| map.mp),
+    })
 }
 
 fn one_decimal(value: f64) -> f64 {
@@ -421,18 +520,80 @@ fn loss_json(loss: &FacingLoss, utc_minutes: i16) -> Value {
         "dir_from": loss.dir_from,
         "height_m": loss.height_m,
         "turn_deg": loss.turn_deg.map(one_decimal),
-        "group": null,
+        "group": loss.group,
         "reloc": null,
     })
 }
 
-fn night_json(night: &FacingNight, utc_minutes: i16) -> Value {
-    json!({
+fn night_json(night: &FacingNight, utc_minutes: i16) -> NightJson<'_> {
+    let fields = json!({
         "night": night_date(night.start, utc_minutes),
         "tracking_s": one_decimal(night.tracking_s),
         "binned_s": one_decimal(night.binned_s),
         "bins": night.bins.iter().map(bin_json).collect::<Vec<_>>(),
         "losses": night.losses.iter().map(|loss| loss_json(loss, utc_minutes)).collect::<Vec<_>>(),
+    });
+    NightJson {
+        fields,
+        maps: night.maps.iter().map(map_json).collect(),
+    }
+}
+
+fn map_json(map: &FacingMap) -> MapJson<'_> {
+    MapJson {
+        map: map.map.as_deref(),
+        map_created: map.map_created.as_deref(),
+        kf_loaded: map.kf_loaded,
+        kf_saved: map.kf_saved,
+        kf_change: map.kf_change,
+        mp_loaded: map.mp_loaded,
+        mp_saved: map.mp_saved,
+    }
+}
+
+fn loss_bin_json(bin: &FacingLossBin) -> Value {
+    json!({
+        "heading": bin.direction.heading,
+        "elev": bin.direction.elev,
+        "height_m": bin.height_m,
+        "losses": bin.losses,
+        "lost_s": one_decimal(bin.lost_s),
+        "longest_s": one_decimal(bin.longest_s),
+        "long_losses": bin.long_losses,
+        "nights": bin.nights,
+    })
+}
+
+fn repeat_json(repeat: &FacingRepeat, utc_minutes: i16) -> Value {
+    json!({
+        "id": repeat.id,
+        "count": repeat.count,
+        "lost_s": one_decimal(repeat.lost_s),
+        "longest_s": one_decimal(repeat.longest_s),
+        "spread_deg": one_decimal(repeat.spread_deg),
+        "bins": repeat.bins.iter().map(|bin| json!({
+            "heading": bin.direction.heading,
+            "elev": bin.direction.elev,
+            "height_m": bin.height_m,
+        })).collect::<Vec<_>>(),
+        "losses": repeat.losses.iter().map(|loss| json!({
+            "night": night_date(loss.night, utc_minutes),
+            "id": loss.id,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn top_bin_json(bin: &FacingTopBin, utc_minutes: i16) -> Value {
+    json!({
+        "heading": bin.direction.heading,
+        "elev": bin.direction.elev,
+        "height_m": bin.height_m,
+        "tracking_s": one_decimal(bin.tracking_s),
+        "by_night": bin.by_night.iter().map(|night| json!({
+            "night": night_date(night.night, utc_minutes),
+            "tracking_s": one_decimal(night.tracking_s),
+            "inlier_median": night.inlier_median.map(one_decimal),
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -445,12 +606,20 @@ fn direction_text(direction: DirectionBin, config: FacingConfig) -> String {
     )
 }
 
+fn bin_text(direction: DirectionBin, height: Option<f64>, config: FacingConfig) -> String {
+    let height = height.map_or_else(
+        || "高さ不明".to_owned(),
+        |height| format!("高さ {height}〜{} m", height + config.height_m),
+    );
+    format!("{} {height}", direction_text(direction, config))
+}
+
 fn text(
     out: &mut impl Write,
     tracker: &str,
     frame: &str,
     config: FacingConfig,
-    nights: &[FacingNight],
+    summary: &FacingSummary,
     utc_minutes: i16,
 ) -> io::Result<()> {
     writeln!(
@@ -458,47 +627,83 @@ fn text(
         "{tracker} 基準 {frame} 向きの読み方 {}（未確認）",
         config.euler
     )?;
-    for night in nights {
-        writeln!(
+    if frame == "map" {
+        writeln!(out, "地図の違う夜の喪失も、同じ向きの組に含めます。")?;
+    }
+    writeln!(out, "よく使う区画（夜ごとの一致点の中央値 / 追跡時間）")?;
+    write!(out, "区画")?;
+    for night in &summary.nights {
+        write!(out, "\t{}", night_date(night.start, utc_minutes))?;
+    }
+    writeln!(out)?;
+    for bin in &summary.top_bins {
+        write!(
             out,
-            "{} 追跡 {:.1} 秒（区画に集計 {:.1} 秒）",
-            night_date(night.start, utc_minutes),
-            night.tracking_s,
-            night.binned_s
+            "{}",
+            bin_text(bin.direction, Some(bin.height_m), config)
         )?;
-        for bin in &night.bins {
-            let median = bin
+        for night in &bin.by_night {
+            let median = night
                 .inlier_median
                 .map_or_else(|| "—".to_owned(), |value| format!("{value:.1}"));
-            let p10 = bin
-                .inlier_p10
-                .map_or_else(|| "—".to_owned(), |value| value.to_string());
-            writeln!(
-                out,
-                "  {} 高さ {}〜{} m 追跡 {:.1} 秒 一致点の中央値 {median} / 10%点 {p10}",
-                direction_text(bin.direction, config),
-                bin.height_m,
-                bin.height_m + config.height_m,
-                bin.tracking_s
-            )?;
+            write!(out, "\t{median} / {:.1} 秒", night.tracking_s)?;
         }
-        for loss in &night.losses {
-            let describe = |direction: Option<DirectionBin>| {
-                direction.map_or_else(|| "—".to_owned(), |bin| direction_text(bin, config))
-            };
-            let result = if loss.counted {
-                "集計対象"
-            } else {
-                "集計対象外"
+        writeln!(out)?;
+    }
+    writeln!(out, "同じ向きの喪失の組")?;
+    for repeat in &summary.repeats {
+        writeln!(
+            out,
+            "組 {} {} 回 合計 {:.1} 秒 最長 {:.1} 秒 向きの最大差 {:.1}°",
+            repeat.id, repeat.count, repeat.lost_s, repeat.longest_s, repeat.spread_deg,
+        )?;
+        for member in &repeat.losses {
+            if let Some(loss) = summary
+                .nights
+                .iter()
+                .find(|night| night.start == member.night)
+                .and_then(|night| night.losses.iter().find(|loss| loss.id == member.id))
+            {
+                writeln!(
+                    out,
+                    "  {} 喪失 {} {}",
+                    night_date(member.night, utc_minutes),
+                    member.id,
+                    timestamp(loss.start, utc_minutes),
+                )?;
+            }
+        }
+    }
+    writeln!(out, "区画ごとの喪失（{:.1} 秒以上）", config.min_loss_s)?;
+    for bin in &summary.loss_bins {
+        writeln!(
+            out,
+            "{} {} 回 合計 {:.1} 秒 最長 {:.1} 秒 {:.1} 秒以上 {} 回 {} 夜",
+            bin_text(bin.direction, bin.height_m, config),
+            bin.losses,
+            bin.lost_s,
+            bin.longest_s,
+            config.long_loss_s,
+            bin.long_losses,
+            bin.nights,
+        )?;
+    }
+    writeln!(out, "地図")?;
+    for night in &summary.nights {
+        let date = night_date(night.start, utc_minutes);
+        if night.maps.is_empty() {
+            writeln!(out, "{date} 記録なし")?;
+        }
+        for map in &night.maps {
+            let number = |value: Option<u64>| {
+                value.map_or_else(|| "—".to_owned(), |value| value.to_string())
             };
             writeln!(
                 out,
-                "  喪失 {} {:.1} 秒 {} {result} 直前 {} / 喪失中 {}",
-                timestamp(loss.start, utc_minutes),
-                loss.duration_s,
-                loss.kind.as_str(),
-                describe(loss.pre),
-                describe(loss.held)
+                "{date} {} キーフレーム {} → {}",
+                map.map.as_deref().unwrap_or("地図不明"),
+                number(map.kf_loaded),
+                number(map.kf_saved),
             )?;
         }
     }

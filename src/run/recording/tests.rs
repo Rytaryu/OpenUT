@@ -144,7 +144,7 @@ fn recording_without_settings_creates_a_session_and_same_second_restarts_get_dis
         let mut recording =
             Recording::open_with(&directory.0, at(0), device(), false, config()).unwrap();
         recording.capture(&CaptureItem::Report(report(1_000_000)), 7);
-        let notices = recording.finish(at(2_000_000), EndReason::Complete);
+        let notices = recording.finish_and_join(at(2_000_000), EndReason::Complete);
         assert!(notices.iter().any(|line| line.contains("記録を閉じました")));
         let session = directory.root().join(suffix);
         assert!(session.is_dir());
@@ -184,7 +184,7 @@ fn time_rotation_preserves_one_header_clock_and_cumulative_footer_counts() {
     for elapsed in [0, 1_000_000, 2_000_000, 3_000_000] {
         recording.capture(&CaptureItem::Report(report(elapsed)), 4);
     }
-    recording.finish(at(4_000_000), EndReason::Complete);
+    recording.finish_and_join(at(4_000_000), EndReason::Complete);
     let folder = &directory.sessions()[0];
     let parts = list_segments(folder).unwrap();
     assert_eq!(parts.len(), 2);
@@ -365,7 +365,7 @@ fn a_full_writer_queue_never_waits_and_records_the_exact_gap_before_later_input(
         attempted += 1;
         recording.pending_gap == 0
     });
-    recording.finish(at(10_000_000), EndReason::Complete);
+    recording.finish_and_join(at(10_000_000), EndReason::Complete);
     let (_, rows) = read(open_recording(&directory.sessions()[0]).unwrap());
     let reports = rows
         .iter()
@@ -409,7 +409,7 @@ fn items_received_while_waiting_for_the_recording_lock_are_kept() {
         recording.capture(&CaptureItem::Report(report(n * 20_000)), 0);
     }
     drop(lock);
-    recording.finish(at(1_000_000), EndReason::Complete);
+    recording.finish_and_join(at(1_000_000), EndReason::Complete);
     let (_, rows) = read(open_recording(&directory.sessions()[0]).unwrap());
     assert_eq!(
         rows.iter()
@@ -471,7 +471,7 @@ fn missing_destination_low_space_creation_failure_and_lock_timeout_do_not_change
         }
         let mut recording = Recording::open_with(&local, at(0), device(), false, cfg).unwrap();
         assert_eq!(pipeline_trace(Some(&mut recording)), expected);
-        let notices = recording.finish(at(1_000_000), EndReason::Complete);
+        let notices = recording.finish_and_join(at(1_000_000), EndReason::Complete);
         drop(held_lock);
         assert!(!notices.is_empty());
         for notice in &notices {
@@ -497,8 +497,9 @@ fn finishing_a_stalled_writer_obeys_the_deadline_and_retains_its_lock_until_it_f
     let mut cfg = config();
     cfg.files = files;
     cfg.finish_wait = Duration::from_millis(25);
-    let recording = Recording::open_with(&directory.0, at(0), device(), false, cfg).unwrap();
+    let mut recording = Recording::open_with(&directory.0, at(0), device(), false, cfg).unwrap();
     entered.recv_timeout(Duration::from_secs(2)).unwrap();
+    let worker = recording.worker.take().unwrap();
     let started = Instant::now();
     let notices = recording.finish(at(1_000_000), EndReason::Complete);
     assert!(started.elapsed() < Duration::from_secs(1));
@@ -510,7 +511,8 @@ fn finishing_a_stalled_writer_obeys_the_deadline_and_retains_its_lock_until_it_f
         .unwrap();
     assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
     drop(release);
-    wait(|| lock.try_lock().is_ok());
+    worker.join().unwrap();
+    lock.try_lock().unwrap();
 }
 
 #[test]
@@ -556,7 +558,7 @@ fn shutdown_drains_pending_and_queued_reports_and_keeps_the_final_capture_drop_c
     .unwrap();
     assert!(stop.load(Ordering::Relaxed));
     recording.set_dropped_reports(7);
-    recording.finish(at(3_000_000), EndReason::Complete);
+    recording.finish_and_join(at(3_000_000), EndReason::Complete);
     let (_, rows) = read(open_recording(&directory.sessions()[0]).unwrap());
     let times: Vec<_> = rows
         .iter()
@@ -581,31 +583,35 @@ struct BudgetFiles {
     limit: u64,
     deny_delete: AtomicBool,
     observations: AtomicUsize,
+    scan_lock: Mutex<()>,
+}
+impl BudgetFiles {
+    fn assert_size_within_limit(&self) {
+        // Hold paths stable for this independent scan of the actual files.
+        let _scan = self.scan_lock.lock().unwrap();
+        let bytes = super::cleanup::scan_usage(&self.root).unwrap();
+        assert!(bytes <= self.limit, "stored bytes exceeded the hard limit");
+    }
 }
 impl FileOps for BudgetFiles {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
+        let _scan = self.scan_lock.lock().unwrap();
         if self.deny_delete.load(Ordering::Relaxed) {
             Err(io::ErrorKind::PermissionDenied.into())
         } else {
             fs::remove_file(path)
         }
     }
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        let _scan = self.scan_lock.lock().unwrap();
+        fs::remove_dir(path)
+    }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let _scan = self.scan_lock.lock().unwrap();
         fs::rename(from, to)
     }
     fn write_observed(&self, _path: &Path) {
-        // A rename can race a scan; retry instead of treating its disappearance
-        // as a recording failure in this independent size observer.
-        loop {
-            match super::cleanup::scan_usage(&self.root) {
-                Ok(bytes) => {
-                    assert!(bytes <= self.limit, "stored bytes exceeded the hard limit");
-                    break;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => panic!("size observer failed: {:?}", error.kind()),
-            }
-        }
+        self.assert_size_within_limit();
         self.observations.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -624,6 +630,7 @@ fn repeated_delete_failure_with_unknown_free_space_pauses_at_the_limit_and_resum
         limit: 16_384,
         deny_delete: AtomicBool::new(true),
         observations: AtomicUsize::new(0),
+        scan_lock: Mutex::new(()),
     });
     let mut cfg = config();
     cfg.limits.total_bytes = 16_384;
@@ -643,14 +650,7 @@ fn repeated_delete_failure_with_unknown_free_space_pauses_at_the_limit_and_resum
         notices.extend(recording.notices());
         notices.iter().any(|line| line.contains("一時止めました"))
     });
-    wait(|| match super::cleanup::scan_usage(&root) {
-        Ok(bytes) => {
-            assert!(bytes <= 16_384, "stored bytes exceeded the hard limit");
-            true
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-        Err(error) => panic!("size observer failed: {:?}", error.kind()),
-    });
+    files.assert_size_within_limit();
     assert!(files.observations.load(Ordering::Relaxed) > 0);
     assert_eq!(pipeline_trace(Some(&mut recording)), expected);
     let current = root.join("20260101-000000");
@@ -670,7 +670,7 @@ fn repeated_delete_failure_with_unknown_free_space_pauses_at_the_limit_and_resum
             .iter()
             .any(|line| line.contains("記録を再開しました"))
     });
-    recording.finish(at(next * 1_000_000), EndReason::Complete);
+    recording.finish_and_join(at(next * 1_000_000), EndReason::Complete);
     let parts = list_segments(&current).unwrap();
     let mut resumed_gap = false;
     for part in parts.into_iter().filter(|part| part.number > before) {
@@ -735,7 +735,7 @@ fn scan_write_and_flush_errors_keep_positive_tracking_and_try_a_read_error_foote
             Recording::open_with(&directory.0, at(0), device(), false, cfg).unwrap();
         recording.capture(&CaptureItem::Report(report(1_000_000)), 0);
         assert_eq!(pipeline_trace(Some(&mut recording)), expected);
-        let notices = recording.finish(at(2_000_000), EndReason::Complete);
+        let notices = recording.finish_and_join(at(2_000_000), EndReason::Complete);
         let expected_notice = if condition == "scan" {
             "保存先を読めない"
         } else {
