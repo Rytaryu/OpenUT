@@ -1,5 +1,7 @@
 //! Desktop presentation of the live tracker setup snapshot.
 
+use super::text::wrap_phrases;
+
 pub(in crate::ui) mod audio;
 pub(in crate::ui) mod model;
 
@@ -548,75 +550,6 @@ fn draw_label(
 fn accessible_label(ui: &egui::Ui, id: impl egui::AsIdSalt, rect: Rect, label: &str) {
     ui.interact(rect, ui.scope_id().with(id), Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
-}
-
-fn wrap_phrases(text: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
-    let mut rows = Vec::new();
-    for sentence in text.split('\n') {
-        let mut row = String::new();
-        for phrase in sentence.split('|') {
-            let start = row.len();
-            row.push_str(phrase);
-            if measure(&row) <= width {
-                continue;
-            }
-            row.truncate(start);
-            if measure(phrase) <= width {
-                if !row.is_empty() {
-                    rows.push(std::mem::take(&mut row));
-                }
-                row.push_str(phrase);
-            } else {
-                for (index, character) in phrase.char_indices() {
-                    let start = row.len();
-                    row.push(character);
-                    if start > 0 && measure(&row) > width {
-                        row.truncate(start);
-                        let cut = line_carry(&row, &phrase[index..], width, &measure);
-                        let carry = row.split_off(cut);
-                        rows.push(std::mem::replace(&mut row, carry));
-                        row.push(character);
-                    }
-                }
-            }
-        }
-        rows.push(row);
-    }
-    rows.join("\n")
-}
-
-fn line_carry(row: &str, next: &str, width: f32, measure: &impl Fn(&str) -> f32) -> usize {
-    const NO_START: &str = "、。，．）」』ー…ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ";
-    let serial_char = |c: char| c.is_ascii_alphanumeric() || c == '-';
-    let run_start = row.trim_end_matches(serial_char).len();
-    let run_end = next.len() - next.trim_start_matches(serial_char).len();
-    let mut cut = row.len();
-    if (1..row.len()).contains(&run_start)
-        && run_end > 0
-        && measure(&format!("{}{}", &row[run_start..], &next[..run_end])) <= width
-    {
-        cut = run_start;
-    }
-    while row[cut..]
-        .chars()
-        .chain(next.chars())
-        .next()
-        .is_some_and(|character| NO_START.contains(character))
-    {
-        let Some((index, _)) = row[..cut].char_indices().next_back() else {
-            break;
-        };
-        if index == 0 {
-            break;
-        }
-        cut = index;
-    }
-    let first = next.chars().next().unwrap_or_default();
-    if measure(&format!("{}{first}", &row[cut..])) <= width {
-        cut
-    } else {
-        row.len()
-    }
 }
 
 #[cfg(test)]

@@ -37,7 +37,13 @@ pub(in crate::ui::desktop) fn notice(ui: &mut egui::Ui, panel: Rect, top: f32, v
                 Tone::Waiting => crate::ui::view::DeviceTone::Waiting,
                 _ => crate::ui::view::DeviceTone::Fault,
             };
-            super::super::mark(ui.painter(), center, 16.0, &tone, INK_2);
+            super::super::mark(
+                ui.painter(),
+                center,
+                16.0,
+                &tone,
+                super::super::tone_color(&tone),
+            );
         }
     }
     for (index, line) in value.text.lines().enumerate() {
@@ -184,7 +190,17 @@ pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Actio
     let state = &release.driver;
     let mut result = None;
     let registration_notices: Vec<_> = state.registration_notice.clone().into_iter().collect();
-    let first = panel(ui, 1, &registration_notices);
+    let hub_notices: Vec<_> = state.hub_notice.clone().into_iter().collect();
+    let all_notices: Vec<_> = registration_notices
+        .iter()
+        .chain(&hub_notices)
+        .cloned()
+        .collect();
+    let group = panel(ui, 2, &all_notices);
+    let first = Rect::from_min_size(
+        group.min,
+        vec2(group.width(), 52.0 + height(&registration_notices)),
+    );
     let first_row = row(first, 0);
     name(ui, first_row, "OpenUTのドライバー");
     let right = first.right() - 16.0;
@@ -204,10 +220,12 @@ pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Actio
         }
     }
     notices(ui, first, 1, &registration_notices);
-    ui.add_space(0.0);
-    let hub_notices: Vec<_> = state.hub_notice.clone().into_iter().collect();
-    let second = panel(ui, 1, &hub_notices);
+    let second = Rect::from_min_size(
+        pos2(group.left(), first.bottom()),
+        vec2(group.width(), 52.0 + height(&hub_notices)),
+    );
     let second_row = row(second, 0);
+    line(ui, second_row);
     name(ui, second_row, "VIVE Hubのドライバー");
     use openut::steamvr_settings::HubDriverState as H;
     let right = second.right() - 16.0;
@@ -237,7 +255,11 @@ pub(super) fn steamvr(ui: &mut egui::Ui, release: &ReleaseState) -> Option<Actio
 pub(super) fn report(ui: &mut egui::Ui, state: &mut SettingsState) -> Option<Action> {
     let mut result = None;
     let report = &state.release.report;
-    let first = panel(ui, 1, &report.notices);
+    let group = panel(ui, 2, &report.notices);
+    let first = Rect::from_min_size(
+        group.min,
+        vec2(group.width(), 52.0 + height(&report.notices)),
+    );
     let first_row = row(first, 0);
     name(ui, first_row, "報告用のファイル");
     if button(
@@ -252,8 +274,12 @@ pub(super) fn report(ui: &mut egui::Ui, state: &mut SettingsState) -> Option<Act
         result = Some(Action::CreateReport);
     }
     notices(ui, first, 1, &report.notices);
-    let second = panel(ui, 1, &[]);
+    let second = Rect::from_min_size(
+        pos2(group.left(), first.bottom()),
+        vec2(group.width(), 52.0),
+    );
     let second_row = row(second, 0);
+    line(ui, second_row);
     name(ui, second_row, "報告する");
     if button(
         ui,
@@ -632,6 +658,94 @@ mod steamvr_startup_tests {
             assert!(absent.shapes.iter().any(|clipped| matches!(&clipped.shape,
                 Shape::Text(shape) if shape.galley.text() == text
             )));
+        }
+    }
+}
+
+#[cfg(test)]
+mod grouped_rows_tests {
+    use super::*;
+    use egui::epaint::Shape;
+
+    #[test]
+    fn steamvr_and_report_rows_share_one_panel_and_divider_after_the_first_rows_notices() {
+        for report_page in [false, true] {
+            for feedback in [false, true] {
+                let context = egui::Context::default();
+                let mut fonts = egui::FontDefinitions::default();
+                let regular = fonts.families[&egui::FontFamily::Proportional].clone();
+                fonts
+                    .families
+                    .insert(crate::ui::desktop::fonts::bold_family(), regular);
+                context.set_fonts(fonts);
+                let mut state = SettingsState::default();
+                if feedback {
+                    if report_page {
+                        state.release.report.notices =
+                            vec![Inline::new(Tone::Working, "ファイルを作っています")];
+                    } else {
+                        state.release.driver.registration_notice =
+                            Some(Inline::new(Tone::Fault, "登録できませんでした"));
+                        state.release.driver.hub_notice = Some(Inline::new(
+                            Tone::Waiting,
+                            "SteamVRを終了してから、もう一度押してください",
+                        ));
+                    }
+                }
+                let mut output = egui::FullOutput::default();
+                for _ in 0..2 {
+                    output = context.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                vec2(740.0, 400.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            if report_page {
+                                report(ui, &mut state);
+                            } else {
+                                steamvr(ui, &state.release);
+                            }
+                        },
+                    );
+                    output.textures_delta.clear();
+                }
+                let panels: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        Shape::Rect(shape)
+                            if shape.fill == PANEL
+                                && shape.rect.width() > 500.0
+                                && shape.corner_radius == egui::CornerRadius::same(8) =>
+                        {
+                            Some(shape.rect)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(panels.len(), 1);
+                let panel = panels[0];
+                let first_extra = if feedback { 28.0 } else { 0.0 };
+                assert_eq!(
+                    panel.height(),
+                    104.0 + first_extra + if feedback && !report_page { 28.0 } else { 0.0 }
+                );
+                let divider = panel.top() + 52.0 + first_extra;
+                assert!(output.shapes.iter().any(|clipped| matches!(&clipped.shape,
+                    Shape::LineSegment { points, stroke } if points == &[pos2(panel.left(), divider), pos2(panel.right(), divider)] && *stroke == Stroke::new(1.0, LINE)
+                )));
+                for clipped in &output.shapes {
+                    if let Shape::Text(shape) = &clipped.shape {
+                        assert!(
+                            panel
+                                .contains_rect(Rect::from_min_size(shape.pos, shape.galley.size()))
+                        );
+                    }
+                }
+            }
         }
     }
 }

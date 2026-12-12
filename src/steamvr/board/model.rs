@@ -334,9 +334,6 @@ pub(super) fn cards(view: CalibrationView) -> Vec<Card> {
 
 pub(super) fn cards_for(view: CalibrationView, pre_retry: bool) -> Vec<Card> {
     let pre_retry = pre_retry && matches!(view.status, CalibrationStatus::Calibrated);
-    if view.start.is_none() && view.devices == Default::default() {
-        return Vec::new();
-    }
     let mut cards: Vec<_> = view
         .devices
         .controllers

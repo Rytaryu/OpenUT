@@ -28,8 +28,8 @@ pub(super) fn row(
         Some(PowerAction::Off { slot, conn }) => (slot.index(), conn.0),
         Some(PowerAction::AllOff) | None => (usize::MAX, 0),
     };
-    let response = ui
-        .interact(
+    let response = hover_text(
+        ui.interact(
             bounds,
             ui.scope_id().with(("power-off", index, identity)),
             if enabled {
@@ -37,8 +37,9 @@ pub(super) fn row(
             } else {
                 Sense::hover()
             },
-        )
-        .on_hover_text(OFF);
+        ),
+        OFF,
+    );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, OFF));
     if state == RowControl::Busy {
         let mut spinner = ui.new_child(
