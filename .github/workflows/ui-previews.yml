@@ -24,7 +24,7 @@ jobs:
         env:
           OPENUT_UI_CAPTURE_DIR: ${{ runner.temp }}/openut-ui-captures
         shell: bash
-        run: cargo test --locked --all-features --package openut ui::desktop::copy_screenshots::
+        run: "cargo test --locked --all-features --package openut ui::desktop::copy_screenshots::"
       - name: Rasterize egui captures
         shell: bash
         run: node .github/scripts/capture-egui.mjs "${{ runner.temp }}/openut-ui-captures"
