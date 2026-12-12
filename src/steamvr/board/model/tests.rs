@@ -283,6 +283,7 @@ fn replaying_controller_arrivals_and_departures_keeps_the_two_slots_visible() {
             devices: CalibrationDevices::build(
                 &controllers,
                 &[],
+                &[],
                 Duration::from_secs(second as u64),
             ),
             ..view(status)
