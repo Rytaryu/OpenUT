@@ -775,6 +775,82 @@ fn feature_reply_can_confirm_unpair_without_a_tracker_detach_report() {
 }
 
 #[test]
+fn confirmed_unpair_drops_the_same_actual_main_and_calibration_rows() {
+    use crate::hub_camera_rate::{CameraRate, Source};
+    use crate::run::frequency::FrequencySettings;
+    use crate::run::pairing_io::{channel, publish_display};
+
+    let mut tracker = TrackerEvents::trial();
+    tracker.enable_pairing();
+    let mut display = TrackingDisplay::new();
+    display.apply(0, tracker.start(0));
+    tracker.set_pairing_allowed(0, Ok(()));
+    for raw in [
+        pair(1, 2, 1, false),
+        text(2, 2, 1, KNOWN_IDENTITY),
+        text(3, 2, 1, b"NAZZ"),
+    ] {
+        display.apply(raw.mono_us / 1_000, tracker.report(&raw));
+    }
+    let (control, runtime) = channel(FrequencySettings::new(
+        None,
+        CameraRate::Hz60,
+        Source::Default,
+    ));
+    let assert_projection = |tracker: &TrackerEvents, display: &TrackingDisplay, expected| {
+        let view = tracker.pairing_view();
+        let rows = display.calibration_rows(&view);
+        publish_display(&runtime, display.model(), view, true);
+        let published = control.snapshot().unwrap().display;
+        assert_eq!(published.devices.len(), expected);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.serial.clone())
+                .collect::<Vec<_>>(),
+            published
+                .devices
+                .iter()
+                .map(|row| row.serial.clone())
+                .collect::<Vec<_>>()
+        );
+    };
+    assert_projection(&tracker, &display, 1);
+    let action = tracker_row(&tracker, TRACKER_SLOT).unpair_action().unwrap();
+    let command = pairing_send(
+        tracker.pairing_input(4, PairingInput::Action(action)),
+        CommandId::Dc03e,
+    );
+    assert!(
+        tracker
+            .pairing_view()
+            .row_unpair_busy(&Serial("synthetic-known".to_owned()))
+    );
+    assert_projection(&tracker, &display, 1);
+    display.apply(5, tracker.outcome(5, &command, SendOutcome::Sent));
+    let query = pairing_send(tracker.advance_to(1_006), CommandId::Dc04);
+    let SendKind::Pairing(intent) = query.kind else {
+        panic!("pairing query")
+    };
+    display.apply(1_007, tracker.outcome(1_007, &query, SendOutcome::Sent));
+    display.apply(
+        1_008,
+        tracker.pairing_input(
+            1_008,
+            PairingInput::QueryReply {
+                seq: intent.seq,
+                slots: empty_slots(),
+            },
+        ),
+    );
+    assert_eq!(
+        display.model().devices.len(),
+        1,
+        "the raw roster retains identity history"
+    );
+    assert_projection(&tracker, &display, 0);
+}
+
+#[test]
 fn intentional_detach_does_not_raise_the_unexpected_disconnect_notice() {
     for sent in [true, false] {
         let mut tracker = TrackerEvents::trial();

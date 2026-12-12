@@ -581,7 +581,7 @@ impl Pipeline {
             .collect()
     }
 
-    /// Non-identifying dashboard state for every tracker routed during this run.
+    /// Transient dashboard join facts for every tracker routed during this run.
     /// The caller supplies motion from the raw-pose observer on the same clock.
     pub fn calibration_devices(&self) -> Vec<TrackerDevice> {
         self.devices
@@ -589,6 +589,10 @@ impl Pipeline {
             .enumerate()
             .map(|(device, tracker)| TrackerDevice {
                 device: device as u32,
+                serial: tracker.serial.as_ref().map(TrackerSerial::to_serial),
+                slot: self
+                    .bound_connection(device as u8)
+                    .and_then(|_| self.tracker_slot_hint(tracker.last_tracker)),
                 name_number: tracker.name_number,
                 connected: self.bound_connection(device as u8).is_some(),
                 last_pose_at: tracker.last_pose_at,

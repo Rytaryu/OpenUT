@@ -3,6 +3,9 @@
 use std::time::Duration;
 
 use openut_bridge::MAX_DEVICES;
+use openut_core::display::UserState;
+use openut_core::state::Connection;
+use openut_core::tracker::Serial;
 
 use super::ControllerHand;
 
@@ -54,10 +57,22 @@ pub struct ControllerDevice {
     pub moving: bool,
 }
 
-/// An observed dongle tracker, identified only by its per-run device number.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Transient identity facts used only to join the main-window rows to device cards.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrackerRow {
+    pub serial: Option<Serial>,
+    pub slot: Option<u8>,
+    pub connection: Connection,
+    pub standby: bool,
+    pub state: Option<UserState>,
+}
+
+/// An observed dongle tracker. Identity is discarded after building the cards.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TrackerDevice {
     pub device: u32,
+    pub serial: Option<Serial>,
+    pub slot: Option<u8>,
     pub name_number: u64,
     pub connected: bool,
     pub last_pose_at: Duration,
@@ -87,6 +102,7 @@ impl Default for CalibrationDevices {
 impl CalibrationDevices {
     pub fn build(
         controllers: &[ControllerDevice],
+        rows: &[TrackerRow],
         trackers: &[TrackerDevice],
         now: Duration,
     ) -> Self {
@@ -116,21 +132,81 @@ impl CalibrationDevices {
                 ..cards.controllers[index]
             };
         }
-        let mut sorted: Vec<_> = trackers
-            .iter()
-            .copied()
-            .filter(|tracker| tracker.device < MAX_DEVICES as u32)
-            .take(MAX_DEVICES)
-            .collect();
-        sorted.sort_unstable_by_key(|tracker| (tracker.name_number, tracker.device));
-        for (index, tracker) in sorted.into_iter().enumerate() {
-            let connected = tracker.connected
-                && now
-                    .checked_sub(tracker.last_pose_at)
-                    .is_some_and(|age| age <= TRACKER_DISCONNECT_AFTER);
-            let state = if !connected {
+        let rows = &rows[..rows.len().min(MAX_DEVICES)];
+        let mut matches = vec![None; rows.len()];
+        let mut used = [false; MAX_DEVICES];
+        // Reserve every identity match before a slot can claim a device.
+        for (index, row) in rows.iter().enumerate() {
+            if let Some(serial) = &row.serial
+                && let Some(tracker) = trackers.iter().find(|tracker| {
+                    tracker.device < MAX_DEVICES as u32
+                        && !used[tracker.device as usize]
+                        && tracker.serial.as_ref() == Some(serial)
+                })
+            {
+                matches[index] = Some(tracker);
+                used[tracker.device as usize] = true;
+            }
+        }
+        for (index, row) in rows.iter().enumerate() {
+            if matches[index].is_none()
+                && row.connection == Connection::Dongle
+                && let Some(slot) = row.slot
+                && let Some(tracker) = trackers.iter().find(|tracker| {
+                    tracker.device < MAX_DEVICES as u32
+                        && !used[tracker.device as usize]
+                        && tracker.connected
+                        && tracker.slot == Some(slot)
+                        && (row.serial.is_none()
+                            || tracker.serial.is_none()
+                            || row.serial == tracker.serial)
+                })
+            {
+                matches[index] = Some(tracker);
+                used[tracker.device as usize] = true;
+            }
+        }
+        for (index, (row, tracker)) in rows.iter().zip(matches).enumerate() {
+            let state = if row.state == Some(UserState::Fault) {
+                CalibrationDeviceState::Fault
+            } else if row.connection != Connection::Dongle || row.standby {
                 CalibrationDeviceState::Disconnected
-            } else if tracker.tracking_state == 2 {
+            } else if row.state == Some(UserState::Ok)
+                && tracker
+                    .is_some_and(|tracker| recent(tracker, now) && tracker.tracking_state == 2)
+            {
+                CalibrationDeviceState::Tracking
+            } else {
+                CalibrationDeviceState::Waiting
+            };
+            cards.trackers[index] = Some(CalibrationDevice {
+                kind: CalibrationDeviceKind::Tracker,
+                id: tracker.map(|tracker| tracker.device),
+                state,
+                moving: state == CalibrationDeviceState::Tracking
+                    && tracker.is_some_and(|tracker| tracker.moving),
+            });
+        }
+        let mut extras: Vec<_> = trackers
+            .iter()
+            .filter(|tracker| {
+                tracker.device < MAX_DEVICES as u32
+                    && !used[tracker.device as usize]
+                    && tracker.connected
+                    && recent(tracker, now)
+            })
+            .collect();
+        extras.sort_unstable_by_key(|tracker| (tracker.name_number, tracker.device));
+        let mut index = rows.len();
+        for tracker in extras {
+            if index == MAX_DEVICES {
+                break;
+            }
+            if used[tracker.device as usize] {
+                continue;
+            }
+            used[tracker.device as usize] = true;
+            let state = if tracker.tracking_state == 2 {
                 CalibrationDeviceState::Tracking
             } else {
                 CalibrationDeviceState::Waiting
@@ -141,117 +217,16 @@ impl CalibrationDevices {
                 state,
                 moving: state == CalibrationDeviceState::Tracking && tracker.moving,
             });
+            index += 1;
         }
         cards
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn controller(device: u32, hand: Option<ControllerHand>) -> ControllerDevice {
-        ControllerDevice {
-            device,
-            hand,
-            connected: true,
-            valid: true,
-            tracking_result: TRACKING_RUNNING_OK,
-            moving: true,
-        }
-    }
-
-    #[test]
-    fn controller_cards_keep_both_roles_choose_lowest_slot_and_preserve_raw_status() {
-        let absent = CalibrationDevices::default();
-        assert_eq!(
-            absent.controllers[0].kind,
-            CalibrationDeviceKind::LeftController
-        );
-        assert_eq!(
-            absent.controllers[1].kind,
-            CalibrationDeviceKind::RightController
-        );
-        assert!(absent.controllers.iter().all(|card| card.id.is_none() && card.state == CalibrationDeviceState::Disconnected));
-
-        let mut inputs = [
-            controller(5, Some(ControllerHand::Left)),
-            controller(3, Some(ControllerHand::Left)),
-            controller(1, None),
-            controller(4, Some(ControllerHand::Right)),
-        ];
-        let cards = CalibrationDevices::build(&inputs, &[], Duration::ZERO);
-        assert_eq!(cards.controllers[0].id, Some(3));
-        assert_eq!(cards.controllers[1].id, Some(4));
-        assert_eq!(cards.controllers[0].state, CalibrationDeviceState::Tracking);
-        inputs[1].connected = false;
-        inputs[3].tracking_result = 201;
-        let changed = CalibrationDevices::build(&inputs, &[], Duration::ZERO);
-        assert_eq!(
-            changed.controllers[0].state,
-            CalibrationDeviceState::Disconnected
-        );
-        assert_eq!(
-            changed.controllers[1].state,
-            CalibrationDeviceState::Waiting
-        );
-        assert!(changed.controllers.iter().all(|card| !card.moving));
-        inputs[3].tracking_result = TRACKING_RUNNING_OK;
-        inputs[3].valid = false;
-        assert_eq!(
-            CalibrationDevices::build(&inputs, &[], Duration::ZERO).controllers[1].state,
-            CalibrationDeviceState::Waiting
-        );
-        assert_ne!(changed, cards);
-    }
-
-    #[test]
-    fn tracker_order_uses_persistent_name_numbers_and_exact_three_second_boundary() {
-        let now = Duration::from_secs(10);
-        let inputs = [
-            TrackerDevice {
-                device: 0,
-                name_number: 12,
-                connected: true,
-                last_pose_at: Duration::from_secs(7),
-                tracking_state: 2,
-                moving: true,
-            },
-            TrackerDevice {
-                device: 1,
-                name_number: 2,
-                connected: true,
-                last_pose_at: now,
-                tracking_state: 3,
-                moving: true,
-            },
-        ];
-        let cards = CalibrationDevices::build(&[], &inputs, now);
-        let first = cards.trackers[0].unwrap();
-        let second = cards.trackers[1].unwrap();
-        assert_eq!(
-            (first.id, first.state),
-            (Some(1), CalibrationDeviceState::Waiting)
-        );
-        assert!(!first.moving);
-        assert_eq!(
-            (second.id, second.state),
-            (Some(0), CalibrationDeviceState::Tracking)
-        );
-        let later = CalibrationDevices::build(&[], &inputs, now + Duration::from_nanos(1));
-        assert_eq!(
-            later.trackers[1].unwrap().state,
-            CalibrationDeviceState::Disconnected
-        );
-        assert_eq!(later.trackers[1].unwrap().id, Some(0));
-        assert!(!later.trackers[1].unwrap().moving);
-        assert!(
-            later
-                .trackers
-                .iter()
-                .flatten()
-                .all(|card| card.state != CalibrationDeviceState::Fault)
-        );
-        assert!(later.trackers[2..].iter().all(Option::is_none));
-    }
+fn recent(tracker: &TrackerDevice, now: Duration) -> bool {
+    now.checked_sub(tracker.last_pose_at)
+        .is_some_and(|age| age <= TRACKER_DISCONNECT_AFTER)
 }
+
+#[cfg(test)]
+mod tests;
