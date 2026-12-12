@@ -55,7 +55,7 @@ pub(super) const USAGE: &str = concat!(
     "openut bundle night (--night DATE INPUT[,device_index=N]... | --day DATE) --summaries FOLDER [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--tombstones FOLDER|none]\n",
     "openut bundle align [--raw-correlate|--raw-range] --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]\n",
     "openut bundle orient --tracker A RECORDING INPUT [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--utc-offset +HH:MM] [--format json|text]\n",
-    "openut bundle facing --tracker NAME INPUT[,from=TIME][,to=TIME][,date=YYYY-MM-DD][,steamvr=YAW:Y:SCALE]... [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]"
+    "openut bundle facing --tracker NAME [--dongle] INPUT[,from=TIME][,to=TIME][,date=YYYY-MM-DD][,steamvr=YAW:Y:SCALE]... [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]"
 );
 const MAX_SETTINGS_BYTES: usize = 128 * 1024;
 const CHUNK_BYTES: usize = 8192;
