@@ -1080,7 +1080,7 @@ pub(crate) fn read_current(path: &Path) -> io::Result<AttemptTrace> {
     decode_with_refinement_defaults(&bytes).map(|(trace, _)| trace)
 }
 
-fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_FILE_BYTES as u64 + 1)
@@ -1091,7 +1091,7 @@ fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn decode_with_refinement_defaults(bytes: &[u8]) -> io::Result<(AttemptTrace, bool)> {
+pub(crate) fn decode_with_refinement_defaults(bytes: &[u8]) -> io::Result<(AttemptTrace, bool)> {
     #[derive(Deserialize)]
     struct Header {
         version: u32,

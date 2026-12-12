@@ -31,9 +31,11 @@ pub use diagnostics::{
 };
 pub use motion::{MotionComparison, MotionDiagnostics, MotionFit};
 pub use overlap::{
-    OverlapError, OverlapEvaluation, OverlapMotion, OverlapMotionSummary, OverlapScale,
-    OverlapStopSummary, OverlapTransform, OverlapTranslation, TransformDifference,
-    compare_transforms, evaluate_overlap, evaluate_overlap_with_grip, mean_tracker_position,
+    OverlapBatch, OverlapError, OverlapEvaluation, OverlapInterval, OverlapMotion,
+    OverlapMotionSummary, OverlapScale, OverlapStatistics, OverlapStopSummary, OverlapTransform,
+    OverlapTranslation, TransformDifference, compare_transforms, evaluate_overlap,
+    evaluate_overlap_batch_on_interval, evaluate_overlap_on_times, evaluate_overlap_with_grip,
+    mean_tracker_position, select_overlap_interval,
 };
 pub use pair::{MatchedPair, PairConfig};
 pub use solve::off_pivot_rms_m;

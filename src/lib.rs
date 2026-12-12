@@ -6,6 +6,7 @@ pub mod bridge_out;
 pub mod build_info;
 pub mod calib_attempt;
 pub mod calib_attempt_report;
+pub mod calib_compare;
 pub mod calib_file;
 pub mod calib_flow;
 pub mod config;

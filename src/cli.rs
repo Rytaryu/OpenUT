@@ -14,6 +14,7 @@ use openut::{
     calib_attempt_report::{
         write_comparison_report, write_motion_report, write_overlap_report, write_report,
     },
+    calib_compare::{self, Method},
     calib_flow::{CalibrationAttempt, CalibrationFlowConfig, replay_attempt_with_motion},
     driver_reg::{self, DriverAction},
     run,
@@ -38,6 +39,18 @@ const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けず�
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
+const CALIB_COMPARE_USAGE: &str =
+    "openut calib-compare DIRECTORY [--methods a,b,...] [--OPTION VALUE ...] | --help";
+const CALIB_COMPARE_OPTIONS: &str = "\
+フォルダーのJSON記録をファイル名の順に比べます。入力は書き換えません。
+  --methods a,b,...（指定した順に出力）
+  saved, scale1, joint-3, static-3, static-5, static-10, static-none,
+  accel-3, accel-5, accel-10, accel-none
+再生の引数はすべての方式に当てます。使える引数は calib-replay --help を参照してください。
+次の引数は使えません。
+  --scale-method --scale-estimator --scale-prior-sd --min-scale --max-scale
+  --transform-from --compare-with
+別の試行の評価には、同じ日・同じ地図・同じSteamVRの空間の記録を使ってください。";
 const CALIB_REPLAY_USAGE: &str = "openut calib-replay FILE [--OPTION VALUE ...] | --help";
 const CALIB_REPLAY_OPTIONS: &str = "\
 組と時刻
@@ -155,6 +168,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         Some("watch") => watcher::watch(args),
         Some("replay") => watcher::replay(args),
         Some("calib-replay") => run_calib_replay(args, &mut io::stdout().lock()),
+        Some("calib-compare") => run_calib_compare(args, &mut io::stdout().lock()),
         Some("bundle") => bundle_cli::run(args, &mut io::stdout().lock()),
         Some("pose-compare") => match openut::pose_compare::parse_args(args)? {
             Some(options) => openut::pose_compare::run(options),
@@ -190,7 +204,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         Some("--try") => Err(TRY_REMOVED.to_owned()),
         Some("--help" | "-h") | None => {
             println!(
-                "OpenUT {}\n{DESKTOP_USAGE}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}",
+                "OpenUT {}\n{DESKTOP_USAGE}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}\n{CALIB_COMPARE_USAGE}",
                 openut::VERSION,
                 watcher::WATCH_USAGE,
                 watcher::REPLAY_USAGE,
@@ -246,6 +260,7 @@ pub(crate) fn dispatch_checked(args: impl Iterator<Item = OsString>) -> Result<i
                     | "watch"
                     | "replay"
                     | "calib-replay"
+                    | "calib-compare"
                     | "bundle"
                     | "pose-compare"
                     | "summarize"
@@ -446,6 +461,92 @@ fn parse_calib_replay(
         }
     }
     Ok(Some(options))
+}
+
+struct CalibCompareOptions {
+    path: PathBuf,
+    methods: Vec<Method>,
+    overrides: Vec<ReplayOverride>,
+}
+
+fn parse_calib_compare(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<Option<CalibCompareOptions>, String> {
+    let usage = || CALIB_COMPARE_USAGE.to_owned();
+    let path = args.next().ok_or_else(usage)?;
+    if path == "--help" || path == "-h" {
+        return if args.next().is_none() {
+            Ok(None)
+        } else {
+            Err(usage())
+        };
+    }
+    let path = if path == "--" {
+        args.next().ok_or_else(usage)?
+    } else if path.to_string_lossy().starts_with('-') {
+        return Err(usage());
+    } else {
+        path
+    };
+    if path.is_empty() {
+        return Err(usage());
+    }
+    let mut options = CalibCompareOptions {
+        path: path.into(),
+        methods: Method::ALL.to_vec(),
+        overrides: Vec::new(),
+    };
+    let mut seen = BTreeSet::new();
+    while let Some(flag) = args.next() {
+        if !seen.insert(flag.clone()) {
+            return Err(usage());
+        }
+        let flag = flag.to_str().ok_or_else(usage)?;
+        let value = args.next().ok_or_else(usage)?;
+        let value = value.to_str().ok_or_else(usage)?;
+        match flag {
+            "--methods" => options.methods = Method::parse_list(value).ok_or_else(usage)?,
+            "--scale-method" | "--scale-estimator" | "--scale-prior-sd" | "--min-scale"
+            | "--max-scale" | "--transform-from" | "--compare-with" => return Err(usage()),
+            _ => options
+                .overrides
+                .push(replay_override(flag, value).ok_or_else(usage)?),
+        }
+    }
+    if seen.contains(&OsString::from("--accel-beta-min"))
+        && seen.contains(&OsString::from("--accel-beta-max"))
+    {
+        let mut config = CalibrationFlowConfig::default();
+        for change in &options.overrides {
+            change(&mut config);
+        }
+        if config.fit.accel_beta_min >= config.fit.accel_beta_max {
+            return Err(usage());
+        }
+    }
+    Ok(Some(options))
+}
+
+fn run_calib_compare(
+    args: impl Iterator<Item = OsString>,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let Some(options) = parse_calib_compare(args)? else {
+        return writeln!(out, "{CALIB_COMPARE_USAGE}\n{CALIB_COMPARE_OPTIONS}")
+            .map_err(calib_output_error);
+    };
+    let report = calib_compare::compare_directory(&options.path, &options.methods, |config| {
+        for change in &options.overrides {
+            change(config);
+        }
+    })
+    .map_err(|error| {
+        format!(
+            "比較するフォルダーを読み込めませんでした（{}）。",
+            error.kind()
+        )
+    })?;
+    report.write_markdown(out).map_err(calib_output_error)
 }
 
 fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
@@ -957,6 +1058,114 @@ fn map_error(error: &io::Error) -> String {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    fn calib_compare_parser_reuses_common_replay_options_and_keeps_selection_order() {
+        let options = parse_calib_compare(
+            [
+                "--",
+                "-synthetic",
+                "--methods",
+                "accel-5,joint-3",
+                "--accel-half-window-ms",
+                "200",
+                "--stage2-reference",
+                "grip",
+                "--fix-scale",
+                "true",
+                "--required-duration-ms",
+                "2500",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(options.path, PathBuf::from("-synthetic"));
+        assert_eq!(options.methods, vec![Method::Accel5, Method::Joint3]);
+        for method in &options.methods {
+            let mut config = CalibrationFlowConfig::default();
+            for change in &options.overrides {
+                change(&mut config);
+            }
+            method.configure(&mut config);
+            assert_eq!(config.fit.accel_half_window_ms, 200);
+            assert_eq!(config.fit.stage2_reference, Stage2Reference::Grip);
+            assert!(config.fit.fix_scale);
+            assert_eq!(
+                config.fit.count.required_duration,
+                Duration::from_millis(2500)
+            );
+        }
+        assert_eq!(
+            parse_calib_compare([OsString::from("synthetic")].into_iter())
+                .unwrap()
+                .unwrap()
+                .methods,
+            Method::ALL
+        );
+    }
+
+    #[test]
+    fn calib_compare_rejects_defining_selecting_duplicate_and_invalid_arguments() {
+        for flag in [
+            "--scale-method",
+            "--scale-estimator",
+            "--scale-prior-sd",
+            "--min-scale",
+            "--max-scale",
+            "--transform-from",
+            "--compare-with",
+        ] {
+            assert!(
+                parse_calib_compare(["synthetic", flag, "1"].into_iter().map(OsString::from))
+                    .is_err()
+            );
+        }
+        for args in [
+            vec![],
+            vec![""],
+            vec!["-synthetic"],
+            vec!["--help", "extra"],
+            vec!["synthetic", "--methods", "unknown"],
+            vec!["synthetic", "--methods", "accel-5,accel-5"],
+            vec!["synthetic", "--methods", ""],
+            vec!["synthetic", "--accel-half-window-ms", "0"],
+            vec!["synthetic", "--fix-scale", "yes"],
+            vec![
+                "synthetic",
+                "--accel-beta-min",
+                "0.004",
+                "--accel-beta-max",
+                "0.004",
+            ],
+            vec!["synthetic", "--methods", "saved", "--methods", "joint-3"],
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                run_calib_compare(args.into_iter().map(OsString::from), &mut out),
+                Err(CALIB_COMPARE_USAGE.to_owned())
+            );
+            assert!(out.is_empty());
+        }
+        let mut out = Vec::new();
+        run_calib_compare([OsString::from("--help")].into_iter(), &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{CALIB_COMPARE_USAGE}\n{CALIB_COMPARE_OPTIONS}\n")
+        );
+        assert!(matches!(
+            dispatch_checked(
+                ["calib-compare", "--invalid"]
+                    .into_iter()
+                    .map(OsString::from)
+            ),
+            Err(CommandError {
+                scene: openut::early_error::Scene::Subcommand,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn installer_exit_codes_and_arguments_are_passed_through_without_runtime_io() {
