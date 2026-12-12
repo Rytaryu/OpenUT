@@ -225,6 +225,7 @@ fn window_with_devices<'a>(
         },
         calibration: match display.calibration {
             CalibrationView::Done => StatusValue::known("校正完了", DeviceTone::Ok),
+            CalibrationView::Calibrating => StatusValue::known("校正中", DeviceTone::Waiting),
             CalibrationView::Needed | CalibrationView::NeedsMap => {
                 StatusValue::known("必要", DeviceTone::Fault)
             }

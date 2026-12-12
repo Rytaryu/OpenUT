@@ -494,6 +494,12 @@ impl CalibrationFlow {
         matches!(self.state, State::Collecting(_))
     }
 
+    /// Whether an active trial is collecting samples or saving its result.
+    #[cfg(any(test, windows))]
+    pub fn is_calibrating(&self) -> bool {
+        matches!(self.state, State::Collecting(_) | State::Saving(_))
+    }
+
     /// The post-calibration recording interval, on the shared monotonic clock.
     pub fn after_window(&self) -> Option<RangeInclusive<Duration>> {
         self.after
@@ -1596,6 +1602,52 @@ mod tests {
                 position: Vec3::ZERO,
                 rotation,
             },
+        }
+    }
+
+    #[test]
+    fn calibration_activity_ends_on_cancel_or_terminal_save_result() {
+        let (_, candidate) = saving_fixture();
+        for saved in [None, Some(candidate)] {
+            let mut flow =
+                CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, saved);
+            flow.set_fingerprint(Some(candidate.fingerprint));
+            assert!(!flow.is_calibrating());
+            assert_eq!(flow.usable_in_current_space(), saved.is_some());
+
+            assert!(flow.start(Duration::ZERO));
+            assert!(flow.is_calibrating());
+            assert!(flow.is_collecting());
+            flow.cancel();
+            assert!(!flow.is_calibrating());
+            assert_eq!(flow.usable_in_current_space(), saved.is_some());
+
+            assert!(flow.start(Duration::from_secs(1)));
+            assert!(flow.is_calibrating());
+            flow.state = State::Saving(Box::new(SaveSession::new(
+                candidate,
+                None,
+                Duration::from_secs(1),
+            )));
+            assert!(flow.is_calibrating());
+            assert!(!flow.is_collecting());
+            flow.finish_save(false);
+            assert!(!flow.is_calibrating());
+            assert_eq!(
+                flow.view().status,
+                CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+            );
+            assert_eq!(flow.usable_in_current_space(), saved.is_some());
+
+            assert!(flow.retry_save(Duration::from_secs(2)));
+            assert!(flow.is_calibrating());
+            flow.finish_save(true);
+            assert!(!flow.is_calibrating());
+            assert!(flow.usable_in_current_space());
+            assert!(matches!(
+                flow.view().status,
+                CalibrationStatus::Completed { .. }
+            ));
         }
     }
 

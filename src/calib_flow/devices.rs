@@ -183,8 +183,8 @@ impl CalibrationDevices {
                 kind: CalibrationDeviceKind::Tracker,
                 id: tracker.map(|tracker| tracker.device),
                 state,
-                moving: state == CalibrationDeviceState::Tracking
-                    && tracker.is_some_and(|tracker| tracker.moving),
+                moving: state != CalibrationDeviceState::Disconnected
+                    && tracker.is_some_and(|tracker| moving(tracker, now)),
             });
         }
         let mut extras: Vec<_> = trackers
@@ -215,7 +215,7 @@ impl CalibrationDevices {
                 kind: CalibrationDeviceKind::Tracker,
                 id: Some(tracker.device),
                 state,
-                moving: state == CalibrationDeviceState::Tracking && tracker.moving,
+                moving: moving(tracker, now),
             });
             index += 1;
         }
@@ -226,6 +226,13 @@ impl CalibrationDevices {
 fn recent(tracker: &TrackerDevice, now: Duration) -> bool {
     now.checked_sub(tracker.last_pose_at)
         .is_some_and(|age| age <= TRACKER_DISCONNECT_AFTER)
+}
+
+fn moving(tracker: &TrackerDevice, now: Duration) -> bool {
+    tracker.connected
+        && recent(tracker, now)
+        && matches!(tracker.tracking_state, 2..=4)
+        && tracker.moving
 }
 
 #[cfg(test)]

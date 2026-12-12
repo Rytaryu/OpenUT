@@ -1698,6 +1698,66 @@ fn recalibration_reprojects_held_raw_positions_without_collecting_rotation_only(
 }
 
 #[test]
+fn replay_keeps_rotation_only_motion_out_of_the_calibration_collector() {
+    let mut pipeline = pipeline();
+    let mut calibration =
+        CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+    calibration.set_fingerprint(SpaceFingerprint::new(
+        1,
+        openut_space::Pose {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+        },
+        None,
+    ));
+    assert!(calibration.start(Duration::ZERO));
+    let mut visual_samples = Vec::new();
+    for (index, status) in [2, 3, 4, 0, 1, -1, 2].into_iter().enumerate() {
+        let at = (index as u64 + 1) * 10_000;
+        let position = if status == 2 {
+            [0.5, 0.0, 0.0]
+        } else {
+            [f32::NAN; 3]
+        };
+        let event = pose('A', index as u8, status, position, [1.0, 0.0, 0.0, 0.0]);
+        let (_, sample) = pipeline.apply_event_with_sample(at, at, &event);
+        let motion = pipeline
+            .take_tracker_motion()
+            .expect("routed pose has visual motion input");
+        assert_eq!(motion.tracker, 0);
+        assert_eq!(motion.rotation_only, matches!(status, 3 | 4));
+        assert_eq!(motion.sample.is_some(), matches!(status, 2..=4));
+        if let Some(sample) = motion.sample {
+            assert_eq!(sample.at, Duration::from_micros(at));
+            if status != 2 {
+                assert_eq!(sample.pose.position, Vec3::ZERO);
+            }
+            visual_samples.push(status);
+        }
+        assert!(pipeline.take_tracker_motion().is_none());
+        assert_eq!(sample.is_some(), status == 2);
+        if let Some((tracker, sample)) = sample {
+            calibration.add_tracker(tracker, sample);
+        }
+    }
+    assert_eq!(visual_samples, [2, 3, 4, 2]);
+    calibration.cancel_at(Duration::from_millis(80));
+    let attempts = calibration.take_attempts();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(
+        attempts[0]
+            .trace
+            .events
+            .iter()
+            .filter(|event| matches!(event, AttemptEvent::Tracker { .. }))
+            .count(),
+        2
+    );
+    pipeline.advance_to(80_000);
+    assert!(pipeline.take_tracker_motion().is_none());
+}
+
+#[test]
 fn raw_flagged_statuses_drive_the_pipeline_by_their_lower_nibble() {
     let mut pipeline = pipeline();
 
