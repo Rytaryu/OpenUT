@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -28,6 +28,7 @@ use openut_bundle::night::{
 use openut_bundle::orient::{
     BundleOrientation, CameraAxis, OrientConfig, OrientReport, PoseOrientation, compare,
 };
+use openut_bundle::slamlog::leading_seconds;
 use openut_bundle::tombstone::{FileList, Tombstones, is_record_name};
 use openut_bundle::{
     Column, Columns, CsvReader, Date, MapAliases, MapRole, MapSession, SlamParser, TimeBase,
@@ -1379,11 +1380,62 @@ fn slam_files(input: &Path) -> Result<Vec<PathBuf>, String> {
             files.push(entry.path());
         }
     }
-    files.sort();
+    sort_slam_files(&mut files)?;
     if files.is_empty() {
         return Err("読み取れる SLAM ログがありません。".to_owned());
     }
     Ok(files)
+}
+
+fn sort_slam_files(files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut starts = files
+        .drain(..)
+        .map(|path| first_slam_seconds(&path).map(|start| (path, start)))
+        .collect::<Result<Vec<_>, _>>()?;
+    starts.sort_by(|(a_path, a), (b_path, b)| {
+        match (a, b) {
+            (Some(a), Some(b)) => a.total_cmp(b),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+        .then_with(|| a_path.file_name().cmp(&b_path.file_name()))
+    });
+    files.extend(starts.into_iter().map(|(path, _)| path));
+    Ok(())
+}
+
+fn first_slam_seconds(path: &Path) -> Result<Option<f64>, String> {
+    let mut reader = BufReader::new(File::open(path).map_err(read_error)?);
+    let mut line = Vec::new();
+    let mut first = true;
+    loop {
+        // Bound malformed lines exactly as the map parser does. The prefix can
+        // still be read when a valid elapsed-seconds field precedes a long body.
+        let length = Read::by_ref(&mut reader)
+            .take(openut_bundle::MAX_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(read_error)?;
+        if length == 0 {
+            return Ok(None);
+        }
+        let prefix = if first {
+            line.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&line)
+        } else {
+            &line
+        };
+        first = false;
+        if let Some(end) = prefix.iter().position(|byte| *byte == b']')
+            && let Ok(prefix) = std::str::from_utf8(&prefix[..=end])
+            && let Some(seconds) = leading_seconds(prefix)
+        {
+            return Ok(Some(seconds));
+        }
+        if length > openut_bundle::MAX_LINE_BYTES && line.last() != Some(&b'\n') {
+            reader.skip_until(b'\n').map_err(read_error)?;
+        }
+        line.clear();
+    }
 }
 
 fn map_role(role: Option<MapRole>) -> Option<&'static str> {
@@ -1499,7 +1551,13 @@ fn read_maps(
 ) -> Result<Vec<MapSession>, String> {
     let mut parser = SlamParser::new(date, device_index, aliases);
     let mut records = Vec::new();
+    let mut previous_folder = None;
     for path in files {
+        let folder = path.parent();
+        if previous_folder.is_some_and(|previous| Some(previous) != folder) {
+            parser.finish_folder(|record| records.push(record));
+        }
+        previous_folder = folder;
         let mut file = File::open(path).map_err(read_error)?;
         let mut bytes = [0; CHUNK_BYTES];
         loop {
@@ -1849,7 +1907,7 @@ fn night_maps(
                 group.push(entry.path());
             }
         }
-        group.sort();
+        sort_slam_files(&mut group)?;
         files.extend(group);
     }
     read_maps(&files, source.time.date, device_index, aliases)
