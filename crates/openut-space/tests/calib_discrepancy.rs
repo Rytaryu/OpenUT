@@ -159,22 +159,26 @@ fn grip_timing_rejects_insufficient_rotation_absorbed_uniform_rotation_and_searc
         estimate_grip_timing(&tracker, &controller, identity(0), &times(&controller)).reason,
         Some(TimeSearchReason::InsufficientRotation)
     );
-    for amplitude in [0.0, 0.001] {
-        let (tracker, mut controller) = streams(6.0, |t| Pose {
-            position: Vec3::ZERO,
-            rotation: Quat::yaw(PI * t),
-        });
-        for (index, row) in controller.iter_mut().enumerate() {
-            row.pose.position = row.pose.position + Vec3::new(amplitude * noise(index), 0.0, 0.0);
+    for angular_speed_deg_s in [180.0_f64, 360.0] {
+        for amplitude in [0.0, 0.001] {
+            let (tracker, mut controller) = streams(6.0, |t| Pose {
+                position: Vec3::ZERO,
+                rotation: Quat::yaw(angular_speed_deg_s.to_radians() * t),
+            });
+            for (index, row) in controller.iter_mut().enumerate() {
+                row.pose.position =
+                    row.pose.position + Vec3::new(amplitude * noise(index), 0.0, 0.0);
+            }
+            let result =
+                estimate_grip_timing(&tracker, &controller, identity(0), &times(&controller));
+            assert_eq!(
+                result.reason,
+                Some(TimeSearchReason::AbsorbedByGrip),
+                "angular_speed_deg_s={angular_speed_deg_s}, noise_m={amplitude}: {result:?}"
+            );
+            assert!(result.estimate.is_none(), "{result:?}");
+            assert!(result.eta.unwrap() <= 0.05, "{result:?}");
         }
-        let result = estimate_grip_timing(&tracker, &controller, identity(0), &times(&controller));
-        assert_eq!(
-            result.reason,
-            Some(TimeSearchReason::AbsorbedByGrip),
-            "{result:?}"
-        );
-        assert!(result.estimate.is_none());
-        assert!(result.eta.unwrap() <= 0.05, "{result:?}");
     }
     let (mut tracker, controller) = streams(12.0, motion);
     for row in &mut tracker {
@@ -248,41 +252,72 @@ fn orientation_only_motion_cannot_leak_into_vr_position_delay() {
 
 #[test]
 fn constant_velocity_and_constant_angular_velocity_are_not_identifiable() {
-    let (tracker, controller) = streams(9.0, |t| Pose {
-        position: if t < 3.0 {
-            Vec3::ZERO
-        } else {
-            Vec3::new((t - 3.0) * 0.5, 0.0, 0.0)
-        },
-        rotation: Quat::IDENTITY,
-    });
-    let selected: Vec<_> = controller
-        .iter()
-        .filter(|row| row.at.as_secs_f64() < 3.9 || row.at.as_secs_f64() > 4.2)
-        .map(|row| row.at)
-        .collect();
-    let result = estimate_vr_timing(&tracker, &controller, &selected, None);
-    assert_eq!(
-        result.position.reason,
-        Some(TimeSearchReason::AbsorbedByConstant),
-        "{result:?}"
-    );
-    assert!(result.position.eta.unwrap() <= 0.05);
-    let (tracker, controller) = streams(6.0, |t| Pose {
-        position: Vec3::ZERO,
-        rotation: Quat::yaw(PI * t),
-    });
-    let result = estimate_vr_timing(&tracker, &controller, &times(&controller), None);
-    assert_eq!(
-        result.orientation.reason,
-        Some(TimeSearchReason::AbsorbedByConstant),
-        "{result:?}"
-    );
-    assert!(result.orientation.eta.unwrap() <= 0.05);
-    assert_eq!(
-        result.position.reason,
-        Some(TimeSearchReason::InsufficientStationary)
-    );
+    for speed_m_s in [0.5, 2.0] {
+        let (tracker, controller) = streams(9.0, |t| Pose {
+            position: if t < 3.0 {
+                Vec3::ZERO
+            } else {
+                Vec3::new((t - 3.0) * speed_m_s, 0.0, 0.0)
+            },
+            rotation: Quat::IDENTITY,
+        });
+        let selected: Vec<_> = controller
+            .iter()
+            .filter(|row| {
+                // sample() adds the shared one-second origin. Keep the initial
+                // stationary grip evidence and omit the acceleration boundary.
+                let t = row.at.as_secs_f64() - 1.0;
+                t < 2.9 || t > 3.2
+            })
+            .map(|row| row.at)
+            .collect();
+        let result = estimate_vr_timing(&tracker, &controller, &selected, None);
+        assert!(result.grip_m.is_some(), "speed_m_s={speed_m_s}: {result:?}");
+        assert_eq!(
+            result.position.reason,
+            Some(TimeSearchReason::AbsorbedByConstant),
+            "speed_m_s={speed_m_s}: {result:?}"
+        );
+        assert!(result.position.estimate.is_none(), "{result:?}");
+        assert!(result.position.eta.unwrap() <= 0.05, "{result:?}");
+    }
+    for angular_speed_deg_s in [180.0_f64, 360.0] {
+        let (dense_tracker, controller) = streams(6.0, |t| Pose {
+            position: Vec3::ZERO,
+            rotation: Quat::yaw(angular_speed_deg_s.to_radians() * t),
+        });
+        for tracker_rate_hz in [125, 30] {
+            // Exercise both the raw mixed-rate recording and LT-4's matched
+            // 30 Hz SteamVR tracker/controller streams without added noise.
+            let tracker = if tracker_rate_hz == 125 {
+                dense_tracker.clone()
+            } else {
+                controller
+                    .iter()
+                    .map(|row| TimedSample {
+                        at: row.at,
+                        pose: Pose {
+                            position: Vec3::ZERO,
+                            rotation: row.pose.rotation,
+                        },
+                    })
+                    .collect()
+            };
+            let result = estimate_vr_timing(&tracker, &controller, &times(&controller), None);
+            assert_eq!(
+                result.orientation.reason,
+                Some(TimeSearchReason::AbsorbedByConstant),
+                "angular_speed_deg_s={angular_speed_deg_s}, tracker_rate_hz={tracker_rate_hz}: {result:?}"
+            );
+            assert!(result.orientation.estimate.is_none(), "{result:?}");
+            assert!(result.orientation.eta.unwrap() <= 0.05, "{result:?}");
+            assert_eq!(
+                result.position.reason,
+                Some(TimeSearchReason::InsufficientStationary),
+                "{result:?}"
+            );
+        }
+    }
 }
 
 #[test]

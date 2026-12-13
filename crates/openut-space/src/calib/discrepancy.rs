@@ -123,6 +123,32 @@ enum SearchKind {
     Rotation,
 }
 
+impl SearchKind {
+    fn information_floor(self, count: usize) -> f64 {
+        let per_sample = match self {
+            Self::Rotation => 0.05_f64.to_radians().powi(2),
+            _ => 0.0001_f64.powi(2),
+        };
+        per_sample * count as f64
+    }
+}
+
+fn choose_cost_candidate(costs: &[f64], center: usize, floor: f64) -> Option<usize> {
+    let minimum = costs.iter().copied().fold(f64::INFINITY, f64::min);
+    if !minimum.is_finite() {
+        return None;
+    }
+    // Scale numerical ties by the same physical-unit information threshold
+    // used for eta. Apply it even when the residual is above numerical zero.
+    let tolerance = (minimum * 1e-12).max(floor * 1e-6);
+    costs
+        .iter()
+        .enumerate()
+        .filter(|(_, cost)| **cost <= minimum + tolerance)
+        .min_by_key(|(index, _)| (index.abs_diff(center), *index))
+        .map(|(index, _)| index)
+}
+
 struct Search {
     center_ms: i32,
     half_width_ms: i32,
@@ -175,33 +201,11 @@ impl Search {
         let fits: Vec<_> = (0..self.candidates.len())
             .map(|candidate| self.fit(candidate, indices))
             .collect();
-        let minimum = fits
-            .iter()
-            .map(|(_, cost)| *cost)
-            .fold(f64::INFINITY, f64::min);
-        if !minimum.is_finite() {
-            return Err((TimeSearchReason::NoSamples, None));
-        }
+        let costs: Vec<_> = fits.iter().map(|(_, cost)| *cost).collect();
+        let floor = self.kind.information_floor(indices.len());
+        let best = choose_cost_candidate(&costs, self.half_width_ms as usize, floor)
+            .ok_or((TimeSearchReason::NoSamples, None))?;
         let first_ms = self.center_ms - self.half_width_ms;
-        // Nanosecond timestamps and interpolation can leave sub-nanometre
-        // (or sub-nanoradian) errors even for an exactly flat zero-cost
-        // profile. Treat that numerical zero consistently; nonzero residuals
-        // use the specified relative tie tolerance alone.
-        let tie_tolerance = if minimum <= indices.len() as f64 * 1e-18 {
-            indices.len() as f64 * 1e-18
-        } else {
-            minimum * 1e-12
-        };
-        let best = fits
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, cost))| *cost <= minimum + tie_tolerance)
-            .min_by_key(|(i, _)| {
-                let offset = first_ms + *i as i32;
-                ((offset - self.center_ms).abs(), offset)
-            })
-            .map(|(index, _)| index)
-            .unwrap_or(0);
         let (nuisance, minimum) = fits[best];
         let rows = &self.candidates[best];
         let motion_s: f64 = indices.iter().map(|&i| rows[i].motion_s).sum();
@@ -223,10 +227,6 @@ impl Search {
         let fixed_increase =
             (self.cost(best - 5, indices, nuisance) + self.cost(best + 5, indices, nuisance)) * 0.5
                 - minimum;
-        let floor = match self.kind {
-            SearchKind::Rotation => 0.05_f64.to_radians().powi(2),
-            _ => 0.0001_f64.powi(2),
-        } * indices.len() as f64;
         if fixed_increase <= floor {
             return Err((TimeSearchReason::NoMotion, None));
         }
@@ -859,6 +859,52 @@ fn median(mut values: Vec<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_cost_arrays_choose_the_center_above_and_below_the_old_zero_boundary() {
+        for kind in [
+            SearchKind::Grip,
+            SearchKind::Translation,
+            SearchKind::Rotation,
+        ] {
+            for count in [30, 150, 1800] {
+                let floor = kind.information_floor(count);
+                for per_sample_minimum in [0.0, 1e-20, 3e-18, 1e-16] {
+                    let costs: Vec<_> = (0..41)
+                        .map(|index| {
+                            // The exact minimum is away from the center; all
+                            // differences are at most 1e-20 per observation.
+                            count as f64
+                                * (per_sample_minimum + (index * 7 % 17) as f64 / 16.0 * 1e-20)
+                        })
+                        .collect();
+                    assert_eq!(choose_cost_candidate(&costs, 20, floor), Some(20));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resolved_quadratic_cost_arrays_keep_the_three_ms_minimum() {
+        for kind in [
+            SearchKind::Grip,
+            SearchKind::Translation,
+            SearchKind::Rotation,
+        ] {
+            for count in [30, 150, 1800] {
+                let floor = kind.information_floor(count);
+                for per_sample_minimum in [0.0, 1e-20, 3e-18, 1e-16] {
+                    let costs: Vec<_> = (0_i32..41)
+                        .map(|index| {
+                            count as f64 * per_sample_minimum
+                                + floor * 0.05 * f64::from(index - 23).powi(2)
+                        })
+                        .collect();
+                    assert_eq!(choose_cost_candidate(&costs, 20, floor), Some(23));
+                }
+            }
+        }
+    }
 
     fn translation_search(target: impl Fn(i32, usize) -> f64) -> Search {
         Search {
