@@ -3,7 +3,8 @@
 use crate::join::JoinedRow;
 use crate::loss::{Kind, LossAnalyzer, LossConfig};
 use crate::orient::{CameraAxis, EulerSpec, Rotation, vector_angle_deg};
-use crate::{Column, TimeBase};
+use crate::reloc::{RelocAnalyzer, RelocStartup, RelocSummary, RelocWindow};
+use crate::{Column, TimeBase, TimeConfig};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
@@ -22,6 +23,7 @@ pub struct FacingConfig {
     pub max_dt_s: f64,
     pub min_bin_s: f64,
     pub pre_s: f64,
+    pub reloc_pre_s: f64,
     pub held_s: f64,
     pub stable_deg: f64,
     pub min_samples: usize,
@@ -43,6 +45,7 @@ impl Default for FacingConfig {
             max_dt_s: 0.3,
             min_bin_s: 10.0,
             pre_s: 1.0,
+            reloc_pre_s: 1.0,
             held_s: 10.0,
             stable_deg: 20.0,
             min_samples: 5,
@@ -61,6 +64,7 @@ impl FacingConfig {
             self.max_dt_s,
             self.min_bin_s,
             self.pre_s,
+            self.reloc_pre_s,
             self.held_s,
             self.min_loss_s,
             self.long_loss_s,
@@ -185,6 +189,7 @@ pub struct FacingLoss {
     pub height_m: Option<f64>,
     pub turn_deg: Option<f64>,
     pub group: Option<u64>,
+    pub reloc: Option<RelocSummary>,
     // Exact means are needed across bin boundaries, but are never report data.
     direction: Option<[f64; 3]>,
 }
@@ -205,6 +210,7 @@ impl fmt::Debug for FacingLoss {
             .field("height_m", &self.height_m)
             .field("turn_deg", &self.turn_deg)
             .field("group", &self.group)
+            .field("reloc", &self.reloc)
             .finish()
     }
 }
@@ -325,9 +331,41 @@ pub struct FacingInput {
     pub no_rotation: u64,
     pub inlier_unusable: u64,
     nights: BTreeMap<i64, Night>,
+    reloc_losses: Vec<RelocWindow>,
+    reloc_startup: Vec<RelocStartup>,
 }
 
 impl FacingInput {
+    /// Preserve every loss for unique assignment, then aggregate only output IDs.
+    pub fn relocation(&self, time: TimeConfig, offset_us: i64, pre_s: f64) -> RelocAnalyzer {
+        let selected: BTreeSet<_> = self
+            .nights
+            .values()
+            .flat_map(|night| night.losses.iter().map(|loss| loss.id))
+            .collect();
+        let losses = self
+            .reloc_losses
+            .iter()
+            .map(|loss| RelocWindow {
+                selected: selected.contains(&loss.id),
+                ..*loss
+            })
+            .collect();
+        RelocAnalyzer::new(
+            time,
+            offset_us,
+            micros(pre_s),
+            losses,
+            self.reloc_startup.clone(),
+        )
+    }
+
+    pub fn add_relocation(&mut self, values: &BTreeMap<u64, RelocSummary>) {
+        for loss in self.nights.values_mut().flat_map(|night| &mut night.losses) {
+            loss.reloc = values.get(&loss.id).cloned();
+        }
+    }
+
     /// Times are already clock-corrected; aliases must be shared by the caller.
     pub fn add_maps(
         &mut self,
@@ -1004,7 +1042,26 @@ impl FacingAnalyzer {
 
     pub fn finish(mut self) -> FacingInput {
         self.close_direction();
-        for loss in self.analyzer.finish().losses {
+        let losses = self.analyzer.finish();
+        // Every endpoint comes from a row checked for offset overflow by push.
+        self.report.reloc_startup = losses
+            .startup
+            .iter()
+            .map(|startup| RelocStartup {
+                start: startup.start.micros.saturating_add(self.clock_offset_us),
+                end: startup.end.micros.saturating_add(self.clock_offset_us),
+                unfinished: startup.unfinished,
+            })
+            .collect();
+        for loss in losses.losses {
+            self.report.reloc_losses.push(RelocWindow {
+                id: loss.id,
+                session: loss.session,
+                start: loss.start.micros.saturating_add(self.clock_offset_us),
+                end: loss.end.micros.saturating_add(self.clock_offset_us),
+                unfinished: loss.unfinished,
+                selected: false,
+            });
             if let Some(direction) = self.loss_directions.remove(&loss.id) {
                 let dir_from = direction
                     .pre
@@ -1031,6 +1088,7 @@ impl FacingAnalyzer {
                         height_m: direction.height,
                         turn_deg: direction.turn_deg,
                         group: None,
+                        reloc: None,
                         direction: direction.direction,
                     });
             }
@@ -1232,6 +1290,7 @@ impl DongleFacingAnalyzer {
                 height_m: direction.height,
                 turn_deg: direction.turn_deg,
                 group: None,
+                reloc: None,
                 direction: direction.direction,
             });
     }
@@ -1668,6 +1727,7 @@ mod tests {
                     height_m,
                     turn_deg: None,
                     group: None,
+                    reloc: None,
                     direction: Some(vector(heading, elev)),
                 },
             )
