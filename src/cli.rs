@@ -170,6 +170,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         Some("calib-replay") => run_calib_replay(args, &mut io::stdout().lock()),
         Some("calib-compare") => run_calib_compare(args, &mut io::stdout().lock()),
         Some("bundle") => bundle_cli::run(args, &mut io::stdout().lock()),
+        Some("pose-quality") => openut::pose_quality::run(args, &mut io::stdout().lock()),
         Some("pose-compare") => match openut::pose_compare::parse_args(args)? {
             Some(options) => openut::pose_compare::run(options),
             None => {
@@ -214,6 +215,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             println!("{UI_PROBE_USAGE}");
             println!("{}", bundle_cli::USAGE);
             println!("{}", openut::pose_compare::USAGE);
+            println!("{}", openut::pose_quality::USAGE);
             println!("openut --version");
             Ok(())
         }
@@ -263,6 +265,7 @@ pub(crate) fn dispatch_checked(args: impl Iterator<Item = OsString>) -> Result<i
                     | "calib-compare"
                     | "bundle"
                     | "pose-compare"
+                    | "pose-quality"
                     | "summarize"
                     | "run"
                     | "driver"

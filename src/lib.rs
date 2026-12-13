@@ -22,6 +22,7 @@ pub mod installer_io;
 pub mod notify;
 pub mod paths;
 pub mod pose_compare;
+pub mod pose_quality;
 pub mod replay;
 pub mod report;
 pub mod report_io;
