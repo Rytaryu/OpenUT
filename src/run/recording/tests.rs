@@ -17,7 +17,7 @@ use openut_space::{AxisMap, BodyRotation};
 
 use super::budget::Limits;
 use super::cleanup::{FileOps, RealFiles};
-use super::worker::{Config, mount_index};
+use super::worker::{Config, Notice, mount_index};
 use super::{CaptureItem, Recording};
 use crate::run::pipeline::Pipeline;
 
@@ -134,6 +134,74 @@ fn wait(mut ready: impl FnMut() -> bool) {
             "recording worker did not reach the expected state"
         );
         thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// This is an IO-progress watchdog, not a product latency requirement. The
+// receiver blocks for actual worker transitions and retains unrelated notices
+// because the writer can resume between cleanup's generation update and notice.
+fn wait_for_notice(
+    receiver: &mpsc::Receiver<Notice>,
+    observed: &mut Vec<Notice>,
+    phase: &str,
+    mut ready: impl FnMut(&Notice) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if observed.iter().any(&mut ready) {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "recording worker did not reach {phase}: timed out"
+        );
+        let notice = receiver.recv_timeout(remaining).unwrap_or_else(|error| {
+            panic!("recording worker did not reach {phase}: {error}");
+        });
+        observed.push(notice);
+    }
+}
+
+#[test]
+fn notice_waits_retain_transitions_in_every_cross_worker_delivery_order() {
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let (sender, receiver) = mpsc::channel();
+        for transition in order {
+            let notice = match transition {
+                0 => Notice::Paused(16_000),
+                1 => Notice::Resumed(7),
+                _ => Notice::Cleanup {
+                    compressed: 0,
+                    deleted: 1,
+                    used: 1_000,
+                    failed: 0,
+                    kind: None,
+                },
+            };
+            assert!(sender.send(notice).is_ok());
+        }
+        drop(sender);
+        let mut observed = Vec::new();
+        wait_for_notice(&receiver, &mut observed, "paused", |n| {
+            matches!(n, Notice::Paused(_))
+        });
+        wait_for_notice(&receiver, &mut observed, "cleanup", |n| {
+            matches!(n, Notice::Cleanup { deleted: 1, .. })
+        });
+        // The channel is disconnected. Success must retain the transition
+        // even when Resumed precedes Cleanup or cleanup precedes Paused.
+        wait_for_notice(&receiver, &mut observed, "resumed", |n| {
+            matches!(n, Notice::Resumed(7))
+        });
+        assert_eq!(observed.len(), 3);
     }
 }
 
@@ -646,10 +714,12 @@ fn repeated_delete_failure_with_unknown_free_space_pauses_at_the_limit_and_resum
         recording.capture(&CaptureItem::Report(report(n * 1_000_000)), 0);
     }
     let mut notices = Vec::new();
-    wait(|| {
-        notices.extend(recording.notices());
-        notices.iter().any(|line| line.contains("一時止めました"))
-    });
+    wait_for_notice(
+        &recording.notices,
+        &mut notices,
+        "paused at the byte limit",
+        |notice| matches!(notice, Notice::Paused(_)),
+    );
     files.assert_size_within_limit();
     assert!(files.observations.load(Ordering::Relaxed) > 0);
     assert_eq!(pipeline_trace(Some(&mut recording)), expected);
@@ -661,16 +731,27 @@ fn repeated_delete_failure_with_unknown_free_space_pauses_at_the_limit_and_resum
         .max()
         .unwrap();
     files.deny_delete.store(false, Ordering::Relaxed);
-    let mut next = 200_u64;
-    wait(|| {
-        recording.capture(&CaptureItem::Report(report(next * 1_000_000)), 0);
-        next += 1;
-        notices.extend(recording.notices());
-        notices
-            .iter()
-            .any(|line| line.contains("記録を再開しました"))
-    });
-    recording.finish_and_join(at(next * 1_000_000), EndReason::Complete);
+    wait_for_notice(
+        &recording.notices,
+        &mut notices,
+        "cleanup with resume headroom",
+        |notice| {
+            matches!(notice, Notice::Cleanup { deleted, used, .. }
+            if *deleted > 0 && *used <= 16_384 - 4096)
+        },
+    );
+    // Cleanup has already advanced its generation and freed the reservation.
+    // One normal idle input must be enough; repeated timed input used to mask
+    // the ordering between Paused, cleanup and the generation baseline.
+    recording.capture(&CaptureItem::Idle(at(200_000_000)), 0);
+    assert_eq!(recording.pending_gap, 0);
+    wait_for_notice(
+        &recording.notices,
+        &mut notices,
+        "resumed after cleanup",
+        |notice| matches!(notice, Notice::Resumed(gap) if *gap > 0),
+    );
+    recording.finish_and_join(at(201_000_000), EndReason::Complete);
     let parts = list_segments(&current).unwrap();
     let mut resumed_gap = false;
     for part in parts.into_iter().filter(|part| part.number > before) {
