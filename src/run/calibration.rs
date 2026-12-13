@@ -43,6 +43,7 @@ pub(super) struct CalibrationRuntime {
     pending_buttons: Vec<(u32, Duration, bool)>,
     button_start_allowed: bool,
     button_refresh_pending: bool,
+    tracker_names: Vec<(u32, u32)>,
 
     setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
@@ -103,6 +104,7 @@ impl CalibrationRuntime {
             pending_buttons: Vec::new(),
             button_start_allowed: false,
             button_refresh_pending: false,
+            tracker_names: Vec::new(),
 
             setup_invalidation: None,
             next_poll: Duration::ZERO,
@@ -155,7 +157,13 @@ impl CalibrationRuntime {
         self.flow
             .finish_after_at(now, calib_attempt::AfterEnd::SpaceChanged);
         if let Some(client) = &self.client {
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            sync_sampling(
+                client,
+                &mut self.sampling,
+                &mut self.flow,
+                &self.tracker_names,
+                now,
+            );
         }
         self.record_attempts(log, true);
         self.flow = calibration_flow(config, None);
@@ -176,13 +184,27 @@ impl CalibrationRuntime {
         }
     }
 
-    pub(super) fn add_tracker(&mut self, tracker: u32, sample: TimedSample) {
+    pub(super) fn add_tracker(
+        &mut self,
+        tracker: u32,
+        sample: TimedSample,
+        motion: Option<TrackerMotion>,
+    ) {
         if let Some(client) = &self.client
             && (client.observe_tracker_motion(tracker, sample)
                 || self.flow.is_collecting()
                 || self.flow.after_window().is_some())
         {
-            self.flow.add_tracker(tracker, sample);
+            if let Some(motion) = motion.filter(|motion| motion.tracker == tracker) {
+                self.flow.add_tracker_with_motion(
+                    tracker,
+                    sample,
+                    motion.velocity_mps,
+                    motion.angular_velocity_rps,
+                );
+            } else {
+                self.flow.add_tracker(tracker, sample);
+            }
         }
     }
 
@@ -247,6 +269,7 @@ impl CalibrationRuntime {
             return Ok(());
         }
         self.next_poll = now.saturating_add(POLL_INTERVAL);
+        self.tracker_names = pipeline.tracker_name_numbers();
         if let Some(client) = &self.client {
             // Drain samples captured before the boundary before the current
             // clock, space evidence, or a new attempt closes the recording.
@@ -268,7 +291,13 @@ impl CalibrationRuntime {
                 &trackers,
                 now,
             ));
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            sync_sampling(
+                client,
+                &mut self.sampling,
+                &mut self.flow,
+                &self.tracker_names,
+                now,
+            );
             let mut visibility = Vec::new();
             for event in client.events() {
                 let event = match event {
@@ -327,7 +356,13 @@ impl CalibrationRuntime {
                     }
                     None => continue,
                 }
-                sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+                sync_sampling(
+                    client,
+                    &mut self.sampling,
+                    &mut self.flow,
+                    &self.tracker_names,
+                    now,
+                );
             }
             // Preserve event order, then recover the latest value if its event
             // was dropped because the notification queue was full.
@@ -356,7 +391,13 @@ impl CalibrationRuntime {
                     log,
                     true,
                 );
-                sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+                sync_sampling(
+                    client,
+                    &mut self.sampling,
+                    &mut self.flow,
+                    &self.tracker_names,
+                    now,
+                );
             }
             if self.sampling.is_some() {
                 for batch in client.samples() {
@@ -407,7 +448,13 @@ impl CalibrationRuntime {
             } else if save_was_pending && self.path.is_none() {
                 log.write(format_args!("キャリブレーションの保存先が見つかりません。"));
             }
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            sync_sampling(
+                client,
+                &mut self.sampling,
+                &mut self.flow,
+                &self.tracker_names,
+                now,
+            );
             if let Some(board) = &mut self.board {
                 let received_at = self.origin.elapsed();
                 if let Err(error) = board.update(client, latest, &self.flow.view()) {
@@ -467,7 +514,13 @@ impl CalibrationRuntime {
             let _ = report_save(&result, &self.flow, log, &mut io::sink());
         }
         if let Some(client) = &self.client {
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            sync_sampling(
+                client,
+                &mut self.sampling,
+                &mut self.flow,
+                &self.tracker_names,
+                now,
+            );
         }
         self.flow.shutdown_at(self.origin.elapsed());
         self.record_attempts(log, true);
@@ -493,6 +546,24 @@ fn receive_after_samples(flow: &mut CalibrationFlow, client: &Client, epoch: Opt
         for batch in client.after_samples(epoch) {
             for controller in batch.controllers {
                 flow.add_controller(controller.device, controller.sample);
+            }
+            if let Some(tracker) = batch.steamvr_tracker {
+                flow.add_steamvr_tracker(
+                    tracker.device,
+                    tracker.sample,
+                    tracker.velocity_mps,
+                    tracker.angular_velocity_rps,
+                );
+            }
+            if let Some(controller) = batch.controller_display {
+                flow.add_controller_display(
+                    controller.device,
+                    controller.sample,
+                    controller.horizon_s,
+                );
+            }
+            if let Some(tracker) = batch.steamvr_tracker_display {
+                flow.add_steamvr_tracker_display(tracker.device, tracker.sample, tracker.horizon_s);
             }
         }
     }
@@ -639,6 +710,7 @@ fn sync_sampling(
     client: &Client,
     sampling: &mut Option<SamplingDiagnostics>,
     flow: &mut CalibrationFlow,
+    tracker_names: &[(u32, u32)],
     now: Duration,
 ) {
     if let Some(window) = flow.collection_window() {
@@ -662,7 +734,16 @@ fn sync_sampling(
         }
         flow.attach_steamvr_diagnostics(diagnostics);
     }
-    client.set_after_deadline(flow.after_window().map(|window| *window.end()));
+    client.set_after_capture(
+        flow.after_window().map(|window| *window.end()),
+        flow.after_pair()
+            .and_then(|pair| pair.controller.map(|controller| (pair.tracker, controller))),
+        flow.after_pair().and_then(|pair| {
+            tracker_names
+                .iter()
+                .find_map(|&(index, number)| (index == pair.tracker).then_some(number))
+        }),
+    );
 }
 
 fn unix_now_ms() -> u64 {

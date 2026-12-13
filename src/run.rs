@@ -1106,7 +1106,8 @@ mod windows {
                         Some(CaptureItem::Report(report)) => {
                             let (packets, sample) =
                                 pipeline.report_with_sample(&report, runtime_clock.mono_us());
-                            if let Some(motion) = pipeline.take_tracker_motion() {
+                            let motion = pipeline.take_tracker_motion();
+                            if let Some(motion) = motion {
                                 calibration.observe_tracker_motion(motion);
                             }
                             if let Some(button) = pipeline.take_tracker_button() {
@@ -1121,7 +1122,7 @@ mod windows {
                                 }
                             }
                             if let Some((tracker, sample)) = sample {
-                                calibration.add_tracker(tracker, sample);
+                                calibration.add_tracker(tracker, sample, motion);
                             }
                             (report.mono_us, packets)
                         }

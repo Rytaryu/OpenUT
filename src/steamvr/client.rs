@@ -55,6 +55,16 @@ pub trait Backend {
         false
     }
     fn raw_poses(&mut self) -> Vec<TrackedPose>;
+    /// Read-only after-capture discovery: runtime index and OpenUT's numeric name.
+    fn after_devices(&mut self) -> Vec<(u32, u32)> {
+        Vec::new()
+    }
+    fn display_horizon(&mut self) -> Option<f64> {
+        None
+    }
+    fn raw_display_poses(&mut self, _horizon_s: f64) -> Vec<TrackedPose> {
+        Vec::new()
+    }
     fn controller_hand(&mut self, _device: u32) -> Option<ControllerHand> {
         None
     }
@@ -77,6 +87,8 @@ pub struct TrackedPose {
     pub tracking_result: i64,
     pub matrix: [[f32; 4]; 3],
     pub pose: Option<Pose>,
+    pub velocity_mps: Vec3,
+    pub angular_velocity_rps: Vec3,
 }
 
 impl TrackedPose {
@@ -365,16 +377,39 @@ pub struct ControllerSample {
     pub moving: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SteamvrTrackerSample {
+    /// The selected bridge tracker index; trace storage later aliases it to a slot.
+    pub device: u32,
+    pub sample: TimedSample,
+    pub velocity_mps: Vec3,
+    pub angular_velocity_rps: Vec3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplaySample {
+    pub device: u32,
+    pub sample: TimedSample,
+    pub horizon_s: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SampleBatch {
     pub connection_epoch: u64,
     pub hmd: Option<TimedSample>,
     pub controllers: Vec<ControllerSample>,
+    pub steamvr_tracker: Option<SteamvrTrackerSample>,
+    pub controller_display: Option<DisplaySample>,
+    pub steamvr_tracker_display: Option<DisplaySample>,
 }
 
 impl SampleBatch {
     pub fn pose_count(&self) -> u64 {
-        u64::from(self.hmd.is_some()) + self.controllers.len() as u64
+        u64::from(self.hmd.is_some())
+            + self.controllers.len() as u64
+            + u64::from(self.steamvr_tracker.is_some())
+            + u64::from(self.controller_display.is_some())
+            + u64::from(self.steamvr_tracker_display.is_some())
     }
 }
 
@@ -598,6 +633,7 @@ struct Control {
     hmd_distances: Mutex<Option<HmdDistanceBatch>>,
     calibration: Mutex<Calibration>,
     after_deadline: Mutex<Option<Duration>>,
+    after_pair: Mutex<Option<(u32, u32, Option<u32>)>>,
     motion: Mutex<CalibrationMotion>,
     state: Mutex<ClientState>,
     controller_devices: Mutex<Vec<ControllerDevice>>,
@@ -784,6 +820,22 @@ impl Client {
         if changed {
             self.wake();
         }
+    }
+
+    /// Selects the completed pair for the additional diagnostic SteamVR reads.
+    pub fn set_after_capture(
+        &self,
+        deadline: Option<Duration>,
+        pair: Option<(u32, u32)>,
+        tracker_name_number: Option<u32>,
+    ) {
+        *self
+            .control
+            .after_pair
+            .lock()
+            .expect("SteamVR post-calibration pair lock") =
+            pair.map(|(tracker, controller)| (tracker, controller, tracker_name_number));
+        self.set_after_deadline(deadline);
     }
 
     /// Opt-in used only by the Hub watcher; disabled clients make no distance reads.
@@ -1082,6 +1134,8 @@ struct Worker<B: Backend> {
     next_event: Instant,
     next_sample: Option<(Option<u64>, Instant)>,
     next_distance: Option<Instant>,
+    next_after_discovery: Option<Instant>,
+    after_devices: Vec<(u32, u32)>,
 }
 
 impl<B: Backend> Worker<B> {
@@ -1094,6 +1148,8 @@ impl<B: Backend> Worker<B> {
             next_event: now,
             next_sample: None,
             next_distance: None,
+            next_after_discovery: None,
+            after_devices: Vec::new(),
         }
     }
 
@@ -1112,6 +1168,8 @@ impl<B: Backend> Worker<B> {
             match self.backend.connect() {
                 Ok(()) => {
                     self.connected = true;
+                    self.next_after_discovery = None;
+                    self.after_devices.clear();
                     self.next_event = clock();
                     if control.stopping.load(Ordering::Acquire) {
                         return;
@@ -1253,6 +1311,15 @@ impl<B: Backend> Worker<B> {
             {
                 return;
             }
+            if !calibration.enabled
+                && control.after_active(at)
+                && let Some(pair) = *control
+                    .after_pair
+                    .lock()
+                    .expect("SteamVR post-calibration pair lock")
+            {
+                self.capture_after(&poses, pair, at, &clock, control, &mut batch);
+            }
             for input in poses {
                 let pose = if calibration.enabled {
                     calibration.accepted_pose(input, at)
@@ -1291,6 +1358,90 @@ impl<B: Backend> Worker<B> {
     fn sample_deadline(&self, trial: Option<u64>) -> Option<Instant> {
         self.next_sample
             .and_then(|(scheduled_trial, deadline)| (scheduled_trial == trial).then_some(deadline))
+    }
+
+    fn capture_after(
+        &mut self,
+        poses: &[TrackedPose],
+        (tracker, controller, name_number): (u32, u32, Option<u32>),
+        at: Duration,
+        clock: &impl Fn() -> Instant,
+        control: &Control,
+        batch: &mut SampleBatch,
+    ) {
+        let now = clock();
+        if name_number.is_some() && self.next_after_discovery.is_none_or(|next| now >= next) {
+            self.after_devices = self.backend.after_devices();
+            self.next_after_discovery = Some(now + Duration::from_secs(1));
+        }
+        let device = self
+            .after_devices
+            .iter()
+            .find_map(|&(index, number)| (Some(number) == name_number).then_some(index));
+        let tracker_pose = |input: &TrackedPose| {
+            (input.class == Some(TrackedDeviceClass::GenericTracker)
+                && input.connected
+                && input.tracking_is_valid())
+            .then_some(input.pose)
+            .flatten()
+        };
+        if let Some(input) = poses.iter().find(|input| Some(input.device) == device)
+            && let Some(pose) = tracker_pose(input)
+            && [
+                input.velocity_mps.x,
+                input.velocity_mps.y,
+                input.velocity_mps.z,
+                input.angular_velocity_rps.x,
+                input.angular_velocity_rps.y,
+                input.angular_velocity_rps.z,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            batch.steamvr_tracker = Some(SteamvrTrackerSample {
+                device: tracker,
+                sample: TimedSample { at, pose },
+                velocity_mps: input.velocity_mps,
+                angular_velocity_rps: input.angular_velocity_rps,
+            });
+        }
+        let Some(horizon_s) = self
+            .backend
+            .display_horizon()
+            .filter(|h| (0.0..=0.2).contains(h))
+        else {
+            return;
+        };
+        // Native timing/property reads may cross the end of the capture window.
+        // Recheck immediately before the only additional pose call.
+        if !control.after_active(clock().saturating_duration_since(self.origin))
+            || control.stopping.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let predicted = self.backend.raw_display_poses(horizon_s);
+        if let Some(pose) = predicted
+            .iter()
+            .find(|input| input.device == controller)
+            .and_then(|input| input.controller_pose())
+        {
+            batch.controller_display = Some(DisplaySample {
+                device: controller,
+                sample: TimedSample { at, pose },
+                horizon_s,
+            });
+        }
+        if let Some(pose) = predicted
+            .iter()
+            .find(|input| Some(input.device) == device)
+            .and_then(tracker_pose)
+        {
+            batch.steamvr_tracker_display = Some(DisplaySample {
+                device: tracker,
+                sample: TimedSample { at, pose },
+                horizon_s,
+            });
+        }
     }
 
     fn sample_hmd_distances(

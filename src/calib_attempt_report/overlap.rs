@@ -208,7 +208,10 @@ pub(crate) fn streams(
     let mut controllers = BTreeMap::new();
     for event in events {
         match *event {
-            AttemptEvent::Tracker { device, sample } if device == tracker => {
+            AttemptEvent::Tracker { device, sample }
+            | AttemptEvent::TrackerMotion { device, sample, .. }
+                if device == tracker =>
+            {
                 trackers.insert(sample.at, sample);
             }
             AttemptEvent::Controller { device, sample } if device == controller => {

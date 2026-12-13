@@ -64,6 +64,12 @@ fn boundary(path: &Path, configure: impl FnOnce(&mut CalibrationFlowConfig)) -> 
     let prior = (previous().axis_map, previous().calibration);
     for event in trace.events {
         match event {
+            AttemptEvent::TrackerMotion { .. }
+            | AttemptEvent::SteamvrTracker { .. }
+            | AttemptEvent::ControllerDisplay { .. }
+            | AttemptEvent::SteamvrTrackerDisplay { .. } => {
+                panic!("after-only sample in pre-completion fixture")
+            }
             AttemptEvent::Tracker { device, sample } => flow.add_tracker(device, sample),
             AttemptEvent::Controller { device, sample } => {
                 flow.add_controller(device, sample);
