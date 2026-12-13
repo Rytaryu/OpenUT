@@ -213,7 +213,12 @@ fn with_after(
 fn field(line: &str, name: &str) -> f64 {
     let words: Vec<_> = line.split_whitespace().collect();
     let index = words.iter().position(|word| *word == name).unwrap();
-    words[index + 1].parse().unwrap()
+    words[index + 1]
+        .split('（')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
 }
 
 #[test]
@@ -466,5 +471,183 @@ fn actual_cli_requires_zero_prediction_stationary_grip_for_display_position_timi
             assert!(!row.contains("delay_ms"));
             assert!(!row.contains("se_ms"));
         }
+    }
+}
+
+fn unit_scale_trace() -> AttemptTrace {
+    let mut source = calib_attempt::read(&fixture("2026-12-01-grip-slipped.json")).unwrap();
+    source.config.fit.fix_scale = true;
+    let result = replay_attempt(&source, source.config.clone()).unwrap();
+    assert_eq!(result.trace.end, AttemptEnd::Completed);
+    assert_eq!(fit(&result.trace).calibration.scale, 1.0);
+    result.trace
+}
+
+fn white_noise_sign(state: &mut u64) -> f64 {
+    // Deterministic independent signs keep the synthetic standard deviation at
+    // 0.5 mm without requiring another dependency or a platform RNG.
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    if *state & (1_u64 << 63) == 0 {
+        -0.0005
+    } else {
+        0.0005
+    }
+}
+
+fn stationary_jitter_rows(trace: &AttemptTrace) -> Vec<String> {
+    let scratch = Scratch::new();
+    let path = scratch.write(trace);
+    let text = String::from_utf8(cli(&path)).unwrap();
+    let rows: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with("stationary_jitter rms_mm "))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(rows.len(), 2);
+    rows
+}
+
+#[test]
+fn actual_cli_measures_controller_vector_jitter_independently_of_saved_translation() {
+    // AC (5)(a): all post-calibration controller positions receive independent
+    // SteamVR-x noise; the raw tracker and the scale-one transform stay exact.
+    let mut trace = with_after(unit_scale_trace(), true, 0.0);
+    let mut random = 0xb3e1_f7c5_2d49_a681_u64;
+    for event in &mut trace.after.as_mut().unwrap().events {
+        match event {
+            AttemptEvent::Controller { device: 0, sample }
+            | AttemptEvent::ControllerDisplay {
+                device: 0, sample, ..
+            } => {
+                sample.pose.position.x += white_noise_sign(&mut random);
+            }
+            _ => {}
+        }
+    }
+    let original = stationary_jitter_rows(&trace);
+    for row in &original {
+        let rms_mm = field(row, "rms_mm");
+        assert!((0.4..=0.6).contains(&rms_mm), "{row}");
+    }
+
+    // AC (5)(b): a constant 20 mm error orthogonal to the noise must cancel in
+    // the centred vector moving average, including after the grip is refitted.
+    let saved_fit = trace
+        .diagnostics
+        .as_mut()
+        .unwrap()
+        .fit
+        .as_mut()
+        .unwrap()
+        .fit
+        .as_mut()
+        .unwrap();
+    saved_fit.calibration.translation.z += 0.02;
+    let shifted = stationary_jitter_rows(&trace);
+    assert!(
+        (field(&shifted[0], "rms_mm") - field(&original[0], "rms_mm")).abs() <= 0.01,
+        "saved transform: before={}, after={}",
+        original[0],
+        shifted[0]
+    );
+    assert_eq!(
+        shifted[1], original[1],
+        "the replayed transform is unchanged"
+    );
+}
+
+#[test]
+fn actual_cli_measures_interpolated_raw_tracker_vector_jitter() {
+    // AC (5)(c): the same one-axis white noise is interpolated from the dense
+    // raw tracker stream onto the controller timestamps, reducing its RMS.
+    let mut trace = with_after(unit_scale_trace(), true, 0.0);
+    let mut random = 0x6a59_d41b_c3e7_28f1_u64;
+    for event in &mut trace.after.as_mut().unwrap().events {
+        if let AttemptEvent::Tracker { device: 0, sample } = event {
+            sample.pose.position.x += white_noise_sign(&mut random);
+        }
+    }
+    for row in stationary_jitter_rows(&trace) {
+        let rms_mm = field(&row, "rms_mm");
+        assert!((0.3..=0.5).contains(&rms_mm), "{row}");
+    }
+}
+
+#[test]
+fn actual_cli_omits_jitter_when_every_stationary_run_is_shorter_than_300_ms() {
+    // AC (5)(d): alternate a quarter-second hold with a quarter-second wrist
+    // rotation. Static observations exist, but no continuous run reaches 0.3 s.
+    let scratch = Scratch::new();
+    let mut trace = unit_scale_trace();
+    let applied = fit(&trace);
+    let origin = trace.elapsed + Duration::from_secs(2);
+    let pose_at = |t: f64| {
+        let phase = t.rem_euclid(1.0);
+        let yaw = if phase < 0.25 {
+            -0.5
+        } else if phase < 0.5 {
+            -0.5 + 4.0 * (phase - 0.25)
+        } else if phase < 0.75 {
+            0.5
+        } else {
+            0.5 - 4.0 * (phase - 0.75)
+        };
+        Pose {
+            position: Vec3::new(0.4, 1.2, -0.3),
+            rotation: Quat::yaw(yaw),
+        }
+    };
+    let mut events = Vec::new();
+    for frame in 0..=1500 {
+        let t = frame as f64 / 125.0;
+        let at = origin + Duration::from_secs_f64(t);
+        events.push(AttemptEvent::Tracker {
+            device: 0,
+            sample: sample(
+                shifted_at(at, applied.offset_ms),
+                inverse_mapped(pose_at(t), applied),
+            ),
+        });
+    }
+    for frame in 0..=360 {
+        let t = frame as f64 / 30.0;
+        let at = origin + Duration::from_secs_f64(t);
+        let tracker = pose_at(t);
+        events.push(AttemptEvent::Controller {
+            device: 0,
+            sample: sample(
+                at,
+                Pose {
+                    position: tracker.position + tracker.rotation.rotate(Vec3::new(0.13, 0.0, 0.0)),
+                    rotation: tracker.rotation,
+                },
+            ),
+        });
+    }
+    trace.after = Some(AfterTrace {
+        tracker: 0,
+        controller: 0,
+        end: AfterEnd::Elapsed,
+        events,
+    });
+    let path = scratch.write(&trace);
+    let text = String::from_utf8(cli(&path)).unwrap();
+    let stationary_rows: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with("overlap_motion 静止 samples "))
+        .collect();
+    assert_eq!(stationary_rows.len(), 2);
+    for row in stationary_rows {
+        assert!(field(row, "samples") >= 5.0, "{row}");
+    }
+    let jitter_rows: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with("stationary_jitter rms_mm "))
+        .collect();
+    assert_eq!(jitter_rows.len(), 2);
+    for row in jitter_rows {
+        assert!(row.starts_with("stationary_jitter rms_mm −"), "{row}");
     }
 }

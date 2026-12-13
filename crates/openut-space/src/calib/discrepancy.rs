@@ -82,6 +82,8 @@ pub struct ResidualDiagnostics {
     pub speed_bins: [ResidualBin; 5],
     pub angular_speed_bins: [ResidualBin; 5],
     pub slow_angle_bins: [AngleResidualBin; 4],
+    /// Vector residuals about their centered 0.5-second mean, within stationary
+    /// runs lasting at least 0.3 seconds; absent when there is no usable run.
     pub stationary_jitter_rms_m: Option<f64>,
 }
 
@@ -575,7 +577,16 @@ pub fn residual_diagnostics(
     let mut speed_bins: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::new());
     let mut angular_bins: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::new());
     let mut slow_bins: [Vec<(f64, f64)>; 4] = std::array::from_fn(|_| Vec::new());
-    let mut stationary = Vec::new();
+    let stationary: Vec<_> = pairs
+        .iter()
+        .map(|&(at, tracker, controller)| {
+            let residual = controller.position - tracker.position - tracker.rotation.rotate(grip);
+            (
+                at,
+                (still_times.contains(&at) && finite(residual)).then_some(residual),
+            )
+        })
+        .collect();
     for (at, tracker_pose, controller_pose) in pairs {
         let tracker_at = tracker_time(at, transform.position_offset_ms)?;
         let Some((raw_speed, angular_speed)) = rates(&tracker, tracker_at) else {
@@ -602,9 +613,6 @@ pub fn residual_diagnostics(
                     tracker_pose.rotation * orientation,
                 ),
             ));
-        }
-        if still_times.contains(&at) {
-            stationary.push((at, residual));
         }
     }
     let slow_angle_bins = slow_bins.map(|values| AngleResidualBin {
@@ -644,30 +652,41 @@ fn residual_bin(values: Vec<f64>) -> ResidualBin {
     }
 }
 
-fn stationary_jitter(samples: &[(Duration, f64)]) -> Option<f64> {
-    if samples.len() < 5 {
-        return None;
-    }
+fn stationary_jitter(samples: &[(Duration, Option<Vec3>)]) -> Option<f64> {
     let mut squared_deviations = Vec::new();
-    for &(at, value) in samples {
-        let start = at.saturating_sub(Duration::from_millis(250));
-        let end = at.saturating_add(Duration::from_millis(250));
-        let neighbours: Vec<_> = samples
-            .iter()
-            .filter(|(t, _)| *t >= start && *t <= end)
-            .collect();
-        if neighbours.len() < 5 {
+    let mut first = 0;
+    while first < samples.len() {
+        if samples[first].1.is_none() {
+            first += 1;
             continue;
         }
-        // Do not bridge an interruption of the stationary observations.
-        if neighbours
-            .windows(2)
-            .any(|pair| pair[1].0 - pair[0].0 > MAX_GAP)
+        let mut end = first + 1;
+        while end < samples.len()
+            && samples[end].1.is_some()
+            && samples[end].0 - samples[end - 1].0 <= MAX_GAP
         {
-            continue;
+            end += 1;
         }
-        let mean = neighbours.iter().map(|(_, d)| *d).sum::<f64>() / neighbours.len() as f64;
-        squared_deviations.push((value - mean).powi(2));
+        let run = &samples[first..end];
+        // Center the mean inside this one stationary run. A change in the
+        // remaining calibration offset must not change the measured noise.
+        if run[run.len() - 1].0 - run[0].0 >= Duration::from_millis(300) {
+            for &(at, value) in run {
+                let Some(value) = value else { continue };
+                let lower = at.saturating_sub(Duration::from_millis(250));
+                let upper = at.saturating_add(Duration::from_millis(250));
+                let begin = run.partition_point(|(at, _)| *at < lower);
+                let end = run.partition_point(|(at, _)| *at <= upper);
+                let neighbours = &run[begin..end];
+                let mean = neighbours
+                    .iter()
+                    .filter_map(|(_, value)| *value)
+                    .fold(Vec3::ZERO, |sum, value| sum + value)
+                    * (neighbours.len() as f64).recip();
+                squared_deviations.push(squared(value - mean));
+            }
+        }
+        first = end;
     }
     (!squared_deviations.is_empty())
         .then(|| (squared_deviations.iter().sum::<f64>() / squared_deviations.len() as f64).sqrt())
@@ -930,5 +949,44 @@ mod tests {
         let stationary = stationary_times(&samples, &times);
         assert!(!stationary.contains(&Duration::from_millis(2_300)));
         assert!(stationary.contains(&Duration::from_millis(2_700)));
+    }
+
+    #[test]
+    fn a_motion_sample_separates_stationary_vector_means_even_at_dense_sample_rates() {
+        let region = |origin: u64, offset: f64| {
+            (0..=16).map(move |index| {
+                let noise = if index % 2 == 0 { 0.0005 } else { -0.0005 };
+                (
+                    Duration::from_millis(origin + index * 20),
+                    Some(Vec3::new(noise, 0.0, offset)),
+                )
+            })
+        };
+        let mut baseline: Vec<_> = region(0, 0.0).collect();
+        baseline.push((Duration::from_millis(340), None));
+        baseline.extend(region(360, 0.0));
+        let mut shifted: Vec<_> = region(0, 0.0).collect();
+        shifted.push((Duration::from_millis(340), None));
+        shifted.extend(region(360, 0.1));
+        // The stationary observations around the motion sample are only
+        // 40 ms apart. A gap threshold alone must not join their means.
+        assert!(
+            (stationary_jitter(&baseline).unwrap() - stationary_jitter(&shifted).unwrap()).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn the_stationary_run_duration_limit_includes_three_tenths_exactly() {
+        let samples: Vec<_> = (0..=6)
+            .map(|index| {
+                (
+                    Duration::from_millis(index * 50),
+                    Some(Vec3::new(index as f64 * 0.0001, 0.0, 0.0)),
+                )
+            })
+            .collect();
+        assert!(stationary_jitter(&samples).is_some());
+        assert!(stationary_jitter(&samples[..6]).is_none());
     }
 }

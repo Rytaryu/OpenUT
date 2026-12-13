@@ -409,64 +409,72 @@ fn slow_angle_bins_reveal_world_up_tilt_after_refitting_the_grip_orientation() {
     }
 }
 
-#[test]
-fn scalar_stationary_jitter_matches_white_noise_about_a_nonzero_remaining_residual() {
-    // A symmetric set of held orientations prevents the grip fit from absorbing
-    // a constant world translation. During each stop d is about 10 mm, so its
-    // 0.5-second deviations retain the 0.5-mm one-axis white-noise amplitude.
-    let mut tracker = Vec::new();
-    let mut controller = Vec::new();
-    for index in 0..1_800 {
-        let t = index as f64 / 30.0;
-        let orientation_index = index / 300;
-        let rotation = Quat::yaw(orientation_index as f64 * PI / 3.0);
-        let position = Vec3::new(noise(index) * 0.0005, 0.0, 0.0);
-        tracker.push(sample(t, Pose { position, rotation }));
-        controller.push(sample(
-            t,
-            Pose {
-                position: rotation.rotate(GRIP) + Vec3::new(0.01, 0.0, 0.0),
-                rotation,
-            },
-        ));
-    }
-    let result =
-        residual_diagnostics(&tracker, &controller, identity(0), &times(&controller)).unwrap();
-    let jitter_mm = result.stationary_jitter_rms_m.unwrap() * 1000.0;
-    assert!((jitter_mm - 0.5).abs() <= 0.1, "{jitter_mm}");
+fn binary_noise(index: usize) -> f64 {
+    if noise(index) < 0.0 { -0.0005 } else { 0.0005 }
+}
+
+fn jitter_mm(
+    tracker: &[TimedSample],
+    controller: &[TimedSample],
+    transform: OverlapTransform,
+) -> f64 {
+    residual_diagnostics(tracker, controller, transform, &times(controller))
+        .unwrap()
+        .stationary_jitter_rms_m
+        .unwrap()
+        * 1000.0
 }
 
 #[test]
-fn zero_baseline_scalar_jitter_is_the_half_normal_deviation_not_vector_rms() {
-    // The specified d is a nonnegative norm. With a zero remaining residual,
-    // one-axis Gaussian position noise becomes half-normal d: its deviation
-    // is sigma*sqrt(1-2/pi), rather than sigma. Box-Muller supplies Gaussian
-    // noise here; the moving-average subtraction reduces the value slightly.
-    let mut tracker = Vec::new();
-    let mut controller = Vec::new();
-    for index in 0..1_800 {
-        let t = index as f64 / 30.0;
-        let u1 = ((noise(index * 2) / 12.0_f64.sqrt()) + 0.5).clamp(1e-10, 1.0);
-        let u2 = noise(index * 2 + 1) / 12.0_f64.sqrt() + 0.5;
-        let gaussian = (-2.0 * u1.ln()).sqrt() * (2.0 * PI * u2).cos();
-        tracker.push(sample(
-            t,
-            Pose {
-                position: Vec3::new(gaussian * 0.0005, 0.0, 0.0),
-                rotation: Quat::IDENTITY,
-            },
-        ));
-        controller.push(sample(
-            t,
-            Pose {
-                position: GRIP,
-                rotation: Quat::IDENTITY,
-            },
-        ));
+fn stationary_vector_jitter_recovers_independent_half_mm_controller_noise() {
+    // The prescribed held motion has a 13-cm grip and unit scale. Controller
+    // samples enter the residual directly, without tracker interpolation.
+    let (tracker, mut controller) = streams(27.0, |t| held_motion(t, true));
+    for (index, row) in controller.iter_mut().enumerate() {
+        row.pose.position.x += binary_noise(index);
     }
+    let value = jitter_mm(&tracker, &controller, identity(0));
+    assert!((value - 0.5).abs() <= 0.1, "{value}");
+}
+
+#[test]
+fn stationary_vector_jitter_is_invariant_to_a_perpendicular_translation_error() {
+    let (tracker, mut controller) = streams(27.0, |t| held_motion(t, true));
+    for (index, row) in controller.iter_mut().enumerate() {
+        row.pose.position.x += binary_noise(index);
+    }
+    let baseline = jitter_mm(&tracker, &controller, identity(0));
+    let mut shifted = identity(0);
+    shifted.calibration.translation.z += 0.02;
+    let value = jitter_mm(&tracker, &controller, shifted);
+    assert!(
+        (value - baseline).abs() <= 0.01,
+        "baseline={baseline}, shifted={value}"
+    );
+}
+
+#[test]
+fn interpolating_received_tracker_noise_reduces_the_measured_vector_jitter() {
+    let (mut tracker, controller) = streams(27.0, |t| held_motion(t, true));
+    for (index, row) in tracker.iter_mut().enumerate() {
+        row.pose.position.x += binary_noise(index);
+    }
+    let value = jitter_mm(&tracker, &controller, identity(0));
+    assert!((0.3..=0.5).contains(&value), "{value}");
+}
+
+#[test]
+fn stationary_runs_shorter_than_three_tenths_of_a_second_have_no_jitter_value() {
+    let (tracker, controller) = streams(5.0, |t| {
+        let cycle = (t / 0.4).floor();
+        let phase = t - cycle * 0.4;
+        Pose {
+            position: Vec3::new(cycle * 0.1 + (phase - 0.2).max(0.0) * 0.5, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+        }
+    });
     let result =
         residual_diagnostics(&tracker, &controller, identity(0), &times(&controller)).unwrap();
-    let jitter_mm = result.stationary_jitter_rms_m.unwrap() * 1000.0;
-    let expected_mm = 0.5 * (1.0 - 2.0 / PI).sqrt();
-    assert!((jitter_mm - expected_mm).abs() <= 0.05, "{jitter_mm}");
+    assert!(result.speed_bins[0].sample_count > 10);
+    assert!(result.stationary_jitter_rms_m.is_none());
 }
