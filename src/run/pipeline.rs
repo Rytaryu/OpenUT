@@ -14,7 +14,8 @@ use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_dongle::tracker::{Link, TrackerTable, Transition};
 use openut_space::calib::TimedSample;
 use openut_space::{
-    AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3, body_angular_velocity,
+    AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3,
+    body_angular_velocity, local_angular_velocity,
 };
 
 use super::long_loss::{
@@ -1055,11 +1056,21 @@ impl Pipeline {
                             value.rotation.y as f32,
                             value.rotation.z as f32,
                         ];
-                        if self.angular_velocity == AngularVelocity::Body {
+                        if self.angular_velocity != AngularVelocity::Off {
                             let [x, y, z] = sample.angular_velocity_rad_s.map(f64::from);
                             let body_angular = Vec3::new(x, y, z);
-                            let angular =
-                                body_angular_velocity(map, calibration, raw.rotation, body_angular);
+                            let angular = match self.angular_velocity {
+                                AngularVelocity::Body => body_angular_velocity(
+                                    map,
+                                    calibration,
+                                    raw.rotation,
+                                    body_angular,
+                                ),
+                                AngularVelocity::Local => {
+                                    local_angular_velocity(map, self.body_rotation, body_angular)
+                                }
+                                AngularVelocity::Off => Vec3::ZERO,
+                            };
                             // These orthogonal transforms preserve speed. Check the raw
                             // norm so roundoff cannot reject an exact 20 rad/s sample.
                             if [x, y, z].into_iter().all(f64::is_finite)

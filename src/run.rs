@@ -100,6 +100,7 @@ fn effective_settings_line(
     let angular_velocity = match bridge.angular_velocity {
         crate::config::AngularVelocity::Off => "off",
         crate::config::AngularVelocity::Body => "body",
+        crate::config::AngularVelocity::Local => "local",
     };
     format!(
         "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} identify_wait_ms={} features={features} camera_fps={} Hz wake={wake}",
@@ -2070,6 +2071,24 @@ mod startup_tests {
     use super::*;
     use crate::config::{AngularVelocity, BridgeSettings, RunConfig};
     use crate::hub_camera_rate::CameraRate;
+
+    #[test]
+    fn startup_settings_report_explicit_local_angular_velocity_on_one_line() {
+        let line = effective_settings_line(
+            BridgeSettings {
+                angular_velocity: AngularVelocity::Local,
+                ..BridgeSettings::default()
+            },
+            FeatureSet::none(),
+            CameraRate::Hz60,
+            true,
+        );
+        assert_eq!(
+            line,
+            "起動時の設定　send_velocity=true angular_velocity=local extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=true"
+        );
+        assert_eq!(line.lines().count(), 1);
+    }
 
     #[test]
     fn startup_settings_report_the_resolved_values_on_one_line() {

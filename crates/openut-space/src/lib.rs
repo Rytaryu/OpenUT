@@ -34,3 +34,11 @@ pub fn body_angular_velocity(
     Quat::yaw(calibration.yaw_rad).rotate(map.apply_position(rotation.rotate(angular_velocity)))
         * map.matrix().determinant()
 }
+
+/// Maps received body angular velocity into the outgoing device's local frame.
+/// M is the position basis and N the fixed body rotation. Angular velocity is
+/// axial, so the determinant also covers reflected bases. Calibration and the
+/// raw orientation cancel: det(M) * N^T * M * omega.
+pub fn local_angular_velocity(map: AxisMap, body: BodyRotation, angular_velocity: Vec3) -> Vec3 {
+    (body.matrix().transpose() * map.apply_position(angular_velocity)) * map.matrix().determinant()
+}
