@@ -55,6 +55,13 @@ pub struct OvershootStats {
     pub count: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StopCandidates {
+    pub stationary: usize,
+    pub fast_approach: usize,
+    pub complete: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChangeStats {
     pub observable: bool,
@@ -71,6 +78,7 @@ pub struct DeviceAnalysis {
     pub velocity: VelocityStats,
     pub angular_velocity_provided: Option<bool>,
     pub overshoot: Option<OvershootStats>,
+    pub stop_candidates: StopCandidates,
     pub changes: ChangeStats,
 }
 
@@ -89,6 +97,23 @@ pub struct SeparationStats {
     pub spatial_mismatch: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotationSeparationStats {
+    pub rms_deg: f64,
+    pub p95_deg: f64,
+    pub residual_rms_deg: f64,
+    pub orientation_mismatch: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RotationAnalysis {
+    pub delay_0_ms: Option<f64>,
+    pub delay_h_ms: Option<f64>,
+    pub insufficient_motion: bool,
+    pub spatial_rotation_unavailable: bool,
+    pub separation: Option<RotationSeparationStats>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PairAnalysis {
     pub openut_device: u32,
@@ -99,6 +124,7 @@ pub struct PairAnalysis {
     pub insufficient_motion: bool,
     pub spatial: Option<SpatialStats>,
     pub separation: Option<SeparationStats>,
+    pub rotation: RotationAnalysis,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -114,6 +140,7 @@ struct Frame {
     p0: Vec3,
     q0: Quat,
     ph: Option<Vec3>,
+    qh: Option<Quat>,
     velocity: Vec3,
     angular_velocity: Vec3,
 }
@@ -123,6 +150,8 @@ struct Grid {
     frames: Vec<Option<Frame>>,
     velocity_0: Vec<Option<Vec3>>,
     velocity_h: Vec<Option<Vec3>>,
+    angular_0: Vec<Option<f64>>,
+    angular_h: Vec<Option<f64>>,
 }
 
 fn finite(v: Vec3) -> bool {
@@ -147,6 +176,30 @@ fn predicted(sample: Sample) -> Option<Vec3> {
     sample.ph.filter(|p| finite(*p))
 }
 
+fn mix_rotation(a: Quat, b: Quat, f: f64) -> Option<Quat> {
+    let a = a.normalized()?;
+    let mut b = b.normalized()?;
+    if a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z < 0.0 {
+        b = Quat::new(-b.w, -b.x, -b.y, -b.z);
+    }
+    Quat::new(
+        a.w * (1.0 - f) + b.w * f,
+        a.x * (1.0 - f) + b.x * f,
+        a.y * (1.0 - f) + b.y * f,
+        a.z * (1.0 - f) + b.z * f,
+    )
+    .normalized()
+}
+
+fn rotation_angle(a: Quat, b: Quat) -> Option<f64> {
+    let delta = b.normalized()? * a.normalized()?.conjugate();
+    let angle = 2.0
+        * Vec3::new(delta.x, delta.y, delta.z)
+            .norm()
+            .atan2(delta.w.abs());
+    angle.is_finite().then_some(angle)
+}
+
 fn interpolate(a: Sample, b: Sample, t: u64) -> Option<Frame> {
     if !valid(a) || !valid(b) || t < a.t_us || t > b.t_us {
         return None;
@@ -157,22 +210,13 @@ fn interpolate(a: Sample, b: Sample, t: u64) -> Option<Frame> {
         (t - a.t_us) as f64 / (b.t_us - a.t_us) as f64
     };
     let mix = |x: Vec3, y: Vec3| x * (1.0 - f) + y * f;
-    let qa = a.q0.normalized()?;
-    let mut qb = b.q0.normalized()?;
-    if qa.w * qb.w + qa.x * qb.x + qa.y * qb.y + qa.z * qb.z < 0.0 {
-        qb = Quat::new(-qb.w, -qb.x, -qb.y, -qb.z);
-    }
-    let q0 = Quat::new(
-        qa.w * (1.0 - f) + qb.w * f,
-        qa.x * (1.0 - f) + qb.x * f,
-        qa.y * (1.0 - f) + qb.y * f,
-        qa.z * (1.0 - f) + qb.z * f,
-    )
-    .normalized()?;
+    let q0 = mix_rotation(a.q0, b.q0, f)?;
+    let prediction = predicted(a).zip(predicted(b));
     Some(Frame {
         p0: mix(a.p0, b.p0),
         q0,
-        ph: predicted(a).zip(predicted(b)).map(|(a, b)| mix(a, b)),
+        ph: prediction.map(|(a, b)| mix(a, b)),
+        qh: prediction.and_then(|_| mix_rotation(a.qh?, b.qh?, f)),
         velocity: mix(a.velocity, b.velocity),
         angular_velocity: mix(a.angular_velocity, b.angular_velocity),
     })
@@ -185,6 +229,8 @@ impl Grid {
             frames: Vec::new(),
             velocity_0: Vec::new(),
             velocity_h: Vec::new(),
+            angular_0: Vec::new(),
+            angular_h: Vec::new(),
         };
         let Some(first) = raw.first() else {
             return empty();
@@ -255,6 +301,7 @@ impl Grid {
                 && let Some(frame) = &mut frame
             {
                 frame.ph = None;
+                frame.qh = None;
             }
             frames.push(frame);
         }
@@ -275,11 +322,29 @@ impl Grid {
         };
         let velocity_0 = derivatives(false);
         let velocity_h = derivatives(true);
+        let angular = |predicted: bool| {
+            (0..frames.len())
+                .map(|i| {
+                    let a = frames.get(i.checked_sub(DERIVATIVE_MS)?)?.as_ref()?;
+                    let b = frames.get(i + DERIVATIVE_MS)?.as_ref()?;
+                    let (a, b) = if predicted {
+                        (a.qh?, b.qh?)
+                    } else {
+                        (a.q0, b.q0)
+                    };
+                    rotation_angle(a, b).map(|angle| angle / 0.016)
+                })
+                .collect()
+        };
+        let angular_0 = angular(false);
+        let angular_h = angular(true);
         Self {
             start_ms,
             frames,
             velocity_0,
             velocity_h,
+            angular_0,
+            angular_h,
         }
     }
 
@@ -306,6 +371,21 @@ impl Grid {
             .copied()
             .flatten()
             .is_some_and(|v| v.norm() > MOVING_SPEED)
+    }
+
+    fn rotation_at(&self, time_ms: f64, predicted: bool) -> Option<Quat> {
+        let offset = time_ms - self.start_ms as f64;
+        if !offset.is_finite() || offset < 0.0 {
+            return None;
+        }
+        let i = offset.floor() as usize;
+        let pick = |frame: &Frame| if predicted { frame.qh } else { Some(frame.q0) };
+        let a = pick(self.frames.get(i)?.as_ref()?)?;
+        let f = offset - i as f64;
+        if f < 1e-9 {
+            return Some(a);
+        }
+        mix_rotation(a, pick(self.frames.get(i + 1)?.as_ref()?)?, f)
     }
 }
 
@@ -376,6 +456,18 @@ fn lag(a: &Grid, b: &Grid, predicted: bool) -> Option<Lag> {
     } else {
         &b.velocity_0
     };
+    let av: Vec<_> = av.iter().map(|v| v.map(Vec3::norm)).collect();
+    let bv: Vec<_> = bv.iter().map(|v| v.map(Vec3::norm)).collect();
+    signal_lag(a.start_ms, &av, b.start_ms, &bv, MOVING_SPEED)
+}
+
+fn signal_lag(
+    a_start: u64,
+    av: &[Option<f64>],
+    b_start: u64,
+    bv: &[Option<f64>],
+    threshold: f64,
+) -> Option<Lag> {
     let mut correlations = [None; 401];
     let mut moving = [0; 401];
     for shift in -200_i64..=200 {
@@ -385,15 +477,15 @@ fn lag(a: &Grid, b: &Grid, predicted: bool) -> Option<Lag> {
                 continue;
             };
             // A positive shift compares delayed OpenUT(t) with other(t - shift).
-            let j = a.start_ms as i128 + i as i128 - shift as i128 - b.start_ms as i128;
+            let j = a_start as i128 + i as i128 - shift as i128 - b_start as i128;
             let Ok(j) = usize::try_from(j) else { continue };
             let Some(Some(b_velocity)) = bv.get(j) else {
                 continue;
             };
-            let x = a_velocity.norm();
-            let y = b_velocity.norm();
+            let x = *a_velocity;
+            let y = *b_velocity;
             correlation.add(x, y);
-            if x > MOVING_SPEED || y > MOVING_SPEED {
+            if x > threshold || y > threshold {
                 moving[(shift + 200) as usize] += 1;
             }
         }
@@ -597,22 +689,7 @@ fn angular_stats(grid: &Grid) -> Option<bool> {
     let mut provided = 0;
     for (i, frame) in grid.frames.iter().enumerate() {
         let Some(frame) = frame else { continue };
-        let Some(left) = i.checked_sub(DERIVATIVE_MS) else {
-            continue;
-        };
-        let Some(Some(a)) = grid.frames.get(left) else {
-            continue;
-        };
-        let Some(Some(b)) = grid.frames.get(i + DERIVATIVE_MS) else {
-            continue;
-        };
-        let delta = b.q0 * a.q0.conjugate();
-        let speed = 2.0
-            * Vec3::new(delta.x, delta.y, delta.z)
-                .norm()
-                .atan2(delta.w.abs())
-            / 0.016;
-        if speed > 1.0 {
+        if grid.angular_0[i].is_some_and(|speed| speed > 1.0) {
             rotating += 1;
             provided += usize::from(frame.angular_velocity.norm() > 0.05);
         }
@@ -620,26 +697,156 @@ fn angular_stats(grid: &Grid) -> Option<bool> {
     (rotating > 0).then_some(provided as f64 >= rotating as f64 * 0.1)
 }
 
-fn overshoot(grid: &Grid) -> Option<OvershootStats> {
+fn rotation_analysis(a: &Grid, b: &Grid, transform: Option<&Transform>) -> RotationAnalysis {
+    let rotating_ms = a
+        .angular_0
+        .iter()
+        .enumerate()
+        .filter(|(i, speed)| {
+            let Some(speed) = speed else { return false };
+            let Ok(j) = usize::try_from(a.start_ms as i128 + *i as i128 - b.start_ms as i128)
+            else {
+                return false;
+            };
+            b.angular_0
+                .get(j)
+                .copied()
+                .flatten()
+                .is_some_and(|other| *speed > 1.0 || other > 1.0)
+        })
+        .count();
+    let mut result = RotationAnalysis {
+        insufficient_motion: rotating_ms < 2_000,
+        spatial_rotation_unavailable: transform.is_some_and(|t| t.stats.rotation_deg.is_none()),
+        ..RotationAnalysis::default()
+    };
+    if result.insufficient_motion {
+        return result;
+    }
+    let first = signal_lag(a.start_ms, &a.angular_0, b.start_ms, &b.angular_0, 1.0);
+    result.delay_0_ms = first.map(|lag| lag.ms);
+    result.delay_h_ms =
+        signal_lag(a.start_ms, &a.angular_h, b.start_ms, &b.angular_h, 1.0).map(|lag| lag.ms);
+    if let Some(transform) = transform.filter(|t| t.stats.rotation_deg.is_some())
+        && let Some(delay) = result.delay_0_ms
+    {
+        result.separation = rotation_separation(a, b, transform.rotation, delay);
+    }
+    result
+}
+
+fn rotation_separation(
+    a: &Grid,
+    b: &Grid,
+    rotation: Quat,
+    delay_ms: f64,
+) -> Option<RotationSeparationStats> {
+    let pairs: Vec<_> = a
+        .frames
+        .iter()
+        .enumerate()
+        .filter_map(|(i, frame)| {
+            let x = rotation * frame.as_ref()?.q0;
+            let y = b.rotation_at(a.start_ms as f64 + i as f64 - delay_ms, false)?;
+            Some((x, y))
+        })
+        .collect();
+    if pairs.is_empty() {
+        return None;
+    }
+    let mut outer = [[0.0; 4]; 4];
+    for &(x, y) in &pairs {
+        let difference = (x.conjugate() * y).normalized()?;
+        let q = [difference.w, difference.x, difference.y, difference.z];
+        for i in 0..4 {
+            for j in 0..4 {
+                outer[i][j] += q[i] * q[j];
+            }
+        }
+    }
+    let (values, vectors) = symmetric_eigen(outer)?;
+    let best = (0..4).max_by(|&i, &j| values[i].total_cmp(&values[j]))?;
+    let body = Quat::new(
+        vectors[0][best],
+        vectors[1][best],
+        vectors[2][best],
+        vectors[3][best],
+    )
+    .normalized()?;
+    let residuals = pairs
+        .iter()
+        .map(|&(x, y)| rotation_angle(x * body, y))
+        .collect::<Option<Vec<_>>>()?;
+    let residual_rms_deg = (residuals.iter().map(|v| v * v).sum::<f64>() / residuals.len() as f64)
+        .sqrt()
+        .to_degrees();
+    let mut angles = Vec::new();
+    for (i, frame) in a.frames.iter().enumerate() {
+        let Some(frame) = frame else { continue };
+        let time = a.start_ms as i128 + i as i128;
+        let Ok(j) = usize::try_from(time - b.start_ms as i128) else {
+            continue;
+        };
+        if !a.angular_0[i].is_some_and(|speed| speed > 1.0)
+            && !b
+                .angular_0
+                .get(j)
+                .copied()
+                .flatten()
+                .is_some_and(|speed| speed > 1.0)
+        {
+            continue;
+        }
+        if let Some(x) = frame.qh
+            && let Some(y) = b.rotation_at(time as f64, true)
+            && let Some(angle) = rotation_angle(rotation * x * body, y)
+        {
+            angles.push(angle.to_degrees());
+        }
+    }
+    let stats = distribution(&angles)?;
+    Some(RotationSeparationStats {
+        rms_deg: (angles.iter().map(|v| v * v).sum::<f64>() / angles.len() as f64).sqrt(),
+        p95_deg: stats.p95,
+        residual_rms_deg,
+        orientation_mismatch: residual_rms_deg > 2.0,
+    })
+}
+
+fn overshoot(grid: &Grid) -> (Option<OvershootStats>, StopCandidates) {
+    let still_speed = |i: usize| {
+        let a = grid.frames.get(i.checked_sub(25)?)?.as_ref()?.p0;
+        let b = grid.frames.get(i + 25)?.as_ref()?.p0;
+        let speed = (b - a).norm() / 0.05;
+        speed.is_finite().then_some(speed)
+    };
+    let mut candidates = StopCandidates::default();
     let mut values = Vec::new();
     let mut i = 0;
     while i < grid.frames.len() {
-        if !grid.velocity_0[i].is_some_and(|v| v.norm() < 0.05) {
+        if !still_speed(i).is_some_and(|speed| speed < 0.05) {
             i += 1;
             continue;
         }
         let start = i;
-        while i < grid.frames.len() && grid.velocity_0[i].is_some_and(|v| v.norm() < 0.05) {
+        while i < grid.frames.len() && still_speed(i).is_some_and(|speed| speed < 0.05) {
             i += 1;
         }
-        if i - start < 300 || start < 300 || start + 300 >= grid.frames.len() {
+        if i - start < 300 {
             continue;
         }
-        let approach = &grid.velocity_0[start - 300..=start];
+        candidates.stationary += 1;
+        let Some(approach_start) = start.checked_sub(500) else {
+            continue;
+        };
+        let approach = &grid.velocity_0[approach_start..=start];
         if !approach.iter().flatten().any(|v| v.norm() >= 0.5) {
             continue;
         }
-        let rest = &grid.frames[start + 200..=start + 300];
+        candidates.fast_approach += 1;
+        let Some(rest) = grid.frames.get(start + 200..=start + 300) else {
+            continue;
+        };
         let Some(rest) = rest.iter().copied().collect::<Option<Vec<_>>>() else {
             continue;
         };
@@ -648,16 +855,16 @@ fn overshoot(grid: &Grid) -> Option<OvershootStats> {
             continue;
         };
         let p2 = p2.iter().fold(Vec3::ZERO, |s, p| s + *p) * (1.0 / p2.len() as f64);
-        let Some(Some(first)) = grid.frames.get(start - 300) else {
+        let Some(Some(first)) = grid.frames.get(approach_start) else {
             continue;
         };
         let direction = p1 - first.p0;
         let distance = direction.norm();
-        if distance < 0.02 {
+        if !distance.is_finite() || distance < 0.02 {
             continue;
         }
         let direction = direction * (1.0 / distance);
-        let interval = &grid.frames[start - 300..=start + 300];
+        let interval = &grid.frames[approach_start..=start + 300];
         let Some(positions) = interval
             .iter()
             .map(|f| f.and_then(|f| f.ph))
@@ -670,15 +877,16 @@ fn overshoot(grid: &Grid) -> Option<OvershootStats> {
             .map(|p| (p - p2).dot(direction))
             .fold(0.0, f64::max);
         if maximum.is_finite() {
+            candidates.complete += 1;
             values.push(maximum);
         }
     }
-    let stats = distribution(&values)?;
-    Some(OvershootStats {
+    let stats = distribution(&values).map(|stats| OvershootStats {
         median_m: stats.median,
         max_m: stats.max,
         count: values.len(),
-    })
+    });
+    (stats, candidates)
 }
 
 fn changes(grid: &Grid, raw: &[Sample]) -> ChangeStats {
@@ -761,6 +969,7 @@ pub fn analyze(devices: &[Device]) -> Analysis {
         ..Analysis::default()
     };
     for ((device, grid), raw) in devices.iter().zip(&grids).zip(&raw) {
+        let (overshoot, stop_candidates) = overshoot(grid);
         analysis.devices.push(DeviceAnalysis {
             device: device.device,
             openut: device.openut,
@@ -769,7 +978,8 @@ pub fn analyze(devices: &[Device]) -> Analysis {
                 / 1_000.0,
             velocity: velocity_stats(grid),
             angular_velocity_provided: angular_stats(grid),
-            overshoot: overshoot(grid),
+            overshoot,
+            stop_candidates,
             changes: changes(grid, raw),
         });
     }
@@ -811,6 +1021,7 @@ pub fn analyze(devices: &[Device]) -> Analysis {
             separation: transform
                 .as_ref()
                 .and_then(|t| separation(&grids[a], &grids[b], t)),
+            rotation: rotation_analysis(&grids[a], &grids[b], transform.as_ref()),
         });
     }
     analysis.unpaired = devices

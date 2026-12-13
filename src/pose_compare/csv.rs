@@ -1,10 +1,11 @@
 //! Local-only numeric capture format. No driver strings or serials enter this module.
 
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, Write};
 
 use openut_space::{Quat, Vec3};
 
-use super::sample::{Device, DevicePose, Driver, Row};
+use super::sample::{Capture, Device, DevicePose, Driver, Row};
 
 pub const HEADER: &str = "t_us,frame,h_ms,device,driver,name_number,connected,valid,result,p0_x,p0_y,p0_z,q0_w,q0_x,q0_y,q0_z,ph_x,ph_y,ph_z,qh_w,qh_x,qh_y,qh_z,v_x,v_y,v_z,w_x,w_y,w_z";
 
@@ -96,6 +97,55 @@ pub fn read_csv(reader: impl BufRead) -> io::Result<Vec<Row>> {
         return Err(invalid());
     }
     lines.map(|line| parse_row(&line?)).collect()
+}
+
+/// Restores only CSV-derived sampling groups. Original display timing and
+/// reads without tracker rows are unavailable and must not be reported as measured.
+pub fn capture_from_rows(rows: Vec<Row>) -> io::Result<Capture> {
+    let mut previous = None;
+    let mut group = BTreeSet::new();
+    let mut frame = None;
+    let mut horizon = None;
+    let mut reads = 0_u64;
+    let mut long_gaps = 0_u64;
+    let mut horizons_s = Vec::new();
+    for row in &rows {
+        if previous.is_some_and(|previous| row.t_us < previous)
+            || row
+                .h_s
+                .is_some_and(|h| !h.is_finite() || !(0.0..=0.2).contains(&h))
+        {
+            return Err(invalid());
+        }
+        if previous != Some(row.t_us) {
+            if previous.is_some_and(|previous| row.t_us - previous > 10_000) {
+                long_gaps += 1;
+            }
+            reads += 1;
+            group.clear();
+            frame = row.frame;
+            horizon = row.h_s;
+            if let Some(h) = horizon {
+                horizons_s.push(h);
+            }
+        } else if frame != row.frame || horizon != row.h_s {
+            return Err(invalid());
+        }
+        if !group.insert(row.device.index) {
+            return Err(invalid());
+        }
+        previous = Some(row.t_us);
+    }
+    let seconds =
+        u32::try_from(previous.unwrap_or(0).div_ceil(1_000_000)).map_err(|_| invalid())?;
+    Ok(Capture {
+        seconds,
+        reads,
+        long_gaps,
+        display: None,
+        horizons_s,
+        rows,
+    })
 }
 
 fn invalid() -> io::Error {
