@@ -65,6 +65,9 @@ pub struct TrackerMotion {
     pub tracker: u32,
     pub sample: Option<TimedSample>,
     pub rotation_only: bool,
+    /// Received dongle motion, before axis/calibration transforms or speed gates.
+    pub velocity_mps: Vec3,
+    pub angular_velocity_rps: Vec3,
 }
 
 /// Only the non-identifying fields required by the console monitor.
@@ -503,6 +506,14 @@ impl Pipeline {
                     tracker: u32::from(pose.device),
                     sample: raw_sample.map(|(_, sample)| sample),
                     rotation_only: matches!(sample.tracking_status, 3 | 4),
+                    velocity_mps: {
+                        let [x, y, z] = sample.velocity_m_s.map(f64::from);
+                        Vec3::new(x, y, z)
+                    },
+                    angular_velocity_rps: {
+                        let [x, y, z] = sample.angular_velocity_rad_s.map(f64::from);
+                        Vec3::new(x, y, z)
+                    },
                 });
                 let sample = raw_sample.filter(|_| sample.tracking_status == 2);
                 (pose, sample)
@@ -577,6 +588,19 @@ impl Pipeline {
     pub fn take_routing_capacity_notice(&mut self) -> bool {
         self.stats.routing_capacity_poses > 0
             && !std::mem::replace(&mut self.routing_capacity_notice_taken, true)
+    }
+
+    /// Maps bridge indices to the actual numeric OpenUT serial suffix. Letter
+    /// fallbacks are deliberately absent; their display number is not a serial.
+    pub fn tracker_name_numbers(&self) -> Vec<(u32, u32)> {
+        self.devices
+            .iter()
+            .enumerate()
+            .filter_map(|(index, device)| {
+                let number = u32::try_from(device.numeric_name?).ok()?;
+                Some((index as u32, number))
+            })
+            .collect()
     }
 
     pub fn device_count(&self) -> usize {

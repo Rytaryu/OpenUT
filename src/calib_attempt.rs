@@ -96,10 +96,33 @@ pub enum AttemptEvent {
         device: u32,
         sample: TimedSample,
     },
+    /// The same raw tracker sample, with the untransformed received motion.
+    TrackerMotion {
+        device: u32,
+        sample: TimedSample,
+        velocity_mps: Option<Vec3>,
+        angular_velocity_rps: Option<Vec3>,
+    },
     /// `device` is the zero-based controller slot in this attempt.
     Controller {
         device: u32,
         sample: TimedSample,
+    },
+    SteamvrTracker {
+        device: u32,
+        sample: TimedSample,
+        velocity_mps: Vec3,
+        angular_velocity_rps: Vec3,
+    },
+    ControllerDisplay {
+        device: u32,
+        sample: TimedSample,
+        horizon_s: f64,
+    },
+    SteamvrTrackerDisplay {
+        device: u32,
+        sample: TimedSample,
+        horizon_s: f64,
     },
     Tick {
         at: Duration,
@@ -966,17 +989,52 @@ enum SavedEvent {
         device: u32,
         #[serde(flatten)]
         sample: SavedSample,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        velocity_mps: Option<[f64; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        angular_velocity_rps: Option<[f64; 3]>,
     },
     Controller {
         device: u32,
         #[serde(flatten)]
         sample: SavedSample,
     },
+    SteamvrTracker {
+        device: u32,
+        #[serde(flatten)]
+        sample: SavedSample,
+        velocity_mps: [f64; 3],
+        angular_velocity_rps: [f64; 3],
+    },
+    ControllerDisplay {
+        device: u32,
+        #[serde(flatten)]
+        sample: SavedSample,
+        horizon_s: f64,
+    },
+    SteamvrTrackerDisplay {
+        device: u32,
+        #[serde(flatten)]
+        sample: SavedSample,
+        horizon_s: f64,
+    },
     Tick {
         at: Duration,
     },
     #[serde(other)]
     Unknown,
+}
+
+fn saved_vector(value: Vec3) -> [f64; 3] {
+    [value.x, value.y, value.z]
+}
+
+fn motion_vector([x, y, z]: [f64; 3]) -> Vec3 {
+    Vec3::new(x, y, z)
+}
+
+fn finite_vector(value: Vec3) -> bool {
+    saved_vector(value).into_iter().all(f64::is_finite)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1023,10 +1081,52 @@ impl From<AttemptEvent> for SavedEvent {
             AttemptEvent::Tracker { device, sample } => Self::Tracker {
                 device,
                 sample: sample.into(),
+                velocity_mps: None,
+                angular_velocity_rps: None,
+            },
+            AttemptEvent::TrackerMotion {
+                device,
+                sample,
+                velocity_mps,
+                angular_velocity_rps,
+            } => Self::Tracker {
+                device,
+                sample: sample.into(),
+                velocity_mps: velocity_mps.map(saved_vector),
+                angular_velocity_rps: angular_velocity_rps.map(saved_vector),
             },
             AttemptEvent::Controller { device, sample } => Self::Controller {
                 device,
                 sample: sample.into(),
+            },
+            AttemptEvent::SteamvrTracker {
+                device,
+                sample,
+                velocity_mps,
+                angular_velocity_rps,
+            } => Self::SteamvrTracker {
+                device,
+                sample: sample.into(),
+                velocity_mps: saved_vector(velocity_mps),
+                angular_velocity_rps: saved_vector(angular_velocity_rps),
+            },
+            AttemptEvent::ControllerDisplay {
+                device,
+                sample,
+                horizon_s,
+            } => Self::ControllerDisplay {
+                device,
+                sample: sample.into(),
+                horizon_s,
+            },
+            AttemptEvent::SteamvrTrackerDisplay {
+                device,
+                sample,
+                horizon_s,
+            } => Self::SteamvrTrackerDisplay {
+                device,
+                sample: sample.into(),
+                horizon_s,
             },
             AttemptEvent::Tick { at } => Self::Tick { at },
         }
@@ -1036,19 +1136,60 @@ impl From<AttemptEvent> for SavedEvent {
 impl SavedEvent {
     fn into_event(self, migrate_legacy_tracker_rotation: bool) -> Option<AttemptEvent> {
         Some(match self {
-            Self::Tracker { device, mut sample } => {
+            Self::Tracker {
+                device,
+                mut sample,
+                velocity_mps,
+                angular_velocity_rps,
+            } => {
                 if migrate_legacy_tracker_rotation {
                     let [a, b, c, d] = sample.rotation_wxyz;
                     sample.rotation_wxyz = [b, a, d, c];
                 }
-                AttemptEvent::Tracker {
-                    device,
-                    sample: sample.into(),
+                let sample = sample.into();
+                if velocity_mps.is_none() && angular_velocity_rps.is_none() {
+                    AttemptEvent::Tracker { device, sample }
+                } else {
+                    AttemptEvent::TrackerMotion {
+                        device,
+                        sample,
+                        velocity_mps: velocity_mps.map(motion_vector),
+                        angular_velocity_rps: angular_velocity_rps.map(motion_vector),
+                    }
                 }
             }
             Self::Controller { device, sample } => AttemptEvent::Controller {
                 device,
                 sample: sample.into(),
+            },
+            Self::SteamvrTracker {
+                device,
+                sample,
+                velocity_mps,
+                angular_velocity_rps,
+            } => AttemptEvent::SteamvrTracker {
+                device,
+                sample: sample.into(),
+                velocity_mps: motion_vector(velocity_mps),
+                angular_velocity_rps: motion_vector(angular_velocity_rps),
+            },
+            Self::ControllerDisplay {
+                device,
+                sample,
+                horizon_s,
+            } => AttemptEvent::ControllerDisplay {
+                device,
+                sample: sample.into(),
+                horizon_s,
+            },
+            Self::SteamvrTrackerDisplay {
+                device,
+                sample,
+                horizon_s,
+            } => AttemptEvent::SteamvrTrackerDisplay {
+                device,
+                sample: sample.into(),
+                horizon_s,
             },
             Self::Tick { at } => AttemptEvent::Tick { at },
             Self::Unknown => return None,
@@ -1335,6 +1476,41 @@ fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
                 let sample = match event {
                     AttemptEvent::Tracker { sample, .. }
                     | AttemptEvent::Controller { sample, .. } => sample,
+                    AttemptEvent::TrackerMotion {
+                        sample,
+                        velocity_mps,
+                        angular_velocity_rps,
+                        ..
+                    } => {
+                        if !velocity_mps.is_none_or(finite_vector)
+                            || !angular_velocity_rps.is_none_or(finite_vector)
+                        {
+                            return false;
+                        }
+                        sample
+                    }
+                    AttemptEvent::SteamvrTracker {
+                        sample,
+                        velocity_mps,
+                        angular_velocity_rps,
+                        ..
+                    } => {
+                        if !finite_vector(*velocity_mps) || !finite_vector(*angular_velocity_rps) {
+                            return false;
+                        }
+                        sample
+                    }
+                    AttemptEvent::ControllerDisplay {
+                        sample, horizon_s, ..
+                    }
+                    | AttemptEvent::SteamvrTrackerDisplay {
+                        sample, horizon_s, ..
+                    } => {
+                        if !(0.0..=0.2).contains(horizon_s) {
+                            return false;
+                        }
+                        sample
+                    }
                     AttemptEvent::Tick { .. } => return true,
                 };
                 let Vec3 { x, y, z } = sample.pose.position;

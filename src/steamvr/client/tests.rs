@@ -34,6 +34,13 @@ struct MockBackend {
     notice_created: bool,
     upload_receipts: VecDeque<Option<ImageUpload>>,
     image_upload: Option<ImageUpload>,
+    after_properties: BTreeMap<u32, (&'static str, &'static str)>,
+    property_reads: Vec<(u32, crate::pose_compare::sample::StringProperty)>,
+    display_timing: Option<crate::pose_compare::sample::DisplayTiming>,
+    since_vsync_s: Option<f64>,
+    predicted_poses: Vec<TrackedPose>,
+    display_reads: Vec<f64>,
+    after_timing_clock: Option<Rc<std::cell::Cell<Instant>>>,
 }
 
 impl Backend for MockBackend {
@@ -64,6 +71,27 @@ impl Backend for MockBackend {
         self.scripted_poses
             .as_ref()
             .map_or_else(|| self.poses.clone(), |script| script(self.pose_reads))
+    }
+
+    fn after_devices(&mut self) -> Vec<(u32, u32)> {
+        use crate::pose_compare::sample::{Driver, discover_devices};
+        discover_devices(self, 64)
+            .into_iter()
+            .filter(|device| device.driver == Driver::OpenUt)
+            .filter_map(|device| device.name_number.map(|number| (device.index, number)))
+            .collect()
+    }
+
+    fn display_horizon(&mut self) -> Option<f64> {
+        if let Some(clock) = &self.after_timing_clock {
+            clock.set(clock.get() + Duration::from_secs(60));
+        }
+        crate::pose_compare::sample::prediction_horizon(self.display_timing, self.since_vsync_s?)
+    }
+
+    fn raw_display_poses(&mut self, horizon_s: f64) -> Vec<TrackedPose> {
+        self.display_reads.push(horizon_s);
+        self.predicted_poses.clone()
     }
 
     fn controller_hand(&mut self, device: u32) -> Option<ControllerHand> {
@@ -447,6 +475,8 @@ fn distance_pose(device: u32, class: TrackedDeviceClass, position: [f64; 3]) -> 
         valid: true,
         tracking_result: TRACKING_RUNNING_OK,
         matrix: MATRIX,
+        velocity_mps: Vec3::ZERO,
+        angular_velocity_rps: Vec3::ZERO,
         pose: Some(Pose {
             position: Vec3::new(position[0], position[1], position[2]),
             ..POSE
@@ -723,7 +753,8 @@ fn calibration_reads_only_valid_running_hmd_and_controllers_at_30_hz() {
         SampleBatch {
             connection_epoch: 1,
             hmd: Some(TimedSample { at, pose: hmd }),
-            controllers: vec![sample]
+            controllers: vec![sample],
+            ..SampleBatch::default()
         }
     );
 
@@ -1264,6 +1295,8 @@ fn controller_at_x(x: f64) -> TrackedPose {
         valid: true,
         tracking_result: TRACKING_RUNNING_OK,
         matrix,
+        velocity_mps: Vec3::ZERO,
+        angular_velocity_rps: Vec3::ZERO,
         pose: Some(Pose {
             position: Vec3::new(x, 0.0, 0.0),
             ..POSE
@@ -2058,3 +2091,30 @@ fn dashboard_metrics_use_exact_native_durations_and_actual_fallback_paths() {
     assert_eq!(report.max_elapsed, Duration::from_millis(4));
     assert_eq!(report.average_ms(), 3.0);
 }
+
+impl crate::pose_compare::sample::DeviceProperties for MockBackend {
+    fn is_tracker(&mut self, device: u32) -> bool {
+        self.poses.iter().any(|pose| {
+            pose.device == device && pose.class == Some(TrackedDeviceClass::GenericTracker)
+        })
+    }
+
+    fn string_property(
+        &mut self,
+        device: u32,
+        property: crate::pose_compare::sample::StringProperty,
+    ) -> Option<String> {
+        use crate::pose_compare::sample::StringProperty;
+        self.property_reads.push((device, property));
+        let &(system, serial) = self.after_properties.get(&device)?;
+        Some(
+            match property {
+                StringProperty::TrackingSystemName => system,
+                StringProperty::SerialNumber => serial,
+            }
+            .to_owned(),
+        )
+    }
+}
+
+mod after_tests;

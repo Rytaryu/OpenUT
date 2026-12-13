@@ -353,8 +353,12 @@ fn anonymize_device_slots(
     let mut controllers = Vec::new();
     for event in events.iter() {
         match *event {
-            AttemptEvent::Tracker { device, .. } => trackers.push(device),
-            AttemptEvent::Controller { device, .. } => controllers.push(device),
+            AttemptEvent::Tracker { device, .. }
+            | AttemptEvent::TrackerMotion { device, .. }
+            | AttemptEvent::SteamvrTracker { device, .. }
+            | AttemptEvent::SteamvrTrackerDisplay { device, .. } => trackers.push(device),
+            AttemptEvent::Controller { device, .. }
+            | AttemptEvent::ControllerDisplay { device, .. } => controllers.push(device),
             AttemptEvent::Tick { .. } => {}
         }
     }
@@ -369,8 +373,16 @@ fn anonymize_device_slots(
     }
     for event in events {
         match event {
-            AttemptEvent::Tracker { device, .. } => *device = slot(&trackers, *device),
-            AttemptEvent::Controller { device, .. } => *device = slot(&controllers, *device),
+            AttemptEvent::Tracker { device, .. }
+            | AttemptEvent::TrackerMotion { device, .. }
+            | AttemptEvent::SteamvrTracker { device, .. }
+            | AttemptEvent::SteamvrTrackerDisplay { device, .. } => {
+                *device = slot(&trackers, *device)
+            }
+            AttemptEvent::Controller { device, .. }
+            | AttemptEvent::ControllerDisplay { device, .. } => {
+                *device = slot(&controllers, *device)
+            }
             AttemptEvent::Tick { .. } => {}
         }
     }
@@ -505,6 +517,11 @@ impl CalibrationFlow {
         self.after
             .as_ref()
             .map(|after| after.completed_at..=after.deadline)
+    }
+
+    /// The selected runtime devices, retained only while after capture is active.
+    pub fn after_pair(&self) -> Option<CalibrationPair> {
+        self.after.as_ref().map(|after| after.pair)
     }
 
     /// Stops post-calibration recording without changing the presentation state.
@@ -813,6 +830,26 @@ impl CalibrationFlow {
     }
 
     pub fn add_tracker(&mut self, device: u32, sample: TimedSample) {
+        self.add_tracker_motion(device, sample, None);
+    }
+
+    /// Motion is saved only after completion, in the received dongle coordinates.
+    pub fn add_tracker_with_motion(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        velocity_mps: Vec3,
+        angular_velocity_rps: Vec3,
+    ) {
+        self.add_tracker_motion(device, sample, Some((velocity_mps, angular_velocity_rps)));
+    }
+
+    fn add_tracker_motion(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        motion: Option<(Vec3, Vec3)>,
+    ) {
         if let Some(after) = &mut self.after
             && after.pair.tracker == device
             && sample.at >= after.completed_at
@@ -820,10 +857,21 @@ impl CalibrationFlow {
             && valid_after_pose(sample.pose)
             && let Some(trace) = &mut after.attempt.trace.after
         {
-            trace.events.push(AttemptEvent::Tracker {
-                device: trace.tracker,
-                sample: relative_sample(sample, after.origin),
-            });
+            let device = trace.tracker;
+            let sample = relative_sample(sample, after.origin);
+            let finite = |value: Vec3| [value.x, value.y, value.z].into_iter().all(f64::is_finite);
+            let event = match motion {
+                Some((velocity, angular)) if finite(velocity) || finite(angular) => {
+                    AttemptEvent::TrackerMotion {
+                        device,
+                        sample,
+                        velocity_mps: finite(velocity).then_some(velocity),
+                        angular_velocity_rps: finite(angular).then_some(angular),
+                    }
+                }
+                _ => AttemptEvent::Tracker { device, sample },
+            };
+            trace.events.push(event);
         }
         if let State::Collecting(attempt) = &mut self.state
             && attempt.pending_fit.is_none()
@@ -837,6 +885,85 @@ impl CalibrationFlow {
                 device,
                 sample: relative_sample(sample, attempt.started_at),
             });
+        }
+    }
+
+    /// SteamVR poses are diagnostic additions to the completed pair only.
+    pub fn add_steamvr_tracker(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        velocity_mps: Vec3,
+        angular_velocity_rps: Vec3,
+    ) {
+        let finite = |value: Vec3| [value.x, value.y, value.z].into_iter().all(f64::is_finite);
+        if finite(velocity_mps) && finite(angular_velocity_rps) {
+            self.add_after_pose(device, sample, false, |device, sample| {
+                AttemptEvent::SteamvrTracker {
+                    device,
+                    sample,
+                    velocity_mps,
+                    angular_velocity_rps,
+                }
+            });
+        }
+    }
+
+    pub fn add_controller_display(&mut self, device: u32, sample: TimedSample, horizon_s: f64) {
+        if (0.0..=0.2).contains(&horizon_s) {
+            self.add_after_pose(device, sample, true, |device, sample| {
+                AttemptEvent::ControllerDisplay {
+                    device,
+                    sample,
+                    horizon_s,
+                }
+            });
+        }
+    }
+
+    pub fn add_steamvr_tracker_display(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        horizon_s: f64,
+    ) {
+        if (0.0..=0.2).contains(&horizon_s) {
+            self.add_after_pose(device, sample, false, |device, sample| {
+                AttemptEvent::SteamvrTrackerDisplay {
+                    device,
+                    sample,
+                    horizon_s,
+                }
+            });
+        }
+    }
+
+    fn add_after_pose(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        controller: bool,
+        event: impl FnOnce(u32, TimedSample) -> AttemptEvent,
+    ) {
+        if let Some(after) = &mut self.after
+            && (if controller {
+                after.pair.controller == Some(device)
+            } else {
+                after.pair.tracker == device
+            })
+            && sample.at >= after.completed_at
+            && sample.at < after.deadline
+            && valid_after_pose(sample.pose)
+            && let Some(trace) = &mut after.attempt.trace.after
+        {
+            let device = if controller {
+                trace.controller
+            } else {
+                trace.tracker
+            };
+            trace
+                .events
+                .push(event(device, relative_sample(sample, after.origin)));
         }
     }
 
@@ -1474,7 +1601,13 @@ fn replay_attempt_observed(
     flow.start_attempt(Duration::ZERO, trace.started_at_unix_ms, trace.button_start);
     for event in &trace.events {
         match *event {
-            AttemptEvent::Tracker { device, sample } => flow.add_tracker(device, sample),
+            AttemptEvent::Tracker { device, sample }
+            | AttemptEvent::TrackerMotion { device, sample, .. } => {
+                flow.add_tracker(device, sample)
+            }
+            AttemptEvent::SteamvrTracker { .. }
+            | AttemptEvent::ControllerDisplay { .. }
+            | AttemptEvent::SteamvrTrackerDisplay { .. } => {}
             AttemptEvent::Controller { device, sample } => {
                 flow.add_controller(device, sample);
             }
