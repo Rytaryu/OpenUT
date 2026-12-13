@@ -32,6 +32,7 @@ import { promisify } from 'node:util';
 import { readPrChecks } from './pr-checks.mjs';
 import { mainCheckState, readMainHealth, syncMainIncidents, isMainRepair } from './main-health.mjs';
 import { completeFiles, DOCS_OWNED, isDocsAppPr, isDocsAppUser, isTrustedPr, touchedPaths } from './pr-trust.mjs';
+import { waitForMainCheck } from './main-check-followup.mjs';
 
 export { touchedPaths } from './pr-trust.mjs';
 
@@ -1131,7 +1132,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       wake: async (wakePr, line) => console.log(`[dry-run] ${line}`),
     };
   }
-  await run({
+  const proceed = await waitForMainCheck({
+    gh: createClient({ repo: REPO, token: GITHUB_TOKEN,
+      fetchImpl: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(10_000) }) }),
+    repo: REPO,
+    runId: process.env.SOURCE_RUN_ID,
+    runAttempt: process.env.SOURCE_RUN_ATTEMPT,
+    sha: process.env.SOURCE_SHA,
+  });
+  if (proceed) await run({
     gh,
     repo: REPO,
     wakePr: Number(WAKE_PR),

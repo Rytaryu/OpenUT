@@ -22,6 +22,7 @@ import {
   run,
   touchedPaths,
 } from './handoff.mjs';
+import { notifyMainCheck, waitForMainCheck } from './main-check-followup.mjs';
 
 const OWNER = 'owner';
 const REPO = `${OWNER}/openut`;
@@ -1553,6 +1554,78 @@ test('merges an approved PR whose CI passed, then the PR stacked on it, and rele
   assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #52']);
   assert.equal(world.state.dispatched, 2);
   assert.equal(world.state.built, 2);
+});
+
+test('explicit main-check notifications continue multiple merges without workflow_run or cron events', async () => {
+  for (const order of [['ci.yml', 'build.yml'], ['build.yml', 'ci.yml']]) {
+    const lower = approved(801, { body: '' });
+    const upper = approved(802, { body: '' });
+    const world = fakeGitHub({ pulls: [lower, upper] });
+    await sweep(world);
+    assert.equal(lower.merged, true);
+    assert.equal(upper.merged, false);
+    const queued = [];
+    const sources = new Map();
+    const originalMust = world.gh.must;
+    const originalList = world.gh.list;
+    world.gh.must = async (method, path, body) => {
+      if (method === 'GET' && /^\/actions\/runs\/\d+$/.test(path)) return sources.get(Number(path.split('/').at(-1)));
+      if (method === 'POST' && path === '/actions/workflows/handoff.yml/dispatches') {
+        queued.push({ repo: REPO, runId: body.inputs.source_run_id,
+          runAttempt: body.inputs.source_run_attempt, sha: body.inputs.source_sha });
+        return null;
+      }
+      return originalMust(method, path, body);
+    };
+    world.gh.list = async (path) => {
+      const workflow = path.match(/^\/actions\/workflows\/(ci\.yml|build\.yml)\/runs\?branch=main/);
+      if (workflow) return [...sources.values()].filter((r) => r.path.endsWith(`/${workflow[1]}`)
+        && r.head_sha === world.state.mainTip);
+      return originalList(path);
+    };
+    const options = { gh: world.gh, log: () => {}, sleep: async () => {} };
+    const deliver = async (input, sleep = options.sleep) => {
+      if (await waitForMainCheck({ ...input, ...options, sleep })) await sweep(world);
+    };
+    const addSources = (offset) => {
+      for (const [index, workflow] of order.entries()) {
+        const id = offset + index;
+        sources.set(id, { id, run_attempt: 1, head_sha: world.state.mainTip, head_branch: 'main',
+          repository: { full_name: REPO }, head_repository: { full_name: REPO },
+          path: `.github/workflows/${workflow}`, event: 'workflow_dispatch',
+          created_at: '2026-12-13T08:00:00Z', status: 'in_progress', conclusion: null });
+      }
+    };
+    const notify = async (id) => {
+      const source = sources.get(id);
+      await notifyMainCheck({ ...options, repo: REPO, runId: id, runAttempt: 1, sha: source.head_sha,
+        eventName: source.event, ref: 'refs/heads/main' });
+    };
+    addSources(1001);
+    await notify(1001); // The final job is still running when the dispatch arrives.
+    await deliver(queued.shift(), async () => Object.assign(sources.get(1001), { status: 'completed', conclusion: 'success' }));
+    assert.equal(upper.merged, false, 'the other main workflow is still pending');
+    await notify(1001); // Duplicate notification while the peer is pending.
+    await deliver(queued.shift());
+    assert.equal(upper.merged, false);
+    Object.assign(sources.get(1002), { status: 'completed', conclusion: 'success' });
+    await notify(1002);
+    const replay = queued.shift();
+    await deliver(replay);
+    assert.equal(upper.merged, true, 'the last required main check resumes the next merge');
+    await deliver(replay); // A delayed notification for the old main SHA.
+    addSources(2001);
+    for (const id of [2001, 2002]) {
+      Object.assign(sources.get(id), { status: 'completed', conclusion: 'success' });
+      await notify(id);
+      await deliver(queued.shift());
+    }
+    assert.equal(queued.length, 0);
+    assert.equal(world.state.calls.filter((c) => c.path === '/pulls/801/merge').length, 1);
+    assert.equal(world.state.calls.filter((c) => c.path === '/pulls/802/merge').length, 1);
+    assert.equal(world.state.dispatched, 2, 'idle follow-ups never restart product checks');
+    assert.equal(world.state.built, 2);
+  }
 });
 
 test('the Windows build is started after a merge only, and a failure to start it does not stop the hand-off', async () => {

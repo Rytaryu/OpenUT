@@ -6,6 +6,7 @@ const workflow = name => readFileSync(new URL(`../workflows/${name}.yml`, import
 const build = workflow('build');
 const ci = workflow('ci');
 const release = workflow('release');
+const handoff = workflow('handoff');
 
 // These are workflow contracts: the protected runner/publishing boundary
 // cannot be exercised by running a workflow file locally.
@@ -31,16 +32,17 @@ test('every new PR head runs the real Windows package workflow without a path fi
 });
 
 test('PRs and main share the actual default executables, DLL, licenses and installer smoke', () => {
+  const windows = block(build, 'windows', 2);
   assert.match(build, /cargo build --release --locked --target "\$WINDOWS_TARGET" --workspace --bins/);
   assert.match(build, /cargo build --release --locked --target "\$WINDOWS_TARGET" -p openut-driver/);
   assert.match(build, /cp "\$release_dir\/driver_openut\.dll" dist\/openut\/bin\/win64\/driver_openut\.dll/);
   assert.match(build, /node \.github\/scripts\/package-licenses\.mjs/);
   assert.match(build, /& \.github\/scripts\/build-installer\.ps1 -Version \$env:INSTALLER_VERSION/);
   assert.equal((build.match(/^      - name: Build and smoke-test the installer$/gm) ?? []).length, 1);
-  const steps = block(build, 'steps', 4);
+  const steps = block(windows, 'steps', 4);
   const guards = [...steps.matchAll(/^        if: (.+)$/gm)].map(([, guard]) => guard);
   assert.deepEqual(guards, ["github.ref == 'refs/heads/main'"], 'only publishing is conditional; PRs cannot skip package validation');
-  assert.doesNotMatch(build, /continue-on-error: true|download-artifact|actions\/cache/);
+  assert.doesNotMatch(windows, /continue-on-error: true|download-artifact|actions\/cache/);
 });
 
 test('only main uploads a development package and releases keep fresh provenance builds', () => {
@@ -53,6 +55,65 @@ test('only main uploads a development package and releases keep fresh provenance
   assert.match(release, /cargo build --release --locked --target "\$WINDOWS_TARGET" -p openut --bin openut/);
   assert.match(release, /cargo build --release --locked --target "\$WINDOWS_TARGET" -p openut-driver/);
   assert.match(release, /gh attestation verify "\$RELEASE_INSTALLER" --repo Rytaryu\/OpenUT/);
+});
+
+test('main completion notifications wait for all checks without granting PR jobs write access', () => {
+  for (const [name, text, dependencies] of [
+    ['CI', ci, ['verify', 'scripts', 'release-checksum']],
+    ['Windows build', build, ['windows']],
+  ]) {
+    const followup = block(text, 'main-check-followup', 2);
+    const jobs = [...block(text, 'jobs', 0).matchAll(/^  ([\w-]+):$/gm)].map(([, id]) => id);
+    const needs = followup.match(/^    needs: \[([^\]]+)\]$/m)?.[1]
+      .split(',').map(value => value.trim());
+    assert.deepEqual(needs, dependencies, `${name}: completion must cover every product job`);
+    assert.deepEqual(needs, jobs.filter(id => id !== 'main-check-followup'),
+      `${name}: a new product job must also delay the completion notification`);
+    const guard = followup.match(/^    if: (?:>-\n)?([\s\S]*?)(?=\n    [\w-]+:)/m)?.[1]
+      .split('\n').filter(line => !line.trimStart().startsWith('#')).join(' ')
+      .replace(/\s+/g, ' ').trim();
+    assert.match(guard ?? '', /^always\(\) && github\.ref == 'refs\/heads\/main' && (?:\(github\.event_name == 'push' \|\| github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\)|contains\(fromJSON\('\["push","schedule","workflow_dispatch"\]'\), github\.event_name\))$/,
+      `${name}: only trusted main runs may notify, including failed or cancelled dependencies`);
+    assert.match(followup, /^    runs-on: ubuntu-latest$/m);
+    assert.match(followup, /^    timeout-minutes: 3$/m);
+    assert.match(followup, /^    continue-on-error: true$/m,
+      'notification transport cannot turn passing product checks into a main outage');
+    assert.equal(block(text, 'permissions', 0).trim(), 'contents: read');
+    assert.deepEqual(block(followup, 'permissions', 4).split('\n').map(line => line.trim()).filter(Boolean),
+      ['contents: read', 'actions: write']);
+    for (const id of jobs.filter(id => id !== 'main-check-followup')) {
+      assert.doesNotMatch(block(text, id, 2), /^\s+(?:actions|contents|issues|pull-requests|id-token|attestations): write$/m,
+        `${name}/${id}: PR code must remain read-only`);
+    }
+    assert.equal((followup.match(/uses: actions\/checkout@/g) ?? []).length, 1);
+    assert.match(followup, /^          ref: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
+    assert.match(followup, /^          persist-credentials: false$/m);
+    assert.match(followup, /^          sparse-checkout: \.github\/scripts$/m);
+    assert.match(followup, /^          node-version: '22'$/m);
+    assert.match(followup, /^          GITHUB_TOKEN: \$\{\{ github\.token \}\}$/m);
+    assert.match(followup, /^        run: node \.github\/scripts\/main-check-followup\.mjs$/m);
+    assert.doesNotMatch(followup, /download-artifact|actions\/cache|secrets\.|github\.event\.pull_request/);
+  }
+});
+
+test('explicit main completion dispatches preserve fallback events and serialized sweeps', () => {
+  assert.match(block(handoff, 'workflow_run', 2), /^    workflows: \[CI, Windows build\]$/m);
+  assert.match(block(handoff, 'workflow_run', 2), /^    types: \[completed\]$/m);
+  assert.match(block(handoff, 'check_run', 2), /^    types: \[completed\]$/m);
+  assert.match(block(handoff, 'schedule', 2), /^    - cron: '47 \* \* \* \*'$/m);
+  const concurrency = block(block(handoff, 'sweep', 2), 'concurrency', 4);
+  assert.match(concurrency, /^      group: handoff$/m);
+  assert.match(concurrency, /^      queue: max$/m);
+  assert.match(concurrency, /^      cancel-in-progress: false$/m);
+  const inputs = block(block(handoff, 'workflow_dispatch', 2), 'inputs', 4);
+  for (const name of ['source_run_id', 'source_run_attempt', 'source_sha']) {
+    assert.match(block(inputs, name, 6), /^        type: string$/m, `${name} must remain a string`);
+    assert.match(block(inputs, name, 6), /^        default: ''$/m,
+      `${name} must remain optional for normal event and manual sweeps`);
+  }
+  assert.match(handoff, /^          SOURCE_RUN_ID: \$\{\{ inputs\.source_run_id \}\}$/m);
+  assert.match(handoff, /^          SOURCE_RUN_ATTEMPT: \$\{\{ inputs\.source_run_attempt \}\}$/m);
+  assert.match(handoff, /^          SOURCE_SHA: \$\{\{ inputs\.source_sha \}\}$/m);
 });
 
 test('the native Inno probe reuses all-feature test binaries and still requires the exact test', () => {

@@ -24,6 +24,18 @@ on:
         description: 変更せずに、行うことだけを表示する
         type: boolean
         default: false
+      source_run_id:
+        description: main の検査から通知された実行番号
+        type: string
+        default: ''
+      source_run_attempt:
+        description: 通知元の試行番号
+        type: string
+        default: ''
+      source_sha:
+        description: 通知元が検査した main のコミット
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -76,4 +88,7 @@ jobs:
           # The former wake PR: no sweep touches it.
           WAKE_PR: '1'
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ inputs.source_run_attempt }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
         run: node .github/scripts/handoff.mjs
