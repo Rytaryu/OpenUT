@@ -5,6 +5,7 @@ mod axis_search;
 mod collect;
 mod count;
 mod diagnostics;
+mod discrepancy;
 #[path = "legacy/axis_search.rs"]
 mod legacy_axis_search;
 #[path = "legacy/solve.rs"]
@@ -28,6 +29,11 @@ pub use diagnostics::{
     AxisChoice, AxisScore, CalibrationStage, CollectionDiagnostics, ControllerDiagnostic,
     FigureEightDiagnostics, FigureEightFit, FitDiagnostic, FitDiagnostics, FitError,
     PairDiagnostic, RefinementDiagnostics, ScaleMode, StageOneDiagnostics, TrackerDiagnostic,
+};
+pub use discrepancy::{
+    AngleResidualBin, PredictionBin, PredictionDiagnostics, PredictionSample, ResidualBin,
+    ResidualDiagnostics, TimeEstimate, TimeSearch, TimeSearchReason, VrTiming,
+    estimate_grip_timing, estimate_vr_timing, prediction_errors, residual_diagnostics,
 };
 pub use motion::{MotionComparison, MotionDiagnostics, MotionFit};
 pub use overlap::{

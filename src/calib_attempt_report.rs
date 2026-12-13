@@ -12,8 +12,27 @@ use crate::calib_attempt::AttemptEnd;
 use crate::calib_flow::{CalibrationAttempt, CalibrationFailure};
 use crate::steamvr::client::{PoseDiagnostics, TrackedDeviceClass};
 
+mod discrepancy;
 pub(crate) mod overlap;
-pub use overlap::{write_comparison_report, write_overlap_report};
+pub use overlap::write_comparison_report;
+
+/// Adds replay-only cause separation after the unchanged overlap report.
+pub fn write_overlap_report(
+    out: &mut impl Write,
+    source: &crate::calib_attempt::AttemptTrace,
+    source_replayed: &CalibrationAttempt,
+    reference: &crate::calib_attempt::AttemptTrace,
+    reference_replayed: &CalibrationAttempt,
+) -> io::Result<()> {
+    overlap::write_overlap_report(out, source, source_replayed, reference, reference_replayed)?;
+    discrepancy::write_discrepancy_report(
+        out,
+        source,
+        source_replayed,
+        reference,
+        reference_replayed,
+    )
+}
 
 /// Writes only the attempt outcome, device indices, and numeric diagnostics.
 pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::Result<()> {

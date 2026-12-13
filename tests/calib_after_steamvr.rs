@@ -479,12 +479,19 @@ fn recorded_motion_and_steamvr_samples_do_not_change_fit_replay_or_existing_over
     let mut expected = Vec::new();
     write_overlap_report(&mut actual, &trace, &replayed, &trace, &replayed).unwrap();
     write_overlap_report(&mut expected, &old, &baseline, &old, &baseline).unwrap();
-    assert_eq!(actual, expected);
-    assert!(
-        String::from_utf8(actual)
-            .unwrap()
-            .contains("overlap duration_s")
-    );
+    let actual = String::from_utf8(actual).unwrap();
+    let expected = String::from_utf8(expected).unwrap();
+    let (actual_overlap, actual_discrepancy) = actual.split_once("ずれの切り分け\n").unwrap();
+    let (expected_overlap, expected_discrepancy) = expected.split_once("ずれの切り分け\n").unwrap();
+    assert_eq!(actual_overlap.as_bytes(), expected_overlap.as_bytes());
+    assert!(actual_overlap.contains("overlap duration_s"));
+    assert!(actual_discrepancy.contains("vr_timing zero"));
+    assert!(expected_discrepancy.contains("記録に SteamVR の中の姿勢がない"));
+    assert!(!actual_discrepancy.contains("記録に SteamVR の中の姿勢がない"));
+    assert!(actual_discrepancy.lines().any(|line| {
+        line.starts_with("residual_bin steamvr_zero ") && !line.ends_with("median_mm −")
+    }));
+    assert!(!expected_discrepancy.contains("residual_bin steamvr_zero "));
 }
 
 #[test]
