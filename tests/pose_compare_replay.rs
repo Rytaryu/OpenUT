@@ -147,6 +147,13 @@ fn replay_reads_the_existing_columns_and_recomputes_identical_available_metrics(
     let live = pose_compare::analyze_capture(&capture);
     let restored = pose_compare::analyze_capture(&replay);
     assert_eq!(live, restored);
+    let live_h = live.h_ms.as_ref().unwrap();
+    let replay_h = restored.h_ms.as_ref().unwrap();
+    assert_eq!(
+        format!("{:.1}", live_h.median),
+        format!("{:.1}", replay_h.median)
+    );
+    assert_eq!(format!("{:.1}", live_h.p95), format!("{:.1}", replay_h.p95));
     assert_eq!(restored.pairs.len(), 1);
     assert!((restored.pairs[0].delay_0_ms.unwrap() - 20.0).abs() < 1.0);
     let live_summary = pose_compare::summary::format_summary(&capture, &live);
@@ -156,7 +163,58 @@ fn replay_reads_the_existing_columns_and_recomputes_identical_available_metrics(
         replay_summary.lines().skip(2).collect::<Vec<_>>()
     );
     assert!(!replay_summary.contains("100.0 Hz"));
-    assert!(!replay_summary.contains("読み取り 2500 回"));
+    assert!(
+        replay_summary
+            .starts_with("pose-compare（保存した CSV から） デバイスのある読み取り 2500 回、")
+    );
+}
+
+#[test]
+fn replay_counts_only_readings_with_devices_and_exposes_the_gap_between_rows() {
+    let mut capture = synthetic_capture();
+    // An arbitrary nonzero origin must not be mistaken for the row span.
+    for row in &mut capture.rows {
+        row.t_us += 1_000_000;
+    }
+    // The sampler keeps reading every 2 ms while no devices are present.
+    // The CSV has no rows for exactly 100 of those readings (200 ms).
+    capture
+        .rows
+        .retain(|row| !(3_000_000..3_200_000).contains(&row.t_us));
+    assert_eq!(capture.reads, 2_500);
+    assert_eq!(capture.long_gaps, 0);
+    let mut bytes = Vec::new();
+    csv::write_csv(&capture.rows, &mut bytes).unwrap();
+    let replay = csv::capture_from_rows(csv::read_csv(Cursor::new(bytes)).unwrap()).unwrap();
+    assert_eq!(replay.reads, 2_400);
+    assert_eq!(replay.long_gaps, 1);
+    let live = pose_compare::analyze_capture(&capture);
+    let restored = pose_compare::analyze_capture(&replay);
+    let live_summary = pose_compare::summary::format_summary(&capture, &live);
+    assert!(
+        live_summary
+            .lines()
+            .next()
+            .unwrap()
+            .contains("読み取り 2500 回（10 ms を超えた間隔 0 回）")
+    );
+    let replay_summary = pose_compare::summary::format_replay_summary(&replay, &restored);
+    assert_eq!(
+        replay_summary.lines().next(),
+        Some(
+            "pose-compare（保存した CSV から） デバイスのある読み取り 2400 回、最初の行から最後の行まで 5.0 秒（行の時刻の間隔が 10 ms を超えた所 1 回）"
+        )
+    );
+    assert_eq!(
+        replay_summary.lines().nth(1),
+        Some("表示までの時間 H 中央値 24.0 ms、95% 24.0 ms（デバイスのある読み取りから）")
+    );
+    assert_eq!(
+        live_summary.lines().skip(2).collect::<Vec<_>>(),
+        replay_summary.lines().skip(2).collect::<Vec<_>>()
+    );
+    assert!(!replay_summary.contains("保存されていません"));
+    assert!(!replay_summary.contains("不明"));
 }
 
 #[test]
@@ -241,11 +299,18 @@ fn unreadable_and_wrong_shape_csv_errors_are_fixed_and_hide_private_paths() {
         pose_compare::CSV_ERROR
     );
     let header = scratch.write("header-only.csv", format!("{}\n", csv::HEADER));
-    assert!(
-        scratch
-            .run(&["--from".as_ref(), header.as_os_str()])
-            .status
-            .success()
+    let output = scratch.run(&["--from".as_ref(), header.as_os_str()]);
+    assert!(output.status.success());
+    let summary = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        summary.lines().next(),
+        Some(
+            "pose-compare（保存した CSV から） デバイスのある読み取り 0 回、最初の行から最後の行まで 0.0 秒（行の時刻の間隔が 10 ms を超えた所 0 回）"
+        )
+    );
+    assert_eq!(
+        summary.lines().nth(1),
+        Some("表示までの時間 H 算出できず（CSV に H がない）")
     );
 }
 

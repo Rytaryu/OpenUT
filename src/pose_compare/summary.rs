@@ -51,16 +51,29 @@ pub fn format_replay_summary(capture: &Capture, analysis: &Analysis) -> String {
 fn format_inner(capture: &Capture, analysis: &Analysis, replay: bool) -> String {
     let mut text = String::new();
     if replay {
-        let _ = writeln!(text, "pose-compare　CSVの記録を再計算");
+        let span_seconds = capture
+            .rows
+            .first()
+            .zip(capture.rows.last())
+            .map_or(0.0, |(first, last)| {
+                last.t_us.saturating_sub(first.t_us) as f64 / 1_000_000.0
+            });
+        let _ = writeln!(
+            text,
+            "pose-compare（保存した CSV から） デバイスのある読み取り {} 回、最初の行から最後の行まで {} 秒（行の時刻の間隔が 10 ms を超えた所 {} 回）",
+            capture.reads,
+            value(Some(span_seconds), 1),
+            capture.long_gaps
+        );
         if let Some(stats) = analysis.h_ms.as_ref() {
             let _ = writeln!(
                 text,
-                "表示までの時間 H　中央値 {} ms、95% {} ms（表示周波数とvsyncから表示までの時間はCSVに保存されていません）",
+                "表示までの時間 H 中央値 {} ms、95% {} ms（デバイスのある読み取りから）",
                 value(Some(stats.median), 1),
                 value(Some(stats.p95), 1)
             );
         } else {
-            let _ = writeln!(text, "CSVに表示の時刻の記録がありません。");
+            let _ = writeln!(text, "表示までの時間 H 算出できず（CSV に H がない）");
         }
     } else {
         let _ = writeln!(
