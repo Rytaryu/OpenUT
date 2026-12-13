@@ -1,9 +1,6 @@
 // A main check explicitly dispatches a new sweep: workflow_run delivery alone
 // cannot sustain an arbitrarily long sequence of bot merges. The source run is
 // only a wake-up hint; handoff must still read every existing merge gate.
-import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
-
 const MAIN_EVENTS = new Set(['push', 'schedule', 'workflow_dispatch']);
 const WORKFLOWS = new Set(['.github/workflows/ci.yml', '.github/workflows/build.yml']);
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -18,7 +15,6 @@ function sourceInput({ repo, main, runId, runAttempt, sha }) {
   }
   return { repo, main, runId: Number(runId), runAttempt: Number(runAttempt), sha };
 }
-
 async function retry(operation, { sleep, log, deadline, now = Date.now }) {
   for (let n = 1; ; n++) {
     if (deadline !== undefined && now() >= deadline) throw new Error('Main-check follow-up timed out');
@@ -95,21 +91,4 @@ export async function waitForMainCheck({ gh, repo, main = 'main', runId, runAtte
     if (n < 29) await sleep(3000);
   }
   throw new Error(`Main-check follow-up timed out waiting for run ${source.runId}`);
-}
-
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try {
-    const { createClient } = await import('./handoff.mjs');
-    const { GITHUB_TOKEN, REPO, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_EVENT_NAME, GITHUB_REF } = process.env;
-    if (!GITHUB_TOKEN) throw new Error('GITHUB_TOKEN is required');
-    await notifyMainCheck({
-      gh: createClient({ repo: REPO, token: GITHUB_TOKEN,
-        fetchImpl: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(10_000) }) }),
-      repo: REPO, runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT,
-      sha: GITHUB_SHA, eventName: GITHUB_EVENT_NAME, ref: GITHUB_REF,
-    });
-  } catch (error) {
-    console.error(`::warning::${error.message}`);
-    process.exitCode = 1;
-  }
 }

@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { notifyMainCheck, waitForMainCheck } from './main-check-followup.mjs';
 import { readMainHealth } from './main-health.mjs';
@@ -21,6 +26,65 @@ const source = (extra = {}) => ({
 });
 const input = (extra = {}) => ({ repo: REPO, runId: '101', runAttempt: '1', sha: SHA, ...extra });
 const notification = (extra = {}) => input({ eventName: 'workflow_dispatch', ref: 'refs/heads/main', ...extra });
+
+test('the actual notifier CLI finishes its imports and dispatches with a completely synthetic fetch', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'main-check-followup-cli-'));
+  const preload = join(directory, 'fake github.mjs');
+  const recorded = join(directory, 'calls.json');
+  const syntheticToken = 'synthetic-followup-test-token';
+  try {
+    // Importing only the helpers does not exercise an executable's top-level
+    // await. A separate Node process catches the former unsettled import cycle.
+    writeFileSync(preload, `
+import { writeFileSync } from 'node:fs';
+const calls = [];
+const recorded = ${JSON.stringify(recorded)};
+writeFileSync(recorded, JSON.stringify(calls));
+globalThis.fetch = async (url, options = {}) => {
+  if (options.headers?.authorization !== ${JSON.stringify(`Bearer ${syntheticToken}`)}) {
+    throw new Error('Invalid synthetic credential');
+  }
+  const method = options.method ?? 'GET';
+  const body = options.body ? JSON.parse(options.body) : null;
+  calls.push({ method, url: String(url), body });
+  writeFileSync(recorded, JSON.stringify(calls));
+  let data;
+  let status = 200;
+  if (method === 'GET' && url === 'https://api.github.com/repos/${REPO}/actions/runs/101') {
+    data = ${JSON.stringify(source())};
+  } else if (method === 'GET' && url === 'https://api.github.com/repos/${REPO}/commits/main') {
+    data = { sha: '${SHA}' };
+  } else if (method === 'POST' && url === 'https://api.github.com/repos/${REPO}/actions/workflows/handoff.yml/dispatches') {
+    status = 204;
+  } else {
+    // No branch of this preload falls back to a real network request.
+    throw new Error('Unexpected synthetic request');
+  }
+  return { ok: true, status, text: async () => status === 204 ? '' : JSON.stringify(data) };
+};
+`);
+    const cli = fileURLToPath(new URL('./notify-main-check.mjs', import.meta.url));
+    const result = spawnSync(process.execPath, ['--import', pathToFileURL(preload).href, cli], {
+      encoding: 'utf8', timeout: 10_000,
+      env: { ...process.env, NODE_OPTIONS: '', GITHUB_TOKEN: syntheticToken, REPO,
+        GITHUB_RUN_ID: '101', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: SHA,
+        GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main' },
+    });
+    assert.equal(result.error, undefined, 'the CLI must finish before its timeout');
+    assert.equal(result.signal, null);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!`${result.stdout}${result.stderr}`.includes(syntheticToken));
+    assert.match(result.stdout, /Main-check follow-up dispatched: run 101 attempt 1/);
+    assert.deepEqual(JSON.parse(readFileSync(recorded, 'utf8')), [
+      { method: 'GET', url: `https://api.github.com/repos/${REPO}/actions/runs/101`, body: null },
+      { method: 'GET', url: `https://api.github.com/repos/${REPO}/commits/main`, body: null },
+      { method: 'POST', url: `https://api.github.com/repos/${REPO}/actions/workflows/handoff.yml/dispatches`,
+        body: { ref: 'main', inputs: { source_run_id: '101', source_run_attempt: '1', source_sha: SHA } } },
+    ]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 function world({ run = source(), tip = SHA, respond } = {}) {
   const calls = [];

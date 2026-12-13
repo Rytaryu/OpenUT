@@ -91,7 +91,7 @@ test('main completion notifications wait for all checks without granting PR jobs
     assert.match(followup, /^          sparse-checkout: \.github\/scripts$/m);
     assert.match(followup, /^          node-version: '22'$/m);
     assert.match(followup, /^          GITHUB_TOKEN: \$\{\{ github\.token \}\}$/m);
-    assert.match(followup, /^        run: node \.github\/scripts\/main-check-followup\.mjs$/m);
+    assert.match(followup, /^        run: node \.github\/scripts\/notify-main-check\.mjs$/m);
     assert.doesNotMatch(followup, /download-artifact|actions\/cache|secrets\.|github\.event\.pull_request/);
   }
 });

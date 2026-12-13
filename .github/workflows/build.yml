@@ -144,4 +144,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: node .github/scripts/main-check-followup.mjs
+        run: node .github/scripts/notify-main-check.mjs
