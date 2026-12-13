@@ -40,34 +40,57 @@ fn percentiles(distribution: Option<&Distribution>, factor: f64) -> String {
 }
 
 pub fn format_summary(capture: &Capture, analysis: &Analysis) -> String {
+    format_inner(capture, analysis, false)
+}
+
+/// Recomputed metrics use the same formatting without inventing unsaved capture metadata.
+pub fn format_replay_summary(capture: &Capture, analysis: &Analysis) -> String {
+    format_inner(capture, analysis, true)
+}
+
+fn format_inner(capture: &Capture, analysis: &Analysis, replay: bool) -> String {
     let mut text = String::new();
-    let _ = writeln!(
-        text,
-        "pose-compare　{} 秒　読み取り {} 回（10 ms を超えた間隔 {} 回）",
-        capture.seconds, capture.reads, capture.long_gaps
-    );
-    if let Some(display) = capture.display {
-        let horizon = analysis.h_ms.as_ref().map_or_else(
-            || "算出できず（表示の時刻の読み取りなし）".to_owned(),
-            |stats| {
-                format!(
-                    "中央値 {} ms、95% {} ms",
-                    value(Some(stats.median), 1),
-                    value(Some(stats.p95), 1)
-                )
-            },
-        );
-        let _ = writeln!(
-            text,
-            "表示までの時間 H　{horizon}（表示 {} Hz、vsync から表示まで {} ms）",
-            value(Some(display.frequency_hz), 1),
-            value(Some(display.seconds_to_photons * 1_000.0), 1)
-        );
+    if replay {
+        let _ = writeln!(text, "pose-compare　CSVの記録を再計算");
+        if let Some(stats) = analysis.h_ms.as_ref() {
+            let _ = writeln!(
+                text,
+                "表示までの時間 H　中央値 {} ms、95% {} ms（表示周波数とvsyncから表示までの時間はCSVに保存されていません）",
+                value(Some(stats.median), 1),
+                value(Some(stats.p95), 1)
+            );
+        } else {
+            let _ = writeln!(text, "CSVに表示の時刻の記録がありません。");
+        }
     } else {
         let _ = writeln!(
             text,
-            "表示の情報を読めなかったため、表示の時刻の読み取りを省きました。"
+            "pose-compare　{} 秒　読み取り {} 回（10 ms を超えた間隔 {} 回）",
+            capture.seconds, capture.reads, capture.long_gaps
         );
+        if let Some(display) = capture.display {
+            let horizon = analysis.h_ms.as_ref().map_or_else(
+                || "算出できず（表示の時刻の読み取りなし）".to_owned(),
+                |stats| {
+                    format!(
+                        "中央値 {} ms、95% {} ms",
+                        value(Some(stats.median), 1),
+                        value(Some(stats.p95), 1)
+                    )
+                },
+            );
+            let _ = writeln!(
+                text,
+                "表示までの時間 H　{horizon}（表示 {} Hz、vsync から表示まで {} ms）",
+                value(Some(display.frequency_hz), 1),
+                value(Some(display.seconds_to_photons * 1_000.0), 1)
+            );
+        } else {
+            let _ = writeln!(
+                text,
+                "表示の情報を読めなかったため、表示の時刻の読み取りを省きました。"
+            );
+        }
     }
     let openut = analysis
         .devices
@@ -137,6 +160,35 @@ pub fn format_summary(capture: &Capture, analysis: &Analysis) -> String {
                 value(Some(separation.p95_m * 100.0), 2)
             );
         }
+        let rotation = &pair.rotation;
+        if rotation.insufficient_motion {
+            let _ = writeln!(text, "  向きの遅れ　回す動きが足りない");
+        } else {
+            let _ = writeln!(
+                text,
+                "  向きの遅れ（OpenUT − ほか）　先読みなし {} ms、表示の時刻 {} ms",
+                value(rotation.delay_0_ms, 2),
+                value(rotation.delay_h_ms, 2)
+            );
+            if rotation.spatial_rotation_unavailable {
+                let _ = writeln!(text, "  向きは合わせられない（動きが1方向だけ）");
+            } else if let Some(stats) = &rotation.separation {
+                let warning = if stats.orientation_mismatch {
+                    "　参考（向きが合わない）"
+                } else {
+                    ""
+                };
+                let _ = writeln!(
+                    text,
+                    "  回しているあいだの向きの離れ方（表示の時刻。空間と模型の違いを除く）　RMS {}°、95% {}°（合わせたあとの残り {}°）{warning}",
+                    value(Some(stats.rms_deg), 2),
+                    value(Some(stats.p95_deg), 2),
+                    value(Some(stats.residual_rms_deg), 2)
+                );
+            } else {
+                let _ = writeln!(text, "  回しているあいだの向きの離れ方　算出できず");
+            }
+        }
     }
     for device in &analysis.devices {
         let _ = writeln!(text, "デバイスごとの数　{}", label(device));
@@ -165,7 +217,12 @@ pub fn format_summary(capture: &Capture, analysis: &Analysis) -> String {
                 overshoot.count
             );
         } else {
-            let _ = writeln!(text, "  止まるときの行き過ぎ（表示の時刻）　算出できず");
+            let counts = device.stop_candidates;
+            let _ = writeln!(
+                text,
+                "  止まるときの行き過ぎ（表示の時刻）　算出できず（静止 {} 回、うち速い近づき {} 回、うち値と向きがそろった {} 回）",
+                counts.stationary, counts.fast_approach, counts.complete
+            );
         }
         if device.changes.observable {
             let _ = writeln!(
