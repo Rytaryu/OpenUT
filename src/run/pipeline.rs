@@ -14,7 +14,7 @@ use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_dongle::tracker::{Link, TrackerTable, Transition};
 use openut_space::calib::TimedSample;
 use openut_space::{
-    AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3,
+    AxisMap, BodyOrigin, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3,
     body_angular_velocity, local_angular_velocity,
 };
 
@@ -24,7 +24,7 @@ use super::long_loss::{
 };
 
 use crate::calib_flow::devices::TrackerDevice;
-use crate::config::{AngularVelocity, DEFAULT_BRIDGE_IDENTIFY_WAIT_MS};
+use crate::config::{AngularVelocity, DEFAULT_BRIDGE_IDENTIFY_WAIT_MS, RunConfig};
 use crate::tracker_names::{TrackerNames, TrackerSerial};
 
 const DEVICE_LIST_INTERVAL_US: u64 = 1_000_000;
@@ -252,6 +252,7 @@ pub struct Pipeline {
     table: TrackerTable,
     mapping: (AxisMap, Calibration),
     body_rotation: BodyRotation,
+    body_origin: BodyOrigin,
     send_velocity: bool,
     angular_velocity: AngularVelocity,
     extra_prediction_us: u64,
@@ -273,6 +274,19 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    /// Construct the runtime transform and prediction settings from the resolved
+    /// application config, including its VIVE Hub origin and body defaults.
+    pub fn from_config(session: NonZeroU32, start_us: u64, config: RunConfig) -> Self {
+        Self::new(session, start_us, config.axis_map, config.body_rotation)
+            .with_body_origin(config.body_origin)
+            .with_prediction(
+                config.bridge.send_velocity,
+                config.bridge.extra_prediction_ms,
+            )
+            .with_angular_velocity(config.bridge.angular_velocity)
+            .with_identify_wait_ms(config.bridge.identify_wait_ms)
+    }
+
     pub fn new(
         session: NonZeroU32,
         start_us: u64,
@@ -288,6 +302,7 @@ impl Pipeline {
             table,
             mapping: (axis_map, Calibration::IDENTITY),
             body_rotation,
+            body_origin: BodyOrigin::Dongle,
             send_velocity: false,
             angular_velocity: AngularVelocity::Off,
             extra_prediction_us: 0,
@@ -307,6 +322,13 @@ impl Pipeline {
             long_loss_host_slot: None,
             long_loss_logs: Vec::new(),
         }
+    }
+
+    /// Configure the output origin before routing reports. The constructor
+    /// retains the dongle origin for callers using the original transform API.
+    pub fn with_body_origin(mut self, origin: BodyOrigin) -> Self {
+        self.body_origin = origin;
+        self
     }
 
     /// Configure linear prediction before routing reports.
@@ -1058,12 +1080,16 @@ impl Pipeline {
                 match held {
                     HeldPose::Tracked(value) | HeldPose::RotationOnly(value) => {
                         let (map, calibration) = self.mapping;
-                        let value = calibration.apply(Pose {
+                        let mut value = calibration.apply(Pose {
                             position: map.apply_position(value.position),
                             rotation: self
                                 .body_rotation
                                 .apply_rotation(map.apply_rotation(value.rotation)),
                         });
+                        value.position = value.position
+                            + self
+                                .body_origin
+                                .displacement(map, calibration, raw.rotation);
                         pose.state = if matches!(held, HeldPose::Tracked(_)) {
                             TrackingState::Tracked
                         } else {
@@ -1129,6 +1155,20 @@ impl Pipeline {
                 .all(f64::is_finite)
                 && velocity.norm() <= MAX_VELOCITY_M_S
             {
+                let [x, y, z] = sample.angular_velocity_rad_s.map(f64::from);
+                let angular = Vec3::new(x, y, z);
+                // This is independent of the angular output option and its
+                // counters. Invalid rates omit only this origin correction.
+                let origin_velocity = raw_sample
+                    .filter(|_| {
+                        [x, y, z].into_iter().all(f64::is_finite)
+                            && angular.norm() <= MAX_ANGULAR_VELOCITY_RAD_S
+                    })
+                    .map_or(Vec3::ZERO, |raw| {
+                        self.body_origin
+                            .velocity(map, calibration, raw.rotation, angular)
+                    });
+                let velocity = velocity + origin_velocity;
                 pose.velocity = [velocity.x as f32, velocity.y as f32, velocity.z as f32];
             } else {
                 self.stats.zeroed_velocity_samples =
