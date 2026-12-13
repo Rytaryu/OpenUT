@@ -72,6 +72,7 @@ pub enum AngularVelocity {
     Off,
     #[default]
     Body,
+    Local,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,7 +134,7 @@ impl ConfigWarning {
             Self::Syntax => "設定の形式が違うため、既定値を使います。",
             Self::Port => "bridge.port は 1〜65535 にしてください。既定値を使います。",
             Self::BridgeMotion => {
-                "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
+                "bridge.send_velocity は true または false、angular_velocity は 'off'、'body'、'local' のどれか、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
             }
             Self::BridgeIdentifyWait => {
                 "bridge.identify_wait_ms は 1,000〜30,000 の整数にしてください。既定値の 10,000 ms を使います。"
@@ -198,6 +199,7 @@ impl BridgeConfig {
             .and_then(|value| match value {
                 "off" => Some(AngularVelocity::Off),
                 "body" => Some(AngularVelocity::Body),
+                "local" => Some(AngularVelocity::Local),
                 _ => None,
             });
         let extra_prediction_ms = self
@@ -1112,6 +1114,7 @@ mod tests {
             for (name, angular_velocity) in [
                 ("off", AngularVelocity::Off),
                 ("body", AngularVelocity::Body),
+                ("local", AngularVelocity::Local),
             ] {
                 for extra_prediction_ms in [0, 1, 50] {
                     let text = format!(
@@ -1313,7 +1316,7 @@ mod tests {
         assert_eq!(message, ConfigWarning::BridgeMotion.message());
         assert_eq!(
             message,
-            "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
+            "bridge.send_velocity は true または false、angular_velocity は 'off'、'body'、'local' のどれか、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
         );
         assert!(!message.contains("synthetic-private"));
         assert!(!message.contains(path.to_string_lossy().as_ref()));

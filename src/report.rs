@@ -452,7 +452,7 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         Value::Boolean(_) | Value::Integer(_) => true,
         Value::Float(value) => value.is_finite(),
         Value::String(value) => match key {
-            "bridge.angular_velocity" => ["off", "body"].contains(&value.as_str()),
+            "bridge.angular_velocity" => ["off", "body", "local"].contains(&value.as_str()),
             "space.axis_map" => value.parse::<openut_space::AxisMap>().is_ok(),
             "space.body_rotation" => value.parse::<openut_space::BodyRotation>().is_ok(),
             "setup.handedness" => ["right", "left"].contains(&value.as_str()),
