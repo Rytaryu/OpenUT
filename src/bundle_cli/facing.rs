@@ -2,13 +2,14 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use openut_bundle::facing::{
     DirectionBin, DongleFacingAnalyzer, DonglePose, FacingAnalyzer, FacingBin, FacingConfig,
-    FacingError, FacingLoss, FacingLossBin, FacingMap, FacingMapEvent, FacingNight, FacingRepeat,
-    FacingSummary, FacingTopBin, InputRange, SteamVr, summarize,
+    FacingError, FacingInput, FacingLoss, FacingLossBin, FacingMap, FacingMapEvent, FacingNight,
+    FacingRepeat, FacingSummary, FacingTopBin, InputRange, SteamVr, summarize,
 };
 use openut_bundle::join::JoinConfig;
 use openut_bundle::loss::LossConfig;
@@ -25,13 +26,37 @@ use super::{
     wall_micros,
 };
 
-const USAGE: &str = "openut bundle facing --tracker NAME [--dongle] INPUT[,from=TIME][,to=TIME][,date=YYYY-MM-DD][,steamvr=YAW:Y:SCALE]... [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
+const USAGE: &str = "openut bundle facing --tracker NAME [--dongle] INPUT[,from=TIME][,to=TIME][,date=YYYY-MM-DD][,steamvr=YAW:Y:SCALE][,clock=local|utc][,sys_log=FOLDER|none]... [--one-boot] [--columns TOML] [--config TOML] [--date YYYY-MM-DD] [--clock-offset-s SECONDS] [--utc-offset +HH:MM] [--format json|text]";
+
+#[derive(Clone, Copy, Default)]
+enum BundleClock {
+    #[default]
+    Local,
+    Utc,
+}
+
+impl BundleClock {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Utc => "utc",
+        }
+    }
+}
+
+enum SysLog {
+    None,
+    Directory(PathBuf),
+}
 
 struct Input {
     path: PathBuf,
     range: InputRange,
     date: Option<Date>,
     steamvr: Option<SteamVr>,
+    clock: BundleClock,
+    clock_explicit: bool,
+    sys_log: Option<SysLog>,
 }
 
 struct FacingOptions {
@@ -77,6 +102,7 @@ fn parse_facing(mut args: impl Iterator<Item = OsString>) -> Result<Option<Facin
     let mut common = Vec::new();
     let mut tracker = None;
     let mut dongle = false;
+    let mut utc_explicit = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--help" | "-h")
@@ -111,6 +137,7 @@ fn parse_facing(mut args: impl Iterator<Item = OsString>) -> Result<Option<Facin
                 "--columns" | "--config" | "--date" | "--clock-offset-s" | "--utc-offset"
                 | "--format",
             ) => {
+                utc_explicit |= arg == "--utc-offset";
                 common.extend([arg, args.next().ok_or_else(usage)?]);
             }
             Some(flag) if flag.starts_with('-') => return Err(usage()),
@@ -134,6 +161,17 @@ fn parse_facing(mut args: impl Iterator<Item = OsString>) -> Result<Option<Facin
         .into_iter()
         .map(|input| parse_input(input, common.utc_minutes))
         .collect::<Result<Vec<_>, _>>()?;
+    if (dongle
+        && inputs
+            .iter()
+            .any(|input| input.clock_explicit || input.sys_log.is_some()))
+        || (!utc_explicit
+            && inputs
+                .iter()
+                .any(|input| matches!(input.clock, BundleClock::Utc)))
+    {
+        return Err(usage());
+    }
     if inputs.iter().any(|input| input.steamvr.is_some())
         && inputs.iter().any(|input| input.steamvr.is_none())
     {
@@ -153,12 +191,22 @@ fn parse_input(raw: OsString, utc_minutes: i16) -> Result<Input, String> {
         range: InputRange::default(),
         date: None,
         steamvr: None,
+        clock: BundleClock::Local,
+        clock_explicit: false,
+        sys_log: None,
     };
     if let Some(text) = raw.to_str()
-        && let Some(index) = [",from=", ",to=", ",date=", ",steamvr="]
-            .into_iter()
-            .filter_map(|key| text.find(key))
-            .min()
+        && let Some(index) = [
+            ",from=",
+            ",to=",
+            ",date=",
+            ",steamvr=",
+            ",clock=",
+            ",sys_log=",
+        ]
+        .into_iter()
+        .filter_map(|key| text.find(key))
+        .min()
     {
         input.path = PathBuf::from(&text[..index]);
         let mut seen = BTreeSet::new();
@@ -172,6 +220,21 @@ fn parse_input(raw: OsString, utc_minutes: i16) -> Result<Input, String> {
                 "to" => input.range.to = Some(parse_time(value, utc_minutes)?),
                 "date" => input.date = Some(parse_date(value).ok_or_else(usage)?),
                 "steamvr" => input.steamvr = Some(parse_steamvr(value)?),
+                "clock" => {
+                    input.clock_explicit = true;
+                    input.clock = match value {
+                        "local" => BundleClock::Local,
+                        "utc" => BundleClock::Utc,
+                        _ => return Err(usage()),
+                    };
+                }
+                "sys_log" => {
+                    input.sys_log = Some(match value {
+                        "none" => SysLog::None,
+                        "" => return Err(usage()),
+                        path => SysLog::Directory(PathBuf::from(path)),
+                    });
+                }
                 _ => return Err(usage()),
             }
         }
@@ -252,6 +315,7 @@ pub(super) fn parse_config_table(table: &toml::Table) -> Result<FacingConfig, St
             "max_dt_s" => config.max_dt_s = number()?,
             "min_bin_s" => config.min_bin_s = number()?,
             "pre_s" => config.pre_s = number()?,
+            "reloc_pre_s" => config.reloc_pre_s = number()?,
             "held_s" => config.held_s = number()?,
             "stable_deg" => config.stable_deg = number()?,
             "min_samples" => {
@@ -326,7 +390,10 @@ pub(super) fn run(
         };
         let time = TimeConfig {
             date,
-            utc_offset_minutes: common.utc_minutes,
+            utc_offset_minutes: match input.clock {
+                BundleClock::Local => common.utc_minutes,
+                BundleClock::Utc => 0,
+            },
         };
         let mut source = source(&input.path, columns.clone(), time, join)?;
         source.require_rotation = true;
@@ -348,7 +415,8 @@ pub(super) fn run(
         if let Some(error) = failed {
             return Err(facing_error(error));
         }
-        let report = analyzer.finish();
+        let mut report = analyzer.finish();
+        let sys_log = read_sys_log(input, &source, &mut report, config, common.offset_us)?;
         let clock = |at| timestamp(at, common.utc_minutes);
         let metadata = json!({
             "rows": joined.input.rows,
@@ -363,6 +431,8 @@ pub(super) fn run(
                 "y_m": frame.y_m,
                 "scale": frame.scale,
             })),
+            "clock": input.clock.name(),
+            "sys_log": sys_log,
         });
         analyzed.push((report, source, input.range, metadata));
     }
@@ -379,7 +449,7 @@ pub(super) fn run(
     for (mut report, source, range, metadata) in analyzed {
         let events = night_maps(&source, 0, &mut aliases)?
             .into_iter()
-            .map(|record| map_event(record, source.time, common.offset_us))
+            .map(|record| map_event(record, source.time, common.offset_us, common.utc_minutes))
             .collect::<Result<Vec<_>, _>>()?;
         report
             .add_maps(events, range, common.utc_minutes)
@@ -517,6 +587,7 @@ fn output(
                     "facing.max_dt_s": config.max_dt_s,
                     "facing.min_bin_s": config.min_bin_s,
                     "facing.pre_s": config.pre_s,
+                    "facing.reloc_pre_s": config.reloc_pre_s,
                     "facing.held_s": config.held_s,
                     "facing.stable_deg": config.stable_deg,
                     "facing.min_samples": config.min_samples,
@@ -568,10 +639,125 @@ fn facing_error(error: FacingError) -> String {
     .to_owned()
 }
 
+fn read_sys_log(
+    input: &Input,
+    source: &super::Source,
+    report: &mut FacingInput,
+    config: FacingConfig,
+    offset_us: i64,
+) -> Result<Value, String> {
+    let directory = match &input.sys_log {
+        Some(SysLog::None) => return Ok(Value::Null),
+        Some(SysLog::Directory(path)) => path.clone(),
+        None if input.path.is_file() => return Ok(Value::Null),
+        None => {
+            if input.path.join("tracking_log").is_dir()
+                || input.path.join("tracking_log_backup").is_dir()
+            {
+                input.path.join("sys_log")
+            } else {
+                input
+                    .path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("sys_log")
+            }
+        }
+    };
+    match fs::metadata(&directory) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(json!({"found": false, "files": 0, "lines": 0,
+                "unparsed": 0, "assigned": 0, "outside": 0}));
+        }
+        Err(error) => return Err(read_error(error)),
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(read_error(io::ErrorKind::NotADirectory.into()));
+        }
+        Ok(_) => {}
+    }
+    let files = sys_log_files(&directory)?;
+    let mut analyzer = report.relocation(source.time, offset_us, config.reloc_pre_s);
+    let mut bytes = [0; super::CHUNK_BYTES];
+    for path in &files {
+        let mut file = File::open(path).map_err(read_error)?;
+        loop {
+            let count = file.read(&mut bytes).map_err(read_error)?;
+            if count == 0 {
+                break;
+            }
+            analyzer.push(&bytes[..count]);
+        }
+        analyzer.finish_file();
+    }
+    let (stats, values) = analyzer.finish();
+    report.add_relocation(&values);
+    Ok(json!({
+        "found": true,
+        "files": files.len(),
+        "lines": stats.lines,
+        "unparsed": stats.unparsed,
+        "assigned": stats.assigned,
+        "outside": stats.outside,
+    }))
+}
+
+fn sys_log_files(directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    for folder in [
+        directory.join("previous"),
+        directory.join("current"),
+        directory.to_path_buf(),
+    ] {
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(read_error(error)),
+        };
+        let mut group = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(read_error)?;
+            if !entry.file_type().map_err(read_error)?.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let suffix = if name == "log.txt" {
+                ""
+            } else if let Some(number) = name.strip_prefix("log.txt.")
+                && !number.is_empty()
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                number
+            } else {
+                continue;
+            };
+            // Compare normalized decimal strings instead of overflowing an integer.
+            let number = suffix.trim_start_matches('0');
+            group.push((
+                name != "log.txt",
+                number.len(),
+                number.to_owned(),
+                name.to_owned(),
+                entry.path(),
+            ));
+        }
+        group.sort_by(|a, b| {
+            (b.0, b.1, &b.2)
+                .cmp(&(a.0, a.1, &a.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        files.extend(group.into_iter().map(|entry| entry.4));
+    }
+    Ok(files)
+}
+
 fn map_event(
     record: MapSession,
     time: TimeConfig,
     offset_us: i64,
+    utc_minutes: i16,
 ) -> Result<FacingMapEvent, String> {
     let loaded_at = record
         .loaded
@@ -586,10 +772,17 @@ fn map_event(
                 .ok_or_else(|| facing_error(FacingError::InvalidTime))
         })
         .transpose()?;
+    let map_created = record
+        .map_created
+        .as_deref()
+        .and_then(|text| TimeParser::new(time).parse(text).ok())
+        .filter(|at| at.base == TimeBase::Absolute)
+        .and_then(|at| at.micros.checked_add(offset_us))
+        .map(|at| timestamp(at, utc_minutes));
     Ok(FacingMapEvent {
         loaded_at,
         map: record.map,
-        map_created: record.map_created,
+        map_created,
         kf_loaded: record.loaded.as_ref().map(|map| map.kf),
         kf_saved: record.saved.as_ref().map(|map| map.kf),
         mp_loaded: record.loaded.as_ref().map(|map| map.mp),
@@ -650,7 +843,16 @@ fn loss_json(loss: &FacingLoss, utc_minutes: i16) -> Value {
         "height_m": loss.height_m,
         "turn_deg": loss.turn_deg.map(one_decimal),
         "group": loss.group,
-        "reloc": null,
+        "reloc": loss.reloc.as_ref().map(|reloc| json!({
+            "lines": reloc.lines,
+            "inlier_max": reloc.inlier_max,
+            "inlier_median": reloc.inlier_median.map(one_decimal),
+            "keyframes": reloc.keyframes,
+            "by_type": reloc.by_type.iter().map(|kind| json!({
+                "type": kind.kind,
+                "lines": kind.lines,
+            })).collect::<Vec<_>>(),
+        })),
     });
     if let Some(ended) = loss.ended {
         value["ended"] = json!(ended.as_str());

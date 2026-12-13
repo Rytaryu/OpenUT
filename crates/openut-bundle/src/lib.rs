@@ -10,6 +10,7 @@ mod kinds;
 pub mod loss;
 pub mod night;
 pub mod orient;
+pub mod reloc;
 mod report;
 pub mod slamlog;
 mod time;
