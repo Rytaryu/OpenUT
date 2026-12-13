@@ -474,12 +474,16 @@ impl Session<'_> {
     }
     fn pause(&mut self, mono: u64, wall: i64) -> io::Result<()> {
         self.close(mono, wall, EndReason::Duration)?;
-        if !self.paused {
-            let _ = self.args.notices.send(Notice::Paused(self.budget.used()));
-        }
+        let announce = !self.paused;
+        let used = self.budget.used();
         self.paused = true;
         self.paused_generation = self.cleaner.generation();
         self.cleaner.request();
+        // A recipient may release cleanup and submit the only next input as
+        // soon as it sees this notice. Publish the generation baseline first.
+        if announce {
+            let _ = self.args.notices.send(Notice::Paused(used));
+        }
         Ok(())
     }
     fn open(&mut self, mono: u64) -> io::Result<bool> {
