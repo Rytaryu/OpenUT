@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use super::{
-    analyze::{Analysis, DeviceAnalysis, Distribution},
+    analyze::{Analysis, DeviceAnalysis, Distribution, OriginFailure, OriginStats},
     sample::{Capture, Driver},
 };
 
@@ -153,9 +153,34 @@ fn format_inner(capture: &Capture, analysis: &Analysis, replay: bool) -> String 
                 || "回転は決まらない（動きが 1 方向だけ）".to_owned(),
                 |angle| format!("回転 {}°", value(Some(angle), 2)),
             );
+            let (fallback, origin) = match spatial.origin {
+                OriginStats::Identified { offset_m, error_m } => (
+                    "",
+                    format!(
+                        "原点のずれ {} mm（{}, {}, {}。誤りの目安 {} mm）",
+                        value(Some(offset_m.norm() * 1_000.0), 1),
+                        value(Some(offset_m.x * 1_000.0), 1),
+                        value(Some(offset_m.y * 1_000.0), 1),
+                        value(Some(offset_m.z * 1_000.0), 1),
+                        value(Some(error_m * 1_000.0), 1),
+                    ),
+                ),
+                OriginStats::Unavailable(reason) => {
+                    let reason = match reason {
+                        OriginFailure::OneDirection => "動きが 1 方向だけ",
+                        OriginFailure::InsufficientOrientation => "向きの変化が足りない",
+                        OriginFailure::CoupledMotion => "位置の変化を向きの変化と見分けられない",
+                        OriginFailure::Nonconvergent => "解が収束しない",
+                    };
+                    (
+                        "（どちらも原点のずれを 0 とした値）",
+                        format!("原点のずれ 決まらない（{reason}）"),
+                    )
+                }
+            };
             let _ = writeln!(
                 text,
-                "  空間の違い（OpenUT → ほか）　{angle}、倍率 {}、合わせたあとの残り {} cm",
+                "  空間の違い（OpenUT → ほか）　{angle}、倍率 {}{fallback}、{origin}、合わせたあとの残り {} cm",
                 value(Some(spatial.scale), 4),
                 value(Some(spatial.residual_rms_m * 100.0), 2)
             );
@@ -166,9 +191,17 @@ fn format_inner(capture: &Capture, analysis: &Analysis, replay: bool) -> String 
             } else {
                 ""
             };
+            let excluded = if pair
+                .spatial
+                .is_some_and(|s| matches!(s.origin, OriginStats::Identified { .. }))
+            {
+                "空間と原点の違いを除く"
+            } else {
+                "空間の違いを除く"
+            };
             let _ = writeln!(
                 text,
-                "  動いているあいだの離れ方（表示の時刻。空間の違いを除く）　RMS {} cm、95% {} cm{warning}",
+                "  動いているあいだの離れ方（表示の時刻。{excluded}）　RMS {} cm、95% {} cm{warning}",
                 value(Some(separation.rms_m * 100.0), 2),
                 value(Some(separation.p95_m * 100.0), 2)
             );
@@ -193,10 +226,11 @@ fn format_inner(capture: &Capture, analysis: &Analysis, replay: bool) -> String 
                 };
                 let _ = writeln!(
                     text,
-                    "  回しているあいだの向きの離れ方（表示の時刻。空間と模型の違いを除く）　RMS {}°、95% {}°（合わせたあとの残り {}°）{warning}",
+                    "  回しているあいだの向きの離れ方（表示の時刻。空間と模型の違いを除く）　RMS {}°、95% {}°（合わせたあとの残り {}°、模型の違い {}°）{warning}",
                     value(Some(stats.rms_deg), 2),
                     value(Some(stats.p95_deg), 2),
-                    value(Some(stats.residual_rms_deg), 2)
+                    value(Some(stats.residual_rms_deg), 2),
+                    value(Some(stats.model_rotation_deg), 1)
                 );
             } else {
                 let _ = writeln!(text, "  回しているあいだの向きの離れ方　算出できず");

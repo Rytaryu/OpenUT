@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 use openut_space::{Quat, Vec3, symmetric_eigen};
 
+mod origin;
+
 const STEP_US: u64 = 1_000;
 const DERIVATIVE_MS: usize = 8;
 const MAX_POINTS: usize = 120_001;
@@ -83,11 +85,26 @@ pub struct DeviceAnalysis {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OriginFailure {
+    OneDirection,
+    InsufficientOrientation,
+    CoupledMotion,
+    Nonconvergent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OriginStats {
+    Identified { offset_m: Vec3, error_m: f64 },
+    Unavailable(OriginFailure),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpatialStats {
     /// None when the second principal spread is less than 3 cm.
     pub rotation_deg: Option<f64>,
     pub scale: f64,
     pub residual_rms_m: f64,
+    pub origin: OriginStats,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +119,7 @@ pub struct RotationSeparationStats {
     pub rms_deg: f64,
     pub p95_deg: f64,
     pub residual_rms_deg: f64,
+    pub model_rotation_deg: f64,
     pub orientation_mismatch: bool,
 }
 
@@ -516,11 +534,13 @@ fn signal_lag(
     })
 }
 
+#[derive(Clone, Copy)]
 struct Transform {
     rotation: Quat,
     scale: f64,
     translation: Vec3,
     stats: SpatialStats,
+    origin_m: Vec3,
 }
 
 impl Transform {
@@ -537,24 +557,50 @@ fn spatial_fit(a: &Grid, b: &Grid, delay_ms: f64) -> Option<Transform> {
         .filter_map(|(i, frame)| {
             let x = frame.as_ref()?.p0;
             let y = b.at(a.start_ms as f64 + i as f64 - delay_ms, false)?;
-            Some((x, y))
+            Some((
+                x,
+                y,
+                b.rotation_at(a.start_ms as f64 + i as f64 - delay_ms, false)?,
+            ))
         })
         .collect();
+    let mut transform = similarity_fit(&points)?;
+    match origin::fit(&points, &transform, 20) {
+        Ok(fit) => {
+            transform.rotation = fit.rotation;
+            transform.scale = fit.scale;
+            transform.translation = fit.translation;
+            transform.origin_m = fit.offset;
+            transform.stats = SpatialStats {
+                rotation_deg: Some(2.0 * fit.rotation.w.abs().clamp(0.0, 1.0).acos().to_degrees()),
+                scale: fit.scale,
+                residual_rms_m: fit.residual,
+                origin: OriginStats::Identified {
+                    offset_m: fit.offset,
+                    error_m: fit.error,
+                },
+            };
+        }
+        Err(reason) => transform.stats.origin = OriginStats::Unavailable(reason),
+    }
+    Some(transform)
+}
+
+fn similarity_fit(points: &[(Vec3, Vec3, Quat)]) -> Option<Transform> {
     if points.len() < 3 {
         return None;
     }
     let mean = |first: bool| {
-        points
-            .iter()
-            .fold(Vec3::ZERO, |sum, &(a, b)| sum + if first { a } else { b })
-            * (1.0 / points.len() as f64)
+        points.iter().fold(Vec3::ZERO, |sum, &(a, b, _)| {
+            sum + if first { a } else { b }
+        }) * (1.0 / points.len() as f64)
     };
     let mx = mean(true);
     let my = mean(false);
     let mut covariance = [[0.0; 3]; 3];
     let mut spread = [[0.0; 3]; 3];
     let mut energy = 0.0;
-    for &(x, y) in &points {
+    for &(x, y, _) in points {
         let x = x - mx;
         let y = y - my;
         let xv = [x.x, x.y, x.z];
@@ -588,7 +634,7 @@ fn spatial_fit(a: &Grid, b: &Grid, delay_ms: f64) -> Option<Transform> {
     .normalized()?;
     let scale = points
         .iter()
-        .map(|&(x, y)| rotation.rotate(x - mx).dot(y - my))
+        .map(|&(x, y, _)| rotation.rotate(x - mx).dot(y - my))
         .sum::<f64>()
         / energy;
     if !scale.is_finite() || scale <= 0.0 {
@@ -597,7 +643,7 @@ fn spatial_fit(a: &Grid, b: &Grid, delay_ms: f64) -> Option<Transform> {
     let translation = my - rotation.rotate(mx) * scale;
     let residual = (points
         .iter()
-        .map(|&(x, y)| {
+        .map(|&(x, y, _)| {
             (rotation.rotate(x) * scale + translation - y)
                 .norm()
                 .powi(2)
@@ -617,7 +663,9 @@ fn spatial_fit(a: &Grid, b: &Grid, delay_ms: f64) -> Option<Transform> {
             rotation_deg,
             scale,
             residual_rms_m: residual,
+            origin: OriginStats::Unavailable(OriginFailure::OneDirection),
         },
+        origin_m: Vec3::ZERO,
     })
 }
 
@@ -635,7 +683,15 @@ fn separation(a: &Grid, b: &Grid, transform: &Transform) -> Option<SeparationSta
         let Some((x, y)) = frame.ph.zip(b.at(time as f64, true)) else {
             continue;
         };
-        let distance = (transform.apply(x) - y).norm();
+        let correction = if matches!(transform.stats.origin, OriginStats::Identified { .. }) {
+            let Some(q) = b.rotation_at(time as f64, true) else {
+                continue;
+            };
+            q.rotate(transform.origin_m)
+        } else {
+            Vec3::ZERO
+        };
+        let distance = (transform.apply(x) + correction - y).norm();
         if distance.is_finite() {
             values.push(distance);
         }
@@ -809,6 +865,7 @@ fn rotation_separation(
         rms_deg: (angles.iter().map(|v| v * v).sum::<f64>() / angles.len() as f64).sqrt(),
         p95_deg: stats.p95,
         residual_rms_deg,
+        model_rotation_deg: 2.0 * body.w.abs().clamp(0.0, 1.0).acos().to_degrees(),
         orientation_mismatch: residual_rms_deg > 2.0,
     })
 }
