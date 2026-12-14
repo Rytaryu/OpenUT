@@ -117,3 +117,31 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 30
+
+  main-check-followup:
+    name: Reevaluate handoff after main checks
+    needs: [windows]
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    # Notification failures are diagnosed independently of product checks.
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Request a sweep after this main workflow completes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: node .github/scripts/notify-main-check.mjs
