@@ -142,7 +142,7 @@ export function draftArguments(plan, notes) {
       || plan.installer !== installerMetadata(plan.version).installer) {
     throw new Error('invalid release plan');
   }
-  return ['release', 'create', plan.tag, '--draft', '--verify-tag', '--title', `OpenUT ${plan.version}`,
+  return ['release', 'create', plan.tag, '--draft', '--verify-tag', '--title', `OpenUT ${plan.tag}`,
     '--notes-file', notes, plan.installer, `${plan.installer}.sha256`, ...(isPrerelease(plan.version) ? ['--prerelease'] : [])];
 }
 
