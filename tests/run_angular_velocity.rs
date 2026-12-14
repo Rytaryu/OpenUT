@@ -234,7 +234,7 @@ fn bare_pipeline_and_explicit_off_modes_leave_angular_output_and_rejection_count
 }
 
 #[test]
-fn synthetic_recording_replays_raw_body_angular_velocity_through_bridge_encoding() {
+fn synthetic_recording_replays_default_and_explicit_angular_modes_through_bridge_encoding() {
     let header = Header {
         tool: "synthetic body angular replay".into(),
         mode: Mode::Record,
@@ -274,10 +274,15 @@ fn synthetic_recording_replays_raw_body_angular_velocity_through_bridge_encoding
     }
     let recording = recording.into_inner();
     for (config, mode, prediction_ms) in [
-        (RunConfig::read(None).0, AngularVelocity::Body, 0),
+        (RunConfig::read(None).0, AngularVelocity::Local, 0),
         (
             RunConfig::parse("[bridge]\nport = 27316\n").unwrap(),
-            AngularVelocity::Body,
+            AngularVelocity::Local,
+            0,
+        ),
+        (
+            RunConfig::parse("[bridge]\nangular_velocity = 'local'\n").unwrap(),
+            AngularVelocity::Local,
             0,
         ),
         (
@@ -292,13 +297,19 @@ fn synthetic_recording_replays_raw_body_angular_velocity_through_bridge_encoding
         ),
         (
             RunConfig::parse("[bridge]\nangular_velocity = 'invalid'\n").unwrap(),
-            AngularVelocity::Body,
+            AngularVelocity::Local,
             0,
         ),
         (
             RunConfig::parse("[bridge]\nangular_velocity = 'body'\nextra_prediction_ms = 10\n")
                 .unwrap(),
             AngularVelocity::Body,
+            10,
+        ),
+        (
+            RunConfig::parse("[bridge]\nangular_velocity = 'local'\nextra_prediction_ms = 10\n")
+                .unwrap(),
+            AngularVelocity::Local,
             10,
         ),
         (
@@ -338,10 +349,16 @@ fn synthetic_recording_replays_raw_body_angular_velocity_through_bridge_encoding
             );
             assert_eq!(
                 pose.angular_velocity,
-                if mode == AngularVelocity::Body && index != 4 {
-                    [3.0, 1.0, 2.0]
-                } else {
+                if index == 4 {
                     [0.0; 3]
+                } else {
+                    // The raw rotation cycles x -> y -> z -> x. Identity axis
+                    // and body maps leave device-local omega unchanged.
+                    match mode {
+                        AngularVelocity::Body => [3.0, 1.0, 2.0],
+                        AngularVelocity::Local => [1.0, 2.0, 3.0],
+                        AngularVelocity::Off => [0.0; 3],
+                    }
                 }
             );
         }

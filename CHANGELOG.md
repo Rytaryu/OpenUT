@@ -2,6 +2,13 @@
 
 OpenUT のリリースごとの変更を、新しい順に書きます。
 
+## 0.1.4
+
+### 変更点
+
+- 角速度の既定値（`bridge.angular_velocity`）を `"body"` から `"local"` に変更しました。試験的な変更で、実機での改善はまだ確認していません。
+- 設定を戻すには OpenUT を終了し、設定ファイル `%APPDATA%\OpenUT\config.toml` の `[bridge]` に `angular_velocity = "off"` または `angular_velocity = "body"` を明示して再起動してください。
+
 ## 0.1.3
 
 ### 変更点

@@ -92,7 +92,7 @@ fn local_settings_use_the_existing_default_warning_and_read_only_file_behavior()
         assert!(warning_text.contains(value));
     }
     for (settings, expected, warning) in [
-        ("", AngularVelocity::Body, None),
+        ("", AngularVelocity::Local, None),
         (
             "[bridge]\nangular_velocity = 'local'\n",
             AngularVelocity::Local,
@@ -110,17 +110,17 @@ fn local_settings_use_the_existing_default_warning_and_read_only_file_behavior()
         ),
         (
             "[bridge]\nangular_velocity = 'world'\n",
-            AngularVelocity::Body,
+            AngularVelocity::Local,
             Some(ConfigWarning::BridgeMotion),
         ),
         (
             "[bridge]\nangular_velocity = 'synthetic-private-mode'\n",
-            AngularVelocity::Body,
+            AngularVelocity::Local,
             Some(ConfigWarning::BridgeMotion),
         ),
         (
             "[bridge]\nangular_velocity = 42\n",
-            AngularVelocity::Body,
+            AngularVelocity::Local,
             Some(ConfigWarning::BridgeMotion),
         ),
         (
@@ -135,7 +135,12 @@ fn local_settings_use_the_existing_default_warning_and_read_only_file_behavior()
         ),
         (
             "[bridge]\nangular_velocity = 'local'\n[space]\naxis_map = 'invalid'\n",
-            AngularVelocity::Body,
+            AngularVelocity::Local,
+            Some(ConfigWarning::AxisMap),
+        ),
+        (
+            "[bridge]\nangular_velocity = 'body'\n[space]\naxis_map = 'invalid'\n",
+            AngularVelocity::Local,
             Some(ConfigWarning::AxisMap),
         ),
     ] {
@@ -376,8 +381,8 @@ fn saved_synthetic_reports_replay_local_angular_velocity_through_the_existing_wi
 }
 
 #[test]
-fn report_summary_includes_local_as_a_public_nondefault_setting() {
-    for mode in ["local", "off"] {
+fn report_summary_includes_legacy_modes_as_public_nondefault_settings() {
+    for mode in ["body", "off"] {
         let summary = config_summary(&format!("[bridge]\nangular_velocity = '{mode}'\n"));
         assert!(
             summary.contains(&format!("bridge.angular_velocity = \"{mode}\"")),
@@ -385,7 +390,7 @@ fn report_summary_includes_local_as_a_public_nondefault_setting() {
         );
     }
     assert!(
-        !config_summary("[bridge]\nangular_velocity = 'body'\n")
+        !config_summary("[bridge]\nangular_velocity = 'local'\n")
             .contains("bridge.angular_velocity")
     );
     let unknown = config_summary("[bridge]\nangular_velocity = 'synthetic-private-mode'\n");

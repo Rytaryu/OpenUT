@@ -313,7 +313,7 @@ private_key = "synthetic-password"
     );
     assert_eq!(config_summary("not valid toml"), "設定: （読めない値）\n");
     assert!(
-        !config_summary("[bridge]\nangular_velocity = 'body'\n")
+        !config_summary("[bridge]\nangular_velocity = 'local'\n")
             .contains("bridge.angular_velocity")
     );
 }
