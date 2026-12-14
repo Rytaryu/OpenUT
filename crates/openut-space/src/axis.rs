@@ -219,6 +219,11 @@ pub struct BodyRotation(AxisMap);
 
 impl BodyRotation {
     pub const IDENTITY: Self = Self(AxisMap::IDENTITY);
+    pub const VIVE_HUB: Self = Self(AxisMap([
+        SignedAxis::PosX,
+        SignedAxis::NegY,
+        SignedAxis::NegZ,
+    ]));
 
     /// Enumerates the 24 signed permutations that preserve handedness.
     pub fn all() -> impl Iterator<Item = Self> {

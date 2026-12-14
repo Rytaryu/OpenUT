@@ -363,6 +363,28 @@ fn obsolete_k4_identify_wait_values_are_excluded_from_prepared_report_files() {
 }
 
 #[test]
+fn body_origin_reports_only_the_closed_names_and_omits_the_hub_default() {
+    assert_eq!(
+        config_summary("[space]\nbody_origin='dongle'"),
+        "space.body_origin = \"dongle\"\n"
+    );
+    assert_eq!(config_summary("[space]\nbody_origin='vive_hub'"), "");
+    for value in [
+        "'hub'",
+        "'synthetic-private-value'",
+        "''",
+        "42",
+        "false",
+        "['dongle']",
+    ] {
+        assert_eq!(
+            config_summary(&format!("[space]\nbody_origin={value}")),
+            "space.body_origin = （読めない値）\n"
+        );
+    }
+}
+
+#[test]
 fn environment_copies_only_numeric_versions_and_typed_states() {
     let env = Environment {
         windows_version: Some("10 (26100)".to_owned()),

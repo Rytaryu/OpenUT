@@ -12,7 +12,7 @@ use openut_runtime::setup::{
     SetupConfig,
     scan::{ProgressMode, ScanConfig, ScanSettings},
 };
-use openut_space::{AxisMap, BodyRotation, Handedness, SignedAxis};
+use openut_space::{AxisMap, BodyOrigin, BodyRotation, Handedness, SignedAxis};
 use serde::Deserialize;
 use toml::{Table, Value};
 
@@ -29,6 +29,7 @@ pub struct RunConfig {
     pub bridge: BridgeSettings,
     pub axis_map: AxisMap,
     pub body_rotation: BodyRotation,
+    pub body_origin: BodyOrigin,
     pub calibration_fix_scale: bool,
     pub k4: K4Settings,
     pub setup: SetupConfig,
@@ -40,7 +41,8 @@ impl Default for RunConfig {
             port: DEFAULT_BRIDGE_PORT,
             bridge: BridgeSettings::default(),
             axis_map: AxisMap::IDENTITY,
-            body_rotation: BodyRotation::IDENTITY,
+            body_rotation: BodyRotation::VIVE_HUB,
+            body_origin: BodyOrigin::default(),
             calibration_fix_scale: false,
             k4: K4Settings::default(),
             setup: SetupConfig::default(),
@@ -116,6 +118,7 @@ pub enum ConfigWarning {
     BridgeIdentifyWait,
     AxisMap,
     BodyRotation,
+    BodyOrigin,
     K4Option,
     ClientRelink,
     CameraRate,
@@ -143,6 +146,7 @@ impl ConfigWarning {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
             }
             Self::BodyRotation => "space.body_rotation を読み取れません。既定値を使います。",
+            Self::BodyOrigin => "space.body_origin を読み取れません。既定値を使います。",
             Self::K4Option => "K4 の設定値が不正なため、既定値を使います。",
             Self::ClientRelink => {
                 "k4.client_relink_max は 0〜5 の整数にしてください。既定値の 2 回を使います。"
@@ -236,6 +240,7 @@ impl BridgeConfig {
 struct SpaceConfig {
     axis_map: Option<String>,
     body_rotation: Option<String>,
+    body_origin: Option<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -537,9 +542,14 @@ impl RunConfig {
         let body_rotation = config
             .space
             .body_rotation
-            .unwrap_or_else(|| "+x+y+z".to_owned())
+            .unwrap_or_else(|| "+x-y-z".to_owned())
             .parse()
             .map_err(|_| ConfigWarning::BodyRotation)?;
+        let body_origin = match config.space.body_origin {
+            None => BodyOrigin::default(),
+            Some(Value::String(value)) => value.parse().map_err(|_| ConfigWarning::BodyOrigin)?,
+            Some(_) => return Err(ConfigWarning::BodyOrigin),
+        };
         let invalid_camera_fps = config.tracker.camera_fps.is_some()
             && configured_camera_fps(config.tracker.camera_fps.as_ref()).is_none();
         let invalid_client_relink_max = config.k4.client_relink_max.is_some()
@@ -551,6 +561,7 @@ impl RunConfig {
                 bridge,
                 axis_map,
                 body_rotation,
+                body_origin,
                 calibration_fix_scale: config.calibration.fix_scale,
                 k4: K4Settings::from_file(config.k4, config.tracker)?,
                 setup,
@@ -1088,6 +1099,25 @@ mod tests {
         assert_eq!(config.axis_map, "+z+y-x".parse().unwrap());
         assert_eq!(config.body_rotation, "-x-y+z".parse().unwrap());
         assert!(config.calibration_fix_scale);
+    }
+
+    #[test]
+    fn unreadable_body_origin_uses_the_same_read_fallback_as_body_rotation() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for value in ["'hub'", "42", "''"] {
+            fs::write(&path, format!("[space]\nbody_origin={value}"))?;
+            assert_eq!(
+                RunConfig::read(Some(&path)),
+                (RunConfig::default(), Some(ConfigWarning::BodyOrigin))
+            );
+        }
+        fs::write(&path, "[space]\nbody_rotation='synthetic-private-value'")?;
+        assert_eq!(
+            RunConfig::read(Some(&path)),
+            (RunConfig::default(), Some(ConfigWarning::BodyRotation))
+        );
+        Ok(())
     }
 
     #[test]

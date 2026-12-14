@@ -9,13 +9,14 @@ use openut::calib_flow::{
     CalibrationFailure, CalibrationFlow, CalibrationFlowConfig, CalibrationHint, CalibrationPair,
     CalibrationRecord, CalibrationStatus, ControllerHand,
 };
+use openut::config::RunConfig;
 use openut::run::pipeline::Pipeline;
 use openut_bridge::{Packet, Payload, TrackingState};
 use openut_dongle::decode::{DongleEvent, PoseSample};
 use openut_dongle::record::TrackerLabel;
 use openut_space::calib::{FigureEightCollector, FigureEightConfig, ScaleMode, TimedSample};
 use openut_space::fingerprint::SpaceFingerprint;
-use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
+use openut_space::{AxisMap, BodyOrigin, BodyRotation, Calibration, Pose, Quat, Vec3};
 
 const CONTROLLER: u32 = 41;
 const TRACKER: u32 = 17;
@@ -368,6 +369,37 @@ fn unknown_axes_config() -> CalibrationFlowConfig {
     // These synthetic coordinate systems intentionally differ from the known map group.
     config.fit.known_axis_group = None;
     config
+}
+
+#[test]
+fn body_output_settings_preserve_fitted_records_and_calibration_json_bytes() {
+    let directory = Scratch::new();
+    let path = directory.calibration();
+    let settings = "+x+z-y".parse::<AxisMap>().unwrap();
+    let rig = Rig::new("-z+x+y".parse().unwrap());
+    let mut baseline = None;
+    for body_rotation in [BodyRotation::IDENTITY, BodyRotation::VIVE_HUB] {
+        for body_origin in [BodyOrigin::Dongle, BodyOrigin::ViveHub] {
+            let config = RunConfig {
+                axis_map: settings,
+                body_rotation,
+                body_origin,
+                ..RunConfig::default()
+            };
+            let mut pipeline = Pipeline::from_config(NonZeroU32::new(17).unwrap(), 0, config);
+            let mut flow = CalibrationFlow::new(unknown_axes_config(), settings, None);
+            let record = solve(&mut flow, &mut pipeline, rig, START);
+            save_calibration(&mut flow, &path, &record);
+            assert_eq!(calib_file::read(&path).unwrap(), Some(record));
+            let bytes = std::fs::read(&path).unwrap();
+            if let Some((previous, previous_bytes)) = &baseline {
+                assert_eq!(&record, previous);
+                assert_eq!(&bytes, previous_bytes);
+            } else {
+                baseline = Some((record, bytes));
+            }
+        }
+    }
 }
 
 #[test]
