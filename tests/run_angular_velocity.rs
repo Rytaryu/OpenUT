@@ -20,17 +20,7 @@ fn pipeline(mode: AngularVelocity) -> Pipeline {
 }
 
 fn configured_pipeline(config: RunConfig) -> Pipeline {
-    Pipeline::new(
-        NonZeroU32::new(17).unwrap(),
-        0,
-        config.axis_map,
-        config.body_rotation,
-    )
-    .with_prediction(
-        config.bridge.send_velocity,
-        config.bridge.extra_prediction_ms,
-    )
-    .with_angular_velocity(config.bridge.angular_velocity)
+    Pipeline::from_config(NonZeroU32::new(17).unwrap(), 0, config)
 }
 
 fn sample(status: i8, angular_velocity: [f32; 3]) -> PoseSample {
@@ -339,24 +329,26 @@ fn synthetic_recording_replays_default_and_explicit_angular_modes_through_bridge
         assert_eq!(poses.len(), 6);
         for (index, pose) in poses.into_iter().enumerate() {
             assert_eq!(pose.age_us, u32::from(prediction_ms) * 1_000 + 12);
-            assert_eq!(
+            close(
                 pose.velocity,
                 if index == 1 {
-                    [1.0, 2.0, 3.0]
+                    // R*origin=(0.0155,-0.017,0.0095), world omega=(3,1,2).
+                    // Add their cross product to the received linear velocity.
+                    [1.0435, 2.0025, 2.9335]
                 } else {
                     [0.0; 3]
-                }
+                },
             );
             assert_eq!(
                 pose.angular_velocity,
                 if index == 4 {
                     [0.0; 3]
                 } else {
-                    // The raw rotation cycles x -> y -> z -> x. Identity axis
-                    // and body maps leave device-local omega unchanged.
+                    // The raw rotation cycles x -> y -> z -> x. The Hub body
+                    // rotation flips device-local y/z; world omega is unchanged.
                     match mode {
                         AngularVelocity::Body => [3.0, 1.0, 2.0],
-                        AngularVelocity::Local => [1.0, 2.0, 3.0],
+                        AngularVelocity::Local => [1.0, -2.0, -3.0],
                         AngularVelocity::Off => [0.0; 3],
                     }
                 }

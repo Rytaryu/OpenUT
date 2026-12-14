@@ -87,11 +87,12 @@ pub fn restart_notice(message: &str) {
 
 #[cfg(any(windows, test))]
 fn effective_settings_line(
-    bridge: crate::config::BridgeSettings,
+    config: crate::config::RunConfig,
     features: FeatureSet,
     camera_rate: crate::hub_camera_rate::CameraRate,
     wake: bool,
 ) -> String {
+    let bridge = config.bridge;
     let features = if features == FeatureSet::none() {
         "なし".to_owned()
     } else {
@@ -103,11 +104,13 @@ fn effective_settings_line(
         crate::config::AngularVelocity::Local => "local",
     };
     format!(
-        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} identify_wait_ms={} features={features} camera_fps={} Hz wake={wake}",
+        "起動時の設定　send_velocity={} angular_velocity={angular_velocity} extra_prediction_ms={} identify_wait_ms={} features={features} camera_fps={} Hz wake={wake} body_rotation={} body_origin={}",
         bridge.send_velocity,
         bridge.extra_prediction_ms,
         bridge.identify_wait_ms,
         camera_rate.fps(),
+        config.body_rotation,
+        config.body_origin,
     )
 }
 
@@ -426,7 +429,7 @@ mod windows {
         let camera_rate = frequency.snapshot().rate;
         log.write(format_args!(
             "{}",
-            super::effective_settings_line(config.bridge, features, camera_rate, config.k4.wake)
+            super::effective_settings_line(config, features, camera_rate, config.k4.wake)
         ));
         log.write(format_args!(
             "K4 の設定　client_relink_max={}",
@@ -526,15 +529,8 @@ mod windows {
             &stop,
             on_overflow,
             || {
-                let mut pipeline =
-                    Pipeline::new(session_id(), 0, config.axis_map, config.body_rotation)
-                        .with_prediction(
-                            config.bridge.send_velocity,
-                            config.bridge.extra_prediction_ms,
-                        )
-                        .with_angular_velocity(config.bridge.angular_velocity)
-                        .with_identify_wait_ms(config.bridge.identify_wait_ms)
-                        .with_tracker_names(names, move |bytes| names_file.save(bytes));
+                let mut pipeline = Pipeline::from_config(session_id(), 0, config)
+                    .with_tracker_names(names, move |bytes| names_file.save(bytes));
                 let calibration =
                     CalibrationRuntime::start(calibration_origin, config, startup_log);
                 calibration.apply_to(&mut pipeline);
@@ -2076,9 +2072,12 @@ mod startup_tests {
     #[test]
     fn startup_settings_report_explicit_local_angular_velocity_on_one_line() {
         let line = effective_settings_line(
-            BridgeSettings {
-                angular_velocity: AngularVelocity::Local,
-                ..BridgeSettings::default()
+            RunConfig {
+                bridge: BridgeSettings {
+                    angular_velocity: AngularVelocity::Local,
+                    ..BridgeSettings::default()
+                },
+                ..RunConfig::default()
             },
             FeatureSet::none(),
             CameraRate::Hz60,
@@ -2086,8 +2085,17 @@ mod startup_tests {
         );
         assert_eq!(
             line,
-            "起動時の設定　send_velocity=true angular_velocity=local extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=true"
+            "起動時の設定　send_velocity=true angular_velocity=local extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=true body_rotation=+x-y-z body_origin=vive_hub"
         );
+        assert_eq!(line.lines().count(), 1);
+    }
+
+    #[test]
+    fn startup_settings_report_explicit_body_settings() {
+        let config =
+            RunConfig::parse("[space]\nbody_rotation='+x+y+z'\nbody_origin='dongle'").unwrap();
+        let line = effective_settings_line(config, FeatureSet::none(), CameraRate::Hz60, true);
+        assert!(line.ends_with("body_rotation=+x+y+z body_origin=dongle"));
         assert_eq!(line.lines().count(), 1);
     }
 
@@ -2108,11 +2116,19 @@ mod startup_tests {
             ),
         ] {
             for rate in [CameraRate::Hz50, CameraRate::Hz60] {
-                let line = effective_settings_line(bridge, features, rate, true);
+                let line = effective_settings_line(
+                    RunConfig {
+                        bridge,
+                        ..RunConfig::default()
+                    },
+                    features,
+                    rate,
+                    true,
+                );
                 assert_eq!(
                     line,
                     format!(
-                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 identify_wait_ms=12000 features={name} camera_fps={} Hz wake=true",
+                        "起動時の設定　send_velocity=true angular_velocity=body extra_prediction_ms=37 identify_wait_ms=12000 features={name} camera_fps={} Hz wake=true body_rotation=+x-y-z body_origin=vive_hub",
                         rate.fps()
                     )
                 );
@@ -2121,12 +2137,12 @@ mod startup_tests {
         }
         assert_eq!(
             effective_settings_line(
-                BridgeSettings::default(),
+                RunConfig::default(),
                 FeatureSet::none(),
                 CameraRate::Hz60,
                 false
             ),
-            "起動時の設定　send_velocity=true angular_velocity=local extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
+            "起動時の設定　send_velocity=true angular_velocity=local extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false body_rotation=+x-y-z body_origin=vive_hub"
         );
     }
 
@@ -2142,37 +2158,32 @@ mod startup_tests {
             ),
         ] {
             assert_eq!(
-                effective_settings_line(config.bridge, FeatureSet::none(), CameraRate::Hz60, false),
+                effective_settings_line(config, FeatureSet::none(), CameraRate::Hz60, false),
                 format!(
-                    "起動時の設定　send_velocity={enabled} angular_velocity=local extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
+                    "起動時の設定　send_velocity={enabled} angular_velocity=local extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false body_rotation=+x-y-z body_origin=vive_hub"
                 )
             );
         }
         let invalid = RunConfig::parse("[bridge]\nsend_velocity = 'invalid'\n").unwrap();
         assert_eq!(invalid.bridge, defaults.bridge);
         assert_eq!(
-            effective_settings_line(invalid.bridge, FeatureSet::none(), CameraRate::Hz60, false),
-            effective_settings_line(defaults.bridge, FeatureSet::none(), CameraRate::Hz60, false)
+            effective_settings_line(invalid, FeatureSet::none(), CameraRate::Hz60, false),
+            effective_settings_line(defaults, FeatureSet::none(), CameraRate::Hz60, false)
         );
         let (invalid, warning) =
             RunConfig::parse_with_warning("[bridge]\nangular_velocity = 'invalid'\n").unwrap();
         assert_eq!(warning, Some(crate::config::ConfigWarning::BridgeMotion));
         assert_eq!(
-            effective_settings_line(invalid.bridge, FeatureSet::none(), CameraRate::Hz60, false),
-            effective_settings_line(defaults.bridge, FeatureSet::none(), CameraRate::Hz60, false)
+            effective_settings_line(invalid, FeatureSet::none(), CameraRate::Hz60, false),
+            effective_settings_line(defaults, FeatureSet::none(), CameraRate::Hz60, false)
         );
         for mode in ["off", "body", "local"] {
             let explicit =
                 RunConfig::parse(&format!("[bridge]\nangular_velocity = '{mode}'\n")).unwrap();
             assert_eq!(
-                effective_settings_line(
-                    explicit.bridge,
-                    FeatureSet::none(),
-                    CameraRate::Hz60,
-                    false
-                ),
+                effective_settings_line(explicit, FeatureSet::none(), CameraRate::Hz60, false),
                 format!(
-                    "起動時の設定　send_velocity=true angular_velocity={mode} extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false"
+                    "起動時の設定　send_velocity=true angular_velocity={mode} extra_prediction_ms=0 identify_wait_ms=10000 features=なし camera_fps=60 Hz wake=false body_rotation=+x-y-z body_origin=vive_hub"
                 )
             );
         }
