@@ -73,7 +73,10 @@ def prep_cols(f, da, db, lag_ms, cols):
     ok = (a[:, 22] == 200) & (b[:, 22] == 200)
     a, b = a[ok][::5], b[ok][::5]
     c = cols
-    return a[:, c:c+3], a[:, 5:9], b[:, c:c+3]
+    # the offset d is rotated by the orientation that belongs to the same read as the position:
+    # q0 (columns 5:9) with the no-prediction position, qh (columns 12:16) with the display-time position
+    q = slice(5, 9) if c == 2 else slice(12, 16)
+    return a[:, c:c+3], a[:, q], b[:, c:c+3]
 for f, da, db in PAIRS:
     for nm, c in (('no prediction (p0)',2),('display time (ph)',9)):
         out=[]
