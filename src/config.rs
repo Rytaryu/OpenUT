@@ -72,8 +72,8 @@ impl Default for BridgeSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AngularVelocity {
     Off,
-    #[default]
     Body,
+    #[default]
     Local,
 }
 
@@ -137,7 +137,7 @@ impl ConfigWarning {
             Self::Syntax => "設定の形式が違うため、既定値を使います。",
             Self::Port => "bridge.port は 1〜65535 にしてください。既定値を使います。",
             Self::BridgeMotion => {
-                "bridge.send_velocity は true または false、angular_velocity は 'off'、'body'、'local' のどれか、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
+                "bridge.send_velocity は true または false、angular_velocity は 'off'、'body'、'local' のどれか、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'local'、0 を使います。"
             }
             Self::BridgeIdentifyWait => {
                 "bridge.identify_wait_ms は 1,000〜30,000 の整数にしてください。既定値の 10,000 ms を使います。"
@@ -1126,7 +1126,7 @@ mod tests {
             RunConfig::default().bridge,
             BridgeSettings {
                 send_velocity: true,
-                angular_velocity: AngularVelocity::Body,
+                angular_velocity: AngularVelocity::Local,
                 extra_prediction_ms: 0,
                 identify_wait_ms: 10_000,
             }
@@ -1177,7 +1177,9 @@ mod tests {
         let path = directory.0.join("config.toml");
         assert_eq!(RunConfig::read(Some(&path)), (RunConfig::default(), None));
         assert!(!path.exists());
-        for angular in ["'off'", "'body'", "'OFF'", "true", "0", "['off']", "{}"] {
+        for angular in [
+            "'off'", "'body'", "'local'", "'OFF'", "true", "0", "['off']", "{}",
+        ] {
             for (invalid, warning) in [
                 ("port = 0\n", ConfigWarning::Port),
                 ("port = 'synthetic-private-port'\n", ConfigWarning::Syntax),
@@ -1309,7 +1311,7 @@ mod tests {
                 match field {
                     "send_velocity" => expected.bridge.send_velocity = true,
                     "extra_prediction_ms" => expected.bridge.extra_prediction_ms = 0,
-                    "angular_velocity" => expected.bridge.angular_velocity = AngularVelocity::Body,
+                    "angular_velocity" => expected.bridge.angular_velocity = AngularVelocity::Local,
                     _ => unreachable!("only the three bridge motion fields are in this matrix"),
                 }
                 assert_eq!(
@@ -1346,7 +1348,7 @@ mod tests {
         assert_eq!(message, ConfigWarning::BridgeMotion.message());
         assert_eq!(
             message,
-            "bridge.send_velocity は true または false、angular_velocity は 'off'、'body'、'local' のどれか、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
+            "bridge.send_velocity は true または false、angular_velocity は 'off'、'body'、'local' のどれか、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'local'、0 を使います。"
         );
         assert!(!message.contains("synthetic-private"));
         assert!(!message.contains(path.to_string_lossy().as_ref()));
