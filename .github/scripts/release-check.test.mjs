@@ -231,19 +231,24 @@ test('the current changelog produces release-level headings without claiming new
   assert.ok(!notes.includes('確かめた組み合わせ'));
 });
 
-test('draft creation never creates a tag or publishes and prerelease follows the version', () => {
+test('release drafts use tag titles without creating tags or publishing and keep the version release channel', () => {
   const beta = draftArguments({ ...plan(), prerelease: false }, 'notes.md');
   assert.deepEqual(beta, ['release', 'create', `v${version}`, '--draft', '--verify-tag',
-    '--title', `OpenUT ${version}`, '--notes-file', 'notes.md', plan().installer, `${plan().installer}.sha256`, '--prerelease']);
+    '--title', `OpenUT v${version}`, '--notes-file', 'notes.md', plan().installer, `${plan().installer}.sha256`, '--prerelease']);
   assert.deepEqual(beta.slice(beta.indexOf('--notes-file') + 2).filter(value => value !== '--prerelease'),
     [plan().installer, `${plan().installer}.sha256`]);
   const stable = prepareRelease({ ...inputs(), tag: 'v1.0.0', version: '1.0.0', changelog: '## 1.0.0\nStable.' });
   assert.equal(stable.prerelease, false);
-  assert.ok(!draftArguments(stable, 'notes.md').includes('--prerelease'));
-  for (const next of ['0.1.1', '0.2.0', '1.1.0-rc.1']) {
+  assert.deepEqual(draftArguments(stable, 'notes.md'), [
+    'release', 'create', 'v1.0.0', '--draft', '--verify-tag', '--title', 'OpenUT v1.0.0',
+    '--notes-file', 'notes.md', 'OpenUT-1.0.0-windows-x64-setup.exe', 'OpenUT-1.0.0-windows-x64-setup.exe.sha256',
+  ]);
+  for (const next of ['0.1.1', '0.1.5', '0.2.0', '1.1.0-rc.1']) {
     const candidate = prepareRelease({ ...inputs(), tag: `v${next}`, version: next, changelog: `## ${next}\nNext.` });
     assert.equal(candidate.prerelease, true, next);
-    assert.ok(draftArguments(candidate, 'notes.md').includes('--prerelease'), next);
+    const args = draftArguments(candidate, 'notes.md');
+    assert.equal(args[args.indexOf('--title') + 1], `OpenUT v${next}`);
+    assert.ok(args.includes('--prerelease'), next);
   }
   assert.throws(() => isPrerelease('0.1.0+build'));
   for (const installer of ['../unexpected.exe', `OpenUT-${version}-windows-x64.zip`, 'OpenUT-1.2.3-windows-x64-setup.exe']) {
