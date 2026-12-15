@@ -516,14 +516,19 @@
     },
   };
 
-  // The low-battery notice (notify.md 1.1; D-50, D-62: the only notice shown in VR). p: the remaining percent, as the
-  // table shows it. more: notices merged into this one (several trackers low at once; notify.md 2.4).
+  // The low-battery notice (notify.md 1.1; D-50, D-62). p: the remaining percent, as the table shows it. more: notices
+  // merged into this one (several trackers low at once; notify.md 2.4). The words are those of copy.md (B1), the same as
+  // the app (src/notify/message.rs), cut where src/notify/steamvr.rs cuts them (#991; notify.md 1.2 had other words).
   function battery(T, p, more) {
     T = (T || "").replace("（", "|（");
-    return { headline: `${T}の|バッテリーが|残り${p}%です${more ? `|（ほか${more}件）` : ""}`, action: "充電してください" };
+    return { headline: `${T}|の電池が|少なくなっています|（残り${p}%）${more ? `|（ほか${more}件）` : ""}`, action: "充電してください" };
   }
+
+  // The VR notice "calibrate again" (notify.md 2.6; design space-change.md, chapter 4; #991). One sentence: its first
+  // clause in the headline's style, the thing to do in the action's style, as the battery notice splits state and action.
+  const recalib = { headline: "プレイエリアが|変わったので、", action: "キャリブレーションを|やり直してください" };
 
   const plain = (s) => (s || "").replace(/\|/g, "").replace(/\n/g, "");
 
-  window.OpenUTText = { label, rowName, span, notice, battery, hubLine, advice, clientWifi, health, cardWord, lossSpan, rowHint, tracking, words, plain };
+  window.OpenUTText = { label, rowName, span, notice, battery, recalib, hubLine, advice, clientWifi, health, cardWord, lossSpan, rowHint, tracking, words, plain };
 })();
