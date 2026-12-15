@@ -8,7 +8,10 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use openut_space::{Mat3, Pose, Quat, Vec3, fingerprint::SpaceFingerprint};
+use openut_space::{
+    Mat3, Pose, Quat, Vec3,
+    fingerprint::{SpaceChangeCause, SpaceFingerprint},
+};
 use openvr_sys as vr;
 
 use crate::calib_flow::ControllerHand;
@@ -491,9 +494,15 @@ impl Session {
     fn system_event(event_type: u32) -> SteamVrEvent {
         match event_type as vr::EVREventType {
             vr::EVREventType_VREvent_Quit => SteamVrEvent::Quit,
-            vr::EVREventType_VREvent_ChaperoneUniverseHasChanged
-            | vr::EVREventType_VREvent_ChaperoneRoomSetupCommitted
-            | vr::EVREventType_VREvent_StandingZeroPoseReset => SteamVrEvent::SpaceChanged,
+            vr::EVREventType_VREvent_ChaperoneUniverseHasChanged => {
+                SteamVrEvent::SpaceChangedBy(SpaceChangeCause::ChaperoneUniverseHasChanged)
+            }
+            vr::EVREventType_VREvent_ChaperoneRoomSetupCommitted => {
+                SteamVrEvent::SpaceChangedBy(SpaceChangeCause::ChaperoneRoomSetupCommitted)
+            }
+            vr::EVREventType_VREvent_StandingZeroPoseReset => {
+                SteamVrEvent::SpaceChangedBy(SpaceChangeCause::StandingZeroPoseReset)
+            }
             _ => SteamVrEvent::Other,
         }
     }
@@ -1166,6 +1175,29 @@ mod tests {
                 button: 0,
             })
         );
+    }
+
+    #[test]
+    fn origin_event_types_retain_their_diagnostic_cause() {
+        for (event, cause) in [
+            (
+                vr::EVREventType_VREvent_ChaperoneUniverseHasChanged,
+                SpaceChangeCause::ChaperoneUniverseHasChanged,
+            ),
+            (
+                vr::EVREventType_VREvent_ChaperoneRoomSetupCommitted,
+                SpaceChangeCause::ChaperoneRoomSetupCommitted,
+            ),
+            (
+                vr::EVREventType_VREvent_StandingZeroPoseReset,
+                SpaceChangeCause::StandingZeroPoseReset,
+            ),
+        ] {
+            assert_eq!(
+                Session::system_event(event as u32),
+                SteamVrEvent::SpaceChangedBy(cause)
+            );
+        }
     }
 
     #[test]

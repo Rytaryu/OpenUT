@@ -16,6 +16,7 @@ fn connected(epoch: u64) -> ClientState {
         connected: true,
         connection_epoch: epoch,
         fingerprint: None,
+        ..ClientState::default()
     }
 }
 

@@ -114,6 +114,7 @@ fn three_and_five_tracker_replays_preserve_published_poll_times_and_payloads() {
                     connected,
                     connection_epoch: epoch,
                     fingerprint: None,
+                    ..ClientState::default()
                 });
                 event += 1;
             }
@@ -187,6 +188,7 @@ fn connected(epoch: u64) -> ClientState {
         connected: true,
         connection_epoch: epoch,
         fingerprint: None,
+        ..ClientState::default()
     }
 }
 

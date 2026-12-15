@@ -299,7 +299,14 @@ impl CalibrationRuntime {
                 self.flow.set_fingerprint_at(None, now);
                 self.connection_epoch = epoch;
             }
-            self.flow.set_fingerprint_at(state.fingerprint, now);
+            self.flow.set_fingerprint_with_cause_at(
+                state.fingerprint,
+                state.fingerprint_cause,
+                now,
+            );
+            self.flow.poll_origin_follow(|record| {
+                write_record(self.path.as_deref(), record, self.origin)
+            });
             log_space_change(&mut self.flow, log);
             if let Some(devices) =
                 super::calibration_poll::devices(state.connected, self.board.is_some(), || {
@@ -471,8 +478,15 @@ impl CalibrationRuntime {
             {
                 self.flow.set_fingerprint_at(None, now);
             } else {
-                self.flow.set_fingerprint_at(latest.fingerprint, now);
+                self.flow.set_fingerprint_with_cause_at(
+                    latest.fingerprint,
+                    latest.fingerprint_cause,
+                    now,
+                );
             }
+            self.flow.poll_origin_follow(|record| {
+                write_record(self.path.as_deref(), record, self.origin)
+            });
             log_space_change(&mut self.flow, log);
             if self.flow.tick(now, unix_now_ms() / 1_000).is_some() {
                 self.flow.fitted_at(self.origin.elapsed());
@@ -504,6 +518,7 @@ impl CalibrationRuntime {
             } else if save_was_pending && self.path.is_none() {
                 log.write(format_args!("キャリブレーションの保存先が見つかりません。"));
             }
+            log_calibration_comparison(&mut self.flow, log);
             sync_sampling(
                 client,
                 &mut self.sampling,
@@ -561,7 +576,11 @@ impl CalibrationRuntime {
                 } else {
                     None
                 };
-            self.flow.set_fingerprint_at(fingerprint, now);
+            self.flow
+                .set_fingerprint_with_cause_at(fingerprint, state.fingerprint_cause, now);
+            self.flow.poll_origin_follow(|record| {
+                write_record(self.path.as_deref(), record, self.origin)
+            });
             log_space_change(&mut self.flow, log);
         }
         self.flow.set_overlay_visible(false);
@@ -580,6 +599,7 @@ impl CalibrationRuntime {
                 self.pending_history_clear_at = None;
             }
         }
+        log_calibration_comparison(&mut self.flow, log);
         if let Some(client) = &self.client {
             sync_sampling(
                 client,
@@ -854,7 +874,7 @@ impl Drop for CalibrationRuntime {
 }
 
 fn calibration_flow(config: RunConfig, saved: Option<CalibrationRecord>) -> CalibrationFlow {
-    CalibrationFlow::new(
+    let mut flow = CalibrationFlow::new(
         CalibrationFlowConfig {
             fit: FigureEightConfig {
                 fix_scale: config.calibration_fix_scale,
@@ -864,7 +884,9 @@ fn calibration_flow(config: RunConfig, saved: Option<CalibrationRecord>) -> Cali
         },
         config.axis_map,
         saved,
-    )
+    );
+    flow.set_origin_change_policy(config.space_origin_change);
+    flow
 }
 
 fn sync_sampling(
@@ -909,6 +931,12 @@ fn sync_sampling(
 
 fn log_space_change(flow: &mut CalibrationFlow, log: &mut AppLog) {
     if let Some(diagnostic) = flow.take_space_change() {
+        log.write(format_args!("{diagnostic}"));
+    }
+}
+
+fn log_calibration_comparison(flow: &mut CalibrationFlow, log: &mut AppLog) {
+    if let Some(diagnostic) = flow.take_calibration_comparison() {
         log.write(format_args!("{diagnostic}"));
     }
 }
