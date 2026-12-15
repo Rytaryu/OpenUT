@@ -35,7 +35,7 @@
 | S3-a | トラッカーどうしの受け渡しの流れ（8053 番、u11〜u14・u21〜u24、ed の交換、マップのパックの 4 つのファイル、`P61` の状態の応答） | https://github.com/uzugu/vive-ultimate-linux の `66e9a87` の `docs/re/vivehub-map-import.md` の 3a・3a.1・3a.2・3b。2026-12-15 に読んだ |
 | S3-b | HTC の PC のライブラリのファイル転送の見出し（メッセージ 22）と終わり（メッセージ 23）の形 | 同じ版の `docs/re/vivehub-windows-map-transfer.md` の 2 章（HTC のライブラリの静的な読み取り。S3 の作者の解析）。2026-12-15 に読んだ |
 | S3-c | PC で 8053 番を 60 秒待ち受けた試し（つながりは 0）と、パックの JSON の中身が分からないこと | ブランチ `codex/app-integration-fixes` の `docs/passive-capture.md`（`7e17f6d`）と `docs/re/file-pack-info.md`（`bf96bca`）。2026-12-15 に読んだ |
-| M-1 | Windows の WLAN API（`WlanConnect`、`WLAN_CONNECTION_PARAMETERS` の一時プロファイル、WPA2-Personal のプロファイルの例） | Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlanconnect 、https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/ns-wlanapi-wlan_connection_parameters 、https://learn.microsoft.com/en-us/windows/win32/nativewifi/wpa2-personal-profile-sample （2026-12-15 に確認） |
+| M-1 | Windows の WLAN API（`WlanConnect`、`WLAN_CONNECTION_PARAMETERS` の一時プロファイル、WPA2-Personal のプロファイルの例）。プロファイルの `nonBroadcast`（隠れたネットワークにつなぎにいくか。書かなければ `false`。XML のプロファイルを渡すときは、`WLAN_CONNECTION_HIDDEN_NETWORK` のフラグは無視され、これで決まる） | Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/nf-wlanapi-wlanconnect 、https://learn.microsoft.com/en-us/windows/win32/api/wlanapi/ns-wlanapi-wlan_connection_parameters 、https://learn.microsoft.com/en-us/windows/win32/nativewifi/wpa2-personal-profile-sample 、https://learn.microsoft.com/en-us/windows/win32/nativewifi/wlan-profileschema-ssidconfig-wlanprofile-element 、https://learn.microsoft.com/en-us/windows/win32/nativewifi/non-broadcast-profile-sample （2026-12-15 に確認） |
 | M-2 | Wi-Fi の API と位置情報の許可（`WlanScan`、`WlanGetAvailableNetworkList`、`WlanGetNetworkBssList`、`WlanQueryInterface` の `wlan_intf_opcode_current_connection` は、位置情報の許可がないと `ERROR_ACCESS_DENIED` を返す。`WlanRegisterNotification` の MSM の通知も許可が要る） | https://learn.microsoft.com/en-us/windows/win32/nativewifi/wi-fi-access-location-changes （2026-12-15 に確認） |
 | M-3 | 経路の問い合わせ（`GetBestInterfaceEx`）、アダプターのアドレス（`GetAdaptersAddresses`） | Microsoft Learn の IP Helper の各ページ（2026-12-15 に確認） |
 | C-1 | `windows-sys` 0.61.2（いまの依存。MIT OR Apache-2.0）の `Win32_NetworkManagement_WiFi`、`Win32_NetworkManagement_IpHelper`、`Win32_Networking_WinSock` の feature と関数（`WlanOpenHandle`、`WlanEnumInterfaces`、`WlanConnect`、`WlanDisconnect`、`WlanQueryInterface`、`WlanRegisterNotification`、`WlanGetNetworkBssList`、`GetBestInterfaceEx`、`GetAdaptersAddresses`） | https://docs.rs/windows-sys/0.61.2/ （2026-12-15 に確認。feature の名前は同じ版の `Cargo.toml`） |
@@ -64,7 +64,7 @@
 
 | 項目 | なぜ要るか | 確かめ方 |
 |---|---|---|
-| U-1 PC が、名前とパスワードで、ホストのネットワークにつなげるか（つなげる局の数の上限、PC のアダプターが周波数に対応しているか） | 段階 1 の前提 | 段階 1（5 章） |
+| U-1 PC が、名前とパスワードで、ホストのネットワークにつなげるか（つなげる局の数の上限、PC のアダプターが周波数に対応しているか、ホストのネットワークが名前を出しているか〔隠れたネットワークか〕。4.2） | 段階 1 の前提 | 段階 1（5 章） |
 | U-2 ホストの DHCP が PC にアドレスを渡すか。ゲートウェイと DNS を渡すか（渡すと、Windows がインターネットあての経路をトラッカーの Wi-Fi に向けうる） | いまのネットワークを切らない条件（4.3） | 段階 1 |
 | U-3 8054 番と 8053 番の通信のバイト列の形（名乗り、ホストからの通知、`u21` の求め、`u24` の結果）。8054 番が暗号化されているか | 段階 2 の実装 | 段階 1 で、つないだだけでホストが送ってくるものを受け取る。段階 1b で、トラッカーどうしの通信を観測する（6 章） |
 | U-4 名乗りの `ID<n>` の意味（ドングルの枠の番号か、別の番号か）。ファイルの場所の `/data/lambda/<番号>/` の番号との関係（ログでは、`device_id=2` のクライアントが `/data/lambda/7/` に送っている） | PC が名乗る番号（7.1） | 段階 1b と、PM がトラッカーのログで 3 台の番号を並べる（D-326） |
@@ -98,11 +98,20 @@
 
 ### 4.2 つなぎ方
 
-1. **プロファイル**: WPA2-Personal（`WPA2PSK`、`AES`）のプロファイルの XML を、メモリーの中で作る（M-1 の例の形）。名前は `OpenUT-probe` に決める（ネットワークの名前を名前に使わない）。`connectionMode` は `manual`（Windows が自分からつながない）、`autoSwitch` は `false`、`nonBroadcast` は `false`。ネットワークの名前とパスワードは XML の文字の決まりでエスケープする。
-2. **ネットワークを見つける**（任意）: つなぐ前に `WlanScan` と `WlanGetNetworkBssList` で、その名前のネットワークの周波数、信号の強さ、暗号の形を読む。位置情報の許可がなく `ERROR_ACCESS_DENIED` が返ったときは、読まずに 3 に進み、そのことを記録する（M-2。Windows が許可を求める画面を 1 度出すことがある）。見つからないときも 3 に進む（隠れたネットワークかもしれないため）。見つかったか、見つからなかったか、読めなかったかと、周波数が `WH` の周波数と同じかを記録する。ほかのネットワークの名前は記録しない。
+1. **プロファイル**: WPA2-Personal（`WPA2PSK`、`AES`）のプロファイルの XML を、メモリーの中で作る（M-1 の例の形）。名前は `OpenUT-probe` に決める（ネットワークの名前を名前に使わない）。`connectionMode` は `manual`（Windows が自分からつながない）、`autoSwitch` は `false`。`nonBroadcast` は、2 の結果で決める（下の「隠れたネットワーク」）。ネットワークの名前とパスワードは XML の文字の決まりでエスケープする。
+2. **ネットワークを見つける**（任意）: つなぐ前に `WlanScan` と `WlanGetNetworkBssList` で、その名前のネットワークの周波数、信号の強さ、暗号の形を読む。位置情報の許可がなく `ERROR_ACCESS_DENIED` が返ったときは、読まずに 3 に進み、そのことを記録する（M-2。Windows が許可を求める画面を 1 度出すことがある）。見つからないときも 3 に進む（隠れたネットワークかもしれないため）。見つかったか、見つからなかったか、読めなかったかと、周波数が `WH` の周波数と同じかと、1 の `nonBroadcast` の値を記録する。ほかのネットワークの名前は記録しない。
 3. **一時プロファイルでつなぐ**: `WlanConnect` に `wlan_connection_mode_temporary_profile` を渡し、`strProfile` に XML を渡す（M-1）。`WlanSetProfile` と `WlanSaveTemporaryProfile` は呼ばない（Windows にプロファイルを保存しない）。`netsh wlan connect` は、保存したプロファイルが要るので使わない。
 4. **結果を待つ**: `WlanRegisterNotification` で ACM の通知（`WLAN_NOTIFICATION_SOURCE_ACM`）を受け、`wlan_notification_acm_connection_complete` か `wlan_notification_acm_connection_attempt_fail` を 20 秒（仮）待つ。MSM の通知は使わない（位置情報の許可が要るため。M-2）。通知の中のネットワークの名前は、メモリーの中でくらべるだけで、書き出さない。
 5. **アドレスを待つ**: `GetAdaptersAddresses` で、そのアダプターに IPv4 のアドレスが付くのを 15 秒（仮）待つ（0.5 秒おき）。アドレスが `192.168.49.0/24` の中なら、ホストを `192.168.49.1` とする。中でない、`169.254.0.0/16`（DHCP なし）、15 秒で付かないときは、やめる（U-2 の結果として記録する）。DHCP がゲートウェイと DNS を渡したかは、あり・なしだけを記録する。
+
+**隠れたネットワーク**（ネットワークの名前を出していないネットワーク）:
+
+- ホストのネットワークが名前を出しているかは分からない（**未確認**。U-1）。Wi-Fi Direct のグループオーナーは名前を出すのがふつうなので、出している見込み（**推定**）。
+- 一時プロファイルの XML を渡すとき、隠れたネットワークにつなぎにいくかは、`WlanConnect` のフラグ（`WLAN_CONNECTION_HIDDEN_NETWORK`）では決まらない（XML を渡すとフラグは無視される）。プロファイルの `nonBroadcast` で決まり、書かなければ `false` になる（M-1）。`false` では、隠れたネットワークにはつながらない。
+- **調べの対象に、隠れたネットワークも含める**。2 で見つかったときは `false`。見つからなかったとき、読めなかったときは `true`（名前を出していないネットワークにも、つなぎにいく）。
+- `true` のとき、Windows は、つなぐあいだ、ネットワークの名前を入れたプローブ要求を電波で送る見込み（**推定**。隠れたネットワークを探すふつうの動き）。名前は電波に出るだけで、OpenUT は記録しない。プロファイルを保存しないので、切ったあとに Windows がこの名前を探し続けることはない見込み（**推定**。4.5 で、プロファイルが残っていないことを確かめる）。
+- `true` のプロファイルで、名前を出しているネットワークにつながるかは、Microsoft の文書に書かれていない（**未確認**。10 章の 5）。読めなかったために `true` でつなぎ、つながらなかったときは、要約の最後に `Windows の設定で位置情報を許可してから、もう一度実行してください（ネットワークを探してからつなぎます）。` を 1 行出す（許可があれば 2 で見つかり、`false` でつなげる）。見つからずに `true` でつなぎ、つながらなかったときは、隠れたネットワークか、電波が届かないか、アダプターがその周波数に対応していないかを、OpenUT は見分けない。U-1 の結果として記録して、やめる。
+- 1 回の起動でつなぎにいくのは 1 回だけ。`nonBroadcast` を替えて試し直さない（`commands.md` の 9 章の「作らない使い方」の、くり返し試すことにあたるため）。
 
 ### 4.3 いまのネットワークを切らない条件
 
@@ -115,7 +124,7 @@
 
 ### 4.4 Windows が自分で送るもの
 
-PC がつながると、Windows は、OpenUT が頼まなくても次のものをホストのネットワークに送る見込み（**推定**。ふつうの Windows のクライアントの動き）: DHCP（PC の名前〔ホスト名〕を入れることがある）、ARP、IPv6 の近隣探索、LLMNR・mDNS・NetBIOS の名前のブロードキャスト（PC の名前が入る）、接続の確認（NCSI）の名前解決と HTTP。
+PC がつながると、Windows は、OpenUT が頼まなくても次のものをホストのネットワークに送る見込み（**推定**。ふつうの Windows のクライアントの動き）: DHCP（PC の名前〔ホスト名〕を入れることがある）、ARP、IPv6 の近隣探索、LLMNR・mDNS・NetBIOS の名前のブロードキャスト（PC の名前が入る）、接続の確認（NCSI）の名前解決と HTTP。`nonBroadcast` が `true` のときは、つなぐあいだに、ネットワークの名前を入れたプローブ要求も電波で送る見込み（4.2 の「隠れたネットワーク」）。
 
 - これらは、ほかのトラッカーのクライアント（Android）も同じ種類のものを送っているので、ホストが受け付けない形ではない見込み（**推定**）。
 - **PC の名前と、PC の Wi-Fi のアドレス（MAC）が、ホストのログに残りうる**（DHCP の記録など。**未確認**）。PM は、トラッカーの束を読むときに、これらがあるかを見る（D-326）。束の中身をレポジトリや Issue に写すときは、いまの置き換え（`openut anonymize --pc-name`）を通す。
@@ -200,7 +209,7 @@ PC がつながると、Windows は、OpenUT が頼まなくても次のもの�
 ```text
 Wi-Fi の調べ（段階 1）
 アダプター: 2 台のうち 2 台目（つないでいなかった）。<製品名>
-ネットワーク: 見つかった（5 GHz、チャンネル 149、-48 dBm、WPA2-PSK、WH の周波数と同じ）／見つからなかった／読めなかった（位置情報の許可なし）
+ネットワーク: 見つかった（5 GHz、チャンネル 149、-48 dBm、WPA2-PSK、WH の周波数と同じ）／見つからなかった／読めなかった（位置情報の許可なし）。nonBroadcast: false／true
 接続: できた（2.8 秒）／できなかった（理由のコード）
 アドレス: 192.168.49.0/24 の中。DHCP のゲートウェイ あり、DNS あり
 経路: インターネットあては元のアダプターのまま。192.168.49.1 あては調べのアダプター
@@ -348,6 +357,7 @@ U-1〜U-9（2.2）のほかに:
 2. Windows が、DHCP のゲートウェイのないネットワークでも、インターネットの経路を移さないか。U-2 と同じ。
 3. モニターモードの観測で、トラッカーどうしの通信を読めるか（アダプターの対応、復号、暗号化）。E の結果。
 4. 製品の形で、利用者に空いている Wi-Fi のアダプターを求めてよいか。これは要件の問い（PM）。この文書の段階は、調べのために、空いているアダプターがあるオーナーの PC で行う。
+5. `nonBroadcast` を `true` にしたプロファイルで、名前を出しているネットワークにつながるか（4.2 の「隠れたネットワーク」）。確かめ方: D-1 で位置情報の許可がなかったときの、要約の「ネットワーク」と「接続」の行。
 
 ## 11. 実装の項目
 
