@@ -35,6 +35,17 @@ const RGBA_BYTES_PER_PIXEL: u32 = 4;
 const SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const _: () = assert!(vr::ETrackingResult_TrackingResult_Running_OK as i64 == TRACKING_RUNNING_OK);
 
+fn hmd_worn_from_activity(activity: vr::EDeviceActivityLevel) -> Option<bool> {
+    match activity {
+        vr::EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction => Some(true),
+        vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Idle
+        | vr::EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction_Timeout
+        | vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Standby
+        | vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Idle_Timeout => Some(false),
+        _ => None,
+    }
+}
+
 pub(super) struct OpenVrBackend {
     session: Option<Session>,
     next_server_check: Instant,
@@ -84,6 +95,13 @@ impl Backend for OpenVrBackend {
         self.session
             .as_ref()
             .is_some_and(Session::dashboard_visible)
+    }
+
+    fn hmd_worn(&mut self) -> Option<bool> {
+        let session = self.session.as_ref()?;
+        let read = session.system().GetTrackedDeviceActivityLevel?;
+        // SAFETY: The table belongs to this live session and HMD is the SDK's fixed index.
+        hmd_worn_from_activity(unsafe { read(vr::k_unTrackedDeviceIndex_Hmd) })
     }
 
     fn raw_poses(&mut self) -> Vec<TrackedPose> {
@@ -1101,6 +1119,27 @@ fn mouse_event(handle: u64, event: &vr::VREvent_t) -> SteamVrEvent {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hmd_activity_uses_only_the_sdk_user_interaction_state() {
+        use super::*;
+        assert_eq!(
+            hmd_worn_from_activity(vr::EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction),
+            Some(true)
+        );
+        for value in [
+            vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Idle,
+            vr::EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction_Timeout,
+            vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Standby,
+            vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Idle_Timeout,
+        ] {
+            assert_eq!(hmd_worn_from_activity(value), Some(false));
+        }
+        assert_eq!(
+            hmd_worn_from_activity(vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Unknown),
+            None
+        );
+        assert_eq!(hmd_worn_from_activity(99), None);
+    }
     use super::*;
 
     #[test]

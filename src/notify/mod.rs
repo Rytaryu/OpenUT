@@ -3,7 +3,7 @@
 mod console;
 mod message;
 #[cfg(any(windows, test))]
-mod steamvr;
+pub(crate) mod steamvr;
 #[cfg(any(windows, test))]
 mod toast;
 

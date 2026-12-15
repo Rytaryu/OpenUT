@@ -50,10 +50,17 @@ pub(super) struct CalibrationRuntime {
     setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
     last_notice: Option<&'static str>,
+    vr_notice: Option<crate::notify::SteamVrNotice>,
+    recalibration_notice: crate::notify::steamvr::RecalibrationNotice,
 }
 
 impl CalibrationRuntime {
-    pub(super) fn start(origin: Instant, config: RunConfig, log: &mut AppLog) -> Self {
+    pub(super) fn start(
+        origin: Instant,
+        config: RunConfig,
+        notice_duration: Option<Duration>,
+        log: &mut AppLog,
+    ) -> Self {
         let path = std::env::var_os("APPDATA")
             .map(|root| PathBuf::from(root).join("OpenUT").join("calibration.json"));
         let attempts_path = std::env::var_os("LOCALAPPDATA").map(|root| {
@@ -121,6 +128,8 @@ impl CalibrationRuntime {
             setup_invalidation: None,
             next_poll: Duration::ZERO,
             last_notice: None,
+            vr_notice: notice_duration.and_then(crate::notify::SteamVrNotice::from_system_fonts),
+            recalibration_notice: Default::default(),
         }
     }
 
@@ -333,6 +342,14 @@ impl CalibrationRuntime {
             );
             let mut visibility = Vec::new();
             for event in client.events() {
+                if let ClientEvent::OverlayImageFailed {
+                    handle,
+                    connection_epoch,
+                } = &event
+                    && let Some(notice) = &mut self.vr_notice
+                {
+                    notice.image_failed(*connection_epoch, *handle);
+                }
                 let event = match event {
                     ClientEvent::CalibrationVisibility {
                         visible,
@@ -559,6 +576,32 @@ impl CalibrationRuntime {
             log.write(format_args!("{notice}"));
         }
         self.last_notice = notice;
+        if let Some(client) = &self.client {
+            let state = client.state();
+            let epoch = state.connected.then_some(state.connection_epoch);
+            let calibrating = self.flow.is_calibrating();
+            let emit = self.recalibration_notice.observe(
+                view.needs_recalibration,
+                calibrating,
+                epoch,
+                state.calibration_visible,
+                state.hmd_worn,
+            );
+            if let Some(notice) = &mut self.vr_notice {
+                if !view.needs_recalibration
+                    || calibrating
+                    || state.calibration_visible
+                    || epoch.is_none()
+                {
+                    notice.cancel_pending_recalibration();
+                }
+                if emit {
+                    notice.recalibration();
+                }
+                // Notice delivery is best effort and must not stop tracker output.
+                let _ = notice.update(client, self.origin + now);
+            }
+        }
         Ok(())
     }
 
@@ -865,6 +908,9 @@ fn report_save(
 impl Drop for CalibrationRuntime {
     fn drop(&mut self) {
         if let Some(client) = &mut self.client {
+            if let Some(notice) = &mut self.vr_notice {
+                notice.shutdown(client);
+            }
             if let Some(board) = &mut self.board {
                 board.shutdown(client);
             }

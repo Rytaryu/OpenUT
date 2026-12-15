@@ -237,6 +237,7 @@ mod windows {
     struct RunSettings {
         config: RunConfig,
         frequency: FrequencySettings,
+        notice_duration: Option<Duration>,
     }
 
     pub fn start(options: super::RunOptions) -> Result<(), String> {
@@ -271,6 +272,11 @@ mod windows {
 
         log.write(format_args!("OpenUT を起動します。"));
         let (config, warning) = RunConfig::read(paths.config.as_deref());
+        let (watch_config, _) = crate::config::WatchConfig::read(paths.config.as_deref());
+        let notice_duration = watch_config
+            .notify
+            .steamvr
+            .then(|| Duration::from_secs(watch_config.steamvr_show_s));
         if let Some(warning) = warning {
             if warning == crate::config::ConfigWarning::BridgeMotion {
                 report_notice(warning.message(), &mut io::stdout().lock(), &mut log)?;
@@ -287,7 +293,11 @@ mod windows {
         }
         let handoff_file = RestartHandoffFile::new(paths.tracker_names.as_deref());
         let result = run_with(
-            RunSettings { config, frequency },
+            RunSettings {
+                config,
+                frequency,
+                notice_duration,
+            },
             features,
             TrackerNamesFile::new(paths.tracker_names),
             handoff_file,
@@ -317,7 +327,11 @@ mod windows {
             known_values: report_known_values,
             steamvr: steamvr_ui,
         } = ui;
-        let RunSettings { config, frequency } = settings;
+        let RunSettings {
+            config,
+            frequency,
+            notice_duration,
+        } = settings;
         let mut firmware_notices = crate::verified::FirmwareNotices::new(
             crate::verified::Verified::embedded()
                 .map_err(|_| "確かめたファームウェアの一覧を読み取れませんでした。".to_owned())?,
@@ -534,8 +548,12 @@ mod windows {
             || {
                 let mut pipeline = Pipeline::from_config(session_id(), 0, config)
                     .with_tracker_names(names, move |bytes| names_file.save(bytes));
-                let calibration =
-                    CalibrationRuntime::start(calibration_origin, config, startup_log);
+                let calibration = CalibrationRuntime::start(
+                    calibration_origin,
+                    config,
+                    notice_duration,
+                    startup_log,
+                );
                 calibration.apply_to(&mut pipeline);
                 Ok((
                     pipeline,
