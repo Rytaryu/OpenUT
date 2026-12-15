@@ -24,6 +24,29 @@ pub enum SpaceChange {
     Changed,
 }
 
+/// How the live client obtained the currently retained space evidence.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SpaceChangeCause {
+    #[default]
+    Connection,
+    ChaperoneUniverseHasChanged,
+    ChaperoneRoomSetupCommitted,
+    StandingZeroPoseReset,
+    UnknownEvent,
+}
+
+impl fmt::Display for SpaceChangeCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Connection => "connection",
+            Self::ChaperoneUniverseHasChanged => "ChaperoneUniverseHasChanged",
+            Self::ChaperoneRoomSetupCommitted => "ChaperoneRoomSetupCommitted",
+            Self::StandingZeroPoseReset => "StandingZeroPoseReset",
+            Self::UnknownEvent => "event",
+        })
+    }
+}
+
 /// Differences suitable for diagnostics, without origin poses or universe IDs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpaceDifference {
@@ -35,6 +58,12 @@ pub struct SpaceDifference {
     /// Signed +Y twist in [-180, 180] degrees, rather than an Euler heading.
     /// Unavailable for invalid rotations or a half turn about a horizontal axis.
     pub yaw_deg: Option<f64>,
+    /// Horizontal magnitude of D's translation, where D = O_new O_old^-1.
+    pub horizontal_m: Option<f64>,
+    /// Signed vertical component of D's translation.
+    pub vertical_m: Option<f64>,
+    /// Rotation left after removing the vertical twist, in degrees.
+    pub tilt_deg: Option<f64>,
     pub play_area_changed: bool,
 }
 
@@ -61,6 +90,8 @@ impl SpaceFingerprint {
 
     /// Measures differences independently of the recalibration thresholds.
     pub fn difference(&self, current: &Self) -> SpaceDifference {
+        let origin = crate::origin_change::OriginDelta::between(self, current)
+            .map(crate::origin_change::OriginDelta::difference);
         let distance = (current.standing_origin.position - self.standing_origin.position).norm();
         let delta = self
             .standing_origin
@@ -93,6 +124,9 @@ impl SpaceFingerprint {
             translation_m: distance.is_finite().then_some(distance),
             rotation_deg,
             yaw_deg,
+            horizontal_m: origin.map(|difference| difference.horizontal_m),
+            vertical_m: origin.map(|difference| difference.vertical_m),
+            tilt_deg: origin.map(|difference| difference.tilt_deg),
             play_area_changed: self.play_area_m != current.play_area_m,
         }
     }
@@ -256,6 +290,28 @@ mod tests {
             close(difference.yaw_deg, 0.0);
             assert_eq!(saved.compare(&current), Same);
         }
+    }
+
+    #[test]
+    fn diagnostic_components_use_the_rigid_origin_delta_without_changing_thresholds() {
+        let saved = fingerprint(1, Vec3::new(2.0, 3.0, 5.0), Quat::yaw(-0.4));
+        let rotation = Quat::yaw(0.25);
+        let translation = Vec3::new(0.12, -0.03, 0.09);
+        let current = fingerprint(
+            1,
+            rotation.rotate(saved.standing_origin.position) + translation,
+            rotation * saved.standing_origin.rotation,
+        );
+        let difference = saved.difference(&current);
+        close(difference.horizontal_m, 0.15);
+        close(difference.vertical_m, -0.03);
+        close(difference.yaw_deg, 0.25_f64.to_degrees());
+        close(difference.tilt_deg, 0.0);
+        close(
+            difference.translation_m,
+            (current.standing_origin.position - saved.standing_origin.position).norm(),
+        );
+        assert_eq!(saved.compare(&current), Changed);
     }
 
     #[test]

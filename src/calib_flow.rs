@@ -11,7 +11,8 @@ use openut_space::calib::{
     SampleConditions, ScaleHistory, ScaleHistoryEntry, ScaleHistoryUpdate, ScaleMethod, ScalePrior,
     TimedSample, scale_history_candidate,
 };
-use openut_space::fingerprint::{SpaceChange, SpaceDifference, SpaceFingerprint};
+use openut_space::fingerprint::{SpaceChange, SpaceChangeCause, SpaceDifference, SpaceFingerprint};
+use openut_space::origin_change::OriginChangePolicy;
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
 
 use crate::calib_attempt::{
@@ -21,8 +22,10 @@ use crate::steamvr::client::PoseDiagnostics;
 
 mod button;
 pub mod devices;
+mod origin;
 
 pub use devices::CalibrationDevices;
+pub use origin::{CalibrationComparisonDiagnostic, OriginChangeAction};
 
 const SAVE_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const SAVE_RETRY_DEADLINE: Duration = Duration::from_secs(2);
@@ -413,6 +416,7 @@ struct SaveSession {
     shown_at: Option<Duration>,
     writes: u32,
     previous_writes: u32,
+    comparison: Option<CalibrationComparisonDiagnostic>,
 }
 
 struct AfterCollection {
@@ -435,6 +439,7 @@ impl SaveSession {
             shown_at: None,
             writes: 0,
             previous_writes: 0,
+            comparison: None,
         }
     }
 }
@@ -445,6 +450,8 @@ pub struct SpaceChangeDiagnostic {
     pub difference: SpaceDifference,
     /// `None` means the saved calibration predates this process.
     pub calibration_age: Option<Duration>,
+    pub cause: SpaceChangeCause,
+    pub action: OriginChangeAction,
 }
 
 impl fmt::Display for SpaceChangeDiagnostic {
@@ -470,7 +477,16 @@ impl fmt::Display for SpaceChangeDiagnostic {
         match self.calibration_age {
             Some(age) => write!(f, "{:.3}", age.as_secs_f64()),
             None => f.write_str("before_startup"),
-        }
+        }?;
+        write!(
+            f,
+            " trigger={} origin_horizontal_m={} origin_vertical_m={} origin_tilt_deg={} action={}",
+            self.cause,
+            Number(self.difference.horizontal_m),
+            Number(self.difference.vertical_m),
+            Number(self.difference.tilt_deg),
+            self.action
+        )
     }
 }
 
@@ -482,6 +498,11 @@ pub struct CalibrationFlow {
     fingerprint: Option<SpaceFingerprint>,
     needs_recalibration: bool,
     pending_space_change: Option<SpaceChangeDiagnostic>,
+    origin_change_policy: OriginChangePolicy,
+    space_change_cause: SpaceChangeCause,
+    handled_origin: Option<SpaceFingerprint>,
+    pending_origin_follow: Option<CalibrationRecord>,
+    pending_calibration_comparison: Option<CalibrationComparisonDiagnostic>,
     last_calibration_completed_at: Option<Duration>,
     state: State,
     pending_attempt: Option<CalibrationAttempt>,
@@ -517,6 +538,11 @@ impl CalibrationFlow {
             fingerprint: None,
             needs_recalibration: false,
             pending_space_change: None,
+            origin_change_policy: OriginChangePolicy::Notify,
+            space_change_cause: SpaceChangeCause::Connection,
+            handled_origin: None,
+            pending_origin_follow: None,
+            pending_calibration_comparison: None,
             last_calibration_completed_at: None,
             state: State::Idle,
             pending_attempt: None,
@@ -909,6 +935,9 @@ impl CalibrationFlow {
     }
 
     pub fn set_fingerprint_at(&mut self, fingerprint: Option<SpaceFingerprint>, now: Duration) {
+        let was_calibrating = matches!(self.state, State::Collecting(_) | State::Saving(_));
+        let previous_diagnostic = self.pending_space_change;
+        self.pending_origin_follow = None;
         self.observe_clock(now);
         self.advance_after(now);
         if let Some(after) = &self.after {
@@ -941,6 +970,8 @@ impl CalibrationFlow {
                     calibration_age: self
                         .last_calibration_completed_at
                         .map(|completed| now.saturating_sub(completed)),
+                    cause: self.space_change_cause,
+                    action: OriginChangeAction::Notify,
                 });
             }
             self.needs_recalibration = changed;
@@ -971,6 +1002,7 @@ impl CalibrationFlow {
                 self.fail_attempt(now, failure);
             }
         }
+        self.handle_origin_change(fingerprint, was_calibrating, previous_diagnostic, now);
         self.refresh_button_context(now);
     }
 
@@ -1327,10 +1359,19 @@ impl CalibrationFlow {
             tracker: pair.tracker,
             controller: Some(pair.controller),
         });
-        if let State::Collecting(attempt) = std::mem::replace(
-            &mut self.state,
-            State::Saving(Box::new(SaveSession::new(record, pair, now))),
-        ) {
+        let mean =
+            attempt
+                .collector
+                .fitted_tracker_mean(fit.axis_map, fit.offset_ms, &self.config.fit);
+        let mut save = SaveSession::new(record, pair, now);
+        save.comparison = Some(CalibrationComparisonDiagnostic::between(
+            self.record,
+            record,
+            mean,
+        ));
+        if let State::Collecting(attempt) =
+            std::mem::replace(&mut self.state, State::Saving(Box::new(save)))
+        {
             self.pending_attempt = Some(attempt.finish(now, &self.config, AttemptEnd::Completed));
         }
         Some(record)
@@ -1347,6 +1388,7 @@ impl CalibrationFlow {
         save.writes = save.writes.saturating_add(1);
         self.update_save_retries(save);
         if succeeded {
+            self.pending_calibration_comparison = save.comparison;
             self.pending_history_attempt = self.scale_history.as_ref().and_then(|_| {
                 self.pending_attempt
                     .as_ref()
@@ -1423,6 +1465,7 @@ impl CalibrationFlow {
         self.update_save_retries(save);
         match result.result {
             Ok(()) => {
+                self.pending_calibration_comparison = save.comparison;
                 self.pending_history_attempt = self.scale_history.as_ref().and_then(|_| {
                     self.pending_attempt
                         .as_ref()
@@ -1516,6 +1559,7 @@ impl CalibrationFlow {
             return false;
         };
         let mut save = SaveSession::new(previous.record, previous.pair, now);
+        save.comparison = previous.comparison;
         save.previous_writes = previous.previous_writes.saturating_add(previous.writes);
         self.pending_attempt = self.retained_attempt.take();
         self.state = State::Saving(Box::new(save));
@@ -2462,7 +2506,7 @@ mod tests {
         assert_eq!(lines[0], lines[1]);
         assert_eq!(
             lines[0],
-            "SteamVR space changed: universe_same=true origin_translation_m=0.125 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=before_startup"
+            "SteamVR space changed: universe_same=true origin_translation_m=0.125 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=before_startup trigger=connection origin_horizontal_m=0.125 origin_vertical_m=0.000 origin_tilt_deg=0.000 action=notify"
         );
 
         let mut flow =
@@ -2488,7 +2532,7 @@ mod tests {
         assert_eq!(diagnostic.calibration_age, Some(Duration::from_secs(39)));
         assert_eq!(
             diagnostic.to_string(),
-            "SteamVR space changed: universe_same=true origin_translation_m=0.125 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=39.000"
+            "SteamVR space changed: universe_same=true origin_translation_m=0.125 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=39.000 trigger=connection origin_horizontal_m=0.125 origin_vertical_m=0.000 origin_tilt_deg=0.000 action=notify"
         );
 
         // A later unsuccessful save must not reset the age of the active record.

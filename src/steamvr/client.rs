@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use openut_bridge::MAX_DEVICES;
 use openut_space::calib::TimedSample;
-use openut_space::fingerprint::SpaceFingerprint;
+use openut_space::fingerprint::{SpaceChangeCause, SpaceFingerprint};
 use openut_space::{Pose, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -191,6 +191,7 @@ pub struct PoseDiagnostics {
 pub enum SteamVrEvent {
     Quit,
     SpaceChanged,
+    SpaceChangedBy(SpaceChangeCause),
     Mouse(MouseEvent),
     OverlayImageFailed { handle: u64 },
     CalibrationVisibility(bool),
@@ -367,6 +368,7 @@ pub struct ClientState {
     /// Changes on every successful connection.
     pub connection_epoch: u64,
     pub fingerprint: Option<SpaceFingerprint>,
+    pub fingerprint_cause: SpaceChangeCause,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1181,6 +1183,7 @@ impl<B: Backend> Worker<B> {
                             connected: true,
                             connection_epoch: state.connection_epoch.wrapping_add(1),
                             fingerprint,
+                            fingerprint_cause: SpaceChangeCause::Connection,
                         };
                     }
                     let _ = outbox.events.try_send(ClientEvent::Connected);
@@ -1214,7 +1217,16 @@ impl<B: Backend> Worker<B> {
                     }
                     Some(SteamVrEvent::SpaceChanged) => {
                         let fingerprint = self.backend.fingerprint();
-                        Self::publish_fingerprint(fingerprint, control, outbox);
+                        Self::publish_fingerprint(
+                            fingerprint,
+                            SpaceChangeCause::UnknownEvent,
+                            control,
+                            outbox,
+                        );
+                    }
+                    Some(SteamVrEvent::SpaceChangedBy(cause)) => {
+                        let fingerprint = self.backend.fingerprint();
+                        Self::publish_fingerprint(fingerprint, cause, control, outbox);
                     }
                     Some(SteamVrEvent::Mouse(event)) => {
                         let _ = outbox.events.try_send(ClientEvent::Mouse(event));
@@ -1244,7 +1256,12 @@ impl<B: Backend> Worker<B> {
                 && control.state().fingerprint.is_none()
                 && let Some(fingerprint) = self.backend.fingerprint()
             {
-                Self::publish_fingerprint(Some(fingerprint), control, outbox);
+                Self::publish_fingerprint(
+                    Some(fingerprint),
+                    control.state().fingerprint_cause,
+                    control,
+                    outbox,
+                );
             }
             if visible.is_none() {
                 visible = Some(self.update_calibration_visibility(&clock, control, outbox));
@@ -1544,14 +1561,19 @@ impl<B: Backend> Worker<B> {
 
     fn publish_fingerprint(
         fingerprint: Option<SpaceFingerprint>,
+        cause: SpaceChangeCause,
         control: &Control,
         outbox: &Outbox,
     ) {
-        control
-            .state
-            .lock()
-            .expect("SteamVR state lock")
-            .fingerprint = fingerprint;
+        {
+            let mut state = control.state.lock().expect("SteamVR state lock");
+            // Several OpenVR events can describe the same new fingerprint in
+            // one poll. Retain the event that first supplied the changed value.
+            if state.fingerprint != fingerprint || fingerprint.is_none() {
+                state.fingerprint_cause = cause;
+            }
+            state.fingerprint = fingerprint;
+        }
         let _ = outbox
             .events
             .try_send(ClientEvent::Fingerprint(fingerprint));
@@ -1613,6 +1635,7 @@ impl<B: Backend> Worker<B> {
                 let mut state = control.state.lock().expect("SteamVR state lock");
                 state.connected = false;
                 state.fingerprint = None;
+                state.fingerprint_cause = SpaceChangeCause::Connection;
             }
             self.backend.disconnect();
         }
