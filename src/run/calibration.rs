@@ -22,8 +22,6 @@ use crate::{calib_attempt, calib_attempt_report, calib_file};
 use super::pipeline::{Pipeline, TrackerMotion};
 use super::windows::AppLog;
 
-const POLL_INTERVAL: Duration = Duration::from_millis(33);
-
 struct SamplingDiagnostics {
     window: RangeInclusive<Duration>,
     epoch_dropped: u64,
@@ -260,15 +258,14 @@ impl CalibrationRuntime {
     pub(super) fn poll(
         &mut self,
         pipeline: &mut Pipeline,
-        rows: &[TrackerRow],
+        rows: impl FnOnce() -> Vec<TrackerRow>,
         out: &mut impl Write,
         log: &mut AppLog,
     ) -> io::Result<()> {
         let now = self.origin.elapsed();
-        if now < self.next_poll {
+        if !super::calibration_poll::due(&mut self.next_poll, now) {
             return Ok(());
         }
-        self.next_poll = now.saturating_add(POLL_INTERVAL);
         self.tracker_names = pipeline.tracker_name_numbers();
         if let Some(client) = &self.client {
             // Drain samples captured before the boundary before the current
@@ -281,16 +278,22 @@ impl CalibrationRuntime {
                 self.connection_epoch = epoch;
             }
             self.flow.set_fingerprint_at(state.fingerprint, now);
-            let mut trackers = pipeline.calibration_devices();
-            for tracker in &mut trackers {
-                tracker.moving = client.tracker_moving(tracker.device, now);
+            if let Some(devices) =
+                super::calibration_poll::devices(state.connected, self.board.is_some(), || {
+                    let mut trackers = pipeline.calibration_devices();
+                    for tracker in &mut trackers {
+                        tracker.moving = client.tracker_moving(tracker.device, now);
+                    }
+                    CalibrationDevices::build(
+                        &client.controller_devices(now),
+                        &rows(),
+                        &trackers,
+                        now,
+                    )
+                })
+            {
+                self.flow.set_devices(devices);
             }
-            self.flow.set_devices(CalibrationDevices::build(
-                &client.controller_devices(now),
-                rows,
-                &trackers,
-                now,
-            ));
             sync_sampling(
                 client,
                 &mut self.sampling,

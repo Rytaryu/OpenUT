@@ -5,6 +5,9 @@ use std::path::PathBuf;
 #[cfg(windows)]
 mod calibration;
 #[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod calibration_poll;
+#[cfg(any(windows, test))]
 mod capture;
 #[cfg(any(windows, test))]
 mod display;
@@ -609,7 +612,7 @@ mod windows {
                         calibration
                             .poll(
                                 &mut pipeline,
-                                &progress.display.calibration_rows(&tracking.pairing_view()),
+                                || progress.display.calibration_rows(&tracking.pairing_view()),
                                 &mut console,
                                 log,
                             )
