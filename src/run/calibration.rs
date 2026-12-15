@@ -281,6 +281,7 @@ impl CalibrationRuntime {
                 self.connection_epoch = epoch;
             }
             self.flow.set_fingerprint_at(state.fingerprint, now);
+            log_space_change(&mut self.flow, log);
             let mut trackers = pipeline.calibration_devices();
             for tracker in &mut trackers {
                 tracker.moving = client.tracker_moving(tracker.device, now);
@@ -428,6 +429,7 @@ impl CalibrationRuntime {
             } else {
                 self.flow.set_fingerprint_at(latest.fingerprint, now);
             }
+            log_space_change(&mut self.flow, log);
             if self.flow.tick(now, unix_now_ms() / 1_000).is_some() {
                 self.flow.fitted_at(self.origin.elapsed());
             }
@@ -506,6 +508,7 @@ impl CalibrationRuntime {
                     None
                 };
             self.flow.set_fingerprint_at(fingerprint, now);
+            log_space_change(&mut self.flow, log);
         }
         self.flow.set_overlay_visible(false);
         if let Some(result) = self.flow.poll_save(now, self.path.is_some(), |record| {
@@ -744,6 +747,12 @@ fn sync_sampling(
                 .find_map(|&(index, number)| (index == pair.tracker).then_some(number))
         }),
     );
+}
+
+fn log_space_change(flow: &mut CalibrationFlow, log: &mut AppLog) {
+    if let Some(diagnostic) = flow.take_space_change() {
+        log.write(format_args!("{diagnostic}"));
+    }
 }
 
 fn unix_now_ms() -> u64 {

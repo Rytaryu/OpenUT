@@ -36,6 +36,63 @@ fn archive_entries(bytes: Vec<u8>) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
+fn report_zip_keeps_space_change_magnitudes_without_origin_or_universe_values() -> io::Result<()> {
+    use crate::calib_flow::SpaceChangeDiagnostic;
+    use openut_space::fingerprint::SpaceFingerprint;
+    use openut_space::{Pose, Quat, Vec3};
+
+    let directory = TestDirectory::new()?;
+    let saved = SpaceFingerprint::new(
+        9_876_543_210,
+        Pose {
+            position: Vec3::new(1234.5678, 2345.6789, 3456.789),
+            rotation: Quat::yaw(0.7654321),
+        },
+        Some([2.5, 3.0]),
+    )
+    .unwrap();
+    let mut current = saved;
+    current.standing_origin.position.x += 0.125;
+    current.standing_origin.rotation = Quat::yaw(0.25) * saved.standing_origin.rotation;
+    let line = format!(
+        "{}\n",
+        SpaceChangeDiagnostic {
+            difference: saved.difference(&current),
+            calibration_age: Some(std::time::Duration::from_secs(39)),
+        }
+    );
+    fs::create_dir(directory.0.join("logs"))?;
+    fs::write(directory.0.join("logs/openut-20261206.log"), &line)?;
+    let mut input = request(&directory.0);
+    input.known_values.add(SecretKind::Universe, "9876543210");
+    input
+        .known_values
+        .add(SecretKind::Universe, saved.universe_hash.to_string());
+    let result = create_report_with(input, |_| true).unwrap();
+    let entries = archive_entries(fs::read(result.path)?);
+    let exported = entries
+        .iter()
+        .find(|(name, _)| name == "logs/openut-20261206.log")
+        .unwrap();
+    assert_eq!(exported.1, line.as_bytes());
+    for (_, bytes) in entries {
+        let text = String::from_utf8_lossy(&bytes);
+        for private in [
+            "9876543210".to_owned(),
+            saved.universe_hash.to_string(),
+            "1234.5678".to_owned(),
+            "2345.6789".to_owned(),
+            "3456.789".to_owned(),
+            "standing_origin".to_owned(),
+            "universe_hash".to_owned(),
+        ] {
+            assert!(!text.contains(&private), "{private}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn report_zip_selects_only_app_logs_and_never_walks_other_private_directories() -> io::Result<()> {
     let directory = TestDirectory::new()?;
     fs::create_dir(directory.0.join("logs"))?;

@@ -1,6 +1,7 @@
 //! Calibration collection, fitting, and presentation state without I/O.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use openut_space::calib::{
     FigureEightFitStep, FitError, MatchedPair, MotionDiagnostics, PendingFigureEightFit,
     SampleConditions, TimedSample,
 };
-use openut_space::fingerprint::{SpaceChange, SpaceFingerprint};
+use openut_space::fingerprint::{SpaceChange, SpaceDifference, SpaceFingerprint};
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
 
 use crate::calib_attempt::{
@@ -437,6 +438,41 @@ impl SaveSession {
     }
 }
 
+/// Diagnostic evidence contains magnitudes only, never a space identifier or pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpaceChangeDiagnostic {
+    pub difference: SpaceDifference,
+    /// `None` means the saved calibration predates this process.
+    pub calibration_age: Option<Duration>,
+}
+
+impl fmt::Display for SpaceChangeDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Number(Option<f64>);
+        impl fmt::Display for Number {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self.0 {
+                    Some(value) => write!(f, "{value:.3}"),
+                    None => f.write_str("unavailable"),
+                }
+            }
+        }
+        write!(
+            f,
+            "SteamVR space changed: universe_same={} origin_translation_m={} origin_rotation_deg={} origin_yaw_deg={} play_area_changed={} calibration_age_s=",
+            self.difference.universe_same,
+            Number(self.difference.translation_m),
+            Number(self.difference.rotation_deg),
+            Number(self.difference.yaw_deg),
+            self.difference.play_area_changed,
+        )?;
+        match self.calibration_age {
+            Some(age) => write!(f, "{:.3}", age.as_secs_f64()),
+            None => f.write_str("before_startup"),
+        }
+    }
+}
+
 pub struct CalibrationFlow {
     config: CalibrationFlowConfig,
     configured_axis: AxisMap,
@@ -444,6 +480,8 @@ pub struct CalibrationFlow {
     provisional: Option<(AxisMap, Calibration)>,
     fingerprint: Option<SpaceFingerprint>,
     needs_recalibration: bool,
+    pending_space_change: Option<SpaceChangeDiagnostic>,
+    last_calibration_completed_at: Option<Duration>,
     state: State,
     pending_attempt: Option<CalibrationAttempt>,
     finished_attempts: Vec<CalibrationAttempt>,
@@ -471,6 +509,8 @@ impl CalibrationFlow {
             provisional: None,
             fingerprint: None,
             needs_recalibration: false,
+            pending_space_change: None,
+            last_calibration_completed_at: None,
             state: State::Idle,
             pending_attempt: None,
             finished_attempts: Vec::new(),
@@ -796,9 +836,21 @@ impl CalibrationFlow {
         }
         self.fingerprint = fingerprint;
         if let Some(current) = fingerprint {
-            self.needs_recalibration = self
+            let changed = self
                 .record
                 .is_some_and(|record| record.fingerprint.compare(&current) == SpaceChange::Changed);
+            if changed
+                && !self.needs_recalibration
+                && let Some(record) = self.record
+            {
+                self.pending_space_change = Some(SpaceChangeDiagnostic {
+                    difference: record.fingerprint.difference(&current),
+                    calibration_age: self
+                        .last_calibration_completed_at
+                        .map(|completed| now.saturating_sub(completed)),
+                });
+            }
+            self.needs_recalibration = changed;
         }
         if self.retained_save.is_some_and(|saved| {
             fingerprint.is_none_or(|current| {
@@ -827,6 +879,11 @@ impl CalibrationFlow {
             }
         }
         self.refresh_button_context(now);
+    }
+
+    /// The live runtime drains this bounded diagnostic after each space observation.
+    pub fn take_space_change(&mut self) -> Option<SpaceChangeDiagnostic> {
+        self.pending_space_change.take()
     }
 
     pub fn add_tracker(&mut self, device: u32, sample: TimedSample) {
@@ -1196,6 +1253,7 @@ impl CalibrationFlow {
         self.update_save_retries(save);
         if succeeded {
             self.record = Some(save.record);
+            self.last_calibration_completed_at = Some(self.last_observed_at);
             self.needs_recalibration = self.fingerprint.is_some_and(|current| {
                 save.record.fingerprint.compare(&current) == SpaceChange::Changed
             });
@@ -1267,6 +1325,7 @@ impl CalibrationFlow {
             Ok(()) => {
                 save.written_at = Some(result.finished_at);
                 self.record = Some(save.record);
+                self.last_calibration_completed_at = Some(result.finished_at);
                 self.provisional = None;
                 self.needs_recalibration = self.fingerprint.is_some_and(|current| {
                     save.record.fingerprint.compare(&current) == SpaceChange::Changed
@@ -2259,6 +2318,154 @@ mod tests {
         );
         assert!(flow.tick(Duration::from_secs(3), 0).is_none());
         assert_eq!(flow.active(), (saved.axis_map, saved.calibration));
+    }
+
+    #[test]
+    fn space_change_diagnostics_replay_connection_and_runtime_observations_once() {
+        let (_, saved) = saving_fixture();
+        let mut moved = saved.fingerprint;
+        moved.standing_origin.position.x += 0.125;
+        let mut flow = CalibrationFlow::new(
+            CalibrationFlowConfig::default(),
+            AxisMap::IDENTITY,
+            Some(saved),
+        );
+        let active = flow.active();
+        let mut lines = Vec::new();
+        // Include both observations in a live poll, disconnect/reconnect, and
+        // recovery to the saved space before another change.
+        for (seconds, observed, expected_changed) in [
+            (1, None, false),
+            (2, Some(moved), true),
+            (2, Some(moved), true),
+            (3, None, true),
+            (4, Some(moved), true),
+            (5, Some(saved.fingerprint), false),
+            (6, Some(moved), true),
+            (7, Some(moved), true),
+        ] {
+            flow.set_fingerprint_at(observed, Duration::from_secs(seconds));
+            assert_eq!(flow.view().needs_recalibration, expected_changed);
+            assert_eq!(flow.active(), active);
+            if let Some(diagnostic) = flow.take_space_change() {
+                assert_eq!(diagnostic.calibration_age, None);
+                lines.push(diagnostic.to_string());
+            }
+            assert!(flow.take_space_change().is_none());
+        }
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], lines[1]);
+        assert_eq!(
+            lines[0],
+            "SteamVR space changed: universe_same=true origin_translation_m=0.125 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=before_startup"
+        );
+
+        let mut flow =
+            CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+        flow.set_fingerprint_at(Some(moved), Duration::from_secs(1));
+        assert!(!flow.view().needs_recalibration);
+        assert!(flow.take_space_change().is_none());
+    }
+
+    #[test]
+    fn diagnostic_age_uses_the_last_successful_write_in_live_and_replay_paths() {
+        let (mut flow, candidate) = saving_fixture();
+        assert!(
+            flow.poll_save(Duration::ZERO, true, |_| write_result(20, true))
+                .unwrap()
+                .result
+                .is_ok()
+        );
+        let mut moved = candidate.fingerprint;
+        moved.standing_origin.position.x += 0.125;
+        flow.set_fingerprint_at(Some(moved), Duration::from_millis(39_020));
+        let diagnostic = flow.take_space_change().unwrap();
+        assert_eq!(diagnostic.calibration_age, Some(Duration::from_secs(39)));
+        assert_eq!(
+            diagnostic.to_string(),
+            "SteamVR space changed: universe_same=true origin_translation_m=0.125 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=39.000"
+        );
+
+        // A later unsuccessful save must not reset the age of the active record.
+        flow.set_fingerprint_at(Some(candidate.fingerprint), Duration::from_secs(40));
+        flow.state = State::Saving(Box::new(SaveSession::new(
+            candidate,
+            None,
+            Duration::from_secs(40),
+        )));
+        flow.finish_save(false);
+        flow.set_fingerprint_at(Some(moved), Duration::from_millis(42_020));
+        assert_eq!(
+            flow.take_space_change().unwrap().calibration_age,
+            Some(Duration::from_secs(42))
+        );
+
+        let (mut replay, candidate) = saving_fixture();
+        replay.set_fingerprint_at(Some(candidate.fingerprint), Duration::from_secs(8));
+        replay.finish_save(true);
+        replay.set_fingerprint_at(Some(moved), Duration::from_secs(47));
+        assert_eq!(
+            replay.take_space_change().unwrap().calibration_age,
+            Some(Duration::from_secs(39))
+        );
+    }
+
+    #[test]
+    fn play_area_only_changes_remain_same_and_diagnostics_do_not_expose_pose_or_ids() {
+        let (_, mut saved) = saving_fixture();
+        saved.fingerprint = SpaceFingerprint::new(
+            9_876_543_210,
+            Pose {
+                position: Vec3::new(1234.5678, 2345.6789, 3456.789),
+                rotation: Quat::yaw(0.7654321),
+            },
+            Some([2.5, 3.0]),
+        )
+        .unwrap();
+        let mut current = saved.fingerprint;
+        current.play_area_m = Some([4.0, 3.0]);
+        let mut flow = CalibrationFlow::new(
+            CalibrationFlowConfig::default(),
+            AxisMap::IDENTITY,
+            Some(saved),
+        );
+        flow.set_fingerprint_at(Some(current), Duration::from_secs(1));
+        assert!(!flow.view().needs_recalibration);
+        assert!(flow.take_space_change().is_none());
+        current.standing_origin.position.x += 0.125;
+        flow.set_fingerprint_at(Some(current), Duration::from_secs(2));
+        let diagnostic = flow.take_space_change().unwrap();
+        assert!(diagnostic.difference.play_area_changed);
+        let line = diagnostic.to_string();
+        let debug = format!("{diagnostic:?}");
+        for secret in [
+            "9876543210".to_owned(),
+            saved.fingerprint.universe_hash.to_string(),
+            "1234.5678".to_owned(),
+            "2345.6789".to_owned(),
+            "3456.789".to_owned(),
+            "standing_origin".to_owned(),
+            "universe_hash".to_owned(),
+            "Quat".to_owned(),
+        ] {
+            assert!(
+                !line.contains(&secret),
+                "unexpected private field in log output"
+            );
+            assert!(
+                !debug.contains(&secret),
+                "unexpected private field in debug output"
+            );
+        }
+        let mut known = crate::report::KnownValues::default();
+        known.add(crate::report::SecretKind::Universe, "9876543210");
+        known.add(
+            crate::report::SecretKind::Universe,
+            saved.fingerprint.universe_hash.to_string(),
+        );
+        let mut redactor = crate::report::Redactor::new(known);
+        assert!(redactor.check(&line));
+        assert_eq!(redactor.redact(&line), Some(line));
     }
 
     #[test]
