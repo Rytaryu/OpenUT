@@ -27,6 +27,9 @@ fn record(methods: Vec<MethodOutcome>) -> RecordReport {
         methods,
         synthetic_truth: None,
         completed: true,
+        history: None,
+        after_reference: None,
+        after_reference_failure: None,
     }
 }
 
@@ -52,7 +55,10 @@ fn selected_methods_keep_order_and_reject_unknown_empty_or_repeated_names() {
             "accel-3",
             "accel-5",
             "accel-10",
-            "accel-none"
+            "accel-none",
+            "hist-2",
+            "hist-3",
+            "hist-5"
         ]
     );
 }
@@ -92,7 +98,9 @@ fn definitions_set_ranges_and_priors_without_changing_common_overrides() {
         let expected = match method {
             Method::Scale1 => prior,
             Method::Joint3 | Method::Static3 | Method::Accel3 => 0.03,
-            Method::Static5 | Method::Accel5 => 0.05,
+            Method::Static5 | Method::Accel5 | Method::Hist2 | Method::Hist3 | Method::Hist5 => {
+                0.05
+            }
             Method::Static10 | Method::Accel10 => 0.10,
             Method::StaticNone | Method::AccelNone => 1000.0,
             Method::Saved => unreachable!(),

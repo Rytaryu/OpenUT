@@ -42,10 +42,13 @@ const UI_PROBE_USAGE: &str = "openut ui-probe";
 const CALIB_COMPARE_USAGE: &str =
     "openut calib-compare DIRECTORY [--methods a,b,...] [--OPTION VALUE ...] | --help";
 const CALIB_COMPARE_OPTIONS: &str = "\
-フォルダーのJSON記録をファイル名の順に比べます。入力は書き換えません。
+フォルダーのJSON記録を試行の開始時刻の順に比べます。同じ時刻ならファイル名の順に並べます。入力は書き換えません。
   --methods a,b,...（指定した順に出力）
   saved, scale1, joint-3, static-3, static-5, static-10, static-none,
-  accel-3, accel-5, accel-10, accel-none
+  accel-3, accel-5, accel-10, accel-none, hist-2, hist-3, hist-5
+  --history-clear-before FILE（その記録の前で履歴を消去。複数指定可）
+履歴はフォルダー内の完了した試行の八の字の推定から作ります。
+完了後の倍率は評価用の参考値で、履歴には使いません。
 再生の引数はすべての方式に当てます。使える引数は calib-replay --help を参照してください。
 次の引数は使えません。
   --scale-method --scale-estimator --scale-prior-center --scale-prior-sd --min-scale --max-scale
@@ -470,6 +473,7 @@ struct CalibCompareOptions {
     path: PathBuf,
     methods: Vec<Method>,
     overrides: Vec<ReplayOverride>,
+    history_clear_before: Vec<PathBuf>,
 }
 
 fn parse_calib_compare(
@@ -498,16 +502,21 @@ fn parse_calib_compare(
         path: path.into(),
         methods: Method::ALL.to_vec(),
         overrides: Vec::new(),
+        history_clear_before: Vec::new(),
     };
     let mut seen = BTreeSet::new();
     while let Some(flag) = args.next() {
-        if !seen.insert(flag.clone()) {
+        if flag != "--history-clear-before" && !seen.insert(flag.clone()) {
             return Err(usage());
         }
         let flag = flag.to_str().ok_or_else(usage)?;
         let value = args.next().ok_or_else(usage)?;
         let value = value.to_str().ok_or_else(usage)?;
         match flag {
+            "--history-clear-before" if !value.is_empty() => {
+                options.history_clear_before.push(value.into())
+            }
+            "--history-clear-before" => return Err(usage()),
             "--methods" => options.methods = Method::parse_list(value).ok_or_else(usage)?,
             "--scale-method"
             | "--scale-estimator"
@@ -544,11 +553,16 @@ fn run_calib_compare(
         return writeln!(out, "{CALIB_COMPARE_USAGE}\n{CALIB_COMPARE_OPTIONS}")
             .map_err(calib_output_error);
     };
-    let report = calib_compare::compare_directory(&options.path, &options.methods, |config| {
-        for change in &options.overrides {
-            change(config);
-        }
-    })
+    let report = calib_compare::compare_directory_with_history_clears(
+        &options.path,
+        &options.methods,
+        &options.history_clear_before,
+        |config| {
+            for change in &options.overrides {
+                change(config);
+            }
+        },
+    )
     .map_err(|error| {
         format!(
             "比較するフォルダーを読み込めませんでした（{}）。",
@@ -1135,6 +1149,49 @@ mod command_tests {
                 .unwrap()
                 .methods,
             Method::ALL
+        );
+    }
+
+    #[test]
+    fn calib_compare_accepts_repeated_history_clear_points_but_not_empty_names() {
+        let options = parse_calib_compare(
+            [
+                "synthetic",
+                "--methods",
+                "hist-5,hist-2,hist-3",
+                "--history-clear-before",
+                "one.json",
+                "--history-clear-before",
+                "two.json",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            options.methods,
+            vec![Method::Hist5, Method::Hist2, Method::Hist3]
+        );
+        assert_eq!(
+            options.history_clear_before,
+            vec![PathBuf::from("one.json"), PathBuf::from("two.json")]
+        );
+        assert!(
+            parse_calib_compare(
+                ["synthetic", "--history-clear-before", ""]
+                    .into_iter()
+                    .map(OsString::from)
+            )
+            .is_err()
+        );
+        assert!(
+            parse_calib_compare(
+                ["synthetic", "--history-clear-before"]
+                    .into_iter()
+                    .map(OsString::from)
+            )
+            .is_err()
         );
     }
 
