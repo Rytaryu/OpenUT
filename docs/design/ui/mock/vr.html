@@ -10,23 +10,27 @@
 <script src="text.js"></script>
 <script src="scenarios.js"></script>
 <style>
-  /* Values: docs/design/ui/notify.md, chapter 2. Only the notice that goes into VR (1.1; D-62): the low battery.
+  /* Values: docs/design/ui/notify.md, chapter 2. The notices that go into VR (1.1): the low battery (D-62) and
+     "calibrate again" (2.6; design space-change.md, chapter 4; #991). One frame for both; only the mark differs.
      Laid out in texture pixels (1120 wide). zoom 0.5 = one texture pixel per device pixel in a deviceScaleFactor 2 screenshot.
      Text broken with wrap.js (m1.md 5.4), no limit on the number of lines. */
   body { padding: 24px; background: #6F7A86; }
   .cap { font-size: 13px; color: #F2F4F7; margin: 0 0 8px 2px; }
 
-  .panel { width: 1120px; display: grid; grid-template-columns: 64px 1fr; column-gap: 28px; align-items: start;
-           padding: 40px 52px 44px 44px; border-radius: 24px; background: var(--vr-panel);
+  .panel { width: 1120px; padding: 40px 52px 44px 44px; border-radius: 24px; background: var(--vr-panel);
            box-shadow: inset 0 0 0 2px var(--vr-edge); font-family: var(--font); }
-  .panel .g { margin-top: 1px; }
-  .panel .h { margin: 0; font-size: 52px; line-height: 66px; font-weight: 700; color: var(--vr-ink); }
-  .panel .a { margin: 8px 0 0; font-size: 44px; line-height: 60px; font-weight: 400; color: var(--vr-ink-2); }
-  #vr-notice, #vr-long { display: inline-grid; gap: 20px; padding: 24px; background: #8A949E; align-items: start; }
-  #vr-notice .panel, #vr-long .panel { zoom: 0.5; }
+  /* One notice in the panel. Two notices of different kinds shown at once: one panel, 36 between them (2.7). */
+  .block { display: grid; grid-template-columns: 64px 1fr; column-gap: 28px; align-items: start; }
+  .block + .block { margin-top: 36px; }
+  .block .g { margin-top: 1px; }
+  .block .h { margin: 0; font-size: 52px; line-height: 66px; font-weight: 700; color: var(--vr-ink); }
+  .block .a { margin: 8px 0 0; font-size: 44px; line-height: 60px; font-weight: 400; color: var(--vr-ink-2); }
+  #vr-notice, #vr-long, #vr-recalib, #vr-both { display: inline-grid; gap: 20px; padding: 24px; background: #8A949E; align-items: start; }
+  #vr-recalib { grid-template-columns: auto auto; }
+  #vr-notice .panel, #vr-long .panel, #vr-recalib .panel, #vr-both .panel { zoom: 0.5; }
 
   /* Field of view: 100 degrees across the frame. Overlay 21.1 degrees wide (0.56 m at 1.5 m), centre 10.6 degrees below. */
-  #vr-view { display: inline-grid; grid-template-columns: 800px 800px; gap: 16px; padding: 16px; background: #E3E7EC; }
+  #vr-view, #vr-recalib-view { display: inline-grid; grid-template-columns: 800px 800px; gap: 16px; padding: 16px; background: #E3E7EC; }
   .view { position: relative; width: 800px; height: 450px; overflow: hidden; border-radius: 6px; }
   .view .anchor { position: absolute; left: 50%; top: calc(50% + 85px); transform: translate(-50%, -50%); z-index: 1; }
   .view .panel { zoom: 0.1508; }
@@ -44,12 +48,18 @@
 </style>
 </head>
 <body>
-<p class="cap">VR内に出す通知はバッテリーだけ（テクスチャーの画素のまま。幅1120）</p>
+<p class="cap">バッテリー（テクスチャーの画素のまま。幅1120）</p>
 <div id="vr-notice"></div>
 <p class="cap" style="margin-top:28px">長い呼び名、まとめた案内</p>
 <div id="vr-long"></div>
 <p class="cap" style="margin-top:28px">視野の中（横100°。オーバーレイは幅21°、中心は10.6°下）</p>
 <div id="vr-view"></div>
+<p class="cap" style="margin-top:28px">キャリブレーションのやり直しと、バッテリー（同じ枠。印だけが違う）</p>
+<div id="vr-recalib"></div>
+<p class="cap" style="margin-top:28px">2つが重なったとき（1枚に並べる。キャリブレーションが上）</p>
+<div id="vr-both"></div>
+<p class="cap" style="margin-top:28px">視野の中（キャリブレーションのやり直し、2つが重なったとき）</p>
+<div id="vr-recalib-view"></div>
 <script>
 (() => {
   const I = window.OpenUTIcons, X = window.OpenUTText;
@@ -58,26 +68,30 @@
   const wrapH = (s, font, w) => window.OpenUTWrap.wrap(s, font, w).map(esc).join("<br>");
   const L = (hub, tail, host) => X.label({ hub, tail, host });
 
-  // One notice: icon 64 (the battery with its level), headline 52 Bold, action 44 Regular, width 932 (2.1).
-  function panel(n, pct) {
-    const g = I.batteryLow(64, pct, "var(--vr-ink)", "var(--fault)");
-    return `<div class="panel"><span class="g">${g}</span><div><p class="h">${wrapH(n.headline, `700 52px ${fam}`, 932)}</p>` +
-      (n.action ? `<p class="a">${wrapH(n.action, `400 44px ${fam}`, 932)}</p>` : "") + `</div></div>`;
-  }
+  // One notice: mark 64, headline 52 Bold, action 44 Regular, width 932 (2.1). The mark says which notice it is (2.2):
+  // the battery with its level in `fault`, or the figure eight with its dot in `wait`.
+  const bat = (T, pct, more) => ({ g: I.batteryLow(64, pct, "var(--vr-ink)", "var(--fault)"), n: X.battery(T, pct, more) });
+  const cal = () => ({ g: I.eight(64, "var(--vr-ink)", "var(--wait)"), n: X.recalib });
+  const block = ({ g, n }) =>
+    `<div class="block"><span class="g">${g}</span><div><p class="h">${wrapH(n.headline, `700 52px ${fam}`, 932)}</p>` +
+    (n.action ? `<p class="a">${wrapH(n.action, `400 44px ${fam}`, 932)}</p>` : "") + `</div></div>`;
+  const panel = (...bs) => `<div class="panel">${bs.map(block).join("")}</div>`;
+
   const T3 = L(3, "0003"), T1 = L(1, "0002");
-  document.getElementById("vr-notice").innerHTML =
-    panel(X.battery(T3, 18), 18) +
-    panel(X.battery(L(null, "0004"), 5), 5);
+  document.getElementById("vr-notice").innerHTML = panel(bat(T3, 18)) + panel(bat(L(null, "0004"), 5));
 
   // Long: a tail of the whole serial (13 characters) with 99 merged notices, and a tail of 32 characters.
   const longT = L(5, "00XX0000A0001"), [SA] = window.OpenUTLong32;
-  document.getElementById("vr-long").innerHTML =
-    panel(X.battery(longT, 12, 99), 12) +
-    panel(X.battery(L(1, SA), 5), 5);
+  document.getElementById("vr-long").innerHTML = panel(bat(longT, 12, 99)) + panel(bat(L(1, SA), 5));
 
-  const v = (cls, n, pct) => `<div class="view ${cls}"><span class="cross"></span><div class="anchor">${panel(n, pct)}</div></div>`;
-  document.getElementById("vr-view").innerHTML =
-    v("room", X.battery(T1, 18), 18) + v("day", X.battery(T3, 5), 5);
+  const v = (cls, ...bs) => `<div class="view ${cls}"><span class="cross"></span><div class="anchor">${panel(...bs)}</div></div>`;
+  document.getElementById("vr-view").innerHTML = v("room", bat(T1, 18)) + v("day", bat(T3, 5));
+
+  // #991: the new notice next to the battery notice, at the same scale, so the frame can be compared.
+  document.getElementById("vr-recalib").innerHTML = panel(cal()) + panel(bat(T3, 18));
+  // Two kinds at once (2.7): one panel, calibration first. The second is the tallest case (tail of 32, 99 merged).
+  document.getElementById("vr-both").innerHTML = panel(cal(), bat(T3, 18)) + panel(cal(), bat(L(1, SA), 5, 99));
+  document.getElementById("vr-recalib-view").innerHTML = v("room", cal()) + v("day", cal(), bat(T1, 18));
 })();
 </script>
 </body>
