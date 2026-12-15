@@ -43,10 +43,11 @@ pub use history::{
 };
 pub use motion::{MotionComparison, MotionDiagnostics, MotionFit};
 pub use overlap::{
-    OverlapBatch, OverlapError, OverlapEvaluation, OverlapInterval, OverlapMotion,
-    OverlapMotionSummary, OverlapScale, OverlapStatistics, OverlapStopSummary, OverlapTransform,
-    OverlapTranslation, TransformDifference, compare_transforms, evaluate_overlap,
-    evaluate_overlap_batch_on_interval, evaluate_overlap_on_times, evaluate_overlap_with_grip,
+    AfterReferenceError, AfterReferenceScale, OverlapBatch, OverlapError, OverlapEvaluation,
+    OverlapInterval, OverlapMotion, OverlapMotionSummary, OverlapScale, OverlapStatistics,
+    OverlapStopSummary, OverlapTransform, OverlapTranslation, TransformDifference,
+    compare_transforms, evaluate_overlap, evaluate_overlap_batch_on_interval,
+    evaluate_overlap_on_times, evaluate_overlap_with_grip, fit_after_reference,
     mean_tracker_position, select_overlap_interval,
 };
 pub use pair::{MatchedPair, PairConfig};

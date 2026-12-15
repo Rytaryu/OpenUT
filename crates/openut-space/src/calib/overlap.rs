@@ -9,10 +9,12 @@ use super::TimedSample;
 use super::collect::{pose_at, tracker_time};
 
 mod fixed;
+mod reference;
 pub use fixed::{
     OverlapBatch, OverlapInterval, OverlapStatistics, evaluate_overlap_batch_on_interval,
     evaluate_overlap_on_times, select_overlap_interval,
 };
+pub use reference::{AfterReferenceError, AfterReferenceScale, fit_after_reference};
 
 const GAP: Duration = Duration::from_millis(50);
 const INITIAL: Duration = Duration::from_secs(3);

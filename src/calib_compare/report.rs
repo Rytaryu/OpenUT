@@ -35,14 +35,45 @@ impl ComparisonReport {
         )?;
         writeln!(
             out,
-            "\n| 番号 | ファイル名 | off_pivot_rms_m | 区間（秒） | ŝ_s | ŝ_a | β̂（s²） | scale_se_used | 戻した理由 | 診断の失敗 | 評価から除く理由 |"
+            "\n| 番号 | ファイル名 | off_pivot_rms_m | 区間（秒） | ŝ_s | ŝ_a | β̂（s²） | scale_se_used | 戻した理由 | 診断の失敗 | 評価から除く理由 | 履歴 ŝ | 履歴 se | 履歴への追加 | z | 外れた向き | 作り直し | 消去指定 | hist-3 中心 | 記録のscale_prior_center | 完了後の倍率（参考） | HAC標準誤差/倍率 | 完了後の秒 | 参考値なしの理由 |"
         )?;
-        writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|")?;
+        writeln!(
+            out,
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+        )?;
         for (i, record) in self.records.iter().enumerate() {
             let d = record.diagnostics.as_ref();
+            let h = record.history.as_ref();
+            let update = h.and_then(|h| h.update);
+            let reference = record
+                .after_reference
+                .as_ref()
+                .and_then(|r| r.as_ref().ok());
+            let added = h
+                .map(|h| {
+                    h.failure.clone().unwrap_or_else(|| {
+                        h.update.map_or_else(
+                            || "—".into(),
+                            |u| {
+                                if u.added {
+                                    "added".into()
+                                } else {
+                                    u.reason.map_or("—", |r| r.name()).into()
+                                }
+                            },
+                        )
+                    })
+                })
+                .unwrap_or_else(|| "—".into());
+            let reference_failure = record
+                .after_reference
+                .as_ref()
+                .and_then(|r| r.as_ref().err())
+                .map(|e| format!("{e:?}"))
+                .or_else(|| record.after_reference_failure.clone());
             writeln!(
                 out,
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 i + 1,
                 markdown(&record.file_name),
                 number(d.and_then(|d| d.off_pivot_rms_m)),
@@ -62,7 +93,23 @@ impl ComparisonReport {
                     .exclusion
                     .as_deref()
                     .map(markdown)
-                    .unwrap_or_else(|| "—".to_owned())
+                    .unwrap_or_else(|| "—".to_owned()),
+                number(h.and_then(|h| h.scale)),
+                number(h.and_then(|h| h.se)),
+                added,
+                number(update.and_then(|u| u.z)),
+                update.map_or_else(|| "—".into(), |u| u.deviation.to_string()),
+                update.map_or_else(|| "—".into(), |u| u.reset.to_string()),
+                h.map_or_else(|| "—".into(), |h| h.cleared_before.to_string()),
+                number(h.map(|h| h.prior.center)),
+                number(h.and_then(|h| h.recorded_center)),
+                number(reference.map(|r| r.scale)),
+                number(reference.map(|r| r.relative_hac_se)),
+                number(reference.map(|r| r.duration.as_secs_f64())),
+                reference_failure
+                    .as_deref()
+                    .map(markdown)
+                    .unwrap_or_else(|| "—".into()),
             )?;
         }
         writeln!(out, "\n## 記録ごとの結果\n")?;

@@ -374,6 +374,17 @@ fn every_replay_method_matches_an_independent_replay_on_the_same_fixed_samples()
                         _ => 1000.0,
                     };
                 }
+                Method::Hist2 | Method::Hist3 | Method::Hist5 => {
+                    config.fit.scale_estimator = ScaleEstimator::Accel;
+                    let prior = record.history.as_ref().unwrap().prior;
+                    config.fit.scale_prior_center = prior.center;
+                    config.fit.scale_prior_sd =
+                        if prior.source == openut_space::calib::ScalePriorSource::History {
+                            method.history_sd().unwrap()
+                        } else {
+                            0.05
+                        };
+                }
                 Method::Saved => unreachable!(),
             }
             let replayed = replay_attempt(&trace, config).unwrap();
@@ -412,7 +423,7 @@ fn every_replay_method_matches_an_independent_replay_on_the_same_fixed_samples()
             checked += 1;
         }
     }
-    assert_eq!(checked, 20);
+    assert_eq!(checked, 26);
     assert!(compared.cells.iter().all(|cell| cell.source == cell.target));
 }
 

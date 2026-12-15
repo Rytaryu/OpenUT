@@ -2,11 +2,12 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use openut_space::calib::{
-    FigureEightConfig, FigureEightDiagnostics, OverlapTransform, TimedSample,
-    evaluate_overlap_batch_on_interval, select_overlap_interval,
+    FigureEightConfig, FigureEightDiagnostics, OverlapTransform, ScaleHistory, ScalePrior,
+    ScalePriorSource, TimedSample, evaluate_overlap_batch_on_interval, fit_after_reference,
+    select_overlap_interval,
 };
 use serde::Deserialize;
 
@@ -14,8 +15,10 @@ use crate::calib_attempt::{self, AttemptEnd, AttemptTrace};
 use crate::calib_attempt_report::overlap::{streams, successful_fit, transform};
 use crate::calib_flow::{CalibrationFlowConfig, replay_attempt};
 
+mod history;
 mod report;
 mod types;
+pub use history::HistoryReport;
 pub use types::{
     ComparisonReport, EvaluationCell, Method, MethodOutcome, RecordReport, SyntheticTruth,
 };
@@ -29,6 +32,16 @@ struct RecordInput {
 pub fn compare_directory(
     directory: &Path,
     methods: &[Method],
+    common_overrides: impl Fn(&mut CalibrationFlowConfig),
+) -> io::Result<ComparisonReport> {
+    compare_directory_with_history_clears(directory, methods, &[], common_overrides)
+}
+
+/// Explicit clear points are input record names (or paths to those same files).
+pub fn compare_directory_with_history_clears(
+    directory: &Path,
+    methods: &[Method],
+    history_clear_before: &[PathBuf],
     common_overrides: impl Fn(&mut CalibrationFlowConfig),
 ) -> io::Result<ComparisonReport> {
     if methods.is_empty()
@@ -47,7 +60,66 @@ pub fn compare_directory(
             paths.push(entry.path());
         }
     }
-    paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    let mut clear_names = std::collections::BTreeSet::new();
+    for requested in history_clear_before {
+        let requested_absolute = fs::canonicalize(requested).ok();
+        let Some(path) = paths.iter().find(|path| {
+            path.file_name() == Some(requested.as_os_str())
+                || *path == requested
+                || requested_absolute.as_ref().is_some_and(|requested| {
+                    fs::canonicalize(path).ok().as_ref() == Some(requested)
+                })
+        }) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        clear_names.insert(path.file_name().unwrap_or_default().to_owned());
+    }
+    let mut loaded = Vec::new();
+    for path in paths {
+        let result = calib_attempt::read_bytes(&path).and_then(|bytes| {
+            let (trace, _) = calib_attempt::decode_with_refinement_defaults(&bytes)?;
+            #[derive(Deserialize, Default)]
+            struct RawFit {
+                scale_prior_center: Option<f64>,
+            }
+            #[derive(Deserialize, Default)]
+            struct RawConfig {
+                #[serde(default)]
+                fit: RawFit,
+            }
+            #[derive(Deserialize)]
+            struct Fields {
+                synthetic_truth: Option<serde_json::Value>,
+                #[serde(default)]
+                config: RawConfig,
+            }
+            let fields = serde_json::from_slice::<Fields>(&bytes)
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            let truth = fields
+                .synthetic_truth
+                .map(serde_json::from_value::<SyntheticTruth>)
+                .transpose()
+                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
+            if truth.as_ref().is_some_and(|truth| !truth.valid()) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            Ok((trace, truth, fields.config.fit.scale_prior_center))
+        });
+        loaded.push((path, result));
+    }
+    // Unreadable records have no start time and follow the valid chronological series.
+    loaded.sort_by(|(a, left), (b, right)| {
+        left.as_ref()
+            .map(|(t, _, _)| t.started_at_unix_ms)
+            .unwrap_or(u64::MAX)
+            .cmp(
+                &right
+                    .as_ref()
+                    .map(|(t, _, _)| t.started_at_unix_ms)
+                    .unwrap_or(u64::MAX),
+            )
+            .then_with(|| a.file_name().cmp(&b.file_name()))
+    });
     let diagnostics_replayed = methods.iter().any(|method| *method != Method::Saved);
     let mut report = ComparisonReport {
         methods: methods.to_vec(),
@@ -56,32 +128,54 @@ pub fn compare_directory(
         diagnostics_replayed,
     };
     let mut inputs = Vec::new();
-    for path in paths {
+    let mut history = ScaleHistory::default();
+    for (path, result) in loaded {
         let file_name = path
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let loaded = calib_attempt::read_bytes(&path).and_then(|bytes| {
-            let (trace, _) = calib_attempt::decode_with_refinement_defaults(&bytes)?;
-            #[derive(Deserialize)]
-            struct TruthField {
-                synthetic_truth: Option<serde_json::Value>,
-            }
-            let truth = serde_json::from_slice::<TruthField>(&bytes)
-                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?
-                .synthetic_truth
-                .map(serde_json::from_value::<SyntheticTruth>)
-                .transpose()
-                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
-            if truth.as_ref().is_some_and(|truth| !truth.valid()) {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            Ok((trace, truth))
-        });
-        let (record, input) = match loaded {
-            Ok((trace, truth)) => {
-                compare_record(file_name, trace, truth, methods, &common_overrides)
+        let cleared_before = clear_names.contains(path.file_name().unwrap_or_default());
+        if cleared_before {
+            history.clear_for_setup(String::new());
+        }
+        let (record, input) = match result {
+            Ok((trace, truth, recorded_center)) => {
+                let canonical = method_config(&trace, Method::Accel5, &common_overrides, None);
+                // Only suspension and count select the prior here, independently of saved settings.
+                let prior_config = FigureEightConfig {
+                    scale_method: openut_space::calib::ScaleMethod::Staged,
+                    fix_scale: false,
+                    scale_prior_sd: 0.05,
+                    ..FigureEightConfig::default()
+                };
+                let prior = history.prior(true, &prior_config);
+                let metadata = replay_method(&trace, Method::Accel5, &common_overrides, None);
+                let (update, failure) = history::update(
+                    &mut history,
+                    &trace,
+                    &file_name,
+                    &canonical,
+                    metadata.1.as_ref(),
+                );
+                let history_report = HistoryReport {
+                    prior,
+                    update,
+                    failure,
+                    recorded_center,
+                    cleared_before,
+                    scale: metadata.1.as_ref().and_then(|d| d.accel_scale),
+                    se: metadata.1.as_ref().and_then(|d| d.scale_se_used),
+                };
+                compare_record(
+                    file_name,
+                    trace,
+                    truth,
+                    methods,
+                    &common_overrides,
+                    history_report,
+                    metadata,
+                )
             }
             Err(error) => (
                 RecordReport {
@@ -99,6 +193,9 @@ pub fn compare_directory(
                         .collect(),
                     synthetic_truth: None,
                     completed: false,
+                    history: None,
+                    after_reference: None,
+                    after_reference_failure: Some("読み込み失敗".into()),
                 },
                 RecordInput { after: None },
             ),
@@ -162,6 +259,8 @@ fn compare_record(
     truth: Option<SyntheticTruth>,
     methods: &[Method],
     common: &impl Fn(&mut CalibrationFlowConfig),
+    history_report: HistoryReport,
+    metadata: (MethodOutcome, Option<FigureEightDiagnostics>),
 ) -> (RecordReport, RecordInput) {
     let completed = trace.end == AttemptEnd::Completed;
     let mut record = RecordReport {
@@ -173,6 +272,9 @@ fn compare_record(
         methods: Vec::new(),
         synthetic_truth: truth,
         completed,
+        history: Some(history_report),
+        after_reference: None,
+        after_reference_failure: None,
     };
     let mut input = RecordInput { after: None };
     if !completed {
@@ -184,10 +286,10 @@ fn compare_record(
                 failure: None,
             })
             .collect();
+        record.after_reference_failure = Some("not_completed".into());
         return (record, input);
     }
     let saved = successful_fit(&trace).map(transform);
-    let mut metadata = None;
     for method in methods {
         if *method == Method::Saved {
             record.methods.push(MethodOutcome {
@@ -196,15 +298,21 @@ fn compare_record(
             });
             continue;
         }
-        let (outcome, diagnostics) = replay_method(&trace, *method, common);
-        if *method == Method::Accel5 {
-            metadata = Some((outcome.clone(), diagnostics));
-        }
+        let outcome = if *method == Method::Accel5 {
+            metadata.0.clone()
+        } else {
+            replay_method(
+                &trace,
+                *method,
+                common,
+                record.history.as_ref().map(|h| h.prior),
+            )
+            .0
+        };
         record.methods.push(outcome);
     }
     record.diagnostics = if methods.iter().any(|m| *m != Method::Saved) {
-        let (outcome, diagnostics) =
-            metadata.unwrap_or_else(|| replay_method(&trace, Method::Accel5, common));
+        let (outcome, diagnostics) = metadata;
         record.diagnostic_failure = outcome.failure;
         outcome.transform.and(diagnostics)
     } else {
@@ -219,7 +327,15 @@ fn compare_record(
                 .map(SyntheticTruth::transform)
         }) {
             match select_overlap_interval(&tracker, &controller, anchor) {
-                Ok(interval) => record.interval = Some(interval),
+                Ok(interval) => {
+                    record.after_reference = Some(fit_after_reference(
+                        &tracker,
+                        &controller,
+                        anchor,
+                        &interval,
+                    ));
+                    record.interval = Some(interval);
+                }
                 Err(error) => record.exclusion = Some(format!("区間を決められません（{error:?}）")),
             }
         } else {
@@ -229,17 +345,39 @@ fn compare_record(
     } else {
         record.exclusion = Some("afterがありません（変換は別の試行に使います）".to_owned());
     }
+    if record.after_reference.is_none() {
+        record.after_reference_failure = record.exclusion.clone();
+    }
     (record, input)
+}
+
+fn method_config(
+    trace: &AttemptTrace,
+    method: Method,
+    common: &impl Fn(&mut CalibrationFlowConfig),
+    prior: Option<ScalePrior>,
+) -> CalibrationFlowConfig {
+    let mut config = trace.config.clone();
+    common(&mut config);
+    method.configure(&mut config);
+    if let (Some(width), Some(prior)) = (method.history_sd(), prior) {
+        config.fit.scale_prior_center = prior.center;
+        config.fit.scale_prior_sd = if prior.source == ScalePriorSource::History {
+            width
+        } else {
+            0.05
+        };
+    }
+    config
 }
 
 fn replay_method(
     trace: &AttemptTrace,
     method: Method,
     common: &impl Fn(&mut CalibrationFlowConfig),
+    prior: Option<ScalePrior>,
 ) -> (MethodOutcome, Option<FigureEightDiagnostics>) {
-    let mut config = trace.config.clone();
-    common(&mut config);
-    method.configure(&mut config);
+    let mut config = method_config(trace, method, common, prior);
     if !config.fit.valid_acceleration_settings() {
         return (
             MethodOutcome {

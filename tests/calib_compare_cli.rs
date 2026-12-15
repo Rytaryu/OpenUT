@@ -14,6 +14,10 @@ fn help_documents_default_methods_and_the_command_is_listed_globally() {
         "scale1",
         "static-none",
         "accel-none",
+        "hist-2",
+        "hist-3",
+        "hist-5",
+        "--history-clear-before",
         "--min-scale",
         "--max-scale",
     ] {
@@ -48,4 +52,26 @@ fn directory_error_redacts_the_private_path() {
     assert!(text.contains("比較するフォルダーを読み込めませんでした"));
     assert!(!text.contains("SYNTHETIC-PRIVATE-PARENT"));
     assert!(!text.contains(&private_path.to_string_lossy().to_string()));
+}
+
+#[test]
+fn missing_history_clear_point_is_rejected_without_echoing_the_private_path() {
+    let directory =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/calib-synthetic");
+    let result = Command::new(env!("CARGO_BIN_EXE_openut"))
+        .arg("calib-compare")
+        .arg(directory)
+        .args([
+            "--methods",
+            "hist-3",
+            "--history-clear-before",
+            "SYNTHETIC-PRIVATE-PARENT/missing.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    let text = String::from_utf8(result.stderr).unwrap();
+    assert!(!text.contains("SYNTHETIC-PRIVATE-PARENT"));
+    assert!(text.contains("比較するフォルダーを読み込めませんでした"));
 }
