@@ -8,6 +8,7 @@ mod hold;
 mod linalg;
 mod math;
 mod origin;
+pub mod origin_change;
 mod transform;
 
 pub use axis::{AxisGroup, AxisMap, BodyRotation, Handedness, ParseAxisError, SignedAxis};

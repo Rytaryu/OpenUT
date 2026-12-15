@@ -1106,6 +1106,58 @@ fn tracker_motion_is_per_device_and_cleared_after_hide_or_disconnect() {
 }
 
 #[test]
+fn retains_exact_origin_event_cause_when_notifications_are_full() {
+    let now = Instant::now();
+    let control = Control::default();
+    let (outbox, _events, _samples) = outbox(1);
+    let backend = MockBackend {
+        fingerprint: SpaceFingerprint::new(1, POSE, None),
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, now, now);
+    poll(&mut worker, now, &control, &outbox);
+    assert_eq!(
+        control.state().fingerprint_cause,
+        SpaceChangeCause::Connection
+    );
+    for (index, cause) in [
+        SpaceChangeCause::ChaperoneUniverseHasChanged,
+        SpaceChangeCause::ChaperoneRoomSetupCommitted,
+        SpaceChangeCause::StandingZeroPoseReset,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let changed = SpaceFingerprint::new(2 + index as u64, POSE, None);
+        worker.backend.fingerprint = changed;
+        worker
+            .backend
+            .pending
+            .push_back(SteamVrEvent::SpaceChangedBy(cause));
+        poll(
+            &mut worker,
+            now + EVENT_INTERVAL * (index as u32 + 1),
+            &control,
+            &outbox,
+        );
+        assert_eq!(control.state().fingerprint, changed);
+        assert_eq!(control.state().fingerprint_cause, cause);
+    }
+
+    worker
+        .backend
+        .pending
+        .push_back(SteamVrEvent::SpaceChangedBy(
+            SpaceChangeCause::ChaperoneRoomSetupCommitted,
+        ));
+    poll(&mut worker, now + EVENT_INTERVAL * 4, &control, &outbox);
+    assert_eq!(
+        control.state().fingerprint_cause,
+        SpaceChangeCause::StandingZeroPoseReset
+    );
+}
+
+#[test]
 fn polls_space_changes_and_quit_even_when_notifications_are_full() {
     let now = Instant::now();
     let control = Control::default();
@@ -1124,7 +1176,8 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
         ClientState {
             connected: true,
             connection_epoch: 1,
-            fingerprint: initial
+            fingerprint: initial,
+            fingerprint_cause: SpaceChangeCause::Connection,
         }
     );
 
@@ -1149,7 +1202,8 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
         ClientState {
             connected: false,
             connection_epoch: 1,
-            fingerprint: None
+            fingerprint: None,
+            fingerprint_cause: SpaceChangeCause::Connection,
         }
     );
     poll(
@@ -1165,7 +1219,8 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
         ClientState {
             connected: true,
             connection_epoch: 2,
-            fingerprint: changed
+            fingerprint: changed,
+            fingerprint_cause: SpaceChangeCause::Connection,
         }
     );
     assert_eq!(

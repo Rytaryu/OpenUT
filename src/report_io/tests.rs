@@ -59,6 +59,8 @@ fn report_zip_keeps_space_change_magnitudes_without_origin_or_universe_values() 
         SpaceChangeDiagnostic {
             difference: saved.difference(&current),
             calibration_age: Some(std::time::Duration::from_secs(39)),
+            cause: openut_space::fingerprint::SpaceChangeCause::StandingZeroPoseReset,
+            action: crate::calib_flow::OriginChangeAction::Notify,
         }
     );
     fs::create_dir(directory.0.join("logs"))?;

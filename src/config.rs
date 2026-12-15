@@ -12,6 +12,7 @@ use openut_runtime::setup::{
     SetupConfig,
     scan::{ProgressMode, ScanConfig, ScanSettings},
 };
+use openut_space::origin_change::OriginChangePolicy;
 use openut_space::{AxisMap, BodyOrigin, BodyRotation, Handedness, SignedAxis};
 use serde::Deserialize;
 use toml::{Table, Value};
@@ -32,6 +33,7 @@ pub struct RunConfig {
     pub body_origin: BodyOrigin,
     pub calibration_fix_scale: bool,
     pub calibration_scale_history: bool,
+    pub space_origin_change: OriginChangePolicy,
     pub k4: K4Settings,
     pub setup: SetupConfig,
 }
@@ -46,6 +48,7 @@ impl Default for RunConfig {
             body_origin: BodyOrigin::default(),
             calibration_fix_scale: false,
             calibration_scale_history: true,
+            space_origin_change: OriginChangePolicy::Notify,
             k4: K4Settings::default(),
             setup: SetupConfig::default(),
         }
@@ -121,6 +124,7 @@ pub enum ConfigWarning {
     AxisMap,
     BodyRotation,
     BodyOrigin,
+    OriginChange,
     K4Option,
     ClientRelink,
     CameraRate,
@@ -149,6 +153,7 @@ impl ConfigWarning {
             }
             Self::BodyRotation => "space.body_rotation を読み取れません。既定値を使います。",
             Self::BodyOrigin => "space.body_origin を読み取れません。既定値を使います。",
+            Self::OriginChange => "space.origin_change を読み取れません。既定値を使います。",
             Self::K4Option => "K4 の設定値が不正なため、既定値を使います。",
             Self::ClientRelink => {
                 "k4.client_relink_max は 0〜5 の整数にしてください。既定値の 2 回を使います。"
@@ -165,6 +170,43 @@ impl ConfigWarning {
             Self::EngineValue => "規則・集計・通知の設定値を読み取れません。",
             Self::LegacyTrackers => "以前の trackers 設定は読み飛ばしました。",
         }
+    }
+}
+
+#[cfg(test)]
+mod origin_policy_tests {
+    use super::*;
+
+    #[test]
+    fn parses_origin_change_policies_and_keeps_notify_as_the_omitted_default() {
+        assert_eq!(
+            RunConfig::parse("").unwrap().space_origin_change,
+            OriginChangePolicy::Notify
+        );
+        for (name, expected) in [
+            ("notify", OriginChangePolicy::Notify),
+            ("keep", OriginChangePolicy::Keep),
+            ("follow", OriginChangePolicy::Follow),
+        ] {
+            let settings = RunConfig::parse(&format!(
+                "[bridge]\nport=32167\n[space]\norigin_change='{name}'"
+            ))
+            .unwrap();
+            assert_eq!(settings.space_origin_change, expected);
+            assert_eq!(settings.port, 32167);
+            assert_eq!(settings.axis_map, RunConfig::default().axis_map);
+        }
+        for value in ["'synthetic-private-value'", "42", "true", "[]"] {
+            assert_eq!(
+                RunConfig::parse(&format!("[space]\norigin_change={value}")),
+                Err(ConfigWarning::OriginChange)
+            );
+        }
+        assert!(
+            !ConfigWarning::OriginChange
+                .message()
+                .contains("synthetic-private-value")
+        );
     }
 }
 
@@ -243,6 +285,7 @@ struct SpaceConfig {
     axis_map: Option<String>,
     body_rotation: Option<String>,
     body_origin: Option<Value>,
+    origin_change: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -567,6 +610,13 @@ impl RunConfig {
             Some(Value::String(value)) => value.parse().map_err(|_| ConfigWarning::BodyOrigin)?,
             Some(_) => return Err(ConfigWarning::BodyOrigin),
         };
+        let space_origin_change = match config.space.origin_change {
+            None => OriginChangePolicy::Notify,
+            Some(Value::String(value)) => {
+                OriginChangePolicy::from_name(&value).ok_or(ConfigWarning::OriginChange)?
+            }
+            Some(_) => return Err(ConfigWarning::OriginChange),
+        };
         let invalid_camera_fps = config.tracker.camera_fps.is_some()
             && configured_camera_fps(config.tracker.camera_fps.as_ref()).is_none();
         let invalid_client_relink_max = config.k4.client_relink_max.is_some()
@@ -581,6 +631,7 @@ impl RunConfig {
                 body_origin,
                 calibration_fix_scale: config.calibration.fix_scale,
                 calibration_scale_history: config.calibration.scale_history,
+                space_origin_change,
                 k4: K4Settings::from_file(config.k4, config.tracker)?,
                 setup,
             },
