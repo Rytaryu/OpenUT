@@ -11,13 +11,14 @@ use crate::calib_flow::devices::{CalibrationDevices, TrackerRow};
 use crate::calib_flow::{
     CalibrationFlow, CalibrationFlowConfig, CalibrationRecord, CalibrationStatus, SaveWriteResult,
 };
+use crate::calib_history::AttemptStore;
 use crate::config::RunConfig;
 use crate::steamvr::{
     self,
     board::{BoardAction, Dashboard},
     client::{Client, ClientEvent, PoseDiagnostics},
 };
-use crate::{calib_attempt, calib_attempt_report, calib_file};
+use crate::{calib_attempt, calib_attempt_report, calib_file, calib_history};
 
 use super::pipeline::{Pipeline, TrackerMotion};
 use super::windows::AppLog;
@@ -31,7 +32,10 @@ struct SamplingDiagnostics {
 pub(super) struct CalibrationRuntime {
     origin: Instant,
     path: Option<PathBuf>,
-    attempts_path: Option<PathBuf>,
+    attempt_store: AttemptStore,
+    history_path: Option<PathBuf>,
+    history_enabled: bool,
+    pending_history_clear_at: Option<String>,
     flow: CalibrationFlow,
     client: Option<Client>,
     board: Option<Dashboard>,
@@ -88,11 +92,21 @@ impl CalibrationRuntime {
                 None
             }
         });
+        let pending_history_clear_at = path
+            .as_deref()
+            .and_then(|path| calib_file::setup_invalidated(path).ok())
+            .filter(|&invalidated| invalidated)
+            .map(|_| calib_history::timestamp(unix_now_ms()));
         let flow = calibration_flow(config, saved);
         Self {
             origin,
-            path,
-            attempts_path,
+            path: path.clone(),
+            attempt_store: AttemptStore::new(attempts_path),
+            history_path: path
+                .as_ref()
+                .map(|path| path.with_file_name("calibration-history.json")),
+            history_enabled: config.calibration_scale_history,
+            pending_history_clear_at,
             flow,
             client,
             board,
@@ -164,7 +178,15 @@ impl CalibrationRuntime {
             );
         }
         self.record_attempts(log, true);
+        self.pending_history_clear_at = Some(calib_history::timestamp(unix_now_ms()));
         self.flow = calibration_flow(config, None);
+        load_scale_history(
+            self.history_path.as_deref(),
+            &mut self.flow,
+            self.history_enabled,
+            &mut self.pending_history_clear_at,
+            log,
+        );
         self.last_notice = None;
         self.apply_to(pipeline);
     }
@@ -325,17 +347,26 @@ impl CalibrationRuntime {
                         if write_pending_attempt(
                             self.pending_attempt.take(),
                             self.board.as_mut(),
-                            self.attempts_path.as_deref(),
+                            &mut self.attempt_store,
                             log,
                         ) {
                             write_upload_report(Some(client), log);
                         }
-                        self.flow.start_at(now, unix_now_ms());
+                        load_scale_history(
+                            self.history_path.as_deref(),
+                            &mut self.flow,
+                            self.history_enabled,
+                            &mut self.pending_history_clear_at,
+                            log,
+                        );
+                        if self.flow.start_at(now, unix_now_ms()) {
+                            log_scale_prior(&self.flow, log);
+                        }
                         record_attempts(
                             &mut self.flow,
                             &mut self.pending_attempt,
                             self.board.as_mut(),
-                            self.attempts_path.as_deref(),
+                            &mut self.attempt_store,
                             Some(client),
                             log,
                             true,
@@ -350,7 +381,7 @@ impl CalibrationRuntime {
                             if write_pending_attempt(
                                 self.pending_attempt.take(),
                                 self.board.as_mut(),
-                                self.attempts_path.as_deref(),
+                                &mut self.attempt_store,
                                 log,
                             ) {
                                 write_upload_report(Some(client), log);
@@ -375,13 +406,23 @@ impl CalibrationRuntime {
                 visibility,
                 client.calibration_visibility(),
             );
+            if self.flow.button_start_pending(now) {
+                load_scale_history(
+                    self.history_path.as_deref(),
+                    &mut self.flow,
+                    self.history_enabled,
+                    &mut self.pending_history_clear_at,
+                    log,
+                );
+            }
             if self.flow.start_button_at(now, unix_now_ms()) {
+                log_scale_prior(&self.flow, log);
                 // The button path starts the flow before enabling its new sampling trial.
                 // Flush the previous trace and board measurements first, as for laser Start.
                 if write_pending_attempt(
                     self.pending_attempt.take(),
                     self.board.as_mut(),
-                    self.attempts_path.as_deref(),
+                    &mut self.attempt_store,
                     log,
                 ) {
                     write_upload_report(Some(client), log);
@@ -390,7 +431,7 @@ impl CalibrationRuntime {
                     &mut self.flow,
                     &mut self.pending_attempt,
                     self.board.as_mut(),
-                    self.attempts_path.as_deref(),
+                    &mut self.attempt_store,
                     Some(client),
                     log,
                     true,
@@ -446,6 +487,16 @@ impl CalibrationRuntime {
                     });
             if let Some(result) = result {
                 report_save(&result, &self.flow, log, out)?;
+                if result.result.is_ok()
+                    && persist_scale_history(
+                        &mut self.flow,
+                        self.history_path.as_deref(),
+                        &mut self.attempt_store,
+                        log,
+                    )
+                {
+                    self.pending_history_clear_at = None;
+                }
                 if result.result.is_ok() {
                     let (axis_map, calibration) = self.flow.active();
                     pipeline.set_calibration(axis_map, calibration);
@@ -518,6 +569,16 @@ impl CalibrationRuntime {
             write_record(self.path.as_deref(), record, self.origin)
         }) {
             let _ = report_save(&result, &self.flow, log, &mut io::sink());
+            if result.result.is_ok()
+                && persist_scale_history(
+                    &mut self.flow,
+                    self.history_path.as_deref(),
+                    &mut self.attempt_store,
+                    log,
+                )
+            {
+                self.pending_history_clear_at = None;
+            }
         }
         if let Some(client) = &self.client {
             sync_sampling(
@@ -537,7 +598,7 @@ impl CalibrationRuntime {
             &mut self.flow,
             &mut self.pending_attempt,
             self.board.as_mut(),
-            self.attempts_path.as_deref(),
+            &mut self.attempt_store,
             self.client.as_ref(),
             log,
             force,
@@ -579,14 +640,14 @@ fn record_attempts(
     flow: &mut CalibrationFlow,
     pending: &mut Option<crate::calib_flow::CalibrationAttempt>,
     mut board: Option<&mut Dashboard>,
-    path: Option<&Path>,
+    storage: &mut AttemptStore,
     client: Option<&Client>,
     log: &mut AppLog,
     force: bool,
 ) {
     for attempt in flow.take_attempts() {
         if pending.is_some() {
-            write_pending_attempt(pending.take(), board.as_deref_mut(), path, log);
+            write_pending_attempt(pending.take(), board.as_deref_mut(), storage, log);
             write_upload_report(client, log);
         }
         *pending = Some(attempt);
@@ -600,7 +661,7 @@ fn record_attempts(
                 .as_ref()
                 .is_none_or(|board| board.uploads_settled(flow.view())))
     {
-        write_pending_attempt(pending.take(), board, path, log);
+        write_pending_attempt(pending.take(), board, storage, log);
         write_upload_report(client, log);
     }
 }
@@ -608,7 +669,7 @@ fn record_attempts(
 fn write_pending_attempt(
     attempt: Option<crate::calib_flow::CalibrationAttempt>,
     board: Option<&mut Dashboard>,
-    path: Option<&Path>,
+    storage: &mut AttemptStore,
     log: &mut AppLog,
 ) -> bool {
     let dashboard = board.map(Dashboard::take_diagnostics);
@@ -622,9 +683,9 @@ fn write_pending_attempt(
             log.write(format_args!("{line}"));
         }
     }
-    match path {
-        Some(path) => {
-            if let Err(error) = calib_attempt::write_detailed(path, &attempt.trace) {
+    match storage.directory() {
+        Some(_) => {
+            if let Err(error) = storage.write(&attempt.trace) {
                 log.write(format_args!(
                     "キャリブレーションの試行を保存できません（{}）。",
                     error
@@ -651,6 +712,100 @@ fn write_upload_report(client: Option<&Client>, log: &mut AppLog) {
         uploads.average_ms(),
         uploads.max_elapsed.as_secs_f64() * 1_000.0
     ));
+}
+
+fn load_scale_history(
+    path: Option<&Path>,
+    flow: &mut CalibrationFlow,
+    enabled: bool,
+    pending_clear: &mut Option<String>,
+    log: &mut AppLog,
+) {
+    let clearing = pending_clear.is_some();
+    let history = match path.map(|path| calib_history::read_for_attempt(path, pending_clear)) {
+        Some(Ok(history)) => {
+            if clearing {
+                log.write(format_args!("倍率の履歴: セットアップで消去しました。"));
+            }
+            history
+        }
+        result => {
+            if let Some(Err(error)) = result {
+                let operation = if clearing { "消去" } else { "読み取り" };
+                log.write(format_args!(
+                    "倍率の履歴の{}に失敗しました。空の履歴を使います（{}）。",
+                    operation,
+                    error.kind()
+                ));
+            }
+            let mut history = openut_space::calib::ScaleHistory::default();
+            if let Some(at) = pending_clear.as_ref() {
+                history.clear_for_setup(at.clone());
+            }
+            history
+        }
+    };
+    flow.set_scale_history(history, enabled);
+}
+
+fn log_scale_prior(flow: &CalibrationFlow, log: &mut AppLog) {
+    let Some(prior) = flow.scale_history_prior() else {
+        return;
+    };
+    use openut_space::calib::ScalePriorSource;
+    let source = match prior.source {
+        ScalePriorSource::History => "履歴",
+        ScalePriorSource::TooFew => "履歴が 3 件より少ない",
+        ScalePriorSource::Suspended => "前の推定が履歴から外れた",
+        ScalePriorSource::Disabled => "履歴を使わない設定",
+    };
+    log.write(format_args!(
+        "倍率の事前分布: 中心 {:.6}、幅 {:.1}%（{}、履歴 {} 件）。",
+        prior.center,
+        prior.sd * 100.0,
+        source,
+        prior.count
+    ));
+}
+
+fn persist_scale_history(
+    flow: &mut CalibrationFlow,
+    path: Option<&Path>,
+    storage: &mut AttemptStore,
+    log: &mut AppLog,
+) -> bool {
+    let update = match calib_history::persist_completed(
+        flow,
+        path,
+        storage,
+        calib_history::timestamp(unix_now_ms()),
+    ) {
+        Ok(Some(update)) => update,
+        Ok(None) => return false,
+        Err(error) => {
+            log.write(format_args!(
+                "倍率の履歴を保存できません（{}）。キャリブレーションの結果はそのまま使用します。",
+                error.kind()
+            ));
+            return false;
+        }
+    };
+    if let Some(reason) = update.reason {
+        use openut_space::calib::ScaleHistorySkip;
+        let reason = match reason {
+            ScaleHistorySkip::NotStaged => "同時推定",
+            ScaleHistorySkip::Fixed => "倍率を固定した",
+            ScaleHistorySkip::StaticFallback => "項なしの推定に戻した",
+            ScaleHistorySkip::OutOfRange => "寄せる前の倍率が範囲の外",
+            ScaleHistorySkip::Imprecise => "標準誤差が 8% を超えた",
+        };
+        log.write(format_args!("倍率の履歴: 入れない（{}）。", reason));
+    } else if let Some(history) = flow.scale_history()
+        && let Some(entry) = history.entries.last()
+    {
+        log.write(format_args!("倍率の履歴: {:.6}（標準誤差 {:.1}%）を入れた（{} 件目、z {:?}、外れ {}、作り直し {}）。", entry.scale, entry.se * 100.0, history.entries.len(), update.z, update.deviation, update.reset));
+    }
+    update.added
 }
 
 fn write_record(

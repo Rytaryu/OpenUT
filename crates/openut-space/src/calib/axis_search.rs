@@ -274,6 +274,8 @@ pub(super) fn figure_eight_stage_one_with_accel(
         && config.scale_se_max.is_finite()
         && config.scale_se_max >= 0.0
         && config.scale_jackknife_blocks >= 2
+        && config.scale_prior_center.is_finite()
+        && (0.85..=1.15).contains(&config.scale_prior_center)
         && config.scale_prior_sd.is_finite()
         && config.scale_prior_sd >= 0.0
         && config.scale_se_inflation.is_finite()
@@ -424,7 +426,7 @@ fn shrink_scale(
     let prior = tau / magnitude;
     let total = prior.hypot(error / magnitude);
     let weight = (prior / total).powi(2);
-    let scale = 1.0 + weight * (estimated - 1.0);
+    let scale = config.scale_prior_center + weight * (estimated - config.scale_prior_center);
     let sd = tau.min(error) / total;
     [error, weight, scale, sd]
         .into_iter()

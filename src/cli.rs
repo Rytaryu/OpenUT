@@ -48,7 +48,7 @@ const CALIB_COMPARE_OPTIONS: &str = "\
   accel-3, accel-5, accel-10, accel-none
 再生の引数はすべての方式に当てます。使える引数は calib-replay --help を参照してください。
 次の引数は使えません。
-  --scale-method --scale-estimator --scale-prior-sd --min-scale --max-scale
+  --scale-method --scale-estimator --scale-prior-center --scale-prior-sd --min-scale --max-scale
   --transform-from --compare-with
 別の試行の評価には、同じ日・同じ地図・同じSteamVRの空間の記録を使ってください。";
 const CALIB_REPLAY_USAGE: &str = "openut calib-replay FILE [--OPTION VALUE ...] | --help";
@@ -73,7 +73,7 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --max-position-rms-m --max-orientation-spread-deg --lever-regularization
   --scale-observability-min-m --min-scale --max-scale --fix-scale (true または false)
   --scale-se-max --scale-jackknife-blocks
-  --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag
+  --scale-prior-center --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag
   --scale-method (staged または joint)
   --stage2-reference (pivot または grip)
   --scale-estimator (static または accel)
@@ -509,8 +509,14 @@ fn parse_calib_compare(
         let value = value.to_str().ok_or_else(usage)?;
         match flag {
             "--methods" => options.methods = Method::parse_list(value).ok_or_else(usage)?,
-            "--scale-method" | "--scale-estimator" | "--scale-prior-sd" | "--min-scale"
-            | "--max-scale" | "--transform-from" | "--compare-with" => return Err(usage()),
+            "--scale-method"
+            | "--scale-estimator"
+            | "--scale-prior-center"
+            | "--scale-prior-sd"
+            | "--min-scale"
+            | "--max-scale"
+            | "--transform-from"
+            | "--compare-with" => return Err(usage()),
             _ => options
                 .overrides
                 .push(replay_override(flag, value).ok_or_else(usage)?),
@@ -636,6 +642,7 @@ fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
         "--scale-jackknife-blocks" => {
             set!(value.parse::<usize>().ok()?, fit.scale_jackknife_blocks)
         }
+        "--scale-prior-center" => set!(number(0.85..=1.15)?, fit.scale_prior_center),
         "--scale-prior-sd" => set!(nonnegative()?, fit.scale_prior_sd),
         "--scale-se-inflation" => set!(number(1.0..=f64::MAX)?, fit.scale_se_inflation),
         "--scale-se-floor" => set!(nonnegative()?, fit.scale_se_floor),
@@ -761,8 +768,30 @@ fn replay_file(
     if config.fit.min_scale > config.fit.max_scale {
         return Err("キャリブレーションの倍率の下限が上限を超えています。".to_owned());
     }
-    let (attempt, motion) = replay_attempt_with_motion(&trace, config)
+    let saved_prior = config.fit.scale_method == ScaleMethod::Staged
+        && !config.fit.fix_scale
+        && trace.config.fit.scale_method == ScaleMethod::Staged
+        && !trace.config.fit.fix_scale
+        && config.fit.scale_prior_center == trace.config.fit.scale_prior_center
+        && config.fit.scale_prior_sd == trace.config.fit.scale_prior_sd;
+    let (mut attempt, motion) = replay_attempt_with_motion(&trace, config)
         .ok_or_else(|| "記録されたキャリブレーションの試行を再生できませんでした。".to_owned())?;
+    if let Some(fit) = attempt
+        .trace
+        .diagnostics
+        .as_mut()
+        .and_then(|d| d.fit.as_mut())
+    {
+        if saved_prior {
+            if let Some(recorded) = trace.diagnostics.as_ref().and_then(|d| d.fit.as_ref()) {
+                fit.scale_prior_source = recorded.scale_prior_source;
+                fit.scale_history_count = recorded.scale_history_count;
+            }
+        } else {
+            fit.scale_prior_source = Some(openut_space::calib::ScalePriorSource::Disabled);
+            fit.scale_history_count = Some(0);
+        }
+    }
     Ok((trace, attempt, motion))
 }
 
@@ -1114,6 +1143,7 @@ mod command_tests {
         for flag in [
             "--scale-method",
             "--scale-estimator",
+            "--scale-prior-center",
             "--scale-prior-sd",
             "--min-scale",
             "--max-scale",
@@ -1477,6 +1507,10 @@ mod command_tests {
             vec!["synthetic.json", "--scale-se-max", "inf"],
             vec!["synthetic.json", "--scale-jackknife-blocks", "-1"],
             vec!["synthetic.json", "--scale-jackknife-blocks", "2.5"],
+            vec!["synthetic.json", "--scale-prior-center", "0.849999"],
+            vec!["synthetic.json", "--scale-prior-center", "1.150001"],
+            vec!["synthetic.json", "--scale-prior-center", "NaN"],
+            vec!["synthetic.json", "--scale-prior-center", "inf"],
             vec!["synthetic.json", "--scale-prior-sd", "-0.01"],
             vec!["synthetic.json", "--scale-prior-sd", "NaN"],
             vec!["synthetic.json", "--scale-prior-sd", "inf"],
@@ -1553,6 +1587,8 @@ mod command_tests {
                 "0.02",
                 "--scale-jackknife-blocks",
                 "8",
+                "--scale-prior-center",
+                "1.065",
                 "--scale-prior-sd",
                 "0.04",
                 "--scale-se-inflation",
@@ -1581,6 +1617,7 @@ mod command_tests {
         assert_eq!(config.fit.orientation_offset_ms, 7);
         assert_eq!(config.fit.scale_se_max, 0.02);
         assert_eq!(config.fit.scale_jackknife_blocks, 8);
+        assert_eq!(config.fit.scale_prior_center, 1.065);
         assert_eq!(config.fit.scale_prior_sd, 0.04);
         assert_eq!(config.fit.scale_se_inflation, 1.5);
         assert_eq!(config.fit.scale_se_floor, 0.015);
@@ -1603,6 +1640,88 @@ mod command_tests {
         assert_eq!(config.fit.scale_se_inflation, 1.0);
         assert_eq!(config.fit.scale_se_floor, 0.0);
         assert_eq!(config.fit.scale_hac_lag, 0);
+        for center in ["0.85", "1.15"] {
+            replay_override("--scale-prior-center", center).unwrap()(&mut config);
+            assert_eq!(
+                config.fit.scale_prior_center,
+                center.parse::<f64>().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn calibration_replay_preserves_recorded_prior_source_and_reports_explicit_overrides() {
+        let directory = env::temp_dir().join(format!(
+            "openut-history-cli-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        fs::create_dir(&directory).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-synthetic/scale-107-accel.json");
+        let mut trace = calib_attempt::read(&fixture).unwrap();
+        trace.config.fit.scale_method = ScaleMethod::Staged;
+        trace.config.fit.scale_estimator = ScaleEstimator::Accel;
+        trace.config.fit.scale_prior_center = 1.065;
+        trace.config.fit.scale_prior_sd = 0.03;
+        trace.diagnostics = Some(openut::calib_flow::AttemptDiagnostics {
+            fit: Some(openut_space::calib::FigureEightDiagnostics {
+                scale_prior_source: Some(openut_space::calib::ScalePriorSource::History),
+                scale_history_count: Some(6),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        calib_attempt::write(&directory, &trace).unwrap();
+        let path = fs::read_dir(&directory)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut out = Vec::new();
+        run_calib_replay([path.clone().into_os_string()].into_iter(), &mut out).unwrap();
+        assert!(
+            String::from_utf8(out).unwrap().contains(
+                "scale_prior center 1.065000 sd 0.030000 source history history_count 6\n"
+            )
+        );
+        let mut out = Vec::new();
+        run_calib_replay(
+            [
+                path.clone().into_os_string(),
+                OsString::from("--scale-prior-center"),
+                OsString::from("1.04"),
+            ]
+            .into_iter(),
+            &mut out,
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(out).unwrap().contains(
+                "scale_prior center 1.040000 sd 0.030000 source disabled history_count 0\n"
+            )
+        );
+        for (option, value) in [("--scale-method", "joint"), ("--fix-scale", "true")] {
+            let mut out = Vec::new();
+            run_calib_replay(
+                [
+                    path.clone().into_os_string(),
+                    OsString::from(option),
+                    OsString::from(value),
+                ]
+                .into_iter(),
+                &mut out,
+            )
+            .unwrap();
+            let output = String::from_utf8(out).unwrap();
+            assert!(output.contains("source disabled history_count 0\n"));
+            assert!(!output.contains("source history history_count"));
+        }
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

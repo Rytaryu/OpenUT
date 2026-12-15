@@ -31,6 +31,7 @@ pub struct RunConfig {
     pub body_rotation: BodyRotation,
     pub body_origin: BodyOrigin,
     pub calibration_fix_scale: bool,
+    pub calibration_scale_history: bool,
     pub k4: K4Settings,
     pub setup: SetupConfig,
 }
@@ -44,6 +45,7 @@ impl Default for RunConfig {
             body_rotation: BodyRotation::VIVE_HUB,
             body_origin: BodyOrigin::default(),
             calibration_fix_scale: false,
+            calibration_scale_history: true,
             k4: K4Settings::default(),
             setup: SetupConfig::default(),
         }
@@ -243,10 +245,25 @@ struct SpaceConfig {
     body_origin: Option<Value>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(default)]
 struct CalibrationSettings {
     fix_scale: bool,
+    #[serde(default = "default_scale_history")]
+    scale_history: bool,
+}
+
+fn default_scale_history() -> bool {
+    true
+}
+
+impl Default for CalibrationSettings {
+    fn default() -> Self {
+        Self {
+            fix_scale: false,
+            scale_history: true,
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -563,6 +580,7 @@ impl RunConfig {
                 body_rotation,
                 body_origin,
                 calibration_fix_scale: config.calibration.fix_scale,
+                calibration_scale_history: config.calibration.scale_history,
                 k4: K4Settings::from_file(config.k4, config.tracker)?,
                 setup,
             },
@@ -2231,5 +2249,19 @@ mod tests {
             set_engine_value(&mut engine, "rule-name", &Value::Boolean(true)),
             Err(ConfigWarning::UnknownEngineOption)
         );
+    }
+
+    #[test]
+    fn scale_history_is_experimental_default_with_an_independent_boolean_switch() {
+        assert!(RunConfig::default().calibration_scale_history);
+        for enabled in [false, true] {
+            let parsed = RunConfig::parse(&format!(
+                "[calibration]\nscale_history = {enabled}\nfix_scale = true\n"
+            ))
+            .unwrap();
+            assert_eq!(parsed.calibration_scale_history, enabled);
+            assert!(parsed.calibration_fix_scale);
+        }
+        assert!(RunConfig::parse("[calibration]\nscale_history = 'false'\n").is_err());
     }
 }

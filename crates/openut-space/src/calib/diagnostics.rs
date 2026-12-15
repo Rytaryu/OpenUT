@@ -140,6 +140,9 @@ pub struct StageOneDiagnostics {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FigureEightDiagnostics {
     pub scale_method: Option<ScaleMethod>,
+    pub scale_prior_source: Option<super::ScalePriorSource>,
+    pub scale_history_count: Option<usize>,
+    pub scale_history_update: Option<super::ScaleHistoryUpdate>,
     pub stage2_reference: Option<Stage2Reference>,
     pub scale_estimator: Option<ScaleEstimator>,
     pub scale_estimator_used: Option<ScaleEstimator>,

@@ -72,6 +72,7 @@ impl Method {
         if self == Self::Saved {
             return;
         }
+        config.fit.scale_prior_center = 1.0;
         config.fit.scale_method = if self == Self::Joint3 {
             ScaleMethod::Joint
         } else {

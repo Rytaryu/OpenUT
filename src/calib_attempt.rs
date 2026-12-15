@@ -11,8 +11,8 @@ use std::time::Duration;
 use openut_space::calib::{
     AccelFallback, AxisScore, CountConfig, CountProgress, FigureEightConfig,
     FigureEightDiagnostics, FigureEightFit, FitError, MatchedPair, PairConfig,
-    RefinementDiagnostics, SampleConditions, ScaleEstimator, ScaleMethod, ScaleMode,
-    Stage2Reference, StageOneDiagnostics, TimedSample,
+    RefinementDiagnostics, SampleConditions, ScaleEstimator, ScaleHistorySkip, ScaleHistoryUpdate,
+    ScaleMethod, ScaleMode, ScalePriorSource, Stage2Reference, StageOneDiagnostics, TimedSample,
 };
 use openut_space::{AxisGroup, AxisMap, Calibration, Pose, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -254,6 +254,10 @@ fn default_scale_jackknife_blocks() -> usize {
     FigureEightConfig::default().scale_jackknife_blocks
 }
 
+fn default_scale_prior_center() -> f64 {
+    1.0
+}
+
 fn legacy_scale_prior_sd() -> f64 {
     0.03
 }
@@ -307,6 +311,7 @@ impl From<LegacyConfig> for CalibrationFlowConfig {
             scale_method: ScaleMethod::Joint,
             stage2_reference: Stage2Reference::Pivot,
             scale_estimator: legacy_scale_estimator(),
+            scale_prior_center: default_scale_prior_center(),
             scale_prior_sd: legacy_scale_prior_sd(),
             accel_half_window_ms: legacy_accel_half_window_ms(),
             accel_poly_order: legacy_accel_poly_order(),
@@ -387,6 +392,8 @@ struct SavedFitConfig {
     scale_se_max: f64,
     #[serde(default = "default_scale_jackknife_blocks")]
     scale_jackknife_blocks: usize,
+    #[serde(default = "default_scale_prior_center")]
+    scale_prior_center: f64,
     #[serde(default = "legacy_scale_prior_sd")]
     scale_prior_sd: f64,
     #[serde(default = "default_scale_se_inflation")]
@@ -589,8 +596,57 @@ struct SavedStageOne {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(remote = "ScalePriorSource", rename_all = "snake_case")]
+enum SavedScalePriorSource {
+    History,
+    TooFew,
+    Suspended,
+    Disabled,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "ScaleHistorySkip", rename_all = "snake_case")]
+enum SavedScaleHistorySkip {
+    NotStaged,
+    Fixed,
+    StaticFallback,
+    OutOfRange,
+    Imprecise,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(remote = "ScaleHistoryUpdate")]
+struct SavedScaleHistoryUpdate {
+    added: bool,
+    #[serde(
+        serialize_with = "serialize_scale_history_skip",
+        deserialize_with = "deserialize_scale_history_skip"
+    )]
+    reason: Option<ScaleHistorySkip>,
+    z: Option<f64>,
+    deviation: i8,
+    reset: bool,
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(remote = "FigureEightDiagnostics")]
 struct SavedFitDiagnostics {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_scale_prior_source",
+        deserialize_with = "deserialize_scale_prior_source"
+    )]
+    scale_prior_source: Option<ScalePriorSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scale_history_count: Option<usize>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_scale_history_update",
+        deserialize_with = "deserialize_scale_history_update"
+    )]
+    scale_history_update: Option<ScaleHistoryUpdate>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -839,6 +895,24 @@ macro_rules! saved_vec {
     };
 }
 
+saved_option!(
+    serialize_scale_prior_source,
+    deserialize_scale_prior_source,
+    ScalePriorSource,
+    "SavedScalePriorSource"
+);
+saved_option!(
+    serialize_scale_history_skip,
+    deserialize_scale_history_skip,
+    ScaleHistorySkip,
+    "SavedScaleHistorySkip"
+);
+saved_option!(
+    serialize_scale_history_update,
+    deserialize_scale_history_update,
+    ScaleHistoryUpdate,
+    "SavedScaleHistoryUpdate"
+);
 saved_option!(
     serialize_fit_diagnostics,
     deserialize_fit_diagnostics,
@@ -1342,29 +1416,116 @@ impl fmt::Debug for WriteFailure {
     }
 }
 
+/// A name reserved before post-completion samples finish arriving.
+/// The empty temporary file prevents another writer from claiming the name.
+pub(crate) struct ReservedAttempt {
+    directory: PathBuf,
+    destination: PathBuf,
+    temporary: Option<PathBuf>,
+    file: Option<File>,
+    #[cfg(any(windows, test))]
+    started_at_unix_ms: u64,
+    #[cfg(any(windows, test))]
+    name: String,
+}
+
+#[cfg(any(windows, test))]
+impl ReservedAttempt {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Drop for ReservedAttempt {
+    fn drop(&mut self) {
+        // Windows requires closing the handle before removing its reservation.
+        drop(self.file.take());
+        if let Some(temporary) = self.temporary.take() {
+            let _ = fs::remove_file(temporary);
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn reserve_attempt(
+    directory: &Path,
+    started_at_unix_ms: u64,
+) -> Result<ReservedAttempt, WriteFailure> {
+    let _guard = lock_write(&WRITE_LOCK)?;
+    reserve_attempt_unlocked(directory, started_at_unix_ms)
+}
+
+fn reserve_attempt_unlocked(
+    directory: &Path,
+    started_at_unix_ms: u64,
+) -> Result<ReservedAttempt, WriteFailure> {
+    fs::create_dir_all(directory).map_err(|error| WriteFailure::new("create_directory", error))?;
+    let (destination, temporary, file) = reserve_file(directory, started_at_unix_ms)?;
+    // reserve_file always constructs the ASCII basename from the timestamp and sequence.
+    #[cfg(any(windows, test))]
+    let name = destination
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    Ok(ReservedAttempt {
+        directory: directory.to_owned(),
+        destination,
+        temporary: Some(temporary),
+        file: Some(file),
+        #[cfg(any(windows, test))]
+        started_at_unix_ms,
+        #[cfg(any(windows, test))]
+        name,
+    })
+}
+
 pub(crate) fn write_detailed(directory: &Path, trace: &AttemptTrace) -> Result<(), WriteFailure> {
     // Reservation and retention must observe one complete in-process save at a time.
     let _guard = lock_write(&WRITE_LOCK)?;
     let bytes = trace_bytes(trace)?;
-    fs::create_dir_all(directory).map_err(|error| WriteFailure::new("create_directory", error))?;
-    let (destination, temporary, mut file) = reserve_file(directory, trace.started_at_unix_ms)?;
-    let written = file
-        .write_all(&bytes)
-        .map_err(|error| WriteFailure::new("write_temporary", error))
-        .and_then(|()| {
-            file.sync_all()
-                .map_err(|error| WriteFailure::new("sync_temporary", error))
-        });
-    drop(file);
-    let committed = written.and_then(|()| {
-        fs::rename(&temporary, destination)
-            .map_err(|error| WriteFailure::new("rename_temporary", error))
-    });
-    if committed.is_err() {
-        let _ = fs::remove_file(temporary);
-    }
-    committed?;
+    let reserved = reserve_attempt_unlocked(directory, trace.started_at_unix_ms)?;
+    write_reserved_bytes(reserved, &bytes)
+}
 
+/// Completes a previously reserved recording, preserving its basename in the history.
+#[cfg(any(windows, test))]
+pub(crate) fn write_reserved_detailed(
+    trace: &AttemptTrace,
+    reserved: ReservedAttempt,
+) -> Result<(), WriteFailure> {
+    let _guard = lock_write(&WRITE_LOCK)?;
+    if trace.started_at_unix_ms != reserved.started_at_unix_ms {
+        return Err(WriteFailure::new(
+            "validate_reservation",
+            io::ErrorKind::InvalidInput.into(),
+        ));
+    }
+    let bytes = trace_bytes(trace)?;
+    write_reserved_bytes(reserved, &bytes)
+}
+
+fn write_reserved_bytes(mut reserved: ReservedAttempt, bytes: &[u8]) -> Result<(), WriteFailure> {
+    let file = reserved
+        .file
+        .as_mut()
+        .ok_or_else(|| WriteFailure::new("write_temporary", io::ErrorKind::InvalidInput.into()))?;
+    file.write_all(bytes)
+        .map_err(|error| WriteFailure::new("write_temporary", error))?;
+    file.sync_all()
+        .map_err(|error| WriteFailure::new("sync_temporary", error))?;
+    drop(reserved.file.take());
+    let temporary = reserved
+        .temporary
+        .as_ref()
+        .ok_or_else(|| WriteFailure::new("rename_temporary", io::ErrorKind::InvalidInput.into()))?;
+    fs::rename(temporary, &reserved.destination)
+        .map_err(|error| WriteFailure::new("rename_temporary", error))?;
+    reserved.temporary = None;
+    retain_attempts(&reserved.directory)
+}
+
+fn retain_attempts(directory: &Path) -> Result<(), WriteFailure> {
     let mut files = attempt_files_detailed(
         directory,
         ["retention_list", "retention_entry", "retention_file_type"],
@@ -1443,6 +1604,7 @@ fn trace_values_are_finite(trace: &AttemptTrace) -> bool {
         config.min_correlation,
         config.theta_orientation_weight,
         config.scale_se_max,
+        config.scale_prior_center,
         config.scale_prior_sd,
         config.scale_se_inflation,
         config.scale_se_floor,
@@ -1564,7 +1726,9 @@ fn diagnostics_values_are_finite(diagnostics: &AttemptDiagnostics) -> bool {
             .pair
             .is_none_or(|pair| pair.correlation.is_finite())
         && diagnostics.fit.as_ref().is_none_or(|fit| {
-            fit.static_scale.is_none_or(f64::is_finite)
+            fit.scale_history_update.is_none_or(|update| {
+                update.z.is_none_or(f64::is_finite) && (-1..=1).contains(&update.deviation)
+            }) && fit.static_scale.is_none_or(f64::is_finite)
                 && fit.static_scale_se.is_none_or(f64::is_finite)
                 && fit.static_scale_se_hac.is_none_or(f64::is_finite)
                 && fit.accel_scale.is_none_or(f64::is_finite)
@@ -1783,6 +1947,8 @@ pub(crate) fn attempt_order(name: &str) -> Option<(u64, u64)> {
 
 #[cfg(test)]
 mod accel_tests;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod staged_apply_tests;
 #[cfg(test)]
