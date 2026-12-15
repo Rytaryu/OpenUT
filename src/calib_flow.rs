@@ -2448,8 +2448,14 @@ mod tests {
             "universe_hash".to_owned(),
             "Quat".to_owned(),
         ] {
-            assert!(!line.contains(&secret), "{secret}");
-            assert!(!debug.contains(&secret), "{secret}");
+            assert!(
+                !line.contains(&secret),
+                "unexpected private field in log output"
+            );
+            assert!(
+                !debug.contains(&secret),
+                "unexpected private field in debug output"
+            );
         }
         let mut known = crate::report::KnownValues::default();
         known.add(crate::report::SecretKind::Universe, "9876543210");
