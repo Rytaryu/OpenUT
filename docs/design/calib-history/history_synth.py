@@ -1,19 +1,21 @@
-"""Synthetic check of the scale prior built from post-completion scales (calib-history.md 6).
+"""Synthetic check of the scale prior built from figure-eight estimates (calib-history.md 5.2).
 
 A sequence is a number of nights with two calibrations each.  Every calibration is a
 synthetic attempt of ../calib-accel/synth.py whose true scale is the night's scale.  The
 methods differ only in the prior of the acceleration-term estimate (calib-staged.md 10.3):
 
 - accel-5:      centre 1, tau 5% (the default since v0.1.3)
-- hist-T:       centre from the history of post-completion scales of the earlier attempts
-                of the sequence, with the update rules of calib-history.md 3 and tau = T
-- hist-3-plain: the median of the last entries only (no spread check, no deviation rule)
+- hist-T:       centre from the history of figure-eight estimates (s_hat before shrinking,
+                with scale_se_used) of the earlier attempts of the sequence, with the
+                rules of calib-history.md 3 and tau = T
+- hist-3-plain: the median of the last entries only (no deviation rule)
 - oracle:       the true scale of the night (a lower bound)
 
+The history never uses the post-completion interval (D-325).  The post-completion interval
+of every attempt is used for scoring only (walkthrough.md 4.3.9, synth.overlap_rms).
+
 The rule values below were fixed in calib-history.md before this script was run; they
-were not chosen from its output.  Every attempt is scored on its own post-completion
-interval (walkthrough.md 4.3.9, synth.overlap_rms), which the history of that attempt
-never contains.
+were not chosen from its output.
 
 Usage: python3 -I history_synth.py [--sequences N] [--workers W] [--json FILE]
 Random numbers come from numpy.random.RandomState seeded by (scenario, sequence, attempt).
@@ -32,18 +34,15 @@ import calibref as cr
 import synth
 
 # calib-history.md 3 (values fixed before the run)
-MIN_INTERVAL_S = 8.0
-MAX_SE = 0.015
-MIN_OFF_PIVOT_M = 0.05
-MAX_RMS_M = 0.020
-SCALE_RANGE = (0.85, 1.15)
-HISTORY_LEN = 8
-MIN_ENTRIES = 2
-MAX_SPREAD = 0.03
-DEVIATION = 0.03
+SCALE_RANGE = (0.85, 1.15)  # 3.2: s_hat inside the scale range
+MAX_SE_USED = 0.08          # 3.2: scale_se_used at most 8%
+HISTORY_LEN = 8             # 3.1: the newest 8 entries
+MIN_ENTRIES = 3             # 3.3: at least 3 entries
+DEV_SD = 0.03               # 3.4: sigma_d of the deviation test
+DEV_Z = 2.0                 # 3.4: |z| above 2 is a deviation
 TAU_DEFAULT = 0.05
 
-NIGHTS = 5
+NIGHTS = 7
 PER_NIGHT = 2
 NIGHT_SD = 0.017            # night-to-night sd of the true scale (findings-2026-12-14-night 4.3)
 CHANGE_NIGHT = 3            # 0-based: the environment changes before the 4th night
@@ -58,62 +57,42 @@ SCENARIOS = [
 METHODS = ["accel-5", "hist-2", "hist-3", "hist-5", "hist-3-plain", "oracle"]
 
 
-def after_scale(smp, dp):
-    """Free fit (theta, s, t, e) on the post-completion samples (calib-history.md 2)."""
-    ct, pc, Rc, track = smp["after"]
-    S = cr.pair(ct, pc, Rc, track, dp)
-    if len(S) < 20:
-        return None
-    pm = cr.PosModel(S, scale=None)
-    th = cr.argmin_angle(pm.cost, valid=lambda x: pm.free_scale(x) > 0)
-    if th is None:
-        return None
-    sol = pm.solution(th)
-    return {"scale": sol["scale"], "se": pm.hac(th) / sol["scale"], "rms": sol["rms"],
-            "duration": float(S.t[-1] - S.t[0]), "off_pivot": synth.off_pivot(S.pt, S.Rt)}
-
-
-def eligible(a):
-    return (a is not None and a["duration"] >= MIN_INTERVAL_S and a["se"] <= MAX_SE
-            and a["off_pivot"] >= MIN_OFF_PIVOT_M and a["rms"] <= MAX_RMS_M
-            and SCALE_RANGE[0] <= a["scale"] <= SCALE_RANGE[1])
+def eligible(s_hat, se_used):
+    """calib-history.md 3.2 (the synthetic attempts always complete with the accel estimator)."""
+    return bool(np.isfinite(se_used) and SCALE_RANGE[0] <= s_hat <= SCALE_RANGE[1] and se_used <= MAX_SE_USED)
 
 
 class History:
-    """calib-history.md 3: entries, spread check, deviation (suspend, then reset)."""
+    """calib-history.md 3.3 and 3.4: entries, centre, deviation (suspend, then reset)."""
 
     def __init__(self, rules=True):
         self.rules = rules
-        self.entries = []           # (scale, deviation sign)
+        self.entries = []           # (s_hat, se_used, deviation sign)
         self.suspended = False
         self.resets = self.suspends = 0
 
     def centre(self):
-        v = [s for s, _ in self.entries]
+        v = [s for s, _, _ in self.entries]
         if len(v) < MIN_ENTRIES:
             return None
-        if not self.rules:
-            return float(np.median(v))
-        if self.suspended:
+        if self.rules and self.suspended:
             return None
-        med = float(np.median(v))
-        if 1.4826 * np.median(np.abs(np.array(v) / med - 1.0)) > MAX_SPREAD:
-            return None
-        return med
+        return float(np.median(v))
 
-    def add(self, x):
-        v = [s for s, _ in self.entries]
+    def add(self, s_hat, se_used):
+        v = [s for s, _, _ in self.entries]
         sign = 0
         if self.rules and len(v) >= MIN_ENTRIES:
             c = float(np.median(v))
-            if abs(x / c - 1.0) > DEVIATION:
-                sign = 1 if x > c else -1
-        if sign and self.entries and self.entries[-1][1] == sign:
-            self.entries = [self.entries[-1], (x, sign)]
+            z = (s_hat - c) / np.hypot(se_used, DEV_SD)
+            if abs(z) > DEV_Z:
+                sign = 1 if z > 0 else -1
+        if sign and self.entries and self.entries[-1][2] == sign:
+            self.entries = [self.entries[-1], (s_hat, se_used, sign)]
             self.suspended = False
             self.resets += 1
         else:
-            self.entries.append((x, sign))
+            self.entries.append((s_hat, se_used, sign))
             self.suspended = bool(sign)
             self.suspends += bool(sign)
         self.entries = self.entries[-HISTORY_LEN:]
@@ -158,14 +137,12 @@ def sequence(args):
                 hand, below = synth.truth_errors(smp, T)
                 res[m] = {"scale_err": scales[m] / s_true - 1.0, "overlap": synth.overlap_rms(smp, T),
                           "hand": hand, "below": below}
-            a = after_scale(smp, st1["dp"])
-            ok = eligible(a)
+            ok = eligible(s_hat, se_used)
             if ok:
                 for h in hist.values():
-                    h.add(a["scale"])
+                    h.add(s_hat, se_used)
             rows.append({"night": night, "k": k, "s_true": s_true, "s_hat": s_hat, "se_used": se_used,
-                         "centre": c_rules, "centre_plain": c_plain, "after": a, "eligible": ok,
-                         "methods": res})
+                         "centre": c_rules, "centre_plain": c_plain, "eligible": ok, "methods": res})
     return {"scenario": si, "sequence": q, "rows": rows,
             "resets": hist["rules"].resets, "suspends": hist["rules"].suspends}
 
@@ -182,22 +159,22 @@ def table(results):
     for si, (name, *_rest) in enumerate(SCENARIOS):
         seqs = [r for r in results if r["scenario"] == si]
         rows_all = [row for s in seqs for row in s["rows"]]
-        after = [row["after"] for row in rows_all if row["after"] is not None]
+        rel = np.array([r["s_hat"] / r["s_true"] - 1 for r in rows_all if np.isfinite(r["se_used"])])
+        se = np.array([r["se_used"] for r in rows_all if np.isfinite(r["se_used"])])
+        used = [r for r in rows_all if r["night"] >= 1]
         out.append(f"\n## {name}: {len(seqs)} sequences, {len(rows_all)} attempts")
-        out.append(f"post-completion scale / truth - 1: mean {np.mean([a['scale'] for a, r in zip(after, rows_all)]) :.4f} "
-                   f"(rel err mean {np.mean([r['after']['scale'] / r['s_true'] - 1 for r in rows_all if r['after']]) * 100:+.2f}%, "
-                   f"sd {np.std([r['after']['scale'] / r['s_true'] - 1 for r in rows_all if r['after']]) * 100:.2f}%), "
-                   f"HAC se median {np.median([a['se'] for a in after]) * 100:.2f}%, "
-                   f"eligible {sum(r['eligible'] for r in rows_all)}/{len(rows_all)}")
+        out.append(f"s_hat / truth - 1: mean {rel.mean() * 100:+.2f}%, sd {rel.std() * 100:.2f}%; "
+                   f"se_used median {np.median(se) * 100:.2f}% (10-90%: {np.percentile(se, 10) * 100:.2f}-"
+                   f"{np.percentile(se, 90) * 100:.2f}%); eligible {sum(r['eligible'] for r in rows_all)}/{len(rows_all)}; "
+                   f"nights 2-{NIGHTS} with a history centre {sum(r['centre'] is not None for r in used)}/{len(used)}")
         out.append(f"resets {sum(s['resets'] for s in seqs)}, suspensions {sum(s['suspends'] for s in seqs)}")
-        groups = [("nights 2-5", lambda r: r["night"] >= 1)]
-        if name.startswith("stable"):
-            groups.append(("nights 3-5", lambda r: r["night"] >= 2))
-        else:
-            groups += [("night 2-3 (before)", lambda r: r["night"] in (1, 2)),
+        groups = [(f"nights 2-{NIGHTS}", lambda r: r["night"] >= 1)]
+        if not name.startswith("stable"):
+            groups += [("nights 2-3 (before)", lambda r: r["night"] in (1, 2)),
                        ("change: 1st attempt", lambda r: r["night"] == CHANGE_NIGHT and r["k"] == 0),
                        ("change: 2nd attempt", lambda r: r["night"] == CHANGE_NIGHT and r["k"] == 1),
-                       ("night 5", lambda r: r["night"] == CHANGE_NIGHT + 1)]
+                       ("night 5", lambda r: r["night"] == CHANGE_NIGHT + 1),
+                       ("nights 6-7", lambda r: r["night"] >= CHANGE_NIGHT + 2)]
         out.append("| group | " + " | ".join(METHODS) + " |")
         out.append("|---|" + "---|" * len(METHODS))
         for label, pred in groups:
