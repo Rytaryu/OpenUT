@@ -30,7 +30,8 @@ struct SavedCalibration {
     fingerprint: SavedFingerprint,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct InvalidatedCalibration {
     version: u32,
     needs_recalibration: bool,
@@ -86,6 +87,14 @@ pub fn write(path: &Path, record: &CalibrationRecord) -> io::Result<()> {
     replace_json(path, &SavedCalibration::from(record))
 }
 
+/// Identifies only the explicit persisted setup marker, not a missing or malformed record.
+#[cfg(any(windows, test))]
+pub(crate) fn setup_invalidated(path: &Path) -> io::Result<bool> {
+    Ok(read_bytes(path)?
+        .and_then(|bytes| serde_json::from_slice::<InvalidatedCalibration>(&bytes).ok())
+        .is_some_and(|marker| marker.version == VERSION && marker.needs_recalibration))
+}
+
 /// Records that the old transform no longer applies after tracker map setup.
 pub fn invalidate(path: &Path) -> io::Result<()> {
     replace_json(
@@ -127,7 +136,7 @@ impl SetupInvalidation {
     }
 }
 
-fn replace_json(path: &Path, saved: &impl Serialize) -> io::Result<()> {
+pub(crate) fn replace_json(path: &Path, saved: &impl Serialize) -> io::Result<()> {
     let mut json = serde_json::to_vec_pretty(saved).map_err(io::Error::other)?;
     json.push(b'\n');
     replace_bytes(path, &json)

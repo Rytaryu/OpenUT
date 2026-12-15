@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use openut_space::calib::{
     AccelFallback, FitError, MotionComparison, MotionDiagnostics, MotionFit, ScaleEstimator,
-    ScaleMethod, ScaleMode, Stage2Reference,
+    ScaleHistorySkip, ScaleMethod, ScaleMode, ScalePriorSource, Stage2Reference,
+    scale_history_candidate,
 };
 
 use crate::calib_attempt::AttemptEnd;
@@ -37,6 +38,7 @@ pub fn write_overlap_report(
 /// Writes only the attempt outcome, device indices, and numeric diagnostics.
 pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::Result<()> {
     write_summary_inner(out, attempt, true)?;
+    write_scale_history_report(out, attempt)?;
     if attempt.trace.after.is_none() {
         writeln!(out, "完了後の記録がありません。")?;
     }
@@ -55,6 +57,43 @@ pub fn write_report(out: &mut impl Write, attempt: &CalibrationAttempt) -> io::R
             u8::from(conditions.c4),
             u8::from(conditions.counted),
         )?;
+    }
+    Ok(())
+}
+
+fn write_scale_history_report(
+    out: &mut impl Write,
+    attempt: &CalibrationAttempt,
+) -> io::Result<()> {
+    let config = &attempt.trace.config.fit;
+    let Some(diagnostics) = attempt
+        .trace
+        .diagnostics
+        .as_ref()
+        .and_then(|diagnostics| diagnostics.fit.as_ref())
+    else {
+        return Ok(());
+    };
+    writeln!(
+        out,
+        "scale_prior center {:.6} sd {:.6} source {} history_count {}",
+        config.scale_prior_center,
+        config.scale_prior_sd,
+        diagnostics
+            .scale_prior_source
+            .map_or("disabled", scale_prior_source_name),
+        diagnostics.scale_history_count.unwrap_or(0),
+    )?;
+    match scale_history_candidate(config, diagnostics) {
+        Ok((scale, se)) => writeln!(
+            out,
+            "scale_history_candidate eligible true scale {scale:.6} se {se:.6}"
+        )?,
+        Err(reason) => writeln!(
+            out,
+            "scale_history_candidate eligible false reason {}",
+            scale_history_skip_name(reason)
+        )?,
     }
     Ok(())
 }
@@ -575,6 +614,25 @@ fn fit_error_name(error: FitError) -> &'static str {
         FitError::AxisConflict => "既知の組と食い違う",
         FitError::GripSlipped => "残差または向きのばらつきが上限を超過",
         FitError::ScaleOutOfRange => "倍率が範囲外",
+    }
+}
+
+fn scale_prior_source_name(source: ScalePriorSource) -> &'static str {
+    match source {
+        ScalePriorSource::History => "history",
+        ScalePriorSource::TooFew => "too_few",
+        ScalePriorSource::Suspended => "suspended",
+        ScalePriorSource::Disabled => "disabled",
+    }
+}
+
+fn scale_history_skip_name(reason: ScaleHistorySkip) -> &'static str {
+    match reason {
+        ScaleHistorySkip::NotStaged => "not_staged",
+        ScaleHistorySkip::Fixed => "fixed",
+        ScaleHistorySkip::StaticFallback => "static_fallback",
+        ScaleHistorySkip::OutOfRange => "out_of_range",
+        ScaleHistorySkip::Imprecise => "imprecise",
     }
 }
 

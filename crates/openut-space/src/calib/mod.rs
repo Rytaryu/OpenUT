@@ -6,6 +6,7 @@ mod collect;
 mod count;
 mod diagnostics;
 mod discrepancy;
+mod history;
 #[path = "legacy/axis_search.rs"]
 mod legacy_axis_search;
 #[path = "legacy/solve.rs"]
@@ -34,6 +35,11 @@ pub use discrepancy::{
     AngleResidualBin, PredictionBin, PredictionDiagnostics, PredictionSample, ResidualBin,
     ResidualDiagnostics, TimeEstimate, TimeSearch, TimeSearchReason, VrTiming,
     estimate_grip_timing, estimate_vr_timing, prediction_errors, residual_diagnostics,
+};
+pub use history::{
+    SCALE_HISTORY_LIMIT, SCALE_HISTORY_PRIOR_SD, ScaleHistory, ScaleHistoryClear,
+    ScaleHistoryEntry, ScaleHistorySkip, ScaleHistoryUpdate, ScalePrior, ScalePriorSource,
+    scale_history_candidate,
 };
 pub use motion::{MotionComparison, MotionDiagnostics, MotionFit};
 pub use overlap::{
@@ -120,7 +126,9 @@ pub struct FigureEightConfig {
     pub scale_se_max: f64,
     /// Contiguous controller-time blocks used to estimate scale uncertainty.
     pub scale_jackknife_blocks: usize,
-    /// Prior standard deviation around scale one; zero retains the CA-2 switch.
+    /// Prior center for scale shrinkage.
+    pub scale_prior_center: f64,
+    /// Prior standard deviation; zero retains the CA-2 switch.
     pub scale_prior_sd: f64,
     /// Inflation applied to the larger jackknife/HAC scale standard error.
     pub scale_se_inflation: f64,
@@ -169,6 +177,7 @@ impl Default for FigureEightConfig {
             scale_observability_min_m: 0.01,
             scale_se_max: 0.015,
             scale_jackknife_blocks: 6,
+            scale_prior_center: 1.0,
             scale_prior_sd: 0.05,
             scale_se_inflation: 1.25,
             scale_se_floor: 0.01,

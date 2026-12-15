@@ -1,0 +1,341 @@
+use super::*;
+use crate::calib_attempt_report::{write_report, write_summary};
+use crate::calib_flow::{CalibrationAttempt, replay_attempt};
+use crate::paths::TestDirectory;
+use openut_space::calib::scale_history_candidate;
+
+fn trace() -> AttemptTrace {
+    let mut config = CalibrationFlowConfig::default();
+    config.fit.scale_prior_center = 1.065;
+    config.fit.scale_prior_sd = 0.03;
+    AttemptTrace {
+        started_at_unix_ms: 123,
+        button_start: None,
+        config,
+        elapsed: Duration::from_secs(8),
+        events: Vec::new(),
+        end: AttemptEnd::Completed,
+        diagnostics: Some(AttemptDiagnostics {
+            fit: Some(FigureEightDiagnostics {
+                scale_method: Some(ScaleMethod::Staged),
+                scale_estimator_used: Some(ScaleEstimator::Accel),
+                scale_mode: Some(ScaleMode::Shrunk),
+                accel_scale: Some(1.049),
+                scale_se_used: Some(0.042),
+                scale_prior_source: Some(ScalePriorSource::History),
+                scale_history_count: Some(6),
+                scale_history_update: Some(ScaleHistoryUpdate {
+                    added: true,
+                    reason: None,
+                    z: Some(-0.31),
+                    deviation: 0,
+                    reset: false,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        steamvr: None,
+        dashboard: None,
+        after: None,
+    }
+}
+
+#[test]
+fn scale_history_configuration_and_diagnostics_round_trip_without_a_version_change() {
+    let input = trace();
+    let bytes = to_bytes(&input).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["version"], 3);
+    assert_eq!(json["config"]["fit"]["scale_prior_center"], 1.065);
+    assert_eq!(json["config"]["fit"]["scale_prior_sd"], 0.03);
+    assert_eq!(json["diagnostics"]["fit"]["scale_prior_source"], "history");
+    assert_eq!(json["diagnostics"]["fit"]["scale_history_count"], 6);
+    assert_eq!(
+        json["diagnostics"]["fit"]["scale_history_update"]["added"],
+        true
+    );
+    let directory = TestDirectory::new().unwrap();
+    write(&directory.0, &input).unwrap();
+    let path = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+    let decoded = read_current(&path).unwrap();
+    assert_eq!(decoded, input);
+    assert_eq!(to_bytes(&decoded).unwrap(), bytes);
+}
+
+#[test]
+fn old_recordings_default_to_center_one_and_absent_history_diagnostics_remain_absent() {
+    let directory = TestDirectory::new().unwrap();
+    let path = directory.0.join("old-center.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&to_bytes(&trace()).unwrap()).unwrap();
+    old["config"]["fit"]
+        .as_object_mut()
+        .unwrap()
+        .remove("scale_prior_center");
+    for field in [
+        "scale_prior_source",
+        "scale_history_count",
+        "scale_history_update",
+    ] {
+        old["diagnostics"]["fit"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+    }
+    fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+    let decoded = read_current(&path).unwrap();
+    assert_eq!(decoded.config.fit.scale_prior_center, 1.0);
+    let fit = decoded.diagnostics.as_ref().unwrap().fit.as_ref().unwrap();
+    assert_eq!(fit.scale_prior_source, None);
+    assert_eq!(fit.scale_history_count, None);
+    assert_eq!(fit.scale_history_update, None);
+    for name in [
+        "2026-12-01-scale-out-of-range.json",
+        "2026-12-01-grip-slipped.json",
+    ] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-attempts")
+            .join(name);
+        let recorded = read(&path).unwrap();
+        assert_eq!(recorded.config.fit.scale_prior_center, 1.0);
+        let baseline = replay_attempt(&recorded, recorded.config.clone()).unwrap();
+        let mut explicit = recorded.config.clone();
+        explicit.fit.scale_prior_center = 1.0;
+        assert_eq!(
+            replay_attempt(&recorded, explicit).unwrap().trace,
+            baseline.trace
+        );
+    }
+}
+
+#[test]
+fn all_history_sources_and_skip_reasons_keep_their_machine_readable_names() {
+    let directory = TestDirectory::new().unwrap();
+    let path = directory.0.join("history-enums.json");
+    for (source, name) in [
+        (ScalePriorSource::History, "history"),
+        (ScalePriorSource::TooFew, "too_few"),
+        (ScalePriorSource::Suspended, "suspended"),
+        (ScalePriorSource::Disabled, "disabled"),
+    ] {
+        let mut input = trace();
+        input
+            .diagnostics
+            .as_mut()
+            .unwrap()
+            .fit
+            .as_mut()
+            .unwrap()
+            .scale_prior_source = Some(source);
+        let bytes = to_bytes(&input).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["diagnostics"]["fit"]["scale_prior_source"], name);
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(read(&path).unwrap(), input);
+    }
+    for (reason, name) in [
+        (ScaleHistorySkip::NotStaged, "not_staged"),
+        (ScaleHistorySkip::Fixed, "fixed"),
+        (ScaleHistorySkip::StaticFallback, "static_fallback"),
+        (ScaleHistorySkip::OutOfRange, "out_of_range"),
+        (ScaleHistorySkip::Imprecise, "imprecise"),
+    ] {
+        let mut input = trace();
+        input
+            .diagnostics
+            .as_mut()
+            .unwrap()
+            .fit
+            .as_mut()
+            .unwrap()
+            .scale_history_update = Some(ScaleHistoryUpdate {
+            added: false,
+            reason: Some(reason),
+            z: None,
+            deviation: 0,
+            reset: false,
+        });
+        let bytes = to_bytes(&input).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            json["diagnostics"]["fit"]["scale_history_update"]["reason"],
+            name
+        );
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(read(&path).unwrap(), input);
+    }
+    let mut unknown: serde_json::Value =
+        serde_json::from_slice(&to_bytes(&trace()).unwrap()).unwrap();
+    unknown["diagnostics"]["fit"]["scale_prior_source"] = serde_json::json!("unknown");
+    fs::write(&path, serde_json::to_vec(&unknown).unwrap()).unwrap();
+    assert_eq!(read(&path).unwrap_err().kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn replay_reports_the_prior_and_history_eligibility_without_adding_to_live_summary() {
+    let attempt = CalibrationAttempt { trace: trace() };
+    let mut out = Vec::new();
+    write_report(&mut out, &attempt).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("scale_prior center 1.065000 sd 0.030000 source history history_count 6\n")
+    );
+    assert!(out.contains("scale_history_candidate eligible true scale 1.049000 se 0.042000\n"));
+    let mut fallback = attempt.clone();
+    fallback
+        .trace
+        .diagnostics
+        .as_mut()
+        .unwrap()
+        .fit
+        .as_mut()
+        .unwrap()
+        .scale_estimator_used = Some(ScaleEstimator::Static);
+    let mut out = Vec::new();
+    write_report(&mut out, &fallback).unwrap();
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .contains("scale_history_candidate eligible false reason static_fallback\n")
+    );
+    let mut summary = Vec::new();
+    write_summary(&mut summary, &attempt).unwrap();
+    assert!(
+        !String::from_utf8(summary)
+            .unwrap()
+            .contains("scale_prior center")
+    );
+}
+
+#[test]
+fn synthetic_replay_uses_the_saved_prior_center_and_candidate_ignores_after_samples() {
+    for name in ["scale-107-accel.json", "scale-100-static.json"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-synthetic")
+            .join(name);
+        let mut recorded = read(&path).unwrap();
+        recorded.config.fit.scale_method = ScaleMethod::Staged;
+        recorded.config.fit.scale_estimator = ScaleEstimator::Accel;
+        recorded.config.fit.scale_prior_center = 1.065;
+        recorded.config.fit.scale_prior_sd = 0.03;
+        let baseline = replay_attempt(&recorded, recorded.config.clone()).unwrap();
+        let diagnostic = baseline
+            .trace
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .fit
+            .as_ref()
+            .unwrap();
+        let (scale, se) = scale_history_candidate(&recorded.config.fit, diagnostic).unwrap();
+        assert!((scale - diagnostic.accel_scale.unwrap()).abs() < 1e-12);
+        assert!((se - diagnostic.scale_se_used.unwrap()).abs() < 1e-12);
+        let posterior = diagnostic.fit.unwrap().calibration.scale;
+        let weight = 0.03_f64.powi(2) / (0.03_f64.powi(2) + se.powi(2));
+        assert!((posterior - (1.065 + weight * (scale - 1.065))).abs() < 1e-12);
+        let directory = TestDirectory::new().unwrap();
+        write(&directory.0, &baseline.trace).unwrap();
+        let saved_path = attempt_files(&directory.0).unwrap().pop().unwrap().1;
+        let saved = read_current(&saved_path).unwrap();
+        let replayed = replay_attempt(&saved, saved.config.clone()).unwrap();
+        assert_eq!(
+            replayed
+                .trace
+                .diagnostics
+                .as_ref()
+                .unwrap()
+                .fit
+                .as_ref()
+                .unwrap()
+                .fit
+                .unwrap()
+                .calibration
+                .scale,
+            posterior
+        );
+        recorded.after = None;
+        let without_after = replay_attempt(&recorded, recorded.config.clone()).unwrap();
+        let diagnostic = without_after
+            .trace
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .fit
+            .as_ref()
+            .unwrap();
+        let (without_scale, without_se) =
+            scale_history_candidate(&recorded.config.fit, diagnostic).unwrap();
+        assert_eq!((without_scale, without_se), (scale, se));
+    }
+}
+
+#[test]
+fn nonfinite_prior_center_and_history_z_cannot_be_written_as_null() {
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut input = trace();
+        input.config.fit.scale_prior_center = value;
+        assert_eq!(
+            to_bytes(&input).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        let mut input = trace();
+        input
+            .diagnostics
+            .as_mut()
+            .unwrap()
+            .fit
+            .as_mut()
+            .unwrap()
+            .scale_history_update
+            .as_mut()
+            .unwrap()
+            .z = Some(value);
+        assert_eq!(
+            to_bytes(&input).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn early_attempt_reservation_keeps_its_actual_name_across_later_writes() {
+    let directory = TestDirectory::new().unwrap();
+    let input = trace();
+    write(&directory.0, &input).unwrap();
+    let first_name = "attempt-00000000000000000123-00000000000000000000.json";
+    let first_bytes = fs::read(directory.0.join(first_name)).unwrap();
+    let pending = reserve_attempt(&directory.0, 123).unwrap();
+    assert_eq!(
+        pending.name(),
+        "attempt-00000000000000000123-00000000000000000001.json"
+    );
+    let reserved = reserve_attempt(&directory.0, 123).unwrap();
+    let name = reserved.name().to_owned();
+    assert_eq!(
+        name,
+        "attempt-00000000000000000123-00000000000000000002.json"
+    );
+    assert!(!directory.0.join(&name).exists());
+    write(&directory.0, &input).unwrap();
+    write_reserved_detailed(&input, reserved).unwrap();
+    assert_eq!(read(&directory.0.join(&name)).unwrap(), input);
+    assert_eq!(fs::read(directory.0.join(first_name)).unwrap(), first_bytes);
+    assert!(!directory.0.join(format!(".{name}.tmp")).exists());
+    let pending_name = pending.name().to_owned();
+    drop(pending);
+    assert!(!directory.0.join(format!(".{pending_name}.tmp")).exists());
+}
+
+#[test]
+fn abandoned_or_mismatched_reserved_attempt_does_not_leave_a_recording_or_temp_file() {
+    let directory = TestDirectory::new().unwrap();
+    let reserved = reserve_attempt(&directory.0, 123).unwrap();
+    let name = reserved.name().to_owned();
+    let mut input = trace();
+    input.started_at_unix_ms += 1;
+    let error = write_reserved_detailed(&input, reserved).err().unwrap();
+    assert_eq!(error.operation(), "validate_reservation");
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(!directory.0.join(&name).exists());
+    assert!(!directory.0.join(format!(".{name}.tmp")).exists());
+}

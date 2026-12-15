@@ -9,6 +9,7 @@ pub mod calib_attempt_report;
 pub mod calib_compare;
 pub mod calib_file;
 pub mod calib_flow;
+pub mod calib_history;
 pub mod config;
 pub mod discover;
 pub mod dongle_send;

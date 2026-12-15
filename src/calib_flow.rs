@@ -8,7 +8,8 @@ use std::time::Duration;
 use openut_space::calib::{
     CountProgress, FigureEightCollector, FigureEightConfig, FigureEightDiagnostics, FigureEightFit,
     FigureEightFitStep, FitError, MatchedPair, MotionDiagnostics, PendingFigureEightFit,
-    SampleConditions, TimedSample,
+    SampleConditions, ScaleHistory, ScaleHistoryEntry, ScaleHistoryUpdate, ScaleMethod, ScalePrior,
+    TimedSample, scale_history_candidate,
 };
 use openut_space::fingerprint::{SpaceChange, SpaceDifference, SpaceFingerprint};
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
@@ -494,6 +495,11 @@ pub struct CalibrationFlow {
     attempt_started_at: Option<Duration>,
     after: Option<AfterCollection>,
     last_observed_at: Duration,
+    scale_history: Option<ScaleHistory>,
+    scale_history_enabled: bool,
+    scale_history_prior: Option<ScalePrior>,
+    base_scale_prior_sd: f64,
+    pending_history_attempt: Option<u64>,
 }
 
 impl CalibrationFlow {
@@ -502,6 +508,7 @@ impl CalibrationFlow {
         configured_axis: AxisMap,
         saved: Option<CalibrationRecord>,
     ) -> Self {
+        let base_scale_prior_sd = config.fit.scale_prior_sd;
         Self {
             config,
             configured_axis,
@@ -523,6 +530,79 @@ impl CalibrationFlow {
             attempt_started_at: None,
             after: None,
             last_observed_at: Duration::ZERO,
+            scale_history: None,
+            scale_history_enabled: false,
+            scale_history_prior: None,
+            base_scale_prior_sd,
+            pending_history_attempt: None,
+        }
+    }
+
+    /// Supplies freshly loaded evidence before a live attempt, without changing an active fit.
+    pub fn set_scale_history(&mut self, history: ScaleHistory, enabled: bool) {
+        if !matches!(self.state, State::Collecting(_) | State::Saving(_)) {
+            self.scale_history = Some(history);
+            self.scale_history_enabled = enabled;
+        }
+    }
+
+    pub fn scale_history(&self) -> Option<&ScaleHistory> {
+        self.scale_history.as_ref()
+    }
+
+    pub fn scale_history_prior(&self) -> Option<ScalePrior> {
+        self.scale_history_prior
+    }
+
+    pub fn pending_history_attempt(&self) -> Option<u64> {
+        self.pending_history_attempt
+    }
+
+    /// Adds evidence immediately after persistence succeeds, before after-motion recording ends.
+    /// The caller reserves the real attempt filename first and supplies its basename here.
+    pub fn commit_scale_history(
+        &mut self,
+        completed_at: String,
+        filename: String,
+    ) -> Option<ScaleHistoryUpdate> {
+        let started_at = self.pending_history_attempt.take()?;
+        let history = self.scale_history.as_mut()?;
+        let attempt = self
+            .pending_attempt
+            .as_mut()
+            .or_else(|| self.after.as_mut().map(|after| &mut after.attempt))
+            .or_else(|| {
+                self.finished_attempts
+                    .iter_mut()
+                    .rev()
+                    .find(|attempt| attempt.trace.started_at_unix_ms == started_at)
+            })?;
+        if attempt.trace.started_at_unix_ms != started_at
+            || attempt.trace.end != AttemptEnd::Completed
+        {
+            return None;
+        }
+        let fit = attempt.trace.diagnostics.as_mut()?.fit.as_mut()?;
+        let update = match scale_history_candidate(&attempt.trace.config.fit, fit) {
+            Ok((scale, se)) => history.add(ScaleHistoryEntry {
+                completed_at,
+                attempt: filename,
+                scale,
+                se,
+                deviation: 0,
+            }),
+            Err(reason) => ScaleHistoryUpdate::skipped(reason),
+        };
+        fit.scale_history_update = Some(update);
+        Some(update)
+    }
+
+    fn annotate_scale_prior(prior: Option<ScalePrior>, diagnostics: &mut FigureEightDiagnostics) {
+        if diagnostics.scale_method == Some(ScaleMethod::Staged)
+            && let Some(prior) = prior
+        {
+            diagnostics.scale_prior_source = Some(prior.source);
+            diagnostics.scale_history_count = Some(prior.count);
         }
     }
 
@@ -628,6 +708,14 @@ impl CalibrationFlow {
             return false;
         }
         self.finish_after_at(now, AfterEnd::NewAttempt);
+        if let Some(history) = &self.scale_history {
+            let mut configured = self.config.fit.clone();
+            configured.scale_prior_sd = self.base_scale_prior_sd;
+            let prior = history.prior(self.scale_history_enabled, &configured);
+            self.config.fit.scale_prior_center = prior.center;
+            self.config.fit.scale_prior_sd = prior.sd;
+            self.scale_history_prior = Some(prior);
+        }
         let Some(fingerprint) = self.fingerprint else {
             let failure = CalibrationFailure::SpaceUnavailable;
             self.state = State::Failed(failure);
@@ -751,6 +839,11 @@ impl CalibrationFlow {
             unix_ms.saturating_sub(elapsed_ms),
             Some(start),
         )
+    }
+
+    pub fn button_start_pending(&mut self, now: Duration) -> bool {
+        self.refresh_button_context(now);
+        self.buttons.pending()
     }
 
     pub fn ignored_button_releases(&self) -> u64 {
@@ -1125,7 +1218,8 @@ impl CalibrationFlow {
         if let Some(pending) = attempt.pending_fit.take() {
             // No collection, retry throttle, or deadline check may alter the
             // frozen stage-one input at this boundary.
-            let (outcome, diagnostics) = pending.finish();
+            let (outcome, mut diagnostics) = pending.finish();
+            Self::annotate_scale_prior(self.scale_history_prior, &mut diagnostics);
             observe(&attempt.collector, &self.config.fit, &diagnostics);
             attempt.last_fit = Some(diagnostics);
             attempt.last_fit_error = outcome.as_ref().err().copied();
@@ -1176,7 +1270,8 @@ impl CalibrationFlow {
             attempt.collector.flush_mature_fit_samples(&self.config.fit);
         }
         attempt.last_fit_at = Some(now);
-        let (result, diagnostics) = fit(&attempt.collector, &self.config.fit);
+        let (result, mut diagnostics) = fit(&attempt.collector, &self.config.fit);
+        Self::annotate_scale_prior(self.scale_history_prior, &mut diagnostics);
         observe(&attempt.collector, &self.config.fit, &diagnostics);
         attempt.last_fit = Some(diagnostics);
         attempt.last_fit_error = result.as_ref().err().copied();
@@ -1252,6 +1347,11 @@ impl CalibrationFlow {
         save.writes = save.writes.saturating_add(1);
         self.update_save_retries(save);
         if succeeded {
+            self.pending_history_attempt = self.scale_history.as_ref().and_then(|_| {
+                self.pending_attempt
+                    .as_ref()
+                    .map(|attempt| attempt.trace.started_at_unix_ms)
+            });
             self.record = Some(save.record);
             self.last_calibration_completed_at = Some(self.last_observed_at);
             self.needs_recalibration = self.fingerprint.is_some_and(|current| {
@@ -1323,6 +1423,11 @@ impl CalibrationFlow {
         self.update_save_retries(save);
         match result.result {
             Ok(()) => {
+                self.pending_history_attempt = self.scale_history.as_ref().and_then(|_| {
+                    self.pending_attempt
+                        .as_ref()
+                        .map(|attempt| attempt.trace.started_at_unix_ms)
+                });
                 save.written_at = Some(result.finished_at);
                 self.record = Some(save.record);
                 self.last_calibration_completed_at = Some(result.finished_at);
@@ -3099,5 +3204,175 @@ mod tests {
             attempt.hint(now, &flow.config),
             Some(CalibrationHint::Small)
         );
+    }
+
+    fn history_saving_fixture(enabled: bool) -> CalibrationFlow {
+        use openut_space::calib::{ScaleEstimator, ScaleHistoryEntry};
+        let mut flow = timing_flow();
+        flow.cancel_at(Duration::ZERO);
+        flow.take_attempts();
+        let history = ScaleHistory {
+            entries: [1.02, 1.04]
+                .into_iter()
+                .map(|scale| ScaleHistoryEntry {
+                    completed_at: "2026-12-15T00:00:00.000Z".into(),
+                    attempt: "attempt-synthetic.json".into(),
+                    scale,
+                    se: 0.04,
+                    deviation: 0,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        flow.set_scale_history(history, enabled);
+        assert!(flow.start_at(Duration::ZERO, 1_797_300_000_000));
+        assert_eq!(flow.config.fit.scale_prior_center, 1.0);
+        for ms in (0..=3_000).step_by(5) {
+            varying_speed_samples(&mut flow, 0, ms);
+        }
+        flow.tick_with_fitter(Duration::from_secs(3), 1_797_300_003, |_, config| {
+            assert_eq!(config.scale_prior_center, 1.0);
+            (
+                Ok(FigureEightFit {
+                    scale_mode: ScaleMode::Shrunk,
+                    ..fake_success()
+                }),
+                FigureEightDiagnostics {
+                    scale_method: Some(ScaleMethod::Staged),
+                    scale_mode: Some(ScaleMode::Shrunk),
+                    scale_estimator_used: Some(ScaleEstimator::Accel),
+                    accel_scale: Some(1.08),
+                    scale_se_used: Some(0.04),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+        flow
+    }
+
+    #[test]
+    fn history_commit_precedes_after_recording_and_next_attempt_uses_updated_snapshot() {
+        use openut_space::calib::ScalePriorSource;
+        let mut flow = history_saving_fixture(true);
+        assert_eq!(flow.scale_history().unwrap().entries.len(), 2);
+        assert!(flow.pending_history_attempt().is_none());
+        let frozen = flow.config.fit.clone();
+        flow.set_scale_history(ScaleHistory::default(), false);
+        assert_eq!(flow.config.fit, frozen);
+        assert_eq!(flow.scale_history().unwrap().entries.len(), 2);
+        flow.poll_save(Duration::from_millis(3_001), true, |_| {
+            write_result(3_002, true)
+        });
+        assert!(flow.after_window().is_some());
+        assert_eq!(flow.pending_history_attempt(), Some(1_797_300_000_000));
+        let update = flow
+            .commit_scale_history(
+                "2026-12-15T00:00:03.002Z".into(),
+                "attempt-synthetic.json".into(),
+            )
+            .unwrap();
+        assert!(update.added);
+        assert_eq!(
+            flow.scale_history().unwrap().entries.last().unwrap().scale,
+            1.08
+        );
+        let fit = flow
+            .after
+            .as_ref()
+            .unwrap()
+            .attempt
+            .trace
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .fit
+            .as_ref()
+            .unwrap();
+        assert_eq!(fit.scale_prior_source, Some(ScalePriorSource::TooFew));
+        assert_eq!(fit.scale_history_count, Some(2));
+        assert_eq!(fit.scale_history_update, Some(update));
+        assert!(
+            flow.commit_scale_history("2026-12-15T00:00:03.002Z".into(), "duplicate.json".into())
+                .is_none()
+        );
+        assert!(flow.start_at(Duration::from_secs(4), 1_797_300_004_000));
+        assert_eq!(flow.config.fit.scale_prior_center, 1.04);
+        assert_eq!(flow.config.fit.scale_prior_sd, 0.03);
+        assert_eq!(
+            flow.scale_history_prior().unwrap().source,
+            ScalePriorSource::History
+        );
+        assert_eq!(flow.take_attempts().len(), 1);
+    }
+
+    #[test]
+    fn disabled_history_still_accumulates_and_failed_save_or_cancel_does_not() {
+        let mut disabled = history_saving_fixture(false);
+        disabled.finish_save(true);
+        assert!(
+            disabled
+                .commit_scale_history(
+                    "2026-12-15T00:00:03.000Z".into(),
+                    "attempt-synthetic.json".into()
+                )
+                .unwrap()
+                .added
+        );
+        assert!(disabled.start_at(Duration::from_secs(4), 4_000));
+        assert_eq!(disabled.config.fit.scale_prior_center, 1.0);
+        assert_eq!(disabled.config.fit.scale_prior_sd, 0.05);
+        assert_eq!(disabled.scale_history().unwrap().entries.len(), 3);
+        for cancel in [false, true] {
+            let mut flow = history_saving_fixture(true);
+            if cancel {
+                flow.cancel_at(Duration::from_secs(3));
+            } else {
+                flow.finish_save(false);
+            }
+            assert!(flow.pending_history_attempt().is_none());
+            assert_eq!(flow.scale_history().unwrap().entries.len(), 2);
+            for attempt in flow.take_attempts() {
+                assert!(
+                    attempt
+                        .trace
+                        .diagnostics
+                        .unwrap()
+                        .fit
+                        .unwrap()
+                        .scale_history_update
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn history_write_failure_preserves_applied_calibration_and_reload_uses_only_persisted_evidence()
+    {
+        let mut flow = history_saving_fixture(true);
+        flow.finish_save(true);
+        let applied = flow.active();
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let mut storage =
+            crate::calib_history::AttemptStore::new(Some(directory.0.join("attempts")));
+        assert!(
+            crate::calib_history::persist_completed(
+                &mut flow,
+                Some(&directory.0),
+                &mut storage,
+                "2026-12-15T00:00:03.000Z".into()
+            )
+            .is_err()
+        );
+        assert_eq!(flow.active(), applied);
+        assert!(matches!(
+            flow.view().status,
+            CalibrationStatus::Completed { .. }
+        ));
+        flow.set_scale_history(ScaleHistory::default(), true);
+        assert!(flow.start_at(Duration::from_secs(4), 4_000));
+        assert_eq!(flow.config.fit.scale_prior_center, 1.0);
+        assert_eq!(flow.config.fit.scale_prior_sd, 0.05);
     }
 }

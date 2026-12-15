@@ -59,13 +59,22 @@ fn selected_methods_keep_order_and_reject_unknown_empty_or_repeated_names() {
 
 #[test]
 fn definitions_set_ranges_and_priors_without_changing_common_overrides() {
+    let mut saved = CalibrationFlowConfig::default();
+    saved.fit.scale_prior_center = 1.065;
+    saved.fit.scale_prior_sd = 0.03;
+    let expected_saved = saved.clone();
+    Method::Saved.configure(&mut saved);
+    assert_eq!(saved, expected_saved);
+
     for method in Method::ALL.into_iter().filter(|m| *m != Method::Saved) {
         let mut config = CalibrationFlowConfig::default();
         config.fit.accel_half_window_ms = 200;
+        config.fit.scale_prior_center = 1.065;
         config.fit.fix_scale = true;
         let prior = config.fit.scale_prior_sd;
         method.configure(&mut config);
         assert_eq!(config.fit.accel_half_window_ms, 200);
+        assert_eq!(config.fit.scale_prior_center, 1.0);
         assert!(config.fit.fix_scale);
         let joint = method == Method::Joint3;
         assert_eq!(
