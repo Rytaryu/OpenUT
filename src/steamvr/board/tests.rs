@@ -4,6 +4,8 @@ use crate::calib_flow::{CalibrationFailure, CalibrationHint};
 
 use super::*;
 
+mod calibration_poll;
+
 const HANDLES: OverlayHandles = OverlayHandles {
     dashboard: 41,
     thumbnail: 42,
