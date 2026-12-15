@@ -331,10 +331,15 @@ impl Segment {
     }
 }
 fn line(record: &Record) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    tests::ENCODED_LINES.with(|count| count.set(count.get() + 1));
     let mut bytes = serde_json::to_vec(record)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
+
+#[cfg(test)]
+mod tests;
 
 struct Session<'a> {
     root: &'a Path,
@@ -428,11 +433,12 @@ fn record(
     let finish = args.ending.lock().unwrap_or_else(|e| e.into_inner());
     session.gap = session.gap.saturating_add(finish.gap);
     if session.segment.is_some() && session.gap > 0 {
-        let _ = session.append(&Record::Note {
+        let bytes = line(&Record::Note {
             mono_us: session.last_us,
             wall_ms: session.last_wall,
             text: Note::RecordGap(u128::from(session.gap)),
         })?;
+        let _ = session.append(session.last_us, &bytes)?;
     }
     session.close(
         finish
@@ -543,15 +549,14 @@ impl Session<'_> {
         });
         Ok(true)
     }
-    fn append(&mut self, record: &Record) -> io::Result<bool> {
-        let bytes = line(record)?;
+    fn append(&mut self, mono: u64, bytes: &[u8]) -> io::Result<bool> {
         let Some(segment) = self.segment.as_mut() else {
             return Ok(false);
         };
-        if segment.append(&bytes, self.budget, &*self.args.config.files)? {
+        if segment.append(bytes, self.budget, &*self.args.config.files)? {
             Ok(true)
         } else {
-            self.pause(record.mono_us(), self.last_wall)?;
+            self.pause(mono, self.last_wall)?;
             Ok(false)
         }
     }
@@ -588,34 +593,34 @@ impl Session<'_> {
                 wall_ms: at.wall_ms,
             },
         };
-        let bytes = line(&record)?.len() as u64;
+        // Keep each complete line, including its newline, for both the byte
+        // limit check and the eventual write (even when a segment rotates).
+        let bytes = line(&record)?;
         let gap_bytes = if self.gap > 0 {
-            line(&Record::Note {
+            Some(line(&Record::Note {
                 mono_us: mono,
                 wall_ms: at.wall_ms,
                 text: Note::RecordGap(u128::from(self.gap)),
-            })?
-            .len() as u64
+            })?)
         } else {
-            0
+            None
         };
         let tick_bytes = if matches!(record, Record::Input(_))
             && mono.saturating_sub(self.last_tick) >= TICK_US
         {
-            line(&Record::Tick {
+            Some(line(&Record::Tick {
                 mono_us: mono,
                 wall_ms: at.wall_ms,
-            })?
-            .len() as u64
+            })?)
         } else {
-            0
+            None
         };
         let rotate = self.segment.as_ref().is_some_and(|s| {
             mono.saturating_sub(s.first_us) >= self.args.config.limits.segment_us
                 || s.bytes
-                    .saturating_add(bytes)
-                    .saturating_add(gap_bytes)
-                    .saturating_add(tick_bytes)
+                    .saturating_add(bytes.len() as u64)
+                    .saturating_add(gap_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64))
+                    .saturating_add(tick_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64))
                     .saturating_add(s.footer)
                     > self.args.config.limits.segment_bytes
         });
@@ -630,12 +635,8 @@ impl Session<'_> {
             self.gap = self.gap.saturating_add(1);
             return Ok(true);
         }
-        if self.gap > 0 {
-            if !self.append(&Record::Note {
-                mono_us: mono,
-                wall_ms: at.wall_ms,
-                text: Note::RecordGap(u128::from(self.gap)),
-            })? {
+        if let Some(bytes) = gap_bytes {
+            if !self.append(mono, &bytes)? {
                 self.gap = self.gap.saturating_add(1);
                 return Ok(true);
             }
@@ -644,7 +645,7 @@ impl Session<'_> {
         if matches!(record, Record::Tick { .. }) && mono.saturating_sub(self.last_tick) < TICK_US {
             return Ok(true);
         }
-        if !self.append(&record)? {
+        if !self.append(mono, &bytes)? {
             self.gap = self.gap.saturating_add(1);
             return Ok(true);
         }
@@ -660,11 +661,8 @@ impl Session<'_> {
         }
         self.last_us = mono;
         if mono.saturating_sub(self.last_tick) >= TICK_US {
-            if !matches!(record, Record::Tick { .. })
-                && !self.append(&Record::Tick {
-                    mono_us: mono,
-                    wall_ms: at.wall_ms,
-                })?
+            if let Some(bytes) = tick_bytes
+                && !self.append(mono, &bytes)?
             {
                 return Ok(true);
             }
