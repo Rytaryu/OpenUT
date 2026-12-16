@@ -378,6 +378,46 @@ fn mismatched_header_preserves_prefix_and_emits_one_safe_diagnostic_with_valid_j
 }
 
 #[test]
+fn actual_cli_counts_non_duration_footers_in_every_segment() {
+    for reason in ["limit", "stopped", "complete", "duration"] {
+        let temp = Temp::new();
+        let dir = temp.path().join("20261216-120000");
+        fs::create_dir(&dir).unwrap();
+        for (number, t, reason) in [(1, 100, reason), (2, 300, "complete")] {
+            let rows = [
+                header(),
+                json!({"type":"clock","t":t,"wall_ms":1797422400000_u64}),
+                json!({"type":"footer","t":t+100,"reason":reason,"lines":{},"gap_items":0}),
+            ];
+            fs::write(
+                dir.join(format!("20261216-120000-{number:03}.jsonl")),
+                jsonl(&rows),
+            )
+            .unwrap();
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_openut"))
+            .args(["motion", "summary"])
+            .arg(&dir)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{reason}: {:?}", output.stderr);
+        assert!(output.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["segments"], 2);
+        assert_eq!(report["rows"]["header"], 1);
+        assert_eq!(report["rows"]["clock"], 2);
+        assert_eq!(
+            report["rows"]["footer"],
+            if reason == "duration" { 1 } else { 2 },
+            "{reason}"
+        );
+        assert_eq!(report["active_segments"], 0);
+        assert_eq!(report["last_t_us"], 400);
+    }
+}
+
+#[test]
 fn cli_help_argument_validation_and_errors_do_not_echo_input() {
     let parse = |args: &[&str]| command::parse_args(args.iter().map(OsString::from));
     assert_eq!(

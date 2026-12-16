@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flate2::{Compression, write::GzEncoder};
-use openut::motion_record::{ReadError, Reader, Row};
+use openut::motion_record::{FooterReason, ReadError, Reader, Row};
 
 const HEADER: &str = concat!(
     "{\"type\":\"header\",\"format\":\"openut.motion-record\",\"version\":1,",
@@ -250,6 +250,71 @@ fn motion_reader_joins_numeric_segments_prefers_gzip_and_ignores_unrelated_files
     assert_eq!(reader.stats().segments, 3);
     assert_eq!(reader.stats().compressed_segments, 1);
     assert_eq!(reader.stats().active_segments, 1);
+}
+
+#[test]
+fn motion_reader_preserves_non_duration_footers_between_segments() {
+    for (name, reason) in [
+        ("limit", FooterReason::Limit),
+        ("stopped", FooterReason::Stopped),
+        ("complete", FooterReason::Complete),
+        ("duration", FooterReason::Duration),
+    ] {
+        let scratch = Scratch::new();
+        let session = scratch.session();
+        let footer = |t, reason| {
+            format!(
+                "{{\"type\":\"footer\",\"t\":{t},\"reason\":\"{reason}\",\"lines\":{{}},\"gap_items\":0}}\n"
+            )
+        };
+        for (number, rows) in [
+            (1, vec![clock(100, 1), footer(200, name)]),
+            (2, vec![clock(300, 2), footer(400, "complete")]),
+        ] {
+            fs::write(
+                session.join(format!("synthetic-session-{number:03}.jsonl")),
+                recording(&rows),
+            )
+            .unwrap();
+        }
+        let mut reader = Reader::open(&session).expect("synthetic session");
+        let rows = reader
+            .by_ref()
+            .map(|record| record.expect("synthetic row").row)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows.iter()
+                .filter(|row| matches!(row, Row::Header(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            rows.iter()
+                .filter_map(|row| match row {
+                    Row::Clock(clock) => Some((clock.t, clock.wall_ms)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [(100, 1), (300, 2)],
+        );
+        let mut expected = Vec::new();
+        if reason != FooterReason::Duration {
+            expected.push((200, reason));
+        }
+        expected.push((400, FooterReason::Complete));
+        assert_eq!(
+            rows.iter()
+                .filter_map(|row| match row {
+                    Row::Footer(footer) => Some((footer.t, footer.reason)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            expected,
+            "{name}",
+        );
+        assert_eq!(reader.stats().segments, 2);
+        assert_eq!(reader.stats().active_segments, 0);
+    }
 }
 
 #[test]

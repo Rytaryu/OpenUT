@@ -228,7 +228,7 @@ impl Reader {
                         self.segment_active = false;
                     }
                     self.input = None;
-                    if footer.reason == FooterReason::Duration || self.pending.len() > 0 {
+                    if footer.reason == FooterReason::Duration {
                         continue;
                     }
                 }
