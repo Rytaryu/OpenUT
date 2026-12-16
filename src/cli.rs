@@ -271,6 +271,7 @@ pub(crate) fn dispatch_checked(args: impl Iterator<Item = OsString>) -> Result<i
                     | "bundle"
                     | "pose-compare"
                     | "pose-quality"
+                    | "motion"
                     | "summarize"
                     | "run"
                     | "driver"
@@ -1311,6 +1312,12 @@ mod command_tests {
             (vec!["installer"], Scene::Subcommand),
             (vec!["installer", "prepare"], Scene::Subcommand),
             (vec!["installer", "uninstall", "extra"], Scene::Subcommand),
+            (vec!["motion"], Scene::Subcommand),
+            (vec!["motion", "unknown-action"], Scene::Subcommand),
+            (
+                vec!["motion", "summary", "synthetic-private-missing-record"],
+                Scene::Subcommand,
+            ),
             (vec!["replay"], Scene::Subcommand),
             (
                 vec!["replay", "synthetic-private-missing-record"],
