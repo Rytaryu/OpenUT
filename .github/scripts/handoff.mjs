@@ -45,6 +45,25 @@ export const CLOSE_LOOKBACK_DAYS = 7;
 export const REVIEWER_APP = 'chatgpt-codex-connector';
 // The account that the job's token writes as.
 export const BOT = 'github-actions[bot]';
+const API_DELAYS = [1000, 2000];
+const SWEEP_DELAYS = [10_000, 30_000];
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+// Responses and transport errors are untrusted, and can reflect credentials.
+// Redact before truncating so a partial token cannot survive the body prefix.
+function safeDetail(value, secrets = []) {
+  let text = String(value ?? '');
+  for (const secret of secrets.filter((s) => typeof s === 'string' && s)) {
+    text = text.split(secret).join('[redacted]');
+  }
+  return text
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[redacted]@')
+    .replace(/\b(?:authorization|proxy-authorization)["']?\s*[:=]\s*[^\r\n<]+/gi, '[redacted header]')
+    .replace(/\b(?:bearer|token)\s+(?!->)[^\s"'<>;,]+/gi, '[redacted]')
+    .replace(/\b(?:access_token|id_token|token|password|secret)["']?\s*[:=]\s*["']?[^\s"'<>;,}]+/gi, '[redacted field]')
+    .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/g, '[redacted]')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ');
+}
 
 const under = (files, dir) => files.length > 0 && files.every((f) => f.startsWith(dir));
 const appOf = (comment) => comment.performed_via_github_app?.slug ?? null;
@@ -358,40 +377,90 @@ export const EVENT_ROLES = ['role:impl', 'role:review'];
  */
 export async function notifyEvents({ events, role, number, fetchImpl = fetch }) {
   if (!EVENT_ROLES.includes(role)) return false;
-  const asked = await fetchImpl(`${events.idTokenUrl}&audience=${encodeURIComponent(events.audience)}`, {
-    headers: { authorization: `Bearer ${events.idTokenRequestToken}` },
-  });
-  if (!asked.ok) throw new Error(`OIDC token -> ${asked.status}`);
-  const idToken = (await asked.json()).value;
-  const res = await fetchImpl(`${events.url.replace(/\/$/, '')}/notify`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${idToken}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ role, number }),
-  });
-  if (!res.ok) throw new Error(`POST /notify -> ${res.status} ${(await res.text()).slice(0, 200)}`);
-  return true;
+  let stage = 'OIDC token';
+  let status;
+  let idToken;
+  const failure = (body) => Object.assign(new Error(
+    `${stage} -> ${status ?? 'network'} ${safeDetail(body, [events.idTokenRequestToken, idToken]).slice(0, 200)}`,
+  ), { status, safeDiagnostic: true });
+  try {
+    const asked = await fetchImpl(`${events.idTokenUrl}&audience=${encodeURIComponent(events.audience)}`, {
+      headers: { authorization: `Bearer ${events.idTokenRequestToken}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    status = asked.status;
+    if (!asked.ok) throw failure(await asked.text());
+    try { idToken = (await asked.json()).value; } catch { throw failure('invalid JSON'); }
+    if (typeof idToken !== 'string' || !idToken) throw failure('missing OIDC value');
+    stage = 'POST /notify';
+    status = undefined;
+    const res = await fetchImpl(`${events.url.replace(/\/$/, '')}/notify`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${idToken}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ role, number }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    status = res.status;
+    if (!res.ok) throw failure(await res.text());
+    return true;
+  } catch (error) {
+    // Do not attach raw fetch/JSON errors as causes or print them in a sweep.
+    throw error?.safeDiagnostic ? error : failure('transport unavailable');
+  }
 }
 
-export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch }) {
+export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch, sleep = pause, log = console.log }) {
+  const secrets = [token, wakeToken, events?.idTokenRequestToken];
+  const failure = (method, path, status, text, reason) => Object.assign(
+    new Error(`${safeDetail(method, secrets)} ${safeDetail(path, secrets)} -> ${status ?? 'network'} ${reason}: ${text ? safeDetail(text, secrets).slice(0, 200) : '[empty body]'}`),
+    { status, retryable: reason !== 'request rejected' },
+  );
   const call = async (method, path, body, useToken = token) => {
     const url = path.startsWith('http') ? path : `https://api.github.com/repos/${repo}${path}`;
-    const res = await fetchImpl(url, {
-      method,
-      headers: {
-        authorization: `Bearer ${useToken}`,
-        accept: 'application/vnd.github+json',
-        'x-github-api-version': '2022-11-28',
-        ...(body ? { 'content-type': 'application/json' } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const text = await res.text();
-    const data = text ? JSON.parse(text) : null;
-    return { ok: res.ok, status: res.status, data };
+    // Only reads can be replayed without knowing whether GitHub accepted an
+    // earlier write. Writes fail upward to a fresh, idempotent full sweep.
+    const attempts = method === 'GET' ? API_DELAYS.length + 1 : 1;
+    for (let attempt = 0; ; attempt++) {
+      let res;
+      let text = '';
+      let error;
+      try {
+        res = await fetchImpl(url, {
+          method,
+          headers: {
+            authorization: `Bearer ${useToken}`,
+            accept: 'application/vnd.github+json',
+            'x-github-api-version': '2022-11-28',
+            ...(body ? { 'content-type': 'application/json' } : {}),
+          },
+          body: body ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(10_000),
+        });
+        text = await res.text();
+      } catch {
+        // Never retain a raw transport exception or its cause: either may
+        // include a request URL, token, headers, or a private server reply.
+        error = failure(method, path, res?.status, '', 'transport unavailable');
+      }
+      if (!error) {
+        let data;
+        try {
+          if (!text && res.ok && ![204, 205].includes(res.status)) throw new Error('empty JSON response');
+          data = text ? JSON.parse(text) : null;
+        } catch {
+          error = failure(method, path, res.status, text, 'invalid JSON');
+        }
+        if (!error && res.status < 500) return { ok: res.ok, status: res.status, data };
+        error ??= failure(method, path, res.status, text, 'server unavailable');
+      }
+      if (attempt + 1 === attempts) throw error;
+      log(`${error.message} (retry ${attempt + 2}/${attempts} after ${API_DELAYS[attempt]} ms)`);
+      await sleep(API_DELAYS[attempt]);
+    }
   };
   const must = async (method, path, body, useToken) => {
     const r = await call(method, path, body, useToken);
-    if (!r.ok) throw Object.assign(new Error(`${method} ${path} -> ${r.status} ${JSON.stringify(r.data)?.slice(0, 200)}`), { status: r.status });
+    if (!r.ok) throw failure(method, path, r.status, JSON.stringify(r.data), 'request rejected');
     return r.data;
   };
   const list = async (path) => {
@@ -424,7 +493,9 @@ export function createClient({ repo, token, wakeToken, events, fetchImpl = fetch
       }
       if (!events) return must('POST', `/issues/${wakePr}/comments`, { body: line }, wakeToken || token);
       if (!m) throw new Error(`not a wake line: ${line}`);
-      return notifyEvents({ events, role: m[1], number: Number(m[2]), fetchImpl });
+      return notifyEvents({ events, role: m[1], number: Number(m[2]), fetchImpl }).catch((error) => {
+        throw Object.assign(new Error(safeDetail(error.message, secrets)), { status: error.status });
+      });
     },
   };
 }
@@ -530,6 +601,7 @@ export async function run({
   deleteBranch,
   log = console.log,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  wakeReceipts = new Set(),
 }) {
   if (!Number.isInteger(wakePr) || wakePr <= 0) throw new Error('wakePr (the number of the wake PR) is required');
   const owner = repo.split('/')[0];
@@ -546,12 +618,17 @@ export async function run({
   // belongs to is left unfinished, so the next sweep takes it up again, and
   // the run ends as failed after telling the owner and the PM (see the end).
   const blocked = [];
-  const wake = async (role, n) => {
+  const wake = async (role, n, identity) => {
     if (role === 'role:pm') return true;
+    const receipt = JSON.stringify([role, n, identity]);
+    // Only confirmed deliveries, within this invocation. Existing marker and
+    // event checks still decide whether this exact request is eligible.
+    if (wakeReceipts.has(receipt)) return true;
     // Refused once in this run: not tried again (a PR is looked at on every pass).
     if (blocked.some((w) => w.role === role && w.n === n)) return false;
     try {
       await gh.wake(wakePr, `WAKE ${role} #${n}`);
+      wakeReceipts.add(receipt);
       return true;
     } catch (e) {
       blocked.push({ role, n, message: e.message });
@@ -576,7 +653,9 @@ export async function run({
   const mainHealth = await readMainHealth(gh, { main, ciWorkflow, buildWorkflow });
   const { openIncidents, protectedIssueNumbers, mergeBlocked } = await syncMainIncidents(gh, {
     health: mainHealth, repo, main, sign: SIGN, ciWorkflow, log,
-    setRole: (number, labels, role) => setRole(gh, number, labels, role), wake,
+    setRole: (number, labels, role) => setRole(gh, number, labels, role),
+    wake: (role, n) => wake(role, n, JSON.stringify(['main', mainHealth.sha,
+      mainHealth.failures.map((item) => [item.workflow, item.run.id, item.run.run_attempt ?? 1])])),
   });
   const mainRed = mainHealth.state === 'failure' || openIncidents.length > 0;
   let repairMerged = false;
@@ -661,24 +740,32 @@ export async function run({
       // Markers count only in comments of this hand-off (or the owner's account): the repository is public.
       const noted = (kind) => comments.some((c) => trusted(c.user) && (c.body ?? '').includes(marker(kind, sha)));
 
+      const postCompletion = async (body) => {
+        // A failed response does not tell us whether a POST was accepted.
+        // Read back the exact trusted comment before repeating that write.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await gh.must('POST', `/issues/${n}/comments`, { body });
+            return;
+          } catch (error) {
+            const after = await gh.list(`/issues/${n}/comments`);
+            if (after.some((c) => trusted(c.user) && c.body === body)) return;
+            if (attempt >= API_DELAYS.length) throw error;
+            await sleep(API_DELAYS[attempt]);
+          }
+        }
+      };
+
       // Sends an approved PR back: the label, the wake, then the comment with
       // the marker. A sweep cut short before the marker is written does it
       // again, but gives the label only once (the role may have moved it on).
       const handBack = async (role, body, since = latestReview(comments, owner)?.created_at) => {
         const given = givenByHandoff(await gh.list(`/issues/${n}/events`), role, since);
         if (!given) await setRole(gh, n, labels, role);
-        if ((!given || labels.includes(role)) && !(await wake(role, n))) return;
+        if ((!given || labels.includes(role)) && !(await wake(role, n, body))) return;
         // A successful wake must not be repeated merely because its completion
         // comment has a transient error. Retry that write, not the notification.
-        for (let attempt = 0; ; attempt++) {
-          try {
-            await gh.must('POST', `/issues/${n}/comments`, { body });
-            break;
-          } catch (error) {
-            if (attempt >= 2) throw error;
-            await sleep(1000);
-          }
-        }
+        await postCompletion(body);
       };
 
       // Public input never starts an autonomous review or a merge. Reading the
@@ -835,10 +922,8 @@ export async function run({
               body: `最新のコミット \`${sha.slice(0, 7)}\` の必須検査がすべて成功したことを確認しました。レビュー通知を進めます。\n\n${SIGN}\n${reviewMarker('review-verified')}`,
             });
             await setRole(gh, n, labels, 'role:review');
-            if (!(await wake('role:review', n))) continue;
-            await gh.must('POST', `/issues/${n}/comments`, {
-              body: `最新のコミット \`${sha.slice(0, 7)}\` のCI・Windows build・CodeQLが成功し、未解決のCodeQLアラートがないことを確認しました。レビュー担当へ渡しました。\n\n${SIGN}\n${reviewMarker('review-ready')}`,
-            });
+            if (!(await wake('role:review', n, reviewMarker('review-ready')))) continue;
+            await postCompletion(`最新のコミット \`${sha.slice(0, 7)}\` のCI・Windows build・CodeQLが成功し、未解決のCodeQLアラートがないことを確認しました。レビュー担当へ渡しました。\n\n${SIGN}\n${reviewMarker('review-ready')}`);
           }
           continue;
         }
@@ -876,6 +961,9 @@ export async function run({
       // The sha guard makes the merge fail if the head moved after the checks above.
       const tryMerge = () => gh.must('PUT', `/pulls/${n}/merge`, { merge_method: method, sha }).catch((e) => e);
       let result = await tryMerge();
+      // A lost merge response may mean that the merge already happened. A
+      // fresh sweep reconciles the PR and main state before any new mutation.
+      if (result?.retryable) throw result;
       // "Base branch was modified" right after another merge, or a head that just
       // moved, is not a reason to wait for the PM: try once more, then leave the
       // PR for the next sweep.
@@ -886,6 +974,7 @@ export async function run({
           log(`#${n}: main changed or could not be confirmed: next run`); continue;
         }
         result = await tryMerge();
+        if (result?.retryable) throw result;
       }
       if (transient(result)) { log(`#${n}: ${result.message.slice(0, 120)}: next run`); continue; }
       if (result instanceof Error) {
@@ -1006,8 +1095,9 @@ export async function run({
     // only while the role still holds the Issue.
     const events = await gh.list(`/issues/${n}/events`);
     const queued = events.findLastIndex((e) => e.event === 'labeled' && e.label?.name === 'backlog');
+    const backlogRequest = JSON.stringify(['backlog', events[queued]?.id ?? events[queued]?.created_at ?? 'initial']);
     if (givenByHandoff(events.slice(queued + 1), spec.role)) {
-      if (labels.includes(spec.role) && !(await wake(spec.role, n))) continue;
+      if (labels.includes(spec.role) && !(await wake(spec.role, n, backlogRequest))) continue;
       await finish(' (taken up again)');
       continue;
     }
@@ -1037,7 +1127,7 @@ export async function run({
     for (const l of labels.filter((x) => (x.startsWith('role:') && x !== spec.role) || waitingLabels.includes(x))) await dropLabel(n, l);
     if (!labels.includes(spec.role)) await gh.must('POST', `/issues/${n}/labels`, { labels: [spec.role] });
     released[spec.role] = (released[spec.role] ?? 0) + 1;
-    if (!(await wake(spec.role, n))) continue;
+    if (!(await wake(spec.role, n, backlogRequest))) continue;
     await finish('');
   }
 
@@ -1094,6 +1184,27 @@ export async function run({
   }
 }
 
+/** Re-read the full repository after a failed sweep, without waiting for an event. */
+export async function runWithRetries(options) {
+  const { sleep = pause, log = console.log, beforeSweep = async () => true } = options;
+  const wakeReceipts = new Set();
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (await beforeSweep()) return await run({ ...options, sleep, log, wakeReceipts });
+      return;
+    } catch (error) {
+      if (attempt === SWEEP_DELAYS.length) {
+        log('Handoff sweep attempt 3/3 failed; no retries remain');
+        throw error;
+      }
+      // API errors are diagnosed by the client. Never echo arbitrary errors
+      // here (e.g. an exception from another transport containing credentials).
+      log(`Handoff sweep attempt ${attempt + 1}/3 failed; retry after ${SWEEP_DELAYS[attempt]} ms`);
+      await sleep(SWEEP_DELAYS[attempt]);
+    }
+  }
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { GITHUB_TOKEN, REPO, WAKE_TOKEN, WAKE_PR, CI_WORKFLOW, BUILD_WORKFLOW } = process.env;
   const { EVENTS_URL, EVENTS_AUDIENCE, ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN } = process.env;
@@ -1132,7 +1243,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       wake: async (wakePr, line) => console.log(`[dry-run] ${line}`),
     };
   }
-  const proceed = await waitForMainCheck({
+  const beforeSweep = () => waitForMainCheck({
     gh: createClient({ repo: REPO, token: GITHUB_TOKEN,
       fetchImpl: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(10_000) }) }),
     repo: REPO,
@@ -1140,8 +1251,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     runAttempt: process.env.SOURCE_RUN_ATTEMPT,
     sha: process.env.SOURCE_SHA,
   });
-  if (proceed) await run({
+  await runWithRetries({
     gh,
+    beforeSweep,
     repo: REPO,
     wakePr: Number(WAKE_PR),
     ciWorkflow: CI_WORKFLOW || 'ci.yml',
