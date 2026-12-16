@@ -54,6 +54,10 @@ pub trait Backend {
     fn calibration_visible(&mut self) -> bool {
         false
     }
+    /// Unknown when the runtime cannot read the HMD activity level.
+    fn hmd_worn(&mut self) -> Option<bool> {
+        None
+    }
     fn raw_poses(&mut self) -> Vec<TrackedPose>;
     /// Read-only after-capture discovery: runtime index and OpenUT's numeric name.
     fn after_devices(&mut self) -> Vec<(u32, u32)> {
@@ -368,6 +372,8 @@ pub struct ClientState {
     /// Changes on every successful connection.
     pub connection_epoch: u64,
     pub fingerprint: Option<SpaceFingerprint>,
+    pub hmd_worn: Option<bool>,
+    pub calibration_visible: bool,
     pub fingerprint_cause: SpaceChangeCause,
 }
 
@@ -1177,12 +1183,16 @@ impl<B: Backend> Worker<B> {
                         return;
                     }
                     let fingerprint = self.backend.fingerprint();
+                    let hmd_worn = self.backend.hmd_worn();
+                    let calibration_visible = self.backend.calibration_visible();
                     {
                         let mut state = control.state.lock().expect("SteamVR state lock");
                         *state = ClientState {
                             connected: true,
                             connection_epoch: state.connection_epoch.wrapping_add(1),
                             fingerprint,
+                            hmd_worn,
+                            calibration_visible,
                             fingerprint_cause: SpaceChangeCause::Connection,
                         };
                     }
@@ -1203,6 +1213,8 @@ impl<B: Backend> Worker<B> {
         let mut visible = None;
         if now >= self.next_event {
             self.next_event = now + EVENT_INTERVAL;
+            // Refresh activity before publishing a newly observed space change.
+            control.state.lock().expect("SteamVR state lock").hmd_worn = self.backend.hmd_worn();
             for _ in 0..EVENT_CAPACITY {
                 if control.stopping.load(Ordering::Acquire) {
                     return;
@@ -1532,6 +1544,11 @@ impl<B: Backend> Worker<B> {
         control: &Control,
         outbox: &Outbox,
     ) {
+        control
+            .state
+            .lock()
+            .expect("SteamVR state lock")
+            .calibration_visible = visible;
         if control.set_calibration_visible(visible, at) {
             let _ = outbox.events.try_send(ClientEvent::CalibrationVisibility {
                 visible,
@@ -1634,6 +1651,8 @@ impl<B: Backend> Worker<B> {
             {
                 let mut state = control.state.lock().expect("SteamVR state lock");
                 state.connected = false;
+                state.hmd_worn = None;
+                state.calibration_visible = false;
                 state.fingerprint = None;
                 state.fingerprint_cause = SpaceChangeCause::Connection;
             }

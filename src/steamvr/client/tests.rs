@@ -29,6 +29,7 @@ struct MockBackend {
     scripted_poses: Option<Box<PoseScript>>,
     fingerprint: Option<SpaceFingerprint>,
     dashboard_hidden: bool,
+    hmd_worn: Option<bool>,
     controller_hands: BTreeMap<u32, ControllerHand>,
     dashboard_created: bool,
     notice_created: bool,
@@ -44,6 +45,9 @@ struct MockBackend {
 }
 
 impl Backend for MockBackend {
+    fn hmd_worn(&mut self) -> Option<bool> {
+        self.hmd_worn
+    }
     fn connect(&mut self) -> Result<(), String> {
         self.connects += 1;
         if self.failures > 0 {
@@ -1177,7 +1181,9 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
             connected: true,
             connection_epoch: 1,
             fingerprint: initial,
+            calibration_visible: true,
             fingerprint_cause: SpaceChangeCause::Connection,
+            ..ClientState::default()
         }
     );
 
@@ -1204,6 +1210,7 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
             connection_epoch: 1,
             fingerprint: None,
             fingerprint_cause: SpaceChangeCause::Connection,
+            ..ClientState::default()
         }
     );
     poll(
@@ -1220,13 +1227,42 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
             connected: true,
             connection_epoch: 2,
             fingerprint: changed,
+            calibration_visible: true,
             fingerprint_cause: SpaceChangeCause::Connection,
+            ..ClientState::default()
         }
     );
     assert_eq!(
         events.try_iter().collect::<Vec<_>>(),
         [ClientEvent::Connected]
     );
+}
+
+#[test]
+fn hmd_activity_and_dashboard_state_are_retained_when_events_are_full() {
+    let now = Instant::now();
+    let control = Control::default();
+    let (outbox, _events, _samples) = outbox(1);
+    let backend = MockBackend {
+        dashboard_hidden: true,
+        hmd_worn: Some(false),
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, now, now);
+    poll(&mut worker, now, &control, &outbox);
+    assert_eq!(control.state().hmd_worn, Some(false));
+    worker.backend.hmd_worn = Some(true);
+    worker.backend.dashboard_hidden = false;
+    poll(&mut worker, now + EVENT_INTERVAL, &control, &outbox);
+    assert_eq!(control.state().hmd_worn, Some(true));
+    assert!(control.state().calibration_visible);
+    worker.backend.hmd_worn = None;
+    poll(&mut worker, now + EVENT_INTERVAL * 2, &control, &outbox);
+    assert_eq!(control.state().hmd_worn, None);
+    worker.backend.pending.push_back(SteamVrEvent::Quit);
+    poll(&mut worker, now + EVENT_INTERVAL * 3, &control, &outbox);
+    assert_eq!(control.state().hmd_worn, None);
+    assert!(!control.state().calibration_visible);
 }
 
 #[test]
