@@ -174,6 +174,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         Some("calib-compare") => run_calib_compare(args, &mut io::stdout().lock()),
         Some("bundle") => bundle_cli::run(args, &mut io::stdout().lock()),
         Some("pose-quality") => openut::pose_quality::run(args, &mut io::stdout().lock()),
+        Some("motion") => openut::motion_record::command::run(args, &mut io::stdout().lock()),
         Some("pose-compare") => match openut::pose_compare::parse_args(args)? {
             Some(options) => openut::pose_compare::run(options),
             None => {
@@ -219,6 +220,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             println!("{}", bundle_cli::USAGE);
             println!("{}", openut::pose_compare::USAGE);
             println!("{}", openut::pose_quality::USAGE);
+            println!("{}", openut::motion_record::command::USAGE);
             println!("openut --version");
             Ok(())
         }
@@ -269,6 +271,7 @@ pub(crate) fn dispatch_checked(args: impl Iterator<Item = OsString>) -> Result<i
                     | "bundle"
                     | "pose-compare"
                     | "pose-quality"
+                    | "motion"
                     | "summarize"
                     | "run"
                     | "driver"
@@ -1309,6 +1312,12 @@ mod command_tests {
             (vec!["installer"], Scene::Subcommand),
             (vec!["installer", "prepare"], Scene::Subcommand),
             (vec!["installer", "uninstall", "extra"], Scene::Subcommand),
+            (vec!["motion"], Scene::Subcommand),
+            (vec!["motion", "unknown-action"], Scene::Subcommand),
+            (
+                vec!["motion", "summary", "synthetic-private-missing-record"],
+                Scene::Subcommand,
+            ),
             (vec!["replay"], Scene::Subcommand),
             (
                 vec!["replay", "synthetic-private-missing-record"],
