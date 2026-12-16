@@ -62,14 +62,19 @@ fn body(t: f64, loss: bool) -> (TrackerSample, Reference) {
     )
 }
 fn train(noise: bool) -> Estimator {
-    train_with(noise, Params::default().ridge)
+    train_with_params(noise, Params::default())
 }
 fn train_with(noise: bool, ridge: f64) -> Estimator {
-    let mut e = Estimator::new(Params {
-        ridge,
-        ..Params::default()
-    })
-    .unwrap();
+    train_with_params(
+        noise,
+        Params {
+            ridge,
+            ..Params::default()
+        },
+    )
+}
+fn train_with_params(noise: bool, params: Params) -> Estimator {
+    let mut e = Estimator::new(params).unwrap();
     e.set_calibrated(true, 0);
     e.observe_floor(0.0);
     let mut random = 1u64;
@@ -96,43 +101,59 @@ fn norm(a: Vec3, b: Vec3) -> f64 {
     (a - b).norm()
 }
 
+fn synthetic_loss_error(mut e: Estimator) -> f64 {
+    let learned = e.pair_status(1, ReferenceId::Hmd).unwrap();
+    assert!(learned.ready, "{learned:?}");
+    let mut maximum: f64 = 0.0;
+    let last = body(299.9, false).0.position;
+    for i in 0..6001 {
+        let (mut s, r) = body(300.0 + i as f64 * 0.01, true);
+        let truth = s.position;
+        s.position = last;
+        let o = e.step(s, &[r]);
+        maximum = maximum.max(norm(o.position, truth));
+        assert_eq!(o.phase, Phase::Estimating);
+        assert_eq!(o.state, 1);
+        assert_eq!(o.velocity, Vec3::ZERO);
+        assert_eq!(
+            e.pair_status(1, ReferenceId::Hmd).unwrap().theta,
+            learned.theta
+        );
+    }
+    maximum
+}
+
 #[test]
 fn synthetic_body_tracks_sixty_seconds_sitting_lying_and_rising() {
+    for (noise, limit) in [(false, 0.02), (true, 0.03)] {
+        // The acceptance path must exercise the complete production defaults,
+        // so a future default change cannot silently retain a passing override.
+        let e = train(noise);
+        assert_eq!(e.params(), &Params::default());
+        assert_eq!(e.params().ridge, 0.001);
+        let maximum = synthetic_loss_error(e);
+        println!("default ridge=0.001 noise={noise} maximum_error_m={maximum:.12}");
+        assert!(maximum <= limit, "noise={noise}, maximum={maximum}");
+    }
+}
+
+#[test]
+fn ridge_comparison_preserves_the_original_design_diagnostic() {
     for (ridge, noise, limit) in [
-        (0.001, false, 0.02),
-        (0.001, true, 0.03),
         (0.0001, false, 0.02),
         (0.0001, true, 0.03),
         (0.01, false, 0.07),
     ] {
-        let mut e = train_with(noise, ridge);
-        let learned = e.pair_status(1, ReferenceId::Hmd).unwrap();
-        assert!(learned.ready, "{learned:?}");
-        let mut maximum: f64 = 0.0;
-        let last = body(299.9, false).0.position;
-        for i in 0..6001 {
-            let (mut s, r) = body(300.0 + i as f64 * 0.01, true);
-            let truth = s.position;
-            s.position = last;
-            let o = e.step(s, &[r]);
-            maximum = maximum.max(norm(o.position, truth));
-            assert_eq!(o.phase, Phase::Estimating);
-            assert_eq!(o.state, 1);
-            assert_eq!(o.velocity, Vec3::ZERO);
-            assert_eq!(
-                e.pair_status(1, ReferenceId::Hmd).unwrap().theta,
-                learned.theta
-            );
-        }
-        println!("ridge={ridge} noise={noise} maximum_error_m={maximum:.12}");
+        let maximum = synthetic_loss_error(train_with(noise, ridge));
+        println!("override ridge={ridge} noise={noise} maximum_error_m={maximum:.12}");
         assert!(
             maximum <= limit,
-            "noise={noise}, maximum={maximum}, learned={learned:?}"
+            "ridge={ridge}, noise={noise}, maximum={maximum}"
         );
         if ridge == 0.01 {
             assert!(
                 maximum > 0.02,
-                "specified ridge regression must expose the design conflict"
+                "original ridge diagnostic must expose the design conflict"
             );
         }
     }
