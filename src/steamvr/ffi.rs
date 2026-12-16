@@ -18,7 +18,7 @@ use crate::calib_flow::ControllerHand;
 use crate::hub_process::HubProcess;
 
 use super::client::{
-    Backend, CreatedOverlay, ImageUpload, MouseEvent, MouseEventKind, OverlayCommand,
+    Backend, CreatedOverlay, ImageUpload, MotionDevice, MouseEvent, MouseEventKind, OverlayCommand,
     OverlayHandles, OverlayResult, SteamVrEvent, TRACKING_RUNNING_OK, TrackedDeviceClass,
     TrackedPose,
 };
@@ -108,6 +108,47 @@ impl Backend for OpenVrBackend {
         self.session
             .as_ref()
             .map_or_else(Vec::new, Session::raw_poses)
+    }
+
+    fn motion_devices(&mut self) -> Vec<MotionDevice> {
+        use crate::pose_compare::sample::{DeviceProperties, StringProperty};
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        let Some(class) = session.system().GetTrackedDeviceClass else {
+            return Vec::new();
+        };
+        let mut properties = ReadOnlySystem(session.system());
+        (0..POSE_COUNT as u32)
+            .filter_map(|device| {
+                // SAFETY: The index is within this live session's fixed SDK array.
+                let class = tracked_class(unsafe { class(device) })?;
+                let openut = class == TrackedDeviceClass::GenericTracker
+                    && properties
+                        .string_property(device, StringProperty::TrackingSystemName)
+                        .as_deref()
+                        == Some("openut");
+                Some(MotionDevice {
+                    device,
+                    class,
+                    hand: (class == TrackedDeviceClass::Controller)
+                        .then(|| session.controller_hand(device))
+                        .flatten(),
+                    openut,
+                })
+            })
+            .collect()
+    }
+
+    fn motion_poses(&mut self, devices: &[MotionDevice]) -> Vec<TrackedPose> {
+        self.session.as_ref().map_or_else(Vec::new, |session| {
+            session.read_poses(0.0, |device| {
+                devices
+                    .iter()
+                    .find(|known| known.device == device)
+                    .map(|known| known.class)
+            })
+        })
     }
 
     fn after_devices(&mut self) -> Vec<(u32, u32)> {
@@ -552,13 +593,24 @@ impl Session {
     }
 
     fn predicted_poses(&self, horizon_s: f32) -> Vec<TrackedPose> {
+        let Some(class) = self.system().GetTrackedDeviceClass else {
+            return Vec::new();
+        };
+        self.read_poses(horizon_s, |device| {
+            // SAFETY: read_poses supplies only indices within the SDK pose array.
+            tracked_class(unsafe { class(device) })
+        })
+    }
+
+    fn read_poses(
+        &self,
+        horizon_s: f32,
+        mut class: impl FnMut(u32) -> Option<TrackedDeviceClass>,
+    ) -> Vec<TrackedPose> {
         if !horizon_s.is_finite() || !(0.0..=0.2).contains(&horizon_s) {
             return Vec::new();
         }
-        let (Some(read), Some(class)) = (
-            self.system().GetDeviceToAbsoluteTrackingPose,
-            self.system().GetTrackedDeviceClass,
-        ) else {
+        let Some(read) = self.system().GetDeviceToAbsoluteTrackingPose else {
             return Vec::new();
         };
         let mut samples = [vr::TrackedDevicePose_t::default(); POSE_COUNT];
@@ -576,18 +628,7 @@ impl Session {
             .enumerate()
             .map(|(index, sample)| {
                 let device = index as u32;
-                // SAFETY: The index comes from the runtime pose array and is below its device limit.
-                let class = match unsafe { class(device) } {
-                    vr::ETrackedDeviceClass_TrackedDeviceClass_HMD => Some(TrackedDeviceClass::Hmd),
-                    vr::ETrackedDeviceClass_TrackedDeviceClass_Controller => {
-                        Some(TrackedDeviceClass::Controller)
-                    }
-                    vr::ETrackedDeviceClass_TrackedDeviceClass_GenericTracker => {
-                        Some(TrackedDeviceClass::GenericTracker)
-                    }
-                    vr::ETrackedDeviceClass_TrackedDeviceClass_Invalid => None,
-                    _ => Some(TrackedDeviceClass::Other),
-                };
+                let class = class(device);
                 let matrix = sample.mDeviceToAbsoluteTracking.m;
                 TrackedPose {
                     device,
@@ -1061,6 +1102,20 @@ fn notice_event(handle: u64, event_type: u32) -> SteamVrEvent {
         SteamVrEvent::OverlayImageFailed { handle }
     } else {
         SteamVrEvent::Other
+    }
+}
+
+fn tracked_class(class: vr::ETrackedDeviceClass) -> Option<TrackedDeviceClass> {
+    match class {
+        vr::ETrackedDeviceClass_TrackedDeviceClass_HMD => Some(TrackedDeviceClass::Hmd),
+        vr::ETrackedDeviceClass_TrackedDeviceClass_Controller => {
+            Some(TrackedDeviceClass::Controller)
+        }
+        vr::ETrackedDeviceClass_TrackedDeviceClass_GenericTracker => {
+            Some(TrackedDeviceClass::GenericTracker)
+        }
+        vr::ETrackedDeviceClass_TrackedDeviceClass_Invalid => None,
+        _ => Some(TrackedDeviceClass::Other),
     }
 }
 

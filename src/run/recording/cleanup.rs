@@ -14,7 +14,7 @@ use super::budget::{Budget, Limits};
 
 const COPY_BYTES: usize = 1024 * 1024;
 
-pub(super) trait FileOps: Send + Sync {
+pub(crate) trait FileOps: Send + Sync {
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn remove_dir(&self, path: &Path) -> io::Result<()> {
         fs::remove_dir(path)
@@ -32,7 +32,7 @@ pub(super) trait FileOps: Send + Sync {
     fn write_observed(&self, _path: &Path) {}
 }
 
-pub(super) struct RealFiles;
+pub(crate) struct RealFiles;
 
 impl FileOps for RealFiles {
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -45,7 +45,7 @@ impl FileOps for RealFiles {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct CleanupStats {
+pub(crate) struct CleanupStats {
     pub compressed: usize,
     pub deleted: usize,
     pub failures: Vec<io::ErrorKind>,
@@ -54,7 +54,7 @@ pub(super) struct CleanupStats {
 
 /// Count every regular file below the managed root, including abandoned temps.
 /// Directory links are never traversed and only the root lock is excluded.
-pub(super) fn scan_usage(root: &Path) -> io::Result<u64> {
+pub(crate) fn scan_usage(root: &Path) -> io::Result<u64> {
     fn visit(path: &Path, lock: &Path) -> io::Result<u64> {
         let mut total = 0_u64;
         for entry in fs::read_dir(path)? {
@@ -366,7 +366,7 @@ fn compress(
 
 /// The active-path mutex is held by the caller through this pass. Only the
 /// recording worker mutates it; the tracking input producer never takes it.
-pub(super) fn run_once(
+pub(crate) fn run_once(
     root: &Path,
     budget: &Budget,
     active: Option<&Path>,

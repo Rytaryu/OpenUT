@@ -289,6 +289,7 @@ fn setting_kind(key: &str) -> Option<SettingKind> {
         | "space.body_rotation"
         | "space.body_origin"
         | "calibration.fix_scale"
+        | "record.motion"
         | "k4.host_pick_ms"
         | "k4.host_wifi_wait_ms"
         | "k4.restart_wait_ms"

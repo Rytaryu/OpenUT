@@ -36,6 +36,72 @@ fn archive_entries(bytes: Vec<u8>) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
+fn report_zip_excludes_motion_record_names_and_synthetic_room_coordinates() -> io::Result<()> {
+    use crate::motion_record::{AngularVelocity, Header, Pose, Row, Settings};
+
+    let directory = TestDirectory::new()?;
+    let session = "20261206-120000";
+    let motion = directory.0.join("motion").join(session);
+    fs::create_dir_all(&motion)?;
+    let path = motion.join(format!("{session}-001.jsonl"));
+    let rows = [
+        Row::Header(Header::new(
+            "0.2.0",
+            session.to_owned(),
+            NOW as u64,
+            None,
+            Settings {
+                send_velocity: true,
+                angular_velocity: AngularVelocity::Local,
+                extra_prediction_ms: 0,
+                stop_horizon_ms: 0,
+            },
+        )),
+        Row::Pose(Pose {
+            t: 1,
+            slot: 'A',
+            dev: None,
+            seq: 1,
+            st: 2,
+            fl: 0,
+            p: Some([1.234567, -7.654321, 9.876543]),
+            q: Some([1.0, 0.0, 0.0, 0.0]),
+            v: Some([0.0; 3]),
+            w: Some([0.0; 3]),
+            tt: 0,
+            out: None,
+        }),
+    ];
+    let mut original = Vec::new();
+    for row in rows {
+        serde_json::to_writer(&mut original, &row)?;
+        original.push(b'\n');
+    }
+    for coordinate in ["1.234567", "-7.654321", "9.876543"] {
+        assert!(String::from_utf8_lossy(&original).contains(coordinate));
+    }
+    fs::write(&path, &original)?;
+    fs::write(directory.0.join("config.toml"), "[record]\nmotion = true\n")?;
+    let result = create_report_with(request(&directory.0), |_| false).unwrap();
+    let entries = archive_entries(fs::read(result.path)?);
+    assert!(entries.iter().all(|(name, _)| !name.contains("motion")));
+    let environment = entries
+        .iter()
+        .find(|(name, _)| name == "environment.txt")
+        .unwrap();
+    assert!(String::from_utf8_lossy(&environment.1).contains("record.motion = true\n"));
+    for (_, bytes) in entries {
+        let text = String::from_utf8_lossy(&bytes);
+        for coordinate in ["1.234567", "-7.654321", "9.876543"] {
+            assert!(!text.contains(coordinate));
+        }
+        assert!(!text.contains("openut.motion-record"));
+    }
+    assert_eq!(fs::read(path)?, original);
+    Ok(())
+}
+
+#[test]
 fn report_zip_keeps_space_change_magnitudes_without_origin_or_universe_values() -> io::Result<()> {
     use crate::calib_flow::SpaceChangeDiagnostic;
     use openut_space::fingerprint::SpaceFingerprint;

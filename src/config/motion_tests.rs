@@ -1,0 +1,78 @@
+use super::*;
+use crate::paths::TestDirectory;
+
+#[test]
+fn motion_recording_requires_an_explicit_boolean_and_keeps_legacy_settings_inert() -> io::Result<()>
+{
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("config.toml");
+    assert_eq!(RunConfig::read(None), (RunConfig::default(), None));
+    assert_eq!(RunConfig::read(Some(&path)), (RunConfig::default(), None));
+    for text in ["", "[record]\n", "[record]\nnext_start = true\n"] {
+        assert_eq!(
+            RunConfig::parse_with_warning(text),
+            Ok((RunConfig::default(), None))
+        );
+    }
+    for enabled in [false, true] {
+        let text =
+            format!("[bridge]\nport = 32167\n[record]\nmotion = {enabled}\nnext_start = true\n");
+        fs::write(&path, &text)?;
+        let (settings, warning) = RunConfig::read(Some(&path));
+        assert_eq!(settings.record_motion, enabled);
+        assert_eq!(settings.port, 32167);
+        assert_eq!(warning, None);
+        assert_eq!(fs::read_to_string(&path)?, text);
+    }
+    Ok(())
+}
+
+#[test]
+fn invalid_motion_values_disable_only_motion_with_one_fixed_warning() -> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("config.toml");
+    for value in [
+        "'synthetic-private-motion-value'",
+        "1",
+        "1.5",
+        "[]",
+        "{}",
+        "{ private = 'hidden' }",
+    ] {
+        let text = format!("[bridge]\nport = 32167\n[record]\nmotion = {value}\n");
+        fs::write(&path, &text)?;
+        let expected = RunConfig {
+            port: 32167,
+            ..RunConfig::default()
+        };
+        assert_eq!(
+            RunConfig::parse_with_warning(&text),
+            Ok((expected, Some(ConfigWarning::RecordMotion)))
+        );
+        assert_eq!(
+            RunConfig::read(Some(&path)),
+            (expected, Some(ConfigWarning::RecordMotion))
+        );
+        assert_eq!(fs::read_to_string(&path)?, text);
+    }
+    assert!(
+        !ConfigWarning::RecordMotion
+            .message()
+            .contains("synthetic-private-motion-value")
+    );
+    assert!(!RunConfig::read(None).0.record_motion);
+    Ok(())
+}
+
+#[test]
+fn changing_release_preferences_preserves_motion_opt_in() -> io::Result<()> {
+    let directory = TestDirectory::new()?;
+    let path = directory.0.join("config.toml");
+    fs::write(&path, "[record]\nmotion = true\nnext_start = true\n")?;
+    ReleaseSettings::set_update_check(&path, false)?;
+    ReleaseSettings::set_ask_hub_off(&path, false)?;
+    assert!(RunConfig::read(Some(&path)).0.record_motion);
+    let table = fs::read_to_string(&path)?.parse::<Table>().unwrap();
+    assert_eq!(table["record"]["next_start"].as_bool(), Some(true));
+    Ok(())
+}

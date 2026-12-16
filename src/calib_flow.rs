@@ -643,6 +643,13 @@ impl CalibrationFlow {
             })
     }
 
+    /// Includes a provisional fit even when it is numerically the identity.
+    #[cfg(any(test, windows))]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn has_active_calibration(&self) -> bool {
+        self.provisional.is_some() || self.record.is_some()
+    }
+
     #[cfg(any(test, windows))]
     pub(crate) fn usable_in_current_space(&self) -> bool {
         self.fingerprint.is_some() && self.record.is_some() && !self.needs_recalibration
@@ -1923,6 +1930,19 @@ mod tests {
     use openut_space::{Pose, Quat, Vec3};
 
     use super::*;
+
+    #[test]
+    fn active_calibration_presence_includes_a_provisional_identity_fit() {
+        let mut flow =
+            CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+        assert!(!flow.has_active_calibration());
+        flow.provisional = Some((AxisMap::IDENTITY, Calibration::IDENTITY));
+        assert_eq!(flow.active(), (AxisMap::IDENTITY, Calibration::IDENTITY));
+        assert!(!flow.view().has_calibration);
+        assert!(flow.has_active_calibration());
+        flow.provisional = None;
+        assert!(!flow.has_active_calibration());
+    }
 
     fn fingerprint(id: u64) -> SpaceFingerprint {
         SpaceFingerprint::new(

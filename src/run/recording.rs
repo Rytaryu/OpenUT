@@ -1,8 +1,8 @@
 //! Bounded, nonblocking recording of the runtime input stream.
 
-mod budget;
-mod cleanup;
-mod worker;
+pub(super) mod budget;
+pub(super) mod cleanup;
+pub(super) mod worker;
 
 use std::io;
 use std::path::Path;
@@ -20,7 +20,28 @@ use worker::{Config, Finish, Input, Message, Notice};
 pub(super) const PRIVATE_RECORDING_NOTICE: &str =
     "記録には個人の情報が入りうるので、人に渡すときは export --anonymize を使ってください。";
 
+#[derive(Clone, Default)]
+pub(crate) struct SessionName {
+    name: Arc<Mutex<Option<String>>>,
+    completed: Arc<AtomicBool>,
+}
+impl SessionName {
+    pub(super) fn get(&self) -> Option<String> {
+        self.name.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    pub(super) fn publish(&self, name: String) {
+        *self.name.lock().unwrap_or_else(|e| e.into_inner()) = Some(name);
+    }
+    pub(super) fn complete(&self) {
+        self.completed.store(true, Ordering::Release);
+    }
+    pub(super) fn is_complete(&self) -> bool {
+        self.completed.load(Ordering::Acquire)
+    }
+}
+
 pub(super) struct Recording {
+    session_name: SessionName,
     sender: Option<SyncSender<Message>>,
     notices: Receiver<Notice>,
     completed: Receiver<()>,
@@ -37,7 +58,7 @@ impl Recording {
         Self::open_with(local, at, device, hub, Config::default())
     }
 
-    fn open_with(
+    pub(super) fn open_with(
         local: &Path,
         at: Stamp,
         device: Device,
@@ -54,7 +75,9 @@ impl Recording {
         }));
         let cleanup_stop = Arc::new(AtomicBool::new(false));
         let dropped = Arc::new(AtomicU64::new(0));
+        let session_name = SessionName::default();
         let args = worker::Args {
+            session_name: session_name.clone(),
             local: local.to_owned(),
             at,
             device,
@@ -74,6 +97,7 @@ impl Recording {
                 let _ = done.send(());
             })?;
         Ok(Self {
+            session_name,
             sender: Some(sender),
             notices,
             completed,
@@ -84,6 +108,16 @@ impl Recording {
             pending_gap: 0,
             wait: config.finish_wait,
         })
+    }
+
+    pub(super) fn session_name(&self) -> SessionName {
+        self.session_name.clone()
+    }
+    pub(super) fn sender(&self) -> Option<SyncSender<Message>> {
+        self.sender.clone()
+    }
+    pub(super) fn dropped(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.dropped)
     }
 
     pub(super) fn capture(&mut self, item: &CaptureItem, dropped: u64) {
@@ -110,6 +144,9 @@ impl Recording {
     pub(super) fn set_dropped_reports(&self, count: u64) {
         self.dropped.store(count, Ordering::Relaxed);
     }
+    pub(super) fn raw_notices(&self) -> impl Iterator<Item = Notice> + '_ {
+        self.notices.try_iter()
+    }
     pub(super) fn notices(&self) -> impl Iterator<Item = String> + '_ {
         self.notices.try_iter().map(Notice::line)
     }
@@ -134,6 +171,42 @@ impl Recording {
         self.request_finish(at, reason);
         self.worker.take().unwrap().join().unwrap();
         self.notices().collect()
+    }
+
+    /// Only a detached cleanup IO thread uses an unbounded join.
+    pub(super) fn finish_background(mut self, at: Stamp, reason: EndReason) -> Vec<String> {
+        self.request_finish(at, reason);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        self.raw_notices()
+            .map(super::motion::motion_notice)
+            .collect()
+    }
+
+    pub(super) fn finish_motion_with_started(
+        mut self,
+        at: Stamp,
+        reason: EndReason,
+    ) -> (Vec<String>, bool) {
+        self.request_finish(at, reason);
+        let completed = self.completed.recv_timeout(self.wait).is_ok();
+        let notices: Vec<_> = self.raw_notices().collect();
+        let started = notices
+            .iter()
+            .any(|notice| matches!(notice, Notice::Started(_)));
+        let mut lines: Vec<_> = notices
+            .into_iter()
+            .map(super::motion::motion_notice)
+            .collect();
+        if completed {
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        } else {
+            lines.push("動きの記録を閉じる待ち時間を過ぎたため、そのまま終了します。".into());
+        }
+        (lines, started)
     }
 
     pub(super) fn finish(mut self, at: Stamp, reason: EndReason) -> Vec<String> {

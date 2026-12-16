@@ -91,6 +91,7 @@ fn replay(trackers: u8, scenario: Scenario) -> Vec<u8> {
     let (_, receiver) = mpsc::channel();
     let (notices, observed) = mpsc::channel();
     let args = Args {
+        session_name: SessionName::default(),
         local: directory.0.clone(),
         at: stamp(0),
         device: Device {
@@ -149,6 +150,7 @@ fn replay(trackers: u8, scenario: Scenario) -> Vec<u8> {
         anonymized: false,
     };
     let mut session = Session {
+        motion: None,
         root: &directory.0,
         directory: directory.0.clone(),
         name: "synthetic".to_owned(),

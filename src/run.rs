@@ -36,6 +36,9 @@ pub use feature_scope::{
 };
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod motion;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub mod power_io;
 #[cfg(any(windows, test))]
 mod recording;
@@ -70,6 +73,16 @@ fn record_runtime_logs(
         if let openut_runtime::Output::Log(line) = output {
             record(line);
         }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn recording_epoch(now: openut_dongle::run::Stamp) -> openut_dongle::run::Stamp {
+    openut_dongle::run::Stamp {
+        mono_us: 0,
+        wall_ms: now
+            .wall_ms
+            .saturating_sub(i64::try_from(now.mono_us / 1_000).unwrap_or(i64::MAX)),
     }
 }
 
@@ -144,10 +157,16 @@ fn send_measured_packet<S: crate::bridge_out::DatagramSink>(
     at_us: u64,
     pipeline: &pipeline::Pipeline,
     latency: &mut latency::PoseLatency,
+    motion: Option<&mut crate::motion_record::Pose>,
 ) -> Option<latency::LatencySummary> {
-    if bridge.send(packet)
+    let sent = bridge.send(packet);
+    if let Some(row) = motion
         && let openut_bridge::Payload::Pose(pose) = &packet.payload
+        && row.dev == Some(pose.device)
     {
+        row.out = Some(pose.into());
+    }
+    if sent && let openut_bridge::Payload::Pose(pose) = &packet.payload {
         return latency.observe(at_us, pipeline.measured_pose_age_us(pose));
     }
     None
@@ -278,7 +297,11 @@ mod windows {
             .steamvr
             .then(|| Duration::from_secs(watch_config.steamvr_show_s));
         if let Some(warning) = warning {
-            if warning == crate::config::ConfigWarning::BridgeMotion {
+            if matches!(
+                warning,
+                crate::config::ConfigWarning::BridgeMotion
+                    | crate::config::ConfigWarning::RecordMotion
+            ) {
                 report_notice(warning.message(), &mut io::stdout().lock(), &mut log)?;
             } else {
                 log.write(format_args!("{}", warning.message()));
@@ -484,6 +507,9 @@ mod windows {
                 .cloned(),
             move || runtime_clock.mono_us() / 1_000,
         );
+        // Both private recordings use the reader/SteamVR runtime epoch, including
+        // reports captured while SteamVR is still starting.
+        let recording_at = super::recording_epoch(runtime_clock.now());
         let mut recording = match env::var_os("LOCALAPPDATA") {
             None => {
                 log.write(format_args!(
@@ -494,7 +520,7 @@ mod windows {
             Some(local) => match devices.dongle() {
                 Ok(device) => match Recording::open(
                     &PathBuf::from(local),
-                    runtime_clock.now(),
+                    recording_at,
                     device,
                     initially_running,
                 ) {
@@ -521,6 +547,17 @@ mod windows {
                 }
             },
         };
+        let motion_dongle_session = recording.as_ref().map(Recording::session_name);
+        if !config.record_motion
+            && let Some(local) = env::var_os("LOCALAPPDATA")
+            && let Err(error) =
+                super::motion::MotionRecording::cleanup_existing(&PathBuf::from(local))
+        {
+            log.write(format_args!(
+                "動きの記録の整理を開始できません（{:?}）。",
+                error.kind()
+            ));
+        }
         let recorded_dropped = AtomicU64::new(0);
         let on_overflow = |stamp: Stamp| {
             if let Some(safety) = &safety {
@@ -548,21 +585,88 @@ mod windows {
             || {
                 let mut pipeline = Pipeline::from_config(session_id(), 0, config)
                     .with_tracker_names(names, move |bytes| names_file.save(bytes));
+                let mut motion_recording = None;
+                let mut motion_open_error = None;
                 let calibration = CalibrationRuntime::start(
                     calibration_origin,
                     config,
                     notice_duration,
                     startup_log,
+                    |flow| {
+                        let (axis, calibration) = flow.active();
+                        let present = flow.has_active_calibration();
+                        pipeline.set_recorded_calibration(axis, present.then_some(calibration));
+                        if !config.record_motion {
+                            return None;
+                        }
+                        let local = env::var_os("LOCALAPPDATA")
+                            .map(PathBuf::from)
+                            .unwrap_or_default();
+                        let settings = crate::motion_record::Settings {
+                            send_velocity: config.bridge.send_velocity,
+                            angular_velocity: match config.bridge.angular_velocity {
+                                crate::config::AngularVelocity::Off => {
+                                    crate::motion_record::AngularVelocity::Off
+                                }
+                                crate::config::AngularVelocity::Body => {
+                                    crate::motion_record::AngularVelocity::Body
+                                }
+                                crate::config::AngularVelocity::Local => {
+                                    crate::motion_record::AngularVelocity::Local
+                                }
+                            },
+                            extra_prediction_ms: config.bridge.extra_prediction_ms,
+                            stop_horizon_ms: 0,
+                        };
+                        match super::motion::MotionRecording::open(
+                            &local,
+                            recording_at,
+                            motion_dongle_session,
+                            settings,
+                            pipeline.motion_space(
+                                recording_at.mono_us,
+                                crate::motion_record::SpaceCause::Start,
+                            ),
+                        ) {
+                            Ok(writer) => {
+                                motion_recording = Some(writer);
+                                pipeline.enable_motion_recording();
+                                motion_recording.as_mut().map(|writer| writer.client())
+                            }
+                            Err(error) => {
+                                motion_open_error = Some(error.kind());
+                                None
+                            }
+                        }
+                    },
                 );
+                if let Some(kind) = motion_open_error {
+                    startup_log.write(format_args!(
+                        "動きの記録を開始できなかったため、記録を取りません（{kind:?}）。"
+                    ));
+                }
                 calibration.apply_to(&mut pipeline);
+                let motion_main = motion_recording.as_mut().map(|writer| writer.main());
                 Ok((
                     pipeline,
                     calibration,
                     startup_log,
                     preparation_clock.mono_us() / 1_000,
+                    motion_recording,
+                    motion_main,
                 ))
             },
-            |(mut pipeline, mut calibration, log, reading_started_ms), stream, dropped| {
+            |(
+                mut pipeline,
+                mut calibration,
+                log,
+                reading_started_ms,
+                motion_recording,
+                mut motion_main,
+            ),
+             stream,
+             dropped| {
+                let mut motion_console_announced = false;
                 let mut events = tracking.start(reading_started_ms);
                 log_firmware_notices(&mut firmware_notices, &events, log);
 
@@ -1104,6 +1208,14 @@ mod windows {
                         resume_shadow = false;
                     }
                     let item = pending_capture.take();
+                    let motion_at = match &item {
+                        Some(CaptureItem::Report(report)) => Some(Stamp {
+                            mono_us: report.mono_us,
+                            wall_ms: report.wall_ms,
+                        }),
+                        Some(CaptureItem::Idle(at)) => Some(*at),
+                        None => None,
+                    };
                     if let Some(item) = &item {
                         record_item(
                             &mut recording,
@@ -1167,6 +1279,7 @@ mod windows {
                             log,
                         )?;
                     }
+                    let mut motion_pose = pipeline.take_motion_pose();
                     for mut packet in packets {
                         if interrupted() {
                             break;
@@ -1184,9 +1297,33 @@ mod windows {
                                 runtime_clock.mono_us(),
                                 &pipeline,
                                 &mut pose_latency,
+                                motion_pose.as_mut(),
                             )
                         {
                             log.write(format_args!("{summary}"));
+                        }
+                    }
+                    if let Some(row) = &mut motion_pose
+                        && row.out.is_none()
+                    {
+                        row.dev = None;
+                    }
+                    if let Some((main, motion_at)) = motion_main.as_mut().zip(motion_at) {
+                        if let Some(space) = pipeline.take_motion_space(at) {
+                            main.mark_space(space);
+                        }
+                        main.flush(motion_at, motion_pose);
+                    }
+                    if let Some(writer) = &motion_recording {
+                        for notice in writer.notices() {
+                            log.write(format_args!("{notice}"));
+                        }
+                        if writer.take_started() && !motion_console_announced {
+                            motion_console_announced = true;
+                            if !desktop {
+                                writeln!(console, "{}", super::motion::PRIVATE_MOTION_NOTICE)
+                                    .map_err(console_error)?;
+                            }
                         }
                     }
                     if interrupted() {
@@ -1434,7 +1571,7 @@ mod windows {
                 }
                 log_transport(&mut transport, log);
                 let result = run.and_then(|()| {
-                    if recording.is_some() {
+                    if recording.is_some() || motion_main.is_some() {
                         drain_after_stop(&stop, &stream, pending_capture, |item| {
                             record_item(
                                 &mut recording,
@@ -1442,12 +1579,48 @@ mod windows {
                                 recorded_dropped.load(Ordering::Relaxed),
                                 &mut console,
                                 log,
-                            )
+                            )?;
+                            if let Some(main) = &mut motion_main {
+                                let (at, pose) = match item {
+                                    CaptureItem::Report(report) => {
+                                        let at = Stamp {
+                                            mono_us: report.mono_us,
+                                            wall_ms: report.wall_ms,
+                                        };
+                                        let pose = pipeline.unrouted_motion_report(report);
+                                        (at, pose)
+                                    }
+                                    CaptureItem::Idle(at) => (*at, None),
+                                };
+                                if let Some(space) = pipeline.take_motion_space(at.mono_us) {
+                                    main.mark_space(space);
+                                }
+                                main.flush(at, pose);
+                            }
+                            Ok(())
                         })?;
                     }
                     Ok(())
                 });
                 calibration.finish(log);
+                drop(calibration);
+                drop(motion_main);
+                if let Some(writer) = motion_recording {
+                    let reason = if result.is_ok() {
+                        EndReason::Complete
+                    } else {
+                        EndReason::ReadError
+                    };
+                    let (notices, started) =
+                        writer.finish_with_started(runtime_clock.now(), reason);
+                    for notice in notices {
+                        log.write(format_args!("{notice}"));
+                    }
+                    if started && !motion_console_announced && !desktop {
+                        writeln!(console, "{}", super::motion::PRIVATE_MOTION_NOTICE)
+                            .map_err(console_error)?;
+                    }
+                }
                 result
             },
         );
@@ -2089,6 +2262,28 @@ mod startup_tests {
     use super::*;
     use crate::config::{AngularVelocity, BridgeSettings, RunConfig};
     use crate::hub_camera_rate::CameraRate;
+
+    #[test]
+    fn both_recordings_start_on_the_reader_and_steamvr_epoch_after_startup_delay() {
+        use openut_dongle::run::Stamp;
+        for delay in [0, 123_456, 12_345_678] {
+            let at = recording_epoch(Stamp {
+                mono_us: delay,
+                wall_ms: 1_700_000_000_000 + (delay / 1_000) as i64,
+            });
+            assert_eq!(
+                at,
+                Stamp {
+                    mono_us: 0,
+                    wall_ms: 1_700_000_000_000
+                }
+            );
+            // The shared writer's normalization therefore preserves a report's
+            // original timestamp, rather than subtracting startup work twice.
+            let report_us = delay + 8_000;
+            assert_eq!(report_us.saturating_sub(at.mono_us), report_us);
+        }
+    }
 
     #[test]
     fn startup_settings_report_explicit_local_angular_velocity_on_one_line() {

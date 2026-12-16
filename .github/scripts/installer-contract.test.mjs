@@ -136,7 +136,8 @@ test('the new helper is extracted first and private payload can replace newer fi
   assert.deepEqual(lines('UninstallDelete').map(fields), [
     { Type: 'filesandordirs', Name: '{localappdata}\\OpenUT\\updates' },
     { Type: 'filesandordirs', Name: '{localappdata}\\OpenUT\\dongle\\sessions' },
-  ], 'only update files and automatic sessions are deleted; manual recordings and other data stay');
+    { Type: 'filesandordirs', Name: '{localappdata}\\OpenUT\\motion' },
+  ], 'only updates, automatic dongle sessions and motion records are deleted; other data stay');
 });
 
 test('failed launches are distinguished from every actual application exit code', () => {

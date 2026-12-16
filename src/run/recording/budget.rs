@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Limits {
+pub(crate) struct Limits {
     pub segment_us: u64,
     pub segment_bytes: u64,
     pub total_bytes: u64,
@@ -32,7 +32,7 @@ impl Limits {
     }
 }
 
-pub(super) struct Budget {
+pub(crate) struct Budget {
     used: AtomicU64,
     limit: u64,
 }

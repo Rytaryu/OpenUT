@@ -271,6 +271,10 @@ pub struct Pipeline {
     long_loss_slots: BTreeMap<u8, char>,
     long_loss_host_slot: Option<u8>,
     long_loss_logs: Vec<LongLossRecord>,
+    motion_recording: bool,
+    motion_pose: Option<crate::motion_record::Pose>,
+    motion_space: Option<crate::motion_record::SpaceCause>,
+    calibration_present: bool,
 }
 
 impl Pipeline {
@@ -321,6 +325,10 @@ impl Pipeline {
             long_loss_slots: BTreeMap::new(),
             long_loss_host_slot: None,
             long_loss_logs: Vec::new(),
+            motion_recording: false,
+            motion_pose: None,
+            motion_space: None,
+            calibration_present: false,
         }
     }
 
@@ -411,7 +419,99 @@ impl Pipeline {
 
     /// Replaces both parts of the transform before the next pose is sent.
     pub fn set_calibration(&mut self, axis_map: AxisMap, calibration: Calibration) {
-        self.mapping = (axis_map, calibration);
+        self.set_recorded_calibration(axis_map, Some(calibration));
+    }
+
+    /// Retains the distinction between an absent transform and a fitted identity.
+    pub fn set_recorded_calibration(
+        &mut self,
+        axis_map: AxisMap,
+        calibration: Option<Calibration>,
+    ) {
+        let mapping = (axis_map, calibration.unwrap_or(Calibration::IDENTITY));
+        let bits = |c: Calibration| {
+            [
+                c.yaw_rad,
+                c.translation.x,
+                c.translation.y,
+                c.translation.z,
+                c.scale,
+            ]
+            .map(f64::to_bits)
+        };
+        let changed = self.mapping.0 != mapping.0
+            || bits(self.mapping.1) != bits(mapping.1)
+            || self.calibration_present != calibration.is_some();
+        // Copy even signed-zero changes exactly, as the pre-recording pipeline did.
+        self.mapping = mapping;
+        self.calibration_present = calibration.is_some();
+        if changed && self.motion_recording && self.motion_space.is_none() {
+            self.motion_space = Some(crate::motion_record::SpaceCause::Calibration);
+        }
+    }
+
+    pub fn enable_motion_recording(&mut self) {
+        self.motion_recording = true;
+    }
+
+    /// Called when a space event changes or invalidates the active mapping.
+    pub fn mark_motion_space_change(&mut self) {
+        if self.motion_recording {
+            self.motion_space = Some(crate::motion_record::SpaceCause::SpaceChange);
+        }
+    }
+
+    pub fn motion_space(
+        &self,
+        t: u64,
+        cause: crate::motion_record::SpaceCause,
+    ) -> crate::motion_record::Space {
+        use crate::motion_record::{BodyOrigin as Origin, Space};
+        let origin_offset = match self.body_origin {
+            BodyOrigin::ViveHub => openut_space::VIVE_HUB_BODY_ORIGIN_M,
+            BodyOrigin::Dongle => Vec3::ZERO,
+        };
+        Space {
+            t,
+            cause,
+            axis_map: self.mapping.0.to_string(),
+            calibration: self.calibration_present.then(|| self.mapping.1.into()),
+            body_rotation: self.body_rotation.to_string(),
+            body_origin: match self.body_origin {
+                BodyOrigin::ViveHub => Origin::ViveHub,
+                BodyOrigin::Dongle => Origin::Dongle,
+            },
+            origin_offset: [origin_offset.x, origin_offset.y, origin_offset.z],
+        }
+    }
+
+    /// Metadata is consumed only after all bridge send attempts for this input.
+    pub fn take_motion_pose(&mut self) -> Option<crate::motion_record::Pose> {
+        self.motion_pose.take()
+    }
+
+    /// Shutdown drains retain the live decoder's endpoint labels but do not
+    /// route packets or mutate tracking state after the last bridge send.
+    pub fn unrouted_motion_report(
+        &mut self,
+        report: &RawReport,
+    ) -> Option<crate::motion_record::Pose> {
+        match self.decoder.decode(&report.bytes) {
+            DongleEvent::Pose { tracker, sample } => Some(crate::motion_record::Pose::from_sample(
+                report.mono_us,
+                tracker,
+                None,
+                &sample,
+                None,
+            )),
+            _ => None,
+        }
+    }
+
+    pub fn take_motion_space(&mut self, t: u64) -> Option<crate::motion_record::Space> {
+        self.motion_space
+            .take()
+            .map(|cause| self.motion_space(t, cause))
     }
 
     /// Decodes once for the outgoing pose and an optional raw calibration sample.
@@ -458,6 +558,7 @@ impl Pipeline {
     ) -> (Vec<Packet>, Option<(u32, TimedSample)>) {
         self.tracker_button = None;
         self.tracker_motion = None;
+        self.motion_pose = None;
         let changes = self.table.apply(received_us, event);
         // The monitor treats these notices as unpaired; bridge identity waits for
         // the dongle's actual unpair notice so tail reports keep this connection.
@@ -548,6 +649,18 @@ impl Pipeline {
             _ => (None, None),
         };
 
+        if self.motion_recording
+            && let DongleEvent::Pose { tracker, sample } = event
+        {
+            // Output is filled by the runtime only after its bridge call.
+            self.motion_pose = Some(crate::motion_record::Pose::from_sample(
+                received_us,
+                *tracker,
+                pose.as_ref().map(|pose| pose.device),
+                sample,
+                None,
+            ));
+        }
         let list = self.device_list(self.devices.len() != previously_known);
         let invalid = departing_device.map(|device| {
             self.packet(Payload::Pose(BridgePose {
@@ -571,6 +684,7 @@ impl Pipeline {
     pub fn receive_omitted(&mut self, at_us: u64, label: TrackerLabel) -> Vec<Packet> {
         self.tracker_button = None;
         self.tracker_motion = None;
+        self.motion_pose = None;
         let changes = self.table.receive_omitted(at_us, label);
         self.observe_link_changes(&changes);
         self.expire_departures(false);
@@ -584,6 +698,7 @@ impl Pipeline {
     pub fn advance_to(&mut self, now_us: u64) -> Vec<Packet> {
         self.tracker_button = None;
         self.tracker_motion = None;
+        self.motion_pose = None;
         let changes = self.table.advance(now_us);
         self.observe_link_changes(&changes);
         self.expire_departures(true);

@@ -60,6 +60,7 @@ impl CalibrationRuntime {
         config: RunConfig,
         notice_duration: Option<Duration>,
         log: &mut AppLog,
+        motion: impl FnOnce(&CalibrationFlow) -> Option<super::motion::ClientProducer>,
     ) -> Self {
         let path = std::env::var_os("APPDATA")
             .map(|root| PathBuf::from(root).join("OpenUT").join("calibration.json"));
@@ -80,7 +81,8 @@ impl CalibrationRuntime {
                     None
                 }
             });
-        let client = match steamvr::start(origin) {
+        let flow = calibration_flow(config, saved);
+        let client = match steamvr::start_with_motion(origin, motion(&flow)) {
             Ok(client) => Some(client),
             Err(error) => {
                 log.write(format_args!(
@@ -104,7 +106,6 @@ impl CalibrationRuntime {
             .and_then(|path| calib_file::setup_invalidated(path).ok())
             .filter(|&invalidated| invalidated)
             .map(|_| calib_history::timestamp(unix_now_ms()));
-        let flow = calibration_flow(config, saved);
         Self {
             origin,
             path: path.clone(),
@@ -135,7 +136,8 @@ impl CalibrationRuntime {
 
     pub(super) fn apply_to(&self, pipeline: &mut Pipeline) {
         let (axis_map, calibration) = self.flow.active();
-        pipeline.set_calibration(axis_map, calibration);
+        let present = self.flow.has_active_calibration();
+        pipeline.set_recorded_calibration(axis_map, present.then_some(calibration));
     }
 
     pub(super) fn client_state(&self) -> Option<crate::steamvr::client::ClientState> {
@@ -316,7 +318,9 @@ impl CalibrationRuntime {
             self.flow.poll_origin_follow(|record| {
                 write_record(self.path.as_deref(), record, self.origin)
             });
-            log_space_change(&mut self.flow, log);
+            if log_space_change(&mut self.flow, log) {
+                pipeline.mark_motion_space_change();
+            }
             if let Some(devices) =
                 super::calibration_poll::devices(state.connected, self.board.is_some(), || {
                     let mut trackers = pipeline.calibration_devices();
@@ -504,7 +508,9 @@ impl CalibrationRuntime {
             self.flow.poll_origin_follow(|record| {
                 write_record(self.path.as_deref(), record, self.origin)
             });
-            log_space_change(&mut self.flow, log);
+            if log_space_change(&mut self.flow, log) {
+                pipeline.mark_motion_space_change();
+            }
             if self.flow.tick(now, unix_now_ms() / 1_000).is_some() {
                 self.flow.fitted_at(self.origin.elapsed());
             }
@@ -975,9 +981,12 @@ fn sync_sampling(
     );
 }
 
-fn log_space_change(flow: &mut CalibrationFlow, log: &mut AppLog) {
+fn log_space_change(flow: &mut CalibrationFlow, log: &mut AppLog) -> bool {
     if let Some(diagnostic) = flow.take_space_change() {
         log.write(format_args!("{diagnostic}"));
+        true
+    } else {
+        false
     }
 }
 

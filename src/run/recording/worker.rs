@@ -1,12 +1,15 @@
 //! Filesystem work stays outside the input/tracking loop.
+use super::SessionName;
 use super::budget::{Budget, Limits};
 use super::cleanup::{self, FileOps};
+use crate::motion_record::{self as motion, Row as MotionRow};
 use openut_core::time::{LogTime, UtcOffset};
 use openut_dongle::decode::{Decoder, DongleEvent};
 use openut_dongle::record::{
     Device, EndReason, Header, Mode, Note, RawReport, Record, RecordWriter,
 };
 use openut_dongle::run::Stamp;
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -19,7 +22,9 @@ use std::time::{Duration, Instant, SystemTime};
 const TICK_US: u64 = 1_000_000;
 type Space = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 #[derive(Clone)]
-pub(super) struct Config {
+pub(crate) struct Config {
+    pub motion: Option<MotionConfig>,
+    pub cleanup_only: bool,
     pub limits: Limits,
     pub capacity: usize,
     pub finish_wait: Duration,
@@ -33,6 +38,8 @@ pub(super) struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            motion: None,
+            cleanup_only: false,
             limits: Limits::default(),
             capacity: 16_384,
             finish_wait: Duration::from_secs(5),
@@ -45,14 +52,21 @@ impl Default for Config {
         }
     }
 }
-pub(super) struct Finish {
+#[derive(Clone)]
+pub(crate) struct MotionConfig {
+    pub settings: motion::Settings,
+    pub initial_space: motion::Space,
+    pub dongle_session: Option<SessionName>,
+}
+pub(crate) struct Finish {
     pub at: Stamp,
     pub reason: EndReason,
     pub gap: u64,
 }
-pub(super) enum Input {
+pub(crate) enum Input {
     Report(RawReport),
     Idle(Stamp),
+    Motion(MotionRow, Stamp),
 }
 impl Input {
     fn at(&self) -> Stamp {
@@ -61,15 +75,15 @@ impl Input {
                 mono_us: r.mono_us,
                 wall_ms: r.wall_ms,
             },
-            Self::Idle(s) => *s,
+            Self::Idle(s) | Self::Motion(_, s) => *s,
         }
     }
 }
-pub(super) struct Message {
+pub(crate) struct Message {
     pub input: Input,
     pub gap: u64,
 }
-pub(super) enum Notice {
+pub(crate) enum Notice {
     Missing,
     Scan(io::ErrorKind),
     Busy,
@@ -77,6 +91,7 @@ pub(super) enum Notice {
     Write(io::ErrorKind),
     Started(String),
     Closed(u64),
+    MotionClosed(u64, u64),
     Paused(u64),
     Resumed(u64),
     Cleanup {
@@ -99,6 +114,9 @@ impl Notice {
             ),
             Self::Write(k) => format!("記録を書き込めなかったため、記録を止めました（{k:?}）。"),
             Self::Started(n) => format!("記録を始めました（sessions\\{n}）。"),
+            Self::MotionClosed(n, gaps) => {
+                format!("動きの記録を閉じました（セグメント {n} 個、入らなかった項目 {gaps} 件）。")
+            }
             Self::Closed(n) => format!("記録を閉じました（セグメント {n} 個）。"),
             Self::Paused(n) => format!(
                 "古い記録を消せず、記録の保存先が上限に達したため、記録を一時止めました（使用量 {} MB）。",
@@ -121,7 +139,8 @@ impl Notice {
         }
     }
 }
-pub(super) struct Args {
+pub(crate) struct Args {
+    pub session_name: SessionName,
     pub local: PathBuf,
     pub at: Stamp,
     pub device: Device,
@@ -134,12 +153,37 @@ pub(super) struct Args {
     pub config: Config,
 }
 
-pub(super) fn run(args: Args) {
+pub(crate) fn run(args: Args) {
+    run_inner(&args);
+    args.session_name.complete();
+}
+fn run_inner(args: &Args) {
     if args.local.as_os_str().is_empty() {
         let _ = args.notices.send(Notice::Missing);
         return;
     }
-    let root = args.local.join("OpenUT").join("dongle").join("sessions");
+    let root = if args.config.motion.is_some() {
+        args.local.join("OpenUT").join("motion")
+    } else {
+        args.local.join("OpenUT").join("dongle").join("sessions")
+    };
+    if args.config.motion.is_some() {
+        match fs::symlink_metadata(&root) {
+            Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
+                let _ = args.notices.send(Notice::Scan(io::ErrorKind::InvalidData));
+                return;
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound && args.config.cleanup_only => {
+                return;
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                let _ = args.notices.send(Notice::Scan(error.kind()));
+                return;
+            }
+            Err(_) => {}
+        }
+    }
     let setup = || -> io::Result<File> {
         fs::create_dir_all(&root)?;
         OpenOptions::new()
@@ -188,6 +232,25 @@ pub(super) fn run(args: Args) {
         }
     };
     let budget = Arc::new(Budget::new(used, args.config.limits.total_bytes));
+    if args.config.cleanup_only {
+        let stats = cleanup::run_once(
+            &root,
+            &budget,
+            None,
+            SystemTime::now(),
+            args.config.limits,
+            &AtomicBool::new(false),
+            &*args.config.files,
+        );
+        let _ = args.notices.send(Notice::Cleanup {
+            compressed: stats.compressed,
+            deleted: stats.deleted,
+            used: stats.used,
+            failed: stats.failures.len(),
+            kind: stats.failures.first().copied(),
+        });
+        return;
+    }
     let active = Arc::new(Mutex::new(None));
     let lock = Arc::new(lock);
     let cleaner = match Cleaner::start(
@@ -195,7 +258,7 @@ pub(super) fn run(args: Args) {
         Arc::clone(&budget),
         Arc::clone(&active),
         Arc::clone(&lock),
-        &args,
+        args,
     ) {
         Ok(c) => c,
         Err(e) => {
@@ -203,7 +266,7 @@ pub(super) fn run(args: Args) {
             return;
         }
     };
-    if let Err(e) = record(&root, &budget, &active, &cleaner, &args) {
+    if let Err(e) = record(&root, &budget, &active, &cleaner, args) {
         let _ = args.notices.send(Notice::Write(e.kind()));
     }
     cleaner.finish();
@@ -316,13 +379,12 @@ impl Segment {
         ops.write_observed(&self.path);
         Ok(true)
     }
-    fn close(mut self, footer: &Record, budget: &Budget, ops: &dyn FileOps) -> io::Result<()> {
-        let bytes = line(footer)?;
+    fn close(mut self, bytes: &[u8], budget: &Budget, ops: &dyn FileOps) -> io::Result<()> {
         if bytes.len() as u64 > self.footer {
             return Err(io::ErrorKind::InvalidData.into());
         }
         ops.before_write(&self.path)?;
-        self.output.write_all(&bytes)?;
+        self.output.write_all(bytes)?;
         ops.before_flush(&self.path)?;
         self.output.flush()?;
         ops.write_observed(&self.path);
@@ -339,9 +401,24 @@ fn line(record: &Record) -> io::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+mod motion_tests;
+#[cfg(test)]
 mod tests;
 
+#[derive(Default)]
+struct MotionState {
+    latest_space: Option<motion::Space>,
+    last_main_t: u64,
+    lines: BTreeMap<String, u64>,
+    limit_dropped: u64,
+    pending_limit: u64,
+    last_received_t: u64,
+    last_clock: u64,
+    held_pending: bool,
+}
+
 struct Session<'a> {
+    motion: Option<MotionState>,
     root: &'a Path,
     directory: PathBuf,
     name: String,
@@ -375,6 +452,7 @@ fn record(
         return Ok(());
     }
     let (name, directory) = create_session(root, args.at)?;
+    args.session_name.publish(name.clone());
     let header = Header {
         tool: format!("openut {}", env!("CARGO_PKG_VERSION")),
         mode: Mode::Record,
@@ -383,8 +461,37 @@ fn record(
         server_running_at_start: args.hub,
         anonymized: false,
     };
-    let header_line = RecordWriter::new(Vec::new(), &header)?.into_inner();
+    let header_line = if let Some(config) = &args.config.motion {
+        let dongle_session = config.dongle_session.as_ref().and_then(|session| {
+            let deadline = Instant::now() + args.config.lock_wait;
+            loop {
+                if let Some(name) = session.get() {
+                    break Some(name);
+                }
+                if session.is_complete() || Instant::now() >= deadline {
+                    break None;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        motion_line(&MotionRow::Header(motion::Header::new(
+            env!("CARGO_PKG_VERSION"),
+            name.clone(),
+            u64::try_from(args.at.wall_ms).unwrap_or(0),
+            dongle_session,
+            config.settings,
+        )))?
+    } else {
+        RecordWriter::new(Vec::new(), &header)?.into_inner()
+    };
     let mut session = Session {
+        motion: args.config.motion.as_ref().map(|config| MotionState {
+            latest_space: Some(motion::Space {
+                t: 0,
+                ..config.initial_space.clone()
+            }),
+            ..MotionState::default()
+        }),
         root,
         directory,
         name,
@@ -406,7 +513,9 @@ fn record(
         paused_generation: 0,
         paused: false,
     };
-    let _ = args.notices.send(Notice::Started(session.name.clone()));
+    if session.motion.is_none() {
+        let _ = args.notices.send(Notice::Started(session.name.clone()));
+    }
     if !session.open(0)? {
         return Ok(());
     }
@@ -417,6 +526,12 @@ fn record(
                     if !session.process(message)? {
                         break;
                     }
+                }
+                Err(RecvTimeoutError::Timeout)
+                    if args.config.motion.is_some()
+                        && args.cleanup_stop.load(Ordering::Relaxed) =>
+                {
+                    break;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -432,7 +547,7 @@ fn record(
     }
     let finish = args.ending.lock().unwrap_or_else(|e| e.into_inner());
     session.gap = session.gap.saturating_add(finish.gap);
-    if session.segment.is_some() && session.gap > 0 {
+    if session.motion.is_none() && session.segment.is_some() && session.gap > 0 {
         let bytes = line(&Record::Note {
             mono_us: session.last_us,
             wall_ms: session.last_wall,
@@ -449,7 +564,17 @@ fn record(
         finish.at.wall_ms,
         finish.reason,
     )?;
-    let _ = args.notices.send(Notice::Closed(session.index));
+    let notice = if let Some(state) = &session.motion {
+        Notice::MotionClosed(
+            session.index,
+            state
+                .limit_dropped
+                .saturating_add(args.dropped.load(Ordering::Relaxed)),
+        )
+    } else {
+        Notice::Closed(session.index)
+    };
+    let _ = args.notices.send(notice);
     Ok(())
 }
 impl Session<'_> {
@@ -466,12 +591,32 @@ impl Session<'_> {
         }
     }
     fn close(&mut self, mono: u64, wall: i64, reason: EndReason) -> io::Result<()> {
+        if self.segment.is_none() {
+            return Ok(());
+        }
+        let footer = if let Some(state) = &self.motion {
+            let reason = match reason {
+                EndReason::Complete => motion::FooterReason::Complete,
+                EndReason::Duration => motion::FooterReason::Duration,
+                _ => motion::FooterReason::Stopped,
+            };
+            motion_line(&MotionRow::Footer(motion::Footer {
+                t: self.last_us,
+                reason: if self.paused {
+                    motion::FooterReason::Limit
+                } else {
+                    reason
+                },
+                lines: state.lines.clone(),
+                gap_items: state
+                    .limit_dropped
+                    .saturating_add(self.args.dropped.load(Ordering::Relaxed)),
+            }))?
+        } else {
+            line(&self.footer(mono, wall, reason))?
+        };
         let result = if let Some(segment) = self.segment.take() {
-            segment.close(
-                &self.footer(mono, wall, reason),
-                self.budget,
-                &*self.args.config.files,
-            )
+            segment.close(&footer, self.budget, &*self.args.config.files)
         } else {
             Ok(())
         };
@@ -479,10 +624,10 @@ impl Session<'_> {
         result
     }
     fn pause(&mut self, mono: u64, wall: i64) -> io::Result<()> {
-        self.close(mono, wall, EndReason::Duration)?;
         let announce = !self.paused;
-        let used = self.budget.used();
         self.paused = true;
+        self.close(mono, wall, EndReason::Duration)?;
+        let used = self.budget.used();
         self.paused_generation = self.cleaner.generation();
         self.cleaner.request();
         // A recipient may release cleanup and submit the only next input as
@@ -503,12 +648,22 @@ impl Session<'_> {
             let _ = self.args.notices.send(Notice::LowSpace(n));
             return Ok(false);
         }
+        let opening_space = self.motion.as_ref().and_then(|state| {
+            state.latest_space.clone().map(|mut space| {
+                space.t = state.last_main_t;
+                MotionRow::Space(space)
+            })
+        });
+        let mut prefix = self.header_line.clone();
+        if let Some(row) = &opening_space {
+            prefix.extend(motion_line(row)?);
+        }
         let required = self
             .args
             .config
             .limits
             .footer_bytes
-            .saturating_add(self.header_line.len() as u64);
+            .saturating_add(prefix.len() as u64);
         if required > self.args.config.limits.segment_bytes || !self.budget.try_reserve(required) {
             self.pause(mono, self.last_wall)?;
             return Ok(true);
@@ -536,17 +691,28 @@ impl Session<'_> {
         drop(active);
         let mut output = BufWriter::new(file);
         self.args.config.files.before_write(&path)?;
-        output.write_all(&self.header_line)?;
+        output.write_all(&prefix)?;
         self.args.config.files.before_flush(&path)?;
         output.flush()?;
         self.args.config.files.write_observed(&path);
+        if let Some(state) = &mut self.motion {
+            state.lines.clear();
+            state.lines.insert("header".into(), 1);
+        }
         self.segment = Some(Segment {
             output,
             path,
-            bytes: self.header_line.len() as u64,
+            bytes: prefix.len() as u64,
             first_us: mono,
             footer: self.args.config.limits.footer_bytes,
         });
+        if let Some(row) = opening_space {
+            self.last_us = self.last_us.max(row.t().unwrap_or(0));
+            self.count_motion(&row);
+        }
+        if self.motion.is_some() && self.index == 1 && self.segment.is_some() {
+            let _ = self.args.notices.send(Notice::Started(self.name.clone()));
+        }
         Ok(true)
     }
     fn append(&mut self, mono: u64, bytes: &[u8]) -> io::Result<bool> {
@@ -561,6 +727,9 @@ impl Session<'_> {
         }
     }
     fn process(&mut self, message: Message) -> io::Result<bool> {
+        if self.motion.is_some() {
+            return self.process_motion(message);
+        }
         let at = message.input.at();
         let elapsed = at.mono_us.saturating_sub(self.args.at.mono_us);
         let mono = elapsed.max(self.last_us);
@@ -588,6 +757,7 @@ impl Session<'_> {
                 mono_us: mono,
                 ..raw
             }),
+            Input::Motion(_, _) => return Ok(true),
             Input::Idle(_) => Record::Tick {
                 mono_us: mono,
                 wall_ms: at.wall_ms,
@@ -714,7 +884,7 @@ fn free_space(_path: &Path) -> Option<u64> {
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn mount_index(path: &Path, mounts: &[PathBuf]) -> Option<usize> {
+pub(crate) fn mount_index(path: &Path, mounts: &[PathBuf]) -> Option<usize> {
     fn normalized(path: &Path) -> String {
         path.to_string_lossy()
             .replace('\\', "/")
@@ -733,4 +903,205 @@ pub(super) fn mount_index(path: &Path, mounts: &[PathBuf]) -> Option<usize> {
         })
         .max_by_key(|(_, len)| *len)
         .map(|(i, _)| i)
+}
+
+fn motion_line(row: &MotionRow) -> io::Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(row)?;
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+impl Session<'_> {
+    fn count_motion(&mut self, row: &MotionRow) {
+        let key = match row {
+            MotionRow::Header(_) => "header",
+            MotionRow::Pose(_) => "pose",
+            MotionRow::Vr(_) => "vr",
+            MotionRow::Space(_) => "space",
+            MotionRow::SteamVr(_) => "steamvr",
+            MotionRow::Gap(_) => "gap",
+            MotionRow::Clock(_) => "clock",
+            MotionRow::Footer(_) => "footer",
+        };
+        if let Some(state) = &mut self.motion {
+            *state.lines.entry(key.to_owned()).or_default() += 1;
+        }
+    }
+
+    fn lose_motion(&mut self, row: &MotionRow) {
+        let Some(state) = &mut self.motion else {
+            return;
+        };
+        match row {
+            // A writer clock wakeup is not a collected main/client item.
+            MotionRow::Clock(_) => {}
+            MotionRow::Space(_) => {
+                if state.held_pending {
+                    state.pending_limit = state.pending_limit.saturating_add(1);
+                    state.limit_dropped = state.limit_dropped.saturating_add(1);
+                }
+                state.held_pending = true;
+            }
+            MotionRow::Gap(gap) => {
+                state.pending_limit = state.pending_limit.saturating_add(gap.items)
+            }
+            _ => {
+                state.pending_limit = state.pending_limit.saturating_add(1);
+                state.limit_dropped = state.limit_dropped.saturating_add(1);
+            }
+        }
+    }
+
+    fn process_motion(&mut self, message: Message) -> io::Result<bool> {
+        let at = message.input.at();
+        let row = match message.input {
+            Input::Motion(row, _) => row,
+            Input::Idle(at) => {
+                let t = at.mono_us.saturating_sub(self.args.at.mono_us);
+                if self
+                    .motion
+                    .as_ref()
+                    .is_none_or(|state| t.saturating_sub(state.last_clock) < 60_000_000)
+                {
+                    return Ok(true);
+                }
+                MotionRow::Clock(motion::Clock {
+                    t,
+                    wall_ms: u64::try_from(at.wall_ms).unwrap_or(0),
+                })
+            }
+            Input::Report(_) => return Ok(true),
+        };
+        let Some(t) = row.t() else {
+            return Ok(true);
+        };
+        self.last_wall = at.wall_ms;
+        if let Some(state) = &mut self.motion {
+            if !matches!(row, MotionRow::Clock(_)) {
+                state.last_received_t = state.last_received_t.max(t);
+            }
+            if matches!(
+                &row,
+                MotionRow::Space(_)
+                    | MotionRow::Pose(_)
+                    | MotionRow::Gap(motion::Gap {
+                        src: Some(motion::GapSource::Main),
+                        ..
+                    })
+            ) {
+                state.last_main_t = state.last_main_t.max(t);
+            }
+            if let MotionRow::Space(space) = &row {
+                state.latest_space = Some(space.clone());
+            }
+        }
+        if self.segment.is_none() {
+            if self.cleaner.generation() != self.paused_generation
+                && self.budget.remaining() >= self.args.config.limits.resume_bytes
+            {
+                if !self.open(t)? {
+                    return Ok(false);
+                }
+                if self.segment.is_some() {
+                    self.paused = false;
+                    if let Some(state) = &mut self.motion {
+                        state.held_pending = false;
+                    }
+                    let _ = self.args.notices.send(Notice::Resumed(
+                        self.motion.as_ref().map_or(0, |s| s.pending_limit),
+                    ));
+                }
+            }
+            if self.segment.is_none() {
+                self.lose_motion(&row);
+                return Ok(true);
+            }
+        }
+        let bytes = motion_line(&row)?;
+        let limit = self.motion.as_ref().and_then(|state| {
+            (state.pending_limit > 0).then_some(MotionRow::Gap(motion::Gap::limit(
+                state.last_received_t,
+                state.pending_limit,
+            )))
+        });
+        let limit_bytes = limit.as_ref().map(motion_line).transpose()?;
+        let clock = self.motion.as_ref().and_then(|state| {
+            (!matches!(row, MotionRow::Clock(_))
+                && t.saturating_sub(state.last_clock) >= 60_000_000)
+                .then_some(MotionRow::Clock(motion::Clock {
+                    t,
+                    wall_ms: u64::try_from(at.wall_ms).unwrap_or(0),
+                }))
+        });
+        let clock_bytes = clock.as_ref().map(motion_line).transpose()?;
+        let rotate = self.segment.as_ref().is_some_and(|segment| {
+            t.saturating_sub(segment.first_us) >= self.args.config.limits.segment_us
+                || segment
+                    .bytes
+                    .saturating_add(bytes.len() as u64)
+                    .saturating_add(limit_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64))
+                    .saturating_add(clock_bytes.as_ref().map_or(0, |bytes| bytes.len() as u64))
+                    .saturating_add(segment.footer)
+                    > self.args.config.limits.segment_bytes
+        });
+        if rotate {
+            self.close(self.last_us, self.last_wall, EndReason::Duration)?;
+            if !self.open(t)? {
+                return Ok(false);
+            }
+            self.cleaner.request();
+        }
+        if self.segment.is_none() {
+            self.lose_motion(&row);
+            return Ok(true);
+        }
+        if let Some(limit_bytes) = limit_bytes {
+            if !self.append(t, &limit_bytes)? {
+                self.lose_motion(&row);
+                return Ok(true);
+            }
+            if let Some(limit) = limit {
+                self.count_motion(&limit);
+            }
+            if let Some(state) = &mut self.motion {
+                state.pending_limit = 0;
+            }
+        }
+        if !self.append(t, &bytes)? {
+            self.lose_motion(&row);
+            return Ok(true);
+        }
+        self.count_motion(&row);
+        if matches!(row, MotionRow::Clock(_))
+            && let Some(state) = &mut self.motion
+        {
+            state.last_clock = t;
+        }
+        self.last_us = self.last_us.max(t);
+        if let Some(state) = &mut self.motion
+            && matches!(row, MotionRow::Space(_))
+        {
+            state.held_pending = false;
+        }
+        if let Some(clock_bytes) = clock_bytes {
+            if !self.append(t, &clock_bytes)? {
+                return Ok(true);
+            }
+            if let Some(clock) = clock {
+                self.count_motion(&clock);
+            }
+            if let Some(state) = &mut self.motion {
+                state.last_clock = t;
+            }
+        }
+        if t.saturating_sub(self.last_tick) >= TICK_US {
+            if let Some(segment) = &mut self.segment {
+                self.args.config.files.before_flush(&segment.path)?;
+                segment.output.flush()?;
+                self.args.config.files.write_observed(&segment.path);
+            }
+            self.last_tick = t;
+        }
+        Ok(true)
+    }
 }
