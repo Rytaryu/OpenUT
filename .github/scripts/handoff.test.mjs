@@ -810,7 +810,7 @@ test('OIDC and notification failures never leak request, GitHub, wake, or issued
       events: { url: 'https://events.example', idTokenUrl: 'https://oidc.example?x=1',
         idTokenRequestToken: tokens[2] }, fetchImpl: async (url) => {
         if (failure === 'network') throw new Error(`Authorization: Bearer ${tokens.join(' ')}`);
-        if (url.startsWith('https://oidc.example')) return { ok: true, status: 200, json: async () => {
+        if (new URL(url).origin === 'https://oidc.example') return { ok: true, status: 200, json: async () => {
           if (failure === 'oidc-json') throw new Error(tokens.join(' '));
           return { value: tokens[3] };
         } };
