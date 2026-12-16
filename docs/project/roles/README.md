@@ -37,7 +37,7 @@
 | ラベル | 次に動く担当 | 手順書 |
 |---|---|---|
 | `role:impl` | 実装担当（GPT-6.2 Sol／ウルトラ）。テストも書く | `roles/impl.md` |
-| `role:review` | レビュー担当（GPT-6.2 Astra／マックス）。実装・設計・デザイン・PM の PR を、すべてレビューする | `roles/review.md` |
+| `role:review` | レビュー担当（GPT-6.3 Astra／マックス）。実装・設計・デザイン・PM の PR を、すべてレビューする | `roles/review.md` |
 | `role:design` | 設計担当（Claude Opus 5.5 xhigh） | `roles/design.md` |
 | `role:ux` | UI/UX デザイン担当（Claude Opus 5.5 xhigh。frontend-design スキルを使う） | `roles/ux.md` |
 | `role:docs` | ドキュメント担当（Gemini 4 Hydrogen。Gemini API の Antigravity agent。GitHub Actions が動かす）。`README.md` と `docs/guide/`（D-84、D-140） | `roles/docs.md` |
@@ -182,6 +182,8 @@
   - mainで新しく発生した障害と、レビュー担当からの指摘は、それぞれの正常な受け渡しを維持する。
 
 - 検査の完了、PR の更新、1 時間ごとの全件走査で受け渡しを進める。新しいコミットでは前の成功を使わず再検査する。`handoff` の同時実行は1件に保ち、待機キューを最大100件にする。キャンセル、順不同のイベント、待機上限超過があっても後続の全件走査で再評価する。例外の再開通知とレビュー通知は対象 SHA と依頼の履歴ごとに重複を防ぎ、通知に失敗した場合は再試行する。導入前から開いている PR に Windows build がなければ、その同じレポジトリのブランチで配布物を公開しない手動ビルドを開始する。MCP Events の4時間のクールダウンは変えない。
+- GitHub API の GET が通信失敗・5xx・JSON として読めない応答で失敗したときは、1 秒・2 秒待って最大 3 回試す。
+- 全件走査が失敗したときは、同じ実行内で 10 秒・30 秒待って最大 3 回試し、上限に達したら失敗で終了する。
 
 - 積み重ねた PR の base を main に変えたあと、CodeQL が始まらない場合がある。作成者は同じ作業回で通常 CI・Windows build・CodeQL の実行を確認し、必要なら main を取り込んで GitHub App から新しいコミットをプッシュするか、PR を開き直して解析を開始する。成功を確認してレビューを再依頼する。まだ積み重ね中、解析が実行中、APIを読めない場合は成功と扱わず、続行できない場合だけ上の例外手順で残作業を記録する。
 

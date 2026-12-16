@@ -20,7 +20,7 @@
 - 自分の役割の範囲で、ブランチ作成・コミット・プッシュ・PR 作成までを自律的に行う。人間の承認を待たない。
 - `main` へ直接プッシュしない。例外は、PM が所有する文書（`docs/project/` の進捗台帳と `docs/product/` の PRD）の PM による更新だけ。
 - 作業は必ず PR にする。PR の説明は `docs/project/OPERATING.md` の書式に従う。PR を出す前に、`bash .github/scripts/verify.sh`（`cargo fmt --check`、`cargo clippy`、`cargo test`）を通す（同じ検査が CI で動く）。
-- マージはしない。レビュー担当（GPT-6.2 Astra）が承認し、CI が通った PR は、仕組み（GitHub Actions）がマージする。実装・設計・デザインは、すべてこのレビューを経てから main に入る（D-18）。
+- マージはしない。レビュー担当（GPT-6.3 Astra）が承認し、CI が通った PR は、仕組み（GitHub Actions）がマージする。実装・設計・デザインは、すべてこのレビューを経てから main に入る（D-18）。
 - 自分が書いたものを自分でレビューしない。レビューは、レビュー担当が行う。
 - 要件を変えたいとき、判断に迷うときは、勝手に決めずに PR か Issue に書いて PM に戻す。
 - 人間にしかできない作業（トラッカーを使う実機テスト、認証、レポジトリの設定など）は、`needs-human` ラベルの Issue にして手順を具体的に書く。実機で確かめたいことは、新しい Issue を立てずに、そのバージョンの実機検証の Issue に足す（D-238）。頼む前に、同じ作業が済んでいないかを確かめる（どちらも `docs/project/roles/README.md` の 8 章）。
