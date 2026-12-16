@@ -814,3 +814,94 @@ fn invalid_reference_counter_counts_latest_input_once_not_learning_again() {
     assert_eq!(e.statistics().invalid_references, 1);
     assert_eq!(e.statistics().nonfinite, 0);
 }
+
+#[test]
+fn nontracking_statuses_restart_the_continuous_runaway_detection_interval() {
+    for status in [1, 0, -1] {
+        let (mut e, base, reference) = frozen_training();
+        e.set_runaway(true);
+        for i in 0..100 {
+            let mut s = base;
+            s.at_us += i * 10_000;
+            let mut r = reference;
+            r.at_us = s.at_us;
+            e.step(s, &[r]);
+        }
+        for i in 0..37 {
+            let mut s = base;
+            s.at_us += 1_000_000 + i * 10_000;
+            s.position.x += 2.0 * i as f64 * 0.01;
+            let mut r = reference;
+            r.at_us = s.at_us;
+            let o = e.step(s, &[r]);
+            assert_eq!(o.phase, Phase::Tracking);
+        }
+        let mut interrupted = base;
+        interrupted.at_us += 1_370_000;
+        interrupted.status = status;
+        interrupted.position.x += 0.72;
+        let mut r = reference;
+        r.at_us = interrupted.at_us;
+        e.step(interrupted, &[r]);
+        assert!(e.pair_status(1, ReferenceId::Hmd).unwrap().ready);
+        let mut recovered = base;
+        recovered.at_us += 1_400_000;
+        recovered.position = interrupted.position;
+        r.at_us = recovered.at_us;
+        let o = e.step(recovered, &[r]);
+        assert_eq!(o.phase, Phase::Tracking);
+        let mut detected_ms = None;
+        for i in 1..100 {
+            let mut s = recovered;
+            s.at_us += i * 10_000;
+            s.position.x += 2.0 * i as f64 * 0.01;
+            r.at_us = s.at_us;
+            let o = e.step(s, &[r]);
+            if o.events.iter().any(|e| e.kind == EventKind::Runaway) {
+                detected_ms = Some(i * 10);
+                break;
+            }
+        }
+        assert!(
+            detected_ms.is_some_and(|ms| (300..=850).contains(&ms)),
+            "status={status}, detected_ms={detected_ms:?}"
+        );
+    }
+}
+
+#[test]
+fn nontracking_statuses_restart_the_runaway_recovery_interval() {
+    for status in [1, 0, -1] {
+        let (mut e, mut s, mut r) = runaway_started();
+        s.position = body(300.0, false).0.position;
+        for _ in 0..71 {
+            s.at_us += 10_000;
+            r.at_us = s.at_us;
+            assert_eq!(e.step(s, &[r]).phase, Phase::Runaway);
+        }
+        s.at_us += 10_000;
+        r.at_us = s.at_us;
+        s.status = status;
+        e.step(s, &[r]);
+        assert!(e.pair_status(1, ReferenceId::Hmd).unwrap().ready);
+        s.at_us += 10_000;
+        r.at_us = s.at_us;
+        s.status = 2;
+        assert_eq!(e.step(s, &[r]).phase, Phase::Runaway);
+        for _ in 0..99 {
+            s.at_us += 10_000;
+            r.at_us = s.at_us;
+            assert_eq!(
+                e.step(s, &[r]).phase,
+                Phase::Runaway,
+                "recovery timer continued through status {status}"
+            );
+        }
+        s.at_us += 10_000;
+        r.at_us = s.at_us;
+        assert!(matches!(
+            e.step(s, &[r]).phase,
+            Phase::Blending | Phase::Tracking
+        ));
+    }
+}

@@ -247,6 +247,7 @@ impl Estimator {
         t.pending = None;
         if t.last_at.is_some_and(|last| sample.at_us < last) {
             self.statistics.backwards = self.statistics.backwards.saturating_add(1);
+            interrupt_runaway(t);
             for pair in t.pairs.values_mut() {
                 pair.interrupt();
             }
@@ -257,6 +258,7 @@ impl Estimator {
             || sample.rotation.normalized().is_none()
         {
             self.statistics.nonfinite = self.statistics.nonfinite.saturating_add(1);
+            interrupt_runaway(t);
             for pair in t.pairs.values_mut() {
                 pair.interrupt();
             }
@@ -273,6 +275,7 @@ impl Estimator {
             t.tracked_since.get_or_insert(sample.at_us);
         } else {
             t.tracked_since = None;
+            interrupt_runaway(t);
         }
         if status == 3 {
             if t.last_status != 3 {
@@ -764,6 +767,13 @@ fn begin_blend(t: &mut Tracker, sample: &TrackerSample, params: &Params, events:
             None,
         ));
     }
+}
+// Invalid/untracked input breaks the detector's continuous conditions, while
+// retaining the fit and the frozen model/offset of an existing loss.
+fn interrupt_runaway(t: &mut Tracker) {
+    t.runaway_since = None;
+    t.runaway_end_since = None;
+    t.history.clear();
 }
 fn runaway_detected(
     t: &mut Tracker,
