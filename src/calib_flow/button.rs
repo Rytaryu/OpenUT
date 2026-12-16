@@ -168,6 +168,10 @@ impl ButtonStarts {
         }
     }
 
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn take(&mut self) -> Option<ButtonStart> {
         self.pending.take()
     }

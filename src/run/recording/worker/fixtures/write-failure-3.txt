@@ -1,0 +1,5 @@
+--- segment 1 ---
+{"type":"header","format":"openut.dongle-record","version":2,"tool":"openut synthetic-encoding-replay","mode":"record","started_wall_ms":1767225600000,"device":{"vid":"0001","pid":"0002","interface":0,"usage_page":"0001","usage":"0002"},"server_running_at_start":false,"anonymized":false}
+{"type":"in","mono_us":0,"wall_ms":1767225600000,"hex":"28a00000a0000000011001250000000000000000000000000000000000000000003c000000000000000000000000000002"}
+{"type":"in","mono_us":1000,"wall_ms":1767225600001,"hex":"28a00000a0000000021001250000000000000000000000000000000000000000003c000000000000000000000000000002"}
+{"type":"footer","mono_us":1000,"wall_ms":1767225600002,"reports":2,"malformed":0,"dropped_reports":11,"reason":"read_error"}

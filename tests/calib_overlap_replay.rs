@@ -306,11 +306,8 @@ fn empty_missing_pair_and_failed_replay_have_explicit_reasons_without_panicking(
         &source,
     )
     .unwrap();
-    assert_eq!(
-        String::from_utf8(output)
-            .unwrap()
-            .matches("評価できる変換がありません")
-            .count(),
-        2
-    );
+    let output = String::from_utf8(output).unwrap();
+    let (overlap, discrepancy) = output.split_once("ずれの切り分け\n").unwrap();
+    assert_eq!(overlap.matches("評価できる変換がありません").count(), 2);
+    assert_eq!(discrepancy.matches("評価できる変換がありません").count(), 2);
 }

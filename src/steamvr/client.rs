@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use openut_bridge::MAX_DEVICES;
 use openut_space::calib::TimedSample;
-use openut_space::fingerprint::SpaceFingerprint;
+use openut_space::fingerprint::{SpaceChangeCause, SpaceFingerprint};
 use openut_space::{Pose, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -54,7 +54,21 @@ pub trait Backend {
     fn calibration_visible(&mut self) -> bool {
         false
     }
+    /// Unknown when the runtime cannot read the HMD activity level.
+    fn hmd_worn(&mut self) -> Option<bool> {
+        None
+    }
     fn raw_poses(&mut self) -> Vec<TrackedPose>;
+    /// Read-only after-capture discovery: runtime index and OpenUT's numeric name.
+    fn after_devices(&mut self) -> Vec<(u32, u32)> {
+        Vec::new()
+    }
+    fn display_horizon(&mut self) -> Option<f64> {
+        None
+    }
+    fn raw_display_poses(&mut self, _horizon_s: f64) -> Vec<TrackedPose> {
+        Vec::new()
+    }
     fn controller_hand(&mut self, _device: u32) -> Option<ControllerHand> {
         None
     }
@@ -77,6 +91,8 @@ pub struct TrackedPose {
     pub tracking_result: i64,
     pub matrix: [[f32; 4]; 3],
     pub pose: Option<Pose>,
+    pub velocity_mps: Vec3,
+    pub angular_velocity_rps: Vec3,
 }
 
 impl TrackedPose {
@@ -179,6 +195,7 @@ pub struct PoseDiagnostics {
 pub enum SteamVrEvent {
     Quit,
     SpaceChanged,
+    SpaceChangedBy(SpaceChangeCause),
     Mouse(MouseEvent),
     OverlayImageFailed { handle: u64 },
     CalibrationVisibility(bool),
@@ -355,6 +372,9 @@ pub struct ClientState {
     /// Changes on every successful connection.
     pub connection_epoch: u64,
     pub fingerprint: Option<SpaceFingerprint>,
+    pub hmd_worn: Option<bool>,
+    pub calibration_visible: bool,
+    pub fingerprint_cause: SpaceChangeCause,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -365,16 +385,39 @@ pub struct ControllerSample {
     pub moving: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SteamvrTrackerSample {
+    /// The selected bridge tracker index; trace storage later aliases it to a slot.
+    pub device: u32,
+    pub sample: TimedSample,
+    pub velocity_mps: Vec3,
+    pub angular_velocity_rps: Vec3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplaySample {
+    pub device: u32,
+    pub sample: TimedSample,
+    pub horizon_s: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SampleBatch {
     pub connection_epoch: u64,
     pub hmd: Option<TimedSample>,
     pub controllers: Vec<ControllerSample>,
+    pub steamvr_tracker: Option<SteamvrTrackerSample>,
+    pub controller_display: Option<DisplaySample>,
+    pub steamvr_tracker_display: Option<DisplaySample>,
 }
 
 impl SampleBatch {
     pub fn pose_count(&self) -> u64 {
-        u64::from(self.hmd.is_some()) + self.controllers.len() as u64
+        u64::from(self.hmd.is_some())
+            + self.controllers.len() as u64
+            + u64::from(self.steamvr_tracker.is_some())
+            + u64::from(self.controller_display.is_some())
+            + u64::from(self.steamvr_tracker_display.is_some())
     }
 }
 
@@ -383,10 +426,19 @@ struct MotionDetector {
     samples: VecDeque<TimedSample>,
     moving: bool,
     quiet_since: Option<Duration>,
+    rotation_only: bool,
 }
 
 impl MotionDetector {
-    fn observe(&mut self, mut sample: TimedSample) -> bool {
+    fn observe(&mut self, sample: TimedSample) -> bool {
+        self.observe_mode(sample, false)
+    }
+
+    fn observe_rotation(&mut self, sample: TimedSample) -> bool {
+        self.observe_mode(sample, true)
+    }
+
+    fn observe_mode(&mut self, mut sample: TimedSample, rotation_only: bool) -> bool {
         let previous = self.samples.back().copied();
         if previous.is_some_and(|previous| sample.at <= previous.at) {
             return self.moving;
@@ -395,9 +447,17 @@ impl MotionDetector {
             *self = Self::default();
             return false;
         };
-        if !sample.pose.position.norm().is_finite() {
+        if !rotation_only && !sample.pose.position.norm().is_finite() {
             *self = Self::default();
             return false;
+        }
+        if self.rotation_only != rotation_only {
+            // A held position and a recovered position cannot form a velocity.
+            self.samples.clear();
+            self.quiet_since = None;
+        }
+        if rotation_only {
+            sample.pose.position = Vec3::ZERO;
         }
         sample.pose.rotation = rotation;
         let mut angular_speed = None;
@@ -411,21 +471,29 @@ impl MotionDetector {
                 angular_speed = Some(2.0 * sine.atan2(turn.w.abs()) / interval.as_secs_f64());
             }
         }
+        self.rotation_only = rotation_only;
         self.samples.push_back(sample);
         // The latest complete 100 ms window is centered 50 ms behind this pose.
-        let speed = sample
-            .at
-            .checked_sub(MOTION_SPEED_WINDOW)
-            .and_then(|start| self.position_at(start))
-            .map(|position| {
-                (sample.pose.position - position).norm() / MOTION_SPEED_WINDOW.as_secs_f64()
-            });
+        let speed = if rotation_only {
+            while self.samples.len() > 2 {
+                self.samples.pop_front();
+            }
+            None
+        } else {
+            sample
+                .at
+                .checked_sub(MOTION_SPEED_WINDOW)
+                .and_then(|start| self.position_at(start))
+                .map(|position| {
+                    (sample.pose.position - position).norm() / MOTION_SPEED_WINDOW.as_secs_f64()
+                })
+        };
         if speed.is_some_and(|speed| speed >= MOTION_MIN_SPEED_M_S)
             || angular_speed.is_some_and(|speed| speed >= MOTION_MIN_ANGULAR_SPEED_RAD_S)
         {
             self.moving = true;
             self.quiet_since = None;
-        } else if self.moving && speed.is_some() && angular_speed.is_some() {
+        } else if self.moving && (rotation_only || speed.is_some()) && angular_speed.is_some() {
             let quiet_since = *self.quiet_since.get_or_insert(sample.at);
             if sample.at.saturating_sub(quiet_since) >= MOTION_STOP_DELAY {
                 self.moving = false;
@@ -573,6 +641,7 @@ struct Control {
     hmd_distances: Mutex<Option<HmdDistanceBatch>>,
     calibration: Mutex<Calibration>,
     after_deadline: Mutex<Option<Duration>>,
+    after_pair: Mutex<Option<(u32, u32, Option<u32>)>>,
     motion: Mutex<CalibrationMotion>,
     state: Mutex<ClientState>,
     controller_devices: Mutex<Vec<ControllerDevice>>,
@@ -761,6 +830,22 @@ impl Client {
         }
     }
 
+    /// Selects the completed pair for the additional diagnostic SteamVR reads.
+    pub fn set_after_capture(
+        &self,
+        deadline: Option<Duration>,
+        pair: Option<(u32, u32)>,
+        tracker_name_number: Option<u32>,
+    ) {
+        *self
+            .control
+            .after_pair
+            .lock()
+            .expect("SteamVR post-calibration pair lock") =
+            pair.map(|(tracker, controller)| (tracker, controller, tracker_name_number));
+        self.set_after_deadline(deadline);
+    }
+
     /// Opt-in used only by the Hub watcher; disabled clients make no distance reads.
     pub fn set_hmd_distance(&self, enabled: bool) {
         self.control
@@ -939,6 +1024,31 @@ impl Client {
         motion.visible
     }
 
+    /// Rotation-only reports affect card motion, never calibration collection.
+    pub fn observe_tracker_rotation(&self, device: u32, sample: TimedSample) {
+        let mut motion = self
+            .control
+            .motion
+            .lock()
+            .expect("SteamVR calibration motion lock");
+        if motion.visible
+            && let Some(tracker) = motion.trackers.get_mut(device as usize)
+        {
+            tracker.observe_rotation(sample);
+        }
+    }
+
+    pub fn clear_tracker_motion(&self, device: u32) {
+        let mut motion = self
+            .control
+            .motion
+            .lock()
+            .expect("SteamVR calibration motion lock");
+        if let Some(tracker) = motion.trackers.get_mut(device as usize) {
+            *tracker = MotionDetector::default();
+        }
+    }
+
     /// Whether a routed tracker has recent motion, in its original space.
     pub fn tracker_moving(&self, device: u32, now: Duration) -> bool {
         self.control
@@ -1032,6 +1142,8 @@ struct Worker<B: Backend> {
     next_event: Instant,
     next_sample: Option<(Option<u64>, Instant)>,
     next_distance: Option<Instant>,
+    next_after_discovery: Option<Instant>,
+    after_devices: Vec<(u32, u32)>,
 }
 
 impl<B: Backend> Worker<B> {
@@ -1044,6 +1156,8 @@ impl<B: Backend> Worker<B> {
             next_event: now,
             next_sample: None,
             next_distance: None,
+            next_after_discovery: None,
+            after_devices: Vec::new(),
         }
     }
 
@@ -1062,17 +1176,24 @@ impl<B: Backend> Worker<B> {
             match self.backend.connect() {
                 Ok(()) => {
                     self.connected = true;
+                    self.next_after_discovery = None;
+                    self.after_devices.clear();
                     self.next_event = clock();
                     if control.stopping.load(Ordering::Acquire) {
                         return;
                     }
                     let fingerprint = self.backend.fingerprint();
+                    let hmd_worn = self.backend.hmd_worn();
+                    let calibration_visible = self.backend.calibration_visible();
                     {
                         let mut state = control.state.lock().expect("SteamVR state lock");
                         *state = ClientState {
                             connected: true,
                             connection_epoch: state.connection_epoch.wrapping_add(1),
                             fingerprint,
+                            hmd_worn,
+                            calibration_visible,
+                            fingerprint_cause: SpaceChangeCause::Connection,
                         };
                     }
                     let _ = outbox.events.try_send(ClientEvent::Connected);
@@ -1092,6 +1213,8 @@ impl<B: Backend> Worker<B> {
         let mut visible = None;
         if now >= self.next_event {
             self.next_event = now + EVENT_INTERVAL;
+            // Refresh activity before publishing a newly observed space change.
+            control.state.lock().expect("SteamVR state lock").hmd_worn = self.backend.hmd_worn();
             for _ in 0..EVENT_CAPACITY {
                 if control.stopping.load(Ordering::Acquire) {
                     return;
@@ -1106,7 +1229,16 @@ impl<B: Backend> Worker<B> {
                     }
                     Some(SteamVrEvent::SpaceChanged) => {
                         let fingerprint = self.backend.fingerprint();
-                        Self::publish_fingerprint(fingerprint, control, outbox);
+                        Self::publish_fingerprint(
+                            fingerprint,
+                            SpaceChangeCause::UnknownEvent,
+                            control,
+                            outbox,
+                        );
+                    }
+                    Some(SteamVrEvent::SpaceChangedBy(cause)) => {
+                        let fingerprint = self.backend.fingerprint();
+                        Self::publish_fingerprint(fingerprint, cause, control, outbox);
                     }
                     Some(SteamVrEvent::Mouse(event)) => {
                         let _ = outbox.events.try_send(ClientEvent::Mouse(event));
@@ -1136,7 +1268,12 @@ impl<B: Backend> Worker<B> {
                 && control.state().fingerprint.is_none()
                 && let Some(fingerprint) = self.backend.fingerprint()
             {
-                Self::publish_fingerprint(Some(fingerprint), control, outbox);
+                Self::publish_fingerprint(
+                    Some(fingerprint),
+                    control.state().fingerprint_cause,
+                    control,
+                    outbox,
+                );
             }
             if visible.is_none() {
                 visible = Some(self.update_calibration_visibility(&clock, control, outbox));
@@ -1203,6 +1340,15 @@ impl<B: Backend> Worker<B> {
             {
                 return;
             }
+            if !calibration.enabled
+                && control.after_active(at)
+                && let Some(pair) = *control
+                    .after_pair
+                    .lock()
+                    .expect("SteamVR post-calibration pair lock")
+            {
+                self.capture_after(&poses, pair, at, &clock, control, &mut batch);
+            }
             for input in poses {
                 let pose = if calibration.enabled {
                     calibration.accepted_pose(input, at)
@@ -1241,6 +1387,90 @@ impl<B: Backend> Worker<B> {
     fn sample_deadline(&self, trial: Option<u64>) -> Option<Instant> {
         self.next_sample
             .and_then(|(scheduled_trial, deadline)| (scheduled_trial == trial).then_some(deadline))
+    }
+
+    fn capture_after(
+        &mut self,
+        poses: &[TrackedPose],
+        (tracker, controller, name_number): (u32, u32, Option<u32>),
+        at: Duration,
+        clock: &impl Fn() -> Instant,
+        control: &Control,
+        batch: &mut SampleBatch,
+    ) {
+        let now = clock();
+        if name_number.is_some() && self.next_after_discovery.is_none_or(|next| now >= next) {
+            self.after_devices = self.backend.after_devices();
+            self.next_after_discovery = Some(now + Duration::from_secs(1));
+        }
+        let device = self
+            .after_devices
+            .iter()
+            .find_map(|&(index, number)| (Some(number) == name_number).then_some(index));
+        let tracker_pose = |input: &TrackedPose| {
+            (input.class == Some(TrackedDeviceClass::GenericTracker)
+                && input.connected
+                && input.tracking_is_valid())
+            .then_some(input.pose)
+            .flatten()
+        };
+        if let Some(input) = poses.iter().find(|input| Some(input.device) == device)
+            && let Some(pose) = tracker_pose(input)
+            && [
+                input.velocity_mps.x,
+                input.velocity_mps.y,
+                input.velocity_mps.z,
+                input.angular_velocity_rps.x,
+                input.angular_velocity_rps.y,
+                input.angular_velocity_rps.z,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            batch.steamvr_tracker = Some(SteamvrTrackerSample {
+                device: tracker,
+                sample: TimedSample { at, pose },
+                velocity_mps: input.velocity_mps,
+                angular_velocity_rps: input.angular_velocity_rps,
+            });
+        }
+        let Some(horizon_s) = self
+            .backend
+            .display_horizon()
+            .filter(|h| (0.0..=0.2).contains(h))
+        else {
+            return;
+        };
+        // Native timing/property reads may cross the end of the capture window.
+        // Recheck immediately before the only additional pose call.
+        if !control.after_active(clock().saturating_duration_since(self.origin))
+            || control.stopping.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let predicted = self.backend.raw_display_poses(horizon_s);
+        if let Some(pose) = predicted
+            .iter()
+            .find(|input| input.device == controller)
+            .and_then(|input| input.controller_pose())
+        {
+            batch.controller_display = Some(DisplaySample {
+                device: controller,
+                sample: TimedSample { at, pose },
+                horizon_s,
+            });
+        }
+        if let Some(pose) = predicted
+            .iter()
+            .find(|input| Some(input.device) == device)
+            .and_then(tracker_pose)
+        {
+            batch.steamvr_tracker_display = Some(DisplaySample {
+                device: tracker,
+                sample: TimedSample { at, pose },
+                horizon_s,
+            });
+        }
     }
 
     fn sample_hmd_distances(
@@ -1314,6 +1544,11 @@ impl<B: Backend> Worker<B> {
         control: &Control,
         outbox: &Outbox,
     ) {
+        control
+            .state
+            .lock()
+            .expect("SteamVR state lock")
+            .calibration_visible = visible;
         if control.set_calibration_visible(visible, at) {
             let _ = outbox.events.try_send(ClientEvent::CalibrationVisibility {
                 visible,
@@ -1343,14 +1578,19 @@ impl<B: Backend> Worker<B> {
 
     fn publish_fingerprint(
         fingerprint: Option<SpaceFingerprint>,
+        cause: SpaceChangeCause,
         control: &Control,
         outbox: &Outbox,
     ) {
-        control
-            .state
-            .lock()
-            .expect("SteamVR state lock")
-            .fingerprint = fingerprint;
+        {
+            let mut state = control.state.lock().expect("SteamVR state lock");
+            // Several OpenVR events can describe the same new fingerprint in
+            // one poll. Retain the event that first supplied the changed value.
+            if state.fingerprint != fingerprint || fingerprint.is_none() {
+                state.fingerprint_cause = cause;
+            }
+            state.fingerprint = fingerprint;
+        }
         let _ = outbox
             .events
             .try_send(ClientEvent::Fingerprint(fingerprint));
@@ -1411,7 +1651,10 @@ impl<B: Backend> Worker<B> {
             {
                 let mut state = control.state.lock().expect("SteamVR state lock");
                 state.connected = false;
+                state.hmd_worn = None;
+                state.calibration_visible = false;
                 state.fingerprint = None;
+                state.fingerprint_cause = SpaceChangeCause::Connection;
             }
             self.backend.disconnect();
         }

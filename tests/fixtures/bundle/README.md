@@ -96,3 +96,105 @@ signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x1960
 - そのあとに、レジスターの値、`backtrace:`、`stack:`、`memory near …` の節が続く。
 - 終わりのほうに、`--------- tail end of log system` のような見出しの行があり（1 個の記録に 2 つ）、そのあとにログの写しが続く。写しの行の先頭は `MM-DD HH:MM:SS.mmm`（年はない。`SYS_ENQTS` と同じ形）。**最後の行の時刻が、落ちた時刻にいちばん近い**（1 個で確かめた: `filelist.txt` が `22:38` の記録の、最後の行は `22:38:36.411`）。写しの行には、姿勢の値が入っているものがある（切り出しを入れるときは、見出しの 6 行と、時刻だけにした行にする）。
 - LK-6 が時刻を読む順の案: (1) `filelist.txt` の記録の行（年つき、分まで）。(2) 記録の中の、ログの写しの最後の行（年は (1) か `--date` から補う。ミリ秒まで）。(1) だけでも、`crash.window_s`（仮 30 秒）の判定には、分の幅（0〜59 秒）を足して使える。どちらを使うかは、設計担当が決める。
+
+## 7. `slam.log*` と `sys_log` の行の形（#876。BM-5 の前に要るもの）
+
+`docs/design/loss-kinds.md` の 8.4.6（再ローカライズの候補。M-3）のために、PM が 2026-12-13 に、オーナーの PC の束（12/13 の未明に取り出した 3 台。`C:\UTLogs\20261213_021817`）を読んだ。キーフレームの番号は `KF-1`、`KF-2` …、マップの番号は `MAP-A` に置き換えた（同じ値は同じ置き換え）。一致点の数、時刻、起動からの秒数は束のまま。位置と向きの値は 0 に置き換えた。シリアル番号などは入っていない。
+
+**設計の想定と違う点が 2 つある**（8.4.6 は、`slam.log*` の行に時刻と `inliers: N` があると想定している）。
+
+- `slam.log*` の行の先頭は、時刻ではなく、起動からの秒数（7.1）。
+- `slam.log*` の `[RelocByFeature]` の行には、一致点の数がない。一致点の数は、`sys_log` の側の同じ名前の行にあり、その行の先頭は時刻（7.3）。
+
+### 7.1 `slam.log*` の行の先頭
+
+`[<起動からの秒数>] <レベル> SLAM       : <本文>` の形。秒数は小数 6 桁で、桁が少ないときは `[` のあとに空白が入る。年、月日、時刻はない。レベルは `D`、`I`、`E` が出た。そのままの 3 行（304 の `tracking_log/slam.log.0` の先頭）:
+
+```
+[10041.708516] D SLAM       : Trigger preintegrate
+[10041.708753] D SLAM       : [PreintegrateKeyFrameIMU]preintergrate_cnt: 39, n: 39
+[10041.708772] D SLAM       : [PreintegrateKeyFrameIMU] finished! 
+```
+
+- `debug.csv` の `SYS_ENQTS`（時刻）とは別の数え方。同じ束の `slam.log*` に `[Map::SetLastEnterTime] sys:<MM-DD HH:MM:SS.fff>, order:<N>` の行があれば、その行の秒数と `sys:` の時刻で、秒数を時刻に直せる（7.2 の 2 つ目の例）。この行は、マップに入り直したときにだけ出る。どの束にもあるとは限らない。
+- 行と行のあいだに、空の行が入ることがある。
+- ファイルは `slam.log.<数>` で、1 個が約 3 MB。束には 10 個前後が入り、残るのは終わりの十数分（`loss-kinds.md` の 8.2 のとおり）。数の大きいほうが新しいとは限らない（304 の束には `slam.log.0`〜`.6` と `.17`〜`.19` が入っていた）。行の順は、秒数で並べ直す。
+
+### 7.2 `slam.log*` の `[RelocByFeature]` の行
+
+1 行に候補が 1 つ。`type:` と、キーフレームの番号（元の形は `<数>-<数>`）だけが入る。一致点の数はない。
+
+```
+[10193.495376] D SLAM       : [RelocByFeature] type: 0, KF ID: KF-1
+[10193.882671] D SLAM       : [RelocByFeature] type: 0, KF ID: KF-1
+[10194.236311] D SLAM       : [RelocByFeature] type: 0, KF ID: KF-1
+[10194.588108] D SLAM       : [RelocByFeature] type: 0, KF ID: KF-1
+[10194.909690] D SLAM       : [RelocByFeature] type: 0, KF ID: KF-2
+```
+
+この行のあとに続く行の例（2 つ目の候補のあと）:
+
+```
+[10193.882671] D SLAM       : [RelocByFeature] type: 0, KF ID: KF-1
+[10193.882858] D SLAM       : [DEBUG #7-31] 0.588,  (10193849.729 - 10193810.517) = 39.212 
+
+[10193.883253] D SLAM       : [MultiMap::SetCurMap] map_id:MAP-A
+[10193.883269] D SLAM       : [Map::SetLastEnterTime] sys:12-12 17:25:20.605, order:111
+[10193.883278] E SLAM       : [Tracking::Reloc4cam] set last kf KF-3
+```
+
+- `Time measure Relocalization4cam - cost time : 21.816000 ms. / success: 1` の行が続くこともある。
+- `[MultiMap::SetCurMap]` から `[Tracking::Reloc4cam] set last kf` までの 3 行は、候補が使われたときの行とみられる（未確認。この 3 行のあとも、同じ候補の行が続いていた）。
+
+### 7.3 `sys_log` の `[RelocByFeature]` の行
+
+`sys_log/current/log.txt*` と `sys_log/previous/log.txt*` に、同じ名前の行がレベル `I` で入っている。行の先頭は `MM-DD HH:MM:SS.fff`（年はない）で、そのあとにプロセスの番号、スレッドの番号、レベル、タグが続く。**一致点の数（`inliers: N`）とカメラの番号（`Reloc_CamID: N`）は、この行にある。**
+
+```
+12-12 16:35:43.703   477   724 I SLAM    : [RelocByFeature] type: 0, KF ID: KF-4, Reloc_CamID: 1, inliers: 52
+12-12 16:35:44.054   477   724 I SLAM    : [RelocByFeature] type: 0, KF ID: KF-5, Reloc_CamID: 1, inliers: 58
+12-12 16:35:44.524   477   724 I SLAM    : [RelocByFeature] type: 0, KF ID: KF-5, Reloc_CamID: 0, inliers: 60
+12-12 16:35:49.150   477   724 I SLAM    : [RelocByFeature] type: 0, KF ID: KF-5, Reloc_CamID: 1, inliers: 53
+12-12 16:35:49.623   477   724 I SLAM    : [RelocByFeature] type: 0, KF ID: KF-5, Reloc_CamID: 0, inliers: 59
+```
+
+- `type:` は 0 と 1 が出た。1 は起動の直後に多い（300 の束の 14:24:38 の 3 行は `type: 1` で、一致点は 135〜162）。0 と 1 の意味は確かめていない。
+- 11/28〜12/13 の束 41 個の 36,406 行で、一致点はどれも 50 以上だった。
+- **時計**: この行の時刻は、`debug.csv` の `SYS_ENQTS` と同じ時計とみてよい。304 の束で、`sys_log` の喪失の行（7.4）が 16:35:26.397、`openut bundle losses` の同じ喪失の開始（`debug.csv` から）が 16:35:26.375 だった。
+- `sys_log` は `slam.log*` より長い時間が残る（304 の束では、いまの起動の約 3 時間と、1 つ前の起動の約 2 時間）。ファイルは、新しい順に `log.txt`、`log.txt.01`、`log.txt.02`。
+- 起動の直後の行は、時計が合う前の日付になっている（`09-15 13:58:56.843` など）。年の補い方（`--date`）とは別に、時計が合う前の行を除く必要がある。
+
+### 7.4 喪失の始まりと終わりの行
+
+`slam.log*`（起動からの秒数）:
+
+```
+[ 6829.577537] E SLAM       : [Track4] lost tracking due to too few inliers: 2
+[ 6663.274756] D SLAM       : [Track4] RECENTLY_LOST timeout, tracking lost
+[ 6673.277132] D SLAM       : Lost tracking timeout, notify system.
+[ 6700.929088] D SLAM       : Relocate back after lost tracking timeout, notify system.
+[10193.297299] I SLAM       : [INFO] Lost tracking
+[10194.144405] D SLAM       : Lost tracking: 0.000000 sec
+```
+
+- `lost tracking due to …` の行は、304 の束で 1 行だけだった（300 の束にはなかった）。喪失のたびに出る行ではない。`[INFO] Lost tracking` は、喪失のあいだ、フレームごとに出る。
+
+`sys_log`（時刻）:
+
+```
+12-12 16:35:26.397   477   736 D HD      : [NO#0] horusd_update_pose: [convert_pose] lost_tracking: 0 -> 1 (result=301)
+12-12 16:35:45.163   477   736 D HD      : [NO#0] horusd_update_pose: [convert_pose] lost_tracking: 1 -> 0 (result=200)
+```
+
+- `0 -> 1` が喪失、`1 -> 0` が復帰。`result=` は `debug.csv` の `pose_tracking_status` と同じ値（200、301。起動の直後は 201 も出た）。
+
+### 7.5 `sys_log` の姿勢の行
+
+```
+12-12 16:29:08.571   477   620 D HD      : [NO#0][s=1] status=0x9, result=200, pose=0,0,0, rot=0,0,0,0, v=0,0,0, av=0,0,0, a=0,0,0, aa=0,0,0, mode=0
+12-12 16:29:08.572   477   620 D HD      : [NO#5][s=1] status=0x0, result=  0, pose=0,0,0, rot=0,0,0,0, v=0,0,0, av=0,0,0, a=0,0,0, aa=0,0,0, mode=11
+```
+
+- `pose=` が位置（3 つ）、`rot=` が向き（4 つ）、`v=`・`av=`・`a=`・`aa=` が速度、角速度、加速度、角加速度とみられる（3 つずつ。意味は確かめていない）。上の例は、値を 0 に置き換えたもので、区切りの形は束の行を写した。
+- 同じ時刻に `[NO#0]` と `[NO#5]` の 2 行が出る。行の間隔は確かめていない（304 のいまの起動の `log.txt` に、合わせて 573 行）。
+- 10 秒ごとに `horusd_dump_stats: work=TRACKING, device_id=<N>, tracking_mode=<N>, …, role_id=<N>` の行が出る。`device_id` は、ドングルの枠の番号と同じだった（12/12 の夜の 3 台）。`tracking_mode` は、クライアントが 11、ホストが 20 か 21 だった（スタンバイから戻ったあとのホストは 11）。

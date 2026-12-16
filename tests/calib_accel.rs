@@ -169,6 +169,12 @@ fn synchronous_fit_at_stage_one(
     let mut fit_started_at = None;
     for event in &trace.events {
         match *event {
+            AttemptEvent::TrackerMotion { .. }
+            | AttemptEvent::SteamvrTracker { .. }
+            | AttemptEvent::ControllerDisplay { .. }
+            | AttemptEvent::SteamvrTrackerDisplay { .. } => {
+                panic!("after-only sample in pre-completion fixture")
+            }
             AttemptEvent::Tracker { device, sample } => {
                 assert!(sample.at <= first_at);
                 collector.add_tracker(device, sample);

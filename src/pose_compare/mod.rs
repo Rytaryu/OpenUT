@@ -2,29 +2,33 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::io;
-#[cfg(windows)]
-use std::io::Write;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 pub mod analyze;
 pub mod csv;
 pub mod sample;
 pub mod summary;
 
-pub const USAGE: &str = "openut pose-compare [--seconds 5..120]";
+pub const USAGE: &str = "openut pose-compare [--seconds 5..120] | openut pose-compare --from CSV";
 pub const SECONDS_ERROR: &str = "--seconds は 5〜120 の整数にしてください。";
+pub const CSV_ERROR: &str = "pose-compare の CSV を読めませんでした。";
 pub const WINDOWS_ONLY: &str = "pose-compare は Windows でだけ使えます。";
 pub const STEAMVR_UNAVAILABLE: &str =
     "SteamVR が動いていません。SteamVR を起動してから、もう一度実行してください。";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Options {
     pub seconds: u32,
+    pub from: Option<PathBuf>,
 }
 
 pub fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, String> {
     match args.next().as_deref().and_then(std::ffi::OsStr::to_str) {
-        None => Ok(Some(Options { seconds: 20 })),
+        None => Ok(Some(Options {
+            seconds: 20,
+            from: None,
+        })),
         Some("--help" | "-h") if args.next().is_none() => Ok(None),
         Some("--seconds") => {
             let seconds = args
@@ -35,10 +39,38 @@ pub fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Option<Opt
             if args.next().is_some() {
                 return Err(USAGE.to_owned());
             }
-            Ok(Some(Options { seconds }))
+            Ok(Some(Options {
+                seconds,
+                from: None,
+            }))
+        }
+        Some("--from") => {
+            let path = args
+                .next()
+                .filter(|path| !path.is_empty())
+                .filter(|path| !path.to_string_lossy().starts_with("--"))
+                .ok_or_else(|| USAGE.to_owned())?;
+            if args.next().is_some() {
+                return Err(USAGE.to_owned());
+            }
+            Ok(Some(Options {
+                seconds: 0,
+                from: Some(path.into()),
+            }))
         }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+/// Recomputes only data retained in the existing local CSV, without connecting or writing.
+pub fn replay_csv(path: &Path) -> Result<String, String> {
+    let replay = (|| {
+        let reader = std::io::BufReader::new(std::fs::File::open(path)?);
+        csv::capture_from_rows(csv::read_csv(reader)?)
+    })()
+    .map_err(|_| CSV_ERROR.to_owned())?;
+    let analysis = analyze_capture(&replay);
+    Ok(summary::format_replay_summary(&replay, &analysis))
 }
 
 pub fn analyze_capture(capture: &sample::Capture) -> analyze::Analysis {
@@ -104,19 +136,26 @@ pub fn analyze_capture(capture: &sample::Capture) -> analyze::Analysis {
     result
 }
 
+pub fn run(options: Options) -> Result<(), String> {
+    if let Some(path) = options.from {
+        let text = replay_csv(&path)?;
+        return io::stdout()
+            .lock()
+            .write_all(text.as_bytes())
+            .map_err(|_| "要約を表示できませんでした。".to_owned());
+    }
+    run_capture(options.seconds)
+}
+
 #[cfg(not(windows))]
-pub fn run(_options: Options) -> Result<(), String> {
+fn run_capture(_seconds: u32) -> Result<(), String> {
     Err(WINDOWS_ONLY.to_owned())
 }
 
 #[cfg(windows)]
-pub fn run(options: Options) -> Result<(), String> {
+fn run_capture(seconds: u32) -> Result<(), String> {
     let mut backend = crate::steamvr::pose_compare_backend()?;
-    let capture = sample::collect(
-        &mut backend,
-        options.seconds,
-        &mut sample::RealtimeClock::default(),
-    );
+    let capture = sample::collect(&mut backend, seconds, &mut sample::RealtimeClock::default());
     let analysis = analyze_capture(&capture);
     let text = summary::format_summary(&capture, &analysis);
     let directory = crate::paths::AppPaths::resolve(None, None)

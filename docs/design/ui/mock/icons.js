@@ -231,6 +231,37 @@
       `<rect x="${f(bx + sw + pad)}" y="${f(by + sw + pad)}" width="${f(fw)}" height="${f(bh - 2 * sw - 2 * pad)}" rx="${f(0.03 * s)}" fill="${fill}"/>`, "g");
   }
 
+  // Figure eight for the VR notice "calibrate again" (notify.md 2.2; #991): a small copy of the figure the person draws on
+  // the dashboard (calib.md 1.3), stopped like its sample. In a box of s: the lemniscate x = a cos t / (1 + sin^2 t),
+  // y = a sin t cos t / (1 + sin^2 t), a = 0.46 s (as wide as the battery), centred; line 0.08 s in `edge`. Positions along it are fractions of
+  // its length from the crossing, heading up and to the left (t = pi / 2 upwards). The dot at 0.16 (radius 0.12 s) and
+  // the line behind it from 0.04 to 0.16 (same width, round ends) in `accent`. 240 straight pieces.
+  function eight(s, edge, accent) {
+    const a = 0.46 * s, c = s / 2, n = 240, pts = [], len = [0];
+    for (let i = 0; i <= n; i++) {
+      const t = Math.PI / 2 + (2 * Math.PI * i) / n, d = 1 + Math.sin(t) ** 2;
+      pts.push([c + (a * Math.cos(t)) / d, c + (a * Math.sin(t) * Math.cos(t)) / d]);
+      if (i) len.push(len[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    }
+    const at = (f) => {
+      const L = f * len[n];
+      let i = 1;
+      while (i < n && len[i] < L) i++;
+      const k = (L - len[i - 1]) / (len[i] - len[i - 1]);
+      return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * k, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * k];
+    };
+    const f = (v) => v.toFixed(2), P = (p) => `${f(p[0])} ${f(p[1])}`;
+    const whole = "M" + pts.map(P).join("L") + "Z";
+    const tail = [at(0.04)];
+    for (let i = 0; i <= n; i++) if (len[i] > 0.04 * len[n] && len[i] < 0.16 * len[n]) tail.push(pts[i]);
+    tail.push(at(0.16));
+    const dot = at(0.16), w = 0.08 * s;
+    return svg(s, s,
+      `<path d="${whole}" fill="none" stroke="${edge}" stroke-width="${f(w)}" stroke-linejoin="round"/>` +
+      `<path d="M${tail.map(P).join("L")}" fill="none" stroke="${accent}" stroke-width="${f(w)}" stroke-linecap="round" stroke-linejoin="round"/>` +
+      `<circle cx="${f(dot[0])}" cy="${f(dot[1])}" r="${f(0.12 * s)}" fill="${accent}"/>`, "g");
+  }
+
   // Info (release.md 1.2; #583), in a box of s: the ring of the "none" mark (radius 0.42 s, line 0.12 s) with an "i"
   // inside: a dot at (0.5, 0.31) radius 0.07 s and a bar from y 0.43 to 0.72, width 0.11 s, rounded. Always ink_2: it is
   // not a state, so it never takes a state colour. For lines that only tell (an update was stopped, a file left out).
@@ -250,5 +281,5 @@
       `stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>`, "ic");
   }
 
-  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, minimize, maximize, back, unpair, busy, led, arc, batteryLow, check, info, download };
+  window.OpenUTIcons = { state, tracker, star, dongle, usb, battery, gear, power, more, close, minimize, maximize, back, unpair, busy, led, arc, batteryLow, eight, check, info, download };
 })();

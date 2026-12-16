@@ -17,6 +17,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
+      - name: Test the optional PNG rasterizer
+        shell: bash
+        run: node --test .github/scripts/capture-egui.test.mjs
       - name: Install the pinned Rust toolchain
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install
@@ -24,7 +27,7 @@ jobs:
         env:
           OPENUT_UI_CAPTURE_DIR: ${{ runner.temp }}/openut-ui-captures
         shell: bash
-        run: cargo test --locked --all-features --package openut ui::desktop::copy_screenshots::
+        run: "cargo test --locked --all-features --package openut ui::desktop::copy_screenshots::"
       - name: Rasterize egui captures
         shell: bash
         run: node .github/scripts/capture-egui.mjs "${{ runner.temp }}/openut-ui-captures"

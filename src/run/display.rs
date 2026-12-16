@@ -279,12 +279,14 @@ impl TrackingDisplay {
         &mut self,
         host_map: MapView,
         calibration_usable: bool,
+        calibrating: bool,
         setup: Option<&Setup>,
     ) {
-        let calibration = match (host_map, calibration_usable) {
-            (MapView::Needed, _) => CalibrationView::NeedsMap,
-            (_, true) => CalibrationView::Done,
-            (_, false) => CalibrationView::Needed,
+        let calibration = match (host_map, calibrating, calibration_usable) {
+            (MapView::Needed, _, _) => CalibrationView::NeedsMap,
+            (_, true, _) => CalibrationView::Calibrating,
+            (_, false, true) => CalibrationView::Done,
+            (_, false, false) => CalibrationView::Needed,
         };
         (self.map, self.calibration) = setup.map_or((host_map, calibration), |setup| {
             setup.display(host_map, calibration)
@@ -513,6 +515,7 @@ fn map_line(map: MapView) -> Option<&'static str> {
 fn calibration_line(calibration: CalibrationView) -> Option<&'static str> {
     Some(match calibration {
         CalibrationView::Done => "キャリブレーション　校正完了",
+        CalibrationView::Calibrating => "キャリブレーション　校正中",
         CalibrationView::Needed => "キャリブレーションが必要です。",
         CalibrationView::NeedsMap => "キャリブレーションにはトラッカーマップが必要です。",
         CalibrationView::Unknown => return None,
@@ -1129,10 +1132,10 @@ mod tests {
             (MapView::Unknown, true, CalibrationView::Done),
             (MapView::Unknown, false, CalibrationView::Needed),
         ] {
-            display.update_map_and_calibration(map, usable, None);
+            display.update_map_and_calibration(map, usable, false, None);
             assert_eq!(map_and_calibration(&display), (map, expected));
         }
-        display.update_map_and_calibration(MapView::Ready, true, None);
+        display.update_map_and_calibration(MapView::Ready, true, false, None);
         assert_eq!(
             display.lines(),
             [
@@ -1144,8 +1147,47 @@ mod tests {
     }
 
     #[test]
+    fn calibration_activity_changes_only_the_status_field_and_console() {
+        let mut display = TrackingDisplay::new();
+        start_host(&mut display, HOST_SERIAL);
+        for (map, usable, expected) in [
+            (MapView::Ready, true, CalibrationView::Calibrating),
+            (MapView::Ready, false, CalibrationView::Calibrating),
+            (MapView::Unknown, true, CalibrationView::Calibrating),
+            (MapView::Unknown, false, CalibrationView::Calibrating),
+            (MapView::Needed, true, CalibrationView::NeedsMap),
+            (MapView::Needed, false, CalibrationView::NeedsMap),
+        ] {
+            display.update_map_and_calibration(map, usable, false, None);
+            let before = display.model();
+            let notices = display.engine.live_notices();
+            display.update_map_and_calibration(map, usable, true, None);
+            let mut during = display.model();
+            assert_eq!(during.calibration, expected);
+            during.calibration = before.calibration;
+            assert_eq!(during, before);
+            assert_eq!(display.engine.live_notices(), notices);
+            if expected == CalibrationView::Calibrating {
+                assert!(
+                    display
+                        .lines()
+                        .contains(&"キャリブレーション　校正中".to_owned())
+                );
+            }
+
+            display.update_map_and_calibration(map, usable, false, None);
+            assert_eq!(display.model(), before);
+        }
+    }
+
+    #[test]
     fn setup_overrides_host_reports_until_start_outcomes_are_known() {
-        for sent in [false, true] {
+        for (sent, calibrating) in [(false, false), (false, true), (true, false), (true, true)] {
+            let usable_status = if calibrating {
+                CalibrationView::Calibrating
+            } else {
+                CalibrationView::Done
+            };
             let mut display = TrackingDisplay::new();
             let mut setup = Setup::new(SetupConfig::default());
             let connection = SetupConnection {
@@ -1173,20 +1215,20 @@ mod tests {
                 },
             );
             setup.apply(3, SetupInput::Start);
-            display.update_map_and_calibration(MapView::Ready, true, Some(&setup));
+            display.update_map_and_calibration(MapView::Ready, true, calibrating, Some(&setup));
             assert_eq!(
                 map_and_calibration(&display),
-                (MapView::Ready, CalibrationView::Done)
+                (MapView::Ready, usable_status)
             );
 
             let start = setup.apply(4, SetupInput::Button(connection));
-            display.update_map_and_calibration(MapView::Ready, true, Some(&setup));
+            display.update_map_and_calibration(MapView::Ready, true, calibrating, Some(&setup));
             assert_eq!(
                 map_and_calibration(&display),
                 (MapView::Creating, CalibrationView::NeedsMap)
             );
             setup.apply(5, SetupInput::Cancel);
-            display.update_map_and_calibration(MapView::Needed, true, Some(&setup));
+            display.update_map_and_calibration(MapView::Needed, true, calibrating, Some(&setup));
             assert_eq!(
                 map_and_calibration(&display),
                 (MapView::Unconfirmed, CalibrationView::Unknown)
@@ -1208,22 +1250,29 @@ mod tests {
                     );
                 }
             }
-            display.update_map_and_calibration(MapView::Ready, true, Some(&setup));
+            display.update_map_and_calibration(MapView::Ready, true, calibrating, Some(&setup));
             assert_eq!(
                 map_and_calibration(&display),
                 if sent {
                     (MapView::Needed, CalibrationView::NeedsMap)
                 } else {
-                    (MapView::Ready, CalibrationView::Done)
+                    (MapView::Ready, usable_status)
                 }
             );
             let restarted = Setup::new(SetupConfig::default());
-            display.update_map_and_calibration(MapView::Ready, !sent, Some(&restarted));
+            display.update_map_and_calibration(
+                MapView::Ready,
+                !sent,
+                calibrating,
+                Some(&restarted),
+            );
             assert_eq!(
                 map_and_calibration(&display),
                 (
                     MapView::Ready,
-                    if sent {
+                    if calibrating {
+                        CalibrationView::Calibrating
+                    } else if sent {
                         CalibrationView::Needed
                     } else {
                         CalibrationView::Done

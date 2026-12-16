@@ -14,7 +14,8 @@ use openut_dongle::record::{RawReport, TrackerLabel};
 use openut_dongle::tracker::{Link, TrackerTable, Transition};
 use openut_space::calib::TimedSample;
 use openut_space::{
-    AxisMap, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3, body_angular_velocity,
+    AxisMap, BodyOrigin, BodyRotation, Calibration, HeldPose, Pose, PoseHold, Quat, Vec3,
+    body_angular_velocity, local_angular_velocity,
 };
 
 use super::long_loss::{
@@ -23,7 +24,7 @@ use super::long_loss::{
 };
 
 use crate::calib_flow::devices::TrackerDevice;
-use crate::config::{AngularVelocity, DEFAULT_BRIDGE_IDENTIFY_WAIT_MS};
+use crate::config::{AngularVelocity, DEFAULT_BRIDGE_IDENTIFY_WAIT_MS, RunConfig};
 use crate::tracker_names::{TrackerNames, TrackerSerial};
 
 const DEVICE_LIST_INTERVAL_US: u64 = 1_000_000;
@@ -57,6 +58,17 @@ pub struct TrackerButton {
     pub tracker: u32,
     pub at: Duration,
     pub pressed: bool,
+}
+
+/// Visual motion input, kept separate from valid calibration samples.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackerMotion {
+    pub tracker: u32,
+    pub sample: Option<TimedSample>,
+    pub rotation_only: bool,
+    /// Received dongle motion, before axis/calibration transforms or speed gates.
+    pub velocity_mps: Vec3,
+    pub angular_velocity_rps: Vec3,
 }
 
 /// Only the non-identifying fields required by the console monitor.
@@ -240,6 +252,7 @@ pub struct Pipeline {
     table: TrackerTable,
     mapping: (AxisMap, Calibration),
     body_rotation: BodyRotation,
+    body_origin: BodyOrigin,
     send_velocity: bool,
     angular_velocity: AngularVelocity,
     extra_prediction_us: u64,
@@ -251,6 +264,7 @@ pub struct Pipeline {
     stats: PipelineStats,
     routing_capacity_notice_taken: bool,
     tracker_button: Option<TrackerButton>,
+    tracker_motion: Option<TrackerMotion>,
     identity_notice: Option<IdentityNotice>,
     departure_notices: VecDeque<IdentityNotice>,
     long_losses: BTreeMap<char, LongLossDetector>,
@@ -260,6 +274,19 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
+    /// Construct the runtime transform and prediction settings from the resolved
+    /// application config, including its VIVE Hub origin and body defaults.
+    pub fn from_config(session: NonZeroU32, start_us: u64, config: RunConfig) -> Self {
+        Self::new(session, start_us, config.axis_map, config.body_rotation)
+            .with_body_origin(config.body_origin)
+            .with_prediction(
+                config.bridge.send_velocity,
+                config.bridge.extra_prediction_ms,
+            )
+            .with_angular_velocity(config.bridge.angular_velocity)
+            .with_identify_wait_ms(config.bridge.identify_wait_ms)
+    }
+
     pub fn new(
         session: NonZeroU32,
         start_us: u64,
@@ -275,6 +302,7 @@ impl Pipeline {
             table,
             mapping: (axis_map, Calibration::IDENTITY),
             body_rotation,
+            body_origin: BodyOrigin::Dongle,
             send_velocity: false,
             angular_velocity: AngularVelocity::Off,
             extra_prediction_us: 0,
@@ -286,6 +314,7 @@ impl Pipeline {
             stats: PipelineStats::default(),
             routing_capacity_notice_taken: false,
             tracker_button: None,
+            tracker_motion: None,
             identity_notice: None,
             departure_notices: VecDeque::new(),
             long_losses: BTreeMap::new(),
@@ -293,6 +322,13 @@ impl Pipeline {
             long_loss_host_slot: None,
             long_loss_logs: Vec::new(),
         }
+    }
+
+    /// Configure the output origin before routing reports. The constructor
+    /// retains the dongle origin for callers using the original transform API.
+    pub fn with_body_origin(mut self, origin: BodyOrigin) -> Self {
+        self.body_origin = origin;
+        self
     }
 
     /// Configure linear prediction before routing reports.
@@ -421,6 +457,7 @@ impl Pipeline {
         date: Option<LogDate>,
     ) -> (Vec<Packet>, Option<(u32, TimedSample)>) {
         self.tracker_button = None;
+        self.tracker_motion = None;
         let changes = self.table.apply(received_us, event);
         // The monitor treats these notices as unpaired; bridge identity waits for
         // the dongle's actual unpair notice so tail reports keep this connection.
@@ -479,7 +516,7 @@ impl Pipeline {
                             pressed,
                         });
                 }
-                let sample = pose.as_ref().zip(raw.flatten()).map(|(bridge_pose, pose)| {
+                let raw_sample = pose.as_ref().zip(raw.flatten()).map(|(bridge_pose, pose)| {
                     (
                         u32::from(bridge_pose.device),
                         TimedSample {
@@ -488,6 +525,20 @@ impl Pipeline {
                         },
                     )
                 });
+                self.tracker_motion = pose.as_ref().map(|pose| TrackerMotion {
+                    tracker: u32::from(pose.device),
+                    sample: raw_sample.map(|(_, sample)| sample),
+                    rotation_only: matches!(sample.tracking_status, 3 | 4),
+                    velocity_mps: {
+                        let [x, y, z] = sample.velocity_m_s.map(f64::from);
+                        Vec3::new(x, y, z)
+                    },
+                    angular_velocity_rps: {
+                        let [x, y, z] = sample.angular_velocity_rad_s.map(f64::from);
+                        Vec3::new(x, y, z)
+                    },
+                });
+                let sample = raw_sample.filter(|_| sample.tracking_status == 2);
                 (pose, sample)
             }
             DongleEvent::Malformed { .. } => {
@@ -519,6 +570,7 @@ impl Pipeline {
     /// A redacted record can still identify an incoming tracker report.
     pub fn receive_omitted(&mut self, at_us: u64, label: TrackerLabel) -> Vec<Packet> {
         self.tracker_button = None;
+        self.tracker_motion = None;
         let changes = self.table.receive_omitted(at_us, label);
         self.observe_link_changes(&changes);
         self.expire_departures(false);
@@ -531,6 +583,7 @@ impl Pipeline {
 
     pub fn advance_to(&mut self, now_us: u64) -> Vec<Packet> {
         self.tracker_button = None;
+        self.tracker_motion = None;
         let changes = self.table.advance(now_us);
         self.observe_link_changes(&changes);
         self.expire_departures(true);
@@ -550,10 +603,27 @@ impl Pipeline {
         self.tracker_button.take()
     }
 
+    pub fn take_tracker_motion(&mut self) -> Option<TrackerMotion> {
+        self.tracker_motion.take()
+    }
+
     /// Returns true once per run, after the first pose rejected due to device capacity.
     pub fn take_routing_capacity_notice(&mut self) -> bool {
         self.stats.routing_capacity_poses > 0
             && !std::mem::replace(&mut self.routing_capacity_notice_taken, true)
+    }
+
+    /// Maps bridge indices to the actual numeric OpenUT serial suffix. Letter
+    /// fallbacks are deliberately absent; their display number is not a serial.
+    pub fn tracker_name_numbers(&self) -> Vec<(u32, u32)> {
+        self.devices
+            .iter()
+            .enumerate()
+            .filter_map(|(index, device)| {
+                let number = u32::try_from(device.numeric_name?).ok()?;
+                Some((index as u32, number))
+            })
+            .collect()
     }
 
     pub fn device_count(&self) -> usize {
@@ -998,12 +1068,10 @@ impl Pipeline {
             velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
         };
-        let mut calibration_sample = None;
+        let mut raw_sample = None;
         if matches!(sample.tracking_status, 2..=4) {
             if let Some(raw) = raw_pose(sample) {
-                if sample.tracking_status == 2 {
-                    calibration_sample = Some(raw);
-                }
+                raw_sample = Some(raw);
                 // Held positions stay in dongle coordinates so a changed
                 // calibration also applies to the next rotation-only pose.
                 let held = self.devices[usize::from(device)]
@@ -1012,12 +1080,16 @@ impl Pipeline {
                 match held {
                     HeldPose::Tracked(value) | HeldPose::RotationOnly(value) => {
                         let (map, calibration) = self.mapping;
-                        let value = calibration.apply(Pose {
+                        let mut value = calibration.apply(Pose {
                             position: map.apply_position(value.position),
                             rotation: self
                                 .body_rotation
                                 .apply_rotation(map.apply_rotation(value.rotation)),
                         });
+                        value.position = value.position
+                            + self
+                                .body_origin
+                                .displacement(map, calibration, raw.rotation);
                         pose.state = if matches!(held, HeldPose::Tracked(_)) {
                             TrackingState::Tracked
                         } else {
@@ -1034,11 +1106,21 @@ impl Pipeline {
                             value.rotation.y as f32,
                             value.rotation.z as f32,
                         ];
-                        if self.angular_velocity == AngularVelocity::Body {
+                        if self.angular_velocity != AngularVelocity::Off {
                             let [x, y, z] = sample.angular_velocity_rad_s.map(f64::from);
                             let body_angular = Vec3::new(x, y, z);
-                            let angular =
-                                body_angular_velocity(map, calibration, raw.rotation, body_angular);
+                            let angular = match self.angular_velocity {
+                                AngularVelocity::Body => body_angular_velocity(
+                                    map,
+                                    calibration,
+                                    raw.rotation,
+                                    body_angular,
+                                ),
+                                AngularVelocity::Local => {
+                                    local_angular_velocity(map, self.body_rotation, body_angular)
+                                }
+                                AngularVelocity::Off => Vec3::ZERO,
+                            };
                             // These orthogonal transforms preserve speed. Check the raw
                             // norm so roundoff cannot reject an exact 20 rad/s sample.
                             if [x, y, z].into_iter().all(f64::is_finite)
@@ -1073,6 +1155,20 @@ impl Pipeline {
                 .all(f64::is_finite)
                 && velocity.norm() <= MAX_VELOCITY_M_S
             {
+                let [x, y, z] = sample.angular_velocity_rad_s.map(f64::from);
+                let angular = Vec3::new(x, y, z);
+                // This is independent of the angular output option and its
+                // counters. Invalid rates omit only this origin correction.
+                let origin_velocity = raw_sample
+                    .filter(|_| {
+                        [x, y, z].into_iter().all(f64::is_finite)
+                            && angular.norm() <= MAX_ANGULAR_VELOCITY_RAD_S
+                    })
+                    .map_or(Vec3::ZERO, |raw| {
+                        self.body_origin
+                            .velocity(map, calibration, raw.rotation, angular)
+                    });
+                let velocity = velocity + origin_velocity;
                 pose.velocity = [velocity.x as f32, velocity.y as f32, velocity.z as f32];
             } else {
                 self.stats.zeroed_velocity_samples =
@@ -1081,7 +1177,7 @@ impl Pipeline {
         }
         self.devices[usize::from(device)].last_bridge_state = pose.state;
         self.stats.poses = self.stats.poses.saturating_add(1);
-        Some((pose, calibration_sample))
+        Some((pose, raw_sample))
     }
 
     fn device(&mut self, tracker: TrackerLabel, date: Option<LogDate>) -> Option<u8> {

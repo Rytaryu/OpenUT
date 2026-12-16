@@ -14,6 +14,7 @@ use openut::{
     calib_attempt_report::{
         write_comparison_report, write_motion_report, write_overlap_report, write_report,
     },
+    calib_compare::{self, Method},
     calib_flow::{CalibrationAttempt, CalibrationFlowConfig, replay_attempt_with_motion},
     driver_reg::{self, DriverAction},
     run,
@@ -38,6 +39,21 @@ const TRY_REMOVED: &str = "--tryはなくなりました。\n引数を付けず�
 const DRIVER_USAGE: &str = "openut driver register | openut driver unregister | openut driver hub-off | openut driver hub-on | openut driver status";
 #[cfg(feature = "ui-probe")]
 const UI_PROBE_USAGE: &str = "openut ui-probe";
+const CALIB_COMPARE_USAGE: &str =
+    "openut calib-compare DIRECTORY [--methods a,b,...] [--OPTION VALUE ...] | --help";
+const CALIB_COMPARE_OPTIONS: &str = "\
+フォルダーのJSON記録を試行の開始時刻の順に比べます。同じ時刻ならファイル名の順に並べます。入力は書き換えません。
+  --methods a,b,...（指定した順に出力）
+  saved, scale1, joint-3, static-3, static-5, static-10, static-none,
+  accel-3, accel-5, accel-10, accel-none, hist-2, hist-3, hist-5
+  --history-clear-before FILE（その記録の前で履歴を消去。複数指定可）
+履歴はフォルダー内の完了した試行の八の字の推定から作ります。
+完了後の倍率は評価用の参考値で、履歴には使いません。
+再生の引数はすべての方式に当てます。使える引数は calib-replay --help を参照してください。
+次の引数は使えません。
+  --scale-method --scale-estimator --scale-prior-center --scale-prior-sd --min-scale --max-scale
+  --transform-from --compare-with
+別の試行の評価には、同じ日・同じ地図・同じSteamVRの空間の記録を使ってください。";
 const CALIB_REPLAY_USAGE: &str = "openut calib-replay FILE [--OPTION VALUE ...] | --help";
 const CALIB_REPLAY_OPTIONS: &str = "\
 組と時刻
@@ -60,7 +76,7 @@ const CALIB_REPLAY_OPTIONS: &str = "\
   --max-position-rms-m --max-orientation-spread-deg --lever-regularization
   --scale-observability-min-m --min-scale --max-scale --fix-scale (true または false)
   --scale-se-max --scale-jackknife-blocks
-  --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag
+  --scale-prior-center --scale-prior-sd --scale-se-inflation --scale-se-floor --scale-hac-lag
   --scale-method (staged または joint)
   --stage2-reference (pivot または grip)
   --scale-estimator (static または accel)
@@ -155,7 +171,9 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         Some("watch") => watcher::watch(args),
         Some("replay") => watcher::replay(args),
         Some("calib-replay") => run_calib_replay(args, &mut io::stdout().lock()),
+        Some("calib-compare") => run_calib_compare(args, &mut io::stdout().lock()),
         Some("bundle") => bundle_cli::run(args, &mut io::stdout().lock()),
+        Some("pose-quality") => openut::pose_quality::run(args, &mut io::stdout().lock()),
         Some("pose-compare") => match openut::pose_compare::parse_args(args)? {
             Some(options) => openut::pose_compare::run(options),
             None => {
@@ -190,7 +208,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         Some("--try") => Err(TRY_REMOVED.to_owned()),
         Some("--help" | "-h") | None => {
             println!(
-                "OpenUT {}\n{DESKTOP_USAGE}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}",
+                "OpenUT {}\n{DESKTOP_USAGE}\n{RUN_USAGE}\n{DRIVER_USAGE}\n{USAGE}\n{}\n{}\n{}\n{CALIB_REPLAY_USAGE}\n{CALIB_COMPARE_USAGE}",
                 openut::VERSION,
                 watcher::WATCH_USAGE,
                 watcher::REPLAY_USAGE,
@@ -200,6 +218,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             println!("{UI_PROBE_USAGE}");
             println!("{}", bundle_cli::USAGE);
             println!("{}", openut::pose_compare::USAGE);
+            println!("{}", openut::pose_quality::USAGE);
             println!("openut --version");
             Ok(())
         }
@@ -246,8 +265,10 @@ pub(crate) fn dispatch_checked(args: impl Iterator<Item = OsString>) -> Result<i
                     | "watch"
                     | "replay"
                     | "calib-replay"
+                    | "calib-compare"
                     | "bundle"
                     | "pose-compare"
+                    | "pose-quality"
                     | "summarize"
                     | "run"
                     | "driver"
@@ -448,6 +469,109 @@ fn parse_calib_replay(
     Ok(Some(options))
 }
 
+struct CalibCompareOptions {
+    path: PathBuf,
+    methods: Vec<Method>,
+    overrides: Vec<ReplayOverride>,
+    history_clear_before: Vec<PathBuf>,
+}
+
+fn parse_calib_compare(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<Option<CalibCompareOptions>, String> {
+    let usage = || CALIB_COMPARE_USAGE.to_owned();
+    let path = args.next().ok_or_else(usage)?;
+    if path == "--help" || path == "-h" {
+        return if args.next().is_none() {
+            Ok(None)
+        } else {
+            Err(usage())
+        };
+    }
+    let path = if path == "--" {
+        args.next().ok_or_else(usage)?
+    } else if path.to_string_lossy().starts_with('-') {
+        return Err(usage());
+    } else {
+        path
+    };
+    if path.is_empty() {
+        return Err(usage());
+    }
+    let mut options = CalibCompareOptions {
+        path: path.into(),
+        methods: Method::ALL.to_vec(),
+        overrides: Vec::new(),
+        history_clear_before: Vec::new(),
+    };
+    let mut seen = BTreeSet::new();
+    while let Some(flag) = args.next() {
+        if flag != "--history-clear-before" && !seen.insert(flag.clone()) {
+            return Err(usage());
+        }
+        let flag = flag.to_str().ok_or_else(usage)?;
+        let value = args.next().ok_or_else(usage)?;
+        let value = value.to_str().ok_or_else(usage)?;
+        match flag {
+            "--history-clear-before" if !value.is_empty() => {
+                options.history_clear_before.push(value.into())
+            }
+            "--history-clear-before" => return Err(usage()),
+            "--methods" => options.methods = Method::parse_list(value).ok_or_else(usage)?,
+            "--scale-method"
+            | "--scale-estimator"
+            | "--scale-prior-center"
+            | "--scale-prior-sd"
+            | "--min-scale"
+            | "--max-scale"
+            | "--transform-from"
+            | "--compare-with" => return Err(usage()),
+            _ => options
+                .overrides
+                .push(replay_override(flag, value).ok_or_else(usage)?),
+        }
+    }
+    if seen.contains(&OsString::from("--accel-beta-min"))
+        && seen.contains(&OsString::from("--accel-beta-max"))
+    {
+        let mut config = CalibrationFlowConfig::default();
+        for change in &options.overrides {
+            change(&mut config);
+        }
+        if config.fit.accel_beta_min >= config.fit.accel_beta_max {
+            return Err(usage());
+        }
+    }
+    Ok(Some(options))
+}
+
+fn run_calib_compare(
+    args: impl Iterator<Item = OsString>,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let Some(options) = parse_calib_compare(args)? else {
+        return writeln!(out, "{CALIB_COMPARE_USAGE}\n{CALIB_COMPARE_OPTIONS}")
+            .map_err(calib_output_error);
+    };
+    let report = calib_compare::compare_directory_with_history_clears(
+        &options.path,
+        &options.methods,
+        &options.history_clear_before,
+        |config| {
+            for change in &options.overrides {
+                change(config);
+            }
+        },
+    )
+    .map_err(|error| {
+        format!(
+            "比較するフォルダーを読み込めませんでした（{}）。",
+            error.kind()
+        )
+    })?;
+    report.write_markdown(out).map_err(calib_output_error)
+}
+
 fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
     let number = |range: RangeInclusive<f64>| {
         value
@@ -532,6 +656,7 @@ fn replay_override(flag: &str, value: &str) -> Option<ReplayOverride> {
         "--scale-jackknife-blocks" => {
             set!(value.parse::<usize>().ok()?, fit.scale_jackknife_blocks)
         }
+        "--scale-prior-center" => set!(number(0.85..=1.15)?, fit.scale_prior_center),
         "--scale-prior-sd" => set!(nonnegative()?, fit.scale_prior_sd),
         "--scale-se-inflation" => set!(number(1.0..=f64::MAX)?, fit.scale_se_inflation),
         "--scale-se-floor" => set!(nonnegative()?, fit.scale_se_floor),
@@ -657,8 +782,30 @@ fn replay_file(
     if config.fit.min_scale > config.fit.max_scale {
         return Err("キャリブレーションの倍率の下限が上限を超えています。".to_owned());
     }
-    let (attempt, motion) = replay_attempt_with_motion(&trace, config)
+    let saved_prior = config.fit.scale_method == ScaleMethod::Staged
+        && !config.fit.fix_scale
+        && trace.config.fit.scale_method == ScaleMethod::Staged
+        && !trace.config.fit.fix_scale
+        && config.fit.scale_prior_center == trace.config.fit.scale_prior_center
+        && config.fit.scale_prior_sd == trace.config.fit.scale_prior_sd;
+    let (mut attempt, motion) = replay_attempt_with_motion(&trace, config)
         .ok_or_else(|| "記録されたキャリブレーションの試行を再生できませんでした。".to_owned())?;
+    if let Some(fit) = attempt
+        .trace
+        .diagnostics
+        .as_mut()
+        .and_then(|d| d.fit.as_mut())
+    {
+        if saved_prior {
+            if let Some(recorded) = trace.diagnostics.as_ref().and_then(|d| d.fit.as_ref()) {
+                fit.scale_prior_source = recorded.scale_prior_source;
+                fit.scale_history_count = recorded.scale_history_count;
+            }
+        } else {
+            fit.scale_prior_source = Some(openut_space::calib::ScalePriorSource::Disabled);
+            fit.scale_history_count = Some(0);
+        }
+    }
     Ok((trace, attempt, motion))
 }
 
@@ -957,6 +1104,158 @@ fn map_error(error: &io::Error) -> String {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    fn calib_compare_parser_reuses_common_replay_options_and_keeps_selection_order() {
+        let options = parse_calib_compare(
+            [
+                "--",
+                "-synthetic",
+                "--methods",
+                "accel-5,joint-3",
+                "--accel-half-window-ms",
+                "200",
+                "--stage2-reference",
+                "grip",
+                "--fix-scale",
+                "true",
+                "--required-duration-ms",
+                "2500",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(options.path, PathBuf::from("-synthetic"));
+        assert_eq!(options.methods, vec![Method::Accel5, Method::Joint3]);
+        for method in &options.methods {
+            let mut config = CalibrationFlowConfig::default();
+            for change in &options.overrides {
+                change(&mut config);
+            }
+            method.configure(&mut config);
+            assert_eq!(config.fit.accel_half_window_ms, 200);
+            assert_eq!(config.fit.stage2_reference, Stage2Reference::Grip);
+            assert!(config.fit.fix_scale);
+            assert_eq!(
+                config.fit.count.required_duration,
+                Duration::from_millis(2500)
+            );
+        }
+        assert_eq!(
+            parse_calib_compare([OsString::from("synthetic")].into_iter())
+                .unwrap()
+                .unwrap()
+                .methods,
+            Method::ALL
+        );
+    }
+
+    #[test]
+    fn calib_compare_accepts_repeated_history_clear_points_but_not_empty_names() {
+        let options = parse_calib_compare(
+            [
+                "synthetic",
+                "--methods",
+                "hist-5,hist-2,hist-3",
+                "--history-clear-before",
+                "one.json",
+                "--history-clear-before",
+                "two.json",
+            ]
+            .into_iter()
+            .map(OsString::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            options.methods,
+            vec![Method::Hist5, Method::Hist2, Method::Hist3]
+        );
+        assert_eq!(
+            options.history_clear_before,
+            vec![PathBuf::from("one.json"), PathBuf::from("two.json")]
+        );
+        assert!(
+            parse_calib_compare(
+                ["synthetic", "--history-clear-before", ""]
+                    .into_iter()
+                    .map(OsString::from)
+            )
+            .is_err()
+        );
+        assert!(
+            parse_calib_compare(
+                ["synthetic", "--history-clear-before"]
+                    .into_iter()
+                    .map(OsString::from)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn calib_compare_rejects_defining_selecting_duplicate_and_invalid_arguments() {
+        for flag in [
+            "--scale-method",
+            "--scale-estimator",
+            "--scale-prior-center",
+            "--scale-prior-sd",
+            "--min-scale",
+            "--max-scale",
+            "--transform-from",
+            "--compare-with",
+        ] {
+            assert!(
+                parse_calib_compare(["synthetic", flag, "1"].into_iter().map(OsString::from))
+                    .is_err()
+            );
+        }
+        for args in [
+            vec![],
+            vec![""],
+            vec!["-synthetic"],
+            vec!["--help", "extra"],
+            vec!["synthetic", "--methods", "unknown"],
+            vec!["synthetic", "--methods", "accel-5,accel-5"],
+            vec!["synthetic", "--methods", ""],
+            vec!["synthetic", "--accel-half-window-ms", "0"],
+            vec!["synthetic", "--fix-scale", "yes"],
+            vec![
+                "synthetic",
+                "--accel-beta-min",
+                "0.004",
+                "--accel-beta-max",
+                "0.004",
+            ],
+            vec!["synthetic", "--methods", "saved", "--methods", "joint-3"],
+        ] {
+            let mut out = Vec::new();
+            assert_eq!(
+                run_calib_compare(args.into_iter().map(OsString::from), &mut out),
+                Err(CALIB_COMPARE_USAGE.to_owned())
+            );
+            assert!(out.is_empty());
+        }
+        let mut out = Vec::new();
+        run_calib_compare([OsString::from("--help")].into_iter(), &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            format!("{CALIB_COMPARE_USAGE}\n{CALIB_COMPARE_OPTIONS}\n")
+        );
+        assert!(matches!(
+            dispatch_checked(
+                ["calib-compare", "--invalid"]
+                    .into_iter()
+                    .map(OsString::from)
+            ),
+            Err(CommandError {
+                scene: openut::early_error::Scene::Subcommand,
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn installer_exit_codes_and_arguments_are_passed_through_without_runtime_io() {
@@ -1265,6 +1564,10 @@ mod command_tests {
             vec!["synthetic.json", "--scale-se-max", "inf"],
             vec!["synthetic.json", "--scale-jackknife-blocks", "-1"],
             vec!["synthetic.json", "--scale-jackknife-blocks", "2.5"],
+            vec!["synthetic.json", "--scale-prior-center", "0.849999"],
+            vec!["synthetic.json", "--scale-prior-center", "1.150001"],
+            vec!["synthetic.json", "--scale-prior-center", "NaN"],
+            vec!["synthetic.json", "--scale-prior-center", "inf"],
             vec!["synthetic.json", "--scale-prior-sd", "-0.01"],
             vec!["synthetic.json", "--scale-prior-sd", "NaN"],
             vec!["synthetic.json", "--scale-prior-sd", "inf"],
@@ -1341,6 +1644,8 @@ mod command_tests {
                 "0.02",
                 "--scale-jackknife-blocks",
                 "8",
+                "--scale-prior-center",
+                "1.065",
                 "--scale-prior-sd",
                 "0.04",
                 "--scale-se-inflation",
@@ -1369,6 +1674,7 @@ mod command_tests {
         assert_eq!(config.fit.orientation_offset_ms, 7);
         assert_eq!(config.fit.scale_se_max, 0.02);
         assert_eq!(config.fit.scale_jackknife_blocks, 8);
+        assert_eq!(config.fit.scale_prior_center, 1.065);
         assert_eq!(config.fit.scale_prior_sd, 0.04);
         assert_eq!(config.fit.scale_se_inflation, 1.5);
         assert_eq!(config.fit.scale_se_floor, 0.015);
@@ -1391,6 +1697,88 @@ mod command_tests {
         assert_eq!(config.fit.scale_se_inflation, 1.0);
         assert_eq!(config.fit.scale_se_floor, 0.0);
         assert_eq!(config.fit.scale_hac_lag, 0);
+        for center in ["0.85", "1.15"] {
+            replay_override("--scale-prior-center", center).unwrap()(&mut config);
+            assert_eq!(
+                config.fit.scale_prior_center,
+                center.parse::<f64>().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn calibration_replay_preserves_recorded_prior_source_and_reports_explicit_overrides() {
+        let directory = env::temp_dir().join(format!(
+            "openut-history-cli-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        fs::create_dir(&directory).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/calib-synthetic/scale-107-accel.json");
+        let mut trace = calib_attempt::read(&fixture).unwrap();
+        trace.config.fit.scale_method = ScaleMethod::Staged;
+        trace.config.fit.scale_estimator = ScaleEstimator::Accel;
+        trace.config.fit.scale_prior_center = 1.065;
+        trace.config.fit.scale_prior_sd = 0.03;
+        trace.diagnostics = Some(openut::calib_flow::AttemptDiagnostics {
+            fit: Some(openut_space::calib::FigureEightDiagnostics {
+                scale_prior_source: Some(openut_space::calib::ScalePriorSource::History),
+                scale_history_count: Some(6),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        calib_attempt::write(&directory, &trace).unwrap();
+        let path = fs::read_dir(&directory)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mut out = Vec::new();
+        run_calib_replay([path.clone().into_os_string()].into_iter(), &mut out).unwrap();
+        assert!(
+            String::from_utf8(out).unwrap().contains(
+                "scale_prior center 1.065000 sd 0.030000 source history history_count 6\n"
+            )
+        );
+        let mut out = Vec::new();
+        run_calib_replay(
+            [
+                path.clone().into_os_string(),
+                OsString::from("--scale-prior-center"),
+                OsString::from("1.04"),
+            ]
+            .into_iter(),
+            &mut out,
+        )
+        .unwrap();
+        assert!(
+            String::from_utf8(out).unwrap().contains(
+                "scale_prior center 1.040000 sd 0.030000 source disabled history_count 0\n"
+            )
+        );
+        for (option, value) in [("--scale-method", "joint"), ("--fix-scale", "true")] {
+            let mut out = Vec::new();
+            run_calib_replay(
+                [
+                    path.clone().into_os_string(),
+                    OsString::from(option),
+                    OsString::from(value),
+                ]
+                .into_iter(),
+                &mut out,
+            )
+            .unwrap();
+            let output = String::from_utf8(out).unwrap();
+            assert!(output.contains("source disabled history_count 0\n"));
+            assert!(!output.contains("source history history_count"));
+        }
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

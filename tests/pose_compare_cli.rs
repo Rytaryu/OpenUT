@@ -8,12 +8,19 @@ fn parse(args: &[&str]) -> Result<Option<Options>, String> {
 
 #[test]
 fn seconds_accepts_only_the_documented_integer_range_and_no_other_arguments() {
-    assert_eq!(parse(&[]), Ok(Some(Options { seconds: 20 })));
+    assert_eq!(
+        parse(&[]),
+        Ok(Some(Options {
+            seconds: 20,
+            from: None
+        }))
+    );
     for seconds in ["5", "20", "120"] {
         assert_eq!(
             parse(&["--seconds", seconds]),
             Ok(Some(Options {
-                seconds: seconds.parse().unwrap()
+                seconds: seconds.parse().unwrap(),
+                from: None,
             }))
         );
     }

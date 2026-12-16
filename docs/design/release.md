@@ -134,7 +134,7 @@ Issue #582 の設計と、#593 の B の追補（オーナーの決定。D-227�
 | 項目 | 既定 | 根拠 |
 |---|---|---|
 | 速度を SteamVR に渡す（`[bridge] send_velocity`） | 渡す | いまの既定。`walkthrough.md` の 1.6 |
-| 角速度（`[bridge] angular_velocity`） | v0.1.2 は渡す（`body`）。`off` を明示すれば渡さない | #833 のオーナー方針。D-210 の実機比較は未完了で、正式リリース前に #831 で確認する（`pose-latency.md` の 2.7、3.4.1） |
+| 角速度（`[bridge] angular_velocity`） | 渡す（`local`。デバイスの座標の値）。v0.1.4 から。v0.1.2〜v0.1.3 は `body`。`off` を明示すれば渡さない。`body` を明示すれば前の版と同じ値 | 渡すのは #833 のオーナー方針。`local` にするのは D-319（12/13 の記録で、SteamVR はデバイスの座標で使うと判定した。`pose-latency.md` の 3.4.5。実装は #971）。`local` で向きの誤差が減るかは、替えたあとの記録で確かめる（同じ節の「既定を替える条件」の 3。#928 の G） |
 | ドングルの記録 | **いつも取る**（設定はない。上限と期限で古いものから消す。5.5） | D-272（#700。前の版は「取らない」） |
 | 通知 | VR の中、デスクトップとも出す | `settings-power.md` の 2.1 |
 | 更新の確かめ | する（`[update] check`。4.6） | `RELEASE.md` の 5 章 |
@@ -751,7 +751,7 @@ OpenUT 0.1.0
 束に、PRD の L-1 と 11 章の値（PC の名前、利用者の名前とフォルダー名、シリアル番号、無線のアドレス、トラッカー同士の Wi-Fi の名前とパスワード、SteamVR のプレイエリアの識別番号）を入れない。**値の長さによらず守れるように、次の 1〜3 を重ねる**（#588 のレビュー。初版は「3 文字に満たない値は、置き換えも確かめもしない」とだけ書いていて、2 文字の PC の名前を含む共有フォルダーの場所を `log_dir` にすると、その名前が `environment.txt` に入った）。
 
 1. **自由な文字を写さない（`environment.txt`）**: `environment.txt` は、OpenUT が決めた項目だけを、OpenUT が作った文で書く。利用者の環境から来る自由な文字は写さない。
-   - `config.toml` の既定と違う項目は、OpenUT が知っている項目なら、名前を書く。値を書くのは、**形の決まった値**だけ: 真偽、数、その項目で設定の読み取り（`src/config.rs`）が受け付ける決まった語（`bridge.angular_velocity` の `off`・`body`、`space.axis_map`・`space.body_rotation` の軸の組、`tracker.handedness`・`tracker.camera_axis`・`tracker.progress` の語）、`k4.wifi_country`（無線の国の設定。読み取りが受け付ける英大文字 2 文字だけ。ネットワークの名前やパスワードではなく、L-1 の値でもない）。設定の読み取りが受け付けない値は、値を書かずに `（読めない値）` と書く。
+   - `config.toml` の既定と違う項目は、OpenUT が知っている項目なら、名前を書く。値を書くのは、**形の決まった値**だけ: 真偽、数、その項目で設定の読み取り（`src/config.rs`）が受け付ける決まった語（`bridge.angular_velocity` の `off`・`body`・`local`、`space.axis_map`・`space.body_rotation` の軸の組、`tracker.handedness`・`tracker.camera_axis`・`tracker.progress` の語）、`k4.wifi_country`（無線の国の設定。読み取りが受け付ける英大文字 2 文字だけ。ネットワークの名前やパスワードではなく、L-1 の値でもない）。設定の読み取りが受け付けない値は、値を書かずに `（読めない値）` と書く。
    - **利用者が自由な文字を書ける項目は、値を書かない**: 場所（`log_dir`）、プロセスの名前（`watch.hub_process_names`）などは、名前と `（既定と違う。値は入れない）` だけを書く。2 文字の PC の名前を含む共有フォルダーの場所（例: `\\AB\share\logs`）を `log_dir` にしても、場所は束に入らない。
    - 項目ごとに、値を書くか書かないかを、表（REL-5 の `src/report.rs`）で決める。表にない項目は、値を書かない側に入れる（あとで項目を足したときに、自由な文字の値が知らずに入らないため）。
    - OpenUT が知らない項目（`config.toml` に利用者が書いた、表にない名前）は、名前も書かず、数だけを書く（名前も自由な文字のため）。
@@ -998,7 +998,7 @@ PM のリリース用の PR（`Cargo.toml` の番号、`CHANGELOG.md`、`release
 - zip のあるフォルダーで `sha256sum OpenUT-<番号>-windows-x64.zip` を動かし（場所を含めず、ファイルの名前だけが出るように）、出力を `OpenUT-<番号>-windows-x64.zip.sha256` として添え、説明にも書く。アプリの更新は、このファイルの名前と形を読む（4.8.2）。
 - **来歴の証明**: `actions/attest@v4`（`subject-path` は zip。#667 からはインストーラー）。`actions/attest-build-provenance` は、v4 から `actions/attest` のラッパーになり、新しく使うなら `actions/attest` を、と公式の README にある。公開のレポジトリなら、無料のプランで使える。確かめ方は `gh attestation verify OpenUT-<番号>-windows-x64.zip --repo Rytaryu/OpenUT`（証明は zip のハッシュに結び付くので、zip のまま確かめる。文書に書く）。
 - **作った証明を、下書きの前に確かめる**（#593 の B の 2。クローズドベータでは、来歴の証明はアプリの中では確かめず、ここで確かめる。4.8.3 の 4。#600）: 同じジョブで `gh attestation verify OpenUT-<番号>-windows-x64.zip --repo Rytaryu/OpenUT --signer-workflow Rytaryu/OpenUT/.github/workflows/release.yml` を動かす（`GH_TOKEN` は `GITHUB_TOKEN`）。通らなければ、下書きを作らずに失敗する。
-- **下書き**: `gh release create v<番号> --draft --verify-tag --title "OpenUT <番号>" --notes-file notes.md <zip> <sha256>`。番号のメジャーが 0 か、番号が `-` を持てば `--prerelease` を足す（D-293。`0.x.y` はすべて Pre-release）。`--verify-tag` で、タグがなければ作らずに止める。同じタグのリリース（下書きも）がすでにあれば、作らずに失敗する（作り直すときは、PM が下書きを消してから、ワークフローを動かし直す）。
+- **下書き**: `gh release create v<番号> --draft --verify-tag --title "OpenUT v<番号>" --notes-file notes.md <zip> <sha256>`。番号のメジャーが 0 か、番号が `-` を持てば `--prerelease` を足す（D-293。`0.x.y` はすべて Pre-release）。`--verify-tag` で、タグがなければ作らずに止める。同じタグのリリース（下書きも）がすでにあれば、作らずに失敗する（作り直すときは、PM が下書きを消してから、ワークフローを動かし直す）。
 - **説明**（`notes.md`）: 1 行目にクローズドベータの注意（`RELEASE.md` の 4 章。文は `.github/release-package/notes-header.md` に PM が書く）、`CHANGELOG.md` のその版の節（`## <番号>` の見出しから、次の `## ` の前まで）、確かめた組み合わせ（7 章）、`--version` の出力（使える機能の行を含む。1.3）、SHA-256、確かめ方（`gh attestation verify`）。
 - **公開しない**: ワークフローは公開のボタンを押さない。オーナーが押す（`RELEASE.md` の 4 章）。`GITHUB_TOKEN` で作ったリリースの出来事は、ほかのワークフローを起こさない（12 章）。
 - **変えられないリリース**（GitHub の immutable releases。2025-10-28 から一般に使える）: レポジトリの設定（Settings → Releases → `Enable release immutability`）で入れると、公開したあとのリリースのファイルとタグが替えられなくなり、GitHub がリリースの証明を付ける。下書きを作ってからファイルを付けて公開する、この流れと合う。入れると、消したリリースのタグの名前も使い直せない（作り直すときは、次の番号にする）。入れるかは、最初のリリースの前に、オーナーが決める（`RELEASE.md` の 8 章の 1。#589 の 9）。

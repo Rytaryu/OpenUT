@@ -8,7 +8,10 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use openut_space::{Mat3, Pose, Quat, Vec3, fingerprint::SpaceFingerprint};
+use openut_space::{
+    Mat3, Pose, Quat, Vec3,
+    fingerprint::{SpaceChangeCause, SpaceFingerprint},
+};
 use openvr_sys as vr;
 
 use crate::calib_flow::ControllerHand;
@@ -31,6 +34,17 @@ const EVENT_BYTES: u32 = size_of::<vr::VREvent_t>() as u32;
 const RGBA_BYTES_PER_PIXEL: u32 = 4;
 const SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
 const _: () = assert!(vr::ETrackingResult_TrackingResult_Running_OK as i64 == TRACKING_RUNNING_OK);
+
+fn hmd_worn_from_activity(activity: vr::EDeviceActivityLevel) -> Option<bool> {
+    match activity {
+        vr::EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction => Some(true),
+        vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Idle
+        | vr::EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction_Timeout
+        | vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Standby
+        | vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Idle_Timeout => Some(false),
+        _ => None,
+    }
+}
 
 pub(super) struct OpenVrBackend {
     session: Option<Session>,
@@ -83,10 +97,47 @@ impl Backend for OpenVrBackend {
             .is_some_and(Session::dashboard_visible)
     }
 
+    fn hmd_worn(&mut self) -> Option<bool> {
+        let session = self.session.as_ref()?;
+        let read = session.system().GetTrackedDeviceActivityLevel?;
+        // SAFETY: The table belongs to this live session and HMD is the SDK's fixed index.
+        hmd_worn_from_activity(unsafe { read(vr::k_unTrackedDeviceIndex_Hmd) })
+    }
+
     fn raw_poses(&mut self) -> Vec<TrackedPose> {
         self.session
             .as_ref()
             .map_or_else(Vec::new, Session::raw_poses)
+    }
+
+    fn after_devices(&mut self) -> Vec<(u32, u32)> {
+        use crate::pose_compare::sample::{Driver, discover_devices};
+        let Some(session) = &self.session else {
+            return Vec::new();
+        };
+        let mut properties = ReadOnlySystem(session.system());
+        discover_devices(&mut properties, POSE_COUNT as u32)
+            .into_iter()
+            .filter(|device| device.driver == Driver::OpenUt)
+            .filter_map(|device| device.name_number.map(|number| (device.index, number)))
+            .collect()
+    }
+
+    fn display_horizon(&mut self) -> Option<f64> {
+        let system = ReadOnlySystem(self.session.as_ref()?.system());
+        let display = crate::pose_compare::sample::DisplayTiming {
+            frequency_hz: system
+                .float_property(vr::ETrackedDeviceProperty_Prop_DisplayFrequency_Float)?,
+            seconds_to_photons: system
+                .float_property(vr::ETrackedDeviceProperty_Prop_SecondsFromVsyncToPhotons_Float)?,
+        };
+        crate::pose_compare::sample::prediction_horizon(Some(display), system.vsync()?.0)
+    }
+
+    fn raw_display_poses(&mut self, horizon_s: f64) -> Vec<TrackedPose> {
+        self.session.as_ref().map_or_else(Vec::new, |session| {
+            session.predicted_poses(horizon_s as f32)
+        })
     }
 
     fn controller_hand(&mut self, device: u32) -> Option<ControllerHand> {
@@ -186,6 +237,18 @@ impl ComparisonBackend {
     }
 
     fn float_property(&self, property: vr::ETrackedDeviceProperty) -> Option<f64> {
+        ReadOnlySystem(self.system()).float_property(property)
+    }
+}
+
+/// Bounded, read-only getters shared by the two thread-owned client contexts.
+struct ReadOnlySystem<'a>(&'a vr::VR_IVRSystem_FnTable);
+
+impl ReadOnlySystem<'_> {
+    fn system(&self) -> &vr::VR_IVRSystem_FnTable {
+        self.0
+    }
+    fn float_property(&self, property: vr::ETrackedDeviceProperty) -> Option<f64> {
         let read = self.system().GetFloatTrackedDeviceProperty?;
         let mut error = vr::ETrackedPropertyError_TrackedProp_Success;
         // SAFETY: The HMD index and property match this getter; error is writable.
@@ -193,9 +256,17 @@ impl ComparisonBackend {
         (error == vr::ETrackedPropertyError_TrackedProp_Success && value.is_finite())
             .then_some(f64::from(value))
     }
+    fn vsync(&self) -> Option<(f64, u64)> {
+        let read = self.system().GetTimeSinceLastVsync?;
+        let mut seconds = 0.0;
+        let mut frame = 0;
+        // SAFETY: Both outputs are writable, nonoverlapping SDK scalar values.
+        let reported = unsafe { read(&mut seconds, &mut frame) };
+        (reported && seconds.is_finite() && seconds >= 0.0).then_some((f64::from(seconds), frame))
+    }
 }
 
-impl crate::pose_compare::sample::DeviceProperties for ComparisonBackend {
+impl crate::pose_compare::sample::DeviceProperties for ReadOnlySystem<'_> {
     fn is_tracker(&mut self, device: u32) -> bool {
         if device >= POSE_COUNT as u32 {
             return false;
@@ -257,6 +328,26 @@ impl crate::pose_compare::sample::DeviceProperties for ComparisonBackend {
     }
 }
 
+impl crate::pose_compare::sample::DeviceProperties for ComparisonBackend {
+    fn is_tracker(&mut self, device: u32) -> bool {
+        crate::pose_compare::sample::DeviceProperties::is_tracker(
+            &mut ReadOnlySystem(self.system()),
+            device,
+        )
+    }
+    fn string_property(
+        &mut self,
+        device: u32,
+        property: crate::pose_compare::sample::StringProperty,
+    ) -> Option<String> {
+        crate::pose_compare::sample::DeviceProperties::string_property(
+            &mut ReadOnlySystem(self.system()),
+            device,
+            property,
+        )
+    }
+}
+
 impl crate::pose_compare::sample::Backend for ComparisonBackend {
     fn display_timing(&mut self) -> Option<crate::pose_compare::sample::DisplayTiming> {
         let frequency_hz =
@@ -276,12 +367,7 @@ impl crate::pose_compare::sample::Backend for ComparisonBackend {
     }
 
     fn vsync(&mut self) -> Option<(f64, u64)> {
-        let read = self.system().GetTimeSinceLastVsync?;
-        let mut seconds = 0.0;
-        let mut frame = 0;
-        // SAFETY: Both outputs are writable, nonoverlapping SDK scalar values.
-        let reported = unsafe { read(&mut seconds, &mut frame) };
-        (reported && seconds.is_finite() && seconds >= 0.0).then_some((f64::from(seconds), frame))
+        ReadOnlySystem(self.system()).vsync()
     }
 
     fn poses(&mut self, prediction_s: f32) -> Vec<crate::pose_compare::sample::DevicePose> {
@@ -426,9 +512,15 @@ impl Session {
     fn system_event(event_type: u32) -> SteamVrEvent {
         match event_type as vr::EVREventType {
             vr::EVREventType_VREvent_Quit => SteamVrEvent::Quit,
-            vr::EVREventType_VREvent_ChaperoneUniverseHasChanged
-            | vr::EVREventType_VREvent_ChaperoneRoomSetupCommitted
-            | vr::EVREventType_VREvent_StandingZeroPoseReset => SteamVrEvent::SpaceChanged,
+            vr::EVREventType_VREvent_ChaperoneUniverseHasChanged => {
+                SteamVrEvent::SpaceChangedBy(SpaceChangeCause::ChaperoneUniverseHasChanged)
+            }
+            vr::EVREventType_VREvent_ChaperoneRoomSetupCommitted => {
+                SteamVrEvent::SpaceChangedBy(SpaceChangeCause::ChaperoneRoomSetupCommitted)
+            }
+            vr::EVREventType_VREvent_StandingZeroPoseReset => {
+                SteamVrEvent::SpaceChangedBy(SpaceChangeCause::StandingZeroPoseReset)
+            }
             _ => SteamVrEvent::Other,
         }
     }
@@ -456,6 +548,13 @@ impl Session {
     }
 
     fn raw_poses(&self) -> Vec<TrackedPose> {
+        self.predicted_poses(0.0)
+    }
+
+    fn predicted_poses(&self, horizon_s: f32) -> Vec<TrackedPose> {
+        if !horizon_s.is_finite() || !(0.0..=0.2).contains(&horizon_s) {
+            return Vec::new();
+        }
         let (Some(read), Some(class)) = (
             self.system().GetDeviceToAbsoluteTrackingPose,
             self.system().GetTrackedDeviceClass,
@@ -467,7 +566,7 @@ impl Session {
         unsafe {
             read(
                 vr::ETrackingUniverseOrigin_TrackingUniverseRawAndUncalibrated,
-                0.0,
+                horizon_s,
                 samples.as_mut_ptr(),
                 POSE_COUNT as u32,
             )
@@ -497,6 +596,14 @@ impl Session {
                     valid: sample.bPoseIsValid,
                     tracking_result: i64::from(sample.eTrackingResult),
                     matrix,
+                    velocity_mps: {
+                        let [x, y, z] = sample.vVelocity.v.map(f64::from);
+                        Vec3::new(x, y, z)
+                    },
+                    angular_velocity_rps: {
+                        let [x, y, z] = sample.vAngularVelocity.v.map(f64::from);
+                        Vec3::new(x, y, z)
+                    },
                     pose: if sample.bDeviceIsConnected {
                         matrix_pose(matrix)
                     } else {
@@ -1012,6 +1119,27 @@ fn mouse_event(handle: u64, event: &vr::VREvent_t) -> SteamVrEvent {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hmd_activity_uses_only_the_sdk_user_interaction_state() {
+        use super::*;
+        assert_eq!(
+            hmd_worn_from_activity(vr::EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction),
+            Some(true)
+        );
+        for value in [
+            vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Idle,
+            vr::EDeviceActivityLevel_k_EDeviceActivityLevel_UserInteraction_Timeout,
+            vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Standby,
+            vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Idle_Timeout,
+        ] {
+            assert_eq!(hmd_worn_from_activity(value), Some(false));
+        }
+        assert_eq!(
+            hmd_worn_from_activity(vr::EDeviceActivityLevel_k_EDeviceActivityLevel_Unknown),
+            None
+        );
+        assert_eq!(hmd_worn_from_activity(99), None);
+    }
     use super::*;
 
     #[test]
@@ -1086,6 +1214,29 @@ mod tests {
                 button: 0,
             })
         );
+    }
+
+    #[test]
+    fn origin_event_types_retain_their_diagnostic_cause() {
+        for (event, cause) in [
+            (
+                vr::EVREventType_VREvent_ChaperoneUniverseHasChanged,
+                SpaceChangeCause::ChaperoneUniverseHasChanged,
+            ),
+            (
+                vr::EVREventType_VREvent_ChaperoneRoomSetupCommitted,
+                SpaceChangeCause::ChaperoneRoomSetupCommitted,
+            ),
+            (
+                vr::EVREventType_VREvent_StandingZeroPoseReset,
+                SpaceChangeCause::StandingZeroPoseReset,
+            ),
+        ] {
+            assert_eq!(
+                Session::system_event(event as u32),
+                SteamVrEvent::SpaceChangedBy(cause)
+            );
+        }
     }
 
     #[test]

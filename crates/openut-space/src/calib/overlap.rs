@@ -8,6 +8,14 @@ use crate::{AxisMap, Calibration, Pose, Quat, Vec3};
 use super::TimedSample;
 use super::collect::{pose_at, tracker_time};
 
+mod fixed;
+mod reference;
+pub use fixed::{
+    OverlapBatch, OverlapInterval, OverlapStatistics, evaluate_overlap_batch_on_interval,
+    evaluate_overlap_on_times, select_overlap_interval,
+};
+pub use reference::{AfterReferenceError, AfterReferenceScale, fit_after_reference};
+
 const GAP: Duration = Duration::from_millis(50);
 const INITIAL: Duration = Duration::from_secs(3);
 const MIN_INTERVAL: Duration = Duration::from_secs(1);
@@ -224,36 +232,7 @@ pub fn evaluate_overlap_with_grip(
             })
         })
         .collect();
-    let first = pairs.first().ok_or(OverlapError::NoSamples)?.at;
-    let last = pairs.last().ok_or(OverlapError::NoSamples)?.at;
-    if last - first < MIN_INTERVAL {
-        return Err(OverlapError::TooShort);
-    }
-    let initial_end = first.saturating_add(INITIAL);
-    let initial_count = pairs.partition_point(|pair| pair.at <= initial_end);
-    let initial_grip = grip_m.unwrap_or_else(|| fit_grip(&pairs[..initial_count]));
-    let mut separated_since = None;
-    let mut interval_end = last;
-    for (index, pair) in pairs.iter().enumerate() {
-        if index != 0 && pair.at - pairs[index - 1].at > GAP {
-            separated_since = None;
-        }
-        if discrepancy(pair, initial_grip) > 0.060 {
-            let start = *separated_since.get_or_insert(pair.at);
-            if pair.at - start >= SEPARATED {
-                interval_end = start;
-                break;
-            }
-        } else {
-            separated_since = None;
-        }
-    }
-    pairs.truncate(pairs.partition_point(|pair| {
-        pair.at < interval_end || (interval_end == last && pair.at == last)
-    }));
-    if interval_end - first < MIN_INTERVAL || pairs.len() < 2 {
-        return Err(OverlapError::TooShort);
-    }
+    let (first, interval_end) = select_interval(&mut pairs, grip_m)?;
     let grip_m = grip_m.unwrap_or_else(|| fit_grip(&pairs));
     let rates = rates(&pairs);
     let (kinds, stop_ranges) = classify(&pairs, &rates);
@@ -314,6 +293,44 @@ struct Pair {
     at: Duration,
     tracker: Pose,
     controller: Vec3,
+}
+
+/// Selects the held interval once; callers can then reuse its exact timestamps.
+fn select_interval(
+    pairs: &mut Vec<Pair>,
+    grip_m: Option<Vec3>,
+) -> Result<(Duration, Duration), OverlapError> {
+    let first = pairs.first().ok_or(OverlapError::NoSamples)?.at;
+    let last = pairs.last().ok_or(OverlapError::NoSamples)?.at;
+    if last - first < MIN_INTERVAL {
+        return Err(OverlapError::TooShort);
+    }
+    let initial_end = first.saturating_add(INITIAL);
+    let initial_count = pairs.partition_point(|pair| pair.at <= initial_end);
+    let initial_grip = grip_m.unwrap_or_else(|| fit_grip(&pairs[..initial_count]));
+    let mut separated_since = None;
+    let mut interval_end = last;
+    for (index, pair) in pairs.iter().enumerate() {
+        if index != 0 && pair.at - pairs[index - 1].at > GAP {
+            separated_since = None;
+        }
+        if discrepancy(pair, initial_grip) > 0.060 {
+            let start = *separated_since.get_or_insert(pair.at);
+            if pair.at - start >= SEPARATED {
+                interval_end = start;
+                break;
+            }
+        } else {
+            separated_since = None;
+        }
+    }
+    pairs.truncate(pairs.partition_point(|pair| {
+        pair.at < interval_end || (interval_end == last && pair.at == last)
+    }));
+    if interval_end - first < MIN_INTERVAL || pairs.len() < 2 {
+        return Err(OverlapError::TooShort);
+    }
+    Ok((first, interval_end))
 }
 
 #[derive(Clone, Copy)]

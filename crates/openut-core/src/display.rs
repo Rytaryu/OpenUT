@@ -50,6 +50,7 @@ pub enum MapView {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CalibrationView {
     Done,
+    Calibrating,
     Needed,
     NeedsMap,
     Unknown,

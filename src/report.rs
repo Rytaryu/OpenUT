@@ -287,6 +287,7 @@ fn setting_kind(key: &str) -> Option<SettingKind> {
         | "bridge.identify_wait_ms"
         | "space.axis_map"
         | "space.body_rotation"
+        | "space.body_origin"
         | "calibration.fix_scale"
         | "k4.host_pick_ms"
         | "k4.host_wifi_wait_ms"
@@ -452,9 +453,10 @@ fn safe_setting_value(key: &str, value: &Value) -> bool {
         Value::Boolean(_) | Value::Integer(_) => true,
         Value::Float(value) => value.is_finite(),
         Value::String(value) => match key {
-            "bridge.angular_velocity" => ["off", "body"].contains(&value.as_str()),
+            "bridge.angular_velocity" => ["off", "body", "local"].contains(&value.as_str()),
             "space.axis_map" => value.parse::<openut_space::AxisMap>().is_ok(),
             "space.body_rotation" => value.parse::<openut_space::BodyRotation>().is_ok(),
+            "space.body_origin" => ["vive_hub", "dongle"].contains(&value.as_str()),
             "setup.handedness" => ["right", "left"].contains(&value.as_str()),
             "setup.camera_axis" => ["+X", "-X", "+Y", "-Y", "+Z", "-Z"].contains(&value.as_str()),
             "setup.progress" => ["pose", "timer", "button"].contains(&value.as_str()),

@@ -197,6 +197,30 @@ impl FigureEightCollector {
         })
     }
 
+    /// Mean position of the same aligned figure-eight samples used by the fit.
+    /// Returned coordinates already have the fitted axis map applied.
+    pub fn fitted_tracker_mean(
+        &self,
+        axis: crate::AxisMap,
+        offset_ms: i32,
+        config: &FigureEightConfig,
+    ) -> Option<crate::Vec3> {
+        let input = self.fit_input()?;
+        let samples = input.aligned(offset_ms, config);
+        if samples.is_empty() {
+            return None;
+        }
+        let mut mean = crate::Vec3::ZERO;
+        for (index, sample) in samples.iter().enumerate() {
+            let position = axis.apply_position(sample.tracker.position);
+            mean = mean + (position - mean) * (1.0 / (index + 1) as f64);
+        }
+        [mean.x, mean.y, mean.z]
+            .into_iter()
+            .all(f64::is_finite)
+            .then_some(mean)
+    }
+
     /// Optional replay analysis of the final selected pair and position offset.
     /// This method does not change fitting, counting, or any persisted record.
     pub fn motion_diagnostics(
@@ -498,6 +522,40 @@ mod tests {
         assert!(last_retry.fit_samples.len() < on_time.fit_samples.len());
         last_retry.flush_mature_fit_samples(&longer);
         assert_eq!(last_retry.fit_samples, on_time.fit_samples);
+    }
+
+    #[test]
+    fn fitted_tracker_mean_uses_only_locked_aligned_figure_eight_samples() {
+        let config = FigureEightConfig::default();
+        let axis = "+z+y-x".parse().unwrap();
+        assert!(
+            FigureEightCollector::new(START)
+                .fitted_tracker_mean(axis, 0, &config)
+                .is_none()
+        );
+        let mut collector = collecting_at_deadline(&config, 100, 606, 606);
+        collector.update(frame_at(DEADLINE_FRAME), &config);
+        let samples = collector.fit_input().unwrap().aligned(100, &config);
+        let expected = samples.iter().fold(Vec3::ZERO, |sum, sample| {
+            sum + axis.apply_position(sample.tracker.position)
+        }) * (1.0 / samples.len() as f64);
+        let actual = collector.fitted_tracker_mean(axis, 100, &config).unwrap();
+        assert!((actual - expected).norm() < 1e-12);
+        // Unobserved later tracker poses cannot shift the frozen fitted input.
+        collector.add_tracker(
+            1,
+            TimedSample {
+                at: frame_at(700),
+                pose: Pose {
+                    position: Vec3::new(100.0, 200.0, 300.0),
+                    rotation: Quat::IDENTITY,
+                },
+            },
+        );
+        assert_eq!(
+            collector.fitted_tracker_mean(axis, 100, &config),
+            Some(actual)
+        );
     }
 
     #[test]

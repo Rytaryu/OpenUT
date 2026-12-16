@@ -12,7 +12,8 @@ use openut_runtime::setup::{
     SetupConfig,
     scan::{ProgressMode, ScanConfig, ScanSettings},
 };
-use openut_space::{AxisMap, BodyRotation, Handedness, SignedAxis};
+use openut_space::origin_change::OriginChangePolicy;
+use openut_space::{AxisMap, BodyOrigin, BodyRotation, Handedness, SignedAxis};
 use serde::Deserialize;
 use toml::{Table, Value};
 
@@ -29,7 +30,10 @@ pub struct RunConfig {
     pub bridge: BridgeSettings,
     pub axis_map: AxisMap,
     pub body_rotation: BodyRotation,
+    pub body_origin: BodyOrigin,
     pub calibration_fix_scale: bool,
+    pub calibration_scale_history: bool,
+    pub space_origin_change: OriginChangePolicy,
     pub k4: K4Settings,
     pub setup: SetupConfig,
 }
@@ -40,8 +44,11 @@ impl Default for RunConfig {
             port: DEFAULT_BRIDGE_PORT,
             bridge: BridgeSettings::default(),
             axis_map: AxisMap::IDENTITY,
-            body_rotation: BodyRotation::IDENTITY,
+            body_rotation: BodyRotation::VIVE_HUB,
+            body_origin: BodyOrigin::default(),
             calibration_fix_scale: false,
+            calibration_scale_history: true,
+            space_origin_change: OriginChangePolicy::Notify,
             k4: K4Settings::default(),
             setup: SetupConfig::default(),
         }
@@ -70,8 +77,9 @@ impl Default for BridgeSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AngularVelocity {
     Off,
-    #[default]
     Body,
+    #[default]
+    Local,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +123,8 @@ pub enum ConfigWarning {
     BridgeIdentifyWait,
     AxisMap,
     BodyRotation,
+    BodyOrigin,
+    OriginChange,
     K4Option,
     ClientRelink,
     CameraRate,
@@ -133,7 +143,7 @@ impl ConfigWarning {
             Self::Syntax => "設定の形式が違うため、既定値を使います。",
             Self::Port => "bridge.port は 1〜65535 にしてください。既定値を使います。",
             Self::BridgeMotion => {
-                "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
+                "bridge.send_velocity は true または false、angular_velocity は 'off'、'body'、'local' のどれか、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'local'、0 を使います。"
             }
             Self::BridgeIdentifyWait => {
                 "bridge.identify_wait_ms は 1,000〜30,000 の整数にしてください。既定値の 10,000 ms を使います。"
@@ -142,6 +152,8 @@ impl ConfigWarning {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
             }
             Self::BodyRotation => "space.body_rotation を読み取れません。既定値を使います。",
+            Self::BodyOrigin => "space.body_origin を読み取れません。既定値を使います。",
+            Self::OriginChange => "space.origin_change を読み取れません。既定値を使います。",
             Self::K4Option => "K4 の設定値が不正なため、既定値を使います。",
             Self::ClientRelink => {
                 "k4.client_relink_max は 0〜5 の整数にしてください。既定値の 2 回を使います。"
@@ -158,6 +170,43 @@ impl ConfigWarning {
             Self::EngineValue => "規則・集計・通知の設定値を読み取れません。",
             Self::LegacyTrackers => "以前の trackers 設定は読み飛ばしました。",
         }
+    }
+}
+
+#[cfg(test)]
+mod origin_policy_tests {
+    use super::*;
+
+    #[test]
+    fn parses_origin_change_policies_and_keeps_notify_as_the_omitted_default() {
+        assert_eq!(
+            RunConfig::parse("").unwrap().space_origin_change,
+            OriginChangePolicy::Notify
+        );
+        for (name, expected) in [
+            ("notify", OriginChangePolicy::Notify),
+            ("keep", OriginChangePolicy::Keep),
+            ("follow", OriginChangePolicy::Follow),
+        ] {
+            let settings = RunConfig::parse(&format!(
+                "[bridge]\nport=32167\n[space]\norigin_change='{name}'"
+            ))
+            .unwrap();
+            assert_eq!(settings.space_origin_change, expected);
+            assert_eq!(settings.port, 32167);
+            assert_eq!(settings.axis_map, RunConfig::default().axis_map);
+        }
+        for value in ["'synthetic-private-value'", "42", "true", "[]"] {
+            assert_eq!(
+                RunConfig::parse(&format!("[space]\norigin_change={value}")),
+                Err(ConfigWarning::OriginChange)
+            );
+        }
+        assert!(
+            !ConfigWarning::OriginChange
+                .message()
+                .contains("synthetic-private-value")
+        );
     }
 }
 
@@ -198,6 +247,7 @@ impl BridgeConfig {
             .and_then(|value| match value {
                 "off" => Some(AngularVelocity::Off),
                 "body" => Some(AngularVelocity::Body),
+                "local" => Some(AngularVelocity::Local),
                 _ => None,
             });
         let extra_prediction_ms = self
@@ -234,12 +284,29 @@ impl BridgeConfig {
 struct SpaceConfig {
     axis_map: Option<String>,
     body_rotation: Option<String>,
+    body_origin: Option<Value>,
+    origin_change: Option<Value>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(default)]
 struct CalibrationSettings {
     fix_scale: bool,
+    #[serde(default = "default_scale_history")]
+    scale_history: bool,
+}
+
+fn default_scale_history() -> bool {
+    true
+}
+
+impl Default for CalibrationSettings {
+    fn default() -> Self {
+        Self {
+            fix_scale: false,
+            scale_history: true,
+        }
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -535,9 +602,21 @@ impl RunConfig {
         let body_rotation = config
             .space
             .body_rotation
-            .unwrap_or_else(|| "+x+y+z".to_owned())
+            .unwrap_or_else(|| "+x-y-z".to_owned())
             .parse()
             .map_err(|_| ConfigWarning::BodyRotation)?;
+        let body_origin = match config.space.body_origin {
+            None => BodyOrigin::default(),
+            Some(Value::String(value)) => value.parse().map_err(|_| ConfigWarning::BodyOrigin)?,
+            Some(_) => return Err(ConfigWarning::BodyOrigin),
+        };
+        let space_origin_change = match config.space.origin_change {
+            None => OriginChangePolicy::Notify,
+            Some(Value::String(value)) => {
+                OriginChangePolicy::from_name(&value).ok_or(ConfigWarning::OriginChange)?
+            }
+            Some(_) => return Err(ConfigWarning::OriginChange),
+        };
         let invalid_camera_fps = config.tracker.camera_fps.is_some()
             && configured_camera_fps(config.tracker.camera_fps.as_ref()).is_none();
         let invalid_client_relink_max = config.k4.client_relink_max.is_some()
@@ -549,7 +628,10 @@ impl RunConfig {
                 bridge,
                 axis_map,
                 body_rotation,
+                body_origin,
                 calibration_fix_scale: config.calibration.fix_scale,
+                calibration_scale_history: config.calibration.scale_history,
+                space_origin_change,
                 k4: K4Settings::from_file(config.k4, config.tracker)?,
                 setup,
             },
@@ -1089,12 +1171,31 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_body_origin_uses_the_same_read_fallback_as_body_rotation() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for value in ["'hub'", "42", "''"] {
+            fs::write(&path, format!("[space]\nbody_origin={value}"))?;
+            assert_eq!(
+                RunConfig::read(Some(&path)),
+                (RunConfig::default(), Some(ConfigWarning::BodyOrigin))
+            );
+        }
+        fs::write(&path, "[space]\nbody_rotation='synthetic-private-value'")?;
+        assert_eq!(
+            RunConfig::read(Some(&path)),
+            (RunConfig::default(), Some(ConfigWarning::BodyRotation))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn bridge_motion_defaults_and_valid_values_survive_config_read() -> io::Result<()> {
         assert_eq!(
             RunConfig::default().bridge,
             BridgeSettings {
                 send_velocity: true,
-                angular_velocity: AngularVelocity::Body,
+                angular_velocity: AngularVelocity::Local,
                 extra_prediction_ms: 0,
                 identify_wait_ms: 10_000,
             }
@@ -1112,6 +1213,7 @@ mod tests {
             for (name, angular_velocity) in [
                 ("off", AngularVelocity::Off),
                 ("body", AngularVelocity::Body),
+                ("local", AngularVelocity::Local),
             ] {
                 for extra_prediction_ms in [0, 1, 50] {
                     let text = format!(
@@ -1144,7 +1246,9 @@ mod tests {
         let path = directory.0.join("config.toml");
         assert_eq!(RunConfig::read(Some(&path)), (RunConfig::default(), None));
         assert!(!path.exists());
-        for angular in ["'off'", "'body'", "'OFF'", "true", "0", "['off']", "{}"] {
+        for angular in [
+            "'off'", "'body'", "'local'", "'OFF'", "true", "0", "['off']", "{}",
+        ] {
             for (invalid, warning) in [
                 ("port = 0\n", ConfigWarning::Port),
                 ("port = 'synthetic-private-port'\n", ConfigWarning::Syntax),
@@ -1276,7 +1380,7 @@ mod tests {
                 match field {
                     "send_velocity" => expected.bridge.send_velocity = true,
                     "extra_prediction_ms" => expected.bridge.extra_prediction_ms = 0,
-                    "angular_velocity" => expected.bridge.angular_velocity = AngularVelocity::Body,
+                    "angular_velocity" => expected.bridge.angular_velocity = AngularVelocity::Local,
                     _ => unreachable!("only the three bridge motion fields are in this matrix"),
                 }
                 assert_eq!(
@@ -1313,7 +1417,7 @@ mod tests {
         assert_eq!(message, ConfigWarning::BridgeMotion.message());
         assert_eq!(
             message,
-            "bridge.send_velocity は true または false、angular_velocity は 'off' か 'body'、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'body'、0 を使います。"
+            "bridge.send_velocity は true または false、angular_velocity は 'off'、'body'、'local' のどれか、extra_prediction_ms は 0〜50 の整数にしてください。不正な項目だけ、それぞれ true、'local'、0 を使います。"
         );
         assert!(!message.contains("synthetic-private"));
         assert!(!message.contains(path.to_string_lossy().as_ref()));
@@ -2196,5 +2300,19 @@ mod tests {
             set_engine_value(&mut engine, "rule-name", &Value::Boolean(true)),
             Err(ConfigWarning::UnknownEngineOption)
         );
+    }
+
+    #[test]
+    fn scale_history_is_experimental_default_with_an_independent_boolean_switch() {
+        assert!(RunConfig::default().calibration_scale_history);
+        for enabled in [false, true] {
+            let parsed = RunConfig::parse(&format!(
+                "[calibration]\nscale_history = {enabled}\nfix_scale = true\n"
+            ))
+            .unwrap();
+            assert_eq!(parsed.calibration_scale_history, enabled);
+            assert!(parsed.calibration_fix_scale);
+        }
+        assert!(RunConfig::parse("[calibration]\nscale_history = 'false'\n").is_err());
     }
 }

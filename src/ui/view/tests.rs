@@ -777,6 +777,35 @@ fn dongle_words_show_connected_disconnected_or_unknown() {
 }
 
 #[test]
+fn calibrating_uses_the_waiting_indicator_without_global_guidance() {
+    let mut display = waiting();
+    display.map = MapView::Ready;
+    display.calibration = CalibrationView::Done;
+    let before_display = display.clone();
+    let before = trial_window(&before_display, 60);
+    display.calibration = CalibrationView::Calibrating;
+    let during = trial_window(&display, 60);
+    assert_eq!(
+        during.calibration,
+        StatusValue::known("校正中", DeviceTone::Waiting)
+    );
+    assert_eq!(during.overall, before.overall);
+    assert_eq!(during.map, before.map);
+    assert_eq!(during.greyed, before.greyed);
+    assert_eq!(during.notices.len(), before.notices.len());
+    assert_eq!(
+        during
+            .line
+            .as_ref()
+            .map(|line| (&line.headline, &line.action)),
+        before
+            .line
+            .as_ref()
+            .map(|line| (&line.headline, &line.action))
+    );
+}
+
+#[test]
 fn watcher_status_rows_keep_the_last_text_with_muted_indicators() {
     use crate::ui::style;
 

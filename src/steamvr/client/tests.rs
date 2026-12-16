@@ -29,14 +29,25 @@ struct MockBackend {
     scripted_poses: Option<Box<PoseScript>>,
     fingerprint: Option<SpaceFingerprint>,
     dashboard_hidden: bool,
+    hmd_worn: Option<bool>,
     controller_hands: BTreeMap<u32, ControllerHand>,
     dashboard_created: bool,
     notice_created: bool,
     upload_receipts: VecDeque<Option<ImageUpload>>,
     image_upload: Option<ImageUpload>,
+    after_properties: BTreeMap<u32, (&'static str, &'static str)>,
+    property_reads: Vec<(u32, crate::pose_compare::sample::StringProperty)>,
+    display_timing: Option<crate::pose_compare::sample::DisplayTiming>,
+    since_vsync_s: Option<f64>,
+    predicted_poses: Vec<TrackedPose>,
+    display_reads: Vec<f64>,
+    after_timing_clock: Option<Rc<std::cell::Cell<Instant>>>,
 }
 
 impl Backend for MockBackend {
+    fn hmd_worn(&mut self) -> Option<bool> {
+        self.hmd_worn
+    }
     fn connect(&mut self) -> Result<(), String> {
         self.connects += 1;
         if self.failures > 0 {
@@ -64,6 +75,27 @@ impl Backend for MockBackend {
         self.scripted_poses
             .as_ref()
             .map_or_else(|| self.poses.clone(), |script| script(self.pose_reads))
+    }
+
+    fn after_devices(&mut self) -> Vec<(u32, u32)> {
+        use crate::pose_compare::sample::{Driver, discover_devices};
+        discover_devices(self, 64)
+            .into_iter()
+            .filter(|device| device.driver == Driver::OpenUt)
+            .filter_map(|device| device.name_number.map(|number| (device.index, number)))
+            .collect()
+    }
+
+    fn display_horizon(&mut self) -> Option<f64> {
+        if let Some(clock) = &self.after_timing_clock {
+            clock.set(clock.get() + Duration::from_secs(60));
+        }
+        crate::pose_compare::sample::prediction_horizon(self.display_timing, self.since_vsync_s?)
+    }
+
+    fn raw_display_poses(&mut self, horizon_s: f64) -> Vec<TrackedPose> {
+        self.display_reads.push(horizon_s);
+        self.predicted_poses.clone()
     }
 
     fn controller_hand(&mut self, device: u32) -> Option<ControllerHand> {
@@ -447,6 +479,8 @@ fn distance_pose(device: u32, class: TrackedDeviceClass, position: [f64; 3]) -> 
         valid: true,
         tracking_result: TRACKING_RUNNING_OK,
         matrix: MATRIX,
+        velocity_mps: Vec3::ZERO,
+        angular_velocity_rps: Vec3::ZERO,
         pose: Some(Pose {
             position: Vec3::new(position[0], position[1], position[2]),
             ..POSE
@@ -723,7 +757,8 @@ fn calibration_reads_only_valid_running_hmd_and_controllers_at_30_hz() {
         SampleBatch {
             connection_epoch: 1,
             hmd: Some(TimedSample { at, pose: hmd }),
-            controllers: vec![sample]
+            controllers: vec![sample],
+            ..SampleBatch::default()
         }
     );
 
@@ -958,6 +993,71 @@ fn angular_motion_uses_the_shorter_quaternion_arc_and_expires_without_poses() {
 }
 
 #[test]
+fn rotation_only_motion_observes_the_rate_and_exact_quiet_boundary() {
+    for (rate, expected) in [(40.0, true), (25.0, false)] {
+        let mut detector = MotionDetector::default();
+        for ms in (0..=200).step_by(10) {
+            let moving = detector.observe_rotation(moving_sample(ms, 0.0, rate));
+            if ms > 0 {
+                assert_eq!(moving, expected, "rate={rate} ms={ms}");
+            }
+        }
+        if expected {
+            let stopped = moving_sample(200, 0.0, rate).pose;
+            for ms in (210..=500).step_by(10) {
+                assert!(detector.observe_rotation(TimedSample {
+                    at: Duration::from_millis(ms),
+                    pose: stopped,
+                }));
+            }
+            assert!(!detector.observe_rotation(TimedSample {
+                at: Duration::from_millis(510),
+                pose: stopped,
+            }));
+        }
+    }
+}
+
+#[test]
+fn rotation_only_ignores_positions_and_mode_changes_discard_position_jumps() {
+    let mut detector = MotionDetector::default();
+    for ms in (0..=200).step_by(10) {
+        assert!(!detector.observe_rotation(moving_sample(ms, ms as f64, 0.0)));
+    }
+    assert!(!detector.observe_rotation(moving_sample(210, f64::NAN, 0.0)));
+
+    let mut detector = MotionDetector::default();
+    for ms in (0..=100).step_by(10) {
+        assert!(!detector.observe(moving_sample(ms, 10.0, 0.0)));
+    }
+    for ms in (110..=200).step_by(10) {
+        assert!(!detector.observe_rotation(moving_sample(ms, 0.0, 0.0)));
+    }
+    for ms in (210..=420).step_by(10) {
+        assert!(!detector.observe(moving_sample(ms, 10.5, 0.0)));
+    }
+}
+
+#[test]
+fn rotation_only_motion_is_visible_only_and_invalid_input_clears_immediately() {
+    let origin = Instant::now();
+    let (client, outbox, _requests) = detached_client();
+    client.observe_tracker_rotation(0, moving_sample(0, 0.0, 40.0));
+    client.observe_tracker_rotation(0, moving_sample(10, 0.0, 40.0));
+    assert!(!client.tracker_moving(0, Duration::from_millis(10)));
+
+    let mut worker = Worker::new(MockBackend::default(), origin, origin);
+    poll(&mut worker, origin, &client.control, &outbox);
+    client.observe_tracker_rotation(0, moving_sample(20, 0.0, 40.0));
+    client.observe_tracker_rotation(0, moving_sample(30, 0.0, 40.0));
+    assert!(client.tracker_moving(0, Duration::from_millis(30)));
+    assert!(!client.tracker_moving(1, Duration::from_millis(30)));
+    client.clear_tracker_motion(0);
+    assert!(!client.tracker_moving(0, Duration::from_millis(30)));
+    client.clear_tracker_motion(u32::MAX);
+}
+
+#[test]
 fn tracker_motion_is_per_device_and_cleared_after_hide_or_disconnect() {
     let origin = Instant::now();
     let (client, outbox, _requests) = detached_client();
@@ -1010,6 +1110,58 @@ fn tracker_motion_is_per_device_and_cleared_after_hide_or_disconnect() {
 }
 
 #[test]
+fn retains_exact_origin_event_cause_when_notifications_are_full() {
+    let now = Instant::now();
+    let control = Control::default();
+    let (outbox, _events, _samples) = outbox(1);
+    let backend = MockBackend {
+        fingerprint: SpaceFingerprint::new(1, POSE, None),
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, now, now);
+    poll(&mut worker, now, &control, &outbox);
+    assert_eq!(
+        control.state().fingerprint_cause,
+        SpaceChangeCause::Connection
+    );
+    for (index, cause) in [
+        SpaceChangeCause::ChaperoneUniverseHasChanged,
+        SpaceChangeCause::ChaperoneRoomSetupCommitted,
+        SpaceChangeCause::StandingZeroPoseReset,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let changed = SpaceFingerprint::new(2 + index as u64, POSE, None);
+        worker.backend.fingerprint = changed;
+        worker
+            .backend
+            .pending
+            .push_back(SteamVrEvent::SpaceChangedBy(cause));
+        poll(
+            &mut worker,
+            now + EVENT_INTERVAL * (index as u32 + 1),
+            &control,
+            &outbox,
+        );
+        assert_eq!(control.state().fingerprint, changed);
+        assert_eq!(control.state().fingerprint_cause, cause);
+    }
+
+    worker
+        .backend
+        .pending
+        .push_back(SteamVrEvent::SpaceChangedBy(
+            SpaceChangeCause::ChaperoneRoomSetupCommitted,
+        ));
+    poll(&mut worker, now + EVENT_INTERVAL * 4, &control, &outbox);
+    assert_eq!(
+        control.state().fingerprint_cause,
+        SpaceChangeCause::StandingZeroPoseReset
+    );
+}
+
+#[test]
 fn polls_space_changes_and_quit_even_when_notifications_are_full() {
     let now = Instant::now();
     let control = Control::default();
@@ -1028,7 +1180,10 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
         ClientState {
             connected: true,
             connection_epoch: 1,
-            fingerprint: initial
+            fingerprint: initial,
+            calibration_visible: true,
+            fingerprint_cause: SpaceChangeCause::Connection,
+            ..ClientState::default()
         }
     );
 
@@ -1053,7 +1208,9 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
         ClientState {
             connected: false,
             connection_epoch: 1,
-            fingerprint: None
+            fingerprint: None,
+            fingerprint_cause: SpaceChangeCause::Connection,
+            ..ClientState::default()
         }
     );
     poll(
@@ -1069,13 +1226,43 @@ fn polls_space_changes_and_quit_even_when_notifications_are_full() {
         ClientState {
             connected: true,
             connection_epoch: 2,
-            fingerprint: changed
+            fingerprint: changed,
+            calibration_visible: true,
+            fingerprint_cause: SpaceChangeCause::Connection,
+            ..ClientState::default()
         }
     );
     assert_eq!(
         events.try_iter().collect::<Vec<_>>(),
         [ClientEvent::Connected]
     );
+}
+
+#[test]
+fn hmd_activity_and_dashboard_state_are_retained_when_events_are_full() {
+    let now = Instant::now();
+    let control = Control::default();
+    let (outbox, _events, _samples) = outbox(1);
+    let backend = MockBackend {
+        dashboard_hidden: true,
+        hmd_worn: Some(false),
+        ..Default::default()
+    };
+    let mut worker = Worker::new(backend, now, now);
+    poll(&mut worker, now, &control, &outbox);
+    assert_eq!(control.state().hmd_worn, Some(false));
+    worker.backend.hmd_worn = Some(true);
+    worker.backend.dashboard_hidden = false;
+    poll(&mut worker, now + EVENT_INTERVAL, &control, &outbox);
+    assert_eq!(control.state().hmd_worn, Some(true));
+    assert!(control.state().calibration_visible);
+    worker.backend.hmd_worn = None;
+    poll(&mut worker, now + EVENT_INTERVAL * 2, &control, &outbox);
+    assert_eq!(control.state().hmd_worn, None);
+    worker.backend.pending.push_back(SteamVrEvent::Quit);
+    poll(&mut worker, now + EVENT_INTERVAL * 3, &control, &outbox);
+    assert_eq!(control.state().hmd_worn, None);
+    assert!(!control.state().calibration_visible);
 }
 
 #[test]
@@ -1199,6 +1386,8 @@ fn controller_at_x(x: f64) -> TrackedPose {
         valid: true,
         tracking_result: TRACKING_RUNNING_OK,
         matrix,
+        velocity_mps: Vec3::ZERO,
+        angular_velocity_rps: Vec3::ZERO,
         pose: Some(Pose {
             position: Vec3::new(x, 0.0, 0.0),
             ..POSE
@@ -1993,3 +2182,30 @@ fn dashboard_metrics_use_exact_native_durations_and_actual_fallback_paths() {
     assert_eq!(report.max_elapsed, Duration::from_millis(4));
     assert_eq!(report.average_ms(), 3.0);
 }
+
+impl crate::pose_compare::sample::DeviceProperties for MockBackend {
+    fn is_tracker(&mut self, device: u32) -> bool {
+        self.poses.iter().any(|pose| {
+            pose.device == device && pose.class == Some(TrackedDeviceClass::GenericTracker)
+        })
+    }
+
+    fn string_property(
+        &mut self,
+        device: u32,
+        property: crate::pose_compare::sample::StringProperty,
+    ) -> Option<String> {
+        use crate::pose_compare::sample::StringProperty;
+        self.property_reads.push((device, property));
+        let &(system, serial) = self.after_properties.get(&device)?;
+        Some(
+            match property {
+                StringProperty::TrackingSystemName => system,
+                StringProperty::SerialNumber => serial,
+            }
+            .to_owned(),
+        )
+    }
+}
+
+mod after_tests;

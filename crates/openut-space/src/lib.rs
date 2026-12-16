@@ -7,12 +7,15 @@ pub mod fingerprint;
 mod hold;
 mod linalg;
 mod math;
+mod origin;
+pub mod origin_change;
 mod transform;
 
 pub use axis::{AxisGroup, AxisMap, BodyRotation, Handedness, ParseAxisError, SignedAxis};
 pub use eigen::symmetric_eigen;
 pub use hold::{HeldPose, PoseHold};
 pub use math::{Mat3, Quat, Vec3};
+pub use origin::{BodyOrigin, ParseBodyOriginError, VIVE_HUB_BODY_ORIGIN_M};
 pub use transform::Calibration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,4 +36,12 @@ pub fn body_angular_velocity(
 ) -> Vec3 {
     Quat::yaw(calibration.yaw_rad).rotate(map.apply_position(rotation.rotate(angular_velocity)))
         * map.matrix().determinant()
+}
+
+/// Maps received body angular velocity into the outgoing device's local frame.
+/// M is the position basis and N the fixed body rotation. Angular velocity is
+/// axial, so the determinant also covers reflected bases. Calibration and the
+/// raw orientation cancel: det(M) * N^T * M * omega.
+pub fn local_angular_velocity(map: AxisMap, body: BodyRotation, angular_velocity: Vec3) -> Vec3 {
+    (body.matrix().transpose() * map.apply_position(angular_velocity)) * map.matrix().determinant()
 }

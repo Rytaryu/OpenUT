@@ -11,18 +11,17 @@ use crate::calib_flow::devices::{CalibrationDevices, TrackerRow};
 use crate::calib_flow::{
     CalibrationFlow, CalibrationFlowConfig, CalibrationRecord, CalibrationStatus, SaveWriteResult,
 };
+use crate::calib_history::AttemptStore;
 use crate::config::RunConfig;
 use crate::steamvr::{
     self,
     board::{BoardAction, Dashboard},
     client::{Client, ClientEvent, PoseDiagnostics},
 };
-use crate::{calib_attempt, calib_attempt_report, calib_file};
+use crate::{calib_attempt, calib_attempt_report, calib_file, calib_history};
 
-use super::pipeline::Pipeline;
+use super::pipeline::{Pipeline, TrackerMotion};
 use super::windows::AppLog;
-
-const POLL_INTERVAL: Duration = Duration::from_millis(33);
 
 struct SamplingDiagnostics {
     window: RangeInclusive<Duration>,
@@ -33,7 +32,10 @@ struct SamplingDiagnostics {
 pub(super) struct CalibrationRuntime {
     origin: Instant,
     path: Option<PathBuf>,
-    attempts_path: Option<PathBuf>,
+    attempt_store: AttemptStore,
+    history_path: Option<PathBuf>,
+    history_enabled: bool,
+    pending_history_clear_at: Option<String>,
     flow: CalibrationFlow,
     client: Option<Client>,
     board: Option<Dashboard>,
@@ -43,14 +45,22 @@ pub(super) struct CalibrationRuntime {
     pending_buttons: Vec<(u32, Duration, bool)>,
     button_start_allowed: bool,
     button_refresh_pending: bool,
+    tracker_names: Vec<(u32, u32)>,
 
     setup_invalidation: Option<calib_file::SetupInvalidation>,
     next_poll: Duration,
     last_notice: Option<&'static str>,
+    vr_notice: Option<crate::notify::SteamVrNotice>,
+    recalibration_notice: crate::notify::steamvr::RecalibrationNotice,
 }
 
 impl CalibrationRuntime {
-    pub(super) fn start(origin: Instant, config: RunConfig, log: &mut AppLog) -> Self {
+    pub(super) fn start(
+        origin: Instant,
+        config: RunConfig,
+        notice_duration: Option<Duration>,
+        log: &mut AppLog,
+    ) -> Self {
         let path = std::env::var_os("APPDATA")
             .map(|root| PathBuf::from(root).join("OpenUT").join("calibration.json"));
         let attempts_path = std::env::var_os("LOCALAPPDATA").map(|root| {
@@ -89,11 +99,21 @@ impl CalibrationRuntime {
                 None
             }
         });
+        let pending_history_clear_at = path
+            .as_deref()
+            .and_then(|path| calib_file::setup_invalidated(path).ok())
+            .filter(|&invalidated| invalidated)
+            .map(|_| calib_history::timestamp(unix_now_ms()));
         let flow = calibration_flow(config, saved);
         Self {
             origin,
-            path,
-            attempts_path,
+            path: path.clone(),
+            attempt_store: AttemptStore::new(attempts_path),
+            history_path: path
+                .as_ref()
+                .map(|path| path.with_file_name("calibration-history.json")),
+            history_enabled: config.calibration_scale_history,
+            pending_history_clear_at,
             flow,
             client,
             board,
@@ -103,10 +123,13 @@ impl CalibrationRuntime {
             pending_buttons: Vec::new(),
             button_start_allowed: false,
             button_refresh_pending: false,
+            tracker_names: Vec::new(),
 
             setup_invalidation: None,
             next_poll: Duration::ZERO,
             last_notice: None,
+            vr_notice: notice_duration.and_then(crate::notify::SteamVrNotice::from_system_fonts),
+            recalibration_notice: Default::default(),
         }
     }
 
@@ -121,6 +144,10 @@ impl CalibrationRuntime {
 
     pub(super) fn usable_for_current_space(&self) -> bool {
         self.flow.usable_in_current_space()
+    }
+
+    pub(super) fn is_calibrating(&self) -> bool {
+        self.flow.is_calibrating()
     }
 
     /// Persists the marker before a map-start command is handed to the worker.
@@ -151,10 +178,24 @@ impl CalibrationRuntime {
         self.flow
             .finish_after_at(now, calib_attempt::AfterEnd::SpaceChanged);
         if let Some(client) = &self.client {
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            sync_sampling(
+                client,
+                &mut self.sampling,
+                &mut self.flow,
+                &self.tracker_names,
+                now,
+            );
         }
         self.record_attempts(log, true);
+        self.pending_history_clear_at = Some(calib_history::timestamp(unix_now_ms()));
         self.flow = calibration_flow(config, None);
+        load_scale_history(
+            self.history_path.as_deref(),
+            &mut self.flow,
+            self.history_enabled,
+            &mut self.pending_history_clear_at,
+            log,
+        );
         self.last_notice = None;
         self.apply_to(pipeline);
     }
@@ -172,13 +213,40 @@ impl CalibrationRuntime {
         }
     }
 
-    pub(super) fn add_tracker(&mut self, tracker: u32, sample: TimedSample) {
+    pub(super) fn add_tracker(
+        &mut self,
+        tracker: u32,
+        sample: TimedSample,
+        motion: Option<TrackerMotion>,
+    ) {
         if let Some(client) = &self.client
             && (client.observe_tracker_motion(tracker, sample)
                 || self.flow.is_collecting()
                 || self.flow.after_window().is_some())
         {
-            self.flow.add_tracker(tracker, sample);
+            if let Some(motion) = motion.filter(|motion| motion.tracker == tracker) {
+                self.flow.add_tracker_with_motion(
+                    tracker,
+                    sample,
+                    motion.velocity_mps,
+                    motion.angular_velocity_rps,
+                );
+            } else {
+                self.flow.add_tracker(tracker, sample);
+            }
+        }
+    }
+
+    pub(super) fn observe_tracker_motion(&self, motion: TrackerMotion) {
+        if let Some(client) = &self.client {
+            match motion.sample {
+                Some(sample) if motion.rotation_only => {
+                    client.observe_tracker_rotation(motion.tracker, sample);
+                }
+                None => client.clear_tracker_motion(motion.tracker),
+                // Valid tracked samples use add_tracker's existing observer.
+                Some(_) => {}
+            }
         }
     }
 
@@ -221,15 +289,15 @@ impl CalibrationRuntime {
     pub(super) fn poll(
         &mut self,
         pipeline: &mut Pipeline,
-        rows: &[TrackerRow],
+        rows: impl FnOnce() -> Vec<TrackerRow>,
         out: &mut impl Write,
         log: &mut AppLog,
     ) -> io::Result<()> {
         let now = self.origin.elapsed();
-        if now < self.next_poll {
+        if !super::calibration_poll::due(&mut self.next_poll, now) {
             return Ok(());
         }
-        self.next_poll = now.saturating_add(POLL_INTERVAL);
+        self.tracker_names = pipeline.tracker_name_numbers();
         if let Some(client) = &self.client {
             // Drain samples captured before the boundary before the current
             // clock, space evidence, or a new attempt closes the recording.
@@ -240,20 +308,48 @@ impl CalibrationRuntime {
                 self.flow.set_fingerprint_at(None, now);
                 self.connection_epoch = epoch;
             }
-            self.flow.set_fingerprint_at(state.fingerprint, now);
-            let mut trackers = pipeline.calibration_devices();
-            for tracker in &mut trackers {
-                tracker.moving = client.tracker_moving(tracker.device, now);
-            }
-            self.flow.set_devices(CalibrationDevices::build(
-                &client.controller_devices(now),
-                rows,
-                &trackers,
+            self.flow.set_fingerprint_with_cause_at(
+                state.fingerprint,
+                state.fingerprint_cause,
                 now,
-            ));
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            );
+            self.flow.poll_origin_follow(|record| {
+                write_record(self.path.as_deref(), record, self.origin)
+            });
+            log_space_change(&mut self.flow, log);
+            if let Some(devices) =
+                super::calibration_poll::devices(state.connected, self.board.is_some(), || {
+                    let mut trackers = pipeline.calibration_devices();
+                    for tracker in &mut trackers {
+                        tracker.moving = client.tracker_moving(tracker.device, now);
+                    }
+                    CalibrationDevices::build(
+                        &client.controller_devices(now),
+                        &rows(),
+                        &trackers,
+                        now,
+                    )
+                })
+            {
+                self.flow.set_devices(devices);
+            }
+            sync_sampling(
+                client,
+                &mut self.sampling,
+                &mut self.flow,
+                &self.tracker_names,
+                now,
+            );
             let mut visibility = Vec::new();
             for event in client.events() {
+                if let ClientEvent::OverlayImageFailed {
+                    handle,
+                    connection_epoch,
+                } = &event
+                    && let Some(notice) = &mut self.vr_notice
+                {
+                    notice.image_failed(*connection_epoch, *handle);
+                }
                 let event = match event {
                     ClientEvent::CalibrationVisibility {
                         visible,
@@ -275,17 +371,26 @@ impl CalibrationRuntime {
                         if write_pending_attempt(
                             self.pending_attempt.take(),
                             self.board.as_mut(),
-                            self.attempts_path.as_deref(),
+                            &mut self.attempt_store,
                             log,
                         ) {
                             write_upload_report(Some(client), log);
                         }
-                        self.flow.start_at(now, unix_now_ms());
+                        load_scale_history(
+                            self.history_path.as_deref(),
+                            &mut self.flow,
+                            self.history_enabled,
+                            &mut self.pending_history_clear_at,
+                            log,
+                        );
+                        if self.flow.start_at(now, unix_now_ms()) {
+                            log_scale_prior(&self.flow, log);
+                        }
                         record_attempts(
                             &mut self.flow,
                             &mut self.pending_attempt,
                             self.board.as_mut(),
-                            self.attempts_path.as_deref(),
+                            &mut self.attempt_store,
                             Some(client),
                             log,
                             true,
@@ -300,7 +405,7 @@ impl CalibrationRuntime {
                             if write_pending_attempt(
                                 self.pending_attempt.take(),
                                 self.board.as_mut(),
-                                self.attempts_path.as_deref(),
+                                &mut self.attempt_store,
                                 log,
                             ) {
                                 write_upload_report(Some(client), log);
@@ -310,7 +415,13 @@ impl CalibrationRuntime {
                     }
                     None => continue,
                 }
-                sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+                sync_sampling(
+                    client,
+                    &mut self.sampling,
+                    &mut self.flow,
+                    &self.tracker_names,
+                    now,
+                );
             }
             // Preserve event order, then recover the latest value if its event
             // was dropped because the notification queue was full.
@@ -319,13 +430,23 @@ impl CalibrationRuntime {
                 visibility,
                 client.calibration_visibility(),
             );
+            if self.flow.button_start_pending(now) {
+                load_scale_history(
+                    self.history_path.as_deref(),
+                    &mut self.flow,
+                    self.history_enabled,
+                    &mut self.pending_history_clear_at,
+                    log,
+                );
+            }
             if self.flow.start_button_at(now, unix_now_ms()) {
+                log_scale_prior(&self.flow, log);
                 // The button path starts the flow before enabling its new sampling trial.
                 // Flush the previous trace and board measurements first, as for laser Start.
                 if write_pending_attempt(
                     self.pending_attempt.take(),
                     self.board.as_mut(),
-                    self.attempts_path.as_deref(),
+                    &mut self.attempt_store,
                     log,
                 ) {
                     write_upload_report(Some(client), log);
@@ -334,12 +455,18 @@ impl CalibrationRuntime {
                     &mut self.flow,
                     &mut self.pending_attempt,
                     self.board.as_mut(),
-                    self.attempts_path.as_deref(),
+                    &mut self.attempt_store,
                     Some(client),
                     log,
                     true,
                 );
-                sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+                sync_sampling(
+                    client,
+                    &mut self.sampling,
+                    &mut self.flow,
+                    &self.tracker_names,
+                    now,
+                );
             }
             if self.sampling.is_some() {
                 for batch in client.samples() {
@@ -368,8 +495,16 @@ impl CalibrationRuntime {
             {
                 self.flow.set_fingerprint_at(None, now);
             } else {
-                self.flow.set_fingerprint_at(latest.fingerprint, now);
+                self.flow.set_fingerprint_with_cause_at(
+                    latest.fingerprint,
+                    latest.fingerprint_cause,
+                    now,
+                );
             }
+            self.flow.poll_origin_follow(|record| {
+                write_record(self.path.as_deref(), record, self.origin)
+            });
+            log_space_change(&mut self.flow, log);
             if self.flow.tick(now, unix_now_ms() / 1_000).is_some() {
                 self.flow.fitted_at(self.origin.elapsed());
             }
@@ -383,6 +518,16 @@ impl CalibrationRuntime {
                     });
             if let Some(result) = result {
                 report_save(&result, &self.flow, log, out)?;
+                if result.result.is_ok()
+                    && persist_scale_history(
+                        &mut self.flow,
+                        self.history_path.as_deref(),
+                        &mut self.attempt_store,
+                        log,
+                    )
+                {
+                    self.pending_history_clear_at = None;
+                }
                 if result.result.is_ok() {
                     let (axis_map, calibration) = self.flow.active();
                     pipeline.set_calibration(axis_map, calibration);
@@ -390,7 +535,14 @@ impl CalibrationRuntime {
             } else if save_was_pending && self.path.is_none() {
                 log.write(format_args!("キャリブレーションの保存先が見つかりません。"));
             }
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            log_calibration_comparison(&mut self.flow, log);
+            sync_sampling(
+                client,
+                &mut self.sampling,
+                &mut self.flow,
+                &self.tracker_names,
+                now,
+            );
             if let Some(board) = &mut self.board {
                 let received_at = self.origin.elapsed();
                 if let Err(error) = board.update(client, latest, &self.flow.view()) {
@@ -424,6 +576,32 @@ impl CalibrationRuntime {
             log.write(format_args!("{notice}"));
         }
         self.last_notice = notice;
+        if let Some(client) = &self.client {
+            let state = client.state();
+            let epoch = state.connected.then_some(state.connection_epoch);
+            let calibrating = self.flow.is_calibrating();
+            let emit = self.recalibration_notice.observe(
+                view.needs_recalibration,
+                calibrating,
+                epoch,
+                state.calibration_visible,
+                state.hmd_worn,
+            );
+            if let Some(notice) = &mut self.vr_notice {
+                if !view.needs_recalibration
+                    || calibrating
+                    || state.calibration_visible
+                    || epoch.is_none()
+                {
+                    notice.cancel_pending_recalibration();
+                }
+                if emit {
+                    notice.recalibration();
+                }
+                // Notice delivery is best effort and must not stop tracker output.
+                let _ = notice.update(client, self.origin + now);
+            }
+        }
         Ok(())
     }
 
@@ -441,16 +619,38 @@ impl CalibrationRuntime {
                 } else {
                     None
                 };
-            self.flow.set_fingerprint_at(fingerprint, now);
+            self.flow
+                .set_fingerprint_with_cause_at(fingerprint, state.fingerprint_cause, now);
+            self.flow.poll_origin_follow(|record| {
+                write_record(self.path.as_deref(), record, self.origin)
+            });
+            log_space_change(&mut self.flow, log);
         }
         self.flow.set_overlay_visible(false);
         if let Some(result) = self.flow.poll_save(now, self.path.is_some(), |record| {
             write_record(self.path.as_deref(), record, self.origin)
         }) {
             let _ = report_save(&result, &self.flow, log, &mut io::sink());
+            if result.result.is_ok()
+                && persist_scale_history(
+                    &mut self.flow,
+                    self.history_path.as_deref(),
+                    &mut self.attempt_store,
+                    log,
+                )
+            {
+                self.pending_history_clear_at = None;
+            }
         }
+        log_calibration_comparison(&mut self.flow, log);
         if let Some(client) = &self.client {
-            sync_sampling(client, &mut self.sampling, &mut self.flow, now);
+            sync_sampling(
+                client,
+                &mut self.sampling,
+                &mut self.flow,
+                &self.tracker_names,
+                now,
+            );
         }
         self.flow.shutdown_at(self.origin.elapsed());
         self.record_attempts(log, true);
@@ -461,7 +661,7 @@ impl CalibrationRuntime {
             &mut self.flow,
             &mut self.pending_attempt,
             self.board.as_mut(),
-            self.attempts_path.as_deref(),
+            &mut self.attempt_store,
             self.client.as_ref(),
             log,
             force,
@@ -477,6 +677,24 @@ fn receive_after_samples(flow: &mut CalibrationFlow, client: &Client, epoch: Opt
             for controller in batch.controllers {
                 flow.add_controller(controller.device, controller.sample);
             }
+            if let Some(tracker) = batch.steamvr_tracker {
+                flow.add_steamvr_tracker(
+                    tracker.device,
+                    tracker.sample,
+                    tracker.velocity_mps,
+                    tracker.angular_velocity_rps,
+                );
+            }
+            if let Some(controller) = batch.controller_display {
+                flow.add_controller_display(
+                    controller.device,
+                    controller.sample,
+                    controller.horizon_s,
+                );
+            }
+            if let Some(tracker) = batch.steamvr_tracker_display {
+                flow.add_steamvr_tracker_display(tracker.device, tracker.sample, tracker.horizon_s);
+            }
         }
     }
 }
@@ -485,14 +703,14 @@ fn record_attempts(
     flow: &mut CalibrationFlow,
     pending: &mut Option<crate::calib_flow::CalibrationAttempt>,
     mut board: Option<&mut Dashboard>,
-    path: Option<&Path>,
+    storage: &mut AttemptStore,
     client: Option<&Client>,
     log: &mut AppLog,
     force: bool,
 ) {
     for attempt in flow.take_attempts() {
         if pending.is_some() {
-            write_pending_attempt(pending.take(), board.as_deref_mut(), path, log);
+            write_pending_attempt(pending.take(), board.as_deref_mut(), storage, log);
             write_upload_report(client, log);
         }
         *pending = Some(attempt);
@@ -506,7 +724,7 @@ fn record_attempts(
                 .as_ref()
                 .is_none_or(|board| board.uploads_settled(flow.view())))
     {
-        write_pending_attempt(pending.take(), board, path, log);
+        write_pending_attempt(pending.take(), board, storage, log);
         write_upload_report(client, log);
     }
 }
@@ -514,7 +732,7 @@ fn record_attempts(
 fn write_pending_attempt(
     attempt: Option<crate::calib_flow::CalibrationAttempt>,
     board: Option<&mut Dashboard>,
-    path: Option<&Path>,
+    storage: &mut AttemptStore,
     log: &mut AppLog,
 ) -> bool {
     let dashboard = board.map(Dashboard::take_diagnostics);
@@ -528,9 +746,9 @@ fn write_pending_attempt(
             log.write(format_args!("{line}"));
         }
     }
-    match path {
-        Some(path) => {
-            if let Err(error) = calib_attempt::write_detailed(path, &attempt.trace) {
+    match storage.directory() {
+        Some(_) => {
+            if let Err(error) = storage.write(&attempt.trace) {
                 log.write(format_args!(
                     "キャリブレーションの試行を保存できません（{}）。",
                     error
@@ -557,6 +775,100 @@ fn write_upload_report(client: Option<&Client>, log: &mut AppLog) {
         uploads.average_ms(),
         uploads.max_elapsed.as_secs_f64() * 1_000.0
     ));
+}
+
+fn load_scale_history(
+    path: Option<&Path>,
+    flow: &mut CalibrationFlow,
+    enabled: bool,
+    pending_clear: &mut Option<String>,
+    log: &mut AppLog,
+) {
+    let clearing = pending_clear.is_some();
+    let history = match path.map(|path| calib_history::read_for_attempt(path, pending_clear)) {
+        Some(Ok(history)) => {
+            if clearing {
+                log.write(format_args!("倍率の履歴: セットアップで消去しました。"));
+            }
+            history
+        }
+        result => {
+            if let Some(Err(error)) = result {
+                let operation = if clearing { "消去" } else { "読み取り" };
+                log.write(format_args!(
+                    "倍率の履歴の{}に失敗しました。空の履歴を使います（{}）。",
+                    operation,
+                    error.kind()
+                ));
+            }
+            let mut history = openut_space::calib::ScaleHistory::default();
+            if let Some(at) = pending_clear.as_ref() {
+                history.clear_for_setup(at.clone());
+            }
+            history
+        }
+    };
+    flow.set_scale_history(history, enabled);
+}
+
+fn log_scale_prior(flow: &CalibrationFlow, log: &mut AppLog) {
+    let Some(prior) = flow.scale_history_prior() else {
+        return;
+    };
+    use openut_space::calib::ScalePriorSource;
+    let source = match prior.source {
+        ScalePriorSource::History => "履歴",
+        ScalePriorSource::TooFew => "履歴が 3 件より少ない",
+        ScalePriorSource::Suspended => "前の推定が履歴から外れた",
+        ScalePriorSource::Disabled => "履歴を使わない設定",
+    };
+    log.write(format_args!(
+        "倍率の事前分布: 中心 {:.6}、幅 {:.1}%（{}、履歴 {} 件）。",
+        prior.center,
+        prior.sd * 100.0,
+        source,
+        prior.count
+    ));
+}
+
+fn persist_scale_history(
+    flow: &mut CalibrationFlow,
+    path: Option<&Path>,
+    storage: &mut AttemptStore,
+    log: &mut AppLog,
+) -> bool {
+    let update = match calib_history::persist_completed(
+        flow,
+        path,
+        storage,
+        calib_history::timestamp(unix_now_ms()),
+    ) {
+        Ok(Some(update)) => update,
+        Ok(None) => return false,
+        Err(error) => {
+            log.write(format_args!(
+                "倍率の履歴を保存できません（{}）。キャリブレーションの結果はそのまま使用します。",
+                error.kind()
+            ));
+            return false;
+        }
+    };
+    if let Some(reason) = update.reason {
+        use openut_space::calib::ScaleHistorySkip;
+        let reason = match reason {
+            ScaleHistorySkip::NotStaged => "同時推定",
+            ScaleHistorySkip::Fixed => "倍率を固定した",
+            ScaleHistorySkip::StaticFallback => "項なしの推定に戻した",
+            ScaleHistorySkip::OutOfRange => "寄せる前の倍率が範囲の外",
+            ScaleHistorySkip::Imprecise => "標準誤差が 8% を超えた",
+        };
+        log.write(format_args!("倍率の履歴: 入れない（{}）。", reason));
+    } else if let Some(history) = flow.scale_history()
+        && let Some(entry) = history.entries.last()
+    {
+        log.write(format_args!("倍率の履歴: {:.6}（標準誤差 {:.1}%）を入れた（{} 件目、z {:?}、外れ {}、作り直し {}）。", entry.scale, entry.se * 100.0, history.entries.len(), update.z, update.deviation, update.reset));
+    }
+    update.added
 }
 
 fn write_record(
@@ -596,6 +908,9 @@ fn report_save(
 impl Drop for CalibrationRuntime {
     fn drop(&mut self) {
         if let Some(client) = &mut self.client {
+            if let Some(notice) = &mut self.vr_notice {
+                notice.shutdown(client);
+            }
             if let Some(board) = &mut self.board {
                 board.shutdown(client);
             }
@@ -605,7 +920,7 @@ impl Drop for CalibrationRuntime {
 }
 
 fn calibration_flow(config: RunConfig, saved: Option<CalibrationRecord>) -> CalibrationFlow {
-    CalibrationFlow::new(
+    let mut flow = CalibrationFlow::new(
         CalibrationFlowConfig {
             fit: FigureEightConfig {
                 fix_scale: config.calibration_fix_scale,
@@ -615,13 +930,16 @@ fn calibration_flow(config: RunConfig, saved: Option<CalibrationRecord>) -> Cali
         },
         config.axis_map,
         saved,
-    )
+    );
+    flow.set_origin_change_policy(config.space_origin_change);
+    flow
 }
 
 fn sync_sampling(
     client: &Client,
     sampling: &mut Option<SamplingDiagnostics>,
     flow: &mut CalibrationFlow,
+    tracker_names: &[(u32, u32)],
     now: Duration,
 ) {
     if let Some(window) = flow.collection_window() {
@@ -645,7 +963,28 @@ fn sync_sampling(
         }
         flow.attach_steamvr_diagnostics(diagnostics);
     }
-    client.set_after_deadline(flow.after_window().map(|window| *window.end()));
+    client.set_after_capture(
+        flow.after_window().map(|window| *window.end()),
+        flow.after_pair()
+            .and_then(|pair| pair.controller.map(|controller| (pair.tracker, controller))),
+        flow.after_pair().and_then(|pair| {
+            tracker_names
+                .iter()
+                .find_map(|&(index, number)| (index == pair.tracker).then_some(number))
+        }),
+    );
+}
+
+fn log_space_change(flow: &mut CalibrationFlow, log: &mut AppLog) {
+    if let Some(diagnostic) = flow.take_space_change() {
+        log.write(format_args!("{diagnostic}"));
+    }
+}
+
+fn log_calibration_comparison(flow: &mut CalibrationFlow, log: &mut AppLog) {
+    if let Some(diagnostic) = flow.take_calibration_comparison() {
+        log.write(format_args!("{diagnostic}"));
+    }
 }
 
 fn unix_now_ms() -> u64 {

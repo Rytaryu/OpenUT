@@ -5,6 +5,22 @@ use std::fmt;
 
 use crate::{Date, MAX_LINE_BYTES, TimeConfig, TimeParser};
 
+/// Reads the elapsed seconds at the start of a physical SLAM log line.
+/// This value only orders files; it is never a wall-clock timestamp.
+pub fn leading_seconds(line: &str) -> Option<f64> {
+    let (seconds, _) = line.strip_prefix('[')?.split_once(']')?;
+    let seconds = seconds.trim_start_matches([' ', '\t']);
+    if seconds.is_empty()
+        || !seconds
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        return None;
+    }
+    let seconds: f64 = seconds.parse().ok()?;
+    (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
+}
+
 /// Shared by all devices/files in one command so aliases remain consistent.
 #[derive(Default)]
 pub struct MapAliases {
@@ -186,6 +202,12 @@ impl<'a> SlamParser<'a> {
             self.end_line(&mut emit);
         }
         self.first_line = true;
+    }
+
+    /// A different log folder belongs to a different tracker boot.
+    pub fn finish_folder(&mut self, mut emit: impl FnMut(MapSession)) {
+        self.finish_file(&mut emit);
+        self.next_session(&mut emit);
     }
 
     pub fn finish(&mut self, mut emit: impl FnMut(MapSession)) {

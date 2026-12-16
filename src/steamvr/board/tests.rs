@@ -4,6 +4,8 @@ use crate::calib_flow::{CalibrationFailure, CalibrationHint};
 
 use super::*;
 
+mod calibration_poll;
+
 const HANDLES: OverlayHandles = OverlayHandles {
     dashboard: 41,
     thumbnail: 42,
@@ -14,6 +16,7 @@ fn connected(epoch: u64) -> ClientState {
         connected: true,
         connection_epoch: epoch,
         fingerprint: None,
+        ..ClientState::default()
     }
 }
 

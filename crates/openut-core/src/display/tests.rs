@@ -156,6 +156,27 @@ fn setup_statuses_follow_the_fields_of_the_latest_dongle_report() {
 }
 
 #[test]
+fn log_watcher_does_not_infer_active_calibration_from_status_reports() {
+    let mut state = State::default();
+    let mut at = 0;
+    for scan in [-1, 0, 1] {
+        for cali in [-1, 0, 1, 2, 3, 4] {
+            at += 1;
+            let (_, calibration) = apply_setup_event(
+                &mut state,
+                at,
+                Event::DongleReport {
+                    connected: true,
+                    scan: Some(scan),
+                    cali: Some(cali),
+                },
+            );
+            assert_ne!(calibration, CalibrationView::Calibrating);
+        }
+    }
+}
+
+#[test]
 fn active_creation_takes_priority_until_the_map_end_or_cancel_event() {
     for end in [MapCreationKind::End, MapCreationKind::Cancel] {
         let mut state = State::default();

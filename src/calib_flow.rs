@@ -1,15 +1,18 @@
 //! Calibration collection, fitting, and presentation state without I/O.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use openut_space::calib::{
     CountProgress, FigureEightCollector, FigureEightConfig, FigureEightDiagnostics, FigureEightFit,
     FigureEightFitStep, FitError, MatchedPair, MotionDiagnostics, PendingFigureEightFit,
-    SampleConditions, TimedSample,
+    SampleConditions, ScaleHistory, ScaleHistoryEntry, ScaleHistoryUpdate, ScaleMethod, ScalePrior,
+    TimedSample, scale_history_candidate,
 };
-use openut_space::fingerprint::{SpaceChange, SpaceFingerprint};
+use openut_space::fingerprint::{SpaceChange, SpaceChangeCause, SpaceDifference, SpaceFingerprint};
+use openut_space::origin_change::OriginChangePolicy;
 use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
 
 use crate::calib_attempt::{
@@ -19,8 +22,10 @@ use crate::steamvr::client::PoseDiagnostics;
 
 mod button;
 pub mod devices;
+mod origin;
 
 pub use devices::CalibrationDevices;
+pub use origin::{CalibrationComparisonDiagnostic, OriginChangeAction};
 
 const SAVE_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 const SAVE_RETRY_DEADLINE: Duration = Duration::from_secs(2);
@@ -353,8 +358,12 @@ fn anonymize_device_slots(
     let mut controllers = Vec::new();
     for event in events.iter() {
         match *event {
-            AttemptEvent::Tracker { device, .. } => trackers.push(device),
-            AttemptEvent::Controller { device, .. } => controllers.push(device),
+            AttemptEvent::Tracker { device, .. }
+            | AttemptEvent::TrackerMotion { device, .. }
+            | AttemptEvent::SteamvrTracker { device, .. }
+            | AttemptEvent::SteamvrTrackerDisplay { device, .. } => trackers.push(device),
+            AttemptEvent::Controller { device, .. }
+            | AttemptEvent::ControllerDisplay { device, .. } => controllers.push(device),
             AttemptEvent::Tick { .. } => {}
         }
     }
@@ -369,8 +378,16 @@ fn anonymize_device_slots(
     }
     for event in events {
         match event {
-            AttemptEvent::Tracker { device, .. } => *device = slot(&trackers, *device),
-            AttemptEvent::Controller { device, .. } => *device = slot(&controllers, *device),
+            AttemptEvent::Tracker { device, .. }
+            | AttemptEvent::TrackerMotion { device, .. }
+            | AttemptEvent::SteamvrTracker { device, .. }
+            | AttemptEvent::SteamvrTrackerDisplay { device, .. } => {
+                *device = slot(&trackers, *device)
+            }
+            AttemptEvent::Controller { device, .. }
+            | AttemptEvent::ControllerDisplay { device, .. } => {
+                *device = slot(&controllers, *device)
+            }
             AttemptEvent::Tick { .. } => {}
         }
     }
@@ -399,6 +416,7 @@ struct SaveSession {
     shown_at: Option<Duration>,
     writes: u32,
     previous_writes: u32,
+    comparison: Option<CalibrationComparisonDiagnostic>,
 }
 
 struct AfterCollection {
@@ -421,7 +439,54 @@ impl SaveSession {
             shown_at: None,
             writes: 0,
             previous_writes: 0,
+            comparison: None,
         }
+    }
+}
+
+/// Diagnostic evidence contains magnitudes only, never a space identifier or pose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpaceChangeDiagnostic {
+    pub difference: SpaceDifference,
+    /// `None` means the saved calibration predates this process.
+    pub calibration_age: Option<Duration>,
+    pub cause: SpaceChangeCause,
+    pub action: OriginChangeAction,
+}
+
+impl fmt::Display for SpaceChangeDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Number(Option<f64>);
+        impl fmt::Display for Number {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self.0 {
+                    Some(value) => write!(f, "{value:.3}"),
+                    None => f.write_str("unavailable"),
+                }
+            }
+        }
+        write!(
+            f,
+            "SteamVR space changed: universe_same={} origin_translation_m={} origin_rotation_deg={} origin_yaw_deg={} play_area_changed={} calibration_age_s=",
+            self.difference.universe_same,
+            Number(self.difference.translation_m),
+            Number(self.difference.rotation_deg),
+            Number(self.difference.yaw_deg),
+            self.difference.play_area_changed,
+        )?;
+        match self.calibration_age {
+            Some(age) => write!(f, "{:.3}", age.as_secs_f64()),
+            None => f.write_str("before_startup"),
+        }?;
+        write!(
+            f,
+            " trigger={} origin_horizontal_m={} origin_vertical_m={} origin_tilt_deg={} action={}",
+            self.cause,
+            Number(self.difference.horizontal_m),
+            Number(self.difference.vertical_m),
+            Number(self.difference.tilt_deg),
+            self.action
+        )
     }
 }
 
@@ -432,6 +497,13 @@ pub struct CalibrationFlow {
     provisional: Option<(AxisMap, Calibration)>,
     fingerprint: Option<SpaceFingerprint>,
     needs_recalibration: bool,
+    pending_space_change: Option<SpaceChangeDiagnostic>,
+    origin_change_policy: OriginChangePolicy,
+    space_change_cause: SpaceChangeCause,
+    handled_origin: Option<SpaceFingerprint>,
+    pending_origin_follow: Option<CalibrationRecord>,
+    pending_calibration_comparison: Option<CalibrationComparisonDiagnostic>,
+    last_calibration_completed_at: Option<Duration>,
     state: State,
     pending_attempt: Option<CalibrationAttempt>,
     finished_attempts: Vec<CalibrationAttempt>,
@@ -444,6 +516,11 @@ pub struct CalibrationFlow {
     attempt_started_at: Option<Duration>,
     after: Option<AfterCollection>,
     last_observed_at: Duration,
+    scale_history: Option<ScaleHistory>,
+    scale_history_enabled: bool,
+    scale_history_prior: Option<ScalePrior>,
+    base_scale_prior_sd: f64,
+    pending_history_attempt: Option<u64>,
 }
 
 impl CalibrationFlow {
@@ -452,6 +529,7 @@ impl CalibrationFlow {
         configured_axis: AxisMap,
         saved: Option<CalibrationRecord>,
     ) -> Self {
+        let base_scale_prior_sd = config.fit.scale_prior_sd;
         Self {
             config,
             configured_axis,
@@ -459,6 +537,13 @@ impl CalibrationFlow {
             provisional: None,
             fingerprint: None,
             needs_recalibration: false,
+            pending_space_change: None,
+            origin_change_policy: OriginChangePolicy::Notify,
+            space_change_cause: SpaceChangeCause::Connection,
+            handled_origin: None,
+            pending_origin_follow: None,
+            pending_calibration_comparison: None,
+            last_calibration_completed_at: None,
             state: State::Idle,
             pending_attempt: None,
             finished_attempts: Vec::new(),
@@ -471,6 +556,79 @@ impl CalibrationFlow {
             attempt_started_at: None,
             after: None,
             last_observed_at: Duration::ZERO,
+            scale_history: None,
+            scale_history_enabled: false,
+            scale_history_prior: None,
+            base_scale_prior_sd,
+            pending_history_attempt: None,
+        }
+    }
+
+    /// Supplies freshly loaded evidence before a live attempt, without changing an active fit.
+    pub fn set_scale_history(&mut self, history: ScaleHistory, enabled: bool) {
+        if !matches!(self.state, State::Collecting(_) | State::Saving(_)) {
+            self.scale_history = Some(history);
+            self.scale_history_enabled = enabled;
+        }
+    }
+
+    pub fn scale_history(&self) -> Option<&ScaleHistory> {
+        self.scale_history.as_ref()
+    }
+
+    pub fn scale_history_prior(&self) -> Option<ScalePrior> {
+        self.scale_history_prior
+    }
+
+    pub fn pending_history_attempt(&self) -> Option<u64> {
+        self.pending_history_attempt
+    }
+
+    /// Adds evidence immediately after persistence succeeds, before after-motion recording ends.
+    /// The caller reserves the real attempt filename first and supplies its basename here.
+    pub fn commit_scale_history(
+        &mut self,
+        completed_at: String,
+        filename: String,
+    ) -> Option<ScaleHistoryUpdate> {
+        let started_at = self.pending_history_attempt.take()?;
+        let history = self.scale_history.as_mut()?;
+        let attempt = self
+            .pending_attempt
+            .as_mut()
+            .or_else(|| self.after.as_mut().map(|after| &mut after.attempt))
+            .or_else(|| {
+                self.finished_attempts
+                    .iter_mut()
+                    .rev()
+                    .find(|attempt| attempt.trace.started_at_unix_ms == started_at)
+            })?;
+        if attempt.trace.started_at_unix_ms != started_at
+            || attempt.trace.end != AttemptEnd::Completed
+        {
+            return None;
+        }
+        let fit = attempt.trace.diagnostics.as_mut()?.fit.as_mut()?;
+        let update = match scale_history_candidate(&attempt.trace.config.fit, fit) {
+            Ok((scale, se)) => history.add(ScaleHistoryEntry {
+                completed_at,
+                attempt: filename,
+                scale,
+                se,
+                deviation: 0,
+            }),
+            Err(reason) => ScaleHistoryUpdate::skipped(reason),
+        };
+        fit.scale_history_update = Some(update);
+        Some(update)
+    }
+
+    fn annotate_scale_prior(prior: Option<ScalePrior>, diagnostics: &mut FigureEightDiagnostics) {
+        if diagnostics.scale_method == Some(ScaleMethod::Staged)
+            && let Some(prior) = prior
+        {
+            diagnostics.scale_prior_source = Some(prior.source);
+            diagnostics.scale_history_count = Some(prior.count);
         }
     }
 
@@ -494,11 +652,22 @@ impl CalibrationFlow {
         matches!(self.state, State::Collecting(_))
     }
 
+    /// Whether an active trial is collecting samples or saving its result.
+    #[cfg(any(test, windows))]
+    pub fn is_calibrating(&self) -> bool {
+        matches!(self.state, State::Collecting(_) | State::Saving(_))
+    }
+
     /// The post-calibration recording interval, on the shared monotonic clock.
     pub fn after_window(&self) -> Option<RangeInclusive<Duration>> {
         self.after
             .as_ref()
             .map(|after| after.completed_at..=after.deadline)
+    }
+
+    /// The selected runtime devices, retained only while after capture is active.
+    pub fn after_pair(&self) -> Option<CalibrationPair> {
+        self.after.as_ref().map(|after| after.pair)
     }
 
     /// Stops post-calibration recording without changing the presentation state.
@@ -565,6 +734,14 @@ impl CalibrationFlow {
             return false;
         }
         self.finish_after_at(now, AfterEnd::NewAttempt);
+        if let Some(history) = &self.scale_history {
+            let mut configured = self.config.fit.clone();
+            configured.scale_prior_sd = self.base_scale_prior_sd;
+            let prior = history.prior(self.scale_history_enabled, &configured);
+            self.config.fit.scale_prior_center = prior.center;
+            self.config.fit.scale_prior_sd = prior.sd;
+            self.scale_history_prior = Some(prior);
+        }
         let Some(fingerprint) = self.fingerprint else {
             let failure = CalibrationFailure::SpaceUnavailable;
             self.state = State::Failed(failure);
@@ -690,6 +867,11 @@ impl CalibrationFlow {
         )
     }
 
+    pub fn button_start_pending(&mut self, now: Duration) -> bool {
+        self.refresh_button_context(now);
+        self.buttons.pending()
+    }
+
     pub fn ignored_button_releases(&self) -> u64 {
         self.buttons.ignored()
     }
@@ -753,6 +935,9 @@ impl CalibrationFlow {
     }
 
     pub fn set_fingerprint_at(&mut self, fingerprint: Option<SpaceFingerprint>, now: Duration) {
+        let was_calibrating = matches!(self.state, State::Collecting(_) | State::Saving(_));
+        let previous_diagnostic = self.pending_space_change;
+        self.pending_origin_follow = None;
         self.observe_clock(now);
         self.advance_after(now);
         if let Some(after) = &self.after {
@@ -773,9 +958,23 @@ impl CalibrationFlow {
         }
         self.fingerprint = fingerprint;
         if let Some(current) = fingerprint {
-            self.needs_recalibration = self
+            let changed = self
                 .record
                 .is_some_and(|record| record.fingerprint.compare(&current) == SpaceChange::Changed);
+            if changed
+                && !self.needs_recalibration
+                && let Some(record) = self.record
+            {
+                self.pending_space_change = Some(SpaceChangeDiagnostic {
+                    difference: record.fingerprint.difference(&current),
+                    calibration_age: self
+                        .last_calibration_completed_at
+                        .map(|completed| now.saturating_sub(completed)),
+                    cause: self.space_change_cause,
+                    action: OriginChangeAction::Notify,
+                });
+            }
+            self.needs_recalibration = changed;
         }
         if self.retained_save.is_some_and(|saved| {
             fingerprint.is_none_or(|current| {
@@ -803,10 +1002,36 @@ impl CalibrationFlow {
                 self.fail_attempt(now, failure);
             }
         }
+        self.handle_origin_change(fingerprint, was_calibrating, previous_diagnostic, now);
         self.refresh_button_context(now);
     }
 
+    /// The live runtime drains this bounded diagnostic after each space observation.
+    pub fn take_space_change(&mut self) -> Option<SpaceChangeDiagnostic> {
+        self.pending_space_change.take()
+    }
+
     pub fn add_tracker(&mut self, device: u32, sample: TimedSample) {
+        self.add_tracker_motion(device, sample, None);
+    }
+
+    /// Motion is saved only after completion, in the received dongle coordinates.
+    pub fn add_tracker_with_motion(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        velocity_mps: Vec3,
+        angular_velocity_rps: Vec3,
+    ) {
+        self.add_tracker_motion(device, sample, Some((velocity_mps, angular_velocity_rps)));
+    }
+
+    fn add_tracker_motion(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        motion: Option<(Vec3, Vec3)>,
+    ) {
         if let Some(after) = &mut self.after
             && after.pair.tracker == device
             && sample.at >= after.completed_at
@@ -814,10 +1039,21 @@ impl CalibrationFlow {
             && valid_after_pose(sample.pose)
             && let Some(trace) = &mut after.attempt.trace.after
         {
-            trace.events.push(AttemptEvent::Tracker {
-                device: trace.tracker,
-                sample: relative_sample(sample, after.origin),
-            });
+            let device = trace.tracker;
+            let sample = relative_sample(sample, after.origin);
+            let finite = |value: Vec3| [value.x, value.y, value.z].into_iter().all(f64::is_finite);
+            let event = match motion {
+                Some((velocity, angular)) if finite(velocity) || finite(angular) => {
+                    AttemptEvent::TrackerMotion {
+                        device,
+                        sample,
+                        velocity_mps: finite(velocity).then_some(velocity),
+                        angular_velocity_rps: finite(angular).then_some(angular),
+                    }
+                }
+                _ => AttemptEvent::Tracker { device, sample },
+            };
+            trace.events.push(event);
         }
         if let State::Collecting(attempt) = &mut self.state
             && attempt.pending_fit.is_none()
@@ -831,6 +1067,85 @@ impl CalibrationFlow {
                 device,
                 sample: relative_sample(sample, attempt.started_at),
             });
+        }
+    }
+
+    /// SteamVR poses are diagnostic additions to the completed pair only.
+    pub fn add_steamvr_tracker(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        velocity_mps: Vec3,
+        angular_velocity_rps: Vec3,
+    ) {
+        let finite = |value: Vec3| [value.x, value.y, value.z].into_iter().all(f64::is_finite);
+        if finite(velocity_mps) && finite(angular_velocity_rps) {
+            self.add_after_pose(device, sample, false, |device, sample| {
+                AttemptEvent::SteamvrTracker {
+                    device,
+                    sample,
+                    velocity_mps,
+                    angular_velocity_rps,
+                }
+            });
+        }
+    }
+
+    pub fn add_controller_display(&mut self, device: u32, sample: TimedSample, horizon_s: f64) {
+        if (0.0..=0.2).contains(&horizon_s) {
+            self.add_after_pose(device, sample, true, |device, sample| {
+                AttemptEvent::ControllerDisplay {
+                    device,
+                    sample,
+                    horizon_s,
+                }
+            });
+        }
+    }
+
+    pub fn add_steamvr_tracker_display(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        horizon_s: f64,
+    ) {
+        if (0.0..=0.2).contains(&horizon_s) {
+            self.add_after_pose(device, sample, false, |device, sample| {
+                AttemptEvent::SteamvrTrackerDisplay {
+                    device,
+                    sample,
+                    horizon_s,
+                }
+            });
+        }
+    }
+
+    fn add_after_pose(
+        &mut self,
+        device: u32,
+        sample: TimedSample,
+        controller: bool,
+        event: impl FnOnce(u32, TimedSample) -> AttemptEvent,
+    ) {
+        if let Some(after) = &mut self.after
+            && (if controller {
+                after.pair.controller == Some(device)
+            } else {
+                after.pair.tracker == device
+            })
+            && sample.at >= after.completed_at
+            && sample.at < after.deadline
+            && valid_after_pose(sample.pose)
+            && let Some(trace) = &mut after.attempt.trace.after
+        {
+            let device = if controller {
+                trace.controller
+            } else {
+                trace.tracker
+            };
+            trace
+                .events
+                .push(event(device, relative_sample(sample, after.origin)));
         }
     }
 
@@ -935,7 +1250,8 @@ impl CalibrationFlow {
         if let Some(pending) = attempt.pending_fit.take() {
             // No collection, retry throttle, or deadline check may alter the
             // frozen stage-one input at this boundary.
-            let (outcome, diagnostics) = pending.finish();
+            let (outcome, mut diagnostics) = pending.finish();
+            Self::annotate_scale_prior(self.scale_history_prior, &mut diagnostics);
             observe(&attempt.collector, &self.config.fit, &diagnostics);
             attempt.last_fit = Some(diagnostics);
             attempt.last_fit_error = outcome.as_ref().err().copied();
@@ -986,7 +1302,8 @@ impl CalibrationFlow {
             attempt.collector.flush_mature_fit_samples(&self.config.fit);
         }
         attempt.last_fit_at = Some(now);
-        let (result, diagnostics) = fit(&attempt.collector, &self.config.fit);
+        let (result, mut diagnostics) = fit(&attempt.collector, &self.config.fit);
+        Self::annotate_scale_prior(self.scale_history_prior, &mut diagnostics);
         observe(&attempt.collector, &self.config.fit, &diagnostics);
         attempt.last_fit = Some(diagnostics);
         attempt.last_fit_error = result.as_ref().err().copied();
@@ -1042,10 +1359,19 @@ impl CalibrationFlow {
             tracker: pair.tracker,
             controller: Some(pair.controller),
         });
-        if let State::Collecting(attempt) = std::mem::replace(
-            &mut self.state,
-            State::Saving(Box::new(SaveSession::new(record, pair, now))),
-        ) {
+        let mean =
+            attempt
+                .collector
+                .fitted_tracker_mean(fit.axis_map, fit.offset_ms, &self.config.fit);
+        let mut save = SaveSession::new(record, pair, now);
+        save.comparison = Some(CalibrationComparisonDiagnostic::between(
+            self.record,
+            record,
+            mean,
+        ));
+        if let State::Collecting(attempt) =
+            std::mem::replace(&mut self.state, State::Saving(Box::new(save)))
+        {
             self.pending_attempt = Some(attempt.finish(now, &self.config, AttemptEnd::Completed));
         }
         Some(record)
@@ -1062,7 +1388,14 @@ impl CalibrationFlow {
         save.writes = save.writes.saturating_add(1);
         self.update_save_retries(save);
         if succeeded {
+            self.pending_calibration_comparison = save.comparison;
+            self.pending_history_attempt = self.scale_history.as_ref().and_then(|_| {
+                self.pending_attempt
+                    .as_ref()
+                    .map(|attempt| attempt.trace.started_at_unix_ms)
+            });
             self.record = Some(save.record);
+            self.last_calibration_completed_at = Some(self.last_observed_at);
             self.needs_recalibration = self.fingerprint.is_some_and(|current| {
                 save.record.fingerprint.compare(&current) == SpaceChange::Changed
             });
@@ -1132,8 +1465,15 @@ impl CalibrationFlow {
         self.update_save_retries(save);
         match result.result {
             Ok(()) => {
+                self.pending_calibration_comparison = save.comparison;
+                self.pending_history_attempt = self.scale_history.as_ref().and_then(|_| {
+                    self.pending_attempt
+                        .as_ref()
+                        .map(|attempt| attempt.trace.started_at_unix_ms)
+                });
                 save.written_at = Some(result.finished_at);
                 self.record = Some(save.record);
+                self.last_calibration_completed_at = Some(result.finished_at);
                 self.provisional = None;
                 self.needs_recalibration = self.fingerprint.is_some_and(|current| {
                     save.record.fingerprint.compare(&current) == SpaceChange::Changed
@@ -1219,6 +1559,7 @@ impl CalibrationFlow {
             return false;
         };
         let mut save = SaveSession::new(previous.record, previous.pair, now);
+        save.comparison = previous.comparison;
         save.previous_writes = previous.previous_writes.saturating_add(previous.writes);
         self.pending_attempt = self.retained_attempt.take();
         self.state = State::Saving(Box::new(save));
@@ -1468,7 +1809,13 @@ fn replay_attempt_observed(
     flow.start_attempt(Duration::ZERO, trace.started_at_unix_ms, trace.button_start);
     for event in &trace.events {
         match *event {
-            AttemptEvent::Tracker { device, sample } => flow.add_tracker(device, sample),
+            AttemptEvent::Tracker { device, sample }
+            | AttemptEvent::TrackerMotion { device, sample, .. } => {
+                flow.add_tracker(device, sample)
+            }
+            AttemptEvent::SteamvrTracker { .. }
+            | AttemptEvent::ControllerDisplay { .. }
+            | AttemptEvent::SteamvrTrackerDisplay { .. } => {}
             AttemptEvent::Controller { device, sample } => {
                 flow.add_controller(device, sample);
             }
@@ -1596,6 +1943,52 @@ mod tests {
                 position: Vec3::ZERO,
                 rotation,
             },
+        }
+    }
+
+    #[test]
+    fn calibration_activity_ends_on_cancel_or_terminal_save_result() {
+        let (_, candidate) = saving_fixture();
+        for saved in [None, Some(candidate)] {
+            let mut flow =
+                CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, saved);
+            flow.set_fingerprint(Some(candidate.fingerprint));
+            assert!(!flow.is_calibrating());
+            assert_eq!(flow.usable_in_current_space(), saved.is_some());
+
+            assert!(flow.start(Duration::ZERO));
+            assert!(flow.is_calibrating());
+            assert!(flow.is_collecting());
+            flow.cancel();
+            assert!(!flow.is_calibrating());
+            assert_eq!(flow.usable_in_current_space(), saved.is_some());
+
+            assert!(flow.start(Duration::from_secs(1)));
+            assert!(flow.is_calibrating());
+            flow.state = State::Saving(Box::new(SaveSession::new(
+                candidate,
+                None,
+                Duration::from_secs(1),
+            )));
+            assert!(flow.is_calibrating());
+            assert!(!flow.is_collecting());
+            flow.finish_save(false);
+            assert!(!flow.is_calibrating());
+            assert_eq!(
+                flow.view().status,
+                CalibrationStatus::Failed(CalibrationFailure::SaveFailed)
+            );
+            assert_eq!(flow.usable_in_current_space(), saved.is_some());
+
+            assert!(flow.retry_save(Duration::from_secs(2)));
+            assert!(flow.is_calibrating());
+            flow.finish_save(true);
+            assert!(!flow.is_calibrating());
+            assert!(flow.usable_in_current_space());
+            assert!(matches!(
+                flow.view().status,
+                CalibrationStatus::Completed { .. }
+            ));
         }
     }
 
@@ -2074,6 +2467,154 @@ mod tests {
         );
         assert!(flow.tick(Duration::from_secs(3), 0).is_none());
         assert_eq!(flow.active(), (saved.axis_map, saved.calibration));
+    }
+
+    #[test]
+    fn space_change_diagnostics_replay_connection_and_runtime_observations_once() {
+        let (_, saved) = saving_fixture();
+        let mut moved = saved.fingerprint;
+        moved.standing_origin.position.x += 0.125;
+        let mut flow = CalibrationFlow::new(
+            CalibrationFlowConfig::default(),
+            AxisMap::IDENTITY,
+            Some(saved),
+        );
+        let active = flow.active();
+        let mut lines = Vec::new();
+        // Include both observations in a live poll, disconnect/reconnect, and
+        // recovery to the saved space before another change.
+        for (seconds, observed, expected_changed) in [
+            (1, None, false),
+            (2, Some(moved), true),
+            (2, Some(moved), true),
+            (3, None, true),
+            (4, Some(moved), true),
+            (5, Some(saved.fingerprint), false),
+            (6, Some(moved), true),
+            (7, Some(moved), true),
+        ] {
+            flow.set_fingerprint_at(observed, Duration::from_secs(seconds));
+            assert_eq!(flow.view().needs_recalibration, expected_changed);
+            assert_eq!(flow.active(), active);
+            if let Some(diagnostic) = flow.take_space_change() {
+                assert_eq!(diagnostic.calibration_age, None);
+                lines.push(diagnostic.to_string());
+            }
+            assert!(flow.take_space_change().is_none());
+        }
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], lines[1]);
+        assert_eq!(
+            lines[0],
+            "SteamVR space changed: universe_same=true origin_translation_m=0.125 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=before_startup trigger=connection origin_horizontal_m=0.125 origin_vertical_m=0.000 origin_tilt_deg=0.000 action=notify"
+        );
+
+        let mut flow =
+            CalibrationFlow::new(CalibrationFlowConfig::default(), AxisMap::IDENTITY, None);
+        flow.set_fingerprint_at(Some(moved), Duration::from_secs(1));
+        assert!(!flow.view().needs_recalibration);
+        assert!(flow.take_space_change().is_none());
+    }
+
+    #[test]
+    fn diagnostic_age_uses_the_last_successful_write_in_live_and_replay_paths() {
+        let (mut flow, candidate) = saving_fixture();
+        assert!(
+            flow.poll_save(Duration::ZERO, true, |_| write_result(20, true))
+                .unwrap()
+                .result
+                .is_ok()
+        );
+        let mut moved = candidate.fingerprint;
+        moved.standing_origin.position.x += 0.125;
+        flow.set_fingerprint_at(Some(moved), Duration::from_millis(39_020));
+        let diagnostic = flow.take_space_change().unwrap();
+        assert_eq!(diagnostic.calibration_age, Some(Duration::from_secs(39)));
+        assert_eq!(
+            diagnostic.to_string(),
+            "SteamVR space changed: universe_same=true origin_translation_m=0.125 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=39.000 trigger=connection origin_horizontal_m=0.125 origin_vertical_m=0.000 origin_tilt_deg=0.000 action=notify"
+        );
+
+        // A later unsuccessful save must not reset the age of the active record.
+        flow.set_fingerprint_at(Some(candidate.fingerprint), Duration::from_secs(40));
+        flow.state = State::Saving(Box::new(SaveSession::new(
+            candidate,
+            None,
+            Duration::from_secs(40),
+        )));
+        flow.finish_save(false);
+        flow.set_fingerprint_at(Some(moved), Duration::from_millis(42_020));
+        assert_eq!(
+            flow.take_space_change().unwrap().calibration_age,
+            Some(Duration::from_secs(42))
+        );
+
+        let (mut replay, candidate) = saving_fixture();
+        replay.set_fingerprint_at(Some(candidate.fingerprint), Duration::from_secs(8));
+        replay.finish_save(true);
+        replay.set_fingerprint_at(Some(moved), Duration::from_secs(47));
+        assert_eq!(
+            replay.take_space_change().unwrap().calibration_age,
+            Some(Duration::from_secs(39))
+        );
+    }
+
+    #[test]
+    fn play_area_only_changes_remain_same_and_diagnostics_do_not_expose_pose_or_ids() {
+        let (_, mut saved) = saving_fixture();
+        saved.fingerprint = SpaceFingerprint::new(
+            9_876_543_210,
+            Pose {
+                position: Vec3::new(1234.5678, 2345.6789, 3456.789),
+                rotation: Quat::yaw(0.7654321),
+            },
+            Some([2.5, 3.0]),
+        )
+        .unwrap();
+        let mut current = saved.fingerprint;
+        current.play_area_m = Some([4.0, 3.0]);
+        let mut flow = CalibrationFlow::new(
+            CalibrationFlowConfig::default(),
+            AxisMap::IDENTITY,
+            Some(saved),
+        );
+        flow.set_fingerprint_at(Some(current), Duration::from_secs(1));
+        assert!(!flow.view().needs_recalibration);
+        assert!(flow.take_space_change().is_none());
+        current.standing_origin.position.x += 0.125;
+        flow.set_fingerprint_at(Some(current), Duration::from_secs(2));
+        let diagnostic = flow.take_space_change().unwrap();
+        assert!(diagnostic.difference.play_area_changed);
+        let line = diagnostic.to_string();
+        let debug = format!("{diagnostic:?}");
+        for secret in [
+            "9876543210".to_owned(),
+            saved.fingerprint.universe_hash.to_string(),
+            "1234.5678".to_owned(),
+            "2345.6789".to_owned(),
+            "3456.789".to_owned(),
+            "standing_origin".to_owned(),
+            "universe_hash".to_owned(),
+            "Quat".to_owned(),
+        ] {
+            assert!(
+                !line.contains(&secret),
+                "unexpected private field in log output"
+            );
+            assert!(
+                !debug.contains(&secret),
+                "unexpected private field in debug output"
+            );
+        }
+        let mut known = crate::report::KnownValues::default();
+        known.add(crate::report::SecretKind::Universe, "9876543210");
+        known.add(
+            crate::report::SecretKind::Universe,
+            saved.fingerprint.universe_hash.to_string(),
+        );
+        let mut redactor = crate::report::Redactor::new(known);
+        assert!(redactor.check(&line));
+        assert_eq!(redactor.redact(&line), Some(line));
     }
 
     #[test]
@@ -2707,5 +3248,175 @@ mod tests {
             attempt.hint(now, &flow.config),
             Some(CalibrationHint::Small)
         );
+    }
+
+    fn history_saving_fixture(enabled: bool) -> CalibrationFlow {
+        use openut_space::calib::{ScaleEstimator, ScaleHistoryEntry};
+        let mut flow = timing_flow();
+        flow.cancel_at(Duration::ZERO);
+        flow.take_attempts();
+        let history = ScaleHistory {
+            entries: [1.02, 1.04]
+                .into_iter()
+                .map(|scale| ScaleHistoryEntry {
+                    completed_at: "2026-12-15T00:00:00.000Z".into(),
+                    attempt: "attempt-synthetic.json".into(),
+                    scale,
+                    se: 0.04,
+                    deviation: 0,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        flow.set_scale_history(history, enabled);
+        assert!(flow.start_at(Duration::ZERO, 1_797_300_000_000));
+        assert_eq!(flow.config.fit.scale_prior_center, 1.0);
+        for ms in (0..=3_000).step_by(5) {
+            varying_speed_samples(&mut flow, 0, ms);
+        }
+        flow.tick_with_fitter(Duration::from_secs(3), 1_797_300_003, |_, config| {
+            assert_eq!(config.scale_prior_center, 1.0);
+            (
+                Ok(FigureEightFit {
+                    scale_mode: ScaleMode::Shrunk,
+                    ..fake_success()
+                }),
+                FigureEightDiagnostics {
+                    scale_method: Some(ScaleMethod::Staged),
+                    scale_mode: Some(ScaleMode::Shrunk),
+                    scale_estimator_used: Some(ScaleEstimator::Accel),
+                    accel_scale: Some(1.08),
+                    scale_se_used: Some(0.04),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+        flow
+    }
+
+    #[test]
+    fn history_commit_precedes_after_recording_and_next_attempt_uses_updated_snapshot() {
+        use openut_space::calib::ScalePriorSource;
+        let mut flow = history_saving_fixture(true);
+        assert_eq!(flow.scale_history().unwrap().entries.len(), 2);
+        assert!(flow.pending_history_attempt().is_none());
+        let frozen = flow.config.fit.clone();
+        flow.set_scale_history(ScaleHistory::default(), false);
+        assert_eq!(flow.config.fit, frozen);
+        assert_eq!(flow.scale_history().unwrap().entries.len(), 2);
+        flow.poll_save(Duration::from_millis(3_001), true, |_| {
+            write_result(3_002, true)
+        });
+        assert!(flow.after_window().is_some());
+        assert_eq!(flow.pending_history_attempt(), Some(1_797_300_000_000));
+        let update = flow
+            .commit_scale_history(
+                "2026-12-15T00:00:03.002Z".into(),
+                "attempt-synthetic.json".into(),
+            )
+            .unwrap();
+        assert!(update.added);
+        assert_eq!(
+            flow.scale_history().unwrap().entries.last().unwrap().scale,
+            1.08
+        );
+        let fit = flow
+            .after
+            .as_ref()
+            .unwrap()
+            .attempt
+            .trace
+            .diagnostics
+            .as_ref()
+            .unwrap()
+            .fit
+            .as_ref()
+            .unwrap();
+        assert_eq!(fit.scale_prior_source, Some(ScalePriorSource::TooFew));
+        assert_eq!(fit.scale_history_count, Some(2));
+        assert_eq!(fit.scale_history_update, Some(update));
+        assert!(
+            flow.commit_scale_history("2026-12-15T00:00:03.002Z".into(), "duplicate.json".into())
+                .is_none()
+        );
+        assert!(flow.start_at(Duration::from_secs(4), 1_797_300_004_000));
+        assert_eq!(flow.config.fit.scale_prior_center, 1.04);
+        assert_eq!(flow.config.fit.scale_prior_sd, 0.03);
+        assert_eq!(
+            flow.scale_history_prior().unwrap().source,
+            ScalePriorSource::History
+        );
+        assert_eq!(flow.take_attempts().len(), 1);
+    }
+
+    #[test]
+    fn disabled_history_still_accumulates_and_failed_save_or_cancel_does_not() {
+        let mut disabled = history_saving_fixture(false);
+        disabled.finish_save(true);
+        assert!(
+            disabled
+                .commit_scale_history(
+                    "2026-12-15T00:00:03.000Z".into(),
+                    "attempt-synthetic.json".into()
+                )
+                .unwrap()
+                .added
+        );
+        assert!(disabled.start_at(Duration::from_secs(4), 4_000));
+        assert_eq!(disabled.config.fit.scale_prior_center, 1.0);
+        assert_eq!(disabled.config.fit.scale_prior_sd, 0.05);
+        assert_eq!(disabled.scale_history().unwrap().entries.len(), 3);
+        for cancel in [false, true] {
+            let mut flow = history_saving_fixture(true);
+            if cancel {
+                flow.cancel_at(Duration::from_secs(3));
+            } else {
+                flow.finish_save(false);
+            }
+            assert!(flow.pending_history_attempt().is_none());
+            assert_eq!(flow.scale_history().unwrap().entries.len(), 2);
+            for attempt in flow.take_attempts() {
+                assert!(
+                    attempt
+                        .trace
+                        .diagnostics
+                        .unwrap()
+                        .fit
+                        .unwrap()
+                        .scale_history_update
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn history_write_failure_preserves_applied_calibration_and_reload_uses_only_persisted_evidence()
+    {
+        let mut flow = history_saving_fixture(true);
+        flow.finish_save(true);
+        let applied = flow.active();
+        let directory = crate::paths::TestDirectory::new().unwrap();
+        let mut storage =
+            crate::calib_history::AttemptStore::new(Some(directory.0.join("attempts")));
+        assert!(
+            crate::calib_history::persist_completed(
+                &mut flow,
+                Some(&directory.0),
+                &mut storage,
+                "2026-12-15T00:00:03.000Z".into()
+            )
+            .is_err()
+        );
+        assert_eq!(flow.active(), applied);
+        assert!(matches!(
+            flow.view().status,
+            CalibrationStatus::Completed { .. }
+        ));
+        flow.set_scale_history(ScaleHistory::default(), true);
+        assert!(flow.start_at(Duration::from_secs(4), 4_000));
+        assert_eq!(flow.config.fit.scale_prior_center, 1.0);
+        assert_eq!(flow.config.fit.scale_prior_sd, 0.05);
     }
 }

@@ -72,9 +72,16 @@ test('non-Windows verification retains required checks without Windows commands'
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(result.calls.slice(0, 3), requiredCargo);
   assert.deepEqual(result.calls.slice(3), [
-    ['node', '--test', '.github/scripts/*.test.mjs', 'tools/handoff-events/*.test.mjs'],
+    ['node', '.github/scripts/check-script-tests.mjs'],
   ]);
   assert.match(result.stdout, /##verify-ok/);
+});
+
+test('a failed required script test command stops verification with its exit status', () => {
+  const result = run({ os: 'Linux', fail: '.github/scripts/check-script-tests.mjs' });
+  assert.equal(result.status, 42, result.stdout + result.stderr);
+  assert.deepEqual(result.calls, [...requiredCargo, ['node', '.github/scripts/check-script-tests.mjs']]);
+  assert.doesNotMatch(result.stdout, /##verify-ok/);
 });
 
 for (const [index, fail] of ['default'].entries()) {

@@ -6,3 +6,6 @@
 # shipped copies differ from the originals by those bytes.
 licenses/** -text
 crates/openut-driver/LICENSE-openvr -text
+
+# Preserve the byte-exact worker recordings on Windows checkouts too.
+src/run/recording/worker/fixtures/*.txt -text
