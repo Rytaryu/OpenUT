@@ -20,6 +20,7 @@ import {
   originalRole,
   parseBacklog,
   run,
+  runWithRetries,
   touchedPaths,
 } from './handoff.mjs';
 import { notifyMainCheck, waitForMainCheck } from './main-check-followup.mjs';
@@ -547,6 +548,282 @@ const approved = (number, extra = {}) => {
 };
 const issue = (number, body, labels = ['backlog'], state = 'open', extra = {}) => ({ number, state, title: `Issue ${number}`, body, labels, comments: [], ...extra });
 const sweep = (world, extra = {}) => run({ gh: world.gh, repo: REPO, wakePr: WAKE_PR, log: () => {}, sleep: async () => {}, ...extra });
+
+// Exercise the real HTTP client against the sweep's existing in-memory API.
+// This adapter never makes a network request or changes the merge fixtures.
+function httpGitHub(world, intercept = async (_url, _options, next) => next(), options = {}) {
+  const fetchImpl = async (url, request) => {
+    assert.ok(request.signal instanceof AbortSignal);
+    const next = async () => {
+      const path = url.slice(`https://api.github.com/repos/${REPO}`.length)
+        .replace(/[?&]per_page=100&page=\d+$/, '');
+      const reply = await world.gh.call(request.method, path, request.body ? JSON.parse(request.body) : undefined);
+      return new Response(JSON.stringify(reply.data), { status: reply.status });
+    };
+    return intercept(url, request, next);
+  };
+  const gh = createClient({ repo: REPO, token: 'synthetic-job-secret', fetchImpl,
+    sleep: async () => {}, log: () => {}, ...options });
+  return { ...world, gh: { ...gh, wake: world.gh.wake } };
+}
+const retryingSweep = (world, extra = {}) => runWithRetries({ gh: world.gh, repo: REPO,
+  wakePr: WAKE_PR, log: () => {}, sleep: async () => {}, ...extra });
+
+test('an HTML API reply is retried and the real client completes the merge, close, and backlog sweep', async () => {
+  const world = fakeGitHub({ pulls: [approved(12)], issues: [issue(1000, 'complete', []),
+    issue(1001, '担当: role:impl\n着手の条件: #1000 が閉じている')] });
+  let rejected = 0;
+  const delays = [];
+  const http = httpGitHub(world, async (url, _request, next) => {
+    if (url.includes('/pulls?state=open') && rejected++ === 0) {
+      return new Response('<!DOCTYPE html><title>temporary outage</title>', { status: 200 });
+    }
+    return next();
+  }, { sleep: async (ms) => delays.push(ms) });
+  await retryingSweep(http);
+  assert.deepEqual(delays, [1000]);
+  assert.equal(world.find(12).merged, true);
+  assert.equal(world.find(1000).state, 'closed');
+  assert.deepEqual(world.find(1001).labels, ['role:impl']);
+  assert.equal(world.state.calls.filter((c) => c.method === 'PUT').length, 1);
+  assert.deepEqual(world.state.wakes, ['1: WAKE role:impl #1001']);
+});
+
+test('GET retries network, body-read, 5xx JSON, 5xx HTML, malformed and empty JSON with bounded delays', async () => {
+  for (const failure of ['network', 'body', 'server-json', 'server-html', 'json', 'empty']) {
+    const delays = [];
+    let calls = 0;
+    const gh = createClient({ repo: REPO, token: 'synthetic-job-secret', log: () => {},
+      sleep: async (ms) => delays.push(ms), fetchImpl: async (_url, request) => {
+        assert.ok(request.signal instanceof AbortSignal);
+        if (++calls === 3) return new Response('{"done":true}');
+        if (failure === 'network') throw new Error('private request authorization and token');
+        if (failure === 'body') return { status: 200, text: async () => { throw new Error('private body'); } };
+        if (failure === 'empty') return new Response('');
+        if (failure === 'server-json') return new Response('{"message":"unavailable"}', { status: 502 });
+        return new Response('<!DOCTYPE html>unavailable', { status: failure === 'json' ? 200 : 503 });
+      } });
+    assert.deepEqual(await gh.must('GET', '/pulls'), { done: true });
+    assert.equal(calls, 3, failure);
+    assert.deepEqual(delays, [1000, 2000], failure);
+  }
+});
+
+test('exhausted API reads preserve status and safe body prefix but never credentials or raw transport errors', async () => {
+  const tokens = ['synthetic-job-secret', 'synthetic-wake-secret', 'synthetic-request-secret'];
+  const logs = [];
+  const delays = [];
+  let calls = 0;
+  const gh = createClient({ repo: REPO, token: tokens[0], wakeToken: tokens[1],
+    events: { idTokenRequestToken: tokens[2] }, log: (line) => logs.push(line),
+    sleep: async (ms) => delays.push(ms), fetchImpl: async () => {
+      calls++;
+      return new Response(`<!DOCTYPE html> outage ${tokens.join(' ')}\nAuthorization: Bearer reflected-credential\n{"access_token":"unknown-secret"}`, { status: 503 });
+    } });
+  let message;
+  await assert.rejects(gh.must('GET', '/pulls'), (error) => {
+    assert.equal(error.status, 503);
+    assert.equal(error.cause, undefined);
+    message = error.message;
+    return true;
+  });
+  assert.equal(calls, 3);
+  assert.deepEqual(delays, [1000, 2000]);
+  assert.match(message, /GET \/pulls -> 503.*<!DOCTYPE html> outage/);
+  for (const token of [...tokens, 'reflected-credential', 'unknown-secret', 'Authorization:']) {
+    assert.equal([message, ...logs].some((line) => line.includes(token)), false, token);
+  }
+  const network = createClient({ repo: REPO, token: tokens[0], log: () => {}, sleep: async () => {},
+    fetchImpl: async () => { throw Object.assign(new Error(tokens.join(' ')), { cause: tokens }); } });
+  await assert.rejects(network.must('GET', '/pulls'), /GET \/pulls -> network transport unavailable/);
+});
+
+test('ordinary 4xx and empty 204 retain their semantics and mutations are never blindly replayed', async () => {
+  for (const status of [403, 404, 204]) {
+    let calls = 0;
+    const gh = createClient({ repo: REPO, token: 'synthetic-job-secret',
+      sleep: async () => assert.fail('no retry for a valid non-5xx response'),
+      fetchImpl: async () => { calls++; return new Response(status === 204 ? null : '{"message":"not found"}', { status }); } });
+    const reply = await gh.get('/missing');
+    assert.equal(reply.status, status);
+    assert.equal(reply.ok, status === 204);
+    if (status === 204) assert.equal(reply.data, null);
+    assert.equal(calls, 1);
+  }
+  let posts = 0;
+  const gh = createClient({ repo: REPO, token: 'synthetic-job-secret',
+    sleep: async () => assert.fail('ambiguous writes require a fresh sweep'),
+    fetchImpl: async () => { posts++; return new Response('<html>unavailable</html>', { status: 502 }); } });
+  await assert.rejects(gh.must('POST', '/issues/12/comments', { body: 'hello' }), /POST.*502.*invalid JSON/);
+  assert.equal(posts, 1);
+});
+
+test('a full sweep retries immediately after exhausted API attempts and stops after its third failure', async () => {
+  const world = fakeGitHub();
+  let calls = 0;
+  const apiDelays = [];
+  const sweepDelays = [];
+  const logs = [];
+  const http = httpGitHub(world, async () => {
+    calls++;
+    return new Response('<!DOCTYPE html> outage', { status: 502 });
+  }, { sleep: async (ms) => apiDelays.push(ms) });
+  await assert.rejects(retryingSweep(http, { sleep: async (ms) => sweepDelays.push(ms),
+    log: (line) => logs.push(line) }), /GET \/contents\/docs\/project\/PAUSED -> 502.*<!DOCTYPE/);
+  assert.equal(calls, 9);
+  assert.deepEqual(apiDelays, [1000, 2000, 1000, 2000, 1000, 2000]);
+  assert.deepEqual(sweepDelays, [10_000, 30_000]);
+  assert.match(logs.at(-1), /attempt 3\/3 failed; no retries remain/);
+  assert.equal(world.state.calls.length, 0);
+});
+
+test('whole-sweep retries include the main-check preflight and do not turn a stale source into permission', async () => {
+  const world = fakeGitHub({ pulls: [approved(12)] });
+  let preflights = 0;
+  const delays = [];
+  await retryingSweep(world, { beforeSweep: async () => {
+    if (++preflights === 1) throw new Error('Main-check follow-up API unavailable');
+    return false; // The freshly read source became stale.
+  }, sleep: async (ms) => delays.push(ms) });
+  assert.equal(preflights, 2);
+  assert.deepEqual(delays, [10_000]);
+  assert.equal(world.state.calls.length, 0);
+  assert.equal(world.find(12).merged, false);
+});
+
+test('a lost merge response is reconciled by a fresh sweep without merging twice', async () => {
+  const world = fakeGitHub({ pulls: [approved(12)], issues: [issue(1000, 'complete', [])] });
+  let lost = false;
+  const delays = [];
+  const http = httpGitHub(world, async (url, request, next) => {
+    const result = await next();
+    if (request.method === 'PUT' && url.endsWith('/pulls/12/merge') && !lost) {
+      lost = true;
+      return new Response('<!DOCTYPE html> gateway lost response', { status: 502 });
+    }
+    return result;
+  });
+  await retryingSweep(http, { sleep: async (ms) => delays.push(ms) });
+  assert.equal(lost, true);
+  assert.deepEqual(delays, [10_000]);
+  assert.equal(world.find(12).merged, true);
+  assert.equal(world.find(1000).state, 'closed');
+  assert.equal(world.state.calls.filter((c) => c.method === 'PUT').length, 1);
+  assert.deepEqual(world.state.wakes, []);
+});
+
+test('a lost completion-comment response is read back before another POST or wake', async () => {
+  for (const kind of ['review-ready', 'conflict']) {
+    const p = kind === 'review-ready' ? pull(12, { labels: ['role:review'] }) : approved(12, { mergeable: false });
+    const world = fakeGitHub({ pulls: [p] });
+    let lost = false;
+    const http = httpGitHub(world, async (_url, request, next) => {
+      const result = await next();
+      if (request.method === 'POST' && request.body?.includes(`handoff:${kind}`) && !lost) {
+        lost = true;
+        return new Response('<!DOCTYPE html> lost comment response', { status: 502 });
+      }
+      return result;
+    });
+    await retryingSweep(http);
+    assert.equal(lost, true, kind);
+    assert.equal(p.comments.filter((c) => c.body.includes(`handoff:${kind}`)).length, 1, kind);
+    assert.equal(world.state.wakes.length, 1, kind);
+  }
+});
+
+test('confirmed notification receipts prevent a repeat after completion-comment retries are exhausted', async () => {
+  const p = pull(12, { labels: ['role:review'] });
+  const world = fakeGitHub({ pulls: [p] });
+  let refused = 0;
+  const delays = [];
+  const http = httpGitHub(world, async (_url, request, next) => {
+    if (request.method === 'POST' && request.body?.includes('handoff:review-ready') && refused++ < 3) {
+      return new Response('{"message":"temporarily unavailable"}', { status: 503 });
+    }
+    return next();
+  });
+  await retryingSweep(http, { sleep: async (ms) => delays.push(ms) });
+  assert.deepEqual(delays, [1000, 2000, 10_000]);
+  assert.equal(refused, 4);
+  assert.equal(world.state.wakes.length, 1);
+  assert.equal(p.comments.filter((c) => c.body.includes('handoff:review-ready')).length, 1);
+});
+
+test('notification receipts never suppress a new head or a new explicit resume request in a retry', async () => {
+  for (const change of ['head', 'resume']) {
+    const p = pull(12, { labels: [change === 'head' ? 'role:review' : 'role:impl'], sha: 'a'.repeat(40) });
+    if (change === 'resume') p.comments.push(comment(`再開依頼: role:impl ${p.sha}`));
+    const world = fakeGitHub({ pulls: [p] });
+    let failures = 0;
+    let attempts = 0;
+    const http = httpGitHub(world, async (_url, request, next) => {
+      const completion = request.body?.includes(change === 'head' ? 'handoff:review-ready' : 'handoff:author-resume');
+      if (request.method === 'POST' && completion && failures++ < 3) {
+        return new Response('{"message":"temporarily unavailable"}', { status: 503 });
+      }
+      return next();
+    });
+    await retryingSweep(http, { beforeSweep: async () => {
+      if (++attempts === 2) {
+        if (change === 'head') p.sha = 'b'.repeat(40);
+        else p.comments.push(comment(`再開依頼: role:impl ${p.sha}`));
+      }
+      return true;
+    } });
+    assert.equal(attempts, 2, change);
+    assert.equal(world.state.wakes.length, 2, change);
+    assert.equal(p.merged, false, change);
+  }
+});
+
+test('a fresh sweep still enforces a new hold, stale approval, or PAUSED after a transient failure', async () => {
+  for (const change of ['hold', 'head', 'pause']) {
+    const p = approved(12);
+    const world = fakeGitHub({ pulls: [p] });
+    let failures = 0;
+    let attempts = 0;
+    const http = httpGitHub(world, async (url, request, next) => {
+      if (url.endsWith('/contents/docs/project/PAUSED')) {
+        if (failures++ < 3) return new Response('<html>outage</html>', { status: 502 });
+        if (change === 'pause') return new Response('{}');
+      }
+      return next();
+    });
+    await retryingSweep(http, { beforeSweep: async () => {
+      if (++attempts === 2) {
+        if (change === 'hold') p.body += '\nマージの条件: オーナーの確認';
+        if (change === 'head') p.sha = 'b'.repeat(40);
+      }
+      return true;
+    } });
+    assert.equal(attempts, 2, change);
+    assert.equal(p.merged, false, change);
+    assert.equal(world.state.calls.some((c) => c.method === 'PUT'), false, change);
+  }
+});
+
+test('OIDC and notification failures never leak request, GitHub, wake, or issued tokens', async () => {
+  const tokens = ['synthetic-job-secret', 'synthetic-wake-secret', 'synthetic-request-secret', 'synthetic-issued-secret'];
+  for (const failure of ['network', 'oidc-json', 'notify']) {
+    const gh = createClient({ repo: REPO, token: tokens[0], wakeToken: tokens[1],
+      events: { url: 'https://events.example', idTokenUrl: 'https://oidc.example?x=1',
+        idTokenRequestToken: tokens[2] }, fetchImpl: async (url) => {
+        if (failure === 'network') throw new Error(`Authorization: Bearer ${tokens.join(' ')}`);
+        if (new URL(url).origin === 'https://oidc.example') return { ok: true, status: 200, json: async () => {
+          if (failure === 'oidc-json') throw new Error(tokens.join(' '));
+          return { value: tokens[3] };
+        } };
+        return new Response(`temporary failure ${tokens.join(' ')}\nAuthorization: Bearer reflected-credential`, { status: 503 });
+      } });
+    await assert.rejects(gh.wake(1, 'WAKE role:review #12'), (error) => {
+      assert.match(error.message, /(?:OIDC token|POST \/notify) -> (?:network|200|503)/);
+      assert.equal(error.cause, undefined);
+      for (const token of [...tokens, 'reflected-credential', 'Authorization:']) assert.equal(error.message.includes(token), false, `${failure}: ${token}`);
+      return true;
+    });
+  }
+});
 const previouslyReady = (p) => {
   p.comments.push(comment(`<!-- handoff:review-ready ${p.sha} initial -->`, { slug: 'github-actions' }, 'github-actions[bot]'));
   return p;
