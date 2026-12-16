@@ -214,6 +214,7 @@ mod tests {
                         index as u64 * 8_000,
                         &pipeline,
                         &mut latency,
+                        None,
                     )
                     .is_none()
                 );
@@ -253,7 +254,8 @@ mod tests {
             },
         ] {
             assert!(
-                send_measured_packet(&mut bridge, &packet, 1, &pipeline, &mut latency).is_none()
+                send_measured_packet(&mut bridge, &packet, 1, &pipeline, &mut latency, None)
+                    .is_none()
             );
         }
         assert_eq!(*calls.lock().unwrap(), 3);
@@ -261,5 +263,60 @@ mod tests {
         assert_eq!(bridge.stats().dropped, 2);
         assert_eq!(packets.lock().unwrap().len(), 2);
         assert_eq!(latency.advance(WINDOW_US).unwrap().count, 1);
+    }
+
+    #[test]
+    fn motion_output_copies_the_actual_pose_only_after_the_single_bridge_attempt() {
+        use crate::motion_record::{OutputPose, Pose as MotionPose};
+        for accepted in [true, false] {
+            let pipeline = pipeline(0);
+            let mut latency = PoseLatency::new(0);
+            let packets = Arc::new(Mutex::new(Vec::new()));
+            let calls = Arc::new(Mutex::new(0));
+            let mut bridge = BridgeOut::with_sink(SyntheticSink {
+                accepted: VecDeque::from([accepted]),
+                packets,
+                calls: Arc::clone(&calls),
+            });
+            let packet = packet(9);
+            let mut row = MotionPose {
+                t: 1234,
+                slot: 'A',
+                dev: Some(0),
+                seq: 77,
+                st: 2,
+                fl: 0,
+                p: Some([0.1; 3]),
+                q: Some([1.0, 0.0, 0.0, 0.0]),
+                v: Some([0.0; 3]),
+                w: Some([0.0; 3]),
+                tt: 1,
+                out: None,
+            };
+            assert!(row.out.is_none());
+            assert_eq!(*calls.lock().unwrap(), 0);
+            send_measured_packet(
+                &mut bridge,
+                &packet,
+                1234,
+                &pipeline,
+                &mut latency,
+                Some(&mut row),
+            );
+            assert_eq!(*calls.lock().unwrap(), 1);
+            let Payload::Pose(pose) = &packet.payload else {
+                unreachable!()
+            };
+            assert_eq!(row.out, Some(OutputPose::from(pose)));
+            assert_eq!(
+                row.out.unwrap().p.unwrap().map(f32::to_bits),
+                pose.position.map(f32::to_bits)
+            );
+            assert_eq!(
+                row.out.unwrap().q.unwrap().map(f32::to_bits),
+                pose.rotation.map(f32::to_bits)
+            );
+            assert_eq!(bridge.stats().sent, u64::from(accepted));
+        }
     }
 }

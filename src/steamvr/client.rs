@@ -32,6 +32,8 @@ const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
 const EVENT_INTERVAL: Duration = Duration::from_millis(500);
 const SAMPLE_INTERVAL: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const DISTANCE_INTERVAL: Duration = Duration::from_secs(1);
+#[cfg(any(windows, test))]
+const RECORD_INTERVAL: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(60));
 const EVENT_CAPACITY: usize = 64;
 const SAMPLE_CAPACITY: usize = 64;
 const OVERLAY_CAPACITY: usize = 16;
@@ -59,6 +61,16 @@ pub trait Backend {
         None
     }
     fn raw_poses(&mut self) -> Vec<TrackedPose>;
+    /// Cached recording metadata; strings and persistent identities never leave the adapter.
+    #[cfg(any(windows, test))]
+    fn motion_devices(&mut self) -> Vec<MotionDevice> {
+        Vec::new()
+    }
+    /// Reads raw, unpredicted poses using the cached metadata, without property queries.
+    #[cfg(any(windows, test))]
+    fn motion_poses(&mut self, _devices: &[MotionDevice]) -> Vec<TrackedPose> {
+        self.raw_poses()
+    }
     /// Read-only after-capture discovery: runtime index and OpenUT's numeric name.
     fn after_devices(&mut self) -> Vec<(u32, u32)> {
         Vec::new()
@@ -119,6 +131,16 @@ pub enum TrackedDeviceClass {
     Controller,
     GenericTracker,
     Other,
+}
+
+/// Session-local discovery values, refreshed once per second only when recording is enabled.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MotionDevice {
+    pub device: u32,
+    pub class: TrackedDeviceClass,
+    pub hand: Option<ControllerHand>,
+    pub openut: bool,
 }
 
 /// Coarse metrics only; no position, orientation or persistent identity crosses the worker.
@@ -761,6 +783,24 @@ impl Client {
         origin: Instant,
         make_backend: impl FnOnce() -> B + Send + 'static,
     ) -> io::Result<Self> {
+        Self::start_configured(origin, make_backend, |_| {})
+    }
+
+    /// Recording uses the runtime's shared clock and a bounded nonblocking producer.
+    #[cfg(any(windows, test))]
+    pub(crate) fn start_with_motion<B: Backend>(
+        origin: Instant,
+        make_backend: impl FnOnce() -> B + Send + 'static,
+        motion: Option<crate::run::motion::ClientProducer>,
+    ) -> io::Result<Self> {
+        Self::start_configured(origin, make_backend, move |worker| worker.motion = motion)
+    }
+
+    fn start_configured<B: Backend>(
+        origin: Instant,
+        make_backend: impl FnOnce() -> B + Send + 'static,
+        configure: impl FnOnce(&mut Worker<B>) + Send + 'static,
+    ) -> io::Result<Self> {
         let control = Arc::new(Control::default());
         let worker_control = Arc::clone(&control);
         let (commands, requests) = mpsc::sync_channel(OVERLAY_CAPACITY);
@@ -774,6 +814,7 @@ impl Client {
                     samples: samples_tx,
                 };
                 let mut worker = Worker::new(make_backend(), origin, Instant::now());
+                configure(&mut worker);
                 while !worker_control.stopping.load(Ordering::Acquire) {
                     worker.poll(Instant::now(), Instant::now, &worker_control, &outbox);
                     for _ in 0..OVERLAY_CAPACITY {
@@ -1144,6 +1185,14 @@ struct Worker<B: Backend> {
     next_distance: Option<Instant>,
     next_after_discovery: Option<Instant>,
     after_devices: Vec<(u32, u32)>,
+    #[cfg(any(windows, test))]
+    motion: Option<crate::run::motion::ClientProducer>,
+    #[cfg(any(windows, test))]
+    next_motion: Option<Instant>,
+    #[cfg(any(windows, test))]
+    next_motion_discovery: Option<Instant>,
+    #[cfg(any(windows, test))]
+    motion_devices: Vec<MotionDevice>,
 }
 
 impl<B: Backend> Worker<B> {
@@ -1158,6 +1207,14 @@ impl<B: Backend> Worker<B> {
             next_distance: None,
             next_after_discovery: None,
             after_devices: Vec::new(),
+            #[cfg(any(windows, test))]
+            motion: None,
+            #[cfg(any(windows, test))]
+            next_motion: None,
+            #[cfg(any(windows, test))]
+            next_motion_discovery: None,
+            #[cfg(any(windows, test))]
+            motion_devices: Vec::new(),
         }
     }
 
@@ -1197,6 +1254,8 @@ impl<B: Backend> Worker<B> {
                         };
                     }
                     let _ = outbox.events.try_send(ClientEvent::Connected);
+                    #[cfg(any(windows, test))]
+                    self.motion_event(clock(), crate::motion_record::SteamVrEvent::Connected, None);
                     let _ = outbox
                         .events
                         .try_send(ClientEvent::Fingerprint(fingerprint));
@@ -1235,10 +1294,22 @@ impl<B: Backend> Worker<B> {
                             control,
                             outbox,
                         );
+                        #[cfg(any(windows, test))]
+                        self.motion_event(
+                            clock(),
+                            crate::motion_record::SteamVrEvent::SpaceChanged,
+                            Some(SpaceChangeCause::UnknownEvent),
+                        );
                     }
                     Some(SteamVrEvent::SpaceChangedBy(cause)) => {
                         let fingerprint = self.backend.fingerprint();
                         Self::publish_fingerprint(fingerprint, cause, control, outbox);
+                        #[cfg(any(windows, test))]
+                        self.motion_event(
+                            clock(),
+                            crate::motion_record::SteamVrEvent::SpaceChanged,
+                            Some(cause),
+                        );
                     }
                     Some(SteamVrEvent::Mouse(event)) => {
                         let _ = outbox.events.try_send(ClientEvent::Mouse(event));
@@ -1280,6 +1351,8 @@ impl<B: Backend> Worker<B> {
             }
         }
         let now = clock();
+        #[cfg(any(windows, test))]
+        self.sample_motion(now, &clock, control);
         self.sample_hmd_distances(now, &clock, control);
         let sample_at = now.saturating_duration_since(self.origin);
         let trial = control.sampling_trial(sample_at);
@@ -1522,6 +1595,81 @@ impl<B: Backend> Worker<B> {
         }
     }
 
+    #[cfg(any(windows, test))]
+    fn sample_motion(&mut self, now: Instant, clock: impl Fn() -> Instant, control: &Control) {
+        if self.motion.is_none() || control.stopping.load(Ordering::Acquire) {
+            self.next_motion = None;
+            return;
+        }
+        let discovery_due = self.next_motion_discovery.is_none_or(|next| now >= next);
+        if !discovery_due && self.next_motion.is_some_and(|next| now < next) {
+            return;
+        }
+        if discovery_due {
+            self.motion_devices = self
+                .backend
+                .motion_devices()
+                .into_iter()
+                .filter(|device| {
+                    matches!(
+                        device.class,
+                        TrackedDeviceClass::Hmd | TrackedDeviceClass::Controller
+                    ) || (device.class == TrackedDeviceClass::GenericTracker && !device.openut)
+                })
+                .collect();
+            self.motion_devices.sort_by_key(|device| device.device);
+            self.motion_devices.dedup_by_key(|device| device.device);
+            self.next_motion_discovery = Some(now + Duration::from_secs(1));
+        }
+        // Stamp immediately before the read, using the dongle capture's origin.
+        let sampled_at = clock();
+        let poses = self.backend.motion_poses(&self.motion_devices);
+        let t = sampled_at
+            .saturating_duration_since(self.origin)
+            .as_micros()
+            .min(u128::from(u64::MAX)) as u64;
+        let dev = self
+            .motion_devices
+            .iter()
+            .map(|device| motion_device_row(device, &poses))
+            .collect();
+        if let Some(producer) = &mut self.motion {
+            producer.send(crate::motion_record::Row::Vr(crate::motion_record::Vr {
+                t,
+                dev,
+            }));
+        }
+        // Preserve the cadence across ordinary scheduler jitter, but never burst
+        // through missed deadlines after a slow native call.
+        self.next_motion = Some(
+            self.next_motion
+                .and_then(|next| next.checked_add(RECORD_INTERVAL))
+                .filter(|next| *next > sampled_at)
+                .unwrap_or(sampled_at + RECORD_INTERVAL),
+        );
+    }
+
+    #[cfg(any(windows, test))]
+    fn motion_event(
+        &mut self,
+        now: Instant,
+        event: crate::motion_record::SteamVrEvent,
+        cause: Option<SpaceChangeCause>,
+    ) {
+        if let Some(producer) = &mut self.motion {
+            producer.send(crate::motion_record::Row::SteamVr(
+                crate::motion_record::SteamVr {
+                    t: now
+                        .saturating_duration_since(self.origin)
+                        .as_micros()
+                        .min(u128::from(u64::MAX)) as u64,
+                    event,
+                    cause: cause.map(Into::into),
+                },
+            ));
+        }
+    }
+
     fn update_calibration_visibility(
         &mut self,
         clock: impl Fn() -> Instant,
@@ -1570,6 +1718,14 @@ impl<B: Backend> Worker<B> {
         let deadline = if self.connected {
             self.next_distance
                 .map_or(deadline, |distance| deadline.min(distance))
+        } else {
+            deadline
+        };
+        #[cfg(any(windows, test))]
+        let deadline = if self.connected && self.motion.is_some() {
+            deadline
+                .min(self.next_motion.unwrap_or(now))
+                .min(self.next_motion_discovery.unwrap_or(now))
         } else {
             deadline
         };
@@ -1635,6 +1791,13 @@ impl<B: Backend> Worker<B> {
 
     fn disconnect(&mut self, now: Instant, control: &Control) {
         if std::mem::take(&mut self.connected) {
+            #[cfg(any(windows, test))]
+            {
+                self.motion_event(now, crate::motion_record::SteamVrEvent::Disconnected, None);
+                self.next_motion = None;
+                self.next_motion_discovery = None;
+                self.motion_devices.clear();
+            }
             self.next_sample = None;
             self.next_distance = None;
             control
@@ -1661,6 +1824,58 @@ impl<B: Backend> Worker<B> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn motion_device_row(
+    device: &MotionDevice,
+    poses: &[TrackedPose],
+) -> crate::motion_record::VrDevice {
+    use crate::motion_record::{DeviceClass, Hand, VrDevice};
+    let class = match device.class {
+        TrackedDeviceClass::Hmd => DeviceClass::Hmd,
+        TrackedDeviceClass::Controller => DeviceClass::Controller,
+        // The discovery filter admits only these three device classes.
+        _ => DeviceClass::Tracker,
+    };
+    let hand = (class == DeviceClass::Controller)
+        .then_some(device.hand)
+        .flatten()
+        .map(|hand| match hand {
+            ControllerHand::Left => Hand::Left,
+            ControllerHand::Right => Hand::Right,
+        });
+    let Some(input) = poses.iter().find(|input| input.device == device.device) else {
+        return VrDevice::new(device.device, class, hand, false, false, 0);
+    };
+    let row = VrDevice::new(
+        device.device,
+        class,
+        hand,
+        input.connected,
+        input.valid,
+        i32::try_from(input.tracking_result).unwrap_or(0),
+    );
+    if input
+        .matrix
+        .iter()
+        .flatten()
+        .any(|value| !value.is_finite())
+    {
+        return row;
+    }
+    input.pose.map_or(row, |pose| {
+        row.with_pose(
+            [input.matrix[0][3], input.matrix[1][3], input.matrix[2][3]],
+            [
+                pose.rotation.w,
+                pose.rotation.x,
+                pose.rotation.y,
+                pose.rotation.z,
+            ]
+            .map(|v| v as f32),
+        )
+    })
+}
+
 impl<B: Backend> Drop for Worker<B> {
     fn drop(&mut self) {
         if self.connected {
@@ -1669,6 +1884,8 @@ impl<B: Backend> Drop for Worker<B> {
     }
 }
 
+#[cfg(test)]
+mod motion_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -445,6 +445,20 @@ fn obsolete_recording_preference_is_never_exported() {
 }
 
 #[test]
+fn motion_recording_summary_exports_only_the_valid_nondefault_boolean() {
+    assert_eq!(
+        config_summary("[record]\nmotion = true\n"),
+        "record.motion = true\n"
+    );
+    assert_eq!(config_summary("[record]\nmotion = false\n"), "");
+    for value in ["'synthetic-private-motion-value'", "12", "1.5", "[]"] {
+        let text = config_summary(&format!("[record]\nmotion = {value}\n"));
+        assert_eq!(text, "record.motion = （読めない値）\n");
+        assert!(!text.contains("synthetic-private-motion-value"));
+    }
+}
+
+#[test]
 fn generated_session_names_cannot_copy_private_or_path_like_names() {
     for valid in [
         "20261206-000000",

@@ -20,6 +20,9 @@ use toml::{Table, Value};
 mod release;
 pub use release::ReleaseSettings;
 
+#[cfg(test)]
+mod motion_tests;
+
 pub const DEFAULT_BRIDGE_PORT: u16 = 27_316;
 pub const DEFAULT_BRIDGE_IDENTIFY_WAIT_MS: u64 = 10_000;
 pub const DEFAULT_HUB_PROCESS: &str = "ViveTrackerServer.exe";
@@ -34,6 +37,7 @@ pub struct RunConfig {
     pub calibration_fix_scale: bool,
     pub calibration_scale_history: bool,
     pub space_origin_change: OriginChangePolicy,
+    pub record_motion: bool,
     pub k4: K4Settings,
     pub setup: SetupConfig,
 }
@@ -49,6 +53,7 @@ impl Default for RunConfig {
             calibration_fix_scale: false,
             calibration_scale_history: true,
             space_origin_change: OriginChangePolicy::Notify,
+            record_motion: false,
             k4: K4Settings::default(),
             setup: SetupConfig::default(),
         }
@@ -121,6 +126,7 @@ pub enum ConfigWarning {
     Port,
     BridgeMotion,
     BridgeIdentifyWait,
+    RecordMotion,
     AxisMap,
     BodyRotation,
     BodyOrigin,
@@ -147,6 +153,9 @@ impl ConfigWarning {
             }
             Self::BridgeIdentifyWait => {
                 "bridge.identify_wait_ms は 1,000〜30,000 の整数にしてください。既定値の 10,000 ms を使います。"
+            }
+            Self::RecordMotion => {
+                "record.motion は true または false にしてください。false を使います。"
             }
             Self::AxisMap => {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
@@ -225,6 +234,12 @@ struct ConfigFile {
     k4: K4File,
     tracker: TrackerFile,
     setup: SetupFile,
+    record: RecordConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct RecordConfig {
+    motion: Option<Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -589,6 +604,8 @@ impl RunConfig {
             return Err(ConfigWarning::Port);
         }
         let (bridge, bridge_warning) = config.bridge.into_settings();
+        let record_motion = config.record.motion.as_ref().and_then(Value::as_bool);
+        let invalid_record_motion = config.record.motion.is_some() && record_motion.is_none();
         let axis_map = config
             .space
             .axis_map
@@ -632,10 +649,12 @@ impl RunConfig {
                 calibration_fix_scale: config.calibration.fix_scale,
                 calibration_scale_history: config.calibration.scale_history,
                 space_origin_change,
+                record_motion: record_motion.unwrap_or(false),
                 k4: K4Settings::from_file(config.k4, config.tracker)?,
                 setup,
             },
             bridge_warning
+                .or(invalid_record_motion.then_some(ConfigWarning::RecordMotion))
                 .or(invalid_client_relink_max.then_some(ConfigWarning::ClientRelink))
                 .or(invalid_camera_fps.then_some(ConfigWarning::CameraRate))
                 .or(warning),
