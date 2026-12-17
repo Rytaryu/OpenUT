@@ -32,7 +32,7 @@ const REBIND_QUIET_US: u64 = 1_000_000;
 const DEPART_HOLD_US: u64 = 10_000_000;
 const DEPART_LIVE_US: u64 = 1_000_000;
 const DONGLE_SLOT_COUNT: u8 = 5;
-const MAX_VELOCITY_M_S: f64 = 10.0;
+pub(crate) const MAX_VELOCITY_M_S: f64 = 10.0;
 const MAX_ANGULAR_VELOCITY_RAD_S: f64 = 20.0;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
