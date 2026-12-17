@@ -879,6 +879,7 @@ mod tests {
         use openut_runtime::{ConnId, Slot};
         let row = |label: char| DeviceRow {
             identify_stalled: false,
+            position_estimated: false,
             standby: false,
             tracking_loss_ms: None,
             label: TrackerLabel {

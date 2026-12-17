@@ -371,6 +371,11 @@ fn device_with_serial<'a>(
         ("電源オフ", DeviceTone::Standby)
     } else if preparing {
         ("準備中", DeviceTone::Waiting)
+    } else if row.position_estimated
+        && row.connection != Connection::Disconnected
+        && row.state == Some(UserState::Waiting)
+    {
+        ("位置を推定中", DeviceTone::Waiting)
     } else {
         device_status(row.connection, row.state)
     };

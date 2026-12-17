@@ -138,6 +138,8 @@ pub struct DisplayModel {
 pub struct DeviceRow {
     /// Live runtime guidance while identity reports have not arrived.
     pub identify_stalled: bool,
+    /// Live runtime-only estimate status; log-watch projections leave this false.
+    pub position_estimated: bool,
     pub standby: bool,
     /// Live runtime-only duration; the app adapter supplies its monotonic clock.
     pub tracking_loss_ms: Option<u64>,
@@ -324,6 +326,7 @@ fn device_row(source: &DeviceView, live: &[Notice], tail_length: usize) -> Devic
     };
     DeviceRow {
         identify_stalled: false,
+        position_estimated: false,
         standby: source.standby,
         tracking_loss_ms: None,
         label: device_label(source, tail_length),

@@ -5,6 +5,7 @@ use openut_core::tracker::{Serial, TrackerLabel};
 fn row(connection: Connection, state: Option<UserState>) -> DeviceRow {
     DeviceRow {
         identify_stalled: false,
+        position_estimated: false,
         standby: false,
         tracking_loss_ms: None,
         label: TrackerLabel::default(),
@@ -31,6 +32,86 @@ fn window_mode_distinguishes_integrated_and_log_watch_without_inferring_availabl
             assert!(!window(&display, 60).integrated);
             assert!(trial_window(&display, 60).integrated);
             assert!(trial_window_with_tail_length(&display, 60, 4).integrated);
+        }
+    }
+}
+
+#[test]
+fn estimated_position_changes_only_the_waiting_label_and_keeps_counts_and_advice() {
+    for elapsed in [None, Some(59_999), Some(60_000), Some(760_000)] {
+        let mut display = waiting();
+        let mut lost = row(Connection::Dongle, Some(UserState::Waiting));
+        lost.tracking_loss_ms = elapsed;
+        display.devices = vec![lost, row(Connection::Dongle, Some(UserState::Ok))];
+        let before = trial_window(&display, 60);
+        assert_eq!(before.devices[0].status, "同期中");
+        let before_advice = before.devices[0]
+            .row_advice
+            .as_ref()
+            .map(|advice| (advice.headline.clone(), advice.action.clone(), advice.tone));
+        display.devices[0].position_estimated = true;
+        let estimated = trial_window(&display, 60);
+        assert_eq!(estimated.devices[0].status, "位置を推定中");
+        assert_eq!(estimated.devices[0].tone, DeviceTone::Waiting);
+        assert_eq!(estimated.devices[1].status, "接続済み");
+        assert_eq!(
+            estimated.count.as_deref(),
+            Some("現在トラッキング中：1 / 2")
+        );
+        assert_eq!(estimated.overall, Overall::Waiting);
+        assert!(estimated.line.is_none());
+        assert!(estimated.notices.is_empty());
+        assert_eq!(
+            estimated.devices[0]
+                .row_advice
+                .as_ref()
+                .map(|advice| { (advice.headline.clone(), advice.action.clone(), advice.tone) }),
+            before_advice
+        );
+        assert_eq!(display.devices[0].state, Some(UserState::Waiting));
+
+        display.devices[0].position_estimated = false;
+        assert_eq!(trial_window(&display, 60).devices[0].status, "同期中");
+    }
+}
+
+#[test]
+fn estimated_position_never_overrides_standby_preparing_fault_or_connection_status() {
+    for connection in [
+        Connection::Dongle,
+        Connection::Usb,
+        Connection::Disconnected,
+    ] {
+        for state in [
+            None,
+            Some(UserState::Ok),
+            Some(UserState::Waiting),
+            Some(UserState::Fault),
+        ] {
+            for (standby, preparing) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let mut tracker = row(connection, state);
+                tracker.standby = standby;
+                tracker.identify_stalled = preparing;
+                let expected = {
+                    let before = trial_device(&tracker, 4);
+                    (before.status, before.tone)
+                };
+                tracker.position_estimated = true;
+                let after = trial_device(&tracker, 4);
+                if connection != Connection::Disconnected
+                    && state == Some(UserState::Waiting)
+                    && !standby
+                    && !preparing
+                {
+                    assert_eq!(
+                        (after.status, after.tone),
+                        ("位置を推定中", DeviceTone::Waiting)
+                    );
+                } else {
+                    assert_eq!((after.status, after.tone), expected);
+                }
+            }
         }
     }
 }

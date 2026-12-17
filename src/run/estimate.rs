@@ -109,6 +109,11 @@ impl RuntimeEstimate {
         })
     }
 
+    #[cfg(any(windows, test))]
+    pub(super) fn estimating(&self, dev: u32) -> bool {
+        self.trackers.get(&dev) == Some(&Phase::Estimating)
+    }
+
     pub(super) fn reset_all(&mut self, reason: Reason, at_us: u64) {
         let events = self.engine.reset_all(reason, at_us);
         self.events(events);

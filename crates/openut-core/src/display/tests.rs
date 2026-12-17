@@ -312,6 +312,7 @@ fn tracking_waiting_and_disconnected_rows_use_only_public_states() {
         device(6, None, Phase::Relocalizing),
     ]);
     let model = current(&source, &[]);
+    assert!(model.devices.iter().all(|row| !row.position_estimated));
     let states = |model: &DisplayModel| {
         model
             .devices
@@ -340,6 +341,7 @@ fn tracking_waiting_and_disconnected_rows_use_only_public_states() {
     let r1 = notice(RuleId::R1, Step::Raised, 1, Some(S1), None);
     let r4 = notice(RuleId::R4, Step::Raised, 2, Some(S3), None);
     let model = current(&source, &[r1, r4]);
+    assert!(model.devices.iter().all(|row| !row.position_estimated));
     assert_eq!(model.devices[0].state, Some(UserState::Fault));
     assert_eq!(model.devices[1].state, Some(UserState::Waiting));
     assert_eq!(model.devices[2].state, Some(UserState::Fault));

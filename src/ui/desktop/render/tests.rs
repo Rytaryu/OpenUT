@@ -133,6 +133,7 @@ fn delayed_identity_guidance_fits_its_row_without_overlapping_the_next_tracker()
     let mut display = view::waiting();
     let first = DeviceRow {
         identify_stalled: true,
+        position_estimated: false,
         standby: false,
         tracking_loss_ms: None,
         label: TrackerLabel {
@@ -597,6 +598,7 @@ fn integrated_action_column_stays_96_pixels_without_actions_or_trackers_and_log_
             display.devices = (0..count)
                 .map(|index| DeviceRow {
                     identify_stalled: false,
+                    position_estimated: false,
                     standby: false,
                     tracking_loss_ms: None,
                     label: TrackerLabel {
@@ -1126,6 +1128,103 @@ fn tooltip_frame_uses_the_approved_padding_border_and_secondary_panel() {
     assert_eq!(frame.fill, PANEL_2);
     assert_eq!(frame.stroke, Stroke::new(1.0, LINE));
     assert_eq!(frame.corner_radius, egui::CornerRadius::same(6));
+}
+
+#[test]
+fn native_estimated_position_keeps_the_waiting_marker_columns_and_row_height() {
+    use crate::ui::view;
+    use openut_core::display::{DeviceRow, UserState};
+    use openut_core::tracker::{HubNumber, TrackerLabel};
+
+    for (name_width, row_width) in [(416.0, 928.0), (536.0, 1048.0)] {
+        let mut display = view::waiting();
+        display.devices = (1..=2)
+            .map(|number| DeviceRow {
+                identify_stalled: false,
+                position_estimated: false,
+                standby: false,
+                tracking_loss_ms: None,
+                label: TrackerLabel {
+                    hub_number: Some(HubNumber(number)),
+                    ..Default::default()
+                },
+                serial: None,
+                connection: Connection::Dongle,
+                battery: Some(openut_core::event::Battery {
+                    percent: 72,
+                    charging: None,
+                }),
+                state: Some(if number == 1 {
+                    UserState::Waiting
+                } else {
+                    UserState::Ok
+                }),
+                firmware: Some("synthetic-1.0".into()),
+                host: false,
+            })
+            .collect();
+        let render = |display: &openut_core::display::DisplayModel| {
+            let context = egui::Context::default();
+            context.set_fonts(super::fonts::load().expect("Windows Japanese UI fonts"));
+            let window = view::trial_window_with_tail_length(display, 60, 4);
+            let mut rows = [Rect::NOTHING; 2];
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    for (index, device) in window.devices.iter().enumerate() {
+                        rows[index] = tracker_row(ui, device, false, row_width, name_width);
+                    }
+                },
+            );
+            output.textures_delta.clear();
+            (rows, output.shapes)
+        };
+        let (before_rows, before) = render(&display);
+        display.devices[0].position_estimated = true;
+        let (after_rows, after) = render(&display);
+        assert_eq!(after_rows, before_rows);
+        assert_eq!(after_rows[0].height(), 60.0);
+        for text in [
+            "VIVE Ultimate Tracker 1",
+            "VIVE Ultimate Tracker 2",
+            "synthetic-1.0",
+            "72%",
+        ] {
+            assert_eq!(text_bounds(&after, text), text_bounds(&before, text));
+        }
+        let baseline_status = advice_text(&before, "同期中");
+        let estimated_status = advice_text(&after, "位置を推定中");
+        assert_eq!(estimated_status.pos, baseline_status.pos);
+        assert_eq!(
+            estimated_status.galley.job.sections[0].format.font_id,
+            font(14.0, true)
+        );
+        assert_eq!(
+            estimated_status.galley.job.sections[0].format.color,
+            tone_color(&DeviceTone::Waiting)
+        );
+        assert!(
+            estimated_status.pos.x + estimated_status.galley.size().x
+                < before_rows[0].left() + name_width + 128.0
+        );
+        let marker = |shapes: &[egui::epaint::ClippedShape]| {
+            shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    Shape::Circle(circle)
+                        if circle.stroke == Stroke::new(1.5, tone_color(&DeviceTone::Waiting)) =>
+                    {
+                        Some((circle.center, circle.radius))
+                    }
+                    _ => None,
+                })
+                .expect("waiting indicator")
+        };
+        assert_eq!(marker(&after), marker(&before));
+    }
 }
 
 #[test]
