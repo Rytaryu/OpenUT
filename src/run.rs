@@ -2144,6 +2144,11 @@ mod windows {
     pub(crate) struct AppLog(Option<File>);
 
     impl AppLog {
+        #[cfg(test)]
+        pub(crate) fn from_file(file: File) -> Self {
+            Self(Some(file))
+        }
+
         pub(crate) fn open() -> Self {
             let file = env::var_os("LOCALAPPDATA").and_then(|root| {
                 let folder = PathBuf::from(root).join("OpenUT/logs");

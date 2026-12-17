@@ -51,7 +51,6 @@ pub(super) struct CalibrationRuntime {
     next_poll: Duration,
     last_notice: Option<&'static str>,
     vr_notice: Option<crate::notify::SteamVrNotice>,
-    recalibration_notice: crate::notify::steamvr::RecalibrationNotice,
 }
 
 impl CalibrationRuntime {
@@ -130,7 +129,6 @@ impl CalibrationRuntime {
             next_poll: Duration::ZERO,
             last_notice: None,
             vr_notice: notice_duration.and_then(crate::notify::SteamVrNotice::from_system_fonts),
-            recalibration_notice: Default::default(),
         }
     }
 
@@ -583,27 +581,7 @@ impl CalibrationRuntime {
         }
         self.last_notice = notice;
         if let Some(client) = &self.client {
-            let state = client.state();
-            let epoch = state.connected.then_some(state.connection_epoch);
-            let calibrating = self.flow.is_calibrating();
-            let emit = self.recalibration_notice.observe(
-                view.needs_recalibration,
-                calibrating,
-                epoch,
-                state.calibration_visible,
-                state.hmd_worn,
-            );
             if let Some(notice) = &mut self.vr_notice {
-                if !view.needs_recalibration
-                    || calibrating
-                    || state.calibration_visible
-                    || epoch.is_none()
-                {
-                    notice.cancel_pending_recalibration();
-                }
-                if emit {
-                    notice.recalibration();
-                }
                 // Notice delivery is best effort and must not stop tracker output.
                 let _ = notice.update(client, self.origin + now);
             }
@@ -1002,4 +980,180 @@ fn unix_now_ms() -> u64 {
         .map_or(0, |duration| {
             u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
         })
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use std::collections::VecDeque;
+    use std::num::NonZeroU32;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    use openut_space::fingerprint::{SpaceChangeCause, SpaceFingerprint};
+    use openut_space::{AxisMap, Calibration, Pose, Quat, Vec3};
+
+    use crate::paths::TestDirectory;
+    use crate::steamvr::client::{
+        Backend, OverlayCommand, OverlayResult, SteamVrEvent, TrackedPose,
+    };
+
+    use super::*;
+
+    struct Replay {
+        fingerprint: SpaceFingerprint,
+        events: VecDeque<SteamVrEvent>,
+        commands: Vec<OverlayCommand>,
+    }
+
+    struct ReplayBackend(Arc<Mutex<Replay>>);
+
+    impl Backend for ReplayBackend {
+        fn connect(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn disconnect(&mut self) {}
+        fn poll_event(&mut self) -> Option<SteamVrEvent> {
+            self.0.lock().unwrap().events.pop_front()
+        }
+        fn hmd_worn(&mut self) -> Option<bool> {
+            Some(true)
+        }
+        fn raw_poses(&mut self) -> Vec<TrackedPose> {
+            Vec::new()
+        }
+        fn fingerprint(&mut self) -> Option<SpaceFingerprint> {
+            Some(self.0.lock().unwrap().fingerprint)
+        }
+        fn overlay(&mut self, command: OverlayCommand) -> OverlayResult {
+            self.0.lock().unwrap().commands.push(command);
+            Ok(None)
+        }
+    }
+
+    fn fingerprint(universe: u64, x: f64) -> SpaceFingerprint {
+        SpaceFingerprint::new(
+            universe,
+            Pose {
+                position: Vec3::new(x, 0.0, 0.0),
+                rotation: Quat::IDENTITY,
+            },
+            Some([2.5, 3.0]),
+        )
+        .unwrap()
+    }
+
+    fn wait_for(client: &Client, expected: SpaceFingerprint) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !client.state().connected || client.state().fingerprint != Some(expected) {
+            assert!(
+                Instant::now() < deadline,
+                "synthetic SteamVR replay stalled"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn replayed_space_changes_keep_logs_without_creating_vr_notices() {
+        let scratch = TestDirectory::new().unwrap();
+        let log_path = scratch.0.join("app.log");
+        let mut log = AppLog::from_file(std::fs::File::create(&log_path).unwrap());
+        let config = RunConfig::default();
+        let saved = CalibrationRecord {
+            axis_map: AxisMap::IDENTITY,
+            calibration: Calibration::IDENTITY,
+            position_rms_m: 0.003,
+            sample_count: 120,
+            offset_ms: 0,
+            created_at_unix_s: 100,
+            fingerprint: fingerprint(1, 0.0),
+        };
+        let replay = Arc::new(Mutex::new(Replay {
+            fingerprint: saved.fingerprint,
+            events: VecDeque::new(),
+            commands: Vec::new(),
+        }));
+        let origin = Instant::now();
+        let backend = Arc::clone(&replay);
+        let client = Client::start(origin, move || ReplayBackend(backend)).unwrap();
+        wait_for(&client, saved.fingerprint);
+        let mut runtime = CalibrationRuntime {
+            origin,
+            path: None,
+            attempt_store: AttemptStore::new(None),
+            history_path: None,
+            history_enabled: false,
+            pending_history_clear_at: None,
+            flow: calibration_flow(config, Some(saved)),
+            client: Some(client),
+            board: None,
+            connection_epoch: None,
+            sampling: None,
+            pending_attempt: None,
+            pending_buttons: Vec::new(),
+            button_start_allowed: false,
+            button_refresh_pending: false,
+            tracker_names: Vec::new(),
+            setup_invalidation: None,
+            next_poll: Duration::ZERO,
+            last_notice: None,
+            vr_notice: Some(crate::notify::SteamVrNotice::for_test(Duration::from_secs(
+                10,
+            ))),
+        };
+        let mut pipeline = Pipeline::from_config(NonZeroU32::MIN, 0, config);
+        let mut console = Vec::new();
+        runtime
+            .poll(&mut pipeline, Vec::new, &mut console, &mut log)
+            .unwrap();
+        console.clear();
+        drop(log);
+        let mut log = AppLog::from_file(std::fs::File::create(&log_path).unwrap());
+
+        for (space, cause) in [
+            (
+                fingerprint(2, 0.0),
+                SpaceChangeCause::ChaperoneUniverseHasChanged,
+            ),
+            (fingerprint(2, 0.2), SpaceChangeCause::StandingZeroPoseReset),
+        ] {
+            {
+                let mut replay = replay.lock().unwrap();
+                replay.fingerprint = space;
+                replay.events.push_back(SteamVrEvent::SpaceChangedBy(cause));
+            }
+            wait_for(runtime.client.as_ref().unwrap(), space);
+            // Service the real calibration runtime and its asynchronous notice
+            // client repeatedly, as the runtime does while the HMD is worn.
+            for _ in 0..6 {
+                runtime.next_poll = Duration::ZERO;
+                runtime
+                    .poll(&mut pipeline, Vec::new, &mut console, &mut log)
+                    .unwrap();
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(runtime.flow.view().needs_recalibration);
+            assert_eq!(runtime.flow.active(), (saved.axis_map, saved.calibration));
+        }
+        runtime.client.as_mut().unwrap().shutdown();
+        assert!(replay.lock().unwrap().commands.is_empty());
+        assert_eq!(
+            String::from_utf8(console).unwrap(),
+            "SteamVR の空間が変わりました。キャリブレーションをやり直してください。\n"
+        );
+        drop(log);
+        let log = std::fs::read_to_string(log_path).unwrap();
+        let lines: Vec<_> = log
+            .lines()
+            .map(|line| line.split_once(" UTC ").unwrap().1)
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "SteamVR space changed: universe_same=false origin_translation_m=0.000 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=before_startup trigger=ChaperoneUniverseHasChanged origin_horizontal_m=0.000 origin_vertical_m=0.000 origin_tilt_deg=0.000 action=notify",
+                "SteamVR の空間が変わりました。キャリブレーションをやり直してください。",
+                "SteamVR space changed: universe_same=false origin_translation_m=0.200 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=before_startup trigger=StandingZeroPoseReset origin_horizontal_m=0.200 origin_vertical_m=0.000 origin_tilt_deg=0.000 action=notify",
+            ]
+        );
+    }
 }
