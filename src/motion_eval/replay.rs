@@ -9,6 +9,7 @@ use openut_space::{AxisMap, BodyRotation, Calibration, Pose, Quat, Vec3};
 use crate::motion_record::{
     DeviceClass, Hand, ReadError, Reader, Row, Space, SpaceCause, SteamVrEvent,
 };
+use crate::run::pipeline::MAX_VELOCITY_M_S;
 
 use super::Options;
 use super::report::{
@@ -267,7 +268,7 @@ impl Context {
             && state == 0
             && previous_state == 0
             && finite(measured)
-            && measured.norm() <= 20.0
+            && measured.norm() <= MAX_VELOCITY_M_S
         {
             velocity = measured;
             if let Some(angular) = pose.w.map(v3).filter(|w| finite(*w) && w.norm() <= 20.0) {

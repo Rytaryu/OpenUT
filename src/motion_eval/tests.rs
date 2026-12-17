@@ -1,5 +1,6 @@
 use super::*;
 mod more;
+mod pipeline;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};

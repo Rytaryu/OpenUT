@@ -34,6 +34,7 @@ pub mod trial_io;
 pub use feature_scope::{
     FeatureSet, SelectedFeatures, enabled_features, operation_scope, prepare_options,
 };
+mod estimate;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod motion;
@@ -155,11 +156,14 @@ fn send_measured_packet<S: crate::bridge_out::DatagramSink>(
     bridge: &mut crate::bridge_out::BridgeOut<S>,
     packet: &openut_bridge::Packet,
     at_us: u64,
-    pipeline: &pipeline::Pipeline,
+    pipeline: &mut pipeline::Pipeline,
     latency: &mut latency::PoseLatency,
     motion: Option<&mut crate::motion_record::Pose>,
 ) -> Option<latency::LatencySummary> {
     let sent = bridge.send(packet);
+    if let openut_bridge::Payload::Pose(pose) = &packet.payload {
+        pipeline.learn_estimate_for_sent_device(pose.device);
+    }
     if let Some(row) = motion
         && let openut_bridge::Payload::Pose(pose) = &packet.payload
         && row.dev == Some(pose.device)
@@ -170,6 +174,21 @@ fn send_measured_packet<S: crate::bridge_out::DatagramSink>(
         return latency.observe(at_us, pipeline.measured_pose_age_us(pose));
     }
     None
+}
+
+/// A client/calibration reset can precede the next captured pose. Preserve it
+/// until a real capture stamp exists so the main producer can order/count it.
+#[cfg(any(windows, test))]
+fn take_estimate_events_for_recording(
+    pipeline: &mut pipeline::Pipeline,
+    at: Option<openut_dongle::run::Stamp>,
+    recording: bool,
+) -> Vec<crate::motion_record::Est> {
+    if recording && at.is_none() {
+        Vec::new()
+    } else {
+        pipeline.take_estimate_events()
+    }
 }
 
 #[cfg(windows)]
@@ -300,6 +319,7 @@ mod windows {
             if matches!(
                 warning,
                 crate::config::ConfigWarning::BridgeMotion
+                    | crate::config::ConfigWarning::Estimate
                     | crate::config::ConfigWarning::RecordMotion
             ) {
                 report_notice(warning.message(), &mut io::stdout().lock(), &mut log)?;
@@ -617,6 +637,9 @@ mod windows {
                             },
                             extra_prediction_ms: config.bridge.extra_prediction_ms,
                             stop_horizon_ms: 0,
+                            estimate_mode: config.estimate.mode,
+                            estimate_report: config.estimate.report,
+                            estimate_runaway: config.estimate.runaway,
                         };
                         match super::motion::MotionRecording::open(
                             &local,
@@ -1207,6 +1230,9 @@ mod windows {
                         );
                         resume_shadow = false;
                     }
+                    for update in calibration.reference_updates() {
+                        pipeline.observe_reference_update(update);
+                    }
                     let item = pending_capture.take();
                     let motion_at = match &item {
                         Some(CaptureItem::Report(report)) => Some(Stamp {
@@ -1295,7 +1321,7 @@ mod windows {
                                 &mut bridge,
                                 &packet,
                                 runtime_clock.mono_us(),
-                                &pipeline,
+                                &mut pipeline,
                                 &mut pose_latency,
                                 motion_pose.as_mut(),
                             )
@@ -1303,6 +1329,11 @@ mod windows {
                             log.write(format_args!("{summary}"));
                         }
                     }
+                    let estimate_events = super::take_estimate_events_for_recording(
+                        &mut pipeline,
+                        motion_at,
+                        motion_main.is_some(),
+                    );
                     if let Some(row) = &mut motion_pose
                         && row.out.is_none()
                     {
@@ -1312,7 +1343,7 @@ mod windows {
                         if let Some(space) = pipeline.take_motion_space(at) {
                             main.mark_space(space);
                         }
-                        main.flush(motion_at, motion_pose);
+                        main.flush_with_est(motion_at, motion_pose, estimate_events);
                     }
                     if let Some(writer) = &motion_recording {
                         for notice in writer.notices() {
@@ -1604,6 +1635,9 @@ mod windows {
                 });
                 calibration.finish(log);
                 drop(calibration);
+                if let Some(main) = &mut motion_main {
+                    main.finish_estimates(runtime_clock.now(), pipeline.take_estimate_events());
+                }
                 drop(motion_main);
                 if let Some(writer) = motion_recording {
                     let reason = if result.is_ok() {
@@ -2144,6 +2178,11 @@ mod windows {
     pub(crate) struct AppLog(Option<File>);
 
     impl AppLog {
+        #[cfg(test)]
+        pub(crate) fn from_file(file: File) -> Self {
+            Self(Some(file))
+        }
+
         pub(crate) fn open() -> Self {
             let file = env::var_os("LOCALAPPDATA").and_then(|root| {
                 let folder = PathBuf::from(root).join("OpenUT/logs");
@@ -2247,6 +2286,18 @@ mod windows {
                     " / 名前の表 {name_rows} 行、この起動で追加 {names_added} 行 / 名乗り待ちで渡さなかった姿勢 {} 件 / 電源を切る知らせのあとで渡さなかった姿勢 {} 件",
                     pipeline_stats.identify_wait_poses, pipeline_stats.departing_poses,
                 );
+                if let Some(estimate) = pipeline.estimate_counts() {
+                    let _ = write!(
+                        line,
+                        " / 推定開始 {} 回、固定 {} 回、走り出し {} 回、復帰補間 {} 回、学習リセット {:?}、利用可能な組 {} 個",
+                        estimate.starts,
+                        estimate.holds,
+                        estimate.runaways,
+                        estimate.recoveries,
+                        estimate.resets,
+                        estimate.ready_pairs
+                    );
+                }
                 for tracker in trackers {
                     let _ = write!(line, " / 受信状況　{tracker}");
                 }

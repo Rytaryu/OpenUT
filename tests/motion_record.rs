@@ -17,6 +17,9 @@ fn header() -> Header {
             angular_velocity: AngularVelocity::Local,
             extra_prediction_ms: 0,
             stop_horizon_ms: 0,
+            estimate_mode: openut::config::EstimateMode::Hold,
+            estimate_report: openut::config::EstimateReport::RotationOnly,
+            estimate_runaway: false,
         },
     )
 }

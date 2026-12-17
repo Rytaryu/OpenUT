@@ -14,6 +14,7 @@ struct BackendScript {
     poses: Vec<TrackedPose>,
     pending: VecDeque<SteamVrEvent>,
     read_clock: Option<Rc<Cell<Instant>>>,
+    worn: Option<bool>,
 }
 
 impl Backend for BackendScript {
@@ -26,6 +27,9 @@ impl Backend for BackendScript {
     }
     fn poll_event(&mut self) -> Option<SteamVrEvent> {
         self.pending.pop_front()
+    }
+    fn hmd_worn(&mut self) -> Option<bool> {
+        self.worn
     }
     fn raw_poses(&mut self) -> Vec<TrackedPose> {
         self.reads += 1;
@@ -338,4 +342,228 @@ fn recording_constructor_is_available_without_changing_the_default_client() {
     let origin = Instant::now();
     let mut client = Client::start_with_motion(origin, BackendScript::default, None).unwrap();
     client.shutdown();
+}
+
+#[test]
+fn estimation_only_and_shared_recording_read_the_same_sixty_hz_samples_once() {
+    for recording in [false, true] {
+        let origin = Instant::now();
+        let (producer, recorded) = ClientProducer::test_channel(256);
+        let (references, received) = mpsc::sync_channel(256);
+        let backend = BackendScript {
+            devices: vec![device(0, TrackedDeviceClass::Hmd)],
+            poses: vec![pose(0)],
+            worn: Some(false),
+            ..BackendScript::default()
+        };
+        let mut worker = Worker::new(backend, origin, origin);
+        worker.references = Some(references);
+        worker.motion = recording.then_some(producer);
+        let control = Control::default();
+        let mut now = origin;
+        let end = origin + Duration::from_secs(1);
+        while now < end {
+            worker.poll(now, || now, &control, &outbox());
+            let wait = worker.wait(now, None);
+            assert!(!wait.is_zero());
+            assert!(wait <= RECORD_INTERVAL);
+            now += wait;
+        }
+        worker.poll(end, || end, &control, &outbox());
+        let references: Vec<_> = received
+            .try_iter()
+            .filter_map(|update| match update {
+                ReferenceUpdate::Snapshot(sample) => Some(sample),
+                ReferenceUpdate::Reset { .. } => None,
+            })
+            .collect();
+        assert!((59..=61).contains(&references.len()));
+        assert_eq!(worker.backend.reads, references.len());
+        assert_eq!(worker.backend.discoveries, 2);
+        assert!(
+            references
+                .iter()
+                .all(|sample| sample.dev[0].worn == Some(false))
+        );
+        let recorded: Vec<_> = recorded
+            .try_iter()
+            .filter_map(|row| match row {
+                Row::Vr(sample) => Some(sample),
+                _ => None,
+            })
+            .collect();
+        if recording {
+            assert_eq!(references, recorded);
+        } else {
+            assert!(recorded.is_empty());
+        }
+    }
+}
+
+#[test]
+fn hmd_worn_is_not_added_to_controller_or_tracker_reference_rows() {
+    let origin = Instant::now();
+    let (references, received) = mpsc::sync_channel(4);
+    let backend = BackendScript {
+        devices: vec![
+            device(0, TrackedDeviceClass::Hmd),
+            device(1, TrackedDeviceClass::Controller),
+            device(2, TrackedDeviceClass::GenericTracker),
+        ],
+        poses: vec![pose(0), pose(1), pose(2)],
+        worn: Some(true),
+        ..BackendScript::default()
+    };
+    let mut worker = Worker::new(backend, origin, origin);
+    worker.references = Some(references);
+    worker.poll(origin, || origin, &Control::default(), &outbox());
+    let sample = received
+        .try_iter()
+        .find_map(|update| match update {
+            ReferenceUpdate::Snapshot(sample) => Some(sample),
+            ReferenceUpdate::Reset { .. } => None,
+        })
+        .unwrap();
+    assert_eq!(sample.dev[0].worn, Some(true));
+    assert_eq!(sample.dev[1].worn, None);
+    assert_eq!(sample.dev[2].worn, None);
+}
+
+#[test]
+fn a_full_reference_queue_does_not_wait_or_delay_independent_recording() {
+    let origin = Instant::now();
+    let (producer, recorded) = ClientProducer::test_channel(256);
+    let (references, received) = mpsc::sync_channel(1);
+    let mut worker = Worker::new(BackendScript::default(), origin, origin);
+    worker.references = Some(references);
+    worker.motion = Some(producer);
+    let control = Control::default();
+    // The connection reset fills the reference channel for the whole replay.
+    for n in 0..120 {
+        let now = origin + RECORD_INTERVAL * n;
+        worker.poll(now, || now, &control, &outbox());
+    }
+    assert_eq!(worker.backend.reads, 120);
+    assert_eq!(
+        recorded
+            .try_iter()
+            .filter(|row| matches!(row, Row::Vr(_)))
+            .count(),
+        120
+    );
+    assert!(matches!(
+        received.try_recv().unwrap(),
+        ReferenceUpdate::Reset {
+            reason: ReferenceReset::Connected,
+            ..
+        }
+    ));
+    let now = origin + RECORD_INTERVAL * 120;
+    worker.poll(now, || now, &control, &outbox());
+    let ReferenceUpdate::Snapshot(sample) = received.try_recv().unwrap() else {
+        panic!("missing latest reference snapshot")
+    };
+    assert_eq!(sample.t, 2_000_000);
+    assert!(received.try_recv().is_err());
+}
+
+#[test]
+fn a_reset_marker_survives_a_full_queue_before_new_reference_snapshots() {
+    let origin = Instant::now();
+    let (references, received) = mpsc::sync_channel(1);
+    let mut worker = Worker::new(BackendScript::default(), origin, origin);
+    worker.references = Some(references);
+    let control = Control::default();
+    worker.poll(origin, || origin, &control, &outbox());
+    worker.backend.pending.push_back(SteamVrEvent::SpaceChanged);
+    let changed = origin + EVENT_INTERVAL;
+    worker.poll(changed, || changed, &control, &outbox());
+    assert!(matches!(
+        received.try_recv().unwrap(),
+        ReferenceUpdate::Reset {
+            reason: ReferenceReset::Connected,
+            ..
+        }
+    ));
+    let resumed = changed + Duration::from_millis(1);
+    worker.poll(resumed, || resumed, &control, &outbox());
+    assert_eq!(
+        received.try_recv().unwrap(),
+        ReferenceUpdate::Reset {
+            at_us: 500_000,
+            reason: ReferenceReset::SpaceChanged,
+        }
+    );
+    let later = changed + RECORD_INTERVAL;
+    worker.poll(later, || later, &control, &outbox());
+    assert!(matches!(
+        received.try_recv().unwrap(),
+        ReferenceUpdate::Snapshot(_)
+    ));
+    worker.backend.pending.push_back(SteamVrEvent::Quit);
+    let stopped = origin + EVENT_INTERVAL * 2;
+    let before = stopped - RECORD_INTERVAL;
+    worker.poll(before, || before, &control, &outbox());
+    worker.poll(stopped, || stopped, &control, &outbox());
+    // Draining a full channel must still allow the retained disconnect marker
+    // to arrive before the delayed reconnect is attempted.
+    assert!(matches!(
+        received.try_recv().unwrap(),
+        ReferenceUpdate::Snapshot(_)
+    ));
+    let later = stopped + Duration::from_millis(1);
+    worker.poll(later, || later, &control, &outbox());
+    assert!(matches!(
+        received.try_recv().unwrap(),
+        ReferenceUpdate::Reset {
+            reason: ReferenceReset::Disconnected,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn reference_constructor_and_empty_main_thread_drain_do_not_require_recording() {
+    let origin = Instant::now();
+    let mut client =
+        Client::start_with_estimation(origin, BackendScript::default, None, true).unwrap();
+    // A drain always ends immediately, including while the worker is starting.
+    assert!(client.reference_updates().count() <= REFERENCE_CAPACITY);
+    client.shutdown();
+}
+
+#[test]
+fn repeated_pending_resets_preserve_the_earliest_capture_time_boundary() {
+    let origin = Instant::now();
+    let (references, received) = mpsc::sync_channel(1);
+    let mut worker = Worker::new(BackendScript::default(), origin, origin);
+    worker.references = Some(references);
+    let control = Control::default();
+    worker.poll(origin, || origin, &control, &outbox());
+    worker.motion_event(
+        origin + Duration::from_millis(100),
+        crate::motion_record::SteamVrEvent::SpaceChanged,
+        None,
+    );
+    worker.motion_event(
+        origin + Duration::from_millis(200),
+        crate::motion_record::SteamVrEvent::Disconnected,
+        None,
+    );
+    assert!(matches!(
+        received.try_recv().unwrap(),
+        ReferenceUpdate::Reset {
+            reason: ReferenceReset::Connected,
+            ..
+        }
+    ));
+    let flushed = origin + Duration::from_millis(210);
+    worker.poll(flushed, || flushed, &control, &outbox());
+    assert_eq!(
+        received.try_recv().unwrap(),
+        ReferenceUpdate::Reset {
+            at_us: 100_000,
+            reason: ReferenceReset::SpaceChanged
+        }
+    );
 }

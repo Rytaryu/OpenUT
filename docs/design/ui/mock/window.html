@@ -142,9 +142,17 @@
   const sc = Object.assign({}, window.OpenUTScenes[key]);
   // ?rel=a,b: cards of release.md 2.2 (#583) at the end of the list of notices (words.rel.card). ?ops=nopair, nosetup,
   // track: the entries of what this build cannot do are not shown (release.md 6.2; design 1.3).
-  const relCards = (q.get("rel") || "").split(",").filter(Boolean).map((k) => {
+  const relCards = (q.get("rel") || "").split(",").flatMap((k) => {
     const C = W.rel.card, [name, arg] = k.split(":");
-    return typeof C[name] === "function" ? C[name](arg) : C[name];
+    switch (name) {
+      case "registered": return C.registered;
+      case "registeredVr": return C.registeredVr;
+      case "noVr": return C.noVr;
+      case "regFailed": return C.regFailed;
+      case "updated": return C.updated(arg);
+      case "firmware": return C.firmware(arg);
+      default: return [];
+    }
   });
   const ops = q.get("ops") || sc.ops || "";
   // ?err=closefail: the one line when the pairing admission could not be closed (#732; copy.md 1; design k5-pairing.md

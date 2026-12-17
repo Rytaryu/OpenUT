@@ -920,6 +920,7 @@ impl Session<'_> {
             MotionRow::Space(_) => "space",
             MotionRow::SteamVr(_) => "steamvr",
             MotionRow::Gap(_) => "gap",
+            MotionRow::Est(_) => "est",
             MotionRow::Clock(_) => "clock",
             MotionRow::Footer(_) => "footer",
         };

@@ -68,13 +68,16 @@ pub fn parse_line(line: &[u8]) -> Result<ParsedLine, ParseError> {
 }
 
 const KINDS: &[&str] = &[
-    "header", "pose", "vr", "space", "steamvr", "gap", "clock", "footer",
+    "header", "pose", "vr", "est", "space", "steamvr", "gap", "clock", "footer",
 ];
 const SETTINGS: &[&str] = &[
     "send_velocity",
     "angular_velocity",
     "extra_prediction_ms",
     "stop_horizon_ms",
+    "estimate_mode",
+    "estimate_report",
+    "estimate_runaway",
 ];
 const VR_DEVICE: &[&str] = &["i", "c", "hand", "on", "ok", "r", "p", "q", "worn"];
 
@@ -95,6 +98,16 @@ fn fields(kind: &str) -> Option<&'static [&'static str]> {
             "type", "t", "slot", "dev", "seq", "st", "fl", "p", "q", "v", "w", "tt", "out",
         ],
         "vr" => &["type", "t", "dev"],
+        "est" => &[
+            "type",
+            "t",
+            "dev",
+            "event",
+            "ref",
+            "score_mm",
+            "offset_mm",
+            "reason",
+        ],
         "space" => &[
             "type",
             "t",
@@ -127,6 +140,7 @@ fn required_nullable_fields(value: &Value, kind: &str) -> bool {
         "header" => &["dongle_session"],
         "pose" => &["dev", "p", "q", "v", "w", "out"],
         "space" => &["calibration"],
+        "est" => &["ref", "score_mm", "reason"],
         _ => &[],
     };
     fields.iter().all(|field| value.get(*field).is_some())
@@ -159,6 +173,25 @@ fn valid(row: &Row) -> bool {
                 && finite(device.p)
                 && finite(device.q)
         }),
+        Row::Est(est) => {
+            [
+                "start", "hold", "switch", "resume", "recover", "tracked", "runaway", "reset",
+            ]
+            .contains(&est.event.as_str())
+                && est.reason.as_deref().is_none_or(|reason| {
+                    [
+                        "calibration",
+                        "space_change",
+                        "reconnect",
+                        "state3",
+                        "outlier",
+                        "ref_lost",
+                        "no_model",
+                        "not_ready",
+                    ]
+                    .contains(&reason)
+                })
+        }
         Row::Space(space) => {
             space.axis_map.parse::<openut_space::AxisMap>().is_ok()
                 && space
