@@ -187,6 +187,11 @@
       notifyDesktop: "デスクトップに通知を表示する",
       freq: "電源周波数",
       freqs: ["50Hz", "60Hz"],
+      // The switch of the position estimate while a tracker has lost tracking (loss-estimation.md 9.2, 16.3; #1034).
+      // On (default): a sound when a tracker loses tracking (and another when it is back), and meanwhile the position
+      // follows the body. Off: no sound, and the position stays where tracking stopped (R-5, as before). The name says
+      // both, so it says what the switch changes; the words are those of the row hint (トラッキングが{W}止まっています).
+      estimate: "トラッキングが止まったら音で知らせ、位置を体の動きに合わせて動かす",
       on: "オン",
       off: "オフ",
       app: "OpenUT",
