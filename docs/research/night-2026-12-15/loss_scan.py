@@ -21,6 +21,25 @@ def twist_deg(q,axis):  # rotation about world axis index (1=x,2=y,3=z) containe
     w=q[0]; v=q[axis]; n=math.hypot(w,v)
     if n<1e-9: return 180.0
     return 2*math.degrees(math.atan2(abs(v),abs(w)))
+def close_episode(ep,ended,cur):
+    # cur is the tracking report that ends the episode (None when a gap ends it).
+    rec=dict(start=ep['start'],dur=ep['tend']-ep['t0'],n=ep['n'],sc=dict(ep['sc']),path=ep['path'],avint=ep['avint'],
+             avmean=ep['avsum']/max(1,ep['n']),avmax=ep['avmax'],npos=len(ep['pos_set']),zero=ep['zero'],velnz=ep['velnz'],
+             maxdev=ep['maxdev'],ended=ended)
+    rec['netrot']=qang(qmul(qconj(ep['q0']),ep['qend']))
+    rec['from_tracking']=ep['last_tr'] is not None   # a tracking report preceded the episode in the same segment
+    if cur is not None:
+        q=cur['q']; t=cur['t']
+        lc=ep['lastcur']; j=qmul(q,qconj(lc['q']))  # world-frame orientation step at recovery (last lost report -> first tracking report)
+        rec['jump']=qang(j); rec['jdt']=t-lc['t']; rec['jav']=math.degrees(lc['avn'])*(t-lc['t']) if lc['avn']==lc['avn'] else float('nan')
+        rec['jtw']=tuple(twist_deg(j,i) for i in (1,2,3))
+    if ep['last_tr'] is not None and cur is not None:
+        pos=cur['pos']
+        rec['disp']=math.dist(ep['last_tr']['pos'],pos)
+        rec['dispv']=tuple(pos[i]-ep['last_tr']['pos'][i] for i in range(3))
+        pre=ep['pre']  # entry step too: last tracked -> first lost
+        if pre is not None: rec['ejump']=qang(qmul(ep['q0'],qconj(pre['q'])))
+    return rec
 st = {}   # per tracker state
 eps = collections.defaultdict(list)
 strings = collections.Counter(); kinds=collections.Counter(); lens=collections.Counter()
@@ -63,11 +82,18 @@ for f in files:
             tail[(name,'trk' if s==2 else 'lost')][(p[34:36].hex()=='0000', p[37:39].hex() if ln>=39 else '', b[12+ln:].hex()[-4:])]+=0  # placeholder
             pv=S['prev']
             gap = pv is not None and t-pv['t']>1.0
-            if gap: S['gaps']+=1
             avn=math.sqrt(sum(x*x for x in av)) if all(x==x for x in av) else float('nan')
             cur=dict(t=t,wall=wall,pos=pos,q=q,s=s,av=av,avn=avn,vel=vel)
             ep=S['ep']
-            if s!=2 and not gap:
+            if gap:
+                # A gap in the reports (more than 1 s) ends the segment. Close the open episode as 'gap' and
+                # forget the tracking state from before the gap: an episode after the gap counts as "started
+                # from tracking" only if a tracking report arrives in the same segment.
+                S['gaps']+=1
+                if ep is not None:
+                    eps[name].append(close_episode(ep,'gap',None)); S['ep']=None; ep=None
+                S['last_tr']=None; pv=None
+            if s!=2:
                 if ep is None:
                     ep=S['ep']=dict(start=wall,t0=t,n=0,sc=collections.Counter(),path=0.0,avsum=0.0,avmax=0.0,avint=0.0,pos_set=set(),zero=0,
                                     last_tr=S['last_tr'],q0=q,velnz=0,maxdev=0.0,qpath=[],pre=pv)
@@ -86,21 +112,8 @@ for f in files:
                 ep['qend']=q; ep['tend']=t; ep['lastcur']=cur
             else:
                 if ep is not None:
-                    rec=dict(start=ep['start'],dur=ep['tend']-ep['t0'],n=ep['n'],sc=dict(ep['sc']),path=ep['path'],avint=ep['avint'],
-                             avmean=ep['avsum']/max(1,ep['n']),avmax=ep['avmax'],npos=len(ep['pos_set']),zero=ep['zero'],velnz=ep['velnz'],
-                             maxdev=ep['maxdev'],ended='gap' if gap else 'recovered')
-                    rec['netrot']=qang(qmul(qconj(ep['q0']),ep['qend']))
-                    if ep['last_tr'] is not None and not gap:
-                        rec['disp']=math.dist(ep['last_tr']['pos'],pos)
-                        rec['dispv']=tuple(pos[i]-ep['last_tr']['pos'][i] for i in range(3))
-                        lc=ep['lastcur']; j=qmul(q,qconj(lc['q']))  # world-frame jump at recovery
-                        rec['jump']=qang(j); rec['jdt']=t-lc['t']; rec['jav']=math.degrees(lc['avn'])*(t-lc['t']) if lc['avn']==lc['avn'] else float('nan')
-                        rec['jtw']=tuple(twist_deg(j,i) for i in (1,2,3))
-                        # entry jump too: last tracked -> first lost
-                        pre=ep['pre']
-                        if pre is not None: rec['ejump']=qang(qmul(ep['q0'],qconj(pre['q'])))
-                    eps[name].append(rec); S['ep']=None
-                if s==2: S['last_tr']=cur
+                    eps[name].append(close_episode(ep,'recovered',cur)); S['ep']=None
+                S['last_tr']=cur
             S['prev']=cur
 pickle.dump(dict(eps=dict(eps),st={k:dict(cnt=dict(v['cnt']),flagc=dict(v['flagc']),gaps=v['gaps'],first=v['first'],last=v['last']) for k,v in st.items()},strings=dict(strings),kinds=dict(kinds),lens=dict(lens)),open(out,'wb'))
 print('poses',n,'files',len(files),'kinds',dict(kinds),'lens',dict(lens))
