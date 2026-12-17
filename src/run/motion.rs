@@ -127,6 +127,9 @@ impl MotionRecording {
                     angular_velocity: crate::motion_record::AngularVelocity::Off,
                     extra_prediction_ms: 0,
                     stop_horizon_ms: 0,
+                    estimate_mode: crate::config::EstimateMode::Hold,
+                    estimate_report: crate::config::EstimateReport::RotationOnly,
+                    estimate_runaway: false,
                 };
                 let initial_space = Space {
                     t: 0,
@@ -275,7 +278,24 @@ impl MainProducer {
         self.pending_gap = self.pending_gap.saturating_add(count);
         self.output.dropped(count);
     }
+    /// Shutdown has no matching outgoing pose for retained estimator events.
+    /// Count them before the final flush so a main-source gap can be emitted;
+    /// the shared dropped total also preserves the count if the queue is full.
+    pub(crate) fn finish_estimates(&mut self, at: Stamp, events: Vec<crate::motion_record::Est>) {
+        self.lose(events.len() as u64);
+        self.flush(at, None);
+    }
+
     pub(crate) fn flush(&mut self, at: Stamp, pose: Option<Pose>) {
+        self.flush_with_est(at, pose, Vec::new());
+    }
+    pub(crate) fn flush_with_est(
+        &mut self,
+        at: Stamp,
+        pose: Option<Pose>,
+        events: Vec<crate::motion_record::Est>,
+    ) {
+        let event_count = events.len() as u64;
         let t = self.output.t(at.mono_us);
         if self.pending_gap > 0 {
             let row = Row::Gap(Gap::main_queue(
@@ -287,6 +307,7 @@ impl MainProducer {
                 if pose.is_some() {
                     self.lose(1);
                 }
+                self.lose(event_count);
                 return;
             }
             self.pending_gap = 0;
@@ -297,6 +318,7 @@ impl MainProducer {
                 if pose.is_some() {
                     self.lose(1);
                 }
+                self.lose(event_count);
                 return;
             }
             self.pending_space = None;
@@ -304,9 +326,17 @@ impl MainProducer {
         if let Some(mut pose) = pose {
             pose.t = t;
             if !self.output.send(Row::Pose(pose), at) {
-                self.lose(1);
+                self.lose(1 + event_count);
+                return;
+            }
+            for mut event in events {
+                event.t = t;
+                if !self.output.send(Row::Est(event), at) {
+                    self.lose(1);
+                }
             }
         } else {
+            self.lose(event_count);
             self.output.heartbeat(at);
         }
     }

@@ -82,7 +82,11 @@ impl CalibrationRuntime {
                 }
             });
         let flow = calibration_flow(config, saved);
-        let client = match steamvr::start_with_motion(origin, motion(&flow)) {
+        let client = match steamvr::start_with_estimation(
+            origin,
+            motion(&flow),
+            config.estimate.mode == crate::config::EstimateMode::Estimate,
+        ) {
             Ok(client) => Some(client),
             Err(error) => {
                 log.write(format_args!(
@@ -142,6 +146,14 @@ impl CalibrationRuntime {
 
     pub(super) fn client_state(&self) -> Option<crate::steamvr::client::ClientState> {
         self.client.as_ref().map(Client::state)
+    }
+
+    pub(super) fn reference_updates(
+        &self,
+    ) -> impl Iterator<Item = crate::steamvr::client::ReferenceUpdate> + '_ {
+        self.client
+            .iter()
+            .flat_map(|client| client.reference_updates())
     }
 
     pub(super) fn usable_for_current_space(&self) -> bool {

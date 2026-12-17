@@ -163,6 +163,7 @@ fn detached_client_with_capacity(capacity: usize) -> (Client, Outbox, Receiver<O
         commands,
         events,
         samples,
+        references: mpsc::sync_channel(REFERENCE_CAPACITY).1,
         thread: None,
     };
     (client, outbox, requests)

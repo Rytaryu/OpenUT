@@ -55,6 +55,9 @@ fn report_zip_excludes_motion_record_names_and_synthetic_room_coordinates() -> i
                 angular_velocity: AngularVelocity::Local,
                 extra_prediction_ms: 0,
                 stop_horizon_ms: 0,
+                estimate_mode: crate::config::EstimateMode::Hold,
+                estimate_report: crate::config::EstimateReport::RotationOnly,
+                estimate_runaway: false,
             },
         )),
         Row::Pose(Pose {

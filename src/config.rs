@@ -14,7 +14,7 @@ use openut_runtime::setup::{
 };
 use openut_space::origin_change::OriginChangePolicy;
 use openut_space::{AxisMap, BodyOrigin, BodyRotation, Handedness, SignedAxis};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
 mod release;
@@ -38,6 +38,7 @@ pub struct RunConfig {
     pub calibration_scale_history: bool,
     pub space_origin_change: OriginChangePolicy,
     pub record_motion: bool,
+    pub estimate: EstimateSettings,
     pub k4: K4Settings,
     pub setup: SetupConfig,
 }
@@ -54,10 +55,34 @@ impl Default for RunConfig {
             calibration_scale_history: true,
             space_origin_change: OriginChangePolicy::Notify,
             record_motion: false,
+            estimate: EstimateSettings::default(),
             k4: K4Settings::default(),
             setup: SetupConfig::default(),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimateMode {
+    #[default]
+    Hold,
+    Estimate,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimateReport {
+    #[default]
+    RotationOnly,
+    Tracked,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct EstimateSettings {
+    pub mode: EstimateMode,
+    pub report: EstimateReport,
+    pub runaway: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +152,7 @@ pub enum ConfigWarning {
     BridgeMotion,
     BridgeIdentifyWait,
     RecordMotion,
+    Estimate,
     AxisMap,
     BodyRotation,
     BodyOrigin,
@@ -156,6 +182,9 @@ impl ConfigWarning {
             }
             Self::RecordMotion => {
                 "record.motion は true または false にしてください。false を使います。"
+            }
+            Self::Estimate => {
+                "estimate.mode は 'hold' か 'estimate'、report は 'rotation_only' か 'tracked'、runaway は true または false にしてください。不正な項目には既定値を使います。"
             }
             Self::AxisMap => {
                 "space.axis_map は向きを反転しない軸の組にしてください。既定値を使います。"
@@ -235,6 +264,49 @@ struct ConfigFile {
     tracker: TrackerFile,
     setup: SetupFile,
     record: RecordConfig,
+    estimate: EstimateFile,
+}
+
+#[derive(Default, Deserialize)]
+struct EstimateFile {
+    mode: Option<Value>,
+    report: Option<Value>,
+    runaway: Option<Value>,
+}
+
+impl EstimateFile {
+    fn into_settings(self) -> (EstimateSettings, Option<ConfigWarning>) {
+        let mode = self
+            .mode
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(|value| match value {
+                "hold" => Some(EstimateMode::Hold),
+                "estimate" => Some(EstimateMode::Estimate),
+                _ => None,
+            });
+        let report = self
+            .report
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(|value| match value {
+                "rotation_only" => Some(EstimateReport::RotationOnly),
+                "tracked" => Some(EstimateReport::Tracked),
+                _ => None,
+            });
+        let runaway = self.runaway.as_ref().and_then(Value::as_bool);
+        let invalid = (self.mode.is_some() && mode.is_none())
+            || (self.report.is_some() && report.is_none())
+            || (self.runaway.is_some() && runaway.is_none());
+        (
+            EstimateSettings {
+                mode: mode.unwrap_or_default(),
+                report: report.unwrap_or_default(),
+                runaway: runaway.unwrap_or_default(),
+            },
+            invalid.then_some(ConfigWarning::Estimate),
+        )
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -604,6 +676,7 @@ impl RunConfig {
             return Err(ConfigWarning::Port);
         }
         let (bridge, bridge_warning) = config.bridge.into_settings();
+        let (estimate, estimate_warning) = config.estimate.into_settings();
         let record_motion = config.record.motion.as_ref().and_then(Value::as_bool);
         let invalid_record_motion = config.record.motion.is_some() && record_motion.is_none();
         let axis_map = config
@@ -650,10 +723,12 @@ impl RunConfig {
                 calibration_scale_history: config.calibration.scale_history,
                 space_origin_change,
                 record_motion: record_motion.unwrap_or(false),
+                estimate,
                 k4: K4Settings::from_file(config.k4, config.tracker)?,
                 setup,
             },
             bridge_warning
+                .or(estimate_warning)
                 .or(invalid_record_motion.then_some(ConfigWarning::RecordMotion))
                 .or(invalid_client_relink_max.then_some(ConfigWarning::ClientRelink))
                 .or(invalid_camera_fps.then_some(ConfigWarning::CameraRate))

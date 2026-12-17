@@ -23,13 +23,19 @@ pub fn start(origin: std::time::Instant) -> std::io::Result<client::Client> {
     client::Client::start(origin, ffi::OpenVrBackend::running_only)
 }
 
-/// Runtime-only motion recording; the watcher retains its existing read cadence.
+/// One native read serves estimation and motion collection.
 #[cfg(windows)]
-pub(crate) fn start_with_motion(
+pub(crate) fn start_with_estimation(
     origin: std::time::Instant,
     motion: Option<crate::run::motion::ClientProducer>,
+    estimate_enabled: bool,
 ) -> std::io::Result<client::Client> {
-    client::Client::start_with_motion(origin, ffi::OpenVrBackend::running_only, motion)
+    client::Client::start_with_estimation(
+        origin,
+        ffi::OpenVrBackend::running_only,
+        motion,
+        estimate_enabled,
+    )
 }
 
 /// Connects the log watcher only to an already running SteamVR instance.

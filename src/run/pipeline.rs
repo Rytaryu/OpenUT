@@ -275,6 +275,7 @@ pub struct Pipeline {
     motion_pose: Option<crate::motion_record::Pose>,
     motion_space: Option<crate::motion_record::SpaceCause>,
     calibration_present: bool,
+    estimate: Option<super::estimate::RuntimeEstimate>,
 }
 
 impl Pipeline {
@@ -289,6 +290,7 @@ impl Pipeline {
             )
             .with_angular_velocity(config.bridge.angular_velocity)
             .with_identify_wait_ms(config.bridge.identify_wait_ms)
+            .with_estimation(config.estimate)
     }
 
     pub fn new(
@@ -329,7 +331,75 @@ impl Pipeline {
             motion_pose: None,
             motion_space: None,
             calibration_present: false,
+            estimate: None,
         }
+    }
+
+    pub fn with_estimation(mut self, settings: crate::config::EstimateSettings) -> Self {
+        self.estimate = (settings.mode == crate::config::EstimateMode::Estimate)
+            .then(|| super::estimate::RuntimeEstimate::new(settings));
+        self
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn observe_reference_update(
+        &mut self,
+        update: crate::steamvr::client::ReferenceUpdate,
+    ) {
+        use crate::steamvr::client::ReferenceUpdate;
+        let Some(estimate) = &mut self.estimate else {
+            return;
+        };
+        match update {
+            ReferenceUpdate::Snapshot(snapshot) => estimate.reference_snapshot(snapshot),
+            ReferenceUpdate::Reset { at_us, .. } => estimate.reference_reset(at_us),
+        }
+    }
+
+    /// Observes a shared-clock SteamVR sample without waiting for a future pose.
+    pub fn observe_vr_references(&mut self, snapshot: crate::motion_record::Vr) {
+        if let Some(estimate) = &mut self.estimate {
+            estimate.reference_snapshot(snapshot);
+        }
+    }
+
+    /// Defers a client-thread space/disconnect event until its shared-clock time.
+    pub fn observe_reference_space_change(&mut self, at_us: u64) {
+        if let Some(estimate) = &mut self.estimate {
+            estimate.reference_reset(at_us);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_estimate_learn_probe(&mut self, probe: impl FnMut() + Send + 'static) {
+        self.estimate
+            .as_mut()
+            .expect("test enables estimation")
+            .learn_probe = Some(Box::new(probe));
+    }
+
+    /// Must follow the last bridge send attempt for the prepared input.
+    pub fn learn_estimate_after_send(&mut self) {
+        if let Some(estimate) = &mut self.estimate {
+            estimate.learn_after_send();
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn learn_estimate_for_sent_device(&mut self, dev: u8) {
+        if let Some(estimate) = &mut self.estimate {
+            estimate.learn_for_device(dev);
+        }
+    }
+
+    pub fn take_estimate_events(&mut self) -> Vec<crate::motion_record::Est> {
+        self.estimate
+            .as_mut()
+            .map_or_else(Vec::new, |estimate| estimate.take_events())
+    }
+
+    pub fn estimate_counts(&self) -> Option<super::estimate::Counts> {
+        self.estimate.as_ref().map(|estimate| estimate.counts())
     }
 
     /// Configure the output origin before routing reports. The constructor
@@ -419,7 +489,17 @@ impl Pipeline {
 
     /// Replaces both parts of the transform before the next pose is sent.
     pub fn set_calibration(&mut self, axis_map: AxisMap, calibration: Calibration) {
+        let reapplied = self.calibration_present && self.mapping == (axis_map, calibration);
         self.set_recorded_calibration(axis_map, Some(calibration));
+        // A completed calibration is a new learning epoch even when its fitted
+        // numbers happen to equal the previous transform. Periodic snapshots
+        // use set_recorded_calibration and do not repeatedly discard learning.
+        if reapplied && let Some(estimate) = &mut self.estimate {
+            estimate.reset_all(
+                openut_space::estimate::Reason::Calibration,
+                self.table.now_us(),
+            );
+        }
     }
 
     /// Retains the distinction between an absent transform and a fitted identity.
@@ -445,6 +525,13 @@ impl Pipeline {
         // Copy even signed-zero changes exactly, as the pre-recording pipeline did.
         self.mapping = mapping;
         self.calibration_present = calibration.is_some();
+        if changed && let Some(estimate) = &mut self.estimate {
+            estimate.reset_all(
+                openut_space::estimate::Reason::Calibration,
+                self.table.now_us(),
+            );
+            estimate.calibrated(calibration.is_some(), self.table.now_us());
+        }
         if changed && self.motion_recording && self.motion_space.is_none() {
             self.motion_space = Some(crate::motion_record::SpaceCause::Calibration);
         }
@@ -456,6 +543,12 @@ impl Pipeline {
 
     /// Called when a space event changes or invalidates the active mapping.
     pub fn mark_motion_space_change(&mut self) {
+        if let Some(estimate) = &mut self.estimate {
+            estimate.reset_all(
+                openut_space::estimate::Reason::SpaceChange,
+                self.table.now_us(),
+            );
+        }
         if self.motion_recording {
             self.motion_space = Some(crate::motion_record::SpaceCause::SpaceChange);
         }
@@ -592,7 +685,7 @@ impl Pipeline {
             if self.connections.get(&tracker.0).is_some_and(|c| c.departing.is_some()));
         self.expire_departures(true);
         let previously_known = self.devices.len();
-        let (pose, sample) = match event {
+        let (mut pose, sample) = match event {
             DongleEvent::Pose { .. } if departing_pose => {
                 self.stats.departing_poses = self.stats.departing_poses.saturating_add(1);
                 (None, None)
@@ -648,6 +741,13 @@ impl Pipeline {
             }
             _ => (None, None),
         };
+
+        if let Some(estimate) = &mut self.estimate
+            && let Some(pose) = &mut pose
+            && let DongleEvent::Pose { sample, .. } = event
+        {
+            estimate.prepare(received_us, sample.tracking_status, pose);
+        }
 
         if self.motion_recording
             && let DongleEvent::Pose { tracker, sample } = event
@@ -810,6 +910,9 @@ impl Pipeline {
         self.end_long_loss(tracker, LongLossEnd::Disconnected);
         if let Some(device) = self.connections.remove(&tracker.0).and_then(|c| c.device) {
             self.devices[usize::from(device)].reset_pose();
+            if let Some(estimate) = &mut self.estimate {
+                estimate.reset_tracker(u32::from(device), self.table.now_us());
+            }
         }
     }
 
@@ -990,6 +1093,9 @@ impl Pipeline {
                         });
                         if let Some(device) = connection.device.take() {
                             self.devices[usize::from(device)].reset_pose();
+                            if let Some(estimate) = &mut self.estimate {
+                                estimate.reset_tracker(u32::from(device), self.table.now_us());
+                            }
                         }
                     }
                 }
@@ -1147,6 +1253,9 @@ impl Pipeline {
         }
         if !another_device_owns_serial && current.serial.is_none() {
             current.serial = Some(serial);
+        }
+        if another_device_owns_serial && let Some(estimate) = &mut self.estimate {
+            estimate.reset_tracker(u32::from(device), self.table.now_us());
         }
     }
 
@@ -1405,6 +1514,9 @@ impl Pipeline {
         };
         let connection = self.connections.get_mut(&tracker.0)?;
         connection.device = Some(device);
+        if let Some(estimate) = &mut self.estimate {
+            estimate.reset_tracker(u32::from(device), self.table.now_us());
+        }
         connection.preferred_number = preferred;
         connection.name_checked_on = date;
         Some(device)
@@ -1556,5 +1668,27 @@ fn safe_label(label: TrackerLabel) -> char {
         label.0
     } else {
         '?'
+    }
+}
+
+#[cfg(test)]
+mod estimate_feed_tests {
+    use super::*;
+    #[test]
+    fn shared_client_updates_are_accepted_without_estimation_or_waiting() {
+        let mut pipeline = Pipeline::new(
+            NonZeroU32::MIN,
+            0,
+            AxisMap::IDENTITY,
+            BodyRotation::IDENTITY,
+        );
+        pipeline.observe_reference_update(crate::steamvr::client::ReferenceUpdate::Reset {
+            at_us: 50,
+            reason: crate::steamvr::client::ReferenceReset::Disconnected,
+        });
+        pipeline.observe_reference_update(crate::steamvr::client::ReferenceUpdate::Snapshot(
+            crate::motion_record::Vr { t: 60, dev: vec![] },
+        ));
+        assert!(pipeline.estimate_counts().is_none());
     }
 }

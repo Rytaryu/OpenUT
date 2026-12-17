@@ -36,6 +36,8 @@ const DISTANCE_INTERVAL: Duration = Duration::from_secs(1);
 const RECORD_INTERVAL: Duration = Duration::from_nanos(1_000_000_000_u64.div_ceil(60));
 const EVENT_CAPACITY: usize = 64;
 const SAMPLE_CAPACITY: usize = 64;
+#[cfg(any(windows, test))]
+const REFERENCE_CAPACITY: usize = 64;
 const OVERLAY_CAPACITY: usize = 16;
 const REJECTED_CONTROLLER_CAPACITY: usize = 32;
 const CONTROLLER_CAPACITY: usize = 64;
@@ -61,7 +63,7 @@ pub trait Backend {
         None
     }
     fn raw_poses(&mut self) -> Vec<TrackedPose>;
-    /// Cached recording metadata; strings and persistent identities never leave the adapter.
+    /// Cached recording/reference metadata; persistent identities stay in the adapter.
     #[cfg(any(windows, test))]
     fn motion_devices(&mut self) -> Vec<MotionDevice> {
         Vec::new()
@@ -133,7 +135,7 @@ pub enum TrackedDeviceClass {
     Other,
 }
 
-/// Session-local discovery values, refreshed once per second only when recording is enabled.
+/// Session-local discovery, refreshed once per second when recording or estimating.
 #[cfg(any(windows, test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MotionDevice {
@@ -141,6 +143,23 @@ pub struct MotionDevice {
     pub class: TrackedDeviceClass,
     pub hand: Option<ControllerHand>,
     pub openut: bool,
+}
+
+/// A bounded copy of the same raw read used by motion recording. Values use
+/// the dongle capture's monotonic origin and never contain persistent IDs.
+#[cfg(any(windows, test))]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ReferenceUpdate {
+    Snapshot(crate::motion_record::Vr),
+    Reset { at_us: u64, reason: ReferenceReset },
+}
+
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReferenceReset {
+    Connected,
+    Disconnected,
+    SpaceChanged,
 }
 
 /// Coarse metrics only; no position, orientation or persistent identity crosses the worker.
@@ -773,6 +792,8 @@ pub struct Client {
     commands: SyncSender<OverlayRequest>,
     events: Receiver<ClientEvent>,
     samples: Receiver<CalibrationBatch>,
+    #[cfg(any(windows, test))]
+    references: Receiver<ReferenceUpdate>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -786,14 +807,28 @@ impl Client {
         Self::start_configured(origin, make_backend, |_| {})
     }
 
-    /// Recording uses the runtime's shared clock and a bounded nonblocking producer.
-    #[cfg(any(windows, test))]
+    /// Recording-only constructor retained for focused collection tests.
+    #[cfg(test)]
     pub(crate) fn start_with_motion<B: Backend>(
         origin: Instant,
         make_backend: impl FnOnce() -> B + Send + 'static,
         motion: Option<crate::run::motion::ClientProducer>,
     ) -> io::Result<Self> {
-        Self::start_configured(origin, make_backend, move |worker| worker.motion = motion)
+        Self::start_with_estimation(origin, make_backend, motion, false)
+    }
+
+    /// Estimation and motion recording share one 60 Hz native pose read.
+    #[cfg(any(windows, test))]
+    pub(crate) fn start_with_estimation<B: Backend>(
+        origin: Instant,
+        make_backend: impl FnOnce() -> B + Send + 'static,
+        motion: Option<crate::run::motion::ClientProducer>,
+        estimate_enabled: bool,
+    ) -> io::Result<Self> {
+        Self::start_configured(origin, make_backend, move |worker| {
+            worker.motion = motion;
+            worker.estimate_enabled = estimate_enabled;
+        })
     }
 
     fn start_configured<B: Backend>(
@@ -806,6 +841,8 @@ impl Client {
         let (commands, requests) = mpsc::sync_channel(OVERLAY_CAPACITY);
         let (events_tx, events) = mpsc::sync_channel(EVENT_CAPACITY);
         let (samples_tx, samples) = mpsc::sync_channel(SAMPLE_CAPACITY);
+        #[cfg(any(windows, test))]
+        let (references_tx, references) = mpsc::sync_channel(REFERENCE_CAPACITY);
         let thread = thread::Builder::new()
             .name("openut-steamvr".to_owned())
             .spawn(move || {
@@ -815,6 +852,10 @@ impl Client {
                 };
                 let mut worker = Worker::new(make_backend(), origin, Instant::now());
                 configure(&mut worker);
+                #[cfg(any(windows, test))]
+                if worker.estimate_enabled {
+                    worker.references = Some(references_tx);
+                }
                 while !worker_control.stopping.load(Ordering::Acquire) {
                     worker.poll(Instant::now(), Instant::now, &worker_control, &outbox);
                     for _ in 0..OVERLAY_CAPACITY {
@@ -841,8 +882,17 @@ impl Client {
             commands,
             events,
             samples,
+            #[cfg(any(windows, test))]
+            references,
             thread: Some(thread),
         })
+    }
+
+    /// Drains immediately available reference updates without waiting for the
+    /// SteamVR worker. The caller retains only samples at/before a dongle pose.
+    #[cfg(any(windows, test))]
+    pub(crate) fn reference_updates(&self) -> impl Iterator<Item = ReferenceUpdate> + '_ {
+        self.references.try_iter()
     }
 
     /// Enables sample delivery for a new trial when calibration is disabled.
@@ -1188,6 +1238,12 @@ struct Worker<B: Backend> {
     #[cfg(any(windows, test))]
     motion: Option<crate::run::motion::ClientProducer>,
     #[cfg(any(windows, test))]
+    estimate_enabled: bool,
+    #[cfg(any(windows, test))]
+    references: Option<SyncSender<ReferenceUpdate>>,
+    #[cfg(any(windows, test))]
+    pending_reference_reset: Option<(u64, ReferenceReset)>,
+    #[cfg(any(windows, test))]
     next_motion: Option<Instant>,
     #[cfg(any(windows, test))]
     next_motion_discovery: Option<Instant>,
@@ -1210,6 +1266,12 @@ impl<B: Backend> Worker<B> {
             #[cfg(any(windows, test))]
             motion: None,
             #[cfg(any(windows, test))]
+            estimate_enabled: false,
+            #[cfg(any(windows, test))]
+            references: None,
+            #[cfg(any(windows, test))]
+            pending_reference_reset: None,
+            #[cfg(any(windows, test))]
             next_motion: None,
             #[cfg(any(windows, test))]
             next_motion_discovery: None,
@@ -1225,6 +1287,8 @@ impl<B: Backend> Worker<B> {
         control: &Control,
         outbox: &Outbox,
     ) {
+        #[cfg(any(windows, test))]
+        self.flush_reference_reset();
         let connecting = !self.connected;
         if connecting {
             if now < self.next_connect {
@@ -1597,7 +1661,9 @@ impl<B: Backend> Worker<B> {
 
     #[cfg(any(windows, test))]
     fn sample_motion(&mut self, now: Instant, clock: impl Fn() -> Instant, control: &Control) {
-        if self.motion.is_none() || control.stopping.load(Ordering::Acquire) {
+        if (self.motion.is_none() && self.references.is_none())
+            || control.stopping.load(Ordering::Acquire)
+        {
             self.next_motion = None;
             return;
         }
@@ -1628,16 +1694,28 @@ impl<B: Backend> Worker<B> {
             .saturating_duration_since(self.origin)
             .as_micros()
             .min(u128::from(u64::MAX)) as u64;
+        let worn = self.backend.hmd_worn();
         let dev = self
             .motion_devices
             .iter()
-            .map(|device| motion_device_row(device, &poses))
+            .map(|device| {
+                let mut row = motion_device_row(device, &poses);
+                if device.class == TrackedDeviceClass::Hmd {
+                    row.worn = worn;
+                }
+                row
+            })
             .collect();
+        let sample = crate::motion_record::Vr { t, dev };
+        if self.flush_reference_reset()
+            && let Some(references) = &self.references
+        {
+            // A full queue drops this copy, never delaying native reads or the
+            // main thread. Motion recording uses its independent producer.
+            let _ = references.try_send(ReferenceUpdate::Snapshot(sample.clone()));
+        }
         if let Some(producer) = &mut self.motion {
-            producer.send(crate::motion_record::Row::Vr(crate::motion_record::Vr {
-                t,
-                dev,
-            }));
+            producer.send(crate::motion_record::Row::Vr(sample));
         }
         // Preserve the cadence across ordinary scheduler jitter, but never burst
         // through missed deadlines after a slow native call.
@@ -1656,18 +1734,51 @@ impl<B: Backend> Worker<B> {
         event: crate::motion_record::SteamVrEvent,
         cause: Option<SpaceChangeCause>,
     ) {
+        let at_us = now
+            .saturating_duration_since(self.origin)
+            .as_micros()
+            .min(u128::from(u64::MAX)) as u64;
+        if self.references.is_some() {
+            let reason = match event {
+                crate::motion_record::SteamVrEvent::Connected => ReferenceReset::Connected,
+                crate::motion_record::SteamVrEvent::Disconnected => ReferenceReset::Disconnected,
+                crate::motion_record::SteamVrEvent::SpaceChanged => ReferenceReset::SpaceChanged,
+            };
+            // Keep the earliest missing boundary. No new snapshot is sent
+            // until it is accepted, so it also invalidates later reset spans.
+            // Replacing it with a later time could make a captured pose between
+            // the two resets incorrectly reuse pre-reset reference data.
+            self.pending_reference_reset.get_or_insert((at_us, reason));
+            self.flush_reference_reset();
+        }
         if let Some(producer) = &mut self.motion {
             producer.send(crate::motion_record::Row::SteamVr(
                 crate::motion_record::SteamVr {
-                    t: now
-                        .saturating_duration_since(self.origin)
-                        .as_micros()
-                        .min(u128::from(u64::MAX)) as u64,
+                    t: at_us,
                     event,
                     cause: cause.map(Into::into),
                 },
             ));
         }
+    }
+
+    #[cfg(any(windows, test))]
+    fn flush_reference_reset(&mut self) -> bool {
+        let Some((at_us, reason)) = self.pending_reference_reset else {
+            return true;
+        };
+        let Some(references) = &self.references else {
+            self.pending_reference_reset = None;
+            return true;
+        };
+        if references
+            .try_send(ReferenceUpdate::Reset { at_us, reason })
+            .is_err()
+        {
+            return false;
+        }
+        self.pending_reference_reset = None;
+        true
     }
 
     fn update_calibration_visibility(
@@ -1722,7 +1833,7 @@ impl<B: Backend> Worker<B> {
             deadline
         };
         #[cfg(any(windows, test))]
-        let deadline = if self.connected && self.motion.is_some() {
+        let deadline = if self.connected && (self.motion.is_some() || self.references.is_some()) {
             deadline
                 .min(self.next_motion.unwrap_or(now))
                 .min(self.next_motion_discovery.unwrap_or(now))
