@@ -147,7 +147,7 @@ test('only matching four-line release version output becomes VERSION.txt', () =>
 test('checksums contain only the installer basename and a standard GNU mode marker', () => {
   assert.equal(validateChecksum(checksum, plan().installer), checksum);
   assert.equal(validateChecksum(checksum.toUpperCase().replace(plan().installer.toUpperCase(), plan().installer), plan().installer), checksum);
-  assert.equal(validateChecksum(checksum.replace('\n', '\r\n'), plan().installer), checksum);
+  assert.equal(validateChecksum(checksum.replaceAll('\n', '\r\n'), plan().installer), checksum);
   const binary = checksum.replace('  ', ' *');
   assert.equal(validateChecksum(binary, plan().installer), binary);
   assert.equal(validateChecksum(binary.replaceAll('\n', '\r\n'), plan().installer), binary);
