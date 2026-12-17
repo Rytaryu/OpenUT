@@ -41,12 +41,15 @@ fn header() -> Row {
         "synthetic".to_owned(),
         0,
         None,
-        mr::Settings {
-            send_velocity: false,
-            angular_velocity: mr::AngularVelocity::Off,
-            extra_prediction_ms: 0,
-            stop_horizon_ms: 0,
-        },
+        // Exercise the original recorded header while allowing later optional
+        // settings to acquire their production deserialization defaults.
+        serde_json::from_value(serde_json::json!({
+            "send_velocity": false,
+            "angular_velocity": "off",
+            "extra_prediction_ms": 0,
+            "stop_horizon_ms": 0,
+        }))
+        .unwrap(),
     ))
 }
 fn space(t: u64) -> Row {
