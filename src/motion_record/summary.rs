@@ -421,6 +421,7 @@ impl Summary {
                 self.gaps.space_lost += u64::from(gap.space_lost == Some(true));
                 "gap"
             }
+            Row::Est(_) => "est",
             Row::Clock(_) => "clock",
             Row::Footer(_) => "footer",
         };

@@ -18,6 +18,9 @@ fn settings() -> Settings {
         angular_velocity: AngularVelocity::Off,
         extra_prediction_ms: 0,
         stop_horizon_ms: 0,
+        estimate_mode: crate::config::EstimateMode::Hold,
+        estimate_report: crate::config::EstimateReport::RotationOnly,
+        estimate_runaway: false,
     }
 }
 fn at(mono_us: u64) -> Stamp {
@@ -659,4 +662,143 @@ fn a_rejected_internal_heartbeat_never_creates_a_queue_gap() {
     assert!(matches!(receiver.try_recv().unwrap().input,Input::Motion(Row::Pose(p),_) if p.t==3));
     assert_eq!(main.pending_gap, 0);
     assert_eq!(dropped.load(Ordering::Relaxed), 0);
+}
+
+fn estimate_event(t: u64) -> crate::motion_record::Est {
+    crate::motion_record::Est {
+        t,
+        dev: 0,
+        event: "start".into(),
+        reference: Some("hmd".into()),
+        score_mm: Some(12),
+        offset_mm: 34,
+        reason: None,
+    }
+}
+
+#[test]
+fn estimate_records_follow_their_pose_and_both_kinds_of_rejection_count_in_main_gap() {
+    for capacity in [1, 2] {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(capacity);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut main = MainProducer {
+            output: Output {
+                sender: Some(Transport::Test(sender)),
+                dropped: Arc::clone(&dropped),
+                at: at(0),
+            },
+            pending_space: None,
+            pending_gap: 0,
+        };
+        if capacity == 1 {
+            main.output.send(Row::Vr(Vr { t: 0, dev: vec![] }), at(0));
+        }
+        let events = vec![estimate_event(5), estimate_event(8)];
+        main.flush_with_est(at(100), Some(pose(100)), events);
+        let rows: Vec<_> = receiver.try_iter().collect();
+        if capacity == 1 {
+            assert_eq!(
+                dropped.load(Ordering::Relaxed),
+                3,
+                "rejected pose also rejects both est events"
+            );
+            assert!(!rows.iter().any(|row| matches!(row, Row::Est(_))));
+        } else {
+            assert!(matches!(&rows[0], Row::Pose(p) if p.t==100));
+            assert!(matches!(&rows[1], Row::Est(e) if e.t==100));
+            assert_eq!(
+                dropped.load(Ordering::Relaxed),
+                1,
+                "only second est row is rejected"
+            );
+        }
+        main.flush_with_est(at(200), Some(pose(200)), Vec::new());
+        let rows: Vec<_> = receiver.try_iter().collect();
+        assert!(
+            matches!(&rows[0], Row::Gap(g) if g.items==if capacity==1 {3}else{1} && g.src==Some(crate::motion_record::GapSource::Main))
+        );
+    }
+}
+
+#[test]
+fn estimator_rows_round_trip_through_mr1_without_unknown_fields_or_coordinates() {
+    use crate::motion_record::{DeviceClass, VrDevice, parse_line};
+    let row = Row::Est(estimate_event(123));
+    let bytes = serde_json::to_vec(&row).unwrap();
+    let parsed = parse_line(&bytes).unwrap();
+    assert_eq!(parsed.row, Some(row));
+    assert_eq!(parsed.unknown_fields, 0);
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 8);
+    for field in ["p", "q", "position", "rotation", "x", "y", "z"] {
+        assert!(value.get(field).is_none());
+    }
+    let mut hmd = VrDevice::new(0, DeviceClass::Hmd, None, true, true, 200);
+    hmd.worn = Some(false);
+    let row = Row::Vr(Vr {
+        t: 0,
+        dev: vec![hmd],
+    });
+    let parsed = parse_line(&serde_json::to_vec(&row).unwrap()).unwrap();
+    assert_eq!(parsed.row, Some(row));
+    assert_eq!(parsed.unknown_fields, 0);
+    let old = br#"{"type":"header","format":"openut.motion-record","version":1,"tool":"openut 0.1.5","session":"20000101-000000","started_wall_ms":0,"dongle_session":null,"vr_rate_hz":60,"settings":{"send_velocity":true,"angular_velocity":"local","extra_prediction_ms":0,"stop_horizon_ms":0}}"#;
+    let Row::Header(header) = parse_line(old).unwrap().row.unwrap() else {
+        panic!("header");
+    };
+    assert_eq!(
+        header.settings.estimate_mode,
+        crate::config::EstimateMode::Hold
+    );
+    assert_eq!(
+        header.settings.estimate_report,
+        crate::config::EstimateReport::RotationOnly
+    );
+    assert!(!header.settings.estimate_runaway);
+    let encoded = serde_json::to_value(header).unwrap();
+    assert_eq!(encoded["settings"]["estimate_mode"], "hold");
+    assert_eq!(encoded["settings"]["estimate_report"], "rotation_only");
+    assert_eq!(encoded["settings"]["estimate_runaway"], false);
+}
+
+#[test]
+fn shutdown_without_another_capture_counts_retained_estimates_without_emitting_est_rows() {
+    for full in [false, true] {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut main = MainProducer {
+            output: Output {
+                sender: Some(Transport::Test(sender)),
+                dropped: Arc::clone(&dropped),
+                at: at(0),
+            },
+            pending_space: None,
+            pending_gap: 0,
+        };
+        main.flush(at(1_000), Some(pose(1_000)));
+        if !full {
+            assert!(matches!(receiver.try_recv().unwrap(),Row::Pose(p) if p.t==1_000));
+        }
+        // A calibration reset occurred during an iteration with no capture.
+        let mut event = estimate_event(1_000);
+        event.event = "reset".into();
+        event.reason = Some("calibration".into());
+        main.finish_estimates(at(2_000), vec![event]);
+        let rows: Vec<_> = receiver.try_iter().collect();
+        assert!(!rows.iter().any(|row| matches!(row, Row::Est(_))));
+        assert_eq!(
+            dropped.load(Ordering::Relaxed),
+            1,
+            "the footer's shared loss total includes the retained reset even with a full queue"
+        );
+        if full {
+            assert_eq!(main.pending_gap, 1);
+            assert!(matches!(&rows[0],Row::Pose(p) if p.t==1_000));
+        } else {
+            assert_eq!(main.pending_gap, 0);
+            assert!(
+                matches!(&rows[0],Row::Gap(g) if g.t==2_000 && g.items==1 && g.src==Some(crate::motion_record::GapSource::Main))
+            );
+        }
+    }
 }

@@ -47,6 +47,9 @@ fn settings() -> Settings {
         angular_velocity: AngularVelocity::Off,
         extra_prediction_ms: 0,
         stop_horizon_ms: 0,
+        estimate_mode: crate::config::EstimateMode::Hold,
+        estimate_report: crate::config::EstimateReport::RotationOnly,
+        estimate_runaway: false,
     }
 }
 fn pose(t: u64) -> MotionRow {

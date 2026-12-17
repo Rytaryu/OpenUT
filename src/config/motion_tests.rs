@@ -76,3 +76,50 @@ fn changing_release_preferences_preserves_motion_opt_in() -> io::Result<()> {
     assert_eq!(table["record"]["next_start"].as_bool(), Some(true));
     Ok(())
 }
+
+#[test]
+fn estimate_settings_default_and_invalid_values_are_private_and_independent() {
+    for text in ["", "[estimate]\n", "[estimate]\nmode='hold'"] {
+        let (config, warning) = RunConfig::parse_with_warning(text).unwrap();
+        assert_eq!(config.estimate, EstimateSettings::default());
+        assert_eq!(warning, None);
+    }
+    let (config, warning) = RunConfig::parse_with_warning(
+        "[estimate]\nmode='estimate'\nreport='tracked'\nrunaway=true",
+    )
+    .unwrap();
+    assert_eq!(
+        config.estimate,
+        EstimateSettings {
+            mode: EstimateMode::Estimate,
+            report: EstimateReport::Tracked,
+            runaway: true
+        }
+    );
+    assert_eq!(warning, None);
+    for text in [
+        "mode=42",
+        "mode='private-invalid-input'",
+        "report=[]",
+        "runaway='yes'",
+    ] {
+        let (config, warning) =
+            RunConfig::parse_with_warning(&format!("[bridge]\nport=12345\n[estimate]\n{text}"))
+                .unwrap();
+        assert_eq!(config.port, 12345);
+        assert_eq!(config.estimate, EstimateSettings::default());
+        assert_eq!(warning, Some(ConfigWarning::Estimate));
+        assert!(
+            !ConfigWarning::Estimate
+                .message()
+                .contains("private-invalid-input")
+        );
+    }
+    let (config, warning) =
+        RunConfig::parse_with_warning("[estimate]\nmode='estimate'\nreport=42\nrunaway=true")
+            .unwrap();
+    assert_eq!(config.estimate.mode, EstimateMode::Estimate);
+    assert_eq!(config.estimate.report, EstimateReport::RotationOnly);
+    assert!(config.estimate.runaway);
+    assert_eq!(warning, Some(ConfigWarning::Estimate));
+}

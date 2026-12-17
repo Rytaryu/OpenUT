@@ -13,6 +13,7 @@ pub enum Row {
     Header(Header),
     Pose(Pose),
     Vr(Vr),
+    Est(Est),
     Space(Space),
     #[serde(rename = "steamvr")]
     SteamVr(SteamVr),
@@ -27,6 +28,7 @@ impl Row {
             Self::Header(_) => None,
             Self::Pose(row) => Some(row.t),
             Self::Vr(row) => Some(row.t),
+            Self::Est(row) => Some(row.t),
             Self::Space(row) => Some(row.t),
             Self::SteamVr(row) => Some(row.t),
             Self::Gap(row) => Some(row.t),
@@ -75,6 +77,12 @@ pub struct Settings {
     pub angular_velocity: AngularVelocity,
     pub extra_prediction_ms: u8,
     pub stop_horizon_ms: u64,
+    #[serde(default)]
+    pub estimate_mode: crate::config::EstimateMode,
+    #[serde(default)]
+    pub estimate_report: crate::config::EstimateReport,
+    #[serde(default)]
+    pub estimate_runaway: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -150,6 +158,56 @@ impl From<&openut_bridge::Pose> for OutputPose {
     }
 }
 
+/// Coordinate-free estimator transitions; outgoing positions remain in `pose.out`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Est {
+    pub t: u64,
+    pub dev: u32,
+    pub event: String,
+    #[serde(rename = "ref")]
+    pub reference: Option<String>,
+    pub score_mm: Option<u64>,
+    pub offset_mm: u64,
+    pub reason: Option<String>,
+}
+
+impl From<openut_space::estimate::Event> for Est {
+    fn from(value: openut_space::estimate::Event) -> Self {
+        use openut_space::estimate::{EventKind, Reason};
+        Self {
+            t: value.at_us,
+            dev: value.dev,
+            event: match value.kind {
+                EventKind::Start => "start",
+                EventKind::Hold => "hold",
+                EventKind::Switch => "switch",
+                EventKind::Resume => "resume",
+                EventKind::Recover => "recover",
+                EventKind::Tracked => "tracked",
+                EventKind::Runaway => "runaway",
+                EventKind::Reset => "reset",
+            }
+            .to_owned(),
+            reference: value.reference.map(|id| id.name()),
+            score_mm: value.score_mm,
+            offset_mm: value.offset_mm,
+            reason: value.reason.map(|reason| {
+                match reason {
+                    Reason::Calibration => "calibration",
+                    Reason::SpaceChange => "space_change",
+                    Reason::Reconnect => "reconnect",
+                    Reason::State3 => "state3",
+                    Reason::Outlier => "outlier",
+                    Reason::RefLost => "ref_lost",
+                    Reason::NoModel => "no_model",
+                    Reason::NotReady => "not_ready",
+                }
+                .to_owned()
+            }),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Vr {
     pub t: u64,
@@ -164,6 +222,8 @@ pub struct VrDevice {
     pub on: bool,
     pub ok: bool,
     pub r: i32,
+    #[serde(default)]
+    pub worn: Option<bool>,
     pub p: Option<[f32; 3]>,
     pub q: Option<[f32; 4]>,
 }
@@ -177,6 +237,7 @@ impl VrDevice {
             on,
             ok,
             r,
+            worn: None,
             p: None,
             q: None,
         }
@@ -206,6 +267,11 @@ impl Serialize for VrDevice {
         map.serialize_entry("on", &self.on)?;
         map.serialize_entry("ok", &self.ok)?;
         map.serialize_entry("r", &self.r)?;
+        if self.c == DeviceClass::Hmd
+            && let Some(worn) = self.worn
+        {
+            map.serialize_entry("worn", &worn)?;
+        }
         if self.on
             && let Some((position, rotation)) = self.p.zip(self.q)
             && position.into_iter().chain(rotation).all(f32::is_finite)

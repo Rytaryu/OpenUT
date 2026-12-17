@@ -189,7 +189,7 @@ mod tests {
     fn prediction_is_excluded_and_observation_preserves_sent_packets_and_order() {
         let mut summaries = Vec::new();
         for prediction_ms in [0, 25] {
-            let pipeline = pipeline(prediction_ms);
+            let mut pipeline = pipeline(prediction_ms);
             let mut latency = PoseLatency::new(0);
             let packets = Arc::new(Mutex::new(Vec::new()));
             let calls = Arc::new(Mutex::new(0));
@@ -212,7 +212,7 @@ mod tests {
                         &mut bridge,
                         &packet,
                         index as u64 * 8_000,
-                        &pipeline,
+                        &mut pipeline,
                         &mut latency,
                         None,
                     )
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn does_not_count_device_lists_rejected_packets_or_failed_send_attempts() {
-        let pipeline = pipeline(0);
+        let mut pipeline = pipeline(0);
         let mut latency = PoseLatency::new(0);
         let packets = Arc::new(Mutex::new(Vec::new()));
         let calls = Arc::new(Mutex::new(0));
@@ -254,7 +254,7 @@ mod tests {
             },
         ] {
             assert!(
-                send_measured_packet(&mut bridge, &packet, 1, &pipeline, &mut latency, None)
+                send_measured_packet(&mut bridge, &packet, 1, &mut pipeline, &mut latency, None)
                     .is_none()
             );
         }
@@ -269,7 +269,7 @@ mod tests {
     fn motion_output_copies_the_actual_pose_only_after_the_single_bridge_attempt() {
         use crate::motion_record::{OutputPose, Pose as MotionPose};
         for accepted in [true, false] {
-            let pipeline = pipeline(0);
+            let mut pipeline = pipeline(0);
             let mut latency = PoseLatency::new(0);
             let packets = Arc::new(Mutex::new(Vec::new()));
             let calls = Arc::new(Mutex::new(0));
@@ -299,7 +299,7 @@ mod tests {
                 &mut bridge,
                 &packet,
                 1234,
-                &pipeline,
+                &mut pipeline,
                 &mut latency,
                 Some(&mut row),
             );
@@ -318,5 +318,145 @@ mod tests {
             );
             assert_eq!(bridge.stats().sent, u64::from(accepted));
         }
+    }
+}
+
+#[cfg(test)]
+mod estimate_order_tests {
+    use crate::{
+        bridge_out::{BridgeOut, DatagramSink},
+        config::{EstimateMode, EstimateSettings},
+        run::{pipeline::Pipeline, send_measured_packet},
+    };
+    use openut_bridge::Payload;
+    use openut_dongle::{
+        decode::{DongleEvent, PoseSample},
+        record::TrackerLabel,
+    };
+    use openut_space::{AxisMap, BodyRotation, Calibration};
+    use std::num::NonZeroU32;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct ObservedSink(Arc<AtomicBool>);
+    impl DatagramSink for ObservedSink {
+        fn try_send(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(bytes.len())
+        }
+    }
+
+    #[test]
+    fn runtime_learning_probe_is_called_only_after_the_fake_sink_has_returned() {
+        let sent = Arc::new(AtomicBool::new(false));
+        let learned = Arc::new(AtomicBool::new(false));
+        let mut pipeline = Pipeline::new(
+            NonZeroU32::MIN,
+            0,
+            AxisMap::IDENTITY,
+            BodyRotation::IDENTITY,
+        )
+        .with_identify_wait_ms(0)
+        .with_estimation(EstimateSettings {
+            mode: EstimateMode::Estimate,
+            ..EstimateSettings::default()
+        });
+        pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
+        let probe_sent = Arc::clone(&sent);
+        let probe_learned = Arc::clone(&learned);
+        pipeline.set_estimate_learn_probe(move || {
+            assert!(probe_sent.load(Ordering::SeqCst));
+            probe_learned.store(true, Ordering::SeqCst);
+        });
+        let event = DongleEvent::Pose {
+            tracker: TrackerLabel('A'),
+            sample: PoseSample {
+                sequence: 0,
+                tracking_status: 2,
+                tracking_flags: 0,
+                position_m: [0.0, 1.0, 0.0],
+                rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
+                velocity_m_s: [0.0; 3],
+                angular_velocity_rad_s: [0.0; 3],
+                unknown_34_35: [0; 2],
+                buttons_raw: 0,
+                extra: vec![],
+            },
+        };
+        let packet = pipeline
+            .apply_event(1, 1, &event)
+            .into_iter()
+            .find(|packet| matches!(packet.payload, Payload::Pose(_)))
+            .unwrap();
+        assert!(!learned.load(Ordering::SeqCst));
+        let mut bridge = BridgeOut::with_sink(ObservedSink(sent));
+        let mut latency = super::PoseLatency::new(0);
+        send_measured_packet(&mut bridge, &packet, 1, &mut pipeline, &mut latency, None);
+        assert!(learned.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod estimate_idle_tests {
+    use crate::{
+        config::{EstimateMode, EstimateSettings},
+        run::{pipeline::Pipeline, take_estimate_events_for_recording},
+    };
+    use openut_dongle::{
+        decode::{DongleEvent, PoseSample},
+        record::TrackerLabel,
+        run::Stamp,
+    };
+    use openut_space::{AxisMap, BodyRotation, Calibration};
+    use std::num::NonZeroU32;
+
+    #[test]
+    fn estimator_events_without_a_capture_remain_pending_for_the_next_real_stamp() {
+        let mut pipeline = Pipeline::new(
+            NonZeroU32::MIN,
+            0,
+            AxisMap::IDENTITY,
+            BodyRotation::IDENTITY,
+        )
+        .with_identify_wait_ms(0)
+        .with_estimation(EstimateSettings {
+            mode: EstimateMode::Estimate,
+            ..EstimateSettings::default()
+        });
+        pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
+        let event = DongleEvent::Pose {
+            tracker: TrackerLabel('A'),
+            sample: PoseSample {
+                sequence: 0,
+                tracking_status: 2,
+                tracking_flags: 0,
+                position_m: [0.0, 1.0, 0.0],
+                rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
+                velocity_m_s: [0.0; 3],
+                angular_velocity_rad_s: [0.0; 3],
+                unknown_34_35: [0; 2],
+                buttons_raw: 0,
+                extra: vec![],
+            },
+        };
+        pipeline.apply_event(1, 1, &event);
+        pipeline.learn_estimate_after_send();
+        pipeline.take_estimate_events();
+        pipeline.mark_motion_space_change();
+        assert!(take_estimate_events_for_recording(&mut pipeline, None, true).is_empty());
+        let events = take_estimate_events_for_recording(
+            &mut pipeline,
+            Some(Stamp {
+                mono_us: 2,
+                wall_ms: 0,
+            }),
+            true,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event, "reset");
+        assert_eq!(events[0].reason.as_deref(), Some("space_change"));
+        assert!(pipeline.take_estimate_events().is_empty());
     }
 }
