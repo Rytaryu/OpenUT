@@ -17,9 +17,6 @@ use super::NoticeSink;
 use super::message::{NoticeText, notice_text};
 
 mod pixels;
-mod recalibration;
-#[cfg(windows)]
-pub(crate) use recalibration::RecalibrationNotice;
 
 const KEY: &str = "openut.battery";
 const WIDTH_M: f32 = 0.56;
@@ -46,39 +43,30 @@ impl SteamVrNotice {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(show_for: Duration) -> Self {
+        Self {
+            font: pixels::test_font(),
+            overlay: NoticeOverlay::new(show_for),
+        }
+    }
+
     pub fn update(&mut self, client: &Client, now: Instant) -> io::Result<()> {
         let font = &self.font;
         self.overlay.update(client, now, |image| {
-            let recalibration_headline = ["プレイエリアが", "変わったので、"];
-            let recalibration_action = ["キャリブレーションを", "やり直してください"];
-            let battery = image.battery.as_ref().map(BatteryText::phrases);
-            let mut blocks = Vec::new();
-            if image.recalibration {
-                blocks.push(pixels::NoticeBlock {
-                    kind: pixels::NoticeKind::Recalibration,
-                    headline: &recalibration_headline,
-                    action: &recalibration_action,
-                });
-            }
-            if let Some((headline, action)) = &battery {
-                blocks.push(pixels::NoticeBlock {
-                    kind: pixels::NoticeKind::Battery {
-                        percent: image.battery.as_ref().and_then(|text| text.percent),
-                    },
-                    headline,
-                    action,
-                });
-            }
-            pixels::render_blocks(Some(font), &blocks, image.half_size)
+            let (headline, action) = image
+                .battery
+                .as_ref()
+                .expect("queued battery notice")
+                .phrases();
+            pixels::render_battery(
+                Some(font),
+                &headline,
+                &action,
+                image.battery.as_ref().and_then(|text| text.percent),
+                image.half_size,
+            )
         })
-    }
-
-    pub fn recalibration(&mut self) {
-        self.overlay.push_recalibration();
-    }
-
-    pub fn cancel_pending_recalibration(&mut self) {
-        self.overlay.cancel_pending_recalibration();
     }
 
     pub fn next_service_in(&self, now: Instant) -> Option<Duration> {
@@ -137,17 +125,11 @@ struct NoticeOverlay {
     response: Option<Receiver<OverlayResult>>,
     unqueued: Option<OverlayCommand>,
     image_failed: bool,
-    cancel_recalibration: bool,
 }
 
 struct QueuedNotice {
-    content: NoticeContent,
+    text: BatteryText,
     wait_for_previous: bool,
-}
-
-enum NoticeContent {
-    Battery(BatteryText),
-    Recalibration,
 }
 
 struct VisibleNotice {
@@ -176,47 +158,15 @@ impl NoticeOverlay {
 
     fn push(&mut self, notice: &Notice) {
         if let Some(text) = BatteryText::from_notice(notice) {
-            let recalibration = self.has_recalibration();
             // Pushes that arrive before their predecessor is visible keep its
             // display time. A later push can still replace a visible notice.
-            let wait_for_previous = !recalibration
-                && (!self.queued.is_empty()
-                    || matches!(self.action, Action::Upload(_) | Action::Show(_)));
-            if recalibration {
-                // Once both kinds share the card, only its battery part changes.
-                self.queued
-                    .retain(|next| matches!(next.content, NoticeContent::Recalibration));
-            }
+            let wait_for_previous = !self.queued.is_empty()
+                || matches!(self.action, Action::Upload(_) | Action::Show(_));
             self.queued.push_back(QueuedNotice {
-                content: NoticeContent::Battery(text),
+                text,
                 wait_for_previous,
             });
         }
-    }
-
-    fn has_recalibration(&self) -> bool {
-        self.visible.as_ref().is_some_and(|v| v.image.recalibration)
-            || matches!(&self.action, Action::Upload(image) | Action::Show(image) if image.recalibration)
-            || self
-                .queued
-                .iter()
-                .any(|next| matches!(next.content, NoticeContent::Recalibration))
-    }
-
-    fn push_recalibration(&mut self) {
-        self.cancel_recalibration = false;
-        self.queued
-            .retain(|next| !matches!(next.content, NoticeContent::Recalibration));
-        self.queued.push_front(QueuedNotice {
-            content: NoticeContent::Recalibration,
-            wait_for_previous: false,
-        });
-    }
-
-    fn cancel_pending_recalibration(&mut self) {
-        self.queued
-            .retain(|next| !matches!(next.content, NoticeContent::Recalibration));
-        self.cancel_recalibration = true;
     }
 
     #[cfg(windows)]
@@ -283,13 +233,6 @@ impl NoticeOverlay {
         if matches!(self.action, Action::Idle) {
             self.select_action(now)?;
         }
-        if self.cancel_recalibration
-            && let Action::Upload(image) | Action::Show(image) = &self.action
-            && image.new_recalibration
-        {
-            self.unqueued = None;
-            self.action = self.cancelled_image(image.clone());
-        }
         let command = match self.unqueued.take() {
             Some(command) => command,
             None => match self.command(draw) {
@@ -318,22 +261,10 @@ impl NoticeOverlay {
             if self.handle.is_none() {
                 self.action = Action::Create;
             } else if let Some(next) = self.queued.pop_front() {
-                let mut image = self
-                    .visible
-                    .as_ref()
-                    .filter(|visible| {
-                        now.saturating_duration_since(visible.shown_at) < self.show_for
-                    })
-                    .map_or_else(NoticeImage::default, |visible| visible.image.clone());
-                image.half_size = false;
-                image.new_recalibration = false;
-                match next.content {
-                    NoticeContent::Battery(text) => image.battery = Some(text),
-                    NoticeContent::Recalibration => {
-                        image.recalibration = true;
-                        image.new_recalibration = true;
-                    }
-                }
+                let image = NoticeImage {
+                    battery: Some(next.text),
+                    half_size: false,
+                };
                 self.action = Action::Upload(image);
             }
         } else if let Some(visible) = &self.visible {
@@ -392,10 +323,6 @@ impl NoticeOverlay {
                 }
             },
             Action::Upload(image) => {
-                if self.cancel_recalibration && image.new_recalibration {
-                    self.action = self.cancelled_image(image);
-                    return Ok(());
-                }
                 if result.is_err() || image_failed {
                     return self.retry_image(image);
                 }
@@ -406,12 +333,6 @@ impl NoticeOverlay {
                     self.action = Action::Destroy;
                     return Err(overlay_error("VR 通知を表示できませんでした。", result));
                 }
-                if self.cancel_recalibration && image.new_recalibration {
-                    self.action = self.cancelled_image(image);
-                    return Ok(());
-                }
-                let mut image = image;
-                image.new_recalibration = false;
                 self.visible = Some(VisibleNotice {
                     image,
                     shown_at: now,
@@ -440,24 +361,6 @@ impl NoticeOverlay {
             Action::Idle => {}
         }
         Ok(())
-    }
-
-    fn cancelled_image(&self, mut image: NoticeImage) -> Action {
-        if self
-            .visible
-            .as_ref()
-            .is_some_and(|visible| visible.image.recalibration)
-        {
-            // A cancelled refresh must not extend the older, already shown episode.
-            return Action::Idle;
-        }
-        image.recalibration = false;
-        image.new_recalibration = false;
-        if image.battery.is_some() {
-            Action::Upload(image)
-        } else {
-            Action::Hide
-        }
     }
 
     fn retry_image(&mut self, mut image: NoticeImage) -> io::Result<()> {
@@ -501,8 +404,6 @@ fn overlay_error(message: &'static str, result: OverlayResult) -> io::Error {
 #[derive(Clone, Default)]
 struct NoticeImage {
     battery: Option<BatteryText>,
-    recalibration: bool,
-    new_recalibration: bool,
     half_size: bool,
 }
 
