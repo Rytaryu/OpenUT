@@ -580,11 +580,11 @@ impl CalibrationRuntime {
             log.write(format_args!("{notice}"));
         }
         self.last_notice = notice;
-        if let Some(client) = &self.client {
-            if let Some(notice) = &mut self.vr_notice {
-                // Notice delivery is best effort and must not stop tracker output.
-                let _ = notice.update(client, self.origin + now);
-            }
+        if let Some(client) = &self.client
+            && let Some(notice) = &mut self.vr_notice
+        {
+            // Notice delivery is best effort and must not stop tracker output.
+            let _ = notice.update(client, self.origin + now);
         }
         Ok(())
     }
