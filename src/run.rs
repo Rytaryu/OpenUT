@@ -11,6 +11,7 @@ pub(crate) mod calibration_poll;
 mod capture;
 #[cfg(any(windows, test))]
 mod display;
+pub mod estimate_io;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod exit_io;
@@ -161,6 +162,9 @@ fn send_measured_packet<S: crate::bridge_out::DatagramSink>(
     motion: Option<&mut crate::motion_record::Pose>,
 ) -> Option<latency::LatencySummary> {
     let sent = bridge.send(packet);
+    if sent && let openut_bridge::Payload::Pose(pose) = &packet.payload {
+        pipeline.note_pose_delivered(pose);
+    }
     if let openut_bridge::Payload::Pose(pose) = &packet.payload {
         pipeline.learn_estimate_for_sent_device(pose.device);
     }
@@ -270,6 +274,7 @@ mod windows {
         pub(super) exit: Option<ExitUiRuntime>,
         pub(super) known_values: Option<Arc<std::sync::Mutex<crate::report::KnownValues>>>,
         pub(super) steamvr: Option<Arc<std::sync::Mutex<super::trial_io::SteamVrConnection>>>,
+        pub(super) estimate: Option<super::estimate_io::EstimateControl>,
     }
 
     struct RunSettings {
@@ -369,6 +374,7 @@ mod windows {
             exit: mut exit_ui,
             known_values: report_known_values,
             steamvr: steamvr_ui,
+            estimate: estimate_ui,
         } = ui;
         let RunSettings {
             config,
@@ -1230,6 +1236,18 @@ mod windows {
                         );
                         resume_shadow = false;
                     }
+                    if let Some(control) = &estimate_ui {
+                        for mode in control.take_pending() {
+                            pipeline.set_estimate_mode(mode, runtime_clock.mono_us());
+                            calibration.set_estimate_enabled(
+                                mode == crate::config::EstimateMode::Estimate,
+                            );
+                            if let Some(main) = &mut motion_main {
+                                main.mark_estimate_mode(mode);
+                            }
+                            log.write(format_args!("{}", super::estimate_io::mode_log(mode)));
+                        }
+                    }
                     for update in calibration.reference_updates() {
                         pipeline.observe_reference_update(update);
                     }
@@ -1601,6 +1619,20 @@ mod windows {
                     transport.record_stop_notice(notice);
                 }
                 log_transport(&mut transport, log);
+                if let Some(control) = &estimate_ui {
+                    control.close();
+                    for mode in control.take_pending() {
+                        log.write(format_args!("{}", super::estimate_io::mode_log(mode)));
+                        if let Some(main) = &mut motion_main {
+                            main.mark_estimate_mode(mode);
+                        }
+                    }
+                }
+                if let Some(main) = &mut motion_main {
+                    // Shutdown only records unrouted captures. They never use
+                    // a pending choice, so they cannot establish its timestamp.
+                    main.discard_settings();
+                }
                 let result = run.and_then(|()| {
                     if recording.is_some() || motion_main.is_some() {
                         drain_after_stop(&stop, &stream, pending_capture, |item| {

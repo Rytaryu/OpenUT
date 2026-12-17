@@ -72,6 +72,7 @@ fn main_never_records_pose_before_the_pending_transform() {
         },
         pending_space: Some(space()),
         pending_gap: 0,
+        pending_settings: Default::default(),
     };
     main.flush(at(200), Some(pose(200)));
     assert!(matches!(receiver.try_recv().unwrap(),Row::Space(s) if s.t==100));
@@ -246,6 +247,7 @@ fn each_main_send_rejection_keeps_new_transform_before_recorded_poses() {
             },
             pending_space: Some(space()),
             pending_gap: 0,
+            pending_settings: Default::default(),
         };
         main.flush(at(1), Some(pose(1)));
         // Create a queue gap, then reject space, gap-before-space, or pose.
@@ -474,6 +476,7 @@ fn pipeline_queue_rejections_replay_with_bit_exact_transforms_and_unchanged_brid
             },
             pending_space: Some(recorded.motion_space(0, SpaceCause::Start)),
             pending_gap: 0,
+            pending_settings: Default::default(),
         };
         let mut baseline_packets = Vec::new();
         let mut recorded_packets = Vec::new();
@@ -654,6 +657,7 @@ fn a_rejected_internal_heartbeat_never_creates_a_queue_gap() {
         },
         pending_space: None,
         pending_gap: 0,
+        pending_settings: Default::default(),
     };
     main.flush(at(1), None);
     main.flush(at(2), None);
@@ -676,6 +680,110 @@ fn estimate_event(t: u64) -> crate::motion_record::Est {
     }
 }
 
+fn setting_main(capacity: usize) -> (MainProducer, std::sync::mpsc::Receiver<Row>) {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(capacity);
+    (
+        MainProducer {
+            output: Output {
+                sender: Some(Transport::Test(sender)),
+                dropped: Arc::new(AtomicU64::new(0)),
+                at: at(100),
+            },
+            pending_space: None,
+            pending_gap: 0,
+            pending_settings: Default::default(),
+        },
+        receiver,
+    )
+}
+
+#[test]
+fn settings_wait_for_a_pose_and_follow_gap_space_before_pose_and_est() {
+    use crate::config::EstimateMode::{Estimate, Hold};
+    let (mut main, receiver) = setting_main(16);
+    main.mark_estimate_mode(Hold);
+    main.mark_estimate_mode(Estimate);
+    main.flush(at(150), None);
+    assert!(receiver.try_recv().is_err());
+    main.lose(3);
+    main.mark_space(space());
+    main.flush_with_est(at(200), Some(pose(200)), vec![estimate_event(200)]);
+    let rows: Vec<_> = receiver.try_iter().collect();
+    assert_eq!(rows.len(), 6);
+    assert!(matches!(&rows[0], Row::Gap(gap) if gap.items == 3));
+    assert!(matches!(&rows[1], Row::Space(_)));
+    assert!(matches!(&rows[2], Row::Setting(row) if row.estimate_mode == Hold));
+    assert!(matches!(&rows[3], Row::Setting(row) if row.estimate_mode == Estimate));
+    assert!(matches!(&rows[4], Row::Pose(_)));
+    assert!(matches!(&rows[5], Row::Est(_)));
+    assert!(rows.iter().all(|row| row.t() == Some(100)));
+    main.flush(at(300), Some(pose(300)));
+    assert!(matches!(receiver.try_recv().unwrap(), Row::Pose(_)));
+    assert!(receiver.try_recv().is_err(), "settings are emitted once");
+}
+
+#[test]
+fn rejected_settings_are_counted_with_pose_and_est_in_the_main_gap() {
+    use crate::config::EstimateMode::{Estimate, Hold};
+    for blocked_prefix in [None, Some("gap"), Some("space")] {
+        let (mut main, receiver) = setting_main(1);
+        // Keep the queue full through the whole attempted pose group.
+        main.output.send(Row::Vr(Vr { t: 0, dev: vec![] }), at(100));
+        if blocked_prefix == Some("gap") {
+            main.lose(4);
+        }
+        if blocked_prefix == Some("space") {
+            main.mark_space(space());
+        }
+        main.mark_estimate_mode(Hold);
+        main.mark_estimate_mode(Estimate);
+        main.flush_with_est(at(200), Some(pose(200)), vec![estimate_event(200)]);
+        let expected = if blocked_prefix == Some("gap") { 8 } else { 4 };
+        assert_eq!(main.output.dropped.load(Ordering::Relaxed), expected);
+        assert!(main.pending_settings.is_empty());
+        assert!(matches!(receiver.try_recv().unwrap(), Row::Vr(_)));
+        main.flush(at(300), None);
+        let Row::Gap(gap) = receiver.try_recv().unwrap() else {
+            panic!("main gap")
+        };
+        assert_eq!(gap.items, expected);
+        assert_eq!(gap.src, Some(crate::motion_record::GapSource::Main));
+    }
+}
+
+#[test]
+fn a_rejected_setting_does_not_block_an_independently_accepted_pose() {
+    let accepted = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let saved = Arc::clone(&accepted);
+    let mut main = setting_main(1).0;
+    main.output.sender = Some(Transport::Script(Box::new(move |row| {
+        if matches!(&row, Row::Setting(_)) {
+            return Err(false);
+        }
+        saved.lock().unwrap().push(row);
+        Ok(())
+    })));
+    main.mark_estimate_mode(crate::config::EstimateMode::Hold);
+    main.flush(at(200), Some(pose(200)));
+    main.flush(at(300), Some(pose(300)));
+    let rows = accepted.lock().unwrap();
+    assert!(matches!(&rows[0], Row::Pose(row) if row.t == 100));
+    assert!(matches!(&rows[1], Row::Gap(row) if row.items == 1));
+    assert!(matches!(&rows[2], Row::Pose(row) if row.t == 200));
+}
+
+#[test]
+fn shutdown_counts_choices_without_assigning_them_to_unprocessed_captures() {
+    let (mut main, receiver) = setting_main(8);
+    main.mark_estimate_mode(crate::config::EstimateMode::Hold);
+    main.discard_settings();
+    main.flush(at(200), Some(pose(200)));
+    let rows: Vec<_> = receiver.try_iter().collect();
+    assert!(matches!(&rows[0], Row::Gap(gap) if gap.items == 1));
+    assert!(matches!(&rows[1], Row::Pose(_)));
+    assert_eq!(rows.len(), 2);
+}
+
 #[test]
 fn estimate_records_follow_their_pose_and_both_kinds_of_rejection_count_in_main_gap() {
     for capacity in [1, 2] {
@@ -689,6 +797,7 @@ fn estimate_records_follow_their_pose_and_both_kinds_of_rejection_count_in_main_
             },
             pending_space: None,
             pending_gap: 0,
+            pending_settings: Default::default(),
         };
         if capacity == 1 {
             main.output.send(Row::Vr(Vr { t: 0, dev: vec![] }), at(0));
@@ -774,6 +883,7 @@ fn shutdown_without_another_capture_counts_retained_estimates_without_emitting_e
             },
             pending_space: None,
             pending_gap: 0,
+            pending_settings: Default::default(),
         };
         main.flush(at(1_000), Some(pose(1_000)));
         if !full {

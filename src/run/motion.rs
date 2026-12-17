@@ -1,5 +1,6 @@
 //! Private motion collection; producers never wait for files, locks or queues.
 
+use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -79,6 +80,7 @@ impl MotionRecording {
             output: self.output(),
             pending_space: Some(self.initial_space.clone()),
             pending_gap: 0,
+            pending_settings: VecDeque::new(),
         }
     }
     pub(crate) fn client(&self) -> ClientProducer {
@@ -267,8 +269,17 @@ pub(crate) struct MainProducer {
     output: Output,
     pending_space: Option<Space>,
     pending_gap: u64,
+    pending_settings: VecDeque<crate::config::EstimateMode>,
 }
 impl MainProducer {
+    pub(crate) fn mark_estimate_mode(&mut self, mode: crate::config::EstimateMode) {
+        self.pending_settings.push_back(mode);
+    }
+    pub(crate) fn discard_settings(&mut self) {
+        let pending = self.pending_settings.len() as u64;
+        self.pending_settings.clear();
+        self.lose(pending);
+    }
     pub(crate) fn mark_space(&mut self, space: Space) {
         if self.pending_space.replace(space).is_some() {
             self.lose(1);
@@ -283,6 +294,7 @@ impl MainProducer {
     /// the shared dropped total also preserves the count if the queue is full.
     pub(crate) fn finish_estimates(&mut self, at: Stamp, events: Vec<crate::motion_record::Est>) {
         self.lose(events.len() as u64);
+        self.discard_settings();
         self.flush(at, None);
     }
 
@@ -296,6 +308,13 @@ impl MainProducer {
         events: Vec<crate::motion_record::Est>,
     ) {
         let event_count = events.len() as u64;
+        // Idle captures do not establish the first pose affected by a change.
+        let settings = if pose.is_some() {
+            std::mem::take(&mut self.pending_settings)
+        } else {
+            VecDeque::new()
+        };
+        let setting_count = settings.len() as u64;
         let t = self.output.t(at.mono_us);
         if self.pending_gap > 0 {
             let row = Row::Gap(Gap::main_queue(
@@ -308,6 +327,7 @@ impl MainProducer {
                     self.lose(1);
                 }
                 self.lose(event_count);
+                self.lose(setting_count);
                 return;
             }
             self.pending_gap = 0;
@@ -319,11 +339,23 @@ impl MainProducer {
                     self.lose(1);
                 }
                 self.lose(event_count);
+                self.lose(setting_count);
                 return;
             }
             self.pending_space = None;
         }
         if let Some(mut pose) = pose {
+            for mode in settings {
+                if !self.output.send(
+                    Row::Setting(crate::motion_record::Setting {
+                        t,
+                        estimate_mode: mode,
+                    }),
+                    at,
+                ) {
+                    self.lose(1);
+                }
+            }
             pose.t = t;
             if !self.output.send(Row::Pose(pose), at) {
                 self.lose(1 + event_count);

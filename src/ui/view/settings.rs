@@ -14,6 +14,7 @@ pub(crate) enum SettingRow {
     Startup,
     SteamVrNotification,
     DesktopNotification,
+    EstimateMode,
     PowerFrequency,
     UpdateCheck,
 }
@@ -53,15 +54,22 @@ pub(crate) fn pages_for(integrated: bool) -> &'static [SettingsPage] {
 
 /// The caller supplies whether TC-07 is permitted in the current build and session.
 pub(crate) fn general_rows(
-    _trial: bool,
+    integrated: bool,
     tracking: bool,
     tc07_allowed: bool,
 ) -> &'static [SettingRow] {
-    if tracking && tc07_allowed {
+    if !integrated {
         &[
             SettingRow::Startup,
             SettingRow::SteamVrNotification,
             SettingRow::DesktopNotification,
+        ]
+    } else if tracking && tc07_allowed {
+        &[
+            SettingRow::Startup,
+            SettingRow::SteamVrNotification,
+            SettingRow::DesktopNotification,
+            SettingRow::EstimateMode,
             SettingRow::PowerFrequency,
         ]
     } else {
@@ -69,6 +77,7 @@ pub(crate) fn general_rows(
             SettingRow::Startup,
             SettingRow::SteamVrNotification,
             SettingRow::DesktopNotification,
+            SettingRow::EstimateMode,
         ]
     }
 }
@@ -77,12 +86,25 @@ pub(crate) fn version_text(info: openut::build_info::BuildInfo<'_>) -> String {
     info.settings_text()
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SettingsState {
     pub(crate) page: SettingsPage,
+    pub(crate) estimate_mode: openut::config::EstimateMode,
     pub(crate) save_error: Option<SettingRow>,
     pub(crate) license_error: Option<&'static str>,
     pub(crate) release: crate::ui::release::ReleaseState,
+}
+
+impl Default for SettingsState {
+    fn default() -> Self {
+        Self {
+            page: SettingsPage::default(),
+            estimate_mode: openut::config::EstimateSettings::default().mode,
+            save_error: None,
+            license_error: None,
+            release: crate::ui::release::ReleaseState::default(),
+        }
+    }
 }
 
 impl SettingsState {
@@ -137,12 +159,20 @@ mod tests {
         for trial in [false, true] {
             for tracking in [false, true] {
                 for tc07_allowed in [false, true] {
-                    let expected = if tracking && tc07_allowed {
+                    let expected = if trial && tracking && tc07_allowed {
                         &[
                             SettingRow::Startup,
                             SettingRow::SteamVrNotification,
                             SettingRow::DesktopNotification,
+                            SettingRow::EstimateMode,
                             SettingRow::PowerFrequency,
+                        ][..]
+                    } else if trial {
+                        &[
+                            SettingRow::Startup,
+                            SettingRow::SteamVrNotification,
+                            SettingRow::DesktopNotification,
+                            SettingRow::EstimateMode,
                         ][..]
                     } else {
                         &[
@@ -158,6 +188,24 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn estimate_feedback_preserves_the_effective_mode_until_a_successful_selection() {
+        use openut::config::EstimateMode;
+        let mut state = SettingsState::default();
+        assert_eq!(state.estimate_mode, EstimateMode::Estimate);
+        for mode in [EstimateMode::Estimate, EstimateMode::Hold] {
+            state.estimate_mode = mode;
+            state.save_result(SettingRow::EstimateMode, Err("denied write".to_owned()));
+            assert_eq!(state.estimate_mode, mode);
+            assert_eq!(state.save_error, Some(SettingRow::EstimateMode));
+            state.change_page(SettingsPage::Version);
+            assert_eq!(state.estimate_mode, mode);
+            assert_eq!(state.save_error, Some(SettingRow::EstimateMode));
+            state.save_result(SettingRow::PowerFrequency, Ok(()));
+            assert_eq!(state.save_error, None);
         }
     }
 

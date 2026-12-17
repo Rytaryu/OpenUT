@@ -94,6 +94,21 @@ impl RuntimeEstimate {
         self.events(events);
     }
 
+    pub(super) fn seed_position(&mut self, dev: u32, [x, y, z]: [f32; 3], lost: bool) {
+        self.engine
+            .seed_position(dev, Vec3::new(f64::from(x), f64::from(y), f64::from(z)));
+        if lost {
+            // Preserve a pending loss across multiple UI choices before a pose.
+            self.trackers.insert(dev, Phase::Holding);
+        }
+    }
+
+    pub(super) fn lost(&self, dev: u32) -> bool {
+        self.trackers.get(&dev).is_some_and(|phase| {
+            matches!(phase, Phase::Estimating | Phase::Holding | Phase::Runaway)
+        })
+    }
+
     pub(super) fn reset_all(&mut self, reason: Reason, at_us: u64) {
         let events = self.engine.reset_all(reason, at_us);
         self.events(events);

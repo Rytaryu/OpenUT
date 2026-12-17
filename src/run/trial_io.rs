@@ -13,6 +13,7 @@ use openut_runtime::power::{PowerAction, PowerBlock};
 
 #[cfg(windows)]
 use super::RunOptions;
+use super::estimate_io::EstimateControl;
 use super::exit_io::{self, ExitSnapshot, ExitUiControl};
 use super::frequency::FrequencySettings;
 use super::pairing_io::{self, PairingSnapshot, PairingUiControl};
@@ -53,6 +54,7 @@ pub struct TrialUiSession {
     setup: SetupUiControl,
     power: PowerUiControl,
     frequency: FrequencySettings,
+    estimate: EstimateControl,
     exit: ExitUiControl,
     stop: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
@@ -65,6 +67,8 @@ impl TrialUiSession {
     #[cfg(windows)]
     pub fn spawn(options: RunOptions, cues: SyncSender<SetupCue>) -> Result<Self, String> {
         let frequency = FrequencySettings::open(options.config_path.as_deref());
+        let estimate = EstimateControl::open(options.config_path.as_deref());
+        let runtime_estimate = estimate.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let quit = Arc::new(AtomicBool::new(false));
         let (pairing, pairing_runtime) = pairing_io::channel(frequency.clone());
@@ -84,7 +88,7 @@ impl TrialUiSession {
         let worker = thread::Builder::new()
             .name("openut-runtime".to_owned())
             .spawn(move || {
-                super::windows::start_integrated(
+                let result = super::windows::start_integrated(
                     options,
                     super::windows::RuntimeUi {
                         pairing: Some(pairing_runtime),
@@ -93,8 +97,11 @@ impl TrialUiSession {
                         exit: Some(exit_runtime),
                         known_values: Some(runtime_known),
                         steamvr: Some(runtime_steamvr),
+                        estimate: Some(runtime_estimate.clone()),
                     },
-                )
+                );
+                runtime_estimate.close();
+                result
             })
             .map_err(|_| "OpenUTの処理を開始できませんでした。".to_owned())?;
         Ok(Self {
@@ -102,6 +109,7 @@ impl TrialUiSession {
             setup,
             power,
             frequency,
+            estimate,
             exit,
             stop,
             quit,
@@ -166,6 +174,9 @@ impl TrialUiSession {
     pub fn frequency(&self) -> FrequencySettings {
         self.frequency.clone()
     }
+    pub fn estimate(&self) -> EstimateControl {
+        self.estimate.clone()
+    }
     pub fn finished(&self) -> bool {
         self.worker.is_finished()
     }
@@ -175,10 +186,13 @@ impl TrialUiSession {
     }
 
     pub fn power_off_and_exit(&self) -> Result<(), String> {
-        self.exit.power_off()
+        self.exit.power_off()?;
+        self.estimate.close();
+        Ok(())
     }
 
     pub fn request_restart(&self) {
+        self.estimate.close();
         self.exit.request_restart();
     }
 
@@ -220,6 +234,7 @@ impl TrialUiSession {
     }
 
     pub fn finish(self, user_quit: bool) -> Result<(), String> {
+        self.estimate.close();
         // An explicit quit lets the runtime finish pairing admission's close first.
         self.quit.store(true, Ordering::Relaxed);
         self.pairing.quit(user_quit);
@@ -264,6 +279,7 @@ mod tests {
                 setup,
                 power,
                 frequency,
+                estimate: EstimateControl::new(None, crate::config::EstimateMode::Estimate),
                 exit,
                 stop,
                 quit,
@@ -509,6 +525,7 @@ mod tests {
             setup,
             power,
             frequency,
+            estimate: EstimateControl::new(None, crate::config::EstimateMode::Estimate),
             exit,
             stop,
             quit,

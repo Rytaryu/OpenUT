@@ -1,7 +1,7 @@
 pub(in crate::ui::desktop) mod release;
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
-use openut::config::NotifyConfig;
+use openut::config::{EstimateMode, NotifyConfig};
 
 use super::{BG, IDLE, INK, INK_2, LINE, PANEL, PANEL_2, focus_ring, font, label};
 
@@ -13,6 +13,7 @@ use crate::ui::view::settings::{
 pub(in crate::ui::desktop) struct SettingsResponse {
     pub(in crate::ui::desktop) closed: bool,
     pub(in crate::ui::desktop) frequency: Option<u8>,
+    pub(in crate::ui::desktop) estimate_mode: Option<EstimateMode>,
     pub(in crate::ui::desktop) action: Option<crate::ui::release::Action>,
 }
 
@@ -92,14 +93,8 @@ pub(in crate::ui::desktop) fn settings(
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                     match state.page {
                         SettingsPage::General => {
-                            result.frequency = general_settings(
-                                ui,
-                                notify,
-                                autostart,
-                                rows,
-                                state.save_error,
-                                frequency,
-                            );
+                            (result.frequency, result.estimate_mode) =
+                                general_settings(ui, notify, autostart, rows, state, frequency);
                         }
                         SettingsPage::Version => {
                             result.action = release::version(ui, version, state);
@@ -150,9 +145,10 @@ fn general_settings(
     notify: &mut NotifyConfig,
     autostart: &mut bool,
     rows: &[SettingRow],
-    save_error: Option<SettingRow>,
+    state: &mut SettingsState,
     frequency: Option<FrequencyView>,
-) -> Option<u8> {
+) -> (Option<u8>, Option<EstimateMode>) {
+    let save_error = state.save_error;
     if rows.contains(&SettingRow::Startup) {
         switches(
             ui,
@@ -181,29 +177,67 @@ fn general_settings(
         ));
     }
     switches(ui, notifications, save_error);
-    if rows.contains(&SettingRow::PowerFrequency) {
-        ui.add_space(12.0);
-        frequency_row(
+    let estimate = rows.contains(&SettingRow::EstimateMode);
+    let power = rows.contains(&SettingRow::PowerFrequency);
+    if !estimate && !power {
+        return (None, None);
+    }
+    let frequency = frequency.unwrap_or(FrequencyView {
+        hz: 60,
+        pending: false,
+    });
+    ui.add_space(12.0);
+    let lines = usize::from(estimate && save_error == Some(SettingRow::EstimateMode))
+        + usize::from(power && save_error == Some(SettingRow::PowerFrequency))
+        + usize::from(power && frequency.pending);
+    let height = 52.0 * (usize::from(estimate) + usize::from(power)) as f32 + 28.0 * lines as f32;
+    let (panel, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    ui.painter().rect_filled(panel, 8, PANEL);
+    let mut top = panel.top();
+    let selected = if estimate {
+        let row = Rect::from_min_size(panel.min, vec2(panel.width(), 52.0));
+        let mut enabled = state.estimate_mode == EstimateMode::Estimate;
+        switch_row(ui, row, ESTIMATE_LABEL, &mut enabled);
+        top += 52.0;
+        if save_error == Some(SettingRow::EstimateMode) {
+            inline_error(ui, row, SAVE_ERROR_TEXT);
+            top += 28.0;
+        }
+        let next = if enabled {
+            EstimateMode::Estimate
+        } else {
+            EstimateMode::Hold
+        };
+        (next != state.estimate_mode).then_some(next)
+    } else {
+        None
+    };
+    let frequency = if power {
+        if estimate {
+            ui.painter()
+                .hline(panel.x_range(), top, Stroke::new(1.0, LINE));
+        }
+        let row = Rect::from_min_size(pos2(panel.left(), top), vec2(panel.width(), 52.0));
+        frequency_controls(
             ui,
-            frequency.unwrap_or(FrequencyView {
-                hz: 60,
-                pending: false,
-            }),
+            row,
+            frequency,
             save_error == Some(SettingRow::PowerFrequency),
         )
     } else {
         None
-    }
+    };
+    (frequency, selected)
 }
 
-fn frequency_row(ui: &mut egui::Ui, frequency: FrequencyView, save_error: bool) -> Option<u8> {
-    let lines = usize::from(save_error) + usize::from(frequency.pending);
-    let (panel, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 52.0 + lines as f32 * 28.0),
-        Sense::hover(),
-    );
-    ui.painter().rect_filled(panel, 8, PANEL);
-    let row = Rect::from_min_size(panel.min, vec2(panel.width(), 52.0));
+const ESTIMATE_LABEL: &str = "トラッキングが止まっても、位置を体の動きに合わせて動かす";
+
+fn frequency_controls(
+    ui: &mut egui::Ui,
+    row: Rect,
+    frequency: FrequencyView,
+    save_error: bool,
+) -> Option<u8> {
     label(
         ui.painter(),
         row.left_center() + vec2(20.0, 0.0),
@@ -343,53 +377,56 @@ fn switches<'a>(
                 .hline(panel.x_range(), top, Stroke::new(1.0, LINE));
         }
         let row = Rect::from_min_size(pos2(panel.left(), top), vec2(width, 52.0));
-        let toggle = Rect::from_min_size(row.right_center() - vec2(56.0, 10.0), vec2(40.0, 20.0));
-        let response = ui
-            .interact(row.shrink(3.0), ui.scope_id().with(name), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if response.clicked() {
-            *value = !*value;
-        }
-        response
-            .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, name));
-        let p = ui.painter();
-        label(
-            p,
-            row.left_center() + vec2(20.0, 0.0),
-            name,
-            14.0,
-            false,
-            INK,
-        );
-        let word = if *value { "オン" } else { "オフ" };
-        p.text(
-            pos2(toggle.left() - 12.0, toggle.center().y),
-            Align2::RIGHT_CENTER,
-            word,
-            font(14.0, false),
-            INK_2,
-        );
-        if *value {
-            p.rect_filled(toggle, 10, INK);
-            p.circle_filled(toggle.right_center() - vec2(10.0, 0.0), 7.0, PANEL);
-        } else {
-            let color = if response.hovered() { INK_2 } else { IDLE };
-            p.rect(
-                toggle,
-                10,
-                Color32::TRANSPARENT,
-                Stroke::new(1.5, color),
-                StrokeKind::Inside,
-            );
-            p.circle_filled(toggle.left_center() + vec2(10.0, 0.0), 6.0, color);
-        }
-        focus_ring(p, toggle, response.has_focus());
+        switch_row(ui, row, name, value);
         top += 52.0;
         if save_error == Some(kind) {
             inline_error(ui, row, SAVE_ERROR_TEXT);
             top += 28.0;
         }
     }
+}
+
+fn switch_row(ui: &mut egui::Ui, row: Rect, name: &'static str, value: &mut bool) {
+    let toggle = Rect::from_min_size(row.right_center() - vec2(56.0, 10.0), vec2(40.0, 20.0));
+    let response = ui
+        .interact(row.shrink(3.0), ui.scope_id().with(name), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        *value = !*value;
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *value, name));
+    let p = ui.painter();
+    label(
+        p,
+        row.left_center() + vec2(20.0, 0.0),
+        name,
+        14.0,
+        false,
+        INK,
+    );
+    let word = if *value { "オン" } else { "オフ" };
+    p.text(
+        pos2(toggle.left() - 12.0, toggle.center().y),
+        Align2::RIGHT_CENTER,
+        word,
+        font(14.0, false),
+        INK_2,
+    );
+    if *value {
+        p.rect_filled(toggle, 10, INK);
+        p.circle_filled(toggle.right_center() - vec2(10.0, 0.0), 7.0, PANEL);
+    } else {
+        let color = if response.hovered() { INK_2 } else { IDLE };
+        p.rect(
+            toggle,
+            10,
+            Color32::TRANSPARENT,
+            Stroke::new(1.5, color),
+            StrokeKind::Inside,
+        );
+        p.circle_filled(toggle.left_center() + vec2(10.0, 0.0), 6.0, color);
+    }
+    focus_ring(p, toggle, response.has_focus());
 }
 
 fn inline_error(ui: &egui::Ui, row: Rect, text: &str) {
@@ -464,7 +501,7 @@ mod tests {
                             &mut notify,
                             &mut autostart,
                             "0.1.0",
-                            general_rows(true, false, false),
+                            general_rows(false, false, false),
                             None,
                         )
                     })
@@ -489,13 +526,14 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
+                let rows = general_rows(state.release.integrated, false, false);
                 settings(
                     ui,
                     &mut state,
                     &mut notify,
                     &mut autostart,
                     &version_text(version_info(trial)),
-                    general_rows(trial, false, false),
+                    rows,
                     None,
                 );
             },
@@ -600,10 +638,12 @@ mod tests {
                         let panel = panels[2];
                         assert_eq!(
                             panel.height(),
-                            52.0 + 28.0
-                                * (usize::from(pending)
-                                    + usize::from(error_row == Some(SettingRow::PowerFrequency)))
-                                    as f32
+                            104.0
+                                + 28.0
+                                    * (usize::from(pending)
+                                        + usize::from(
+                                            error_row == Some(SettingRow::PowerFrequency)
+                                        )) as f32
                         );
                         assert!(panels[1].bottom() < panel.top());
                         let label = text_rect(&shapes, "電源周波数");
@@ -664,6 +704,122 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn estimate_switch_shares_the_tracking_card_above_frequency_with_only_failure_feedback() {
+        for width in [1_109.0, 1_000.0] {
+            for mode in [EstimateMode::Estimate, EstimateMode::Hold] {
+                for pending in [false, true] {
+                    for failed in [false, true] {
+                        let mut state = SettingsState {
+                            estimate_mode: mode,
+                            save_error: failed.then_some(SettingRow::EstimateMode),
+                            ..Default::default()
+                        };
+                        let (_, shapes) = frequency_frame(
+                            &egui::Context::default(),
+                            width,
+                            &mut state,
+                            FrequencyView { hz: 50, pending },
+                            Vec::new(),
+                        );
+                        let panels = cards(&shapes);
+                        assert_eq!(panels.len(), 3);
+                        let panel = panels[2];
+                        assert_eq!(
+                            panel.height(),
+                            104.0 + 28.0 * (usize::from(pending) + usize::from(failed)) as f32
+                        );
+                        let name = text_rect(&shapes, ESTIMATE_LABEL);
+                        let frequency = text_rect(&shapes, "電源周波数");
+                        assert!(panel.contains_rect(name));
+                        assert_eq!(name.left(), panel.left() + 20.0);
+                        assert!(name.right() + 24.0 < panel.right() - 100.0);
+                        assert_eq!(
+                            frequency.center().y - name.center().y,
+                            52.0 + 28.0 * usize::from(failed) as f32
+                        );
+                        let toggle = Rect::from_min_size(
+                            pos2(panel.right() - 56.0, panel.top() + 16.0),
+                            vec2(40.0, 20.0),
+                        );
+                        assert!(shapes.iter().any(|clipped| matches!(&clipped.shape,
+                            Shape::Rect(shape) if shape.rect == toggle
+                                && (shape.fill == INK) == (mode == EstimateMode::Estimate))));
+                        assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), usize::from(failed));
+                        if failed {
+                            let error = text_rect(&shapes, SAVE_ERROR_TEXT);
+                            assert!(name.bottom() < error.top());
+                            assert!(error.bottom() < frequency.top());
+                        }
+                        assert_eq!(state.estimate_mode, mode);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn integrated_without_frequency_has_one_switch_card_and_monitor_has_no_tracking_group() {
+        for integrated in [false, true] {
+            for failed in [false, true] {
+                let mut state = SettingsState {
+                    save_error: failed.then_some(SettingRow::EstimateMode),
+                    ..Default::default()
+                };
+                state.release.integrated = integrated;
+                let shapes = paint(1_000.0, state, false);
+                let panels = cards(&shapes);
+                assert_eq!(panels.len(), 2 + usize::from(integrated));
+                assert_eq!(text_count(&shapes, ESTIMATE_LABEL), usize::from(integrated));
+                assert_eq!(text_count(&shapes, "電源周波数"), 0);
+                assert_eq!(
+                    text_count(&shapes, SAVE_ERROR_TEXT),
+                    usize::from(integrated && failed)
+                );
+                if integrated {
+                    assert_eq!(panels[2].height(), 52.0 + 28.0 * usize::from(failed) as f32);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn estimate_click_and_keyboard_request_a_mode_without_overwriting_the_saved_value() {
+        for mode in [EstimateMode::Estimate, EstimateMode::Hold] {
+            let ctx = egui::Context::default();
+            let mut state = SettingsState {
+                estimate_mode: mode,
+                ..Default::default()
+            };
+            let frequency = FrequencyView {
+                hz: 60,
+                pending: false,
+            };
+            let (_, shapes) = frequency_frame(&ctx, 1_000.0, &mut state, frequency, Vec::new());
+            let target = text_rect(&shapes, ESTIMATE_LABEL).center();
+            let (pressed, _) =
+                frequency_frame(&ctx, 1_000.0, &mut state, frequency, pointer(target, true));
+            assert_eq!(pressed.estimate_mode, None);
+            let (released, _) =
+                frequency_frame(&ctx, 1_000.0, &mut state, frequency, pointer(target, false));
+            let next = if mode == EstimateMode::Estimate {
+                EstimateMode::Hold
+            } else {
+                EstimateMode::Estimate
+            };
+            assert_eq!(released.estimate_mode, Some(next));
+            assert_eq!(state.estimate_mode, mode);
+            state.save_result(SettingRow::EstimateMode, Err("denied write".to_owned()));
+            let (_, shapes) = frequency_frame(&ctx, 1_000.0, &mut state, frequency, Vec::new());
+            assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), 1);
+            assert_eq!(state.estimate_mode, mode);
+            let (keyboard, _) =
+                frequency_frame(&ctx, 1_000.0, &mut state, frequency, key(egui::Key::Space));
+            assert_eq!(keyboard.estimate_mode, Some(next));
+            assert_eq!(state.estimate_mode, mode);
         }
     }
 

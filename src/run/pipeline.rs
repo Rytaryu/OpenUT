@@ -126,6 +126,8 @@ struct Device {
     last_pose_at: Duration,
     tracking_state: u8,
     last_bridge_state: TrackingState,
+    last_delivered: Option<BridgePose>,
+    switched_hold: Option<[f32; 3]>,
 }
 
 enum DeviceReservation {
@@ -148,6 +150,8 @@ impl Device {
     fn reset_pose(&mut self) {
         self.hold = PoseHold::default();
         self.last_bridge_state = TrackingState::Invalid;
+        self.last_delivered = None;
+        self.switched_hold = None;
     }
 }
 
@@ -276,6 +280,8 @@ pub struct Pipeline {
     motion_space: Option<crate::motion_record::SpaceCause>,
     calibration_present: bool,
     estimate: Option<super::estimate::RuntimeEstimate>,
+    estimate_settings: crate::config::EstimateSettings,
+    pending_estimate_events: Vec<crate::motion_record::Est>,
 }
 
 impl Pipeline {
@@ -332,13 +338,69 @@ impl Pipeline {
             motion_space: None,
             calibration_present: false,
             estimate: None,
+            estimate_settings: crate::config::EstimateSettings {
+                mode: crate::config::EstimateMode::Hold,
+                ..crate::config::EstimateSettings::default()
+            },
+            pending_estimate_events: Vec::new(),
         }
     }
 
     pub fn with_estimation(mut self, settings: crate::config::EstimateSettings) -> Self {
+        self.estimate_settings = settings;
         self.estimate = (settings.mode == crate::config::EstimateMode::Estimate)
             .then(|| super::estimate::RuntimeEstimate::new(settings));
         self
+    }
+
+    /// Apply a persisted UI choice before processing the next captured pose.
+    pub fn set_estimate_mode(&mut self, mode: crate::config::EstimateMode, at_us: u64) -> bool {
+        if self.estimate_settings.mode == mode {
+            return false;
+        }
+        self.estimate_settings.mode = mode;
+        match mode {
+            crate::config::EstimateMode::Hold => {
+                if let Some(estimate) = &mut self.estimate {
+                    self.pending_estimate_events.extend(estimate.take_events());
+                }
+                for (dev, device) in self.devices.iter_mut().enumerate() {
+                    device.switched_hold = self
+                        .estimate
+                        .as_ref()
+                        .filter(|estimate| estimate.lost(dev as u32))
+                        .and(device.last_delivered.map(|pose| pose.position));
+                }
+                // Drop all learned models, queued snapshots and prepared learning.
+                self.estimate = None;
+            }
+            crate::config::EstimateMode::Estimate => {
+                let mut estimate = super::estimate::RuntimeEstimate::new(self.estimate_settings);
+                estimate.calibrated(self.calibration_present, at_us);
+                for (dev, device) in self.devices.iter_mut().enumerate() {
+                    if let Some(pose) = device.last_delivered {
+                        estimate.seed_position(
+                            dev as u32,
+                            pose.position,
+                            matches!(device.tracking_state, 3 | 4)
+                                || device.switched_hold.is_some(),
+                        );
+                    }
+                    device.switched_hold = None;
+                }
+                self.estimate = Some(estimate);
+            }
+        }
+        true
+    }
+
+    /// Called only for a pose packet accepted by the bridge's datagram sink.
+    pub fn note_pose_delivered(&mut self, pose: &BridgePose) {
+        if pose.state != TrackingState::Invalid
+            && let Some(device) = self.devices.get_mut(usize::from(pose.device))
+        {
+            device.last_delivered = Some(*pose);
+        }
     }
 
     #[cfg(any(windows, test))]
@@ -393,9 +455,11 @@ impl Pipeline {
     }
 
     pub fn take_estimate_events(&mut self) -> Vec<crate::motion_record::Est> {
-        self.estimate
-            .as_mut()
-            .map_or_else(Vec::new, |estimate| estimate.take_events())
+        let mut events = std::mem::take(&mut self.pending_estimate_events);
+        if let Some(estimate) = &mut self.estimate {
+            events.extend(estimate.take_events());
+        }
+        events
     }
 
     pub fn estimate_counts(&self) -> Option<super::estimate::Counts> {
@@ -742,11 +806,24 @@ impl Pipeline {
             _ => (None, None),
         };
 
-        if let Some(estimate) = &mut self.estimate
-            && let Some(pose) = &mut pose
+        if let Some(pose) = &mut pose
             && let DongleEvent::Pose { sample, .. } = event
         {
-            estimate.prepare(received_us, sample.tracking_status, pose);
+            if let Some(estimate) = &mut self.estimate {
+                estimate.prepare(received_us, sample.tracking_status, pose);
+            } else {
+                let device = &mut self.devices[usize::from(pose.device)];
+                if sample.tracking_status == 2 {
+                    device.switched_hold = None;
+                } else if matches!(sample.tracking_status, 3 | 4)
+                    && pose.state != TrackingState::Invalid
+                    && let Some(position) = device.switched_hold
+                {
+                    pose.position = position;
+                    pose.state = TrackingState::RotationOnly;
+                    pose.velocity = [0.0; 3];
+                }
+            }
         }
 
         if self.motion_recording
@@ -1572,6 +1649,8 @@ impl Pipeline {
             last_pose_at: Duration::ZERO,
             tracking_state: 0,
             last_bridge_state: TrackingState::Invalid,
+            last_delivered: None,
+            switched_hold: None,
         });
         index
     }

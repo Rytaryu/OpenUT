@@ -6,6 +6,7 @@ use eframe::egui;
 use openut::autostart::{AutostartSettings, DesktopLaunch};
 use openut::config::{NotifyConfig, WatchConfig};
 use openut::paths::AppPaths;
+use openut::run::estimate_io::EstimateControl;
 use openut::run::frequency::{FrequencySettings, FrequencySnapshot};
 
 use super::{release::ReleaseDesktop, render};
@@ -19,6 +20,7 @@ pub(super) struct SettingsWindow {
     notify: NotifyConfig,
     autostart: AutostartSettings,
     frequency: FrequencySettings,
+    estimate: EstimateControl,
     snapshot: FrequencySnapshot,
     previous_openings: Option<u32>,
     version: String,
@@ -31,6 +33,7 @@ impl SettingsWindow {
     pub(super) fn new(
         config: Option<&Path>,
         frequency: FrequencySettings,
+        estimate: EstimateControl,
         launch: DesktopLaunch,
         features: openut_command::FeatureSet,
     ) -> Self {
@@ -59,6 +62,7 @@ impl SettingsWindow {
             notify: watch.notify,
             autostart: AutostartSettings::start(launch),
             frequency,
+            estimate,
             snapshot,
             previous_openings: None,
             version: settings::version_text(openut::build_info::current()),
@@ -184,6 +188,7 @@ impl SettingsWindow {
             return false;
         }
         self.poll_changed();
+        self.state.estimate_mode = self.estimate.snapshot();
         let mut selected_notify = self.notify;
         let mut selected_autostart = self.autostart.enabled();
         let response = render::settings(
@@ -234,6 +239,12 @@ impl SettingsWindow {
             );
             ui.ctx().request_repaint();
         }
+        if let Some(mode) = response.estimate_mode {
+            let result = self.estimate.select(mode);
+            self.state.estimate_mode = self.estimate.snapshot();
+            self.state.save_result(SettingRow::EstimateMode, result);
+            ui.ctx().request_repaint();
+        }
         if let Some(hz) = response.frequency {
             self.state
                 .save_result(SettingRow::PowerFrequency, self.frequency.select(hz));
@@ -265,7 +276,10 @@ fn persist_notify(
         match row {
             SettingRow::SteamVrNotification => notify.steamvr = enabled,
             SettingRow::DesktopNotification => notify.desktop = enabled,
-            SettingRow::Startup | SettingRow::PowerFrequency | SettingRow::UpdateCheck => {
+            SettingRow::Startup
+            | SettingRow::EstimateMode
+            | SettingRow::PowerFrequency
+            | SettingRow::UpdateCheck => {
                 return Err(std::io::ErrorKind::InvalidInput.into());
             }
         }

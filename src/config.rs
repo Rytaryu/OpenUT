@@ -17,6 +17,7 @@ use openut_space::{AxisMap, BodyOrigin, BodyRotation, Handedness, SignedAxis};
 use serde::{Deserialize, Serialize};
 use toml::{Table, Value};
 
+mod estimate;
 mod release;
 pub use release::ReleaseSettings;
 
@@ -65,6 +66,7 @@ impl Default for RunConfig {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EstimateMode {
+    // Historical motion-record headers without this field predate estimation.
     #[default]
     Hold,
     Estimate,
@@ -78,11 +80,21 @@ pub enum EstimateReport {
     Tracked,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EstimateSettings {
     pub mode: EstimateMode,
     pub report: EstimateReport,
     pub runaway: bool,
+}
+
+impl Default for EstimateSettings {
+    fn default() -> Self {
+        Self {
+            mode: EstimateMode::Estimate,
+            report: EstimateReport::default(),
+            runaway: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,7 +312,7 @@ impl EstimateFile {
             || (self.runaway.is_some() && runaway.is_none());
         (
             EstimateSettings {
-                mode: mode.unwrap_or_default(),
+                mode: mode.unwrap_or(EstimateSettings::default().mode),
                 report: report.unwrap_or_default(),
                 runaway: runaway.unwrap_or_default(),
             },

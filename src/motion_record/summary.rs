@@ -422,6 +422,7 @@ impl Summary {
                 "gap"
             }
             Row::Est(_) => "est",
+            Row::Setting(_) => "setting",
             Row::Clock(_) => "clock",
             Row::Footer(_) => "footer",
         };

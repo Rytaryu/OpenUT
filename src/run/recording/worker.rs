@@ -921,6 +921,7 @@ impl Session<'_> {
             MotionRow::SteamVr(_) => "steamvr",
             MotionRow::Gap(_) => "gap",
             MotionRow::Est(_) => "est",
+            MotionRow::Setting(_) => "setting",
             MotionRow::Clock(_) => "clock",
             MotionRow::Footer(_) => "footer",
         };

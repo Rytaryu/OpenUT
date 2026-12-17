@@ -216,6 +216,20 @@ impl Estimator {
         }
     }
 
+    /// Seed a fresh runtime's fallback with the last position actually sent.
+    /// This retains no fit, scoring history, loss branch or recovery blend.
+    pub fn seed_position(&mut self, dev: u32, position: Vec3) {
+        if finite(position) {
+            self.trackers.insert(
+                dev,
+                Tracker {
+                    last_position: Some(position),
+                    ..Tracker::default()
+                },
+            );
+        }
+    }
+
     pub fn prepare(&mut self, sample: TrackerSample, references: &[Reference]) -> EstimateOutput {
         let (refs, invalid_references) =
             available(references, sample.at_us, sample.dev, &self.params);

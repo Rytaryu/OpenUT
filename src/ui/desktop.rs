@@ -75,8 +75,7 @@ fn run_inner(
     let window_release = Rc::clone(&release);
     let refresh_settings = Rc::clone(&settings);
     let refresh_release = Rc::clone(&release);
-    let trial = true;
-    let settings_rows = view::settings::general_rows(trial, false, false);
+    let settings_rows = view::settings::general_rows(false, false, false);
     let version = view::settings::version_text(openut::build_info::current());
     let mut previous_openings = 0;
     let mut operation_error = None;
@@ -137,6 +136,7 @@ fn run_inner(
                             requested.desktop = selected_notify.desktop
                         }
                         SettingRow::Startup
+                        | SettingRow::EstimateMode
                         | SettingRow::PowerFrequency
                         | SettingRow::UpdateCheck => continue,
                     }

@@ -79,11 +79,15 @@ fn changing_release_preferences_preserves_motion_opt_in() -> io::Result<()> {
 
 #[test]
 fn estimate_settings_default_and_invalid_values_are_private_and_independent() {
-    for text in ["", "[estimate]\n", "[estimate]\nmode='hold'"] {
+    for text in ["", "[estimate]\n"] {
         let (config, warning) = RunConfig::parse_with_warning(text).unwrap();
         assert_eq!(config.estimate, EstimateSettings::default());
         assert_eq!(warning, None);
     }
+    assert_eq!(RunConfig::default().estimate.mode, EstimateMode::Estimate);
+    let (held, warning) = RunConfig::parse_with_warning("[estimate]\nmode='hold'").unwrap();
+    assert_eq!(held.estimate.mode, EstimateMode::Hold);
+    assert_eq!(warning, None);
     let (config, warning) = RunConfig::parse_with_warning(
         "[estimate]\nmode='estimate'\nreport='tracked'\nrunaway=true",
     )
