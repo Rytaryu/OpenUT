@@ -55,6 +55,7 @@ fn run_inner(
     let settings = SettingsWindow::new(
         settings_path.as_deref(),
         session.frequency(),
+        session.estimate(),
         desktop_launch,
         features,
     );

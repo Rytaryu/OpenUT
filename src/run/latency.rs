@@ -348,6 +348,89 @@ mod estimate_order_tests {
         }
     }
 
+    struct SwitchableSink(Arc<AtomicBool>);
+    impl DatagramSink for SwitchableSink {
+        fn try_send(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.0.load(Ordering::SeqCst) {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(bytes.len())
+            }
+        }
+    }
+
+    #[test]
+    fn switching_off_uses_the_last_accepted_send_despite_failed_prepared_packets() {
+        let blocked = Arc::new(AtomicBool::new(false));
+        let mut bridge = BridgeOut::with_sink(SwitchableSink(Arc::clone(&blocked)));
+        let mut latency = super::PoseLatency::new(0);
+        let mut pipeline = Pipeline::new(
+            NonZeroU32::MIN,
+            0,
+            AxisMap::IDENTITY,
+            BodyRotation::IDENTITY,
+        )
+        .with_identify_wait_ms(0)
+        .with_estimation(EstimateSettings {
+            mode: EstimateMode::Estimate,
+            ..EstimateSettings::default()
+        });
+        pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
+        let mut sample = PoseSample {
+            sequence: 0,
+            tracking_status: 2,
+            tracking_flags: 0,
+            position_m: [0.0, 1.0, 0.0],
+            rotation_wxyz: [1.0, 0.0, 0.0, 0.0],
+            velocity_m_s: [0.0; 3],
+            angular_velocity_rad_s: [0.0; 3],
+            unknown_34_35: [0; 2],
+            buttons_raw: 0,
+            extra: vec![],
+        };
+        for at in 1..=3 {
+            sample.sequence = at as u8;
+            if at == 2 {
+                sample.position_m[0] = 5.0;
+                blocked.store(true, Ordering::SeqCst);
+            }
+            if at == 3 {
+                sample.tracking_status = 4;
+            }
+            let event = DongleEvent::Pose {
+                tracker: TrackerLabel('A'),
+                sample: sample.clone(),
+            };
+            let packet = pipeline
+                .apply_event(at, at, &event)
+                .into_iter()
+                .find(|packet| matches!(packet.payload, Payload::Pose(_)))
+                .unwrap();
+            send_measured_packet(&mut bridge, &packet, at, &mut pipeline, &mut latency, None);
+        }
+        assert_eq!(bridge.stats().sent, 1);
+        assert_eq!(bridge.stats().dropped, 2);
+        pipeline.set_estimate_mode(EstimateMode::Hold, 4);
+        let event = DongleEvent::Pose {
+            tracker: TrackerLabel('A'),
+            sample,
+        };
+        let pose = pipeline
+            .apply_event(4, 4, &event)
+            .into_iter()
+            .find_map(|packet| {
+                if let Payload::Pose(pose) = packet.payload {
+                    Some(pose)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert_eq!(pose.position, [0.0, 1.0, 0.0]);
+        assert_eq!(pose.state, openut_bridge::TrackingState::RotationOnly);
+        assert_eq!(pose.velocity, [0.0; 3]);
+    }
+
     #[test]
     fn runtime_learning_probe_is_called_only_after_the_fake_sink_has_returned() {
         let sent = Arc::new(AtomicBool::new(false));
@@ -446,6 +529,7 @@ mod estimate_idle_tests {
         pipeline.take_estimate_events();
         pipeline.mark_motion_space_change();
         assert!(take_estimate_events_for_recording(&mut pipeline, None, true).is_empty());
+        pipeline.set_estimate_mode(EstimateMode::Hold, 2);
         let events = take_estimate_events_for_recording(
             &mut pipeline,
             Some(Stamp {

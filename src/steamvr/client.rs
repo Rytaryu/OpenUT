@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::ops::RangeInclusive;
+#[cfg(any(windows, test))]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -152,6 +154,13 @@ pub struct MotionDevice {
 pub(crate) enum ReferenceUpdate {
     Snapshot(crate::motion_record::Vr),
     Reset { at_us: u64, reason: ReferenceReset },
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+struct ReferenceEnvelope {
+    generation: u64,
+    update: ReferenceUpdate,
 }
 
 #[cfg(any(windows, test))]
@@ -687,6 +696,8 @@ struct Control {
     state: Mutex<ClientState>,
     controller_devices: Mutex<Vec<ControllerDevice>>,
     dashboard_uploads: Mutex<DashboardUploads>,
+    #[cfg(any(windows, test))]
+    reference_generation: AtomicU64,
 }
 
 impl Control {
@@ -793,7 +804,7 @@ pub struct Client {
     events: Receiver<ClientEvent>,
     samples: Receiver<CalibrationBatch>,
     #[cfg(any(windows, test))]
-    references: Receiver<ReferenceUpdate>,
+    references: Receiver<ReferenceEnvelope>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -804,7 +815,7 @@ impl Client {
         origin: Instant,
         make_backend: impl FnOnce() -> B + Send + 'static,
     ) -> io::Result<Self> {
-        Self::start_configured(origin, make_backend, |_| {})
+        Self::start_configured(origin, make_backend, false, |_| {})
     }
 
     /// Recording-only constructor retained for focused collection tests.
@@ -825,7 +836,7 @@ impl Client {
         motion: Option<crate::run::motion::ClientProducer>,
         estimate_enabled: bool,
     ) -> io::Result<Self> {
-        Self::start_configured(origin, make_backend, move |worker| {
+        Self::start_configured(origin, make_backend, estimate_enabled, move |worker| {
             worker.motion = motion;
             worker.estimate_enabled = estimate_enabled;
         })
@@ -834,9 +845,16 @@ impl Client {
     fn start_configured<B: Backend>(
         origin: Instant,
         make_backend: impl FnOnce() -> B + Send + 'static,
+        estimate_enabled: bool,
         configure: impl FnOnce(&mut Worker<B>) + Send + 'static,
     ) -> io::Result<Self> {
         let control = Arc::new(Control::default());
+        #[cfg(any(windows, test))]
+        control
+            .reference_generation
+            .store(u64::from(estimate_enabled), Ordering::Release);
+        #[cfg(not(any(windows, test)))]
+        let _ = estimate_enabled;
         let worker_control = Arc::clone(&control);
         let (commands, requests) = mpsc::sync_channel(OVERLAY_CAPACITY);
         let (events_tx, events) = mpsc::sync_channel(EVENT_CAPACITY);
@@ -853,8 +871,12 @@ impl Client {
                 let mut worker = Worker::new(make_backend(), origin, Instant::now());
                 configure(&mut worker);
                 #[cfg(any(windows, test))]
-                if worker.estimate_enabled {
-                    worker.references = Some(references_tx);
+                {
+                    worker.reference_generation = u64::from(worker.estimate_enabled);
+                    worker.reference_sender = Some(references_tx.clone());
+                    if worker.estimate_enabled {
+                        worker.references = Some(references_tx);
+                    }
                 }
                 while !worker_control.stopping.load(Ordering::Acquire) {
                     worker.poll(Instant::now(), Instant::now, &worker_control, &outbox);
@@ -892,7 +914,23 @@ impl Client {
     /// SteamVR worker. The caller retains only samples at/before a dongle pose.
     #[cfg(any(windows, test))]
     pub(crate) fn reference_updates(&self) -> impl Iterator<Item = ReferenceUpdate> + '_ {
-        self.references.try_iter()
+        self.references.try_iter().filter_map(|envelope| {
+            let generation = self.control.reference_generation.load(Ordering::Acquire);
+            (generation & 1 == 1 && generation == envelope.generation).then_some(envelope.update)
+        })
+    }
+
+    /// Cancel old queued/in-flight copies even across a rapid off/on pair.
+    #[cfg(any(windows, test))]
+    pub(crate) fn set_estimate_enabled(&self, enabled: bool) {
+        let _ = self.control.reference_generation.try_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |generation| Some((generation.wrapping_add(2) & !1) | u64::from(enabled)),
+        );
+        // Drain now; an in-flight old read is filtered by its generation later.
+        for _ in self.references.try_iter() {}
+        self.wake();
     }
 
     /// Enables sample delivery for a new trial when calibration is disabled.
@@ -1240,7 +1278,11 @@ struct Worker<B: Backend> {
     #[cfg(any(windows, test))]
     estimate_enabled: bool,
     #[cfg(any(windows, test))]
-    references: Option<SyncSender<ReferenceUpdate>>,
+    references: Option<SyncSender<ReferenceEnvelope>>,
+    #[cfg(any(windows, test))]
+    reference_sender: Option<SyncSender<ReferenceEnvelope>>,
+    #[cfg(any(windows, test))]
+    reference_generation: u64,
     #[cfg(any(windows, test))]
     pending_reference_reset: Option<(u64, ReferenceReset)>,
     #[cfg(any(windows, test))]
@@ -1270,6 +1312,10 @@ impl<B: Backend> Worker<B> {
             #[cfg(any(windows, test))]
             references: None,
             #[cfg(any(windows, test))]
+            reference_sender: None,
+            #[cfg(any(windows, test))]
+            reference_generation: 0,
+            #[cfg(any(windows, test))]
             pending_reference_reset: None,
             #[cfg(any(windows, test))]
             next_motion: None,
@@ -1288,7 +1334,10 @@ impl<B: Backend> Worker<B> {
         outbox: &Outbox,
     ) {
         #[cfg(any(windows, test))]
-        self.flush_reference_reset();
+        {
+            self.sync_reference_subscription(control);
+            self.flush_reference_reset();
+        }
         let connecting = !self.connected;
         if connecting {
             if now < self.next_connect {
@@ -1660,6 +1709,26 @@ impl<B: Backend> Worker<B> {
     }
 
     #[cfg(any(windows, test))]
+    fn sync_reference_subscription(&mut self, control: &Control) {
+        let generation = control.reference_generation.load(Ordering::Acquire);
+        if generation == self.reference_generation {
+            return;
+        }
+        self.reference_generation = generation;
+        self.pending_reference_reset = None;
+        self.references = if generation & 1 == 1 {
+            self.reference_sender.clone()
+        } else {
+            None
+        };
+        if self.motion.is_none() {
+            self.next_motion = None;
+            self.next_motion_discovery = None;
+            self.motion_devices.clear();
+        }
+    }
+
+    #[cfg(any(windows, test))]
     fn sample_motion(&mut self, now: Instant, clock: impl Fn() -> Instant, control: &Control) {
         if (self.motion.is_none() && self.references.is_none())
             || control.stopping.load(Ordering::Acquire)
@@ -1712,7 +1781,10 @@ impl<B: Backend> Worker<B> {
         {
             // A full queue drops this copy, never delaying native reads or the
             // main thread. Motion recording uses its independent producer.
-            let _ = references.try_send(ReferenceUpdate::Snapshot(sample.clone()));
+            let _ = references.try_send(ReferenceEnvelope {
+                generation: self.reference_generation,
+                update: ReferenceUpdate::Snapshot(sample.clone()),
+            });
         }
         if let Some(producer) = &mut self.motion {
             producer.send(crate::motion_record::Row::Vr(sample));
@@ -1772,7 +1844,10 @@ impl<B: Backend> Worker<B> {
             return true;
         };
         if references
-            .try_send(ReferenceUpdate::Reset { at_us, reason })
+            .try_send(ReferenceEnvelope {
+                generation: self.reference_generation,
+                update: ReferenceUpdate::Reset { at_us, reason },
+            })
             .is_err()
         {
             return false;

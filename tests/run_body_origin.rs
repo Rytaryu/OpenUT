@@ -212,7 +212,10 @@ fn hub_model_relation_is_a_half_turn_and_the_rotated_physical_offset() {
 fn rotation_only_holds_the_dongle_point_but_uses_the_current_rotated_origin() {
     let calibration = Calibration::new(30_f64.to_radians(), Vec3::new(1.0, 2.0, 3.0), 1.05);
     let map: AxisMap = "+x+y-z".parse().unwrap();
-    let mut pipeline = configured(RunConfig::default(), map, calibration);
+    // BO-1's compatibility baseline bypasses estimation: hold the dongle point
+    // before applying the current orientation's physical-origin displacement.
+    let config = RunConfig::parse("[estimate]\nmode = 'hold'\n").unwrap();
+    let mut pipeline = configured(config, map, calibration);
     let position = Vec3::new(0.7, -0.4, 1.2);
     let held = Quat::yaw(calibration.yaw_rad).rotate(map.apply_position(position)) * 1.05
         + calibration.translation;
@@ -239,6 +242,45 @@ fn rotation_only_holds_the_dongle_point_but_uses_the_current_rotated_origin() {
             }
         );
         assert_eq!(pose.velocity, [0.0; 3]);
+    }
+}
+
+#[test]
+fn default_estimation_without_models_holds_the_outgoing_hub_origin_position() {
+    let calibration = Calibration::new(30_f64.to_radians(), Vec3::new(1.0, 2.0, 3.0), 1.05);
+    let map: AxisMap = "+x+y-z".parse().unwrap();
+    let config = RunConfig::default();
+    assert_eq!(config.estimate.mode, openut::config::EstimateMode::Estimate);
+    let mut pipeline = configured(config, map, calibration);
+    let position = Vec3::new(0.7, -0.4, 1.2);
+    let [initial, changed, final_rotation] = rotations();
+    let tracked = apply(&mut pipeline, 1, sample(2, position, initial));
+    let yaw = Quat::yaw(calibration.yaw_rad);
+    close(
+        vec(tracked.position),
+        yaw.rotate(map.apply_position(position)) * 1.05
+            + calibration.translation
+            + yaw.rotate(
+                map.apply_position(quat(sample(2, position, initial).rotation_wxyz).rotate(OFFSET)),
+            ),
+        1e-5,
+    );
+    // LE-3 operates on the outgoing SteamVR-space position after BO-1's origin
+    // displacement. With no model, that final position stays fixed as it turns.
+    for (at, status, rotation) in [(2, 3, changed), (3, 4, final_rotation)] {
+        let input = sample(status, Vec3::new(f64::NAN, 7.0, 9.0), rotation);
+        let expected_rotation = yaw.to_matrix()
+            * map.matrix()
+            * quat(input.rotation_wxyz).to_matrix()
+            * map.matrix().transpose()
+            * BodyRotation::VIVE_HUB.matrix();
+        let pose = apply(&mut pipeline, at, input);
+        assert_eq!(pose.position, tracked.position);
+        assert_eq!(pose.state, TrackingState::RotationOnly);
+        assert_eq!(pose.velocity, [0.0; 3]);
+        close_matrix(quat(pose.rotation).to_matrix(), expected_rotation);
+        assert_ne!(pose.rotation, tracked.rotation);
+        assert_eq!(pipeline.estimate_counts().unwrap().ready_pairs, 0);
     }
 }
 

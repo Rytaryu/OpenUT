@@ -154,6 +154,12 @@ impl CalibrationRuntime {
             .flat_map(|client| client.reference_updates())
     }
 
+    pub(super) fn set_estimate_enabled(&self, enabled: bool) {
+        if let Some(client) = &self.client {
+            client.set_estimate_enabled(enabled);
+        }
+    }
+
     pub(super) fn usable_for_current_space(&self) -> bool {
         self.flow.usable_in_current_space()
     }

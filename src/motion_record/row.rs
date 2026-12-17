@@ -68,7 +68,7 @@ pub fn parse_line(line: &[u8]) -> Result<ParsedLine, ParseError> {
 }
 
 const KINDS: &[&str] = &[
-    "header", "pose", "vr", "est", "space", "steamvr", "gap", "clock", "footer",
+    "header", "pose", "vr", "est", "setting", "space", "steamvr", "gap", "clock", "footer",
 ];
 const SETTINGS: &[&str] = &[
     "send_velocity",
@@ -98,6 +98,7 @@ fn fields(kind: &str) -> Option<&'static [&'static str]> {
             "type", "t", "slot", "dev", "seq", "st", "fl", "p", "q", "v", "w", "tt", "out",
         ],
         "vr" => &["type", "t", "dev"],
+        "setting" => &["type", "t", "estimate_mode"],
         "est" => &[
             "type",
             "t",
@@ -206,10 +207,46 @@ fn valid(row: &Row) -> bool {
                 | (GapReason::Queue, Some(GapSource::Client), None)
                 | (GapReason::Limit, None, None)
         ),
-        Row::Clock(_) | Row::Footer(_) => true,
+        Row::Setting(_) | Row::Clock(_) | Row::Footer(_) => true,
     }
 }
 
 fn finite<const N: usize>(values: Option<[f32; N]>) -> bool {
     values.is_none_or(|values| values.into_iter().all(f32::is_finite))
+}
+
+#[cfg(test)]
+mod setting_tests {
+    use super::*;
+    use crate::config::EstimateMode;
+
+    #[test]
+    fn setting_is_typed_and_does_not_retain_unknown_source_or_coordinate_values() {
+        let parsed = parse_line(br#"{"type":"setting","t":12,"estimate_mode":"hold","source_path":"synthetic-private-path","position":[123.456,0,0]}"#).unwrap();
+        assert_eq!(parsed.unknown_fields, 2);
+        let row = parsed.row.unwrap();
+        assert!(
+            matches!(&row, Row::Setting(setting) if setting.t == 12 && setting.estimate_mode == EstimateMode::Hold)
+        );
+        assert_eq!(
+            serde_json::to_string(&row).unwrap(),
+            r#"{"type":"setting","t":12,"estimate_mode":"hold"}"#
+        );
+        for line in [
+            br#"{"type":"setting","t":12,"estimate_mode":"invalid"}"#.as_slice(),
+            br#"{"type":"setting","t":12}"#.as_slice(),
+        ] {
+            assert_eq!(parse_line(line), Err(ParseError::Malformed));
+        }
+    }
+
+    #[test]
+    fn historical_header_settings_still_default_to_hold() {
+        let settings: crate::motion_record::Settings = serde_json::from_str(r#"{"send_velocity":false,"angular_velocity":"off","extra_prediction_ms":0,"stop_horizon_ms":0}"#).unwrap();
+        assert_eq!(settings.estimate_mode, EstimateMode::Hold);
+        assert_eq!(
+            crate::config::EstimateSettings::default().mode,
+            EstimateMode::Estimate
+        );
+    }
 }

@@ -14,6 +14,7 @@ pub enum Row {
     Pose(Pose),
     Vr(Vr),
     Est(Est),
+    Setting(Setting),
     Space(Space),
     #[serde(rename = "steamvr")]
     SteamVr(SteamVr),
@@ -29,6 +30,7 @@ impl Row {
             Self::Pose(row) => Some(row.t),
             Self::Vr(row) => Some(row.t),
             Self::Est(row) => Some(row.t),
+            Self::Setting(row) => Some(row.t),
             Self::Space(row) => Some(row.t),
             Self::SteamVr(row) => Some(row.t),
             Self::Gap(row) => Some(row.t),
@@ -36,6 +38,13 @@ impl Row {
             Self::Footer(row) => Some(row.t),
         }
     }
+}
+
+/// A successfully persisted UI change, stamped at its first affected pose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setting {
+    pub t: u64,
+    pub estimate_mode: crate::config::EstimateMode,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

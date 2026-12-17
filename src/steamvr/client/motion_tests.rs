@@ -106,6 +106,117 @@ fn disabled_recording_adds_neither_pose_reads_nor_device_queries() {
     assert_eq!(worker.backend.discoveries, 0);
 }
 
+fn reference_client(control: Arc<Control>, references: Receiver<ReferenceEnvelope>) -> Client {
+    Client {
+        control,
+        commands: mpsc::sync_channel(OVERLAY_CAPACITY).0,
+        events: mpsc::sync_channel(EVENT_CAPACITY).1,
+        samples: mpsc::sync_channel(SAMPLE_CAPACITY).1,
+        references,
+        thread: None,
+    }
+}
+
+#[test]
+fn hot_estimation_subscription_stops_only_when_recording_is_also_off() {
+    for recording in [false, true] {
+        let origin = Instant::now();
+        let control = Arc::new(Control::default());
+        let (sender, received) = mpsc::sync_channel(256);
+        let client = reference_client(Arc::clone(&control), received);
+        let mut worker = Worker::new(BackendScript::default(), origin, origin);
+        worker.reference_sender = Some(sender);
+        let (producer, recorded) = ClientProducer::test_channel(256);
+        worker.motion = recording.then_some(producer);
+        client.set_estimate_enabled(true);
+        for n in 0..60 {
+            let now = origin + RECORD_INTERVAL * n;
+            worker.poll(now, || now, &control, &outbox());
+        }
+        let enabled_reads = worker.backend.reads;
+        assert!((59..=61).contains(&enabled_reads));
+        assert_eq!(
+            client
+                .reference_updates()
+                .filter(|row| matches!(row, ReferenceUpdate::Snapshot(_)))
+                .count(),
+            enabled_reads
+        );
+        client.set_estimate_enabled(false);
+        for n in 60..120 {
+            let now = origin + RECORD_INTERVAL * n;
+            worker.poll(now, || now, &control, &outbox());
+        }
+        assert_eq!(
+            worker.backend.reads - enabled_reads,
+            if recording { 60 } else { 0 }
+        );
+        assert!(client.reference_updates().next().is_none());
+        let before_restart = worker.backend.reads;
+        client.set_estimate_enabled(true);
+        for n in 120..180 {
+            let now = origin + RECORD_INTERVAL * n;
+            worker.poll(now, || now, &control, &outbox());
+        }
+        assert_eq!(worker.backend.reads - before_restart, 60);
+        assert_eq!(
+            client
+                .reference_updates()
+                .filter(|row| matches!(row, ReferenceUpdate::Snapshot(_)))
+                .count(),
+            60
+        );
+        let recorded_reads = recorded
+            .try_iter()
+            .filter(|row| matches!(row, Row::Vr(_)))
+            .count();
+        assert_eq!(
+            recorded_reads,
+            if recording { worker.backend.reads } else { 0 }
+        );
+    }
+}
+
+#[test]
+fn rapid_off_on_discards_queued_and_in_flight_old_generation_samples_and_resets() {
+    let origin = Instant::now();
+    let control = Arc::new(Control::default());
+    let (sender, received) = mpsc::sync_channel(4);
+    let client = reference_client(Arc::clone(&control), received);
+    let mut worker = Worker::new(BackendScript::default(), origin, origin);
+    worker.reference_sender = Some(sender.clone());
+    client.set_estimate_enabled(true);
+    worker.poll(origin, || origin, &control, &outbox());
+    let old_generation = worker.reference_generation;
+    worker.pending_reference_reset = Some((0, ReferenceReset::SpaceChanged));
+    client.set_estimate_enabled(false);
+    client.set_estimate_enabled(true);
+    // Simulate a native call which began before OFF but finished after ON.
+    sender
+        .try_send(ReferenceEnvelope {
+            generation: old_generation,
+            update: ReferenceUpdate::Snapshot(crate::motion_record::Vr { t: 0, dev: vec![] }),
+        })
+        .unwrap();
+    sender
+        .try_send(ReferenceEnvelope {
+            generation: old_generation,
+            update: ReferenceUpdate::Reset {
+                at_us: 0,
+                reason: ReferenceReset::SpaceChanged,
+            },
+        })
+        .unwrap();
+    assert!(client.reference_updates().next().is_none());
+    let now = origin + RECORD_INTERVAL;
+    worker.poll(now, || now, &control, &outbox());
+    assert_ne!(worker.reference_generation, old_generation);
+    assert!(worker.pending_reference_reset.is_none());
+    let updates: Vec<_> = client.reference_updates().collect();
+    assert_eq!(updates.len(), 1);
+    assert!(matches!(&updates[0], ReferenceUpdate::Snapshot(sample) if sample.t > 0));
+}
+
 #[test]
 fn recording_waits_for_sixty_hz_deadlines_and_refreshes_metadata_once_per_second() {
     let origin = Instant::now();
@@ -372,7 +483,7 @@ fn estimation_only_and_shared_recording_read_the_same_sixty_hz_samples_once() {
         worker.poll(end, || end, &control, &outbox());
         let references: Vec<_> = received
             .try_iter()
-            .filter_map(|update| match update {
+            .filter_map(|update| match update.update {
                 ReferenceUpdate::Snapshot(sample) => Some(sample),
                 ReferenceUpdate::Reset { .. } => None,
             })
@@ -419,7 +530,7 @@ fn hmd_worn_is_not_added_to_controller_or_tracker_reference_rows() {
     worker.poll(origin, || origin, &Control::default(), &outbox());
     let sample = received
         .try_iter()
-        .find_map(|update| match update {
+        .find_map(|update| match update.update {
             ReferenceUpdate::Snapshot(sample) => Some(sample),
             ReferenceUpdate::Reset { .. } => None,
         })
@@ -452,7 +563,7 @@ fn a_full_reference_queue_does_not_wait_or_delay_independent_recording() {
         120
     );
     assert!(matches!(
-        received.try_recv().unwrap(),
+        received.try_recv().unwrap().update,
         ReferenceUpdate::Reset {
             reason: ReferenceReset::Connected,
             ..
@@ -460,7 +571,7 @@ fn a_full_reference_queue_does_not_wait_or_delay_independent_recording() {
     ));
     let now = origin + RECORD_INTERVAL * 120;
     worker.poll(now, || now, &control, &outbox());
-    let ReferenceUpdate::Snapshot(sample) = received.try_recv().unwrap() else {
+    let ReferenceUpdate::Snapshot(sample) = received.try_recv().unwrap().update else {
         panic!("missing latest reference snapshot")
     };
     assert_eq!(sample.t, 2_000_000);
@@ -479,7 +590,7 @@ fn a_reset_marker_survives_a_full_queue_before_new_reference_snapshots() {
     let changed = origin + EVENT_INTERVAL;
     worker.poll(changed, || changed, &control, &outbox());
     assert!(matches!(
-        received.try_recv().unwrap(),
+        received.try_recv().unwrap().update,
         ReferenceUpdate::Reset {
             reason: ReferenceReset::Connected,
             ..
@@ -488,7 +599,7 @@ fn a_reset_marker_survives_a_full_queue_before_new_reference_snapshots() {
     let resumed = changed + Duration::from_millis(1);
     worker.poll(resumed, || resumed, &control, &outbox());
     assert_eq!(
-        received.try_recv().unwrap(),
+        received.try_recv().unwrap().update,
         ReferenceUpdate::Reset {
             at_us: 500_000,
             reason: ReferenceReset::SpaceChanged,
@@ -497,7 +608,7 @@ fn a_reset_marker_survives_a_full_queue_before_new_reference_snapshots() {
     let later = changed + RECORD_INTERVAL;
     worker.poll(later, || later, &control, &outbox());
     assert!(matches!(
-        received.try_recv().unwrap(),
+        received.try_recv().unwrap().update,
         ReferenceUpdate::Snapshot(_)
     ));
     worker.backend.pending.push_back(SteamVrEvent::Quit);
@@ -508,13 +619,13 @@ fn a_reset_marker_survives_a_full_queue_before_new_reference_snapshots() {
     // Draining a full channel must still allow the retained disconnect marker
     // to arrive before the delayed reconnect is attempted.
     assert!(matches!(
-        received.try_recv().unwrap(),
+        received.try_recv().unwrap().update,
         ReferenceUpdate::Snapshot(_)
     ));
     let later = stopped + Duration::from_millis(1);
     worker.poll(later, || later, &control, &outbox());
     assert!(matches!(
-        received.try_recv().unwrap(),
+        received.try_recv().unwrap().update,
         ReferenceUpdate::Reset {
             reason: ReferenceReset::Disconnected,
             ..
@@ -551,7 +662,7 @@ fn repeated_pending_resets_preserve_the_earliest_capture_time_boundary() {
         None,
     );
     assert!(matches!(
-        received.try_recv().unwrap(),
+        received.try_recv().unwrap().update,
         ReferenceUpdate::Reset {
             reason: ReferenceReset::Connected,
             ..
@@ -560,7 +671,7 @@ fn repeated_pending_resets_preserve_the_earliest_capture_time_boundary() {
     let flushed = origin + Duration::from_millis(210);
     worker.poll(flushed, || flushed, &control, &outbox());
     assert_eq!(
-        received.try_recv().unwrap(),
+        received.try_recv().unwrap().update,
         ReferenceUpdate::Reset {
             at_us: 100_000,
             reason: ReferenceReset::SpaceChanged

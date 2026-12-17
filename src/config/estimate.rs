@@ -1,0 +1,220 @@
+//! Change only the selected estimate mode, retaining the rest of the source text.
+
+use super::{EstimateMode, RunConfig, fs, invalid_config, io};
+use std::path::Path;
+
+impl RunConfig {
+    pub fn save_estimate_mode(path: &Path, mode: EstimateMode) -> io::Result<()> {
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error),
+        };
+        let updated = replace_mode(&text, mode)?;
+        crate::paths::replace_file(path, updated.as_bytes())
+    }
+}
+
+fn replace_mode(text: &str, mode: EstimateMode) -> io::Result<String> {
+    let document = toml::de::DeTable::parse(text).map_err(|_| invalid_config())?;
+    let (name, value) = match mode {
+        EstimateMode::Hold => ("hold", "\"hold\""),
+        EstimateMode::Estimate => ("estimate", "\"estimate\""),
+    };
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut updated = text.to_owned();
+    if let Some(estimate) = document.get_ref().get("estimate") {
+        let table = estimate.as_ref().as_table().ok_or_else(invalid_config)?;
+        if let Some(mode) = table.get("mode") {
+            updated.replace_range(mode.span(), value);
+        } else {
+            let span = estimate.span();
+            let source = text.get(span.clone()).ok_or_else(invalid_config)?;
+            if source.starts_with('{') {
+                let separator = if table.is_empty() { "" } else { "," };
+                updated.insert_str(span.start + 1, &format!(" mode = {value}{separator} "));
+            } else if source.starts_with('[') {
+                // The parser's span for an explicit table is its header. Insert
+                // after that header's line, retaining its trailing comment.
+                let at = text[span.end..]
+                    .find('\n')
+                    .map(|offset| span.end + offset + 1)
+                    .unwrap_or(text.len());
+                let prefix = if text[..at].ends_with('\n') {
+                    ""
+                } else {
+                    newline
+                };
+                updated.insert_str(at, &format!("{prefix}mode = {value}{newline}"));
+            } else {
+                // Dotted keys and child tables leave an implicit parent. A root
+                // dotted assignment can extend it without moving any old text.
+                updated.insert_str(0, &format!("estimate.mode = {value}{newline}"));
+            }
+        }
+    } else {
+        let prefix = if text.is_empty() || text.ends_with('\n') {
+            ""
+        } else {
+            newline
+        };
+        updated.push_str(&format!(
+            "{prefix}[estimate]{newline}mode = {value}{newline}"
+        ));
+    }
+    // Validate the insertion before touching the original file.
+    let checked = toml::de::DeTable::parse(&updated).map_err(|_| invalid_config())?;
+    let saved_mode = checked
+        .get_ref()
+        .get("estimate")
+        .and_then(|estimate| estimate.get_ref().get("mode"))
+        .and_then(|mode| mode.get_ref().as_str());
+    if saved_mode != Some(name) {
+        return Err(invalid_config());
+    }
+    Ok(updated)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConfigWarning, EstimateSettings};
+    use crate::paths::TestDirectory;
+
+    #[test]
+    fn mode_writes_preserve_every_other_byte_and_its_order() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for original in [
+            "# heading\n[record]\nmotion=true\n[estimate]\nreport='tracked'\nmode = 'hold' # keep\nrunaway=true\n[unknown]\nz=3\na=[1,2]\n",
+            "[\"estimate\"] # keep\n'モード'='private'\n'mode' = 'hold'\nreport='tracked'\n",
+            "estimate.mode='hold'\nestimate.report='tracked'\n[record]\nmotion=true\n",
+            "\"estimate\".'mode'='hold'\n'other'='keep'\n",
+            "estimate = { report='tracked', mode='hold', runaway=true }\n[record]\nmotion=true\n",
+            "[estimate]\nmode='''hold'''\n[record]\nmotion=true\n",
+            "[estimate]\nmode={ private='untouched except mode' }\nrunaway=true\n",
+            "[estimate]\r\nmode='hold' # retained\r\n[record]\r\nmotion=true\r\n",
+            "[estimate]\nmode='hold'\n[other]\ntext='''\n[estimate]\nmode='fake'\n'''\n",
+        ] {
+            let parsed = toml::de::DeTable::parse(original).unwrap();
+            let span = parsed.get_ref()["estimate"]
+                .get_ref()
+                .get("mode")
+                .unwrap()
+                .span();
+            let mut expected = original.to_owned();
+            expected.replace_range(span, "\"estimate\"");
+            fs::write(&path, original)?;
+            RunConfig::save_estimate_mode(&path, EstimateMode::Estimate)?;
+            assert_eq!(fs::read_to_string(&path)?, expected);
+            assert_eq!(
+                RunConfig::read(Some(&path)).0.estimate.mode,
+                EstimateMode::Estimate
+            );
+            RunConfig::save_estimate_mode(&path, EstimateMode::Hold)?;
+            assert_eq!(
+                RunConfig::read(Some(&path)).0.estimate.mode,
+                EstimateMode::Hold
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_mode_is_added_without_reordering_existing_source() -> io::Result<()> {
+        for original in [
+            "",
+            "# only a comment",
+            "[record]\nmotion=true\n",
+            "[estimate]\nreport='tracked'\nrunaway=true\n[record]\nmotion=true\n",
+            "['estimate'] # comment without a final newline",
+            "[estimate]\r\nreport='tracked'\r\n[record]\r\nmotion=true\r\n",
+            "estimate = {}\n[record]\nmotion=true\n",
+            "estimate = { report='tracked', runaway=true }\n[record]\nmotion=true\n",
+            "estimate.report='tracked'\n[record]\nmotion=true\n",
+            "[estimate.extra]\nvalue=3\n[record]\nmotion=true\n",
+            "[estimate.extra]\nvalue=3\n[estimate]\nreport='tracked'\n",
+        ] {
+            let mut expected: toml::Table = original.parse().unwrap();
+            let output = replace_mode(original, EstimateMode::Hold)?;
+            expected
+                .entry("estimate")
+                .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+                .as_table_mut()
+                .unwrap()
+                .insert("mode".to_owned(), toml::Value::String("hold".to_owned()));
+            assert_eq!(
+                output.parse::<toml::Table>().unwrap(),
+                expected,
+                "{original}"
+            );
+            // Removing only the inserted text recovers all the original bytes.
+            let before = original.as_bytes();
+            let after = output.as_bytes();
+            let first = before
+                .iter()
+                .zip(after)
+                .position(|(a, b)| a != b)
+                .unwrap_or(before.len());
+            let added = after.len() - before.len();
+            assert_eq!(&after[..first], &before[..first]);
+            assert_eq!(&after[first + added..], &before[first..]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_or_unwritable_files_are_not_replaced() -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        for original in [
+            "not valid [",
+            "estimate=3",
+            "[[estimate]]\nmode='hold'\n",
+            "[estimate.mode]\nprivate=1\n",
+            "estimate.mode.private=1\n",
+        ] {
+            fs::write(&path, original)?;
+            assert!(
+                RunConfig::save_estimate_mode(&path, EstimateMode::Estimate).is_err(),
+                "{original}"
+            );
+            assert_eq!(fs::read_to_string(&path)?, original);
+        }
+        let blocked_parent = directory.0.join("blocked");
+        fs::write(&blocked_parent, "keep")?;
+        let blocked = blocked_parent.join("config.toml");
+        assert!(RunConfig::save_estimate_mode(&blocked, EstimateMode::Hold).is_err());
+        assert!(!blocked.exists());
+        assert_eq!(fs::read_to_string(&blocked_parent)?, "keep");
+        assert!(RunConfig::save_estimate_mode(&directory.0, EstimateMode::Hold).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn application_defaults_enable_estimation_without_changing_legacy_mode_defaults()
+    -> io::Result<()> {
+        let directory = TestDirectory::new()?;
+        let path = directory.0.join("config.toml");
+        assert_eq!(
+            RunConfig::read(Some(&path)).0.estimate.mode,
+            EstimateMode::Estimate
+        );
+        assert_eq!(EstimateSettings::default().mode, EstimateMode::Estimate);
+        assert_eq!(EstimateMode::default(), EstimateMode::Hold);
+        for original in [
+            "[estimate]\nmode='unknown'\nreport=12\nrunaway='no'",
+            "[estimate]\nmode=4",
+        ] {
+            let (config, warning) = RunConfig::parse_with_warning(original).unwrap();
+            assert_eq!(config.estimate, EstimateSettings::default());
+            assert_eq!(warning, Some(ConfigWarning::Estimate));
+        }
+        RunConfig::save_estimate_mode(&path, EstimateMode::Hold)?;
+        assert_eq!(
+            RunConfig::read(Some(&path)).0.estimate.mode,
+            EstimateMode::Hold
+        );
+        Ok(())
+    }
+}

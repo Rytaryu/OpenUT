@@ -519,7 +519,7 @@ fn default_wire(config: RunConfig) -> Vec<String> {
 }
 
 #[test]
-fn absent_estimation_and_explicit_hold_match_the_pre_change_wire_golden() {
+fn explicit_hold_matches_the_pre_change_wire_golden() {
     // Captured by compiling unmodified main 4f9ce53daa8b0585a3a5bd34d5638c98881820af.
     // The stream covers tracking, rotation-only, state 3, invalid input, packet
     // sequencing, measured age, axis/body/calibration/origin and velocity paths.
@@ -528,10 +528,8 @@ fn absent_estimation_and_explicit_hold_match_the_pre_change_wire_golden() {
         .map(str::to_owned)
         .collect();
     for config in [
-        RunConfig::read(None).0,
-        RunConfig::parse("").unwrap(),
-        RunConfig::parse("[record]\nmotion = false\n").unwrap(),
         RunConfig::parse("[estimate]\nmode = 'hold'\n").unwrap(),
+        RunConfig::parse("[record]\nmotion = false\n[estimate]\nmode = 'hold'\n").unwrap(),
     ] {
         assert_eq!(default_wire(config), golden);
     }
