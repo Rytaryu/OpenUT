@@ -401,6 +401,16 @@
         fresh({}), fresh({ hint: "identify" })] });
     scenes.he = Object.assign({}, base, { title: "名乗りが届いていないトラッカーだけがつながっている", overall: "wait",
       allOffNone: true, devices: [fresh({ hint: "identify" })] });
+    // #1034 (m1.md 2.5; D-342): the estimate is on and 0002 lost tracking. ef: 20 s ago (before k4.loss_hint_s): the
+    // state column says 位置を推定中, no band yet. eg: 3 minutes 20 seconds ago: the same word, and the band of the loss.
+    // eh: 0002 is estimated, 0003 lost tracking too but cannot be estimated (no usable model yet, loss-estimation.md
+    // 5.7): it stays 同期中, as it does today.
+    scenes.ef = Object.assign({}, base, { title: "位置を推定しているトラッカー（20 秒）", overall: "wait",
+      devices: [host, two({ state: "wait", estimating: true }), three()] });
+    scenes.eg = Object.assign({}, base, { title: "位置を推定しているトラッカー（3 分）", overall: "wait",
+      devices: [host, two({ state: "wait", estimating: true, hint: "loss", lostS: 200 }), three()] });
+    scenes.eh = Object.assign({}, base, { title: "推定しているトラッカーと、推定できないトラッカー", overall: "wait",
+      devices: [host, two({ state: "wait", estimating: true }), three({ state: "wait" })] });
   }
 
   window.OpenUTScenes = scenes;

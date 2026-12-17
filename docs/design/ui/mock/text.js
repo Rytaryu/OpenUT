@@ -97,6 +97,9 @@
     if (d.link === "none") return "未接続";
     if (d.state === "fault") return "異常";
     if (d.hint === "identify") return "準備中";
+    // #1034 (m1.md 2.5; D-342, PRD 4.1 C-8): the estimate is on, the tracker has lost tracking and its position is
+    // being estimated (moved with the body). Same mark and colour as 同期中 (a waiting state); the word says why.
+    if (d.state === "wait" && d.estimating) return "位置を推定中";
     if (d.state === "wait") return "同期中";
     return d.link === "usb" ? "USB接続" : "接続済み";
   }
@@ -187,11 +190,11 @@
       notifyDesktop: "デスクトップに通知を表示する",
       freq: "電源周波数",
       freqs: ["50Hz", "60Hz"],
-      // The switch of the position estimate while a tracker has lost tracking (loss-estimation.md 9.2, 16.3; #1034).
-      // On (default): a sound when a tracker loses tracking (and another when it is back), and meanwhile the position
-      // follows the body. Off: no sound, and the position stays where tracking stopped (R-5, as before). The name says
-      // both, so it says what the switch changes; the words are those of the row hint (トラッキングが{W}止まっています).
-      estimate: "トラッキングが止まったら音で知らせ、位置を体の動きに合わせて動かす",
+      // The switch of the position estimate while a tracker has lost tracking (loss-estimation.md 9.2; #1034).
+      // On (default): while tracking has stopped, the position follows the body. Off: the position stays where tracking
+      // stopped (R-5, as before). No sound and no notice either way (D-342): the row says 位置を推定中 (cardWord).
+      // "トラッキングが止まる" is the word of the row hint (トラッキングが{W}止まっています).
+      estimate: "トラッキングが止まっても、位置を体の動きに合わせて動かす",
       on: "オン",
       off: "オフ",
       app: "OpenUT",
