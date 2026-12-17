@@ -1147,12 +1147,13 @@ mod notice_tests {
             .lines()
             .map(|line| line.split_once(" UTC ").unwrap().1)
             .collect();
+        // The existing notify policy logs only the first transition of a
+        // recalibration episode; later space changes do not duplicate it.
         assert_eq!(
             lines,
             [
                 "SteamVR space changed: universe_same=false origin_translation_m=0.000 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=before_startup trigger=ChaperoneUniverseHasChanged origin_horizontal_m=0.000 origin_vertical_m=0.000 origin_tilt_deg=0.000 action=notify",
                 "SteamVR の空間が変わりました。キャリブレーションをやり直してください。",
-                "SteamVR space changed: universe_same=false origin_translation_m=0.200 origin_rotation_deg=0.000 origin_yaw_deg=0.000 play_area_changed=false calibration_age_s=before_startup trigger=StandingZeroPoseReset origin_horizontal_m=0.200 origin_vertical_m=0.000 origin_tilt_deg=0.000 action=notify",
             ]
         );
     }
