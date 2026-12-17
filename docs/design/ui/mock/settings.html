@@ -10,7 +10,7 @@
 <script src="text.js"></script>
 <script src="frame.js"></script>
 <style>
-  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, va .. ve, ra .. rf, ua .. un. The settings page replaces the content of the
+  /* Values: docs/design/ui/screens.md, chapter 2, and release.md, chapter 3 (#583). Open with ?s=a .. ?s=h, ea .. ee (#1034), va .. ve, ra .. rf, ua .. un. The settings page replaces the content of the
      main window (the same window, the same strip at the top); the back button at the left of the title, or Esc, goes
      back to the main view (#521: no × here, so it is not taken for the × of the strip, which ends OpenUT). */
   body { padding: 24px; }
@@ -129,6 +129,18 @@
     // #583: the start with Windows is on; the line under it says what happens at sign-in (design 1.5, #589 6).
     h: { page: "general", size: [1120, 640], v: { autostart: true, vr: true, desktop: true, freq: 1 } },
 
+    // #1034: the switch of the position estimate (loss-estimation.md 9.2). ea: as it comes (on). eb: turned off, with the
+    // keyboard focus on it. ec: turning it off could not be written to config.toml, so it is back on (the saved value)
+    // with the line of 2.7. ed: the smallest window with the two lines under rows that can be there at once. ee: the
+    // log monitor, which shows neither the switch nor the power frequency.
+    ea: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, estimate: true, freq: 1 } },
+    eb: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, estimate: false, freq: 1 }, focus: "estimate" },
+    ec: { page: "general", size: [1120, 640], v: { autostart: false, vr: true, desktop: true, estimate: true, freq: 1 },
+          notes: { estimate: ["fault", T.saveFailed] } },
+    ed: { page: "general", size: [1000, 600], v: { autostart: false, vr: true, desktop: true, estimate: true, freq: 0 },
+          notes: { estimate: ["fault", T.saveFailed], freq: ["wait", T.freqPending] } },
+    ee: { page: "general", size: [1120, 640], logwatch: true, v: { autostart: false, vr: true, desktop: true, estimate: true, freq: 1 } },
+
     // SteamVR (design 2.6).
     va: { page: "steamvr", size: [1120, 640], vr: { openut: "on", hub: "on" } },
     // VIVE Hub's driver is off; 「VIVE Hubに戻す」 was pressed while SteamVR runs (design 2.6, 2.3).
@@ -188,11 +200,17 @@
 
   const pages = {
     // 全般: start with Windows (no line under it while it is on: the owner, #717; release.md 3.2); notices; the power frequency (W-13).
+    // #1034: the switch of the position estimate (loss-estimation.md 9.2) heads the last group, above the power frequency:
+    // both are about how the trackers track, and it stays away from the two notice switches, which do not touch its
+    // sounds (9.2). Scenes without v.estimate are the shots of earlier PRs and keep their look. The log monitor
+    // (--log-watch) shows neither row (9.2; screens.md 2.6), so the group is gone there.
     general: () => {
       const v = sc.v;
+      const est = "estimate" in v && !sc.logwatch ? [row(T.estimate, sw(v.estimate, "estimate"), "estimate")] : [];
+      const freq = sc.logwatch ? [] : [row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`, "freq")];
       return group(row(T.autostart, sw(v.autostart, "autostart"), "autostart")) +
         group(row(T.notifyVr, sw(v.vr, "vr"), "vr"), row(T.notifyDesktop, sw(v.desktop, "desktop"), "desktop")) +
-        group(row(T.freq, `<span class="seg">${T.freqs.map((f, i) => `<span class="${i === v.freq ? "sel" : ""}">${f}</span>`).join("")}</span>`, "freq"));
+        (est.length + freq.length ? group(...est, ...freq) : "");
     },
     // SteamVR (release.md 3.3; design 2.6): OpenUT's driver, VIVE Hub's driver.
     steamvr: () => {

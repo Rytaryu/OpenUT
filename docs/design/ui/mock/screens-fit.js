@@ -23,7 +23,7 @@ const path = require("path");
     // The head of the settings screen (2.2, #521): the back button 32, 8, then "設定" (22 Bold), in the content's width.
     add(`設定の上の行（戻るボタン 32 ＋ 8 ＋ 22 Bold「${T.title}」）`, 32 + 8 + m(700, 22, T.title), 1000 - 40);
     for (const k of ["general", "steamvr", "report", "about"]) add(`設定のサイドバー「${T.nav[k]}」（16 ＋ 14 Bold ＋ 16。幅 200）`, 16 + m(700, 14, T.nav[k]) + 16, 200);
-    for (const s of [T.autostart, T.notifyVr, T.notifyDesktop]) add(`設定の行「${s}」（20 ＋ 14 ＋ 24 ＋ スイッチ ＋ 16）`, 20 + m(400, 14, s) + 24 + sw + 16, PAGE);
+    for (const s of [T.autostart, T.notifyVr, T.notifyDesktop, T.estimate]) add(`設定の行「${s}」（20 ＋ 14 ＋ 24 ＋ スイッチ ＋ 16）`, 20 + m(400, 14, s) + 24 + sw + 16, PAGE);
     add(`設定の行「${T.freq}」（20 ＋ 14 ＋ 24 ＋ 64 × 2 ＋ 16）`, 20 + m(400, 14, T.freq) + 24 + 128 + 16, PAGE);
     add("設定の 2 択の 1 つ（14 Bold「60Hz」。幅 64）", m(700, 14, T.freqs[1]) + 16, 64);
     // 問題の報告 and the OpenUT row of バージョン情報 changed with #583: measured by release-fit.js (release.md 7).
