@@ -3,6 +3,7 @@
 mod axis;
 pub mod calib;
 mod eigen;
+pub mod estimate;
 pub mod fingerprint;
 mod hold;
 mod linalg;
