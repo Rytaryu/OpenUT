@@ -55,6 +55,7 @@ fn minimum_rows_capture_approved_copy_without_clipping() {
             },
             serial: Some(Serial(format!("SYNTHETIC-000{}", index + 1))),
             identify_stalled: false,
+            position_estimated: false,
             standby: index == 1,
             tracking_loss_ms: (index == 0).then_some(760_000),
             connection: if index == 1 {

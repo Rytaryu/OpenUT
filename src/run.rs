@@ -160,8 +160,14 @@ fn send_measured_packet<S: crate::bridge_out::DatagramSink>(
     pipeline: &mut pipeline::Pipeline,
     latency: &mut latency::PoseLatency,
     motion: Option<&mut crate::motion_record::Pose>,
+    display: Option<&mut display::TrackingDisplay>,
 ) -> Option<latency::LatencySummary> {
     let sent = bridge.send(packet);
+    if matches!(packet.payload, openut_bridge::Payload::Pose(_))
+        && let Some(display) = display
+    {
+        display.update_estimation(pipeline.estimating_slots());
+    }
     if sent && let openut_bridge::Payload::Pose(pose) = &packet.payload {
         pipeline.note_pose_delivered(pose);
     }
@@ -1342,11 +1348,16 @@ mod windows {
                                 &mut pipeline,
                                 &mut pose_latency,
                                 motion_pose.as_mut(),
+                                Some(&mut progress.display),
                             )
                         {
                             log.write(format_args!("{summary}"));
                         }
                     }
+                    // Idle/reset batches may contain no pose packet to publish.
+                    progress
+                        .display
+                        .update_estimation(pipeline.estimating_slots());
                     let estimate_events = super::take_estimate_events_for_recording(
                         &mut pipeline,
                         motion_at,

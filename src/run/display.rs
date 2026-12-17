@@ -23,6 +23,8 @@ pub(super) mod input;
 mod rf_status;
 
 #[cfg(test)]
+mod estimate_tests;
+#[cfg(test)]
 mod replay_tests;
 
 const WAITING: &str = "待機中です。";
@@ -45,6 +47,9 @@ pub(super) struct TrackingDisplay {
     startup_wake: openut_runtime::wake::StartupWakeOutcome,
     recorded_slots: Option<bool>,
     identify_stalled: [bool; Slot::COUNT],
+    position_estimated: [bool; Slot::COUNT],
+    #[cfg(test)]
+    estimation_probe: Option<Box<dyn FnMut()>>,
     tracking_losses: BTreeMap<TrackerKey, TrackingLoss>,
     now_ms: u64,
 }
@@ -63,6 +68,9 @@ impl TrackingDisplay {
             startup_wake: openut_runtime::wake::StartupWakeOutcome::Unavailable,
             recorded_slots: None,
             identify_stalled: [false; Slot::COUNT],
+            position_estimated: [false; Slot::COUNT],
+            #[cfg(test)]
+            estimation_probe: None,
             tracking_losses: BTreeMap::new(),
             now_ms: 0,
         }
@@ -76,6 +84,18 @@ impl TrackingDisplay {
         self.startup_wake = view.startup_wake;
         self.recorded_slots = view.recorded_slots;
         self.identify_stalled = view.identify_stalled;
+    }
+
+    /// Copy bounded runtime facts without changing the engine or its notices.
+    pub(super) fn update_estimation(&mut self, slots: impl IntoIterator<Item = u8>) {
+        #[cfg(test)]
+        if let Some(probe) = &mut self.estimation_probe {
+            probe();
+        }
+        self.position_estimated.fill(false);
+        for slot in slots.into_iter().filter_map(Slot::new) {
+            self.position_estimated[slot.index()] = true;
+        }
     }
 
     /// Keep passive battery observations out of the notice engine.
@@ -335,6 +355,12 @@ impl TrackingDisplay {
                     .client_wifi_failures
                     .push(client_wifi_label(snapshot, tracker));
             }
+            let estimating = source
+                .key
+                .and_then(|key| u8::try_from(key.0).ok())
+                .and_then(Slot::new)
+                .is_some_and(|slot| self.position_estimated[slot.index()]);
+            row.position_estimated = position_estimated(estimating, row);
         }
         if !model.client_wifi_failures.is_empty() {
             model.overall = display::Overall::Fault;
@@ -465,6 +491,15 @@ fn ordered_devices(snapshot: &Snapshot) -> Vec<&openut_core::state::DeviceView> 
     devices
 }
 
+/// The estimator supplies true only in estimate mode and Phase::Estimating.
+fn position_estimated(estimating: bool, row: &DeviceRow) -> bool {
+    estimating
+        && row.connection != Connection::Disconnected
+        && row.state == Some(UserState::Waiting)
+        && !row.standby
+        && !row.identify_stalled
+}
+
 pub(in crate::run) fn pairing_row_visible(row: &DeviceRow, pairing: &PairingView) -> bool {
     row.connection != Connection::Disconnected
         || row.standby
@@ -529,6 +564,7 @@ fn device_line(tracker: &DeviceRow, snapshot: &Snapshot) -> String {
         (Connection::Disconnected, _) => "未接続",
         _ if tracker.identify_stalled => "準備中",
         (_, Some(UserState::Fault)) => "異常",
+        (_, Some(UserState::Waiting)) if tracker.position_estimated => "位置を推定中",
         (_, Some(UserState::Waiting) | None) => "同期中",
         (Connection::Dongle, Some(UserState::Ok)) => "接続済み",
         (Connection::Usb, Some(UserState::Ok)) => "USB接続",
@@ -630,6 +666,132 @@ mod tests {
                     .is_some_and(|serial| serial.0 == CLIENT_SERIAL)
             })
             .unwrap()
+    }
+
+    #[test]
+    fn estimation_projection_targets_only_valid_slots_and_replaces_old_values() {
+        let mut display = TrackingDisplay::new();
+        start_host(&mut display, HOST_SERIAL);
+        apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
+        assert!(!client_row(&display).position_estimated);
+        display.update_estimation([u8::MAX, 5, CLIENT.0 as u8]);
+        assert!(client_row(&display).position_estimated);
+        assert!(
+            !display
+                .model()
+                .devices
+                .iter()
+                .find(|row| row.host)
+                .unwrap()
+                .position_estimated
+        );
+        display.update_estimation([]);
+        assert!(!client_row(&display).position_estimated);
+    }
+
+    #[test]
+    fn estimated_rows_keep_the_loss_clock_and_recovery_hint_boundaries() {
+        let mut display = TrackingDisplay::new();
+        start_host(&mut display, HOST_SERIAL);
+        apply(
+            &mut display,
+            3,
+            [Event::Pose {
+                tracker: HOST,
+                status: PoseStatus::Ok,
+            }],
+        );
+        apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
+        apply(
+            &mut display,
+            4,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Ok,
+            }],
+        );
+        apply(
+            &mut display,
+            10,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Lost,
+            }],
+        );
+        display.update_estimation([CLIENT.0 as u8]);
+        for (at, hint) in [
+            (60_009, None),
+            (60_010, Some(60_000)),
+            (60_011, Some(60_001)),
+        ] {
+            assert!(display.apply(at, []).is_empty());
+            let row = client_row(&display);
+            assert!(row.position_estimated);
+            assert_eq!(row.state, Some(UserState::Waiting));
+            assert_eq!(row.tracking_loss_ms, hint);
+            assert_eq!(display.model().overall, display::Overall::Waiting);
+        }
+        // Returning to raw tracking overrides even a stale true publication.
+        apply(
+            &mut display,
+            60_012,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Ok,
+            }],
+        );
+        let row = client_row(&display);
+        assert!(!row.position_estimated);
+        assert_eq!(row.tracking_loss_ms, None);
+        assert_eq!(row.state, Some(UserState::Ok));
+    }
+
+    #[test]
+    fn active_r5_and_live_preparation_override_an_estimator_publication() {
+        let mut display = TrackingDisplay::new();
+        let mut config = EngineConfig::default();
+        config.rules.r5.enabled = true;
+        config.rules.r5.wait_s = 1;
+        display.engine = Engine::new(config);
+        start_host(&mut display, HOST_SERIAL);
+        apply(&mut display, 3, connect(CLIENT, CLIENT_SERIAL));
+        apply(
+            &mut display,
+            4,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Ok,
+            }],
+        );
+        apply(
+            &mut display,
+            10,
+            [Event::Pose {
+                tracker: CLIENT,
+                status: PoseStatus::Lost,
+            }],
+        );
+        display.update_estimation([CLIENT.0 as u8]);
+        assert!(client_row(&display).position_estimated);
+        display.apply(1_011, []);
+        assert_eq!(client_row(&display).state, Some(UserState::Fault));
+        assert!(!client_row(&display).position_estimated);
+        assert!(
+            display
+                .model()
+                .faults
+                .iter()
+                .any(|fault| fault.rule == RuleId::R5)
+        );
+
+        let mut view =
+            openut_runtime::Runtime::<()>::new(openut_runtime::Config::default()).snapshot();
+        view.identify_stalled[usize::from(CLIENT.0)] = true;
+        display.update_connection_runtime(view);
+        let row = client_row(&display);
+        assert!(row.identify_stalled);
+        assert!(!row.position_estimated);
+        assert!(display.lines().iter().any(|line| line.contains("準備中")));
     }
 
     #[test]

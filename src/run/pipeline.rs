@@ -466,6 +466,25 @@ impl Pipeline {
         self.estimate.as_ref().map(|estimate| estimate.counts())
     }
 
+    /// Join bridge device identities to the current dongle slots after sending.
+    #[cfg(any(windows, test))]
+    pub(crate) fn estimating_slots(&self) -> impl Iterator<Item = u8> + '_ {
+        self.connections.iter().filter_map(|(label, connection)| {
+            let device = connection.device?;
+            let current = self.devices.get(usize::from(device))?;
+            if current.last_tracker != TrackerLabel(*label)
+                || !self.estimate.as_ref()?.estimating(u32::from(device))
+            {
+                return None;
+            }
+            // The decoder retains old endpoint hints after a slot is reused.
+            // This map follows the current pairing/data binding, so an old
+            // estimator cannot mark the new occupant of the same slot.
+            self.tracker_slot_hint(TrackerLabel(*label))
+                .filter(|slot| self.long_loss_slots.get(slot) == Some(label))
+        })
+    }
+
     /// Configure the output origin before routing reports. The constructor
     /// retains the dongle origin for callers using the original transform API.
     pub fn with_body_origin(mut self, origin: BodyOrigin) -> Self {

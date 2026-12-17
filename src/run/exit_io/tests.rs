@@ -13,6 +13,7 @@ fn connected_display(count: u16) -> DisplayModel {
     for number in 1..=count {
         model.devices.push(DeviceRow {
             identify_stalled: false,
+            position_estimated: false,
             standby: false,
             tracking_loss_ms: None,
             label: TrackerLabel {
@@ -281,6 +282,7 @@ fn failures_keep_the_t0_identity_and_row_order_after_live_rows_change() {
     for index in 0..2 {
         before.devices.push(DeviceRow {
             identify_stalled: false,
+            position_estimated: false,
             standby: false,
             tracking_loss_ms: None,
             label: TrackerLabel {

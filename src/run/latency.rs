@@ -215,6 +215,7 @@ mod tests {
                         &mut pipeline,
                         &mut latency,
                         None,
+                        None,
                     )
                     .is_none()
                 );
@@ -254,8 +255,16 @@ mod tests {
             },
         ] {
             assert!(
-                send_measured_packet(&mut bridge, &packet, 1, &mut pipeline, &mut latency, None)
-                    .is_none()
+                send_measured_packet(
+                    &mut bridge,
+                    &packet,
+                    1,
+                    &mut pipeline,
+                    &mut latency,
+                    None,
+                    None
+                )
+                .is_none()
             );
         }
         assert_eq!(*calls.lock().unwrap(), 3);
@@ -302,6 +311,7 @@ mod tests {
                 &mut pipeline,
                 &mut latency,
                 Some(&mut row),
+                None,
             );
             assert_eq!(*calls.lock().unwrap(), 1);
             let Payload::Pose(pose) = &packet.payload else {
@@ -406,7 +416,15 @@ mod estimate_order_tests {
                 .into_iter()
                 .find(|packet| matches!(packet.payload, Payload::Pose(_)))
                 .unwrap();
-            send_measured_packet(&mut bridge, &packet, at, &mut pipeline, &mut latency, None);
+            send_measured_packet(
+                &mut bridge,
+                &packet,
+                at,
+                &mut pipeline,
+                &mut latency,
+                None,
+                None,
+            );
         }
         assert_eq!(bridge.stats().sent, 1);
         assert_eq!(bridge.stats().dropped, 2);
@@ -476,7 +494,15 @@ mod estimate_order_tests {
         assert!(!learned.load(Ordering::SeqCst));
         let mut bridge = BridgeOut::with_sink(ObservedSink(sent));
         let mut latency = super::PoseLatency::new(0);
-        send_measured_packet(&mut bridge, &packet, 1, &mut pipeline, &mut latency, None);
+        send_measured_packet(
+            &mut bridge,
+            &packet,
+            1,
+            &mut pipeline,
+            &mut latency,
+            None,
+            None,
+        );
         assert!(learned.load(Ordering::SeqCst));
     }
 }
