@@ -816,6 +816,34 @@ mod tests {
             let (_, shapes) = frequency_frame(&ctx, 1_000.0, &mut state, frequency, Vec::new());
             assert_eq!(text_count(&shapes, SAVE_ERROR_TEXT), 1);
             assert_eq!(state.estimate_mode, mode);
+            let panel = cards(&shapes)[2];
+            let toggle = Rect::from_min_size(
+                pos2(panel.right() - 56.0, panel.top() + 16.0),
+                vec2(40.0, 20.0),
+            );
+            // Pointer clicks do not assign keyboard focus in egui. Reach this
+            // switch through the same Tab navigation a keyboard user uses.
+            let mut focused = false;
+            for _ in 0..10 {
+                let mut tab = key(egui::Key::Tab);
+                tab.push(egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                let (_, shapes) = frequency_frame(&ctx, 1_000.0, &mut state, frequency, tab);
+                focused = shapes.iter().any(|clipped| {
+                    matches!(&clipped.shape,
+                    Shape::Rect(shape) if shape.rect == toggle.expand(2.0)
+                        && shape.stroke == Stroke::new(2.0, INK))
+                });
+                if focused {
+                    break;
+                }
+            }
+            assert!(focused, "estimate switch must be reachable with Tab");
             let (keyboard, _) =
                 frequency_frame(&ctx, 1_000.0, &mut state, frequency, key(egui::Key::Space));
             assert_eq!(keyboard.estimate_mode, Some(next));
