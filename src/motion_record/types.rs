@@ -164,6 +164,8 @@ pub struct VrDevice {
     pub on: bool,
     pub ok: bool,
     pub r: i32,
+    #[serde(default)]
+    pub worn: Option<bool>,
     pub p: Option<[f32; 3]>,
     pub q: Option<[f32; 4]>,
 }
@@ -177,6 +179,7 @@ impl VrDevice {
             on,
             ok,
             r,
+            worn: None,
             p: None,
             q: None,
         }
@@ -206,6 +209,11 @@ impl Serialize for VrDevice {
         map.serialize_entry("on", &self.on)?;
         map.serialize_entry("ok", &self.ok)?;
         map.serialize_entry("r", &self.r)?;
+        if self.c == DeviceClass::Hmd
+            && let Some(worn) = self.worn
+        {
+            map.serialize_entry("worn", &worn)?;
+        }
         if self.on
             && let Some((position, rotation)) = self.p.zip(self.q)
             && position.into_iter().chain(rotation).all(f32::is_finite)

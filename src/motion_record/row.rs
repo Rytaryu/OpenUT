@@ -76,7 +76,7 @@ const SETTINGS: &[&str] = &[
     "extra_prediction_ms",
     "stop_horizon_ms",
 ];
-const VR_DEVICE: &[&str] = &["i", "c", "hand", "on", "ok", "r", "p", "q"];
+const VR_DEVICE: &[&str] = &["i", "c", "hand", "on", "ok", "r", "p", "q", "worn"];
 
 fn fields(kind: &str) -> Option<&'static [&'static str]> {
     Some(match kind {

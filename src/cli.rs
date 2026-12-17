@@ -174,7 +174,15 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
         Some("calib-compare") => run_calib_compare(args, &mut io::stdout().lock()),
         Some("bundle") => bundle_cli::run(args, &mut io::stdout().lock()),
         Some("pose-quality") => openut::pose_quality::run(args, &mut io::stdout().lock()),
-        Some("motion") => openut::motion_record::command::run(args, &mut io::stdout().lock()),
+        Some("motion") => {
+            let mut args = args.peekable();
+            if args.peek().is_some_and(|arg| arg == "eval") {
+                args.next();
+                openut::motion_eval::run(args, &mut io::stdout().lock())
+            } else {
+                openut::motion_record::command::run(args, &mut io::stdout().lock())
+            }
+        }
         Some("pose-compare") => match openut::pose_compare::parse_args(args)? {
             Some(options) => openut::pose_compare::run(options),
             None => {
@@ -221,6 +229,7 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<i32, 
             println!("{}", openut::pose_compare::USAGE);
             println!("{}", openut::pose_quality::USAGE);
             println!("{}", openut::motion_record::command::USAGE);
+            println!("{}", openut::motion_eval::USAGE);
             println!("openut --version");
             Ok(())
         }
@@ -1107,6 +1116,34 @@ fn map_error(error: &io::Error) -> String {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    fn motion_eval_routes_to_offline_evaluation_and_preserves_summary() {
+        assert_eq!(
+            dispatch(["motion", "eval", "--help"].map(OsString::from).into_iter()),
+            Ok(0)
+        );
+        assert_eq!(
+            dispatch(
+                ["motion", "summary", "--help"]
+                    .map(OsString::from)
+                    .into_iter()
+            ),
+            Ok(0)
+        );
+        let error = dispatch_checked(
+            ["motion", "eval", "synthetic-record-does-not-exist"]
+                .map(OsString::from)
+                .into_iter(),
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error.scene,
+            openut::early_error::Scene::Subcommand
+        ));
+        assert!(!error.line.contains("synthetic-record-does-not-exist"));
+        assert!(error.line.contains("動きの記録を読めませんでした。"));
+    }
 
     #[test]
     fn calib_compare_parser_reuses_common_replay_options_and_keeps_selection_order() {
