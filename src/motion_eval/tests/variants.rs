@@ -331,6 +331,232 @@ fn added_flags_alone_use_joint_and_keep_ordinary_and_simultaneous_windows_separa
     }
 }
 
+fn boundary_rows(other_first: bool) -> Vec<Row> {
+    let mut rows = vec![header(), space(0)];
+    for tick in 0..=350 {
+        let t = tick * 100_000;
+        let mut hmd = vr(
+            t,
+            [0.0, if t < 30_000_000 { 1.7 } else { 1.5 }, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+        );
+        if let Row::Vr(value) = &mut hmd {
+            value.dev.truncate(1);
+        }
+        rows.push(hmd);
+        let q = if t > 30_000_000 {
+            Quat::yaw(20_f64.to_radians())
+        } else {
+            Quat::IDENTITY
+        };
+        let target = pose(
+            t,
+            'A',
+            1,
+            [0.0, 1.0, 0.0],
+            [q.w as f32, q.x as f32, q.y as f32, q.z as f32],
+            2,
+        );
+        let other = pose(
+            t,
+            'B',
+            2,
+            [0.0, if t < 30_000_000 { 1.1 } else { 0.91 }, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            2,
+        );
+        if other_first && t == 30_000_000 {
+            rows.extend([other, target]);
+        } else {
+            rows.extend([target, other]);
+        }
+    }
+    rows
+}
+
+const BOUNDARY_VARIANT: &str =
+    "test=joint,gate=turn,ready_samples=1,ready_pairs=1,settle_s=0,offset_tau_s=0";
+
+#[test]
+fn simultaneous_forks_start_before_any_boundary_row_and_keep_preboundary_inputs() {
+    use openut_space::estimate::{Phase, ReferenceId};
+    let mut recorded = Vec::new();
+    for other_first in [false, true] {
+        let fixture = Fixture::new(&boundary_rows(other_first));
+        let options = parse_args(
+            [
+                fixture.0.as_os_str().to_owned(),
+                OsString::from("--set"),
+                OsString::from("horizon_s=0.1,0.2"),
+                OsString::from("--variant"),
+                OsString::from(BOUNDARY_VARIANT),
+            ]
+            .into_iter(),
+        )
+        .unwrap()
+        .unwrap();
+        let mut samples = Vec::new();
+        replay::observe_artificial(
+            &fixture.0,
+            3_000_000,
+            &options,
+            &options.variants[0],
+            true,
+            &mut |target, sample, references, output| {
+                if target != replay::Key('A', 1) {
+                    return;
+                }
+                assert_eq!(sample.status, 4);
+                assert_eq!(sample.velocity, Vec3::ZERO);
+                assert!(
+                    references
+                        .iter()
+                        .filter(|r| matches!(r.id, ReferenceId::Tracker(_)))
+                        .all(|r| !r.valid)
+                );
+                if sample.dev == 2 {
+                    assert_eq!(sample.position.y, f64::from(1.1_f32));
+                }
+                if sample.at_us == 30_000_000 {
+                    let hmd = references
+                        .iter()
+                        .find(|r| r.id == ReferenceId::Hmd)
+                        .unwrap();
+                    assert_eq!(hmd.position.y, 1.5);
+                    assert_eq!(hmd.at_us, 30_000_000);
+                }
+                if sample.dev == 1 && sample.at_us == 30_200_000 {
+                    assert_eq!(output.phase, Phase::Estimating);
+                    assert!(output.clamped);
+                    assert!((output.position.y - 0.95).abs() < 1e-7, "{output:?}");
+                }
+                samples.push((*sample, output.clone()));
+            },
+        )
+        .unwrap();
+        assert_eq!(samples.len(), 60);
+        samples.sort_by_key(|(sample, _)| (sample.at_us, sample.dev));
+        recorded.push(samples);
+        let rows = json_lines(&output(
+            &[&fixture.0],
+            &[
+                "--set",
+                "horizon_s=0.1,0.2",
+                "--variant",
+                BOUNDARY_VARIANT,
+                "--intervals",
+                "--together",
+            ],
+        ));
+        let keys = |together: bool| {
+            rows.iter()
+                .filter(|row| row["together"] == together)
+                .map(|row| {
+                    (
+                        row["tracker"].clone(),
+                        row["length_s"].clone(),
+                        row["start_s"].clone(),
+                        row["learn_min"].clone(),
+                        row["hold"].clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(false), keys(true));
+    }
+    assert_eq!(recorded[0], recorded[1]);
+}
+
+#[test]
+fn interval_start_age_uses_boundary_physical_resets_but_preserves_interior_age() {
+    for (boundary_reset, interior_reset, expected) in [
+        (false, false, 0.5),
+        (true, false, 0.0),
+        (false, true, 0.5),
+        (true, true, 0.0),
+    ] {
+        let mut rows = boundary_rows(true);
+        // The first target input follows t0. An intervening reset must not
+        // rewrite the physical age that belonged to the selected start.
+        rows.retain(
+            |row| !matches!(row, Row::Pose(pose) if pose.dev == Some(1) && pose.t == 30_000_000),
+        );
+        for t in [
+            boundary_reset.then_some(30_000_000),
+            interior_reset.then_some(30_050_000),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let Row::Space(mut value) = space(t) else {
+                unreachable!()
+            };
+            value.cause = mr::SpaceCause::Calibration;
+            rows.push(Row::Space(value));
+        }
+        rows.sort_by_key(|row| row.t().unwrap_or(0));
+        let fixture = Fixture::new(&rows);
+        let intervals = json_lines(&output(
+            &[&fixture.0],
+            &["--variant", "test=joint", "--intervals", "--together"],
+        ));
+        let selected: Vec<_> = intervals
+            .iter()
+            .filter(|row| {
+                row["tracker"] == "A / 1" && row["length_s"] == 3.0 && row["start_s"] == 30.0
+            })
+            .collect();
+        assert_eq!(selected.len(), 2, "{intervals:?}");
+        for row in selected {
+            assert_eq!(row["learn_min"], expected, "{row:?}");
+        }
+    }
+}
+
+#[test]
+fn boundary_reconnect_and_calibration_after_the_first_pose_still_stamp_zero_start_age() {
+    for reconnect in [false, true] {
+        let mut rows = boundary_rows(false);
+        let t = 30_000_000;
+        let reset = if reconnect {
+            Row::Est(mr::Est {
+                t,
+                dev: 1,
+                event: "reset".to_owned(),
+                reference: None,
+                score_mm: None,
+                offset_mm: 0,
+                reason: Some("reconnect".to_owned()),
+            })
+        } else {
+            let Row::Space(mut value) = space(t) else {
+                unreachable!()
+            };
+            value.cause = mr::SpaceCause::Calibration;
+            Row::Space(value)
+        };
+        rows.push(reset);
+        // Stable sorting puts the reset after both same-time pose rows. Its
+        // timestamp still belongs to the selected start, not to its interior.
+        rows.sort_by_key(|row| row.t().unwrap_or(0));
+        let fixture = Fixture::new(&rows);
+        let intervals = json_lines(&output(
+            &[&fixture.0],
+            &["--variant", "test=joint", "--intervals", "--together"],
+        ));
+        let selected: Vec<_> = intervals
+            .iter()
+            .filter(|row| {
+                row["tracker"] == "A / 1" && row["length_s"] == 3.0 && row["start_s"] == 30.0
+            })
+            .collect();
+        assert_eq!(selected.len(), 2);
+        for row in selected {
+            assert_eq!(row["learn_min"], 0.0, "{row:?}");
+        }
+    }
+}
+
 #[test]
 fn calibration_resets_readiness_epochs_and_interval_learning_age() {
     let mut rows = private_rows(135);

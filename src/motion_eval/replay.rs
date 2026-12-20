@@ -637,6 +637,24 @@ fn artificial_replay(
     variant: Option<&Variant>,
     together: bool,
 ) -> Result<(BTreeMap<Key, Artificial>, crate::motion_record::ReadStats), ReadError> {
+    artificial_replay_observed(
+        path,
+        length,
+        options,
+        variant,
+        together,
+        &mut |_, _, _, _| {},
+    )
+}
+
+fn artificial_replay_observed(
+    path: &Path,
+    length: u64,
+    options: &Options,
+    variant: Option<&Variant>,
+    together: bool,
+    observe: &mut impl FnMut(Key, &TrackerSample, &[Reference], &EstimateOutput),
+) -> Result<(BTreeMap<Key, Artificial>, crate::motion_record::ReadStats), ReadError> {
     let selected = select(path, length)?;
     let mut windows: BTreeMap<_, VecDeque<_>> = selected
         .windows
@@ -684,21 +702,43 @@ fn artificial_replay(
                 result.entry(key).or_default().intervals.push(interval);
             }
         }
-        if let Row::Pose(pose) = &record.row
-            && let Some(dev) = pose.dev
-        {
-            let key = Key(pose.slot, dev);
+        let pending: Vec<_> = if variant.is_some() && record.row.t().is_some() {
+            // Snapshot every target at the grid boundary, before any row at
+            // that timestamp can teach another tracker's position or floor.
+            windows
+                .iter()
+                .filter(|(key, queue)| {
+                    !active.contains_key(key)
+                        && queue.front().is_some_and(|window| t >= window.start_us)
+                })
+                .map(|(key, _)| *key)
+                .collect()
+        } else if let Row::Pose(pose) = &record.row {
+            // Preserve the original first-target-pose timing for legacy output.
+            pose.dev
+                .map(|dev| Key(pose.slot, dev))
+                .filter(|key| {
+                    !active.contains_key(key)
+                        && windows
+                            .get(key)
+                            .and_then(|queue| queue.front())
+                            .is_some_and(|window| t >= window.start_us)
+                })
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for key in pending {
             if !active.contains_key(&key)
                 && let Some(queue) = windows.get_mut(&key)
             {
-                while queue.front().is_some_and(|w| pose.t >= w.end_us) {
+                while queue.front().is_some_and(|w| t >= w.end_us) {
                     queue.pop_front();
                 }
-                if queue.front().is_some_and(|w| pose.t >= w.start_us)
+                if queue.front().is_some_and(|w| t >= w.start_us)
                     && let Some(window) = queue.pop_front()
                 {
-                    // Fork only the state learned strictly before this target
-                    // pose. Other trackers remain tracked reference inputs.
                     active.insert(
                         key,
                         (
@@ -733,7 +773,9 @@ fn artificial_replay(
                 let key = Key(pose.slot, dev);
                 let masked = key == *target || together;
                 if let Some(value) = source.convert(pose, record.space.as_deref(), masked) {
-                    let output = fork.step(value.sample, &source.refs());
+                    let references = source.refs();
+                    let output = fork.step(value.sample, &references);
+                    observe(*target, &value.sample, &references, &output);
                     if key == *target {
                         interval.add(
                             &output,
@@ -768,6 +810,18 @@ fn artificial_replay(
                 context.remember(key, value.sample, &output);
             }
         }
+        if variant.is_some() {
+            // All physical resets stamped exactly at t0 belong to the start
+            // age, regardless of their order among same-timestamp rows. A
+            // later reset inside the interval must not rewrite that age.
+            for (key, (window, interval, _, _)) in &mut active {
+                if window.start_us == t
+                    && let Some(details) = &mut interval.details
+                {
+                    details.refresh_learning_start(learning.start(*key));
+                }
+            }
+        }
     }
     // A valid selected interval is complete at EOF even when the final line is
     // exactly the endpoint and contains no next pose for this particular device.
@@ -779,6 +833,18 @@ fn artificial_replay(
         result.entry(key).or_default().intervals.push(interval);
     }
     Ok((result, selected.stats))
+}
+
+#[cfg(test)]
+pub(super) fn observe_artificial(
+    path: &Path,
+    length: u64,
+    options: &Options,
+    variant: &Variant,
+    together: bool,
+    observe: &mut impl FnMut(Key, &TrackerSample, &[Reference], &EstimateOutput),
+) -> Result<(), ReadError> {
+    artificial_replay_observed(path, length, options, Some(variant), together, observe).map(|_| ())
 }
 
 #[derive(Clone, Debug)]

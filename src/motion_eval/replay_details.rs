@@ -182,6 +182,10 @@ impl IntervalDetails {
         }
     }
 
+    pub(super) fn refresh_learning_start(&mut self, learning_start_us: u64) {
+        self.learn_us = self.start_us.saturating_sub(learning_start_us);
+    }
+
     pub(super) fn finish(&mut self, estimator: &Estimator) {
         if self.previous_ood
             && let Some(previous) = self.previous_us
