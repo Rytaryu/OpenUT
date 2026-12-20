@@ -16,7 +16,7 @@ use crate::config::RunConfig;
 use crate::steamvr::{
     self,
     board::{BoardAction, Dashboard},
-    client::{Client, ClientEvent, PoseDiagnostics},
+    client::{Client, ClientEvent, ClientState, PoseDiagnostics, SpaceObservation},
 };
 use crate::{calib_attempt, calib_attempt_report, calib_file, calib_history};
 
@@ -207,6 +207,18 @@ impl CalibrationRuntime {
         self.record_attempts(log, true);
         self.pending_history_clear_at = Some(calib_history::timestamp(unix_now_ms()));
         self.flow = calibration_flow(config, None);
+        if let Some(client) = &self.client {
+            // Setup replaces the flow after earlier reads may have been drained.
+            // Seed raw evidence once; this is not a new SteamVR observation.
+            let state = client.state();
+            self.flow.set_space_connection_state(state.space_settled);
+            self.flow.set_fingerprint_with_cause_at(
+                state.connected.then_some(state.fingerprint).flatten(),
+                state.fingerprint_cause,
+                now,
+            );
+            self.connection_epoch = state.connected.then_some(state.connection_epoch);
+        }
         load_scale_history(
             self.history_path.as_deref(),
             &mut self.flow,
@@ -320,23 +332,19 @@ impl CalibrationRuntime {
             // Drain samples captured before the boundary before the current
             // clock, space evidence, or a new attempt closes the recording.
             receive_after_samples(&mut self.flow, client, self.connection_epoch);
-            let state = client.state();
-            let epoch = state.connected.then_some(state.connection_epoch);
-            if epoch != self.connection_epoch {
-                self.flow.set_fingerprint_at(None, now);
-                self.connection_epoch = epoch;
-            }
-            self.flow.set_fingerprint_with_cause_at(
-                state.fingerprint,
-                state.fingerprint_cause,
+            let (state, observations) = client.space_observations();
+            if apply_space_observations(
+                &mut self.flow,
+                &mut self.connection_epoch,
+                state,
+                observations,
                 now,
-            );
-            self.flow.poll_origin_follow(|record| {
-                write_record(self.path.as_deref(), record, self.origin)
-            });
-            if log_space_change(&mut self.flow, log) {
+                log,
+                |record| write_record(self.path.as_deref(), record, self.origin),
+            ) {
                 pipeline.mark_motion_space_change();
             }
+            let epoch = self.connection_epoch;
             if let Some(devices) =
                 super::calibration_poll::devices(state.connected, self.board.is_some(), || {
                     let mut trackers = pipeline.calibration_devices();
@@ -508,23 +516,17 @@ impl CalibrationRuntime {
                     }
                 }
             }
-            let latest = client.state();
+            let (latest, observations) = client.space_observations();
             let now = self.origin.elapsed();
-            if latest.connection_epoch != state.connection_epoch
-                || latest.connected != state.connected
-            {
-                self.flow.set_fingerprint_at(None, now);
-            } else {
-                self.flow.set_fingerprint_with_cause_at(
-                    latest.fingerprint,
-                    latest.fingerprint_cause,
-                    now,
-                );
-            }
-            self.flow.poll_origin_follow(|record| {
-                write_record(self.path.as_deref(), record, self.origin)
-            });
-            if log_space_change(&mut self.flow, log) {
+            if apply_space_observations(
+                &mut self.flow,
+                &mut self.connection_epoch,
+                latest,
+                observations,
+                now,
+                log,
+                |record| write_record(self.path.as_deref(), record, self.origin),
+            ) {
                 pipeline.mark_motion_space_change();
             }
             if self.flow.tick(now, unix_now_ms() / 1_000).is_some() {
@@ -614,19 +616,16 @@ impl CalibrationRuntime {
         }
         self.flow.cancel_at(now);
         if let Some(client) = &self.client {
-            let state = client.state();
-            let fingerprint =
-                if state.connected && Some(state.connection_epoch) == self.connection_epoch {
-                    state.fingerprint
-                } else {
-                    None
-                };
-            self.flow
-                .set_fingerprint_with_cause_at(fingerprint, state.fingerprint_cause, now);
-            self.flow.poll_origin_follow(|record| {
-                write_record(self.path.as_deref(), record, self.origin)
-            });
-            log_space_change(&mut self.flow, log);
+            let (state, observations) = client.space_observations();
+            apply_space_observations(
+                &mut self.flow,
+                &mut self.connection_epoch,
+                state,
+                observations,
+                now,
+                log,
+                |record| write_record(self.path.as_deref(), record, self.origin),
+            );
         }
         self.flow.set_overlay_visible(false);
         if let Some(result) = self.flow.poll_save(now, self.path.is_some(), |record| {
@@ -986,6 +985,49 @@ fn log_space_change(flow: &mut CalibrationFlow, log: &mut AppLog) -> bool {
     }
 }
 
+fn apply_space_observations(
+    flow: &mut CalibrationFlow,
+    epoch: &mut Option<u64>,
+    state: ClientState,
+    observations: Vec<SpaceObservation>,
+    now: Duration,
+    log: &mut AppLog,
+    mut write: impl FnMut(&CalibrationRecord) -> SaveWriteResult,
+) -> bool {
+    let mut changed = false;
+    for observation in observations {
+        if *epoch != Some(observation.connection_epoch) {
+            flow.set_space_connection_state(false);
+            flow.set_fingerprint_with_cause_at(None, observation.cause, now);
+            *epoch = Some(observation.connection_epoch);
+        }
+        if let Some(diagnostic) = flow.observe_space_fingerprint_at(
+            observation.fingerprint,
+            observation.cause,
+            observation.since_connection,
+            observation.settled,
+            now,
+        ) {
+            log.write(format_args!("{diagnostic}"));
+        }
+        // Finish each judged change before applying the next read. This keeps
+        // its source fingerprint, policy action and completion context paired.
+        flow.poll_origin_follow(&mut write);
+        changed |= log_space_change(flow, log);
+    }
+    let current_epoch = state.connected.then_some(state.connection_epoch);
+    if *epoch != current_epoch {
+        flow.set_space_connection_state(false);
+        flow.set_fingerprint_with_cause_at(None, state.fingerprint_cause, now);
+        *epoch = current_epoch;
+    }
+    flow.set_space_connection_state(state.space_settled);
+    // The atomic drain already includes the latest read. Reapplying a retained
+    // snapshot could replace its cause with the first event for the same value,
+    // or clear deduplication of an unavailable read between runtime polls.
+    changed
+}
+
 fn log_calibration_comparison(flow: &mut CalibrationFlow, log: &mut AppLog) {
     if let Some(diagnostic) = flow.take_calibration_comparison() {
         log.write(format_args!("{diagnostic}"));
@@ -1061,13 +1103,16 @@ mod notice_tests {
     }
 
     fn wait_for(client: &Client, expected: SpaceFingerprint) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while !client.state().connected || client.state().fingerprint != Some(expected) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !client.state().connected
+            || !client.state().space_settled
+            || client.state().fingerprint != Some(expected)
+        {
             assert!(
                 Instant::now() < deadline,
                 "synthetic SteamVR replay stalled"
             );
-            thread::sleep(Duration::from_millis(1));
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -1076,7 +1121,10 @@ mod notice_tests {
         let scratch = TestDirectory::new().unwrap();
         let log_path = scratch.0.join("app.log");
         let mut log = AppLog::from_file(std::fs::File::create(&log_path).unwrap());
-        let config = RunConfig::default();
+        let config = RunConfig {
+            space_origin_change: openut_space::origin_change::OriginChangePolicy::Notify,
+            ..RunConfig::default()
+        };
         let saved = CalibrationRecord {
             axis_map: AxisMap::IDENTITY,
             calibration: Calibration::IDENTITY,
@@ -1153,17 +1201,46 @@ mod notice_tests {
             assert!(runtime.flow.view().needs_recalibration);
             assert_eq!(runtime.flow.active(), (saved.axis_map, saved.calibration));
         }
-        runtime.client.as_mut().unwrap().shutdown();
         assert!(replay.lock().unwrap().commands.is_empty());
         assert_eq!(
             String::from_utf8(console).unwrap(),
             "SteamVR の空間が変わりました。キャリブレーションをやり直してください。\n"
         );
         drop(log);
-        let log = std::fs::read_to_string(log_path).unwrap();
+        let log = std::fs::read_to_string(&log_path).unwrap();
         let lines: Vec<_> = log
             .lines()
             .map(|line| line.split_once(" UTC ").unwrap().1)
+            .collect();
+        let observed: Vec<_> = lines
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("SteamVR space observed: "))
+            .collect();
+        assert_eq!(observed.len(), 2);
+        for (line, cause) in observed
+            .iter()
+            .zip(["ChaperoneUniverseHasChanged", "StandingZeroPoseReset"])
+        {
+            assert!(line.starts_with(&format!("SteamVR space observed: trigger={cause} ")));
+            assert!(
+                line.ends_with("origin_identity=false judged=changed")
+                    || line.ends_with("origin_identity=true judged=changed")
+            );
+            let age = line
+                .split("since_connection_s=")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap();
+            assert!(age >= 10.0);
+        }
+        let lines: Vec<_> = lines
+            .into_iter()
+            .filter(|line| !line.starts_with("SteamVR space observed: "))
             .collect();
         // The existing notify policy logs only the first transition of a
         // recalibration episode; later space changes do not duplicate it.
@@ -1174,5 +1251,131 @@ mod notice_tests {
                 "SteamVR の空間が変わりました。キャリブレーションをやり直してください。",
             ]
         );
+        let mut log = AppLog::from_file(std::fs::File::create(&log_path).unwrap());
+        assert!(
+            runtime
+                .client
+                .as_ref()
+                .unwrap()
+                .space_observations()
+                .1
+                .is_empty()
+        );
+        runtime.keep_setup_invalidation(config, &mut pipeline, &mut log);
+        // No new space event follows setup. The replacement flow still needs
+        // the connected client's raw evidence in order to start calibration.
+        assert!(runtime.flow.start(runtime.origin.elapsed()));
+        assert!(matches!(
+            runtime.flow.view().status,
+            CalibrationStatus::Collecting { .. }
+        ));
+        runtime.client.as_mut().unwrap().shutdown();
+    }
+
+    #[test]
+    fn runtime_holds_startup_reads_and_keeps_saved_calibration_without_writes() {
+        // Exercise both prompt polling and several reads between runtime polls.
+        for batched in [false, true] {
+            let scratch = TestDirectory::new().unwrap();
+            let path = scratch.0.join("app.log");
+            let mut log = AppLog::from_file(std::fs::File::create(&path).unwrap());
+            let saved = CalibrationRecord {
+                axis_map: AxisMap::IDENTITY,
+                calibration: Calibration::new(0.3, Vec3::new(0.4, -0.1, 0.2), 1.07),
+                position_rms_m: 0.003,
+                sample_count: 120,
+                offset_ms: 0,
+                created_at_unix_s: 100,
+                fingerprint: fingerprint(71, 0.0),
+            };
+            let mut transient = fingerprint(72, 0.3);
+            transient.standing_origin.rotation = Quat::yaw(std::f64::consts::PI);
+            transient.play_area_m = None;
+            let mut stable = fingerprint(71, 0.1);
+            stable.standing_origin.rotation = Quat::yaw(3.6_f64.to_radians());
+            let observations: Vec<_> = [
+                (transient, SpaceChangeCause::Connection, 0, false),
+                (
+                    stable,
+                    SpaceChangeCause::ChaperoneUniverseHasChanged,
+                    2,
+                    false,
+                ),
+                (stable, SpaceChangeCause::ConnectionSettled, 10, true),
+            ]
+            .into_iter()
+            .map(|(fingerprint, cause, seconds, settled)| SpaceObservation {
+                fingerprint: Some(fingerprint),
+                cause,
+                settled,
+                since_connection: Duration::from_secs(seconds),
+                connection_epoch: 1,
+            })
+            .collect();
+            let mut flow = calibration_flow(RunConfig::default(), Some(saved));
+            let mut epoch = None;
+            let mut state = ClientState::default();
+            let mut changes = Vec::new();
+            for batch in observations.chunks(if batched { 3 } else { 1 }) {
+                let last = batch.last().unwrap();
+                state = ClientState {
+                    connected: true,
+                    connection_epoch: 1,
+                    space_settled: last.settled,
+                    since_connection: Some(last.since_connection),
+                    fingerprint: last.fingerprint,
+                    fingerprint_cause: last.cause,
+                    ..ClientState::default()
+                };
+                changes.push(apply_space_observations(
+                    &mut flow,
+                    &mut epoch,
+                    state,
+                    batch.to_vec(),
+                    last.since_connection,
+                    &mut log,
+                    |_| panic!("Keep must never write calibration.json"),
+                ));
+                assert!(!flow.view().needs_recalibration);
+                assert!(flow.usable_in_current_space());
+                assert_eq!(flow.active(), (saved.axis_map, saved.calibration));
+            }
+            assert_eq!(
+                changes,
+                if batched {
+                    vec![true]
+                } else {
+                    vec![false, false, true]
+                }
+            );
+            assert!(!apply_space_observations(
+                &mut flow,
+                &mut epoch,
+                state,
+                Vec::new(),
+                Duration::from_secs(11),
+                &mut log,
+                |_| panic!("repeated snapshots must not write"),
+            ));
+            drop(log);
+            let content = std::fs::read_to_string(path).unwrap();
+            let lines: Vec<_> = content
+                .lines()
+                .map(|line| line.split_once(" UTC ").unwrap().1)
+                .collect();
+            assert_eq!(lines.len(), 4);
+            for (line, expected) in lines[..3].iter().zip([
+                "trigger=connection since_connection_s=0.000 saved=yes universe_same=false origin_translation_m=0.300 origin_rotation_deg=180.000 origin_yaw_deg=180.000 play_area=unavailable origin_identity=false judged=held",
+                "trigger=ChaperoneUniverseHasChanged since_connection_s=2.000 saved=yes universe_same=true origin_translation_m=0.100 origin_rotation_deg=3.600 origin_yaw_deg=3.600 play_area=same origin_identity=false judged=held",
+                "trigger=connection_settled since_connection_s=10.000 saved=yes universe_same=true origin_translation_m=0.100 origin_rotation_deg=3.600 origin_yaw_deg=3.600 play_area=same origin_identity=false judged=changed",
+            ]) {
+                assert_eq!(*line, format!("SteamVR space observed: {expected}"));
+            }
+            assert!(lines[3].contains("trigger=connection_settled "));
+            assert!(lines[3].ends_with("action=keep"));
+            assert!(!content.contains("やり直してください"));
+            assert!(!content.contains("universe_hash"));
+            assert!(!content.contains("standing_origin"));
+        }
     }
 }

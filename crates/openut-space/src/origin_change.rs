@@ -1,6 +1,7 @@
 //! Pure arithmetic for comparing and optionally following SteamVR origin changes.
 
 use std::f64::consts::{PI, TAU};
+use std::fmt;
 
 use crate::fingerprint::SpaceFingerprint;
 use crate::{Calibration, Pose, Quat, Vec3};
@@ -11,8 +12,8 @@ const DISCRIMINATION_M: f64 = 0.03;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum OriginChangePolicy {
-    #[default]
     Notify,
+    #[default]
     Keep,
     Follow,
 }
@@ -135,6 +136,24 @@ pub enum ComparisonConclusion {
     Follow,
     InverseReading,
     Neither,
+}
+
+impl ComparisonConclusion {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Keep => "case_a",
+            Self::Follow => "case_b",
+            Self::InverseReading => "case_b_inverse",
+            Self::Neither => "neither",
+            Self::Indistinguishable => "indistinguishable",
+        }
+    }
+}
+
+impl fmt::Display for ComparisonConclusion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// Distances and angles only; safe to include in a diagnostic summary.
@@ -286,6 +305,34 @@ fn wrap_angle(radians: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn origin_change_policy_defaults_to_keep_and_keeps_explicit_names() {
+        assert_eq!(OriginChangePolicy::default(), OriginChangePolicy::Keep);
+        assert_eq!(OriginChangePolicy::default().name(), "keep");
+        for policy in [
+            OriginChangePolicy::Notify,
+            OriginChangePolicy::Keep,
+            OriginChangePolicy::Follow,
+        ] {
+            assert_eq!(OriginChangePolicy::from_name(policy.name()), Some(policy));
+        }
+        assert_eq!(OriginChangePolicy::from_name("Notify"), None);
+    }
+
+    #[test]
+    fn comparison_conclusion_labels_match_the_diagnostic_contract() {
+        for (conclusion, label) in [
+            (ComparisonConclusion::Keep, "case_a"),
+            (ComparisonConclusion::Follow, "case_b"),
+            (ComparisonConclusion::InverseReading, "case_b_inverse"),
+            (ComparisonConclusion::Neither, "neither"),
+            (ComparisonConclusion::Indistinguishable, "indistinguishable"),
+        ] {
+            assert_eq!(conclusion.as_str(), label);
+            assert_eq!(conclusion.to_string(), label);
+        }
+    }
 
     fn origin(universe: u64, position: Vec3, rotation: Quat) -> SpaceFingerprint {
         SpaceFingerprint::new(universe, Pose { position, rotation }, None).unwrap()

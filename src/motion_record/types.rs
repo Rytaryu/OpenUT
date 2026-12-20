@@ -394,7 +394,8 @@ impl From<openut_space::fingerprint::SpaceChangeCause> for SteamVrCause {
     fn from(cause: openut_space::fingerprint::SpaceChangeCause) -> Self {
         use openut_space::fingerprint::SpaceChangeCause as Cause;
         match cause {
-            Cause::Connection => Self::Connection,
+            // Settling is a connection-phase observation, not a new recorded event.
+            Cause::Connection | Cause::ConnectionSettled => Self::Connection,
             Cause::ChaperoneUniverseHasChanged => Self::ChaperoneUniverseHasChanged,
             Cause::ChaperoneRoomSetupCommitted => Self::ChaperoneRoomSetupCommitted,
             Cause::StandingZeroPoseReset => Self::StandingZeroPoseReset,

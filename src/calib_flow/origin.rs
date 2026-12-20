@@ -30,6 +30,8 @@ pub enum CalibrationComparisonDiagnostic {
     Compared {
         previous_age_s: u64,
         comparison: CalibrationComparison,
+        policy: OriginChangePolicy,
+        space_change: Option<(SpaceChangeCause, OriginChangeAction)>,
     },
     Skipped(&'static str),
 }
@@ -39,6 +41,8 @@ impl CalibrationComparisonDiagnostic {
         previous: Option<CalibrationRecord>,
         current: CalibrationRecord,
         hand_mean: Option<Vec3>,
+        policy: OriginChangePolicy,
+        space_change: Option<(SpaceChangeCause, OriginChangeAction)>,
     ) -> Self {
         let Some(previous) = previous else {
             return Self::Skipped("no_previous");
@@ -63,6 +67,8 @@ impl CalibrationComparisonDiagnostic {
                 .created_at_unix_s
                 .saturating_sub(previous.created_at_unix_s),
             comparison,
+            policy,
+            space_change,
         }
     }
 }
@@ -70,12 +76,14 @@ impl CalibrationComparisonDiagnostic {
 impl fmt::Display for CalibrationComparisonDiagnostic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("前のキャリブレーションとの照合: ")?;
-        let (previous_age_s, comparison) = match self {
+        let (previous_age_s, comparison, policy, space_change) = match self {
             Self::Skipped(reason) => return write!(f, "skipped={reason}"),
             Self::Compared {
                 previous_age_s,
                 comparison,
-            } => (previous_age_s, comparison),
+                policy,
+                space_change,
+            } => (previous_age_s, comparison, policy, space_change),
         };
         let yaw = comparison
             .origin
@@ -103,6 +111,76 @@ impl fmt::Display for CalibrationComparisonDiagnostic {
             followed_yaw,
             comparison.inverse_reading.hand_m * 1_000.0,
             comparison.inverse_reading.below_hand_m * 1_000.0,
+        )?;
+        write!(
+            f,
+            " conclusion={} policy={} space_change=",
+            comparison.conclusion(),
+            policy.name(),
+        )?;
+        match space_change {
+            Some((cause, action)) => write!(f, "{cause}:{action}"),
+            None => f.write_str("none"),
+        }
+    }
+}
+
+/// One observed fingerprint reduced to public diagnostic magnitudes and labels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpaceObservationDiagnostic {
+    pub cause: SpaceChangeCause,
+    pub since_connection: Duration,
+    pub saved: bool,
+    pub difference: Option<SpaceDifference>,
+    pub play_area: Option<&'static str>,
+    pub origin_identity: Option<bool>,
+    pub judged: &'static str,
+}
+
+impl fmt::Display for SpaceObservationDiagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct Number(Option<f64>);
+        impl fmt::Display for Number {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self.0 {
+                    Some(value) => write!(f, "{value:.3}"),
+                    None => f.write_str("unavailable"),
+                }
+            }
+        }
+        write!(
+            f,
+            "SteamVR space observed: trigger={} since_connection_s={:.3} saved={}",
+            self.cause,
+            self.since_connection.as_secs_f64(),
+            if self.saved { "yes" } else { "no" },
+        )?;
+        if self.saved {
+            write!(
+                f,
+                " universe_same={} origin_translation_m={} origin_rotation_deg={} origin_yaw_deg={} play_area={}",
+                self.difference.map_or_else(
+                    || "unavailable".to_owned(),
+                    |difference| difference.universe_same.to_string()
+                ),
+                Number(
+                    self.difference
+                        .and_then(|difference| difference.translation_m)
+                ),
+                Number(
+                    self.difference
+                        .and_then(|difference| difference.rotation_deg)
+                ),
+                Number(self.difference.and_then(|difference| difference.yaw_deg)),
+                self.play_area.unwrap_or("unavailable"),
+            )?;
+        }
+        write!(
+            f,
+            " origin_identity={} judged={}",
+            self.origin_identity
+                .map_or_else(|| "unavailable".to_owned(), |identity| identity.to_string()),
+            self.judged,
         )
     }
 }
@@ -114,6 +192,65 @@ impl CalibrationFlow {
         self.pending_origin_follow = None;
     }
 
+    /// Live connection state gates judgments without hiding raw trial evidence.
+    pub fn set_space_connection_state(&mut self, settled: bool) {
+        if self.space_connection_settled && !settled {
+            self.last_space_observation = None;
+            self.pending_origin_follow = None;
+            self.pending_space_change = None;
+        }
+        self.space_connection_settled = settled;
+    }
+
+    /// Applies one live read and emits at most one private-data-free diagnostic.
+    pub fn observe_space_fingerprint_at(
+        &mut self,
+        fingerprint: Option<SpaceFingerprint>,
+        cause: SpaceChangeCause,
+        since_connection: Duration,
+        settled: bool,
+        now: Duration,
+    ) -> Option<SpaceObservationDiagnostic> {
+        self.set_space_connection_state(settled);
+        let observation = (fingerprint, cause);
+        let duplicate = self.last_space_observation == Some(observation);
+        let difference = self
+            .record
+            .zip(fingerprint)
+            .map(|(record, current)| record.fingerprint.difference(&current));
+        let judged = if !settled || fingerprint.is_none() {
+            "held"
+        } else if self
+            .record
+            .zip(fingerprint)
+            .is_some_and(|(record, current)| {
+                record.fingerprint.compare(&current) == SpaceChange::Changed
+            })
+        {
+            "changed"
+        } else {
+            "same"
+        };
+        let diagnostic = SpaceObservationDiagnostic {
+            cause,
+            since_connection,
+            saved: self.record.is_some(),
+            difference,
+            play_area: self.record.zip(fingerprint).map(|(record, current)| {
+                match (record.fingerprint.play_area_m, current.play_area_m) {
+                    (_, None) => "unavailable",
+                    (saved, current) if saved == current => "same",
+                    _ => "changed",
+                }
+            }),
+            origin_identity: fingerprint.map(|current| current.origin_is_identity()),
+            judged,
+        };
+        self.set_fingerprint_with_cause_at(fingerprint, cause, now);
+        self.last_space_observation = Some(observation);
+        (!duplicate).then_some(diagnostic)
+    }
+
     pub fn set_fingerprint_with_cause_at(
         &mut self,
         fingerprint: Option<SpaceFingerprint>,
@@ -121,7 +258,7 @@ impl CalibrationFlow {
         now: Duration,
     ) {
         self.space_change_cause = cause;
-        self.set_fingerprint_at(fingerprint, now);
+        self.observe_fingerprint_at(fingerprint, now, self.space_connection_settled);
     }
 
     pub(super) fn handle_origin_change(
@@ -139,6 +276,8 @@ impl CalibrationFlow {
             self.handled_origin = None;
             return;
         }
+        let previous_action = self.last_judged_space_change.map(|(_, action)| action);
+        self.last_judged_space_change = Some((self.space_change_cause, OriginChangeAction::Notify));
         // Policies must never keep a trial or a retained save alive across a
         // changed space. The common observation path has already invalidated it.
         if was_calibrating || self.origin_change_policy == OriginChangePolicy::Notify {
@@ -154,6 +293,10 @@ impl CalibrationFlow {
             self.pending_space_change = previous_diagnostic;
             if self.origin_change_policy == OriginChangePolicy::Keep {
                 self.needs_recalibration = false;
+                self.last_judged_space_change =
+                    Some((self.space_change_cause, OriginChangeAction::Kept));
+            } else if let Some(action) = previous_action {
+                self.last_judged_space_change = Some((self.space_change_cause, action));
             }
             return;
         }
@@ -169,6 +312,8 @@ impl CalibrationFlow {
             OriginChangePolicy::Keep => {
                 self.handled_origin = Some(current);
                 self.needs_recalibration = false;
+                self.last_judged_space_change =
+                    Some((self.space_change_cause, OriginChangeAction::Kept));
                 self.pending_space_change = Some(SpaceChangeDiagnostic {
                     action: OriginChangeAction::Kept,
                     ..diagnostic
@@ -220,6 +365,7 @@ impl CalibrationFlow {
                 OriginChangeAction::FollowSaveFailed(kind)
             }
         };
+        self.last_judged_space_change = Some((self.space_change_cause, action));
         if let Some(diagnostic) = &mut self.pending_space_change {
             diagnostic.action = action;
         }
@@ -292,13 +438,14 @@ mod tests {
     #[test]
     fn origin_policy_notify_matches_legacy_and_all_policies_notify_universe_changes() {
         let saved = record();
-        assert_eq!(OriginChangePolicy::default(), OriginChangePolicy::Notify);
+        assert_eq!(OriginChangePolicy::default(), OriginChangePolicy::Keep);
         let mut explicit = flow(OriginChangePolicy::Notify, saved);
         let mut default = CalibrationFlow::new(
             CalibrationFlowConfig::default(),
             AxisMap::IDENTITY,
             Some(saved),
         );
+        default.set_origin_change_policy(OriginChangePolicy::Notify);
         for (seconds, observed) in [
             (0, Some(saved.fingerprint)),
             (1, Some(moved(saved))),
@@ -619,6 +766,7 @@ mod tests {
         let CalibrationComparisonDiagnostic::Compared {
             previous_age_s,
             comparison,
+            ..
         } = diagnostic
         else {
             panic!("comparison should be available")
@@ -645,6 +793,9 @@ mod tests {
             "inverse_reading_below_hand_mm=",
             "keep_yaw_deg=",
             "follow_yaw_deg=",
+            "conclusion=case_a",
+            "policy=keep",
+            "space_change=connection:keep",
         ] {
             assert!(line.contains(field));
         }
@@ -688,8 +839,13 @@ mod tests {
         private.fingerprint.standing_origin.position = Vec3::new(1234.5678, 2345.6789, 3456.789);
         let mut current = private;
         current.fingerprint.standing_origin.position.x += 0.125;
-        let diagnostic =
-            CalibrationComparisonDiagnostic::between(Some(private), current, Some(Vec3::ZERO));
+        let diagnostic = CalibrationComparisonDiagnostic::between(
+            Some(private),
+            current,
+            Some(Vec3::ZERO),
+            OriginChangePolicy::Keep,
+            None,
+        );
         let public = format!("{diagnostic} {diagnostic:?}");
         for field in [
             "standing_origin",
