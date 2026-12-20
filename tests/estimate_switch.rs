@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use openut::config::{AngularVelocity, EstimateMode, EstimateReport, EstimateSettings};
+use openut::config::{AngularVelocity, EstimateMode, EstimateReport, EstimateSettings, RunConfig};
 use openut::motion_record::{DeviceClass, Est, Vr, VrDevice};
 use openut::run::pipeline::Pipeline;
 use openut_bridge::{Packet, Payload, Pose as BridgePose, TrackingState};
@@ -20,6 +20,22 @@ struct Session {
 
 impl Session {
     fn new(report: EstimateReport) -> Self {
+        Self::with_settings(EstimateSettings {
+            mode: EstimateMode::Estimate,
+            report,
+            runaway: true,
+        })
+    }
+
+    fn defaults() -> Self {
+        Self::with_settings(
+            RunConfig::parse("[estimate]\nrunaway = true\n")
+                .unwrap()
+                .estimate,
+        )
+    }
+
+    fn with_settings(estimate: EstimateSettings) -> Self {
         let mut pipeline = Pipeline::new(
             NonZeroU32::new(17).unwrap(),
             0,
@@ -30,11 +46,7 @@ impl Session {
         .with_identify_wait_ms(0)
         .with_prediction(true, 0)
         .with_angular_velocity(AngularVelocity::Local)
-        .with_estimation(EstimateSettings {
-            mode: EstimateMode::Estimate,
-            report,
-            runaway: true,
-        });
+        .with_estimation(estimate);
         pipeline.set_calibration(AxisMap::IDENTITY, Calibration::IDENTITY);
         Self {
             pipeline,
@@ -92,6 +104,12 @@ impl Session {
 
     fn trained(report: EstimateReport) -> Self {
         let mut session = Self::new(report);
+        session.learn(0);
+        session
+    }
+
+    fn trained_defaults() -> Self {
+        let mut session = Self::defaults();
         session.learn(0);
         session
     }
@@ -194,7 +212,7 @@ fn assert_held(output: BridgePose, last: BridgePose, input: Pose) {
 
 #[test]
 fn disabling_during_tracking_keeps_measured_position_and_following_loss_fixed() {
-    let mut session = Session::new(EstimateReport::RotationOnly);
+    let mut session = Session::defaults();
     let (mut tracker, head) = body(1.0);
     let before = session.frame(1_000_000, 2, tracker, Some(head));
     session.switch(EstimateMode::Hold, 1_001_000);
@@ -219,11 +237,14 @@ fn disabling_estimation_or_reference_hold_freezes_the_last_accepted_send() {
         (EstimateReport::RotationOnly, false),
         (EstimateReport::Tracked, false),
         (EstimateReport::RotationOnly, true),
+        (RunConfig::parse("").unwrap().estimate.report, true),
     ] {
         let mut session = Session::trained(report);
         let (mut tracker, mut head) = session.moving_loss();
         if lose_reference {
-            session.frame(301_010_000, 4, tracker, None);
+            let held = session.frame(301_010_000, 4, tracker, None);
+            assert_eq!(held.state, TrackingState::RotationOnly);
+            assert_eq!(held.velocity, [0.0; 3]);
             assert!(session.events().iter().any(|event| event.event == "hold"));
         }
         let accepted = session.last.unwrap();
@@ -283,7 +304,7 @@ fn disabling_runaway_or_raw_two_hold_immediately_matches_normal_hold() {
     for (lose_reference, rapid_toggle) in
         [(false, false), (false, true), (true, false), (true, true)]
     {
-        let mut session = Session::trained(EstimateReport::RotationOnly);
+        let mut session = Session::trained_defaults();
         let (base, head) = body(299.9);
         let mut runaway = None;
         for i in 0..151 {
@@ -306,9 +327,13 @@ fn disabling_runaway_or_raw_two_hold_immediately_matches_normal_hold() {
         assert!(session.pipeline.estimate_counts().unwrap().runaways > 0);
         // The detection frame starts at its input position. Advance the drift
         // so the last estimator output is visibly different from raw tracking.
+        assert_eq!(session.last.unwrap().state, TrackingState::Tracked);
+        assert_eq!(session.last.unwrap().velocity, [0.0; 3]);
         at += 10_000;
         tracker.position.x += 0.2;
-        session.frame(at, 2, tracker, Some(head));
+        let estimated = session.frame(at, 2, tracker, Some(head));
+        assert_eq!(estimated.state, TrackingState::Tracked);
+        assert_eq!(estimated.velocity, [0.0; 3]);
         session.events();
         if lose_reference {
             at += 10_000;
@@ -362,7 +387,7 @@ fn disabling_runaway_or_raw_two_hold_immediately_matches_normal_hold() {
 
 #[test]
 fn rapid_off_on_off_before_another_pose_preserves_the_estimated_anchor() {
-    let mut session = Session::trained(EstimateReport::Tracked);
+    let mut session = Session::trained_defaults();
     let (mut tracker, head) = session.moving_loss();
     let accepted = session.last.unwrap();
     assert!((accepted.position[0] - position(tracker)[0]).abs() > 0.15);
@@ -384,7 +409,7 @@ fn rapid_off_on_off_before_another_pose_preserves_the_estimated_anchor() {
 
 #[test]
 fn disabling_during_recovery_immediately_uses_the_measured_pose() {
-    let mut session = Session::trained(EstimateReport::RotationOnly);
+    let mut session = Session::trained_defaults();
     let (mut tracker, head) = session.moving_loss();
     tracker.position.x += 0.8;
     let blended = session.frame(301_010_000, 2, tracker, Some(head));
@@ -395,6 +420,8 @@ fn disabling_during_recovery_immediately_uses_the_measured_pose() {
             .any(|event| event.event == "recover")
     );
     assert!((blended.position[0] - position(tracker)[0]).abs() > 0.3);
+    assert_eq!(blended.state, TrackingState::Tracked);
+    assert_eq!(blended.velocity, [0.0; 3]);
     session.switch(EstimateMode::Hold, 301_011_000);
     let output = session.frame(301_020_000, 2, tracker, Some(head));
     assert_eq!(output.position, position(tracker));
@@ -404,7 +431,7 @@ fn disabling_during_recovery_immediately_uses_the_measured_pose() {
 
 #[test]
 fn enabling_during_loss_starts_with_no_models_and_relearns_before_estimating() {
-    let mut session = Session::trained(EstimateReport::RotationOnly);
+    let mut session = Session::trained_defaults();
     let (mut tracker, mut head) = session.moving_loss();
     let accepted = session.last.unwrap();
     session.switch(EstimateMode::Hold, 301_001_000);
@@ -465,6 +492,11 @@ fn replay_recording(bytes: &[u8]) -> Vec<Vec<u8>> {
             Row::Header(header) => {
                 assert_eq!(header.version, 1);
                 assert_eq!(header.settings.estimate_mode, EstimateMode::Estimate);
+                session = Session::with_settings(EstimateSettings {
+                    mode: header.settings.estimate_mode,
+                    report: header.settings.estimate_report,
+                    runaway: header.settings.estimate_runaway,
+                });
             }
             Row::Vr(vr) => session.pipeline.observe_vr_references(vr),
             Row::Setting(setting) => {
@@ -520,10 +552,10 @@ fn replay_recording(bytes: &[u8]) -> Vec<Vec<u8>> {
     session.wire
 }
 
-#[test]
-fn recorded_switches_replay_through_the_reader_and_pipeline_with_identical_wire() {
+fn recorded_switch_wire(source: &str, expected_report: EstimateReport) -> Vec<Vec<u8>> {
     use openut::motion_record::{Header, Row, Setting, Settings, SpaceCause};
-    let mut session = Session::new(EstimateReport::RotationOnly);
+    let config = RunConfig::parse(source).unwrap();
+    let mut session = Session::with_settings(config.estimate);
     let mut rows = vec![
         Row::Header(Header::new(
             "synthetic",
@@ -535,13 +567,21 @@ fn recorded_switches_replay_through_the_reader_and_pipeline_with_identical_wire(
                 angular_velocity: openut::motion_record::AngularVelocity::Local,
                 extra_prediction_ms: 0,
                 stop_horizon_ms: 0,
-                estimate_mode: EstimateMode::Estimate,
-                estimate_report: EstimateReport::RotationOnly,
-                estimate_runaway: true,
+                estimate_mode: config.estimate.mode,
+                estimate_report: config.estimate.report,
+                estimate_runaway: config.estimate.runaway,
             },
         )),
         Row::Space(session.pipeline.motion_space(0, SpaceCause::Start)),
     ];
+    let header = serde_json::to_value(&rows[0]).unwrap();
+    assert_eq!(
+        header["settings"]["estimate_report"],
+        match expected_report {
+            EstimateReport::Tracked => "tracked",
+            EstimateReport::RotationOnly => "rotation_only",
+        }
+    );
     for i in 0..TRAINING {
         let at = i * 100_000;
         let (tracker, head) = body(at as f64 / 1e6);
@@ -560,6 +600,23 @@ fn recorded_switches_replay_through_the_reader_and_pipeline_with_identical_wire(
             4,
             tracker,
             moved,
+        );
+    }
+    let recorded_loss: Vec<_> = rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Pose(pose) if pose.st == 4 => Some(pose),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(recorded_loss.len(), 101);
+    for pose in recorded_loss {
+        assert_eq!(
+            pose.out.as_ref().unwrap().s,
+            match expected_report {
+                EstimateReport::Tracked => 0,
+                EstimateReport::RotationOnly => 1,
+            }
         );
     }
     let anchor = session.last.unwrap();
@@ -586,4 +643,18 @@ fn recorded_switches_replay_through_the_reader_and_pipeline_with_identical_wire(
     }
     assert_eq!(replay_recording(&bytes), session.wire);
     assert_eq!(replay_recording(&bytes), session.wire);
+    session.wire
+}
+
+#[test]
+fn recorded_switches_replay_through_the_reader_and_pipeline_with_identical_wire() {
+    for (source, expected_report) in [
+        ("[estimate]\nrunaway = true\n", EstimateReport::Tracked),
+        (
+            "[estimate]\nrunaway = true\nreport = 'rotation_only'\n",
+            EstimateReport::RotationOnly,
+        ),
+    ] {
+        recorded_switch_wire(source, expected_report);
+    }
 }

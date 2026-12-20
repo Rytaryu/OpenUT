@@ -78,7 +78,7 @@ fn replace_mode(text: &str, mode: EstimateMode) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ConfigWarning, EstimateSettings};
+    use crate::config::{ConfigWarning, EstimateReport, EstimateSettings};
     use crate::paths::TestDirectory;
 
     #[test]
@@ -201,7 +201,9 @@ mod tests {
             EstimateMode::Estimate
         );
         assert_eq!(EstimateSettings::default().mode, EstimateMode::Estimate);
+        assert_eq!(EstimateSettings::default().report, EstimateReport::Tracked);
         assert_eq!(EstimateMode::default(), EstimateMode::Hold);
+        assert_eq!(EstimateReport::default(), EstimateReport::RotationOnly);
         for original in [
             "[estimate]\nmode='unknown'\nreport=12\nrunaway='no'",
             "[estimate]\nmode=4",
