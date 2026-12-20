@@ -389,8 +389,10 @@ impl Estimator {
                 + initial.z * current.z)
                 .abs()
                 .clamp(0.0, 1.0);
-            // Compare cosines to retain the exact threshold at 10 degrees.
-            t.turned = dot <= (self.params.turn_deg.to_radians() * 0.5).cos();
+            // Normalizing both quaternions and summing four products can
+            // round an exact boundary upward. Cover that roundoff without
+            // moving a measurably smaller angle across the threshold.
+            t.turned = dot <= (self.params.turn_deg.to_radians() * 0.5).cos() + 4.0 * f64::EPSILON;
         }
         let frame = if self.method == Method::Ridge && self.calibrated {
             t.ridge
